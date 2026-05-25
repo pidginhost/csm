@@ -29,10 +29,16 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/var/lib/csm /var/log/csm /etc/csm /opt/csm/quarantine /opt/csm/policies
-PrivateDevices=yes
+ReadWritePaths=/opt/csm/rules -/opt/csm/deploy.sh -/home /tmp /var/tmp -/dev/shm
+ReadWritePaths=-/etc/audit/rules.d -/etc/apache2/conf.d/modsec -/usr/local/apache/conf
+ReadWritePaths=-/usr/local/cpanel/whostmgr/docroot/cgi -/var/cpanel
+ReadWritePaths=-/var/spool/cron -/var/spool/exim/input -/var/spool/exim4/input
+# CSM inspects the host's real /dev/shm; a private /dev would hide it.
+PrivateDevices=no
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
-ProtectKernelLogs=yes
+# Performance checks read dmesg for recent OOM kills.
+ProtectKernelLogs=no
 ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
@@ -45,13 +51,15 @@ PrivateTmp=no
 # BPF cgroup-sock attach writes to cgroupfs, so cgroup access must remain
 # writable. Leaving ProtectControlGroups disabled is intentional.
 ProtectControlGroups=no
-# AF_UNIX for the control socket, AF_INET/AF_INET6 for HTTP + outbound
-# threat-intel, AF_NETLINK for fanotify and nftables, AF_PACKET kept for
-# future raw-socket needs.
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+# AF_UNIX for the control socket, AF_INET/AF_INET6 for HTTP and outbound
+# threat-intel, AF_NETLINK for nftables.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service @network-io @file-system
-SystemCallFilter=~@reboot ~@swap ~@module ~@raw-io ~@mount ~@cpu-emulation ~@debug
+SystemCallFilter=bpf fanotify_init fanotify_mark inotify_init inotify_init1 inotify_add_watch inotify_rm_watch perf_event_open
+SystemCallFilter=clone clone3 execve execveat fork vfork mmap mprotect munmap mremap brk
+SystemCallFilter=~@reboot ~@swap ~@module ~@raw-io ~@mount ~@cpu-emulation
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target
