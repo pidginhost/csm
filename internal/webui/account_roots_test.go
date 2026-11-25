@@ -178,3 +178,73 @@ func TestAccountDetailResolvesRootAliasesAndRecordedOwners(t *testing.T) {
 		t.Errorf("quarantine = %+v", data.Quarantined)
 	}
 }
+
+// A file whose original is back byte-identical is hidden on the Quarantine
+// page; the account page follows the same rule so the two lists agree.
+func TestAccountDetailHidesFilesRestoredIdentical(t *testing.T) {
+	s := newTestServer(t, "tok")
+	old := quarantineDir
+	quarantineDir = t.TempDir()
+	t.Cleanup(func() { quarantineDir = old })
+	root := t.TempDir()
+	s.accountRoots = func() []string { return []string{root} }
+	if err := os.MkdirAll(filepath.Join(root, "alice", "public_html"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct{ id, live string }{{"same", "<?php echo 1;"}, {"changed", "<?php echo 2;"}} {
+		original := filepath.Join(root, "alice", "public_html", f.id+".php")
+		meta, err := json.Marshal(map[string]any{"original_path": original, "reason": "webshell", "quarantined_at": time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := filepath.Join(quarantineDir, "20260923-000000_"+f.id+".php")
+		for p, b := range map[string][]byte{archive: []byte("<?php echo 1;"), archive + ".meta": meta, original: []byte(f.live)} {
+			if err := os.WriteFile(p, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	w := httptest.NewRecorder()
+	s.apiAccountDetail(w, httptest.NewRequest(http.MethodGet, "/?name=alice", nil))
+	var data struct {
+		Quarantined []struct {
+			OriginalPath string `json:"original_path"`
+		} `json:"quarantined"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Quarantined) != 1 || !strings.HasSuffix(data.Quarantined[0].OriginalPath, "changed.php") {
+		t.Fatalf("quarantined = %+v, want only the file whose original differs", data.Quarantined)
+	}
+}
+
+// accountForPath names the account a path belongs to by the platform's
+// account roots, symlinked roots included, so the Quarantine page can filter
+// by account on every platform.
+func TestAccountForPath(t *testing.T) {
+	// The temp dir can itself sit behind a symlink (/var on macOS).
+	realRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkRoot := filepath.Join(t.TempDir(), "vhosts")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, "tok")
+	s.accountRoots = func() []string { return []string{linkRoot + "/"} }
+	roots := s.accountRootDirs()
+	for path, want := range map[string]string{
+		filepath.Join(linkRoot, "alice", "httpdocs", "x.php"): "alice",
+		filepath.Join(realRoot, "bob", "x.php"):               "bob",
+		filepath.Join(linkRoot, "x.php"):                      "",
+		linkRoot + "2/carol/x.php":                            "",
+		"/etc/passwd":                                         "",
+	} {
+		if got := accountForPath(path, roots); got != want {
+			t.Errorf("accountForPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
