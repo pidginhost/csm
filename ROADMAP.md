@@ -592,6 +592,23 @@ is reported by doctor with the entry named; a missing source alone is not.
 
 **Size:** S.
 
+### Uninstall leaves mail integrations applied
+
+**Problem:** `csm uninstall --purge` removes CSM's own files but does not undo
+the mail integrations first. The antispam integration's rspamd configuration
+stays applied, the originals it replaced stay under its state directory, and
+the forward guard's requests and the rspamd IP map directory are left
+behind. Deleting that state without undoing the integrations would lose the
+only copy of the replaced originals.
+
+**Acceptance:** uninstall reverts each applied mail integration through its
+own removal path and restores the replaced originals before any purge; a
+purge then leaves no CSM state or CSM-written mail configuration; an
+integration that cannot be reverted stops the purge with its state kept and
+the reason shown; tested on Exim with rspamd and on Postfix.
+
+**Size:** M.
+
 ### Fleet validation evidence
 
 **Problem:** defaults are tuned from a handful of servers read by hand; the
