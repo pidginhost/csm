@@ -1116,8 +1116,7 @@ func TestSeverityBadgesUseCanonicalTokenClasses(t *testing.T) {
 		t.Error("modsec.js events table still uses the solid bg-red/bg-orange/bg-yellow severity scale")
 	}
 	for _, want := range []string{
-		"var sevClass = CSM.severity(e.severity).cls;",
-		`'<td><span class="badge badge-' + sevClass + '">'`,
+		`'<td>' + CSM.severityBadge(e.severity) + '</td>'`,
 	} {
 		if !strings.Contains(modsecText, want) {
 			t.Errorf("modsec.js events severity badge missing canonical token fragment %q", want)
@@ -5621,7 +5620,7 @@ func TestModSecPageHasFilterControls(t *testing.T) {
 	for _, want := range []string{
 		`window=`,   // time-range param threaded into the API query
 		`severity=`, // severity param threaded into the API query
-		`label: 'blocks ' + modsecWindowShortLabel()`,
+		`label: 'events ' + modsecWindowShortLabel()`,
 		`function resetEventsForServerFilters() {`,
 		`_strip.latest = '';`,
 		`function modsecEventsPaneActive() {`,
@@ -5636,7 +5635,7 @@ func TestModSecPageHasFilterControls(t *testing.T) {
 			t.Errorf("modsec.js missing filter wiring %q", want)
 		}
 	}
-	if strings.Contains(jsText, `label: 'blocks 24h'`) {
+	if strings.Contains(jsText, `label: 'events 24h'`) {
 		t.Error("modsec.js still hard-codes the status-strip block window")
 	}
 	if strings.Contains(jsText, `No ModSecurity blocks observed in the last 24 hours.`) {
