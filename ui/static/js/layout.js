@@ -341,8 +341,8 @@
             if (CSM.toast) CSM.toast.success('Preferences saved');
             var modal = getModal();
             if (modal) modal.hide();
-        }).catch(function() {
-            if (CSM.toast) CSM.toast.error('Could not save preferences');
+        }).catch(function(err) {
+            if (CSM.toast) CSM.toast.error('Could not save preferences: ' + CSM.errorText(err));
         }).then(function() {
             saveBtn.disabled = false;
         });

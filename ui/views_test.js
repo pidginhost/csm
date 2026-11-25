@@ -44,3 +44,37 @@ test('the topbar views dropdown mounts on findings', () => {
     page.load('views.js');
     assert.equal(page.pending('/api/v1/prefs/views?page=findings').length, 1);
 });
+
+function errorToasts(page) {
+    return Array.from(page.document.querySelectorAll('#csm-toasts .alert.csm-toast--error')).map(t => t.textContent);
+}
+
+test('a refused save shows one toast with the reason', async () => {
+    const page = viewsPage('https://csm.example.test/findings?check=webshell',
+        '<div id="csm-toasts"></div><div data-csm-saved-views="findings"></div>');
+    page.respond('/api/v1/prefs/views?page=findings', 200, items([]));
+    await settle();
+    page.window.CSM.prompt = () => Promise.resolve('mine');
+    Array.from(page.document.querySelectorAll('button')).find(b => /Save current/.test(b.textContent)).click();
+    await settle();
+    page.respond('/api/v1/prefs/views', 400, { error: 'Saved view limit reached' });
+    await settle(6);
+    const shown = errorToasts(page);
+    assert.equal(shown.length, 1, 'toasts: ' + JSON.stringify(shown));
+    assert.match(shown[0], /Could not save view: Saved view limit reached/);
+});
+
+test('a refused delete shows one toast with the reason', async () => {
+    const page = viewsPage('https://csm.example.test/findings',
+        '<div id="csm-toasts"></div><div data-csm-saved-views="findings"></div>');
+    page.respond('/api/v1/prefs/views?page=findings', 200, items([{ name: 'mine', page: 'findings', params: {}, updated: AT }]));
+    await settle();
+    page.window.CSM.confirm = () => Promise.resolve();
+    page.document.querySelector('[aria-label="Delete view"]').click();
+    await settle();
+    page.respond('/api/v1/prefs/views', 500, { error: 'store unavailable' });
+    await settle(6);
+    const shown = errorToasts(page);
+    assert.equal(shown.length, 1, 'toasts: ' + JSON.stringify(shown));
+    assert.match(shown[0], /Could not delete view: store unavailable/);
+});
