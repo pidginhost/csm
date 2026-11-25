@@ -77,3 +77,14 @@ test('paging from the keyboard keeps focus on the pager', () => {
     assert.equal(btn('next').disabled, true);
     assert.equal(page.document.activeElement, footer.querySelector('[data-pager="indicator"]'));
 });
+
+// A bookmarked page past the end, or a list that shrank under the last page,
+// loads the last page that has rows instead of an impossible range.
+test('an offset past the end loads the last page', () => {
+    const page = pagerPage();
+    const footer = page.document.getElementById('f');
+    const moves = [];
+    page.window.CSM.pager(footer, { total: 120, offset: 2000, limit: 50, count: 0, onOffset: o => moves.push(o) });
+    assert.deepEqual(moves, [100]);
+    assert.doesNotMatch(footer.textContent, /Showing 2001/);
+});

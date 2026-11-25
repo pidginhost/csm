@@ -177,6 +177,10 @@ CSM.pager = function(footer, o) {
     var total = Math.max(0, o.total || 0);
     var limit = Math.max(1, o.limit || 1);
     var offset = Math.max(0, o.offset || 0);
+    if (total > 0 && offset >= total) {
+        o.onOffset(Math.floor((total - 1) / limit) * limit);
+        return;
+    }
     var count = o.count == null ? Math.min(limit, total - offset) : o.count;
     var active = document.activeElement;
     var refocus = active && footer.contains(active) ? active.getAttribute('data-pager') : null;
