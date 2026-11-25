@@ -463,7 +463,7 @@ document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
             html+='<button class="btn btn-outline-danger btn-sm block-ip-perm-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Block this IP in the firewall with no expiry and keep it in the threat database"><i class="ti ti-lock"></i>&nbsp;Block permanently</button>';
         }
         html+='<button class="btn btn-outline-primary btn-sm clear-ip-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Unblock IP and remove from all threat databases"><i class="ti ti-eraser"></i>&nbsp;Unblock &amp; Clear</button>';
-        html+='<button class="btn btn-outline-warning btn-sm temp-wl-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Temporarily allow this IP for a set number of hours"><i class="ti ti-clock"></i>&nbsp;Temp Whitelist (24h)</button>';
+        html+='<button class="btn btn-outline-warning btn-sm temp-wl-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Temporarily allow this IP for a set number of hours"><i class="ti ti-clock"></i>&nbsp;Temp Whitelist</button>';
         html+='<button class="btn btn-outline-warning btn-sm perm-wl-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Permanently allow this IP - never block or flag it again"><i class="ti ti-shield-check"></i>&nbsp;Permanent Whitelist</button>';
         html+='<a class="btn btn-ghost-secondary btn-sm" href="/firewall?ip='+encodeURIComponent(intel.ip)+'" title="Firewall state and actions for this IP"><i class="ti ti-firewall-check"></i>&nbsp;Firewall</a>';
         html+='</div>';
@@ -501,6 +501,16 @@ document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
     }).catch(function(e){status.textContent=CSM.errorText(e);status.className='text-danger small'});
 });
 
+// afterIPAction reloads what an action on ip changed: the stats, the
+// attackers table, and the lookup card when it shows ip.
+function afterIPAction(ip) {
+    loadThreatStats();
+    loadTopAttackers();
+    if (document.getElementById('tr-lookup-ip').value.trim() === ip) {
+        document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+    }
+}
+
 // blockIP blocks for 24 hours by default. A permanent block is a separate,
 // explicitly confirmed operator action: it never expires in the firewall and
 // keeps the IP in the threat database for good.
@@ -514,7 +524,7 @@ function blockIP(ip, permanent) {
         return CSM.post(url,{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
             CSM.toast(done+'\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
@@ -524,7 +534,7 @@ function clearIP(ip) {
         CSM.post('/api/v1/threat/clear-ip',{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
             CSM.toast('IP '+ip+' cleared.\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
@@ -536,7 +546,7 @@ function tempWhitelistIP(ip) {
         CSM.post('/api/v1/threat/temp-whitelist-ip',{ip:ip,hours:hours}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
             CSM.toast('IP '+ip+' temp-whitelisted for '+CSM.formatDuration(data.duration_seconds)+'.\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
@@ -545,8 +555,10 @@ function whitelistIP(ip) {
     CSM.confirm('Permanently whitelist '+ip+'?\n\nUse this only for static IPs (offices, dedicated servers).\nFor dynamic IPs, use "Temp Whitelist" instead.\n\nThis will:\n- Unblock from firewall\n- Add to permanent allow list\n- Remove from all threat databases\n- Never flag this IP again', { danger: true, okLabel: 'Whitelist' }).then(function() {
         CSM.post('/api/v1/threat/whitelist-ip',{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
-            CSM.toast('IP '+ip+' permanently whitelisted.\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            var msg='IP '+ip+' permanently whitelisted.\n\nActions: '+(data.actions||[]).join(', ');
+            if(data.warning)CSM.toast(msg+'\n\n'+data.warning,'warning');
+            else CSM.toast(msg,'success');
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
