@@ -1,17 +1,36 @@
 # cPanel release tests
 
-A version tag needs one of two things: a cPanel integration image, or a recorded reason for releasing without one. With an image, the integration job installs a pinned earlier release on a real cPanel server, upgrades it to the candidate and tests the result.
+A version tag needs one of two things: the licensed cPanel test server, or a recorded reason for releasing without it. With the server, the integration job restores it to a clean snapshot, installs a pinned earlier release, upgrades it to the candidate and tests the result.
 
 The gate works like this:
 
 - `release-preflight` runs before builds.
-- Integration repeats the preflight before it allocates servers.
+- Integration repeats the preflight before it touches any server.
 - On a tag, publication depends on integration succeeding. Package registry publication, repository publication and releases cannot proceed on a result that covers only AlmaLinux and Ubuntu, unless the missing cPanel coverage was acknowledged with a recorded reason.
-- Main-branch integration remains manual and may run without cPanel when no image is configured.
+- Main-branch integration remains manual and may run without cPanel when no test server is configured.
+
+## The test server
+
+The cPanel licence is bound to one IPv4 address and allows one account, so the test server is a long-lived host, not a fresh server per run. Each run rolls it back to a clean snapshot instead. A rollback and boot takes about half a minute.
+
+Two protected GitLab variables point at it:
+
+- `INTEGRATION_CPANEL_SERVER` is the server ID.
+- `INTEGRATION_CPANEL_SNAPSHOT` is the name of the clean snapshot.
+
+Preflight requires both variables together. The CI account must see the requested server ID, its destroy protection and its public IPv4 address in canonical form. The named disk snapshot must be complete.
+
+At the start of a run the job:
+
+1. Rolls the server back to the snapshot.
+2. Waits until its uptime is shorter than the time since the rollback request and Exim, Dovecot and cPanel are active. The old system keeps answering for a few seconds after a rollback is queued; its uptime predates the request, so it is never mistaken for the restored one.
+3. Refreshes the cPanel licence and requires WHM to confirm that it is valid. A snapshot holds the licence file of the day it was taken, and that file expires within days. The job uses the [WHM licence status API](https://api.docs.cpanel.net/specifications/whm.openapi/license-management).
+
+The `cpanel-test-server` resource group keeps two integration jobs from using the server at once. A run leaves the server holding the candidate build until the next run restores it. Manual work on the server is lost at the next run; snapshot it first if it matters.
 
 ## Releasing without cPanel coverage
 
-CSM has no licensed cPanel image while no cPanel license is available for disposable CI clones. To release anyway, set the protected variable `CSM_RELEASE_WITHOUT_CPANEL` to a sentence stating why, for example `no licensed cPanel image available`.
+To release when the test server is unavailable, set the protected variable `CSM_RELEASE_WITHOUT_CPANEL` to a sentence stating why, for example `cPanel test server is down for maintenance`.
 
 The reason must:
 
@@ -19,7 +38,7 @@ The reason must:
 - contain at least two words,
 - fit on one line.
 
-Blank values and bare flags such as `1` are rejected. The reason is published in the pipeline log and in `dist/cpanel-release.json` as `cpanel_coverage: "absent"`.
+Blank values and bare flags such as `1` are rejected. The reason is published in the pipeline log and in `dist/cpanel-release.json` as `cpanel_coverage: "absent"`. The variable has no effect while `INTEGRATION_CPANEL_SERVER` is set.
 
 Do not read such a release as cPanel-tested. That pipeline does not validate:
 
@@ -29,35 +48,23 @@ Do not read such a release as cPanel-tested. That pipeline does not validate:
 - service confinement under a real cPanel layout,
 - upgrade behavior.
 
-The findings that depend on them (F19, F22, F25) stay open. Clear the variable as soon as an image exists.
+## Preparing the snapshot
 
-## Who owns the image
+1. Use an AlmaLinux 8 or 9 x86_64 server with full cPanel/WHM, EA4 Apache, Exim, Dovecot and rsyslog. DNSOnly is insufficient. `/var/log/maillog` must exist.
+2. Remove CSM completely: no package, no `/opt/csm`, `/etc/csm` or `/var/lib/csm`. The package test refuses a snapshot that holds any of them.
+3. Keep exactly one cPanel account, created through WHM, with a made-up name and a domain under `.test`. Put no customer data, copied sites or real mail on the server.
+4. Add the CI SSH key to the `phuser` account and give `phuser` passwordless sudo.
+5. Reboot once and confirm that `systemctl --failed` lists nothing CSM or the mail stack depends on.
+6. Take a disk snapshot with guest memory excluded. Set `INTEGRATION_CPANEL_SNAPSHOT` to its name. Keep the previous snapshot until a run against the new one passes.
+7. Enable destroy protection on the server.
 
-| Role | Owns |
-|------|------|
-| CSM release maintainer | The CI variables and the image refresh schedule. |
-| PidginHost cloud image administrator | Capture and publication of the private reusable image. |
-
-The release maintainer must verify a clone before setting `INTEGRATION_CPANEL_IMAGE` to its immutable ID or versioned slug. Do not set it to a base AlmaLinux image: the package test requires a working cPanel installation and fails if it is absent.
-
-## Image preparation
-
-1. Allocate a dedicated AlmaLinux 9 x86_64 build VM with the CI SSH key. The default test plan is `cloudv-2` (8 GB RAM, 80 GB disk); override it with `INTEGRATION_CPANEL_PACKAGE` if needed. Follow the supported OS, hostname, storage and licensing requirements in the [cPanel installation guide](https://docs.cpanel.net/installation-guide/system-requirements-almalinux/).
-2. Install full cPanel/WHM using the [official installer](https://docs.cpanel.net/installation-guide/install/). Complete initial setup with EA4 Apache, Exim, Dovecot, rsyslog and a valid license arrangement for disposable clone IPs. DNSOnly is insufficient. Do not install CSM or create tenant accounts on the image.
-3. Verify `systemctl is-active exim dovecot`, `exim -bV`, `doveconf -n`, and the WHM AppConfig tools. `/var/log/maillog` must exist. Make sure cloud-init preserves a valid cPanel hostname and injects the dedicated CI SSH key into the existing `phuser` account with passwordless sudo.
-4. Have the cloud image administrator capture the VM using the provider's image preparation process. Remove build credentials and tenant data. Regenerate host keys and machine identity on clones. Record the OS, cPanel version, image build date and responsible maintainer in the image metadata. Never publish an image containing a customer backup.
-5. Publish the private image under an immutable ID or versioned slug and verify that the CI account sees it in `phctl compute image list`. The current CLI can create VM snapshots but cannot promote them to reusable OS images; that step requires cloud image administration access.
-6. Set the protected GitLab project variable `INTEGRATION_CPANEL_IMAGE`. Run the manual integration job once these checks are on main before relying on the image for a tag release.
-
-### Keeping the image current
-
-Refresh the image for cPanel/OS security updates and review it at least monthly. License activation, SSH injection, empty CSM state and mail service readiness must work on a new clone, not only on the image-build VM.
+Refresh the snapshot at least monthly for cPanel and OS updates. An old snapshot still works, because the job refreshes the licence and cPanel updates itself, but each run then starts from older software.
 
 ## What the release job checks
 
 ### Upgrade from the pinned baseline
 
-The cPanel VM starts without CSM. The job then:
+The restored test server starts without CSM. The job then:
 
 1. Downloads the RPM of the earlier release pinned in `build/integration-upgrade.json` and verifies its SHA-256.
 2. Installs that version, writes operator configuration and a state sentinel, and starts its daemon.
@@ -83,7 +90,7 @@ The ordinary real-system integration suite then runs on that same host and on th
 
 No test sends customer mail. Alert delivery and automatic response are disabled in the integration drop-in.
 
-The cPanel package test only runs with an explicit disposable-server marker. It refuses an image with CSM or its state already present.
+The cPanel package test only runs with an explicit test-server marker. It refuses a snapshot with CSM or its state already present.
 
 ## Evidence and cleanup
 
@@ -92,10 +99,15 @@ Integration retains these for one year:
 - cPanel package output,
 - service and journal diagnostics,
 - baseline and candidate status snapshots,
+- integration test output per host,
 - `cpanel-release.json`.
 
-The JSON identifies the candidate commit, binary and package hashes, image, plan and upgrade baseline. Its `package_checks` field covers the package phase only. Before publication is allowed, the integration job must also pass the later real-system tests and verified server cleanup.
+The test server faces the internet, so its journal and logs record third-party addresses. Remote output is written outside the retained paths first, and only copies with every public IP address replaced reach the artifacts and the job log. The preflight log uses the same filter. Reverse DNS names are checked against the address they represent. Documentation, private and loopback addresses stay readable.
 
-Server IDs are recorded immediately after creation. Verified cleanup runs before successful completion, with an `after_script` retry for errors or cancellation. A failed package check retains diagnostics and still reaches that cleanup.
+Package uploads and diagnostics use a private directory on the test server. Coverage downloads are scrubbed before retention. A failed diagnostic command or coverage transfer fails the job. The scrubber allows 4 MiB per line. If a line exceeds its buffer, the job fails before publishing that report.
 
-Image preparation and a successful live cPanel job are required operational steps. Compiling the integration binary locally does not replace them.
+The JSON identifies the candidate commit, binary and package hashes, test server, snapshot and upgrade baseline. Its `package_checks` field covers the package phase only. Before publication is allowed, the integration job must also pass the later real-system tests and verified server cleanup.
+
+Cleanup reads the AlmaLinux and Ubuntu creation receipts and rejects the licensed server ID. For each receipt, the cloud inventory must confirm the ID, the name assigned by this job and that destroy protection is off. Verified cleanup deletes them before successful completion, with an `after_script` retry for errors or cancellation. A failed package check retains diagnostics and still reaches that cleanup. The cPanel test server is never deleted.
+
+Preparing the snapshot and a successful live cPanel job are required operational steps. Compiling the integration binary locally does not replace them.

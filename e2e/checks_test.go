@@ -206,8 +206,17 @@ func TestRealCheckNulledPlugins(t *testing.T) {
 // --- exfiltration ---------------------------------------------------------
 
 func TestRealCheckDatabaseDumps(t *testing.T) {
-	fakeDump := "/tmp/csm-integ-mysqldump"
-	_ = os.Remove(fakeDump)
+	// The child runs as nobody and needs search access to its executable.
+	// A root-owned directory prevents other users from replacing the link.
+	dir, err := os.MkdirTemp("", "csm-integ-dump-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0711); err != nil {
+		t.Fatal(err)
+	}
+	fakeDump := filepath.Join(dir, "csm-integ-mysqldump")
 	if err := os.Symlink("/bin/sleep", fakeDump); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +228,6 @@ func TestRealCheckDatabaseDumps(t *testing.T) {
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		_ = os.Remove(fakeDump)
 	})
 
 	cfg, store := newCheckCtx(t)
@@ -322,17 +330,19 @@ func TestRealCheckOpenBasedir(t *testing.T) {
 }
 
 func TestRealCheckSymlinkAttacks(t *testing.T) {
-	linkDir := "/home/csm-integ-symlink-test/public_html"
-	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+	home, err := os.MkdirTemp("/home", "csm-integ-symlink-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	linkDir := filepath.Join(home, "public_html")
+	if err := os.Mkdir(linkDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(linkDir, "evil-link")
 	if err := os.Symlink("/etc/passwd", link); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = os.RemoveAll("/home/csm-integ-symlink-test")
-	})
 
 	cfg, store := newCheckCtx(t)
 	ctx, cancel := realCheckTimeout()
