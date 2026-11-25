@@ -570,6 +570,15 @@
                 if (o === value) opt.selected = true;
                 inp.appendChild(opt);
             });
+            // Otherwise the browser selects the first option and any save
+            // of the section would rewrite the stored value.
+            if (typeof value === "string" && (field.options || []).indexOf(value) < 0) {
+                const opt = document.createElement("option");
+                opt.value = value;
+                opt.textContent = value || "(not set)";
+                opt.selected = true;
+                inp.insertBefore(opt, inp.firstChild);
+            }
         } else if (field.type === "bool" && field.nullable) {
             inp = document.createElement("select");
             inp.className = "form-select";
@@ -929,6 +938,19 @@
         return out;
     }
 
+    async function failText(resp, action) {
+        const data = await resp.json().catch(function () { return {}; });
+        return data.error || (action + " failed: " + resp.status);
+    }
+
+    // The server accepts a change with warnings, such as a firewall that no
+    // longer opens the Web UI port.
+    function showWarnings(warnings) {
+        (warnings || []).forEach(function (w) {
+            CSM.toast((w.field ? w.field + ": " : "") + w.message, "warning");
+        });
+    }
+
     async function save() {
         if (saving) return;
         const changes = computeChanges();
@@ -969,8 +991,7 @@
                 return;
             }
             if (!resp.ok) {
-                const data = await resp.json().catch(function () { return {}; });
-                CSM.toast(data.error || ("Save failed: " + resp.status), "error");
+                CSM.toast(await failText(resp, "Save"), "error");
                 return;
             }
             const data = await resp.json();
@@ -978,6 +999,7 @@
             dirty = false;
             dirtySections.delete(currentSection);
             refreshDirtyMarkers();
+            showWarnings(data.warnings);
             if (data.pending_restart) {
                 const pendingSections = pendingSectionNames(data.pending_sections).length ? data.pending_sections : currentSectionSummary();
                 showRestartBanner(pendingSections);
@@ -1011,16 +1033,23 @@
         banner.classList.add("d-none");
     }
 
-    async function restartDaemon() {
+    function showRestarting() {
         const banner = byId("settings-banner");
         clearNode(banner);
+        banner.classList.remove("d-none");
         const sp = document.createElement("div");
         sp.className = "d-flex align-items-center";
         const spin = document.createElement("div");
         spin.className = "spinner-border spinner-border-sm me-2";
+        spin.setAttribute("role", "status");
         sp.appendChild(spin);
         sp.appendChild(document.createTextNode("Restarting…"));
         banner.appendChild(sp);
+        return banner;
+    }
+
+    async function restartDaemon() {
+        const banner = showRestarting();
         let previousStartToken = "";
         try {
             previousStartToken = await currentStartToken();
@@ -1103,6 +1132,7 @@
     let activeRollbackStatus = null;
     let tentativeApplyRunning = false;
     let revertRollbackRunning = false;
+    let confirmRollbackRunning = false;
 
     async function tentativeApplyFirewall() {
         if (tentativeApplyRunning || saving) return;
@@ -1128,12 +1158,18 @@
             const confirmMsg = "Apply firewall changes with a " + minutes + "-minute rollback timer?\n\n"
                 + "The daemon will restart with the new config. If you do not click Confirm before "
                 + "the timer expires, the previous config is restored automatically and the daemon "
-                + "restarts again.";
+                + "restarts again.\n\n"
+                + "The restart signs out every browser. Sign in again and open Settings > Firewall "
+                + "to confirm the change.";
             try {
                 await CSM.confirm(confirmMsg);
             } catch (e) {
                 return;
             }
+            let previousStartToken = "";
+            try {
+                previousStartToken = await currentStartToken();
+            } catch (e) { /* pollRestart takes the first marker it sees */ }
             let resp;
             try {
                 resp = await CSM.request("/api/v1/settings/firewall/tentative-apply", {
@@ -1159,13 +1195,17 @@
                 return;
             }
             if (resp.status === 409) { CSM.toast("A rollback is already pending. Confirm or revert it first.", "warning"); return; }
-            if (!resp.ok) { CSM.toast("Tentative apply failed: " + resp.status, "error"); return; }
+            if (!resp.ok) { CSM.toast(await failText(resp, "Tentative apply"), "error"); return; }
             const data = await resp.json();
             currentETag = data.new_etag;
             dirty = false;
             dirtySections.delete(currentSection);
             refreshDirtyMarkers();
-            await pollHealth();
+            showWarnings(data.warnings);
+            showRestarting();
+            // The old daemon answers until its deferred restart; a Confirm
+            // sent to it is lost.
+            await pollRestart(previousStartToken, false);
             renderRollbackBanner(data.rollback);
         } finally {
             tentativeApplyRunning = false;
@@ -1255,23 +1295,32 @@
     }
 
     async function confirmRollback() {
-        const resp = await CSM.request("/api/v1/settings/firewall/confirm", {
-            method: "POST",
-            headers: {"X-CSRF-Token": CSM.csrfToken},
-            allowNonOK: true,
-            silent: true
-        });
-        if (resp.ok) {
-            if (rollbackTimer) { clearInterval(rollbackTimer); rollbackTimer = null; }
-            activeRollbackStatus = null;
-            renderRollbackFooter(null);
-            const banner = byId("settings-banner");
-            clearNode(banner);
-            banner.classList.add("d-none");
-            CSM.toast("Firewall changes confirmed.", "success");
-            loadSection(currentSection);
-        } else {
-            CSM.toast("Confirm failed: " + resp.status, "error");
+        if (confirmRollbackRunning) return;
+        confirmRollbackRunning = true;
+        try {
+            const resp = await CSM.request("/api/v1/settings/firewall/confirm", {
+                method: "POST",
+                headers: {"X-CSRF-Token": CSM.csrfToken},
+                allowNonOK: true,
+                silent: true
+            });
+            if (resp.ok) {
+                if (rollbackTimer) { clearInterval(rollbackTimer); rollbackTimer = null; }
+                activeRollbackStatus = null;
+                renderRollbackFooter(null);
+                const banner = byId("settings-banner");
+                clearNode(banner);
+                banner.classList.add("d-none");
+                CSM.toast("Firewall changes confirmed.", "success");
+                loadSection(currentSection);
+            } else {
+                CSM.toast(await failText(resp, "Confirm"), "error");
+            }
+        } catch (e) {
+            // An ended session already sends the page to sign in.
+            if (!e.csmSessionExpired) CSM.toast("Confirm failed: " + CSM.errorText(e), "error");
+        } finally {
+            confirmRollbackRunning = false;
         }
     }
 
@@ -1284,12 +1333,18 @@
             } catch (e) {
                 return;
             }
-            const resp = await CSM.request("/api/v1/settings/firewall/revert", {
-                method: "POST",
-                headers: {"X-CSRF-Token": CSM.csrfToken},
-                allowNonOK: true,
-                silent: true
-            });
+            let resp;
+            try {
+                resp = await CSM.request("/api/v1/settings/firewall/revert", {
+                    method: "POST",
+                    headers: {"X-CSRF-Token": CSM.csrfToken},
+                    allowNonOK: true,
+                    silent: true
+                });
+            } catch (e) {
+                if (!e.csmSessionExpired) CSM.toast("Revert failed: " + CSM.errorText(e), "error");
+                return;
+            }
             if (resp.ok) {
                 if (rollbackTimer) { clearInterval(rollbackTimer); rollbackTimer = null; }
                 activeRollbackStatus = null;
@@ -1297,7 +1352,7 @@
                 await pollHealth();
                 window.location.reload();
             } else {
-                CSM.toast("Revert failed: " + resp.status, "error");
+                CSM.toast(await failText(resp, "Revert"), "error");
             }
         } finally {
             revertRollbackRunning = false;

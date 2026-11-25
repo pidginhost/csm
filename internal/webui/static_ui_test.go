@@ -1869,7 +1869,8 @@ func TestSettingsPageRendersFieldsetsAndSearch(t *testing.T) {
 		"Restart not confirmed.",
 		"settings-rollback-footer",
 		"settings-secret-set",
-		`data.error || ("Save failed: " + resp.status)`,
+		`data.error || (action + " failed: " + resp.status)`,
+		`await failText(resp, "Save")`,
 	} {
 		if !strings.Contains(jsText, want) {
 			t.Errorf("settings.js missing phase-6 hook %q", want)
@@ -3531,6 +3532,9 @@ func TestSettingsAsyncDialogsDoNotReenter(t *testing.T) {
 		`if (revertRollbackRunning) return;`,
 		`revertRollbackRunning = true;`,
 		`revertRollbackRunning = false;`,
+		`if (confirmRollbackRunning) return;`,
+		`confirmRollbackRunning = true;`,
+		`confirmRollbackRunning = false;`,
 	} {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("settings.js missing async dialog reentry guard fragment %q", fragment)

@@ -1,0 +1,164 @@
+// Run with: node --test ui/settings_test.js
+// Settings shows what the server says about a save, keeps fields the
+// operator did not touch out of the change set, and keeps the firewall
+// rollback confirmable across the restart it triggers.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { loadPage, templateBody, SHARED, settle } = require('./pagekit.js');
+
+const FUTURE = new Date(Date.now() + 5 * 60000).toISOString();
+
+const SECTIONS = { sections: [
+    { id: 'alerts', title: 'Alerts', group: 'Core' },
+    { id: 'firewall', title: 'Firewall', group: 'Core' }
+], groups: ['Core'] };
+
+const ALERTS = {
+    etag: 'e1',
+    section: { id: 'alerts', title: 'Alerts', fields: [
+        { yaml_path: 'alerts.enabled', label: 'Enabled', type: 'bool' },
+        { yaml_path: 'webhook.type', label: 'Webhook type', type: 'enum', options: ['slack', 'discord', 'generic', 'phpanel'] }
+    ] },
+    values: { alerts: { enabled: false }, webhook: { type: '' } }
+};
+
+const FIREWALL = {
+    etag: 'f1',
+    section: { id: 'firewall', title: 'Firewall', fields: [
+        { yaml_path: 'firewall.enabled', label: 'Enabled', type: 'bool' }
+    ] },
+    values: { firewall: { enabled: false } }
+};
+
+async function settingsPage(section, rollback) {
+    const page = loadPage(templateBody('settings'), SHARED.concat(['settings.js']),
+        { url: 'https://csm.example.test/settings?section=' + section });
+    page.toasts = [];
+    page.window.CSM.toast = (message, type) => page.toasts.push([message, type]);
+    page.window.CSM.confirm = () => Promise.resolve();
+    page.window.CSM.prompt = () => Promise.resolve('5');
+    page.document.dispatchEvent(new page.window.Event('DOMContentLoaded'));
+    page.respond('/api/v1/settings', 200, SECTIONS);
+    await settle();
+    page.respond('/api/v1/settings/' + section, 200, section === 'firewall' ? FIREWALL : ALERTS);
+    page.respond('/api/v1/settings/firewall/rollback', 200, rollback || { pending: false });
+    await settle();
+    return page;
+}
+
+function toggle(page, id) {
+    const el = page.document.getElementById(id);
+    el.checked = !el.checked;
+    el.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+}
+
+function post(page, url) {
+    return page.requests.filter(r => r.method === 'POST' && r.url.includes(url)).at(-1);
+}
+
+test('an enum value outside the options is kept and never sent unless changed', async () => {
+    const page = await settingsPage('alerts');
+    const select = page.document.getElementById('f_webhook_type');
+    assert.equal(select.value, '');
+    toggle(page, 'f_alerts_enabled');
+    page.document.getElementById('settings-save').click();
+    await settle();
+    assert.deepEqual(post(page, '/api/v1/settings/alerts').body, { changes: { 'alerts.enabled': true } });
+});
+
+test('save shows the server warnings', async () => {
+    const page = await settingsPage('alerts');
+    toggle(page, 'f_alerts_enabled');
+    page.document.getElementById('settings-save').click();
+    await settle();
+    page.respond('/api/v1/settings/alerts', 200, { new_etag: 'e2', warnings: [{ field: 'alerts', message: 'no alert method enabled' }] });
+    await settle();
+    assert.ok(page.toasts.some(t => t[1] === 'warning' && t[0] === 'alerts: no alert method enabled'), JSON.stringify(page.toasts));
+});
+
+test('tentative apply shows the server error and warnings, then waits for the new daemon', async () => {
+    const page = await settingsPage('firewall');
+    toggle(page, 'f_firewall_enabled');
+    page.document.getElementById('settings-tentative-apply').click();
+    await settle();
+    page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+    await settle();
+    page.respond('/api/v1/settings/firewall/tentative-apply', 500, { error: 'stage rollback: disk full' });
+    await settle();
+    assert.deepEqual(page.toasts.at(-1), ['stage rollback: disk full', 'error']);
+
+    page.document.getElementById('settings-tentative-apply').click();
+    await settle();
+    page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+    await settle();
+    page.respond('/api/v1/settings/firewall/tentative-apply', 200, {
+        new_etag: 'f2', pending_restart: true,
+        rollback: { pending: true, expires_at: FUTURE },
+        warnings: [{ field: 'tcp_in', message: 'port 9443 is not open' }]
+    });
+    await settle();
+    assert.ok(page.toasts.some(t => t[1] === 'warning' && /9443/.test(t[0])), JSON.stringify(page.toasts));
+    // The old daemon still answers before it restarts; no banner yet.
+    page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+    await settle();
+    assert.equal(page.document.getElementById('rollback-remaining'), null, 'banner shown by the old daemon');
+    assert.match(page.document.getElementById('settings-banner').textContent, /Restarting/);
+});
+
+test('the tentative apply question says the restart signs everyone out', async () => {
+    const page = await settingsPage('firewall');
+    let asked = '';
+    page.window.CSM.confirm = (message) => { asked = message; return Promise.reject(); };
+    toggle(page, 'f_firewall_enabled');
+    page.document.getElementById('settings-tentative-apply').click();
+    await settle();
+    assert.match(asked, /sign in again/i);
+    assert.match(asked, /Settings/);
+});
+
+function confirmButton(page) {
+    return Array.from(page.document.querySelectorAll('#settings-banner button')).find(b => /Confirm/.test(b.textContent));
+}
+
+test('a confirm after the session ended goes to sign in without an unhandled rejection', async () => {
+    const page = await settingsPage('firewall', { pending: true, expires_at: FUTURE });
+    const rejections = [];
+    const onRejection = (e) => rejections.push(e);
+    process.on('unhandledRejection', onRejection);
+    try {
+        confirmButton(page).click();
+        await settle();
+        page.respond('/api/v1/settings/firewall/confirm', 401, { error: 'unauthorized' });
+        await settle(6);
+    } finally {
+        process.off('unhandledRejection', onRejection);
+    }
+    assert.deepEqual(page.window.location.assigned, ['/login']);
+    assert.deepEqual(rejections, []);
+});
+
+test('confirm shows the server reason and network failures', async () => {
+    const page = await settingsPage('firewall', { pending: true, expires_at: FUTURE });
+    confirmButton(page).click();
+    confirmButton(page).click();
+    await settle();
+    assert.equal(page.pending('/api/v1/settings/firewall/confirm').length, 1, 'confirm sent twice');
+    page.respond('/api/v1/settings/firewall/confirm', 409, { error: 'no pending rollback' });
+    await settle();
+    assert.deepEqual(page.toasts.at(-1), ['no pending rollback', 'error']);
+    confirmButton(page).click();
+    await settle();
+    page.fail('/api/v1/settings/firewall/confirm');
+    await settle();
+    assert.equal(page.toasts.at(-1)[1], 'error');
+    assert.match(page.toasts.at(-1)[0], /Confirm failed: Failed to fetch/);
+});
+
+test('revert shows the server reason', async () => {
+    const page = await settingsPage('firewall', { pending: true, expires_at: FUTURE });
+    Array.from(page.document.querySelectorAll('#settings-banner button')).find(b => /Revert/.test(b.textContent)).click();
+    await settle();
+    page.respond('/api/v1/settings/firewall/revert', 409, { error: 'no pending rollback' });
+    await settle();
+    assert.deepEqual(page.toasts.at(-1), ['no pending rollback', 'error']);
+});
