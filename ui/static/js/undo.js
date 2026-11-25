@@ -39,6 +39,8 @@ CSM.undo = (function() {
 
         var timer = document.createElement('span');
         timer.className = 'csm-undo-banner__timer text-muted ms-2';
+        // The banner is a live region; a per-second countdown would be read out.
+        timer.setAttribute('aria-hidden', 'true');
         banner.appendChild(timer);
 
         var undoBtn = document.createElement('button');
@@ -85,7 +87,7 @@ CSM.undo = (function() {
         var timerEl = banner.querySelector('.csm-undo-banner__timer');
         var undoBtn = banner.querySelector('.csm-undo-banner__undo');
         var dismissBtn = banner.querySelector('.csm-undo-banner__dismiss');
-        labelEl.textContent = label + '. Undo within 30 seconds?';
+        labelEl.textContent = label + '. Undo?';
 
         var ttl = (typeof opts.expiresInMs === 'number' && opts.expiresInMs > 0) ? opts.expiresInMs : TTL_MS;
         var state = {
@@ -99,6 +101,8 @@ CSM.undo = (function() {
         state.intervalId = setInterval(function() { tick(state); }, 1000);
 
         var newUndo = undoBtn.cloneNode(true);
+        newUndo.disabled = false;
+        newUndo.textContent = 'Undo';
         undoBtn.parentNode.replaceChild(newUndo, undoBtn);
         newUndo.addEventListener('click', function(ev) {
             ev.preventDefault();
@@ -130,17 +134,8 @@ CSM.undo = (function() {
                 'X-CSRF-Token': CSM.csrfToken
             },
             body: JSON.stringify({ id: token || '' }),
-            allowNonOK: true
+            silent: true
         }).then(function(r) {
-            if (!r) {
-                throw new Error('undo failed');
-            }
-            if (r.status === 410) {
-                throw new Error('expired');
-            }
-            if (!r.ok) {
-                throw new Error('undo failed');
-            }
             return r.json();
         }).then(function(resp) {
             hide();
@@ -153,7 +148,8 @@ CSM.undo = (function() {
         }).catch(function(err) {
             hide();
             if (CSM && CSM.toast) {
-                var msg = err && err.message === 'expired' ? 'Undo window expired' : 'Undo failed';
+                // The server consumed the entry; its reason says what to redo by hand.
+                var msg = err && err.status === 410 ? 'Undo window expired' : 'Undo failed: ' + CSM.errorText(err);
                 CSM.toast.error(msg);
             }
         });
