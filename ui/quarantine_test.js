@@ -170,3 +170,43 @@ test('Cleanup History lists DB object backups and sends file backups to Quaranti
     assert.ok(page.pending('/api/v1/db-object-backups').length > 0);
     assert.ok(page.document.querySelector('a[href="/quarantine"]'), 'no way to the file backups');
 });
+
+test('Quarantine filters by the account the server names, on any account root', async () => {
+    const page = await quarantinePage([
+        file('a', { original_path: '/var/www/vhosts/bob/httpdocs/a.php', account: 'bob' }),
+        file('b')
+    ]);
+    const filter = page.document.getElementById('quarantine-account-filter');
+    assert.deepEqual(Array.from(filter.options).map(o => o.value), ['', 'alice', 'bob']);
+    assert.equal(row(page, 'a').getAttribute('data-account'), 'bob');
+});
+
+test('Quarantine restore asks as a dangerous action', async () => {
+    const page = await quarantinePage([file('a'), file('b')]);
+    const asked = [];
+    page.window.CSM.confirm = (message, opts) => { asked.push(opts || {}); return Promise.reject(); };
+    row(page, 'a').querySelector('.restore-btn').click();
+    tick(page, page.document.getElementById('q-select-all'));
+    page.document.getElementById('bulk-restore-btn').click();
+    await settle();
+    assert.deepEqual(asked.map(o => ({ ...o })), [{ danger: true, okLabel: 'Restore' }, { danger: true, okLabel: 'Restore' }]);
+});
+
+test('Quarantine row actions carry the same icons as Cleanup History', async () => {
+    const page = await quarantinePage([file('a')]);
+    assert.ok(row(page, 'a').querySelector('.view-btn i.ti-eye'));
+    assert.ok(row(page, 'a').querySelector('.restore-btn i.ti-restore'));
+});
+
+test('Cleanup History preview failure shows one error', async () => {
+    const page = loadPage(templateBody('cleanup-history'), SHARED.concat(['cleanup-history.js']));
+    const toasts = [];
+    page.window.CSM.toast = (message, type) => toasts.push([message, type]);
+    page.respond('/api/v1/db-object-backups', 200, items([{ key: 'k1', account: 'alice', schema: 'db', kind: 'trigger', name: 't', dropped_at: '2026-09-22T10:00:00Z' }]));
+    await settle();
+    page.document.querySelector('.cleanup-db-view').click();
+    await settle();
+    page.respond('/api/v1/db-object-backup-preview', 404, { error: 'backup not found' });
+    await settle();
+    assert.deepEqual(toasts, [['Preview failed: backup not found', 'error']]);
+});

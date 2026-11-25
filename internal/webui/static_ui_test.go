@@ -3246,7 +3246,8 @@ func TestQuarantinePageHasFilterPack(t *testing.T) {
 	}
 	jsText := string(js)
 	for _, fragment := range []string{
-		`function _quarAccountFromPath(path) {`,
+		`function _quarAccount(f) {`,
+		`if (f.account) return f.account;`,
 		`function _quarDetectorFromReason(reason) {`,
 		`var accounts = Object.create(null), detectors = Object.create(null);`,
 		`_resetQuarTable();`,
