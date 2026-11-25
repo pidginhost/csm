@@ -41,3 +41,32 @@ func TestFindingDetailUsesStoredFindingKey(t *testing.T) {
 		t.Fatalf("finding with details has no first_seen in its detail view: %s", w.Body.String())
 	}
 }
+
+// Two findings can share check and message and differ only in details. The
+// message alone is ambiguous, so the page sends the row's key and the
+// endpoint resolves that finding.
+func TestFindingDetailResolvesAmbiguousMessageByKey(t *testing.T) {
+	s := newTestServer(t, "tok")
+	a := alert.Finding{Severity: alert.High, Check: "webshell", Message: "Suspicious file", Details: "context A", Timestamp: time.Now()}
+	b := alert.Finding{Severity: alert.High, Check: "webshell", Message: "Suspicious file", Details: "context B", Timestamp: time.Now()}
+	s.store.SetLatestFindings([]alert.Finding{a, b})
+	s.store.Update([]alert.Finding{a, b})
+
+	for _, tc := range []struct {
+		key       string
+		wantFirst bool
+	}{{"", false}, {b.Key(), true}} {
+		q := url.Values{"check": {b.Check}, "message": {b.Message}, "key": {tc.key}}
+		w := httptest.NewRecorder()
+		s.apiFindingDetail(w, httptest.NewRequest("GET", "/?"+q.Encode(), nil))
+		var resp struct {
+			FirstSeen string `json:"first_seen"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v: %s", err, w.Body.String())
+		}
+		if (resp.FirstSeen != "") != tc.wantFirst {
+			t.Errorf("key %q: first_seen = %q, want present = %v", tc.key, resp.FirstSeen, tc.wantFirst)
+		}
+	}
+}
