@@ -578,12 +578,22 @@ func (s *Server) apiFirewallCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Check blocked subnets
-	parsedIP := net.ParseIP(ip)
+	// A covering subnet fills only an empty slot, so the address's own
+	// block reason stays visible.
 	for _, sn := range state.BlockedNet {
 		_, network, err := net.ParseCIDR(sn.CIDR)
-		if err == nil && network.Contains(parsedIP) {
-			result["permanent"] = fmt.Sprintf("Subnet block: %s - %s", sn.CIDR, sn.Reason)
+		if err != nil || !network.Contains(queried) {
+			continue
+		}
+		text := fmt.Sprintf("Subnet block: %s - %s", sn.CIDR, sn.Reason)
+		if sn.ExpiresAt.IsZero() {
+			if result["permanent"] == nil {
+				result["permanent"] = text
+			}
+		} else if result["temporary"] == nil {
+			result["temporary"] = fmt.Sprintf("%s (expires in %s)", text,
+				time.Until(sn.ExpiresAt).Truncate(time.Minute))
+			result["expires_at"] = sn.ExpiresAt.UTC()
 		}
 	}
 
