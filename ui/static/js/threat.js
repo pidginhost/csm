@@ -299,11 +299,11 @@ function loadTopAttackers() {
                         '<span class="text-muted">\u2014</span>';
         // A /64 holds spam evidence only: no lookup, block or whitelist applies to it.
         var isNetwork=r.ip.indexOf('/')!==-1;
-        html+='<tr class="'+(isNetwork?'':'ip-row ')+'feed-item" data-ip="'+CSM.esc(r.ip)+'" data-country="'+CSM.attr((r.country||'').toUpperCase())+'" data-verdict="'+CSM.attr((r.verdict||'').toLowerCase())+'" data-last-seen="'+CSM.attr(r.last_seen||'')+'">';
+        html+='<tr class="'+(isNetwork?'':'ip-row ')+'feed-item" data-ip="'+CSM.esc(r.ip)+'" data-country="'+CSM.attr((r.country||'').toUpperCase())+'" data-verdict="'+CSM.attr((r.verdict||'').toLowerCase())+'" data-last-seen="'+CSM.attr(r.last_seen||'')+'" data-index="'+i+'">';
         html+='<td>'+(isNetwork?'':'<input type="checkbox" class="form-check-input bulk-ip-cb" data-ip="'+CSM.esc(r.ip)+'" aria-label="Select '+CSM.attr(r.ip)+'">')+'</td>';
         html+='<td><code class="font-monospace csm-copy" title="Click to copy">'+CSM.esc(r.ip)+'</code>'+(isNetwork?' <span class="badge bg-secondary-lt" title="Spam evidence for an IPv6 /64 network">Network</span>':'')+'</td>';
         html+='<td class="text-nowrap">'+(r.country?countryFlag(r.country)+' '+CSM.esc(r.country):'')+(r.as_org?' <span class="text-muted small">'+CSM.esc(r.as_org)+'</span>':'')+'</td>';
-        html+='<td>'+verdictBadge(r.verdict,r.unified_score)+'</td>';
+        html+='<td data-sort="'+(Number(r.unified_score)||0)+'">'+verdictBadge(r.verdict,r.unified_score)+'</td>';
         html+='<td>'+r.event_count+'</td>';
         html+='<td>'+typeBadges(r.attack_counts)+'</td>';
         html+='<td>'+(r.accounts?Object.keys(r.accounts).length:0)+'</td>';
@@ -653,6 +653,15 @@ document.getElementById('bulk-whitelist-btn').addEventListener('click', function
 });
 
 // --- Export handlers ---
+// The export is what the table shows: its search and filters on every
+// page, in its sort order.
+function attackerExportRows() {
+    if (!_attackersTable) return _threatAttackerData;
+    return _attackersTable.filteredRows.map(function(item) {
+        return _threatAttackerData[item.row.getAttribute('data-index')];
+    });
+}
+
 (function() {
     var cols = [
         {key:'ip', label:'IP'},
@@ -667,7 +676,7 @@ document.getElementById('bulk-whitelist-btn').addEventListener('click', function
     document.querySelectorAll('[data-export]').forEach(function(el) {
         el.addEventListener('click', function(e) {
             e.preventDefault();
-            CSM.exportTable(_threatAttackerData, cols, this.getAttribute('data-export'), 'csm-threat-attackers');
+            CSM.exportTable(attackerExportRows(), cols, this.getAttribute('data-export'), 'csm-threat-attackers');
         });
     });
 })();
