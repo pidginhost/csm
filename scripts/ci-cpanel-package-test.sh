@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run only on the disposable cPanel VM provisioned by the integration job.
+# Run only on the cPanel test server the integration job restored from its
+# clean snapshot.
 set -euo pipefail
-[ "${CSM_CPANEL_TEST_SERVER:-}" = 1 ] || { echo "ERROR: disposable cPanel test marker required" >&2; exit 1; }
+[ "${CSM_CPANEL_TEST_SERVER:-}" = 1 ] || { echo "ERROR: cPanel test server marker required" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "ERROR: test requires root" >&2; exit 1; }
 [ "$#" = 3 ] || { echo "ERROR: expected candidate RPM, baseline RPM, candidate binary SHA-256" >&2; exit 1; }
 candidate=$1
@@ -9,19 +10,21 @@ baseline=$2
 expected=$3
 [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || { echo "ERROR: invalid candidate binary hash" >&2; exit 1; }
 test -x /usr/local/cpanel/cpanel
-test ! -e /opt/csm/csm
-test ! -e /etc/csm/csm.yaml
-test ! -e /var/lib/csm
+for tree in /opt/csm /etc/csm /var/lib/csm; do
+    [[ ! -e "$tree" && ! -L "$tree" ]] || { echo "ERROR: snapshot contains $tree" >&2; exit 1; }
+done
 /usr/local/cpanel/cpanel -V
 uname -a
 if rpm -q csm >/dev/null 2>&1; then
-    echo "ERROR: image already contains CSM" >&2
+    echo "ERROR: test server snapshot already contains CSM" >&2
     exit 1
 fi
 
 collect() {
-    journalctl -u csm.service --no-pager > /tmp/cpanel-csm-journal.log || true
-    systemctl show csm.service -p Type -p ProtectSystem -p ReadWritePaths -p Result -p MainPID > /tmp/cpanel-csm-service.txt || true
+    local status=$?
+    journalctl -u csm.service --no-pager > cpanel-csm-journal.log || status=1
+    systemctl show csm.service -p Type -p ProtectSystem -p ReadWritePaths -p Result -p MainPID > cpanel-csm-service.txt || status=1
+    exit "$status"
 }
 trap collect EXIT
 
@@ -45,7 +48,7 @@ CONFIG
 printf '\n# CSM integration operator setting\n' >> /etc/csm/csm.yaml
 /opt/csm/csm rehash
 systemctl start csm.service
-/opt/csm/csm status --json > /tmp/cpanel-baseline-status.json
+/opt/csm/csm status --json > cpanel-baseline-status.json
 systemctl stop csm.service
 printf 'preserve across package upgrade\n' > /var/lib/csm/state/integration-sentinel
 config_before=$(sha256sum /etc/csm/csm.yaml)
@@ -67,6 +70,6 @@ systemctl is-active --quiet csm.service
 /opt/csm/csm rehash
 systemctl restart csm.service
 /opt/csm/csm validate
-/tmp/csm-cpanel.test -test.v -test.timeout=10m
-/opt/csm/csm status --json > /tmp/cpanel-candidate-status.json
+./csm-cpanel.test -test.v -test.timeout=10m
+/opt/csm/csm status --json > cpanel-candidate-status.json
 printf 'CPANEL_CANDIDATE_PACKAGE_PASS\n'
