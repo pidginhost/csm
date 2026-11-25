@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net/netip"
 	"testing"
 )
 
@@ -19,6 +20,34 @@ func FuzzScrub(f *testing.F) {
 		once := scrub(in)
 		if twice := scrub(once); !bytes.Equal(once, twice) {
 			t.Fatalf("scrub is not stable: %q -> %q -> %q", in, once, twice)
+		}
+	})
+}
+
+// Exercise the classification and text parser together, including compressed,
+// expanded and mapped forms. Only documentation addresses are stored as seeds.
+func FuzzScrubAddress(f *testing.F) {
+	for _, seed := range []string{"192.0.2.10", "2001:db8::1"} {
+		f.Add(netip.MustParseAddr(seed).AsSlice())
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		a, ok := netip.AddrFromSlice(raw)
+		if !ok {
+			return
+		}
+		ip := a.Unmap()
+		exempt := !ip.IsGlobalUnicast() || ip.IsPrivate()
+		for _, prefix := range keep {
+			exempt = exempt || prefix.Contains(ip)
+		}
+		for _, token := range []string{a.String(), a.StringExpanded()} {
+			want := placeholder
+			if exempt {
+				want = token
+			}
+			if got := string(scrub([]byte(token))); got != want {
+				t.Fatalf("scrubbed address = %q, want %q", got, want)
+			}
 		}
 	})
 }

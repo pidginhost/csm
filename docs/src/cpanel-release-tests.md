@@ -18,13 +18,13 @@ Two protected GitLab variables point at it:
 - `INTEGRATION_CPANEL_SERVER` is the server ID.
 - `INTEGRATION_CPANEL_SNAPSHOT` is the name of the clean snapshot.
 
-The preflight checks that both are set together, that the CI account can see the server, that the server has destroy protection, and that the snapshot exists. Destroy protection matters because the same job deletes the AlmaLinux and Ubuntu servers it creates; the licensed server cannot be recreated on demand.
+The preflight checks that both are set together, that the CI account can see the server, that the server has destroy protection, that it has a public IPv4 address, and that the named disk snapshot is complete. Destroy protection matters because the same job deletes the AlmaLinux and Ubuntu servers it creates; the licensed server cannot be recreated on demand.
 
 At the start of a run the job:
 
 1. Rolls the server back to the snapshot.
 2. Waits until its uptime is shorter than the time since the rollback request and Exim, Dovecot and cPanel are active. The old system keeps answering for a few seconds after a rollback is queued; its uptime predates the request, so it is never mistaken for the restored one.
-3. Refreshes the cPanel licence. A snapshot holds the licence file of the day it was taken, and that file expires within days.
+3. Refreshes the cPanel licence and checks its expiry. A snapshot holds the licence file of the day it was taken, and that file expires within days.
 
 The `cpanel-test-server` resource group keeps two integration jobs from using the server at once. A run leaves the server holding the candidate build until the next run restores it. Manual work on the server is lost at the next run; snapshot it first if it matters.
 
@@ -55,7 +55,7 @@ Do not read such a release as cPanel-tested. That pipeline does not validate:
 3. Keep exactly one cPanel account, created through WHM, with a made-up name and a domain under `.test`. Put no customer data, copied sites or real mail on the server.
 4. Add the CI SSH key to the `phuser` account and give `phuser` passwordless sudo.
 5. Reboot once and confirm that `systemctl --failed` lists nothing CSM or the mail stack depends on.
-6. Take the snapshot and set `INTEGRATION_CPANEL_SNAPSHOT` to its name. Keep the previous snapshot until a run against the new one passes.
+6. Take a disk snapshot with guest memory excluded. Set `INTEGRATION_CPANEL_SNAPSHOT` to its name. Keep the previous snapshot until a run against the new one passes.
 7. Enable destroy protection on the server.
 
 Refresh the snapshot at least monthly for cPanel and OS updates. An old snapshot still works, because the job refreshes the licence and cPanel updates itself, but each run then starts from older software.
@@ -104,8 +104,10 @@ Integration retains these for one year:
 
 The test server faces the internet, so its journal and logs record third-party addresses. Remote output is written outside the retained paths first, and only copies with every public IP address replaced reach the artifacts and the job log. Documentation, private and loopback addresses stay readable.
 
+Package uploads and diagnostics use a private directory on the test server. Coverage downloads are scrubbed before retention. An incomplete diagnostic or coverage transfer fails the job.
+
 The JSON identifies the candidate commit, binary and package hashes, test server, snapshot and upgrade baseline. Its `package_checks` field covers the package phase only. Before publication is allowed, the integration job must also pass the later real-system tests and verified server cleanup.
 
-The AlmaLinux and Ubuntu server IDs are recorded immediately after creation. Verified cleanup deletes them before successful completion, with an `after_script` retry for errors or cancellation. A failed package check retains diagnostics and still reaches that cleanup. The cPanel test server is never deleted.
+Cleanup reads the AlmaLinux and Ubuntu creation receipts for the current job and rejects the licensed server ID. Verified cleanup deletes them before successful completion, with an `after_script` retry for errors or cancellation. A failed package check retains diagnostics and still reaches that cleanup. The cPanel test server is never deleted.
 
 Preparing the snapshot and a successful live cPanel job are required operational steps. Compiling the integration binary locally does not replace them.

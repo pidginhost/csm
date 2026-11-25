@@ -32,7 +32,7 @@ if [ -z "$server" ] || [ -z "$snapshot" ]; then
     echo "ERROR: INTEGRATION_CPANEL_SERVER and INTEGRATION_CPANEL_SNAPSHOT must be set together" >&2
     exit 1
 fi
-if ! [[ "$server" =~ ^[0-9]+$ ]]; then
+if ! [[ "$server" =~ ^[1-9][0-9]*$ ]]; then
     echo "ERROR: INTEGRATION_CPANEL_SERVER must be a server ID" >&2
     exit 1
 fi
@@ -42,7 +42,7 @@ if ! [[ "$snapshot" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
 fi
 # The job deletes the servers it creates. The licensed test server is shared
 # and cannot be recreated on demand, so a cleanup mistake must not reach it.
-if ! details=$(phctl compute server get "$server" -o json); then
+if ! details=$(phctl compute server get "$server" -o json 2>/dev/null); then
     echo "ERROR: cPanel test server ${server} is unavailable to the CI account" >&2
     exit 1
 fi
@@ -50,15 +50,20 @@ if ! jq -e '.destroy_protection == true' >/dev/null <<< "$details"; then
     echo "ERROR: cPanel test server ${server} must have destroy protection enabled" >&2
     exit 1
 fi
-if ! snapshots=$(phctl compute server snapshot list "$server"); then
+if ! snapshots=$(phctl compute server snapshot list "$server" -o json 2>/dev/null); then
     echo "ERROR: snapshot inventory of cPanel test server ${server} is unavailable" >&2
     exit 1
 fi
-if ! awk -v target="$snapshot" '
-    NR == 1 { header = ($1 == "NAME"); next }
-    $1 == target { found = 1 }
-    END { exit !(header && found) }
-' <<< "$snapshots"; then
-    echo "ERROR: snapshot ${snapshot} does not exist on cPanel test server ${server}" >&2
+# Restoring saved memory resumes the old uptime. Only a completed disk
+# snapshot can supply the fresh boot that the readiness check requires.
+if ! jq -e --arg name "$snapshot" 'any(.[]; .name == $name and
+    .includes_memory == false and (.state == "" or .state == "ready"))' >/dev/null <<< "$snapshots"; then
+    echo "ERROR: cPanel test server needs a completed disk snapshot named ${snapshot}" >&2
+    exit 1
+fi
+# An empty string is truthy to jq -e but would skip every cPanel check.
+if ! jq -er '.networks.public.ipv4 | strings | select(test("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"))
+    | select(split(".") | all(.[]; tonumber <= 255))' <<< "$details"; then
+    echo "ERROR: cPanel test server needs a public IPv4 address" >&2
     exit 1
 fi
