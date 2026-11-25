@@ -166,7 +166,7 @@ func TestOversizedEvidenceFailsWithoutPublishing(t *testing.T) {
 func TestScrubKeepsReservedRanges(t *testing.T) {
 	documentationAsPublic(t)
 	for _, in := range []string{"from 0.0.0.7", "from 240.0.0.1", "from 255.255.255.254", "from 4000::1", "from ::ffff:0",
-		"0-0-0-000-0-70020-0-0-0", "::ffff:0.1.0.0.0"} {
+		"0-0-0-000-0-70020-0-0-0", "::ffff:0.192.0.2.10.0", "::ffff:100:0.192.0.2.10.0"} {
 		once := string(scrub([]byte(in)))
 		if strings.Contains(in, " ") && once != in {
 			t.Errorf("reserved address changed: %q -> %q", in, once)
