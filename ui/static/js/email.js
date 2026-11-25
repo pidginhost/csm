@@ -3480,9 +3480,18 @@
                     if (!res || typeof res.removed !== 'number') CSM.toast('Outcome unknown: no outcome returned. Refresh to check.', 'warning');
                     else CSM.toast(queueCount(res.removed) + ' backscatter message(s) no longer queued', 'success');
                 })
-                .catch(queueActionError)
+                .catch(flushBackscatterError)
                 .then(reloadQueue);
         }).catch(function() { /* cancelled */ }).then(function() { setFlushBusy(false); });
+    }
+
+    // A flush error can follow a partial removal (removed > 0) or a re-read
+    // of the queue that failed, so the outcome is not always "nothing".
+    function flushBackscatterError(err) {
+        var text = CSM.errorText(err);
+        if (err && err.body && err.body.removed > 0) CSM.toast(text, 'warning');
+        else if (/could not be confirmed/.test(text)) CSM.toast('Outcome unknown: ' + text + '. Refresh to check.', 'warning');
+        else queueActionError(err);
     }
 
     // ---------- Tab activation ----------

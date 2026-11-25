@@ -4331,10 +4331,33 @@ test('a backscatter flush stays busy across queue summary changes and reports un
     btn.click();
     await settle();
     assert.equal(requestCount(page, '/api/v1/email/queue/flush-backscatter'), 1);
-    page.respond('/api/v1/email/queue/flush-backscatter', 500, { error: 'the outcome could not be read back' });
+    page.respond('/api/v1/email/queue/flush-backscatter', 500, { error: 'Flush incomplete: 0 of 1 targeted message(s) confirmed no longer queued: removal could not be confirmed: exit status 1', removed: 0 });
     await settle();
     assert.match(page.toasts.at(-1)[0], /^Outcome unknown:/);
     assert.equal(btn.disabled, false);
+});
+
+async function failedFlush(body) {
+    const page = await queuePage([queueMsg(QID[0], { bounce: true, frozen: true })]);
+    page.respond('/api/v1/email/queue-composition', 200, { total: 5, flushable_backscatter: 5 });
+    await settle();
+    stubConfirm(page);
+    page.document.getElementById('flush-backscatter-btn').click();
+    await settle();
+    page.respond('/api/v1/email/queue/flush-backscatter', 500, body);
+    await settle();
+    return page.toasts.at(-1)[0];
+}
+
+test('a partial backscatter flush says what left the queue, not that nothing changed', async () => {
+    const toast = await failedFlush({ error: 'Flush incomplete: 3 of 5 targeted message(s) confirmed no longer queued: exit status 1', removed: 3 });
+    assert.doesNotMatch(toast, /^Nothing changed/);
+    assert.match(toast, /3 of 5/);
+});
+
+test('a backscatter flush that removed nothing says nothing changed', async () => {
+    const toast = await failedFlush({ error: 'Flush incomplete: 0 of 5 targeted message(s) confirmed no longer queued: exit status 1', removed: 0 });
+    assert.match(toast, /^Nothing changed:/);
 });
 
 test('a successful queue reply without an outcome cannot claim nothing changed', async () => {
