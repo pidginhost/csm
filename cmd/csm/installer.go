@@ -584,13 +584,13 @@ func removeInstalledModSecRules() error {
 			cleaned, changed := checks.RemoveModSecUserConfSections(content)
 			if changed {
 				updated := false
+				// cPanel's modsec2.conf includes this file by path, so Apache
+				// will not start without it; keep it even when CSM's section was
+				// all it held.
 				if len(bytes.TrimSpace(cleaned)) == 0 {
-					if err := removeInstallerPath(os.Remove, dest); err != nil {
-						removeErr = errors.Join(removeErr, err)
-					} else {
-						updated = true
-					}
-				} else if err := writeFileAtomic(dest, cleaned, 0o644); err != nil {
+					cleaned = nil
+				}
+				if err := writeFileAtomic(dest, cleaned, 0o644); err != nil {
 					removeErr = errors.Join(removeErr, fmt.Errorf("updating ModSecurity config %s: %w", dest, err))
 				} else {
 					updated = true

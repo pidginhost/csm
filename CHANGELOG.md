@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Fixed
+
+- Uninstalling CSM on cPanel no longer deletes the ModSecurity user rules file, which left Apache unable to start.
+
 ## [4.16.0] - 2026-11-24
 
 ### Highlights

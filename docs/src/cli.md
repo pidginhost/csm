@@ -128,7 +128,7 @@ Exit status 3 means the scan did not cover everything:
 | Data | Default | With `--purge` |
 |------|---------|----------------|
 | Config, drop-ins, state, logs, signature rules and quarantine data | Preserved | Removed, with all other CSM-owned data |
-| Operator ModSecurity rules | Never removed | Never removed |
+| Operator ModSecurity rules and the ModSecurity user rules file | Never removed | Never removed |
 
 Uninstall is intentionally non-destructive unless `--purge` is supplied.
 
