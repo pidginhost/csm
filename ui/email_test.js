@@ -4511,6 +4511,35 @@ test('a Stalwart suspension says sign-ins were stopped and names no cPanel accou
     assert.ok(!row.textContent.includes('cPanel account'), 'a Stalwart row named a cPanel account');
 });
 
+test('an open Suspended tab reads its list each minute and keeps unchanged rows', async () => {
+    const intervals = [];
+    const page = emailPage({ url: 'https://csm.example.test/email?tab=suspended', intervals });
+    await settle();
+    const rows = [suspension(SID[0])];
+    page.respond('/api/v1/email/suspensions', 200, items(rows));
+    await settle();
+    const row = suspendedRow(page, SID[0]);
+    const before = page.pending('/api/v1/email/suspensions').length;
+    intervals.filter(t => t.ms === 60000).forEach(t => t.fn());
+    assert.equal(page.pending('/api/v1/email/suspensions').length, before + 1, 'the open tab did not poll');
+    page.respond('/api/v1/email/suspensions', 200, items(rows));
+    await settle();
+    assert.equal(suspendedRow(page, SID[0]), row, 'an unchanged poll rebuilt the rows');
+});
+
+test('Suspended and Released times tick and show the operator-zone date on hover', async () => {
+    const at = hoursAgo(2);
+    const page = await suspendedPage([suspension(SID[0], { suspended_at: at, released_at: at, released_by: 'admin' })]);
+    const row = suspendedRow(page, SID[0]);
+    const when = row.querySelector('[data-label="Suspended"] [data-time-ago]');
+    assert.ok(when, 'the Suspended time does not tick');
+    assert.equal(when.title, page.window.CSM.fmtDate(at));
+    const released = row.querySelector('[data-label="Status"] [data-time-ago]');
+    assert.ok(released, 'the Released time does not tick');
+    assert.equal(released.title, page.window.CSM.fmtDate(at));
+    assert.match(row.querySelector('[data-label="Status"]').textContent, /^Released 2h ago by admin$/);
+});
+
 test('Suspended has a search in a toolbar that survives a reload', async () => {
     const page = await suspendedPage([suspension(SID[0]), suspension(SID[1], { subject: 'other@victim.example' })]);
     const box = typeSearch(page, 'email-suspended-search', 'other@');
