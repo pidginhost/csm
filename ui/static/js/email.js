@@ -2325,18 +2325,18 @@
     // Provider class -> badge colour. Free providers are the reputation-risk
     // case (forwarding spam to them tanks the outbound IP), so they read red.
     var FWD_PROVIDER_BADGE = Object.create(null);
-    FWD_PROVIDER_BADGE.yahoo = 'bg-red';
-    FWD_PROVIDER_BADGE.gmail = 'bg-red';
-    FWD_PROVIDER_BADGE.outlook = 'bg-red';
-    FWD_PROVIDER_BADGE.external = 'bg-yellow';
-    FWD_PROVIDER_BADGE.local = 'bg-green';
+    FWD_PROVIDER_BADGE.yahoo = 'bg-red-lt';
+    FWD_PROVIDER_BADGE.gmail = 'bg-red-lt';
+    FWD_PROVIDER_BADGE.outlook = 'bg-red-lt';
+    FWD_PROVIDER_BADGE.external = 'bg-yellow-lt';
+    FWD_PROVIDER_BADGE.local = 'bg-green-lt';
 
     function providerBadge(provider) {
         provider = String(provider || '');
         var cls = Object.prototype.hasOwnProperty.call(FWD_PROVIDER_BADGE, provider)
             ? FWD_PROVIDER_BADGE[provider]
-            : 'bg-secondary';
-        return '<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(provider) + '</span>';
+            : 'bg-secondary-lt';
+        return '<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(providerName(provider)) + '</span>';
     }
 
     function loadForwarders() {
@@ -3737,6 +3737,14 @@
     document.querySelectorAll('#email-kpis a.card').forEach(bindTabLink);
 
     // ---------- Forwarders filter/search (client-side, no refetch) ----------
+
+    CSM.urlState.bind({
+        inputs: {
+            email_fwd_q: document.getElementById('email-fwd-search'),
+            email_fwd_kind: document.getElementById('email-fwd-filter')
+        },
+        defaults: { email_fwd_kind: 'external' }
+    });
 
     ['email-fwd-filter', 'email-fwd-search'].forEach(function(id) {
         var el = document.getElementById(id);

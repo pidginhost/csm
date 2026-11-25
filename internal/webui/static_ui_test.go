@@ -1488,7 +1488,7 @@ func TestEmailForwardersRenderEscapesInventoryValues(t *testing.T) {
 	for _, fragment := range []string{
 		`var FWD_PROVIDER_BADGE = Object.create(null);`,
 		`Object.prototype.hasOwnProperty.call(FWD_PROVIDER_BADGE, provider)`,
-		`'<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(provider) + '</span>'`,
+		`'<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(providerName(provider)) + '</span>'`,
 		`CSM.esc(f.destinations[d].address)`,
 		`CSM.esc(f.source)`,
 		`CSM.esc(f.owner)`,
