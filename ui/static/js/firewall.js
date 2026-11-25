@@ -35,6 +35,12 @@ function formatExpiresBadge(expiresAt) {
         CSM.esc(CSM.timeAgo(expiresAt)) + '</span>';
 }
 
+// expiresSort is an Expires cell's sort key: the expiry instant, with
+// permanent entries last.
+function expiresSort(expiresAt) {
+    return (expiresAt && CSM.parseTimestamp(expiresAt)) || 9e15;
+}
+
 function formatGeo(geo) {
     if (!geo || geo.error || !geo.country) return '-';
     var html = CSM.countryFlag(geo.country) + ' ' + CSM.esc(geo.country);
@@ -297,7 +303,7 @@ function loadSubnets() {
                 h += '<td class="small text-muted text-nowrap geo-cell" data-ip="' + CSM.esc(baseIP) + '"></td>';
                 h += '<td class="small"><div>' + formatReason(subs[i].reason, 'Blocked via CSM') + '</div><div class="mt-1">' + sourceBadge(subs[i].source || 'unknown') + '</div></td>';
                 h += '<td class="small text-muted" data-timestamp="' + CSM.esc(subs[i].blocked_at || '') + '" data-time-ago="' + CSM.esc(subs[i].blocked_at || '') + '">' + CSM.esc(CSM.timeAgo(subs[i].blocked_at) || '-') + '</td>';
-                h += '<td>' + formatExpiresBadge(subs[i].expires_at) + '</td>';
+                h += '<td data-sort="' + expiresSort(subs[i].expires_at) + '">' + formatExpiresBadge(subs[i].expires_at) + '</td>';
                 h += '<td><button class="btn btn-sm btn-outline-secondary remove-subnet-btn" data-cidr="' + CSM.esc(subs[i].cidr) + '">Remove</button></td>';
                 h += '</tr>';
             }
@@ -392,13 +398,13 @@ function loadBlocked() {
                 var blockedAt = ips[i].blocked_at ? CSM.fmtDate(ips[i].blocked_at) : '-';
                 var source = ips[i].source || 'unknown';
                 var lifetime = classifyLifetime(ips[i]);
-                h += '<tr data-source="' + CSM.esc(source) + '" data-lifetime="' + lifetime + '">';
+                h += '<tr data-source="' + CSM.esc(source) + '" data-lifetime="' + lifetime + '" data-index="' + i + '">';
                 h += '<td><input type="checkbox" class="form-check-input fw-blocked-cb" data-ip="' + CSM.esc(ips[i].ip) + '" aria-label="Select ' + CSM.esc(ips[i].ip) + '"></td>';
                 h += '<td><code class="csm-copy" title="Click to copy">' + CSM.esc(ips[i].ip) + '</code></td>';
                 h += '<td class="small text-muted text-nowrap geo-cell" data-ip="' + CSM.esc(ips[i].ip) + '"></td>';
                 h += '<td class="small"><div>' + formatReason(ips[i].reason, 'Blocked via CSM') + '</div><div class="mt-1">' + sourceBadge(source) + '</div></td>';
                 h += '<td class="small text-muted" data-timestamp="' + CSM.esc(ips[i].blocked_at || '') + '">' + blockedAt + '</td>';
-                h += '<td>' + formatExpiresBadge(ips[i].expires_at) + '</td>';
+                h += '<td data-sort="' + expiresSort(ips[i].expires_at) + '">' + formatExpiresBadge(ips[i].expires_at) + '</td>';
                 h += '<td class="text-nowrap">';
                 h += '<div class="dropdown d-inline-block me-1">';
                 h += '<button class="btn btn-sm btn-outline-primary dropdown-toggle" data-bs-toggle="dropdown">Respond</button>';
@@ -508,7 +514,7 @@ function loadAllowed() {
                     h += '<td><code class="csm-copy" title="Click to copy">' + CSM.esc(allowed[i].ip) + '</code></td>';
                     h += '<td class="small text-muted text-nowrap geo-cell" data-ip="' + CSM.esc(allowed[i].ip) + '"></td>';
                     h += '<td class="small"><div>' + formatReason(allowed[i].reason, 'Allowed via CSM') + '</div><div class="mt-1">' + sourceBadge(allowed[i].source || 'unknown') + '</div></td>';
-                    h += '<td data-timestamp="' + CSM.esc(allowed[i].expires_at || '') + '">' + (allowed[i].expires_at ? '<div>' + expiresText + '</div><div class="text-muted small" data-time-ago="' + CSM.attr(allowed[i].expires_at) + '">' + CSM.esc(CSM.timeAgo(allowed[i].expires_at)) + '</div>' : formatExpiresBadge('')) + '</td>';
+                    h += '<td data-sort="' + expiresSort(allowed[i].expires_at) + '">' + (allowed[i].expires_at ? '<div>' + expiresText + '</div><div class="text-muted small" data-time-ago="' + CSM.attr(allowed[i].expires_at) + '">' + CSM.esc(CSM.timeAgo(allowed[i].expires_at)) + '</div>' : formatExpiresBadge('')) + '</td>';
                     h += '<td><button class="btn btn-sm btn-outline-secondary remove-allow-btn" data-ip="' + CSM.esc(allowed[i].ip) + '">Remove</button></td>';
                     h += '</tr>';
                 }
@@ -1151,6 +1157,16 @@ if (auditResetBtn) {
     }
 })();
 
+// blockedExportRows is what the Blocked IPs table shows: its search and
+// filters on every page, in its sort order.
+function blockedExportRows() {
+    var table = _fwTables.blocked;
+    if (!table) return _fwBlockedData;
+    return table.filteredRows.map(function(item) {
+        return _fwBlockedData[item.row.getAttribute('data-index')];
+    });
+}
+
 (function() {
     var cols = [
         { key: 'ip', label: 'IP' },
@@ -1162,7 +1178,7 @@ if (auditResetBtn) {
     document.querySelectorAll('[data-export]').forEach(function(el) {
         el.addEventListener('click', function(e) {
             e.preventDefault();
-            CSM.exportTable(_fwBlockedData, cols, this.getAttribute('data-export'), 'csm-firewall-blocked');
+            CSM.exportTable(blockedExportRows(), cols, this.getAttribute('data-export'), 'csm-firewall-blocked');
         });
     });
 })();
