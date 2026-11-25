@@ -2184,6 +2184,7 @@
     var SUSPENDED_PARTS = { suspend_login: 'logins', suspend_outgoing: 'outgoing', hold_outgoing: 'account hold', disable_signin: 'sign-ins' };
     var _suspendedSeq = 0;
     var _suspendedBusy = Object.create(null);
+    var _suspendedSig = '';
     var suspendedTable = null;
 
     function resetSuspendedTable() {
@@ -2201,14 +2202,29 @@
             })
             .catch(function(err) {
                 if (seq !== _suspendedSeq) return;
+                _suspendedSig = '';
                 setTabCount('suspended', '?');
                 resetSuspendedTable();
                 CSM.loadError(document.getElementById('email-suspended-tbody'), loadSuspended, { title: 'Failed to load suspended mailboxes', error: err });
             });
     }
 
+    // timeAgoSpan is a relative time CSM.initTimeAgo keeps current, with the
+    // operator-zone date on hover.
+    function timeAgoSpan(at) {
+        var span = node('span', '', CSM.timeAgo(at));
+        span.setAttribute('data-time-ago', at);
+        span.title = CSM.fmtDate(at);
+        return span;
+    }
+
     function suspendedStatus(r) {
-        if (r.released_at) return node('span', 'text-muted', 'Released ' + CSM.timeAgo(r.released_at) + ' by ' + (r.released_by || 'unknown'));
+        if (r.released_at) {
+            var released = node('span', 'text-muted', 'Released ');
+            released.appendChild(timeAgoSpan(r.released_at));
+            released.appendChild(document.createTextNode(' by ' + (r.released_by || 'unknown')));
+            return released;
+        }
         if (r.status_unknown) return node('span', 'badge bg-yellow-lt', 'Status unknown');
         return node('span', 'badge bg-red-lt', 'Suspended');
     }
@@ -2217,6 +2233,10 @@
         var tbody = document.getElementById('email-suspended-tbody');
         if (!tbody) return;
         rows = Array.isArray(rows) ? rows : [];
+        // A poll with the same rows keeps them, and the focus on them.
+        var sig = JSON.stringify(rows);
+        if (sig === _suspendedSig) return;
+        _suspendedSig = sig;
         setTabCount('suspended', rows.filter(function(r) { return !r.released_at; }).length);
         var state = tableState(suspendedTable);
         resetSuspendedTable();
@@ -2232,8 +2252,8 @@
             var who = rejectCell('Mailbox or account', r.subject);
             if (r.account) who.appendChild(node('div', 'text-muted small', 'cPanel account ' + r.account));
             tr.appendChild(who);
-            var when = rejectCell('Suspended', r.suspended_at ? CSM.timeAgo(r.suspended_at) : '');
-            when.title = String(r.suspended_at || '');
+            var when = rejectCell('Suspended', '');
+            if (r.suspended_at) when.replaceChildren(timeAgoSpan(r.suspended_at));
             tr.appendChild(when);
             var reason = node('td');
             reason.setAttribute('data-label', 'Reason');
@@ -2293,6 +2313,9 @@
             .catch(function() { /* cancelled: the row stays suspended */ })
             .then(function() {
                 delete _suspendedBusy[r.id];
+                // The button was disabled in place; an unchanged list must
+                // still render it again.
+                _suspendedSig = '';
                 loadSuspended();
             });
     }
@@ -3841,6 +3864,7 @@
                 if (activeTab('email-tabs') === 'overview') loadActionGroups();
                 if (activeTab('email-tabs') === 'findings') loadFindings();
                 if (activeTab('email-tabs') === 'rejects') loadRejects();
+                if (activeTab('email-tabs') === 'suspended') loadSuspended();
                 if (activeTab('email-tabs') === 'sending') {
                     loadSenders();
                     loadOutboundAbuse();
