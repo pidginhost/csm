@@ -39,7 +39,8 @@ CSM.savedViews = (function() {
                 Accept: 'application/json',
                 'X-CSRF-Token': CSM.csrfToken
             },
-            body: JSON.stringify({ page: page, name: name, params: params })
+            body: JSON.stringify({ page: page, name: name, params: params }),
+            silent: true
         });
     }
 
@@ -51,7 +52,8 @@ CSM.savedViews = (function() {
                 Accept: 'application/json',
                 'X-CSRF-Token': CSM.csrfToken
             },
-            body: JSON.stringify({ page: page, name: name })
+            body: JSON.stringify({ page: page, name: name }),
+            silent: true
         });
     }
 
@@ -164,26 +166,22 @@ CSM.savedViews = (function() {
                 return;
             }
             var params = captureParams();
-            saveView(page, name, params).then(function(r) {
-                if (!r || !r.ok) {
-                    throw new Error('save failed');
-                }
+            saveView(page, name, params).then(function() {
                 if (CSM && CSM.toast) CSM.toast.success('Saved view: ' + name);
                 return refreshHost(host, page);
-            }).catch(function() {
-                if (CSM && CSM.toast) CSM.toast.error('Could not save view');
+            }).catch(function(err) {
+                if (CSM && CSM.toast) CSM.toast.error('Could not save view: ' + CSM.errorText(err));
             });
         }).catch(function() { /* cancelled */ });
     }
 
     function confirmDelete(view, host, page) {
         CSM.confirm('Delete saved view "' + view.name + '"?', { danger: true, okLabel: 'Delete' }).then(function() {
-            deleteView(page, view.name).then(function(r) {
-                if (!r || !r.ok) throw new Error('delete failed');
+            deleteView(page, view.name).then(function() {
                 if (CSM && CSM.toast) CSM.toast.success('Deleted view: ' + view.name);
                 return refreshHost(host, page);
-            }).catch(function() {
-                if (CSM && CSM.toast) CSM.toast.error('Could not delete view');
+            }).catch(function(err) {
+                if (CSM && CSM.toast) CSM.toast.error('Could not delete view: ' + CSM.errorText(err));
             });
         }).catch(function() { /* cancelled */ });
     }

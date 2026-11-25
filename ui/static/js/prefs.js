@@ -160,7 +160,7 @@ CSM.prefs = (function() {
                 'X-CSRF-Token': CSM.csrfToken
             },
             body: JSON.stringify(next),
-            allowNonOK: false
+            silent: true
         }).then(function(r) { return r.json(); }).then(function(blob) {
             replaceState(blob);
             var cached = writeCache();
