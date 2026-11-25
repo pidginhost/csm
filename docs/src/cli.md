@@ -128,7 +128,9 @@ Exit status 3 means the scan did not cover everything:
 | Data | Default | With `--purge` |
 |------|---------|----------------|
 | Config, drop-ins, state, logs, signature rules and quarantine data | Preserved | Removed, with all other CSM-owned data |
-| Operator ModSecurity rules | Never removed | Never removed |
+| Operator ModSecurity rules and the ModSecurity user rules file | Never removed | Never removed |
+
+RPM and Debian package removal also keep the ModSecurity user rules file, even when it held only CSM rules. Apache can still load its required include.
 
 Uninstall is intentionally non-destructive unless `--purge` is supplied.
 

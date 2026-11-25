@@ -571,38 +571,29 @@ func removeInstallerPath(remove func(string) error, target string) error {
 func removeInstalledModSecRules() error {
 	var removeErr error
 	for _, dest := range modsecUserConfDests {
-		removeOverride := false
 		// #nosec G304 -- dest iterates the fixed ModSecurity destination list.
 		content, err := os.ReadFile(dest)
 		if err != nil && !os.IsNotExist(err) {
 			removeErr = errors.Join(removeErr, fmt.Errorf("reading ModSecurity config %s: %w", dest, err))
 			continue
 		}
-		if os.IsNotExist(err) {
-			removeOverride = true
-		} else if err == nil {
-			cleaned, changed := checks.RemoveModSecUserConfSections(content)
-			if changed {
-				updated := false
-				if len(bytes.TrimSpace(cleaned)) == 0 {
-					if err := removeInstallerPath(os.Remove, dest); err != nil {
-						removeErr = errors.Join(removeErr, err)
-					} else {
-						updated = true
-					}
-				} else if err := writeFileAtomic(dest, cleaned, 0o644); err != nil {
-					removeErr = errors.Join(removeErr, fmt.Errorf("updating ModSecurity config %s: %w", dest, err))
-				} else {
-					updated = true
-				}
-				removeOverride = updated
+		cleaned, changed := checks.RemoveModSecUserConfSections(content)
+		if changed {
+			// Apache requires the Include target even if CSM supplied all its rules.
+			if len(bytes.TrimSpace(cleaned)) == 0 {
+				cleaned = nil
 			}
+			if err := writeFileAtomic(dest, cleaned, 0o644); err != nil {
+				removeErr = errors.Join(removeErr, fmt.Errorf("updating ModSecurity config %s: %w", dest, err))
+				continue
+			}
+		} else if len(content) != 0 {
+			continue
 		}
-		if removeOverride {
-			overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
-			if err := removeInstallerPath(os.Remove, overrides); err != nil {
-				removeErr = errors.Join(removeErr, err)
-			}
+		// A previous run may have emptied the config before unlinking overrides.
+		overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
+		if err := removeInstallerPath(os.Remove, overrides); err != nil {
+			removeErr = errors.Join(removeErr, err)
 		}
 	}
 	return removeErr
