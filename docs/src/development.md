@@ -337,12 +337,12 @@ Installs and upgrades on end-user servers come from the GitHub release artifacts
 
 ### What a tag pipeline requires
 
-A tag pipeline needs one of two variables:
+A tag pipeline needs one of two settings:
 
-- `INTEGRATION_CPANEL_IMAGE` names a clean cPanel CI image.
-- `CSM_RELEASE_WITHOUT_CPANEL` states why no image is available.
+- `INTEGRATION_CPANEL_SERVER` and `INTEGRATION_CPANEL_SNAPSHOT` name the licensed cPanel test server and its clean snapshot.
+- `CSM_RELEASE_WITHOUT_CPANEL` states why the test server is unavailable.
 
-`INTEGRATION_CPANEL_PACKAGE` optionally selects the image's compute package and defaults to `cloudv-2`. A release taken without cPanel coverage records `cpanel_coverage: "absent"` in `dist/cpanel-release.json`. See [cPanel release tests](cpanel-release-tests.md).
+A release taken without cPanel coverage records `cpanel_coverage: "absent"` in `dist/cpanel-release.json`. See [cPanel release tests](cpanel-release-tests.md).
 
 The publishing jobs depend on the gates like this:
 

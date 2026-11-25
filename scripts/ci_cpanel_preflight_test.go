@@ -10,30 +10,48 @@ import (
 
 func TestCPanelReleasePreflight(t *testing.T) {
 	bin := t.TempDir()
+	// Server 91 is the licensed test server; 92 exists without destroy
+	// protection. Only 91 has the clean base snapshot.
 	phctl := `#!/usr/bin/env bash
-[ "${CPANEL_IMAGE_LIST_FAIL:-}" != 1 ] || exit 1
-printf 'ID  NAME  SLUG\n91  cPanel WHM  csm-cpanel-a9-20260905\n'
+[ "${PHCTL_FAIL:-}" != 1 ] || exit 1
+case "$*" in
+"compute server get 91 -o json") printf '{"id":91,"destroy_protection":true}\n' ;;
+"compute server get 92 -o json") printf '{"id":92,"destroy_protection":false}\n' ;;
+"compute server snapshot list 91") printf 'NAME                  STATE  CREATED\ncsm-gate-base-2026-11  ready  2026-11-25T12:38:59\nolder                 ready  2026-10-01T00:00:00\n' ;;
+"compute server snapshot list 92") printf 'NAME                  STATE  CREATED\ncsm-gate-base-2026-11  ready  2026-11-25T12:38:59\n' ;;
+*) echo "server not found" >&2; exit 1 ;;
+esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "phctl"), []byte(phctl), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("INTEGRATION_CPANEL_PACKAGE", "")
 
+	const base = "csm-gate-base-2026-11"
 	for _, tc := range []struct {
-		name, tag, image, waiver string
-		valid                    bool
+		name, tag, server, snapshot, waiver string
+		phctlFail                           bool
+		valid                               bool
 	}{
 		{name: "ordinary branch", valid: true},
-		{name: "release without image", tag: "v9.0.0"},
-		{name: "release with image", tag: "v9.0.0", image: "csm-cpanel-a9-20260905", valid: true},
-		{name: "invalid image", tag: "v9.0.0", image: "name with spaces"},
-		{name: "unavailable image", tag: "v9.0.0", image: "missing"},
-		{name: "numeric image", tag: "v9.0.0", image: "91", valid: true},
-		{name: "inventory failure", tag: "v9.0.0", image: "91"},
-		// No cPanel licence is available to this project. Releasing without
-		// that coverage must be a recorded decision, never a silent warning.
-		{name: "acknowledged absence", tag: "v9.0.0", waiver: "no licensed cPanel image available", valid: true},
+		{name: "release without test server", tag: "v9.0.0"},
+		{name: "release with test server", tag: "v9.0.0", server: "91", snapshot: base, valid: true},
+		{name: "branch with test server", server: "91", snapshot: base, valid: true},
+		{name: "server needs a snapshot", tag: "v9.0.0", server: "91"},
+		{name: "snapshot needs a server", tag: "v9.0.0", snapshot: base, waiver: "no licensed cPanel server available"},
+		{name: "server is an ID", tag: "v9.0.0", server: "cpanel-test", snapshot: base},
+		{name: "invalid snapshot name", tag: "v9.0.0", server: "91", snapshot: "base; rm -rf /"},
+		{name: "snapshot prefix is not the snapshot", tag: "v9.0.0", server: "91", snapshot: "csm-gate-base"},
+		{name: "missing snapshot", tag: "v9.0.0", server: "91", snapshot: "missing"},
+		{name: "header is not a snapshot", tag: "v9.0.0", server: "91", snapshot: "NAME"},
+		{name: "unknown server", tag: "v9.0.0", server: "93", snapshot: base},
+		// CI also deletes the servers it creates; the one licensed host must
+		// not be deletable by a cleanup mistake.
+		{name: "unprotected server", tag: "v9.0.0", server: "92", snapshot: base},
+		{name: "inventory failure", tag: "v9.0.0", server: "91", snapshot: base, phctlFail: true},
+		// Releasing without cPanel coverage must be a recorded decision,
+		// never a silent warning.
+		{name: "acknowledged absence", tag: "v9.0.0", waiver: "no licensed cPanel server available", valid: true},
 		{name: "acknowledged absence needs a reason", tag: "v9.0.0", waiver: "1"},
 		{name: "whitespace is not a reason", tag: "v9.0.0", waiver: "             "},
 		{name: "padded flag is not a reason", tag: "v9.0.0", waiver: "      1      "},
@@ -41,16 +59,16 @@ printf 'ID  NAME  SLUG\n91  cPanel WHM  csm-cpanel-a9-20260905\n'
 		{name: "punctuation is not a reason", tag: "v9.0.0", waiver: "!!!!!!!!!!!!!"},
 		{name: "single word is not a reason", tag: "v9.0.0", waiver: "acknowledged"},
 		{name: "padded words are not a reason", tag: "v9.0.0", waiver: "   yes yes   "},
-		{name: "multiline reason", tag: "v9.0.0", waiver: "no licensed\ncPanel image available"},
-		{name: "padded sentence", tag: "v9.0.0", waiver: "  no licensed cPanel image available  ", valid: true},
-		{name: "acknowledgement cannot excuse a broken image", tag: "v9.0.0", image: "missing", waiver: "no licensed cPanel image available"},
+		{name: "multiline reason", tag: "v9.0.0", waiver: "no licensed\ncPanel server available"},
+		{name: "padded sentence", tag: "v9.0.0", waiver: "  no licensed cPanel server available  ", valid: true},
+		{name: "acknowledgement cannot excuse a broken server", tag: "v9.0.0", server: "91", snapshot: "missing", waiver: "no licensed cPanel server available"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "ci-cpanel-preflight.sh")
-			cmd.Env = append(os.Environ(), "CI_COMMIT_TAG="+tc.tag, "INTEGRATION_CPANEL_IMAGE="+tc.image,
-				"CSM_RELEASE_WITHOUT_CPANEL="+tc.waiver)
-			if tc.name == "inventory failure" {
-				cmd.Env = append(cmd.Env, "CPANEL_IMAGE_LIST_FAIL=1")
+			cmd.Env = append(os.Environ(), "CI_COMMIT_TAG="+tc.tag, "INTEGRATION_CPANEL_SERVER="+tc.server,
+				"INTEGRATION_CPANEL_SNAPSHOT="+tc.snapshot, "CSM_RELEASE_WITHOUT_CPANEL="+tc.waiver)
+			if tc.phctlFail {
+				cmd.Env = append(cmd.Env, "PHCTL_FAIL=1")
 			}
 			output, err := cmd.CombinedOutput()
 			if (err == nil) != tc.valid {
