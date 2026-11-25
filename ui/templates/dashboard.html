@@ -39,7 +39,7 @@
                 </div>
                 <div class="card-body p-0" id="priority-queue">
                     <div class="csm-empty">
-                        <div class="csm-empty__icon"><i class="ti ti-loader-2"></i></div>
+                        <div class="csm-empty__icon"><span class="spinner-border spinner-border-sm" role="status"></span></div>
                         <div class="csm-empty__reason">Loading...</div>
                     </div>
                 </div>
@@ -187,9 +187,9 @@
             <h2 class="card-title"><i class="ti ti-chart-line"></i>&nbsp;<span id="trend-title">30-Day Trend</span></h2>
             <div class="card-actions">
                 <div class="btn-group btn-group-sm" role="group" aria-label="Trend period">
-                    <button type="button" class="btn btn-outline-secondary trend-period-btn" data-days="7">7d</button>
-                    <button type="button" class="btn btn-outline-secondary trend-period-btn active" data-days="30">30d</button>
-                    <button type="button" class="btn btn-outline-secondary trend-period-btn" data-days="90">90d</button>
+                    <button type="button" class="btn btn-outline-secondary trend-period-btn" data-days="7" aria-pressed="false">7d</button>
+                    <button type="button" class="btn btn-outline-secondary trend-period-btn active" data-days="30" aria-pressed="true">30d</button>
+                    <button type="button" class="btn btn-outline-secondary trend-period-btn" data-days="90" aria-pressed="false">90d</button>
                 </div>
             </div>
         </div>
