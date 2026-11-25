@@ -10,9 +10,9 @@ baseline=$2
 expected=$3
 [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || { echo "ERROR: invalid candidate binary hash" >&2; exit 1; }
 test -x /usr/local/cpanel/cpanel
-test ! -e /opt/csm
-test ! -e /etc/csm
-test ! -e /var/lib/csm
+for tree in /opt/csm /etc/csm /var/lib/csm; do
+    [[ ! -e "$tree" && ! -L "$tree" ]] || { echo "ERROR: snapshot contains $tree" >&2; exit 1; }
+done
 /usr/local/cpanel/cpanel -V
 uname -a
 if rpm -q csm >/dev/null 2>&1; then
@@ -21,8 +21,10 @@ if rpm -q csm >/dev/null 2>&1; then
 fi
 
 collect() {
-    journalctl -u csm.service --no-pager > cpanel-csm-journal.log || true
-    systemctl show csm.service -p Type -p ProtectSystem -p ReadWritePaths -p Result -p MainPID > cpanel-csm-service.txt || true
+    local status=$?
+    journalctl -u csm.service --no-pager > cpanel-csm-journal.log || status=1
+    systemctl show csm.service -p Type -p ProtectSystem -p ReadWritePaths -p Result -p MainPID > cpanel-csm-service.txt || status=1
+    exit "$status"
 }
 trap collect EXIT
 
