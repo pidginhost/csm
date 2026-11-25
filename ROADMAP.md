@@ -44,19 +44,13 @@ multi-architecture builds, fixture privacy, the pinned clean corpus, the
 production-tag and real-kernel jobs, release preflight and cloud integration
 on fresh servers. Two gates are open:
 
-- [ ] A licensed cPanel/CloudLinux environment behind the protected
-  `INTEGRATION_CPANEL_IMAGE` variable; see
-  [cPanel acceptance](docs/src/cpanel-release-tests.md). **Blocked:** no
-  licence covers disposable CI clones and the cloud catalogue has no cPanel
-  image, so a tag must set `CSM_RELEASE_WITHOUT_CPANEL` with a reason and
-  record `cpanel_coverage: "absent"`. A licensed test server exists for
-  manual runs; its licence is bound to one IPv4 address and allows one
-  account. Open decision: either each run creates its clone on that address
-  (the cloud attaches an owned address at create) from a captured cPanel
-  image, one run at a time, or the pipeline rolls a dedicated licensed host
-  back to a clean snapshot before each run. Multi-account cases stay manual
-  under this licence. The gate covers install, upgrade, rollback, panel
-  layouts, a WordPress workload, the attack replay corpus and reinstall.
+- [ ] A licensed cPanel environment on every tag; see
+  [cPanel release tests](docs/src/cpanel-release-tests.md). The integration
+  job restores the licensed test server to a clean snapshot per run instead
+  of creating a server. Open until a pipeline passes against it and
+  `CSM_RELEASE_WITHOUT_CPANEL` is removed. What the cPanel test does not yet
+  cover is tracked under
+  [cPanel release test coverage](#cpanel-release-test-coverage).
 - [ ] Detection-quality evidence per release, as defined under
   [detection quality metrics](#detection-quality-metrics-per-release).
 
@@ -578,6 +572,22 @@ refused where not; job state survives restart; per-class concurrency limits
 apply; restarting a job never repeats a completed mutation.
 
 **Size:** L.
+
+### cPanel release test coverage
+
+**Problem:** the cPanel release test installs a pinned release, upgrades it
+to the candidate, runs the package-mode installer and the real-system suite.
+It does not reinstall, roll a package back, run a WordPress workload or replay
+the attack corpus on the cPanel host, and the licence allows one account, so
+multi-account and additional-partition layouts are tested by hand only.
+
+**Acceptance:** the cPanel test reinstalls after a purge and finds the web
+server and mail stack still working, downgrades to the baseline and back,
+detects a planted sample in a generated WordPress site on the test account,
+and replays the attack corpus through realtime analysis on the host; the
+evidence records which layouts were covered.
+
+**Size:** M.
 
 ### Validate CageFS mount points
 
