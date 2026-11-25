@@ -9,9 +9,8 @@
 // data-csm-saved-views, mounts a dropdown, and wires "Save current view" and
 // "Delete" actions through /api/v1/prefs/views.
 //
-// Restoring a view writes its captured params to CSM.urlState.replace, which
-// resets every filter input via the existing bind() mechanism and triggers
-// the page's data refresh.
+// Applying a view loads the page with the view's query string. Every page on
+// the list below restores its filters from the URL when it loads.
 var CSM = CSM || {};
 
 CSM.savedViews = (function() {
@@ -67,14 +66,8 @@ CSM.savedViews = (function() {
     }
 
     function applyParams(params) {
-        if (typeof CSM === 'undefined' || !CSM.urlState) return;
-        CSM.urlState.replace(params || {});
-        // replace() uses history.replaceState, which the browser never pairs
-        // with a popstate event, so the bind()/subscribe() consumers that own
-        // each page's filter inputs would not see the new URL. Fire popstate
-        // ourselves to run the same re-apply path a back/forward navigation
-        // would, resetting inputs and triggering the page's data refresh.
-        window.dispatchEvent(new Event('popstate'));
+        var qs = new URLSearchParams(params || {}).toString();
+        window.location.assign(window.location.pathname + (qs ? '?' + qs : ''));
     }
 
     function buildDropdown(host, page, views) {
@@ -138,9 +131,6 @@ CSM.savedViews = (function() {
         apply.addEventListener('click', function(ev) {
             ev.preventDefault();
             applyParams(view.params);
-            if (typeof CSM !== 'undefined' && CSM.toast) {
-                CSM.toast.info('Applied view: ' + view.name);
-            }
         });
 
         var trash = document.createElement('button');
@@ -211,7 +201,7 @@ CSM.savedViews = (function() {
         refreshHost(host, page);
     }
 
-    // Pages whose query string carries operator-facing filter state. The
+    // Pages that read their filter state from the query string on load. The
     // topbar dropdown auto-mounts on these pages; other pages can still opt
     // in by adding their own data-csm-saved-views element to a toolbar.
     var AUTO_MOUNT_PAGES = {
@@ -220,8 +210,6 @@ CSM.savedViews = (function() {
         findings: true,
         firewall: true,
         incident: true,
-        modsec: true,
-        'modsec-rules': true,
         quarantine: true,
         threat: true
     };
