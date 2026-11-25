@@ -352,19 +352,9 @@
 // Print metadata. Populates the body attributes the print stylesheet's
 // body::after rule reads.
 (function() {
-    function pad(n) { return String(n).padStart(2, '0'); }
-    function tzOffset(d) {
-        var off = -d.getTimezoneOffset();
-        var sign = off >= 0 ? '+' : '-';
-        off = Math.abs(off);
-        return 'UTC' + sign + pad(Math.floor(off / 60)) + ':' + pad(off % 60);
-    }
     function refreshPrintMeta() {
         document.body.setAttribute('data-csm-print-url', window.location.href);
-        var d = new Date();
-        var ts = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-                 ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' ' + tzOffset(d);
-        document.body.setAttribute('data-csm-print-at', ts);
+        document.body.setAttribute('data-csm-print-at', CSM.fmtDate(new Date().toISOString(), { tz: true }));
     }
     function preparePrint() {
         refreshPrintMeta();
