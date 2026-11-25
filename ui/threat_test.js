@@ -437,3 +437,43 @@ test('a row without an IP does not hide valid attackers or gain actions', async 
     page.document.querySelector('[data-export]').click();
     assert.deepEqual(Array.from(exported, row => row.ip), ['2001:db8:1:2::/64', '192.0.2.20']);
 });
+
+test('a row action refreshes the attackers table and stats', async () => {
+    const { page, log } = await threatPage([attacker('192.0.2.40')]);
+    page.document.querySelector('.quick-block-btn[data-ip="192.0.2.40"]').click();
+    await settle();
+    page.respond('/api/v1/threat/block-ip', 200, { actions: ['firewall'] });
+    await settle();
+    assert.ok(log.toasts.some(t => t.kind === 'success'), JSON.stringify(log.toasts));
+    assert.equal(page.pending('/api/v1/threat/top-attackers').length, 1);
+    assert.equal(page.pending('/api/v1/threat/stats').length, 1);
+    assert.equal(page.pending('/api/v1/threat/ip?').length, 0, 'the lookup card does not show this address');
+});
+
+test('a row action re-runs the lookup when the card shows that address', async () => {
+    const { page } = await threatPage([attacker('192.0.2.41')]);
+    page.document.getElementById('tr-lookup-ip').value = '192.0.2.41';
+    page.document.querySelector('.quick-block-perm-btn[data-ip="192.0.2.41"]').click();
+    await settle();
+    page.respond('/api/v1/threat/block-ip-permanent', 200, { actions: [] });
+    await settle();
+    assert.equal(page.pending('/api/v1/threat/ip?ip=192.0.2.41').length, 1);
+});
+
+test('a permanent whitelist shows the covering subnet warning', async () => {
+    const { page, log } = await threatPage([attacker('203.0.113.9')]);
+    page.document.querySelector('.quick-wl-btn[data-ip="203.0.113.9"]').click();
+    await settle();
+    page.respond('/api/v1/threat/whitelist-ip', 200,
+        { actions: [], warning: 'still dropped by blocked subnet 203.0.113.0/24; unblock that subnet to restore access' });
+    await settle();
+    assert.equal(log.toasts.length, 1, JSON.stringify(log.toasts));
+    assert.equal(log.toasts[0].kind, 'warning');
+    assert.match(log.toasts[0].message, /permanently whitelisted[\s\S]*still dropped by blocked subnet 203\.0\.113\.0\/24/);
+});
+
+test('the temporary whitelist button does not promise a fixed 24h', async () => {
+    const { html } = await lookup({});
+    assert.match(html, /Temp Whitelist</);
+    assert.doesNotMatch(html, /Temp Whitelist \(24h\)/);
+});
