@@ -68,6 +68,8 @@ CSM.palette = (function() {
         input.className = 'csm-palette__input';
         input.setAttribute('placeholder', 'Jump to page');
         input.setAttribute('aria-label', 'Command palette search');
+        input.setAttribute('role', 'combobox');
+        input.setAttribute('aria-autocomplete', 'list');
         input.setAttribute('aria-controls', 'csm-palette-list');
         input.setAttribute('aria-expanded', 'true');
         input.setAttribute('autocomplete', 'off');
@@ -138,6 +140,7 @@ CSM.palette = (function() {
             empty.textContent = 'No matches';
             listEl.appendChild(empty);
             selectedIndex = -1;
+            input.removeAttribute('aria-activedescendant');
             return;
         }
 
@@ -148,6 +151,7 @@ CSM.palette = (function() {
             row.tabIndex = -1;
             row.className = 'csm-palette__row';
             row.setAttribute('role', 'option');
+            row.id = 'csm-palette-opt-' + j;
             row.dataset.idx = String(j);
 
             var rowIcon = document.createElement('i');
@@ -188,6 +192,7 @@ CSM.palette = (function() {
             rows[i].classList.toggle('is-selected', i === idx);
             rows[i].setAttribute('aria-selected', i === idx ? 'true' : 'false');
         }
+        input.setAttribute('aria-activedescendant', rows[idx].id);
         rows[idx].scrollIntoView({ block: 'nearest' });
     }
 
@@ -216,6 +221,7 @@ CSM.palette = (function() {
         if (!overlay) return;
         overlay.style.display = 'none';
         visible = false;
+        input.removeAttribute('aria-activedescendant');
         if (returnFocus && document.contains(returnFocus) && typeof returnFocus.focus === 'function') {
             returnFocus.focus();
         }
@@ -228,12 +234,14 @@ CSM.palette = (function() {
         if (ev.defaultPrevented && !visible) return;
         var mod = ev.metaKey || ev.ctrlKey;
         if (mod && (ev.key === 'k' || ev.key === 'K')) {
+            if (!visible && document.querySelector(CSM.OVERLAY_OPEN)) return;
             ev.preventDefault();
             if (visible) { hide(); } else { show(); }
             return;
         }
         if (!visible) return;
-        if (ev.key === 'Escape') { ev.preventDefault(); hide(); return; }
+        // Escape closes only the palette, not a panel listening behind it.
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); hide(); return; }
         if (ev.key === 'ArrowDown') { ev.preventDefault(); select(selectedIndex + 1); return; }
         if (ev.key === 'ArrowUp') { ev.preventDefault(); select(selectedIndex - 1); return; }
         if (ev.key === 'Enter') { ev.preventDefault(); go(selectedIndex); return; }

@@ -555,6 +555,10 @@ CSM.bulk = function(opts) {
     };
 };
 
+// Matches an open dialog or panel, including while Bootstrap animates it.
+// Global shortcuts stay quiet while one owns the keyboard.
+CSM.OVERLAY_OPEN = '.modal.csm-dialog-active, .modal.show, .modal.showing, .modal.hiding, .offcanvas.show, .offcanvas.showing, .offcanvas.hiding';
+
 // Shared focus trap. On a Tab keydown, cycle focus among the focusable
 // descendants of `container` (or the container itself when it has none) so
 // keyboard users cannot tab out of an open dialog/overlay. Callers pass the
