@@ -39,6 +39,8 @@ type modsecBlockView struct {
 	TopURIs      []string            `json:"top_uris"`
 	SampleEvents []modsecSampleEvent `json:"sample_events"`
 	Escalated    bool                `json:"escalated"`
+	// Denied is false when every hit was a pass-action warning.
+	Denied bool `json:"denied"`
 }
 
 // modsecSampleEvent is a compact per-IP event included in the grouped
@@ -72,7 +74,13 @@ func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
 	ruleCounts := make(map[string]int)
 	escalated := 0
 
+	total := 0
 	for _, f := range findings {
+		if isModSecEscalation(f.Check) {
+			escalated++
+			continue
+		}
+		total++
 		ip := extractModSecIP(f)
 		if ip != "" {
 			uniqueIPs[ip] = true
@@ -80,9 +88,6 @@ func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
 		rule := extractModSecRule(f)
 		if rule != "" {
 			ruleCounts[rule]++
-		}
-		if isModSecEscalation(f.Check) {
-			escalated++
 		}
 	}
 
@@ -96,7 +101,7 @@ func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]interface{}{
-		"total":      len(findings),
+		"total":      total,
 		"unique_ips": len(uniqueIPs),
 		"escalated":  escalated,
 		"top_rule":   topRule,
@@ -135,6 +140,7 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 		firstSeen   time.Time
 		lastSeen    time.Time
 		escalated   bool
+		denied      bool
 		samples     []modsecSampleEvent // newest-first, capped at 3
 	}
 
@@ -186,6 +192,9 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 			byIP[ip] = append(byIP[ip], agg)
 		}
 		agg.hits++
+		if f.Check != "modsec_warning_realtime" {
+			agg.denied = true
+		}
 		if agg.firstSeen.IsZero() || f.Timestamp.Before(agg.firstSeen) {
 			agg.firstSeen = f.Timestamp
 		}
@@ -233,6 +242,7 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 			byBlock[blockKey(ip, "")] = &blockAgg{
 				ip:        ip,
 				escalated: true,
+				denied:    true,
 				domains:   make(map[string]bool),
 				uriCounts: make(map[string]int),
 			}
@@ -272,6 +282,7 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 			TopURIs:      topURIs,
 			SampleEvents: agg.samples,
 			Escalated:    agg.escalated,
+			Denied:       agg.denied,
 		})
 	}
 
@@ -371,6 +382,17 @@ func deduplicateModSecFindings(findings []alert.Finding) []alert.Finding {
 	return result
 }
 
+// isModSecRequestCheck admits one finding per logged request plus the
+// escalations. Burst and classifier-gap findings repeat a request already
+// counted, and posture findings carry no request.
+func isModSecRequestCheck(check string) bool {
+	switch check {
+	case "modsec_block", "modsec_block_realtime", "modsec_warning_realtime":
+		return true
+	}
+	return isModSecEscalation(check)
+}
+
 func isModSecEscalation(check string) bool {
 	return check == "modsec_block_escalation" || check == "modsec_csm_block_escalation"
 }
@@ -427,7 +449,7 @@ func (s *Server) modsecFindingsWithTruncation(r *http.Request) ([]alert.Finding,
 	cutoff := time.Now().Add(-modsecWindow(r))
 	minSev, hasSev := modsecSeverityFilter(r)
 	findings := db.SearchHistorySince(cutoff, modsecFindingsScanCap+1, func(f alert.Finding) bool {
-		if !strings.HasPrefix(f.Check, "modsec_") {
+		if !isModSecRequestCheck(f.Check) {
 			return false
 		}
 		if hasSev && f.Severity < minSev {
