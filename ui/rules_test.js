@@ -19,3 +19,51 @@ test('a suppression for an unknown check shows the server warning', async () => 
     await settle();
     assert.ok(toasts.some(t => t.kind === 'warning' && t.message.includes(warning)), JSON.stringify(toasts));
 });
+
+test('a failed suppression list load offers a retry', async () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    page.respond('/api/v1/suppressions', 500, { error: 'boom' });
+    await settle();
+    const host = page.document.getElementById('suppressions-content');
+    const retry = host.querySelector('.csm-retry-btn');
+    assert.ok(retry, 'no retry: ' + host.textContent);
+    retry.click();
+    await settle();
+    page.respond('/api/v1/suppressions', 200, items([]));
+    await settle();
+    assert.match(host.textContent, /No suppression rules configured/);
+});
+
+test('a partly failed rule reload refreshes the counters', async () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    page.window.CSM.confirm = () => Promise.resolve();
+    page.window.CSM.toast = () => {};
+    await settle();
+    const statusLoads = () => page.requests.filter(r => r.url.includes('/api/v1/rules/status')).length;
+    const before = statusLoads();
+    const btn = page.document.getElementById('btn-reload');
+    btn.click();
+    await settle();
+    assert.ok(btn.querySelector('.spinner-border'), 'no spinner while reloading');
+    assert.equal(btn.querySelector('.ti-loader'), null);
+    page.respond('/api/v1/rules/reload', 500, { error: 'YARA reload: x', errors: ['YARA reload: x'], yaml_rules: 5, yara_rules: 0 });
+    await settle();
+    assert.ok(statusLoads() > before, 'status not reloaded after a partial reload');
+    assert.equal(btn.disabled, false);
+});
+
+test('the test alert button shows a spinner while sending', async () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    page.window.CSM.toast = () => {};
+    const btn = page.document.getElementById('btn-test-alert');
+    btn.click();
+    assert.ok(btn.querySelector('.spinner-border'), 'no spinner while sending');
+    assert.equal(btn.querySelector('.ti-loader'), null);
+});
+
+test('Import State is reachable from the keyboard', () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    const input = page.document.getElementById('import-file');
+    assert.equal(input.classList.contains('d-none'), false, 'display:none drops the input from the tab order');
+    assert.ok(input.classList.contains('visually-hidden'));
+});
