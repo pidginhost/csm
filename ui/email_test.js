@@ -3350,6 +3350,35 @@ test('the Forwarders tab lists them, counting the outside ones on the tab', asyn
     assert.match(flat(failed.document.getElementById('email-fwd-tbody')), /Failed to load forwarders/);
 });
 
+test('the forwarders search and filter live in the address', async () => {
+    const list = () => items([forwarder('a@example.com', ['x@example.net']),
+        forwarder('b@example.com', [{ address: 'x@example.com', domain: 'example.com', provider: 'local' }], { has_external: false, keep_local: true, forward_only: false }),
+        forwarder('c@example.com', ['y@example.net'])]);
+    const page = emailPage({ url: 'https://csm.example.test/email?tab=forwarders&email_fwd_q=c%40' });
+    await settle();
+    await answerAll(page, { '/api/v1/email/forwarders': list() });
+    assert.equal(page.document.getElementById('email-fwd-search').value, 'c@');
+    assert.equal(flat(page.document.getElementById('email-fwd-count')), '1 of 3');
+    changeValue(page, page.document.getElementById('email-fwd-filter'), 'all');
+    await sleep(250);
+    assert.equal(new URL(page.window.location.href).searchParams.get('email_fwd_kind'), 'all');
+
+    const all = emailPage({ url: 'https://csm.example.test/email?tab=forwarders&email_fwd_kind=all' });
+    await settle();
+    await answerAll(all, { '/api/v1/email/forwarders': list() });
+    assert.equal(flat(all.document.getElementById('email-fwd-count')), '3 of 3');
+});
+
+test('forwarder destinations name their provider like Provider delays', async () => {
+    const gmail = { address: 'x@gmail.com', domain: 'gmail.com', provider: 'gmail' };
+    const page = await forwardersPage({ '/api/v1/email/forwarders': items([forwarder('a@example.com', [gmail, 'y@example.net'])]) });
+    const badges = Array.from(page.document.querySelectorAll('#email-fwd-tbody .badge'));
+    const google = badges.find(b => flat(b) === 'Google');
+    assert.ok(google, 'no Google badge: ' + badges.map(flat).join(', '));
+    assert.ok(google.classList.contains('bg-red-lt'), google.className);
+    assert.ok(badges.some(b => flat(b) === 'Other domains' && b.classList.contains('bg-yellow-lt')));
+});
+
 test('Sending accounts no longer reads the forwarders', async () => {
     const page = await sendingPage({});
     assert.equal(page.requests.filter(r => r.url.includes('/api/v1/email/forwarders')).length, 0);
