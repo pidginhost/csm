@@ -438,6 +438,30 @@ test('a row without an IP does not hide valid attackers or gain actions', async 
     assert.deepEqual(Array.from(exported, row => row.ip), ['2001:db8:1:2::/64', '192.0.2.20']);
 });
 
+test('the Score column sorts numerically', async () => {
+    const rows = [100, 5, 90].map((score, i) => Object.assign(attacker('198.51.100.' + (90 + i)), { unified_score: score }));
+    const { page } = await threatPage(rows);
+    const header = Array.from(page.document.querySelectorAll('#attackers-table th')).find(th => th.textContent === 'Score');
+    const ips = () => Array.from(page.document.querySelectorAll('#attackers-tbody .ip-row'), row => row.getAttribute('data-ip'));
+    header.click();
+    assert.deepEqual(ips(), ['198.51.100.91', '198.51.100.92', '198.51.100.90']);
+});
+
+test('export follows the table filters', async () => {
+    const malicious = attacker('192.0.2.30');
+    const clean = Object.assign(attacker('192.0.2.31'), { verdict: 'clean' });
+    const { page } = await threatPage([malicious, clean, attacker('198.51.100.30', 'US')]);
+    let exported;
+    page.window.CSM.exportTable = rows => { exported = Array.from(rows, r => r.ip); };
+    await showOnly(page, 'RO');
+    const verdict = page.document.getElementById('attackers-verdict');
+    verdict.value = 'malicious';
+    verdict.dispatchEvent(new page.window.Event('change'));
+    await settle();
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(exported, ['192.0.2.30']);
+});
+
 test('a row action refreshes the attackers table and stats', async () => {
     const { page, log } = await threatPage([attacker('192.0.2.40')]);
     page.document.querySelector('.quick-block-btn[data-ip="192.0.2.40"]').click();
