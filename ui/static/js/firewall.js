@@ -878,7 +878,7 @@ function flushBlocked() {
 }
 
 function confirmDangerAction(message, token) {
-    return CSM.prompt(message + '\n\nType ' + token + ' to continue.', '').then(function(value) {
+    return CSM.prompt(message + '\n\nType ' + token + ' to continue.', '', { danger: true, okLabel: 'Flush' }).then(function(value) {
         if ((value || '').trim() !== token) {
             throw new Error('Confirmation token did not match');
         }
