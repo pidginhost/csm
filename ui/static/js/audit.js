@@ -86,9 +86,8 @@ function loadAudit() {
         var _auditFromInput = document.getElementById('audit-from');
         var _auditToInput = document.getElementById('audit-to');
         resetAuditTable();
-        // Update card title with count
-        var title = document.querySelector('.card-title');
-        if (title) title.innerHTML = '<i class="ti ti-clipboard-list"></i>&nbsp;Audit Log (' + entries.length + ')';
+        var count = document.getElementById('audit-count');
+        if (count) count.textContent = '(' + (entries ? entries.length : 0) + (data.truncated ? '+' : '') + ')';
         if (!entries || entries.length === 0) {
             populateAuditActionFilter(entries);
             _auditURLUnbind = CSM.urlState.bind({ inputs: auditURLInputs(_auditFromInput, _auditToInput) });
@@ -104,7 +103,7 @@ function loadAudit() {
             // for the refreshing relative display, with an explicit title so
             // the absolute time is always available on hover.
             html += '<tr data-action="' + CSM.attr(e.action || '') + '" data-audit-ts="' + CSM.attr(e.timestamp || '') + '">';
-            html += '<td class="text-nowrap"><span class="text-muted small" data-timestamp="' + CSM.attr(e.timestamp || '') + '" data-time-ago="' + CSM.attr(e.timestamp || '') + '" title="' + CSM.attr(e.timestamp) + '">' + CSM.esc(CSM.timeAgo(e.timestamp)) + '</span></td>';
+            html += '<td class="text-nowrap"><span class="text-muted small" data-timestamp="' + CSM.attr(e.timestamp || '') + '" data-time-ago="' + CSM.attr(e.timestamp || '') + '" title="' + CSM.attr(CSM.fmtDate(e.timestamp)) + '">' + CSM.esc(CSM.timeAgo(e.timestamp)) + '</span></td>';
             html += '<td><span class="badge ' + badgeClass + '">' + CSM.esc(e.action) + '</span></td>';
             html += '<td><code>' + CSM.esc(e.target) + '</code></td>';
             html += '<td class="small">' + CSM.esc(e.details || '') + '</td>';
@@ -114,6 +113,14 @@ function loadAudit() {
         }
         html += '</tbody></table></div>';
         el.innerHTML = html;
+        // The server returns only the newest entries, and the date and
+        // action filters run over those.
+        if (data.truncated) {
+            var note = document.createElement('div');
+            note.className = 'csm-truncation-note text-muted small px-3 py-2';
+            note.textContent = 'Showing the newest ' + entries.length + ' audit entries; older entries are not loaded.';
+            el.appendChild(note);
+        }
         populateAuditActionFilter(entries);
         // WEB_ROADMAP P3.1: action dropdown and date-range inputs are
         // filtered via CSM.Table\'s filter array and a row-level
