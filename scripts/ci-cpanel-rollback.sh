@@ -48,13 +48,9 @@ done
 
 # The snapshot holds the licence file of the day it was taken, which expires
 # within days; fetch the current one before any test relies on cPanel.
-if ! ssh "${ssh_opts[@]}" phuser@"$ip" 'sudo bash -s' <<'LICENCE'
-set -eu
-/usr/local/cpanel/cpkeyclt >/dev/null
-expires=$(awk -F': ' '$1 == "license_expire_time" { print $2 }' /usr/local/cpanel/cpanel.lisc)
-[ "${expires:-0}" -gt "$(date +%s)" ]
-LICENCE
-then
+if ! timeout "$timeout" ssh "${ssh_opts[@]}" phuser@"$ip" \
+    'sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt' |
+    jq -es 'length == 1 and .[0].metadata.result == 1' >/dev/null; then
     echo "ERROR: cPanel licence on test server ${server} did not refresh" >&2
     exit 1
 fi

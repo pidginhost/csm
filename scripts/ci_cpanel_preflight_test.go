@@ -14,6 +14,10 @@ func TestCPanelReleasePreflight(t *testing.T) {
 	// protection. Only 91 has the clean base snapshot.
 	phctl := `#!/usr/bin/env bash
 [ "${PHCTL_FAIL:-}" != 1 ] || exit 1
+if [[ "$*" == "compute server get 91 -o json" && -n "${FIXTURE_DETAIL:-}" ]]; then
+    printf '%s\n' "$FIXTURE_DETAIL"
+    exit 0
+fi
 case "$*" in
 "compute server get 91 -o json") printf '{"id":91,"destroy_protection":true,"networks":{"public":{"ipv4":"192.0.2.10"}}}\n' ;;
 "compute server get 94 -o json") printf '{"id":94,"destroy_protection":true,"networks":{"public":{"ipv4":""}}}\n' ;;
@@ -30,6 +34,7 @@ esac
 	const base = "fixture-base-clean"
 	for _, tc := range []struct {
 		name, tag, server, snapshot, waiver string
+		detail                              string
 		phctlFail                           bool
 		valid                               bool
 	}{
@@ -44,6 +49,8 @@ esac
 		{name: "snapshot prefix is not the snapshot", tag: "v9.0.0", server: "91", snapshot: "fixture-base"},
 		{name: "missing snapshot", tag: "v9.0.0", server: "91", snapshot: "missing"},
 		{name: "header is not a snapshot", tag: "v9.0.0", server: "91", snapshot: "NAME"},
+		{name: "mismatched server detail", server: "91", snapshot: base, detail: `{"id":92,"destroy_protection":true,"networks":{"public":{"ipv4":"192.0.2.10"}}}`},
+		{name: "ambiguous padded SSH target", server: "91", snapshot: base, detail: `{"id":91,"destroy_protection":true,"networks":{"public":{"ipv4":"192.000.002.010"}}}`},
 		{name: "no licensed IPv4", server: "94", snapshot: base},
 		{name: "snapshot restores running memory", server: "91", snapshot: "memory"},
 		{name: "snapshot operation is incomplete", server: "91", snapshot: "busy"},
@@ -68,7 +75,7 @@ esac
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "ci-cpanel-preflight.sh")
-			cmd.Env = append(os.Environ(), "CI_COMMIT_TAG="+tc.tag, "INTEGRATION_CPANEL_SERVER="+tc.server,
+			cmd.Env = append(os.Environ(), "FIXTURE_DETAIL="+tc.detail, "CI_COMMIT_TAG="+tc.tag, "INTEGRATION_CPANEL_SERVER="+tc.server,
 				"INTEGRATION_CPANEL_SNAPSHOT="+tc.snapshot, "CSM_RELEASE_WITHOUT_CPANEL="+tc.waiver)
 			if tc.phctlFail {
 				cmd.Env = append(cmd.Env, "PHCTL_FAIL=1")

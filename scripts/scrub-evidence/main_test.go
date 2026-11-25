@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +18,12 @@ func documentationAsPublic(t *testing.T) {
 	saved := keep
 	keep = []netip.Prefix{netip.MustParsePrefix("203.0.113.128/25")}
 	t.Cleanup(func() { keep = saved })
+}
+
+func ipv4PTR(ip string) string {
+	octets := strings.Split(ip, ".")
+	slices.Reverse(octets)
+	return strings.Join(octets, ".") + ".in-addr.arpa"
 }
 
 func TestScrub(t *testing.T) {
@@ -37,6 +45,10 @@ func TestScrub(t *testing.T) {
 		{"IPv4-mapped public IPv6", "from ::ffff:192.0.2.10 accepted", "from <public-ip> accepted"},
 		{"IPv4 after a colon run that is not an address", "id a1:b2:192.0.2.10 seen", "id a1:b2:<public-ip> seen"},
 		{"exempt range stays", "bind 203.0.113.200", "bind 203.0.113.200"},
+		{"peer in a numeric hostname", "203.0.113.192-000-002-010.example.test", "203.0.113.<public-ip>.example.test"},
+		{"mapped peer in a numeric hostname", "::FFFF:203.0.113.192-000-002-010.example.test", "::FFFF:203.0.113.<public-ip>.example.test"},
+		{"reverse IPv4", strings.ToUpper(ipv4PTR("192.0.2.10")) + ".", "<public-ip>."},
+		{"reverse IPv6", "A." + strings.Repeat("0.", 23) + "8.B.D.0.1.0.0.2.IP6.ARPA.", "<public-ip>."},
 		{"times and dates stay", "2026-11-25T12:39:41Z 12:39:41 2026-11-25", "2026-11-25T12:39:41Z 12:39:41 2026-11-25"},
 		{"not an address", "version 300.1.2.3 and 1-2-3", "version 300.1.2.3 and 1-2-3"},
 		{"several on one line", "192.0.2.10 -> 198.51.100.7", "<public-ip> -> <public-ip>"},
@@ -50,7 +62,7 @@ func TestScrub(t *testing.T) {
 }
 
 func TestScrubKeepsDocumentationRanges(t *testing.T) {
-	in := "test 192.0.2.10 198.51.100.7 203.0.113.9 2001:db8::5"
+	in := "test 192.0.2.10 198.51.100.7 203.0.113.9 2001:db8::5 " + ipv4PTR("192.0.2.10")
 	if got := string(scrub([]byte(in))); got != in {
 		t.Fatalf("documentation addresses changed: %q", got)
 	}
@@ -131,5 +143,19 @@ func TestStreamWritesEachLineAtOnce(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOversizedEvidenceFailsWithoutPublishing(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "report.log")
+	if err := os.WriteFile(src, []byte("first line\n"+strings.Repeat("x", 4<<20)+"192.0.2.10"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := scrubFile(src, dir); err == nil {
+		t.Fatal("accepted an unbounded evidence line")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "report.log")); !os.IsNotExist(err) {
+		t.Fatalf("partial report published: %v", err)
 	}
 }

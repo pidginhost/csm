@@ -42,14 +42,7 @@ if ! [[ "$snapshot" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
 fi
 # The job deletes the servers it creates. The licensed test server is shared
 # and cannot be recreated on demand, so a cleanup mistake must not reach it.
-if ! details=$(phctl compute server get "$server" -o json 2>/dev/null); then
-    echo "ERROR: cPanel test server ${server} is unavailable to the CI account" >&2
-    exit 1
-fi
-if ! jq -e '.destroy_protection == true' >/dev/null <<< "$details"; then
-    echo "ERROR: cPanel test server ${server} must have destroy protection enabled" >&2
-    exit 1
-fi
+ip=$(bash "$(dirname "$0")/ci-integration-target.sh" cpanel ip)
 if ! snapshots=$(phctl compute server snapshot list "$server" -o json 2>/dev/null); then
     echo "ERROR: snapshot inventory of cPanel test server ${server} is unavailable" >&2
     exit 1
@@ -61,9 +54,4 @@ if ! jq -e --arg name "$snapshot" 'any(.[]; .name == $name and
     echo "ERROR: cPanel test server needs a completed disk snapshot named ${snapshot}" >&2
     exit 1
 fi
-# An empty string is truthy to jq -e but would skip every cPanel check.
-if ! jq -er '.networks.public.ipv4 | strings | select(test("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"))
-    | select(split(".") | all(.[]; tonumber <= 255))' <<< "$details"; then
-    echo "ERROR: cPanel test server needs a public IPv4 address" >&2
-    exit 1
-fi
+printf '%s\n' "$ip"

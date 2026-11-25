@@ -10,12 +10,15 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -52,7 +55,8 @@ func addressPattern() *regexp.Regexp {
 			v6 = append(v6, prefix+fmt.Sprintf(`(?:%s:){0,%d}%s`, group, right-2, dotted))
 		}
 	}
-	pattern := regexp.MustCompile("(?:" + strings.Join(v6, "|") + ")|" + dotted + "|" + dashed)
+	reverse := `(?i:(?:[[:xdigit:]]\.){32}ip6\.arpa|` + dotted + `\.in-addr\.arpa)`
+	pattern := regexp.MustCompile(reverse + "|(?:" + strings.Join(v6, "|") + ")|" + dotted + "|" + dashed)
 	pattern.Longest()
 	return pattern
 }
@@ -73,6 +77,20 @@ func public(a netip.Addr) bool {
 // netip rejects zero-padded octets. Logs and reverse-DNS names can spell
 // them that way even in the dotted tail of an IPv6 address.
 func parseAddress(token string) (netip.Addr, error) {
+	// PTR names list the octets or nibbles of the address in reverse order.
+	lower := strings.ToLower(token)
+	if name, ok := strings.CutSuffix(lower, ".ip6.arpa"); ok {
+		nibbles := strings.Split(name, ".")
+		slices.Reverse(nibbles)
+		var raw [16]byte
+		_, err := hex.Decode(raw[:], []byte(strings.Join(nibbles, "")))
+		return netip.AddrFrom16(raw), err
+	}
+	if name, ok := strings.CutSuffix(lower, ".in-addr.arpa"); ok {
+		labels := strings.Split(name, ".")
+		slices.Reverse(labels)
+		token = strings.Join(labels, ".")
+	}
 	token = strings.ReplaceAll(token, "-", ".")
 	if strings.Contains(token, ".") {
 		start := strings.LastIndexByte(token, ':') + 1
@@ -103,13 +121,23 @@ func scrub(b []byte) []byte {
 		addr, err := parseAddress(string(b[start:end]))
 		if err == nil && public(addr) {
 			out.WriteString(placeholder)
-			if addr.Is6() {
+			if addr.Is6() && bytes.IndexByte(b[start:end], ':') >= 0 {
 				end += len(zone.Find(b[end:]))
 			}
 		} else {
-			// An invalid dotted quad may overlap a valid address to its right.
+			// A numeric hostname label can be both the final octet of
+			// an exempt network and the first octet of the peer.
+			continues := end+1 < len(b) && (b[end] == '.' || b[end] == '-') &&
+				b[end+1] >= '0' && b[end+1] <= '9'
 			if err != nil {
 				end = start + 1 + bytes.IndexAny(b[start:end], ".:-")
+			} else if continues && b[end-1] >= '0' && b[end-1] <= '9' {
+				token := b[start:end]
+				sep := bytes.LastIndexByte(token, ':')
+				if sep < 0 {
+					sep = bytes.IndexAny(token, ".-")
+				}
+				end = start + sep + 1
 			}
 			out.Write(b[start:end])
 		}
@@ -117,36 +145,61 @@ func scrub(b []byte) []byte {
 	}
 }
 
-func scrubFile(src, dir string) error {
-	info, err := os.Stat(src)
+func scrubFile(src, dir string) (result error) {
+	// #nosec G304 -- the CI job selects the evidence files.
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	// #nosec G304 -- paths are the CI job's own evidence files.
-	data, err := os.ReadFile(src)
+	defer in.Close()
+	info, err := in.Stat()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, filepath.Base(src)), scrub(data), info.Mode().Perm())
+	// Retention globs must only see complete, scrubbed reports.
+	staging, err := os.MkdirTemp(dir, ".scrub-*")
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, os.RemoveAll(staging)) }()
+	name := filepath.Base(src)
+	tmp := filepath.Join(staging, name)
+	// #nosec G304 -- the base name stays inside the private staging directory.
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	err = stream(in, out)
+	closeErr := out.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp, filepath.Join(dir, name))
 }
 
-// stream copies r to w one line at a time with public addresses replaced.
-// Addresses never span lines, and writing each line as it completes keeps a
-// killed job's log up to the moment it died.
+// Keep line endings, including an unterminated final line. Bound memory when
+// remote output omits its newline and fail the job on incomplete evidence.
 func stream(r io.Reader, w io.Writer) error {
-	lines := bufio.NewReader(r)
+	const maxLine = 4 << 20
+	lines := bufio.NewReaderSize(r, maxLine)
 	for {
-		line, err := lines.ReadBytes('\n')
-		if len(line) > 0 {
-			if _, werr := w.Write(scrub(line)); werr != nil {
-				return werr
+		line, err := lines.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			return fmt.Errorf("evidence line exceeds %d bytes", maxLine)
+		}
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if len(line) != 0 {
+			if _, writeErr := w.Write(scrub(line)); writeErr != nil {
+				return writeErr
 			}
 		}
 		if err == io.EOF {
 			return nil
-		}
-		if err != nil {
-			return err
 		}
 	}
 }

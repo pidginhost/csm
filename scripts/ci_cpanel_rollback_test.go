@@ -40,11 +40,10 @@ if [[ "$remote" == *"/proc/uptime"* ]]; then
     printf '%s 0.00\n' "$uptime" > "$state.uptime"
     exec bash -c "${remote//\/proc\/uptime/$state.uptime}"
 fi
-[[ "$remote" == "sudo bash -s" ]] || exit 99
-script=$(cat)
-script=${script//\/usr\/local\/cpanel\/cpkeyclt/cpkeyclt}
-script=${script//\/usr\/local\/cpanel\/cpanel.lisc/$state.licence}
-exec bash -c "$script"
+[[ "$remote" == "sudo /usr/local/cpanel/bin/whmapi1 --output=json run_cpkeyclt" ]] || exit 99
+echo "ssh licence" >> "` + log + `"
+printf '{"metadata":{"command":"run_cpkeyclt","result":%s}}\n' "${FAKE_LICENCE_RESULT:-1}"
+exit "${FAKE_LICENCE_RC:-0}"
 `
 	// systemctl is-active succeeds when ANY of the requested units is active.
 	systemctl := `#!/usr/bin/env bash
@@ -54,11 +53,6 @@ for unit do
     [[ "${FAKE_SERVICES_DOWN:-}" != 1 && "$unit" != "${FAKE_DOWN_UNIT:-}" ]] && exit 0
 done
 exit 3
-`
-	refresh := `#!/usr/bin/env bash
-echo "ssh licence" >> "` + log + `"
-printf 'license_expire_time: %s\n' "${FAKE_EXPIRY:-4102444800}" > "` + bin + `/polls.licence"
-exit "${FAKE_LICENCE_RC:-0}"
 `
 	// Advance runner time at poll boundaries without depending on host load.
 	cut := `#!/usr/bin/env bash
@@ -78,7 +72,7 @@ shift
 exec "$@"
 `
 	for name, body := range map[string]string{
-		"phctl": phctl, "ssh": ssh, "systemctl": systemctl, "cpkeyclt": refresh,
+		"phctl": phctl, "ssh": ssh, "systemctl": systemctl,
 		"cut": cut, "sleep": sleep, "timeout": timeout,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
@@ -141,9 +135,9 @@ func TestCPanelRollback(t *testing.T) {
 			absent: []string{"ssh licence"},
 		},
 		{
-			name: "expired licence after successful refresh",
+			name: "WHM rejects the licence despite a successful SSH call",
 			args: []string{"91", "fixture-base", "192.0.2.10"},
-			env:  []string{"FAKE_EXPIRY=1"},
+			env:  []string{"FAKE_LICENCE_RESULT=0"},
 			want: []string{"ssh licence"},
 		},
 		{
