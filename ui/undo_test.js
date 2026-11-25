@@ -1,0 +1,69 @@
+// Run with: node --test ui/undo_test.js
+// The undo banner after a bulk action: its countdown, its button after a
+// failed undo, and the reason a failed undo reports.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { loadPage, SHARED, settle } = require('./pagekit.js');
+
+async function undoPage() {
+    const page = loadPage('<div id="csm-toasts"></div>', SHARED.concat(['undo.js']));
+    page.respond('/api/v1/undo/pending', 404, { error: 'none' });
+    await settle();
+    return page;
+}
+
+function banner(page) {
+    const b = page.document.getElementById('csm-undo-banner');
+    return {
+        el: b,
+        label: b.querySelector('.csm-undo-banner__label').textContent,
+        timer: b.querySelector('.csm-undo-banner__timer'),
+        undo: b.querySelector('.csm-undo-banner__undo')
+    };
+}
+
+function errorToasts(page) {
+    return Array.from(page.document.querySelectorAll('#csm-toasts .alert.csm-toast--error')).map(t => t.textContent);
+}
+
+test('a banner resumed after a reload does not promise 30 seconds', async () => {
+    const page = await undoPage();
+    page.window.CSM.undo.offer({ token: 't1', label: 'Unblocked 12 IPs', expiresInMs: 6000 });
+    const b = banner(page);
+    assert.doesNotMatch(b.label, /30 seconds/);
+    assert.match(b.label, /^Unblocked 12 IPs\. Undo\?$/);
+    assert.equal(b.timer.textContent, '(6s)');
+    page.window.CSM.undo.hide();
+});
+
+test('the countdown is not read out every second', async () => {
+    const page = await undoPage();
+    page.window.CSM.undo.offer({ token: 't1', label: 'Dismissed 1 finding' });
+    assert.equal(banner(page).timer.getAttribute('aria-hidden'), 'true');
+    page.window.CSM.undo.hide();
+});
+
+test('after a failed undo the next banner can undo again', async () => {
+    const page = await undoPage();
+    page.window.CSM.undo.offer({ token: 't1', label: 'Dismissed 1 finding' });
+    banner(page).undo.click();
+    page.respond('/api/v1/undo/run', 410, { error: 'expired' });
+    await settle(6);
+    assert.deepEqual(errorToasts(page), ['Undo window expired']);
+    page.window.CSM.undo.offer({ token: 't2', label: 'Dismissed 1 finding' });
+    const b = banner(page);
+    assert.equal(b.undo.disabled, false);
+    assert.equal(b.undo.textContent, 'Undo');
+    page.window.CSM.undo.hide();
+});
+
+test('a failed undo reports the server reason once', async () => {
+    const page = await undoPage();
+    page.window.CSM.undo.offer({ token: 't1', label: 'Unblocked 2 IPs' });
+    banner(page).undo.click();
+    page.respond('/api/v1/undo/run', 500, { error: 're-block 203.0.113.5: table busy' });
+    await settle(6);
+    const shown = errorToasts(page);
+    assert.equal(shown.length, 1, 'toasts: ' + JSON.stringify(shown));
+    assert.match(shown[0], /Undo failed: re-block 203\.0\.113\.5: table busy/);
+});
