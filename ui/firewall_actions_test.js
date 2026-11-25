@@ -212,3 +212,14 @@ test('Expires sorts by expiry with permanent blocks last', async () => {
         .filter(row => row.style.display !== 'none').map(row => row.querySelector('code').textContent);
     assert.deepEqual(cidrs, ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24']);
 });
+
+test('the flush prompt asks for the danger styling', async () => {
+    const { page } = firewallPage();
+    await settle();
+    const prompts = [];
+    page.window.CSM.prompt = (message, value, opts) => { prompts.push(JSON.stringify(opts)); return Promise.resolve('FLUSH'); };
+    page.document.getElementById('flush-blocked-btn').click();
+    await settle();
+    assert.deepEqual(prompts, [JSON.stringify({ danger: true, okLabel: 'Flush' })]);
+    assert.equal(page.pending('/api/v1/firewall/flush').length, 1);
+});
