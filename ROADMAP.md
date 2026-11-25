@@ -49,11 +49,14 @@ on fresh servers. Two gates are open:
   [cPanel acceptance](docs/src/cpanel-release-tests.md). **Blocked:** no
   licence covers disposable CI clones and the cloud catalogue has no cPanel
   image, so a tag must set `CSM_RELEASE_WITHOUT_CPANEL` with a reason and
-  record `cpanel_coverage: "absent"`. A single-account licensed test server
-  now exists for manual end-to-end runs; CI creates fresh servers per run, so
-  wiring a fixed licensed host into the pipeline is the open decision. The
-  gate covers install, upgrade, rollback, panel layouts, a WordPress
-  workload, the attack replay corpus and reinstall.
+  record `cpanel_coverage: "absent"`. A licensed test server exists for
+  manual runs; its licence is bound to one IPv4 address and allows one
+  account. Open decision: either each run creates its clone on that address
+  (the cloud attaches an owned address at create) from a captured cPanel
+  image, one run at a time, or the pipeline rolls a dedicated licensed host
+  back to a clean snapshot before each run. Multi-account cases stay manual
+  under this licence. The gate covers install, upgrade, rollback, panel
+  layouts, a WordPress workload, the attack replay corpus and reinstall.
 - [ ] Detection-quality evidence per release, as defined under
   [detection quality metrics](#detection-quality-metrics-per-release).
 
@@ -64,6 +67,23 @@ new kernel dependency needs a runtime probe and a doctor check.
 ## Priority 2 -- detection precision and response safety
 
 None of these should be closed by raising a threshold or excluding a path.
+
+### Range and permanent blocks outside admission
+
+**Problem:** admission executes scan, challenge-timeout, incident, spray and
+central blocks. Netblock, ASN crawl, mail subnet and permanent blocks only
+preview there and are still applied by the older per-path code, as are
+central blocks when `block_expiry` is shorter than a day and an incident's
+permanent rung once its root is lost on restart. When many addresses from one
+range pile up, admission should block the range as one entry after collateral
+checks instead of spending its ceiling per address.
+
+**Acceptance:** every automatic IP block, single address or range, is
+admitted, executed and recorded by the ledger, with the ceiling, fair shares
+and refusals applied; a range entry passes the collateral checks before it
+replaces its member blocks; no older path still writes a block.
+
+**Size:** L.
 
 ### WAF block scoring needs recorded-stream evidence
 
@@ -84,13 +104,14 @@ Design: [auto-response safety model](docs/src/design/auto-response-safety-model.
 
 **Problem:** file responses share persistent budgets, failure pauses and
 identity revalidation, and the risk tier table in `internal/privops` has a
-completeness test. Automatic IP responses also pass through the admission
-ledger. With `auto_response.dry_run` false and the firewall enabled outside
-observe mode it applies automatic IP blocks within its ceiling and the
-temporary set; in dry run it forecasts occupancy, priority eviction,
-equal-priority rotation and per-scope shares. Other response families have no shared limits
-or failure pause, not every action has a rollback and identity proof, and the
-reputation escalation loop has no feedback-lifecycle guard.
+completeness test. Automatic single-address IP blocks pass through the
+admission ledger. With `auto_response.dry_run` false and the firewall enabled
+outside observe mode it applies them within its ceiling and the temporary
+set; in dry run it forecasts occupancy, priority eviction, equal-priority
+rotation and per-scope shares. Mailbox suspensions have a per-account hourly
+cap. Other response families have no shared limits or failure pause, not
+every action has a rollback and identity proof, and the reputation escalation
+loop has no feedback-lifecycle guard.
 
 **Acceptance:** every reversible tier 2 to 4 action has a rollback test; a
 broken detector cannot exceed its breaker; PID reuse, symlink swap, CageFS
@@ -240,7 +261,9 @@ a bug anywhere else in the daemon is still a root compromise. The inventory
 stage is done. Remaining stages, each shippable alone: the helper for
 firewall, then signals and quarantine, then privileged writes, then
 descriptor passing for fanotify and BPF, then dropping capabilities in the
-main process.
+main process. Privileged writes have started: the daemon can no longer write
+its configuration directory, and configuration saves and hardening undo
+records go through fixed-purpose root helpers.
 
 **Acceptance:** the main process holds no capability it does not use; an RPC
 request cannot escape its path, user, process or firewall scope, including
@@ -510,6 +533,33 @@ and a YARA test sample end to end.
 
 **Depends on:** the Postfix antispam integration's scope rule and scan
 records.
+
+**Size:** M.
+
+### Reputation never blocks an address seen only in SSH logins
+
+**Problem:** the reputation check reads recent SSH logins only from the
+authentication log file, which any local user can write, so a listed address
+seen only in an SSH login alerts and is never blocked.
+
+**Acceptance:** where SSH logs to the journal, the check reads its logins
+there, matched on the SSH service's own unit as the other journal readers
+do, and a listed address seen only in an SSH login is blocked; lines from
+the file stay alert-only.
+
+**Size:** S.
+
+### SMTP logins have no crack detector
+
+**Problem:** a successful IMAP or POP3 login after repeated failures counts as
+a crack and revokes login standing on the mailbox; an SMTP login after the
+same failures does neither. Decision needed: whether an SMTP crack gets the
+same weight.
+
+**Acceptance:** the decision cites a baseline from real SMTP authentication
+logs; if adopted, an SMTP crack revokes standing on every spelling of the
+mailbox and reaches the same response as an IMAP crack, and a stale client
+retrying an old password does not.
 
 **Size:** M.
 
