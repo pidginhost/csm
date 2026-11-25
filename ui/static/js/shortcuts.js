@@ -228,7 +228,7 @@ CSM.shortcuts = (function() {
         }
 
         // Overlays own their keyboard, including while Bootstrap animates.
-        if (document.querySelector('.modal.csm-dialog-active, .modal.show, .modal.showing, .modal.hiding, .offcanvas.show, .offcanvas.showing, .offcanvas.hiding')) return;
+        if (document.querySelector(CSM.OVERLAY_OPEN)) return;
 
         // Don't activate shortcuts when typing in form elements
         if (_isInputFocused()) {
