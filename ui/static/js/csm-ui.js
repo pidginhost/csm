@@ -178,6 +178,8 @@ CSM.pager = function(footer, o) {
     var limit = Math.max(1, o.limit || 1);
     var offset = Math.max(0, o.offset || 0);
     var count = o.count == null ? Math.min(limit, total - offset) : o.count;
+    var active = document.activeElement;
+    var refocus = active && footer.contains(active) ? active.getAttribute('data-pager') : null;
     footer.replaceChildren();
     footer.classList.toggle('d-none', total === 0);
     if (total === 0) return;
@@ -216,6 +218,7 @@ CSM.pager = function(footer, o) {
     var indicator = document.createElement('span');
     indicator.className = 'page-link';
     indicator.setAttribute('data-pager', 'indicator');
+    indicator.tabIndex = -1;
     indicator.textContent = (Math.floor(offset / limit) + 1) + ' / ' + pages;
     here.appendChild(indicator);
     list.appendChild(here);
@@ -223,6 +226,11 @@ CSM.pager = function(footer, o) {
     item('last', 'Last page', 'ti-chevrons-right', (pages - 1) * limit, atEnd);
     row.appendChild(list);
     footer.appendChild(row);
+    // Keep a keyboard user on the pager; a disabled button cannot hold focus.
+    if (refocus) {
+        var same = footer.querySelector('[data-pager="' + refocus + '"]');
+        (same && !same.disabled ? same : indicator).focus();
+    }
 };
 
 // statusChip builds one chip of a page's status strip. The value and label

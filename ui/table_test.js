@@ -76,3 +76,23 @@ test('search filters rows and shows the empty state when nothing matches', async
     await wait(350);
     assert.deepEqual(visibleRows(page), ['beta']);
 });
+
+// Page buttons are rebuilt on every render. A keyboard user who pressed Next
+// stays on the pager instead of falling back to the top of the document.
+test('paging from the keyboard keeps focus on the pager', () => {
+    const names = [];
+    for (let i = 0; i < 30; i++) names.push('row' + i);
+    const page = tablePage(names);
+    page.run("new CSM.Table({ tableId: 't', searchId: 's', perPage: 10 })");
+    const controls = page.document.getElementById('t-controls');
+    const button = label => controls.querySelectorAll('button').find(b => b.textContent === label);
+    button('Next').focus();
+    button('Next').click();
+    assert.equal(page.document.activeElement.textContent, 'Next');
+    assert.ok(controls.contains(page.document.activeElement));
+    // On the last page Next is gone; focus stays inside the pager.
+    button('Next').click();
+    assert.equal(button('Next'), undefined);
+    assert.ok(controls.contains(page.document.activeElement), 'focus left the pager');
+    assert.equal(page.document.activeElement.disabled, false);
+});

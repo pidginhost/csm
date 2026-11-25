@@ -504,6 +504,11 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
         html += '</div>';
     }
 
+    // The rebuild detaches the focused button. Match by label, because the
+    // data-page of Previous and Next changes with every page.
+    var active = document.activeElement;
+    var refocus = active && active !== this.controlsEl && this.controlsEl.contains(active) ? active.textContent : null;
+
     this.controlsEl.innerHTML = html;
 
     // Bind page buttons
@@ -514,6 +519,10 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
             self.render();
             self._saveState();
         });
+    }
+    if (refocus !== null && buttons.length) {
+        var same = Array.prototype.find.call(buttons, function(btn) { return btn.textContent === refocus; });
+        (same || buttons[0]).focus();
     }
 };
 
