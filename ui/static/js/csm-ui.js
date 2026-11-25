@@ -701,8 +701,9 @@ CSM.detailPanel = (function() {
         // Triggers that toggle the panel themselves rely on their own
         // click handler running first; closing here would reopen a beat
         // later and feel like a flash. Skip the click when the target is
-        // a button/anchor inside a modal trigger group.
-        if (e.target.closest && e.target.closest('[data-bs-toggle], .modal, .modal-dialog')) {
+        // a button/anchor inside a modal trigger group. Toasts and the undo
+        // banner float above the panel and are not part of the page behind.
+        if (e.target.closest && e.target.closest('[data-bs-toggle], .modal, .modal-dialog, #csm-toasts, #csm-undo-banner')) {
             return;
         }
         api.close();
