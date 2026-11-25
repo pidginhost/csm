@@ -132,3 +132,37 @@ test('a failed Inspect shows the reason and a Retry', async () => {
     result.querySelector('.csm-retry-btn').click();
     assert.equal(page.pending('/api/v1/firewall/check?ip=203.0.113.9').length, 1);
 });
+
+test('Clear filters refetches the audit log without the old search', async () => {
+    const { page } = firewallPage('https://csm.example.test/firewall?ip=203.0.113.9');
+    await settle();
+    const audit = page.pending('/api/v1/firewall/audit');
+    assert.deepEqual(audit.map(r => r.url), ['/api/v1/firewall/audit?limit=50', '/api/v1/firewall/audit?limit=50&search=203.0.113.9']);
+    // The lookup's own load answers first; the older unfiltered load must not replace it.
+    page.respond('search=203.0.113.9', 200, items([{ action: 'block', ip: '203.0.113.9', timestamp: '2026-09-22T10:00:00Z' }]));
+    await settle();
+    page.respond('/api/v1/firewall/audit?limit=50', 200, items([{ action: 'block', ip: '198.51.100.7', timestamp: '2026-09-22T10:00:00Z' }]));
+    await settle();
+    assert.match(page.document.getElementById('fw-audit-content').textContent, /203\.0\.113\.9/);
+    assert.doesNotMatch(page.document.getElementById('fw-audit-content').textContent, /198\.51\.100\.7/);
+
+    page.document.getElementById('audit-reset-btn').click();
+    await settle();
+    assert.deepEqual(page.pending('/api/v1/firewall/audit').map(r => r.url), ['/api/v1/firewall/audit?limit=50']);
+    page.respond('/api/v1/firewall/audit', 200, items([{ action: 'block', ip: '198.51.100.7', timestamp: '2026-09-22T10:00:00Z' }]));
+    await settle();
+    await new Promise(r => setTimeout(r, 350));
+    assert.equal(page.pending('/api/v1/firewall/audit').length, 0, 'rendering must not start another load');
+    assert.match(page.document.getElementById('fw-audit-content').textContent, /198\.51\.100\.7/);
+});
+
+test('changing the audit action filter asks the server for that action', async () => {
+    const { page } = firewallPage();
+    await settle();
+    page.respond('/api/v1/firewall/audit', 200, items([]));
+    await settle();
+    const action = page.document.getElementById('fw-audit-action-filter');
+    action.value = Array.from(action.options).map(o => o.value).find(v => v !== 'all');
+    action.dispatchEvent(new page.window.Event('change'));
+    assert.deepEqual(page.pending('/api/v1/firewall/audit').map(r => r.url), ['/api/v1/firewall/audit?limit=50&action=' + action.value]);
+});

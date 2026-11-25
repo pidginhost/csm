@@ -5,6 +5,8 @@
 var _fwBlockedData = [];
 var _fwSetView = function() {};
 var _fwTables = {};
+var _fwAuditSeq = 0;
+var _fwAuditURL = '';
 
 function removeTableControls(id) {
     var el = document.getElementById(id);
@@ -590,8 +592,11 @@ function loadWhitelist() {
 }
 
 function loadAudit() {
+    var seq = ++_fwAuditSeq;
+    _fwAuditURL = currentAuditURL();
     CSM.get(currentAuditURL(), {silent: true})
         .then(function(data) {
+            if (seq !== _fwAuditSeq) return;
             var entries = data.items;
             var el = document.getElementById('fw-audit-content');
             resetFirewallTable('audit', 'firewall-audit-table-controls');
@@ -644,6 +649,7 @@ function loadAudit() {
             });
         })
         .catch(function(err) {
+            if (seq !== _fwAuditSeq) return;
             CSM.loadError(document.getElementById('fw-audit-content'), loadAudit, { title: 'Failed to load firewall activity', error: err });
         });
 }
@@ -1121,18 +1127,27 @@ if (auditResetBtn) {
 // The CSM.Table module hides rows by setting style.display on parent rows,
 // which would leave the expansion row orphaned and visually inconsistent.
 // Listening on capture phase so we beat the Table module's own handler.
+// The server filters the whole log before its limit, so a changed filter
+// also refetches. loadAudit re-fires these events after each render; the
+// URL check keeps that from looping.
 (function() {
+    function reloadAuditIfChanged() {
+        if (currentAuditURL() !== _fwAuditURL) loadAudit();
+    }
     var searchEl = document.getElementById('fw-audit-search');
     if (searchEl) {
         searchEl.addEventListener('input', closeAuditExpansion);
+        searchEl.addEventListener('input', CSM.debounce(reloadAuditIfChanged, 300));
     }
     var actionFilterEl = document.getElementById('fw-audit-action-filter');
     if (actionFilterEl) {
         actionFilterEl.addEventListener('change', closeAuditExpansion);
+        actionFilterEl.addEventListener('change', reloadAuditIfChanged);
     }
     var sourceFilterEl = document.getElementById('audit-source-filter');
     if (sourceFilterEl) {
         sourceFilterEl.addEventListener('change', closeAuditExpansion);
+        sourceFilterEl.addEventListener('change', reloadAuditIfChanged);
     }
 })();
 
