@@ -166,3 +166,49 @@ test('changing the audit action filter asks the server for that action', async (
     action.dispatchEvent(new page.window.Event('change'));
     assert.deepEqual(page.pending('/api/v1/firewall/audit').map(r => r.url), ['/api/v1/firewall/audit?limit=50&action=' + action.value]);
 });
+
+test('Blocked IPs export follows the table filters', async () => {
+    const { page } = await blocksPage([
+        { ip: '192.0.2.1', reason: 'r', source: 'auto_response', expires_at: '2026-09-30T00:00:00Z' },
+        { ip: '192.0.2.2', reason: 'r', source: 'web_ui' },
+        { ip: '192.0.2.3', reason: 'r', source: 'auto_response' }
+    ]);
+    let exported;
+    page.window.CSM.exportTable = rows => { exported = Array.from(rows, r => r.ip); };
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(exported, ['192.0.2.1', '192.0.2.2', '192.0.2.3']);
+    for (const [id, value] of [['blocked-lifetime-filter', 'permanent'], ['blocked-source-filter', 'auto_response']]) {
+        const el = page.document.getElementById(id);
+        el.value = value;
+        el.dispatchEvent(new page.window.Event('change'));
+    }
+    await settle();
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(exported, ['192.0.2.3']);
+});
+
+test('Expires sorts by expiry with permanent blocks last', async () => {
+    const now = Date.now();
+    const at = ms => new Date(now + ms).toISOString();
+    const { page } = await blocksPage([
+        { ip: '192.0.2.12', reason: 'r', source: 'web_ui', expires_at: at(12 * 3600e3) },
+        { ip: '192.0.2.99', reason: 'r', source: 'web_ui' },
+        { ip: '192.0.2.45', reason: 'r', source: 'web_ui', expires_at: at(45 * 60e3) },
+        { ip: '192.0.2.48', reason: 'r', source: 'web_ui', expires_at: at(2 * 86400e3) }
+    ]);
+    const header = Array.from(page.document.querySelectorAll('#blocked-table th')).find(th => th.textContent === 'Expires');
+    header.click();
+    assert.deepEqual(blockedIPs(page), ['192.0.2.45', '192.0.2.12', '192.0.2.48', '192.0.2.99']);
+
+    page.respond('/api/v1/firewall/subnets', 200, items([
+        { cidr: '198.51.100.0/24', reason: 'r', expires_at: at(12 * 3600e3) },
+        { cidr: '203.0.113.0/24', reason: 'r' },
+        { cidr: '192.0.2.0/24', reason: 'r', expires_at: at(45 * 60e3) }
+    ]));
+    await settle();
+    const subnetHeader = Array.from(page.document.querySelectorAll('#subnets-table th')).find(th => th.textContent === 'Expires');
+    subnetHeader.click();
+    const cidrs = Array.from(page.document.querySelectorAll('#subnets-table tbody tr'))
+        .filter(row => row.style.display !== 'none').map(row => row.querySelector('code').textContent);
+    assert.deepEqual(cidrs, ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24']);
+});
