@@ -1,9 +1,6 @@
-// CSM Login page - apply saved theme
-var saved = localStorage.getItem('csm-theme');
-var theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-document.documentElement.setAttribute('data-bs-theme', theme);
-document.documentElement.className = theme === 'light' ? 'theme-light' : 'theme-dark';
-document.body.className = (theme === 'light' ? 'theme-light' : 'theme-dark') + ' d-flex flex-column';
+// CSM Login page. theme-init.js already picked the theme in <head>; the body
+// takes the same class.
+document.body.className = (document.documentElement.classList.contains('theme-light') ? 'theme-light' : 'theme-dark') + ' d-flex flex-column';
 
 // Lock the submit button on the first submit so a slow login round-trip
 // cannot be double-submitted. The native POST still proceeds; the token
