@@ -214,7 +214,7 @@ GitLab CI (`.gitlab-ci.yml`) is the internal build pipeline. It runs the lint, t
 | Stage | What it does |
 |-------|-------------|
 | **.pre** | Manual CI tools and builder image builds (amd64 and arm64) block dependent jobs when their definitions change on a branch. |
-| **preflight** | Release preflight rejects version tags without a usable cPanel image, after required images are built. |
+| **preflight** | Version tags require a usable cPanel test server and snapshot or a recorded waiver. |
 | **lint** | Pinned golangci-lint and formatter, vet, blocking gosec/govulncheck, fixture privacy, and Prometheus config validation. |
 | **test** | Full default-tag race/coverage suite (30-minute package timeout), shipped-tag lint/security/race gate, required kernel/service gate, four pinned clean-application gates, and the attack replay corpus. |
 | **build** | amd64 and arm64 release binaries with YARA-X CGO and the `yara journal bpf` build tags. arm64 builds run under QEMU in rootless BuildKit. |
@@ -232,12 +232,12 @@ GitLab CI (`.gitlab-ci.yml`) is the internal build pipeline. It runs the lint, t
 
 The integration stage does this:
 
-1. It spins up cloudv-1 AlmaLinux and Ubuntu hosts, plus the configured clean cPanel image, via phctl.
+1. It restores the configured cPanel test server and creates disposable AlmaLinux and Ubuntu hosts.
 2. It installs the pipeline-built amd64 packages.
 3. It runs the integration test binary and collects coverage.
-4. It confirms every test server was really deleted.
+4. It verifies deletion of the two disposable hosts.
 
-`main` integration is manual and can omit cPanel. Version tags require the cPanel image and these checks: baseline-to-candidate package upgrade, installer, WHM, mail watcher and forward guard.
+`main` integration is manual and can omit cPanel. Version tags exercise the package upgrade, installer, WHM, mail watcher and forward guard on the restored server unless the release records a waiver.
 
 ### Which pipelines run what
 
@@ -350,9 +350,9 @@ The publishing jobs depend on the gates like this:
 - Repository publication and the GitLab release depend on `publish`.
 - The GitHub release also directly requires integration and the test gates.
 
-A missing `csm-kernel` runner leaves publication pending. A missing cPanel image fails tag preflight.
+A missing `csm-kernel` runner leaves publication pending. A tag without the cPanel test server needs a waiver to pass preflight.
 
-See [cPanel release tests](cpanel-release-tests.md) for image acceptance and [the roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md#release-readiness-gates) for remaining operational readiness work. These configured dependencies are not evidence of a successful live release run.
+See [cPanel release tests](cpanel-release-tests.md) for snapshot requirements and [the roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md#release-readiness-gates) for remaining operational readiness work. These configured dependencies are not evidence of a successful live release run.
 
 ### Coverage report on Pages
 

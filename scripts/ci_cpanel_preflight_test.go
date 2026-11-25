@@ -15,10 +15,10 @@ func TestCPanelReleasePreflight(t *testing.T) {
 	phctl := `#!/usr/bin/env bash
 [ "${PHCTL_FAIL:-}" != 1 ] || exit 1
 case "$*" in
-"compute server get 91 -o json") printf '{"id":91,"destroy_protection":true}\n' ;;
-"compute server get 92 -o json") printf '{"id":92,"destroy_protection":false}\n' ;;
-"compute server snapshot list 91") printf 'NAME                  STATE  CREATED\ncsm-gate-base-2026-11  ready  2026-11-25T12:38:59\nolder                 ready  2026-10-01T00:00:00\n' ;;
-"compute server snapshot list 92") printf 'NAME                  STATE  CREATED\ncsm-gate-base-2026-11  ready  2026-11-25T12:38:59\n' ;;
+"compute server get 91 -o json") printf '{"id":91,"destroy_protection":true,"networks":{"public":{"ipv4":"192.0.2.10"}}}\n' ;;
+"compute server get 94 -o json") printf '{"id":94,"destroy_protection":true,"networks":{"public":{"ipv4":""}}}\n' ;;
+"compute server get 92 -o json") printf '{"id":92,"destroy_protection":false,"networks":{"public":{"ipv4":"192.0.2.10"}}}\n' ;;
+"compute server snapshot list 91 -o json"|"compute server snapshot list 92 -o json"|"compute server snapshot list 94 -o json") printf '[{"name":"fixture-base-clean","state":"","includes_memory":false},{"name":"memory","state":"","includes_memory":true},{"name":"busy","state":"prepare","includes_memory":false}]\n' ;;
 *) echo "server not found" >&2; exit 1 ;;
 esac
 `
@@ -27,7 +27,7 @@ esac
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	const base = "csm-gate-base-2026-11"
+	const base = "fixture-base-clean"
 	for _, tc := range []struct {
 		name, tag, server, snapshot, waiver string
 		phctlFail                           bool
@@ -40,10 +40,13 @@ esac
 		{name: "server needs a snapshot", tag: "v9.0.0", server: "91"},
 		{name: "snapshot needs a server", tag: "v9.0.0", snapshot: base, waiver: "no licensed cPanel server available"},
 		{name: "server is an ID", tag: "v9.0.0", server: "cpanel-test", snapshot: base},
-		{name: "invalid snapshot name", tag: "v9.0.0", server: "91", snapshot: "base; rm -rf /"},
-		{name: "snapshot prefix is not the snapshot", tag: "v9.0.0", server: "91", snapshot: "csm-gate-base"},
+		{name: "invalid snapshot name", tag: "v9.0.0", server: "91", snapshot: "fixture;other"},
+		{name: "snapshot prefix is not the snapshot", tag: "v9.0.0", server: "91", snapshot: "fixture-base"},
 		{name: "missing snapshot", tag: "v9.0.0", server: "91", snapshot: "missing"},
 		{name: "header is not a snapshot", tag: "v9.0.0", server: "91", snapshot: "NAME"},
+		{name: "no licensed IPv4", server: "94", snapshot: base},
+		{name: "snapshot restores running memory", server: "91", snapshot: "memory"},
+		{name: "snapshot operation is incomplete", server: "91", snapshot: "busy"},
 		{name: "unknown server", tag: "v9.0.0", server: "93", snapshot: base},
 		// CI also deletes the servers it creates; the one licensed host must
 		// not be deletable by a cleanup mistake.
@@ -73,6 +76,9 @@ esac
 			output, err := cmd.CombinedOutput()
 			if (err == nil) != tc.valid {
 				t.Fatalf("error=%v output=%s", err, output)
+			}
+			if tc.valid && tc.server != "" && strings.TrimSpace(string(output)) != "192.0.2.10" {
+				t.Fatalf("configured gate did not return its validated target: %q", output)
 			}
 			if !tc.valid && !strings.Contains(string(output), "ERROR:") {
 				t.Fatalf("missing diagnosis: %s", output)

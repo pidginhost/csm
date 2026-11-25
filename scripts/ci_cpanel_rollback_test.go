@@ -1,11 +1,13 @@
 package scripts
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeRollbackTools installs phctl and ssh stand-ins. ssh answers the
@@ -22,25 +24,63 @@ echo "phctl $*" >> "` + log + `"
 `
 	ssh := `#!/usr/bin/env bash
 state="` + bin + `/polls"
-args="$*"
-if [[ "$args" == *"/proc/uptime"* ]]; then
+remote="${!#}"
+if [[ "$remote" == *"/proc/uptime"* ]]; then
     n=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 ))
     echo "$n" > "$state"
     echo "ssh probe $n" >> "` + log + `"
-    if [ "$n" -le "${FAKE_OLD_POLLS:-0}" ]; then echo 864000; exit 0; fi
-    [ "${FAKE_SERVICES_DOWN:-}" != 1 ] || exit 3
-    echo 0
+    uptime=0.83
+    if [ "$n" -le "${FAKE_OLD_POLLS:-0}" ]; then uptime=864000.00; fi
+    if [[ "${FAKE_SLOW_OLD:-}" == 1 ]]; then
+        # The sample is older than the request at send time, but the reply
+        # arrives late enough to fool a comparison made after ssh returns.
+        if [[ "$n" == 1 ]]; then echo 1 > "$state.clock"; else uptime=864000.00; fi
+    fi
+    if [[ "${FAKE_EQUAL:-}" == 1 ]]; then uptime="$(cat "$state.clock" 2>/dev/null || echo 0).00"; fi
+    printf '%s 0.00\n' "$uptime" > "$state.uptime"
+    exec bash -c "${remote//\/proc\/uptime/$state.uptime}"
+fi
+[[ "$remote" == "sudo bash -s" ]] || exit 99
+script=$(cat)
+script=${script//\/usr\/local\/cpanel\/cpkeyclt/cpkeyclt}
+script=${script//\/usr\/local\/cpanel\/cpanel.lisc/$state.licence}
+exec bash -c "$script"
+`
+	// systemctl is-active succeeds when ANY of the requested units is active.
+	systemctl := `#!/usr/bin/env bash
+[[ "$1 $2" == "is-active --quiet" ]] || exit 99
+shift 2
+for unit do
+    [[ "${FAKE_SERVICES_DOWN:-}" != 1 && "$unit" != "${FAKE_DOWN_UNIT:-}" ]] && exit 0
+done
+exit 3
+`
+	refresh := `#!/usr/bin/env bash
+echo "ssh licence" >> "` + log + `"
+printf 'license_expire_time: %s\n' "${FAKE_EXPIRY:-4102444800}" > "` + bin + `/polls.licence"
+exit "${FAKE_LICENCE_RC:-0}"
+`
+	// Advance runner time at poll boundaries without depending on host load.
+	cut := `#!/usr/bin/env bash
+if [[ "${!#}" == /proc/uptime ]]; then
+    printf '%s.00\n' "$(cat "` + bin + `/polls.clock" 2>/dev/null || echo 0)"
     exit 0
 fi
-script=$(cat)
-if [[ "$script" == *cpkeyclt* ]]; then
-    echo "ssh licence" >> "` + log + `"
-    exit "${FAKE_LICENCE_RC:-0}"
-fi
-echo "unexpected ssh call: $args" >&2
-exit 99
+exec /usr/bin/cut "$@"
 `
-	for name, body := range map[string]string{"phctl": phctl, "ssh": ssh} {
+	sleep := `#!/usr/bin/env bash
+clock="` + bin + `/polls.clock"
+echo "$(( $(cat "$clock" 2>/dev/null || echo 0) + 1 ))" > "$clock"
+`
+	timeout := `#!/usr/bin/env bash
+[[ "$1" =~ ^[1-9][0-9]*$ && "$2" == ssh ]] || exit 99
+shift
+exec "$@"
+`
+	for name, body := range map[string]string{
+		"phctl": phctl, "ssh": ssh, "systemctl": systemctl, "cpkeyclt": refresh,
+		"cut": cut, "sleep": sleep, "timeout": timeout,
+	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -59,47 +99,78 @@ func TestCPanelRollback(t *testing.T) {
 	}{
 		{
 			name:  "restores and waits for the snapshot boot",
-			args:  []string{"91", "csm-gate-base", "192.0.2.10"},
+			args:  []string{"91", "fixture-base", "192.0.2.10"},
 			env:   []string{"FAKE_OLD_POLLS=2"},
 			valid: true,
-			want:  []string{"phctl -f compute server snapshot rollback 91 csm-gate-base", "ssh probe 1", "ssh probe 2", "ssh probe 3", "ssh licence"},
+			want:  []string{"phctl -f compute server snapshot rollback 91 fixture-base", "ssh probe 1", "ssh probe 2", "ssh probe 3", "ssh licence"},
 		},
 		{
 			// The queued rollback leaves the old system answering; its uptime
 			// predates the request, so it is never taken for the restored one.
 			name:   "old system is never accepted",
-			args:   []string{"91", "csm-gate-base", "192.0.2.10"},
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
 			env:    []string{"FAKE_OLD_POLLS=100000"},
+			want:   []string{"ssh probe 1", "ssh probe 2"},
+			absent: []string{"ssh licence"},
+		},
+		{
+			name:   "delayed old system reply",
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
+			env:    []string{"FAKE_SLOW_OLD=1"},
+			want:   []string{"ssh probe 1", "ssh probe 2"},
+			absent: []string{"ssh licence"},
+		},
+		{
+			name:   "uptime equal to elapsed time is not a fresh boot",
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
+			env:    []string{"FAKE_EQUAL=1"},
+			want:   []string{"ssh probe 3"},
 			absent: []string{"ssh licence"},
 		},
 		{
 			name:   "services must be up",
-			args:   []string{"91", "csm-gate-base", "192.0.2.10"},
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
 			env:    []string{"FAKE_SERVICES_DOWN=1"},
 			absent: []string{"ssh licence"},
 		},
 		{
+			name:   "one inactive service",
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
+			env:    []string{"FAKE_DOWN_UNIT=dovecot"},
+			want:   []string{"ssh probe 1"},
+			absent: []string{"ssh licence"},
+		},
+		{
+			name: "expired licence after successful refresh",
+			args: []string{"91", "fixture-base", "192.0.2.10"},
+			env:  []string{"FAKE_EXPIRY=1"},
+			want: []string{"ssh licence"},
+		},
+		{
 			name:   "failed rollback request",
-			args:   []string{"91", "csm-gate-base", "192.0.2.10"},
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
 			env:    []string{"FAKE_PHCTL_FAIL=1"},
 			absent: []string{"ssh probe 1"},
 		},
 		{
 			// A snapshot carries the licence file of the day it was taken.
 			name: "licence must refresh",
-			args: []string{"91", "csm-gate-base", "192.0.2.10"},
+			args: []string{"91", "fixture-base", "192.0.2.10"},
 			env:  []string{"FAKE_LICENCE_RC=1"},
 			want: []string{"ssh licence"},
 		},
 		{
 			name:   "usage",
-			args:   []string{"91", "csm-gate-base"},
+			args:   []string{"91", "fixture-base"},
 			absent: []string{"phctl"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			bin, log := fakeRollbackTools(t)
-			cmd := exec.Command("bash", append([]string{"ci-cpanel-rollback.sh"}, tc.args...)...)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", append([]string{"ci-cpanel-rollback.sh"}, tc.args...)...)
 			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"CPANEL_ROLLBACK_TIMEOUT=3", "CPANEL_ROLLBACK_INTERVAL=0.1")
 			cmd.Env = append(cmd.Env, tc.env...)
