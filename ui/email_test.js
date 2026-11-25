@@ -1284,6 +1284,25 @@ test('a truncated findings page says so once', async () => {
     assert.equal(pane.querySelectorAll('.csm-truncation-note').length, 0);
 });
 
+test('the findings export holds the rows the search shows, severity as a label', async () => {
+    const page = emailPage();
+    await settle();
+    page.respond('/api/v1/history?', 200, items([
+        { severity: 2, check: 'mail_bruteforce', message: 'm1', account: 'alice', ip: '192.0.2.7', timestamp: AT },
+        { check: 'mail_bruteforce', message: 'm2', account: 'bob', timestamp: AT }
+    ]));
+    await settle();
+    const exports = [];
+    page.window.CSM.exportTable = (rows, cols) => exports.push({ rows, cols });
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(Array.from(exports[0].rows, r => r.severity), ['CRITICAL', 'UNKNOWN']);
+    typeSearch(page, 'email-search', 'alice');
+    await sleep(350);
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(Array.from(exports[1].rows, r => [r.account, r.ip]), [['alice', '192.0.2.7']]);
+    assert.ok(exports[1].cols.some(c => c.key === 'ip'), 'no IP column');
+});
+
 test('the severity filter keeps old dates out of the address', async () => {
     const page = emailPage({ url: 'https://csm.example.test/email?from=2026-09-23&to=2026-09-23' });
     await settle();

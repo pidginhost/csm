@@ -1643,9 +1643,10 @@
         _emailExportData = findings.map(function(f) {
             return {
                 check: f.check,
-                severity: CSM.severity(f.severity).cls,
+                severity: CSM.severity(f.severity).label,
                 message: f.message,
                 account: f.account || '',
+                ip: f.ip || '',
                 timestamp: f.timestamp || ''
             };
         });
@@ -1661,7 +1662,7 @@
             var cls = CSM.severityClass(f.severity);
             var account = f.account || '';
             var ip = f.ip || '';
-            html += '<tr data-sev="' + cls + '" data-finding-key="' + CSM.attr(JSON.stringify([f.check, f.timestamp, account, ip, f.message])) + '">';
+            html += '<tr data-sev="' + cls + '" data-export-idx="' + i + '" data-finding-key="' + CSM.attr(JSON.stringify([f.check, f.timestamp, account, ip, f.message])) + '">';
             html += '<td>' + CSM.severityBadge(f.severity) + '</td>';
             html += '<td><span class="small">' + CSM.esc(checkLabel(f.check)) + '</span></td>';
             html += '<td>' + CSM.esc(account || '') + '</td>';
@@ -3766,12 +3767,17 @@
         {key:'severity', label:'Severity'},
         {key:'message', label:'Message'},
         {key:'account', label:'Account'},
+        {key:'ip', label:'IP'},
         {key:'timestamp', label:'Time'}
     ];
     document.querySelectorAll('[data-export]').forEach(function(el) {
         el.addEventListener('click', function(e) {
             e.preventDefault();
-            CSM.exportTable(_emailExportData, _emailExportCols, this.getAttribute('data-export'), 'csm-email-findings');
+            // The current view: the rows the search keeps, in table order.
+            var rows = emailTable ? emailTable.filteredRows.map(function(it) {
+                return _emailExportData[+it.row.getAttribute('data-export-idx')];
+            }) : _emailExportData;
+            CSM.exportTable(rows, _emailExportCols, this.getAttribute('data-export'), 'csm-email-findings');
         });
     });
 
