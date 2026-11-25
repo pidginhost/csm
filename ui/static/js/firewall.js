@@ -669,7 +669,7 @@ function renderIPDetails(ip, targetEl) {
     targetEl.innerHTML = '<div class="text-muted"><span class="spinner-border spinner-border-sm me-2"></span>Checking firewall and GeoIP status</div>';
 
     Promise.all([
-        CSM.get('/api/v1/firewall/check?ip=' + encodeURIComponent(ip)),
+        CSM.get('/api/v1/firewall/check?ip=' + encodeURIComponent(ip), {silent: true}),
         CSM.get('/api/v1/geoip?ip=' + encodeURIComponent(ip), { allowNonOK: true, silent: true }).catch(function() { return {}; })
     ]).then(function(results) {
         // A failed check rejects and lands in the catch below.
@@ -712,6 +712,7 @@ function renderIPDetails(ip, targetEl) {
 
         // Scope all action-button bindings to targetEl so inline expansion
         // rows and the top-of-page Lookup panel don't stomp on each other.
+        function rerender() { renderIPDetails(ip, targetEl); }
         var unbanBtn = targetEl.querySelector('.lookup-unban-btn');
         if (unbanBtn) {
             unbanBtn.addEventListener('click', function() { unbanEverywhere(this.getAttribute('data-ip')); });
@@ -722,7 +723,7 @@ function renderIPDetails(ip, targetEl) {
         }
         var allowBtn = targetEl.querySelector('.lookup-allow-btn');
         if (allowBtn) {
-            allowBtn.addEventListener('click', function() { whitelistIP(this.getAttribute('data-ip'), '24'); });
+            allowBtn.addEventListener('click', function() { whitelistIP(ip, '24', rerender); });
         }
         var cphulkBtn = targetEl.querySelector('.lookup-cphulk-btn');
         if (cphulkBtn) {
@@ -730,16 +731,17 @@ function renderIPDetails(ip, targetEl) {
         }
         var whitelistBtn = targetEl.querySelector('.lookup-whitelist-btn');
         if (whitelistBtn) {
-            whitelistBtn.addEventListener('click', function() { whitelistIP(this.getAttribute('data-ip'), 'permanent'); });
+            whitelistBtn.addEventListener('click', function() { whitelistIP(ip, 'permanent', rerender); });
         }
-    }).catch(function() {
-        targetEl.innerHTML = '<div class="text-danger">Lookup failed. Try again.</div>';
+    }).catch(function(err) {
+        CSM.loadError(targetEl, function() { renderIPDetails(ip, targetEl); }, { title: 'Failed to inspect ' + ip, error: err });
     });
 }
 
 function removeSubnet(cidr) {
     CSM.confirm('Remove subnet block ' + cidr + '?').then(function() {
         CSM.post('/api/v1/firewall/remove-subnet', { cidr: cidr }).then(function() {
+            CSM.toast('Subnet block removed', 'success');
             loadSubnets();
             loadStatus();
             loadAudit();
@@ -752,6 +754,7 @@ function removeSubnet(cidr) {
 function unblockIP(ip) {
     CSM.confirm('Unblock ' + ip + '?').then(function() {
         CSM.post('/api/v1/unblock-ip', { ip: ip }).then(function() {
+            CSM.toast('Unblocked ' + ip, 'success');
             refreshFirewallData();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
@@ -822,8 +825,10 @@ function whitelistIP(ip, durationHours, onSuccess) {
     CSM.confirm(confirmMsg, { danger: permanent, okLabel: permanent ? 'Whitelist' : 'OK' }).then(function() {
         var endpoint = permanent ? '/api/v1/threat/whitelist-ip' : '/api/v1/threat/temp-whitelist-ip';
         var payload = permanent ? { ip: ip } : { ip: ip, hours: parseInt(durationHours, 10) };
-        CSM.post(endpoint, payload).then(function() {
-            CSM.toast(permanent ? 'IP whitelisted' : 'Temporary whitelist added', 'success');
+        CSM.post(endpoint, payload).then(function(data) {
+            var msg = permanent ? 'IP whitelisted' : 'Temporary whitelist added';
+            if (data && data.warning) CSM.toast(msg + '; ' + data.warning, 'warning');
+            else CSM.toast(msg, 'success');
             refreshFirewallData();
             if (onSuccess) onSuccess();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
@@ -996,7 +1001,9 @@ document.getElementById('block-form').addEventListener('submit', function(e) {
         : { ip: target, reason: reason, duration: duration };
 
     CSM.confirm('Block ' + confirmLabel + '?', { danger: true, okLabel: 'Block' }).then(function() {
-        CSM.post(endpoint, payload).then(function() {
+        CSM.post(endpoint, payload).then(function(data) {
+            if (data && data.warning) CSM.toast('Blocked ' + target + '; ' + data.warning, 'warning');
+            else CSM.toast('Blocked ' + target, 'success');
             document.getElementById('block-target').value = '';
             document.getElementById('block-reason').value = '';
             if (isSubnet) {
@@ -1034,6 +1041,7 @@ document.getElementById('trust-form').addEventListener('submit', function(e) {
 
     CSM.confirm('Add firewall allow rule for ' + ip + '?').then(function() {
         CSM.post('/api/v1/firewall/allow-ip', { ip: ip, reason: reason, duration: duration }).then(function() {
+            CSM.toast('Allow rule added', 'success');
             document.getElementById('trust-ip').value = '';
             document.getElementById('trust-reason').value = '';
             loadAllowed();
