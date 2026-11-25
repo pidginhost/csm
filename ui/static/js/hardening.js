@@ -92,11 +92,16 @@
             var card = document.createElement('div');
             card.className = 'card mb-2';
             var collapseId = 'cat-' + cat;
+            var open = failed > 0 || !!lastApply[cat];
 
             var header = document.createElement('div');
             header.className = 'card-header cursor-pointer';
             header.setAttribute('data-bs-toggle', 'collapse');
             header.setAttribute('data-bs-target', '#' + collapseId);
+            header.setAttribute('role', 'button');
+            header.setAttribute('aria-controls', collapseId);
+            header.setAttribute('aria-expanded', open ? 'true' : 'false');
+            CSM.makeClickable(header);
             var headerInner = document.createElement('div');
             headerInner.className = 'd-flex align-items-center w-100';
             var iconEl = document.createElement('i');
@@ -119,7 +124,7 @@
             card.appendChild(header);
 
             var collapse = document.createElement('div');
-            collapse.className = 'collapse' + (failed > 0 || lastApply[cat] ? ' show' : '');
+            collapse.className = 'collapse' + (open ? ' show' : '');
             collapse.id = collapseId;
             if (lastApply[cat]) collapse.appendChild(renderApplyOutcome(lastApply[cat]));
             var tableWrap = document.createElement('div');
@@ -399,18 +404,20 @@
 
     function runAudit() {
         var btn = document.getElementById('btn-run-audit');
-        btn.disabled = true;
+        // The audit holds the scan lock, so apply and undo wait for it.
+        setApplyBusy(true);
         // Safe: hardcoded spinner HTML, no user data
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Running...';
-        CSM.post('/api/v1/hardening/run', {})
+        CSM.post('/api/v1/hardening/run', {}, { timeoutMs: 0 })
             .then(function(report) {
                 lastApply = {};
+                applying = false;
                 renderReport(report);
-                btn.disabled = false;
+                setApplyBusy(false);
                 btn.innerHTML = '<i class="ti ti-player-play"></i>&nbsp;Run Audit';
             })
             .catch(function(err) {
-                btn.disabled = false;
+                setApplyBusy(false);
                 btn.innerHTML = '<i class="ti ti-player-play"></i>&nbsp;Run Audit';
                 if (typeof CSM.toast === 'function') CSM.toast(err.message || 'Audit failed', 'error');
             });

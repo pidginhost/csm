@@ -323,3 +323,48 @@ test('undo renders fix names, titles and worker messages as text', async () => {
     assert.equal(container.querySelectorAll('img, b, script').length, 0);
     assert.ok(container.querySelector('[role="status"]').textContent.includes('refused ' + title + ': <script>bad()</script>'));
 });
+
+// The audit can run past the default request timeout; the server allows it,
+// so the page waits, and holds apply and undo while the scan lock is taken.
+test('Run Audit waits for the server and holds apply and undo while it runs', async () => {
+    const page = await hardeningPage(FAILING.concat(APPLIED.slice(0, 1)));
+    const post = page.window.CSM.post;
+    let opts;
+    page.window.CSM.post = (url, body, options) => { opts = options; return post(url, body, options); };
+    page.document.getElementById('btn-run-audit').click();
+    await settle();
+    assert.ok(page.pending('/api/v1/hardening/run')[0], 'no run request');
+    assert.ok(opts && opts.timeoutMs === 0, 'run uses the default timeout');
+    assert.equal(page.document.querySelector('[data-apply-cat="ssh"]').disabled, true);
+    assert.deepEqual(undoButtons(page).map(b => b.disabled), [true]);
+    page.respond('/api/v1/hardening/run', 200, report(FAILING));
+    await settle();
+    assert.equal(page.document.querySelector('[data-apply-cat="ssh"]').disabled, false);
+    assert.equal(page.document.getElementById('btn-run-audit').disabled, false);
+});
+
+test('a failed Run Audit releases apply', async () => {
+    const page = await hardeningPage(FAILING);
+    page.document.getElementById('btn-run-audit').click();
+    await settle();
+    page.respond('/api/v1/hardening/run', 409, { error: 'A scan is already in progress' });
+    await settle();
+    assert.equal(page.document.querySelector('[data-apply-cat="ssh"]').disabled, false);
+    assert.equal(page.document.getElementById('btn-run-audit').disabled, false);
+});
+
+test('category headers open by keyboard and say whether they are open', async () => {
+    const page = await hardeningPage(FAILING);
+    const header = page.document.querySelector('[data-bs-target="#cat-ssh"]');
+    assert.equal(header.getAttribute('role'), 'button');
+    assert.equal(header.getAttribute('tabindex'), '0');
+    assert.equal(header.getAttribute('aria-controls'), 'cat-ssh');
+    assert.equal(header.getAttribute('aria-expanded'), 'false');
+    assert.equal(page.document.querySelector('[data-bs-target="#cat-os"]').getAttribute('aria-expanded'), 'true');
+    let clicked = 0;
+    header.addEventListener('click', () => { clicked++; });
+    const ev = new page.window.Event('keydown', { bubbles: true, cancelable: true });
+    ev.key = 'Enter';
+    header.dispatchEvent(ev);
+    assert.equal(clicked, 1);
+});
