@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Fixed
+
+- Removing CSM on cPanel through the CLI or package manager keeps the ModSecurity user configuration that Apache needs to start.
+
 ## [4.16.0] - 2026-11-24
 
 ### Highlights

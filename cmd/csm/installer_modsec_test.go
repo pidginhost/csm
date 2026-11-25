@@ -151,3 +151,70 @@ func TestRemoveInstalledModSecRulesPreservesOperatorRules(t *testing.T) {
 		t.Fatalf("CSM overrides file survived uninstall: %v", err)
 	}
 }
+
+// cPanel's modsec2.conf includes modsec2.user.conf by exact path, and the
+// file belongs to the ModSecurity package. Deleting it leaves Apache unable to
+// start, so uninstall empties CSM's section and keeps the file and its mode.
+func TestRemoveInstalledModSecRulesKeepsIncludedFile(t *testing.T) {
+	existing := installTestBegin + "\n" + installTestSrcV2 + installTestEnd + "\n" +
+		"# CSM overrides - managed by CSM rule management\n" +
+		"Include /tmp/modsec2.csm-overrides.conf\n"
+	dest := setupModSecDeploy(t, installTestSrcV2, &existing)
+	if err := os.Chmod(dest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
+	if err := os.WriteFile(overrides, []byte("SecRuleRemoveById 900200\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeInstalledModSecRules(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatalf("uninstall removed the included ModSecurity user config: %v", err)
+	}
+	if info.Size() != 0 {
+		data, _ := os.ReadFile(dest)
+		t.Fatalf("CSM section left behind:\n%s", data)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode changed to %v", info.Mode().Perm())
+	}
+	if _, err := os.Stat(overrides); !os.IsNotExist(err) {
+		t.Fatalf("CSM overrides file survived uninstall: %v", err)
+	}
+}
+
+func TestRemoveInstalledModSecRulesRetriesOverrides(t *testing.T) {
+	dest := setupModSecDeploy(t, installTestSrcV2, nil)
+	(&Installer{}).DeployModSecRules()
+	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
+	// A nonempty directory makes unlink fail even for root.
+	if err := os.Remove(overrides); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(overrides, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(overrides, "busy")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeInstalledModSecRules(); err == nil {
+		t.Fatal("uninstall ignored overrides removal failure")
+	}
+	if data, err := os.ReadFile(dest); err != nil || len(data) != 0 {
+		t.Fatalf("user config after partial uninstall = %q, %v; want empty file", data, err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeInstalledModSecRules(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(overrides); !os.IsNotExist(err) {
+		t.Fatalf("overrides survived uninstall retry: %v", err)
+	}
+}
