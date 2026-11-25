@@ -10,9 +10,12 @@
     var listEl = document.getElementById('vbots-list');
     var loadingEl = document.getElementById('vbots-loading');
     var emptyEl = document.getElementById('vbots-empty');
+    // Rows repeat, so each gets its own label ids.
+    var rowSeq = 0;
 
     function rowHTML(bot) {
         bot = bot || {};
+        var n = ++rowSeq;
         var ua = (bot.ua_substrings || []).join('\n');
         var rdns = (bot.rdns_suffixes || []).join('\n');
         var ips = (bot.ip_ranges || []).join('\n');
@@ -21,20 +24,20 @@
             '<div class="card-body">' +
             '<div class="row g-2">' +
             '<div class="col-md-3">' +
-            '<label class="form-label">Name</label>' +
-            '<input type="text" class="form-control vb-name" placeholder="examplebot" value="' + CSM.attr(bot.name || '') + '">' +
+            '<label class="form-label" for="vb-name-' + n + '">Name</label>' +
+            '<input type="text" class="form-control vb-name" id="vb-name-' + n + '" placeholder="examplebot" value="' + CSM.attr(bot.name || '') + '">' +
             '</div>' +
             '<div class="col-md-3">' +
-            '<label class="form-label">UA substrings <span class="text-muted">(one per line)</span></label>' +
-            '<textarea class="form-control vb-ua" rows="3" placeholder="examplebot">' + CSM.esc(ua) + '</textarea>' +
+            '<label class="form-label" for="vb-ua-' + n + '">UA substrings <span class="text-muted">(one per line)</span></label>' +
+            '<textarea class="form-control vb-ua" id="vb-ua-' + n + '" rows="3" placeholder="examplebot">' + CSM.esc(ua) + '</textarea>' +
             '</div>' +
             '<div class="col-md-3">' +
-            '<label class="form-label">rDNS suffixes <span class="text-muted">(one per line)</span></label>' +
-            '<textarea class="form-control vb-rdns" rows="3" placeholder="crawler.example.com">' + CSM.esc(rdns) + '</textarea>' +
+            '<label class="form-label" for="vb-rdns-' + n + '">rDNS suffixes <span class="text-muted">(one per line)</span></label>' +
+            '<textarea class="form-control vb-rdns" id="vb-rdns-' + n + '" rows="3" placeholder="crawler.example.com">' + CSM.esc(rdns) + '</textarea>' +
             '</div>' +
             '<div class="col-md-3">' +
-            '<label class="form-label">IP ranges <span class="text-muted">(one per line)</span></label>' +
-            '<textarea class="form-control vb-ip" rows="3" placeholder="203.0.113.0/24">' + CSM.esc(ips) + '</textarea>' +
+            '<label class="form-label" for="vb-ip-' + n + '">IP ranges <span class="text-muted">(one per line)</span></label>' +
+            '<textarea class="form-control vb-ip" id="vb-ip-' + n + '" rows="3" placeholder="203.0.113.0/24">' + CSM.esc(ips) + '</textarea>' +
             '</div>' +
             '</div>' +
             '<div class="d-flex justify-content-between align-items-center mt-2">' +
