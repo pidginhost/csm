@@ -58,7 +58,7 @@ func (s *Server) apiEmailStats(w http.ResponseWriter, _ *http.Request) {
 		QueueCrit: cfg.Thresholds.MailQueueCrit,
 	}
 
-	q := queueSnapshot(time.Now())
+	q := s.mailQueueSnapshot(time.Now())
 	resp.QueueSize, resp.QueueUnavailable = q.Size, q.Unavailable
 	resp.FrozenCount, resp.OldestAgeSeconds = q.Frozen, q.OldestAgeSeconds
 
@@ -432,6 +432,15 @@ func expireQueueListing() {
 	queueDetail.Lock()
 	defer queueDetail.Unlock()
 	queueDetail.state.tried = time.Time{}
+}
+
+// mailQueueSnapshot reads the exim queue only where the cPanel mail backend
+// runs. Elsewhere every poll would start systemd units for a missing exim.
+func (s *Server) mailQueueSnapshot(now time.Time) emailQueueState {
+	if !s.feature("mailQueue") {
+		return emailQueueState{Unavailable: true}
+	}
+	return queueSnapshot(now)
 }
 
 // queueSnapshot reads the queue depth on every call and lists the queue at

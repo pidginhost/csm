@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/mailstats"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // queueStub answers exim -bpc with count and exim -bp with listing, failing
@@ -101,6 +102,38 @@ func TestEmailOverviewTotals(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s: %s", want, body)
 		}
+	}
+}
+
+// Without the cPanel mail backend the page never shows the queue, so its
+// polls must not start exim through systemd-run.
+func TestEmailOverviewAndStatsSkipEximWithoutQueue(t *testing.T) {
+	withEximProbe(t,
+		func(string) (string, error) {
+			t.Fatal("exim lookup on a host without the mail queue")
+			return "", exec.ErrNotFound
+		},
+		func(context.Context, string, ...string) ([]byte, error) {
+			t.Fatal("exim run on a host without the mail queue")
+			return nil, nil
+		})
+	s := newTestServer(t, "tok")
+	setTestPlatform(s, platform.PanelNone, platform.MTAPostfix)
+	s.cfg.Firewall = &firewall.FirewallConfig{}
+
+	resp, _ := getOverview(t, s, "")
+	if !resp.Queue.Unavailable {
+		t.Errorf("overview queue = %+v, want unavailable", resp.Queue)
+	}
+
+	w := httptest.NewRecorder()
+	s.apiEmailStats(w, httptest.NewRequest(http.MethodGet, "/api/v1/email/stats", nil))
+	var stats emailStatsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if !stats.QueueUnavailable {
+		t.Errorf("stats = %+v, want the queue unavailable", stats)
 	}
 }
 
