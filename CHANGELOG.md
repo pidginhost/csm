@@ -9,11 +9,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
-### Security
-
-- cPanel release logs and reports hide public addresses in reverse DNS names and release waivers.
-- Release cleanup checks that each disposable server belongs to the current job before deleting it.
-
 ## [4.16.0] - 2026-11-24
 
 ### Highlights

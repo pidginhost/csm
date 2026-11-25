@@ -159,3 +159,39 @@ func TestOversizedEvidenceFailsWithoutPublishing(t *testing.T) {
 		t.Fatalf("partial report published: %v", err)
 	}
 }
+
+// "This network", the reserved class E range and IPv6 outside 2000::/3 are
+// never assigned to a host, so they name no one; Go counts them as global
+// unicast.
+func TestScrubKeepsReservedRanges(t *testing.T) {
+	documentationAsPublic(t)
+	for _, in := range []string{"from 0.0.0.7", "from 240.0.0.1", "from 255.255.255.254", "from 4000::1", "from ::ffff:0",
+		"0-0-0-000-0-70020-0-0-0", "::ffff:0.1.0.0.0"} {
+		once := string(scrub([]byte(in)))
+		if strings.Contains(in, " ") && once != in {
+			t.Errorf("reserved address changed: %q -> %q", in, once)
+		}
+		if twice := string(scrub([]byte(once))); twice != once {
+			t.Errorf("scrub is not stable: %q -> %q -> %q", in, once, twice)
+		}
+	}
+}
+
+// A number is one label: an address never starts in the middle of it.
+func TestScrubDoesNotSplitNumbers(t *testing.T) {
+	documentationAsPublic(t)
+	for _, tc := range []struct{ in, want string }{
+		{"1-0-0-7020-0-0-0", "1-0-0-7020-0-0-0"},
+		{"build 4192.0.2.10", "build 4192.0.2.10"},
+		{"ip=192.0.2.10", "ip=<public-ip>"},
+		{"host192-0-2-10.example.net", "host<public-ip>.example.net"},
+	} {
+		once := string(scrub([]byte(tc.in)))
+		if once != tc.want {
+			t.Errorf("scrub(%q) = %q, want %q", tc.in, once, tc.want)
+		}
+		if twice := string(scrub([]byte(once))); twice != once {
+			t.Errorf("scrub is not stable: %q -> %q -> %q", tc.in, once, twice)
+		}
+	}
+}
