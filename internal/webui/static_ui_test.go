@@ -717,8 +717,8 @@ func TestDashboardSummaryUsesWindowedStatsCounts(t *testing.T) {
 	jsText := string(js)
 
 	for _, want := range []string{
-		`var statsReq = CSM.get('/api/v1/stats').catch(function() { return null; });`,
-		`var statsData = results[2];`,
+		`settled('/api/v1/stats')`,
+		`var statsData = results[2].data;`,
 		`var crit24h = 0, high24h = 0;`,
 		`if (statsData && statsData.last_24h) {`,
 		`statsData.last_24h.critical`,
