@@ -623,7 +623,8 @@ CSM.Table.prototype._saveState = function() {
             page: this.currentPage,
             sortCol: this.sortColumn,
             sortAsc: this.sortAsc,
-            search: this.searchText,
+            // Keep what was typed; matching uses the lowercase searchText.
+            search: this._searchInput ? this._searchInput.value : this.searchText,
             filters: filters
         };
         if (this.persistPerPage) state.perPage = this.perPage;
@@ -657,7 +658,7 @@ CSM.Table.prototype._restoreState = function(opts) {
             }
         }
         if (state.search && opts.search !== false && opts.searchId) {
-            this.searchText = state.search;
+            this.searchText = String(state.search).toLowerCase();
             // Also set the search input value
             var searchEl = opts.searchId ? document.getElementById(opts.searchId) : null;
             if (searchEl) searchEl.value = state.search;
