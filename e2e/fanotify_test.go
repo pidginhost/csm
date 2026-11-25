@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,34 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/daemon"
 )
+
+// Other accounts on the cPanel host can produce findings during either test.
+func waitForFileFinding(ch <-chan alert.Finding, path string, timeout time.Duration) (alert.Finding, bool) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case finding := <-ch:
+			if finding.FilePath == path || strings.Contains(finding.Message, path) {
+				return finding, true
+			}
+		case <-timer.C:
+			return alert.Finding{}, false
+		}
+	}
+}
+
+func TestWaitForFileFinding(t *testing.T) {
+	ch := make(chan alert.Finding, 2)
+	ch <- alert.Finding{FilePath: "unrelated.php"}
+	if _, found := waitForFileFinding(ch, "sample.php", 5*time.Millisecond); found {
+		t.Fatal("another file's activity failed the negative control")
+	}
+	ch <- alert.Finding{Message: "detected sample.php", Severity: alert.Critical}
+	if finding, found := waitForFileFinding(ch, "sample.php", time.Second); !found || finding.Severity != alert.Critical {
+		t.Fatal("missed the seeded file's finding")
+	}
+}
 
 func TestFanotifyDetectsPHPWrite(t *testing.T) {
 	// Fanotify watches /home, /tmp, /dev/shm by default.
@@ -35,31 +64,18 @@ func TestFanotifyDetectsPHPWrite(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// Write a suspicious PHP file under /tmp (monitored by default)
-	phpPath := "/tmp/csm-integ-webshell-test.php"
+	phpPath := filepath.Join(t.TempDir(), "csm-integ-webshell-test.php")
 	phpContent := []byte("<?php system($_GET['cmd']); ?>")
 	if err := os.WriteFile(phpPath, phpContent, 0644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	defer func() { _ = os.Remove(phpPath) }()
 
-	// Ignore unrelated host activity and wait up to 10 seconds for the seeded
-	// file's finding.
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case f := <-ch:
-			if f.FilePath != phpPath && !strings.Contains(f.Message, phpPath) {
-				continue
-			}
-			if f.Severity != alert.Critical {
-				t.Fatalf("seeded webshell severity = %v, want critical", f.Severity)
-			}
-			return
-		case <-timer.C:
-			t.Error("no alert received within 10s; fanotify may not be watching /tmp")
-			return
-		}
+	finding, found := waitForFileFinding(ch, phpPath, 10*time.Second)
+	if !found {
+		t.Fatal("no alert received within 10s for the seeded webshell")
+	}
+	if finding.Severity != alert.Critical {
+		t.Fatalf("seeded webshell severity = %v, want critical", finding.Severity)
 	}
 }
 
@@ -82,17 +98,13 @@ func TestFanotifyIgnoresNonPHP(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// Write a non-PHP file under /tmp — should not trigger alert
-	txtPath := "/tmp/csm-integ-test-readme.txt"
+	txtPath := filepath.Join(t.TempDir(), "csm-integ-test-readme.txt")
 	if err := os.WriteFile(txtPath, []byte("just text"), 0644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	defer func() { _ = os.Remove(txtPath) }()
 
-	select {
-	case f := <-ch:
-		t.Errorf("non-PHP should not trigger alert, got: %+v", f)
-	case <-time.After(2 * time.Second):
-		// Expected: no alert
+	if finding, found := waitForFileFinding(ch, txtPath, 2*time.Second); found {
+		t.Errorf("non-PHP should not trigger alert, got: %+v", finding)
 	}
 }
 
