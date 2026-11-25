@@ -4837,7 +4837,7 @@ func TestPrintStylesheetWired(t *testing.T) {
 		`CSM.printTables.restore()`,
 		`'data-csm-print-url'`,
 		`'data-csm-print-at'`,
-		`return 'UTC' + sign`,
+		`CSM.fmtDate(new Date().toISOString(), { tz: true })`,
 	} {
 		if !strings.Contains(jsText, fragment) {
 			t.Fatalf("layout.js missing print fragment %q", fragment)
