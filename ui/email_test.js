@@ -3250,6 +3250,67 @@ test('the abuse events keep their script breakdown and Block 24h', async () => {
     assert.deepEqual([post.method, post.body.ip, post.body.duration], ['POST', '203.0.113.30', '24h']);
 });
 
+test('the abuse breakdown toggle says whether it is open, across a refresh', async () => {
+    const event = abuseEvent({ trigger_count: 12000, sites: [{ site: 'shop.example.com', script: '/mail.php', hits: 12000, last_seen: AT }] });
+    const page = await sendingPage({ '/api/v1/email/relay-abuse': items([event]) });
+    const body = page.document.getElementById('email-abuse-events');
+    const heads = Array.from(body.querySelectorAll('thead')[0].querySelectorAll('th')).map(flat);
+    assert.equal(heads.at(-1), 'Actions');
+    let toggle = body.querySelector('.oab-toggle');
+    assert.equal(toggle.getAttribute('aria-controls'), toggle.getAttribute('data-target'));
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    page.window.CSM.refresh.manual();
+    page.respond('/api/v1/email/relay-abuse', 200, items([abuseEvent({ detected_at: '2026-10-21T12:00:00Z' }), event]));
+    await settle();
+    toggle = body.querySelector('.oab-toggle');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'a refresh lost the open state');
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    // Counts read like the rest of the page.
+    const row = toggle.closest('tr');
+    assert.equal(flat(row.querySelector('[data-label="Count"]')), '12,000 messages');
+    const sites = page.document.getElementById(toggle.getAttribute('data-target'));
+    assert.equal(flat(sites.querySelector('[data-label="Hits"]')), '12,000');
+});
+
+test('abuse times tick and show the operator-zone date on hover', async () => {
+    const event = abuseEvent({ sites: [{ site: 'shop.example.com', script: '/mail.php', hits: 1, last_seen: AT }] });
+    const page = await sendingPage({ '/api/v1/email/relay-abuse': items([event]) });
+    const body = page.document.getElementById('email-abuse-events');
+    for (const label of ['Detected', 'Last seen']) {
+        const span = body.querySelector('[data-label="' + label + '"] [data-time-ago]');
+        assert.ok(span, label + ' does not tick');
+        assert.equal(span.getAttribute('data-time-ago'), AT);
+        assert.equal(span.title, page.window.CSM.fmtDate(AT));
+    }
+});
+
+async function abuseBlock(status, reply) {
+    const page = await sendingPage({ '/api/v1/email/relay-abuse': items([abuseEvent()]) });
+    stubConfirm(page);
+    const toasts = [];
+    page.window.CSM.toast = (message, type) => toasts.push([message, type]);
+    const btn = page.document.querySelector('#email-abuse-events .oab-block');
+    btn.click();
+    await settle();
+    page.respond('/api/v1/block-ip', status, reply);
+    await settle();
+    return { toasts, btn };
+}
+
+test('Block 24h shows why a block failed and the warning a block came with', async () => {
+    let r = await abuseBlock(503, { error: 'Firewall engine not available' });
+    assert.equal(r.btn.textContent, 'Block failed');
+    assert.deepEqual(r.toasts, [['Block failed: Firewall engine not available', 'error']]);
+    r = await abuseBlock(500, { error: 'Block failed: nft said no' });
+    assert.deepEqual(r.toasts, [['Block failed: nft said no', 'error']]);
+    r = await abuseBlock(200, { status: 'blocked', warning: 'Cloudflare still passes web traffic' });
+    assert.equal(r.btn.textContent, 'Blocked');
+    assert.deepEqual(r.toasts, [['Cloudflare still passes web traffic', 'warning']]);
+});
+
 // forwardersPage opens the Forwarders tab and answers what it asks for.
 async function forwardersPage(bodies) {
     const page = emailPage({ url: 'https://csm.example.test/email?tab=forwarders' });

@@ -3335,7 +3335,7 @@
         }
         // Phones get one labelled card per event instead of a sideways scroll.
         var html = '<div class="table-responsive"><table class="table table-vcenter card-table table-sm csm-table-rowcard">';
-        html += '<thead><tr><th>Severity</th><th>Type</th><th>Source IP</th><th>Account</th><th>Count</th><th>Detected</th><th></th></tr></thead><tbody>';
+        html += '<thead><tr><th>Severity</th><th>Type</th><th>Source IP</th><th>Account</th><th>Count</th><th>Detected</th><th class="text-end">Actions</th></tr></thead><tbody>';
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i];
             var rid = 'oab-' + i;
@@ -3347,21 +3347,21 @@
             html += '<td data-label="Type">' + CSM.esc(e.path_label) + '</td>';
             html += '<td data-label="Source IP">' + (e.source_ip ? '<code>' + CSM.esc(e.source_ip) + '</code>' : '<span class="text-muted">-</span>') + '</td>';
             html += '<td data-label="Account">' + CSM.esc(e.cp_user || '') + '</td>';
-            html += '<td data-label="Count">' + CSM.esc(String(e.trigger_count) + ' ' + unit) + '</td>';
-            html += '<td data-label="Detected">' + (CSM.timeAgo ? CSM.timeAgo(e.detected_at) : CSM.esc(e.detected_at)) + '</td>';
+            html += '<td data-label="Count">' + CSM.esc(num(e.trigger_count) + ' ' + unit) + '</td>';
+            html += '<td data-label="Detected">' + timeAgoHTML(e.detected_at) + '</td>';
             html += '<td class="text-end" data-label="Actions">';
             if (e.source_ip) {
-                html += '<button class="btn btn-sm btn-outline-danger oab-block" data-ip="' + CSM.esc(e.source_ip) + '" data-reason="' + CSM.esc('PHP mail relay abuse: ' + e.path_label + ' (' + e.trigger_count + ' ' + unit + ')') + '">Block 24h</button>';
+                html += '<button type="button" class="btn btn-sm btn-outline-danger oab-block" data-ip="' + CSM.esc(e.source_ip) + '" data-reason="' + CSM.esc('PHP mail relay abuse: ' + e.path_label + ' (' + e.trigger_count + ' ' + unit + ')') + '">Block 24h</button>';
             }
             if (e.sites && e.sites.length > 0) {
-                html += ' <button class="btn btn-sm btn-link oab-toggle" data-target="' + rid + '">Sites (' + e.sites.length + ')</button>';
+                html += ' <button type="button" class="btn btn-sm btn-link oab-toggle" data-target="' + rid + '" aria-controls="' + rid + '" aria-expanded="false">Sites (' + e.sites.length + ')</button>';
             }
             html += '</td></tr>';
             if (e.sites && e.sites.length > 0) {
                 html += '<tr id="' + rid + '" class="d-none"><td colspan="7"><div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Site</th><th>Script</th><th>Hits</th><th>Last seen</th><th>Sample subject</th></tr></thead><tbody>';
                 for (var j = 0; j < e.sites.length; j++) {
                     var st = e.sites[j];
-                    html += '<tr><td data-label="Site">' + CSM.esc(st.site) + '</td><td data-label="Script"><code>' + CSM.esc(st.script) + '</code></td><td data-label="Hits">' + CSM.esc(String(st.hits)) + '</td><td data-label="Last seen">' + (CSM.timeAgo ? CSM.timeAgo(st.last_seen) : CSM.esc(st.last_seen)) + '</td><td class="text-wrap csm-tw-400" data-label="Sample subject">' + CSM.esc(st.sample_subject || '') + '</td></tr>';
+                    html += '<tr><td data-label="Site">' + CSM.esc(st.site) + '</td><td data-label="Script"><code>' + CSM.esc(st.script) + '</code></td><td data-label="Hits">' + CSM.esc(num(st.hits)) + '</td><td data-label="Last seen">' + timeAgoHTML(st.last_seen) + '</td><td class="text-wrap csm-tw-400" data-label="Sample subject">' + CSM.esc(st.sample_subject || '') + '</td></tr>';
                 }
                 html += '</tbody></table></div></td></tr>';
             }
@@ -3372,7 +3372,7 @@
         body.querySelectorAll('.oab-toggle').forEach(function(btn) {
             btn.addEventListener('click', function() {
                 var row = document.getElementById(btn.getAttribute('data-target'));
-                if (row) row.classList.toggle('d-none');
+                if (row) btn.setAttribute('aria-expanded', String(!row.classList.toggle('d-none')));
             });
         });
         body.querySelectorAll('.oab-block').forEach(function(btn) {
@@ -3386,8 +3386,18 @@
                 btn.disabled = true;
                 CSM.confirm('Block ' + ip + ' in the firewall for 24 hours?\n\n' + reason, { danger: true, okLabel: 'Block' }).then(function() {
                     CSM.post('/api/v1/block-ip', { ip: ip, reason: reason, duration: '24h' })
-                        .then(function() { _abuseBlocks[ip] = 'blocked'; renderAbuseBlocks(); })
-                        .catch(function() { _abuseBlocks[ip] = 'failed'; renderAbuseBlocks(); });
+                        .then(function(r) {
+                            _abuseBlocks[ip] = 'blocked';
+                            renderAbuseBlocks();
+                            // The block may not cover web traffic, e.g. behind Cloudflare.
+                            if (r && r.warning) CSM.toast(r.warning, 'warning');
+                        })
+                        .catch(function(err) {
+                            _abuseBlocks[ip] = 'failed';
+                            renderAbuseBlocks();
+                            var text = CSM.errorText(err);
+                            CSM.toast(/^Block failed/.test(text) ? text : 'Block failed: ' + text, 'error');
+                        });
                 }).catch(function(err) {
                     delete _abuseBlocks[ip];
                     renderAbuseBlocks();
@@ -3399,10 +3409,19 @@
         body.querySelectorAll('tr[data-abuse-key]').forEach(function(row) {
             var key = row.getAttribute('data-abuse-key');
             var toggle = row.querySelector('.oab-toggle');
-            if (toggle && open[key]) document.getElementById(toggle.getAttribute('data-target')).classList.remove('d-none');
+            if (toggle && open[key]) {
+                document.getElementById(toggle.getAttribute('data-target')).classList.remove('d-none');
+                toggle.setAttribute('aria-expanded', 'true');
+            }
             var target = focused && focused.key === key ? row.querySelector(focused.toggle ? '.oab-toggle' : '.oab-block') : null;
             if (target) target.focus();
         });
+    }
+
+    // timeAgoHTML is a relative time CSM.initTimeAgo keeps current, with the
+    // operator-zone date on hover.
+    function timeAgoHTML(at) {
+        return '<span data-time-ago="' + CSM.attr(at || '') + '" title="' + CSM.attr(CSM.fmtDate(at)) + '">' + CSM.esc(CSM.timeAgo(at)) + '</span>';
     }
 
     function renderAbuseBlocks() {
