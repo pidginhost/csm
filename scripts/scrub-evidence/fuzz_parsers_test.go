@@ -35,11 +35,9 @@ func FuzzScrubAddress(f *testing.F) {
 		if !ok {
 			return
 		}
-		ip := a.Unmap()
-		exempt := !ip.IsGlobalUnicast() || ip.IsPrivate()
-		for _, prefix := range keep {
-			exempt = exempt || prefix.Contains(ip)
-		}
+		// The classifier has its own tests; this target checks that every
+		// spelling of an address is found and replaced by its verdict.
+		exempt := !public(a)
 		for _, token := range []string{a.String(), a.StringExpanded()} {
 			want := placeholder
 			if exempt {

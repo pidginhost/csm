@@ -61,10 +61,25 @@ func addressPattern() *regexp.Regexp {
 	return pattern
 }
 
+// Go counts these as global unicast, but no host is ever addressed from them:
+// "this network", the reserved class E range, and IPv6 outside 2000::/3.
+var (
+	reserved = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+	}
+	assignedIPv6 = netip.MustParsePrefix("2000::/3")
+)
+
 func public(a netip.Addr) bool {
 	a = a.Unmap()
-	if !a.IsGlobalUnicast() || a.IsPrivate() {
+	if !a.IsGlobalUnicast() || a.IsPrivate() || (a.Is6() && !assignedIPv6.Contains(a)) {
 		return false
+	}
+	for _, p := range reserved {
+		if p.Contains(a) {
+			return false
+		}
 	}
 	for _, p := range keep {
 		if p.Contains(a) {
@@ -108,7 +123,23 @@ func parseAddress(token string) (netip.Addr, error) {
 
 var zone = regexp.MustCompile(`^%[a-zA-Z0-9_.~-]+`)
 
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// scrub repeats single passes until nothing changes. Replacing one token can
+// leave its neighbour standing alone as an address, so a single pass is not
+// enough. Each change removes digits and the placeholder cannot form an
+// address, so the loop ends.
 func scrub(b []byte) []byte {
+	for {
+		next := scrubOnce(b)
+		if bytes.Equal(next, b) {
+			return next
+		}
+		b = next
+	}
+}
+
+func scrubOnce(b []byte) []byte {
 	var out bytes.Buffer
 	for {
 		match := addresses.FindIndex(b)
@@ -118,6 +149,12 @@ func scrub(b []byte) []byte {
 		}
 		start, end := match[0], match[1]
 		out.Write(b[:start])
+		// A number is one label: an address cannot start in the middle of it.
+		if n := out.Len(); n > 0 && isDigit(out.Bytes()[n-1]) && isDigit(b[start]) {
+			out.WriteByte(b[start])
+			b = b[start+1:]
+			continue
+		}
 		addr, err := parseAddress(string(b[start:end]))
 		if err == nil && public(addr) {
 			out.WriteString(placeholder)
