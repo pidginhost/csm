@@ -11,31 +11,48 @@ if [ "${1:-}" = "1" ] || [ "${1:-}" = "upgrade" ]; then
 fi
 
 remove_csm_modsec_sections() {
-    local path="$1" tmp mode
+    local path="$1" tmp newlines metadata
     [ -f "$path" ] || return 0
+    # Publish beside the included file, keeping any package-managed symlink.
+    path=$(realpath "$path") || return 1
+    metadata=$(stat -c '%u:%g %a' "$path" 2>/dev/null) || metadata=$(stat -f '%u:%g %Lp' "$path") || return 1
     tmp=$(mktemp "${path}.csm-remove.XXXXXX") || return 1
-    mode=$(stat -c '%a' "$path" 2>/dev/null) || mode=$(stat -f '%Lp' "$path" 2>/dev/null) || { rm -f "$tmp"; return 1; }
-    if ! awk '
-        BEGIN { managed = 0; skip_include = 0 }
+    # awk strips record separators. Count them to preserve an unterminated
+    # final operator line and keep a second removal byte-for-byte idle.
+    if ! newlines=$(wc -l < "$path") ||
+        ! awk -v newlines="$newlines" '
+        { line = $0; sub(/\r$/, "", line) }
         managed {
-            if ($0 == "# END CSM Custom ModSecurity Rules") { managed = 0; next }
-            if ($0 == "# CSM overrides - managed by CSM rule management") { managed = 0 }
+            if (line == "# END CSM Custom ModSecurity Rules") { managed = 0; next }
+            if (line == "# CSM overrides - managed by CSM rule management") { managed = 0 }
             else { next }
         }
-        $0 == "# BEGIN CSM Custom ModSecurity Rules (managed by CSM - do not edit inside this block)" { managed = 1; next }
-        $0 == "# CSM Custom ModSecurity Rules" { managed = 1; next }
-        $0 == "# CSM overrides - managed by CSM rule management" { skip_include = 1; next }
-        skip_include && $0 ~ /^[[:space:]]*Include[[:space:]].*modsec2[.]csm-overrides[.]conf[[:space:]]*$/ { skip_include = 0; next }
-        { skip_include = 0; print }
+        line == "# BEGIN CSM Custom ModSecurity Rules (managed by CSM - do not edit inside this block)" { managed = 1; next }
+        line == "# CSM Custom ModSecurity Rules" { managed = 1; next }
+        line == "# CSM overrides - managed by CSM rule management" { skip_include = 1; next }
+        skip_include && line ~ /^[[:space:]]*Include[[:space:]].*modsec2[.]csm-overrides[.]conf[[:space:]]*$/ { skip_include = 0; next }
+        { skip_include = 0; printf "%s%s", $0, NR <= newlines ? "\n" : "" }
     ' "$path" > "$tmp"; then
         rm -f "$tmp"
         return 1
     fi
-    chmod "$mode" "$tmp" || { rm -f "$tmp"; return 1; }
-    if grep -q '[^[:space:]]' "$tmp"; then
-        mv -f "$tmp" "$path"
-    else
-        rm -f "$tmp" "$path"
+    if cmp -s "$tmp" "$path"; then
+        rm -f "$tmp"
+        return
+    elif [ "$?" -ne 1 ]; then
+        rm -f "$tmp"
+        return 1
+    fi
+    # Apache requires the Include target even when CSM supplied all its rules.
+    LC_ALL=C grep -q '[^[:space:]]' "$tmp" || {
+        if [ "$?" -ne 1 ] || ! truncate -s 0 "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    }
+    if ! chown "${metadata% *}" "$tmp" || ! chmod "${metadata##* }" "$tmp" || ! mv -f "$tmp" "$path"; then
+        rm -f "$tmp"
+        return 1
     fi
 }
 

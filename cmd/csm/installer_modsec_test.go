@@ -186,3 +186,35 @@ func TestRemoveInstalledModSecRulesKeepsIncludedFile(t *testing.T) {
 		t.Fatalf("CSM overrides file survived uninstall: %v", err)
 	}
 }
+
+func TestRemoveInstalledModSecRulesRetriesOverrides(t *testing.T) {
+	dest := setupModSecDeploy(t, installTestSrcV2, nil)
+	(&Installer{}).DeployModSecRules()
+	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
+	// A nonempty directory makes unlink fail even for root.
+	if err := os.Remove(overrides); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(overrides, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(overrides, "busy")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeInstalledModSecRules(); err == nil {
+		t.Fatal("uninstall ignored overrides removal failure")
+	}
+	if data, err := os.ReadFile(dest); err != nil || len(data) != 0 {
+		t.Fatalf("user config after partial uninstall = %q, %v; want empty file", data, err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeInstalledModSecRules(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(overrides); !os.IsNotExist(err) {
+		t.Fatalf("overrides survived uninstall retry: %v", err)
+	}
+}

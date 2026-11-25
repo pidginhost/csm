@@ -1570,46 +1570,78 @@ fi`
 }
 
 func TestPackagePostremovePreservesOperatorModSecurityRules(t *testing.T) {
-	root := repoRootFromDaemonTest()
-	body, err := os.ReadFile(filepath.Join(root, "build/packaging/scripts/postremove.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := string(body)
-	start := strings.Index(script, "remove_csm_modsec_sections() {")
-	if start < 0 {
-		t.Fatal("postremove.sh has no marker-aware ModSecurity cleanup function")
-	}
-	endOffset := strings.Index(script[start:], "\n}\n")
-	if endOffset < 0 {
-		t.Fatal("postremove.sh ModSecurity cleanup function is malformed")
-	}
-	definition := script[start : start+endOffset+3]
-
-	path := filepath.Join(t.TempDir(), "modsec2.user.conf")
-	operator := "# operator before\nSecAction \"id:100001,phase:1,pass\"\n"
-	managed := "# BEGIN CSM Custom ModSecurity Rules (managed by CSM - do not edit inside this block)\n" +
+	script := filepath.Join(repoRootFromDaemonTest(), "build/packaging/scripts/postremove.sh")
+	fn := extractShellFunction(t, script, "remove_csm_modsec_sections")
+	const operator = "# operator before\nSecAction \"id:100001,phase:1,pass\"\n"
+	const managed = "# BEGIN CSM Custom ModSecurity Rules (managed by CSM - do not edit inside this block)\n" +
 		"SecRule REQUEST_URI \"/xmlrpc.php\" \"id:900100,phase:1,deny\"\n" +
 		"# END CSM Custom ModSecurity Rules\n" +
-		"# CSM overrides - managed by CSM rule management\n" +
+		"\n# CSM overrides - managed by CSM rule management\n" +
 		"Include /etc/apache2/conf.d/modsec/modsec2.csm-overrides.conf\n"
-	after := "# operator after\nSecAction \"id:100002,phase:1,pass\"\n"
-	if writeErr := os.WriteFile(path, []byte(operator+managed+after), 0o640); writeErr != nil {
-		t.Fatal(writeErr)
+	const after = "# operator after\nSecAction \"id:100002,phase:1,pass\""
+	for _, tc := range []struct {
+		name, original, want string
+		linked               bool
+	}{
+		{"mixed", operator + managed + after, operator + "\n" + after, false},
+		{"managed only", managed, "", false},
+		{"symlink", managed, "", true},
+		{"CRLF", strings.ReplaceAll(managed, "\n", "\r\n"), "", false},
+		{"spaces only", " \t\n", " \t\n", false},
+		{"empty", "", "", false},
+		{"operator only", after, after, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "modsec2.user.conf")
+			target := path
+			if tc.linked {
+				target = filepath.Join(dir, "package.conf")
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(target, []byte(tc.original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(target, 0o640); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+fn+"\nremove_csm_modsec_sections \"$1\"", "postremove", path)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("postremove ModSecurity cleanup failed: %v\n%s", err, output)
+				}
+				if got, err := os.ReadFile(path); err != nil || string(got) != tc.want {
+					t.Fatalf("user config = %q, %v; want %q", got, err, tc.want)
+				}
+				if tc.linked {
+					if got, err := os.Readlink(path); err != nil || got != target {
+						t.Fatalf("user config link = %q, %v; want %q", got, err, target)
+					}
+				}
+				if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o640 {
+					t.Fatalf("unexpected target mode: %v, %v", info, err)
+				}
+			}
+		})
 	}
-	wrapper := filepath.Join(t.TempDir(), "cleanup.sh")
-	if writeErr := os.WriteFile(wrapper, []byte("#!/bin/bash\nset -euo pipefail\n"+definition+"\nremove_csm_modsec_sections \"$1\"\n"), 0o700); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	if output, runErr := exec.Command("/bin/bash", wrapper, path).CombinedOutput(); runErr != nil {
-		t.Fatalf("postremove ModSecurity cleanup failed: %v\n%s", runErr, output)
-	}
-	cleaned, err := os.ReadFile(path)
-	if err != nil {
+}
+
+func TestPackagePostremoveLeavesModSecurityConfigOnReadError(t *testing.T) {
+	script := filepath.Join(repoRootFromDaemonTest(), "build/packaging/scripts/postremove.sh")
+	fn := extractShellFunction(t, script, "remove_csm_modsec_sections")
+	path := filepath.Join(t.TempDir(), "modsec2.user.conf")
+	const config = "# operator rule\n# CSM Custom ModSecurity Rules\n"
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if string(cleaned) != operator+after {
-		t.Fatalf("operator ModSecurity rules changed by postremove:\n%s", cleaned)
+	cmd := exec.Command("bash", "-c", fn+"\ngrep() { return 2; }\nremove_csm_modsec_sections \"$1\"", "postremove", path)
+	if err := cmd.Run(); err == nil {
+		t.Fatal("cleanup reported success after failing to read filtered rules")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != config {
+		t.Fatalf("config after read failure = %q, %v; want original", got, err)
 	}
 }
 
