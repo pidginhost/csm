@@ -70,6 +70,10 @@ function renderFindings(data) {
     // Hide loading spinner
     document.getElementById('findings-loading').classList.add('d-none');
 
+    // Applying the URL filters below starts the table on page 1; a refresh
+    // after an action goes back to the page the operator was on.
+    var previousPage = findingsTable ? findingsTable.currentPage : 0;
+
     // renderFindings runs on first load and again after every in-place action
     // refresh, so it must be idempotent: drop the previous table (and its
     // listeners/controls), clear a prior error or a stale "new findings" banner,
@@ -153,7 +157,7 @@ function renderFindings(data) {
             ' data-hasVerify="' + (f.has_verify ? 'true' : 'false') + '"' +
             ' data-fixdesc="' + CSM.esc(f.fix_desc || '') + '">' +
             '<td><input type="checkbox" class="form-check-input row-checkbox" aria-label="Select finding ' + CSM.attr(f.check + ': ' + f.message) + '"></td>' +
-            '<td data-sort="' + CSM.severity(f.severity).rank + '"><span class="badge badge-' + CSM.esc(CSM.severity(f.severity).cls) + '">' + CSM.esc(f.severity) + '</span></td>' +
+            '<td data-sort="' + CSM.severity(f.severity).rank + '">' + CSM.severityBadge(f.severity) + '</td>' +
             '<td><code>' + CSM.esc(f.check) + '</code></td>' +
             '<td class="text-secondary csm-break-all">' + CSM.esc(f.message) + '</td>' +
             '<td class="text-nowrap"><span class="font-monospace small" data-timestamp="' + CSM.esc(f.first_seen) + '">' + CSM.fmtDate(f.first_seen) + '</span></td>' +
@@ -197,6 +201,7 @@ function renderFindings(data) {
             { id: 'check-filter', attr: 'data-check' },
             { id: 'account-filter', attr: 'data-account' }
         ],
+        perPageSelectId: 'per-page',
         stateKey: 'csm-findings-table',
         onRender: function() {
             if (_layoutFindingGroups) _layoutFindingGroups();
@@ -206,6 +211,11 @@ function renderFindings(data) {
 
     // Restore filter state from URL params (after table init)
     restoreURLParams();
+    if (previousPage > 1) {
+        findingsTable.currentPage = previousPage;
+        findingsTable.render();
+        findingsTable._saveState();
+    }
     openLinkedFinding();
 }
 
@@ -325,17 +335,9 @@ function syncFindingsURL() {
 })();
 
 // --- Per-page selector ---
+// The table applies and saves the page size (perPageSelectId).
 var perPageEl = document.getElementById('per-page');
-if (perPageEl) perPageEl.addEventListener('change', function() {
-    var pp = parseInt(this.value, 10);
-    if (findingsTable) {
-        findingsTable.perPage = pp || 0;
-        findingsTable.currentPage = 1;
-        findingsTable.render();
-        findingsTable._saveState();
-    }
-    syncFindingsURL();
-});
+if (perPageEl) perPageEl.addEventListener('change', syncFindingsURL);
 
 // --- Selection management ---
 // The shared bulk helper counts only rows the operator can see: rows on
@@ -618,6 +620,15 @@ function bulkFixPayload(items) {
     return payload;
 }
 
+// bulkFixFailures lists why the first few items of a bulk fix did not apply.
+function bulkFixFailures(results) {
+    var failed = (results || []).filter(function(r) { return !r.ok; });
+    if (failed.length === 0) return '';
+    var lines = failed.slice(0, 3).map(function(r) { return r.check + ': ' + (r.error || 'not applied'); });
+    if (failed.length > 3) lines.push('and ' + (failed.length - 3) + ' more');
+    return '\n' + lines.join('\n');
+}
+
 function bulkAction(action) {
     var selected = getSelectedRows();
     if (selected.length === 0) return;
@@ -641,9 +652,11 @@ function bulkAction(action) {
         if (!fixItems) return;
         CSM.confirm('Fix ' + fixable.length + ' finding(s)?\n\nThis will apply automated fixes (chmod, quarantine, etc.) to the selected items.').then(function() {
             CSM.post('/api/v1/fix-bulk', fixItems).then(function(data) {
-                CSM.toast('Fixed ' + data.succeeded + ' of ' + data.total + (data.failed > 0 ? ' (' + data.failed + ' failed)' : ''), 'success');
+                var why = bulkFixFailures(data.results);
+                CSM.toast('Fixed ' + data.succeeded + ' of ' + data.total + (data.failed > 0 ? ' (' + data.failed + ' failed)' : '') + why,
+                    why ? 'warning' : 'success');
                 refreshFindings();
-            }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
+            }).catch(function(e) { CSM.toast(CSM.errorText(e) + bulkFixFailures(e && e.body && e.body.results), 'error'); });
         }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 
     } else if (action === 'dismiss') {
@@ -744,7 +757,8 @@ document.getElementById('scan-form').addEventListener('submit', function(e) {
         status.textContent = 'Scanning ' + account + '... ' + secs + 's';
         status.className = 'mt-3 small text-muted';
     }, 1000);
-    CSM.post('/api/v1/scan-account', {account: account}).then(function(data) {
+    // A scan runs for minutes; the server bounds it, not the 30s default.
+    CSM.post('/api/v1/scan-account', {account: account}, { timeoutMs: 0 }).then(function(data) {
         clearInterval(timerInterval);
         btn.disabled = false; btn.innerHTML = '<i class="ti ti-radar-2"></i>&nbsp;Scan';
         if (data.error) { status.textContent = data.error; status.className = 'mt-3 small text-danger'; return; }
@@ -843,14 +857,18 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
         if (mode === 'none') {
             if (findingsTable && _savedPerPage !== null) {
                 findingsTable.perPage = _savedPerPage;
+                findingsTable.persistPerPage = true;
                 _savedPerPage = null;
                 findingsTable.applyFilters();
+                findingsTable._saveState();
             }
             return;
         }
 
         // Groups show every matching row, so pagination is off while grouped.
-        // Changing perPage renders again, which lays the groups out.
+        // Changing perPage renders again, which lays the groups out. The
+        // forced 0 is not the operator's choice, so it is never saved.
+        if (findingsTable) findingsTable.persistPerPage = false;
         if (findingsTable && findingsTable.perPage !== 0) {
             if (_savedPerPage === null) _savedPerPage = findingsTable.perPage;
             findingsTable.perPage = 0;
@@ -980,7 +998,8 @@ function toggleFindingDetail(row) {
         onClose: onClose
     });
 
-    CSM.get('/api/v1/finding-detail?check=' + encodeURIComponent(check) + '&message=' + encodeURIComponent(message), { refresh: false })
+    CSM.get('/api/v1/finding-detail?check=' + encodeURIComponent(check) + '&message=' + encodeURIComponent(message) +
+        '&key=' + encodeURIComponent(key), { refresh: false })
         .then(function(data) {
             if (seq !== _findingDetailSeq) return;
             var html = '<div class="csm-fs-sm">';
@@ -996,9 +1015,11 @@ function toggleFindingDetail(row) {
             if (context) html += '<div class="mb-2"><strong>Context:</strong><div class="csm-detail csm-break-all">' + CSM.esc(context) + '</div></div>';
             if (data.first_seen) html += '<div class="mb-2"><strong>First seen:</strong> ' + CSM.esc(CSM.fmtDate(data.first_seen)) + '</div>';
             if (data.last_seen) html += '<div class="mb-2"><strong>Last seen:</strong> ' + CSM.esc(CSM.fmtDate(data.last_seen)) + '</div>';
+            // The audit log and history are searched by check, not by this
+            // finding, so the labels name the check.
             var actions = data.actions || [];
             if (actions.length > 0) {
-                html += '<div class="mb-2"><strong>Actions taken (' + actions.length + '):</strong><ul class="mb-0 mt-1">';
+                html += '<div class="mb-2"><strong>Recent actions on ' + CSM.esc(check) + ' findings (' + actions.length + '):</strong><ul class="mb-0 mt-1">';
                 for (var i = 0; i < Math.min(actions.length, 10); i++) {
                     var a = actions[i];
                     html += '<li>' + CSM.esc(a.action) + ' -- ' + CSM.esc(a.target || '') +
@@ -1007,11 +1028,11 @@ function toggleFindingDetail(row) {
                 if (actions.length > 10) html += '<li class="text-muted">...and ' + (actions.length - 10) + ' more</li>';
                 html += '</ul></div>';
             } else {
-                html += '<div class="mb-2 text-muted">No recorded actions for this finding.</div>';
+                html += '<div class="mb-2 text-muted">No recorded actions for ' + CSM.esc(check) + ' findings.</div>';
             }
             var related = data.related || [];
             if (related.length > 0) {
-                html += '<div><strong>Historical occurrences:</strong> ' + related.length + '</div>';
+                html += '<div><strong>Recent ' + CSM.esc(check) + ' findings in history:</strong> ' + related.length + '</div>';
             }
             html += '</div>';
 

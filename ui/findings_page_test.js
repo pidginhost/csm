@@ -1,0 +1,161 @@
+// Run with: node --test ui/findings_page_test.js
+// The Findings page keeps the operator's place across in-place refreshes,
+// shows the page size the table uses, says what a detail panel's history
+// covers, and reports why bulk fixes failed.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { loadPage, templateBody, SHARED, settle } = require('./pagekit.js');
+
+function finding(check, message, extra) {
+    return Object.assign({
+        key: check + ':' + message, severity: 'HIGH', check, message,
+        first_seen: '2026-09-22T10:00:00Z', last_seen: '2026-09-22T10:00:00Z'
+    }, extra || {});
+}
+
+function list(findings) {
+    return {
+        items: findings, total: findings.length,
+        check_types: Array.from(new Set(findings.map(f => f.check))), accounts: []
+    };
+}
+
+async function findingsPage(findings, options = {}) {
+    const page = loadPage(templateBody('findings'), SHARED.concat(['findings.js']), Object.assign({
+        url: 'https://csm.example.test' + (options.path || '/findings')
+    }, options.load || {}));
+    page.toasts = [];
+    page.window.CSM.toast = (message, kind) => page.toasts.push({ message, kind });
+    page.window.CSM.confirm = () => Promise.resolve();
+    page.respond('/api/v1/findings/enriched', 200, list(findings));
+    await settle();
+    return page;
+}
+
+function currentPage(page) {
+    const btn = page.document.querySelector('#findings-table-controls button.btn-primary');
+    return btn ? btn.textContent : '';
+}
+
+test('a refresh after an action keeps the page when the URL carries a filter', async () => {
+    const shells = Array.from({ length: 30 }, (_, i) => finding('webshell', 'file ' + i));
+    const page = await findingsPage(shells.concat([finding('perf_load', 'load')]), { path: '/findings?check=webshell' });
+    assert.equal(page.document.getElementById('check-filter').value, 'webshell');
+    page.document.querySelector('#findings-table-controls [data-page="2"]').click();
+    assert.equal(currentPage(page), '2');
+    const row = Array.from(page.document.querySelectorAll('.finding-row')).find(r => r.style.display !== 'none');
+    row.querySelector('.dismiss-btn').click();
+    await settle();
+    page.respond('/api/v1/dismiss', 200, { count: 1 });
+    await settle();
+    page.respond('/api/v1/findings/enriched', 200, list(shells.slice(1)));
+    await settle();
+    assert.equal(page.document.getElementById('check-filter').value, 'webshell');
+    assert.equal(currentPage(page), '2', 'the refresh went back to page 1');
+});
+
+test('the page-size select shows the page size the table restored', async () => {
+    const rows = Array.from({ length: 3 }, (_, i) => finding('webshell', 'file ' + i));
+    for (const perPage of [100, 0]) {
+        const page = await findingsPage(rows, { load: { storage: { 'csm-findings-table': JSON.stringify({ perPage }) } } });
+        assert.equal(page.document.getElementById('per-page').value, String(perPage));
+    }
+});
+
+test('grouping never saves the all-rows page size as the operator choice', async () => {
+    const rows = Array.from({ length: 3 }, (_, i) => finding('webshell', 'file ' + i));
+    const page = await findingsPage(rows, { load: { storage: { 'csm-findings-table': JSON.stringify({ perPage: 50 }) } } });
+    page.document.querySelector('[data-group-mode="check"]').click();
+    const header = Array.from(page.document.querySelectorAll('#findings-table thead th')).find(th => th.textContent.trim() === 'Check');
+    header.click();
+    const saved = () => JSON.parse(page.window.localStorage.getItem('csm-findings-table'));
+    assert.notEqual(saved().perPage, 0, 'grouping saved All as the page size');
+    page.document.querySelector('[data-group-mode="none"]').click();
+    assert.equal(saved().perPage, 50);
+    assert.equal(page.document.getElementById('per-page').value, '50');
+});
+
+test('the finding detail asks for the finding by key and says history is per check', async () => {
+    const f = finding('webshell', 'shell', { key: 'webshell:shell:abc123' });
+    const page = await findingsPage([f]);
+    page.document.querySelector('.finding-row').cells[3].click();
+    const req = page.pending('/api/v1/finding-detail')[0];
+    assert.ok(req, 'no detail request');
+    assert.equal(new URL(req.url, 'https://csm.example.test').searchParams.get('key'), 'webshell:shell:abc123');
+    page.respond('/api/v1/finding-detail', 200, {
+        actions: [{ action: 'fix', target: 'webshell', timestamp: '2026-09-22T10:00:00Z' }],
+        related: [{ check: 'webshell', message: 'other' }, { check: 'webshell', message: 'shell' }]
+    });
+    await settle();
+    const body = page.window.CSM.detailPanel.element().textContent;
+    assert.doesNotMatch(body, /Actions taken|Historical occurrences|this finding/);
+    assert.match(body, /Recent actions on webshell findings \(1\)/);
+    assert.match(body, /Recent webshell findings in history: 2/);
+});
+
+test('a detail with no actions says the history is per check', async () => {
+    const page = await findingsPage([finding('webshell', 'shell')]);
+    page.document.querySelector('.finding-row').cells[3].click();
+    page.respond('/api/v1/finding-detail', 200, { actions: [], related: [] });
+    await settle();
+    assert.match(page.window.CSM.detailPanel.element().textContent, /No recorded actions for webshell findings\./);
+});
+
+function selectAll(page) {
+    page.document.querySelectorAll('.finding-row .row-checkbox').forEach(cb => {
+        cb.checked = true;
+        cb.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+    });
+}
+
+test('a partly failed bulk fix warns and says why', async () => {
+    const page = await findingsPage([
+        finding('webshell', 'a', { has_fix: true }), finding('webshell', 'b', { has_fix: true })
+    ]);
+    selectAll(page);
+    page.document.getElementById('bulk-fix-btn').click();
+    await settle();
+    page.respond('/api/v1/fix-bulk', 200, { total: 2, succeeded: 1, failed: 1, results: [
+        { check: 'webshell', ok: true }, { check: 'webshell', ok: false, error: 'file changed since the scan' }
+    ] });
+    await settle();
+    const toast = page.toasts.find(t => /Fixed 1 of 2/.test(t.message));
+    assert.ok(toast, JSON.stringify(page.toasts));
+    assert.equal(toast.kind, 'warning');
+    assert.match(toast.message, /webshell: file changed since the scan/);
+});
+
+test('a bulk fix that applied nothing says why', async () => {
+    const page = await findingsPage([finding('webshell', 'a', { has_fix: true })]);
+    selectAll(page);
+    page.document.getElementById('bulk-fix-btn').click();
+    await settle();
+    page.respond('/api/v1/fix-bulk', 422, { error: 'No fix applied', total: 1, succeeded: 0, failed: 1, results: [
+        { check: 'webshell', ok: false, error: 'permission denied' }
+    ] });
+    await settle();
+    const toast = page.toasts.find(t => t.kind === 'error');
+    assert.ok(toast, JSON.stringify(page.toasts));
+    assert.match(toast.message, /No fix applied/);
+    assert.match(toast.message, /webshell: permission denied/);
+});
+
+test('the findings severity cell uses the shared badge', async () => {
+    const page = await findingsPage([finding('webshell', 'a', { severity: 'CRITICAL' })]);
+    const badge = page.document.querySelector('.finding-row .badge-critical');
+    assert.ok(badge, 'no critical badge');
+    assert.match(badge.getAttribute('title') || '', /Critical/);
+    assert.equal(badge.textContent, 'CRITICAL');
+});
+
+test('an account scan waits for the server instead of the default request timeout', async () => {
+    const page = await findingsPage([]);
+    const post = page.window.CSM.post;
+    let opts;
+    page.window.CSM.post = (url, body, options) => { if (url === '/api/v1/scan-account') opts = options; return post(url, body, options); };
+    page.document.getElementById('scan-account').value = 'alice';
+    page.document.getElementById('scan-form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+    await settle();
+    assert.ok(page.pending('/api/v1/scan-account').length, 'no scan request');
+    assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 600000), 'scan request keeps the 30s timeout');
+});
