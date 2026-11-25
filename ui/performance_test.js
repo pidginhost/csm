@@ -135,3 +135,34 @@ test('the Redis card clears stale colors during failure and recovery', async () 
         assert.equal(card.className, 'h1 mb-0' + (state.color ? ' ' + state.color : ''));
     }
 });
+
+test('performance severities use the shared badge colours', async () => {
+    const page = perfPage();
+    await answerPerformance(page, [
+        { severity: 'HIGH', check: 'perf_load', message: 'load', key: 'a' },
+        { severity: 'WARNING', check: 'perf_memory', message: 'mem', key: 'b' }
+    ]);
+    const badges = page.document.querySelectorAll('#perf-findings .badge');
+    assert.ok(badges[0].classList.contains('badge-high'), badges[0].className);
+    assert.ok(badges[1].classList.contains('badge-warning'), badges[1].className);
+    assert.ok(badges[0].getAttribute('title'), 'no severity tooltip');
+});
+
+test('the RAM bar turns yellow at the same point as the RAM figure', async () => {
+    const page = perfPage();
+    page.respond('/api/v1/performance', 200, { metrics: { cpu_cores: 2, load_avg: [0, 0, 0], mem_total_mb: 100, mem_used_mb: 72 }, findings: [] });
+    await settle();
+    assert.match(page.document.getElementById('stat-ram').className, /text-warning/);
+    assert.match(page.document.getElementById('stat-ram-bar').className, /bg-warning/);
+});
+
+test('PHP consumer and RAM bars say what they measure', async () => {
+    const page = perfPage();
+    page.respond('/api/v1/performance', 200, { metrics: { cpu_cores: 2, load_avg: [0, 0, 0], mem_total_mb: 100, mem_used_mb: 10,
+        top_php_users: [{ user: 'alice', count: 4 }] }, findings: [] });
+    await settle();
+    assert.equal(page.document.getElementById('stat-ram-bar').getAttribute('aria-label'), 'RAM used');
+    const bar = page.document.querySelector('#php-consumers .progress-bar');
+    assert.equal(bar.getAttribute('aria-label'), 'Share of PHP processes for alice');
+    assert.doesNotMatch(page.document.getElementById('php-consumers').closest('table').querySelector('thead').textContent, /Actions/);
+});
