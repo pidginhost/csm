@@ -36,6 +36,7 @@ FROM almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e02697
 # libxml2-devel / libssh2-devel are installed pre-emptively for the
 # same reason: other transitive Rust deps reach for them via
 # pkg-config before vendoring. Cheap insurance.
+# jq: test:production runs the CI script tests, which call it.
 RUN dnf -y install dnf-plugins-core epel-release \
     && dnf config-manager --set-enabled powertools \
     && dnf -y install \
@@ -49,6 +50,7 @@ RUN dnf -y install dnf-plugins-core epel-release \
         clang llvm libbpf libbpf-devel \
         elfutils-libelf-devel \
         pam-devel \
+        jq \
     && dnf module reset -y php \
     && dnf module enable -y php:8.2 \
     && dnf -y install php-cli \
