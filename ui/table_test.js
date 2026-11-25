@@ -96,3 +96,16 @@ test('paging from the keyboard keeps focus on the pager', () => {
     assert.ok(controls.contains(page.document.activeElement), 'focus left the pager');
     assert.equal(page.document.activeElement.disabled, false);
 });
+
+test('a saved search comes back as typed and still filters', async () => {
+    const page = tablePage(['alpha', 'beta']);
+    page.run("new CSM.Table({ tableId: 't', searchId: 's', perPage: 25, stateKey: 'csm-test-table' })");
+    const search = page.document.getElementById('s');
+    search.value = 'AlP';
+    search.dispatchEvent(new page.window.Event('input'));
+    await wait(350);
+    search.value = '';
+    page.run("new CSM.Table({ tableId: 't', searchId: 's', perPage: 25, stateKey: 'csm-test-table' })");
+    assert.equal(search.value, 'AlP');
+    assert.deepEqual(visibleRows(page), ['alpha']);
+});
