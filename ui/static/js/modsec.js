@@ -7,6 +7,10 @@
     var _modsecEvents = [];
     var _modsecPoller = null;
     var _modsecBulk = null;
+    var _blockedTable = null;
+    var _eventsTable = null;
+    var _blocksTruncated = false;
+    var _eventsTruncated = false;
     var eventsLoaded = false;
 
     window.addEventListener('beforeunload', function() {
@@ -76,8 +80,8 @@
         el.replaceChildren();
         if (_strip.stats) {
             var s = _strip.stats;
-            el.appendChild(chip({ icon: 'ti-shield-x', value: String(s.total || 0), label: 'blocks ' + modsecWindowShortLabel(),
-                title: 'Total ModSecurity blocks matching the current filters' }));
+            el.appendChild(chip({ icon: 'ti-shield-x', value: String(s.total || 0), label: 'events ' + modsecWindowShortLabel(),
+                title: 'ModSecurity rule matches and denies for the current filters' }));
             el.appendChild(chip({ icon: 'ti-network', value: String(s.unique_ips || 0), label: 'unique IPs' }));
             if ((s.escalated || 0) > 0) {
                 el.appendChild(chip({ icon: 'ti-firewall-check', value: String(s.escalated), label: 'escalated',
@@ -116,17 +120,22 @@
 
     var buildEmpty = CSM.emptyStateNode;
 
+    // A group whose hits were all pass-action warnings matched a rule but
+    // was never denied.
     function statusFor(block) {
-        return block.escalated ? 'escalated' : 'waf';
+        if (block.escalated) return 'escalated';
+        return block.denied === false ? 'match' : 'waf';
     }
 
-    function statusLabel(block) {
-        return block.escalated ? 'Firewall blocked' : 'WAF deny only';
-    }
+    var STATUS = {
+        escalated: { label: 'Firewall blocked', cls: 'bg-red-lt' },
+        waf: { label: 'WAF deny only', cls: 'bg-yellow-lt' },
+        match: { label: 'WAF match (not denied)', cls: 'bg-secondary-lt' }
+    };
 
     function statusBadgeHTML(block) {
-        var cls = block.escalated ? 'bg-red-lt' : 'bg-yellow-lt';
-        return '<span class="badge ' + cls + '">' + CSM.esc(statusLabel(block)) + '</span>';
+        var st = STATUS[statusFor(block)];
+        return '<span class="badge ' + st.cls + '">' + CSM.esc(st.label) + '</span>';
     }
 
     function modsecRuleID(ruleID) {
@@ -252,10 +261,10 @@
         var ruleHits = {};
         var ruleDesc = {};
         var domainHits = {};
-        var escalated = 0, denyOnly = 0;
+        var escIPs = Object.create(null), wafIPs = Object.create(null);
         for (var i = 0; i < blocks.length; i++) {
             var b = blocks[i];
-            if (b.escalated) escalated++; else denyOnly++;
+            (b.escalated ? escIPs : wafIPs)[b.ip] = true;
             if (b.rule_id) {
                 ruleHits[b.rule_id] = (ruleHits[b.rule_id] || 0) + b.hits;
                 if (b.description && !ruleDesc[b.rule_id]) ruleDesc[b.rule_id] = b.description;
@@ -266,8 +275,9 @@
                 domainHits[d] = (domainHits[d] || 0) + b.hits;
             }
         }
-        if (escPill) escPill.textContent = escalated + ' escalated';
-        if (denyPill) denyPill.textContent = denyOnly + ' WAF only';
+        var wafOnly = Object.keys(wafIPs).filter(function(ip) { return !escIPs[ip]; }).length;
+        if (escPill) escPill.textContent = Object.keys(escIPs).length + ' IPs escalated';
+        if (denyPill) denyPill.textContent = wafOnly + ' IPs WAF only';
 
         ruleEl.replaceChildren();
         var ruleEntries = Object.keys(ruleHits).map(function(k) { return [k, ruleHits[k]]; });
@@ -335,7 +345,7 @@
             for (var s = 0; s < b.sample_events.length; s++) {
                 var ev = b.sample_events[s];
                 bodyHTML += '<div class="mb-2 border-start border-2 ps-2 small">';
-                bodyHTML += '<div><strong>' + CSM.esc(ev.severity) + '</strong> <code>' + CSM.esc(ev.rule_id || '') + '</code> ' + CSM.fmtDate(ev.time) + '</div>';
+                bodyHTML += '<div>' + CSM.severityBadge(ev.severity) + ' <code>' + CSM.esc(ev.rule_id || '') + '</code> ' + CSM.fmtDate(ev.time) + '</div>';
                 if (ev.hostname) bodyHTML += '<div class="text-muted">' + CSM.esc(ev.hostname) + '</div>';
                 if (ev.uri) bodyHTML += '<div class="font-monospace csm-truncate-middle" data-csm-truncate-middle="60">' + CSM.esc(ev.uri) + '</div>';
                 bodyHTML += '</div>';
@@ -346,7 +356,11 @@
         var footerHTML = '';
         footerHTML += '<a class="btn btn-ghost-secondary btn-sm" href="/threat?ip=' + encodeURIComponent(b.ip) + '"><i class="ti ti-radar"></i>&nbsp;Threat Intel</a>';
         footerHTML += '<a class="btn btn-ghost-secondary btn-sm" href="/firewall?ip=' + encodeURIComponent(b.ip) + '"><i class="ti ti-firewall-check"></i>&nbsp;Firewall</a>';
-        footerHTML += '<a class="btn btn-ghost-secondary btn-sm" href="/modsec/rules?rule=' + encodeURIComponent(b.rule_id || '') + '"><i class="ti ti-settings"></i>&nbsp;Rule</a>';
+        // The rules page lists only CSM rules.
+        var csmRule = modsecRuleID(b.rule_id);
+        if (csmRule !== null) {
+            footerHTML += '<a class="btn btn-ghost-secondary btn-sm" href="/modsec/rules?rule=' + csmRule + '"><i class="ti ti-settings"></i>&nbsp;Rule</a>';
+        }
 
         CSM.detailPanel.open({
             title: 'Block: ' + b.ip,
@@ -362,6 +376,7 @@
         CSM.get('/api/v1/modsec/blocks' + modsecQuery())
             .then(function(data) {
                 _modsecBlocks = data.items;
+                _blocksTruncated = !!data.truncated;
                 populateCountryFilter('modsec-country-filter', _modsecBlocks);
                 renderActiveWAFPressure(_modsecBlocks);
                 renderSideSummaries(_modsecBlocks);
@@ -384,7 +399,9 @@
         if (countryFilter) filtered = filtered.filter(function(b) { return b.country === countryFilter; });
 
         if (!filtered || filtered.length === 0) {
+            if (_blockedTable) { _blockedTable.destroy(); _blockedTable = null; }
             container.innerHTML = '<div class="card-body text-center text-muted py-3">No ModSecurity blocks match the current filter.</div>';
+            CSM.truncationNote(container, _blocksTruncated, 'ModSecurity blocks');
             var c = document.getElementById('modsec-blocked-count');
             if (c) c.textContent = '0';
             resetModSecBulkButton();
@@ -416,8 +433,9 @@
         }
         h += '</tbody></table></div>';
         container.innerHTML = h;
+        CSM.truncationNote(container, _blocksTruncated, 'ModSecurity blocks');
 
-        new CSM.Table({
+        _blockedTable = new CSM.Table({
             tableId: 'modsec-table',
             perPage: 25,
             searchId: 'modsec-search',
@@ -509,6 +527,7 @@
         CSM.get('/api/v1/modsec/events' + modsecQuery() + '&limit=100')
             .then(function(data) {
                 _modsecEvents = data.items;
+                _eventsTruncated = !!data.truncated;
                 populateCountryFilter('events-country-filter', _modsecEvents);
                 _strip.latest = _modsecEvents.length > 0 ? CSM.timeAgo(_modsecEvents[0].time) : '';
                 refreshStatusStrip();
@@ -528,7 +547,9 @@
             events = events.filter(function(e) { return e.country === countryFilter; });
         }
         if (events.length === 0) {
+            if (_eventsTable) { _eventsTable.destroy(); _eventsTable = null; }
             el.innerHTML = '<div class="card-body text-center text-muted py-3">No recent events</div>';
+            CSM.truncationNote(el, _eventsTruncated, 'ModSecurity events');
             var c = document.getElementById('modsec-events-count');
             if (c) c.textContent = '0';
             return;
@@ -539,7 +560,6 @@
         h += '</tr></thead><tbody>';
         for (var i = 0; i < events.length; i++) {
             var e = events[i];
-            var sevClass = CSM.severity(e.severity).cls;
             h += '<tr>';
             h += '<td class="text-nowrap" data-sort="' + CSM.attr(sortInstant(e.time)) + '">' + CSM.esc(CSM.fmtDate(e.time)) + '</td>';
             h += '<td><code>' + CSM.esc(e.ip) + '</code></td>';
@@ -547,12 +567,13 @@
             h += '<td><code>' + CSM.esc(e.rule_id) + '</code></td>';
             h += '<td>' + CSM.esc(e.hostname) + '</td>';
             h += '<td class="font-monospace small csm-truncate-middle" data-csm-truncate-middle="60">' + CSM.esc(e.uri) + '</td>';
-            h += '<td><span class="badge badge-' + sevClass + '">' + CSM.esc(e.severity) + '</span></td>';
+            h += '<td>' + CSM.severityBadge(e.severity) + '</td>';
             h += '</tr>';
         }
         h += '</tbody></table></div>';
         el.innerHTML = h;
-        new CSM.Table({
+        CSM.truncationNote(el, _eventsTruncated, 'ModSecurity events');
+        _eventsTable = new CSM.Table({
             tableId: 'events-table',
             perPage: 25,
             searchId: 'events-search',
@@ -636,13 +657,19 @@
     var severityFilter = document.getElementById('modsec-severity-filter');
     if (severityFilter) severityFilter.addEventListener('change', applyServerFilters);
 
+    // The stats poller answers a refresh itself; this reloads the rest.
+    function reloadSurfaces() {
+        loadBlocked();
+        resetEventsForServerFilters();
+        if (modsecEventsPaneActive()) loadEvents();
+    }
+    if (CSM.refresh) CSM.refresh.onRefresh(reloadSurfaces);
+
     var refreshBtn = document.getElementById('modsec-refresh');
     if (refreshBtn) {
         refreshBtn.addEventListener('click', function() {
             loadStats();
-            loadBlocked();
-            resetEventsForServerFilters();
-            if (modsecEventsPaneActive()) loadEvents();
+            reloadSurfaces();
         });
     }
 
