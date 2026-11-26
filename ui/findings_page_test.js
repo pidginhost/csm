@@ -68,10 +68,22 @@ test('grouping never saves the all-rows page size as the operator choice', async
     page.document.querySelector('[data-group-mode="check"]').click();
     const header = Array.from(page.document.querySelectorAll('#findings-table thead th')).find(th => th.textContent.trim() === 'Check');
     header.click();
-    const saved = () => JSON.parse(page.window.localStorage.getItem('csm-findings-table'));
-    assert.notEqual(saved().perPage, 0, 'grouping saved All as the page size');
+    const stored = () => page.window.localStorage.getItem('csm-findings-table');
+    assert.equal(JSON.parse(stored()).perPage, 50, 'grouping dropped or replaced the saved page size');
     page.document.querySelector('[data-group-mode="none"]').click();
-    assert.equal(saved().perPage, 50);
+    assert.equal(JSON.parse(stored()).perPage, 50);
+    assert.equal(page.document.getElementById('per-page').value, '50');
+});
+
+test('a reload after a grouped sort restores the operator page size', async () => {
+    const rows = Array.from({ length: 3 }, (_, i) => finding('webshell', 'file ' + i));
+    const first = await findingsPage(rows, { path: '/findings?group=check', load: { storage: { 'csm-findings-table': JSON.stringify({ perPage: 50 }) } } });
+    const header = Array.from(first.document.querySelectorAll('#findings-table thead th')).find(th => th.textContent.trim() === 'Check');
+    header.click();
+    const stored = first.window.localStorage.getItem('csm-findings-table');
+    first.document.querySelector('[data-group-mode="none"]').click();
+    assert.equal(first.document.getElementById('per-page').value, '50', 'ungrouping a ?group= page lost the size');
+    const page = await findingsPage(rows, { load: { storage: { 'csm-findings-table': stored } } });
     assert.equal(page.document.getElementById('per-page').value, '50');
 });
 
