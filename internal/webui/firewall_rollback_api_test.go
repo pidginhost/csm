@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -371,5 +373,37 @@ func TestConfigWritersRejectSavesWhileFirewallRollbackIsPending(t *testing.T) {
 				t.Fatalf("status = %d, want 409 while rollback is pending: %s", w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+// A tentative firewall apply restarts the daemon, which ends every browser
+// session. The operator signs in again and must land on the Confirm banner,
+// not on a dashboard that does not show the pending rollback.
+func TestLoginLandsOnFirewallSettingsWhileRollbackPending(t *testing.T) {
+	token := randomBrowserCredential()
+	s := newTestServerWithTemplates(t, token)
+	cfgPath := filepath.Join(t.TempDir(), "csm.yaml")
+	if err := os.WriteFile(cfgPath, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	login := func() string {
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{"token": {token}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		s.handleLogin(w, req)
+		if w.Code != http.StatusFound {
+			t.Fatalf("login status = %d", w.Code)
+		}
+		return w.Header().Get("Location")
+	}
+	if got := login(); got != "/dashboard" {
+		t.Fatalf("no rollback: Location = %q, want /dashboard", got)
+	}
+	mgr := installRollbackManager(t, s.cfg.StatePath, cfgPath)
+	if _, err := mgr.Apply([]byte("old"), []byte("new"), 2*time.Minute, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if got := login(); got != "/settings?section=firewall" {
+		t.Fatalf("pending rollback: Location = %q, want /settings?section=firewall", got)
 	}
 }
