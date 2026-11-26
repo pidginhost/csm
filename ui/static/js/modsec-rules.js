@@ -163,6 +163,7 @@ function renderTable() {
         document.getElementById('rules-search').value = _linkedRule;
         _rulesTable.searchText = _linkedRule.toLowerCase();
         _rulesTable.applyFilters();
+        _rulesTable._saveState();
         _linkedRule = '';
     }
 

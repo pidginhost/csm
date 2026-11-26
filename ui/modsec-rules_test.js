@@ -31,6 +31,12 @@ test('the ?rule= link from a block narrows the rules table to that rule', async 
     await answerRules(page);
     assert.deepEqual(visibleRuleIDs(page), ['900112']);
     assert.equal(page.document.getElementById('rules-search').value, '900112');
+    // A refresh rebuilds the table from saved state; it must keep the link.
+    page.window.CSM.refresh.manual();
+    await settle();
+    await answerRules(page);
+    assert.deepEqual(visibleRuleIDs(page), ['900112'], 'refresh dropped the linked search');
+    assert.equal(page.document.getElementById('rules-search').value, '900112');
 });
 
 test('a failed rules load offers a retry and is visible after a refresh', async () => {
