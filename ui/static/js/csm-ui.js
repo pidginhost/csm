@@ -233,7 +233,7 @@ CSM.pager = function(footer, o) {
     // Keep a keyboard user on the pager; a disabled button cannot hold focus.
     if (refocus) {
         var same = footer.querySelector('[data-pager="' + refocus + '"]');
-        (same && !same.disabled ? same : indicator).focus();
+        (same && !same.disabled ? same : indicator).focus({ preventScroll: true });
     }
 };
 

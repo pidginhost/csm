@@ -90,6 +90,7 @@ test('paging from the keyboard keeps focus on the pager', () => {
     button('Next').click();
     assert.equal(page.document.activeElement.textContent, 'Next');
     assert.ok(controls.contains(page.document.activeElement));
+    assert.equal(page.document.activeElement.focusOptions.preventScroll, true);
     // On the last page Next is gone; focus stays inside the pager.
     button('Next').click();
     assert.equal(button('Next'), undefined);

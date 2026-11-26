@@ -72,10 +72,13 @@ test('paging from the keyboard keeps focus on the pager', () => {
     btn('next').focus();
     btn('next').click();
     assert.equal(page.document.activeElement, btn('next'));
+    // A refresh re-render must not scroll a reader back to the footer.
+    assert.equal(page.document.activeElement.focusOptions.preventScroll, true);
     // At the end Next is disabled; focus moves to the page indicator.
     btn('next').click();
     assert.equal(btn('next').disabled, true);
     assert.equal(page.document.activeElement, footer.querySelector('[data-pager="indicator"]'));
+    assert.equal(page.document.activeElement.focusOptions.preventScroll, true);
 });
 
 // A bookmarked page past the end, or a list that shrank under the last page,
