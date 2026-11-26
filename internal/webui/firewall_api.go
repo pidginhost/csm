@@ -294,7 +294,7 @@ func auditDurationLabel(seconds int64) string {
 		if n := seconds / unit.size; n > 0 {
 			label := fmt.Sprintf("%d%s", n, unit.label)
 			if i+1 < len(units) {
-				next := units[i+1]
+				next := units[i+1] // #nosec G602 -- guarded by i+1 < len(units) on a fixed array
 				if rest := seconds % unit.size / next.size; rest > 0 {
 					label += fmt.Sprintf(" %d%s", rest, next.label)
 				}
