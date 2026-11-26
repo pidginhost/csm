@@ -3844,7 +3844,7 @@ func TestAuditTimestampsExportISOAndSurviveTimeAgo(t *testing.T) {
 		`data-audit-ts="' + CSM.attr(e.timestamp || '') + '"`, // row filter key off [data-timestamp]
 		`data-timestamp="' + CSM.attr(e.timestamp || '') + '"`,
 		`var raw = row.getAttribute('data-audit-ts') || '';`, // date filter reads the new attr
-		`title="' + CSM.attr(e.timestamp) + '"`,              // explicit absolute time on hover
+		`title="' + CSM.attr(CSM.fmtDate(e.timestamp)) + '"`, // explicit absolute time on hover
 		`cells[0].querySelector('[data-timestamp]')`,         // export reads the raw ISO, not "3h ago"
 		`var timeISO = (tsSpan && tsSpan.getAttribute('data-timestamp')) || cells[0].textContent.trim();`,
 	} {
