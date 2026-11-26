@@ -13,6 +13,55 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Removing CSM on cPanel through the CLI or package manager keeps the ModSecurity user configuration that Apache needs to start.
 
+#### Web UI
+
+- Applying a saved view now loads its filters on Findings, Firewall and Incidents; the ModSecurity pages no longer offer saved views they cannot restore.
+- A failed save of a view or of preferences shows one error with the reason instead of two.
+- Double-clicking a copyable value copies the value and no longer leaves "Copied!" in the cell.
+- After a failed undo the next undo banner works again, failures say why, and the countdown shows the real time left.
+- The / shortcut focuses the visible search box, and g b opens the Firewall blocks view.
+- The command palette no longer opens over a dialog or the detail panel, and screen readers announce its selected entry.
+- Keyboard focus stays on the pager after a page change, and a link past the last page opens the last page.
+- Clicking a toast or the undo banner no longer closes the detail panel.
+- Printed pages are stamped in the time zone chosen in preferences.
+- A saved table search comes back as typed instead of lowercased.
+- The login page and the dashboard keep working when the browser blocks site storage.
+- The dashboard priority queue, Challenges and Components cards show a load error with Retry instead of an all-clear when their data fails to load.
+- Dashboard day deltas say they compare today with yesterday, and Accounts at Risk links only to accounts that have an Account page.
+- The Findings page keeps its page and page size across actions, refreshes and grouping.
+- Account scans started from the Findings page wait for the scan to finish instead of timing out.
+- Finding details open the exact finding and label check-wide history as such, and partly failed bulk fixes list the reasons.
+- The incident Correlated tab loads from timeline links, closing a panel clears its link, and capped timeline searches say so.
+- Incident kinds read the same on the Incidents page and the dashboard.
+- The incident and account tab lists support arrow keys, and dashboard range toggles expose the selected button to screen readers.
+- The firewall IP check shows a temporary subnet block as temporary with the later expiry, and keeps the address's own block reason.
+- Firewall unblock, block, allow and whitelist actions confirm their result and show Cloudflare and covering-subnet warnings.
+- Firewall activity search and filters query the whole log and match the words the table shows.
+- Expires and Score columns sort by value, and Export current view follows the table's search and filters on Firewall, Threat Intel and Email.
+- Threat Intel row actions refresh the attackers table and stats.
+- The Flush blocked IPs prompt uses a red Flush button.
+- Firewall loading spinners and the verified bot editor fields are labelled for screen readers.
+- A backscatter flush that removed some messages, or could not confirm the result, no longer reports that nothing changed.
+- On the Email page the Suspended count and abuse times stay current, abuse block failures say why, and tooltips show local dates.
+- Email lists show their own load error instead of repeating an error toast on every refresh.
+- Email forwarders keep their search and filter in the address and name the provider on destination badges.
+- ModSecurity counts include only request denies and matches, the header Refresh reloads every list, and capped lists say so.
+- The Rule button in a ModSecurity block opens the rules page filtered to that rule, and the rules table sorts by Enabled and Escalate.
+- The Rules page shows Retry when suppression rules fail to load, and Import State is reachable from the keyboard.
+- Performance findings use the same severity colours as other pages, and the RAM bar warns at the same level as its number.
+- Settings keeps a stored choice that is not in its option list, and save and tentative apply show the server's warnings and errors.
+- After a tentative firewall apply signs everyone out, signing in again opens the Firewall settings with the Confirm banner.
+- Hardening Run Audit waits for a long audit, and its category headers open from the keyboard.
+- The Audit Log shows its entry count, marks a capped list, and shows tooltip times in the chosen time zone.
+- The account page and the Quarantine account filter cover every account root, and the account page hides files already restored unchanged.
+- Restoring a quarantined file asks as a dangerous action, and its row buttons carry the same icons as Cleanup History.
+- A failed DB backup preview shows one error, and the Sessions table matches the other tables.
+- Loading placeholders use the same spinner on every page, and load errors are announced to screen readers.
+
+#### Mail
+
+- Hosts without cPanel mail no longer run exim queue reads on every Email page refresh.
+
 ## [4.16.0] - 2026-11-24
 
 ### Highlights
