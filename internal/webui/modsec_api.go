@@ -76,15 +76,16 @@ func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
 
 	total := 0
 	for _, f := range findings {
+		// The blocks table lists escalated IPs, so they count as IPs, but
+		// not as events or rule hits.
+		if ip := extractModSecIP(f); ip != "" {
+			uniqueIPs[ip] = true
+		}
 		if isModSecEscalation(f.Check) {
 			escalated++
 			continue
 		}
 		total++
-		ip := extractModSecIP(f)
-		if ip != "" {
-			uniqueIPs[ip] = true
-		}
 		rule := extractModSecRule(f)
 		if rule != "" {
 			ruleCounts[rule]++
