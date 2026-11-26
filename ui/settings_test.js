@@ -30,9 +30,9 @@ const FIREWALL = {
     values: { firewall: { enabled: false } }
 };
 
-async function settingsPage(section, rollback) {
+async function settingsPage(section, rollback, globals) {
     const page = loadPage(templateBody('settings'), SHARED.concat(['settings.js']),
-        { url: 'https://csm.example.test/settings?section=' + section });
+        { url: 'https://csm.example.test/settings?section=' + section, globals });
     page.toasts = [];
     page.window.CSM.toast = (message, type) => page.toasts.push([message, type]);
     page.window.CSM.confirm = () => Promise.resolve();
@@ -103,6 +103,53 @@ test('tentative apply shows the server error and warnings, then waits for the ne
     await settle();
     assert.equal(page.document.getElementById('rollback-remaining'), null, 'banner shown by the old daemon');
     assert.match(page.document.getElementById('settings-banner').textContent, /Restarting/);
+});
+
+const RESTART_POLL = () => new Promise(r => setTimeout(r, 1100));
+
+async function tentativeApply(page) {
+    toggle(page, 'f_firewall_enabled');
+    page.document.getElementById('settings-tentative-apply').click();
+    await settle();
+    page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+    await settle();
+    page.respond('/api/v1/settings/firewall/tentative-apply', 200, {
+        new_etag: 'f2', pending_restart: true,
+        rollback: { pending: true, expires_at: FUTURE },
+        warnings: [{ field: 'tcp_in', message: 'port 9443 is not open' }]
+    });
+    await settle();
+    page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+    await settle();
+    await RESTART_POLL();
+}
+
+test('tentative apply offers Confirm once the restarted daemon answers, with the warnings', async () => {
+    const page = await settingsPage('firewall');
+    await tentativeApply(page);
+    page.respond('/api/v1/status', 200, { started_at_token: 'new' });
+    await settle();
+    assert.ok(page.document.getElementById('rollback-remaining'), 'no Confirm banner after the restart');
+    assert.match(page.document.getElementById('settings-banner').textContent, /tcp_in: port 9443 is not open/);
+});
+
+test('tentative apply warnings survive the sign-in the restart forces', async () => {
+    const page = await settingsPage('firewall');
+    await tentativeApply(page);
+    page.respond('/api/v1/status', 401, { error: 'unauthorized' });
+    await settle();
+    assert.deepEqual(page.window.location.assigned, ['/login']);
+
+    const next = await settingsPage('firewall', { pending: true, expires_at: FUTURE },
+        { sessionStorage: page.window.sessionStorage });
+    assert.ok(next.document.getElementById('rollback-remaining'), 'no Confirm banner after sign-in');
+    assert.match(next.document.getElementById('settings-banner').textContent, /tcp_in: port 9443 is not open/);
+
+    // Once nothing is pending the warnings are stale.
+    await settingsPage('firewall', { pending: false }, { sessionStorage: page.window.sessionStorage });
+    const later = await settingsPage('firewall', { pending: true, expires_at: FUTURE },
+        { sessionStorage: page.window.sessionStorage });
+    assert.doesNotMatch(later.document.getElementById('settings-banner').textContent, /9443/);
 });
 
 test('the tentative apply question says the restart signs everyone out', async () => {

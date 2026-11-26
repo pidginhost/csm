@@ -947,8 +947,12 @@
     // longer opens the Web UI port.
     function showWarnings(warnings) {
         (warnings || []).forEach(function (w) {
-            CSM.toast((w.field ? w.field + ": " : "") + w.message, "warning");
+            CSM.toast(warningText(w), "warning");
         });
+    }
+
+    function warningText(w) {
+        return (w.field ? w.field + ": " : "") + w.message;
     }
 
     async function save() {
@@ -1134,6 +1138,26 @@
     let revertRollbackRunning = false;
     let confirmRollbackRunning = false;
 
+    // The restart a tentative apply triggers signs the browser out, so its
+    // warnings are kept for the Confirm banner shown after sign-in.
+    const ROLLBACK_WARNINGS_KEY = "csm-settings-rollback-warnings";
+
+    function keepRollbackWarnings(warnings) {
+        try {
+            if (warnings && warnings.length) sessionStorage.setItem(ROLLBACK_WARNINGS_KEY, JSON.stringify(warnings));
+            else sessionStorage.removeItem(ROLLBACK_WARNINGS_KEY);
+        } catch (e) { /* storage blocked: the toasts still showed them */ }
+    }
+
+    function keptRollbackWarnings() {
+        try {
+            const list = JSON.parse(sessionStorage.getItem(ROLLBACK_WARNINGS_KEY) || "[]");
+            return Array.isArray(list) ? list : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
     async function tentativeApplyFirewall() {
         if (tentativeApplyRunning || saving) return;
         tentativeApplyRunning = true;
@@ -1202,6 +1226,7 @@
             dirtySections.delete(currentSection);
             refreshDirtyMarkers();
             showWarnings(data.warnings);
+            keepRollbackWarnings(data.warnings);
             showRestarting();
             // The old daemon answers until its deferred restart; a Confirm
             // sent to it is lost.
@@ -1235,6 +1260,12 @@
         const revertBtn = btnWithIcon("Revert now", "rotate", "btn btn-sm btn-outline-warning ms-2");
         revertBtn.addEventListener("click", revertRollback);
         banner.appendChild(revertBtn);
+        keptRollbackWarnings().forEach(function (w) {
+            const line = document.createElement("div");
+            line.className = "small mt-1";
+            line.textContent = warningText(w);
+            banner.appendChild(line);
+        });
 
         startRollbackTimer(status);
         renderRollbackFooter(status);
@@ -1307,6 +1338,7 @@
             if (resp.ok) {
                 if (rollbackTimer) { clearInterval(rollbackTimer); rollbackTimer = null; }
                 activeRollbackStatus = null;
+                keepRollbackWarnings(null);
                 renderRollbackFooter(null);
                 const banner = byId("settings-banner");
                 clearNode(banner);
@@ -1365,6 +1397,7 @@
             if (!resp.ok) return;
             const data = await resp.json();
             if (data && data.pending) renderRollbackBanner(data);
+            else keepRollbackWarnings(null);
         } catch (e) { /* silent */ }
     }
 
