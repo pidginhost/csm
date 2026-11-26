@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,6 +93,35 @@ func TestFirewallAuditSearchReachesOlderEntries(t *testing.T) {
 	for _, e := range got {
 		if e.IP == "203.0.113.77" {
 			t.Fatal("the oldest entry should not be on the newest page")
+		}
+	}
+}
+
+// The page shows actions and sources reworded ("deny subnet", "Web UI",
+// "Auto-response"), so a search for the shown words must match too.
+func TestFirewallAuditSearchMatchesShownWords(t *testing.T) {
+	s := newTestServer(t, "tok")
+	now := time.Now()
+	writeFirewallAudit(t, s.cfg.StatePath, []firewall.AuditEntry{
+		{Timestamp: now.Add(-2 * time.Minute), Action: "deny_subnet", IP: "203.0.113.0/24", Reason: "r", Source: "web_ui"},
+		{Timestamp: now.Add(-time.Minute), Action: "block", IP: "198.51.100.7", Reason: "r", Source: "auto_response", Duration: "24h0m0s"},
+	})
+	for search, want := range map[string]string{
+		"deny subnet":   "203.0.113.0/24",
+		"Web UI":        "203.0.113.0/24",
+		"Auto-response": "198.51.100.7",
+		"deny_subnet":   "203.0.113.0/24",
+		"24h":           "198.51.100.7",
+		"1d":            "198.51.100.7",
+	} {
+		w := httptest.NewRecorder()
+		s.apiFirewallAudit(w, httptest.NewRequest(http.MethodGet, "/api/v1/firewall/audit?limit=50&search="+url.QueryEscape(search), nil))
+		var got []struct {
+			IP string `json:"ip"`
+		}
+		decodeItems(t, w.Body.Bytes(), &got)
+		if len(got) != 1 || got[0].IP != want {
+			t.Errorf("search %q returned %+v, want %s", search, got, want)
 		}
 	}
 }

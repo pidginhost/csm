@@ -9,7 +9,7 @@
 </div>
 <div class="card">
   <div class="table-responsive">
-    <table class="table table-vcenter">
+    <table class="table table-vcenter card-table">
       <thead><tr><th>Operator</th><th>Browser</th><th>Address</th><th>Created</th><th>Last activity</th><th>Expires</th><th>Action</th></tr></thead>
       <tbody>
       {{range .Sessions}}
@@ -25,7 +25,7 @@
           <button type="submit" class="btn btn-outline-danger btn-sm">Log out</button>
         </form></td>
       </tr>
-      {{else}}<tr><td colspan="7" class="text-muted">No active browser sessions.</td></tr>{{end}}
+      {{else}}<tr><td colspan="7" class="text-center text-muted py-4">No active browser sessions.</td></tr>{{end}}
       </tbody>
     </table>
   </div>

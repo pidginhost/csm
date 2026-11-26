@@ -24,6 +24,7 @@
             var active = t.dataset.tab === tab;
             t.classList.toggle('active', active);
             t.setAttribute('aria-selected', active ? 'true' : 'false');
+            t.setAttribute('tabindex', active ? '0' : '-1');
             if (active) activeID = t.id || '';
         });
         if (activeID) content.setAttribute('aria-labelledby', activeID);
@@ -244,6 +245,22 @@
 
     tabs.forEach(function(t) {
         t.addEventListener('click', function() { loadTab(t.dataset.tab); });
+    });
+
+    // Arrow keys, Home and End move between the tabs, as in any tab list.
+    document.getElementById('account-tabs').addEventListener('keydown', function(e) {
+        var list = Array.prototype.slice.call(tabs);
+        var at = list.indexOf(e.target);
+        if (at < 0) return;
+        var next = -1;
+        if (e.key === 'ArrowRight') next = (at + 1) % list.length;
+        else if (e.key === 'ArrowLeft') next = (at - 1 + list.length) % list.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = list.length - 1;
+        if (next < 0) return;
+        e.preventDefault();
+        loadTab(list[next].dataset.tab);
+        list[next].focus();
     });
 
     // WEB_ROADMAP P2.4: export the active tab's rows via the shared

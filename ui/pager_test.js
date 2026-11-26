@@ -62,3 +62,32 @@ test('Incidents pages through the shared pager', async () => {
     await settle();
     assert.ok(page.pending('/api/v1/incidents?').some(r => /offset=100/.test(r.url)), 'last page not requested');
 });
+
+test('paging from the keyboard keeps focus on the pager', () => {
+    const page = pagerPage();
+    const footer = page.document.getElementById('f');
+    const render = offset => page.window.CSM.pager(footer, { total: 120, offset, limit: 50, count: Math.min(50, 120 - offset), onOffset: render });
+    render(0);
+    const btn = name => footer.querySelector('[data-pager="' + name + '"]');
+    btn('next').focus();
+    btn('next').click();
+    assert.equal(page.document.activeElement, btn('next'));
+    // A refresh re-render must not scroll a reader back to the footer.
+    assert.equal(page.document.activeElement.focusOptions.preventScroll, true);
+    // At the end Next is disabled; focus moves to the page indicator.
+    btn('next').click();
+    assert.equal(btn('next').disabled, true);
+    assert.equal(page.document.activeElement, footer.querySelector('[data-pager="indicator"]'));
+    assert.equal(page.document.activeElement.focusOptions.preventScroll, true);
+});
+
+// A bookmarked page past the end, or a list that shrank under the last page,
+// loads the last page that has rows instead of an impossible range.
+test('an offset past the end loads the last page', () => {
+    const page = pagerPage();
+    const footer = page.document.getElementById('f');
+    const moves = [];
+    page.window.CSM.pager(footer, { total: 120, offset: 2000, limit: 50, count: 0, onOffset: o => moves.push(o) });
+    assert.deepEqual(moves, [100]);
+    assert.doesNotMatch(footer.textContent, /Showing 2001/);
+});

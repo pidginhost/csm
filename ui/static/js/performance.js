@@ -9,13 +9,6 @@
     // Check labels come from the server with the page config.
     var CHECK_NAMES = (typeof CSM_CONFIG !== 'undefined' && CSM_CONFIG.checkNames) || {};
 
-    function sevClass(sev) {
-        var level = CSM.severity(sev).level;
-        if (level >= 2) return 'danger';
-        if (level >= 1) return 'warning';
-        return 'info';
-    }
-
     function sevLabel(sev) {
         return CSM.severity(sev).label;
     }
@@ -321,7 +314,7 @@
                     ramEl.className = 'h1 mb-0 ' + colorClass(ramPct, 70, 90);
                     if (ramBarEl) {
                         CSM.setProgressBar(ramBarEl, ramPct);
-                        ramBarEl.className = 'progress-bar ' + (ramPct >= 90 ? 'bg-danger' : ramPct >= 75 ? 'bg-warning' : 'bg-success');
+                        ramBarEl.className = 'progress-bar ' + (ramPct >= 90 ? 'bg-danger' : ramPct >= 70 ? 'bg-warning' : 'bg-success');
                     }
                 }
 
@@ -405,6 +398,7 @@
                             var progBar = document.createElement('div');
                             progBar.className = 'progress-bar bg-primary';
                             CSM.setProgressBar(progBar, pct);
+                            progBar.setAttribute('aria-label', 'Share of PHP processes for ' + c.user);
                             progWrap.appendChild(progBar);
                             tdBar.appendChild(progWrap);
                             tr.appendChild(tdBar);
@@ -427,8 +421,7 @@
                     } else {
                         for (var j = 0; j < findings.length; j++) {
                             var f = findings[j];
-                            var sc = sevClass(f.severity);
-                            var sl = sevLabel(f.severity);
+                            var sev = CSM.severity(f.severity);
                             var checkName = CHECK_NAMES[f.check] || f.check;
 
                             var item = document.createElement('div');
@@ -438,8 +431,9 @@
                             header.className = 'd-flex align-items-center gap-2 mb-1';
 
                             var badge = document.createElement('span');
-                            badge.className = 'badge bg-' + sc;
-                            badge.textContent = sl;
+                            badge.className = 'badge badge-' + sev.cls;
+                            badge.title = sev.title;
+                            badge.textContent = sev.label;
                             header.appendChild(badge);
 
                             var name = document.createElement('strong');

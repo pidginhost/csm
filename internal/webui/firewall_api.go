@@ -284,6 +284,27 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }
 
+// auditDurationLabel matches the compact lifetime shown by CSM.formatDuration.
+func auditDurationLabel(seconds int64) string {
+	units := [...]struct {
+		size  int64
+		label string
+	}{{86400, "d"}, {3600, "h"}, {60, "m"}, {1, "s"}}
+	for i, unit := range units {
+		if n := seconds / unit.size; n > 0 {
+			label := fmt.Sprintf("%d%s", n, unit.label)
+			if i+1 < len(units) {
+				next := units[i+1] // #nosec G602 -- guarded by i+1 < len(units) on a fixed array
+				if rest := seconds % unit.size / next.size; rest > 0 {
+					label += fmt.Sprintf(" %d%s", rest, next.label)
+				}
+			}
+			return label
+		}
+	}
+	return "0s"
+}
+
 // apiFirewallAudit returns recent firewall audit log entries.
 func (s *Server) apiFirewallAudit(w http.ResponseWriter, r *http.Request) {
 	limit := queryInt(r, "limit", 100)
@@ -319,8 +340,19 @@ func (s *Server) apiFirewallAudit(w http.ResponseWriter, r *http.Request) {
 		if sourceFilter != "" && strings.ToLower(source) != sourceFilter {
 			continue
 		}
+		seconds, hasDuration := durationSeconds(e.Duration)
 		if search != "" {
-			haystack := strings.ToLower(strings.Join([]string{e.Action, e.IP, e.Reason, source}, " "))
+			label := ""
+			if hasDuration && seconds > 0 {
+				label = auditDurationLabel(int64(seconds))
+			}
+			// The page shows "deny_subnet" as "deny subnet", "web_ui" as
+			// "Web UI" and "auto_response" as "Auto-response"; match those too.
+			haystack := strings.ToLower(strings.Join([]string{
+				e.Action, strings.ReplaceAll(e.Action, "_", " "),
+				e.IP, e.Reason, e.Duration, label,
+				source, strings.ReplaceAll(source, "_", " "), strings.ReplaceAll(source, "_", "-"),
+			}, " "))
 			if !strings.Contains(haystack, search) {
 				continue
 			}
@@ -333,8 +365,8 @@ func (s *Server) apiFirewallAudit(w http.ResponseWriter, r *http.Request) {
 			Source:    source,
 		}
 		// The log stores the lifetime as Go duration text such as "24h0m0s".
-		if secs, ok := durationSeconds(e.Duration); ok {
-			view.DurationSeconds = secs
+		if hasDuration {
+			view.DurationSeconds = seconds
 		}
 		result = append(result, view)
 	}
@@ -564,6 +596,7 @@ func (s *Server) apiFirewallCheck(w http.ResponseWriter, r *http.Request) {
 	// Compare as parsed addresses: an IPv6 block saved in one spelling
 	// must be found when queried in another.
 	queried := net.ParseIP(ip)
+	var tempUntil time.Time
 	for _, b := range state.Blocked {
 		if entryIP := net.ParseIP(b.IP); entryIP != nil && entryIP.Equal(queried) {
 			if b.ExpiresAt.IsZero() {
@@ -574,16 +607,32 @@ func (s *Server) apiFirewallCheck(w http.ResponseWriter, r *http.Request) {
 				result["temporary"] = fmt.Sprintf("%s (expires in %s)", b.Reason,
 					time.Until(b.ExpiresAt).Truncate(time.Minute))
 				result["expires_at"] = b.ExpiresAt.UTC()
+				tempUntil = b.ExpiresAt
 			}
 		}
 	}
 
-	// Check blocked subnets
-	parsedIP := net.ParseIP(ip)
+	// A covering subnet fills only an empty slot, so the address's own
+	// block reason stays visible. A temporary subnet that outlasts the
+	// current temporary block is appended, since the drop lasts until then.
 	for _, sn := range state.BlockedNet {
 		_, network, err := net.ParseCIDR(sn.CIDR)
-		if err == nil && network.Contains(parsedIP) {
-			result["permanent"] = fmt.Sprintf("Subnet block: %s - %s", sn.CIDR, sn.Reason)
+		if err != nil || !network.Contains(queried) {
+			continue
+		}
+		text := fmt.Sprintf("Subnet block: %s - %s", sn.CIDR, sn.Reason)
+		if sn.ExpiresAt.IsZero() {
+			if result["permanent"] == nil {
+				result["permanent"] = text
+			}
+		} else if sn.ExpiresAt.After(tempUntil) {
+			text = fmt.Sprintf("%s (expires in %s)", text, time.Until(sn.ExpiresAt).Truncate(time.Minute))
+			if prev, ok := result["temporary"].(string); ok {
+				text = prev + "; " + text
+			}
+			result["temporary"] = text
+			result["expires_at"] = sn.ExpiresAt.UTC()
+			tempUntil = sn.ExpiresAt
 		}
 	}
 

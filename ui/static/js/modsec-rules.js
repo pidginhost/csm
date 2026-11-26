@@ -12,6 +12,9 @@ var _originalEnabled = {}; // ruleID → original enabled state
 var _pendingChanges = {};  // ruleID → new enabled state (only if changed)
 var _rulesTable = null;    // CSM.Table instance
 var _rulesLoading = false;
+// A block on the ModSecurity page links here with ?rule=; the first render
+// narrows the table to it.
+var _linkedRule = new URLSearchParams(window.location.search).get('rule') || '';
 
 function setRulesLoading(loading) {
     _rulesLoading = loading;
@@ -26,6 +29,13 @@ function setRowAttr(id, attr, value) {
     return row;
 }
 
+// The Enabled and Escalate cells hold only a switch, so the table sorts them
+// by data-sort.
+function syncSortKey(toggle) {
+    var cell = toggle && toggle.closest('td');
+    if (cell) cell.setAttribute('data-sort', toggle.checked ? '1' : '0');
+}
+
 function refreshRulesTable() {
     if (_rulesTable && typeof _rulesTable.applyFilters === 'function') {
         _rulesTable.applyFilters();
@@ -38,7 +48,7 @@ function resetPendingToggleState() {
         var ruleID = parseInt(id, 10);
         var original = !!_originalEnabled[ruleID];
         var toggle = document.querySelector('.enable-toggle[data-id="' + ruleID + '"]');
-        if (toggle) toggle.checked = original;
+        if (toggle) { toggle.checked = original; syncSortKey(toggle); }
         var row = document.getElementById('rule-row-' + ruleID);
         if (row) {
             row.style.backgroundColor = '';
@@ -52,7 +62,9 @@ function loadRules(options) {
     setRulesLoading(true);
     CSM.get('/api/v1/modsec/rules', options)
         .then(function(data) {
-            document.getElementById('modsec-rules-loading').classList.add('d-none');
+            var loading = document.getElementById('modsec-rules-loading');
+            CSM.clearLoadError(loading);
+            loading.classList.add('d-none');
 
             if (!data.configured) {
                 _rules = [];
@@ -75,12 +87,10 @@ function loadRules(options) {
             renderEscalation();
         })
         .catch(function(err) {
-            document.getElementById('modsec-rules-loading').innerHTML =
-                CSM.emptyStateBlock({
-                    icon: 'alert-triangle',
-                    title: 'Failed to load rules',
-                    reason: err.message || 'unknown'
-                });
+            // Shown above the table, which keeps the last good rules.
+            var loading = document.getElementById('modsec-rules-loading');
+            loading.classList.remove('d-none');
+            CSM.loadError(loading, function() { loadRules(); }, { title: 'Failed to load rules', error: err });
         }).then(function() { setRulesLoading(false); });
 }
 
@@ -117,13 +127,13 @@ function renderTable() {
             '" data-status="' + statusAttr +
             '" data-action="' + CSM.attr(r.action || '') +
             '" data-escalate="' + escalateAttr + '">';
-        html += '<td><label class="form-check form-switch mb-0"><input type="checkbox" class="form-check-input enable-toggle" data-id="' + r.id + '" aria-label="Enable rule ' + r.id + '"' + (r.enabled ? ' checked' : '') + '></label></td>';
+        html += '<td data-sort="' + (r.enabled ? 1 : 0) + '"><label class="form-check form-switch mb-0"><input type="checkbox" class="form-check-input enable-toggle" data-id="' + r.id + '" aria-label="Enable rule ' + r.id + '"' + (r.enabled ? ' checked' : '') + '></label></td>';
         html += '<td><code>' + r.id + '</code></td>';
         html += '<td>' + CSM.esc(r.description) + '</td>';
         html += '<td>' + actionBadge + '</td>';
         html += '<td>' + r.phase + '</td>';
         html += '<td>' + (r.hits_24h || 0) + '</td>';
-        html += '<td><label class="form-check form-switch mb-0"><input type="checkbox" class="form-check-input escalate-toggle" data-id="' + r.id + '" aria-label="Escalate rule ' + r.id + ' to a firewall block"' + (r.escalate ? ' checked' : '') + '></label></td>';
+        html += '<td data-sort="' + (r.escalate ? 1 : 0) + '"><label class="form-check form-switch mb-0"><input type="checkbox" class="form-check-input escalate-toggle" data-id="' + r.id + '" aria-label="Escalate rule ' + r.id + ' to a firewall block"' + (r.escalate ? ' checked' : '') + '></label></td>';
         html += '<td class="text-muted small" data-timestamp="' + lastHitTS + '" data-time-ago="' + lastHitTS + '">' + lastHit + '</td>';
         html += '</tr>';
     }
@@ -148,6 +158,14 @@ function renderTable() {
             reason: 'Try clearing the search or filter selections.'
         }
     });
+    if (_linkedRule) {
+        _rulesTable.clearFilters();
+        document.getElementById('rules-search').value = _linkedRule;
+        _rulesTable.searchText = _linkedRule.toLowerCase();
+        _rulesTable.applyFilters();
+        _rulesTable._saveState();
+        _linkedRule = '';
+    }
 
     // Bind enable/disable toggles (staged)
     document.querySelectorAll('.enable-toggle').forEach(function(toggle) {
@@ -155,6 +173,7 @@ function renderTable() {
             if (this.disabled) return;
             var id = parseInt(this.getAttribute('data-id'), 10);
             var newEnabled = this.checked;
+            syncSortKey(this);
             var row = setRowAttr(id, 'data-status', newEnabled ? 'enabled' : 'disabled');
 
             if (newEnabled === _originalEnabled[id]) {
@@ -236,7 +255,7 @@ function applyEscalation(id, escalate) {
         if (_rules[i].id === id) _rules[i].escalate = escalate;
     }
     var toggle = document.querySelector('.escalate-toggle[data-id="' + id + '"]');
-    if (toggle) toggle.checked = escalate;
+    if (toggle) { toggle.checked = escalate; syncSortKey(toggle); }
     if (setRowAttr(id, 'data-escalate', escalate ? 'yes' : 'no')) {
         refreshRulesTable();
         renderStats({total: _rules.length, active: countActive()});
@@ -255,7 +274,7 @@ function loadEscalation(options) {
             _rules.forEach(function(rule) {
                 rule.escalate = _noEscalate.indexOf(rule.id) < 0;
                 var toggle = document.querySelector('.escalate-toggle[data-id="' + rule.id + '"]');
-                if (toggle) toggle.checked = rule.escalate;
+                if (toggle) { toggle.checked = rule.escalate; syncSortKey(toggle); }
                 setRowAttr(rule.id, 'data-escalate', rule.escalate ? 'yes' : 'no');
             });
             refreshRulesTable();

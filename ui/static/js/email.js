@@ -174,7 +174,7 @@
     function loadOverview() {
         var range = currentRange();
         var seq = ++_overviewSeq;
-        CSM.get('/api/v1/email/overview?' + rangeQuery(range))
+        CSM.get('/api/v1/email/overview?' + rangeQuery(range), { silent: true })
             .then(function(ov) {
                 if (seq !== _overviewSeq) return;
                 _overview = ov;
@@ -545,7 +545,7 @@
         // Stalwart filters its own mail; the page shows no rspamd there.
         if (CSM.feature('stalwartFilter')) return;
         var seq = ++_rspamdSeq;
-        CSM.get('/api/v1/email/rspamd')
+        CSM.get('/api/v1/email/rspamd', { silent: true })
             .then(function(r) {
                 if (seq !== _rspamdSeq) return;
                 _rspamd = r;
@@ -766,7 +766,7 @@
             renderRejects([], 'No ' + what + ' ' + rangeWords(range), 0, 1);
             return;
         }
-        CSM.get('/api/v1/email/rejects?' + rangeQuery(range, 'class=' + encodeURIComponent(classes) + '&limit=' + REJECTS_LIMIT))
+        CSM.get('/api/v1/email/rejects?' + rangeQuery(range, 'class=' + encodeURIComponent(classes) + '&limit=' + REJECTS_LIMIT), { silent: true })
             .then(function(data) {
                 if (seq !== _rejectsSeq) return;
                 var page = rejectsTable && key === _rejectsKey ? rejectsTable.currentPage : 1;
@@ -960,7 +960,7 @@
     function loadEmailStats() {
         statsLoaded = true;
         var seq = ++_statsSeq;
-        CSM.get('/api/v1/email/stats')
+        CSM.get('/api/v1/email/stats', { silent: true })
             .then(function(data) {
                 if (seq !== _statsSeq) return;
                 renderSMTPFirewall(data);
@@ -1297,7 +1297,7 @@
 
     function loadActionGroups() {
         var seq = ++_groupsSeq;
-        CSM.get('/api/v1/email/groups?' + emailDateQuery('limit=50'))
+        CSM.get('/api/v1/email/groups?' + emailDateQuery('limit=50'), { silent: true })
             .then(function(data) {
                 if (seq !== _groupsSeq) return;
                 _groups = data;
@@ -1549,7 +1549,7 @@
         if (sev) params += '&severity=' + encodeURIComponent(sev);
         var seq = ++_emailFindingsLoadSeq;
         _findingsPending = true;
-        CSM.get('/api/v1/history?' + rangeQuery(range, params))
+        CSM.get('/api/v1/history?' + rangeQuery(range, params), { silent: true })
             .then(function(data) {
                 if (seq !== _emailFindingsLoadSeq) return;
                 _findingsPending = false;
@@ -1643,9 +1643,10 @@
         _emailExportData = findings.map(function(f) {
             return {
                 check: f.check,
-                severity: CSM.severity(f.severity).cls,
+                severity: CSM.severity(f.severity).label,
                 message: f.message,
                 account: f.account || '',
+                ip: f.ip || '',
                 timestamp: f.timestamp || ''
             };
         });
@@ -1661,7 +1662,7 @@
             var cls = CSM.severityClass(f.severity);
             var account = f.account || '';
             var ip = f.ip || '';
-            html += '<tr data-sev="' + cls + '" data-finding-key="' + CSM.attr(JSON.stringify([f.check, f.timestamp, account, ip, f.message])) + '">';
+            html += '<tr data-sev="' + cls + '" data-export-idx="' + i + '" data-finding-key="' + CSM.attr(JSON.stringify([f.check, f.timestamp, account, ip, f.message])) + '">';
             html += '<td>' + CSM.severityBadge(f.severity) + '</td>';
             html += '<td><span class="small">' + CSM.esc(checkLabel(f.check)) + '</span></td>';
             html += '<td>' + CSM.esc(account || '') + '</td>';
@@ -2183,6 +2184,7 @@
     var SUSPENDED_PARTS = { suspend_login: 'logins', suspend_outgoing: 'outgoing', hold_outgoing: 'account hold', disable_signin: 'sign-ins' };
     var _suspendedSeq = 0;
     var _suspendedBusy = Object.create(null);
+    var _suspendedSig = '';
     var suspendedTable = null;
 
     function resetSuspendedTable() {
@@ -2200,14 +2202,29 @@
             })
             .catch(function(err) {
                 if (seq !== _suspendedSeq) return;
+                _suspendedSig = '';
                 setTabCount('suspended', '?');
                 resetSuspendedTable();
                 CSM.loadError(document.getElementById('email-suspended-tbody'), loadSuspended, { title: 'Failed to load suspended mailboxes', error: err });
             });
     }
 
+    // timeAgoSpan is a relative time CSM.initTimeAgo keeps current, with the
+    // operator-zone date on hover.
+    function timeAgoSpan(at) {
+        var span = node('span', '', CSM.timeAgo(at));
+        span.setAttribute('data-time-ago', at);
+        span.title = CSM.fmtDate(at);
+        return span;
+    }
+
     function suspendedStatus(r) {
-        if (r.released_at) return node('span', 'text-muted', 'Released ' + CSM.timeAgo(r.released_at) + ' by ' + (r.released_by || 'unknown'));
+        if (r.released_at) {
+            var released = node('span', 'text-muted', 'Released ');
+            released.appendChild(timeAgoSpan(r.released_at));
+            released.appendChild(document.createTextNode(' by ' + (r.released_by || 'unknown')));
+            return released;
+        }
         if (r.status_unknown) return node('span', 'badge bg-yellow-lt', 'Status unknown');
         return node('span', 'badge bg-red-lt', 'Suspended');
     }
@@ -2216,6 +2233,10 @@
         var tbody = document.getElementById('email-suspended-tbody');
         if (!tbody) return;
         rows = Array.isArray(rows) ? rows : [];
+        // A poll with the same rows keeps them, and the focus on them.
+        var sig = JSON.stringify(rows);
+        if (sig === _suspendedSig) return;
+        _suspendedSig = sig;
         setTabCount('suspended', rows.filter(function(r) { return !r.released_at; }).length);
         var state = tableState(suspendedTable);
         resetSuspendedTable();
@@ -2231,8 +2252,8 @@
             var who = rejectCell('Mailbox or account', r.subject);
             if (r.account) who.appendChild(node('div', 'text-muted small', 'cPanel account ' + r.account));
             tr.appendChild(who);
-            var when = rejectCell('Suspended', r.suspended_at ? CSM.timeAgo(r.suspended_at) : '');
-            when.title = String(r.suspended_at || '');
+            var when = rejectCell('Suspended', '');
+            if (r.suspended_at) when.replaceChildren(timeAgoSpan(r.suspended_at));
             tr.appendChild(when);
             var reason = node('td');
             reason.setAttribute('data-label', 'Reason');
@@ -2292,6 +2313,9 @@
             .catch(function() { /* cancelled: the row stays suspended */ })
             .then(function() {
                 delete _suspendedBusy[r.id];
+                // The button was disabled in place; an unchanged list must
+                // still render it again.
+                _suspendedSig = '';
                 loadSuspended();
             });
     }
@@ -2301,18 +2325,18 @@
     // Provider class -> badge colour. Free providers are the reputation-risk
     // case (forwarding spam to them tanks the outbound IP), so they read red.
     var FWD_PROVIDER_BADGE = Object.create(null);
-    FWD_PROVIDER_BADGE.yahoo = 'bg-red';
-    FWD_PROVIDER_BADGE.gmail = 'bg-red';
-    FWD_PROVIDER_BADGE.outlook = 'bg-red';
-    FWD_PROVIDER_BADGE.external = 'bg-yellow';
-    FWD_PROVIDER_BADGE.local = 'bg-green';
+    FWD_PROVIDER_BADGE.yahoo = 'bg-red-lt';
+    FWD_PROVIDER_BADGE.gmail = 'bg-red-lt';
+    FWD_PROVIDER_BADGE.outlook = 'bg-red-lt';
+    FWD_PROVIDER_BADGE.external = 'bg-yellow-lt';
+    FWD_PROVIDER_BADGE.local = 'bg-green-lt';
 
     function providerBadge(provider) {
         provider = String(provider || '');
         var cls = Object.prototype.hasOwnProperty.call(FWD_PROVIDER_BADGE, provider)
             ? FWD_PROVIDER_BADGE[provider]
-            : 'bg-secondary';
-        return '<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(provider) + '</span>';
+            : 'bg-secondary-lt';
+        return '<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(providerName(provider)) + '</span>';
     }
 
     function loadForwarders() {
@@ -2320,7 +2344,7 @@
         if (forwardersLoaded) return;
         forwardersLoaded = true;
         var seq = ++_forwardersSeq;
-        CSM.get('/api/v1/email/forwarders')
+        CSM.get('/api/v1/email/forwarders', { silent: true })
             .then(function(data) {
                 if (seq !== _forwardersSeq) return;
                 _forwarders = data.items;
@@ -3271,7 +3295,7 @@
         var body = document.getElementById('email-abuse-events');
         if (!body) return;
         var seq = ++_outboundAbuseSeq;
-        CSM.get('/api/v1/email/relay-abuse?' + emailDateQuery('limit=20'))
+        CSM.get('/api/v1/email/relay-abuse?' + emailDateQuery('limit=20'), { silent: true })
             .then(function(resp) {
                 if (seq !== _outboundAbuseSeq) return;
                 outboundAbuseLoaded = true;
@@ -3311,7 +3335,7 @@
         }
         // Phones get one labelled card per event instead of a sideways scroll.
         var html = '<div class="table-responsive"><table class="table table-vcenter card-table table-sm csm-table-rowcard">';
-        html += '<thead><tr><th>Severity</th><th>Type</th><th>Source IP</th><th>Account</th><th>Count</th><th>Detected</th><th></th></tr></thead><tbody>';
+        html += '<thead><tr><th>Severity</th><th>Type</th><th>Source IP</th><th>Account</th><th>Count</th><th>Detected</th><th class="text-end">Actions</th></tr></thead><tbody>';
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i];
             var rid = 'oab-' + i;
@@ -3323,21 +3347,21 @@
             html += '<td data-label="Type">' + CSM.esc(e.path_label) + '</td>';
             html += '<td data-label="Source IP">' + (e.source_ip ? '<code>' + CSM.esc(e.source_ip) + '</code>' : '<span class="text-muted">-</span>') + '</td>';
             html += '<td data-label="Account">' + CSM.esc(e.cp_user || '') + '</td>';
-            html += '<td data-label="Count">' + CSM.esc(String(e.trigger_count) + ' ' + unit) + '</td>';
-            html += '<td data-label="Detected">' + (CSM.timeAgo ? CSM.timeAgo(e.detected_at) : CSM.esc(e.detected_at)) + '</td>';
+            html += '<td data-label="Count">' + CSM.esc(num(e.trigger_count) + ' ' + unit) + '</td>';
+            html += '<td data-label="Detected">' + timeAgoHTML(e.detected_at) + '</td>';
             html += '<td class="text-end" data-label="Actions">';
             if (e.source_ip) {
-                html += '<button class="btn btn-sm btn-outline-danger oab-block" data-ip="' + CSM.esc(e.source_ip) + '" data-reason="' + CSM.esc('PHP mail relay abuse: ' + e.path_label + ' (' + e.trigger_count + ' ' + unit + ')') + '">Block 24h</button>';
+                html += '<button type="button" class="btn btn-sm btn-outline-danger oab-block" data-ip="' + CSM.esc(e.source_ip) + '" data-reason="' + CSM.esc('PHP mail relay abuse: ' + e.path_label + ' (' + e.trigger_count + ' ' + unit + ')') + '">Block 24h</button>';
             }
             if (e.sites && e.sites.length > 0) {
-                html += ' <button class="btn btn-sm btn-link oab-toggle" data-target="' + rid + '">Sites (' + e.sites.length + ')</button>';
+                html += ' <button type="button" class="btn btn-sm btn-link oab-toggle" data-target="' + rid + '" aria-controls="' + rid + '" aria-expanded="false">Sites (' + e.sites.length + ')</button>';
             }
             html += '</td></tr>';
             if (e.sites && e.sites.length > 0) {
                 html += '<tr id="' + rid + '" class="d-none"><td colspan="7"><div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Site</th><th>Script</th><th>Hits</th><th>Last seen</th><th>Sample subject</th></tr></thead><tbody>';
                 for (var j = 0; j < e.sites.length; j++) {
                     var st = e.sites[j];
-                    html += '<tr><td data-label="Site">' + CSM.esc(st.site) + '</td><td data-label="Script"><code>' + CSM.esc(st.script) + '</code></td><td data-label="Hits">' + CSM.esc(String(st.hits)) + '</td><td data-label="Last seen">' + (CSM.timeAgo ? CSM.timeAgo(st.last_seen) : CSM.esc(st.last_seen)) + '</td><td class="text-wrap csm-tw-400" data-label="Sample subject">' + CSM.esc(st.sample_subject || '') + '</td></tr>';
+                    html += '<tr><td data-label="Site">' + CSM.esc(st.site) + '</td><td data-label="Script"><code>' + CSM.esc(st.script) + '</code></td><td data-label="Hits">' + CSM.esc(num(st.hits)) + '</td><td data-label="Last seen">' + timeAgoHTML(st.last_seen) + '</td><td class="text-wrap csm-tw-400" data-label="Sample subject">' + CSM.esc(st.sample_subject || '') + '</td></tr>';
                 }
                 html += '</tbody></table></div></td></tr>';
             }
@@ -3348,7 +3372,7 @@
         body.querySelectorAll('.oab-toggle').forEach(function(btn) {
             btn.addEventListener('click', function() {
                 var row = document.getElementById(btn.getAttribute('data-target'));
-                if (row) row.classList.toggle('d-none');
+                if (row) btn.setAttribute('aria-expanded', String(!row.classList.toggle('d-none')));
             });
         });
         body.querySelectorAll('.oab-block').forEach(function(btn) {
@@ -3362,8 +3386,18 @@
                 btn.disabled = true;
                 CSM.confirm('Block ' + ip + ' in the firewall for 24 hours?\n\n' + reason, { danger: true, okLabel: 'Block' }).then(function() {
                     CSM.post('/api/v1/block-ip', { ip: ip, reason: reason, duration: '24h' })
-                        .then(function() { _abuseBlocks[ip] = 'blocked'; renderAbuseBlocks(); })
-                        .catch(function() { _abuseBlocks[ip] = 'failed'; renderAbuseBlocks(); });
+                        .then(function(r) {
+                            _abuseBlocks[ip] = 'blocked';
+                            renderAbuseBlocks();
+                            // The block may not cover web traffic, e.g. behind Cloudflare.
+                            if (r && r.warning) CSM.toast(r.warning, 'warning');
+                        })
+                        .catch(function(err) {
+                            _abuseBlocks[ip] = 'failed';
+                            renderAbuseBlocks();
+                            var text = CSM.errorText(err);
+                            CSM.toast(/^Block failed/.test(text) ? text : 'Block failed: ' + text, 'error');
+                        });
                 }).catch(function(err) {
                     delete _abuseBlocks[ip];
                     renderAbuseBlocks();
@@ -3375,10 +3409,19 @@
         body.querySelectorAll('tr[data-abuse-key]').forEach(function(row) {
             var key = row.getAttribute('data-abuse-key');
             var toggle = row.querySelector('.oab-toggle');
-            if (toggle && open[key]) document.getElementById(toggle.getAttribute('data-target')).classList.remove('d-none');
+            if (toggle && open[key]) {
+                document.getElementById(toggle.getAttribute('data-target')).classList.remove('d-none');
+                toggle.setAttribute('aria-expanded', 'true');
+            }
             var target = focused && focused.key === key ? row.querySelector(focused.toggle ? '.oab-toggle' : '.oab-block') : null;
             if (target) target.focus();
         });
+    }
+
+    // timeAgoHTML is a relative time CSM.initTimeAgo keeps current, with the
+    // operator-zone date on hover.
+    function timeAgoHTML(at) {
+        return '<span data-time-ago="' + CSM.attr(at || '') + '" title="' + CSM.attr(CSM.fmtDate(at)) + '">' + CSM.esc(CSM.timeAgo(at)) + '</span>';
     }
 
     function renderAbuseBlocks() {
@@ -3396,7 +3439,7 @@
         if (queueCompositionLoaded) return;
         queueCompositionLoaded = true;
         var seq = ++_queueCompositionSeq;
-        CSM.get('/api/v1/email/queue-composition')
+        CSM.get('/api/v1/email/queue-composition', { silent: true })
             .then(function(data) { if (seq === _queueCompositionSeq) renderQueueComposition(data || {}); })
             .catch(function(err) {
                 if (seq !== _queueCompositionSeq) return;
@@ -3480,9 +3523,18 @@
                     if (!res || typeof res.removed !== 'number') CSM.toast('Outcome unknown: no outcome returned. Refresh to check.', 'warning');
                     else CSM.toast(queueCount(res.removed) + ' backscatter message(s) no longer queued', 'success');
                 })
-                .catch(queueActionError)
+                .catch(flushBackscatterError)
                 .then(reloadQueue);
         }).catch(function() { /* cancelled */ }).then(function() { setFlushBusy(false); });
+    }
+
+    // A flush error can follow a partial removal (removed > 0) or a re-read
+    // of the queue that failed, so the outcome is not always "nothing".
+    function flushBackscatterError(err) {
+        var text = CSM.errorText(err);
+        if (err && err.body && err.body.removed > 0) CSM.toast(text, 'warning');
+        else if (err && err.body && err.body.unconfirmed === true) CSM.toast('Outcome unknown: ' + text + '. Refresh to check.', 'warning');
+        else queueActionError(err);
     }
 
     // ---------- Tab activation ----------
@@ -3686,6 +3738,14 @@
 
     // ---------- Forwarders filter/search (client-side, no refetch) ----------
 
+    CSM.urlState.bind({
+        inputs: {
+            email_fwd_q: document.getElementById('email-fwd-search'),
+            email_fwd_kind: document.getElementById('email-fwd-filter')
+        },
+        defaults: { email_fwd_kind: 'external' }
+    });
+
     ['email-fwd-filter', 'email-fwd-search'].forEach(function(id) {
         var el = document.getElementById(id);
         if (!el) return;
@@ -3757,12 +3817,17 @@
         {key:'severity', label:'Severity'},
         {key:'message', label:'Message'},
         {key:'account', label:'Account'},
+        {key:'ip', label:'IP'},
         {key:'timestamp', label:'Time'}
     ];
     document.querySelectorAll('[data-export]').forEach(function(el) {
         el.addEventListener('click', function(e) {
             e.preventDefault();
-            CSM.exportTable(_emailExportData, _emailExportCols, this.getAttribute('data-export'), 'csm-email-findings');
+            // The current view: the rows the search keeps, in table order.
+            var rows = emailTable ? emailTable.filteredRows.map(function(it) {
+                return _emailExportData[+it.row.getAttribute('data-export-idx')];
+            }) : _emailExportData;
+            CSM.exportTable(rows, _emailExportCols, this.getAttribute('data-export'), 'csm-email-findings');
         });
     });
 
@@ -3826,6 +3891,7 @@
                 if (activeTab('email-tabs') === 'overview') loadActionGroups();
                 if (activeTab('email-tabs') === 'findings') loadFindings();
                 if (activeTab('email-tabs') === 'rejects') loadRejects();
+                if (activeTab('email-tabs') === 'suspended') loadSuspended();
                 if (activeTab('email-tabs') === 'sending') {
                     loadSenders();
                     loadOutboundAbuse();

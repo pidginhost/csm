@@ -287,7 +287,9 @@
      * @param  {string} defaultValue - Default input value.
      * @return {Promise}             - Resolves with entered value, rejects on Cancel.
      */
-    CSM.prompt = function(message, defaultValue) {
+    CSM.prompt = function(message, defaultValue, opts) {
+        opts = opts || {};
+        var danger = !!opts.danger;
         return new Promise(function(resolve, reject) {
             cancelActiveDialog();
             if (!dialogReturnFocus) dialogReturnFocus = CSM.captureFocus();
@@ -304,9 +306,9 @@
                 return;
             }
 
-            okBtn.textContent = 'OK';
-            okBtn.classList.remove('btn-danger');
-            okBtn.classList.add('btn-primary');
+            okBtn.textContent = opts.okLabel || 'OK';
+            okBtn.classList.toggle('btn-danger', danger);
+            okBtn.classList.toggle('btn-primary', !danger);
 
             body.textContent = '';
             var lines = message.split('\n');

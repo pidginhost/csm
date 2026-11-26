@@ -66,21 +66,20 @@ document.getElementById('btn-reload').addEventListener('click', function() {
     CSM.confirm('Reload all rules?\n\nThis will re-read all YAML and YARA rule files from the rules directory.').then(function() {
         var btn = document.getElementById('btn-reload');
         btn.disabled = true;
-        btn.innerHTML = '<i class="ti ti-loader"></i>&nbsp;Reloading...';
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span>&nbsp;Reloading...';
         CSM.post('/api/v1/rules/reload', {}).then(function(data) {
             btn.disabled = false;
             btn.innerHTML = '<i class="ti ti-refresh"></i>&nbsp;Reload Rules';
-            if (data.errors && data.errors.length > 0) {
-                CSM.toast('Reload completed with errors:\n' + data.errors.join('\n'), 'error');
-            } else {
-                CSM.toast('Rules reloaded successfully.\nYAML: ' + data.yaml_rules + ' rules, YARA: ' + data.yara_rules + ' files', 'success');
-            }
+            CSM.toast('Rules reloaded successfully.\nYAML: ' + data.yaml_rules + ' rules, YARA: ' + data.yara_rules + ' files', 'success');
             loadStatus();
             loadFiles();
         }).catch(function(e) {
             btn.disabled = false;
             btn.innerHTML = '<i class="ti ti-refresh"></i>&nbsp;Reload Rules';
             CSM.toast('Reload failed: ' + CSM.errorText(e), 'error');
+            // One engine may have reloaded before the other failed.
+            loadStatus();
+            loadFiles();
         });
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 });
@@ -88,7 +87,7 @@ document.getElementById('btn-reload').addEventListener('click', function() {
 document.getElementById('btn-test-alert').addEventListener('click', function() {
     var btn = this;
     btn.disabled = true;
-    btn.innerHTML = '<i class="ti ti-loader"></i>&nbsp;Sending...';
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span>&nbsp;Sending...';
     CSM.post('/api/v1/test-alert', {}).then(function() {
         btn.disabled = false;
         btn.innerHTML = '<i class="ti ti-bell-ringing"></i>&nbsp;Send Test Alert';
@@ -136,7 +135,9 @@ function loadSuppressions() {
                 }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
             });
         });
-    }).catch(function(e) { console.error('suppressions:', e); });
+    }).catch(function(err) {
+        CSM.loadError(document.getElementById('suppressions-content'), loadSuppressions, { title: 'Failed to load suppression rules', error: err });
+    });
 }
 
 var importFile = document.getElementById('import-file');
@@ -155,7 +156,7 @@ if (importFile) {
             label.setAttribute('aria-busy', 'true');
             label.setAttribute('aria-disabled', 'true');
             input.disabled = true;
-            if (labelIcon) labelIcon.className = 'ti ti-loader';
+            if (labelIcon) labelIcon.className = 'spinner-border spinner-border-sm';
             if (labelText) labelText.textContent = 'Importing...';
         }
         function restore() {

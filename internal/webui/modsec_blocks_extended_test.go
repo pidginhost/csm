@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -260,6 +261,18 @@ func TestModSecBlocksReportsHistoryScanTruncation(t *testing.T) {
 	if got := w.Header().Get("X-CSM-Truncated"); got != "1" {
 		t.Fatalf("X-CSM-Truncated = %q, want 1 when ModSec history scan cap is hit", got)
 	}
+
+	w = httptest.NewRecorder()
+	s.apiModSecStats(w, httptest.NewRequest(http.MethodGet, "/api/v1/modsec/stats", nil))
+	var stats struct {
+		Truncated bool `json:"truncated"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+		t.Fatal(err)
+	}
+	if !stats.Truncated || w.Header().Get("X-CSM-Truncated") != "1" {
+		t.Error("stats must mark partial counts in the response body and header")
+	}
 }
 
 // An escalation marks every rule row of its address, and an escalated
@@ -287,6 +300,9 @@ func TestModSecBlocksMarksEscalatedAddresses(t *testing.T) {
 	escalated := map[string]int{}
 	plain := map[string]int{}
 	for _, r := range rows {
+		if r.IP == "203.0.113.52" && r.Denied {
+			t.Error("an escalation alone does not record a denied request")
+		}
 		if r.Escalated {
 			escalated[r.IP]++
 		} else {

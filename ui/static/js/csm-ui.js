@@ -37,6 +37,21 @@ CSM.severityClass = function(severity) {
     return CSM.severity(severity).cls;
 };
 
+// Incident kind label, shared by the Incidents page and the dashboard queue.
+CSM.incidentKindLabel = function(k) {
+    switch (k) {
+        case 'mailbox_takeover':       return 'Mailbox takeover';
+        case 'mailbox_bruteforce':     return 'Mailbox brute force';
+        case 'web_account_compromise': return 'Web account compromise';
+        case 'web_attack':             return 'Web attack';
+        case 'credential_spray':       return 'Credential spray';
+        case 'post_exploit_process':   return 'Post-exploit process';
+        case 'host_integrity_risk':    return 'Host integrity';
+        case 'host_takeover':          return 'Host takeover';
+    }
+    return String(k || 'incident').replace(/_/g, ' ').replace(/\b\w/g, function(ch) { return ch.toUpperCase(); });
+};
+
 // Empty state placeholder HTML
 CSM.emptyState = function(message, colspan) {
     if (colspan) {
@@ -177,7 +192,13 @@ CSM.pager = function(footer, o) {
     var total = Math.max(0, o.total || 0);
     var limit = Math.max(1, o.limit || 1);
     var offset = Math.max(0, o.offset || 0);
+    if (total > 0 && offset >= total) {
+        o.onOffset(Math.floor((total - 1) / limit) * limit);
+        return;
+    }
     var count = o.count == null ? Math.min(limit, total - offset) : o.count;
+    var active = document.activeElement;
+    var refocus = active && footer.contains(active) ? active.getAttribute('data-pager') : null;
     footer.replaceChildren();
     footer.classList.toggle('d-none', total === 0);
     if (total === 0) return;
@@ -216,6 +237,7 @@ CSM.pager = function(footer, o) {
     var indicator = document.createElement('span');
     indicator.className = 'page-link';
     indicator.setAttribute('data-pager', 'indicator');
+    indicator.tabIndex = -1;
     indicator.textContent = (Math.floor(offset / limit) + 1) + ' / ' + pages;
     here.appendChild(indicator);
     list.appendChild(here);
@@ -223,6 +245,11 @@ CSM.pager = function(footer, o) {
     item('last', 'Last page', 'ti-chevrons-right', (pages - 1) * limit, atEnd);
     row.appendChild(list);
     footer.appendChild(row);
+    // Keep a keyboard user on the pager; a disabled button cannot hold focus.
+    if (refocus) {
+        var same = footer.querySelector('[data-pager="' + refocus + '"]');
+        (same && !same.disabled ? same : indicator).focus({ preventScroll: true });
+    }
 };
 
 // statusChip builds one chip of a page's status strip. The value and label
@@ -555,6 +582,10 @@ CSM.bulk = function(opts) {
     };
 };
 
+// Matches an open dialog or panel, including while Bootstrap animates it.
+// Global shortcuts stay quiet while one owns the keyboard.
+CSM.OVERLAY_OPEN = '.modal.csm-dialog-active, .modal.show, .modal.showing, .modal.hiding, .offcanvas.show, .offcanvas.showing, .offcanvas.hiding';
+
 // Shared focus trap. On a Tab keydown, cycle focus among the focusable
 // descendants of `container` (or the container itself when it has none) so
 // keyboard users cannot tab out of an open dialog/overlay. Callers pass the
@@ -689,8 +720,9 @@ CSM.detailPanel = (function() {
         // Triggers that toggle the panel themselves rely on their own
         // click handler running first; closing here would reopen a beat
         // later and feel like a flash. Skip the click when the target is
-        // a button/anchor inside a modal trigger group.
-        if (e.target.closest && e.target.closest('[data-bs-toggle], .modal, .modal-dialog')) {
+        // a button/anchor inside a modal trigger group. Toasts and the undo
+        // banner float above the panel and are not part of the page behind.
+        if (e.target.closest && e.target.closest('[data-bs-toggle], .modal, .modal-dialog, #csm-toasts, #csm-undo-banner')) {
             return;
         }
         api.close();

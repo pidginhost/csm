@@ -168,8 +168,8 @@ func TestEximQueueFlusherPostRemovalListFailureReportsAttempt(t *testing.T) {
 
 	res, err := f.FlushBackscatter()
 
-	if err == nil {
-		t.Fatal("failed queue verification must surface an error")
+	if !errors.Is(err, ErrRemovalUnconfirmed) {
+		t.Fatalf("err = %v, want ErrRemovalUnconfirmed", err)
 	}
 	if res.Targeted != 1 {
 		t.Fatalf("Targeted = %d, want 1 so the destructive attempt can be audited", res.Targeted)
@@ -196,6 +196,9 @@ func TestEximQueueFlusherPreservesRemoveAndVerificationErrors(t *testing.T) {
 
 	if err == nil {
 		t.Fatal("remove and verification failures must surface an error")
+	}
+	if !errors.Is(err, ErrRemovalUnconfirmed) {
+		t.Fatalf("err = %v, want ErrRemovalUnconfirmed", err)
 	}
 	for _, want := range []string{"removal command failed", "queue re-read failed"} {
 		if !strings.Contains(err.Error(), want) {

@@ -28,6 +28,7 @@ CSM.loadError = function(el, retryFn, opts) {
     body.className = (padded ? 'card-body ' : '') + 'text-center py-4';
     var title = document.createElement('div');
     title.className = 'text-danger mb-2';
+    title.setAttribute('role', 'alert');
     title.textContent = opts.title || 'Failed to load data';
     body.appendChild(title);
     if (opts.error) {
@@ -95,6 +96,8 @@ document.addEventListener('click', function(e) {
     var el = e.target.closest('.csm-copy');
     if (el) {
         e.stopPropagation();
+        // While "Copied!" shows, the text is the label, not the value.
+        if (el.dataset.csmCopying) return;
         CSM.copyText(el.textContent.trim(), el);
     }
 });
@@ -103,9 +106,14 @@ document.addEventListener('click', function(e) {
 CSM.copyText = function(text, el) {
     navigator.clipboard.writeText(text).then(function() {
         if (el) {
+            if (el.dataset.csmCopying) return;
+            el.dataset.csmCopying = '1';
             var orig = el.textContent;
             el.textContent = 'Copied!';
-            setTimeout(function() { el.textContent = orig; }, 1000);
+            setTimeout(function() {
+                el.textContent = orig;
+                delete el.dataset.csmCopying;
+            }, 1000);
         } else {
             CSM.toast('Copied to clipboard', 'success');
         }

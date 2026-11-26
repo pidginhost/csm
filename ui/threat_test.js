@@ -437,3 +437,88 @@ test('a row without an IP does not hide valid attackers or gain actions', async 
     page.document.querySelector('[data-export]').click();
     assert.deepEqual(Array.from(exported, row => row.ip), ['2001:db8:1:2::/64', '192.0.2.20']);
 });
+
+test('the Score column sorts numerically', async () => {
+    const rows = [100, 5, 90].map((score, i) => Object.assign(attacker('198.51.100.' + (90 + i)), { unified_score: score }));
+    const { page } = await threatPage(rows);
+    const header = Array.from(page.document.querySelectorAll('#attackers-table th')).find(th => th.textContent === 'Score');
+    const ips = () => Array.from(page.document.querySelectorAll('#attackers-tbody .ip-row'), row => row.getAttribute('data-ip'));
+    header.click();
+    assert.deepEqual(ips(), ['198.51.100.91', '198.51.100.92', '198.51.100.90']);
+});
+
+test('export follows the table filters', async () => {
+    const malicious = attacker('192.0.2.30');
+    const clean = Object.assign(attacker('192.0.2.31'), { verdict: 'clean' });
+    const { page } = await threatPage([malicious, clean, attacker('198.51.100.30', 'US')]);
+    let exported;
+    page.window.CSM.exportTable = rows => { exported = Array.from(rows, r => r.ip); };
+    await showOnly(page, 'RO');
+    const verdict = page.document.getElementById('attackers-verdict');
+    verdict.value = 'malicious';
+    verdict.dispatchEvent(new page.window.Event('change'));
+    await settle();
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(exported, ['192.0.2.30']);
+});
+
+test('a row action refreshes the attackers table and stats', async () => {
+    const { page, log } = await threatPage([attacker('192.0.2.40')]);
+    page.document.querySelector('.quick-block-btn[data-ip="192.0.2.40"]').click();
+    await settle();
+    page.respond('/api/v1/threat/block-ip', 200, { actions: ['firewall'] });
+    await settle();
+    assert.ok(log.toasts.some(t => t.kind === 'success'), JSON.stringify(log.toasts));
+    assert.equal(page.pending('/api/v1/threat/top-attackers').length, 1);
+    assert.equal(page.pending('/api/v1/threat/stats').length, 1);
+    assert.equal(page.pending('/api/v1/threat/ip?').length, 0, 'the lookup card does not show this address');
+});
+
+test('a row action re-runs the lookup when the card shows that address', async () => {
+    const { page } = await threatPage([attacker('192.0.2.41')], { url: 'https://192.0.2.1/threat?ip=192.0.2.41' });
+    page.respond('/api/v1/threat/ip?', 200, { ip: '192.0.2.41' });
+    page.respond('/api/v1/threat/events?', 200, items([]));
+    await settle();
+    const input = page.document.getElementById('tr-lookup-ip');
+    input.value = '192.0.2.99';
+    page.document.querySelector('.quick-block-perm-btn[data-ip="192.0.2.41"]').click();
+    await settle();
+    page.respond('/api/v1/threat/block-ip-permanent', 200, { actions: [] });
+    await settle();
+    assert.equal(page.pending('/api/v1/threat/ip?ip=192.0.2.41').length, 1);
+    assert.equal(input.value, '192.0.2.99');
+});
+
+test('a permanent whitelist shows the covering subnet warning', async () => {
+    const { page, log } = await threatPage([attacker('203.0.113.9')]);
+    page.document.querySelector('.quick-wl-btn[data-ip="203.0.113.9"]').click();
+    await settle();
+    page.respond('/api/v1/threat/whitelist-ip', 200,
+        { actions: [], warning: 'still dropped by blocked subnet 203.0.113.0/24; unblock that subnet to restore access' });
+    await settle();
+    assert.equal(log.toasts.length, 1, JSON.stringify(log.toasts));
+    assert.equal(log.toasts[0].kind, 'warning');
+    assert.match(log.toasts[0].message, /permanently whitelisted[\s\S]*still dropped by blocked subnet 203\.0\.113\.0\/24/);
+});
+
+test('the temporary whitelist button does not promise a fixed 24h', async () => {
+    const { html } = await lookup({});
+    assert.match(html, /Temp Whitelist</);
+    assert.doesNotMatch(html, /Temp Whitelist \(24h\)/);
+});
+
+test('export stays filtered during a refresh and clears on load failure', async () => {
+    const { page } = await threatPage([attacker('192.0.2.30'), attacker('192.0.2.31', 'US')]);
+    await showOnly(page, 'RO');
+    let exported;
+    page.window.CSM.exportTable = rows => { exported = Array.from(rows, r => r.ip); };
+    const button = page.document.querySelector('[data-export="csv"]');
+    page.window.CSM.refresh.manual();
+    await settle();
+    button.click();
+    assert.deepEqual(exported, ['192.0.2.30']);
+    page.fail('/api/v1/threat/top-attackers');
+    await settle();
+    button.click();
+    assert.deepEqual(exported, []);
+});

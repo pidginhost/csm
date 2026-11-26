@@ -3,12 +3,17 @@ package webui
 import (
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 )
+
+// accountHomeVolumes names the sibling home volumes (/home2, ...) that
+// registered cPanel accounts live on, beside the account roots.
+var accountHomeVolumes = checks.AccountHomeVolumes
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
@@ -19,24 +24,52 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	s.renderTemplate(w, r, "account.html", map[string]string{
 		"Hostname":    s.cfg.Hostname,
 		"AccountName": name,
-		"HomeDir":     checks.AccountHomeDirIn(s.accountRoots(), name),
+		"HomeDir":     checks.AccountHomeDirIn(s.accountRootDirs(), name),
 	})
 }
 
-// accountPathPrefixes returns "<root>/<name>/" for every account root, the
-// prefixes a path inside the account's home starts with.
-func (s *Server) accountPathPrefixes(name string) []string {
-	roots := s.accountRoots()
+// accountRootDirs returns every account root and sibling home volume, each
+// followed by its resolved form when it is a symlink.
+func (s *Server) accountRootDirs() []string {
+	roots := slices.Concat(s.accountRoots(), accountHomeVolumes())
 	out := make([]string, 0, len(roots))
 	for _, root := range roots {
-		out = append(out, filepath.Join(root, name)+"/")
+		if slices.Contains(out, filepath.Clean(root)) {
+			continue
+		}
+		out = append(out, filepath.Clean(root))
 		// Findings and quarantine metadata can carry the resolved path even
 		// after the file has been moved away. Resolve the root, not the file.
 		if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != filepath.Clean(root) {
-			out = append(out, filepath.Join(resolved, name)+"/")
+			out = append(out, resolved)
 		}
 	}
 	return out
+}
+
+// accountPathPrefixes returns "<root>/<name>/" for every root, the prefixes
+// a path inside the account's home starts with.
+func accountPathPrefixes(roots []string, name string) []string {
+	out := make([]string, 0, len(roots))
+	for _, root := range roots {
+		out = append(out, filepath.Join(root, name)+"/")
+	}
+	return out
+}
+
+// accountForPath returns the account whose home under one of roots holds
+// path, or "" when the path is in no account home.
+func accountForPath(path string, roots []string) string {
+	for _, root := range roots {
+		rest, ok := strings.CutPrefix(path, root+"/")
+		if !ok {
+			continue
+		}
+		if name, _, found := strings.Cut(rest, "/"); found && name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 func pathHasAnyPrefix(path string, prefixes []string) bool {
@@ -73,7 +106,8 @@ func (s *Server) apiAccountDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	homePrefixes := s.accountPathPrefixes(name)
+	roots := s.accountRootDirs()
+	homePrefixes := accountPathPrefixes(roots, name)
 
 	// Current findings for this account
 	type findingView struct {
@@ -115,12 +149,17 @@ func (s *Server) apiAccountDetail(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if pathHasAnyPrefix(meta.OriginalPath, homePrefixes) {
-			id := strings.TrimSuffix(filepath.Base(metaPath), ".meta")
-			quarantined = append(quarantined, qEntry{
-				ID: id, OriginalPath: meta.OriginalPath, Size: meta.Size, Reason: meta.Reason,
-			})
+		if accountForPath(meta.OriginalPath, roots) != name {
+			continue
 		}
+		// The Quarantine page hides these too; the archive is redundant.
+		if quarantineLiveState(strings.TrimSuffix(metaPath, ".meta"), meta.OriginalPath) == "restored_identical" {
+			continue
+		}
+		id := strings.TrimSuffix(filepath.Base(metaPath), ".meta")
+		quarantined = append(quarantined, qEntry{
+			ID: id, OriginalPath: meta.OriginalPath, Size: meta.Size, Reason: meta.Reason,
+		})
 	}
 
 	// Recent history for this account (last 100 matching entries)

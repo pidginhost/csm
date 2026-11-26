@@ -74,6 +74,24 @@ test('a prompt resets the button after a danger confirmation', async () => {
     assert.equal(await prompt, 'maintenance');
 });
 
+test('a danger prompt names the action on a red button, then the next prompt is plain', async () => {
+    const p = page();
+    const ok = p.document.getElementById('csm-confirm-ok');
+    const danger = p.window.CSM.prompt('Type FLUSH to continue.', '', { danger: true, okLabel: 'Flush' });
+    assert.equal(ok.textContent, 'Flush');
+    assert.ok(ok.classList.contains('btn-danger'));
+    assert.ok(!ok.classList.contains('btn-primary'));
+    p.document.querySelector('#csm-confirm-body input').value = 'FLUSH';
+    ok.click();
+    assert.equal(await danger, 'FLUSH');
+    const plain = p.window.CSM.prompt('Reason?', 'maintenance');
+    assert.equal(ok.textContent, 'OK');
+    assert.ok(ok.classList.contains('btn-primary'));
+    assert.ok(!ok.classList.contains('btn-danger'));
+    ok.click();
+    assert.equal(await plain, 'maintenance');
+});
+
 test('Log out all sessions asks first and submits only when confirmed', async () => {
     const p = page(templateBody('sessions'));
     const form = p.document.querySelector('form input[name="id"][value="all"]').closest('form');

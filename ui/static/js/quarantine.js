@@ -7,12 +7,12 @@ var _quarURLUnbind = null;
 var _quarDateListenersBound = false;
 var _quarMutationBusy = false;
 
-// WEB_ROADMAP P3.3: extract /home/<account>/ from the quarantine entry's
-// original_path so the account filter dropdown works without a server
-// schema change. Returns '' for system paths so they fall under "All".
-function _quarAccountFromPath(path) {
-    if (!path) return '';
-    var m = String(path).match(/^\/home\/([^\/]+)\//);
+// Prefer the entry's account field, which only the server can derive from
+// every account root; the /home/<account>/ match covers entries without it.
+// Returns '' for system paths so they fall under "All".
+function _quarAccount(f) {
+    if (f.account) return f.account;
+    var m = String(f.original_path || '').match(/^\/home\/([^\/]+)\//);
     return m ? m[1] : '';
 }
 
@@ -97,7 +97,7 @@ function _populateQuarFilterOptions(files) {
     var accounts = Object.create(null), detectors = Object.create(null);
     files = files || [];
     for (var i = 0; i < files.length; i++) {
-        var a = _quarAccountFromPath(files[i].original_path);
+        var a = _quarAccount(files[i]);
         if (a) accounts[a] = true;
         var d = _quarDetectorFromReason(files[i].reason);
         if (d) detectors[d] = true;
@@ -139,13 +139,13 @@ function loadQuarantine() {
         var html = '<div class="table-responsive"><table class="table table-vcenter card-table" id="quarantine-table"><thead><tr><th><input type="checkbox" class="form-check-input" id="q-select-all" aria-label="Select all visible quarantined files"></th><th>Type</th><th>Original Path</th><th>Size</th><th>Quarantined</th><th>State</th><th>Reason</th><th>Action</th></tr></thead><tbody>';
         for (var i = 0; i < files.length; i++) {
             var f = files[i];
-            var acct = _quarAccountFromPath(f.original_path);
+            var acct = _quarAccount(f);
             var det = _quarDetectorFromReason(f.reason);
             var kind = f.kind === 'pre_clean' ? 'pre_clean' : 'quarantine';
             var size = Number(f.size || 0);
             if (!isFinite(size)) size = 0;
             html += '<tr data-path="' + CSM.attr(f.original_path || '') + '" data-account="' + CSM.attr(acct) + '" data-source="' + CSM.attr(det) + '" data-kind="' + kind + '" data-quar-ts="' + CSM.attr(f.quarantined_at || '') + '">';
-            html += '<td><input type="checkbox" class="form-check-input q-cb" data-id="'+CSM.esc(f.id)+'" aria-label="Select '+CSM.attr(f.original_path || f.id)+'"></td><td><span class="badge bg-azure-lt">'+_quarKindLabel(kind)+'</span></td><td><code>'+CSM.esc(f.original_path)+'</code></td><td data-sort="'+size+'">'+formatSize(f.size)+'</td><td class="text-nowrap" data-timestamp="'+CSM.attr(f.quarantined_at || '')+'"><span class="text-muted small">'+CSM.esc(CSM.fmtDate(f.quarantined_at))+'</span></td><td>'+_quarStateBadge(f.live_state)+'</td><td class="small">'+CSM.esc(f.reason)+'</td><td><button class="btn btn-sm btn-ghost-secondary me-1 view-btn" data-id="'+CSM.esc(f.id)+'" data-path="'+CSM.esc(f.original_path)+'">View</button><button class="btn btn-sm btn-warning restore-btn" data-id="'+CSM.esc(f.id)+'">Restore</button></td></tr>';
+            html += '<td><input type="checkbox" class="form-check-input q-cb" data-id="'+CSM.esc(f.id)+'" aria-label="Select '+CSM.attr(f.original_path || f.id)+'"></td><td><span class="badge bg-azure-lt">'+_quarKindLabel(kind)+'</span></td><td><code>'+CSM.esc(f.original_path)+'</code></td><td data-sort="'+size+'">'+formatSize(f.size)+'</td><td class="text-nowrap" data-timestamp="'+CSM.attr(f.quarantined_at || '')+'"><span class="text-muted small">'+CSM.esc(CSM.fmtDate(f.quarantined_at))+'</span></td><td>'+_quarStateBadge(f.live_state)+'</td><td class="small">'+CSM.esc(f.reason)+'</td><td><button class="btn btn-sm btn-ghost-secondary me-1 view-btn" data-id="'+CSM.esc(f.id)+'" data-path="'+CSM.esc(f.original_path)+'"><i class="ti ti-eye"></i>&nbsp;View</button><button class="btn btn-sm btn-warning restore-btn" data-id="'+CSM.esc(f.id)+'"><i class="ti ti-restore"></i>&nbsp;Restore</button></td></tr>';
         }
         html += '</tbody></table></div>';
         el.innerHTML = html;
@@ -195,7 +195,8 @@ function loadQuarantine() {
 }
 function restoreFile(id) {
     if (_quarMutationBusy) return;
-    CSM.confirm('Restore this file? A re-scan is recommended after restore.').then(function() {
+    // Restoring puts a detected file back on a live site.
+    CSM.confirm('Restore this file? A re-scan is recommended after restore.', { danger: true, okLabel: 'Restore' }).then(function() {
         return withQuarantineMutation(function() {
             return CSM.post('/api/v1/quarantine-restore', {id: id}).then(function(data){
                 if (data.error) { CSM.toast('Error: ' + data.error, 'error'); }
@@ -283,7 +284,7 @@ if (bulkRestoreBtn) {
         if (!_quarBulk || _quarMutationBusy) return;
         var ids = _quarBulk.selectedValues();
         if (ids.length === 0) return;
-        CSM.confirm('Restore ' + ids.length + ' file(s)? A re-scan is recommended after restore.').then(function() {
+        CSM.confirm('Restore ' + ids.length + ' file(s)? A re-scan is recommended after restore.', { danger: true, okLabel: 'Restore' }).then(function() {
             return withQuarantineMutation(function() {
                 var succeeded = 0, failed = 0;
                 var chain = Promise.resolve();

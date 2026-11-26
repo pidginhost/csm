@@ -159,6 +159,7 @@ CSM.Table = function(opts) {
         var searchEl = opts.searchId ? document.getElementById(opts.searchId) : null;
         if (searchEl) {
             this._searchInput = searchEl;
+            this.searchText = searchEl.value.toLowerCase();
             var self = this;
             this._searchDebounce = CSM.debounce(function(val) {
                 self.searchText = val;
@@ -504,6 +505,11 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
         html += '</div>';
     }
 
+    // The rebuild detaches the focused button. Match by label, because the
+    // data-page of Previous and Next changes with every page.
+    var active = document.activeElement;
+    var refocus = active && active !== this.controlsEl && this.controlsEl.contains(active) ? active.textContent : null;
+
     this.controlsEl.innerHTML = html;
 
     // Bind page buttons
@@ -514,6 +520,10 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
             self.render();
             self._saveState();
         });
+    }
+    if (refocus !== null && buttons.length) {
+        var same = Array.prototype.find.call(buttons, function(btn) { return btn.textContent === refocus; });
+        (same || buttons[0]).focus({ preventScroll: true });
     }
 };
 
@@ -614,10 +624,15 @@ CSM.Table.prototype._saveState = function() {
             page: this.currentPage,
             sortCol: this.sortColumn,
             sortAsc: this.sortAsc,
-            search: this.searchText,
+            // Keep what was typed; matching uses the lowercase searchText.
+            search: this._searchInput ? this._searchInput.value : this.searchText,
             filters: filters
         };
-        if (this.persistPerPage) state.perPage = this.perPage;
+        if (this.persistPerPage) {
+            // A grouped view shows all rows while the selector keeps the user's choice.
+            var select = this.opts.perPageSelectId && document.getElementById(this.opts.perPageSelectId);
+            state.perPage = select && select.value !== '' ? Number(select.value) : this.perPage;
+        }
         localStorage.setItem(this.stateKey, JSON.stringify(state));
     } catch (e) { /* localStorage may be unavailable */ }
 };
@@ -648,7 +663,7 @@ CSM.Table.prototype._restoreState = function(opts) {
             }
         }
         if (state.search && opts.search !== false && opts.searchId) {
-            this.searchText = state.search;
+            this.searchText = String(state.search).toLowerCase();
             // Also set the search input value
             var searchEl = opts.searchId ? document.getElementById(opts.searchId) : null;
             if (searchEl) searchEl.value = state.search;

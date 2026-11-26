@@ -1,7 +1,9 @@
 // Run with: node --test ui/prefs_test.js
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, settle, RUNTIME } = require('./pagekit.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const { loadPage, settle, RUNTIME, SHARED } = require('./pagekit.js');
 
 const CACHE = 'csm-prefs';
 
@@ -108,4 +110,25 @@ test('saving a zone only reloads if the cache can be read back', async () => {
         assert.equal(page.window.CSM.prefs.get().timezone, 'UTC');
         assert.equal(held, page.window.CSM.prefs.get());
     }
+});
+
+// The preferences modal as layout.html ships it.
+function prefsModal() {
+    const layout = fs.readFileSync(path.join(__dirname, 'templates', 'layout.html'), 'utf8');
+    const start = layout.indexOf('<div class="modal fade" id="csm-prefs-modal"');
+    return layout.slice(start, layout.indexOf('<script', start));
+}
+
+test('a refused preferences save shows one toast with the reason', async () => {
+    const page = loadPage('<button id="csm-prefs-open"></button><div id="csm-toasts"></div>' + prefsModal(),
+        SHARED.concat(['layout.js']));
+    page.respond('/api/v1/prefs/user', 200, { timezone: 'local' });
+    await settle();
+    page.document.getElementById('csm-prefs-form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+    page.respond('/api/v1/prefs/user', 400, { error: 'unknown timezone' });
+    await settle(6);
+    const shown = Array.from(page.document.querySelectorAll('#csm-toasts .alert.csm-toast--error')).map(t => t.textContent);
+    assert.equal(shown.length, 1, 'toasts: ' + JSON.stringify(shown));
+    assert.match(shown[0], /Could not save preferences: unknown timezone/);
+    assert.equal(page.document.getElementById('csm-prefs-save').disabled, false);
 });

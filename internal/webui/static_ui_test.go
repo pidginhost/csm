@@ -717,8 +717,8 @@ func TestDashboardSummaryUsesWindowedStatsCounts(t *testing.T) {
 	jsText := string(js)
 
 	for _, want := range []string{
-		`var statsReq = CSM.get('/api/v1/stats').catch(function() { return null; });`,
-		`var statsData = results[2];`,
+		`settled('/api/v1/stats')`,
+		`var statsData = results[2].data;`,
 		`var crit24h = 0, high24h = 0;`,
 		`if (statsData && statsData.last_24h) {`,
 		`statsData.last_24h.critical`,
@@ -786,7 +786,7 @@ func TestSizeAndSeverityColumnsSortNumerically(t *testing.T) {
 	findingsText := string(findings)
 	for _, want := range []string{
 		// The rank comes from the shared severity table; ui/severity_test.js.
-		`'<td data-sort="' + CSM.severity(f.severity).rank + '"><span class="badge badge-' + CSM.esc(CSM.severity(f.severity).cls) + '">'`,
+		`'<td data-sort="' + CSM.severity(f.severity).rank + '">' + CSM.severityBadge(f.severity) + '</td>'`,
 	} {
 		if !strings.Contains(findingsText, want) {
 			t.Errorf("findings.js missing severity sort-rank fragment %q", want)
@@ -1103,7 +1103,7 @@ func TestSeverityBadgesUseCanonicalTokenClasses(t *testing.T) {
 	if strings.Contains(incidentText, "sevClasses[inc.severity]") {
 		t.Error("incident.js still renders the incident-list severity from its own sevClasses map")
 	}
-	if !strings.Contains(incidentText, `'<td data-sort="' + CSM.severity(inc.severity).rank + '"><span class="badge badge-' + CSM.severity(inc.severity).cls + '">'`) {
+	if !strings.Contains(incidentText, `'<td data-sort="' + CSM.severity(inc.severity).rank + '">' + CSM.severityBadge(inc.severity) + '</td>'`) {
 		t.Error("incident.js list severity cell must render the canonical token badge via CSM.severity")
 	}
 
@@ -1116,8 +1116,7 @@ func TestSeverityBadgesUseCanonicalTokenClasses(t *testing.T) {
 		t.Error("modsec.js events table still uses the solid bg-red/bg-orange/bg-yellow severity scale")
 	}
 	for _, want := range []string{
-		"var sevClass = CSM.severity(e.severity).cls;",
-		`'<td><span class="badge badge-' + sevClass + '">'`,
+		`'<td>' + CSM.severityBadge(e.severity) + '</td>'`,
 	} {
 		if !strings.Contains(modsecText, want) {
 			t.Errorf("modsec.js events severity badge missing canonical token fragment %q", want)
@@ -1187,6 +1186,17 @@ func TestIncidentPageHasGroupedTab(t *testing.T) {
 		`function renderGroups`,
 		`function openGroupDetail`,
 		`switchTab('grouped')`,
+		`var kindLabel = CSM.incidentKindLabel;`,
+	} {
+		if !strings.Contains(jsText, want) {
+			t.Errorf("incident.js missing grouped-view hook %q", want)
+		}
+	}
+	ui, err := os.ReadFile("../../ui/static/js/csm-ui.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
 		`case 'mailbox_bruteforce':`,
 		`Mailbox brute force`,
 		`case 'web_attack':`,
@@ -1194,8 +1204,8 @@ func TestIncidentPageHasGroupedTab(t *testing.T) {
 		`case 'host_takeover':`,
 		`Host takeover`,
 	} {
-		if !strings.Contains(jsText, want) {
-			t.Errorf("incident.js missing grouped-view hook %q", want)
+		if !strings.Contains(string(ui), want) {
+			t.Errorf("csm-ui.js missing incident kind label %q", want)
 		}
 	}
 }
@@ -1488,7 +1498,7 @@ func TestEmailForwardersRenderEscapesInventoryValues(t *testing.T) {
 	for _, fragment := range []string{
 		`var FWD_PROVIDER_BADGE = Object.create(null);`,
 		`Object.prototype.hasOwnProperty.call(FWD_PROVIDER_BADGE, provider)`,
-		`'<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(provider) + '</span>'`,
+		`'<span class="badge ' + CSM.attr(cls) + ' me-1">' + CSM.esc(providerName(provider)) + '</span>'`,
 		`CSM.esc(f.destinations[d].address)`,
 		`CSM.esc(f.source)`,
 		`CSM.esc(f.owner)`,
@@ -1870,7 +1880,8 @@ func TestSettingsPageRendersFieldsetsAndSearch(t *testing.T) {
 		"Restart not confirmed.",
 		"settings-rollback-footer",
 		"settings-secret-set",
-		`data.error || ("Save failed: " + resp.status)`,
+		`data.error || (action + " failed: " + resp.status)`,
+		`await failText(resp, "Save")`,
 	} {
 		if !strings.Contains(jsText, want) {
 			t.Errorf("settings.js missing phase-6 hook %q", want)
@@ -3246,7 +3257,8 @@ func TestQuarantinePageHasFilterPack(t *testing.T) {
 	}
 	jsText := string(js)
 	for _, fragment := range []string{
-		`function _quarAccountFromPath(path) {`,
+		`function _quarAccount(f) {`,
+		`if (f.account) return f.account;`,
 		`function _quarDetectorFromReason(reason) {`,
 		`var accounts = Object.create(null), detectors = Object.create(null);`,
 		`_resetQuarTable();`,
@@ -3532,6 +3544,9 @@ func TestSettingsAsyncDialogsDoNotReenter(t *testing.T) {
 		`if (revertRollbackRunning) return;`,
 		`revertRollbackRunning = true;`,
 		`revertRollbackRunning = false;`,
+		`if (confirmRollbackRunning) return;`,
+		`confirmRollbackRunning = true;`,
+		`confirmRollbackRunning = false;`,
 	} {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("settings.js missing async dialog reentry guard fragment %q", fragment)
@@ -3840,7 +3855,7 @@ func TestAuditTimestampsExportISOAndSurviveTimeAgo(t *testing.T) {
 		`data-audit-ts="' + CSM.attr(e.timestamp || '') + '"`, // row filter key off [data-timestamp]
 		`data-timestamp="' + CSM.attr(e.timestamp || '') + '"`,
 		`var raw = row.getAttribute('data-audit-ts') || '';`, // date filter reads the new attr
-		`title="' + CSM.attr(e.timestamp) + '"`,              // explicit absolute time on hover
+		`title="' + CSM.attr(CSM.fmtDate(e.timestamp)) + '"`, // explicit absolute time on hover
 		`cells[0].querySelector('[data-timestamp]')`,         // export reads the raw ISO, not "3h ago"
 		`var timeISO = (tsSpan && tsSpan.getAttribute('data-timestamp')) || cells[0].textContent.trim();`,
 	} {
@@ -4837,7 +4852,7 @@ func TestPrintStylesheetWired(t *testing.T) {
 		`CSM.printTables.restore()`,
 		`'data-csm-print-url'`,
 		`'data-csm-print-at'`,
-		`return 'UTC' + sign`,
+		`CSM.fmtDate(new Date().toISOString(), { tz: true })`,
 	} {
 		if !strings.Contains(jsText, fragment) {
 			t.Fatalf("layout.js missing print fragment %q", fragment)
@@ -5621,7 +5636,7 @@ func TestModSecPageHasFilterControls(t *testing.T) {
 	for _, want := range []string{
 		`window=`,   // time-range param threaded into the API query
 		`severity=`, // severity param threaded into the API query
-		`label: 'blocks ' + modsecWindowShortLabel()`,
+		`label: 'events ' + modsecWindowShortLabel()`,
 		`function resetEventsForServerFilters() {`,
 		`_strip.latest = '';`,
 		`function modsecEventsPaneActive() {`,
@@ -5636,7 +5651,7 @@ func TestModSecPageHasFilterControls(t *testing.T) {
 			t.Errorf("modsec.js missing filter wiring %q", want)
 		}
 	}
-	if strings.Contains(jsText, `label: 'blocks 24h'`) {
+	if strings.Contains(jsText, `label: 'events 24h'`) {
 		t.Error("modsec.js still hard-codes the status-strip block window")
 	}
 	if strings.Contains(jsText, `No ModSecurity blocks observed in the last 24 hours.`) {

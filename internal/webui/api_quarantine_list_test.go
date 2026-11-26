@@ -19,7 +19,7 @@ func TestApiQuarantineEmptyDirReturnsEmptyList(t *testing.T) {
 	tmp := t.TempDir()
 	withQuarantineDir(t, tmp)
 
-	s := &Server{}
+	s := newTestServer(t, "tok")
 	w := httptest.NewRecorder()
 	s.apiQuarantine(w, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
 	if w.Code != http.StatusOK {
@@ -68,7 +68,7 @@ func TestApiQuarantineListsRootAndPreCleanEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &Server{}
+	s := newTestServer(t, "tok")
 	w := httptest.NewRecorder()
 	s.apiQuarantine(w, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
 	if w.Code != http.StatusOK {
@@ -111,7 +111,7 @@ func TestApiQuarantineListsRootAndPreCleanEntries(t *testing.T) {
 
 func quarantineListingPaths(t *testing.T) []string {
 	t.Helper()
-	s := &Server{}
+	s := newTestServer(t, "tok")
 	w := httptest.NewRecorder()
 	s.apiQuarantine(w, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
 	if w.Code != http.StatusOK {
@@ -135,7 +135,7 @@ func quarantineListingEntries(t *testing.T) []struct {
 	LiveState    string `json:"live_state"`
 } {
 	t.Helper()
-	s := &Server{}
+	s := newTestServer(t, "tok")
 	w := httptest.NewRecorder()
 	s.apiQuarantine(w, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
 	if w.Code != http.StatusOK {
