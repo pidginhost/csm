@@ -129,7 +129,7 @@ func TestAccountDetailResolvesRootAliasesAndRecordedOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkRoot := filepath.Join(t.TempDir(), "homes")
-	if err := os.Symlink(realRoot, linkRoot); err != nil {
+	if err = os.Symlink(realRoot, linkRoot); err != nil {
 		t.Fatal(err)
 	}
 	s.accountRoots = func() []string { return []string{linkRoot + "/"} }
