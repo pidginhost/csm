@@ -118,10 +118,12 @@ test('the status pills count addresses, not address and rule pairs', async () =>
     const page = modsecPage();
     await answerBlocks(page, [
         block('192.0.2.1', '900112', { escalated: true }), block('192.0.2.1', '900113', { escalated: true }),
-        block('192.0.2.1', '900114', { escalated: true }), block('192.0.2.2', '900112'), block('192.0.2.2', '900113')
+        block('192.0.2.1', '900114', { escalated: true }), block('192.0.2.2', '900112'), block('192.0.2.2', '900113'),
+        block('192.0.2.3', '900123', { denied: false }), block('192.0.2.4', '900112', { escalated: true })
     ]);
-    assert.equal(page.document.getElementById('modsec-escalated-pill').textContent, '1 IPs escalated');
-    assert.equal(page.document.getElementById('modsec-deny-pill').textContent, '1 IPs WAF only');
+    assert.equal(page.document.getElementById('modsec-escalated-pill').textContent, '2 IPs escalated');
+    // 192.0.2.3 only matched a pass rule, so it is not a WAF deny.
+    assert.equal(page.document.getElementById('modsec-deny-pill').textContent, '1 IP WAF only');
 });
 
 test('a rule match that was not denied is not labelled a deny', async () => {
