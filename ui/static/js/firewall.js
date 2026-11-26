@@ -631,7 +631,9 @@ function loadAudit() {
             _fwTables.audit = new CSM.Table({
                 tableId: 'firewall-audit-table',
                 perPage: 12,
-                searchId: 'fw-audit-search',
+                // The server already applied the typed search to raw values
+                // the rows show reworded, so a second pass here would hide them.
+                search: false,
                 sortable: true,
                 controlsId: 'firewall-audit-table-controls',
                 filters: [
@@ -639,9 +641,6 @@ function loadAudit() {
                     { id: 'audit-source-filter', attr: 'data-source' }
                 ]
             });
-            if (document.getElementById('fw-audit-search').value) {
-                document.getElementById('fw-audit-search').dispatchEvent(new Event('input', { bubbles: true }));
-            }
             if (document.getElementById('fw-audit-action-filter').value !== 'all') {
                 document.getElementById('fw-audit-action-filter').dispatchEvent(new Event('change', { bubbles: true }));
             }
