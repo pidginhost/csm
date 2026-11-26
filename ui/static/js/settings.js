@@ -1183,7 +1183,7 @@
                 + "The daemon will restart with the new config. If you do not click Confirm before "
                 + "the timer expires, the previous config is restored automatically and the daemon "
                 + "restarts again.\n\n"
-                + "The restart signs out every browser. Sign in again and open Settings > Firewall "
+                + "The restart signs out every browser. Sign in again: you land on Settings > Firewall "
                 + "to confirm the change.";
             try {
                 await CSM.confirm(confirmMsg);
