@@ -1186,6 +1186,17 @@ func TestIncidentPageHasGroupedTab(t *testing.T) {
 		`function renderGroups`,
 		`function openGroupDetail`,
 		`switchTab('grouped')`,
+		`var kindLabel = CSM.incidentKindLabel;`,
+	} {
+		if !strings.Contains(jsText, want) {
+			t.Errorf("incident.js missing grouped-view hook %q", want)
+		}
+	}
+	ui, err := os.ReadFile("../../ui/static/js/csm-ui.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
 		`case 'mailbox_bruteforce':`,
 		`Mailbox brute force`,
 		`case 'web_attack':`,
@@ -1193,8 +1204,8 @@ func TestIncidentPageHasGroupedTab(t *testing.T) {
 		`case 'host_takeover':`,
 		`Host takeover`,
 	} {
-		if !strings.Contains(jsText, want) {
-			t.Errorf("incident.js missing grouped-view hook %q", want)
+		if !strings.Contains(string(ui), want) {
+			t.Errorf("csm-ui.js missing incident kind label %q", want)
 		}
 	}
 }

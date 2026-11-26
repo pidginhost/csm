@@ -77,6 +77,20 @@ test('queued items use the shared severity badge', async () => {
     assert.match(badge.getAttribute('title') || '', /Critical/);
 });
 
+test('queued incidents use the same kind label as the Incidents page', async () => {
+    const page = dashboard();
+    await drive(page, () => false, {
+        '/api/v1/incidents?status=active': items([
+            { id: 'inc_1', severity: 'CRITICAL', kind: 'mailbox_bruteforce', account: 'alice', findings: [] },
+            { id: 'inc_2', severity: 'HIGH', kind: 'some_new_kind', account: 'bob', findings: [] }
+        ])
+    });
+    const text = page.document.getElementById('priority-queue').textContent;
+    assert.match(text, /Mailbox brute force/);
+    assert.match(text, /Some New Kind/);
+    assert.doesNotMatch(text, /mailbox bruteforce/);
+});
+
 test('a failed Challenges or Components load shows the shared error with Retry', async () => {
     for (const spec of [
         { url: '/api/v1/challenge/stats', host: 'dash-challenge-summary', title: /challenge/i },

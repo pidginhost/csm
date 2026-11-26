@@ -62,19 +62,7 @@
         return iso;
     }
 
-    function kindLabel(k) {
-        switch (k) {
-            case 'mailbox_takeover':       return 'Mailbox takeover';
-            case 'mailbox_bruteforce':     return 'Mailbox brute force';
-            case 'web_account_compromise': return 'Web account compromise';
-            case 'web_attack':             return 'Web attack';
-            case 'credential_spray':       return 'Credential spray';
-            case 'post_exploit_process':   return 'Post-exploit process';
-            case 'host_integrity_risk':    return 'Host integrity';
-            case 'host_takeover':          return 'Host takeover';
-        }
-        return labelize(k);
-    }
+    var kindLabel = CSM.incidentKindLabel;
 
 
     function incidentSourceIP(inc) {
@@ -692,10 +680,6 @@
     function keySummary(key) {
         if (!key) return '';
         return key.mailbox || key.domain || key.account || key.remote_ip || (key.pid ? 'pid=' + key.pid : '') || (key.uid ? 'uid=' + key.uid : '');
-    }
-
-    function labelize(s) {
-        return String(s || 'incident').replace(/_/g, ' ').replace(/\b\w/g, function(ch) { return ch.toUpperCase(); });
     }
 
     function loadTimeline() {

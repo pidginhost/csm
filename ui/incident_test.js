@@ -21,6 +21,7 @@ function incidentPage(overrides = {}) {
             detailPanel: { open() {}, element() { return null; } },
             toast() {},
             fmtDate: String,
+            incidentKindLabel: String,
             timeAgo: String,
             initTimeAgo() {},
             esc: String,

@@ -37,6 +37,21 @@ CSM.severityClass = function(severity) {
     return CSM.severity(severity).cls;
 };
 
+// Incident kind label, shared by the Incidents page and the dashboard queue.
+CSM.incidentKindLabel = function(k) {
+    switch (k) {
+        case 'mailbox_takeover':       return 'Mailbox takeover';
+        case 'mailbox_bruteforce':     return 'Mailbox brute force';
+        case 'web_account_compromise': return 'Web account compromise';
+        case 'web_attack':             return 'Web attack';
+        case 'credential_spray':       return 'Credential spray';
+        case 'post_exploit_process':   return 'Post-exploit process';
+        case 'host_integrity_risk':    return 'Host integrity';
+        case 'host_takeover':          return 'Host takeover';
+    }
+    return String(k || 'incident').replace(/_/g, ' ').replace(/\b\w/g, function(ch) { return ch.toUpperCase(); });
+};
+
 // Empty state placeholder HTML
 CSM.emptyState = function(message, colspan) {
     if (colspan) {
