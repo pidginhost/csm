@@ -21,6 +21,20 @@ function visible(el) {
     return true;
 }
 
+// The error state announces itself, so a page can drop the toast that
+// would otherwise repeat it on every poll.
+test('a load error is announced to screen readers, also inside a table', () => {
+    const page = loadPage('<div id="box"></div><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody id="rows"></tbody></table>', SHARED);
+    for (const id of ['box', 'rows']) {
+        const el = page.document.getElementById(id);
+        page.window.CSM.loadError(el, null, { title: 'Failed to load rows', error: new Error('HTTP 500') });
+        const alert = el.querySelector('[role="alert"]');
+        assert.ok(alert, id + ': the error is not announced');
+        assert.match(alert.textContent, /Failed to load rows/);
+        assert.equal(el.querySelector('tr[role], td[role]'), null, id + ': a table cell lost its role');
+    }
+});
+
 test('a load error covers the content and Retry brings it back', () => {
     const page = loadPage('<div id="box"><span id="value">-</span>Loading</div>', SHARED);
     const box = page.document.getElementById('box');

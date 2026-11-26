@@ -28,6 +28,7 @@ CSM.loadError = function(el, retryFn, opts) {
     body.className = (padded ? 'card-body ' : '') + 'text-center py-4';
     var title = document.createElement('div');
     title.className = 'text-danger mb-2';
+    title.setAttribute('role', 'alert');
     title.textContent = opts.title || 'Failed to load data';
     body.appendChild(title);
     if (opts.error) {
