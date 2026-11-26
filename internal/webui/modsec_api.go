@@ -374,15 +374,16 @@ func deduplicateModSecFindings(findings []alert.Finding) []alert.Finding {
 		key := dedupKey{second: ts, ip: ip, rule: rule, escalation: isModSecEscalation(f.Check)}
 
 		if idx, ok := seen[key]; ok {
-			// Merge richer details into existing entry
-			existing := &result[idx]
-			// Either log can supply the deny, regardless of arrival order.
-			if existing.Check == "modsec_warning_realtime" && f.Check != existing.Check {
-				existing.Check = f.Check
+			// Either log can supply the deny, regardless of arrival order:
+			// keep the denying finding and take the richer details.
+			kept, other := result[idx], f
+			if kept.Check == "modsec_warning_realtime" && other.Check != kept.Check {
+				kept, other = other, kept
 			}
-			if extractModSecHostname(f) != "" && extractModSecHostname(*existing) == "" {
-				existing.Details = f.Details
+			if extractModSecHostname(other) != "" && extractModSecHostname(kept) == "" {
+				kept.Details = other.Details
 			}
+			result[idx] = kept
 		} else {
 			seen[key] = len(result)
 			result = append(result, f)
