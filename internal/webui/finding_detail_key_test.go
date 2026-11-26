@@ -50,23 +50,31 @@ func TestFindingDetailResolvesAmbiguousMessageByKey(t *testing.T) {
 	a := alert.Finding{Severity: alert.High, Check: "webshell", Message: "Suspicious file", Details: "context A", Timestamp: time.Now()}
 	b := alert.Finding{Severity: alert.High, Check: "webshell", Message: "Suspicious file", Details: "context B", Timestamp: time.Now()}
 	s.store.SetLatestFindings([]alert.Finding{a, b})
+	// Separate updates give a and b different first-seen times.
+	s.store.Update([]alert.Finding{a})
+	time.Sleep(5 * time.Millisecond)
 	s.store.Update([]alert.Finding{a, b})
+	entryA, okA := s.store.EntryForKey(a.Key())
+	entryB, okB := s.store.EntryForKey(b.Key())
+	if !okA || !okB || !entryA.FirstSeen.Before(entryB.FirstSeen) {
+		t.Fatalf("setup: want a seen before b, got %v %v", entryA, entryB)
+	}
 
 	for _, tc := range []struct {
-		key       string
-		wantFirst bool
-	}{{"", false}, {b.Key(), true}} {
+		key  string
+		want time.Time
+	}{{"", time.Time{}}, {a.Key(), entryA.FirstSeen}, {b.Key(), entryB.FirstSeen}} {
 		q := url.Values{"check": {b.Check}, "message": {b.Message}, "key": {tc.key}}
 		w := httptest.NewRecorder()
 		s.apiFindingDetail(w, httptest.NewRequest("GET", "/?"+q.Encode(), nil))
 		var resp struct {
-			FirstSeen string `json:"first_seen"`
+			FirstSeen time.Time `json:"first_seen"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v: %s", err, w.Body.String())
 		}
-		if (resp.FirstSeen != "") != tc.wantFirst {
-			t.Errorf("key %q: first_seen = %q, want present = %v", tc.key, resp.FirstSeen, tc.wantFirst)
+		if !resp.FirstSeen.Equal(tc.want) {
+			t.Errorf("key %q: first_seen = %v, want %v", tc.key, resp.FirstSeen, tc.want)
 		}
 	}
 }

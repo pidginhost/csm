@@ -9,6 +9,8 @@ var _findingsLoadSeq = 0;
 // Set by the grouping section. Every table render re-appends the filtered
 // rows, so grouping is laid out again after each render, whatever caused it.
 var _layoutFindingGroups = null;
+// The operator's page size while grouping forces all rows; null when not grouped.
+var _groupedPerPage = null;
 
 
 // --- Fetch and render findings from enriched API ---
@@ -208,6 +210,13 @@ function renderFindings(data) {
             updateSelection();
         }
     });
+    var saveTableState = findingsTable._saveState;
+    findingsTable._saveState = function() {
+        var shown = this.perPage;
+        if (_groupedPerPage !== null) this.perPage = _groupedPerPage;
+        saveTableState.call(this);
+        this.perPage = shown;
+    };
 
     // Restore filter state from URL params (after table init)
     restoreURLParams();
@@ -841,7 +850,6 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
         }
     }
 
-    var _savedPerPage = null;
     // Collapsed groups are remembered by key so a render caused by a search,
     // sort or refresh keeps them collapsed.
     var _collapsedGroups = {};
@@ -855,10 +863,9 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
         });
 
         if (mode === 'none') {
-            if (findingsTable && _savedPerPage !== null) {
-                findingsTable.perPage = _savedPerPage;
-                findingsTable.persistPerPage = true;
-                _savedPerPage = null;
+            if (findingsTable && _groupedPerPage !== null) {
+                findingsTable.perPage = _groupedPerPage;
+                _groupedPerPage = null;
                 findingsTable.applyFilters();
                 findingsTable._saveState();
             }
@@ -867,10 +874,10 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
 
         // Groups show every matching row, so pagination is off while grouped.
         // Changing perPage renders again, which lays the groups out. The
-        // forced 0 is not the operator's choice, so it is never saved.
-        if (findingsTable) findingsTable.persistPerPage = false;
+        // forced 0 is not the operator's choice, so _saveState stores
+        // _groupedPerPage instead.
         if (findingsTable && findingsTable.perPage !== 0) {
-            if (_savedPerPage === null) _savedPerPage = findingsTable.perPage;
+            if (_groupedPerPage === null) _groupedPerPage = findingsTable.perPage;
             findingsTable.perPage = 0;
             findingsTable.applyFilters();
             return;
