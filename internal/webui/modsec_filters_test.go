@@ -255,14 +255,15 @@ func TestModSecStatsTotalLeavesOutEscalations(t *testing.T) {
 		t.Fatalf("stats = %+v, want total 3, escalated 1", stats)
 	}
 
-	// With only escalations left, nothing counts as an event.
+	// With only escalations left, nothing counts as an event, but the
+	// escalated IP still shows in the blocks table and counts as an IP.
 	w = httptest.NewRecorder()
 	s.apiModSecStats(w, httptest.NewRequest("GET", "/?severity=critical", nil))
 	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
 		t.Fatal(err)
 	}
-	if stats.Total != 0 || stats.Escalated != 1 {
-		t.Fatalf("critical-only stats = %+v, want total 0, escalated 1", stats)
+	if stats.Total != 0 || stats.Escalated != 1 || stats.UniqueIPs != 1 {
+		t.Fatalf("critical-only stats = %+v, want total 0, escalated 1, unique IPs 1", stats)
 	}
 }
 
