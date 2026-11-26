@@ -174,7 +174,7 @@
     function loadOverview() {
         var range = currentRange();
         var seq = ++_overviewSeq;
-        CSM.get('/api/v1/email/overview?' + rangeQuery(range))
+        CSM.get('/api/v1/email/overview?' + rangeQuery(range), { silent: true })
             .then(function(ov) {
                 if (seq !== _overviewSeq) return;
                 _overview = ov;
@@ -545,7 +545,7 @@
         // Stalwart filters its own mail; the page shows no rspamd there.
         if (CSM.feature('stalwartFilter')) return;
         var seq = ++_rspamdSeq;
-        CSM.get('/api/v1/email/rspamd')
+        CSM.get('/api/v1/email/rspamd', { silent: true })
             .then(function(r) {
                 if (seq !== _rspamdSeq) return;
                 _rspamd = r;
@@ -766,7 +766,7 @@
             renderRejects([], 'No ' + what + ' ' + rangeWords(range), 0, 1);
             return;
         }
-        CSM.get('/api/v1/email/rejects?' + rangeQuery(range, 'class=' + encodeURIComponent(classes) + '&limit=' + REJECTS_LIMIT))
+        CSM.get('/api/v1/email/rejects?' + rangeQuery(range, 'class=' + encodeURIComponent(classes) + '&limit=' + REJECTS_LIMIT), { silent: true })
             .then(function(data) {
                 if (seq !== _rejectsSeq) return;
                 var page = rejectsTable && key === _rejectsKey ? rejectsTable.currentPage : 1;
@@ -960,7 +960,7 @@
     function loadEmailStats() {
         statsLoaded = true;
         var seq = ++_statsSeq;
-        CSM.get('/api/v1/email/stats')
+        CSM.get('/api/v1/email/stats', { silent: true })
             .then(function(data) {
                 if (seq !== _statsSeq) return;
                 renderSMTPFirewall(data);
@@ -1297,7 +1297,7 @@
 
     function loadActionGroups() {
         var seq = ++_groupsSeq;
-        CSM.get('/api/v1/email/groups?' + emailDateQuery('limit=50'))
+        CSM.get('/api/v1/email/groups?' + emailDateQuery('limit=50'), { silent: true })
             .then(function(data) {
                 if (seq !== _groupsSeq) return;
                 _groups = data;
@@ -1549,7 +1549,7 @@
         if (sev) params += '&severity=' + encodeURIComponent(sev);
         var seq = ++_emailFindingsLoadSeq;
         _findingsPending = true;
-        CSM.get('/api/v1/history?' + rangeQuery(range, params))
+        CSM.get('/api/v1/history?' + rangeQuery(range, params), { silent: true })
             .then(function(data) {
                 if (seq !== _emailFindingsLoadSeq) return;
                 _findingsPending = false;
@@ -2344,7 +2344,7 @@
         if (forwardersLoaded) return;
         forwardersLoaded = true;
         var seq = ++_forwardersSeq;
-        CSM.get('/api/v1/email/forwarders')
+        CSM.get('/api/v1/email/forwarders', { silent: true })
             .then(function(data) {
                 if (seq !== _forwardersSeq) return;
                 _forwarders = data.items;
@@ -3295,7 +3295,7 @@
         var body = document.getElementById('email-abuse-events');
         if (!body) return;
         var seq = ++_outboundAbuseSeq;
-        CSM.get('/api/v1/email/relay-abuse?' + emailDateQuery('limit=20'))
+        CSM.get('/api/v1/email/relay-abuse?' + emailDateQuery('limit=20'), { silent: true })
             .then(function(resp) {
                 if (seq !== _outboundAbuseSeq) return;
                 outboundAbuseLoaded = true;
@@ -3439,7 +3439,7 @@
         if (queueCompositionLoaded) return;
         queueCompositionLoaded = true;
         var seq = ++_queueCompositionSeq;
-        CSM.get('/api/v1/email/queue-composition')
+        CSM.get('/api/v1/email/queue-composition', { silent: true })
             .then(function(data) { if (seq === _queueCompositionSeq) renderQueueComposition(data || {}); })
             .catch(function(err) {
                 if (seq !== _queueCompositionSeq) return;
