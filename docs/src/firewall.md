@@ -142,6 +142,8 @@ A wrong firewall setting can lock you out of the host. CSM has two rollback time
 
 The Firewall section in the Web UI offers two save buttons. **Save** writes the new config and prompts you to restart. **Apply with rollback timer** writes the new config, restarts the daemon, and starts a timer. The default is 5 minutes and the range is 1-30.
 
+The restart signs every browser out. Sign in again and you land on the Firewall settings, where the Confirm banner shows the time left.
+
 If you do not click **Confirm** before the timer expires, the daemon restores the previous config and restarts again. This protects against locking yourself out by, for example, removing the WebUI port from `tcp_in`.
 
 When the Web UI is unreachable (firewall mistuned, daemon broken), use the CLI escape hatch:
