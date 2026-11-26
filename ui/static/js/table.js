@@ -522,7 +522,7 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
     }
     if (refocus !== null && buttons.length) {
         var same = Array.prototype.find.call(buttons, function(btn) { return btn.textContent === refocus; });
-        (same || buttons[0]).focus();
+        (same || buttons[0]).focus({ preventScroll: true });
     }
 };
 
