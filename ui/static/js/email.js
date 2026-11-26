@@ -3533,7 +3533,7 @@
     function flushBackscatterError(err) {
         var text = CSM.errorText(err);
         if (err && err.body && err.body.removed > 0) CSM.toast(text, 'warning');
-        else if (/could not be confirmed/.test(text)) CSM.toast('Outcome unknown: ' + text + '. Refresh to check.', 'warning');
+        else if (err && err.body && err.body.unconfirmed === true) CSM.toast('Outcome unknown: ' + text + '. Refresh to check.', 'warning');
         else queueActionError(err);
     }
 

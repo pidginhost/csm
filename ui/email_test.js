@@ -4458,7 +4458,7 @@ test('a backscatter flush stays busy across queue summary changes and reports un
     btn.click();
     await settle();
     assert.equal(requestCount(page, '/api/v1/email/queue/flush-backscatter'), 1);
-    page.respond('/api/v1/email/queue/flush-backscatter', 500, { error: 'Flush incomplete: 0 of 1 targeted message(s) confirmed no longer queued: removal could not be confirmed: exit status 1', removed: 0 });
+    page.respond('/api/v1/email/queue/flush-backscatter', 500, { error: 'Flush incomplete: 0 of 1 targeted message(s) confirmed no longer queued: exit status 1', removed: 0, unconfirmed: true });
     await settle();
     assert.match(page.toasts.at(-1)[0], /^Outcome unknown:/);
     assert.equal(btn.disabled, false);

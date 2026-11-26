@@ -3,6 +3,7 @@ package webui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,7 +53,7 @@ func TestApiEmailFlushBackscatterAuditsUnconfirmedRemovalAttempt(t *testing.T) {
 	s := newTestServer(t, "tok")
 	s.queueFlusher = &fakeQueueFlusher{
 		res: intel.FlushResult{Targeted: 1},
-		err: errors.New("removal could not be confirmed: queue re-read failed"),
+		err: fmt.Errorf("%w: queue re-read failed", intel.ErrRemovalUnconfirmed),
 	}
 
 	w := httptest.NewRecorder()
@@ -60,6 +61,12 @@ func TestApiEmailFlushBackscatterAuditsUnconfirmedRemovalAttempt(t *testing.T) {
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	var body struct {
+		Unconfirmed bool `json:"unconfirmed"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || !body.Unconfirmed {
+		t.Fatalf("body = %s, want unconfirmed=true", w.Body.String())
 	}
 	data, err := os.ReadFile(filepath.Join(s.cfg.StatePath, uiAuditFile))
 	if err != nil {
