@@ -171,8 +171,7 @@ test('Cleanup History lists DB object backups and sends file backups to Quaranti
     assert.ok(page.document.querySelector('a[href="/quarantine"]'), 'no way to the file backups');
 });
 
-// Today's /api/v1/quarantine entries carry no account field, so only
-// /home/<account>/ paths are filtered; the field is a pending server change.
+// The server names the account for every account root, not only /home.
 test('Quarantine filters by an entry account field outside /home', async () => {
     const page = await quarantinePage([
         file('a', { original_path: '/var/www/vhosts/bob/httpdocs/a.php', account: 'bob' }),

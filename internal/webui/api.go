@@ -719,6 +719,7 @@ func (s *Server) apiQuarantine(w http.ResponseWriter, _ *http.Request) {
 		ID              string    `json:"id"`
 		Kind            string    `json:"kind"`
 		OriginalPath    string    `json:"original_path"`
+		Account         string    `json:"account,omitempty"`
 		Size            int64     `json:"size"`
 		QuarantineAt    time.Time `json:"quarantined_at,omitzero"`
 		Reason          string    `json:"reason"`
@@ -727,6 +728,7 @@ func (s *Server) apiQuarantine(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	var entries []quarantineEntry
+	roots := s.accountRootDirs()
 
 	// Scan both root quarantine dir and pre_clean subdirectory
 	rootMetas := listMetaFiles(quarantineDir)
@@ -758,6 +760,7 @@ func (s *Server) apiQuarantine(w http.ResponseWriter, _ *http.Request) {
 			ID:              quarantineEntryID(metaFile),
 			Kind:            kind,
 			OriginalPath:    meta.OriginalPath,
+			Account:         accountForPath(meta.OriginalPath, roots),
 			Size:            meta.Size,
 			QuarantineAt:    meta.QuarantineAt.UTC(),
 			Reason:          meta.Reason,
