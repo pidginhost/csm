@@ -487,6 +487,24 @@ function groupTitles(page) {
 const REJECT_FILTER_VALUES = ['content', 'all', 'other', 'spam', 'malware', 'unknown_recipient', 'sender_verify', 'bad_helo',
     'relay_denied', 'auth_required', 'suspended', 'mailbox_full', 'blocklisted', 'rate_limited', 'unclassified'];
 
+// Each list shows its own load error with Retry; a toast would repeat it on
+// every poll.
+test('a list that fails to load shows its error row and no toast', async () => {
+    const lists = { '/api/v1/email/overview': 'overview', '/api/v1/email/rspamd': 'overview', '/api/v1/email/groups': 'overview',
+        '/api/v1/email/queue-composition': 'queue', '/api/v1/email/rejects': 'rejects', '/api/v1/email/stats': 'sending',
+        '/api/v1/email/relay-abuse': 'sending', '/api/v1/email/forwarders': 'forwarders', '/api/v1/history': 'findings' };
+    for (const [list, tab] of Object.entries(lists)) {
+        const page = emailPage({ url: 'https://csm.example.test/email?tab=' + tab });
+        const toasts = [];
+        page.window.CSM.toast = (message, type) => toasts.push([message, type]);
+        await settle();
+        page.respond(list, 500, { error: 'boom' });
+        await settle();
+        assert.deepEqual(toasts, [], list + ': a toast repeats the error row');
+        if (tab === 'rejects') assert.ok(page.document.querySelector('#email-rejects-tbody .csm-load-error'));
+    }
+});
+
 test('rejects default to spam and malware', async () => {
     const page = emailPage();
     showEmailTab(page, 'rejects');
