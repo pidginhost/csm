@@ -15,13 +15,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 #### Web UI
 
-- Findings views clear filters omitted from the link and keep the selected page size when grouping ends.
 - The dashboard queue, incident details and ModSecurity tables keep the latest results when earlier requests finish late.
-- ModSecurity preserves recorded denies and labels statistics based on partial history.
-- Threat Intel keeps exports filtered during refresh and updates the displayed lookup after an action.
-- Firewall activity searches find the duration shown in the table.
-- Firewall settings report an unverified restart and show warnings only for the pending change.
-- Applying a saved view now loads its filters on Findings, Firewall and Incidents; the ModSecurity pages no longer offer saved views they cannot restore.
+- Applying a saved view now loads exactly its filters on Findings, Firewall and Incidents; the ModSecurity pages no longer offer saved views they cannot restore.
 - A failed save of a view or of preferences shows one error with the reason instead of two.
 - Double-clicking a copyable value copies the value and no longer leaves "Copied!" in the cell.
 - After a failed undo the next undo banner works again, failures say why, and the countdown shows the real time left.
@@ -51,7 +46,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - On the Email page the Suspended count and abuse times stay current, abuse block failures say why, and tooltips show local dates.
 - Email lists show their own load error instead of repeating an error toast on every refresh.
 - Email forwarders keep their search and filter in the address and name the provider on destination badges.
-- ModSecurity counts include only request denies and matches, the header Refresh reloads every list, and capped lists say so.
+- ModSecurity counts include only request denies and matches, the header Refresh reloads every list, and capped lists and statistics say so.
 - The Rule button in a ModSecurity block opens the rules page filtered to that rule, and the rules table sorts by Enabled and Escalate.
 - The Rules page shows Retry when suppression rules fail to load, and Import State is reachable from the keyboard.
 - Performance findings use the same severity colours as other pages, and the RAM bar warns at the same level as its number.
