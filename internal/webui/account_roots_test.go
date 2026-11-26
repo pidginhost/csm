@@ -123,7 +123,11 @@ func TestAPIAccountsListsTheScanAccounts(t *testing.T) {
 
 func TestAccountDetailResolvesRootAliasesAndRecordedOwners(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
-	realRoot := t.TempDir()
+	// The temp dir can itself sit behind a symlink (/var on macOS).
+	realRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	linkRoot := filepath.Join(t.TempDir(), "homes")
 	if err := os.Symlink(realRoot, linkRoot); err != nil {
 		t.Fatal(err)
