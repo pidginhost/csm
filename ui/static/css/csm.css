@@ -320,7 +320,8 @@ tr[tabindex]:focus-visible, th[tabindex]:focus-visible { outline: 2px solid var(
     outline: 2px solid var(--csm-info);
     outline-offset: 2px;
 }
-.btn:focus-visible {
+.btn:focus-visible,
+label.btn:has(input.visually-hidden:focus-visible) {
     outline: 2px solid var(--csm-info);
     outline-offset: 2px;
     box-shadow: none;
