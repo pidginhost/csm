@@ -56,3 +56,21 @@ func TestFirewallCheckKeepsOwnBlockInsideSubnet(t *testing.T) {
 		t.Fatalf("permanent = %v, want the address's own reason", body["permanent"])
 	}
 }
+
+// The address stays dropped until the later of the two blocks ends.
+func TestFirewallCheckTemporaryReportsLaterExpiry(t *testing.T) {
+	own := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	subnet := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
+	body := checkWithState(t, firewall.FirewallState{
+		Blocked:    []firewall.BlockedEntry{{IP: "203.0.113.9", Reason: "own reason", ExpiresAt: own}},
+		BlockedNet: []firewall.SubnetEntry{{CIDR: "203.0.113.0/24", Reason: "subnet abuse", ExpiresAt: subnet}},
+	}, "203.0.113.9")
+	temp, _ := body["temporary"].(string)
+	if !strings.HasPrefix(temp, "own reason") || !strings.Contains(temp, "Subnet block: 203.0.113.0/24 - subnet abuse") {
+		t.Fatalf("temporary = %q, want own reason then the subnet", temp)
+	}
+	got, _ := time.Parse(time.RFC3339, body["expires_at"].(string))
+	if !got.Equal(subnet) {
+		t.Fatalf("expires_at = %v, want the subnet expiry %v", got, subnet)
+	}
+}

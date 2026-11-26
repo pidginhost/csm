@@ -570,6 +570,7 @@ func (s *Server) apiFirewallCheck(w http.ResponseWriter, r *http.Request) {
 	// Compare as parsed addresses: an IPv6 block saved in one spelling
 	// must be found when queried in another.
 	queried := net.ParseIP(ip)
+	var tempUntil time.Time
 	for _, b := range state.Blocked {
 		if entryIP := net.ParseIP(b.IP); entryIP != nil && entryIP.Equal(queried) {
 			if b.ExpiresAt.IsZero() {
@@ -580,12 +581,14 @@ func (s *Server) apiFirewallCheck(w http.ResponseWriter, r *http.Request) {
 				result["temporary"] = fmt.Sprintf("%s (expires in %s)", b.Reason,
 					time.Until(b.ExpiresAt).Truncate(time.Minute))
 				result["expires_at"] = b.ExpiresAt.UTC()
+				tempUntil = b.ExpiresAt
 			}
 		}
 	}
 
 	// A covering subnet fills only an empty slot, so the address's own
-	// block reason stays visible.
+	// block reason stays visible. A temporary subnet that outlasts the
+	// current temporary block is appended, since the drop lasts until then.
 	for _, sn := range state.BlockedNet {
 		_, network, err := net.ParseCIDR(sn.CIDR)
 		if err != nil || !network.Contains(queried) {
@@ -596,10 +599,14 @@ func (s *Server) apiFirewallCheck(w http.ResponseWriter, r *http.Request) {
 			if result["permanent"] == nil {
 				result["permanent"] = text
 			}
-		} else if result["temporary"] == nil {
-			result["temporary"] = fmt.Sprintf("%s (expires in %s)", text,
-				time.Until(sn.ExpiresAt).Truncate(time.Minute))
+		} else if sn.ExpiresAt.After(tempUntil) {
+			text = fmt.Sprintf("%s (expires in %s)", text, time.Until(sn.ExpiresAt).Truncate(time.Minute))
+			if prev, ok := result["temporary"].(string); ok {
+				text = prev + "; " + text
+			}
+			result["temporary"] = text
 			result["expires_at"] = sn.ExpiresAt.UTC()
+			tempUntil = sn.ExpiresAt
 		}
 	}
 
