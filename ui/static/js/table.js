@@ -159,6 +159,7 @@ CSM.Table = function(opts) {
         var searchEl = opts.searchId ? document.getElementById(opts.searchId) : null;
         if (searchEl) {
             this._searchInput = searchEl;
+            this.searchText = searchEl.value.toLowerCase();
             var self = this;
             this._searchDebounce = CSM.debounce(function(val) {
                 self.searchText = val;
@@ -627,7 +628,11 @@ CSM.Table.prototype._saveState = function() {
             search: this._searchInput ? this._searchInput.value : this.searchText,
             filters: filters
         };
-        if (this.persistPerPage) state.perPage = this.perPage;
+        if (this.persistPerPage) {
+            // A grouped view shows all rows while the selector keeps the user's choice.
+            var select = this.opts.perPageSelectId && document.getElementById(this.opts.perPageSelectId);
+            state.perPage = select && select.value !== '' ? Number(select.value) : this.perPage;
+        }
         localStorage.setItem(this.stateKey, JSON.stringify(state));
     } catch (e) { /* localStorage may be unavailable */ }
 };

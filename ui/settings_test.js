@@ -127,10 +127,15 @@ async function tentativeApply(page) {
 test('tentative apply offers Confirm once the restarted daemon answers, with the warnings', async () => {
     const page = await settingsPage('firewall');
     await tentativeApply(page);
+    let reloads = 0;
+    page.window.location.reload = () => { reloads++; };
     page.respond('/api/v1/status', 200, { started_at_token: 'new' });
     await settle();
-    assert.ok(page.document.getElementById('rollback-remaining'), 'no Confirm banner after the restart');
-    assert.match(page.document.getElementById('settings-banner').textContent, /tcp_in: port 9443 is not open/);
+    assert.equal(reloads, 1);
+    const next = await settingsPage('firewall', { pending: true, expires_at: FUTURE },
+        { sessionStorage: page.window.sessionStorage });
+    assert.ok(confirmButton(next), 'no Confirm banner after the restart');
+    assert.match(next.document.getElementById('settings-banner').textContent, /tcp_in: port 9443 is not open/);
 });
 
 test('tentative apply warnings survive the sign-in the restart forces', async () => {
@@ -208,4 +213,37 @@ test('revert shows the server reason', async () => {
     page.respond('/api/v1/settings/firewall/revert', 409, { error: 'no pending rollback' });
     await settle();
     assert.deepEqual(page.toasts.at(-1), ['no pending rollback', 'error']);
+});
+
+test('an unverified restart does not offer Confirm on the old daemon', async () => {
+    let now = Date.now();
+    class Clock extends Date { static now() { return now; } }
+    const page = await settingsPage('firewall', null, { Date: Clock });
+    await tentativeApply(page);
+    now += 61000;
+    page.respond('/api/v1/status', 200, { started_at_token: 'old' });
+    await RESTART_POLL();
+    assert.match(page.document.getElementById('settings-banner').textContent, /Restart not confirmed/);
+    assert.equal(confirmButton(page), undefined);
+});
+
+test('warnings from an earlier rollback do not describe a later apply', async () => {
+    const first = await settingsPage('firewall');
+    await tentativeApply(first);
+    const next = await settingsPage('firewall', { pending: true, expires_at: new Date(Date.parse(FUTURE) + 120000).toISOString() },
+        { sessionStorage: first.window.sessionStorage });
+    assert.ok(confirmButton(next));
+    assert.doesNotMatch(next.document.getElementById('settings-banner').textContent, /port 9443/);
+});
+
+test('a verified restart rereads rollback state before offering Confirm', async () => {
+    const page = await settingsPage('firewall');
+    await tentativeApply(page);
+    let reloads = 0;
+    page.window.location.reload = () => { reloads++; };
+    page.respond('/api/v1/status', 200, { started_at_token: 'new' });
+    await settle();
+    assert.equal(reloads, 1);
+    const current = await settingsPage('firewall', { pending: false }, { sessionStorage: page.window.sessionStorage });
+    assert.equal(confirmButton(current), undefined);
 });

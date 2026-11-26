@@ -171,3 +171,55 @@ test('an account scan waits for the server instead of the default request timeou
     assert.ok(page.pending('/api/v1/scan-account').length, 'no scan request');
     assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 600000), 'scan request keeps the 30s timeout');
 });
+
+test('a grouped view keeps a newly chosen page size, including All', async () => {
+    for (const size of ['50', '0']) {
+        const page = await findingsPage([finding('webshell', 'one')], { path: '/findings?group=check&perPage=' + size });
+        const select = page.document.getElementById('per-page');
+        page.document.querySelector('[data-group-mode="none"]').click();
+        assert.equal(page.window.CSM._tableInstances.find(t => t.table.id === 'findings-table').perPage, Number(size));
+        assert.equal(select.value, size);
+        assert.equal(JSON.parse(page.window.localStorage.getItem('csm-findings-table')).perPage, Number(size));
+    }
+});
+
+test('refreshing a searched page keeps its page after search listeners settle', async () => {
+    const rows = Array.from({ length: 30 }, (_, i) => finding('webshell', 'file ' + i));
+    const page = await findingsPage(rows, { path: '/findings?search=file' });
+    await new Promise(r => setTimeout(r, 350));
+    page.document.querySelector('#findings-table-controls [data-page="2"]').click();
+    page.document.querySelector('.finding-row .dismiss-btn').click();
+    await settle();
+    page.respond('/api/v1/dismiss', 200, { count: 1 });
+    await settle();
+    page.respond('/api/v1/findings/enriched', 200, list(rows));
+    await new Promise(r => setTimeout(r, 350));
+    assert.equal(currentPage(page), '2');
+});
+
+test('opening a Findings view clears search and filters absent from its URL', async () => {
+    const stored = { search: 'stale', filters: { 'account-filter': 'alice', 'check-filter': 'absent' } };
+    const page = await findingsPage([finding('webshell', 'found')], {
+        path: '/findings?check=webshell', load: { storage: { 'csm-findings-table': JSON.stringify(stored) } }
+    });
+    assert.equal(page.document.getElementById('findings-search').value, '');
+    assert.equal(page.document.getElementById('account-filter').value, '');
+    assert.equal(page.document.querySelector('.finding-row').style.display, '');
+});
+
+test('a Findings refresh keeps search text typed while the request was pending', async () => {
+    const rows = Array.from({ length: 30 }, (_, i) => finding('webshell', 'file ' + i));
+    const page = await findingsPage(rows);
+    page.document.querySelector('#findings-table-controls [data-page="2"]').click();
+    page.document.querySelector('.finding-row .dismiss-btn').click();
+    await settle();
+    page.respond('/api/v1/dismiss', 200, { count: 1 });
+    await settle();
+    const search = page.document.getElementById('findings-search');
+    search.value = 'file';
+    search.dispatchEvent(new page.window.Event('input'));
+    page.respond('/api/v1/findings/enriched', 200, list(rows));
+    await settle();
+    assert.equal(search.value, 'file');
+    assert.equal(currentPage(page), '1');
+});

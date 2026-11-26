@@ -1089,12 +1089,15 @@
             function(err) { return { error: err }; });
     }
 
+    var queueSeq = 0;
     function loadPriorityQueue() {
+        var seq = ++queueSeq;
         Promise.all([
             settled('/api/v1/incidents?status=active&limit=5'),
             settled('/api/v1/findings/enriched?limit=20'),
             settled('/api/v1/stats')
         ]).then(function(results) {
+            if (seq !== queueSeq) return;
             // Without incidents or findings the queue cannot say nothing
             // needs action.
             var failed = results[0].error || results[1].error;

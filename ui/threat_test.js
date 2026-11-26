@@ -475,13 +475,18 @@ test('a row action refreshes the attackers table and stats', async () => {
 });
 
 test('a row action re-runs the lookup when the card shows that address', async () => {
-    const { page } = await threatPage([attacker('192.0.2.41')]);
-    page.document.getElementById('tr-lookup-ip').value = '192.0.2.41';
+    const { page } = await threatPage([attacker('192.0.2.41')], { url: 'https://192.0.2.1/threat?ip=192.0.2.41' });
+    page.respond('/api/v1/threat/ip?', 200, { ip: '192.0.2.41' });
+    page.respond('/api/v1/threat/events?', 200, items([]));
+    await settle();
+    const input = page.document.getElementById('tr-lookup-ip');
+    input.value = '192.0.2.99';
     page.document.querySelector('.quick-block-perm-btn[data-ip="192.0.2.41"]').click();
     await settle();
     page.respond('/api/v1/threat/block-ip-permanent', 200, { actions: [] });
     await settle();
     assert.equal(page.pending('/api/v1/threat/ip?ip=192.0.2.41').length, 1);
+    assert.equal(input.value, '192.0.2.99');
 });
 
 test('a permanent whitelist shows the covering subnet warning', async () => {
@@ -500,4 +505,20 @@ test('the temporary whitelist button does not promise a fixed 24h', async () => 
     const { html } = await lookup({});
     assert.match(html, /Temp Whitelist</);
     assert.doesNotMatch(html, /Temp Whitelist \(24h\)/);
+});
+
+test('export stays filtered during a refresh and clears on load failure', async () => {
+    const { page } = await threatPage([attacker('192.0.2.30'), attacker('192.0.2.31', 'US')]);
+    await showOnly(page, 'RO');
+    let exported;
+    page.window.CSM.exportTable = rows => { exported = Array.from(rows, r => r.ip); };
+    const button = page.document.querySelector('[data-export="csv"]');
+    page.window.CSM.refresh.manual();
+    await settle();
+    button.click();
+    assert.deepEqual(exported, ['192.0.2.30']);
+    page.fail('/api/v1/threat/top-attackers');
+    await settle();
+    button.click();
+    assert.deepEqual(exported, []);
 });

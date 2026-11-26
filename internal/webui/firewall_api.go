@@ -284,6 +284,27 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }
 
+// auditDurationLabel matches the compact lifetime shown by CSM.formatDuration.
+func auditDurationLabel(seconds int64) string {
+	units := [...]struct {
+		size  int64
+		label string
+	}{{86400, "d"}, {3600, "h"}, {60, "m"}, {1, "s"}}
+	for i, unit := range units {
+		if n := seconds / unit.size; n > 0 {
+			label := fmt.Sprintf("%d%s", n, unit.label)
+			if i+1 < len(units) {
+				next := units[i+1]
+				if rest := seconds % unit.size / next.size; rest > 0 {
+					label += fmt.Sprintf(" %d%s", rest, next.label)
+				}
+			}
+			return label
+		}
+	}
+	return "0s"
+}
+
 // apiFirewallAudit returns recent firewall audit log entries.
 func (s *Server) apiFirewallAudit(w http.ResponseWriter, r *http.Request) {
 	limit := queryInt(r, "limit", 100)
@@ -319,12 +340,17 @@ func (s *Server) apiFirewallAudit(w http.ResponseWriter, r *http.Request) {
 		if sourceFilter != "" && strings.ToLower(source) != sourceFilter {
 			continue
 		}
+		seconds, hasDuration := durationSeconds(e.Duration)
 		if search != "" {
+			label := ""
+			if hasDuration && seconds > 0 {
+				label = auditDurationLabel(int64(seconds))
+			}
 			// The page shows "deny_subnet" as "deny subnet", "web_ui" as
 			// "Web UI" and "auto_response" as "Auto-response"; match those too.
 			haystack := strings.ToLower(strings.Join([]string{
 				e.Action, strings.ReplaceAll(e.Action, "_", " "),
-				e.IP, e.Reason, e.Duration,
+				e.IP, e.Reason, e.Duration, label,
 				source, strings.ReplaceAll(source, "_", " "), strings.ReplaceAll(source, "_", "-"),
 			}, " "))
 			if !strings.Contains(haystack, search) {
@@ -339,8 +365,8 @@ func (s *Server) apiFirewallAudit(w http.ResponseWriter, r *http.Request) {
 			Source:    source,
 		}
 		// The log stores the lifetime as Go duration text such as "24h0m0s".
-		if secs, ok := durationSeconds(e.Duration); ok {
-			view.DurationSeconds = secs
+		if hasDuration {
+			view.DurationSeconds = seconds
 		}
 		result = append(result, view)
 	}

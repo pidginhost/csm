@@ -112,6 +112,7 @@ func TestFirewallAuditSearchMatchesShownWords(t *testing.T) {
 		"Auto-response": "198.51.100.7",
 		"deny_subnet":   "203.0.113.0/24",
 		"24h":           "198.51.100.7",
+		"1d":            "198.51.100.7",
 	} {
 		w := httptest.NewRecorder()
 		s.apiFirewallAudit(w, httptest.NewRequest(http.MethodGet, "/api/v1/firewall/audit?limit=50&search="+url.QueryEscape(search), nil))

@@ -293,3 +293,24 @@ func TestModSecBlocksMarkWarningOnlyGroupsNotDenied(t *testing.T) {
 		t.Fatalf("denied by IP = %v, want .52 false and .53 true", denied)
 	}
 }
+
+// The two web server logs can disagree on the action for the same hit.
+func TestModSecDuplicateWarningKeepsObservedDeny(t *testing.T) {
+	s := newTestServerWithBbolt(t, "")
+	now := time.Now().UTC().Truncate(time.Second)
+	deny := modsecBlockSev("192.0.2.10", "", "900112", alert.High, now)
+	deny.Check = "modsec_block_realtime"
+	warning := deny
+	warning.Check = "modsec_warning_realtime"
+	warning.Timestamp = now.Add(time.Millisecond)
+	if err := store.Global().AppendHistory([]alert.Finding{deny, warning}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.apiModSecBlocks(w, httptest.NewRequest("GET", "/", nil))
+	var blocks []modsecBlockView
+	decodeItems(t, w.Body.Bytes(), &blocks)
+	if len(blocks) != 1 || blocks[0].Hits != 1 || !blocks[0].Denied {
+		t.Fatalf("duplicate logs must report one denied hit, got %+v", blocks)
+	}
+}

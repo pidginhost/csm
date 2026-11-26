@@ -266,15 +266,20 @@ function loadThreatStats() {
 }).catch(function(err){ if (seq !== _threatStatsLoadSeq) return; console.error('threat stats:', err); CSM.loadError(document.getElementById('chart-types'), loadThreatStats, { title: 'Failed to load attack statistics', error: err }); });
 }
 
-// Load top attackers
+function clearAttackersTable() {
+    if (_attackersTable) { _attackersTable.destroy(); _attackersTable = null; }
+    _threatAttackerData = [];
+    document.getElementById('attackers-tbody').replaceChildren();
+}
+
 function loadTopAttackers() {
     var seq = ++_attackersLoadSeq;
     var spamOnly = attackerSpamSelect.value === 'spam';
-    if (_attackersTable) { _attackersTable.destroy(); _attackersTable = null; }
     resetAttackerSelection();
     CSM.get('/api/v1/threat/top-attackers?limit=50' + (spamOnly ? '&spam_only=1' : '')).then(function(resp){
     var data = (resp.items || []).filter(function(r) { return r && typeof r.ip === 'string' && r.ip.length > 0; });
     if (seq !== _attackersLoadSeq) return;
+    clearAttackersTable();
     var tbody=document.getElementById('attackers-tbody');
     var fromEl = document.getElementById('attackers-from');
     var toEl = document.getElementById('attackers-to');
@@ -383,7 +388,12 @@ function loadTopAttackers() {
         cb.addEventListener('click', function(e) { e.stopPropagation(); });
     });
     resetAttackerSelection();
-}).catch(function(err){ if (seq !== _attackersLoadSeq) return; console.error('top-attackers:', err); CSM.loadError(document.getElementById('attackers-tbody'), loadTopAttackers, { title: 'Failed to load top attackers', error: err }); });
+}).catch(function(err) {
+    if (seq !== _attackersLoadSeq) return;
+    clearAttackersTable();
+    console.error('top-attackers:', err);
+    CSM.loadError(document.getElementById('attackers-tbody'), loadTopAttackers, { title: 'Failed to load top attackers', error: err });
+});
 }
 
 // Bind the server filter before loading and keep that binding across renders.
@@ -392,7 +402,7 @@ var attackerSpamSelect = document.getElementById('attackers-spam');
 CSM.urlState.bind({ inputs: { spam: attackerSpamSelect } });
 attackerSpamSelect.addEventListener('change', function() {
     // Old rows must not be actionable or exported under a new server filter.
-    _threatAttackerData = [];
+    clearAttackersTable();
     document.getElementById('attackers-tbody').innerHTML = '<tr><td colspan="12" class="text-center text-muted">Loading...</td></tr>';
     loadTopAttackers();
 });
@@ -406,10 +416,17 @@ if (CSM.refresh) CSM.refresh.onRefresh(function() {
 });
 
 // IP Lookup
+var lookupIP = '';
+var lookupSeq = 0;
 document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
     e.preventDefault();
-    var ip=document.getElementById('tr-lookup-ip').value.trim();
-    if(!ip)return;
+    loadIPLookup(document.getElementById('tr-lookup-ip').value.trim());
+});
+
+function loadIPLookup(ip) {
+    if (!ip) return;
+    lookupIP = ip;
+    var seq = ++lookupSeq;
     var status=document.getElementById('lookup-status');
     var result=document.getElementById('tr-lookup-result');
     status.textContent='Looking up...';status.className='text-muted small';
@@ -419,8 +436,10 @@ document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
         getJSONAllowError('/api/v1/threat/ip?ip='+encodeURIComponent(ip)),
         getJSONAllowError('/api/v1/threat/events?ip='+encodeURIComponent(ip)+'&limit=20')
     ]).then(function(results){
+        if (seq !== lookupSeq) return;
         var intel=results[0], events=results[1].items;
         if(intel.error){status.textContent=intel.error;status.className='text-danger small';return;}
+        lookupIP = intel.ip || ip;
         status.textContent='';
         result.classList.remove('d-none');
 
@@ -498,17 +517,19 @@ document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
         if(tempBtn) tempBtn.addEventListener('click',function(){tempWhitelistIP(this.getAttribute('data-ip'));});
         var permBtn=result.querySelector('.perm-wl-btn');
         if(permBtn) permBtn.addEventListener('click',function(){whitelistIP(this.getAttribute('data-ip'));});
-    }).catch(function(e){status.textContent=CSM.errorText(e);status.className='text-danger small'});
-});
+    }).catch(function(e) {
+        if (seq !== lookupSeq) return;
+        status.textContent = CSM.errorText(e);
+        status.className = 'text-danger small';
+    });
+}
 
 // afterIPAction reloads what an action on ip changed: the stats, the
 // attackers table, and the lookup card when it shows ip.
 function afterIPAction(ip) {
     loadThreatStats();
     loadTopAttackers();
-    if (document.getElementById('tr-lookup-ip').value.trim() === ip) {
-        document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
-    }
+    if (lookupIP === ip) loadIPLookup(ip);
 }
 
 // blockIP blocks for 24 hours by default. A permanent block is a separate,
