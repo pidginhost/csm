@@ -299,3 +299,57 @@ func TestAccountDetailCoversSiblingHomeVolumes(t *testing.T) {
 		t.Fatalf("HomeDir = %q, want %q", got, want)
 	}
 }
+
+// The Quarantine page filters by account; a file under a custom root or a
+// sibling home volume must name its owner too, not only /home/<user>/.
+func TestQuarantineListNamesTheAccountOnEveryRoot(t *testing.T) {
+	s := newTestServer(t, "tok")
+	old := quarantineDir
+	quarantineDir = t.TempDir()
+	t.Cleanup(func() { quarantineDir = old })
+	base := t.TempDir()
+	custom, home2 := filepath.Join(base, "srv", "users"), filepath.Join(base, "home2")
+	s.accountRoots = func() []string { return []string{custom} }
+	oldVolumes := accountHomeVolumes
+	accountHomeVolumes = func() []string { return []string{home2} }
+	t.Cleanup(func() { accountHomeVolumes = oldVolumes })
+	for name, path := range map[string]string{
+		"20260923-000000_a.php": filepath.Join(custom, "dave", "public_html", "a.php"),
+		"20260923-000001_b.php": filepath.Join(home2, "carol", "public_html", "b.php"),
+		"20260923-000002_c.php": filepath.Join(base, "tmp", "c.php"),
+	} {
+		meta, err := json.Marshal(map[string]any{"original_path": path, "reason": "webshell", "quarantined_at": time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(quarantineDir, name+".meta"), meta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	s.apiQuarantine(w, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
+	var data struct {
+		Items []struct {
+			ID      string `json:"id"`
+			Account string `json:"account"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+		t.Fatalf("body %s: %v", w.Body.String(), err)
+	}
+	entries := data.Items
+	got := map[string]string{}
+	for _, e := range entries {
+		got[e.ID] = e.Account
+	}
+	want := map[string]string{"20260923-000000_a.php": "dave", "20260923-000001_b.php": "carol", "20260923-000002_c.php": ""}
+	if len(got) != len(want) {
+		t.Fatalf("entries = %+v, want %d", entries, len(want))
+	}
+	for id, account := range want {
+		if got[id] != account {
+			t.Errorf("%s account = %q, want %q", id, got[id], account)
+		}
+	}
+}

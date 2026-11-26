@@ -106,7 +106,7 @@ func TestQuarantineListingSortsLegacyAndFractionalTimestamps(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	(&Server{}).apiQuarantine(w, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
+	newTestServer(t, "tok").apiQuarantine(w, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
 	var entries []struct {
 		ID        string `json:"id"`
 		Timestamp string `json:"quarantined_at"`
