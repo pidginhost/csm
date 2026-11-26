@@ -23,6 +23,10 @@
     }
 
     var activeTab = 'incidents';
+    var incidentsLoaded = false;
+    // Each load bumps its counter; a response for an older request is dropped.
+    var incidentsSeq = 0;
+    var groupsSeq = 0;
 
     function switchTab(name) {
         activeTab = name;
@@ -39,12 +43,15 @@
             if (tabEl) {
                 tabEl.classList.toggle('active', active);
                 tabEl.setAttribute('aria-selected', active ? 'true' : 'false');
+                tabEl.setAttribute('tabindex', active ? '0' : '-1');
             }
             if (panelEl) {
                 panelEl.classList.toggle('d-none', !active);
             }
         }
         if (name === 'grouped') loadGroups();
+        // A timeline deep link opens the page without loading the list.
+        if (name === 'incidents' && !incidentsLoaded) loadIncidents();
     }
 
     // ---------- Grouped tab ----------
@@ -66,7 +73,7 @@
             case 'host_integrity_risk':    return 'Host integrity';
             case 'host_takeover':          return 'Host takeover';
         }
-        return k;
+        return labelize(k);
     }
 
 
@@ -156,8 +163,10 @@
             + '&limit=' + encodeURIComponent(limit)
             + '&offset=' + encodeURIComponent(groupedPageOffset);
         if (kind) qs += '&kind=' + encodeURIComponent(kind);
+        var seq = ++groupsSeq;
         CSM.get('/api/v1/incidents/groups?' + qs)
             .then(function(data) {
+                if (seq !== groupsSeq) return;
                 groupedPageTotal = data.total;
                 groupedPageReturned = data.items.length;
                 if (groupedPageTotal > 0 && groupedPageReturned === 0 && groupedPageOffset >= groupedPageTotal) {
@@ -169,6 +178,7 @@
                 renderGroupedPagination();
             })
             .catch(function(err) {
+                if (seq !== groupsSeq) return;
                 groupedPageTotal = 0;
                 groupedPageReturned = 0;
                 content.replaceChildren();
@@ -200,12 +210,7 @@
         content.replaceChildren();
         var groups = data.items;
         if (groups.length === 0) {
-            var empty = document.createElement('div');
-            empty.className = 'csm-empty';
-            empty.innerHTML = '<div class="csm-empty__icon"><i class="ti ti-circle-check"></i></div>'
-                + '<div class="csm-empty__title">No groups</div>'
-                + '<div class="csm-empty__reason">No incidents match the selected filters.</div>';
-            content.appendChild(empty);
+            content.appendChild(CSM.emptyStateNode('circle-check', 'No groups', 'No incidents match the selected filters.'));
             if (footer) footer.textContent = '';
             return;
         }
@@ -327,8 +332,11 @@
         var statusParam = currentStatusParam();
         var params = 'limit=' + encodeURIComponent(limit) + '&offset=' + encodeURIComponent(pageOffset);
         params += '&status=' + encodeURIComponent(statusParam);
+        incidentsLoaded = true;
+        var seq = ++incidentsSeq;
         CSM.get('/api/v1/incidents?' + params)
             .then(function(data) {
+                if (seq !== incidentsSeq) return;
                 incidents = data.items;
                 pageTotal = data.total;
                 pageOffset = data.offset;
@@ -341,7 +349,10 @@
                 renderIncidentList();
                 renderPagination();
             })
-            .catch(function(err) { CSM.loadError(container, loadIncidents, { title: 'Failed to load incidents', error: err }); });
+            .catch(function(err) {
+                if (seq !== incidentsSeq) return;
+                CSM.loadError(container, loadIncidents, { title: 'Failed to load incidents', error: err });
+            });
     }
 
     function renderPagination() {
@@ -367,7 +378,7 @@
         var container = document.getElementById('incidents-content');
         var rows = incidents;
         if (rows.length === 0) {
-            container.innerHTML = '<div class="card-body text-center text-muted py-4">No incidents match the current filter.</div>';
+            container.innerHTML = CSM.emptyStateBlock({ icon: 'circle-check', title: 'No incidents', reason: 'No incidents match the current filter.' });
             incidentBulk().refresh();
             if (pendingIncidentID) {
                 var pending = pendingIncidentID;
@@ -386,10 +397,10 @@
             var owner = inc.mailbox || inc.domain || inc.account || keySummary(inc.correlation_key) || 'unknown';
             var active = inc.id === selectedID ? ' class="table-active"' : '';
             html += '<tr data-incident-id="' + CSM.attr(inc.id) + '" tabindex="0"' + active + '>';
-            html += '<td><input type="checkbox" class="form-check-input incident-cb" data-incident-id="' + CSM.attr(inc.id) + '" aria-label="Select incident ' + CSM.attr(labelize(inc.kind) + ' ' + owner) + '"></td>';
+            html += '<td><input type="checkbox" class="form-check-input incident-cb" data-incident-id="' + CSM.attr(inc.id) + '" aria-label="Select incident ' + CSM.attr(kindLabel(inc.kind) + ' ' + owner) + '"></td>';
             html += '<td><span class="badge bg-' + (statusClasses[inc.status] || 'secondary') + '-lt">' + CSM.esc(inc.status) + '</span></td>';
-            html += '<td data-sort="' + CSM.severity(inc.severity).rank + '"><span class="badge badge-' + CSM.severity(inc.severity).cls + '">' + CSM.esc(inc.severity || 'UNKNOWN') + '</span></td>';
-            html += '<td>' + CSM.esc(labelize(inc.kind)) + '</td>';
+            html += '<td data-sort="' + CSM.severity(inc.severity).rank + '">' + CSM.severityBadge(inc.severity) + '</td>';
+            html += '<td>' + CSM.esc(kindLabel(inc.kind)) + '</td>';
             html += '<td><span class="text-truncate d-inline-block csm-tw-260">' + CSM.esc(owner) + '</span></td>';
             html += '<td>' + ((inc.findings || []).length) + '</td>';
             html += '<td class="text-muted text-nowrap" data-timestamp="' + CSM.attr(inc.updated_at) + '" data-time-ago="' + CSM.attr(inc.updated_at) + '">' + CSM.esc(CSM.timeAgo(inc.updated_at)) + '</td>';
@@ -431,11 +442,23 @@
         }
     }
 
+    // A closed incident is no longer selected, so a reload or a copied link
+    // does not open it again.
+    function onIncidentPanelClose() {
+        selectedID = '';
+        if (window.history && window.history.replaceState) {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        var row = document.querySelector('#incidents-content tr.table-active');
+        if (row) row.classList.remove('table-active');
+    }
+
     function loadIncidentDetail(id) {
         selectedID = id;
         CSM.detailPanel.open({
             title: 'Incident',
-            bodyHTML: '<div class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Loading...</div>'
+            bodyHTML: '<div class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Loading...</div>',
+            onClose: onIncidentPanelClose
         });
         CSM.get('/api/v1/incidents/' + encodeURIComponent(id))
             .then(function(inc) { renderIncidentDetail(inc); })
@@ -447,7 +470,8 @@
                         title: 'Incident not found',
                         reason: 'The incident may have been compacted or the link is no longer valid.'
                     }),
-                    footerHTML: '<button class="btn btn-outline-secondary btn-sm" type="button" data-incident-retry="' + CSM.attr(id) + '">Retry</button>'
+                    footerHTML: '<button class="btn btn-outline-secondary btn-sm" type="button" data-incident-retry="' + CSM.attr(id) + '">Retry</button>',
+                    onClose: onIncidentPanelClose
                 });
                 var panel = CSM.detailPanel.element();
                 var retry = panel && panel.querySelector('[data-incident-retry]');
@@ -499,9 +523,10 @@
         footer += statusButton(inc, 'resolved', 'circle-check');
         footer += statusButton(inc, 'dismissed', 'circle-x');
         CSM.detailPanel.open({
-            title: labelize(inc.kind),
+            title: kindLabel(inc.kind),
             bodyHTML: html,
-            footerHTML: footer
+            footerHTML: footer,
+            onClose: onIncidentPanelClose
         });
         CSM.initTimeAgo();
         if (incSourceIP) {
@@ -632,6 +657,13 @@
     }
 
     function eventHTML(e) {
+        // The correlator marks elided events with one synthetic entry.
+        if (e.kind === 'truncated') {
+            return '<div class="d-flex mb-2 align-items-start">' +
+                '<div class="text-nowrap me-3 text-muted small csm-mw-80" data-timestamp="' + CSM.attr(e.time) + '" data-time-ago="' + CSM.attr(e.time) + '">' + CSM.esc(CSM.timeAgo(e.time)) + '</div>' +
+                '<div class="me-2"><span class="badge bg-secondary-lt">Gap</span></div>' +
+                '<div class="csm-break-word text-muted">' + CSM.esc(e.message || '') + '</div></div>';
+        }
         var bits = [];
         if (e.pid) bits.push('pid=' + e.pid);
         if (e.uid) bits.push('uid=' + e.uid);
@@ -687,12 +719,13 @@
         var container = document.getElementById('incident-content');
         var events = data.items;
         if (events.length === 0) {
-            container.innerHTML = '<div class="card-body text-center text-muted py-4">No events found for this query.</div>';
+            container.innerHTML = '<div class="card-body">' + CSM.emptyStateBlock({ icon: 'search', title: 'No events', reason: 'No events found for this query.' }) + '</div>';
             return;
         }
 
         var html = '<div class="card-body">';
-        html += '<div class="text-muted small mb-3">' + events.length + ' events found</div>';
+        var found = data.total > events.length ? events.length + ' of ' + data.total : events.length;
+        html += '<div class="text-muted small mb-3">' + found + ' events found</div>';
         html += '<button class="btn btn-ghost-secondary btn-sm mb-3" id="incident-export"><i class="ti ti-download"></i>&nbsp;Export CSV</button>';
         html += '<div class="timeline-list">';
 
@@ -700,7 +733,7 @@
             var e = events[i];
             // Timeline entries without a severity are actions, shown as INFO.
             var evSev = CSM.severity(e.severity);
-            var sevClass = evSev.level < 0 ? 'info' : evSev.cls;
+            var sevClass = evSev.level < 0 ? 'secondary' : evSev.cls;
             var sevLabel = evSev.level < 0 ? 'INFO' : evSev.label;
             var typeLabel = e.type === 'finding' ? 'Finding' : e.type === 'action' ? 'Action' : 'Event';
             var ago = CSM.timeAgo(e.timestamp);
@@ -718,6 +751,7 @@
 
         html += '</div></div>';
         container.innerHTML = html;
+        CSM.truncationNote(container.querySelector('.card-body'), data.truncated, 'events');
         CSM.initTimeAgo();
 
         var exportBtn = document.getElementById('incident-export');
@@ -747,6 +781,22 @@
     document.getElementById('timeline-tab').addEventListener('click', function() { switchTab('timeline'); });
     var groupedTabBtn = document.getElementById('grouped-tab');
     if (groupedTabBtn) groupedTabBtn.addEventListener('click', function() { switchTab('grouped'); });
+    // Arrow keys, Home and End move between the tabs, as in any tab list.
+    var tabList = document.querySelector('[role="tablist"]');
+    if (tabList) tabList.addEventListener('keydown', function(e) {
+        var tabs = Array.prototype.slice.call(tabList.querySelectorAll('[role="tab"]'));
+        var at = tabs.indexOf(e.target);
+        if (at < 0) return;
+        var next = -1;
+        if (e.key === 'ArrowRight') next = (at + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (at - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next < 0) return;
+        e.preventDefault();
+        tabs[next].click();
+        tabs[next].focus();
+    });
     var groupedRefresh = document.getElementById('grouped-refresh-btn');
     if (groupedRefresh) groupedRefresh.addEventListener('click', loadGroups);
     var groupedStatus = document.getElementById('grouped-status-filter');
@@ -774,8 +824,11 @@
     });
     document.querySelectorAll('.incident-hours-btn').forEach(function(btn) {
         btn.addEventListener('click', function() {
-            document.querySelectorAll('.incident-hours-btn').forEach(function(b) { b.classList.remove('active'); });
-            this.classList.add('active');
+            var picked = this;
+            document.querySelectorAll('.incident-hours-btn').forEach(function(b) {
+                b.classList.toggle('active', b === picked);
+                b.setAttribute('aria-pressed', b === picked ? 'true' : 'false');
+            });
             if (document.getElementById('incident-query').value.trim()) loadTimeline();
         });
     });

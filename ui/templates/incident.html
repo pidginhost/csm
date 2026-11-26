@@ -9,17 +9,17 @@
 
     <ul class="nav nav-tabs mb-3" role="tablist">
         <li class="nav-item" role="presentation">
-            <button class="nav-link active" id="incidents-tab" type="button" role="tab" aria-controls="incidents-panel" aria-selected="true">
+            <button class="nav-link active" id="incidents-tab" type="button" role="tab" tabindex="0" aria-controls="incidents-panel" aria-selected="true">
                 <i class="ti ti-list-details"></i>&nbsp;Correlated
             </button>
         </li>
         <li class="nav-item" role="presentation">
-            <button class="nav-link" id="grouped-tab" type="button" role="tab" aria-controls="grouped-panel" aria-selected="false">
+            <button class="nav-link" id="grouped-tab" type="button" role="tab" tabindex="-1" aria-controls="grouped-panel" aria-selected="false">
                 <i class="ti ti-stack-2"></i>&nbsp;Grouped
             </button>
         </li>
         <li class="nav-item" role="presentation">
-            <button class="nav-link" id="timeline-tab" type="button" role="tab" aria-controls="timeline-panel" aria-selected="false">
+            <button class="nav-link" id="timeline-tab" type="button" role="tab" tabindex="-1" aria-controls="timeline-panel" aria-selected="false">
                 <i class="ti ti-search"></i>&nbsp;Timeline Search
             </button>
         </li>
@@ -99,7 +99,7 @@
             </div>
             <div class="csm-summary-list" id="grouped-content">
                 <div class="csm-empty">
-                    <div class="csm-empty__icon"><i class="ti ti-loader-2"></i></div>
+                    <div class="csm-empty__icon"><span class="spinner-border spinner-border-sm" role="status"></span></div>
                     <div class="csm-empty__reason">Loading groups...</div>
                 </div>
             </div>
@@ -115,10 +115,10 @@
             <div class="card-actions d-flex gap-2 align-items-center flex-wrap">
                 <input type="text" id="incident-query" class="form-control form-control-sm csm-input-lg" placeholder="e.g. 203.0.113.5 or jdoe" aria-label="IP address or account to search the timeline for">
                 <div class="btn-group btn-group-sm" role="group" aria-label="Time range">
-                    <button type="button" class="btn btn-outline-secondary incident-hours-btn" data-hours="24">24h</button>
-                    <button type="button" class="btn btn-outline-secondary incident-hours-btn active" data-hours="72">3d</button>
-                    <button type="button" class="btn btn-outline-secondary incident-hours-btn" data-hours="168">7d</button>
-                    <button type="button" class="btn btn-outline-secondary incident-hours-btn" data-hours="720">30d</button>
+                    <button type="button" class="btn btn-outline-secondary incident-hours-btn" data-hours="24" aria-pressed="false">24h</button>
+                    <button type="button" class="btn btn-outline-secondary incident-hours-btn active" data-hours="72" aria-pressed="true">3d</button>
+                    <button type="button" class="btn btn-outline-secondary incident-hours-btn" data-hours="168" aria-pressed="false">7d</button>
+                    <button type="button" class="btn btn-outline-secondary incident-hours-btn" data-hours="720" aria-pressed="false">30d</button>
                 </div>
                 <button class="btn btn-primary btn-sm" id="incident-search-btn"><i class="ti ti-search"></i>&nbsp;Search</button>
             </div>

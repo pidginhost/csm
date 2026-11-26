@@ -1103,7 +1103,7 @@ func TestSeverityBadgesUseCanonicalTokenClasses(t *testing.T) {
 	if strings.Contains(incidentText, "sevClasses[inc.severity]") {
 		t.Error("incident.js still renders the incident-list severity from its own sevClasses map")
 	}
-	if !strings.Contains(incidentText, `'<td data-sort="' + CSM.severity(inc.severity).rank + '"><span class="badge badge-' + CSM.severity(inc.severity).cls + '">'`) {
+	if !strings.Contains(incidentText, `'<td data-sort="' + CSM.severity(inc.severity).rank + '">' + CSM.severityBadge(inc.severity) + '</td>'`) {
 		t.Error("incident.js list severity cell must render the canonical token badge via CSM.severity")
 	}
 
