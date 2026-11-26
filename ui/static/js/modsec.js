@@ -264,7 +264,9 @@
         var escIPs = Object.create(null), wafIPs = Object.create(null);
         for (var i = 0; i < blocks.length; i++) {
             var b = blocks[i];
-            (b.escalated ? escIPs : wafIPs)[b.ip] = true;
+            var st = statusFor(b);
+            if (st === 'escalated') escIPs[b.ip] = true;
+            else if (st === 'waf') wafIPs[b.ip] = true;
             if (b.rule_id) {
                 ruleHits[b.rule_id] = (ruleHits[b.rule_id] || 0) + b.hits;
                 if (b.description && !ruleDesc[b.rule_id]) ruleDesc[b.rule_id] = b.description;
@@ -275,9 +277,11 @@
                 domainHits[d] = (domainHits[d] || 0) + b.hits;
             }
         }
+        var escCount = Object.keys(escIPs).length;
         var wafOnly = Object.keys(wafIPs).filter(function(ip) { return !escIPs[ip]; }).length;
-        if (escPill) escPill.textContent = Object.keys(escIPs).length + ' IPs escalated';
-        if (denyPill) denyPill.textContent = wafOnly + ' IPs WAF only';
+        var ips = function(n) { return n + (n === 1 ? ' IP ' : ' IPs '); };
+        if (escPill) escPill.textContent = ips(escCount) + 'escalated';
+        if (denyPill) denyPill.textContent = ips(wafOnly) + 'WAF only';
 
         ruleEl.replaceChildren();
         var ruleEntries = Object.keys(ruleHits).map(function(k) { return [k, ruleHits[k]]; });
