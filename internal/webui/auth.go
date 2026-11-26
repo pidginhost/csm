@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall/rollback"
 	"github.com/pidginhost/csm/internal/session"
 )
 
@@ -344,9 +345,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && s.refuseSpentBearer(w, r) {
 		return
 	}
-	// Redirect already-authenticated users to dashboard
 	if r.Method == http.MethodGet && s.isAuthenticated(r) {
-		http.Redirect(w, r, "/dashboard", http.StatusFound)
+		http.Redirect(w, r, loginLanding(), http.StatusFound)
 		return
 	}
 
@@ -432,7 +432,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Expires:  record.Expires,
 	})
 	s.auditLogAs(r, loginName, "browser", "login", loginName, "browser session started")
-	http.Redirect(w, r, "/dashboard", http.StatusFound)
+	http.Redirect(w, r, loginLanding(), http.StatusFound)
+}
+
+// loginLanding is the dashboard, or the firewall settings while a tentative
+// apply waits for Confirm: its restart signed every browser out, and only
+// that page shows the Confirm banner.
+func loginLanding() string {
+	if mgr := rollback.Global(); mgr != nil && mgr.Status().Pending {
+		return "/settings?section=firewall"
+	}
+	return "/dashboard"
 }
 
 // --- Logout ---

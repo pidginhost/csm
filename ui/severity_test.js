@@ -97,7 +97,7 @@ test('performance findings colour a severity from its label', async () => {
         }
         await settle();
     }
-    assert.match(page.document.getElementById('perf-findings').innerHTML, /danger/);
+    assert.match(page.document.getElementById('perf-findings').innerHTML, /badge-critical/);
 });
 
 test('account severity filters match API labels on both tabs', async () => {

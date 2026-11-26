@@ -16,7 +16,7 @@ CSM.shortcuts = (function() {
         h: '/findings?tab=history',
         t: '/threat',
         r: '/rules',
-        b: '/firewall'
+        b: '/firewall?view=blocks'
     };
 
     // The help overlay mirrors the operator workflow instead of listing
@@ -228,7 +228,7 @@ CSM.shortcuts = (function() {
         }
 
         // Overlays own their keyboard, including while Bootstrap animates.
-        if (document.querySelector('.modal.csm-dialog-active, .modal.show, .modal.showing, .modal.hiding, .offcanvas.show, .offcanvas.showing, .offcanvas.hiding')) return;
+        if (document.querySelector(CSM.OVERLAY_OPEN)) return;
 
         // Don't activate shortcuts when typing in form elements
         if (_isInputFocused()) {
@@ -259,8 +259,10 @@ CSM.shortcuts = (function() {
         }
 
         if (e.key === '/') {
-            // Focus search input
-            var searchInput = document.querySelector('input[id*="search"]');
+            // Pages keep search boxes in hidden tabs; pick the one on screen.
+            var searchInput = Array.prototype.find.call(document.querySelectorAll('input[id*="search"]'), function(el) {
+                return el.offsetParent !== null && !el.disabled;
+            });
             if (searchInput) {
                 e.preventDefault();
                 searchInput.focus();

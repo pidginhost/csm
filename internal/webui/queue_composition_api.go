@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -59,7 +60,9 @@ func (s *Server) apiEmailFlushBackscatter(w http.ResponseWriter, r *http.Request
 			message = fmt.Sprintf("Flush incomplete: %d of %d targeted message(s) confirmed no longer queued: %v",
 				res.Removed, targeted, err)
 		}
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]interface{}{"error": message, "removed": res.Removed})
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]interface{}{
+			"error": message, "removed": res.Removed, "unconfirmed": errors.Is(err, intel.ErrRemovalUnconfirmed),
+		})
 		return
 	}
 	writeOK(w, map[string]interface{}{"removed": res.Removed})

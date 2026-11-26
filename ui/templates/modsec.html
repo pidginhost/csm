@@ -39,7 +39,7 @@
             </div>
             <div class="csm-summary-list csm-summary-list--scroll" id="modsec-pressure">
                 <div class="csm-empty">
-                    <div class="csm-empty__icon"><i class="ti ti-loader-2"></i></div>
+                    <div class="csm-empty__icon"><span class="spinner-border spinner-border-sm" role="status"></span></div>
                     <div class="csm-empty__reason">Loading WAF pressure...</div>
                 </div>
             </div>
@@ -64,8 +64,8 @@
                 <div class="d-flex justify-content-between">
                     <span class="text-muted small">Status</span>
                     <span class="small">
-                        <span id="modsec-escalated-pill" class="badge bg-red-lt me-1">0 escalated</span>
-                        <span id="modsec-deny-pill" class="badge bg-yellow-lt">0 WAF only</span>
+                        <span id="modsec-escalated-pill" class="badge bg-red-lt me-1">0 IPs escalated</span>
+                        <span id="modsec-deny-pill" class="badge bg-yellow-lt">0 IPs WAF only</span>
                     </span>
                 </div>
             </div>
@@ -97,6 +97,7 @@
                     <option value="">All statuses</option>
                     <option value="escalated">Firewall blocked</option>
                     <option value="waf">WAF deny only</option>
+                    <option value="match">WAF match (not denied)</option>
                 </select>
                 <select id="modsec-country-filter" class="form-select form-select-sm csm-auto-width" aria-label="Country filter">
                     <option value="">All countries</option>

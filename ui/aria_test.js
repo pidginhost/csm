@@ -85,7 +85,10 @@ for (const spec of [
             SHARED.concat([spec.script]), { url: 'https://csm.example.test' + (spec.url || '/' + spec.page) });
         if (spec.tab) page.document.querySelector(spec.tab).dispatchEvent(new page.window.Event(spec.event, { bubbles: true }));
         await settle();
-        page.respond(spec.endpoint, 500, { error: 'Temporary failure' });
+        // Fail every copy: only the newest request may render its result.
+        const pending = page.pending(spec.endpoint).length;
+        assert.ok(pending > 0, 'the page never requested ' + spec.endpoint);
+        for (let i = 0; i < pending; i++) page.respond(spec.endpoint, 500, { error: 'Temporary failure' });
         await settle();
         const alert = page.document.querySelector('[role="alert"]');
         assert.ok(alert && /failed|could not|unable|failure/i.test(alert.textContent), 'load error is not announced');

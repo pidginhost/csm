@@ -5,6 +5,8 @@
 var _fwBlockedData = [];
 var _fwSetView = function() {};
 var _fwTables = {};
+var _fwAuditSeq = 0;
+var _fwAuditURL = '';
 
 function removeTableControls(id) {
     var el = document.getElementById(id);
@@ -31,6 +33,12 @@ function formatExpiresBadge(expiresAt) {
     }
     return '<span class="badge bg-azure-lt" data-time-ago="' + CSM.attr(expiresAt) + '" title="' + CSM.attr(CSM.fmtDate(expiresAt)) + '">' +
         CSM.esc(CSM.timeAgo(expiresAt)) + '</span>';
+}
+
+// expiresSort is an Expires cell's sort key: the expiry instant, with
+// permanent entries last.
+function expiresSort(expiresAt) {
+    return (expiresAt && CSM.parseTimestamp(expiresAt)) || 9e15;
 }
 
 function formatGeo(geo) {
@@ -295,7 +303,7 @@ function loadSubnets() {
                 h += '<td class="small text-muted text-nowrap geo-cell" data-ip="' + CSM.esc(baseIP) + '"></td>';
                 h += '<td class="small"><div>' + formatReason(subs[i].reason, 'Blocked via CSM') + '</div><div class="mt-1">' + sourceBadge(subs[i].source || 'unknown') + '</div></td>';
                 h += '<td class="small text-muted" data-timestamp="' + CSM.esc(subs[i].blocked_at || '') + '" data-time-ago="' + CSM.esc(subs[i].blocked_at || '') + '">' + CSM.esc(CSM.timeAgo(subs[i].blocked_at) || '-') + '</td>';
-                h += '<td>' + formatExpiresBadge(subs[i].expires_at) + '</td>';
+                h += '<td data-sort="' + expiresSort(subs[i].expires_at) + '">' + formatExpiresBadge(subs[i].expires_at) + '</td>';
                 h += '<td><button class="btn btn-sm btn-outline-secondary remove-subnet-btn" data-cidr="' + CSM.esc(subs[i].cidr) + '">Remove</button></td>';
                 h += '</tr>';
             }
@@ -390,13 +398,13 @@ function loadBlocked() {
                 var blockedAt = ips[i].blocked_at ? CSM.fmtDate(ips[i].blocked_at) : '-';
                 var source = ips[i].source || 'unknown';
                 var lifetime = classifyLifetime(ips[i]);
-                h += '<tr data-source="' + CSM.esc(source) + '" data-lifetime="' + lifetime + '">';
+                h += '<tr data-source="' + CSM.esc(source) + '" data-lifetime="' + lifetime + '" data-index="' + i + '">';
                 h += '<td><input type="checkbox" class="form-check-input fw-blocked-cb" data-ip="' + CSM.esc(ips[i].ip) + '" aria-label="Select ' + CSM.esc(ips[i].ip) + '"></td>';
                 h += '<td><code class="csm-copy" title="Click to copy">' + CSM.esc(ips[i].ip) + '</code></td>';
                 h += '<td class="small text-muted text-nowrap geo-cell" data-ip="' + CSM.esc(ips[i].ip) + '"></td>';
                 h += '<td class="small"><div>' + formatReason(ips[i].reason, 'Blocked via CSM') + '</div><div class="mt-1">' + sourceBadge(source) + '</div></td>';
                 h += '<td class="small text-muted" data-timestamp="' + CSM.esc(ips[i].blocked_at || '') + '">' + blockedAt + '</td>';
-                h += '<td>' + formatExpiresBadge(ips[i].expires_at) + '</td>';
+                h += '<td data-sort="' + expiresSort(ips[i].expires_at) + '">' + formatExpiresBadge(ips[i].expires_at) + '</td>';
                 h += '<td class="text-nowrap">';
                 h += '<div class="dropdown d-inline-block me-1">';
                 h += '<button class="btn btn-sm btn-outline-primary dropdown-toggle" data-bs-toggle="dropdown">Respond</button>';
@@ -506,7 +514,7 @@ function loadAllowed() {
                     h += '<td><code class="csm-copy" title="Click to copy">' + CSM.esc(allowed[i].ip) + '</code></td>';
                     h += '<td class="small text-muted text-nowrap geo-cell" data-ip="' + CSM.esc(allowed[i].ip) + '"></td>';
                     h += '<td class="small"><div>' + formatReason(allowed[i].reason, 'Allowed via CSM') + '</div><div class="mt-1">' + sourceBadge(allowed[i].source || 'unknown') + '</div></td>';
-                    h += '<td data-timestamp="' + CSM.esc(allowed[i].expires_at || '') + '">' + (allowed[i].expires_at ? '<div>' + expiresText + '</div><div class="text-muted small" data-time-ago="' + CSM.attr(allowed[i].expires_at) + '">' + CSM.esc(CSM.timeAgo(allowed[i].expires_at)) + '</div>' : formatExpiresBadge('')) + '</td>';
+                    h += '<td data-sort="' + expiresSort(allowed[i].expires_at) + '">' + (allowed[i].expires_at ? '<div>' + expiresText + '</div><div class="text-muted small" data-time-ago="' + CSM.attr(allowed[i].expires_at) + '">' + CSM.esc(CSM.timeAgo(allowed[i].expires_at)) + '</div>' : formatExpiresBadge('')) + '</td>';
                     h += '<td><button class="btn btn-sm btn-outline-secondary remove-allow-btn" data-ip="' + CSM.esc(allowed[i].ip) + '">Remove</button></td>';
                     h += '</tr>';
                 }
@@ -590,8 +598,11 @@ function loadWhitelist() {
 }
 
 function loadAudit() {
+    var seq = ++_fwAuditSeq;
+    _fwAuditURL = currentAuditURL();
     CSM.get(currentAuditURL(), {silent: true})
         .then(function(data) {
+            if (seq !== _fwAuditSeq) return;
             var entries = data.items;
             var el = document.getElementById('fw-audit-content');
             resetFirewallTable('audit', 'firewall-audit-table-controls');
@@ -620,7 +631,9 @@ function loadAudit() {
             _fwTables.audit = new CSM.Table({
                 tableId: 'firewall-audit-table',
                 perPage: 12,
-                searchId: 'fw-audit-search',
+                // The server already applied the typed search to raw values
+                // the rows show reworded, so a second pass here would hide them.
+                search: false,
                 sortable: true,
                 controlsId: 'firewall-audit-table-controls',
                 filters: [
@@ -628,9 +641,6 @@ function loadAudit() {
                     { id: 'audit-source-filter', attr: 'data-source' }
                 ]
             });
-            if (document.getElementById('fw-audit-search').value) {
-                document.getElementById('fw-audit-search').dispatchEvent(new Event('input', { bubbles: true }));
-            }
             if (document.getElementById('fw-audit-action-filter').value !== 'all') {
                 document.getElementById('fw-audit-action-filter').dispatchEvent(new Event('change', { bubbles: true }));
             }
@@ -644,6 +654,7 @@ function loadAudit() {
             });
         })
         .catch(function(err) {
+            if (seq !== _fwAuditSeq) return;
             CSM.loadError(document.getElementById('fw-audit-content'), loadAudit, { title: 'Failed to load firewall activity', error: err });
         });
 }
@@ -669,7 +680,7 @@ function renderIPDetails(ip, targetEl) {
     targetEl.innerHTML = '<div class="text-muted"><span class="spinner-border spinner-border-sm me-2"></span>Checking firewall and GeoIP status</div>';
 
     Promise.all([
-        CSM.get('/api/v1/firewall/check?ip=' + encodeURIComponent(ip)),
+        CSM.get('/api/v1/firewall/check?ip=' + encodeURIComponent(ip), {silent: true}),
         CSM.get('/api/v1/geoip?ip=' + encodeURIComponent(ip), { allowNonOK: true, silent: true }).catch(function() { return {}; })
     ]).then(function(results) {
         // A failed check rejects and lands in the catch below.
@@ -712,6 +723,7 @@ function renderIPDetails(ip, targetEl) {
 
         // Scope all action-button bindings to targetEl so inline expansion
         // rows and the top-of-page Lookup panel don't stomp on each other.
+        function rerender() { renderIPDetails(ip, targetEl); }
         var unbanBtn = targetEl.querySelector('.lookup-unban-btn');
         if (unbanBtn) {
             unbanBtn.addEventListener('click', function() { unbanEverywhere(this.getAttribute('data-ip')); });
@@ -722,7 +734,7 @@ function renderIPDetails(ip, targetEl) {
         }
         var allowBtn = targetEl.querySelector('.lookup-allow-btn');
         if (allowBtn) {
-            allowBtn.addEventListener('click', function() { whitelistIP(this.getAttribute('data-ip'), '24'); });
+            allowBtn.addEventListener('click', function() { whitelistIP(ip, '24', rerender); });
         }
         var cphulkBtn = targetEl.querySelector('.lookup-cphulk-btn');
         if (cphulkBtn) {
@@ -730,16 +742,17 @@ function renderIPDetails(ip, targetEl) {
         }
         var whitelistBtn = targetEl.querySelector('.lookup-whitelist-btn');
         if (whitelistBtn) {
-            whitelistBtn.addEventListener('click', function() { whitelistIP(this.getAttribute('data-ip'), 'permanent'); });
+            whitelistBtn.addEventListener('click', function() { whitelistIP(ip, 'permanent', rerender); });
         }
-    }).catch(function() {
-        targetEl.innerHTML = '<div class="text-danger">Lookup failed. Try again.</div>';
+    }).catch(function(err) {
+        CSM.loadError(targetEl, function() { renderIPDetails(ip, targetEl); }, { title: 'Failed to inspect ' + ip, error: err });
     });
 }
 
 function removeSubnet(cidr) {
     CSM.confirm('Remove subnet block ' + cidr + '?').then(function() {
         CSM.post('/api/v1/firewall/remove-subnet', { cidr: cidr }).then(function() {
+            CSM.toast('Subnet block removed', 'success');
             loadSubnets();
             loadStatus();
             loadAudit();
@@ -752,6 +765,7 @@ function removeSubnet(cidr) {
 function unblockIP(ip) {
     CSM.confirm('Unblock ' + ip + '?').then(function() {
         CSM.post('/api/v1/unblock-ip', { ip: ip }).then(function() {
+            CSM.toast('Unblocked ' + ip, 'success');
             refreshFirewallData();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
@@ -822,8 +836,10 @@ function whitelistIP(ip, durationHours, onSuccess) {
     CSM.confirm(confirmMsg, { danger: permanent, okLabel: permanent ? 'Whitelist' : 'OK' }).then(function() {
         var endpoint = permanent ? '/api/v1/threat/whitelist-ip' : '/api/v1/threat/temp-whitelist-ip';
         var payload = permanent ? { ip: ip } : { ip: ip, hours: parseInt(durationHours, 10) };
-        CSM.post(endpoint, payload).then(function() {
-            CSM.toast(permanent ? 'IP whitelisted' : 'Temporary whitelist added', 'success');
+        CSM.post(endpoint, payload).then(function(data) {
+            var msg = permanent ? 'IP whitelisted' : 'Temporary whitelist added';
+            if (data && data.warning) CSM.toast(msg + '; ' + data.warning, 'warning');
+            else CSM.toast(msg, 'success');
             refreshFirewallData();
             if (onSuccess) onSuccess();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
@@ -861,7 +877,7 @@ function flushBlocked() {
 }
 
 function confirmDangerAction(message, token) {
-    return CSM.prompt(message + '\n\nType ' + token + ' to continue.', '').then(function(value) {
+    return CSM.prompt(message + '\n\nType ' + token + ' to continue.', '', { danger: true, okLabel: 'Flush' }).then(function(value) {
         if ((value || '').trim() !== token) {
             throw new Error('Confirmation token did not match');
         }
@@ -996,7 +1012,9 @@ document.getElementById('block-form').addEventListener('submit', function(e) {
         : { ip: target, reason: reason, duration: duration };
 
     CSM.confirm('Block ' + confirmLabel + '?', { danger: true, okLabel: 'Block' }).then(function() {
-        CSM.post(endpoint, payload).then(function() {
+        CSM.post(endpoint, payload).then(function(data) {
+            if (data && data.warning) CSM.toast('Blocked ' + target + '; ' + data.warning, 'warning');
+            else CSM.toast('Blocked ' + target, 'success');
             document.getElementById('block-target').value = '';
             document.getElementById('block-reason').value = '';
             if (isSubnet) {
@@ -1034,6 +1052,7 @@ document.getElementById('trust-form').addEventListener('submit', function(e) {
 
     CSM.confirm('Add firewall allow rule for ' + ip + '?').then(function() {
         CSM.post('/api/v1/firewall/allow-ip', { ip: ip, reason: reason, duration: duration }).then(function() {
+            CSM.toast('Allow rule added', 'success');
             document.getElementById('trust-ip').value = '';
             document.getElementById('trust-reason').value = '';
             loadAllowed();
@@ -1113,20 +1132,39 @@ if (auditResetBtn) {
 // The CSM.Table module hides rows by setting style.display on parent rows,
 // which would leave the expansion row orphaned and visually inconsistent.
 // Listening on capture phase so we beat the Table module's own handler.
+// The server filters the whole log before its limit, so a changed filter
+// also refetches. loadAudit re-fires these events after each render; the
+// URL check keeps that from looping.
 (function() {
+    function reloadAuditIfChanged() {
+        if (currentAuditURL() !== _fwAuditURL) loadAudit();
+    }
     var searchEl = document.getElementById('fw-audit-search');
     if (searchEl) {
         searchEl.addEventListener('input', closeAuditExpansion);
+        searchEl.addEventListener('input', CSM.debounce(reloadAuditIfChanged, 300));
     }
     var actionFilterEl = document.getElementById('fw-audit-action-filter');
     if (actionFilterEl) {
         actionFilterEl.addEventListener('change', closeAuditExpansion);
+        actionFilterEl.addEventListener('change', reloadAuditIfChanged);
     }
     var sourceFilterEl = document.getElementById('audit-source-filter');
     if (sourceFilterEl) {
         sourceFilterEl.addEventListener('change', closeAuditExpansion);
+        sourceFilterEl.addEventListener('change', reloadAuditIfChanged);
     }
 })();
+
+// blockedExportRows is what the Blocked IPs table shows: its search and
+// filters on every page, in its sort order.
+function blockedExportRows() {
+    var table = _fwTables.blocked;
+    if (!table) return _fwBlockedData;
+    return table.filteredRows.map(function(item) {
+        return _fwBlockedData[item.row.getAttribute('data-index')];
+    });
+}
 
 (function() {
     var cols = [
@@ -1139,7 +1177,7 @@ if (auditResetBtn) {
     document.querySelectorAll('[data-export]').forEach(function(el) {
         el.addEventListener('click', function(e) {
             e.preventDefault();
-            CSM.exportTable(_fwBlockedData, cols, this.getAttribute('data-export'), 'csm-firewall-blocked');
+            CSM.exportTable(blockedExportRows(), cols, this.getAttribute('data-export'), 'csm-firewall-blocked');
         });
     });
 })();

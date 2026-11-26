@@ -487,6 +487,24 @@ function groupTitles(page) {
 const REJECT_FILTER_VALUES = ['content', 'all', 'other', 'spam', 'malware', 'unknown_recipient', 'sender_verify', 'bad_helo',
     'relay_denied', 'auth_required', 'suspended', 'mailbox_full', 'blocklisted', 'rate_limited', 'unclassified'];
 
+// Each list shows its own load error with Retry; a toast would repeat it on
+// every poll.
+test('a list that fails to load shows its error row and no toast', async () => {
+    const lists = { '/api/v1/email/overview': 'overview', '/api/v1/email/rspamd': 'overview', '/api/v1/email/groups': 'overview',
+        '/api/v1/email/queue-composition': 'queue', '/api/v1/email/rejects': 'rejects', '/api/v1/email/stats': 'sending',
+        '/api/v1/email/relay-abuse': 'sending', '/api/v1/email/forwarders': 'forwarders', '/api/v1/history': 'findings' };
+    for (const [list, tab] of Object.entries(lists)) {
+        const page = emailPage({ url: 'https://csm.example.test/email?tab=' + tab });
+        const toasts = [];
+        page.window.CSM.toast = (message, type) => toasts.push([message, type]);
+        await settle();
+        page.respond(list, 500, { error: 'boom' });
+        await settle();
+        assert.deepEqual(toasts, [], list + ': a toast repeats the error row');
+        if (tab === 'rejects') assert.ok(page.document.querySelector('#email-rejects-tbody .csm-load-error'));
+    }
+});
+
 test('rejects default to spam and malware', async () => {
     const page = emailPage();
     showEmailTab(page, 'rejects');
@@ -1282,6 +1300,25 @@ test('a truncated findings page says so once', async () => {
     page.respond('/api/v1/history?', 200, items([row], { total: 1, limit: 250, truncated: false }));
     await settle();
     assert.equal(pane.querySelectorAll('.csm-truncation-note').length, 0);
+});
+
+test('the findings export holds the rows the search shows, severity as a label', async () => {
+    const page = emailPage();
+    await settle();
+    page.respond('/api/v1/history?', 200, items([
+        { severity: 2, check: 'mail_bruteforce', message: 'm1', account: 'alice', ip: '192.0.2.7', timestamp: AT },
+        { check: 'mail_bruteforce', message: 'm2', account: 'bob', timestamp: AT }
+    ]));
+    await settle();
+    const exports = [];
+    page.window.CSM.exportTable = (rows, cols) => exports.push({ rows, cols });
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(Array.from(exports[0].rows, r => r.severity), ['CRITICAL', 'UNKNOWN']);
+    typeSearch(page, 'email-search', 'alice');
+    await sleep(350);
+    page.document.querySelector('[data-export="csv"]').click();
+    assert.deepEqual(Array.from(exports[1].rows, r => [r.account, r.ip]), [['alice', '192.0.2.7']]);
+    assert.ok(exports[1].cols.some(c => c.key === 'ip'), 'no IP column');
 });
 
 test('the severity filter keeps old dates out of the address', async () => {
@@ -3231,6 +3268,67 @@ test('the abuse events keep their script breakdown and Block 24h', async () => {
     assert.deepEqual([post.method, post.body.ip, post.body.duration], ['POST', '203.0.113.30', '24h']);
 });
 
+test('the abuse breakdown toggle says whether it is open, across a refresh', async () => {
+    const event = abuseEvent({ trigger_count: 12000, sites: [{ site: 'shop.example.com', script: '/mail.php', hits: 12000, last_seen: AT }] });
+    const page = await sendingPage({ '/api/v1/email/relay-abuse': items([event]) });
+    const body = page.document.getElementById('email-abuse-events');
+    const heads = Array.from(body.querySelectorAll('thead')[0].querySelectorAll('th')).map(flat);
+    assert.equal(heads.at(-1), 'Actions');
+    let toggle = body.querySelector('.oab-toggle');
+    assert.equal(toggle.getAttribute('aria-controls'), toggle.getAttribute('data-target'));
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    page.window.CSM.refresh.manual();
+    page.respond('/api/v1/email/relay-abuse', 200, items([abuseEvent({ detected_at: '2026-10-21T12:00:00Z' }), event]));
+    await settle();
+    toggle = body.querySelector('.oab-toggle');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'a refresh lost the open state');
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    // Counts read like the rest of the page.
+    const row = toggle.closest('tr');
+    assert.equal(flat(row.querySelector('[data-label="Count"]')), '12,000 messages');
+    const sites = page.document.getElementById(toggle.getAttribute('data-target'));
+    assert.equal(flat(sites.querySelector('[data-label="Hits"]')), '12,000');
+});
+
+test('abuse times tick and show the operator-zone date on hover', async () => {
+    const event = abuseEvent({ sites: [{ site: 'shop.example.com', script: '/mail.php', hits: 1, last_seen: AT }] });
+    const page = await sendingPage({ '/api/v1/email/relay-abuse': items([event]) });
+    const body = page.document.getElementById('email-abuse-events');
+    for (const label of ['Detected', 'Last seen']) {
+        const span = body.querySelector('[data-label="' + label + '"] [data-time-ago]');
+        assert.ok(span, label + ' does not tick');
+        assert.equal(span.getAttribute('data-time-ago'), AT);
+        assert.equal(span.title, page.window.CSM.fmtDate(AT));
+    }
+});
+
+async function abuseBlock(status, reply) {
+    const page = await sendingPage({ '/api/v1/email/relay-abuse': items([abuseEvent()]) });
+    stubConfirm(page);
+    const toasts = [];
+    page.window.CSM.toast = (message, type) => toasts.push([message, type]);
+    const btn = page.document.querySelector('#email-abuse-events .oab-block');
+    btn.click();
+    await settle();
+    page.respond('/api/v1/block-ip', status, reply);
+    await settle();
+    return { toasts, btn };
+}
+
+test('Block 24h shows why a block failed and the warning a block came with', async () => {
+    let r = await abuseBlock(503, { error: 'Firewall engine not available' });
+    assert.equal(r.btn.textContent, 'Block failed');
+    assert.deepEqual(r.toasts, [['Block failed: Firewall engine not available', 'error']]);
+    r = await abuseBlock(500, { error: 'Block failed: nft said no' });
+    assert.deepEqual(r.toasts, [['Block failed: nft said no', 'error']]);
+    r = await abuseBlock(200, { status: 'blocked', warning: 'Cloudflare still passes web traffic' });
+    assert.equal(r.btn.textContent, 'Blocked');
+    assert.deepEqual(r.toasts, [['Cloudflare still passes web traffic', 'warning']]);
+});
+
 // forwardersPage opens the Forwarders tab and answers what it asks for.
 async function forwardersPage(bodies) {
     const page = emailPage({ url: 'https://csm.example.test/email?tab=forwarders' });
@@ -3268,6 +3366,35 @@ test('the Forwarders tab lists them, counting the outside ones on the tab', asyn
     await settle();
     assert.equal(failed.document.querySelector('#email-tab-forwarders [data-tab-count]').textContent, '?');
     assert.match(flat(failed.document.getElementById('email-fwd-tbody')), /Failed to load forwarders/);
+});
+
+test('the forwarders search and filter live in the address', async () => {
+    const list = () => items([forwarder('a@example.com', ['x@example.net']),
+        forwarder('b@example.com', [{ address: 'x@example.com', domain: 'example.com', provider: 'local' }], { has_external: false, keep_local: true, forward_only: false }),
+        forwarder('c@example.com', ['y@example.net'])]);
+    const page = emailPage({ url: 'https://csm.example.test/email?tab=forwarders&email_fwd_q=c%40' });
+    await settle();
+    await answerAll(page, { '/api/v1/email/forwarders': list() });
+    assert.equal(page.document.getElementById('email-fwd-search').value, 'c@');
+    assert.equal(flat(page.document.getElementById('email-fwd-count')), '1 of 3');
+    changeValue(page, page.document.getElementById('email-fwd-filter'), 'all');
+    await sleep(250);
+    assert.equal(new URL(page.window.location.href).searchParams.get('email_fwd_kind'), 'all');
+
+    const all = emailPage({ url: 'https://csm.example.test/email?tab=forwarders&email_fwd_kind=all' });
+    await settle();
+    await answerAll(all, { '/api/v1/email/forwarders': list() });
+    assert.equal(flat(all.document.getElementById('email-fwd-count')), '3 of 3');
+});
+
+test('forwarder destinations name their provider like Provider delays', async () => {
+    const gmail = { address: 'x@gmail.com', domain: 'gmail.com', provider: 'gmail' };
+    const page = await forwardersPage({ '/api/v1/email/forwarders': items([forwarder('a@example.com', [gmail, 'y@example.net'])]) });
+    const badges = Array.from(page.document.querySelectorAll('#email-fwd-tbody .badge'));
+    const google = badges.find(b => flat(b) === 'Google');
+    assert.ok(google, 'no Google badge: ' + badges.map(flat).join(', '));
+    assert.ok(google.classList.contains('bg-red-lt'), google.className);
+    assert.ok(badges.some(b => flat(b) === 'Other domains' && b.classList.contains('bg-yellow-lt')));
 });
 
 test('Sending accounts no longer reads the forwarders', async () => {
@@ -4331,10 +4458,33 @@ test('a backscatter flush stays busy across queue summary changes and reports un
     btn.click();
     await settle();
     assert.equal(requestCount(page, '/api/v1/email/queue/flush-backscatter'), 1);
-    page.respond('/api/v1/email/queue/flush-backscatter', 500, { error: 'the outcome could not be read back' });
+    page.respond('/api/v1/email/queue/flush-backscatter', 500, { error: 'Flush incomplete: 0 of 1 targeted message(s) confirmed no longer queued: exit status 1', removed: 0, unconfirmed: true });
     await settle();
     assert.match(page.toasts.at(-1)[0], /^Outcome unknown:/);
     assert.equal(btn.disabled, false);
+});
+
+async function failedFlush(body) {
+    const page = await queuePage([queueMsg(QID[0], { bounce: true, frozen: true })]);
+    page.respond('/api/v1/email/queue-composition', 200, { total: 5, flushable_backscatter: 5 });
+    await settle();
+    stubConfirm(page);
+    page.document.getElementById('flush-backscatter-btn').click();
+    await settle();
+    page.respond('/api/v1/email/queue/flush-backscatter', 500, body);
+    await settle();
+    return page.toasts.at(-1)[0];
+}
+
+test('a partial backscatter flush says what left the queue, not that nothing changed', async () => {
+    const toast = await failedFlush({ error: 'Flush incomplete: 3 of 5 targeted message(s) confirmed no longer queued: exit status 1', removed: 3 });
+    assert.doesNotMatch(toast, /^Nothing changed/);
+    assert.match(toast, /3 of 5/);
+});
+
+test('a backscatter flush that removed nothing says nothing changed', async () => {
+    const toast = await failedFlush({ error: 'Flush incomplete: 0 of 5 targeted message(s) confirmed no longer queued: exit status 1', removed: 0 });
+    assert.match(toast, /^Nothing changed:/);
 });
 
 test('a successful queue reply without an outcome cannot claim nothing changed', async () => {
@@ -4467,6 +4617,35 @@ test('a Stalwart suspension says sign-ins were stopped and names no cPanel accou
     const applied = row.querySelector('[data-label="Applied"]');
     assert.equal(applied.textContent, 'sign-ins');
     assert.ok(!row.textContent.includes('cPanel account'), 'a Stalwart row named a cPanel account');
+});
+
+test('an open Suspended tab reads its list each minute and keeps unchanged rows', async () => {
+    const intervals = [];
+    const page = emailPage({ url: 'https://csm.example.test/email?tab=suspended', intervals });
+    await settle();
+    const rows = [suspension(SID[0])];
+    page.respond('/api/v1/email/suspensions', 200, items(rows));
+    await settle();
+    const row = suspendedRow(page, SID[0]);
+    const before = page.pending('/api/v1/email/suspensions').length;
+    intervals.filter(t => t.ms === 60000).forEach(t => t.fn());
+    assert.equal(page.pending('/api/v1/email/suspensions').length, before + 1, 'the open tab did not poll');
+    page.respond('/api/v1/email/suspensions', 200, items(rows));
+    await settle();
+    assert.equal(suspendedRow(page, SID[0]), row, 'an unchanged poll rebuilt the rows');
+});
+
+test('Suspended and Released times tick and show the operator-zone date on hover', async () => {
+    const at = hoursAgo(2);
+    const page = await suspendedPage([suspension(SID[0], { suspended_at: at, released_at: at, released_by: 'admin' })]);
+    const row = suspendedRow(page, SID[0]);
+    const when = row.querySelector('[data-label="Suspended"] [data-time-ago]');
+    assert.ok(when, 'the Suspended time does not tick');
+    assert.equal(when.title, page.window.CSM.fmtDate(at));
+    const released = row.querySelector('[data-label="Status"] [data-time-ago]');
+    assert.ok(released, 'the Released time does not tick');
+    assert.equal(released.title, page.window.CSM.fmtDate(at));
+    assert.match(row.querySelector('[data-label="Status"]').textContent, /^Released 2h ago by admin$/);
 });
 
 test('Suspended has a search in a toolbar that survives a reload', async () => {

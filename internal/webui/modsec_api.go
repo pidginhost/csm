@@ -39,6 +39,8 @@ type modsecBlockView struct {
 	TopURIs      []string            `json:"top_uris"`
 	SampleEvents []modsecSampleEvent `json:"sample_events"`
 	Escalated    bool                `json:"escalated"`
+	// Denied records a request denial independently of any firewall escalation.
+	Denied bool `json:"denied"`
 }
 
 // modsecSampleEvent is a compact per-IP event included in the grouped
@@ -66,23 +68,28 @@ type modsecEventView struct {
 
 // apiModSecStats returns 24h summary stats for ModSecurity blocks.
 func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
-	findings := deduplicateModSecFindings(s.modsecFindings(r))
+	findings, truncated := s.modsecFindingsWithTruncation(r)
+	findings = deduplicateModSecFindings(findings)
 
 	uniqueIPs := make(map[string]bool)
 	ruleCounts := make(map[string]int)
 	escalated := 0
 
+	total := 0
 	for _, f := range findings {
-		ip := extractModSecIP(f)
-		if ip != "" {
+		// The blocks table lists escalated IPs, so they count as IPs, but
+		// not as events or rule hits.
+		if ip := extractModSecIP(f); ip != "" {
 			uniqueIPs[ip] = true
-		}
-		rule := extractModSecRule(f)
-		if rule != "" {
-			ruleCounts[rule]++
 		}
 		if isModSecEscalation(f.Check) {
 			escalated++
+			continue
+		}
+		total++
+		rule := extractModSecRule(f)
+		if rule != "" {
+			ruleCounts[rule]++
 		}
 	}
 
@@ -95,8 +102,12 @@ func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if truncated {
+		w.Header().Set("X-CSM-Truncated", "1")
+	}
 	writeJSON(w, map[string]interface{}{
-		"total":      len(findings),
+		"truncated":  truncated,
+		"total":      total,
 		"unique_ips": len(uniqueIPs),
 		"escalated":  escalated,
 		"top_rule":   topRule,
@@ -135,6 +146,7 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 		firstSeen   time.Time
 		lastSeen    time.Time
 		escalated   bool
+		denied      bool
 		samples     []modsecSampleEvent // newest-first, capped at 3
 	}
 
@@ -186,6 +198,9 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 			byIP[ip] = append(byIP[ip], agg)
 		}
 		agg.hits++
+		if f.Check != "modsec_warning_realtime" {
+			agg.denied = true
+		}
 		if agg.firstSeen.IsZero() || f.Timestamp.Before(agg.firstSeen) {
 			agg.firstSeen = f.Timestamp
 		}
@@ -272,6 +287,7 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 			TopURIs:      topURIs,
 			SampleEvents: agg.samples,
 			Escalated:    agg.escalated,
+			Denied:       agg.denied,
 		})
 	}
 
@@ -358,17 +374,33 @@ func deduplicateModSecFindings(findings []alert.Finding) []alert.Finding {
 		key := dedupKey{second: ts, ip: ip, rule: rule, escalation: isModSecEscalation(f.Check)}
 
 		if idx, ok := seen[key]; ok {
-			// Merge richer details into existing entry
-			existing := &result[idx]
-			if extractModSecHostname(f) != "" && extractModSecHostname(*existing) == "" {
-				existing.Details = f.Details
+			// Either log can supply the deny, regardless of arrival order:
+			// keep the denying finding and take the richer details.
+			kept, other := result[idx], f
+			if kept.Check == "modsec_warning_realtime" && other.Check != kept.Check {
+				kept, other = other, kept
 			}
+			if extractModSecHostname(other) != "" && extractModSecHostname(kept) == "" {
+				kept.Details = other.Details
+			}
+			result[idx] = kept
 		} else {
 			seen[key] = len(result)
 			result = append(result, f)
 		}
 	}
 	return result
+}
+
+// isModSecRequestCheck admits one finding per logged request plus the
+// escalations. Burst and classifier-gap findings repeat a request already
+// counted, and posture findings carry no request.
+func isModSecRequestCheck(check string) bool {
+	switch check {
+	case "modsec_block", "modsec_block_realtime", "modsec_warning_realtime":
+		return true
+	}
+	return isModSecEscalation(check)
 }
 
 func isModSecEscalation(check string) bool {
@@ -411,13 +443,6 @@ func (s *Server) modsecCountryOf(ip string) (string, string) {
 	return info.Country, info.CountryName
 }
 
-// modsecFindings returns modsec findings for the request window and severity
-// filter.
-func (s *Server) modsecFindings(r *http.Request) []alert.Finding {
-	findings, _ := s.modsecFindingsWithTruncation(r)
-	return findings
-}
-
 func (s *Server) modsecFindingsWithTruncation(r *http.Request) ([]alert.Finding, bool) {
 	db := store.Global()
 	if db == nil {
@@ -427,7 +452,7 @@ func (s *Server) modsecFindingsWithTruncation(r *http.Request) ([]alert.Finding,
 	cutoff := time.Now().Add(-modsecWindow(r))
 	minSev, hasSev := modsecSeverityFilter(r)
 	findings := db.SearchHistorySince(cutoff, modsecFindingsScanCap+1, func(f alert.Finding) bool {
-		if !strings.HasPrefix(f.Check, "modsec_") {
+		if !isModSecRequestCheck(f.Check) {
 			return false
 		}
 		if hasSev && f.Severity < minSev {

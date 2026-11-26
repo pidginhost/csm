@@ -20,7 +20,7 @@ import (
 // the handler's auditLog call doesn't panic.
 func newRestoreServer(t *testing.T) *Server {
 	t.Helper()
-	return &Server{cfg: &config.Config{StatePath: t.TempDir()}}
+	return &Server{cfg: &config.Config{StatePath: t.TempDir()}, accountRoots: checks.AccountHomeRoots}
 }
 
 // withQuarantineRestoreRoots scopes the package allow-list of restore

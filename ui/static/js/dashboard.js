@@ -12,6 +12,15 @@
 
     window.addEventListener('beforeunload', _stopIntervals);
 
+    // Site storage throws when the browser blocks it; the dashboard still
+    // loads, with the defaults.
+    function readPref(key) {
+        try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
+    function savePref(key, value) {
+        try { localStorage.setItem(key, value); } catch (e) { /* not remembered */ }
+    }
+
     // --- Chart.js global defaults for dark/light theme ---
     var isDark = document.documentElement.classList.contains('theme-dark');
     var gridColor = isDark ? 'rgba(45,58,78,0.6)' : 'rgba(230,232,235,0.8)';
@@ -28,7 +37,7 @@
     var notifBtn = document.getElementById('notif-toggle');
     if (notifBtn && 'Notification' in window) {
         notifBtn.classList.remove('d-none');
-        var notifPref = localStorage.getItem('csm-notif'); // 'on', 'off', or null
+        var notifPref = readPref('csm-notif'); // 'on', 'off', or null
         function updateNotifIcon() {
             var icon = notifBtn.querySelector('i');
             var isActive = Notification.permission === 'granted' && notifPref === 'on';
@@ -48,13 +57,13 @@
         notifBtn.addEventListener('click', function() {
             if (Notification.permission === 'granted') {
                 notifPref = (notifPref === 'on') ? 'off' : 'on';
-                localStorage.setItem('csm-notif', notifPref);
+                savePref('csm-notif', notifPref);
                 updateNotifIcon();
             } else if (Notification.permission === 'default') {
                 Notification.requestPermission().then(function(result) {
                     if (result === 'granted') {
                         notifPref = 'on';
-                        localStorage.setItem('csm-notif', 'on');
+                        savePref('csm-notif', 'on');
                     }
                     updateNotifIcon();
                 });
@@ -74,7 +83,7 @@
         if (CSM.severity(f.severity).level !== 2) return;
         if (!('Notification' in window)) return;
         if (Notification.permission !== 'granted') return;
-        if (localStorage.getItem('csm-notif') !== 'on') return;
+        if (readPref('csm-notif') !== 'on') return;
         new Notification('CSM Critical Alert', {
             body: (f.check || 'finding') + ': ' + (f.message || ''),
             tag: (f.check || '') + ':' + (f.message || '')
@@ -228,16 +237,17 @@
         list.className = 'list-group list-group-flush';
         for (var i = 0; i < accounts.length; i++) {
             var a = accounts[i];
-            var cls = CSM.severity(a.severity).cls;
             var item = document.createElement('div');
             item.className = 'list-group-item';
             var flex = document.createElement('div');
             flex.className = 'd-flex align-items-center';
             var badge = document.createElement('span');
-            badge.className = 'badge badge-' + cls + ' me-2';
-            badge.textContent = CSM.severity(a.severity).label;
-            var link = document.createElement('a');
-            link.href = '/account?name=' + encodeURIComponent(a.account);
+            badge.className = 'me-2';
+            badge.innerHTML = CSM.severityBadge(a.severity);
+            // A login finding can name a mailbox, which has no Account page.
+            var url = CSM.accountURL(a.account);
+            var link = document.createElement(url ? 'a' : 'span');
+            if (url) link.href = url;
             link.className = 'font-monospace';
             link.textContent = a.account;
             var count = document.createElement('span');
@@ -413,7 +423,7 @@
         function loadChallengeSummary() {
             var el = document.getElementById('dash-challenge-summary');
             if (!el) return;
-            CSM.get('/api/v1/challenge/stats').then(function(d) {
+            CSM.get('/api/v1/challenge/stats', { silent: true }).then(function(d) {
                 var byCheck = d.routed_by_check || {};
                 var scanner = byCheck['http_scanner_profile'] || 0;
                 var total = Object.keys(byCheck).reduce(function(s, k) { return s + (byCheck[k] || 0); }, 0);
@@ -428,7 +438,9 @@
                     stat('Scanner routed', scanner, '') +
                     stat('Total routed', total, 'text-secondary') +
                     '</div>';
-            }).catch(function() { el.innerHTML = '<div class="text-muted small">Unavailable.</div>'; });
+            }).catch(function(err) {
+                CSM.loadError(el, loadChallengeSummary, { title: 'Failed to load challenge activity', error: err });
+            });
         }
 
         refreshStats();
@@ -495,6 +507,15 @@
     var gridColor = buildGridColor();
     var COLORS = buildColors();
     var tooltipStyle = buildTooltipStyle();
+
+    // Site storage throws when the browser blocks it; the dashboard still
+    // loads, with the defaults.
+    function readPref(key) {
+        try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
+    function savePref(key, value) {
+        try { localStorage.setItem(key, value); } catch (e) { /* not remembered */ }
+    }
 
     // --- 24-Hour Timeline ---
     var timelineChart = null;
@@ -751,37 +772,30 @@
     // --- Trend (period-selectable line chart with filled area) ---
     var trendChart = null;
     var VALID_TREND_DAYS = { 7: 1, 30: 1, 90: 1 };
-    function currentTrendDays() {
-        var stored = parseInt(localStorage.getItem('csm-trend-days') || '30', 10);
+    var trendDays = (function() {
+        var stored = parseInt(readPref('csm-trend-days') || '30', 10);
         return VALID_TREND_DAYS[stored] ? stored : 30;
-    }
+    })();
 
-    // Compute yesterday-vs-today delta from the last two daily buckets and
-    // render it alongside the 24h stat cards.
+    // Compare the last two daily buckets, today and yesterday, beside the
+    // 24h stat cards.
     function renderStatDeltas(days) {
         if (!days || days.length < 2) return;
         var today = days[days.length - 1];
         var yesterday = days[days.length - 2];
         var pairs = [
-            ['stat-critical-delta', today.critical - yesterday.critical],
-            ['stat-high-delta',     today.high     - yesterday.high],
-            ['stat-warning-delta',  today.warning  - yesterday.warning]
+            ['stat-critical-delta', 'critical'],
+            ['stat-high-delta',     'high'],
+            ['stat-warning-delta',  'warning']
         ];
         for (var i = 0; i < pairs.length; i++) {
             var el = document.getElementById(pairs[i][0]);
             if (!el) continue;
-            var d = pairs[i][1];
+            var now = today[pairs[i][1]], before = yesterday[pairs[i][1]];
             el.classList.remove('up', 'down', 'flat');
-            if (d > 0) {
-                el.classList.add('up');
-                el.textContent = '+' + d + ' vs yesterday';
-            } else if (d < 0) {
-                el.classList.add('down');
-                el.textContent = d + ' vs yesterday';
-            } else {
-                el.classList.add('flat');
-                el.textContent = 'flat vs yesterday';
-            }
+            el.classList.add(now > before ? 'up' : now < before ? 'down' : 'flat');
+            // Calendar days, not the rolling 24h of the number beside it.
+            el.textContent = 'today ' + now + ' vs ' + before + ' yesterday';
         }
     }
 
@@ -789,7 +803,7 @@
         var canvas = document.getElementById('trend-chart');
         if (!canvas) return;
 
-        var days = currentTrendDays();
+        var days = trendDays;
         var title = document.getElementById('trend-title');
         if (title) title.textContent = days + '-Day Trend';
 
@@ -925,17 +939,21 @@
 
     // Restore saved trend period and wire the 7/30/90 selector.
     (function wireTrendPeriod() {
-        var current = currentTrendDays();
+        var current = trendDays;
         var btns = document.querySelectorAll('.trend-period-btn');
         btns.forEach(function(b) {
             var d = parseInt(b.getAttribute('data-days'), 10);
             b.classList.toggle('active', d === current);
+            b.setAttribute('aria-pressed', d === current ? 'true' : 'false');
             b.addEventListener('click', function() {
                 var picked = parseInt(this.getAttribute('data-days'), 10);
                 if (!VALID_TREND_DAYS[picked]) return;
-                localStorage.setItem('csm-trend-days', String(picked));
+                trendDays = picked;
+                savePref('csm-trend-days', String(picked));
                 btns.forEach(function(x) {
-                    x.classList.toggle('active', parseInt(x.getAttribute('data-days'), 10) === picked);
+                    var on = parseInt(x.getAttribute('data-days'), 10) === picked;
+                    x.classList.toggle('active', on);
+                    x.setAttribute('aria-pressed', on ? 'true' : 'false');
                 });
                 // Tick-skip is baked into the chart's x-axis callback closure,
                 // so recreate the chart to pick up the new density.
@@ -1006,9 +1024,7 @@
     var _statusClasses = { open: 'danger', contained: 'warning', resolved: 'success', dismissed: 'secondary' };
 
     function _queueItemHTML(item) {
-        // item: { sevClass, sevLabel, title, summary, ageISO, action, href, kind }
-        var sev = item.sevClass || 'warning';
-        var sevLabel = item.sevLabel || 'WARN';
+        // item: { severity, title, summary, ageISO, action, href, kind }
         var ageISO = item.ageISO || '';
         var ageText = ageISO ? CSM.timeAgo(ageISO) : '';
         var actionHTML = '';
@@ -1017,7 +1033,7 @@
         }
         var kindBadge = item.kind ? '<span class="badge bg-secondary-lt me-1">' + CSM.esc(item.kind) + '</span>' : '';
         var html = '<a class="csm-queue-item" href="' + CSM.attr(item.href || '#') + '">';
-        html += '<span class="csm-queue-item__sev"><span class="badge badge-' + CSM.attr(sev) + '">' + CSM.esc(sevLabel) + '</span></span>';
+        html += '<span class="csm-queue-item__sev">' + CSM.severityBadge(item.severity) + '</span>';
         html += '<span class="csm-queue-item__main">';
         html += '<div class="csm-queue-item__title">' + kindBadge + CSM.esc(item.title || '') + '</div>';
         if (item.summary) html += '<div class="csm-queue-item__summary">' + CSM.esc(item.summary) + '</div>';
@@ -1045,11 +1061,6 @@
         CSM.initTimeAgo();
     }
 
-    function _kindLabel(kind) {
-        if (!kind) return 'incident';
-        return String(kind).replace(/_/g, ' ');
-    }
-
     function _incidentOwner(inc) {
         var key = inc.correlation_key || {};
         if (inc.mailbox || inc.domain || inc.account) return inc.mailbox || inc.domain || inc.account;
@@ -1058,11 +1069,6 @@
         if (key.pid) return 'pid=' + key.pid;
         if (key.uid) return 'uid=' + key.uid;
         return 'unknown';
-    }
-
-    function _sev(severity) {
-        var s = CSM.severity(severity);
-        return { sevClass: s.cls, sevLabel: s.label };
     }
 
     function _updateSubtitle(activeIncidents, critFindings, highFindings) {
@@ -1075,24 +1081,44 @@
         sub.textContent = parts.join(' · ') + ' (24h)';
     }
 
+    // settled resolves to {data} or {error}, so one failed request does not
+    // hide what the others returned.
+    function settled(url) {
+        return CSM.get(url, { silent: true }).then(
+            function(data) { return { data: data }; },
+            function(err) { return { error: err }; });
+    }
+
+    var queueSeq = 0;
     function loadPriorityQueue() {
-        var incidentReq = CSM.get('/api/v1/incidents?status=active&limit=5').catch(function() { return null; });
-        var findingsReq = CSM.get('/api/v1/findings/enriched?limit=20').catch(function() { return null; });
-        var statsReq = CSM.get('/api/v1/stats').catch(function() { return null; });
-        Promise.all([incidentReq, findingsReq, statsReq]).then(function(results) {
-            var incData = results[0];
-            var findData = results[1];
-            var statsData = results[2];
-            var incidents = [];
-            if (incData) incidents = incData.items;
+        var seq = ++queueSeq;
+        Promise.all([
+            settled('/api/v1/incidents?status=active&limit=5'),
+            settled('/api/v1/findings/enriched?limit=20'),
+            settled('/api/v1/stats')
+        ]).then(function(results) {
+            if (seq !== queueSeq) return;
+            // Without incidents or findings the queue cannot say nothing
+            // needs action.
+            var failed = results[0].error || results[1].error;
+            if (failed) {
+                console.error('loadPriorityQueue:', failed);
+                CSM.loadError(document.getElementById('priority-queue'), loadPriorityQueue,
+                    { title: 'Failed to load the priority queue', error: failed });
+                return;
+            }
+            var incData = results[0].data;
+            var findData = results[1].data;
+            var statsData = results[2].data;
+            var incidents = incData.items || [];
 
             // incidents is only the first page (limit=5) used to render the
             // queue. The subtitle count must be the true active-incident total
             // from the envelope, not the capped slice length, or the header
             // reads "5 active incidents" while hundreds are open or contained.
-            var activeTotal = (incData && typeof incData.total === 'number') ? incData.total : incidents.length;
+            var activeTotal = typeof incData.total === 'number' ? incData.total : incidents.length;
 
-            var findings = findData ? findData.items : [];
+            var findings = findData.items || [];
 
             // The subtitle is labelled "(24h)", so its critical/high counts must
             // come from /stats (genuinely 24h-windowed). The findings/enriched
@@ -1107,12 +1133,10 @@
             var items = [];
             for (var i = 0; i < Math.min(incidents.length, 5); i++) {
                 var inc = incidents[i];
-                var sevInfo = _sev(inc.severity);
                 var owner = _incidentOwner(inc);
                 items.push({
-                    sevClass: sevInfo.sevClass,
-                    sevLabel: sevInfo.sevLabel,
-                    kind: _kindLabel(inc.kind),
+                    severity: inc.severity,
+                    kind: CSM.incidentKindLabel(inc.kind),
                     title: owner,
                     summary: (inc.findings || []).length + ' correlated finding' + (((inc.findings || []).length === 1) ? '' : 's'),
                     ageISO: inc.updated_at || inc.created_at || '',
@@ -1131,10 +1155,8 @@
             }
             for (var k = 0; k < critHighFindings.length; k++) {
                 var fi = critHighFindings[k];
-                var fSev = _sev(fi.severity);
                 items.push({
-                    sevClass: fSev.sevClass,
-                    sevLabel: fSev.sevLabel,
+                    severity: fi.severity,
                     kind: fi.check || 'finding',
                     title: fi.account || fi.check || 'finding',
                     summary: fi.message || '',
@@ -1145,7 +1167,9 @@
             }
 
             _renderPriorityQueue(items);
-            _updateSubtitle(activeTotal, crit24h, high24h);
+            // The 24h counts come from /stats; without them the subtitle
+            // keeps what it said.
+            if (statsData) _updateSubtitle(activeTotal, crit24h, high24h);
         });
     }
 
@@ -1279,7 +1303,7 @@
             })
             .catch(function(err) {
                 console.error('loadComponents:', err);
-                el.innerHTML = '<div class="text-muted text-center py-3 small">Components unavailable: ' + CSM.esc(err.message || 'error') + '</div>';
+                CSM.loadError(el, loadComponents, { title: 'Failed to load components', error: err });
             });
     }
 

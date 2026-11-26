@@ -74,7 +74,7 @@
     }
 
     function viewDBBackup(key) {
-        getJSON('/api/v1/db-object-backup-preview?key=' + encodeURIComponent(key)).then(function(data) {
+        CSM.get('/api/v1/db-object-backup-preview?key=' + encodeURIComponent(key), { silent: true }).then(function(data) {
             var title = data.kind + ' ' + data.schema + '.' + data.name;
             var info = data.truncated ? 'first 8KB of ' + formatSize(data.total_size) : formatSize(data.total_size);
             CSM.filePreview(title, info, data.preview || '');

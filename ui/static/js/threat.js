@@ -266,15 +266,20 @@ function loadThreatStats() {
 }).catch(function(err){ if (seq !== _threatStatsLoadSeq) return; console.error('threat stats:', err); CSM.loadError(document.getElementById('chart-types'), loadThreatStats, { title: 'Failed to load attack statistics', error: err }); });
 }
 
-// Load top attackers
+function clearAttackersTable() {
+    if (_attackersTable) { _attackersTable.destroy(); _attackersTable = null; }
+    _threatAttackerData = [];
+    document.getElementById('attackers-tbody').replaceChildren();
+}
+
 function loadTopAttackers() {
     var seq = ++_attackersLoadSeq;
     var spamOnly = attackerSpamSelect.value === 'spam';
-    if (_attackersTable) { _attackersTable.destroy(); _attackersTable = null; }
     resetAttackerSelection();
     CSM.get('/api/v1/threat/top-attackers?limit=50' + (spamOnly ? '&spam_only=1' : '')).then(function(resp){
     var data = (resp.items || []).filter(function(r) { return r && typeof r.ip === 'string' && r.ip.length > 0; });
     if (seq !== _attackersLoadSeq) return;
+    clearAttackersTable();
     var tbody=document.getElementById('attackers-tbody');
     var fromEl = document.getElementById('attackers-from');
     var toEl = document.getElementById('attackers-to');
@@ -299,11 +304,11 @@ function loadTopAttackers() {
                         '<span class="text-muted">\u2014</span>';
         // A /64 holds spam evidence only: no lookup, block or whitelist applies to it.
         var isNetwork=r.ip.indexOf('/')!==-1;
-        html+='<tr class="'+(isNetwork?'':'ip-row ')+'feed-item" data-ip="'+CSM.esc(r.ip)+'" data-country="'+CSM.attr((r.country||'').toUpperCase())+'" data-verdict="'+CSM.attr((r.verdict||'').toLowerCase())+'" data-last-seen="'+CSM.attr(r.last_seen||'')+'">';
+        html+='<tr class="'+(isNetwork?'':'ip-row ')+'feed-item" data-ip="'+CSM.esc(r.ip)+'" data-country="'+CSM.attr((r.country||'').toUpperCase())+'" data-verdict="'+CSM.attr((r.verdict||'').toLowerCase())+'" data-last-seen="'+CSM.attr(r.last_seen||'')+'" data-index="'+i+'">';
         html+='<td>'+(isNetwork?'':'<input type="checkbox" class="form-check-input bulk-ip-cb" data-ip="'+CSM.esc(r.ip)+'" aria-label="Select '+CSM.attr(r.ip)+'">')+'</td>';
         html+='<td><code class="font-monospace csm-copy" title="Click to copy">'+CSM.esc(r.ip)+'</code>'+(isNetwork?' <span class="badge bg-secondary-lt" title="Spam evidence for an IPv6 /64 network">Network</span>':'')+'</td>';
         html+='<td class="text-nowrap">'+(r.country?countryFlag(r.country)+' '+CSM.esc(r.country):'')+(r.as_org?' <span class="text-muted small">'+CSM.esc(r.as_org)+'</span>':'')+'</td>';
-        html+='<td>'+verdictBadge(r.verdict,r.unified_score)+'</td>';
+        html+='<td data-sort="'+(Number(r.unified_score)||0)+'">'+verdictBadge(r.verdict,r.unified_score)+'</td>';
         html+='<td>'+r.event_count+'</td>';
         html+='<td>'+typeBadges(r.attack_counts)+'</td>';
         html+='<td>'+(r.accounts?Object.keys(r.accounts).length:0)+'</td>';
@@ -383,7 +388,12 @@ function loadTopAttackers() {
         cb.addEventListener('click', function(e) { e.stopPropagation(); });
     });
     resetAttackerSelection();
-}).catch(function(err){ if (seq !== _attackersLoadSeq) return; console.error('top-attackers:', err); CSM.loadError(document.getElementById('attackers-tbody'), loadTopAttackers, { title: 'Failed to load top attackers', error: err }); });
+}).catch(function(err) {
+    if (seq !== _attackersLoadSeq) return;
+    clearAttackersTable();
+    console.error('top-attackers:', err);
+    CSM.loadError(document.getElementById('attackers-tbody'), loadTopAttackers, { title: 'Failed to load top attackers', error: err });
+});
 }
 
 // Bind the server filter before loading and keep that binding across renders.
@@ -392,7 +402,7 @@ var attackerSpamSelect = document.getElementById('attackers-spam');
 CSM.urlState.bind({ inputs: { spam: attackerSpamSelect } });
 attackerSpamSelect.addEventListener('change', function() {
     // Old rows must not be actionable or exported under a new server filter.
-    _threatAttackerData = [];
+    clearAttackersTable();
     document.getElementById('attackers-tbody').innerHTML = '<tr><td colspan="12" class="text-center text-muted">Loading...</td></tr>';
     loadTopAttackers();
 });
@@ -406,10 +416,17 @@ if (CSM.refresh) CSM.refresh.onRefresh(function() {
 });
 
 // IP Lookup
+var lookupIP = '';
+var lookupSeq = 0;
 document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
     e.preventDefault();
-    var ip=document.getElementById('tr-lookup-ip').value.trim();
-    if(!ip)return;
+    loadIPLookup(document.getElementById('tr-lookup-ip').value.trim());
+});
+
+function loadIPLookup(ip) {
+    if (!ip) return;
+    lookupIP = ip;
+    var seq = ++lookupSeq;
     var status=document.getElementById('lookup-status');
     var result=document.getElementById('tr-lookup-result');
     status.textContent='Looking up...';status.className='text-muted small';
@@ -419,8 +436,10 @@ document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
         getJSONAllowError('/api/v1/threat/ip?ip='+encodeURIComponent(ip)),
         getJSONAllowError('/api/v1/threat/events?ip='+encodeURIComponent(ip)+'&limit=20')
     ]).then(function(results){
+        if (seq !== lookupSeq) return;
         var intel=results[0], events=results[1].items;
         if(intel.error){status.textContent=intel.error;status.className='text-danger small';return;}
+        lookupIP = intel.ip || ip;
         status.textContent='';
         result.classList.remove('d-none');
 
@@ -463,7 +482,7 @@ document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
             html+='<button class="btn btn-outline-danger btn-sm block-ip-perm-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Block this IP in the firewall with no expiry and keep it in the threat database"><i class="ti ti-lock"></i>&nbsp;Block permanently</button>';
         }
         html+='<button class="btn btn-outline-primary btn-sm clear-ip-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Unblock IP and remove from all threat databases"><i class="ti ti-eraser"></i>&nbsp;Unblock &amp; Clear</button>';
-        html+='<button class="btn btn-outline-warning btn-sm temp-wl-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Temporarily allow this IP for a set number of hours"><i class="ti ti-clock"></i>&nbsp;Temp Whitelist (24h)</button>';
+        html+='<button class="btn btn-outline-warning btn-sm temp-wl-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Temporarily allow this IP for a set number of hours"><i class="ti ti-clock"></i>&nbsp;Temp Whitelist</button>';
         html+='<button class="btn btn-outline-warning btn-sm perm-wl-btn" data-ip="'+CSM.esc(intel.ip)+'" title="Permanently allow this IP - never block or flag it again"><i class="ti ti-shield-check"></i>&nbsp;Permanent Whitelist</button>';
         html+='<a class="btn btn-ghost-secondary btn-sm" href="/firewall?ip='+encodeURIComponent(intel.ip)+'" title="Firewall state and actions for this IP"><i class="ti ti-firewall-check"></i>&nbsp;Firewall</a>';
         html+='</div>';
@@ -498,8 +517,20 @@ document.getElementById('tr-lookup-form').addEventListener('submit',function(e){
         if(tempBtn) tempBtn.addEventListener('click',function(){tempWhitelistIP(this.getAttribute('data-ip'));});
         var permBtn=result.querySelector('.perm-wl-btn');
         if(permBtn) permBtn.addEventListener('click',function(){whitelistIP(this.getAttribute('data-ip'));});
-    }).catch(function(e){status.textContent=CSM.errorText(e);status.className='text-danger small'});
-});
+    }).catch(function(e) {
+        if (seq !== lookupSeq) return;
+        status.textContent = CSM.errorText(e);
+        status.className = 'text-danger small';
+    });
+}
+
+// afterIPAction reloads what an action on ip changed: the stats, the
+// attackers table, and the lookup card when it shows ip.
+function afterIPAction(ip) {
+    loadThreatStats();
+    loadTopAttackers();
+    if (lookupIP === ip) loadIPLookup(ip);
+}
 
 // blockIP blocks for 24 hours by default. A permanent block is a separate,
 // explicitly confirmed operator action: it never expires in the firewall and
@@ -514,7 +545,7 @@ function blockIP(ip, permanent) {
         return CSM.post(url,{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
             CSM.toast(done+'\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
@@ -524,7 +555,7 @@ function clearIP(ip) {
         CSM.post('/api/v1/threat/clear-ip',{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
             CSM.toast('IP '+ip+' cleared.\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
@@ -536,7 +567,7 @@ function tempWhitelistIP(ip) {
         CSM.post('/api/v1/threat/temp-whitelist-ip',{ip:ip,hours:hours}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
             CSM.toast('IP '+ip+' temp-whitelisted for '+CSM.formatDuration(data.duration_seconds)+'.\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
@@ -545,8 +576,10 @@ function whitelistIP(ip) {
     CSM.confirm('Permanently whitelist '+ip+'?\n\nUse this only for static IPs (offices, dedicated servers).\nFor dynamic IPs, use "Temp Whitelist" instead.\n\nThis will:\n- Unblock from firewall\n- Add to permanent allow list\n- Remove from all threat databases\n- Never flag this IP again', { danger: true, okLabel: 'Whitelist' }).then(function() {
         CSM.post('/api/v1/threat/whitelist-ip',{ip:ip}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
-            CSM.toast('IP '+ip+' permanently whitelisted.\n\nActions: '+(data.actions||[]).join(', '),'success');
-            document.getElementById('tr-lookup-form').dispatchEvent(new Event('submit'));
+            var msg='IP '+ip+' permanently whitelisted.\n\nActions: '+(data.actions||[]).join(', ');
+            if(data.warning)CSM.toast(msg+'\n\n'+data.warning,'warning');
+            else CSM.toast(msg,'success');
+            afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
     }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
 }
@@ -641,6 +674,15 @@ document.getElementById('bulk-whitelist-btn').addEventListener('click', function
 });
 
 // --- Export handlers ---
+// The export is what the table shows: its search and filters on every
+// page, in its sort order.
+function attackerExportRows() {
+    if (!_attackersTable) return _threatAttackerData;
+    return _attackersTable.filteredRows.map(function(item) {
+        return _threatAttackerData[item.row.getAttribute('data-index')];
+    });
+}
+
 (function() {
     var cols = [
         {key:'ip', label:'IP'},
@@ -655,7 +697,7 @@ document.getElementById('bulk-whitelist-btn').addEventListener('click', function
     document.querySelectorAll('[data-export]').forEach(function(el) {
         el.addEventListener('click', function(e) {
             e.preventDefault();
-            CSM.exportTable(_threatAttackerData, cols, this.getAttribute('data-export'), 'csm-threat-attackers');
+            CSM.exportTable(attackerExportRows(), cols, this.getAttribute('data-export'), 'csm-threat-attackers');
         });
     });
 })();
