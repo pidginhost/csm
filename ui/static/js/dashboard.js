@@ -1061,11 +1061,6 @@
         CSM.initTimeAgo();
     }
 
-    function _kindLabel(kind) {
-        if (!kind) return 'incident';
-        return String(kind).replace(/_/g, ' ');
-    }
-
     function _incidentOwner(inc) {
         var key = inc.correlation_key || {};
         if (inc.mailbox || inc.domain || inc.account) return inc.mailbox || inc.domain || inc.account;
@@ -1138,7 +1133,7 @@
                 var owner = _incidentOwner(inc);
                 items.push({
                     severity: inc.severity,
-                    kind: _kindLabel(inc.kind),
+                    kind: CSM.incidentKindLabel(inc.kind),
                     title: owner,
                     summary: (inc.findings || []).length + ' correlated finding' + (((inc.findings || []).length === 1) ? '' : 's'),
                     ageISO: inc.updated_at || inc.created_at || '',
