@@ -3,12 +3,17 @@ package webui
 import (
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 )
+
+// accountHomeVolumes names the sibling home volumes (/home2, ...) that
+// registered cPanel accounts live on, beside the account roots.
+var accountHomeVolumes = checks.AccountHomeVolumes
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
@@ -19,16 +24,19 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	s.renderTemplate(w, r, "account.html", map[string]string{
 		"Hostname":    s.cfg.Hostname,
 		"AccountName": name,
-		"HomeDir":     checks.AccountHomeDirIn(s.accountRoots(), name),
+		"HomeDir":     checks.AccountHomeDirIn(s.accountRootDirs(), name),
 	})
 }
 
-// accountRootDirs returns every account root, each followed by its resolved
-// form when it is a symlink.
+// accountRootDirs returns every account root and sibling home volume, each
+// followed by its resolved form when it is a symlink.
 func (s *Server) accountRootDirs() []string {
-	roots := s.accountRoots()
+	roots := slices.Concat(s.accountRoots(), accountHomeVolumes())
 	out := make([]string, 0, len(roots))
 	for _, root := range roots {
+		if slices.Contains(out, filepath.Clean(root)) {
+			continue
+		}
 		out = append(out, filepath.Clean(root))
 		// Findings and quarantine metadata can carry the resolved path even
 		// after the file has been moved away. Resolve the root, not the file.
@@ -39,10 +47,9 @@ func (s *Server) accountRootDirs() []string {
 	return out
 }
 
-// accountPathPrefixes returns "<root>/<name>/" for every account root, the
-// prefixes a path inside the account's home starts with.
-func (s *Server) accountPathPrefixes(name string) []string {
-	roots := s.accountRootDirs()
+// accountPathPrefixes returns "<root>/<name>/" for every root, the prefixes
+// a path inside the account's home starts with.
+func accountPathPrefixes(roots []string, name string) []string {
 	out := make([]string, 0, len(roots))
 	for _, root := range roots {
 		out = append(out, filepath.Join(root, name)+"/")
@@ -100,7 +107,7 @@ func (s *Server) apiAccountDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	roots := s.accountRootDirs()
-	homePrefixes := s.accountPathPrefixes(name)
+	homePrefixes := accountPathPrefixes(roots, name)
 
 	// Current findings for this account
 	type findingView struct {

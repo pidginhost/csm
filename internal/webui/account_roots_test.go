@@ -252,3 +252,50 @@ func TestAccountForPath(t *testing.T) {
 		}
 	}
 }
+
+// cPanel places accounts on sibling home volumes (/home2, /home3). The
+// account page lists their quarantined files and shows their real home.
+func TestAccountDetailCoversSiblingHomeVolumes(t *testing.T) {
+	s := newTestServerWithTemplates(t, "tok")
+	old := quarantineDir
+	quarantineDir = t.TempDir()
+	t.Cleanup(func() { quarantineDir = old })
+	base := t.TempDir()
+	home, home2 := filepath.Join(base, "home"), filepath.Join(base, "home2")
+	if err := os.MkdirAll(filepath.Join(home2, "carol", "public_html"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.accountRoots = func() []string { return []string{home} }
+	oldVolumes := accountHomeVolumes
+	accountHomeVolumes = func() []string { return []string{home2} }
+	t.Cleanup(func() { accountHomeVolumes = oldVolumes })
+	path := filepath.Join(home2, "carol", "public_html", "shell.php")
+	meta, err := json.Marshal(map[string]any{"original_path": path, "reason": "webshell", "quarantined_at": time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(quarantineDir, "20260923-000000_shell.php.meta"), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.apiAccountDetail(w, httptest.NewRequest(http.MethodGet, "/?name=carol", nil))
+	var data struct {
+		Quarantined []struct {
+			OriginalPath string `json:"original_path"`
+		} `json:"quarantined"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Quarantined) != 1 || data.Quarantined[0].OriginalPath != path {
+		t.Fatalf("quarantined = %+v, want carol's file on the sibling volume", data.Quarantined)
+	}
+
+	s.templates["account.html"] = template.Must(template.New("account.html").Parse("{{.HomeDir}}"))
+	w = httptest.NewRecorder()
+	s.handleAccount(w, httptest.NewRequest(http.MethodGet, "/account?name=carol", nil))
+	if got, want := strings.TrimSpace(w.Body.String()), filepath.Join(home2, "carol"); got != want {
+		t.Fatalf("HomeDir = %q, want %q", got, want)
+	}
+}
