@@ -7,9 +7,9 @@ var _quarURLUnbind = null;
 var _quarDateListenersBound = false;
 var _quarMutationBusy = false;
 
-// The server names the account from the platform's account roots; the
-// /home/<account>/ match covers a server that does not send it. Returns ''
-// for system paths so they fall under "All".
+// Prefer the entry's account field, which only the server can derive from
+// every account root; the /home/<account>/ match covers entries without it.
+// Returns '' for system paths so they fall under "All".
 function _quarAccount(f) {
     if (f.account) return f.account;
     var m = String(f.original_path || '').match(/^\/home\/([^\/]+)\//);
