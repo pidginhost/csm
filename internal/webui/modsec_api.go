@@ -39,7 +39,7 @@ type modsecBlockView struct {
 	TopURIs      []string            `json:"top_uris"`
 	SampleEvents []modsecSampleEvent `json:"sample_events"`
 	Escalated    bool                `json:"escalated"`
-	// Denied is false when every hit was a pass-action warning.
+	// Denied records a request denial independently of any firewall escalation.
 	Denied bool `json:"denied"`
 }
 
@@ -68,7 +68,8 @@ type modsecEventView struct {
 
 // apiModSecStats returns 24h summary stats for ModSecurity blocks.
 func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
-	findings := deduplicateModSecFindings(s.modsecFindings(r))
+	findings, truncated := s.modsecFindingsWithTruncation(r)
+	findings = deduplicateModSecFindings(findings)
 
 	uniqueIPs := make(map[string]bool)
 	ruleCounts := make(map[string]int)
@@ -101,7 +102,11 @@ func (s *Server) apiModSecStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if truncated {
+		w.Header().Set("X-CSM-Truncated", "1")
+	}
 	writeJSON(w, map[string]interface{}{
+		"truncated":  truncated,
 		"total":      total,
 		"unique_ips": len(uniqueIPs),
 		"escalated":  escalated,
@@ -243,7 +248,6 @@ func (s *Server) apiModSecBlocks(w http.ResponseWriter, r *http.Request) {
 			byBlock[blockKey(ip, "")] = &blockAgg{
 				ip:        ip,
 				escalated: true,
-				denied:    true,
 				domains:   make(map[string]bool),
 				uriCounts: make(map[string]int),
 			}
@@ -372,6 +376,10 @@ func deduplicateModSecFindings(findings []alert.Finding) []alert.Finding {
 		if idx, ok := seen[key]; ok {
 			// Merge richer details into existing entry
 			existing := &result[idx]
+			// Either log can supply the deny, regardless of arrival order.
+			if existing.Check == "modsec_warning_realtime" && f.Check != existing.Check {
+				existing.Check = f.Check
+			}
 			if extractModSecHostname(f) != "" && extractModSecHostname(*existing) == "" {
 				existing.Details = f.Details
 			}
@@ -432,13 +440,6 @@ func (s *Server) modsecCountryOf(ip string) (string, string) {
 	}
 	info := db.Lookup(ip)
 	return info.Country, info.CountryName
-}
-
-// modsecFindings returns modsec findings for the request window and severity
-// filter.
-func (s *Server) modsecFindings(r *http.Request) []alert.Finding {
-	findings, _ := s.modsecFindingsWithTruncation(r)
-	return findings
 }
 
 func (s *Server) modsecFindingsWithTruncation(r *http.Request) ([]alert.Finding, bool) {

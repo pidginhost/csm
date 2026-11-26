@@ -15,6 +15,12 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 #### Web UI
 
+- Findings views clear filters omitted from the link and keep the selected page size when grouping ends.
+- The dashboard queue, incident details and ModSecurity tables keep the latest results when earlier requests finish late.
+- ModSecurity preserves recorded denies and labels statistics based on partial history.
+- Threat Intel keeps exports filtered during refresh and updates the displayed lookup after an action.
+- Firewall activity searches find the duration shown in the table.
+- Firewall settings report an unverified restart and show warnings only for the pending change.
 - Applying a saved view now loads its filters on Findings, Firewall and Incidents; the ModSecurity pages no longer offer saved views they cannot restore.
 - A failed save of a view or of preferences shows one error with the reason instead of two.
 - Double-clicking a copyable value copies the value and no longer leaves "Copied!" in the cell.

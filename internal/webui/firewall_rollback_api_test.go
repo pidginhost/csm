@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall/rollback"
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/store"
@@ -405,5 +406,17 @@ func TestLoginLandsOnFirewallSettingsWhileRollbackPending(t *testing.T) {
 	}
 	if got := login(); got != "/settings?section=firewall" {
 		t.Fatalf("pending rollback: Location = %q, want /settings?section=firewall", got)
+	}
+	readToken := randomBrowserCredential()
+	s.cfg.WebUI.Tokens = append(s.cfg.WebUI.Tokens, config.WebUIToken{Name: "reader", Scope: "read", Token: readToken})
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		req := httptest.NewRequest(method, "/login", strings.NewReader(url.Values{"token": {readToken}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Authorization", "Bearer "+readToken)
+		w := httptest.NewRecorder()
+		s.handleLogin(w, req)
+		if w.Code != http.StatusOK || w.Header().Get("Location") != "" || len(w.Result().Cookies()) != 0 {
+			t.Errorf("%s with read scope must stay at login without issuing a session", method)
+		}
 	}
 }

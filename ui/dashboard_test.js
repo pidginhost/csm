@@ -162,3 +162,18 @@ test('the dashboard loads when the browser blocks site storage', async () => {
     page.document.querySelector('.trend-period-btn[data-days="7"]').click();
     assert.ok(page.pending('/api/v1/stats/trend?days=7').length > 0, 'the period switch failed');
 });
+
+test('a late priority queue failure leaves the newest queue visible', async () => {
+    const page = dashboard();
+    const older = page.requests.find(r => incidentsURL(r.url));
+    older.settled = true;
+    page.document.getElementById('priority-queue-refresh').click();
+    await drive(page, () => false, { '/api/v1/incidents?status=active': items([
+        { id: 'inc_new', account: 'alice', kind: 'web_attack', severity: 'HIGH', findings: [] }
+    ]) });
+    older.resolve(jsonResponse(503, { error: 'load failed' }));
+    await settle();
+    const queue = page.document.getElementById('priority-queue');
+    assert.ok(!queue.querySelector('.csm-load-error'));
+    assert.match(queue.textContent, /alice/);
+});

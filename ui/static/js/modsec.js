@@ -12,6 +12,9 @@
     var _blocksTruncated = false;
     var _eventsTruncated = false;
     var eventsLoaded = false;
+    var statsSeq = 0;
+    var blocksSeq = 0;
+    var eventsSeq = 0;
 
     window.addEventListener('beforeunload', function() {
         if (_modsecPoller) { _modsecPoller.stop(); _modsecPoller = null; }
@@ -80,6 +83,8 @@
         el.replaceChildren();
         if (_strip.stats) {
             var s = _strip.stats;
+            if (s.truncated) el.appendChild(chip({ icon: 'ti-info-circle', value: 'Partial history', label: '',
+                title: 'These statistics cover only the newest matching history entries.' }));
             el.appendChild(chip({ icon: 'ti-shield-x', value: String(s.total || 0), label: 'events ' + modsecWindowShortLabel(),
                 title: 'ModSecurity rule matches and denies for the current filters' }));
             el.appendChild(chip({ icon: 'ti-network', value: String(s.unique_ips || 0), label: 'unique IPs' }));
@@ -99,8 +104,11 @@
     // ---------- Stats ----------
 
     function loadStats() {
+        var seq = ++statsSeq;
+        startStatsPoll();
         CSM.get('/api/v1/modsec/stats' + modsecQuery(), { silent: true })
             .then(function(d) {
+                if (seq !== statsSeq) return;
                 _strip.stats = d;
                 refreshStatusStrip();
             })
@@ -111,6 +119,7 @@
         if (_modsecPoller) { _modsecPoller.stop(); _modsecPoller = null; }
         _modsecPoller = CSM.poll('/api/v1/modsec/stats' + modsecQuery(), 30000, function(err, d) {
             if (err) return;
+            statsSeq++;
             _strip.stats = d;
             refreshStatusStrip();
         });
@@ -377,8 +386,10 @@
     // ---------- Blocked IPs tab (full table) ----------
 
     function loadBlocked() {
-        CSM.get('/api/v1/modsec/blocks' + modsecQuery())
+        var seq = ++blocksSeq;
+        CSM.get('/api/v1/modsec/blocks' + modsecQuery(), { silent: true })
             .then(function(data) {
+                if (seq !== blocksSeq) return;
                 _modsecBlocks = data.items;
                 _blocksTruncated = !!data.truncated;
                 populateCountryFilter('modsec-country-filter', _modsecBlocks);
@@ -387,6 +398,7 @@
                 renderBlockedTable(_modsecBlocks);
             })
             .catch(function(err) {
+                if (seq !== blocksSeq) return;
                 CSM.loadError(document.getElementById('modsec-content'), loadBlocked, { title: 'Failed to load blocks', error: err });
                 resetModSecBulkButton();
                 CSM.loadError(document.getElementById('modsec-pressure'), loadBlocked, { title: 'Failed to load WAF pressure', error: err });
@@ -528,8 +540,10 @@
     function loadEvents() {
         if (eventsLoaded) return;
         eventsLoaded = true;
-        CSM.get('/api/v1/modsec/events' + modsecQuery() + '&limit=100')
+        var seq = ++eventsSeq;
+        CSM.get('/api/v1/modsec/events' + modsecQuery() + '&limit=100', { silent: true })
             .then(function(data) {
+                if (seq !== eventsSeq) return;
                 _modsecEvents = data.items;
                 _eventsTruncated = !!data.truncated;
                 populateCountryFilter('events-country-filter', _modsecEvents);
@@ -538,6 +552,7 @@
                 renderEvents(_modsecEvents);
             })
             .catch(function(err) {
+                if (seq !== eventsSeq) return;
                 eventsLoaded = false;
                 CSM.loadError(document.getElementById('modsec-events'), loadEvents, { title: 'Failed to load events', error: err });
             });
@@ -642,6 +657,7 @@
     }
 
     function resetEventsForServerFilters() {
+        eventsSeq++;
         eventsLoaded = false;
         _modsecEvents = [];
         _strip.latest = '';
@@ -650,11 +666,11 @@
 
     // window/severity are server-side: refetch every surface and re-arm the poll.
     function applyServerFilters() {
+        _strip.stats = null;
         loadStats();
         loadBlocked();
         resetEventsForServerFilters();
         if (modsecEventsPaneActive()) loadEvents();
-        startStatsPoll();
     }
     var windowFilter = document.getElementById('modsec-window-filter');
     if (windowFilter) windowFilter.addEventListener('change', applyServerFilters);
@@ -681,7 +697,6 @@
 
     loadStats();
     loadBlocked();
-    startStatsPoll();
 
     var subtitle = document.getElementById('modsec-subtitle');
     if (subtitle) subtitle.textContent = 'Active WAF pressure, top rules and domains, with raw events behind tabs.';

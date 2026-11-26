@@ -1,7 +1,7 @@
 // Run with: node --test ui/modsec_test.js
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, templateBody, items, SHARED, settle } = require('./pagekit.js');
+const { loadPage, templateBody, items, SHARED, settle, jsonResponse } = require('./pagekit.js');
 
 const AT = '2026-09-22T10:00:00Z';
 
@@ -137,4 +137,65 @@ test('a rule match that was not denied is not labelled a deny', async () => {
     filter.dispatchEvent(new page.window.Event('change'));
     assert.equal(page.document.querySelectorAll('tr[data-csm-modsec-ip]').length, 1);
     assert.ok(page.document.querySelector('tr[data-csm-modsec-ip="192.0.2.1"]'));
+});
+
+test('earlier filter responses cannot replace current blocks, events or counts', async () => {
+    const page = modsecPage();
+    page.document.getElementById('modsec-pane-events').classList.add('active');
+    page.document.getElementById('modsec-tab-events').dispatchEvent(new page.window.Event('shown.bs.tab'));
+    const filter = page.document.getElementById('modsec-window-filter');
+    filter.value = '1h';
+    filter.dispatchEvent(new page.window.Event('change'));
+    page.respond('/blocks?window=1h', 200, items([block('192.0.2.1', '900112')]));
+    page.respond('/events?window=1h', 200, items([{ time: AT, ip: '192.0.2.1', severity: 'HIGH' }]));
+    page.respond('/stats?window=1h', 200, { total: 2 });
+    await settle();
+    page.fail('/blocks?window=24h');
+    page.respond('/events?window=24h', 200, items([]));
+    page.respond('/stats?window=24h', 200, { total: 900 });
+    await settle();
+    assert.ok(!page.document.querySelector('#modsec-content .csm-load-error'));
+    assert.match(page.document.getElementById('modsec-events').textContent, /192\.0\.2\.1/);
+    assert.doesNotMatch(page.document.getElementById('modsec-status-strip').textContent, /900/);
+});
+
+test('a refreshed events table keeps its search', async () => {
+    const page = modsecPage();
+    const entries = ['192.0.2.1', '192.0.2.2'].map(ip => ({ time: AT, ip, severity: 'HIGH' }));
+    page.document.getElementById('modsec-pane-events').classList.add('active');
+    page.document.getElementById('modsec-tab-events').dispatchEvent(new page.window.Event('shown.bs.tab'));
+    page.respond('/modsec/events', 200, items(entries));
+    await settle();
+    const search = page.document.getElementById('events-search');
+    search.value = '192.0.2.2';
+    search.dispatchEvent(new page.window.Event('input'));
+    page.document.getElementById('modsec-refresh').click();
+    page.respond('/modsec/events', 200, items(entries));
+    await settle();
+    const visible = Array.from(page.document.querySelectorAll('#events-table tbody tr')).filter(row => row.style.display !== 'none');
+    assert.equal(visible.length, 1);
+    assert.match(visible[0].textContent, /192\.0\.2\.2/);
+});
+
+test('a capped history scan labels the summary as partial', async () => {
+    const page = modsecPage();
+    page.respond('/modsec/stats', 200, { total: 40, unique_ips: 2, truncated: true });
+    await settle();
+    assert.match(page.document.getElementById('modsec-status-strip').textContent, /partial history/i);
+});
+
+test('a late stats poll cannot undo the page refresh', async () => {
+    const page = modsecPage();
+    page.respond('/modsec/stats', 200, { total: 1 });
+    page.window.CSM.refresh.manual();
+    await new Promise(r => setTimeout(r, 15));
+    const older = page.pending('/modsec/stats')[0];
+    assert.ok(older);
+    older.settled = true;
+    page.document.getElementById('modsec-refresh').click();
+    page.respond('/modsec/stats', 200, { total: 2 });
+    await settle();
+    older.resolve(jsonResponse(200, { total: 901 }));
+    await settle();
+    assert.doesNotMatch(page.document.getElementById('modsec-status-strip').textContent, /901/);
 });

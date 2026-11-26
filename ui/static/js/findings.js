@@ -9,8 +9,6 @@ var _findingsLoadSeq = 0;
 // Set by the grouping section. Every table render re-appends the filtered
 // rows, so grouping is laid out again after each render, whatever caused it.
 var _layoutFindingGroups = null;
-// The operator's page size while grouping forces all rows; null when not grouped.
-var _groupedPerPage = null;
 
 
 // --- Fetch and render findings from enriched API ---
@@ -74,7 +72,9 @@ function renderFindings(data) {
 
     // Applying the URL filters below starts the table on page 1; a refresh
     // after an action goes back to the page the operator was on.
-    var previousPage = findingsTable ? findingsTable.currentPage : 0;
+    var currentSearch = findingsTable ? document.getElementById('findings-search').value : null;
+    var previousPage = findingsTable && currentSearch.toLowerCase() === findingsTable.searchText
+        ? findingsTable.currentPage : 1;
 
     // renderFindings runs on first load and again after every in-place action
     // refresh, so it must be idempotent: drop the previous table (and its
@@ -206,21 +206,13 @@ function renderFindings(data) {
         perPageSelectId: 'per-page',
         stateKey: 'csm-findings-table',
         onRender: function() {
-            if (_layoutFindingGroups) _layoutFindingGroups();
+            if (_layoutFindingGroups) _layoutFindingGroups(this);
             updateSelection();
         }
     });
-    var saveTableState = findingsTable._saveState;
-    findingsTable._saveState = function() {
-        var shown = this.perPage;
-        if (_groupedPerPage !== null) this.perPage = _groupedPerPage;
-        saveTableState.call(this);
-        this.perPage = shown;
-    };
-
     // Restore filter state from URL params (after table init)
-    restoreURLParams();
-    if (previousPage > 1) {
+    restoreURLParams(currentSearch);
+    if (currentSearch !== null && previousPage !== findingsTable.currentPage) {
         findingsTable.currentPage = previousPage;
         findingsTable.render();
         findingsTable._saveState();
@@ -261,25 +253,24 @@ function buildActionButtons(row) {
 }
 
 // --- URL param restore ---
-function restoreURLParams() {
+function restoreURLParams(currentSearch) {
     var params = new URLSearchParams(window.location.search);
     var checkParam = params.get('check');
-    var searchParam = params.get('search');
     var accountParam = params.get('account');
     var groupParam = params.get('group');
     var perPageParam = params.get('perPage');
-    if (checkParam) {
-        var filter = document.getElementById('check-filter');
-        if (filter) { filter.value = checkParam; filter.dispatchEvent(new Event('change')); }
-    }
-    if (accountParam) {
-        var filter2 = document.getElementById('account-filter');
-        if (filter2) { filter2.value = accountParam; filter2.dispatchEvent(new Event('input')); }
-    }
-    if (searchParam) {
-        var search = document.getElementById('findings-search');
-        if (search) { search.value = searchParam; search.dispatchEvent(new Event('input')); }
-    }
+    // Missing filters mean all findings, including when a saved view has
+    // an empty query. Apply search synchronously before restoring the page.
+    var check = document.getElementById('check-filter');
+    check.value = checkParam || 'all';
+    findingsTable.filterValues['check-filter'] = check.value;
+    var account = document.getElementById('account-filter');
+    account.value = accountParam || '';
+    findingsTable.filterValues['account-filter'] = account.value;
+    var search = document.getElementById('findings-search');
+    search.value = currentSearch === null ? (params.get('search') || '') : currentSearch;
+    findingsTable.searchText = search.value.toLowerCase();
+    findingsTable.applyFilters();
     if (groupParam) {
         var groupEl = document.getElementById('group-by');
         if (groupEl) { groupEl.value = groupParam; groupEl.dispatchEvent(new Event('change')); }
@@ -854,7 +845,7 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
     // sort or refresh keeps them collapsed.
     var _collapsedGroups = {};
 
-    function layoutGroups() {
+    function layoutGroups(table) {
         var mode = groupByEl.value;
         removeGroupHeaders();
         document.querySelectorAll('.finding-row').forEach(function(r) {
@@ -862,24 +853,11 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
             r.classList.remove('csm-group-hidden');
         });
 
-        if (mode === 'none') {
-            if (findingsTable && _groupedPerPage !== null) {
-                findingsTable.perPage = _groupedPerPage;
-                _groupedPerPage = null;
-                findingsTable.applyFilters();
-                findingsTable._saveState();
-            }
-            return;
-        }
-
-        // Groups show every matching row, so pagination is off while grouped.
-        // Changing perPage renders again, which lays the groups out. The
-        // forced 0 is not the operator's choice, so _saveState stores
-        // _groupedPerPage instead.
-        if (findingsTable && findingsTable.perPage !== 0) {
-            if (_groupedPerPage === null) _groupedPerPage = findingsTable.perPage;
-            findingsTable.perPage = 0;
-            findingsTable.applyFilters();
+        if (mode === 'none') return;
+        // Keep the selected size in the toolbar while this view shows all rows.
+        if (table && table.perPage !== 0) {
+            table.perPage = 0;
+            table.render();
             return;
         }
 
@@ -951,8 +929,12 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
     // render calls layoutGroups; a mode change just asks for a render.
     groupByEl.addEventListener('change', function() {
         syncGroupModeButtons();
-        if (findingsTable) findingsTable.applyFilters();
-        else layoutGroups();
+        if (findingsTable) {
+            findingsTable.perPage = Number(perPageEl.value);
+            findingsTable.currentPage = 1;
+            findingsTable.applyFilters();
+            findingsTable._saveState();
+        }
         syncFindingsURL();
     });
 })();

@@ -1096,7 +1096,7 @@
         const strong = document.createElement("strong");
         strong.textContent = "Restart not confirmed. ";
         banner.appendChild(strong);
-        banner.appendChild(document.createTextNode("The daemon stayed reachable with the old start marker. Check journalctl -u csm -n 200 on the server."));
+        banner.appendChild(document.createTextNode("The browser could not verify a new daemon start. Check journalctl -u csm -n 200 on the server."));
     }
 
     async function currentStartToken() {
@@ -1142,17 +1142,17 @@
     // warnings are kept for the Confirm banner shown after sign-in.
     const ROLLBACK_WARNINGS_KEY = "csm-settings-rollback-warnings";
 
-    function keepRollbackWarnings(warnings) {
+    function keepRollbackWarnings(warnings, status) {
         try {
-            if (warnings && warnings.length) sessionStorage.setItem(ROLLBACK_WARNINGS_KEY, JSON.stringify(warnings));
+            if (warnings && warnings.length) sessionStorage.setItem(ROLLBACK_WARNINGS_KEY, JSON.stringify({expires: status.expires_at, warnings: warnings}));
             else sessionStorage.removeItem(ROLLBACK_WARNINGS_KEY);
         } catch (e) { /* storage blocked: the toasts still showed them */ }
     }
 
-    function keptRollbackWarnings() {
+    function keptRollbackWarnings(status) {
         try {
-            const list = JSON.parse(sessionStorage.getItem(ROLLBACK_WARNINGS_KEY) || "[]");
-            return Array.isArray(list) ? list : [];
+            const saved = JSON.parse(sessionStorage.getItem(ROLLBACK_WARNINGS_KEY));
+            return saved && saved.expires === status.expires_at && Array.isArray(saved.warnings) ? saved.warnings : [];
         } catch (e) {
             return [];
         }
@@ -1226,12 +1226,15 @@
             dirtySections.delete(currentSection);
             refreshDirtyMarkers();
             showWarnings(data.warnings);
-            keepRollbackWarnings(data.warnings);
-            showRestarting();
+            keepRollbackWarnings(data.warnings, data.rollback);
+            const banner = showRestarting();
             // The old daemon answers until its deferred restart; a Confirm
             // sent to it is lost.
-            await pollRestart(previousStartToken, false);
-            renderRollbackBanner(data.rollback);
+            if (await pollRestart(previousStartToken, false)) {
+                window.location.reload();
+            } else {
+                showRestartNotConfirmed(banner);
+            }
         } finally {
             tentativeApplyRunning = false;
             setPanelBusy(false);
@@ -1260,7 +1263,7 @@
         const revertBtn = btnWithIcon("Revert now", "rotate", "btn btn-sm btn-outline-warning ms-2");
         revertBtn.addEventListener("click", revertRollback);
         banner.appendChild(revertBtn);
-        keptRollbackWarnings().forEach(function (w) {
+        keptRollbackWarnings(status).forEach(function (w) {
             const line = document.createElement("div");
             line.className = "small mt-1";
             line.textContent = warningText(w);

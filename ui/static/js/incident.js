@@ -10,7 +10,7 @@
     };
     var incidents = [];
     var selectedID = '';
-    var pendingIncidentID = '';
+    var detailSeq = 0;
     var pageOffset = 0;
     var pageTotal = 0;
     var groupedPageOffset = 0;
@@ -27,6 +27,7 @@
     // Each load bumps its counter; a response for an older request is dropped.
     var incidentsSeq = 0;
     var groupsSeq = 0;
+    var timelineSeq = 0;
 
     function switchTab(name) {
         activeTab = name;
@@ -330,7 +331,6 @@
                 pageOffset = data.offset;
                 if (pageTotal > 0 && incidents.length === 0 && pageOffset >= pageTotal) {
                     pageOffset = lastPageOffset();
-                    selectedID = '';
                     loadIncidents();
                     return;
                 }
@@ -352,7 +352,7 @@
 
     function setPageOffset(off) {
         pageOffset = Math.max(0, off);
-        selectedID = '';
+        closeSelectedIncident();
         loadIncidents();
     }
 
@@ -368,13 +368,6 @@
         if (rows.length === 0) {
             container.innerHTML = CSM.emptyStateBlock({ icon: 'circle-check', title: 'No incidents', reason: 'No incidents match the current filter.' });
             incidentBulk().refresh();
-            if (pendingIncidentID) {
-                var pending = pendingIncidentID;
-                pendingIncidentID = '';
-                loadIncidentDetail(pending);
-            } else {
-                CSM.detailPanel.close();
-            }
             return;
         }
 
@@ -423,16 +416,19 @@
         });
         incidentBulk().refresh();
 
-        if (pendingIncidentID) {
-            var pending = pendingIncidentID;
-            pendingIncidentID = '';
-            loadIncidentDetail(pending);
-        }
+    }
+
+    function closeSelectedIncident() {
+        if (!selectedID) return;
+        onIncidentPanelClose(detailSeq);
+        CSM.detailPanel.close();
     }
 
     // A closed incident is no longer selected, so a reload or a copied link
     // does not open it again.
-    function onIncidentPanelClose() {
+    function onIncidentPanelClose(seq) {
+        if (seq !== detailSeq) return;
+        detailSeq++;
         selectedID = '';
         if (window.history && window.history.replaceState) {
             window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -442,15 +438,20 @@
     }
 
     function loadIncidentDetail(id) {
+        var seq = ++detailSeq;
+        function onClose() { onIncidentPanelClose(seq); }
         selectedID = id;
         CSM.detailPanel.open({
             title: 'Incident',
             bodyHTML: '<div class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Loading...</div>',
-            onClose: onIncidentPanelClose
+            onClose: onClose
         });
-        CSM.get('/api/v1/incidents/' + encodeURIComponent(id))
-            .then(function(inc) { renderIncidentDetail(inc); })
+        CSM.get('/api/v1/incidents/' + encodeURIComponent(id), { silent: true })
+            .then(function(inc) {
+                if (seq === detailSeq && selectedID === id) renderIncidentDetail(inc, onClose);
+            })
             .catch(function() {
+                if (seq !== detailSeq || selectedID !== id) return;
                 CSM.detailPanel.open({
                     title: 'Incident',
                     bodyHTML: CSM.emptyStateBlock({
@@ -459,7 +460,7 @@
                         reason: 'The incident may have been compacted or the link is no longer valid.'
                     }),
                     footerHTML: '<button class="btn btn-outline-secondary btn-sm" type="button" data-incident-retry="' + CSM.attr(id) + '">Retry</button>',
-                    onClose: onIncidentPanelClose
+                    onClose: onClose
                 });
                 var panel = CSM.detailPanel.element();
                 var retry = panel && panel.querySelector('[data-incident-retry]');
@@ -467,7 +468,7 @@
             });
     }
 
-    function renderIncidentDetail(inc) {
+    function renderIncidentDetail(inc, onClose) {
         selectedID = inc.id || selectedID;
         var owner = inc.mailbox || inc.domain || inc.account || keySummary(inc.correlation_key) || 'unknown';
         var html = '';
@@ -514,7 +515,7 @@
             title: kindLabel(inc.kind),
             bodyHTML: html,
             footerHTML: footer,
-            onClose: onIncidentPanelClose
+            onClose: onClose
         });
         CSM.initTimeAgo();
         if (incSourceIP) {
@@ -553,8 +554,7 @@
                 } else {
                     CSM.toast('Blocked ' + ip, 'success');
                 }
-                attachFirewallStatus('csm-incident-fw-status', ip);
-                loadIncidentDetail(id);
+                if (selectedID === id) loadIncidentDetail(id);
             }).catch(function(err) {
                 if (btn) btn.disabled = false;
                 CSM.toast('Block failed: ' + (err && err.message ? err.message : 'request failed'), 'error');
@@ -632,9 +632,8 @@
             details: 'web-ui'
         }).then(function() {
             CSM.toast('Incident updated', 'success');
-            pendingIncidentID = id;
             loadIncidents();
-            loadIncidentDetail(id);
+            if (selectedID === id) loadIncidentDetail(id);
         }).catch(function(err) {
             CSM.toast('Incident not updated: ' + (err && err.message ? err.message : 'request failed'), 'error');
         });
@@ -694,9 +693,12 @@
         var container = document.getElementById('incident-content');
         container.innerHTML = '<div class="card-body text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Searching...</div>';
 
-        CSM.get(url)
-            .then(function(data) { renderTimeline(data); })
-            .catch(function(err) { CSM.loadError(container, loadTimeline, { title: 'Failed to load the timeline', error: err }); });
+        var seq = ++timelineSeq;
+        CSM.get(url, { silent: true })
+            .then(function(data) { if (seq === timelineSeq) renderTimeline(data); })
+            .catch(function(err) {
+                if (seq === timelineSeq) CSM.loadError(container, loadTimeline, { title: 'Failed to load the timeline', error: err });
+            });
     }
 
     function renderTimeline(data) {
@@ -791,7 +793,7 @@
     if (groupedPageSize) groupedPageSize.addEventListener('change', function() { groupedPageOffset = 0; loadGroups(); });
     document.getElementById('incidents-refresh-btn').addEventListener('click', loadIncidents);
     document.getElementById('incident-status-filter').addEventListener('change', function() {
-        selectedID = '';
+        closeSelectedIncident();
         pageOffset = 0;
         loadIncidents();
     });
@@ -825,8 +827,8 @@
         document.getElementById('incident-query').value = preIP || preAccount;
         loadTimeline();
     } else {
-        pendingIncidentID = incidentIDFromHash();
-        selectedID = pendingIncidentID;
+        var pendingIncidentID = incidentIDFromHash();
+        if (pendingIncidentID) loadIncidentDetail(pendingIncidentID);
         loadIncidents();
     }
 

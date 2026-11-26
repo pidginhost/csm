@@ -102,6 +102,8 @@ The Findings page lists active findings. It has:
 - sticky bulk operations (fix, dismiss, suppress)
 - a modal account scan
 
+Opening a Findings link restores its search and filters. Grouped results show all matching rows. Returning to the list uses the selected page size.
+
 The open finding is kept in the URL as `?key=<finding key>`, so the link reopens it.
 
 ### History tab
@@ -255,7 +257,7 @@ The page has an IP lookup with scoring, GeoIP and ASN. `?ip=<address>` runs the 
 
 The page has 24 hour and permanent block actions and whitelist actions, for a single address and in bulk. The whitelist itself is kept under Firewall > Allow Rules.
 
-The page also shows top attackers, attack type charts and trends.
+The page also shows top attackers, attack type charts and trends. During a refresh, Export current view uses the filters and sort order of the table on screen.
 
 <a id="threat-intelligence-spam-evidence"></a>
 

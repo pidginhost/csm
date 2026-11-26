@@ -174,3 +174,64 @@ test('the tabs move with the arrow keys', async () => {
     key(page, tabs[0], 'ArrowLeft');
     assert.equal(page.document.activeElement, tabs[2]);
 });
+
+test('late detail replies cannot replace the selected incident or reopen a closed panel', async () => {
+    const page = incidentPage();
+    page.respond('/api/v1/incidents?', 200, items([incident('inc_a'), incident('inc_b')], { offset: 0 }));
+    await settle();
+    const click = id => page.document.querySelector('tr[data-incident-id="' + id + '"]').click();
+    click('inc_a');
+    click('inc_b');
+    page.respond('/api/v1/incidents/inc_b', 200, incident('inc_b', { kind: 'host_takeover' }));
+    await settle();
+    page.fail('/api/v1/incidents/inc_a');
+    await settle();
+    const panel = page.window.CSM.detailPanel.element();
+    assert.equal(panel.querySelector('.csm-detail-panel__title').textContent, 'Host takeover');
+    click('inc_a');
+    page.window.CSM.detailPanel.close();
+    page.respond('/api/v1/incidents/inc_a', 200, incident('inc_a'));
+    await settle();
+    assert.equal(panel.classList.contains('show'), false);
+    assert.equal(page.window.location.hash, '');
+});
+
+test('the timeline keeps the result for the selected time range', async () => {
+    const page = incidentPage('https://192.0.2.1/incident?ip=192.0.2.7');
+    const first = page.pending('/api/v1/incident?')[0];
+    const button = page.document.querySelector('.incident-hours-btn:not(.active)');
+    button.click();
+    const latest = page.pending('/api/v1/incident?').at(-1);
+    assert.notEqual(first.url, latest.url);
+    page.respond(latest.url, 200, items([{ timestamp: '2026-09-22T10:00:00Z', type: 'finding', summary: 'current event' }]));
+    await settle();
+    page.fail(first.url);
+    await settle();
+    const content = page.document.getElementById('incident-content');
+    assert.match(content.textContent, /current event/);
+    assert.ok(!content.querySelector('.csm-load-error'));
+});
+
+test('a linked incident opens even if the list fails', async () => {
+    const page = incidentPage('https://192.0.2.1/incident#inc_a');
+    page.fail('/api/v1/incidents?');
+    await settle();
+    page.respond('/api/v1/incidents/inc_a', 200, incident('inc_a'));
+    await settle();
+    assert.match(page.window.CSM.detailPanel.element().textContent, /Web attack/);
+    assert.ok(page.document.querySelector('#incidents-content .csm-load-error'));
+});
+
+test('changing the incident filter dismisses the pending detail and its link', async () => {
+    const page = incidentPage();
+    page.respond('/api/v1/incidents?', 200, items([incident('inc_a')], { offset: 0 }));
+    await settle();
+    page.document.querySelector('tr[data-incident-id="inc_a"]').click();
+    const filter = page.document.getElementById('incident-status-filter');
+    filter.value = 'resolved';
+    filter.dispatchEvent(new page.window.Event('change'));
+    page.respond('/api/v1/incidents/inc_a', 200, incident('inc_a'));
+    await settle();
+    assert.equal(page.window.location.hash, '');
+    assert.equal(page.window.CSM.detailPanel.element().classList.contains('show'), false);
+});
