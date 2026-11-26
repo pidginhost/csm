@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// ErrRemovalUnconfirmed means the removal ran but the queue could not be read
+// back, so nobody knows which targets left.
+var ErrRemovalUnconfirmed = errors.New("removal could not be confirmed")
+
 // FlushResult reports the observable outcome of a queue flush.
 type FlushResult struct {
 	Removed int `json:"removed"`
@@ -100,7 +104,7 @@ func (f *EximQueueFlusher) FlushBackscatter() (FlushResult, error) {
 		remaining, listErr = parseQueueEntries(string(after), 0)
 	}
 	if listErr != nil {
-		confirmErr := fmt.Errorf("removal could not be confirmed: %w", listErr)
+		confirmErr := fmt.Errorf("%w: %w", ErrRemovalUnconfirmed, listErr)
 		if removeErr != nil {
 			return result, errors.Join(fmt.Errorf("removal command failed: %w", removeErr), confirmErr)
 		}
