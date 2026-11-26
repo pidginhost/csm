@@ -167,6 +167,25 @@ test('changing the audit action filter asks the server for that action', async (
     assert.deepEqual(page.pending('/api/v1/firewall/audit').map(r => r.url), ['/api/v1/firewall/audit?limit=50&action=' + action.value]);
 });
 
+// The server already applied the typed search, so every row it returns
+// stays visible even when the raw value it matched is shown reworded.
+test('audit rows the server matched stay visible', async () => {
+    const { page } = firewallPage();
+    await settle();
+    page.respond('/api/v1/firewall/audit', 200, items([]));
+    await settle();
+    const search = page.document.getElementById('fw-audit-search');
+    search.value = 'deny_subnet';
+    search.dispatchEvent(new page.window.Event('input'));
+    await new Promise(r => setTimeout(r, 350));
+    page.respond('search=deny_subnet', 200, items([{ action: 'deny_subnet', ip: '203.0.113.0/24', source: 'web_ui', timestamp: '2026-09-22T10:00:00Z' }]));
+    await new Promise(r => setTimeout(r, 350));
+    const rows = Array.from(page.document.querySelectorAll('#firewall-audit-table tbody tr'))
+        .filter(row => row.style.display !== 'none');
+    assert.equal(rows.length, 1);
+    assert.match(rows[0].textContent, /203\.0\.113\.0\/24/);
+});
+
 test('Blocked IPs export follows the table filters', async () => {
     const { page } = await blocksPage([
         { ip: '192.0.2.1', reason: 'r', source: 'auto_response', expires_at: '2026-09-30T00:00:00Z' },

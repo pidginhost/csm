@@ -320,7 +320,13 @@ func (s *Server) apiFirewallAudit(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if search != "" {
-			haystack := strings.ToLower(strings.Join([]string{e.Action, e.IP, e.Reason, source}, " "))
+			// The page shows "deny_subnet" as "deny subnet", "web_ui" as
+			// "Web UI" and "auto_response" as "Auto-response"; match those too.
+			haystack := strings.ToLower(strings.Join([]string{
+				e.Action, strings.ReplaceAll(e.Action, "_", " "),
+				e.IP, e.Reason, e.Duration,
+				source, strings.ReplaceAll(source, "_", " "), strings.ReplaceAll(source, "_", "-"),
+			}, " "))
 			if !strings.Contains(haystack, search) {
 				continue
 			}
