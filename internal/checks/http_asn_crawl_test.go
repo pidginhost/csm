@@ -2,7 +2,9 @@ package checks
 
 import (
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 // configWithASNCrawlDefaults returns a config with all HTTPASNCrawl* thresholds
@@ -340,6 +343,31 @@ func TestCollapseASNCrawlCIDRs(t *testing.T) {
 	cfgCap.Thresholds.HTTPASNCrawlMaxPrefix = 1
 	if got := collapseASNCrawlCIDRs(a, cfgCap); len(got) != 1 {
 		t.Fatalf("max_prefix cap not applied: %v", got)
+	}
+
+	// A crawler inside the proposed /16 must not exempt its other observed /24s.
+	_, bot, err := net.ParseCIDR("203.0.113.16/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlay := threatintel.FetchedRangesSnapshot()
+	t.Cleanup(func() { threatintel.PublishFetchedRanges(overlay) })
+	threatintel.PublishFetchedRanges(map[string][]*net.IPNet{"crawler": {bot}})
+	want := slices.Sorted(maps.Keys(a16.cidr24))
+	a16.cidr24["203.0.113.0/24"] = 1
+	if got := collapseASNCrawlCIDRs(a16, cfg); !slices.Equal(got, want) {
+		t.Fatalf("crawl targets with a mixed /16 = %v, want %v", got, want)
+	}
+
+	// A skipped /24 must not use up the prefix limit.
+	a = newAggWithIPs(t, []string{"192.0.2.1", "198.51.100.1"})
+	_, bot, err = net.ParseCIDR("192.0.2.16/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	threatintel.PublishFetchedRanges(map[string][]*net.IPNet{"crawler": {bot}})
+	if got := collapseASNCrawlCIDRs(a, cfgCap); !slices.Equal(got, []string{"198.51.100.0/24"}) {
+		t.Fatalf("capped crawl targets = %v", got)
 	}
 }
 

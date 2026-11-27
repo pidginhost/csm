@@ -122,9 +122,20 @@ func (b *subnetAdmissionBlocker) BlockSubnet(string, string, time.Duration) erro
 	return b.subnetErr
 }
 func (b *subnetAdmissionBlocker) BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error {
+	b.requests = append(b.requests, req)
 	b.budgets = append(b.budgets, budget)
 	return b.subnetErr
 }
+func TestHistoryNetblockCarriesAutomaticIntent(t *testing.T) {
+	b := &subnetAdmissionBlocker{}
+	if err := callBlockSubnet(b, "192.0.2.0/24", "Auto-netblock", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.requests) != 1 || !b.requests[0].Automatic || b.requests[0].FindingID != "" || b.requests[0].Target != "192.0.2.0/24" {
+		t.Fatalf("history-only block request = %+v", b.requests)
+	}
+}
+
 func TestAutoBlockASNSubnetSharesDurableScanBudget(t *testing.T) {
 	cfg := pendingTestConfig(t)
 	b := &subnetAdmissionBlocker{}

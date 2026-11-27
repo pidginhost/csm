@@ -44,8 +44,8 @@ func (b *subnetRecorder) IsSubnetBlocked(string) bool { return false }
 func (b *subnetRecorder) BlockedSubnets() []firewall.SubnetEntry {
 	return b.subnets
 }
-func (b *subnetRecorder) UnblockSubnet(cidr string) error {
-	b.unblockedSubnet = append(b.unblockedSubnet, cidr)
+func (b *subnetRecorder) UnblockSubnetIfUnchanged(entry firewall.SubnetEntry) error {
+	b.unblockedSubnet = append(b.unblockedSubnet, entry.CIDR)
 	return nil
 }
 func (b *subnetRecorder) ValidateSubnetBlock(cidr string) error {
@@ -273,8 +273,9 @@ func TestDryRunDoesNotPruneExemptSubnets(t *testing.T) {
 	}
 	blocker := &subnetRecorder{
 		subnets: []firewall.SubnetEntry{{
-			CIDR:   "203.0.113.0/24",
-			Source: firewall.SourceAutoResponse,
+			CIDR:      "203.0.113.0/24",
+			Automatic: true,
+			Source:    firewall.SourceAutoResponse,
 		}},
 	}
 	oldBlocker := getIPBlocker()
@@ -299,8 +300,9 @@ func TestLiveModeStillPrunesExemptSubnets(t *testing.T) {
 	}
 	blocker := &subnetRecorder{
 		subnets: []firewall.SubnetEntry{{
-			CIDR:   "203.0.113.0/24",
-			Source: firewall.SourceAutoResponse,
+			CIDR:      "203.0.113.0/24",
+			Automatic: true,
+			Source:    firewall.SourceAutoResponse,
 		}},
 	}
 	oldBlocker := getIPBlocker()
