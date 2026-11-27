@@ -15,6 +15,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/crawlid"
+	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 // Keep one extension heuristic for both crawl classifiers.
@@ -368,7 +369,8 @@ func asnCrawlDetails(asn uint, a *asnCrawlASN, scope *asnCrawlScope, cfg *config
 // collapseASNCrawlCIDRs reduces an ASN's observed IPs to a sorted, capped set
 // of /24 (IPv4) / /64 (IPv6) subnets. When a single /16 covers >=
 // http_asn_crawl_16_pref_pct of the IPv4 IPs across >= 4 distinct /24s, that
-// /16 replaces its member /24s. Remaining /24s and any /64s are kept as-is.
+// /16 replaces its member /24s if it avoids verified crawlers. Remaining
+// /24s and /64s are eligible when they avoid crawler ranges too.
 // The result is sorted and capped to http_asn_crawl_max_prefix entries.
 func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 	if len(a.cidr24) == 0 {
@@ -404,7 +406,7 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 		for _, m := range members {
 			count += a.cidr24[m]
 		}
-		if totalV4 > 0 && count*100 >= pct16*totalV4 {
+		if totalV4 > 0 && count*100 >= pct16*totalV4 && !cidrIntersectsVerifiedBot(s16) {
 			chosen[s16] = struct{}{}
 			for _, m := range members {
 				covered[m] = struct{}{}
@@ -412,9 +414,9 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 		}
 	}
 
-	// Add uncovered /24s and all /64s.
+	// Keep observed siblings of crawler ranges eligible before applying the cap.
 	for cidr := range a.cidr24 {
-		if _, done := covered[cidr]; done {
+		if _, done := covered[cidr]; done || cidrIntersectsVerifiedBot(cidr) {
 			continue
 		}
 		chosen[cidr] = struct{}{}
@@ -434,6 +436,11 @@ func collapseASNCrawlCIDRs(a *asnCrawlASN, cfg *config.Config) []string {
 		out = out[:maxPrefix]
 	}
 	return out
+}
+
+func cidrIntersectsVerifiedBot(cidr string) bool {
+	_, ipnet, err := net.ParseCIDR(cidr)
+	return err == nil && threatintel.CIDRIntersectsAnyVerifiedBotRange(ipnet)
 }
 
 // dropFirewallAllowedCIDRs removes any candidate CIDR that contains an observed

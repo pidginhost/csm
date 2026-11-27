@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Security
+
+- CSM can still block distributed crawls on neighboring subnets when verified crawlers share the same network.
+
 ### Fixed
 
 - Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.

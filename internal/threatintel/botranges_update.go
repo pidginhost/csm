@@ -21,7 +21,7 @@ import (
 // keyed by bot identity. It augments the embedded snapshots in DefaultRanges so
 // crawler allowlists refresh without a new release. Swapped wholesale; scan-path
 // readers load the pointer lock-free.
-var fetchedRanges atomic.Pointer[map[string][]*net.IPNet]
+var fetchedRanges atomic.Pointer[BotRanges]
 
 // PublishFetchedRanges installs the runtime range overlay. nil clears it.
 func PublishFetchedRanges(m map[string][]*net.IPNet) {
@@ -34,7 +34,7 @@ func PublishFetchedRanges(m map[string][]*net.IPNet) {
 	for k, v := range m {
 		cp[k] = append([]*net.IPNet(nil), v...)
 	}
-	fetchedRanges.Store(&cp)
+	fetchedRanges.Store(newBotRanges(cp))
 }
 
 func fetchedRangesFor(bot string) []*net.IPNet {
@@ -42,7 +42,7 @@ func fetchedRangesFor(bot string) []*net.IPNet {
 	if p == nil {
 		return nil
 	}
-	return (*p)[bot]
+	return p.byBot[bot]
 }
 
 func fetchedRangesSnapshot() map[string][]*net.IPNet {
@@ -50,7 +50,7 @@ func fetchedRangesSnapshot() map[string][]*net.IPNet {
 	if p == nil {
 		return nil
 	}
-	return *p
+	return p.byBot
 }
 
 // FetchedRangesSnapshot returns a shallow copy of the current overlay for
