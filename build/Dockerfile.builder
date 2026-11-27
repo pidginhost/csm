@@ -77,7 +77,7 @@ RUN set -eux; \
         aarch64) GOARCH=arm64 ;; \
         *) echo "unsupported build arch: $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${GOARCH}.tar.gz"; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${GOARCH}.tar.gz"; \
     tar -xzf /tmp/go.tar.gz -C /usr/local; \
     rm /tmp/go.tar.gz
 ENV PATH=/usr/local/go/bin:$PATH
@@ -100,8 +100,23 @@ RUN GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/gol
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:/usr/local/go/bin:$PATH
-RUN curl -fsSL https://sh.rustup.rs | \
-        sh -s -- -y --default-toolchain stable --profile minimal
+# rustup-init is pinned by version and checksum; piping sh.rustup.rs
+# into sh would run whatever that URL serves at build time.
+ARG RUSTUP_VERSION=1.29.3
+RUN set -eux; \
+    case "$(uname -m)" in \
+        x86_64)  RUSTUP_TARGET=x86_64-unknown-linux-gnu; \
+                 RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;; \
+        aarch64) RUSTUP_TARGET=aarch64-unknown-linux-gnu; \
+                 RUSTUP_SHA256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;; \
+        *) echo "unsupported build arch: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${RUSTUP_TARGET}/rustup-init"; \
+    echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod 0755 /tmp/rustup-init; \
+    /tmp/rustup-init -y --default-toolchain stable --profile minimal; \
+    rm /tmp/rustup-init
 
 # cargo-c: builds Rust libraries as C-compatible .a + .h + .pc.
 RUN cargo install cargo-c@0.10.26 --locked
