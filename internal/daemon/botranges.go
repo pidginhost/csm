@@ -101,17 +101,12 @@ func (d *Daemon) reloadBotRanges() error {
 	return nil
 }
 
-// botRangesUpdater periodically refreshes the published AI-crawler IP ranges
-// (OpenAI, Perplexity) so GPTBot/ChatGPT-User/OAI-SearchBot/PerplexityBot stay
-// verifiable by address without a new release. Embedded snapshots cover the gap
-// before the first refresh and whenever a fetch fails.
-func (d *Daemon) botRangesUpdater() {
-	defer d.wg.Done()
+// Load the saved overlay before startup prunes automatic subnet blocks.
+func (d *Daemon) loadStartupBotRanges() {
 	if !d.cfg.BotRangesAutoUpdate() {
 		return
 	}
-	cachePath := d.botRangesCachePath()
-	if err := threatintel.LoadFetchedRanges(cachePath); err != nil {
+	if err := threatintel.LoadFetchedRanges(d.botRangesCachePath()); err != nil {
 		csmlog.Warn("bot-ranges cache load failed", "err", err)
 	} else {
 		// Reflect the cached overlay and its persisted refresh time in the
@@ -123,6 +118,18 @@ func (d *Daemon) botRangesUpdater() {
 			lastSuccess.Set(float64(ts.Unix()))
 		}
 	}
+}
+
+// botRangesUpdater periodically refreshes the published AI-crawler IP ranges
+// (OpenAI, Perplexity) so GPTBot/ChatGPT-User/OAI-SearchBot/PerplexityBot stay
+// verifiable by address without a new release. Embedded snapshots cover the gap
+// before the first refresh and whenever a fetch fails.
+func (d *Daemon) botRangesUpdater() {
+	defer d.wg.Done()
+	if !d.cfg.BotRangesAutoUpdate() {
+		return
+	}
+	cachePath := d.botRangesCachePath()
 
 	interval := 24 * time.Hour
 	if s := d.cfg.Reputation.BotRanges.UpdateInterval; s != "" {

@@ -212,6 +212,10 @@ The drop in step 4 comes before the accept in step 5. An allowlisted address tha
 - has a port-specific allow, set by `csm firewall allow-port`;
 - is in a verified-bot range, built-in or from `reputation.verified_bots`.
 
+CSM skips automatic subnet blocks that overlap verified crawler ranges. If a distributed crawl's proposed IPv4 /16 overlaps a crawler range, CSM considers the observed /24s individually. It excludes overlapping /24s and IPv6 /64s before applying the prefix limit.
+
+While IP auto-response is live, CSM removes overlapping blocks that it recorded as automatic. Manual blocks and older blocks with unproven ownership stay in place.
+
 That gives three levels of protection:
 
 | Entry | Level | What it means |
@@ -470,7 +474,7 @@ Subnet auto-block (spray, ASN-crawl, and netblock escalation) respects the exemp
 - It leaves exempt IPs out of the per-subnet threshold count, so they cannot push a subnet over the netblock limit.
 - It removes auto-response subnet blocks whose range falls inside an exempt range. This happens at daemon startup and at the start of each auto-block cycle, but only while IP auto-response is live. Dry run leaves them in place.
 
-Manually created IP and subnet blocks are never pruned, even if they fall inside an exempt range.
+Manually created blocks and subnet blocks with unproven ownership stay in place even if they overlap an exempt range.
 
 ### What exempt sources do not bypass
 

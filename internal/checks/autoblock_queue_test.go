@@ -345,11 +345,11 @@ type slowAdmissionSubnets struct {
 func (b *slowAdmissionSubnets) BlockedSubnets() []firewall.SubnetEntry {
 	entries := make([]firewall.SubnetEntry, 5)
 	for i := range entries {
-		entries[i] = firewall.SubnetEntry{CIDR: fmt.Sprintf("203.0.113.%d/28", i*16), Source: firewall.SourceAutoResponse}
+		entries[i] = firewall.SubnetEntry{CIDR: fmt.Sprintf("203.0.113.%d/28", i*16), Automatic: true, Source: firewall.SourceAutoResponse}
 	}
 	return entries
 }
-func (b *slowAdmissionSubnets) UnblockSubnet(string) error {
+func (b *slowAdmissionSubnets) UnblockSubnetIfUnchanged(firewall.SubnetEntry) error {
 	b.calls.Add(1)
 	time.Sleep(30 * time.Second)
 	return nil

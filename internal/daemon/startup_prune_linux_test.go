@@ -33,8 +33,8 @@ func (s *spySubnetManager) BlockedSubnets() []firewall.SubnetEntry {
 	copy(out, s.subnets)
 	return out
 }
-func (s *spySubnetManager) UnblockSubnet(cidr string) error {
-	s.unblocked = append(s.unblocked, cidr)
+func (s *spySubnetManager) UnblockSubnetIfUnchanged(entry firewall.SubnetEntry) error {
+	s.unblocked = append(s.unblocked, entry.CIDR)
 	return nil
 }
 
@@ -49,6 +49,7 @@ func TestStartupPruneAfterFirewallWired(t *testing.T) {
 			// Should be pruned: auto_response + inside exempt range.
 			{
 				CIDR:      "192.0.2.0/24",
+				Automatic: true,
 				Source:    firewall.SourceAutoResponse,
 				Reason:    "http_asn_crawl",
 				BlockedAt: time.Now(),
@@ -63,6 +64,7 @@ func TestStartupPruneAfterFirewallWired(t *testing.T) {
 			// Must NOT be pruned: auto_response but outside exempt range.
 			{
 				CIDR:      "198.51.100.0/24",
+				Automatic: true,
 				Source:    firewall.SourceAutoResponse,
 				Reason:    "netblock",
 				BlockedAt: time.Now(),

@@ -2356,12 +2356,12 @@ func (b *subnetManagerBlocker) BlockedSubnets() []firewall.SubnetEntry {
 	copy(out, b.subnets)
 	return out
 }
-func (b *subnetManagerBlocker) UnblockSubnet(cidr string) error {
+func (b *subnetManagerBlocker) UnblockSubnetIfUnchanged(entry firewall.SubnetEntry) error {
 	b.callCount++
 	if b.unblockErr != nil {
 		return b.unblockErr
 	}
-	b.unblocked = append(b.unblocked, cidr)
+	b.unblocked = append(b.unblocked, entry.CIDR)
 	return nil
 }
 
@@ -2403,11 +2403,11 @@ func TestPruneExemptAutoSubnets(t *testing.T) {
 
 	subnets := []firewall.SubnetEntry{
 		// Should be pruned: auto_response + intersects exempt range.
-		{CIDR: "203.0.113.0/24", Source: firewall.SourceAutoResponse, Reason: "http_asn_crawl"},
+		{CIDR: "203.0.113.0/24", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "http_asn_crawl"},
 		// Should be pruned: auto_response + subnet of exempt range.
-		{CIDR: "203.0.113.128/25", Source: firewall.SourceAutoResponse, Reason: "netblock"},
+		{CIDR: "203.0.113.128/25", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "netblock"},
 		// Should NOT be pruned: auto_response but outside exempt range.
-		{CIDR: "198.51.100.0/24", Source: firewall.SourceAutoResponse, Reason: "http_asn_crawl"},
+		{CIDR: "198.51.100.0/24", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "http_asn_crawl"},
 	}
 	// One intersecting entry per non-auto_response source. Distinct /28s inside
 	// the exempt /24 so each is a separately addressable survivor.
@@ -2487,7 +2487,7 @@ func TestPruneExemptAutoSubnetsReadOnlyUnlessLive(t *testing.T) {
 			cfg.AutoResponse.BlockIPs = tc.blockIPs
 			cfg.AutoResponse.DryRun = tc.dryRun
 			sm := &subnetManagerBlocker{subnets: []firewall.SubnetEntry{
-				{CIDR: "203.0.113.0/24", Source: firewall.SourceAutoResponse, Reason: "http_asn_crawl"},
+				{CIDR: "203.0.113.0/24", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "http_asn_crawl"},
 			}}
 
 			if n := PruneExemptAutoSubnets(cfg, sm); n != 0 {
@@ -2508,8 +2508,8 @@ func TestPruneExemptAutoSubnetsUnblockError(t *testing.T) {
 
 	sm := &subnetManagerBlocker{
 		subnets: []firewall.SubnetEntry{
-			{CIDR: "203.0.113.0/28", Source: firewall.SourceAutoResponse, Reason: "x"},
-			{CIDR: "203.0.113.16/28", Source: firewall.SourceAutoResponse, Reason: "x"},
+			{CIDR: "203.0.113.0/28", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "x"},
+			{CIDR: "203.0.113.16/28", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "x"},
 		},
 		unblockErr: fmt.Errorf("nftables: permission denied"),
 	}
@@ -2528,5 +2528,78 @@ func TestPruneExemptAutoSubnetsUnblockError(t *testing.T) {
 	// No entry recorded as successfully unblocked.
 	if len(sm.unblocked) != 0 {
 		t.Errorf("unblockErr set but unblocked list non-empty: %v", sm.unblocked)
+	}
+}
+
+// TestNetblock_SkipsVerifiedBotSubnet pins that a /24 covering a published
+// crawler range is never subnet-blocked, even when enough of its addresses
+// were blocked one by one to reach the threshold.
+func TestNetblock_SkipsVerifiedBotSubnet(t *testing.T) {
+	cfg := netblockWindowConfig(t)
+	blocker := newNetblockBlocker()
+	swapBlocker(t, blocker)
+	// Existing individual blocks count even when they were placed manually.
+	for _, ip := range []string{"66.249.66.1", "66.249.66.2", "66.249.66.3", "192.0.2.1", "192.0.2.2", "192.0.2.3"} {
+		blocker.live[ip] = struct{}{}
+	}
+	AutoBlockIPs(cfg, nil)
+	if len(blocker.subnets) != 1 || blocker.subnets[0] != "192.0.2.0/24" {
+		t.Fatalf("escalated subnets = %v, want only the eligible /24", blocker.subnets)
+	}
+}
+
+// TestPruneExemptAutoSubnetsVerifiedBot pins that the startup prune also
+// lifts auto-response subnet blocks that cover a published crawler range,
+// and still leaves operator blocks and unrelated subnets alone.
+func TestPruneExemptAutoSubnetsVerifiedBot(t *testing.T) {
+	cfg := liveAutoResponse(cfgWithExempt(t))
+	sm := &subnetManagerBlocker{subnets: []firewall.SubnetEntry{
+		{CIDR: "66.249.66.0/24", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "Auto-netblock"},
+		{CIDR: "66.249.67.0/24", Source: firewall.SourceCLI, Reason: "operator"},
+		{CIDR: "198.51.100.0/24", Automatic: true, Source: firewall.SourceAutoResponse, Reason: "Auto-netblock"},
+	}}
+
+	if n := PruneExemptAutoSubnets(cfg, sm); n != 1 {
+		t.Fatalf("want 1 pruned, got %d (unblocked %v)", n, sm.unblocked)
+	}
+	if len(sm.unblocked) != 1 || sm.unblocked[0] != "66.249.66.0/24" {
+		t.Fatalf("want only 66.249.66.0/24 unblocked, got %v", sm.unblocked)
+	}
+}
+
+type replacedAutoSubnet struct {
+	subnetManagerBlocker
+	checked []firewall.SubnetEntry
+}
+
+func (b *replacedAutoSubnet) UnblockSubnetIfUnchanged(expected firewall.SubnetEntry) error {
+	b.checked = append(b.checked, expected)
+	return firewall.ErrBlockChanged
+}
+
+func TestPruneVerifiedBotSubnetRequiresCurrentAutomaticOwner(t *testing.T) {
+	cfg := liveAutoResponse(cfgWithExempt(t))
+	original := firewall.SubnetEntry{CIDR: "66.249.66.0/24", Source: firewall.SourceAutoResponse, Automatic: true, BlockedAt: time.Now()}
+	legacy := firewall.SubnetEntry{CIDR: "66.249.67.0/24", Source: firewall.SourceAutoResponse}
+	b := &replacedAutoSubnet{subnetManagerBlocker: subnetManagerBlocker{subnets: []firewall.SubnetEntry{original, legacy}}}
+	if n := PruneExemptAutoSubnets(cfg, b); n != 0 || len(b.unblocked) != 0 {
+		t.Fatalf("removed a replaced or unproven block: %d, %v", n, b.unblocked)
+	}
+	if len(b.checked) != 1 || b.checked[0] != original {
+		t.Fatalf("conditional removals = %+v, want only %+v", b.checked, original)
+	}
+}
+
+func BenchmarkPruneUnrelatedAutoSubnets(b *testing.B) {
+	cfg := liveAutoResponse(&config.Config{})
+	sm := &subnetManagerBlocker{}
+	for i := range 1000 {
+		sm.subnets = append(sm.subnets, firewall.SubnetEntry{CIDR: fmt.Sprintf("2001:db8:%x::/64", i), Source: firewall.SourceAutoResponse, Automatic: true})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if n := PruneExemptAutoSubnets(cfg, sm); n != 0 {
+			b.Fatal(n)
+		}
 	}
 }
