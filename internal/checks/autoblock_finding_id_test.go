@@ -73,8 +73,8 @@ func (b *findingIDBlocker) BlockSubnet(string, string, time.Duration) error {
 	b.subnetIDs = append(b.subnetIDs, "")
 	return nil
 }
-func (b *findingIDBlocker) BlockSubnetWithFindingID(_, _ string, _ time.Duration, id string) error {
-	b.subnetIDs = append(b.subnetIDs, id)
+func (b *findingIDBlocker) BlockSubnetRequest(req firewall.ActionRequest, _ *firewall.ScanAdmission) error {
+	b.subnetIDs = append(b.subnetIDs, req.FindingID)
 	return nil
 }
 func (b *findingIDBlocker) PromoteToPermanentBlockWithFindingID(_, _ string, id string) error {

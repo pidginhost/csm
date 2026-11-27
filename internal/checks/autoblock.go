@@ -20,6 +20,7 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/mailranges"
 	"github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 const (
@@ -136,7 +137,7 @@ type subnetBlockStatus interface {
 // CIDR has become DoS-exempt.
 type subnetManager interface {
 	BlockedSubnets() []firewall.SubnetEntry
-	UnblockSubnet(cidr string) error
+	UnblockSubnetIfUnchanged(expected firewall.SubnetEntry) error
 }
 
 // fwBlockerSlot wraps an IPBlocker so atomic.Pointer can store it. The
@@ -1475,16 +1476,15 @@ func cidrIntersectsInfra(cfg *config.Config, cidr string) bool {
 	return false
 }
 
-// dosExemptNets returns the effective DoS-exempt networks (operator ranges
-// union-ed with the current mail-provider overlay) split into IPv4 and IPv6
-// slices. Delegates to firewall.EffectiveDOSExemptNets so the same logic
-// governs both nftables sets and auto-block guards.
-func dosExemptNets(cfg *config.Config) (v4, v6 []*net.IPNet) {
+// dosExemptNets returns the effective DoS-exempt networks from the same sources
+// as the nftables sets.
+func dosExemptNets(cfg *config.Config) []*net.IPNet {
 	var fc *firewall.FirewallConfig
 	if cfg != nil {
 		fc = cfg.Firewall
 	}
-	return firewall.EffectiveDOSExemptNets(fc, mailranges.ProviderNets())
+	v4, v6 := firewall.EffectiveDOSExemptNets(fc, mailranges.ProviderNets())
+	return append(v4, v6...)
 }
 
 // cidrIntersectsDOSExempt reports whether the CIDR overlaps any DoS-exempt
@@ -1496,8 +1496,11 @@ func cidrIntersectsDOSExempt(cfg *config.Config, cidr string) bool {
 	if err != nil {
 		return true // fail-safe: skip block when CIDR is unreadable
 	}
-	v4, v6 := dosExemptNets(cfg)
-	for _, exempt := range append(v4, v6...) { //nolint:gocritic // intentional inline join
+	return overlapsDOSExempt(ipnet, dosExemptNets(cfg))
+}
+
+func overlapsDOSExempt(ipnet *net.IPNet, nets []*net.IPNet) bool {
+	for _, exempt := range nets {
 		if ipnet.Contains(exempt.IP) || exempt.Contains(ipnet.IP) {
 			return true
 		}
@@ -1506,27 +1509,42 @@ func cidrIntersectsDOSExempt(cfg *config.Config, cidr string) bool {
 }
 
 // shouldSkipAutoSubnet reports whether the auto-block path must suppress a
-// BlockSubnet call for cidr because it intersects a DoS-exempt operator range.
-// Logs once per CIDR per cycle (via the logged dedupe map) at stderr info level
-// with reason dos_exempt_range. Returns true when the block must be suppressed.
-// Manual operator subnet denies bypass this function entirely.
+// BlockSubnet call for cidr because it intersects a DoS-exempt operator range
+// or a verified-bot range. Logs once per CIDR per cycle (via the logged dedupe
+// map) at stderr info level with the reason. Returns true when the block must
+// be suppressed. Manual operator subnet denies bypass this function entirely.
 func shouldSkipAutoSubnet(cfg *config.Config, cidr string, logged map[string]struct{}) bool {
-	if !cidrIntersectsDOSExempt(cfg, cidr) {
+	reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg))
+	if reason == "" {
 		return false
 	}
 	if _, already := logged[cidr]; !already {
 		logged[cidr] = struct{}{}
-		fmt.Fprintf(os.Stderr, "auto-block: skipping subnet %s (dos_exempt_range)\n", cidr)
+		fmt.Fprintf(os.Stderr, "auto-block: skipping subnet %s (%s)\n", cidr, reason)
 	}
 	return true
 }
 
+// autoSubnetExemptReason names why cidr must never carry an automatic subnet
+// block, or returns "" when it may. The per-IP auto-block already leaves
+// verified-bot addresses alone; a subnet block would drop them all the same.
+func autoSubnetExemptReason(cidr string, dosNets []*net.IPNet) string {
+	_, ipnet, err := net.ParseCIDR(cidr)
+	if err != nil || overlapsDOSExempt(ipnet, dosNets) {
+		return "dos_exempt_range"
+	}
+	if threatintel.CIDRIntersectsAnyVerifiedBotRange(ipnet) {
+		return "verified_bot_range"
+	}
+	return ""
+}
+
 // PruneExemptAutoSubnets removes auto-response subnet blocks whose CIDR now
-// intersects the DoS-exempt set (operator ranges or mail-provider overlay).
-// Only entries with Source == firewall.SourceAutoResponse are touched; manual,
-// CLI, web-UI, challenge, whitelist, dyndns, system, and unknown-source blocks
-// are left untouched. If b does not implement subnetManager, returns 0.
-// UnblockSubnet errors are logged and the entry is not counted as pruned.
+// intersects the DoS-exempt set (operator ranges or mail-provider overlay) or
+// a verified-bot range.
+// Only proven automatic entries are touched. Older source labels could come
+// from a manual reason, so they cannot establish ownership.
+// Conditional unblock errors are logged and the entry is not counted as pruned.
 // Nothing is pruned unless auto response is live: dry run promises a
 // read-only firewall and pruning is a kernel mutation.
 func PruneExemptAutoSubnets(cfg *config.Config, b IPBlocker) int {
@@ -1543,15 +1561,20 @@ func pruneExemptAutoSubnets(cfg *config.Config, b IPBlocker, progress func()) in
 	}
 	pruned := 0
 	progress()
-	for _, entry := range sm.BlockedSubnets() {
+	entries := sm.BlockedSubnets()
+	if len(entries) == 0 {
+		return 0
+	}
+	dosNets := dosExemptNets(cfg)
+	for _, entry := range entries {
 		progress()
-		if entry.Source != firewall.SourceAutoResponse {
+		if !entry.Automatic {
 			continue
 		}
-		if !cidrIntersectsDOSExempt(cfg, entry.CIDR) {
+		if autoSubnetExemptReason(entry.CIDR, dosNets) == "" {
 			continue
 		}
-		if err := sm.UnblockSubnet(entry.CIDR); err != nil {
+		if err := sm.UnblockSubnetIfUnchanged(entry); err != nil {
 			fmt.Fprintf(os.Stderr, "auto-block: prune exempt subnet %s: %v\n", entry.CIDR, err)
 			continue
 		}
@@ -1590,13 +1613,20 @@ func extractCIDRFromFinding(f alert.Finding) string {
 	return ipnet.String()
 }
 
-// callBlockSubnet uses causal metadata when the engine supports it, preserving
-// the legacy interface for other blocker implementations.
+// History-only escalations are automatic even when no finding ID survives.
 func callBlockSubnet(b subnetBlocker, cidr, reason string, timeout time.Duration, findingID string) error {
 	if sb, ok := b.(interface {
-		BlockSubnetWithFindingID(string, string, time.Duration, string) error
+		BlockSubnetRequest(firewall.ActionRequest, *firewall.ScanAdmission) error
 	}); ok {
-		return sb.BlockSubnetWithFindingID(cidr, reason, timeout, findingID)
+		return sb.BlockSubnetRequest(firewall.ActionRequest{
+			Operation: "block_subnet",
+			Target:    cidr,
+			Reason:    reason,
+			TTL:       timeout,
+			FindingID: findingID,
+			Source:    firewall.SourceAutoResponse,
+			Automatic: true,
+		}, nil)
 	}
 	return b.BlockSubnet(cidr, reason, timeout)
 }

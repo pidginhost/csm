@@ -84,3 +84,20 @@ func TestSetBotRangesPrefixGaugesClearsMissingBots(t *testing.T) {
 		t.Fatalf("freshbot prefix gauge = %v, want 1", got)
 	}
 }
+
+func TestStartupLoadsCachedBotRanges(t *testing.T) {
+	t.Cleanup(func() { threatintel.PublishFetchedRanges(nil) })
+	d := &Daemon{cfg: &config.Config{StatePath: t.TempDir()}}
+	_, n, err := net.ParseCIDR("66.249.66.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := threatintel.SaveFetchedRanges(d.botRangesCachePath(), map[string][]*net.IPNet{"cached": {n}}); err != nil {
+		t.Fatal(err)
+	}
+	threatintel.PublishFetchedRanges(nil)
+	d.loadStartupBotRanges()
+	if !threatintel.DefaultRanges().IPInBot(n.IP, "cached") {
+		t.Fatal("startup did not publish the on-disk overlay")
+	}
+}

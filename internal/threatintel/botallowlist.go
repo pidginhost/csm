@@ -11,6 +11,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net"
+	"net/netip"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -50,7 +53,47 @@ var claudebotJSON []byte
 // BotRanges holds the parsed allowlist data, indexed by claimed-bot
 // identity ("googlebot", "bingbot", "applebot").
 type BotRanges struct {
-	byBot map[string][]*net.IPNet
+	byBot    map[string][]*net.IPNet
+	prefixes []netip.Prefix // disjoint and sorted by network address
+}
+
+func newBotRanges(byBot map[string][]*net.IPNet) *BotRanges {
+	var prefixes []netip.Prefix
+	for _, nets := range byBot {
+		for _, n := range nets {
+			prefixes = append(prefixes, botPrefix(n))
+		}
+	}
+	slices.SortFunc(prefixes, netip.Prefix.Compare)
+	disjoint := prefixes[:0]
+	for _, p := range prefixes {
+		// A containing prefix sorts before all its descendants.
+		if len(disjoint) == 0 || !disjoint[len(disjoint)-1].Contains(p.Addr()) {
+			disjoint = append(disjoint, p)
+		}
+	}
+	return &BotRanges{byBot: byBot, prefixes: disjoint}
+}
+
+func botPrefix(n *net.IPNet) netip.Prefix {
+	addr, _ := netip.AddrFromSlice(n.IP)
+	ones, bits := n.Mask.Size()
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+		if bits == 128 {
+			ones -= 96
+		}
+	}
+	return netip.PrefixFrom(addr, ones).Masked()
+}
+
+func (r *BotRanges) overlaps(p netip.Prefix) bool {
+	if r == nil {
+		return false
+	}
+	// The previous range can contain p; the next range can start inside p.
+	i := sort.Search(len(r.prefixes), func(i int) bool { return !r.prefixes[i].Addr().Less(p.Addr()) })
+	return (i > 0 && r.prefixes[i-1].Overlaps(p)) || (i < len(r.prefixes) && r.prefixes[i].Overlaps(p))
 }
 
 type embedFile struct {
@@ -69,7 +112,7 @@ var (
 // global BotRanges. Safe to call concurrently.
 func DefaultRanges() *BotRanges {
 	rangesOnce.Do(func() {
-		defaultRanges = &BotRanges{byBot: map[string][]*net.IPNet{}}
+		byBot := map[string][]*net.IPNet{}
 		// A slice (not a map) so several feeds can share one identity:
 		// OpenAI's three crawler feeds all populate "gptbot".
 		for _, src := range []struct {
@@ -93,16 +136,17 @@ func DefaultRanges() *BotRanges {
 			for _, p := range f.Prefixes {
 				if cidr := p.IPv4; cidr != "" {
 					if _, n, err := net.ParseCIDR(cidr); err == nil {
-						defaultRanges.byBot[bot] = append(defaultRanges.byBot[bot], n)
+						byBot[bot] = append(byBot[bot], n)
 					}
 				}
 				if cidr := p.IPv6; cidr != "" {
 					if _, n, err := net.ParseCIDR(cidr); err == nil {
-						defaultRanges.byBot[bot] = append(defaultRanges.byBot[bot], n)
+						byBot[bot] = append(byBot[bot], n)
 					}
 				}
 			}
 		}
+		defaultRanges = newBotRanges(byBot)
 	})
 	return defaultRanges
 }
@@ -135,24 +179,13 @@ func (r *BotRanges) IPInBot(ip net.IP, bot string) bool {
 // malicious traffic share a CDN's egress IPs and whitelisting them would
 // hide attacks proxied through the CDN.
 func (r *BotRanges) IPInAnyBot(ip net.IP) bool {
-	if ip == nil {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return false
 	}
-	for _, nets := range r.byBot {
-		for _, n := range nets {
-			if n.Contains(ip) {
-				return true
-			}
-		}
-	}
-	for _, nets := range fetchedRangesSnapshot() {
-		for _, n := range nets {
-			if n.Contains(ip) {
-				return true
-			}
-		}
-	}
-	return false
+	addr = addr.Unmap()
+	p := netip.PrefixFrom(addr, addr.BitLen())
+	return r.overlaps(p) || fetchedRanges.Load().overlaps(p)
 }
 
 // AICrawlerRangePrefixCounts returns the active prefix count for each built-in

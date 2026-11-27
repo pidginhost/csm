@@ -3,6 +3,7 @@ package threatintel
 import (
 	"hash/fnv"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +35,7 @@ var operatorBots atomic.Pointer[[]BotEntry]
 // operatorNets is the parsed IP-range index (bot name -> CIDRs), kept in sync
 // with operatorBots. Stored before operatorBots on update so a reader that
 // sees a new bot name already finds its ranges.
-var operatorNets atomic.Pointer[map[string][]*net.IPNet]
+var operatorNets atomic.Pointer[BotRanges]
 
 // SetOperatorBots installs the operator-configured bot list. Names,
 // substrings, and suffixes are lower-cased and trimmed (leading dots on
@@ -51,7 +52,7 @@ func SetOperatorBots(entries []BotEntry) {
 			}
 		}
 	}
-	operatorNets.Store(&nets)
+	operatorNets.Store(newBotRanges(nets))
 	operatorBots.Store(&norm)
 }
 
@@ -77,24 +78,25 @@ func operatorBotIPRangeAllowed(n *net.IPNet) bool {
 // published crawler from the finding IP alone. rDNS-only bots have no range
 // here and are handled on the request path, not by this address check.
 func IPInAnyVerifiedBotRange(ip net.IP) bool {
-	if ip == nil {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return false
 	}
-	if DefaultRanges().IPInAnyBot(ip) {
-		return true
-	}
-	p := operatorNets.Load()
-	if p == nil {
+	addr = addr.Unmap()
+	return overlapsVerifiedBot(netip.PrefixFrom(addr, addr.BitLen()))
+}
+
+// CIDRIntersectsAnyVerifiedBotRange reports whether subnet overlaps any
+// verified-bot IP range, so a subnet block never covers a published crawler.
+func CIDRIntersectsAnyVerifiedBotRange(subnet *net.IPNet) bool {
+	if subnet == nil {
 		return false
 	}
-	for _, nets := range *p {
-		for _, n := range nets {
-			if n.Contains(ip) {
-				return true
-			}
-		}
-	}
-	return false
+	return overlapsVerifiedBot(botPrefix(subnet))
+}
+
+func overlapsVerifiedBot(p netip.Prefix) bool {
+	return DefaultRanges().overlaps(p) || fetchedRanges.Load().overlaps(p) || operatorNets.Load().overlaps(p)
 }
 
 // OperatorBotIPVerified reports whether ip falls in any IP range configured
@@ -108,7 +110,7 @@ func OperatorBotIPVerified(name string, ip net.IP) bool {
 	if p == nil {
 		return false
 	}
-	for _, n := range (*p)[name] {
+	for _, n := range p.byBot[name] {
 		if n.Contains(ip) {
 			return true
 		}

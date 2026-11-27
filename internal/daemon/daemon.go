@@ -984,6 +984,7 @@ func (d *Daemon) Run() error {
 	// soft-allow gate consults this registry from its first block decision.
 	startupBotEntries := verifiedBotEntries(d.cfg)
 	threatintel.SetOperatorBots(startupBotEntries)
+	d.loadStartupBotRanges()
 
 	// Load the mail-provider IP range cache synchronously before startFirewall()
 	// so engine.SetDOSExemptProviderNets receives a full provider set and the
