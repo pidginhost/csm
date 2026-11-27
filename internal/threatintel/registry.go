@@ -80,7 +80,26 @@ func IPInAnyVerifiedBotRange(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if DefaultRanges().IPInAnyBot(ip) {
+	return anyVerifiedBotNet(func(n *net.IPNet) bool { return n.Contains(ip) })
+}
+
+// CIDRIntersectsAnyVerifiedBotRange reports whether subnet overlaps any
+// verified-bot IP range, so a subnet block never covers a published crawler.
+func CIDRIntersectsAnyVerifiedBotRange(subnet *net.IPNet) bool {
+	if subnet == nil {
+		return false
+	}
+	// CIDR networks either nest or are disjoint, so overlap is containment of
+	// one network address by the other network.
+	return anyVerifiedBotNet(func(n *net.IPNet) bool {
+		return n.Contains(subnet.IP) || subnet.Contains(n.IP)
+	})
+}
+
+// anyVerifiedBotNet reports whether match holds for any built-in, fetched or
+// operator-configured verified-bot range.
+func anyVerifiedBotNet(match func(*net.IPNet) bool) bool {
+	if DefaultRanges().anyNet(match) {
 		return true
 	}
 	p := operatorNets.Load()
@@ -89,7 +108,7 @@ func IPInAnyVerifiedBotRange(ip net.IP) bool {
 	}
 	for _, nets := range *p {
 		for _, n := range nets {
-			if n.Contains(ip) {
+			if match(n) {
 				return true
 			}
 		}

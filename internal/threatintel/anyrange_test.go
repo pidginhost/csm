@@ -37,3 +37,47 @@ func TestIPInAnyVerifiedBotRange(t *testing.T) {
 		t.Error("nil IP must not be a verified-bot range")
 	}
 }
+
+// CIDRIntersectsAnyVerifiedBotRange is the subnet form of the guard: a subnet
+// block that would cover any published-crawler or operator bot address must
+// match, whether the subnet sits inside the bot range or contains it.
+func TestCIDRIntersectsAnyVerifiedBotRange(t *testing.T) {
+	t.Cleanup(func() { SetOperatorBots(nil) })
+	cidr := func(s string) *net.IPNet {
+		_, n, err := net.ParseCIDR(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	if !CIDRIntersectsAnyVerifiedBotRange(cidr("66.249.66.0/24")) {
+		t.Error("a /24 inside the published Googlebot range should match")
+	}
+	if !CIDRIntersectsAnyVerifiedBotRange(cidr("66.249.0.0/16")) {
+		t.Error("a /16 containing the published Googlebot range should match")
+	}
+
+	// A /24 holding only an operator bot /29 matches once that bot is set.
+	if CIDRIntersectsAnyVerifiedBotRange(cidr("18.97.14.0/24")) {
+		t.Fatal("18.97.14.0/24 must not match before the operator bot is set")
+	}
+	SetOperatorBots([]BotEntry{{
+		Name:         "ccbot",
+		UASubstrings: []string{"ccbot"},
+		IPRanges:     []string{"18.97.14.80/29"},
+	}})
+	if !CIDRIntersectsAnyVerifiedBotRange(cidr("18.97.14.0/24")) {
+		t.Error("a /24 containing an operator bot range should match")
+	}
+
+	if CIDRIntersectsAnyVerifiedBotRange(cidr("203.0.113.0/24")) {
+		t.Error("an unrelated subnet must not match")
+	}
+	if CIDRIntersectsAnyVerifiedBotRange(cidr("2001:db8::/64")) {
+		t.Error("an unrelated IPv6 subnet must not match")
+	}
+	if CIDRIntersectsAnyVerifiedBotRange(nil) {
+		t.Error("nil subnet must not match")
+	}
+}

@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.
 - Removing CSM on cPanel through the CLI or package manager keeps the ModSecurity user configuration that Apache needs to start.
 
 #### Web UI

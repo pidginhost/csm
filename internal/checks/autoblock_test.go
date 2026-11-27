@@ -2530,3 +2530,58 @@ func TestPruneExemptAutoSubnetsUnblockError(t *testing.T) {
 		t.Errorf("unblockErr set but unblocked list non-empty: %v", sm.unblocked)
 	}
 }
+
+// TestNetblock_SkipsVerifiedBotSubnet pins that a /24 covering a published
+// crawler range is never subnet-blocked, even when enough of its addresses
+// were blocked one by one to reach the threshold.
+func TestNetblock_SkipsVerifiedBotSubnet(t *testing.T) {
+	blocker := &recordingIPBlocker{}
+	prev := getIPBlocker()
+	SetIPBlocker(blocker)
+	t.Cleanup(func() { SetIPBlocker(prev) })
+
+	oldCL := GetChallengeIPList()
+	SetChallengeIPList(nil)
+	t.Cleanup(func() { SetChallengeIPList(oldCL) })
+
+	cfg := cfgWithExempt(t)
+	cfg.StatePath = t.TempDir()
+	cfg.AutoResponse.Enabled = true
+	cfg.AutoResponse.BlockIPs = true
+	cfg.AutoResponse.NetBlock = true
+	cfg.AutoResponse.NetBlockThreshold = 3
+	setAutoResponseLive(cfg)
+
+	// 66.249.66.0/24 sits inside the published Googlebot range.
+	findings := []alert.Finding{
+		{Check: "wp_login_bruteforce", SourceIP: "66.249.66.1", Message: "brute from 66.249.66.1"},
+		{Check: "wp_login_bruteforce", SourceIP: "66.249.66.2", Message: "brute from 66.249.66.2"},
+		{Check: "wp_login_bruteforce", SourceIP: "66.249.66.3", Message: "brute from 66.249.66.3"},
+	}
+	AutoBlockIPs(cfg, findings)
+
+	for _, sc := range blocker.subnetCalls {
+		if sc.cidr == "66.249.66.0/24" {
+			t.Fatalf("verified-bot subnet 66.249.66.0/24 must not be blocked; subnetCalls=%+v", blocker.subnetCalls)
+		}
+	}
+}
+
+// TestPruneExemptAutoSubnetsVerifiedBot pins that the startup prune also
+// lifts auto-response subnet blocks that cover a published crawler range,
+// and still leaves operator blocks and unrelated subnets alone.
+func TestPruneExemptAutoSubnetsVerifiedBot(t *testing.T) {
+	cfg := liveAutoResponse(cfgWithExempt(t))
+	sm := &subnetManagerBlocker{subnets: []firewall.SubnetEntry{
+		{CIDR: "66.249.66.0/24", Source: firewall.SourceAutoResponse, Reason: "Auto-netblock"},
+		{CIDR: "66.249.67.0/24", Source: firewall.SourceCLI, Reason: "operator"},
+		{CIDR: "198.51.100.0/24", Source: firewall.SourceAutoResponse, Reason: "Auto-netblock"},
+	}}
+
+	if n := PruneExemptAutoSubnets(cfg, sm); n != 1 {
+		t.Fatalf("want 1 pruned, got %d (unblocked %v)", n, sm.unblocked)
+	}
+	if len(sm.unblocked) != 1 || sm.unblocked[0] != "66.249.66.0/24" {
+		t.Fatalf("want only 66.249.66.0/24 unblocked, got %v", sm.unblocked)
+	}
+}
