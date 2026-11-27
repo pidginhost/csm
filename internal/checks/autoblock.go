@@ -20,6 +20,7 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/mailranges"
 	"github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 const (
@@ -1506,23 +1507,38 @@ func cidrIntersectsDOSExempt(cfg *config.Config, cidr string) bool {
 }
 
 // shouldSkipAutoSubnet reports whether the auto-block path must suppress a
-// BlockSubnet call for cidr because it intersects a DoS-exempt operator range.
-// Logs once per CIDR per cycle (via the logged dedupe map) at stderr info level
-// with reason dos_exempt_range. Returns true when the block must be suppressed.
-// Manual operator subnet denies bypass this function entirely.
+// BlockSubnet call for cidr because it intersects a DoS-exempt operator range
+// or a verified-bot range. Logs once per CIDR per cycle (via the logged dedupe
+// map) at stderr info level with the reason. Returns true when the block must
+// be suppressed. Manual operator subnet denies bypass this function entirely.
 func shouldSkipAutoSubnet(cfg *config.Config, cidr string, logged map[string]struct{}) bool {
-	if !cidrIntersectsDOSExempt(cfg, cidr) {
+	reason := autoSubnetExemptReason(cfg, cidr)
+	if reason == "" {
 		return false
 	}
 	if _, already := logged[cidr]; !already {
 		logged[cidr] = struct{}{}
-		fmt.Fprintf(os.Stderr, "auto-block: skipping subnet %s (dos_exempt_range)\n", cidr)
+		fmt.Fprintf(os.Stderr, "auto-block: skipping subnet %s (%s)\n", cidr, reason)
 	}
 	return true
 }
 
+// autoSubnetExemptReason names why cidr must never carry an automatic subnet
+// block, or returns "" when it may. The per-IP auto-block already leaves
+// verified-bot addresses alone; a subnet block would drop them all the same.
+func autoSubnetExemptReason(cfg *config.Config, cidr string) string {
+	if cidrIntersectsDOSExempt(cfg, cidr) {
+		return "dos_exempt_range"
+	}
+	if _, ipnet, err := net.ParseCIDR(cidr); err == nil && threatintel.CIDRIntersectsAnyVerifiedBotRange(ipnet) {
+		return "verified_bot_range"
+	}
+	return ""
+}
+
 // PruneExemptAutoSubnets removes auto-response subnet blocks whose CIDR now
-// intersects the DoS-exempt set (operator ranges or mail-provider overlay).
+// intersects the DoS-exempt set (operator ranges or mail-provider overlay) or
+// a verified-bot range.
 // Only entries with Source == firewall.SourceAutoResponse are touched; manual,
 // CLI, web-UI, challenge, whitelist, dyndns, system, and unknown-source blocks
 // are left untouched. If b does not implement subnetManager, returns 0.
@@ -1548,7 +1564,7 @@ func pruneExemptAutoSubnets(cfg *config.Config, b IPBlocker, progress func()) in
 		if entry.Source != firewall.SourceAutoResponse {
 			continue
 		}
-		if !cidrIntersectsDOSExempt(cfg, entry.CIDR) {
+		if autoSubnetExemptReason(cfg, entry.CIDR) == "" {
 			continue
 		}
 		if err := sm.UnblockSubnet(entry.CIDR); err != nil {

@@ -138,16 +138,21 @@ func (r *BotRanges) IPInAnyBot(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
+	return r.anyNet(func(n *net.IPNet) bool { return n.Contains(ip) })
+}
+
+// anyNet reports whether match holds for any built-in or fetched bot range.
+func (r *BotRanges) anyNet(match func(*net.IPNet) bool) bool {
 	for _, nets := range r.byBot {
 		for _, n := range nets {
-			if n.Contains(ip) {
+			if match(n) {
 				return true
 			}
 		}
 	}
 	for _, nets := range fetchedRangesSnapshot() {
 		for _, n := range nets {
-			if n.Contains(ip) {
+			if match(n) {
 				return true
 			}
 		}

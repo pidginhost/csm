@@ -212,6 +212,8 @@ The drop in step 4 comes before the accept in step 5. An allowlisted address tha
 - has a port-specific allow, set by `csm firewall allow-port`;
 - is in a verified-bot range, built-in or from `reputation.verified_bots`.
 
+Automatic subnet blocks follow the same rule for verified-bot ranges. CSM never adds one that covers a verified-bot range, and while IP auto-response is live it removes any automatic subnet block that does. Manual subnet blocks are left alone.
+
 That gives three levels of protection:
 
 | Entry | Level | What it means |
