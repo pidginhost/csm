@@ -2839,7 +2839,7 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	brandMatch := ""
 	for _, b := range brands {
 		for _, p := range b.patterns {
-			if strings.Contains(content, p) {
+			if checks.BodyNamesBrand(content, p) {
 				brandMatch = b.name
 				break
 			}
