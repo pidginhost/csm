@@ -506,7 +506,7 @@ func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
 		}
 
 		for _, bp := range brand.bodyPatterns {
-			if strings.Contains(contentLower, bp) {
+			if BodyNamesBrand(contentLower, bp) {
 				bodyHit = true
 				if !titleHit {
 					indicators = append(indicators, fmt.Sprintf("body impersonates '%s'", bp))
@@ -647,6 +647,34 @@ func titleNamesBrand(title, pattern string, passwordInput bool) bool {
 			return true
 		}
 		offset = start + 1
+	}
+	return false
+}
+
+// googleSignInEndpoints are Google's own sign-in library and OAuth endpoints.
+// A page loading them hands the login to Google, it does not imitate it.
+var googleSignInEndpoints = []string{"accounts.google.com/gsi/", "accounts.google.com/o/oauth2/"}
+
+// BodyNamesBrand reports whether lowercased page content names a brand
+// pattern anywhere other than an official Google sign-in endpoint.
+func BodyNamesBrand(contentLower, pattern string) bool {
+	for offset := 0; offset < len(contentLower); {
+		idx := strings.Index(contentLower[offset:], pattern)
+		if idx < 0 {
+			return false
+		}
+		rest := contentLower[offset+idx:]
+		official := false
+		for _, endpoint := range googleSignInEndpoints {
+			if strings.HasPrefix(rest, endpoint) {
+				official = true
+				break
+			}
+		}
+		if !official {
+			return true
+		}
+		offset += idx + 1
 	}
 	return false
 }
