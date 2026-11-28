@@ -740,6 +740,10 @@ Elsewhere in the title, password capture or a login title lets a brand glued to 
 
 Directory brand evidence uses the same title rules as page analysis and checks visible body content. A brand that appears only inside an email address in the title, or only in hidden markup, does not establish impersonation.
 
+#### Sign in with Google
+
+A "Continue with Google" button can load Google's sign-in library or open its OAuth page. Those URLs alone do not count as Google impersonation. Both scheduled and realtime scans still check the page title, other brand references and links to other Google Accounts pages.
+
 #### Which paths are read
 
 - Phishing directory analysis honors `suppressions.ignore_paths` for the pages it reads, just as page analysis does. Explicit audits can bypass those exclusions.

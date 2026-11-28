@@ -62,6 +62,8 @@ const phishingScanMaxDepth = 8
 // credential capture) that a plain login page does not carry.
 const phishingGenericBrandScoreFloor = 7
 
+var googlePhishingTitles = []string{"google drive", "google docs", "google sign", "gmail", "google workspace", "sign in - google accounts"}
+
 var phishingBrands = []struct {
 	name          string
 	titlePatterns []string
@@ -75,7 +77,7 @@ var phishingBrands = []struct {
 	},
 	{
 		name:          "Google",
-		titlePatterns: []string{"google drive", "google docs", "google sign", "gmail", "google workspace"},
+		titlePatterns: googlePhishingTitles,
 		bodyPatterns:  []string{"google drive", "google docs", "accounts.google", "secured by google"},
 	},
 	{
@@ -492,6 +494,7 @@ func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
 	titleContent := extractTitle(contentLower)
 	passwordInput := hasHTMLPasswordInput(contentLower)
 
+	brandBody := PhishingBrandText(content)
 	for _, brand := range phishingBrands {
 		titleHit := false
 		bodyHit := false
@@ -506,7 +509,7 @@ func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
 		}
 
 		for _, bp := range brand.bodyPatterns {
-			if strings.Contains(contentLower, bp) {
+			if strings.Contains(brandBody, bp) {
 				bodyHit = true
 				if !titleHit {
 					indicators = append(indicators, fmt.Sprintf("body impersonates '%s'", bp))
@@ -1096,7 +1099,7 @@ func quickPhishingCheck(ctx context.Context, path string) bool {
 
 	titleContent := extractTitle(contentLower)
 	passwordInput := hasHTMLPasswordInput(contentLower)
-	bodyContent := visiblePageContent(contentLower, true)
+	bodyContent := visiblePageContent(PhishingBrandText(content), true)
 	for _, brand := range phishingBrands {
 		if brand.generic {
 			continue
@@ -1252,9 +1255,10 @@ func analyzePHPPhishingContent(content string) *phishingResult {
 	// impersonation and must not establish a brand.
 	brandMatch := ""
 	matchedGeneric := false
-	pageMarkup := stripPHPBlocks(contentLower)
-	titleContent := extractTitle(pageMarkup)
-	passwordInput := hasHTMLPasswordInput(pageMarkup)
+	pageMarkup := stripPHPBlocks(content)
+	markupLower := strings.ToLower(pageMarkup)
+	titleContent := extractTitle(markupLower)
+	passwordInput := hasHTMLPasswordInput(markupLower)
 
 	if titleContent != "" {
 		for _, brand := range phishingBrands {
@@ -1273,7 +1277,7 @@ func analyzePHPPhishingContent(content string) *phishingResult {
 		}
 	}
 	if brandMatch == "" && hasPHPSubmittedPassword(phpLower) {
-		bodyContent := visiblePageContent(pageMarkup, true)
+		bodyContent := visiblePageContent(PhishingBrandText(pageMarkup), true)
 		for _, brand := range phishingBrands {
 			if brand.generic {
 				continue
