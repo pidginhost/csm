@@ -2804,7 +2804,8 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	if data == nil {
 		return
 	}
-	content := strings.ToLower(string(data))
+	raw := string(data)
+	content := strings.ToLower(raw)
 
 	// Must have a form with credential inputs
 	if !strings.Contains(content, "<form") && !strings.Contains(content, "<input") {
@@ -2827,7 +2828,7 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		patterns []string
 	}{
 		{"Microsoft/SharePoint", []string{"sharepoint", "onedrive", "microsoft 365", "outlook web", "office 365"}},
-		{"Google", []string{"google drive", "google docs", "accounts.google", "gmail"}},
+		{"Google", []string{"google drive", "google docs", "accounts.google", "gmail", "secured by google"}},
 		{"Dropbox", []string{"dropbox"}},
 		{"DocuSign", []string{"docusign"}},
 		{"Adobe", []string{"adobe sign", "adobe document"}},
@@ -2837,9 +2838,14 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	}
 
 	brandMatch := ""
+	brandBody := checks.PhishingBrandText(raw)
 	for _, b := range brands {
+		if b.name == "Google" && checks.GooglePhishingTitle(content) {
+			brandMatch = b.name
+			break
+		}
 		for _, p := range b.patterns {
-			if checks.BodyNamesBrand(content, p) {
+			if strings.Contains(brandBody, p) {
 				brandMatch = b.name
 				break
 			}
@@ -2847,9 +2853,6 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		if brandMatch != "" {
 			break
 		}
-	}
-	if brandMatch == "" {
-		return
 	}
 
 	// Check for redirect/exfiltration patterns
@@ -2871,7 +2874,7 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		strings.Contains(content, "256-bit encrypted") ||
 		strings.Contains(content, "256‑bit encrypted")
 
-	if hasExfil || hasTrustBadge {
+	if brandMatch != "" && (hasExfil || hasTrustBadge) {
 		fm.sendAlertWithPath(alert.Critical, "phishing_realtime",
 			fmt.Sprintf("Phishing page created (%s impersonation): %s", brandMatch, path),
 			fmt.Sprintf("Size: %d bytes", size), path, procInfo)

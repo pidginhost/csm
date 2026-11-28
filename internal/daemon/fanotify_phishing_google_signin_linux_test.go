@@ -12,8 +12,8 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
-func TestCheckHTMLPhishingGoogleSignInButtonNoAlert(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.html")
+func TestCheckHTMLPhishingGoogleSignIn(t *testing.T) {
+	useRealtimeRules(t, strings.ReplaceAll(realtimeHighRule, ".php", ".html"))
 	body := `<!DOCTYPE html><html><head><title>Driving test practice</title></head><body>
 <input type="email" placeholder="Email"><input type="password" placeholder="Password">
 <div id="gbtn">Continue with Google</div>
@@ -23,19 +23,37 @@ async function login(){return fetch('api.php?a=login',{method:'POST'});}
 </script>
 <p>` + strings.Repeat("practice question ", 40) + `</p>
 </body></html>`
-	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
-		t.Fatal(err)
-	}
-	fd := openRawFd(t, path)
-
-	ch := make(chan alert.Finding, 10)
-	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
-	fm.checkHTMLPhishing(fd, "/home/a/public_html/index.html", "pi")
-	select {
-	case a := <-ch:
-		if a.Check == "phishing_realtime" {
-			t.Errorf("site login with Google sign-in raised %q: %s", a.Check, a.Message)
-		}
-	default:
+	for _, tc := range []struct {
+		title, label, check, brand string
+	}{
+		{"Driving test practice", "Continue with Google", "", ""},
+		{"Google Workspace", "Continue with Google", "phishing_realtime", "Google"},
+		{"Sign in - Google Accounts", "Continue with Google", "phishing_realtime", "Google"},
+		{"Driving test practice", "Secured by Google", "phishing_realtime", "Google"},
+		{"Driving test practice", "Google Docs", "phishing_realtime", "Google"},
+		{"Driving test practice", "Dropbox", "phishing_realtime", "Dropbox"},
+		{"Driving test practice", "EVIL_MARKER_A", "signature_match_realtime", ""},
+	} {
+		t.Run(tc.title+"/"+tc.label, func(t *testing.T) {
+			page := strings.NewReplacer("Driving test practice", tc.title, "Continue with Google", tc.label).Replace(body)
+			path := filepath.Join(t.TempDir(), "index.html")
+			if err := os.WriteFile(path, []byte(page), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ch := make(chan alert.Finding, 10)
+			fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
+			fm.checkHTMLPhishing(openRawFd(t, path), "/home/a/public_html/index.html", "pi")
+			close(ch)
+			count := 0
+			for got := range ch {
+				count++
+				if got.Check != tc.check || (tc.brand != "" && !strings.Contains(got.Message, tc.brand+" impersonation")) {
+					t.Errorf("unexpected finding: %+v", got)
+				}
+			}
+			if tc.check != "" && count != 1 {
+				t.Errorf("got %d findings, want one %s", count, tc.check)
+			}
+		})
 	}
 }

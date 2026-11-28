@@ -742,7 +742,7 @@ Directory brand evidence uses the same title rules as page analysis and checks v
 
 #### Sign in with Google
 
-A page that loads Google's own sign-in library or OAuth page from accounts.google.com is not treated as impersonating Google. A site login with a "Continue with Google" button is one example. Any other link to accounts.google.com still counts as Google brand evidence, in both the scheduled scan and the realtime file check.
+A "Continue with Google" button can load Google's sign-in library or open its OAuth page. Those URLs alone do not count as Google impersonation. Both scheduled and realtime scans still check the page title, other brand references and links to other Google Accounts pages.
 
 #### Which paths are read
 
