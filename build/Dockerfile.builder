@@ -70,14 +70,21 @@ RUN dnf -y install dnf-plugins-core epel-release \
 # robust regardless of BuildKit quirks, matches the semantics
 # whether the container runs natively or under QEMU emulation, and
 # also Just Works under plain `docker build` without buildx.
+#
+# The digests come from https://go.dev/dl/?mode=json and change with
+# GO_VERSION; a stale one fails the build instead of unpacking an unknown
+# toolchain.
 ENV GO_VERSION=1.27.4
 RUN set -eux; \
     case "$(uname -m)" in \
-        x86_64)  GOARCH=amd64 ;; \
-        aarch64) GOARCH=arm64 ;; \
+        x86_64)  GOARCH=amd64; \
+                 GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;; \
+        aarch64) GOARCH=arm64; \
+                 GO_SHA256=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;; \
         *) echo "unsupported build arch: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${GOARCH}.tar.gz"; \
+    echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/go.tar.gz -C /usr/local; \
     rm /tmp/go.tar.gz
 ENV PATH=/usr/local/go/bin:$PATH
