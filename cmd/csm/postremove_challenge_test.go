@@ -362,7 +362,7 @@ func TestPostinstallCreatesThePeerLogDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[ -d " + filepath.Dir(webserver.PeerLogFile) + " ] || install -d -m 0750 " + filepath.Dir(webserver.PeerLogFile)
+	want := "[[ -d " + filepath.Dir(webserver.PeerLogFile) + " ]] || install -d -m 0750 " + filepath.Dir(webserver.PeerLogFile)
 	if !strings.Contains(string(body), want) {
 		t.Fatalf("postinstall.sh does not create the peer log directory: want %q", want)
 	}

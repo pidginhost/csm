@@ -5,7 +5,7 @@
 # "remove" or "upgrade". On upgrade the new package's postinstall has already
 # unpacked, restarted, and restored the configured binary protection. Running
 # the uninstall body here would alter that protection and disable the unit.
-if [ "${1:-}" = "1" ] || [ "${1:-}" = "upgrade" ]; then
+if [[ "${1:-}" = "1" ]] || [[ "${1:-}" = "upgrade" ]]; then
     exit 0
 fi
 
