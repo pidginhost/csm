@@ -30,6 +30,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - A saved table search comes back as typed instead of lowercased.
 - The login page and the dashboard keep working when the browser blocks site storage.
 - The dashboard priority queue, Challenges and Components cards show a load error with Retry instead of an all-clear when their data fails to load.
+- The dashboard priority queue and Settings sections show a load error with Retry when a server reply cannot be read, instead of a stuck spinner or a blank panel.
 - Dashboard day deltas say they compare today with yesterday, and Accounts at Risk links only to accounts that have an Account page.
 - The Findings page keeps its page and page size across actions, refreshes and grouping.
 - Account scans started from the Findings page wait for the scan to finish instead of timing out.

@@ -60,7 +60,8 @@
                 savePref('csm-notif', notifPref);
                 updateNotifIcon();
             } else if (Notification.permission === 'default') {
-                Notification.requestPermission().then(function(result) {
+                // The permission request resolves with the choice; it does not reject.
+                void Notification.requestPermission().then(function(result) {
                     if (result === 'granted') {
                         notifPref = 'on';
                         savePref('csm-notif', 'on');
@@ -1170,6 +1171,12 @@
             // The 24h counts come from /stats; without them the subtitle
             // keeps what it said.
             if (statsData) _updateSubtitle(activeTotal, crit24h, high24h);
+        }).catch(function(err) {
+            // Every request settled, so this is a reply the queue could not read.
+            if (seq !== queueSeq) return;
+            console.error('loadPriorityQueue:', err);
+            CSM.loadError(document.getElementById('priority-queue'), loadPriorityQueue,
+                { title: 'Failed to load the priority queue', error: err });
         });
     }
 
