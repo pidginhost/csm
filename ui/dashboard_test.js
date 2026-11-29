@@ -163,6 +163,17 @@ test('the dashboard loads when the browser blocks site storage', async () => {
     assert.ok(page.pending('/api/v1/stats/trend?days=7').length > 0, 'the period switch failed');
 });
 
+// A reply the queue cannot read is a failed load too: it must not leave the
+// loading spinner up or throw out of the page.
+test('an unreadable priority queue reply shows the error with Retry', async () => {
+    const page = dashboard();
+    await drive(page, () => false, { '/api/v1/incidents?status=active': null });
+    const error = page.document.querySelector('#priority-queue .csm-load-error');
+    assert.ok(error, 'no load error in the queue: ' + page.document.getElementById('priority-queue').innerHTML.slice(0, 200));
+    assert.match(error.textContent, /priority queue/i);
+    assert.ok(error.querySelector('.csm-retry-btn'), 'no Retry');
+});
+
 test('a late priority queue failure leaves the newest queue visible', async () => {
     const page = dashboard();
     const older = page.requests.find(r => incidentsURL(r.url));

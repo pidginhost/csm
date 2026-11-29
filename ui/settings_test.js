@@ -56,6 +56,28 @@ function post(page, url) {
     return page.requests.filter(r => r.method === 'POST' && r.url.includes(url)).at(-1);
 }
 
+// A section reply the page cannot read is a failed load: the panel says so
+// and offers Retry instead of going blank.
+test('an unreadable section reply shows the load error with Retry', async () => {
+    const page = loadPage(templateBody('settings'), SHARED.concat(['settings.js']),
+        { url: 'https://csm.example.test/settings?section=alerts' });
+    page.document.dispatchEvent(new page.window.Event('DOMContentLoaded'));
+    page.respond('/api/v1/settings', 200, SECTIONS);
+    await settle();
+    page.respond('/api/v1/settings/alerts', 200, { etag: 'e1', values: {} });
+    page.respond('/api/v1/settings/firewall/rollback', 200, { pending: false });
+    await settle();
+    const panel = page.document.getElementById('settings-panel');
+    const retry = panel.querySelector('.csm-retry-btn');
+    assert.ok(retry, 'no Retry: ' + panel.innerHTML.slice(0, 200));
+    assert.match(panel.textContent, /Failed to load this settings section/);
+    retry.click();
+    await settle();
+    page.respond('/api/v1/settings/alerts', 200, ALERTS);
+    await settle();
+    assert.ok(page.document.getElementById('f_alerts_enabled'), 'Retry did not load the section');
+});
+
 test('an enum value outside the options is kept and never sent unless changed', async () => {
     const page = await settingsPage('alerts');
     const select = page.document.getElementById('f_webhook_type');
