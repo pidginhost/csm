@@ -3087,7 +3087,7 @@
             if (/^\d+$/.test(trimmed)) return formatIntegerString(trimmed);
             value = Number(trimmed);
         }
-        if (typeof value !== 'number' || !isFinite(value) || value <= 0) return '0';
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '0';
         return CSM.formatNumber(Math.floor(value));
     }
 
@@ -3455,7 +3455,7 @@
 
     function queueCount(value) {
         var n = Number(value);
-        if (!isFinite(n) || n < 0) return 0;
+        if (!Number.isFinite(n) || n < 0) return 0;
         return Math.floor(n);
     }
 

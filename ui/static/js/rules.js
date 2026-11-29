@@ -36,7 +36,7 @@ function loadFiles() {
                 ? '<span class="badge bg-purple-lt">YARA</span>'
                 : '<span class="badge bg-blue-lt">YAML</span>';
             var size = Number(f.size || 0);
-            if (!isFinite(size)) size = 0;
+            if (!Number.isFinite(size)) size = 0;
             html += '<tr data-type="' + CSM.attr(f.type || 'yaml') + '">';
             html += '<td><code class="font-monospace">' + CSM.esc(f.name) + '</code></td>';
             html += '<td>' + typeBadge + '</td>';

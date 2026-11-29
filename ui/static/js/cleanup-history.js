@@ -36,7 +36,7 @@
                 var status = b.restored ? '<span class="badge bg-success-lt">Restored</span>' : '<span class="badge bg-warning-lt">Backup retained</span>';
                 var restoreDisabled = b.restored ? ' disabled title="Already restored"' : '';
                 var bodyBytes = Number(b.body_bytes || 0);
-                if (!isFinite(bodyBytes)) bodyBytes = 0;
+                if (!Number.isFinite(bodyBytes)) bodyBytes = 0;
                 html += '<tr>' +
                     '<td><code>' + CSM.esc(b.account) + '</code></td>' +
                     '<td><code>' + CSM.esc(b.schema) + '</code></td>' +

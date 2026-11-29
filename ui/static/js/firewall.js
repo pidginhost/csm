@@ -835,7 +835,7 @@ function whitelistIP(ip, durationHours, onSuccess) {
         : 'Temporarily whitelist ' + ip + ' for ' + durationHours + ' hours?';
     CSM.confirm(confirmMsg, { danger: permanent, okLabel: permanent ? 'Whitelist' : 'OK' }).then(function() {
         var endpoint = permanent ? '/api/v1/threat/whitelist-ip' : '/api/v1/threat/temp-whitelist-ip';
-        var payload = permanent ? { ip: ip } : { ip: ip, hours: parseInt(durationHours, 10) };
+        var payload = permanent ? { ip: ip } : { ip: ip, hours: Number.parseInt(durationHours, 10) };
         CSM.post(endpoint, payload).then(function(data) {
             var msg = permanent ? 'IP whitelisted' : 'Temporary whitelist added';
             if (data && data.warning) CSM.toast(msg + '; ' + data.warning, 'warning');
@@ -862,9 +862,9 @@ function removeWhitelist(ip) {
 }
 
 function flushBlocked() {
-    var blocked = parseInt((document.getElementById('fw-blocked') || {}).textContent || '0', 10);
+    var blocked = Number.parseInt((document.getElementById('fw-blocked') || {}).textContent || '0', 10);
     var msg = 'This unblocks every dynamic IP block at once';
-    if (!isNaN(blocked) && blocked > 0) msg += ' (' + blocked + ' currently blocked)';
+    if (!Number.isNaN(blocked) && blocked > 0) msg += ' (' + blocked + ' currently blocked)';
     msg += '. Subnet bans, allow rules, and whitelist entries are not touched. The action is recorded in the firewall audit log and cannot be undone individually.';
     confirmDangerAction(msg, 'FLUSH').then(function() {
         CSM.post('/api/v1/firewall/flush', {}).then(function() {

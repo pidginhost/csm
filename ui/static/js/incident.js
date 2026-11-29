@@ -137,7 +137,7 @@
 
     function currentGroupedPageSize() {
         var sel = document.getElementById('grouped-page-size');
-        var n = parseInt(sel ? sel.value : '50', 10);
+        var n = Number.parseInt(sel ? sel.value : '50', 10);
         return n > 0 ? n : 50;
     }
 
@@ -282,7 +282,7 @@
 
     function currentPageSize() {
         var sel = document.getElementById('incident-page-size');
-        var n = parseInt(sel ? sel.value : '50', 10);
+        var n = Number.parseInt(sel ? sel.value : '50', 10);
         return n > 0 ? n : 50;
     }
 

@@ -104,8 +104,8 @@
         var out = [];
         for (var i = 0; i < table.filteredRows.length; i++) {
             var raw = table.filteredRows[i].row.getAttribute('data-index');
-            var idx = parseInt(raw, 10);
-            if (isFinite(idx) && idx >= 0 && idx < rows.length) out.push(rows[idx]);
+            var idx = Number.parseInt(raw, 10);
+            if (Number.isFinite(idx) && idx >= 0 && idx < rows.length) out.push(rows[idx]);
         }
         return out;
     }
@@ -220,7 +220,7 @@
                 var raw = row.getAttribute('data-timestamp') || '';
                 if (!raw) return true;
                 var ts = CSM.parseTimestamp(raw);
-                if (isNaN(ts)) return true;
+                if (Number.isNaN(ts)) return true;
                 var from = fromEl ? CSM.prefs.dayBoundary(fromEl.value, false) : null;
                 var to = toEl ? CSM.prefs.dayBoundary(toEl.value, true) : null;
                 if (from !== null && ts < from) return false;
