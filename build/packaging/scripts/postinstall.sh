@@ -10,9 +10,9 @@ MARKER="/var/lib/csm/.pkg-installed"
 
 # Detect fresh install vs upgrade
 IS_UPGRADE=0
-if [ "${1:-}" = "2" ]; then
+if [[ "${1:-}" = "2" ]]; then
     IS_UPGRADE=1                         # RPM upgrade
-elif [ "${1:-}" = "configure" ] && { [ -f "$MARKER" ] || [ -f "$LEGACY_MARKER" ]; }; then
+elif [[ "${1:-}" = "configure" ]] && { [[ -f "$MARKER" ]] || [[ -f "$LEGACY_MARKER" ]]; }; then
     IS_UPGRADE=1                         # DEB upgrade
 fi
 
@@ -23,14 +23,14 @@ install -d -m 0700 /var/lib/csm/state
 install -d -m 0755 /usr/lib/csm /usr/lib/csm/profiles
 # The web peer log directory must exist when the daemon starts for its sandbox
 # to grant it. An existing one keeps its mode and the web server's group.
-[ -d /var/log/csm-web ] || install -d -m 0750 /var/log/csm-web
+[[ -d /var/log/csm-web ]] || install -d -m 0750 /var/log/csm-web
 
 is_placeholder_config() {
     # Only the SET_*_HERE markers are reliable placeholders. The shipped
     # default has both. `auth_token: ""` is a legitimate operator value
     # in v2.11.0+ when the new webui.tokens block replaces the legacy
     # single-token field, so it must not count as a placeholder.
-    [ -f "$1" ] && grep -Eq 'SET_HOSTNAME_HERE|SET_EMAIL_HERE' "$1"
+    [[ -f "$1" ]] && grep -Eq 'SET_HOSTNAME_HERE|SET_EMAIL_HERE' "$1"
 }
 
 copy_config_preserve() {
@@ -41,23 +41,23 @@ copy_config_preserve() {
 }
 
 link_legacy_config() {
-    [ -e "$PREFERRED_CONFIG" ] || return 0
+    [[ -e "$PREFERRED_CONFIG" ]] || return 0
     # /opt/csm holds the binary, ui/, rules/, quarantine/. Don't tighten
     # its mode here - GNU `install -d -m` rewrites the mode on existing
     # dirs, and 0700 would block non-root users from traversing /opt/csm
     # to invoke csm CLI commands.
-    [ -d "$(dirname "$LEGACY_CONFIG")" ] || install -d -m 0755 "$(dirname "$LEGACY_CONFIG")"
+    [[ -d "$(dirname "$LEGACY_CONFIG")" ]] || install -d -m 0755 "$(dirname "$LEGACY_CONFIG")"
 
-    if [ -L "$LEGACY_CONFIG" ]; then
+    if [[ -L "$LEGACY_CONFIG" ]]; then
         target="$(readlink "$LEGACY_CONFIG" 2>/dev/null || true)"
-        [ "$target" = "$PREFERRED_CONFIG" ] && return 0
+        [[ "$target" = "$PREFERRED_CONFIG" ]] && return 0
         rm -f "$LEGACY_CONFIG"
         ln -s "$PREFERRED_CONFIG" "$LEGACY_CONFIG"
         return 0
     fi
 
-    if [ -e "$LEGACY_CONFIG" ]; then
-        if [ "$PREFERRED_CONFIG" -ef "$LEGACY_CONFIG" ]; then
+    if [[ -e "$LEGACY_CONFIG" ]]; then
+        if [[ "$PREFERRED_CONFIG" -ef "$LEGACY_CONFIG" ]]; then
             return 0
         fi
         if cmp -s "$PREFERRED_CONFIG" "$LEGACY_CONFIG"; then
@@ -84,18 +84,18 @@ seed_main_config() (
 )
 
 migrate_main_config() {
-    if { [ -e "$PREFERRED_CONFIG" ] || [ -L "$PREFERRED_CONFIG" ]; } && [ ! -f "$PREFERRED_CONFIG" ]; then
+    if { [[ -e "$PREFERRED_CONFIG" ]] || [[ -L "$PREFERRED_CONFIG" ]]; } && [[ ! -f "$PREFERRED_CONFIG" ]]; then
         echo "ERROR: $PREFERRED_CONFIG must point to a regular file. Check the config path and retry." >&2
         return 1
     fi
-    if [ -e "$LEGACY_CONFIG" ] && [ ! -f "$LEGACY_CONFIG" ]; then
+    if [[ -e "$LEGACY_CONFIG" ]] && [[ ! -f "$LEGACY_CONFIG" ]]; then
         echo "ERROR: $LEGACY_CONFIG must point to a regular file. Check the legacy path and retry." >&2
         return 1
     fi
-    if [ -e "$LEGACY_CONFIG" ] && [ ! -L "$LEGACY_CONFIG" ]; then
-        if [ ! -e "$PREFERRED_CONFIG" ]; then
+    if [[ -e "$LEGACY_CONFIG" ]] && [[ ! -L "$LEGACY_CONFIG" ]]; then
+        if [[ ! -e "$PREFERRED_CONFIG" ]]; then
             copy_config_preserve "$LEGACY_CONFIG" "$PREFERRED_CONFIG"
-        elif ! [ "$PREFERRED_CONFIG" -ef "$LEGACY_CONFIG" ] && ! cmp -s "$PREFERRED_CONFIG" "$LEGACY_CONFIG"; then
+        elif ! [[ "$PREFERRED_CONFIG" -ef "$LEGACY_CONFIG" ]] && ! cmp -s "$PREFERRED_CONFIG" "$LEGACY_CONFIG"; then
             if is_placeholder_config "$PREFERRED_CONFIG"; then
                 copy_config_preserve "$LEGACY_CONFIG" "$PREFERRED_CONFIG"
             else
@@ -105,14 +105,14 @@ migrate_main_config() {
         fi
     fi
 
-    if [ ! -e "$PREFERRED_CONFIG" ]; then
+    if [[ ! -e "$PREFERRED_CONFIG" ]]; then
         # dpkg supplies the previous configured version even if the local
         # install marker is gone. Preserve an operator's deletion on upgrade.
-        if [ "${1:-}" != configure ] || [ -n "${2:-}" ] || [ "$IS_UPGRADE" = 1 ]; then
+        if [[ "${1:-}" != configure ]] || [[ -n "${2:-}" ]] || [[ "$IS_UPGRADE" = 1 ]]; then
             echo "ERROR: $PREFERRED_CONFIG is missing. Restore the config before retrying." >&2
             return 1
         fi
-        if [ -L "$LEGACY_CONFIG" ] && [ "$(readlink "$LEGACY_CONFIG")" != "$PREFERRED_CONFIG" ]; then
+        if [[ -L "$LEGACY_CONFIG" ]] && [[ "$(readlink "$LEGACY_CONFIG")" != "$PREFERRED_CONFIG" ]]; then
             echo "ERROR: $LEGACY_CONFIG is an operator symlink. Supply $PREFERRED_CONFIG before retrying." >&2
             return 1
         fi
@@ -138,9 +138,9 @@ fi
 # Auto-detect hostname (unchanged from prior behaviour)
 if grep -q 'SET_HOSTNAME_HERE' "$CONFIG" 2>/dev/null; then
     DETECTED=""
-    [ -f /etc/hostname ] && DETECTED=$(cat /etc/hostname | tr -d '[:space:]')
-    [ -z "$DETECTED" ] && DETECTED=$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)
-    if [ -n "$DETECTED" ] && [ "$DETECTED" != "localhost" ]; then
+    [[ -f /etc/hostname ]] && DETECTED=$(cat /etc/hostname | tr -d '[:space:]')
+    [[ -z "$DETECTED" ]] && DETECTED=$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)
+    if [[ -n "$DETECTED" ]] && [[ "$DETECTED" != "localhost" ]]; then
         sed -i "s/SET_HOSTNAME_HERE/${DETECTED}/g" "$CONFIG"
         echo "Auto-detected hostname: ${DETECTED}"
     fi
@@ -149,11 +149,11 @@ fi
 # Auto-detect admin email (unchanged)
 if grep -q 'SET_EMAIL_HERE' "$CONFIG" 2>/dev/null; then
     DETECTED=""
-    if [ -f /var/cpanel/cpanel.config ]; then
+    if [[ -f /var/cpanel/cpanel.config ]]; then
         DETECTED=$(grep '^contactemail=' /var/cpanel/cpanel.config 2>/dev/null | cut -d= -f2)
     fi
-    [ -z "$DETECTED" ] && DETECTED="root@$(hostname -f 2>/dev/null || hostname)"
-    if [ -n "$DETECTED" ]; then
+    [[ -z "$DETECTED" ]] && DETECTED="root@$(hostname -f 2>/dev/null || hostname)"
+    if [[ -n "$DETECTED" ]]; then
         sed -i "s/SET_EMAIL_HERE/${DETECTED}/g" "$CONFIG"
         echo "Auto-detected email: ${DETECTED}"
     fi
@@ -163,7 +163,7 @@ fi
 # upgrade/reinstall an empty auth_token is legitimate operator state
 # when scoped webui.tokens are configured; mutating it would rotate the
 # CSRF secret and re-sign the config hash for no reason.
-if [ "$WAS_PLACEHOLDER" = "1" ] && grep -q 'auth_token: ""' "$CONFIG" 2>/dev/null; then
+if [[ "$WAS_PLACEHOLDER" = "1" ]] && grep -q 'auth_token: ""' "$CONFIG" 2>/dev/null; then
     TOKEN=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 32)
     TOKEN_ISSUED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     # Command arguments are visible to other local users. Keep the token
@@ -184,7 +184,7 @@ done
 
 systemctl daemon-reload 2>/dev/null || true
 
-if [ "$IS_UPGRADE" = "0" ]; then
+if [[ "$IS_UPGRADE" = "0" ]]; then
     /opt/csm/csm install --package-mode
     if command -v augenrules >/dev/null 2>&1; then
         augenrules --load 2>/dev/null || true
