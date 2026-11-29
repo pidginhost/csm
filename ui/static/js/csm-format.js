@@ -102,6 +102,16 @@ CSM.formatSize = function(bytes) {
     return (bytes / 1048576).toFixed(1) + ' MB';
 };
 
+// Group a run of decimal digits in threes from the right: "1234567" ->
+// "1,234,567". A loop rather than a lookahead regex, which backtracks
+// quadratically on long runs.
+CSM.groupDigits = function(digits) {
+    var head = digits.length % 3 || 3;
+    var out = digits.slice(0, head);
+    for (var i = head; i < digits.length; i += 3) out += ',' + digits.slice(i, i + 3);
+    return out;
+};
+
 // Format number with locale thousands separator. Missing values and values
 // that are not numbers stay blank.
 CSM.formatNumber = function(n) {
@@ -112,7 +122,7 @@ CSM.formatNumber = function(n) {
         return v.toLocaleString();
     } catch (e) {
         var parts = String(v).split('.');
-        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        parts[0] = parts[0].replace(/^(-?)(\d+)/, function(m, sign, digits) { return sign + CSM.groupDigits(digits); });
         return parts.join('.');
     }
 };

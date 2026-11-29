@@ -33,6 +33,26 @@ test('text order is the default sort order, whatever the locale', () => {
     assert.ok(CSM.compareText('é', 'f') > 0, 'accented letters sort after ASCII');
 });
 
+test('digit runs group in threes from the right', () => {
+    const CSM = loadPage('', SHARED).window.CSM;
+    const cases = [['', ''], ['7', '7'], ['999', '999'], ['1000', '1,000'], ['123456', '123,456'],
+        ['1234567', '1,234,567'], ['12345678901234567890123', '12,345,678,901,234,567,890,123']];
+    for (const [digits, want] of cases) assert.equal(CSM.groupDigits(digits), want, digits);
+    const long = '1'.repeat(50000);
+    assert.match(CSM.groupDigits(long), /^11(?:,111)+$/);
+    assert.equal(CSM.groupDigits(long).replace(/,/g, ''), long);
+});
+
+test('numbers group by hand when the browser cannot format them', () => {
+    const page = loadPage('', SHARED);
+    // The page's own number prototype; the window's Number is the host's.
+    page.run('(0).constructor.prototype.toLocaleString = function () { throw new RangeError("no locale data"); }');
+    const CSM = page.window.CSM;
+    const cases = [[0, '0'], [999, '999'], [1000, '1,000'], [-1234, '-1,234'], [1234567.891, '1,234,567.891'],
+        [-0.5, '-0.5'], [123456789012345680000, '123,456,789,012,345,680,000'], [1e21, '1e+21'], [-1.5e300, '-1.5e+300']];
+    for (const [n, want] of cases) assert.equal(CSM.formatNumber(n), want, String(n));
+});
+
 test('a value that is not a number formats as blank', () => {
     const CSM = loadPage('', SHARED).window.CSM;
     assert.equal(CSM.formatNumber('<b>1</b>'), '');

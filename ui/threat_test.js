@@ -415,7 +415,7 @@ test('IP detail names the network its spam evidence is recorded for', async () =
     const withNetwork = (await lookup({ spam_score: 50,
         attack_record: { event_count: 0, attack_counts: {}, accounts: {}, mail: spam, spam_network: '2001:db8:1:2::/64' } })).html;
     assert.match(withNetwork, /2 spam, 0 ham, score 50/);
-    assert.match(withNetwork.replace(/<[^>]+>/g, ''), /Spam evidence is recorded for 2001:db8:1:2::\/64/);
+    assert.match(withNetwork.replace(/<[^<>]+>/g, ''), /Spam evidence is recorded for 2001:db8:1:2::\/64/);
 
     const own = (await lookup({ spam_score: 50,
         attack_record: { event_count: 0, attack_counts: {}, accounts: {}, mail: spam } })).html;

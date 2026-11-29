@@ -3077,7 +3077,7 @@
     }
 
     function formatIntegerString(digits) {
-        return digits.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        return CSM.groupDigits(digits.replace(/^0+(?=\d)/, ''));
     }
 
     function formatDeferralCount(value) {

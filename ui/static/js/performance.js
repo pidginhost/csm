@@ -60,7 +60,7 @@
         }
         if (f.check === 'perf_wp_config' && (f.message || '').indexOf('display_errors enabled') === 0) {
             var details = f.details || '';
-            var match = /File:\s*([^,]+),\s*Value:\s*On/i.exec(details);
+            var match = /File:\s*([^,\s][^,]*),\s*Value:\s*On/i.exec(details);
             if (!match) return null;
             var p = match[1].trim();
             if (!p) return null;

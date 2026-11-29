@@ -42,7 +42,7 @@ func TestSharedFormattingHelpersHandleMissingValues(t *testing.T) {
 		`if (!Number.isFinite(bytes)) return '';`,
 		`if (n == null || (typeof n === 'string' && n.trim() === '')) return '';`,
 		`if (!Number.isFinite(v)) return '';`,
-		`parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');`,
+		`parts[0] = parts[0].replace(/^(-?)(\d+)/, function(m, sign, digits) { return sign + CSM.groupDigits(digits); });`,
 		`CSM.prefs && typeof CSM.prefs.formatDateTime === 'function'`,
 	} {
 		if !strings.Contains(text, fragment) {
