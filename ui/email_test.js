@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { loadPage, templateBody, items, SHARED, settle, jsonResponse } = require('./pagekit.js');
+const { loadPage, templateBody, items, SHARED, settle, jsonResponse, byText } = require('./pagekit.js');
 
 const DAY = 86400;
 const HOUR_MS = 3600 * 1000;
@@ -3340,7 +3340,7 @@ async function forwardersPage(bodies) {
 function forwarder(source, dests, extra) {
     dests = dests.map(d => typeof d === 'string' ? { address: d, domain: d.split('@')[1], provider: 'external' } : d);
     return Object.assign({ source, domain: source.split('@')[1], owner: 'alice', destinations: dests,
-        providers: Array.from(new Set(dests.map(d => d.provider))).sort(), keep_local: false, forward_only: true,
+        providers: Array.from(new Set(dests.map(d => d.provider))).sort(byText), keep_local: false, forward_only: true,
         has_external: dests.some(d => d.provider !== 'local'), has_free_provider: false }, extra);
 }
 
@@ -4362,7 +4362,7 @@ test('held mail a server clock ahead of the browser just held shows in the rolli
         page.respond('/api/v1/email/quarantine', 200, items([malwareItem(MID[0], { quarantined_at: ahead })]));
         page.respond('/api/v1/email/held', 200, items([forwardItem(FID[0], { held_at: ahead })]));
         await settle();
-        assert.deepEqual(heldRows(page).map(r => r.getAttribute('data-held-id')).sort(), [FID[0], MID[0]].sort(), range + ' hid what was just held');
+        assert.deepEqual(heldRows(page).map(r => r.getAttribute('data-held-id')).sort(byText), [FID[0], MID[0]].sort(byText), range + ' hid what was just held');
         assert.doesNotMatch(flat(page.document.getElementById('email-held-summary')), /outside/, range);
     }
 });

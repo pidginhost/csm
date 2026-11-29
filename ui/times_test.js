@@ -3,7 +3,7 @@
 // in seconds. The pages format both themselves, in the operator's zone.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, templateBody, items, SHARED, RUNTIME, settle } = require('./pagekit.js');
+const { loadPage, templateBody, items, SHARED, RUNTIME, settle, byText } = require('./pagekit.js');
 
 const HOUR = 3600;
 const DAY = 86400;
@@ -179,7 +179,7 @@ test('live notifications keep every new finding in an unordered batch', async ()
     ].map(f => Object.assign({ severity: 'CRITICAL', check: 'webshell' }, f));
     for (const f of findings) page.window.dispatchEvent(new page.window.CustomEvent('csm:sse-message', { detail: { raw: JSON.stringify(f) } }));
     await new Promise(r => setTimeout(r, 1700));
-    assert.deepEqual(shown.slice().sort(), ['webshell: earlier', 'webshell: newest', 'webshell: same instant']);
+    assert.deepEqual(shown.slice().sort(byText), ['webshell: earlier', 'webshell: newest', 'webshell: same instant']);
     page.window.CSM.refresh.manual();
     await answerAll(page, { '/api/v1/history': items(findings) });
     assert.equal(shown.length, 3, 'polling repeated a live notification');

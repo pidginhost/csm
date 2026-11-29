@@ -82,6 +82,16 @@ CSM.initTimeAgo = function() {
     _startTimeAgo();
 })();
 
+// Sort comparator for text in UTF-16 code-unit order, the order sort() uses
+// with no comparator. Unlike localeCompare it does not depend on the browser
+// locale, so lists of check names, accounts and country codes keep one order.
+CSM.compareText = function(a, b) {
+    a = String(a);
+    b = String(b);
+    if (a < b) return -1;
+    return a > b ? 1 : 0;
+};
+
 // Format file sizes: bytes -> "1.2 KB", "3.4 MB"
 CSM.formatSize = function(bytes) {
     if (bytes == null || (typeof bytes === 'string' && bytes.trim() === '')) return '';

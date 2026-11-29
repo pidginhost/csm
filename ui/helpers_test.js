@@ -23,6 +23,16 @@ test('an unreadable time shows nothing rather than the raw value', () => {
     assert.equal(CSM.timeAgo(new Date(Date.now() - 120000).toISOString()), '2m ago');
 });
 
+test('text order is the default sort order, whatever the locale', () => {
+    const CSM = loadPage('', SHARED).window.CSM;
+    const words = ['beta', 'Zulu', 'alpha', '_x', 'Alpha', 'é', 'e', '(unknown)', '10', '9', 'alpha'];
+    assert.deepEqual(words.sort(CSM.compareText),
+        ['(unknown)', '10', '9', 'Alpha', 'Zulu', '_x', 'alpha', 'alpha', 'beta', 'e', 'é']);
+    assert.equal(CSM.compareText('a', 'a'), 0);
+    assert.ok(CSM.compareText('Z', 'a') < 0, 'upper case sorts before lower case');
+    assert.ok(CSM.compareText('é', 'f') > 0, 'accented letters sort after ASCII');
+});
+
 test('a value that is not a number formats as blank', () => {
     const CSM = loadPage('', SHARED).window.CSM;
     assert.equal(CSM.formatNumber('<b>1</b>'), '');

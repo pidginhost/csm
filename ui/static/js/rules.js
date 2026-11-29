@@ -238,7 +238,7 @@ function loadCheckTypes() {
         var dl = document.getElementById('check-types');
         if (!dl) return;
         dl.innerHTML = '';
-        Object.keys(types).sort().forEach(function(t) {
+        Object.keys(types).sort(CSM.compareText).forEach(function(t) {
             var opt = document.createElement('option');
             opt.value = t;
             dl.appendChild(opt);

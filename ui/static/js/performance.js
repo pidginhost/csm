@@ -172,7 +172,7 @@
         var holder = document.getElementById('perf-bulk-actions');
         if (!holder) return;
         var groups = buildBulkGroups(findings);
-        var keys = Object.keys(groups).sort();
+        var keys = Object.keys(groups).sort(CSM.compareText);
         // Rebuilding would close a menu the operator has open, so only
         // rebuild when what it offers changed, and never mid-run.
         var signature = JSON.stringify(keys.map(function(k) { return [k, groups[k].items]; }));

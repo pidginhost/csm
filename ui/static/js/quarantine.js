@@ -108,7 +108,7 @@ function _populateQuarFilterOptions(files) {
         var prev = el.value;
         // Drop existing options beyond the "All ..." first one.
         while (el.options.length > 1) el.remove(1);
-        Object.keys(values).sort().forEach(function(v) {
+        Object.keys(values).sort(CSM.compareText).forEach(function(v) {
             var opt = document.createElement('option');
             opt.value = v;
             opt.textContent = v;
