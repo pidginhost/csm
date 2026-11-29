@@ -53,6 +53,20 @@ test('numbers group by hand when the browser cannot format them', () => {
     for (const [n, want] of cases) assert.equal(CSM.formatNumber(n), want, String(n));
 });
 
+test('middle truncation takes a whole-number budget and leaves text whole without one', () => {
+    const CSM = loadPage('', SHARED).window.CSM;
+    const text = 'abcdefghij';
+    assert.equal(CSM.truncateMiddle(text, 5), 'ab\u2026ij');
+    assert.equal(CSM.truncateMiddle(text, 5.9), 'ab\u2026ij');
+    assert.equal(CSM.truncateMiddle(text, '5'), 'ab\u2026ij');
+    assert.equal(CSM.truncateMiddle(text, 1), '\u2026');
+    assert.equal(CSM.truncateMiddle(text, 10), text);
+    for (const none of [undefined, null, '', 'x', Number.NaN, 0, -3, Infinity, -Infinity, 2 ** 31, 2 ** 32 + 5, 1e20]) {
+        assert.equal(CSM.truncateMiddle(text, none), text, String(none));
+    }
+    assert.equal(CSM.truncateMiddle(null, 5), '');
+});
+
 test('a value that is not a number formats as blank', () => {
     const CSM = loadPage('', SHARED).window.CSM;
     assert.equal(CSM.formatNumber('<b>1</b>'), '');
