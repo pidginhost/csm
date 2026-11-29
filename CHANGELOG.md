@@ -62,6 +62,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Restoring a quarantined file asks as a dangerous action, and its row buttons carry the same icons as Cleanup History.
 - A failed DB backup preview shows one error, and the Sessions table matches the other tables.
 - Loading placeholders use the same spinner on every page, and load errors are announced to screen readers.
+- The sign-in page no longer puts the cursor in the token field on load, so screen readers start with the page heading and any sign-in error. Screen readers now name the setting for each value in the firewall configuration summary.
 
 #### Mail
 

@@ -40,13 +40,10 @@ func TestTemplateControlsHaveNames(t *testing.T) {
 			}
 		}
 		collect(doc)
+		// Hidden controls, such as a select that only backs a row of
+		// buttons, are named too, so one that is later shown keeps a name.
 		var check func(*html.Node, bool)
 		check = func(n *html.Node, inLabel bool) {
-			// Hidden from assistive technology on purpose, such as a
-			// select that only backs a row of buttons.
-			if n.Type == html.ElementNode && attr(n, "aria-hidden") == "true" {
-				return
-			}
 			if n.Type == html.ElementNode {
 				switch n.Data {
 				case "label":

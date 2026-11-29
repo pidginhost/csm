@@ -261,22 +261,27 @@ function loadStatus() {
             var countryList = d.country_block || [];
             var dynHosts = d.dyndns_hosts || [];
 
-            var t1 = '<tr><td class="text-muted">TCP In</td><td>' + portList(d.tcp_in) + '</td></tr>';
-            t1 += '<tr><td class="text-muted">TCP Out</td><td>' + portList(d.tcp_out) + '</td></tr>';
-            t1 += '<tr><td class="text-muted">UDP In</td><td>' + portList(d.udp_in) + '</td></tr>';
-            t1 += '<tr><td class="text-muted">UDP Out</td><td>' + portList(d.udp_out) + '</td></tr>';
-            t1 += '<tr><td class="text-muted">Restricted TCP</td><td>' + portList(d.restricted_tcp) + '</td></tr>';
-            t1 += '<tr><td class="text-muted">Passive FTP</td><td><code>' + CSM.esc(passiveFtp) + '</code></td></tr>';
-            t1 += '<tr><td class="text-muted">Infra IPs</td><td>' + (infraList.length ? '<code class="small">' + CSM.esc(infraList.join(', ')) + '</code>' : '<span class="text-danger">none configured</span>') + '</td></tr>';
-            document.getElementById('fw-config-table').innerHTML = t1;
-
-            var t2 = '<tr><td class="text-muted">Conn rate</td><td>' + (d.conn_rate_limit || 0) + '/min per IP</td></tr>';
-            t2 += '<tr><td class="text-muted">Conn limit</td><td>' + (d.conn_limit || 'disabled') + '</td></tr>';
-            t2 += '<tr><td class="text-muted">Deny limit</td><td>' + (d.deny_ip_limit || 'unlimited') + '</td></tr>';
-            t2 += '<tr><td class="text-muted">Country block</td><td>' + (countryList.length ? '<code class="small">' + CSM.esc(countryList.join(', ')) + '</code>' : '<span class="text-muted">none</span>') + '</td></tr>';
-            t2 += '<tr><td class="text-muted">DynDNS allow</td><td>' + (dynHosts.length ? '<code class="small">' + CSM.esc(dynHosts.join(', ')) + '</code>' : '<span class="text-muted">none</span>') + '</td></tr>';
-            t2 += '<tr><td class="text-muted">Port flood rules</td><td>' + (d.port_flood_rules || 0) + '</td></tr>';
-            document.getElementById('fw-config-table2').innerHTML = t2;
+            // The template carries each row and its setting name; this fills
+            // the value cell named by data-fw-config.
+            var config = {
+                tcp_in: portList(d.tcp_in),
+                tcp_out: portList(d.tcp_out),
+                udp_in: portList(d.udp_in),
+                udp_out: portList(d.udp_out),
+                restricted_tcp: portList(d.restricted_tcp),
+                passive_ftp: '<code>' + CSM.esc(passiveFtp) + '</code>',
+                infra_ips: infraList.length ? '<code class="small">' + CSM.esc(infraList.join(', ')) + '</code>' : '<span class="text-danger">none configured</span>',
+                conn_rate: (d.conn_rate_limit || 0) + '/min per IP',
+                conn_limit: d.conn_limit || 'disabled',
+                deny_limit: d.deny_ip_limit || 'unlimited',
+                country_block: countryList.length ? '<code class="small">' + CSM.esc(countryList.join(', ')) + '</code>' : '<span class="text-muted">none</span>',
+                dyndns_allow: dynHosts.length ? '<code class="small">' + CSM.esc(dynHosts.join(', ')) + '</code>' : '<span class="text-muted">none</span>',
+                port_flood_rules: d.port_flood_rules || 0
+            };
+            var configCells = document.querySelectorAll('#fw-config [data-fw-config]');
+            for (var ci = 0; ci < configCells.length; ci++) {
+                configCells[ci].innerHTML = config[configCells[ci].getAttribute('data-fw-config')];
+            }
         })
         .catch(function(err) {
             CSM.loadError(document.getElementById('fw-status'), loadStatus, { title: 'Failed to load firewall status', error: err });

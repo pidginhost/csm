@@ -242,3 +242,28 @@ test('the flush prompt asks for the danger styling', async () => {
     assert.deepEqual(prompts, [JSON.stringify({ danger: true, okLabel: 'Flush' })]);
     assert.equal(page.pending('/api/v1/firewall/flush').length, 1);
 });
+
+// The configuration summary is two tables of setting and value. Each value
+// row is headed by its setting so a screen reader names the value it reads.
+test('the configuration summary heads each value with its setting', async () => {
+    const { page } = firewallPage('https://csm.example.test/firewall');
+    await settle();
+    page.respond('/api/v1/firewall/status', 200, {
+        enabled: true, tcp_in: [22, 443], tcp_out: [], udp_in: [53], udp_out: [], restricted_tcp: [],
+        passive_ftp: [30000, 30100], infra_ips: ['198.51.100.10'], conn_rate_limit: 30, conn_limit: 0,
+        deny_ip_limit: 200, country_block: ['XX'], dyndns_hosts: [], port_flood_rules: 2
+    });
+    await settle();
+    const rows = id => Array.from(page.document.querySelectorAll('#' + id + ' tr')).map(tr => {
+        const head = tr.querySelector('th');
+        return [head && head.getAttribute('scope'), head && head.textContent.trim(), tr.querySelector('td').textContent.trim()];
+    });
+    assert.deepEqual(rows('fw-config-table'), [
+        ['row', 'TCP In', '22, 443'], ['row', 'TCP Out', 'none'], ['row', 'UDP In', '53'], ['row', 'UDP Out', 'none'],
+        ['row', 'Restricted TCP', 'none'], ['row', 'Passive FTP', '30000-30100'], ['row', 'Infra IPs', '198.51.100.10']
+    ]);
+    assert.deepEqual(rows('fw-config-table2'), [
+        ['row', 'Conn rate', '30/min per IP'], ['row', 'Conn limit', 'disabled'], ['row', 'Deny limit', '200'],
+        ['row', 'Country block', 'XX'], ['row', 'DynDNS allow', 'none'], ['row', 'Port flood rules', '2']
+    ]);
+});
