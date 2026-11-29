@@ -39,6 +39,18 @@ test('selectors cover the forms the pages use', () => {
     assert.equal(document.querySelector('span').closest('.y').id, 'a');
 });
 
+test('attribute selectors allow spaces inside the brackets', () => {
+    const { document } = createWindow('<span data-k="a b" data-v="x"></span><span data-k="ab"></span>');
+    assert.equal(document.querySelectorAll('[ data-k ]').length, 2);
+    assert.equal(document.querySelectorAll('[data-k = "a b" ]').length, 1);
+    assert.equal(document.querySelectorAll("[ data-k='ab']").length, 1);
+    assert.equal(document.querySelectorAll('[data-k^=a ]').length, 2);
+    assert.equal(document.querySelectorAll('[data-k~=b][data-v]').length, 1);
+    assert.equal(document.querySelectorAll('[data-k$="b"]').length, 2);
+    assert.throws(() => document.querySelectorAll('[data-k' + ' '.repeat(50000)), /unsupported selector/);
+    assert.throws(() => document.querySelectorAll('[data-k= ]'), /unsupported selector/);
+});
+
 test('events bubble and stop', () => {
     const { document } = createWindow('<div id="outer"><button id="b">x</button></div>');
     const seen = [];

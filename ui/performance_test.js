@@ -166,3 +166,23 @@ test('PHP consumer and RAM bars say what they measure', async () => {
     assert.equal(bar.getAttribute('aria-label'), 'Share of PHP processes for alice');
     assert.doesNotMatch(page.document.getElementById('php-consumers').closest('table').querySelector('thead').textContent, /Actions/);
 });
+
+// The display_errors fix takes the config path from the finding details.
+// Surrounding spaces are not part of the path, and details with no path offer
+// no fix.
+test('the display_errors fix reads the path from the details', async () => {
+    const finding = (key, details) => ({ severity: 1, check: 'perf_wp_config', message: 'display_errors enabled in wp-config', key, details });
+    const page = perfPage();
+    await answerPerformance(page, [
+        finding('d1', 'File:    /home/a/public_html/wp-config.php  , Value:   On'),
+        finding('d2', 'File:   , Value: On'),
+        finding('d3', 'File: /home/c/wp-config.php, Value: Off')
+    ]);
+    const buttons = page.document.querySelectorAll('#perf-findings button').filter(b => /Disable display_errors/.test(b.textContent));
+    assert.equal(buttons.length, 1);
+    buttons[0].click();
+    await settle();
+    const sent = page.pending('/api/v1/perf/fix-display-errors');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].body.path, '/home/a/public_html/wp-config.php');
+});

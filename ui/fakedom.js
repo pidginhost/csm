@@ -530,7 +530,7 @@ function parseCompound(s, i) {
         let m;
         if ((m = /^#([\w-]+)/.exec(rest))) { c.id = m[1]; }
         else if ((m = /^\.([\w-]+)/.exec(rest))) { c.classes.push(m[1]); }
-        else if ((m = /^\[\s*([\w-]+)\s*(?:([\^*$|~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+)))?\s*\]/.exec(rest))) {
+        else if ((m = /^\[\s*([\w-]+)\s*(?:([\^*$|~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*)?\]/.exec(rest))) {
             c.attrs.push({ name: m[1], op: m[2] || null, value: m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : m[5] });
         } else if ((m = /^:not\(([^)]*)\)/.exec(rest))) { c.pseudos.push({ not: parseSelector(m[1]) }); }
         else if ((m = /^:([\w-]+)/.exec(rest))) { c.pseudos.push({ name: m[1] }); }
