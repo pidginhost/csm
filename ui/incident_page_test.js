@@ -235,3 +235,28 @@ test('changing the incident filter dismisses the pending detail and its link', a
     assert.equal(page.window.location.hash, '');
     assert.equal(page.window.CSM.detailPanel.element().classList.contains('show'), false);
 });
+
+// The list is rebuilt on every load. A load that comes back empty, or fails,
+// must not leave the table built over the previous list behind.
+test('an incident list that empties or fails retires its table', async () => {
+    const page = incidentPage();
+    const tables = () => page.run("CSM._tableInstances.filter(function (t) { return t.opts.tableId === 'incidents-correlated-table'; }).length");
+    const reload = async (status, body) => {
+        page.window.dispatchEvent(new page.window.Event('csm:refresh-now'));
+        await settle();
+        page.respond('/api/v1/incidents?', status, body);
+        await settle();
+    };
+    await settle();
+    page.respond('/api/v1/incidents?', 200, items([incident('inc_a')], { offset: 0 }));
+    await settle();
+    assert.equal(tables(), 1);
+    await reload(200, items([], { offset: 0 }));
+    assert.ok(page.document.querySelector('#incidents-content .csm-empty'), 'no empty state');
+    assert.equal(tables(), 0, 'an empty list kept the old table');
+    await reload(200, items([incident('inc_b')], { offset: 0 }));
+    assert.equal(tables(), 1);
+    await reload(500, { error: 'boom' });
+    assert.ok(page.document.querySelector('#incidents-content .csm-retry-btn'), 'no retry offered');
+    assert.equal(tables(), 0, 'a failed load kept the old table');
+});

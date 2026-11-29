@@ -51,6 +51,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - ModSecurity counts include only request denies and matches, the header Refresh reloads every list, and capped lists and statistics say so.
 - The Rule button in a ModSecurity block opens the rules page filtered to that rule, and the rules table sorts by Enabled and Escalate.
 - The Rules page shows Retry when suppression rules fail to load, and Import State is reachable from the keyboard.
+- Searching or filtering the Rules page file list after a reload left no rule files no longer brings the old files back into the table.
 - Performance findings use the same severity colours as other pages, and the RAM bar warns at the same level as its number.
 - Settings keeps a stored choice that is not in its option list, and save and tentative apply show the server's warnings and errors.
 - After a tentative firewall apply signs everyone out, signing in again opens the Firewall settings with the Confirm banner.

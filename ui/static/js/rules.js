@@ -3,6 +3,13 @@
 (function() {
 
 var fmtSize = CSM.formatSize;
+var _filesTable = null;
+
+// dropFilesTable retires the table over the previous list before the body is
+// replaced, so its search and filter do not render the old rows back.
+function dropFilesTable() {
+    if (_filesTable) { _filesTable.destroy(); _filesTable = null; }
+}
 
 function loadStatus() {
     var stats = document.getElementById('stat-yaml').closest('.row');
@@ -25,6 +32,7 @@ function loadFiles() {
     CSM.get('/api/v1/rules/list').then(function(resp) {
         var data = resp.items;
         var tbody = document.getElementById('rules-tbody');
+        dropFilesTable();
         if (!data || data.length === 0) {
             tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">No rule files found</td></tr>';
             return;
@@ -44,7 +52,7 @@ function loadFiles() {
             html += '</tr>';
         }
         tbody.innerHTML = html;
-        new CSM.Table({
+        _filesTable = new CSM.Table({
             tableId: 'rules-table',
             sortable: true,
             searchId: 'rule-files-search',
@@ -59,7 +67,10 @@ function loadFiles() {
                 reason: 'Try clearing the search or type filter.'
             }
         });
-    }).catch(function(err) { CSM.loadError(document.getElementById('rules-tbody'), loadFiles, { title: 'Failed to load rule files', error: err }); });
+    }).catch(function(err) {
+        dropFilesTable();
+        CSM.loadError(document.getElementById('rules-tbody'), loadFiles, { title: 'Failed to load rule files', error: err });
+    });
 }
 
 document.getElementById('btn-reload').addEventListener('click', function() {

@@ -67,3 +67,34 @@ test('Import State is reachable from the keyboard', () => {
     assert.equal(input.classList.contains('d-none'), false, 'display:none drops the input from the tab order');
     assert.ok(input.classList.contains('visually-hidden'));
 });
+
+// A reload that leaves no rule files replaces the table body with a notice.
+// The table built for the earlier list must not bring its files back when the
+// operator then searches or filters.
+test('searching after the rule files are gone keeps the empty notice', async () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    page.window.CSM.confirm = () => Promise.resolve();
+    page.window.CSM.toast = () => {};
+    page.respond('/api/v1/rules/list', 200, items([{ name: 'old-webshell.yml', type: 'yaml', size: 10 }]));
+    await settle();
+    const tbody = page.document.getElementById('rules-tbody');
+    assert.match(tbody.textContent, /old-webshell\.yml/);
+    page.document.getElementById('btn-reload').click();
+    await settle();
+    page.respond('/api/v1/rules/reload', 200, { yaml_rules: 0, yara_rules: 0 });
+    await settle();
+    page.respond('/api/v1/rules/list', 200, items([]));
+    await settle();
+    assert.match(tbody.textContent, /No rule files found/);
+
+    const search = page.document.getElementById('rule-files-search');
+    search.value = 'web';
+    search.dispatchEvent(new page.window.Event('input'));
+    await new Promise(r => setTimeout(r, 350));
+    const type = page.document.getElementById('rule-files-type-filter');
+    type.value = 'yaml';
+    type.dispatchEvent(new page.window.Event('change'));
+    await settle();
+    assert.doesNotMatch(tbody.textContent, /old-webshell/);
+    assert.match(tbody.textContent, /No rule files found/);
+});
