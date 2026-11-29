@@ -2,14 +2,14 @@
 # Run only on the cPanel test server the integration job restored from its
 # clean snapshot.
 set -euo pipefail
-[ "${CSM_CPANEL_TEST_SERVER:-}" = 1 ] || { echo "ERROR: cPanel test server marker required" >&2; exit 1; }
-[ "$(id -u)" = 0 ] || { echo "ERROR: test requires root" >&2; exit 1; }
-[ "$#" = 3 ] || { echo "ERROR: expected candidate RPM, baseline RPM, candidate binary SHA-256" >&2; exit 1; }
+[[ "${CSM_CPANEL_TEST_SERVER:-}" = 1 ]] || { echo "ERROR: cPanel test server marker required" >&2; exit 1; }
+[[ "$(id -u)" = 0 ]] || { echo "ERROR: test requires root" >&2; exit 1; }
+[[ "$#" = 3 ]] || { echo "ERROR: expected candidate RPM, baseline RPM, candidate binary SHA-256" >&2; exit 1; }
 candidate=$1
 baseline=$2
 expected=$3
 [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || { echo "ERROR: invalid candidate binary hash" >&2; exit 1; }
-test -x /usr/local/cpanel/cpanel
+[[ -x /usr/local/cpanel/cpanel ]]
 for tree in /opt/csm /etc/csm /var/lib/csm; do
     [[ ! -e "$tree" && ! -L "$tree" ]] || { echo "ERROR: snapshot contains $tree" >&2; exit 1; }
 done
@@ -57,16 +57,16 @@ dropin_before=$(sha256sum /etc/csm/conf.d/99-integration.yaml)
 # Keep the service running so the RPM upgrade must restart it successfully.
 systemctl start csm.service
 dnf install -y --nogpgcheck "$candidate"
-[ "$config_before" = "$(sha256sum /etc/csm/csm.yaml)" ]
-[ "$dropin_before" = "$(sha256sum /etc/csm/conf.d/99-integration.yaml)" ]
+[[ "$config_before" = "$(sha256sum /etc/csm/csm.yaml)" ]]
+[[ "$dropin_before" = "$(sha256sum /etc/csm/conf.d/99-integration.yaml)" ]]
 grep -Fxq 'preserve across package upgrade' /var/lib/csm/state/integration-sentinel
 printf '%s  /opt/csm/csm\n' "$expected" | sha256sum --check --status
 systemctl is-active --quiet csm.service
 
 # Exercise the candidate's cPanel installer as well as the RPM upgrade path.
 /opt/csm/csm install --package-mode
-[ "$config_before" = "$(sha256sum /etc/csm/csm.yaml)" ]
-[ "$dropin_before" = "$(sha256sum /etc/csm/conf.d/99-integration.yaml)" ]
+[[ "$config_before" = "$(sha256sum /etc/csm/csm.yaml)" ]]
+[[ "$dropin_before" = "$(sha256sum /etc/csm/conf.d/99-integration.yaml)" ]]
 /opt/csm/csm rehash
 systemctl restart csm.service
 /opt/csm/csm validate

@@ -51,10 +51,10 @@ delete_server() {
 
         server_state "$id"
         state=$?
-        if [ "$state" -eq 1 ]; then
+        if [[ "$state" -eq 1 ]]; then
             delete_pending=false
             ((gone_polls += 1))
-            if [ "$gone_polls" -ge "$REQUIRED_GONE_POLLS" ]; then
+            if [[ "$gone_polls" -ge "$REQUIRED_GONE_POLLS" ]]; then
                 echo "server $id deleted after $delete_attempts delete request(s)"
                 return 0
             fi
@@ -65,12 +65,12 @@ delete_server() {
             gone_polls=0
         fi
 
-        if [ "$attempt" -lt "$DELETE_ATTEMPTS" ]; then
+        if [[ "$attempt" -lt "$DELETE_ATTEMPTS" ]]; then
             sleep "$DELETE_INTERVAL"
         fi
     done
 
-    if [ "$state" -eq 0 ]; then
+    if [[ "$state" -eq 0 ]]; then
         echo "ERROR: server $id still present after $delete_attempts delete requests -- delete it manually" >&2
     else
         echo "ERROR: cannot verify whether server $id was deleted -- check the account and delete it manually" >&2
@@ -81,7 +81,7 @@ delete_server() {
 rc=0
 pids=()
 for id in "$@"; do
-    [ -n "$id" ] || continue
+    [[ -n "$id" ]] || continue
     if [[ ! "$id" =~ ^[1-9][0-9]*$ ]]; then
         echo "ERROR: invalid server id: $id" >&2
         rc=1
