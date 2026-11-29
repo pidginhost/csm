@@ -12,6 +12,14 @@
         return CSM.get(url);
     }
 
+    var _dbTable = null;
+
+    // dropDBTable retires the table over the previous list before its markup
+    // is replaced; the search box outlives it and would keep feeding it.
+    function dropDBTable() {
+        if (_dbTable) { _dbTable.destroy(); _dbTable = null; }
+    }
+
     function removeEl(id) {
         var el = document.getElementById(id);
         if (el && el.parentNode) el.parentNode.removeChild(el);
@@ -22,6 +30,7 @@
             var items = data.items;
             var el = document.getElementById('cleanup-db-content');
             var title = document.getElementById('cleanup-db-title');
+            dropDBTable();
             removeEl('cleanup-db-table-controls');
             if (title) title.innerHTML = '<i class="ti ti-database"></i>&nbsp;DB Object Backups (' + (items ? items.length : 0) + ')';
             if (!items || items.length === 0) {
@@ -53,9 +62,10 @@
             }
             html += '</tbody></table></div>';
             el.innerHTML = html;
-            new CSM.Table({ tableId: 'cleanup-db-table', perPage: 25, searchId: 'cleanup-db-search', sortable: true, stateKey: 'csm-cleanup-db-table' });
+            _dbTable = new CSM.Table({ tableId: 'cleanup-db-table', perPage: 25, searchId: 'cleanup-db-search', sortable: true, stateKey: 'csm-cleanup-db-table' });
             bindDBBackupActions(el);
         }).catch(function(err) {
+            dropDBTable();
             CSM.loadError(document.getElementById('cleanup-db-content'), loadDBBackups, { title: 'Failed to load database backups', error: err });
         });
     }

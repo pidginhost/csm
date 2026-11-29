@@ -76,15 +76,17 @@ test('a finding group header toggles from a button', async () => {
 test('a sortable header sorts from the keyboard and reports its order', () => {
     const page = loadPage('<table id="t"><thead><tr><th>Name</th><th>Actions</th></tr></thead>' +
         '<tbody><tr><td>b</td><td></td></tr><tr><td>a</td><td></td></tr></tbody></table>', SHARED);
-    new page.window.CSM.Table({ tableId: 't', perPage: 0, sortable: true, controls: false, search: false });
+    const table = new page.window.CSM.Table({ tableId: 't', perPage: 0, sortable: true, controls: false, search: false });
     const th = page.document.querySelectorAll('#t th')[0];
     assert.equal(th.getAttribute('tabindex'), '0');
     assert.equal(th.getAttribute('aria-sort'), 'none');
     key(page, th, 'Enter');
     assert.equal(th.getAttribute('aria-sort'), 'ascending');
     assert.equal(page.document.querySelector('#t tbody tr td').textContent, 'a');
+    assert.deepEqual([table.sortColumn, table.sortAsc], [0, true]);
     key(page, th, ' ');
     assert.equal(th.getAttribute('aria-sort'), 'descending');
+    assert.deepEqual([table.sortColumn, table.sortAsc], [0, false]);
     const actions = page.document.querySelectorAll('#t th')[1];
     assert.equal(actions.getAttribute('tabindex'), null, 'the Actions column is not sortable');
 });
