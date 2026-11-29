@@ -7,9 +7,9 @@ set -euo pipefail
 # evidence rather than hidden behind a "1".
 server="${INTEGRATION_CPANEL_SERVER:-}"
 snapshot="${INTEGRATION_CPANEL_SNAPSHOT:-}"
-if [ -n "${CI_COMMIT_TAG:-}" ] && [ -z "$server" ]; then
+if [[ -n "${CI_COMMIT_TAG:-}" ]] && [[ -z "$server" ]]; then
     waiver="${CSM_RELEASE_WITHOUT_CPANEL:-}"
-    if [ -z "$waiver" ]; then
+    if [[ -z "$waiver" ]]; then
         echo "ERROR: release requires INTEGRATION_CPANEL_SERVER, or CSM_RELEASE_WITHOUT_CPANEL stating why it is unavailable; see docs/src/cpanel-release-tests.md" >&2
         exit 1
     fi
@@ -17,7 +17,7 @@ if [ -n "${CI_COMMIT_TAG:-}" ] && [ -z "$server" ]; then
     waiver="${waiver%"${waiver##*[![:space:]]}"}"
     # Padding and flag-like values are not release evidence. Keep the reason
     # on one log line and require descriptive words after trimming it.
-    if [ "${#waiver}" -lt 12 ] || [[ "$waiver" == *[[:cntrl:]]* ]] ||
+    if [[ "${#waiver}" -lt 12 ]] || [[ "$waiver" == *[[:cntrl:]]* ]] ||
         ! [[ "$waiver" =~ [[:alpha:]]{2,}[[:blank:]]+[[:alpha:]]{2,} ]]; then
         echo "ERROR: CSM_RELEASE_WITHOUT_CPANEL must state why cPanel coverage is unavailable in a single-line reason of at least 12 characters and two words" >&2
         exit 1
@@ -25,10 +25,10 @@ if [ -n "${CI_COMMIT_TAG:-}" ] && [ -z "$server" ]; then
     echo "NOTICE: releasing WITHOUT cPanel coverage: ${waiver}" >&2
     echo "NOTICE: WHM plugin installation, mail integration, platform paths and upgrade behaviour are NOT validated by this pipeline" >&2
 fi
-if [ -z "$server" ] && [ -z "$snapshot" ]; then
+if [[ -z "$server" ]] && [[ -z "$snapshot" ]]; then
     exit 0
 fi
-if [ -z "$server" ] || [ -z "$snapshot" ]; then
+if [[ -z "$server" ]] || [[ -z "$snapshot" ]]; then
     echo "ERROR: INTEGRATION_CPANEL_SERVER and INTEGRATION_CPANEL_SNAPSHOT must be set together" >&2
     exit 1
 fi

@@ -14,7 +14,7 @@ trap 'rm -rf "$stage"' EXIT
 
 expected=$(go list -m -f '{{.Version}}' github.com/VirusTotal/yara-x/go)
 actual=$(pkg-config --modversion yara_x_capi)
-[ "v$actual" = "$expected" ] || { echo "YARA-X C library $actual differs from Go module $expected" >&2; exit 1; }
+[[ "v$actual" = "$expected" ]] || { echo "YARA-X C library $actual differs from Go module $expected" >&2; exit 1; }
 grep -Fq -- "--branch $expected" build/Dockerfile.builder || { echo "YARA-X builder pin differs" >&2; exit 1; }
 {
     go version
@@ -35,5 +35,5 @@ go test -json -count=1 -timeout=30m -tags yara \
     -run '^(TestRepositoryRulesAgainstCleanCorpus|TestRepositoryYAMLRulesAgainstCleanCorpus|TestYAMLGatesSoundOnCleanCorpus|TestCorpusGate|TestPreparePinnedCorpus|TestReportRejectsBadDetectorAndMissingInput|TestCleanCorpusGateRejectsAlwaysMatchingRule)$' \
     | tee "$output/tests.jsonl"
 for engine in yara yaml phptaint jstaint; do
-    test -s "$output/$engine.json"
+    [[ -s "$output/$engine.json" ]]
 done

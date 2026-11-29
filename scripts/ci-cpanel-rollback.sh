@@ -5,7 +5,7 @@
 #
 # Usage: ci-cpanel-rollback.sh <server-id> <snapshot> <ip>
 set -euo pipefail
-[ "$#" = 3 ] || { echo "ERROR: usage: ci-cpanel-rollback.sh SERVER SNAPSHOT IP" >&2; exit 2; }
+[[ "$#" = 3 ]] || { echo "ERROR: usage: ci-cpanel-rollback.sh SERVER SNAPSHOT IP" >&2; exit 2; }
 server=$1
 snapshot=$2
 ip=$3
@@ -30,7 +30,7 @@ while :; do
     now=$(uptime_ticks)
     age_ticks=$((now - start))
     elapsed=$((age_ticks / 100))
-    if [ "$elapsed" -ge "$timeout" ]; then
+    if [[ "$elapsed" -ge "$timeout" ]]; then
         echo "ERROR: cPanel test server ${server} did not boot from ${snapshot} with cPanel services up within ${timeout}s" >&2
         exit 1
     fi
