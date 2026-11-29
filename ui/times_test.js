@@ -21,7 +21,7 @@ test('durations read as their two largest units', () => {
     assert.equal(f(DAY + HOUR + 61), '1d 1h');
     assert.equal(f(4 * DAY), '4d');
     assert.equal(f(1.6), '1s');
-    for (const bad of [null, undefined, '', 'x', -5, NaN]) assert.equal(f(bad), '', String(bad));
+    for (const bad of [null, undefined, '', 'x', -5, Number.NaN]) assert.equal(f(bad), '', String(bad));
 });
 
 // Sub-second digits vary in length ("05Z", "05.12Z", "05.5Z"); as text they

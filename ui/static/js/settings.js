@@ -883,12 +883,12 @@
         }
         if (field.type === "int") {
             if (el.value === "") return null;
-            return parseInt(el.value, 10);
+            return Number.parseInt(el.value, 10);
         }
         if (field.type === "float") {
             if (el.value === "") return null;
-            const f = parseFloat(el.value);
-            return isNaN(f) ? null : f;
+            const f = Number.parseFloat(el.value);
+            return Number.isNaN(f) ? null : f;
         }
         if (field.type === "[]string") {
             return el.value.split("\n").map(function (s) { return s.trim(); }).filter(function (s) { return s !== ""; });
@@ -1174,8 +1174,8 @@
             } catch (e) {
                 return;
             }
-            const minutes = parseInt(minutesStr, 10);
-            if (isNaN(minutes) || minutes < 1 || minutes > 30) {
+            const minutes = Number.parseInt(minutesStr, 10);
+            if (Number.isNaN(minutes) || minutes < 1 || minutes > 30) {
                 CSM.toast("Timeout must be 1-30 minutes.", "error");
                 return;
             }

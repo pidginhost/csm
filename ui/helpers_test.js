@@ -26,7 +26,7 @@ test('an unreadable time shows nothing rather than the raw value', () => {
 test('a value that is not a number formats as blank', () => {
     const CSM = loadPage('', SHARED).window.CSM;
     assert.equal(CSM.formatNumber('<b>1</b>'), '');
-    assert.equal(CSM.formatNumber(NaN), '');
+    assert.equal(CSM.formatNumber(Number.NaN), '');
     assert.equal(CSM.formatNumber(Infinity), '');
     assert.equal(CSM.formatNumber(null), '');
     assert.equal(CSM.formatNumber(0), '0');

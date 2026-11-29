@@ -75,7 +75,7 @@
     // fires browser Notifications for new severity=2 entries; the dashboard
     // no longer renders a live feed but the alert path stays useful.
     // Newest finding time seen, in epoch millis; NaN until the first poll.
-    var lastNotifAt = NaN;
+    var lastNotifAt = Number.NaN;
     var lastNotifKeys = new Set();
     var notifInternalChecks = { auto_response: 1, auto_block: 1, check_timeout: 1, health: 1 };
 
@@ -91,7 +91,7 @@
     }
 
     function notifyFindings(findings, live) {
-        var initial = isNaN(lastNotifAt);
+        var initial = Number.isNaN(lastNotifAt);
         // A burst may arrive newest first. Compare every member to the
         // previous batch, and retain identities at the boundary so two
         // findings within the same millisecond both notify, once each.
@@ -101,7 +101,7 @@
         var batchKeys = new Set();
         findings.forEach(function(f) {
             var at = CSM.parseTimestamp(f.timestamp);
-            if (isNaN(at) || at < cutoff) return;
+            if (Number.isNaN(at) || at < cutoff) return;
             var key = JSON.stringify([f.timestamp, f.check, f.message, f.details]);
             if (batchKeys.has(key) || (at === cutoff && lastNotifKeys.has(key))) return;
             batchKeys.add(key);
@@ -773,7 +773,7 @@
     var trendChart = null;
     var VALID_TREND_DAYS = { 7: 1, 30: 1, 90: 1 };
     var trendDays = (function() {
-        var stored = parseInt(readPref('csm-trend-days') || '30', 10);
+        var stored = Number.parseInt(readPref('csm-trend-days') || '30', 10);
         return VALID_TREND_DAYS[stored] ? stored : 30;
     })();
 
@@ -942,16 +942,16 @@
         var current = trendDays;
         var btns = document.querySelectorAll('.trend-period-btn');
         btns.forEach(function(b) {
-            var d = parseInt(b.getAttribute('data-days'), 10);
+            var d = Number.parseInt(b.getAttribute('data-days'), 10);
             b.classList.toggle('active', d === current);
             b.setAttribute('aria-pressed', d === current ? 'true' : 'false');
             b.addEventListener('click', function() {
-                var picked = parseInt(this.getAttribute('data-days'), 10);
+                var picked = Number.parseInt(this.getAttribute('data-days'), 10);
                 if (!VALID_TREND_DAYS[picked]) return;
                 trendDays = picked;
                 savePref('csm-trend-days', String(picked));
                 btns.forEach(function(x) {
-                    var on = parseInt(x.getAttribute('data-days'), 10) === picked;
+                    var on = Number.parseInt(x.getAttribute('data-days'), 10) === picked;
                     x.classList.toggle('active', on);
                     x.setAttribute('aria-pressed', on ? 'true' : 'false');
                 });

@@ -332,7 +332,7 @@ function loadTopAttackers() {
         var raw = row.getAttribute('data-last-seen') || '';
         if (!raw) return true;
         var ts = CSM.parseTimestamp(raw);
-        if (isNaN(ts)) return true;
+        if (Number.isNaN(ts)) return true;
         var from = fromEl ? CSM.prefs.dayBoundary(fromEl.value, false) : null;
         var to = toEl ? CSM.prefs.dayBoundary(toEl.value, true) : null;
         if (from !== null && ts < from) return false;
@@ -562,8 +562,8 @@ function clearIP(ip) {
 
 function tempWhitelistIP(ip) {
     CSM.prompt('Temp whitelist '+ip+' for how many hours?','24').then(function(hours) {
-        hours=parseInt(hours,10);
-        if(isNaN(hours)||hours<1){CSM.toast('Invalid number of hours','warning');return;}
+        hours=Number.parseInt(hours,10);
+        if(Number.isNaN(hours)||hours<1){CSM.toast('Invalid number of hours','warning');return;}
         CSM.post('/api/v1/threat/temp-whitelist-ip',{ip:ip,hours:hours}).then(function(data){
             if(data.error){CSM.toast('Error: '+data.error,'error');return;}
             CSM.toast('IP '+ip+' temp-whitelisted for '+CSM.formatDuration(data.duration_seconds)+'.\n\nActions: '+(data.actions||[]).join(', '),'success');

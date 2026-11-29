@@ -189,8 +189,8 @@ CSM.Table = function(opts) {
             var perPageSelf = this;
             this._syncPerPageSelect(opts);
             csmTableListen(this, perPageEl, 'change', function() {
-                var n = parseInt(this.value, 10);
-                perPageSelf.perPage = (isFinite(n) && n > 0) ? n : 0;
+                var n = Number.parseInt(this.value, 10);
+                perPageSelf.perPage = (Number.isFinite(n) && n > 0) ? n : 0;
                 perPageSelf.currentPage = 1;
                 perPageSelf.render();
                 perPageSelf._saveState();
@@ -388,7 +388,7 @@ CSM.Table.prototype.applySort = function() {
                 // Compare instants: sub-second digits vary in length, so
                 // the text does not sort in time order.
                 var tA = CSM.parseTimestamp(tsA), tB = CSM.parseTimestamp(tsB);
-                if (!isNaN(tA) && !isNaN(tB)) return asc ? tA - tB : tB - tA;
+                if (!Number.isNaN(tA) && !Number.isNaN(tB)) return asc ? tA - tB : tB - tA;
                 return asc ? tsA.localeCompare(tsB) : tsB.localeCompare(tsA);
             }
         }
@@ -398,8 +398,8 @@ CSM.Table.prototype.applySort = function() {
         var valA = (sortElA ? sortElA.getAttribute('data-sort') : cellA.textContent).trim().toLowerCase();
         var valB = (sortElB ? sortElB.getAttribute('data-sort') : cellB.textContent).trim().toLowerCase();
         // Try numeric sort - only if the entire value is a number
-        var numA = parseFloat(valA), numB = parseFloat(valB);
-        if (!isNaN(numA) && !isNaN(numB) && String(numA) === valA && String(numB) === valB) {
+        var numA = Number.parseFloat(valA), numB = Number.parseFloat(valB);
+        if (!Number.isNaN(numA) && !Number.isNaN(numB) && String(numA) === valA && String(numB) === valB) {
             return asc ? numA - numB : numB - numA;
         }
         return asc ? valA.localeCompare(valB) : valB.localeCompare(valA);
@@ -516,7 +516,7 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
     var buttons = this.controlsEl.querySelectorAll('[data-page]');
     for (var b = 0; b < buttons.length; b++) {
         buttons[b].addEventListener('click', function() {
-            self.currentPage = parseInt(this.getAttribute('data-page'));
+            self.currentPage = Number.parseInt(this.getAttribute('data-page'), 10);
             self.render();
             self._saveState();
         });

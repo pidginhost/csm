@@ -95,7 +95,7 @@
         var rows = listEl.querySelectorAll('.vbots-row');
         (errors || []).forEach(function (e) {
             var m = /verified_bots\[(\d+)\]/.exec(e.field || '');
-            var idx = m ? parseInt(m[1], 10) : -1;
+            var idx = m ? Number.parseInt(m[1], 10) : -1;
             var label = (e.field || '').replace(/^reputation\.verified_bots(\[\d+\])?\.?/, '');
             var msg = (label ? label + ': ' : '') + e.message;
             if (idx >= 0 && rows[idx]) {

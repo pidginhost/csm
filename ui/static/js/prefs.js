@@ -186,8 +186,8 @@ CSM.prefs = (function() {
     function serverZone() {
         var html = document.documentElement;
         var name = html.getAttribute('data-csm-server-tz') || '';
-        var offset = parseInt(html.getAttribute('data-csm-server-offset') || '0', 10);
-        return { name: name, offsetMinutes: isFinite(offset) ? offset : 0 };
+        var offset = Number.parseInt(html.getAttribute('data-csm-server-offset') || '0', 10);
+        return { name: name, offsetMinutes: Number.isFinite(offset) ? offset : 0 };
     }
 
     function offsetLabel(minutes) {
