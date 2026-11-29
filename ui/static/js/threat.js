@@ -144,7 +144,7 @@ function populateAttackerCountryFilter(rows) {
         opt.textContent = c;
         countrySel.appendChild(opt);
     }
-    Object.keys(countries).sort().forEach(addCountry);
+    Object.keys(countries).sort(CSM.compareText).forEach(addCountry);
     addCountry(selected);
     return countrySel;
 }

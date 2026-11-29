@@ -61,7 +61,7 @@
             var c = items[i].country;
             if (c && !seen[c]) { seen[c] = true; codes.push(c); }
         }
-        codes.sort();
+        codes.sort(CSM.compareText);
         var html = '<option value="">All countries</option>';
         for (var k = 0; k < codes.length; k++) {
             html += '<option value="' + CSM.attr(codes[k]) + '">' + CSM.esc(codes[k]) + '</option>';

@@ -1,7 +1,7 @@
 // Run with: node --test ui/grouping_test.js
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, templateBody, SHARED, settle } = require('./pagekit.js');
+const { loadPage, templateBody, SHARED, settle, byText } = require('./pagekit.js');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -80,7 +80,7 @@ test('grouping survives a search that the table applies after its debounce', asy
     search.dispatchEvent(new page.window.Event('input'));
     await wait(400);
     assertGrouped(page);
-    const headers = layout(page).filter(r => r[0] === 'header').map(r => r[1]).sort();
+    const headers = layout(page).filter(r => r[0] === 'header').map(r => r[1]).sort(byText);
     assert.deepEqual(headers, ['webshell', 'world_writable_php']);
 });
 

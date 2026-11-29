@@ -186,10 +186,17 @@ function settle(rounds = 3) {
     return p;
 }
 
+// byText orders strings the way sort() does with no comparator, so an
+// expected list reads the same whatever the host locale.
+function byText(a, b) {
+    if (a < b) return -1;
+    return a > b ? 1 : 0;
+}
+
 // items builds a list response the way the API sends one: the list under
 // "items", with its count and any other keys the route adds.
 function items(list, extra) {
     return Object.assign({ items: list, total: list.length }, extra || {});
 }
 
-module.exports = { loadPage, settle, jsonResponse, templateBody, items, SHARED, RUNTIME, ALL_FEATURES };
+module.exports = { loadPage, settle, jsonResponse, templateBody, items, byText, SHARED, RUNTIME, ALL_FEATURES };

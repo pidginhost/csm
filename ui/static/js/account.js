@@ -114,7 +114,7 @@
         tabTables.findings = null;
         var checkTypes = {};
         findings.forEach(function(f) { if (f.check) checkTypes[f.check] = true; });
-        var checkList = Object.keys(checkTypes).sort();
+        var checkList = Object.keys(checkTypes).sort(CSM.compareText);
         var html = '<div class="card mb-3"><div class="card-header"><h2 class="card-title">Active Findings (' + findings.length + ')</h2></div>';
         html += _buildFindingsToolbar(checkList);
         if (findings.length > 0) {

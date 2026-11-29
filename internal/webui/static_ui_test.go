@@ -3388,7 +3388,7 @@ func TestThreatAttackersFilterPack(t *testing.T) {
 		`function attackerURLInputs(countrySel, fromEl, toEl) {`,
 		`function populateAttackerCountryFilter(rows) {`,
 		`var selected = CSM.urlState.get('country') || countrySel.value || '';`,
-		`Object.keys(countries).sort().forEach(addCountry);`,
+		`Object.keys(countries).sort(CSM.compareText).forEach(addCountry);`,
 		`var countrySel = populateAttackerCountryFilter(data || []);`,
 		`{ id: 'attackers-country', attr: 'data-country' },`,
 		`{ id: 'attackers-verdict', attr: 'data-verdict' }`,
