@@ -380,7 +380,9 @@ CSM.summaryItem = function(opts) {
 //   -> '/very/lo...o/file.php'
 CSM.truncateMiddle = function(text, max) {
     text = text == null ? '' : String(text);
-    max = max | 0;
+    // A budget that is not a finite number means no limit.
+    max = Number(max);
+    max = Number.isFinite(max) ? Math.trunc(max) : 0;
     if (max <= 0 || text.length <= max) return text;
     var keep = max - 1;
     var head = Math.ceil(keep / 2);

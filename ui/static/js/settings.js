@@ -27,7 +27,7 @@
     let busyDisabledControls = null;
 
     function byId(id) { return document.getElementById(id); }
-    function clearNode(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+    function clearNode(el) { if (el) el.replaceChildren(); }
     function hasURLState() { return typeof CSM !== "undefined" && CSM.urlState; }
 
     function iconEl(name, extraClass) {
