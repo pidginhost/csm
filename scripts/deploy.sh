@@ -276,7 +276,7 @@ verify_checksum() {
 missing_assets_checksum_allowed() {
     local version="${1#v}"
     local major minor patch
-    if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
         return 1
     fi
     major="${BASH_REMATCH[1]}"
