@@ -3,6 +3,7 @@ package kmitigation
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -186,5 +187,19 @@ func TestStatusesReleasesLockBeforeReadingEvents(t *testing.T) {
 	}
 	if st := Statuses()[0]; st.Mode != ModeOff || st.Events != 0 {
 		t.Fatalf("next snapshot = %+v", st)
+	}
+}
+
+func TestRecordLoadFailure(t *testing.T) {
+	resetStatusesForTest(t)
+	e := Entry{ID: "x", CVEs: []string{"CVE-2026-0001"}}
+	RecordLoadFailure(e, errors.New("verifier said no"))
+	st := Statuses()[0]
+	if st.Mode != ModeOff || st.Reason != "load failed: verifier said no" || !st.Failed {
+		t.Fatalf("status = %+v", st)
+	}
+	Record(e, Resolution{Mode: ModeOff, Reason: "disabled by config"}, nil)
+	if Statuses()[0].Failed {
+		t.Fatal("a later record kept the failure flag")
 	}
 }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -73,8 +74,7 @@ func startKernelMitigation(alertCh chan<- alert.Finding, cfg *config.Config, e k
 	}
 	h, err := startKernelMitigationFn(res.Mode, e.Spec)
 	if err != nil {
-		reason := "load failed: " + err.Error()
-		kmitigation.Record(e, kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: reason}, nil)
+		kmitigation.RecordLoadFailure(e, err)
 		csmlog.Warn("kernel mitigation: not started", "id", e.ID, "mode", res.Mode, "err", err)
 		if explicit {
 			emitBPFUnavailableFinding(alertCh, e.ID, string(configured), "", err)
@@ -86,12 +86,30 @@ func startKernelMitigation(alertCh chan<- alert.Finding, cfg *config.Config, e k
 	return &kmitigationBackend{entry: e, h: h, alertCh: alertCh}
 }
 
-// kmitigationBackend consumes one generic entry's events.
+// kmitigationAlertWindow bounds findings per (uid, verdict): the first event
+// reports at once, the rest of the window folds into one summary.
+const kmitigationAlertWindow = time.Minute
+
+type coalesceKey struct {
+	uid     uint32
+	refused bool
+}
+
+type coalesceState struct {
+	windowStart time.Time
+	suppressed  uint64
+	last        kmitigation.Event
+}
+
+// kmitigationBackend consumes one generic entry's events. handle and flush
+// run on the Run goroutine only.
 type kmitigationBackend struct {
 	entry   kmitigation.Entry
 	h       *kmitigation.Handle
 	alertCh chan<- alert.Finding
 	count   atomic.Uint64
+	now     func() time.Time
+	seen    map[coalesceKey]*coalesceState
 }
 
 func (b *kmitigationBackend) Mode() string       { return "bpf-lsm" }
@@ -114,10 +132,14 @@ func (b *kmitigationBackend) Run(ctx context.Context) {
 
 	errorsCh := b.h.Reader.Errors()
 	eventsCh := b.h.Reader.Events()
+	tick := time.NewTicker(kmitigationAlertWindow / 6)
+	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-tick.C:
+			b.flush()
 		case err, ok := <-errorsCh:
 			if !ok {
 				errorsCh = nil
@@ -135,7 +157,48 @@ func (b *kmitigationBackend) Run(ctx context.Context) {
 
 func (b *kmitigationBackend) handle(ev kmitigation.Event) {
 	b.count.Add(1)
-	if !alert.TryEnqueue(b.alertCh, kernelMitigationFinding(b.entry, ev)) {
-		csmlog.Warn("kernel mitigation: alert channel full; finding dropped", "id", b.entry.ID, "uid", ev.UID)
+	if b.seen == nil {
+		b.seen = map[coalesceKey]*coalesceState{}
+	}
+	now := b.clock()
+	key := coalesceKey{uid: ev.UID, refused: ev.Verdict.Refused()}
+	if st := b.seen[key]; st != nil && now.Sub(st.windowStart) < kmitigationAlertWindow {
+		st.suppressed++
+		st.last = ev
+		return
+	}
+	b.seen[key] = &coalesceState{windowStart: now}
+	b.emit(kernelMitigationFinding(b.entry, ev))
+}
+
+// flush reports one summary per key whose window ended with repeats, starts
+// a new window for it, and forgets keys that stayed quiet.
+func (b *kmitigationBackend) flush() {
+	now := b.clock()
+	for key, st := range b.seen {
+		if now.Sub(st.windowStart) < kmitigationAlertWindow {
+			continue
+		}
+		if st.suppressed == 0 {
+			delete(b.seen, key)
+			continue
+		}
+		f := kernelMitigationFinding(b.entry, st.last)
+		f.Message += fmt.Sprintf(" and %d more within %s", st.suppressed, kmitigationAlertWindow)
+		b.emit(f)
+		st.windowStart, st.suppressed = now, 0
+	}
+}
+
+func (b *kmitigationBackend) clock() time.Time {
+	if b.now != nil {
+		return b.now()
+	}
+	return time.Now()
+}
+
+func (b *kmitigationBackend) emit(f alert.Finding) {
+	if !alert.TryEnqueue(b.alertCh, f) {
+		csmlog.Warn("kernel mitigation: alert channel full; finding dropped", "id", b.entry.ID, "message", f.Message)
 	}
 }

@@ -11,7 +11,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- Process names containing control characters stay on one line in kernel protection alerts.
 - Kernel protection stays active when a livepatch report fails or lists a different vulnerability with a similar identifier.
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
@@ -29,8 +28,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Doctor distinguishes disabled socket monitoring from a failed audit listener.
-- Unrecognized kernel protection settings produce warnings and allow startup.
 - AF_ALG alerts omit executable paths the kernel could not read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.
 - The cPanel release test rejects an invalid timeout before requesting a snapshot rollback.

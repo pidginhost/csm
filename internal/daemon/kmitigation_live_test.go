@@ -193,3 +193,63 @@ func TestKernelMitigationStartupWarnsForIgnoredSetting(t *testing.T) {
 		t.Fatalf("startup warnings = %v", warnings)
 	}
 }
+
+func TestKernelMitigationLoadFailureMarksStatusFailed(t *testing.T) {
+	withFakeMitigationRuntime(t, errors.New("verifier said no"))
+	startKernelMitigation(make(chan alert.Finding, 2), &config.Config{}, testGenericEntry, applicableFacts)
+	if st := mitigationStatus(t, testGenericEntry.ID); !st.Failed {
+		t.Fatalf("status = %+v, want failed", st)
+	}
+	withFakeMitigationRuntime(t, nil)
+	cfg := &config.Config{}
+	cfg.KernelMitigations.Entries = map[string]any{testGenericEntry.ID: "off"}
+	startKernelMitigation(make(chan alert.Finding, 2), cfg, testGenericEntry, applicableFacts)
+	if st := mitigationStatus(t, testGenericEntry.ID); st.Failed {
+		t.Fatalf("deliberately off entry marked failed: %+v", st)
+	}
+}
+
+// A write loop on an AF_ALG socket reaches the hook once per write. The
+// backend reports the first event per (uid, verdict) at once and folds the
+// rest of the window into one summary, so a tenant cannot flood the daemon.
+func TestKernelMitigationBackendCoalescesFloods(t *testing.T) {
+	clock := time.Unix(1700000000, 0)
+	ch := make(chan alert.Finding, 10)
+	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	flood := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, Comm: "x"}
+	for range 1000 {
+		b.handle(flood)
+	}
+	if len(ch) != 1 {
+		t.Fatalf("findings after a flood = %d, want 1", len(ch))
+	}
+	<-ch
+	b.handle(kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1002, Comm: "y"})
+	b.handle(kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 1001, Comm: "x"})
+	if len(ch) != 2 {
+		t.Fatalf("another uid and another verdict = %d findings, want 2", len(ch))
+	}
+	<-ch
+	<-ch
+
+	b.flush()
+	if len(ch) != 0 {
+		t.Fatal("flush inside the window reported early")
+	}
+	clock = clock.Add(kmitigationAlertWindow)
+	b.flush()
+	if len(ch) != 1 {
+		t.Fatalf("summaries = %d, want 1 (only uid 1001 observed had repeats)", len(ch))
+	}
+	if f := <-ch; !strings.Contains(f.Message, "and 999 more within 1m0s") || !strings.Contains(f.Message, "uid=1001") {
+		t.Fatalf("summary = %q", f.Message)
+	}
+	clock = clock.Add(kmitigationAlertWindow)
+	b.flush()
+	if len(ch) != 0 || len(b.seen) != 0 {
+		t.Fatalf("idle keys not pruned: %d findings, %d keys", len(ch), len(b.seen))
+	}
+	if b.EventCount() != 1002 {
+		t.Fatalf("EventCount = %d, want every event counted", b.EventCount())
+	}
+}
