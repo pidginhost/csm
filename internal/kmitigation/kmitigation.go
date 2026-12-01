@@ -10,7 +10,7 @@
 // Otherwise it ships detect-first and moves to block after a clean soak.
 package kmitigation
 
-import "github.com/pidginhost/csm/internal/bpf"
+import "github.com/cilium/ebpf"
 
 // Mode is how a loaded entry behaves, or off when it is not loaded.
 type Mode string
@@ -63,6 +63,8 @@ type Entry struct {
 	DefaultMode Mode
 	Selector    Selector
 	Needs       Needs
+	// Spec loads the embedded program. It is nil without the BPF runtime.
+	Spec func() (*ebpf.CollectionSpec, error)
 }
 
 // HostFacts are read once at startup and drive applicability.
@@ -72,7 +74,6 @@ type HostFacts struct {
 	// KernelCarePatchInfo is the output of kcarectl --patch-info, or ""
 	// when KernelCare is absent or failed.
 	KernelCarePatchInfo string
-	Caps                bpf.Capabilities
 }
 
 // Applicability says whether an entry applies to this host, and why not.

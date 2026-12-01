@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
@@ -15,7 +14,6 @@ func mitigationHostFacts() kmitigation.HostFacts {
 		KernelConfig:         text,
 		KernelConfigReadable: readable,
 		KernelCarePatchInfo:  checks.KernelCarePatchInfo(),
-		Caps:                 bpf.Probe(),
 	}
 }
 

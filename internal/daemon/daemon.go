@@ -1260,31 +1260,25 @@ func (d *Daemon) Run() error {
 	// either way, so re-introduction of the vulnerability (e.g., a
 	// kernel rollback) is still surfaced via the slower path.
 	afAlg := kmitigation.Applicable(afalgblock.Entry, mitigationHostFacts())
-	switch {
-	case !afAlg.Applicable:
-		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: afAlg.Reason})
-		csmlog.Info("af_alg live listener: skipped", "reason", afAlg.Reason)
-	default:
-		if mon := StartAFAlgLiveMonitor(d.alertCh, d.cfg); mon == nil {
-			csmlog.Warn("af_alg live listener: not started",
-				"reason", "no backend available",
-			)
-			d.MarkWatcher("afalg", false)
-		} else {
-			csmlog.Info("af_alg live listener: started",
-				"backend", mon.Mode(),
-			)
-			d.registerBackendQueues("bpf.af_alg", mon)
-			d.wg.Add(1)
-			obs.Go("af-alg-listener", func() {
-				defer d.wg.Done()
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				go func() { <-d.stopCh; cancel() }()
-				mon.Run(ctx)
-			})
-			d.MarkWatcher("afalg", true)
-		}
+	if mon := StartAFAlgLiveMonitor(d.alertCh, d.cfg, afAlg); mon != nil {
+		csmlog.Info("af_alg live listener: started",
+			"backend", mon.Mode(),
+		)
+		d.registerBackendQueues("bpf.af_alg", mon)
+		d.wg.Add(1)
+		obs.Go("af-alg-listener", func() {
+			defer d.wg.Done()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { <-d.stopCh; cancel() }()
+			mon.Run(ctx)
+		})
+		d.MarkWatcher("afalg", true)
+	} else if afAlg.Applicable {
+		csmlog.Warn("af_alg live listener: not started",
+			"reason", "no backend available",
+		)
+		d.MarkWatcher("afalg", false)
 	}
 
 	d.startPHPRelay()

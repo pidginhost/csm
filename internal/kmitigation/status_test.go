@@ -1,11 +1,15 @@
 package kmitigation
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/metrics"
 )
 
 func resetStatusesForTest(t *testing.T) {
@@ -115,5 +119,72 @@ func TestRecordConcurrent(t *testing.T) {
 	wg.Wait()
 	if got := len(Statuses()); got != 8 {
 		t.Fatalf("len(Statuses) = %d, want 8", got)
+	}
+}
+
+func TestRecordOwnsEntryCVEs(t *testing.T) {
+	resetStatusesForTest(t)
+	entry := Entry{ID: "owned", CVEs: []string{"CVE-2026-0001"}}
+	Record(entry, Resolution{Mode: ModeDetect}, nil)
+	entry.CVEs[0] = "changed"
+	if got := Statuses()[0].CVEs[0]; got != "CVE-2026-0001" {
+		t.Fatalf("recorded CVE = %q", got)
+	}
+}
+
+func TestModeScrapeDuringUpdates(t *testing.T) {
+	resetStatusesForTest(t)
+	entry := Entry{ID: "scrape"}
+	Record(entry, Resolution{Mode: ModeDetect}, nil)
+	done := make(chan struct{})
+	var writers sync.WaitGroup
+	for _, mode := range []Mode{ModeDetect, ModeBlock} {
+		writers.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					Record(entry, Resolution{Mode: mode}, nil)
+				}
+			}
+		})
+	}
+	defer func() { close(done); writers.Wait() }()
+	for range 500 {
+		var out bytes.Buffer
+		if err := metrics.WriteOpenMetrics(&out); err != nil {
+			t.Fatal(err)
+		}
+		active := 0
+		for line := range strings.SplitSeq(out.String(), "\n") {
+			if strings.HasPrefix(line, `csm_kernel_mitigation_mode{id="scrape",`) && strings.HasSuffix(line, " 1") {
+				active++
+			}
+		}
+		if active != 1 {
+			t.Fatalf("scrape has %d active modes for one entry", active)
+		}
+	}
+}
+
+// Event counters belong to the monitor. Reading one must not hold up a
+// concurrent update to the registry.
+func TestStatusesReleasesLockBeforeReadingEvents(t *testing.T) {
+	resetStatusesForTest(t)
+	entry := Entry{ID: "replaced"}
+	Record(entry, Resolution{Mode: ModeDetect}, func() uint64 {
+		if !statusMu.TryLock() {
+			t.Fatal("status lock held while reading the event counter")
+		}
+		statusMu.Unlock()
+		Record(entry, Resolution{Mode: ModeOff, Reason: "stopped"}, nil)
+		return 12
+	})
+	if st := Statuses()[0]; st.Mode != ModeDetect || st.Events != 12 {
+		t.Fatalf("first snapshot = %+v", st)
+	}
+	if st := Statuses()[0]; st.Mode != ModeOff || st.Events != 0 {
+		t.Fatalf("next snapshot = %+v", st)
 	}
 }

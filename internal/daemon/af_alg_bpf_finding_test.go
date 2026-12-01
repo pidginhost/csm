@@ -34,7 +34,7 @@ func TestAFAlgBPFFindingObserved(t *testing.T) {
 		if f.Severity != alert.Critical {
 			t.Fatalf("verdict %d: Severity = %v, want Critical", v, f.Severity)
 		}
-		if !strings.Contains(f.Details, "observe mode: the kernel did not refuse this call") || strings.Contains(f.Details, "REFUSED") {
+		if strings.Contains(f.Message, "opened") || !strings.Contains(f.Message, "attempt") || !strings.Contains(f.Details, "CSM did not refuse this call") || strings.Contains(f.Details, "REFUSED") {
 			t.Fatalf("verdict %d: Details = %q, want the observe sentence and no refusal claim", v, f.Details)
 		}
 	}

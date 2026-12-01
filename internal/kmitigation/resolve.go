@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/kernelcare"
 )
 
 // Applicable reports whether e applies to the host described by f. A
@@ -13,7 +14,7 @@ import (
 // unreadable kernel config counts as a match, so an unknown kernel is
 // treated as vulnerable.
 func Applicable(e Entry, f HostFacts) Applicability {
-	if livepatched(e.CVEs, f.KernelCarePatchInfo) {
+	if kernelcare.Covers(f.KernelCarePatchInfo, e.CVEs...) {
 		return Applicability{Reason: "livepatched by KernelCare"}
 	}
 	if !f.KernelConfigReadable {
@@ -31,18 +32,6 @@ func Applicable(e Entry, f HostFacts) Applicability {
 		}
 	}
 	return Applicability{Applicable: true}
-}
-
-func livepatched(cves []string, patchInfo string) bool {
-	if len(cves) == 0 || patchInfo == "" {
-		return false
-	}
-	for _, cve := range cves {
-		if !strings.Contains(patchInfo, cve) {
-			return false
-		}
-	}
-	return true
 }
 
 func parseKernelConfig(text string) map[string]string {

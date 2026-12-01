@@ -21,7 +21,18 @@ func TestEntryDescriptor(t *testing.T) {
 		}},
 		Needs: kmitigation.Needs{LSMAttach: true, Ringbuf: true},
 	}
-	if !reflect.DeepEqual(Entry, want) {
+	entry := Entry
+	if (entry.Spec != nil) != kmitigation.Built {
+		t.Fatal("catalog loader availability disagrees with build")
+	}
+	if entry.Spec != nil {
+		spec, err := entry.Spec()
+		if err != nil || spec.Programs["csm_block_af_alg"] == nil {
+			t.Fatalf("descriptor loaded the wrong program: %v", err)
+		}
+	}
+	entry.Spec = nil
+	if !reflect.DeepEqual(entry, want) {
 		t.Fatalf("Entry = %+v, want %+v", Entry, want)
 	}
 }
@@ -47,5 +58,9 @@ func TestEntrySpecShape(t *testing.T) {
 	mode := spec.Variables["csm_kmit_mode"]
 	if mode == nil || mode.Size() != 4 || !mode.Constant() {
 		t.Fatalf("csm_kmit_mode = %+v, want a 4-byte load-time constant", mode)
+	}
+	var initial uint32
+	if err := mode.Get(&initial); err != nil || initial != 0 {
+		t.Fatalf("unconfigured mode = %d, err=%v, want zero", initial, err)
 	}
 }

@@ -1,6 +1,8 @@
 package kmitigation
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -17,9 +19,18 @@ type Status struct {
 	Events uint64   `json:"events"`
 }
 
+// StatusList is encoded as an array even in an offline or older snapshot.
+type StatusList []Status
+
+func (list StatusList) MarshalJSON() ([]byte, error) {
+	if list == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]Status(list))
+}
+
 type statusRecord struct {
-	entry  Entry
-	res    Resolution
+	status Status
 	events func() uint64
 }
 
@@ -28,40 +39,30 @@ var (
 	statuses = map[string]statusRecord{}
 
 	modeMetricOnce sync.Once
-	modeGauge      *metrics.GaugeVec
 )
 
-// Record stores the resolved mode of e for status and sets its mode gauge.
-// events reports how many events the loaded program delivered; nil means
-// the entry is not loaded. Recording the same ID again replaces it.
+// Record publishes the entry state used by status and the mode gauge.
+// A nil counter reports zero events. Recording the same ID replaces its state.
 func Record(e Entry, r Resolution, events func() uint64) {
+	modeMetricOnce.Do(func() {
+		metrics.MustRegister("csm_kernel_mitigation_mode", metrics.GaugeVecFunc(modeMetric))
+	})
+	st := Status{ID: e.ID, CVEs: slices.Clone(e.CVEs), Mode: r.Mode, Reason: r.Reason}
 	statusMu.Lock()
-	statuses[e.ID] = statusRecord{entry: e, res: r, events: events}
+	statuses[e.ID] = statusRecord{status: st, events: events}
 	statusMu.Unlock()
-
-	g := modeMetric()
-	for _, m := range []Mode{ModeOff, ModeDetect, ModeBlock} {
-		v := 0.0
-		if m == r.Mode {
-			v = 1
-		}
-		g.With(e.ID, string(m)).Set(v)
-	}
 }
 
 // Statuses returns every recorded entry sorted by ID. It is never nil, so
 // status shows an empty list rather than null.
 func Statuses() []Status {
 	statusMu.RLock()
-	defer statusMu.RUnlock()
-	out := make([]Status, 0, len(statuses))
-	for _, rec := range statuses {
-		st := Status{
-			ID:     rec.entry.ID,
-			CVEs:   slices.Clone(rec.entry.CVEs),
-			Mode:   rec.res.Mode,
-			Reason: rec.res.Reason,
-		}
+	records := maps.Clone(statuses)
+	statusMu.RUnlock()
+	out := make([]Status, 0, len(records))
+	for _, rec := range records {
+		st := rec.status
+		st.CVEs = slices.Clone(st.CVEs)
 		if rec.events != nil {
 			st.Events = rec.events()
 		}
@@ -72,13 +73,21 @@ func Statuses() []Status {
 }
 
 func modeMetric() *metrics.GaugeVec {
-	modeMetricOnce.Do(func() {
-		modeGauge = metrics.NewGaugeVec(
-			"csm_kernel_mitigation_mode",
-			"Mode of each kernel CVE mitigation; 1 for the active mode (off, detect or block), 0 otherwise.",
-			[]string{"id", "mode"},
-		)
-		metrics.MustRegister("csm_kernel_mitigation_mode", modeGauge)
-	})
-	return modeGauge
+	g := metrics.NewGaugeVec(
+		"csm_kernel_mitigation_mode",
+		"Mode of each kernel CVE mitigation; 1 for the active mode (off, detect or block), 0 otherwise.",
+		[]string{"id", "mode"},
+	)
+	statusMu.RLock()
+	defer statusMu.RUnlock()
+	for id, rec := range statuses {
+		for _, mode := range []Mode{ModeOff, ModeDetect, ModeBlock} {
+			v := 0.0
+			if mode == rec.status.Mode {
+				v = 1
+			}
+			g.With(id, string(mode)).Set(v)
+		}
+	}
+	return g
 }

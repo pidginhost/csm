@@ -17,17 +17,6 @@ const Built = true
 
 const modeVariable = "csm_kmit_mode"
 
-// Handle is one loaded and attached entry. Its owner starts Reader, and on
-// shutdown calls Detach, stops the reader, then Close.
-type Handle struct {
-	Reader *Reader
-	coll   *ebpf.Collection
-	links  []link.Link
-}
-
-// Reader delivers an entry's decoded events.
-type Reader = bpf.Reader[Event]
-
 // Start loads the entry spec from load with its mode fixed, attaches every
 // program and opens a reader on its events ring. Only LSM programs attach
 // today; any other program type fails with bpf.ErrUnsupported before the
@@ -50,9 +39,15 @@ func Start(mode Mode, load func() (*ebpf.CollectionSpec, error)) (*Handle, error
 	if variable == nil {
 		return nil, fmt.Errorf("kernel mitigation spec has no %s variable", modeVariable)
 	}
+	if !variable.Constant() {
+		return nil, fmt.Errorf("kernel mitigation %s must be a load-time constant", modeVariable)
+	}
+	if len(spec.Programs) == 0 {
+		return nil, errors.New("kernel mitigation spec has no programs")
+	}
 	for name, prog := range spec.Programs {
-		if prog.Type != ebpf.LSM {
-			return nil, fmt.Errorf("program %s is %s: %w", name, prog.Type, bpf.ErrUnsupported)
+		if prog.Type != ebpf.LSM || prog.AttachType != ebpf.AttachLSMMac {
+			return nil, fmt.Errorf("program %s has unsupported type %s or attach type %s: %w", name, prog.Type, prog.AttachType, bpf.ErrUnsupported)
 		}
 	}
 	if err = variable.Set(value); err != nil {
@@ -81,16 +76,3 @@ func Start(mode Mode, load func() (*ebpf.CollectionSpec, error)) (*Handle, error
 	}
 	return h, nil
 }
-
-// Detach removes the entry's programs from their hooks.
-func (h *Handle) Detach() error {
-	var errs []error
-	for _, l := range h.links {
-		errs = append(errs, l.Close())
-	}
-	h.links = nil
-	return errors.Join(errs...)
-}
-
-// Close releases the loaded programs and maps.
-func (h *Handle) Close() { h.coll.Close() }

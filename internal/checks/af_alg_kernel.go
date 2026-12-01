@@ -5,6 +5,8 @@ import (
 	"compress/gzip"
 	"os"
 	"strings"
+
+	"github.com/pidginhost/csm/internal/kernelcare"
 )
 
 // copyFailCVE is the CVE identifier used to match KernelCare/kpatch entries.
@@ -52,11 +54,9 @@ func configHasModularAFAlgAEAD(configText string) bool {
 //	kpatch-cve: CVE-2026-NNNNN
 //	kpatch-cve-url: ...
 //
-// We match on a substring of the literal CVE id rather than the URL or
-// filename so a future format change to either does not silently break
-// detection.
+// Only the CVE fields identify the fixes. Descriptions can mention related bugs.
 func kcareReportsCopyFailPatched(out []byte) bool {
-	return bytes.Contains(out, []byte(copyFailCVE))
+	return kernelcare.Covers(string(out), copyFailCVE)
 }
 
 // kernelHasBuiltInAFAlgAEAD is the impure wrapper: it reads the kernel
@@ -123,7 +123,7 @@ func kcareHasCopyFailPatch() bool {
 // KernelCare is absent or the call fails. Kernel mitigations search it for
 // the CVEs they cover.
 func KernelCarePatchInfo() string {
-	out, err := cmdExec.RunAllowNonZero("kcarectl", "--patch-info")
+	out, err := cmdExec.Run("kcarectl", "--patch-info")
 	if err != nil {
 		return ""
 	}

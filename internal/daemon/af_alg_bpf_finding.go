@@ -16,16 +16,18 @@ import (
 // verdict says whether the kernel refused the socket (enforce) or only
 // reported it (observe mode).
 func afAlgBPFFinding(ev checks.AFAlgEvent, v kmitigation.Verdict) alert.Finding {
+	activity := "opened"
 	outcome := "This call was REFUSED by the kernel-side BPF LSM program; investigate\n" +
 		"the offending process immediately."
 	if !v.Refused() {
-		outcome = "CSM runs in observe mode: the kernel did not refuse this call; investigate\n" +
+		activity = "attempt"
+		outcome = "In observe mode, CSM did not refuse this call. Investigate\n" +
 			"the offending process immediately."
 	}
 	return alert.Finding{
 		Severity:  alert.Critical,
 		Check:     "af_alg_socket_use",
-		Message:   fmt.Sprintf("AF_ALG socket opened by uid=%s exe=%s", ev.UID, ev.Exe),
+		Message:   fmt.Sprintf("AF_ALG socket %s by uid=%s exe=%s", activity, ev.UID, ev.Exe),
 		TenantID:  checks.AFAlgOwner(ev),
 		Timestamp: time.Now(),
 		Details: fmt.Sprintf(

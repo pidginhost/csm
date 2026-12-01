@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -46,11 +47,25 @@ func openAFAlgChild() bool {
 // runAFAlgChild re-executes this test binary as uid 1001. An inherited
 // descriptor permits executing it without granting the child traversal of
 // the root-owned Go build directories.
-func runAFAlgChild(t *testing.T, testName string) string {
+func runAFAlgChild(t *testing.T, testName string, longPath bool) string {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if longPath {
+		dir := filepath.Join(t.TempDir(), strings.Repeat("x", 160), strings.Repeat("y", 160))
+		if mkdirErr := os.MkdirAll(dir, 0700); mkdirErr != nil {
+			t.Fatal(mkdirErr)
+		}
+		binary, readErr := os.ReadFile(executable)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		executable = filepath.Join(dir, "test")
+		if writeErr := os.WriteFile(executable, binary, 0755); writeErr != nil {
+			t.Fatal(writeErr)
+		}
 	}
 	file, err := os.Open(executable)
 	if err != nil {
@@ -95,7 +110,7 @@ func requireAFAlgOpenable(t *testing.T) {
 
 func startAFAlgBlock(t *testing.T, mode kmitigation.Mode) (*kmitigation.Handle, func()) {
 	t.Helper()
-	h, err := kmitigation.Start(mode, afalgblock.LoadAFAlgBlock)
+	h, err := kmitigation.Start(mode, afalgblock.Entry.Spec)
 	if err != nil {
 		t.Fatalf("Start(%s): %v", mode, err)
 	}
@@ -130,16 +145,33 @@ func TestKernelAFAlgBlockRefusesNonRoot(t *testing.T) {
 	}
 	h, stop := startAFAlgBlock(t, kmitigation.ModeBlock)
 	defer stop()
-	if got := runAFAlgChild(t, "TestKernelAFAlgBlockRefusesNonRoot"); got != "EPERM" {
-		t.Fatalf("non-root AF_ALG socket in block mode = %s, want EPERM", got)
+	parent, err := os.ReadFile("/proc/self/comm")
+	if err != nil {
+		t.Fatal(err)
 	}
-	ev, ok := nextEvent(t, h, 5*time.Second)
-	if !ok {
-		t.Fatal("no event for the refused socket")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !ev.Verdict.Refused() || ev.UID != 1001 || ev.Comm == "" || ev.PID == 0 {
-		t.Fatalf("event = %+v, want refused by uid 1001 with comm and pid", ev)
+	for _, tc := range []struct {
+		longPath bool
+		wantExe  string
+	}{{false, executable}, {true, ""}} {
+		if got := runAFAlgChild(t, t.Name(), tc.longPath); got != "EPERM" {
+			t.Fatalf("non-root AF_ALG socket in block mode = %s, want EPERM", got)
+		}
+		ev, ok := nextEvent(t, h, 5*time.Second)
+		if !ok {
+			t.Fatal("no event for the refused socket")
+		}
+		if ev.ParentComm != strings.TrimSpace(string(parent)) || ev.Exe != tc.wantExe {
+			t.Fatalf("parent comm = %q, exe = %q; want %q, %q", ev.ParentComm, ev.Exe, strings.TrimSpace(string(parent)), tc.wantExe)
+		}
+		if !ev.Verdict.Refused() || ev.UID != 1001 || ev.Comm == "" || ev.PID == 0 {
+			t.Fatalf("event = %+v, want refused by uid 1001 with comm and pid", ev)
+		}
 	}
+
 }
 
 func TestKernelAFAlgDetectObservesNonRoot(t *testing.T) {
@@ -149,7 +181,7 @@ func TestKernelAFAlgDetectObservesNonRoot(t *testing.T) {
 	requireAFAlgOpenable(t)
 	h, stop := startAFAlgBlock(t, kmitigation.ModeDetect)
 	defer stop()
-	if got := runAFAlgChild(t, "TestKernelAFAlgDetectObservesNonRoot"); got != "allowed" {
+	if got := runAFAlgChild(t, "TestKernelAFAlgDetectObservesNonRoot", false); got != "allowed" {
 		t.Fatalf("non-root AF_ALG socket in detect mode = %s, want allowed", got)
 	}
 	ev, ok := nextEvent(t, h, 5*time.Second)
