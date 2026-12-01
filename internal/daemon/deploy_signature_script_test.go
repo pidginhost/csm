@@ -404,6 +404,11 @@ func TestMissingAssetsChecksumAllowedOnlyForLegacyReleases(t *testing.T) {
 		{version: "3.24.0", allowed: false},
 		{version: "4.0.0", allowed: false},
 		{version: "3.23.1-5-gabcdef0", allowed: false},
+		{version: "3.08.1", allowed: false},
+		{version: "18446744073709551616.0.0", allowed: false},
+		{version: "3.18446744073709551616.0", allowed: false},
+		{version: "3.23.18446744073709551616", allowed: false},
+		{version: "3.22.18446744073709551616", allowed: true},
 		{version: "dev", allowed: false},
 	}
 
@@ -1519,7 +1524,7 @@ func TestInstallGuardsCatchDanglingSymlinksAndFailedBootstrap(t *testing.T) {
 		t.Fatal("install.sh existing-install guard block not found")
 	}
 	guard := install[guardStart:guardEnd]
-	if strings.Count(guard, `[ -e "$BINARY_PATH" ] || [ -L "$BINARY_PATH" ]`) != 1 {
+	if strings.Count(guard, `[[ -e "$BINARY_PATH" ]] || [[ -L "$BINARY_PATH" ]]`) != 1 {
 		t.Error("install.sh already-installed guard must catch dangling symlinks")
 	}
 	bootstrap := `if ! "$BINARY_PATH" install; then
@@ -1534,7 +1539,7 @@ fi`
 	}
 	for _, want := range []string{
 		`AUTH_TOKEN=$(sed -n 's/^[[:space:]]*auth_token:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG_PATH" | head -n1)`,
-		`[ -n "$AUTH_TOKEN" ] || die "csm install did not write a WebUI auth token"`,
+		`[[ -n "$AUTH_TOKEN" ]] || die "csm install did not write a WebUI auth token"`,
 		`if ! "$BINARY_PATH" validate; then`,
 	} {
 		if !strings.Contains(install, want) {
@@ -1562,7 +1567,7 @@ fi`
 			t.Fatal(err)
 		}
 		installFn := shellFunctionBody(t, string(body), "do_install")
-		guard := `[ -e "$BINARY_PATH" ] || [ -L "$BINARY_PATH" ]`
+		guard := `[[ -e "$BINARY_PATH" ]] || [[ -L "$BINARY_PATH" ]]`
 		if strings.Count(installFn, guard) != 1 || strings.Index(installFn, guard) > strings.Index(installFn, "mktemp") {
 			t.Errorf("%s do_install guard must catch dangling symlinks", rel)
 		}

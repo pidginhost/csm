@@ -6,13 +6,13 @@
 # runs AFTER the new package's postinstall, so deleting plugin files, audit
 # rules, the install marker, and announcing "CSM removed" would corrupt the
 # freshly-installed version.
-if [ "${1:-}" = "1" ] || [ "${1:-}" = "upgrade" ]; then
+if [[ "${1:-}" = "1" ]] || [[ "${1:-}" = "upgrade" ]]; then
     exit 0
 fi
 
 remove_csm_modsec_sections() {
     local path="$1" tmp newlines metadata
-    [ -f "$path" ] || return 0
+    [[ -f "$path" ]] || return 0
     # Publish beside the included file, keeping any package-managed symlink.
     path=$(realpath "$path") || return 1
     metadata=$(stat -c '%u:%g %a' "$path" 2>/dev/null) || metadata=$(stat -f '%u:%g %Lp' "$path") || return 1
@@ -39,13 +39,13 @@ remove_csm_modsec_sections() {
     if cmp -s "$tmp" "$path"; then
         rm -f "$tmp"
         return
-    elif [ "$?" -ne 1 ]; then
+    elif [[ "$?" -ne 1 ]]; then
         rm -f "$tmp"
         return 1
     fi
     # Apache requires the Include target even when CSM supplied all its rules.
     LC_ALL=C grep -q '[^[:space:]]' "$tmp" || {
-        if [ "$?" -ne 1 ] || ! truncate -s 0 "$tmp"; then
+        if [[ "$?" -ne 1 ]] || ! truncate -s 0 "$tmp"; then
             rm -f "$tmp"
             return 1
         fi
@@ -64,8 +64,8 @@ remove_peer_log_snippets() {
         /etc/apache2/conf.d/csm-peer-log.conf \
         /etc/apache2/conf-enabled/csm-peer-log.conf \
         /etc/httpd/conf.d/csm-peer-log.conf; do
-        [ -e "$snippet" ] || [ -L "$snippet" ] || continue
-        if [ -f "$snippet" ] && [ ! -L "$snippet" ] && IFS= read -r header < "$snippet" && [[ "$header" =~ ^\#\ csm-managed-version:\ [1-9][0-9]*$ ]]; then
+        [[ -e "$snippet" ]] || [[ -L "$snippet" ]] || continue
+        if [[ -f "$snippet" ]] && [[ ! -L "$snippet" ]] && IFS= read -r header < "$snippet" && [[ "$header" =~ ^\#\ csm-managed-version:\ [1-9][0-9]*$ ]]; then
             if ! rm -f -- "$snippet" 2>/dev/null; then
                 echo "WARNING: could not remove $snippet" >&2
                 failed=1
@@ -89,15 +89,15 @@ remove_challenge_snippets() {
     # Apache names the file), and Apache refuses a RewriteMap whose map is
     # gone. Leave an inert managed file without touching operator files.
     for site in /var/cache/csm/apache-challenge-site.conf /etc/apache2/conf.d/userdata/csm-challenge.conf; do
-        [ -e "$site" ] || [ -L "$site" ] || continue
-        if [ -f "$site" ] && [ ! -L "$site" ] && IFS= read -r header < "$site" && [[ "$header" =~ ^\#\ csm-managed-version:\ [1-9][0-9]*$ ]]; then
+        [[ -e "$site" ]] || [[ -L "$site" ]] || continue
+        if [[ -f "$site" ]] && [[ ! -L "$site" ]] && IFS= read -r header < "$site" && [[ "$header" =~ ^\#\ csm-managed-version:\ [1-9][0-9]*$ ]]; then
             tmp=$(mktemp "${site}.remove.XXXXXX") || tmp=""
-            if [ -n "$tmp" ] &&
+            if [[ -n "$tmp" ]] &&
                 printf '%s\n' '# csm-managed-version: 1' "# Challenge redirects disabled; keep this file for cPanel's required include." > "$tmp" &&
                 chmod 0644 "$tmp" && mv -f -- "$tmp" "$site"; then
                 :
             else
-                [ -z "$tmp" ] || rm -f -- "$tmp"
+                [[ -z "$tmp" ]] || rm -f -- "$tmp"
                 echo "WARNING: could not disable $site; leaving challenge maps in place" >&2
                 removal_failed=1
             fi
@@ -113,30 +113,30 @@ remove_challenge_snippets() {
         /etc/httpd/conf.d/csm-challenge.conf \
         /usr/local/lsws/conf/templates/csm-challenge.conf; do
         rm -f -- "$snippet" 2>/dev/null || true
-        if [ -e "$snippet" ] || [ -L "$snippet" ]; then
+        if [[ -e "$snippet" ]] || [[ -L "$snippet" ]]; then
             echo "WARNING: could not remove $snippet; leaving /var/cache/csm in place" >&2
             removal_failed=1
         fi
     done
-    if [ -e "$nginx_snippet" ] || [ -L "$nginx_snippet" ]; then
+    if [[ -e "$nginx_snippet" ]] || [[ -L "$nginx_snippet" ]]; then
         # server{} blocks that include the documented if-block use the map's
         # variable; nginx refuses to start without its definition.
         nginx_in_use=0
         nginx_scan_failed=0
         nginx_file_list=$(mktemp) || nginx_scan_failed=1
-        if [ "$nginx_scan_failed" -eq 0 ]; then
+        if [[ "$nginx_scan_failed" -eq 0 ]]; then
             if ! find -L /etc/nginx -type f -print0 > "$nginx_file_list" 2>/dev/null; then
                 nginx_scan_failed=1
             else
                 while IFS= read -r -d '' nginx_ref; do
-                    [ "$nginx_ref" = "$nginx_snippet" ] && continue
+                    [[ "$nginx_ref" = "$nginx_snippet" ]] && continue
                     grep -Fq '$csm_challenged' "$nginx_ref" 2>/dev/null
                     grep_status=$?
-                    if [ "$grep_status" -eq 0 ]; then
+                    if [[ "$grep_status" -eq 0 ]]; then
                         nginx_in_use=1
                         break
                     fi
-                    if [ "$grep_status" -gt 1 ]; then
+                    if [[ "$grep_status" -gt 1 ]]; then
                         nginx_scan_failed=1
                         break
                     fi
@@ -144,21 +144,21 @@ remove_challenge_snippets() {
             fi
             rm -f -- "$nginx_file_list" 2>/dev/null || true
         fi
-        if [ "$nginx_scan_failed" -ne 0 ]; then
+        if [[ "$nginx_scan_failed" -ne 0 ]]; then
             echo "WARNING: could not inspect nginx references; leaving $nginx_snippet and /var/cache/csm in place" >&2
             removal_failed=1
-        elif [ "$nginx_in_use" -ne 0 ]; then
+        elif [[ "$nginx_in_use" -ne 0 ]]; then
             echo "WARNING: nginx server blocks still use \$csm_challenged; leaving $nginx_snippet and /var/cache/csm in place" >&2
             removal_failed=1
         else
             rm -f -- "$nginx_snippet" 2>/dev/null || true
-            if [ -e "$nginx_snippet" ] || [ -L "$nginx_snippet" ]; then
+            if [[ -e "$nginx_snippet" ]] || [[ -L "$nginx_snippet" ]]; then
                 echo "WARNING: could not remove $nginx_snippet; leaving /var/cache/csm in place" >&2
                 removal_failed=1
             fi
         fi
     fi
-    if [ "$removal_failed" -eq 0 ]; then
+    if [[ "$removal_failed" -eq 0 ]]; then
         rm -f -- /var/cache/csm/challenge_ips.txt /var/cache/csm/challenge_ips.nginx.map || removal_failed=1
     fi
     return "$removal_failed"
@@ -172,7 +172,7 @@ if command -v augenrules >/dev/null 2>&1; then
 fi
 
 # Remove WHM plugin
-if [ -x /usr/local/cpanel/bin/unregister_appconfig ]; then
+if [[ -x /usr/local/cpanel/bin/unregister_appconfig ]]; then
     /usr/local/cpanel/bin/unregister_appconfig csm 2>/dev/null || true
 fi
 rm -f /usr/local/cpanel/whostmgr/docroot/cgi/addon_csm.cgi 2>/dev/null || true
@@ -201,11 +201,11 @@ rm -rf /var/run/csm 2>/dev/null || true
 
 PREFERRED_CONFIG="/etc/csm/csm.yaml"
 LEGACY_CONFIG="/opt/csm/csm.yaml"
-if [ "${1:-}" = purge ]; then
+if [[ "${1:-}" = purge ]]; then
     # dpkg cannot purge a file created by postinstall. Unlink only the
     # active config and the compatibility link the package created.
     rm -f -- "$PREFERRED_CONFIG" || exit 1
-    if [ -L "$LEGACY_CONFIG" ] && [ "$(readlink "$LEGACY_CONFIG")" = "$PREFERRED_CONFIG" ]; then
+    if [[ -L "$LEGACY_CONFIG" ]] && [[ "$(readlink "$LEGACY_CONFIG")" = "$PREFERRED_CONFIG" ]]; then
         rm -f -- "$LEGACY_CONFIG" || exit 1
     fi
     echo "CSM removed. Main config purged."

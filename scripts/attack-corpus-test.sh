@@ -16,14 +16,14 @@ done
 
 expected=$(go list -m -f '{{.Version}}' github.com/VirusTotal/yara-x/go)
 actual=$(pkg-config --modversion yara_x_capi)
-[ "v$actual" = "$expected" ] || { echo "YARA-X C library $actual differs from Go module $expected" >&2; exit 1; }
+[[ "v$actual" = "$expected" ]] || { echo "YARA-X C library $actual differs from Go module $expected" >&2; exit 1; }
 builder_version=$(awk '
     $1 == "RUN" && $2 == "git" && $3 == "clone" {
         for (i = 4; i < NF; i++)
             if ($i == "--branch") print $(i + 1)
     }
 ' build/Dockerfile.builder)
-[ "$builder_version" = "$expected" ] || { echo "YARA-X builder pin differs" >&2; exit 1; }
+[[ "$builder_version" = "$expected" ]] || { echo "YARA-X builder pin differs" >&2; exit 1; }
 {
     go version
     echo "YARA-X C library: $actual"
@@ -35,10 +35,10 @@ private=""
 start=""
 finish() {
     status=$?
-    if [ -n "$private" ]; then
+    if [[ -n "$private" ]]; then
         rm -rf -- "$private" || status=1
     fi
-    if [ -n "$start" ]; then
+    if [[ -n "$start" ]]; then
         echo "run time: $(($(date +%s) - start)) s" | tee -a "$output/engines.txt" || status=1
     fi
     exit "$status"
@@ -50,7 +50,7 @@ trap finish EXIT
 # any configured one, so no helper can store the job token, and the quoted
 # helper reads the token from the environment, so it never enters an argv, a
 # URL or the checkout's git config.
-if [ -n "${CI:-}" ]; then
+if [[ -n "${CI:-}" ]]; then
     : "${CSM_ATTACK_CORPUS_PROJECT:?CSM_ATTACK_CORPUS_PROJECT must name the private corpus project}"
     pin=$(cat internal/attackcorpus/private.commit)
     # Command substitution strips trailing newlines and NULs. Compare the
@@ -92,11 +92,11 @@ if [ -n "${CI:-}" ]; then
         -c "http.${CI_SERVER_URL}/${CSM_ATTACK_CORPUS_PROJECT}.git.followRedirects=false" \
         clone --quiet --no-checkout "${CI_SERVER_URL}/${CSM_ATTACK_CORPUS_PROJECT}.git" "$private"
     git -C "$private" checkout --quiet --detach "$pin"
-    [ "$(git -C "$private" rev-parse HEAD)" = "$pin" ] || { echo "private corpus checkout is not at the pinned commit" >&2; exit 1; }
+    [[ "$(git -C "$private" rev-parse HEAD)" = "$pin" ]] || { echo "private corpus checkout is not at the pinned commit" >&2; exit 1; }
     go run ./scripts/fixturecheck -root "$private" -corpus -require-terms
     export CSM_ATTACK_CORPUS_PRIVATE="$private" CSM_ATTACK_CORPUS_PRIVATE_REQUIRED=1
     echo "private corpus: $pin" >> "$output/engines.txt"
-elif [ -n "${CSM_ATTACK_CORPUS_PRIVATE:-}" ]; then
+elif [[ -n "${CSM_ATTACK_CORPUS_PRIVATE:-}" ]]; then
     echo "private corpus: local, unpinned" >> "$output/engines.txt"
 else
     echo "private corpus: none" >> "$output/engines.txt"
@@ -113,5 +113,5 @@ start=$(date +%s)
 go test -json -count=1 -timeout=30m -tags yara ./internal/attackcorpus ./internal/daemon ./internal/checks \
     -run '^TestAttackCorpus' | tee "$output/tests.jsonl"
 for path in realtime tier fullscan; do
-    test -s "$output/$path.json"
+    [[ -s "$output/$path.json" ]]
 done

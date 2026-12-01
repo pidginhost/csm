@@ -7,9 +7,9 @@
 set -e
 
 CHATTR="$(command -v chattr || true)"
-if [ -n "$CHATTR" ]; then
-    [ -e /opt/csm/csm ] && "$CHATTR" -i -a /opt/csm/csm 2>/dev/null || :
-    [ -d /opt/csm ]     && "$CHATTR" -i -a /opt/csm     2>/dev/null || :
+if [[ -n "$CHATTR" ]]; then
+    [[ -e /opt/csm/csm ]] && "$CHATTR" -i -a /opt/csm/csm 2>/dev/null || :
+    [[ -d /opt/csm ]]     && "$CHATTR" -i -a /opt/csm     2>/dev/null || :
 fi
 
 exit 0

@@ -4,7 +4,7 @@
 set -euo pipefail
 cleanup_host() {
     local host=$1 receipt="raw/${CI_JOB_ID:?}/$1.json" id
-    [ -e "$receipt" ] || return 0
+    [[ -e "$receipt" ]] || return 0
     id=$(bash scripts/ci-integration-target.sh "$host" id) || return 1
     ./scripts/ci-delete-server.sh "$id" || return 1
     mv "$receipt" "$receipt.deleted"

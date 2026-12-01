@@ -11,7 +11,7 @@
 # <outdir>/coverage-func.txt (the per-function summary, ending with the total).
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
+if [[ "$#" -ne 3 ]]; then
 	echo "usage: coverage-report.sh <profile> <tag> <outdir>" >&2
 	exit 2
 fi

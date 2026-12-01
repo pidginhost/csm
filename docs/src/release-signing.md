@@ -147,7 +147,7 @@ This exception is checksum-only installation. The scripts report it as unverifie
 
 The same policy applies to the `csm-assets.tar.gz.sha256` checksum:
 
-- Releases published before checksums existed produce a warning and skip the checksum step.
+- The scripts warn and continue on a missing checksum only for complete versions through v3.23.1 with no suffix or leading zeroes. Later versions require the checksum regardless of the size of their version components.
 - `CSM_REQUIRE_SIGNATURES=1` makes the missing checksum fatal.
 - A checksum that exists but does not match always aborts.
 
