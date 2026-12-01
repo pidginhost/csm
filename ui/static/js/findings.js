@@ -439,7 +439,7 @@ function fixOne(btn) {
             btn.disabled = false;
             btn.innerHTML = '<i class="ti ti-tool"></i>';
         });
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
 // Re-check whether a finding's condition still holds. Resolves on the server
@@ -525,7 +525,7 @@ function dismissOne(key, sha) {
             offerDismissUndo(data, 'Dismissed 1 finding');
             refreshFindings();
         }).catch(handleDismissError);
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
 // --- Suppress dialog ---
@@ -657,7 +657,7 @@ function bulkAction(action) {
                     why ? 'warning' : 'success');
                 refreshFindings();
             }).catch(function(e) { CSM.toast(CSM.errorText(e) + bulkFixFailures(e && e.body && e.body.results), 'error'); });
-        }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+        }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 
     } else if (action === 'dismiss') {
         // One request is one undo entry, so a selection over the server
@@ -684,7 +684,7 @@ function bulkAction(action) {
                 offerDismissUndo(data, 'Dismissed ' + data.count + ' finding(s)');
                 refreshFindings();
             }).catch(handleDismissError);
-        }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+        }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 
     } else if (action === 'suppress') {
         bulkSuppress(items);

@@ -92,13 +92,43 @@ test('a danger prompt names the action on a red button, then the next prompt is 
     assert.equal(await plain, 'maintenance');
 });
 
+// Every way out of a dialog without OK rejects with the same Error, which
+// pages tell apart from a failed request with CSM.isCancel.
+test('a cancelled confirm or prompt rejects with a cancel error', async () => {
+    const p = page();
+    const CSM = p.window.CSM;
+    const reasons = [];
+    const byButton = CSM.confirm('Delete?');
+    p.document.getElementById('csm-confirm-cancel').click();
+    reasons.push(await byButton.catch(e => e));
+    const byEscape = CSM.prompt('Reason?', '');
+    const esc = new p.window.Event('keydown', { bubbles: true, cancelable: true });
+    esc.key = 'Escape';
+    p.document.activeElement.dispatchEvent(esc);
+    reasons.push(await byEscape.catch(e => e));
+    const superseded = CSM.confirm('First?');
+    const second = CSM.confirm('Second?');
+    reasons.push(await superseded.catch(e => e));
+    p.document.getElementById('csm-confirm-ok').click();
+    await second;
+    const native = loadPage('', SHARED, { globals: { confirm: () => false, prompt: () => null } }).window.CSM;
+    reasons.push(await native.confirm('Delete?').catch(e => e));
+    reasons.push(await native.prompt('Reason?').catch(e => e));
+    for (const reason of reasons) {
+        assert.equal(Object.prototype.toString.call(reason), '[object Error]', String(reason));
+        assert.equal(CSM.isCancel(reason), true, String(reason));
+    }
+    assert.equal(CSM.isCancel(new Error('request failed')), false);
+    assert.equal(CSM.isCancel(undefined), false);
+});
+
 test('Log out all sessions asks first and submits only when confirmed', async () => {
     const p = page(templateBody('sessions'));
     const form = p.document.querySelector('form input[name="id"][value="all"]').closest('form');
     let submitted = 0;
     form.submit = () => { submitted++; };
     const asked = [];
-    p.window.CSM.confirm = (message, opts) => { asked.push({ message, opts }); return Promise.reject(null); };
+    p.window.CSM.confirm = (message, opts) => { asked.push({ message, opts }); return Promise.reject(p.window.CSM.cancelError()); };
     const ev = new p.window.Event('submit', { bubbles: true, cancelable: true });
     form.dispatchEvent(ev);
     await settle();

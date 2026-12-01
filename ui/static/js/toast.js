@@ -161,10 +161,19 @@
         modal.addEventListener('shown.bs.modal', shownHandler);
     }
 
+    // A cancelled CSM.confirm or CSM.prompt rejects with this Error, and
+    // CSM.isCancel tells it apart from a failed request.
+    CSM.cancelError = function() {
+        var err = new Error('Cancelled');
+        err.name = 'CancelError';
+        return err;
+    };
+    CSM.isCancel = function(err) { return !!err && err.name === 'CancelError'; };
+
     /**
      * Show a styled confirmation dialog.
      * @param  {string} message - The confirmation message (newlines preserved).
-     * @return {Promise}        - Resolves on OK, rejects on Cancel.
+     * @return {Promise}        - Resolves on OK, rejects with CSM.cancelError() on Cancel.
      */
     // opts.danger marks an action that deletes data, blocks traffic, turns
     // protection off or ends sessions: the confirm button turns red, reads
@@ -184,7 +193,7 @@
             if (!modal || !body || !okBtn || !noBtn) {
                 dialogReturnFocus = null;
                 // Fallback to native confirm if DOM elements are missing
-                if (confirm(message)) { resolve(); } else { reject(); }
+                if (confirm(message)) { resolve(); } else { reject(CSM.cancelError()); }
                 return;
             }
 
@@ -250,7 +259,7 @@
             }
 
             function cancelSelf() {
-                settle(function() { reject(); });
+                settle(function() { reject(CSM.cancelError()); });
             }
 
             function onOk() { settle(resolve); }
@@ -285,7 +294,7 @@
      * Show a styled prompt dialog.
      * @param  {string} message      - The prompt message.
      * @param  {string} defaultValue - Default input value.
-     * @return {Promise}             - Resolves with entered value, rejects on Cancel.
+     * @return {Promise}             - Resolves with entered value, rejects with CSM.cancelError() on Cancel.
      */
     CSM.prompt = function(message, defaultValue, opts) {
         opts = opts || {};
@@ -302,7 +311,7 @@
                 dialogReturnFocus = null;
                 // Fallback
                 var val = prompt(message, defaultValue || '');
-                if (val !== null) { resolve(val); } else { reject(); }
+                if (val !== null) { resolve(val); } else { reject(CSM.cancelError()); }
                 return;
             }
 
@@ -373,7 +382,7 @@
             }
 
             function cancelSelf() {
-                settle(function() { reject(); });
+                settle(function() { reject(CSM.cancelError()); });
             }
 
             // Escape cancels and Tab stays inside, as in the confirm dialog.

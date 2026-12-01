@@ -97,7 +97,7 @@ document.getElementById('btn-reload').addEventListener('click', function() {
             loadStatus();
             loadFiles();
         });
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 });
 
 document.getElementById('btn-test-alert').addEventListener('click', function() {
@@ -148,7 +148,7 @@ function loadSuppressions() {
                         CSM.toast('Suppression rule removed', 'success');
                         loadSuppressions();
                     }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
-                }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+                }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
             });
         });
     }).catch(function(err) {

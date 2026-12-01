@@ -2166,7 +2166,7 @@
                 loadAVStatus();
             });
         }).catch(function(err) {
-            if (err) CSM.toast(CSM.errorText(err), 'error');
+            if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
         }).then(function() {
             entries.forEach(function(e) { setHeldBusy(e, false); });
         });
@@ -3401,7 +3401,7 @@
                 }).catch(function(err) {
                     delete _abuseBlocks[ip];
                     renderAbuseBlocks();
-                    if (err) CSM.toast(CSM.errorText(err), 'error');
+                    if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
                 });
             });
         });
