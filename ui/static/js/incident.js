@@ -307,11 +307,17 @@
         window.history.replaceState(null, '', window.location.pathname + window.location.search + '#' + encodeURIComponent(id));
     }
 
+    function highlightSelectedIncident() {
+        document.querySelectorAll('#incidents-content tr[data-incident-id]').forEach(function(row) {
+            row.classList.toggle('table-active', row.getAttribute('data-incident-id') === selectedID);
+        });
+    }
+
     function openIncident(id, updateHash) {
         if (!id) return;
         selectedID = id;
         if (updateHash !== false) setIncidentHash(id);
-        renderIncidentList();
+        highlightSelectedIncident();
         loadIncidentDetail(id);
     }
 
@@ -861,7 +867,7 @@
         if (!id) {
             selectedID = '';
             CSM.detailPanel.close();
-            renderIncidentList();
+            highlightSelectedIncident();
             return;
         }
         switchTab('incidents');

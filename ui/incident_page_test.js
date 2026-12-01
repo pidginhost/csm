@@ -260,3 +260,19 @@ test('an incident list that empties or fails retires its table', async () => {
     assert.ok(page.document.querySelector('#incidents-content .csm-retry-btn'), 'no retry offered');
     assert.equal(tables(), 0, 'a failed load kept the old table');
 });
+
+test('changing the incident link after a list failure keeps its Retry button', async () => {
+    const page = incidentPage();
+    page.respond('/api/v1/incidents?', 200, items([incident('inc_a')], { offset: 0 }));
+    await settle();
+    page.window.dispatchEvent(new page.window.Event('csm:refresh-now'));
+    await settle();
+    page.fail('/api/v1/incidents?');
+    await settle();
+    page.window.location.hash = '#inc_a';
+    page.window.dispatchEvent(new page.window.Event('hashchange'));
+    await settle();
+    assert.ok(page.document.querySelector('#incidents-content .csm-retry-btn'));
+    assert.equal(page.document.getElementById('incidents-correlated-table'), null);
+    assert.equal(page.pending('/api/v1/incidents/inc_a').length, 1);
+});

@@ -176,13 +176,13 @@ test('the display_errors fix reads the path from the details', async () => {
     await answerPerformance(page, [
         finding('d1', 'File:    /home/a/public_html/wp-config.php  , Value:   On'),
         finding('d2', 'File:   , Value: On'),
-        finding('d3', 'File: /home/c/wp-config.php, Value: Off')
+        finding('d3', 'File: /home/c/wp-config.php, Value: Off'),
+        finding('d4', 'File: /home/a/site,old/php.ini, Value: On')
     ]);
     const buttons = page.document.querySelectorAll('#perf-findings button').filter(b => /Disable display_errors/.test(b.textContent));
-    assert.equal(buttons.length, 1);
-    buttons[0].click();
+    assert.equal(buttons.length, 2);
+    for (const button of buttons) button.click();
     await settle();
     const sent = page.pending('/api/v1/perf/fix-display-errors');
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].body.path, '/home/a/public_html/wp-config.php');
+    assert.deepEqual(sent.map(r => r.body.path), ['/home/a/public_html/wp-config.php', '/home/a/site,old/php.ini']);
 });

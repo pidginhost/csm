@@ -60,13 +60,14 @@
                 savePref('csm-notif', notifPref);
                 updateNotifIcon();
             } else if (Notification.permission === 'default') {
-                // The permission request resolves with the choice; it does not reject.
-                void Notification.requestPermission().then(function(result) {
+                Notification.requestPermission().then(function(result) {
                     if (result === 'granted') {
                         notifPref = 'on';
                         savePref('csm-notif', 'on');
                     }
                     updateNotifIcon();
+                }).catch(function(err) {
+                    CSM.toast('Could not enable desktop alerts: ' + CSM.errorText(err), 'error');
                 });
             }
         });
@@ -1102,16 +1103,14 @@
             // Without incidents or findings the queue cannot say nothing
             // needs action.
             var failed = results[0].error || results[1].error;
-            if (failed) {
-                console.error('loadPriorityQueue:', failed);
-                CSM.loadError(document.getElementById('priority-queue'), loadPriorityQueue,
-                    { title: 'Failed to load the priority queue', error: failed });
-                return;
-            }
+            if (failed) throw failed;
             var incData = results[0].data;
             var findData = results[1].data;
             var statsData = results[2].data;
-            var incidents = incData.items || [];
+            if (!incData || !Array.isArray(incData.items) || !findData || !Array.isArray(findData.items)) {
+                throw new Error('Missing incident or finding list');
+            }
+            var incidents = incData.items;
 
             // incidents is only the first page (limit=5) used to render the
             // queue. The subtitle count must be the true active-incident total
@@ -1119,21 +1118,13 @@
             // reads "5 active incidents" while hundreds are open or contained.
             var activeTotal = typeof incData.total === 'number' ? incData.total : incidents.length;
 
-            var findings = findData.items || [];
-
-            // The subtitle is labelled "(24h)", so its critical/high counts must
-            // come from /stats (genuinely 24h-windowed). The findings/enriched
-            // counts are all-active and would mislabel the window.
-            var crit24h = 0, high24h = 0;
-            if (statsData && statsData.last_24h) {
-                if (typeof statsData.last_24h.critical === 'number') crit24h = statsData.last_24h.critical;
-                if (typeof statsData.last_24h.high === 'number')     high24h = statsData.last_24h.high;
-            }
+            var findings = findData.items;
 
             // Take top 5 incidents + up to 5 critical/high findings (newest first)
             var items = [];
             for (var i = 0; i < Math.min(incidents.length, 5); i++) {
                 var inc = incidents[i];
+                if (!inc || !inc.id) throw new Error('Missing incident ID');
                 var owner = _incidentOwner(inc);
                 items.push({
                     severity: inc.severity,
@@ -1149,7 +1140,8 @@
             var critHighFindings = [];
             for (var j = 0; j < findings.length; j++) {
                 var f = findings[j];
-                var sev = String(f.severity || '').toUpperCase();
+                if (!f || typeof f.severity !== 'string' || !f.severity) throw new Error('Missing finding severity');
+                var sev = f.severity.toUpperCase();
                 if ((sev === 'CRITICAL' || sev === 'HIGH') && critHighFindings.length < 5) {
                     critHighFindings.push(f);
                 }
@@ -1170,9 +1162,11 @@
             _renderPriorityQueue(items);
             // The 24h counts come from /stats; without them the subtitle
             // keeps what it said.
-            if (statsData) _updateSubtitle(activeTotal, crit24h, high24h);
+            var day = statsData && statsData.last_24h;
+            if (day && Number.isFinite(day.critical) && Number.isFinite(day.high)) {
+                _updateSubtitle(activeTotal, day.critical, day.high);
+            }
         }).catch(function(err) {
-            // Every request settled, so this is a reply the queue could not read.
             if (seq !== queueSeq) return;
             console.error('loadPriorityQueue:', err);
             CSM.loadError(document.getElementById('priority-queue'), loadPriorityQueue,
