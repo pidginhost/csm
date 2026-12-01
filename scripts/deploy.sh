@@ -59,13 +59,7 @@ missing_signature_allowed() {
     fi
     major="${BASH_REMATCH[1]}"
     minor="${BASH_REMATCH[2]}"
-    if [[ "$major" -lt 2 ]]; then
-        return 0
-    fi
-    if [[ "$major" -eq 2 ]] && [[ "$minor" -lt 2 ]]; then
-        return 0
-    fi
-    return 1
+    [[ "$major" == [01] || ( "$major" == 2 && "$minor" == [01] ) ]]
 }
 
 # OpenSSL can verify Ed25519 from the command line only through
@@ -284,16 +278,12 @@ missing_assets_checksum_allowed() {
     patch="${BASH_REMATCH[3]}"
 
     # v3.23.1 was the last release published without an assets checksum.
-    if [[ "$major" -lt 3 ]]; then
+    if [[ "$major" == [012] ]]; then
         return 0
     fi
-    if [[ "$major" -gt 3 ]] || [[ "$minor" -gt 23 ]]; then
-        return 1
-    fi
-    if [[ "$minor" -lt 23 ]]; then
-        return 0
-    fi
-    [[ "$patch" -le 1 ]]
+    # Version components have no size limit. Bound the minor before arithmetic.
+    [[ "$major" == 3 && ${#minor} -le 2 ]] || return 1
+    [[ "$minor" -lt 23 || ( "$minor" == 23 && "$patch" == [01] ) ]]
 }
 
 validate_assets_archive() {
@@ -536,7 +526,7 @@ verify_upgrade_health() {
 }
 
 do_install() {
-    if [[ "$(id -u)" -ne 0 ]]; then die "Must be run as root"; fi
+    if [[ "$(id -u)" != 0 ]]; then die "Must be run as root"; fi
 
     if [[ -e "$BINARY_PATH" ]] || [[ -L "$BINARY_PATH" ]]; then die "CSM is already installed. Run: $0 upgrade"; fi
 
@@ -586,12 +576,11 @@ do_install() {
     echo "  4. Test:           ${BINARY_PATH} check"
 }
 
-# version_key turns "csm 3.30.0 (build: ...)" or "v3.30.0" into a key that
-# sorts numerically; prints nothing when no x.y.z version is present.
+# Extract the numeric version triple from a tag or the binary's version output.
 version_key() {
     local text="$1"
     if [[ "$text" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-        printf '%08d%08d%08d\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+        printf '%s\n' "${BASH_REMATCH[0]}"
     fi
 }
 
@@ -606,18 +595,21 @@ refuse_downgrade() {
     if [[ -z "$current_key" ]] || [[ -z "$target_key" ]]; then
         return 0
     fi
-    if [[ "$target_key" < "$current_key" ]]; then
-        if [[ "${CSM_ALLOW_DOWNGRADE:-0}" = "1" ]]; then
-            echo "WARNING: downgrade from ${1} to ${2} allowed by CSM_ALLOW_DOWNGRADE=1" >&2
-            return 0
-        fi
-        die "refusing downgrade from ${1} to ${2}; set CSM_ALLOW_DOWNGRADE=1 to install an older release"
+    # Stable version sort compares digit runs without rounding or fixed-width padding.
+    if printf '%s\n' "$current_key" "$target_key" | LC_ALL=C sort -sVC; then
+        return 0
+    elif [[ $? != 1 ]]; then
+        die "could not compare release versions"
     fi
-    return 0
+    if [[ "${CSM_ALLOW_DOWNGRADE:-0}" = "1" ]]; then
+        echo "WARNING: downgrade from ${1} to ${2} allowed by CSM_ALLOW_DOWNGRADE=1" >&2
+        return 0
+    fi
+    die "refusing downgrade from ${1} to ${2}; set CSM_ALLOW_DOWNGRADE=1 to install an older release"
 }
 
 do_upgrade() {
-    if [[ "$(id -u)" -ne 0 ]]; then die "Must be run as root"; fi
+    if [[ "$(id -u)" != 0 ]]; then die "Must be run as root"; fi
     if [[ ! -f "$BINARY_PATH" ]]; then die "CSM not installed. Run: $0 install"; fi
 
     echo "=== Continuous Security Monitor - Upgrade ==="

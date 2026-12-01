@@ -405,6 +405,10 @@ func TestMissingAssetsChecksumAllowedOnlyForLegacyReleases(t *testing.T) {
 		{version: "4.0.0", allowed: false},
 		{version: "3.23.1-5-gabcdef0", allowed: false},
 		{version: "3.08.1", allowed: false},
+		{version: "18446744073709551616.0.0", allowed: false},
+		{version: "3.18446744073709551616.0", allowed: false},
+		{version: "3.23.18446744073709551616", allowed: false},
+		{version: "3.22.18446744073709551616", allowed: true},
 		{version: "dev", allowed: false},
 	}
 

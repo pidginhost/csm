@@ -20,6 +20,8 @@ Two protected GitLab variables point at it:
 
 Preflight requires both variables together. The CI account must see the requested server ID, its destroy protection and its public IPv4 address in canonical form. The named disk snapshot must be complete.
 
+The rollback timeout defaults to 600 seconds. Set `CPANEL_ROLLBACK_TIMEOUT` to a positive decimal integer in seconds. An invalid value stops the job before it requests the rollback.
+
 At the start of a run the job:
 
 1. Rolls the server back to the snapshot.

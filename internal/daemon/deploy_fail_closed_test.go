@@ -8,6 +8,34 @@ import (
 	"testing"
 )
 
+func TestInstallAndUpgradeRequireKnownRootUID(t *testing.T) {
+	const setup = "set -eu\nid() { return 1; }\ndie() { echo \"$1\" >&2; exit 1; }\n"
+	check := func(t *testing.T, body string, arg string) {
+		t.Helper()
+		out, err := exec.Command("bash", "-c", setup+body, "test", arg).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "Must be run as root") {
+			t.Fatalf("failed UID lookup should stop at the root check: %v\n%s", err, out)
+		}
+	}
+	root := repoRootFromDaemonTest()
+	t.Run("installer", func(t *testing.T) {
+		check(t, `source "$1" --help`, filepath.Join(root, "scripts/install.sh"))
+	})
+	for _, path := range deployScriptPaths {
+		for _, action := range []string{"do_install", "do_upgrade"} {
+			t.Run(path+"/"+action, func(t *testing.T) {
+				body := extractShellFunction(t, filepath.Join(root, path), action)
+				// Stop at the existing-install guard if the UID check fails open.
+				binary := t.TempDir()
+				if action == "do_upgrade" {
+					binary = filepath.Join(binary, "absent")
+				}
+				check(t, body+"\nBINARY_PATH=$1\n"+action, binary)
+			})
+		}
+	}
+}
+
 // These tests run the repository's own shell functions through bash with
 // fixed test inputs, the same way the existing harness in this package does.
 // The deploy and install scripts skipped signature verification whenever the
@@ -147,6 +175,12 @@ func TestRefuseDowngradeGuardsUpgrades(t *testing.T) {
 			}
 			if out, code := runRefuseDowngrade(t, path, "csm 3.9.0", "csm 3.10.0", nil); code != 0 {
 				t.Fatalf("version compare must be numeric, not lexical:\n%s", out)
+			}
+			if out, code := runRefuseDowngrade(t, path, "csm 100000000.0.0", "csm 99999999.0.0", nil); code == 0 || !strings.Contains(out, "refusing downgrade") {
+				t.Fatalf("downgrade across a digit boundary must be refused (exit %d):\n%s", code, out)
+			}
+			if out, code := runRefuseDowngrade(t, path, "csm 3.18446744073709551615.9", "csm 3.18446744073709551616.0", nil); code != 0 {
+				t.Fatalf("upgrade with a large minor version must pass:\n%s", out)
 			}
 			if out, code := runRefuseDowngrade(t, path, "unknown", "csm 3.30.0", nil); code != 0 {
 				t.Fatalf("an unknown installed version cannot block the upgrade:\n%s", out)
