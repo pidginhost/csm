@@ -1,11 +1,13 @@
 package health
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
@@ -142,4 +144,33 @@ func restoreActive(t *testing.T, features ...string) {
 		prev := bpf.ActiveKind(f)
 		t.Cleanup(func() { bpf.SetActive(f, prev) })
 	}
+}
+
+// Status lists each kernel mitigation with its mode and the reason it is
+// off, and always as a list so clients never see null.
+func TestBuildReportsKernelMitigations(t *testing.T) {
+	raw, err := json.Marshal(Build(&fakeProvider{}, "v1.2.3", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wire["kernel_mitigations"].([]any); !ok {
+		t.Fatalf("kernel_mitigations = %#v, want a JSON list", wire["kernel_mitigations"])
+	}
+
+	entry := kmitigation.Entry{ID: "health-test-entry", CVEs: []string{"CVE-2026-0001"}}
+	kmitigation.Record(entry, kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "livepatched by KernelCare"}, nil)
+	snap := Build(&fakeProvider{}, "v1.2.3", nil)
+	for _, st := range snap.KernelMitigations {
+		if st.ID == entry.ID {
+			if st.Mode != kmitigation.ModeOff || st.Reason != "livepatched by KernelCare" || len(st.CVEs) != 1 {
+				t.Fatalf("status = %+v", st)
+			}
+			return
+		}
+	}
+	t.Fatalf("kernel mitigations %+v lack %s", snap.KernelMitigations, entry.ID)
 }

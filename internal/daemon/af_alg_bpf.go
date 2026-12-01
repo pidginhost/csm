@@ -4,88 +4,66 @@ package daemon
 
 import (
 	"context"
-	"encoding/binary"
-	"errors"
 	"fmt"
-	"strconv"
 	"sync/atomic"
 	"time"
 
-	"github.com/cilium/ebpf/link"
-
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
-	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
-	bpfprog "github.com/pidginhost/csm/internal/daemon/af_alg_bpfprog"
+	"github.com/pidginhost/csm/internal/kmitigation"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
 type afAlgBPF struct {
-	objs    *bpfprog.AFAlgObjects
-	link    link.Link
-	reader  *bpf.Reader[checks.AFAlgEvent]
+	h       *kmitigation.Handle
 	alertCh chan<- alert.Finding
 	cfg     *config.Config
 	count   atomic.Uint64
 }
 
-// tryStartBPFLSM loads and attaches the AF_ALG socket_create deny program
-// on hosts where the kernel supports BPF LSM, then returns a backend that
-// emits findings and runs reactToAFAlgEvent for each ringbuf event. Returns
-// bpf.ErrUnsupported when the kernel cannot run the program; the
-// coordinator then falls back to the audit-log listener.
+// tryStartBPFLSM loads the AF_ALG kernel mitigation entry through the
+// mitigation runtime: block in enforce mode, detect in observe mode. It
+// returns bpf.ErrUnsupported when the kernel cannot run the program; the
+// coordinator then falls back to the audit-log listener. The daemon only
+// calls it when the entry applies to this kernel.
 func tryStartBPFLSM(_ context.Context, alertCh chan<- alert.Finding, cfg *config.Config) (AFAlgLiveMonitor, error) {
-	caps := bpf.Probe()
-	if !caps.LSMAttach || !caps.Ringbuf {
-		return nil, bpf.ErrUnsupported
+	res := kmitigation.Resolve(afalgblock.Entry, kmitigation.ConfiguredAuto, cfg.ObserveMode(),
+		kmitigation.Applicability{Applicable: true}, bpf.Probe(), kmitigation.Built)
+	if res.Mode == kmitigation.ModeOff {
+		return nil, fmt.Errorf("%w: %s", bpf.ErrUnsupported, res.Reason)
 	}
-
-	objs := &bpfprog.AFAlgObjects{}
-	if err := bpfprog.LoadAFAlgObjects(objs, nil); err != nil {
-		return nil, fmt.Errorf("load AF_ALG BPF objects: %w", err)
-	}
-
-	l, err := link.AttachLSM(link.LSMOptions{Program: objs.CsmBlockAfAlg})
+	h, err := kmitigation.Start(res.Mode, afalgblock.Entry.Spec)
 	if err != nil {
-		_ = objs.Close()
-		return nil, fmt.Errorf("attach lsm/socket_create: %w", err)
+		return nil, fmt.Errorf("start %s: %w", afalgblock.Entry.ID, err)
 	}
-
-	reader, err := bpf.NewReader[checks.AFAlgEvent](objs.Events, objs.QueueStats, decodeAFAlgEvent)
-	if err != nil {
-		_ = l.Close()
-		_ = objs.Close()
-		return nil, fmt.Errorf("ringbuf reader: %w", err)
-	}
-
-	return &afAlgBPF{
-		objs:    objs,
-		link:    l,
-		reader:  reader,
-		alertCh: alertCh,
-		cfg:     cfg,
-	}, nil
+	kmitigation.Record(afalgblock.Entry, res, h.Reader.EventCount)
+	return &afAlgBPF{h: h, alertCh: alertCh, cfg: cfg}, nil
 }
 
 func (a *afAlgBPF) Mode() string       { return "bpf-lsm" }
 func (a *afAlgBPF) EventCount() uint64 { return a.count.Load() }
 
 func (a *afAlgBPF) QueueStatuses(now time.Time) map[string]queuehealth.Status {
-	return a.reader.QueueStatuses(now)
+	return a.h.Reader.QueueStatuses(now)
 }
 
 func (a *afAlgBPF) Run(ctx context.Context) {
-	stopReader := a.reader.Start(ctx)
+	// The owner detaches the hook before cancellation closes its reader.
+	stopReader := a.h.Reader.Start(context.WithoutCancel(ctx))
 	defer func() {
-		_ = a.link.Close()
+		_ = a.h.Detach()
 		stopReader()
-		_ = a.objs.Close()
+		a.h.Close()
+		count := a.h.Reader.EventCount()
+		kmitigation.Record(afalgblock.Entry, kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "monitor stopped"}, func() uint64 { return count })
+		setAFAlgBackendMetric("none")
 	}()
 
-	errorsCh := a.reader.Errors()
-	eventsCh := a.reader.Events()
+	errorsCh := a.h.Reader.Errors()
+	eventsCh := a.h.Reader.Events()
 	for {
 		select {
 		case <-ctx.Done():
@@ -100,7 +78,7 @@ func (a *afAlgBPF) Run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			work.Process(func(ev checks.AFAlgEvent) {
+			work.Process(func(ev kmitigation.Event) {
 				a.count.Add(1)
 				a.handle(ev)
 			})
@@ -108,48 +86,10 @@ func (a *afAlgBPF) Run(ctx context.Context) {
 	}
 }
 
-func (a *afAlgBPF) handle(ev checks.AFAlgEvent) {
-	finding := alert.Finding{
-		Severity:  alert.Critical,
-		Check:     "af_alg_socket_use",
-		Message:   fmt.Sprintf("AF_ALG socket opened by uid=%s exe=%s", ev.UID, ev.Exe),
-		TenantID:  checks.AFAlgOwner(ev),
-		Timestamp: time.Now(),
-		Details: fmt.Sprintf(
-			"Live BPF LSM detection: uid=%s comm=%q exe=%q pid=%s\n"+
-				"AF_ALG is essentially never used by cPanel/PHP workloads. This is\n"+
-				"the kernel-level exploit signature for CVE-2026-31431 (\"Copy Fail\").\n"+
-				"This call was REFUSED by the kernel-side BPF LSM program; investigate\n"+
-				"the offending process immediately.",
-			ev.UID, ev.Comm, ev.Exe, ev.PID,
-		),
-	}
-	if !alert.TryEnqueue(a.alertCh, finding) {
+func (a *afAlgBPF) handle(e kmitigation.Event) {
+	ev := afAlgEventFromMitigation(e)
+	if !alert.TryEnqueue(a.alertCh, afAlgBPFFinding(ev, e.Verdict)) {
 		csmlog.Warn("af_alg bpf: alert channel full; finding dropped", "uid", ev.UID, "exe", ev.Exe)
 	}
 	reactToAFAlgEvent(a.cfg, ev)
-}
-
-// decodeAFAlgEvent unpacks the BPF struct af_alg_event into the userspace
-// AFAlgEvent that reactToAFAlgEvent already consumes. PPID and ParentComm
-// are decoded but not propagated to the userspace shape; they remain in
-// the BPF event so future enrichment lands without a wire-format change.
-func decodeAFAlgEvent(b []byte) (checks.AFAlgEvent, error) {
-	const minSize = 4 + 4 + 4 + 16 + 16 + 256
-	if len(b) < minSize {
-		return checks.AFAlgEvent{}, errors.New("af_alg event short buffer")
-	}
-	uid := binary.LittleEndian.Uint32(b[0:4])
-	pid := binary.LittleEndian.Uint32(b[4:8])
-	// b[8:12] = ppid, b[28:44] = parent_comm; both retained kernel-side, dropped here.
-	comm := nullTerm(b[12:28])
-	exe := nullTerm(b[44 : 44+256])
-	detectedAt := time.Now()
-	return checks.AFAlgEvent{
-		Timestamp: fmt.Sprintf("%d.%09d", detectedAt.Unix(), detectedAt.Nanosecond()),
-		PID:       strconv.FormatUint(uint64(pid), 10),
-		UID:       strconv.FormatUint(uint64(uid), 10),
-		Comm:      comm,
-		Exe:       exe,
-	}, nil
 }

@@ -82,5 +82,17 @@
   {
     "Package": "github.com/pidginhost/csm/internal/admissionowner",
     "Name": "TestKernelLiveOwnerConvergesAfterAKillInsideTheEngine"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgBlockRefusesNonRoot"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgDetectObservesNonRoot"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgBlockAllowsRoot"
   }
 ]

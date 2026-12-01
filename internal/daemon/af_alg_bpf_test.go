@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -13,11 +12,15 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/kmitigation"
 )
 
 func TestProbeBPFLSMMatchesAttachment(t *testing.T) {
 	caps := bpf.Probe()
-	mon, err := tryStartBPFLSM(context.Background(), make(chan alert.Finding, 8), &config.Config{})
+	// Observe mode loads the entry report-only: BPF LSM hooks are kernel-wide
+	// and test:kernel runs packages in parallel, so a block-mode attach here
+	// could refuse another package's AF_ALG test socket.
+	mon, err := tryStartBPFLSM(context.Background(), make(chan alert.Finding, 8), &config.Config{Mode: config.ModeObserve})
 	if !caps.LSMAttach || !caps.Ringbuf {
 		if !errors.Is(err, bpf.ErrUnsupported) || mon != nil {
 			t.Fatalf("unsupported capabilities: monitor=%v err=%v", mon, err)
@@ -30,6 +33,9 @@ func TestProbeBPFLSMMatchesAttachment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	mon.Run(ctx)
+	if st := afAlgMitigationStatus(t); st.Mode != kmitigation.ModeOff || st.Reason == "" {
+		t.Fatalf("detached mitigation still reports %+v", st)
+	}
 }
 
 // TestTryStartBPFLSM_AttachesAndShutsDown loads the AF_ALG LSM program,
@@ -42,7 +48,7 @@ func TestTryStartBPFLSM_AttachesAndShutsDown(t *testing.T) {
 		t.Skip("BPF program load requires root / CAP_BPF")
 	}
 	ch := make(chan alert.Finding, 8)
-	mon, err := tryStartBPFLSM(context.Background(), ch, &config.Config{})
+	mon, err := tryStartBPFLSM(context.Background(), ch, &config.Config{Mode: config.ModeObserve})
 	if err != nil {
 		// Acceptable on hosts without BPF LSM trampoline support.
 		t.Skipf("BPF LSM unavailable on this kernel: %v", err)
@@ -50,26 +56,13 @@ func TestTryStartBPFLSM_AttachesAndShutsDown(t *testing.T) {
 	if mon == nil {
 		t.Fatal("backend was nil with no error")
 	}
+	if st := afAlgMitigationStatus(t); st.Mode != kmitigation.ModeDetect {
+		t.Fatalf("observe mode loaded mitigation in %s", st.Mode)
+	}
 	if mon.Mode() != "bpf-lsm" {
 		t.Fatalf("Mode = %q, want bpf-lsm", mon.Mode())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	mon.Run(ctx)
-}
-
-func TestDecodeAFAlgEventStampsDetectionTime(t *testing.T) {
-	before := time.Now()
-	ev, err := decodeAFAlgEvent(make([]byte, 300))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sec, nsec int64
-	if _, err := fmt.Sscanf(ev.Timestamp, "%d.%d", &sec, &nsec); err != nil {
-		t.Fatalf("parse BPF event timestamp %q: %v", ev.Timestamp, err)
-	}
-	detectedAt := time.Unix(sec, nsec)
-	if detectedAt.Before(before) || detectedAt.After(time.Now()) {
-		t.Fatalf("BPF event timestamp = %v, want a current detection time", detectedAt)
-	}
 }
