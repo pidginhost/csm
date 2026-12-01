@@ -18,7 +18,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Added
 
-- Status and doctor now list each kernel CVE mitigation, whether it blocks or only reports, and why it is off where it does not apply.
+- Status and doctor show each kernel mitigation's mode and explain why it is off or limited to reporting.
 
 ### Changed
 

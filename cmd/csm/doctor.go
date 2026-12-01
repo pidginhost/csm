@@ -810,13 +810,13 @@ func backendDoctorChecks(cfg *config.Config, backends map[string]string) []Docto
 }
 
 // kernelMitigationDoctorChecks reports each kernel CVE mitigation the daemon
-// resolved. Off is informational: the reason says why the entry does not
-// apply or cannot load, and a missing live backend already warns above.
+// resolved, with the reason when it is off or lowered to detect. Off is
+// informational: a missing live backend already warns above.
 func kernelMitigationDoctorChecks(sts []kmitigation.Status) []DoctorCheck {
 	checks := make([]DoctorCheck, 0, len(sts))
 	for _, st := range sts {
 		msg := string(st.Mode)
-		if st.Mode == kmitigation.ModeOff && st.Reason != "" {
+		if st.Reason != "" {
 			msg += ": " + st.Reason
 		}
 		checks = append(checks, DoctorCheck{Name: "kernel mitigation: " + st.ID, Status: "ok", Message: msg})

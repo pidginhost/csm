@@ -111,14 +111,6 @@ func readKernelRelease() (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// kcareHasCopyFailPatch runs `kcarectl --patch-info` and reports whether
-// KernelCare has applied a livepatch covering Copy Fail. Returns false
-// (with a nil error) when kcarectl is absent or fails — KernelCare is
-// optional and its absence is not an error condition.
-func kcareHasCopyFailPatch() bool {
-	return kcareReportsCopyFailPatched([]byte(KernelCarePatchInfo()))
-}
-
 // KernelCarePatchInfo returns kcarectl --patch-info output, or "" when
 // KernelCare is absent or the call fails. Kernel mitigations search it for
 // the CVEs they cover.
@@ -151,13 +143,20 @@ type AFAlgKernelState struct {
 // what we couldn't determine — callers can apply policy without
 // re-deriving the same probes.
 func observeAFAlgKernelState() AFAlgKernelState {
-	state := AFAlgKernelState{}
-	if cfg, ok := readKernelConfigText(); ok {
+	cfg, readable := readKernelConfigText()
+	return AFAlgKernelStateFrom(cfg, readable, KernelCarePatchInfo())
+}
+
+// AFAlgKernelStateFrom builds the AF_ALG kernel state from the raw kernel
+// config text and kcarectl --patch-info output. The daemon's kernel
+// mitigation entry reads the same inputs, so a test can pin both to agree.
+func AFAlgKernelStateFrom(configText string, configReadable bool, patchInfo string) AFAlgKernelState {
+	state := AFAlgKernelState{LivepatchActive: kcareReportsCopyFailPatched([]byte(patchInfo))}
+	if configReadable {
 		state.ConfigReadable = true
-		state.BuiltIn = configHasBuiltInAFAlgAEAD(cfg)
-		state.Modular = configHasModularAFAlgAEAD(cfg)
+		state.BuiltIn = configHasBuiltInAFAlgAEAD(configText)
+		state.Modular = configHasModularAFAlgAEAD(configText)
 	}
-	state.LivepatchActive = kcareHasCopyFailPatch()
 	return state
 }
 
