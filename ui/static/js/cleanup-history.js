@@ -12,18 +12,25 @@
         return CSM.get(url);
     }
 
-    function removeEl(id) {
-        var el = document.getElementById(id);
-        if (el && el.parentNode) el.parentNode.removeChild(el);
+    var _dbTable = null;
+    var dbSeq = 0;
+
+    // dropDBTable retires the table over the previous list before its markup
+    // is replaced; the search box outlives it and would keep feeding it.
+    function dropDBTable() {
+        if (_dbTable) { _dbTable.destroy(); _dbTable = null; }
     }
 
     function loadDBBackups() {
+        var seq = ++dbSeq;
+        var el = document.getElementById('cleanup-db-content');
+        var title = document.getElementById('cleanup-db-title');
+        var heading = '<i class="ti ti-database"></i>&nbsp;DB Object Backups';
         getJSON('/api/v1/db-object-backups').then(function(data) {
+            if (seq !== dbSeq) return;
             var items = data.items;
-            var el = document.getElementById('cleanup-db-content');
-            var title = document.getElementById('cleanup-db-title');
-            removeEl('cleanup-db-table-controls');
-            if (title) title.innerHTML = '<i class="ti ti-database"></i>&nbsp;DB Object Backups (' + (items ? items.length : 0) + ')';
+            dropDBTable();
+            if (title) title.innerHTML = heading + ' (' + (items ? items.length : 0) + ')';
             if (!items || items.length === 0) {
                 el.innerHTML = '<div class="card-body text-center text-muted py-4"><i class="ti ti-circle-check"></i> No DB object backups.</div>';
                 return;
@@ -36,7 +43,7 @@
                 var status = b.restored ? '<span class="badge bg-success-lt">Restored</span>' : '<span class="badge bg-warning-lt">Backup retained</span>';
                 var restoreDisabled = b.restored ? ' disabled title="Already restored"' : '';
                 var bodyBytes = Number(b.body_bytes || 0);
-                if (!isFinite(bodyBytes)) bodyBytes = 0;
+                if (!Number.isFinite(bodyBytes)) bodyBytes = 0;
                 html += '<tr>' +
                     '<td><code>' + CSM.esc(b.account) + '</code></td>' +
                     '<td><code>' + CSM.esc(b.schema) + '</code></td>' +
@@ -53,10 +60,14 @@
             }
             html += '</tbody></table></div>';
             el.innerHTML = html;
-            new CSM.Table({ tableId: 'cleanup-db-table', perPage: 25, searchId: 'cleanup-db-search', sortable: true, stateKey: 'csm-cleanup-db-table' });
+            _dbTable = new CSM.Table({ tableId: 'cleanup-db-table', perPage: 25, searchId: 'cleanup-db-search', sortable: true, stateKey: 'csm-cleanup-db-table' });
             bindDBBackupActions(el);
         }).catch(function(err) {
-            CSM.loadError(document.getElementById('cleanup-db-content'), loadDBBackups, { title: 'Failed to load database backups', error: err });
+            if (seq !== dbSeq) return;
+            dropDBTable();
+            if (title) title.innerHTML = heading;
+            el.replaceChildren();
+            CSM.loadError(el, loadDBBackups, { title: 'Failed to load database backups', error: err });
         });
     }
 

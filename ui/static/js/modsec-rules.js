@@ -45,7 +45,7 @@ function refreshRulesTable() {
 function resetPendingToggleState() {
     for (var id in _pendingChanges) {
         if (!Object.prototype.hasOwnProperty.call(_pendingChanges, id)) continue;
-        var ruleID = parseInt(id, 10);
+        var ruleID = Number.parseInt(id, 10);
         var original = !!_originalEnabled[ruleID];
         var toggle = document.querySelector('.enable-toggle[data-id="' + ruleID + '"]');
         if (toggle) { toggle.checked = original; syncSortKey(toggle); }
@@ -171,7 +171,7 @@ function renderTable() {
     document.querySelectorAll('.enable-toggle').forEach(function(toggle) {
         toggle.addEventListener('change', function() {
             if (this.disabled) return;
-            var id = parseInt(this.getAttribute('data-id'), 10);
+            var id = Number.parseInt(this.getAttribute('data-id'), 10);
             var newEnabled = this.checked;
             syncSortKey(this);
             var row = setRowAttr(id, 'data-status', newEnabled ? 'enabled' : 'disabled');
@@ -192,7 +192,7 @@ function renderTable() {
     document.querySelectorAll('.escalate-toggle').forEach(function(toggle) {
         toggle.addEventListener('change', function() {
             if (this.disabled) return;
-            var id = parseInt(this.getAttribute('data-id'), 10);
+            var id = Number.parseInt(this.getAttribute('data-id'), 10);
             var escalate = this.checked;
             var self = this;
 
@@ -311,7 +311,7 @@ function renderEscalation() {
     container.querySelectorAll('[data-escalation-remove]').forEach(function(btn) {
         btn.addEventListener('click', function() {
             if (btn.disabled) return;
-            var ruleID = parseInt(btn.getAttribute('data-escalation-remove'), 10);
+            var ruleID = Number.parseInt(btn.getAttribute('data-escalation-remove'), 10);
             _escalationBusy = true;
             updateEscalationControls();
             CSM.confirm('Stop excluding rule ' + ruleID + '?\n\nMatching requests will again escalate to a firewall block.').then(function() {
@@ -329,8 +329,8 @@ document.getElementById('escalation-form').addEventListener('submit', function(e
     e.preventDefault();
     var input = document.getElementById('escalation-rule-id');
     var button = document.getElementById('escalation-add-btn');
-    var id = parseInt(input.value, 10);
-    if (isNaN(id) || id < 900000 || id > 900999) {
+    var id = Number.parseInt(input.value, 10);
+    if (Number.isNaN(id) || id < 900000 || id > 900999) {
         CSM.toast('Rule ID must be between 900000 and 900999', 'warning');
         return;
     }
@@ -421,7 +421,7 @@ document.getElementById('btn-apply').addEventListener('click', function() {
             CSM.toast('Rules applied successfully', 'success');
             // Update original state
             for (var id in _pendingChanges) {
-                _originalEnabled[parseInt(id, 10)] = _pendingChanges[id];
+                _originalEnabled[Number.parseInt(id, 10)] = _pendingChanges[id];
             }
             _pendingChanges = {};
             // Clear highlights

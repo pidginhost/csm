@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { loadPage, templateBody, SHARED } = require('./pagekit.js');
+const { loadPage, templateBody, SHARED, byText } = require('./pagekit.js');
 
 function autoObject() {
     return new Proxy({}, { get(t, k) { if (typeof k === 'symbol') return t[k]; if (!(k in t)) t[k] = autoObject(); return t[k]; } });
@@ -21,7 +21,7 @@ chart.instances = {};
 const LAYOUT = ['shortcuts.js', 'palette.js', 'views.js', 'undo.js', 'layout.js'];
 
 function added(before, page) {
-    return Object.keys(page.window).filter(k => !before.has(k)).sort();
+    return Object.keys(page.window).filter(k => !before.has(k)).sort(byText);
 }
 
 test('the head theme script adds nothing to window', () => {
@@ -48,7 +48,7 @@ const PAGES = {
 test('every page script is listed here', () => {
     const shared = new Set(['theme-init.js', 'login.js', 'chart.min.js', 'tabler.min.js'].concat(SHARED, LAYOUT));
     const scripts = fs.readdirSync(path.join(__dirname, 'static', 'js')).filter(f => f.endsWith('.js') && !shared.has(f));
-    assert.deepEqual(scripts.sort(), Object.keys(PAGES).sort());
+    assert.deepEqual(scripts.sort(byText), Object.keys(PAGES).sort(byText));
 });
 
 for (const [script, template] of Object.entries(PAGES)) {

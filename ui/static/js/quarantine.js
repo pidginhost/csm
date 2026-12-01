@@ -108,7 +108,7 @@ function _populateQuarFilterOptions(files) {
         var prev = el.value;
         // Drop existing options beyond the "All ..." first one.
         while (el.options.length > 1) el.remove(1);
-        Object.keys(values).sort().forEach(function(v) {
+        Object.keys(values).sort(CSM.compareText).forEach(function(v) {
             var opt = document.createElement('option');
             opt.value = v;
             opt.textContent = v;
@@ -143,7 +143,7 @@ function loadQuarantine() {
             var det = _quarDetectorFromReason(f.reason);
             var kind = f.kind === 'pre_clean' ? 'pre_clean' : 'quarantine';
             var size = Number(f.size || 0);
-            if (!isFinite(size)) size = 0;
+            if (!Number.isFinite(size)) size = 0;
             html += '<tr data-path="' + CSM.attr(f.original_path || '') + '" data-account="' + CSM.attr(acct) + '" data-source="' + CSM.attr(det) + '" data-kind="' + kind + '" data-quar-ts="' + CSM.attr(f.quarantined_at || '') + '">';
             html += '<td><input type="checkbox" class="form-check-input q-cb" data-id="'+CSM.esc(f.id)+'" aria-label="Select '+CSM.attr(f.original_path || f.id)+'"></td><td><span class="badge bg-azure-lt">'+_quarKindLabel(kind)+'</span></td><td><code>'+CSM.esc(f.original_path)+'</code></td><td data-sort="'+size+'">'+formatSize(f.size)+'</td><td class="text-nowrap" data-timestamp="'+CSM.attr(f.quarantined_at || '')+'"><span class="text-muted small">'+CSM.esc(CSM.fmtDate(f.quarantined_at))+'</span></td><td>'+_quarStateBadge(f.live_state)+'</td><td class="small">'+CSM.esc(f.reason)+'</td><td><button class="btn btn-sm btn-ghost-secondary me-1 view-btn" data-id="'+CSM.esc(f.id)+'" data-path="'+CSM.esc(f.original_path)+'"><i class="ti ti-eye"></i>&nbsp;View</button><button class="btn btn-sm btn-warning restore-btn" data-id="'+CSM.esc(f.id)+'"><i class="ti ti-restore"></i>&nbsp;Restore</button></td></tr>';
         }
@@ -153,7 +153,7 @@ function loadQuarantine() {
             var raw = row.getAttribute('data-quar-ts') || '';
             if (!raw) return true;
             var ts = CSM.parseTimestamp(raw);
-            if (isNaN(ts)) return true;
+            if (Number.isNaN(ts)) return true;
             var from = fromEl ? CSM.prefs.dayBoundary(fromEl.value, false) : null;
             var to = toEl ? CSM.prefs.dayBoundary(toEl.value, true) : null;
             if (from !== null && ts < from) return false;

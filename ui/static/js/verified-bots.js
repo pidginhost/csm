@@ -95,7 +95,7 @@
         var rows = listEl.querySelectorAll('.vbots-row');
         (errors || []).forEach(function (e) {
             var m = /verified_bots\[(\d+)\]/.exec(e.field || '');
-            var idx = m ? parseInt(m[1], 10) : -1;
+            var idx = m ? Number.parseInt(m[1], 10) : -1;
             var label = (e.field || '').replace(/^reputation\.verified_bots(\[\d+\])?\.?/, '');
             var msg = (label ? label + ': ' : '') + e.message;
             if (idx >= 0 && rows[idx]) {
@@ -113,7 +113,7 @@
         document.getElementById('vbots-ranges-interval').textContent = CSM.formatDuration(br.update_interval_seconds) || '24h';
         document.getElementById('vbots-ranges-refresh').textContent = br.last_refresh ? CSM.fmtDate(br.last_refresh) : 'never';
         var prefixes = br.prefixes || {};
-        var names = Object.keys(prefixes).sort();
+        var names = Object.keys(prefixes).sort(CSM.compareText);
         if (names.length === 0) {
             document.getElementById('vbots-ranges-prefixes').textContent = 'none loaded yet';
             return;

@@ -61,7 +61,7 @@
             var c = items[i].country;
             if (c && !seen[c]) { seen[c] = true; codes.push(c); }
         }
-        codes.sort();
+        codes.sort(CSM.compareText);
         var html = '<option value="">All countries</option>';
         for (var k = 0; k < codes.length; k++) {
             html += '<option value="' + CSM.attr(codes[k]) + '">' + CSM.esc(codes[k]) + '</option>';
@@ -150,8 +150,8 @@
     function modsecRuleID(ruleID) {
         var raw = String(ruleID == null ? '' : ruleID).trim();
         if (!raw) return null;
-        var id = parseInt(raw, 10);
-        if (!isFinite(id) || String(id) !== raw) return null;
+        var id = Number.parseInt(raw, 10);
+        if (!Number.isFinite(id) || String(id) !== raw) return null;
         if (id < 900000 || id > 900999) return null;
         return id;
     }
@@ -171,7 +171,7 @@
                 if (id !== null) ruleSet[id] = true;
             });
         }
-        return Object.keys(ruleSet).map(function(k) { return parseInt(k, 10); }).sort(function(a, b) { return a - b; });
+        return Object.keys(ruleSet).map(function(k) { return Number.parseInt(k, 10); }).sort(function(a, b) { return a - b; });
     }
 
     function syncModSecBulkButton(btn, values) {
@@ -204,7 +204,7 @@
     // compares as numbers, so sub-second order survives.
     function sortInstant(iso) {
         var ms = CSM.parseTimestamp(iso);
-        return isNaN(ms) ? '' : String(ms);
+        return Number.isNaN(ms) ? '' : String(ms);
     }
 
     function ageLabel(iso, fallback) {
@@ -510,7 +510,7 @@
                                 });
                                 rules.forEach(function(id) { disabledSet[id] = true; });
                                 var disabled = Object.keys(disabledSet)
-                                    .map(function(k) { return parseInt(k, 10); })
+                                    .map(function(k) { return Number.parseInt(k, 10); })
                                     .sort(function(a, b) { return a - b; });
                                 return CSM.post('/api/v1/modsec/rules/apply', { disabled: disabled });
                             })

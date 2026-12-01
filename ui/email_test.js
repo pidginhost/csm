@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { loadPage, templateBody, items, SHARED, settle, jsonResponse } = require('./pagekit.js');
+const { loadPage, templateBody, items, SHARED, settle, jsonResponse, byText } = require('./pagekit.js');
 
 const DAY = 86400;
 const HOUR_MS = 3600 * 1000;
@@ -199,7 +199,7 @@ test('the queue is colored only from its warn threshold and says when it is unkn
     }));
     await settle();
     assert.match(page.document.querySelector('#kpi-queue [data-kpi-value]').className, /text-warning/);
-    assert.doesNotMatch(kpi(page, 'kpi-queue').sub, /\d+[dhms]/, 'no oldest age when the queue detail is unavailable');
+    assert.doesNotMatch(kpi(page, 'kpi-queue').sub, /\d[dhms]/, 'no oldest age when the queue detail is unavailable');
 
     const down = emailPage();
     down.respond('/api/v1/email/overview', 200, overview({}, {
@@ -2017,7 +2017,7 @@ test('an unreadable queue says the size is unknown, with Retry', async () => {
     const doc = page.document;
     const summary = doc.getElementById('email-queue-summary');
     assert.match(flat(summary), /Queue size unknown/);
-    assert.doesNotMatch(flat(summary), /\d+ queued|queue is empty/i, 'an unreadable queue reads as a count');
+    assert.doesNotMatch(flat(summary), /\d queued|queue is empty/i, 'an unreadable queue reads as a count');
     assert.equal(doc.getElementById('email-queue-list').hidden, true, 'the list shows under an unreadable queue');
     summary.querySelector('.csm-retry-btn').click();
     await settle();
@@ -2100,11 +2100,11 @@ test('the queue summary counts the live queue size the card and the tab show', a
     await settle();
     assert.match(flat(summary), /Queue size unknown/);
     assert.match(flat(summary), /HTTP 502/);
-    assert.doesNotMatch(flat(summary), /\d+ queued/);
+    assert.doesNotMatch(flat(summary), /\d queued/);
     assert.equal(doc.getElementById('email-queue-list').hidden, false, 'the messages hid with the size');
     page.respond('/api/v1/email/queue?', 200, queueList([queueMsg(QID[0])], { queued: 8 }));
     await settle();
-    assert.doesNotMatch(flat(summary), /\d+ queued/, 'the list count stood in for the unknown size');
+    assert.doesNotMatch(flat(summary), /\d queued/, 'the list count stood in for the unknown size');
 });
 
 test('a queue action with no answer has an unknown outcome', async () => {
@@ -3340,7 +3340,7 @@ async function forwardersPage(bodies) {
 function forwarder(source, dests, extra) {
     dests = dests.map(d => typeof d === 'string' ? { address: d, domain: d.split('@')[1], provider: 'external' } : d);
     return Object.assign({ source, domain: source.split('@')[1], owner: 'alice', destinations: dests,
-        providers: Array.from(new Set(dests.map(d => d.provider))).sort(), keep_local: false, forward_only: true,
+        providers: Array.from(new Set(dests.map(d => d.provider))).sort(byText), keep_local: false, forward_only: true,
         has_external: dests.some(d => d.provider !== 'local'), has_free_provider: false }, extra);
 }
 
@@ -3885,6 +3885,15 @@ test('Our sending IPs lists each IP with the providers deferring it and why', as
     assert.ok(doc.getElementById('email-deliv-ips').classList.contains('csm-table-rowcard'), 'no row cards on phones');
 });
 
+// Counts can arrive as digit strings past the safe integer range; they are
+// grouped as written, without rounding and without leading zeros.
+test('Provider delays groups digit-string counts exactly', async () => {
+    const page = await delaysPage(deferrals({ deferrals: '0009007199254740993', lines: '1000' }));
+    assert.equal(flat(page.document.getElementById('email-deliv-summary')),
+        '9,007,199,254,740,993 outbound deferrals across 0 providers and 0 sending IPs.');
+    assert.match(flat(page.document.getElementById('email-deliv-scope')), /^From the last 1,000 log lines /);
+});
+
 test('Provider delays says how many log lines it read, and since when', async () => {
     const page = await delaysPage(DELAYS);
     const doc = page.document;
@@ -4351,7 +4360,7 @@ test('a held custom range excludes items at and after its end', async () => {
     page.respond('/api/v1/email/held', 200, items([forwardItem(FID[0], { held_at: '2026-10-22T12:00:00Z' })]));
     await settle();
     assert.deepEqual(heldRows(page).map(r => r.getAttribute('data-held-id')), [MID[0]]);
-    assert.match(flat(page.document.getElementById('email-held-summary')), /2.*outside.*range/i);
+    assert.match(flat(page.document.getElementById('email-held-summary')), /2 held items outside this range/);
 });
 
 test('held mail a server clock ahead of the browser just held shows in the rolling ranges', async () => {
@@ -4362,7 +4371,7 @@ test('held mail a server clock ahead of the browser just held shows in the rolli
         page.respond('/api/v1/email/quarantine', 200, items([malwareItem(MID[0], { quarantined_at: ahead })]));
         page.respond('/api/v1/email/held', 200, items([forwardItem(FID[0], { held_at: ahead })]));
         await settle();
-        assert.deepEqual(heldRows(page).map(r => r.getAttribute('data-held-id')).sort(), [FID[0], MID[0]].sort(), range + ' hid what was just held');
+        assert.deepEqual(heldRows(page).map(r => r.getAttribute('data-held-id')).sort(byText), [FID[0], MID[0]].sort(byText), range + ' hid what was just held');
         assert.doesNotMatch(flat(page.document.getElementById('email-held-summary')), /outside/, range);
     }
 });

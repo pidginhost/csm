@@ -1,7 +1,7 @@
 // Run with: node --test ui/rules_test.js
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, templateBody, items, SHARED, settle } = require('./pagekit.js');
+const { loadPage, templateBody, items, SHARED, settle, jsonResponse } = require('./pagekit.js');
 
 // A suppression for a check name nothing uses is saved but matches nothing;
 // the server says so and the page must pass that on, not report plain success.
@@ -66,4 +66,71 @@ test('Import State is reachable from the keyboard', () => {
     const input = page.document.getElementById('import-file');
     assert.equal(input.classList.contains('d-none'), false, 'display:none drops the input from the tab order');
     assert.ok(input.classList.contains('visually-hidden'));
+});
+
+// A reload that leaves no rule files replaces the table body with a notice.
+// The table built for the earlier list must not bring its files back when the
+// operator then searches or filters.
+test('searching after the rule files are gone keeps the empty notice', async () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    page.window.CSM.confirm = () => Promise.resolve();
+    page.window.CSM.toast = () => {};
+    page.respond('/api/v1/rules/list', 200, items([{ name: 'old-webshell.yml', type: 'yaml', size: 10 }]));
+    await settle();
+    const tbody = page.document.getElementById('rules-tbody');
+    assert.match(tbody.textContent, /old-webshell\.yml/);
+    page.document.getElementById('btn-reload').click();
+    await settle();
+    page.respond('/api/v1/rules/reload', 200, { yaml_rules: 0, yara_rules: 0 });
+    await settle();
+    page.respond('/api/v1/rules/list', 200, items([]));
+    await settle();
+    assert.match(tbody.textContent, /No rule files found/);
+
+    const header = page.document.querySelector('#rules-table th');
+    assert.equal(header.hasAttribute('aria-sort'), false);
+    assert.equal(header.hasAttribute('tabindex'), false);
+    assert.equal(header.title, '');
+    assert.equal(page.document.getElementById('rule-files-count').textContent, '');
+    const search = page.document.getElementById('rule-files-search');
+    search.value = 'web';
+    search.dispatchEvent(new page.window.Event('input'));
+    await new Promise(r => setTimeout(r, 350));
+    const type = page.document.getElementById('rule-files-type-filter');
+    type.value = 'yaml';
+    type.dispatchEvent(new page.window.Event('change'));
+    await settle();
+    assert.doesNotMatch(tbody.textContent, /old-webshell/);
+    assert.match(tbody.textContent, /No rule files found/);
+});
+
+for (const status of [200, 500]) {
+    test('an older list response keeps the newest empty list, HTTP ' + status, async () => {
+        const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+        const first = page.pending('/api/v1/rules/list')[0];
+        first.settled = true;
+        page.window.dispatchEvent(new page.window.Event('csm:refresh-now'));
+        await settle();
+        page.respond('/api/v1/rules/list', 200, items([]));
+        await settle();
+        first.resolve(jsonResponse(status, items([{ name: 'superseded.yml', type: 'yaml' }])));
+        await settle();
+        const host = page.document.getElementById('rules-tbody');
+        assert.equal(host.querySelector('.csm-load-error'), null);
+        assert.match(host.textContent, /No rule files found/);
+    });
+}
+
+test('retrying a failed file list keeps retired rows and counts off screen', async () => {
+    const page = loadPage(templateBody('rules'), SHARED.concat(['rules.js']));
+    page.respond('/api/v1/rules/list', 200, items([{ name: 'superseded.yml', type: 'yaml' }]));
+    await settle();
+    page.window.dispatchEvent(new page.window.Event('csm:refresh-now'));
+    await settle();
+    page.respond('/api/v1/rules/list', 503, { error: 'unavailable' });
+    await settle();
+    const host = page.document.getElementById('rules-tbody');
+    host.querySelector('.csm-retry-btn').click();
+    assert.doesNotMatch(host.textContent, /superseded/);
+    assert.equal(page.document.getElementById('rule-files-count').textContent, '');
 });

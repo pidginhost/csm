@@ -60,9 +60,10 @@
         }
         if (f.check === 'perf_wp_config' && (f.message || '').indexOf('display_errors enabled') === 0) {
             var details = f.details || '';
-            var match = /File:\s*([^,]+),\s*Value:\s*On/i.exec(details);
-            if (!match) return null;
-            var p = match[1].trim();
+            // The final comma separates the value. Earlier commas belong to the path.
+            var delimiter = details.lastIndexOf(',');
+            if (!/^File:/i.test(details) || delimiter < 5 || !/^\s*Value:\s*On\s*$/i.test(details.slice(delimiter + 1))) return null;
+            var p = details.slice(5, delimiter).trim();
             if (!p) return null;
             return {
                 endpoint: '/api/v1/perf/fix-display-errors',
@@ -172,7 +173,7 @@
         var holder = document.getElementById('perf-bulk-actions');
         if (!holder) return;
         var groups = buildBulkGroups(findings);
-        var keys = Object.keys(groups).sort();
+        var keys = Object.keys(groups).sort(CSM.compareText);
         // Rebuilding would close a menu the operator has open, so only
         // rebuild when what it offers changed, and never mid-run.
         var signature = JSON.stringify(keys.map(function(k) { return [k, groups[k].items]; }));

@@ -170,7 +170,7 @@ CSM.undo = (function() {
         }).then(function(entry) {
             if (!entry || !entry.id || !entry.expires_at) return;
             var expires = Date.parse(entry.expires_at);
-            if (!isFinite(expires) || expires <= Date.now()) return;
+            if (!Number.isFinite(expires) || expires <= Date.now()) return;
             var remaining = expires - Date.now();
             offer({ token: entry.id, label: entry.summary || 'Recent action', expiresInMs: remaining });
         }).catch(function() { /* poll is opportunistic */ });

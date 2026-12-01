@@ -38,6 +38,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - A saved table search comes back as typed instead of lowercased.
 - The login page and the dashboard keep working when the browser blocks site storage.
 - The dashboard priority queue, Challenges and Components cards show a load error with Retry instead of an all-clear when their data fails to load.
+- The dashboard priority queue and Settings offer Retry for incomplete replies, and the dashboard keeps the last known daily counts.
 - Dashboard day deltas say they compare today with yesterday, and Accounts at Risk links only to accounts that have an Account page.
 - The Findings page keeps its page and page size across actions, refreshes and grouping.
 - Account scans started from the Findings page wait for the scan to finish instead of timing out.
@@ -59,6 +60,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - ModSecurity counts include only request denies and matches, the header Refresh reloads every list, and capped lists and statistics say so.
 - The Rule button in a ModSecurity block opens the rules page filtered to that rule, and the rules table sorts by Enabled and Escalate.
 - The Rules page shows Retry when suppression rules fail to load, and Import State is reachable from the keyboard.
+- Rules and Cleanup History keep the latest list when refreshes overlap, and Retry keeps old rows and counts off screen.
+- Opening an incident from a link preserves the list and its Retry button.
+- Performance can turn off PHP error display for sites with commas in their paths.
+- The dashboard reports when the browser cannot enable desktop alerts.
 - Performance findings use the same severity colours as other pages, and the RAM bar warns at the same level as its number.
 - Settings keeps a stored choice that is not in its option list, and save and tentative apply show the server's warnings and errors.
 - After a tentative firewall apply signs everyone out, signing in again opens the Firewall settings with the Confirm banner.
@@ -68,6 +73,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Restoring a quarantined file asks as a dangerous action, and its row buttons carry the same icons as Cleanup History.
 - A failed DB backup preview shows one error, and the Sessions table matches the other tables.
 - Loading placeholders use the same spinner on every page, and load errors are announced to screen readers.
+- The sign-in page no longer puts the cursor in the token field on load, so screen readers start with the page heading and any sign-in error. Screen readers now name the setting for each value in the firewall configuration summary.
 
 #### Mail
 

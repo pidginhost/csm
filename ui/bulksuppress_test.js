@@ -4,7 +4,7 @@
 // check, which stays a deliberate single-finding choice.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, templateBody, SHARED, settle } = require('./pagekit.js');
+const { loadPage, templateBody, SHARED, settle, byText } = require('./pagekit.js');
 
 function finding(check, message, filePath) {
     return {
@@ -57,7 +57,7 @@ test('bulk suppress creates one rule per selected file', async () => {
         await settle();
     }
     assert.equal(page.pending('/api/v1/suppressions').length, 0);
-    const patterns = bodies.map(b => b.path_pattern).sort();
+    const patterns = bodies.map(b => b.path_pattern).sort(byText);
     assert.deepEqual(patterns, ['/home/a/public_html/\\[x\\].php', '/home/b/public_html/b.php']);
     bodies.forEach(b => {
         assert.equal(b.check, 'webshell');

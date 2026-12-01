@@ -54,7 +54,7 @@ The command palette opens an account typed by name, and also lists Sessions. The
 
 ### Dashboard
 
-A finding in the triage queue opens its own detail. Each 24h severity count opens the History tab for the last 24 hours at that severity.
+A finding in the triage queue opens its own detail. Each 24h severity count opens the History tab for the last 24 hours at that severity. The dashboard keeps the last known counts if the daily statistics are incomplete.
 
 ### Firewall
 
@@ -346,14 +346,14 @@ Refresh reloads the page's data in place, keeping filters, scroll and open panel
 | Pages rendered by the server, such as Sessions | Reload. |
 | The visible History tab | Refreshes with its current filters and page size. |
 
-A panel that fails to load says what failed and why, with a Retry button that loads only that panel again. The panel's earlier content returns once a later load succeeds.
+A panel that fails to load says what failed and why, with a Retry button that loads only that panel again. The dashboard triage queue and Settings also offer Retry when the reply is incomplete. In Rules and Cleanup History, Retry shows the new list once it loads.
 
 ### Refresh while something else is loading
 
 - Editors wait for an ongoing save or load before accepting another refresh.
 - Verified Bots keeps edits made while a reload is pending.
 - ModSecurity exclusion controls wait for the exclusion list to load. A failed load stays visible instead of appearing as an empty list.
-- Late responses cannot replace a newer account tab, settings section, history page, or finding detail, or reopen a finding detail that was closed.
+- Late responses cannot replace a newer account tab, settings section, history page, rule file list, database backup list, or finding detail, or reopen a finding detail that was closed.
 
 ## Notifications
 

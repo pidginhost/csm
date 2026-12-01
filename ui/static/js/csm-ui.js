@@ -380,7 +380,9 @@ CSM.summaryItem = function(opts) {
 //   -> '/very/lo...o/file.php'
 CSM.truncateMiddle = function(text, max) {
     text = text == null ? '' : String(text);
-    max = max | 0;
+    // A budget that is not a finite number means no limit.
+    max = Number(max);
+    max = Number.isFinite(max) ? Math.trunc(max) : 0;
     if (max <= 0 || text.length <= max) return text;
     var keep = max - 1;
     var head = Math.ceil(keep / 2);
@@ -397,8 +399,8 @@ CSM.applyTruncateMiddle = function(root) {
     var nodes = scope.querySelectorAll('[data-csm-truncate-middle]');
     for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
-        var max = parseInt(el.getAttribute('data-csm-truncate-middle'), 10);
-        if (!isFinite(max) || max <= 0) continue;
+        var max = Number.parseInt(el.getAttribute('data-csm-truncate-middle'), 10);
+        if (!Number.isFinite(max) || max <= 0) continue;
         var full = el.getAttribute('data-csm-full');
         if (full == null) {
             full = el.textContent;
@@ -417,7 +419,7 @@ CSM.applyTruncateMiddle = function(root) {
 
 CSM.clampPercent = function(value) {
     var n = Number(value);
-    if (!isFinite(n)) return 0;
+    if (!Number.isFinite(n)) return 0;
     return Math.max(0, Math.min(100, Math.round(n)));
 };
 
