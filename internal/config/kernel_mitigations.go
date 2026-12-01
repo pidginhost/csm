@@ -85,14 +85,13 @@ func (cfg *Config) KernelMitigationWarnings() []ValidationResult {
 	return out
 }
 
-// kernelMitigationBlockKeys lists the entries explicitly set to block that
-// kernel_mitigations governs, for the observe-mode conflict check.
+// kernelMitigationBlockKeys lists every entry set to block, for the
+// observe-mode conflict check. It ignores the catalog on purpose: a rule that
+// depended on which entries this release ships would accept a config in one
+// release and refuse it after an upgrade that adds or reassigns the entry.
 func kernelMitigationBlockKeys(cfg *Config) []string {
 	var keys []string
 	for _, id := range kernelMitigationIDs(cfg) {
-		if owner, known := kernelMitigationOwner(id); !known || owner != "" {
-			continue
-		}
 		if cfg.KernelMitigationSetting(id) == "block" {
 			keys = append(keys, "kernel_mitigations.entries."+id)
 		}

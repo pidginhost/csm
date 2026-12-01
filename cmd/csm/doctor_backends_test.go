@@ -87,3 +87,20 @@ func TestDoctorAFAlgWithCatalogDisabled(t *testing.T) {
 		}
 	}
 }
+
+// A catalog entry that should run but failed to load warns: a verifier
+// rejection on a production kernel must not read as healthy.
+func TestDoctorKernelMitigationLoadFailureWarns(t *testing.T) {
+	wire := `{"snapshot":{"started_at":"2026-09-09T12:00:00Z","store_healthy":true,"watchers":{"fanotify":true},"backends":{},"kernel_mitigations":[{"id":"z","cves":["CVE-2026-0004"],"mode":"off","reason":"load failed: verifier said no","failed":true,"events":0}]}}`
+	report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return []byte(wire), nil }, integrityOK)
+	for _, c := range report.Checks {
+		if c.Name != "kernel mitigation: z" {
+			continue
+		}
+		if c.Status != "warn" || !strings.Contains(c.Message, "load failed") || c.Fix == "" {
+			t.Fatalf("check = %+v, want a warning with a fix", c)
+		}
+		return
+	}
+	t.Fatal("no kernel mitigation check for z")
+}

@@ -16,7 +16,9 @@ type Status struct {
 	CVEs   []string `json:"cves"`
 	Mode   Mode     `json:"mode"`
 	Reason string   `json:"reason,omitempty"`
-	Events uint64   `json:"events"`
+	// Failed marks an entry that should have run but did not load.
+	Failed bool   `json:"failed,omitempty"`
+	Events uint64 `json:"events"`
 }
 
 // StatusList is encoded as an array even in an offline or older snapshot.
@@ -50,6 +52,17 @@ func Record(e Entry, r Resolution, events func() uint64) {
 	st := Status{ID: e.ID, CVEs: slices.Clone(e.CVEs), Mode: r.Mode, Reason: r.Reason}
 	statusMu.Lock()
 	statuses[e.ID] = statusRecord{status: st, events: events}
+	statusMu.Unlock()
+}
+
+// RecordLoadFailure records an entry that resolved to a mode but could not
+// load, so status and doctor can tell it from one that is off on purpose.
+func RecordLoadFailure(e Entry, err error) {
+	Record(e, Resolution{Mode: ModeOff, Reason: "load failed: " + err.Error()}, nil)
+	statusMu.Lock()
+	rec := statuses[e.ID]
+	rec.status.Failed = true
+	statuses[e.ID] = rec
 	statusMu.Unlock()
 }
 

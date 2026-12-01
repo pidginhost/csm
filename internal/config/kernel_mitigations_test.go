@@ -103,21 +103,30 @@ func TestValidateKernelMitigationsBadValue(t *testing.T) {
 	}
 }
 
+// Every entry set to block conflicts with observe mode, whatever this
+// release's catalog knows about it. A rule that depended on the catalog would
+// accept a config in one release and refuse it after an upgrade that ships
+// or reassigns the entry.
 func TestObserveConflictsExplicitKernelMitigationBlock(t *testing.T) {
 	withTestKernelMitigationCatalog(t)
 	cfg := &Config{Mode: ModeObserve}
 	cfg.KernelMitigations.Entries = map[string]any{
 		testUnownedEntryID: "Block",
-		ownedEntryID:       "block", // owned: ignored here, so no conflict
-		"cve-2026-0000-x":  "block", // unknown: ignored
+		ownedEntryID:       "block",
+		"cve-2026-0000-x":  "block",
+		"cve-2026-0000-y":  []any{"block"}, // not a string: counts as auto
 	}
 	var keys []string
 	for _, c := range observeConflicts(cfg) {
 		keys = append(keys, c.key)
 	}
-	want := "kernel_mitigations.entries." + testUnownedEntryID
-	if len(keys) != 1 || keys[0] != want {
-		t.Fatalf("observe conflicts = %v, want only %s", keys, want)
+	want := []string{ // sorted by ID
+		"kernel_mitigations.entries.cve-2026-0000-x",
+		"kernel_mitigations.entries." + ownedEntryID,
+		"kernel_mitigations.entries." + testUnownedEntryID,
+	}
+	if strings.Join(keys, " ") != strings.Join(want, " ") {
+		t.Fatalf("observe conflicts = %v, want %v", keys, want)
 	}
 
 	for _, v := range []string{"detect", "auto", "off"} {
