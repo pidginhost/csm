@@ -46,23 +46,22 @@ var (
 // Record publishes the entry state used by status and the mode gauge.
 // A nil counter reports zero events. Recording the same ID replaces its state.
 func Record(e Entry, r Resolution, events func() uint64) {
-	modeMetricOnce.Do(func() {
-		metrics.MustRegister("csm_kernel_mitigation_mode", metrics.GaugeVecFunc(modeMetric))
-	})
-	st := Status{ID: e.ID, CVEs: slices.Clone(e.CVEs), Mode: r.Mode, Reason: r.Reason}
-	statusMu.Lock()
-	statuses[e.ID] = statusRecord{status: st, events: events}
-	statusMu.Unlock()
+	record(e, r, events, false)
 }
 
 // RecordLoadFailure records an entry that resolved to a mode but could not
 // load, so status and doctor can tell it from one that is off on purpose.
 func RecordLoadFailure(e Entry, err error) {
-	Record(e, Resolution{Mode: ModeOff, Reason: "load failed: " + err.Error()}, nil)
+	record(e, Resolution{Mode: ModeOff, Reason: "load failed: " + err.Error()}, nil, true)
+}
+
+func record(e Entry, r Resolution, events func() uint64, failed bool) {
+	modeMetricOnce.Do(func() {
+		metrics.MustRegister("csm_kernel_mitigation_mode", metrics.GaugeVecFunc(modeMetric))
+	})
+	st := Status{ID: e.ID, CVEs: slices.Clone(e.CVEs), Mode: r.Mode, Reason: r.Reason, Failed: failed}
 	statusMu.Lock()
-	rec := statuses[e.ID]
-	rec.status.Failed = true
-	statuses[e.ID] = rec
+	statuses[e.ID] = statusRecord{status: st, events: events}
 	statusMu.Unlock()
 }
 
