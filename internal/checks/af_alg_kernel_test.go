@@ -149,6 +149,7 @@ func TestKernelHasBuiltInAFAlgAEAD_NoConfigAvailableIsFalseNotError(t *testing.T
 }
 
 func TestObserveAFAlgKernelStateLivepatch_True(t *testing.T) {
+	withMockOS(t, &mockOS{})
 	withMockCmd(t, &mockCmd{
 		run: func(name string, args ...string) ([]byte, error) {
 			if name == "kcarectl" {
@@ -157,19 +158,30 @@ func TestObserveAFAlgKernelStateLivepatch_True(t *testing.T) {
 			return nil, nil
 		},
 	})
-	if !observeAFAlgKernelState().LivepatchActive {
-		t.Error("expected true when kcarectl reports the CVE")
+	if got := observeAFAlgKernelState(); got != (AFAlgKernelState{LivepatchActive: true}) {
+		t.Errorf("unreadable config with matching livepatch: %+v", got)
 	}
 }
 
 func TestObserveAFAlgKernelStateLivepatch_FalseWhenKcarectlAbsent(t *testing.T) {
+	withMockOS(t, &mockOS{
+		readFile: func(name string) ([]byte, error) {
+			switch name {
+			case "/proc/sys/kernel/osrelease":
+				return []byte("test\n"), nil
+			case "/boot/config-test":
+				return []byte("CONFIG_CRYPTO_USER_API_AEAD=m\n"), nil
+			}
+			return nil, os.ErrNotExist
+		},
+	})
 	withMockCmd(t, &mockCmd{
 		run: func(name string, args ...string) ([]byte, error) {
 			return nil, os.ErrNotExist
 		},
 	})
-	if observeAFAlgKernelState().LivepatchActive {
-		t.Error("kcarectl absent must mean NOT patched")
+	if got := observeAFAlgKernelState(); got != (AFAlgKernelState{ConfigReadable: true, Modular: true}) {
+		t.Errorf("modular kernel without KernelCare: %+v", got)
 	}
 }
 
