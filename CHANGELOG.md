@@ -18,6 +18,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Added
 
+- A new kernel protection reports zero-copy writes into AF_ALG sockets, the Copy Fail exploit path, including from root.
+- Each kernel protection can be turned off, set to report only, or set to block in the configuration.
 - Status and doctor show each kernel mitigation's mode and explain why it is off or limited to reporting.
 
 ### Changed
