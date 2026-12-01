@@ -306,6 +306,12 @@
         opts = opts || {};
         const seq = ++sectionLoadSeq;
         sectionLoading = true;
+        dirtySections.delete(currentSection);
+        dirty = false;
+        currentSection = id;
+        currentSchema = null;
+        currentETag = null;
+        refreshDirtyMarkers();
         setActiveNav(id);
         updateSectionURL(id, opts.urlMode || "replace");
 
@@ -327,31 +333,26 @@
         }
         // CSM.request throws for both network failures and !ok HTTP responses,
         // so a single catch is enough — no separate resp.ok branch.
-        let data;
         try {
             const resp = await CSM.request("/api/v1/settings/" + encodeURIComponent(id), {headers: {Accept: "application/json"}, refresh: opts.refresh});
-            data = await resp.json();
-        } catch (e) {
+            const data = await resp.json();
             if (seq !== sectionLoadSeq) return;
-            sectionLoading = false;
-            renderError("Failed to load this settings section", e, retry);
-            return;
-        }
-        if (seq !== sectionLoadSeq) return;
-        sectionLoading = false;
-        // A reply without the section schema cannot be rendered; it fails the
-        // load like a request error, so callers never see a rejection.
-        try {
-            currentSection = id;
+            if (!data || !data.section || data.section.id !== id || !Array.isArray(data.section.fields) ||
+                !data.values || typeof data.values !== "object" || Array.isArray(data.values) ||
+                typeof data.etag !== "string" || !data.etag) {
+                throw new Error("Incomplete or mismatched settings response");
+            }
             currentETag = data.etag;
             currentSchema = data.section;
-            initialValues = JSON.parse(JSON.stringify(data.values || {}));
-            dirty = false;
-            dirtySections.delete(id);
-            refreshDirtyMarkers();
+            initialValues = JSON.parse(JSON.stringify(data.values));
             renderForm(data);
         } catch (e) {
+            if (seq !== sectionLoadSeq) return;
+            currentSchema = null;
+            currentETag = null;
             renderError("Failed to load this settings section", e, retry);
+        } finally {
+            if (seq === sectionLoadSeq) sectionLoading = false;
         }
     }
 

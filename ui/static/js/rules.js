@@ -4,6 +4,7 @@
 
 var fmtSize = CSM.formatSize;
 var _filesTable = null;
+var filesSeq = 0;
 
 // dropFilesTable retires the table over the previous list before the body is
 // replaced, so its search and filter do not render the old rows back.
@@ -29,9 +30,11 @@ function loadStatus() {
 }
 
 function loadFiles() {
+    var seq = ++filesSeq;
+    var tbody = document.getElementById('rules-tbody');
     CSM.get('/api/v1/rules/list').then(function(resp) {
+        if (seq !== filesSeq) return;
         var data = resp.items;
-        var tbody = document.getElementById('rules-tbody');
         dropFilesTable();
         if (!data || data.length === 0) {
             tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">No rule files found</td></tr>';
@@ -68,8 +71,10 @@ function loadFiles() {
             }
         });
     }).catch(function(err) {
+        if (seq !== filesSeq) return;
         dropFilesTable();
-        CSM.loadError(document.getElementById('rules-tbody'), loadFiles, { title: 'Failed to load rule files', error: err });
+        tbody.replaceChildren();
+        CSM.loadError(tbody, loadFiles, { title: 'Failed to load rule files', error: err });
     });
 }
 

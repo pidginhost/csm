@@ -13,6 +13,7 @@
     }
 
     var _dbTable = null;
+    var dbSeq = 0;
 
     // dropDBTable retires the table over the previous list before its markup
     // is replaced; the search box outlives it and would keep feeding it.
@@ -20,19 +21,16 @@
         if (_dbTable) { _dbTable.destroy(); _dbTable = null; }
     }
 
-    function removeEl(id) {
-        var el = document.getElementById(id);
-        if (el && el.parentNode) el.parentNode.removeChild(el);
-    }
-
     function loadDBBackups() {
+        var seq = ++dbSeq;
+        var el = document.getElementById('cleanup-db-content');
+        var title = document.getElementById('cleanup-db-title');
+        var heading = '<i class="ti ti-database"></i>&nbsp;DB Object Backups';
         getJSON('/api/v1/db-object-backups').then(function(data) {
+            if (seq !== dbSeq) return;
             var items = data.items;
-            var el = document.getElementById('cleanup-db-content');
-            var title = document.getElementById('cleanup-db-title');
             dropDBTable();
-            removeEl('cleanup-db-table-controls');
-            if (title) title.innerHTML = '<i class="ti ti-database"></i>&nbsp;DB Object Backups (' + (items ? items.length : 0) + ')';
+            if (title) title.innerHTML = heading + ' (' + (items ? items.length : 0) + ')';
             if (!items || items.length === 0) {
                 el.innerHTML = '<div class="card-body text-center text-muted py-4"><i class="ti ti-circle-check"></i> No DB object backups.</div>';
                 return;
@@ -65,8 +63,11 @@
             _dbTable = new CSM.Table({ tableId: 'cleanup-db-table', perPage: 25, searchId: 'cleanup-db-search', sortable: true, stateKey: 'csm-cleanup-db-table' });
             bindDBBackupActions(el);
         }).catch(function(err) {
+            if (seq !== dbSeq) return;
             dropDBTable();
-            CSM.loadError(document.getElementById('cleanup-db-content'), loadDBBackups, { title: 'Failed to load database backups', error: err });
+            if (title) title.innerHTML = heading;
+            el.replaceChildren();
+            CSM.loadError(el, loadDBBackups, { title: 'Failed to load database backups', error: err });
         });
     }
 

@@ -719,11 +719,9 @@ func TestDashboardSummaryUsesWindowedStatsCounts(t *testing.T) {
 	for _, want := range []string{
 		`settled('/api/v1/stats')`,
 		`var statsData = results[2].data;`,
-		`var crit24h = 0, high24h = 0;`,
-		`if (statsData && statsData.last_24h) {`,
-		`statsData.last_24h.critical`,
-		`statsData.last_24h.high`,
-		`_updateSubtitle(activeTotal, crit24h, high24h);`,
+		`var day = statsData && statsData.last_24h;`,
+		`if (day && Number.isFinite(day.critical) && Number.isFinite(day.high)) {`,
+		`_updateSubtitle(activeTotal, day.critical, day.high);`,
 		`+ ' (24h)';`,
 	} {
 		if !strings.Contains(jsText, want) {

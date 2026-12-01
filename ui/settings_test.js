@@ -78,6 +78,38 @@ test('an unreadable section reply shows the load error with Retry', async () => 
     assert.ok(page.document.getElementById('f_alerts_enabled'), 'Retry did not load the section');
 });
 
+for (const [label, invalid] of [
+    ['wrong section', { ...ALERTS, section: FIREWALL.section }],
+    ['missing fields', { ...ALERTS, section: { id: 'alerts' } }],
+    ['missing values', { ...ALERTS, values: null }],
+    ['missing version', { ...ALERTS, etag: '' }]
+]) {
+    test('Settings refuses to edit a reply with ' + label, async () => {
+        const page = await settingsPage('alerts');
+        page.window.dispatchEvent(new page.window.Event('csm:refresh-now'));
+        await settle();
+        page.respond('/api/v1/settings/alerts', 200, invalid);
+        await settle();
+        assert.ok(page.document.querySelector('#settings-panel .csm-retry-btn'));
+        assert.equal(page.document.getElementById('settings-save'), null);
+    });
+}
+
+test('Refresh retries the selected section after its request fails', async () => {
+    const page = await settingsPage('alerts');
+    page.document.querySelector('[data-section="firewall"]').click();
+    await settle();
+    page.fail('/api/v1/settings/firewall');
+    await settle();
+    assert.ok(page.document.querySelector('#settings-panel .csm-retry-btn'));
+    page.window.CSM.refresh.manual();
+    await settle();
+    assert.equal(page.pending('/api/v1/settings/alerts').length, 0);
+    page.respond('/api/v1/settings/firewall', 200, FIREWALL);
+    await settle();
+    assert.ok(page.document.getElementById('f_firewall_enabled'));
+});
+
 test('an enum value outside the options is kept and never sent unless changed', async () => {
     const page = await settingsPage('alerts');
     const select = page.document.getElementById('f_webhook_type');

@@ -174,6 +174,43 @@ test('an unreadable priority queue reply shows the error with Retry', async () =
     assert.ok(error.querySelector('.csm-retry-btn'), 'no Retry');
 });
 
+for (const [source, body] of [
+    ['/api/v1/incidents?status=active', {}],
+    ['/api/v1/findings/enriched', { items: 'unavailable' }],
+    ['/api/v1/findings/enriched', items([{}])]
+]) {
+    test('malformed queue data offers Retry: ' + source + ' ' + JSON.stringify(body), async () => {
+        const page = dashboard();
+        await drive(page, () => false, { [source]: body });
+        const queue = page.document.getElementById('priority-queue');
+        assert.ok(queue.querySelector('.csm-retry-btn'));
+        assert.doesNotMatch(queue.textContent, /No urgent items/);
+    });
+}
+
+test('incomplete daily stats keep the last known dashboard summary', async () => {
+    const page = dashboard();
+    await drive(page, () => false, { '/api/v1/stats': { last_24h: { critical: 2, high: 3 } } });
+    page.document.getElementById('priority-queue-refresh').click();
+    await drive(page, () => false, { '/api/v1/stats': { last_24h: { critical: 1 } } });
+    assert.match(page.document.getElementById('dashboard-summary').textContent, /2 critical.*3 high/);
+    assert.match(page.document.getElementById('priority-queue').textContent, /No urgent items/);
+});
+
+test('a rejected desktop permission request leaves alerts off and reports the error', async () => {
+    const Notification = { permission: 'default', requestPermission: () => Promise.reject(new Error('Permission unavailable')) };
+    const toolbar = '<button id="notif-toggle"><i></i></button>';
+    const page = loadPage(toolbar + templateBody('dashboard'), SHARED.concat(['dashboard.js']),
+        { globals: { Chart: chart, Notification } });
+    const toasts = [];
+    page.window.CSM.toast = msg => toasts.push(msg);
+    const toggle = page.document.getElementById('notif-toggle');
+    toggle.click();
+    await settle();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    assert.match(toasts.join(' '), /Permission unavailable/);
+});
+
 test('a late priority queue failure leaves the newest queue visible', async () => {
     const page = dashboard();
     const older = page.requests.find(r => incidentsURL(r.url));
