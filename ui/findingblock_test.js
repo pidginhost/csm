@@ -46,7 +46,7 @@ test('a finding with an attacker address offers Block', async () => {
 
 test('a cancelled block sends nothing', async () => {
     const page = await openDetail(finding('wp_login_bruteforce', 'WordPress brute force from 203.0.113.5', '203.0.113.5'));
-    page.window.CSM.confirm = () => Promise.reject(null);
+    page.window.CSM.confirm = () => Promise.reject(page.window.CSM.cancelError());
     page.window.CSM.detailPanel.element().querySelector('[data-csm-finding-block]').click();
     await settle();
     assert.equal(page.pending('/api/v1/block-ip').length, 0);

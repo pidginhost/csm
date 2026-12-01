@@ -763,7 +763,7 @@ function removeSubnet(cidr) {
             loadAudit();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -774,7 +774,7 @@ function unblockIP(ip) {
             refreshFirewallData();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -792,7 +792,7 @@ function unbanEverywhere(ip) {
             loadLookup(ip);
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -805,7 +805,7 @@ function removeAllowRule(ip) {
             loadAudit();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -817,7 +817,7 @@ function clearThreatState(ip) {
             loadLookup(ip);
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -829,7 +829,7 @@ function flushCphulkOnly(ip) {
             loadLookup(ip);
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -849,7 +849,7 @@ function whitelistIP(ip, durationHours, onSuccess) {
             if (onSuccess) onSuccess();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -862,7 +862,7 @@ function removeWhitelist(ip) {
             loadAllowed();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -877,7 +877,7 @@ function flushBlocked() {
             refreshFirewallData();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 }
 
@@ -1031,7 +1031,7 @@ document.getElementById('block-form').addEventListener('submit', function(e) {
             refreshFirewallData();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 });
 
@@ -1066,7 +1066,7 @@ document.getElementById('trust-form').addEventListener('submit', function(e) {
             loadAudit();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
     }).catch(function(err) {
-        if (err) CSM.toast(err.message || 'Request failed', 'error');
+        if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
     });
 });
 
@@ -1106,7 +1106,7 @@ if (bulkUnblockBtn) {
                 refreshFirewallData();
             }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
         }).catch(function(err) {
-            if (err) CSM.toast(err.message || 'Request failed', 'error');
+            if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
         });
     });
 }

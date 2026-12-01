@@ -97,11 +97,12 @@ test('bulk status opens one confirmation and unlocks after cancellation', async 
     button.click();
     button.click();
     assert.equal(asks, 1);
-    reject(null);
+    reject(page.window.CSM.cancelError());
     await settle();
     button.click();
     assert.equal(asks, 2);
     assert.equal(page.pending('/status').length, 0);
-    reject(null);
+    reject(page.window.CSM.cancelError());
     await settle();
+    assert.deepEqual(page.toasts, []);
 });

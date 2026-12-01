@@ -102,7 +102,7 @@
             }).catch(function(e) {
                 CSM.toast('Restore failed: ' + e.message, 'error');
             });
-        }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+        }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
     }
 
     loadDBBackups();
