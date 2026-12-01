@@ -5269,6 +5269,22 @@ func TestNoSilentFetchCatchesInWebUISources(t *testing.T) {
 	}
 }
 
+// TestConfirmCancelIsTyped pins that a cancelled CSM.confirm or CSM.prompt
+// rejects with an Error, so handlers tell it apart with CSM.isCancel and
+// never by the reason being empty.
+func TestConfirmCancelIsTyped(t *testing.T) {
+	falsy := regexp.MustCompile(`if \(!?(e|err)\) CSM\.toast`)
+	for _, path := range webUISourceFiles(t, "../../ui/static/js/*.js") {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if loc := falsy.FindIndex(src); loc != nil {
+			t.Errorf("%s:%d treats an empty reason as a cancel; use CSM.isCancel", path, 1+strings.Count(string(src[:loc[0]]), "\n"))
+		}
+	}
+}
+
 // TestLoadFailuresAreSurfaced pins the concrete item 11 fixes: a failed
 // hardening report load (one-time, on page open) shows an error in place of
 // the report and hides the "no audit yet" empty-state, which would read as

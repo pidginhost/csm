@@ -547,7 +547,7 @@ function blockIP(ip, permanent) {
             CSM.toast(done+'\n\nActions: '+(data.actions||[]).join(', '),'success');
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
 function clearIP(ip) {
@@ -557,7 +557,7 @@ function clearIP(ip) {
             CSM.toast('IP '+ip+' cleared.\n\nActions: '+(data.actions||[]).join(', '),'success');
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
 function tempWhitelistIP(ip) {
@@ -569,7 +569,7 @@ function tempWhitelistIP(ip) {
             CSM.toast('IP '+ip+' temp-whitelisted for '+CSM.formatDuration(data.duration_seconds)+'.\n\nActions: '+(data.actions||[]).join(', '),'success');
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
 function whitelistIP(ip) {
@@ -581,7 +581,7 @@ function whitelistIP(ip) {
             else CSM.toast(msg,'success');
             afterIPAction(ip);
         }).catch(function(e){CSM.toast(CSM.errorText(e),'error')});
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
 // Other pages link here with ?ip= to look one address up.
@@ -642,7 +642,7 @@ function bulkBlock(permanent) {
             loadThreatStats();
             loadTopAttackers();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 
 document.getElementById('bulk-block-btn').addEventListener('click', function() {
@@ -670,7 +670,7 @@ document.getElementById('bulk-whitelist-btn').addEventListener('click', function
             loadThreatStats();
             loadTopAttackers();
         }).catch(function(e) { CSM.toast(CSM.errorText(e), 'error'); });
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 });
 
 // --- Export handlers ---

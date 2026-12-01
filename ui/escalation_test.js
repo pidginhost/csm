@@ -148,7 +148,7 @@ test('an escalation confirmation also holds Refresh until it is cancelled', asyn
     page.window.CSM.refresh.manual();
     await settle();
     assert.equal(page.pending('/api/v1/modsec/rules').length, 0);
-    reject(null);
+    reject(page.window.CSM.cancelError());
     await settle();
     assert.equal(toggle.checked, true);
     assert.equal(toggle.disabled, false);
@@ -199,7 +199,7 @@ function removeButton(page, id) {
 
 test('a cancelled removal keeps the exclusion and frees the button', async () => {
     const page = await modsecRules(RULES, [900112]);
-    page.window.CSM.confirm = () => Promise.reject(null);
+    page.window.CSM.confirm = () => Promise.reject(page.window.CSM.cancelError());
     removeButton(page, 900112).click();
     await settle();
     assert.equal(page.pending('/api/v1/modsec/rules/escalation').length, 0);

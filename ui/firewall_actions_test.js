@@ -108,6 +108,18 @@ test('unblock, subnet removal and a new allow rule confirm success', async () =>
     ]);
 });
 
+test('a cancelled block or unblock sends nothing and shows no error', async () => {
+    const { page, toasts } = await blocksPage([{ ip: '192.0.2.62', reason: 'r', source: 'web_ui' }]);
+    page.window.CSM.confirm = () => Promise.reject(page.window.CSM.cancelError());
+    const before = page.requests.length;
+    page.document.querySelector('.fw-unblock-btn').click();
+    page.document.getElementById('block-target').value = '192.0.2.63';
+    page.document.getElementById('block-form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+    await settle();
+    assert.equal(page.requests.length, before);
+    assert.deepEqual(toasts, []);
+});
+
 for (const [btn, endpoint] of [['.lookup-whitelist-btn', '/api/v1/threat/whitelist-ip'], ['.lookup-allow-btn', '/api/v1/threat/temp-whitelist-ip']]) {
     test('the Inspect panel re-checks the address after ' + btn, async () => {
         const { page } = await inspectPage({ permanent: 'scanner' });
@@ -230,6 +242,23 @@ test('Expires sorts by expiry with permanent blocks last', async () => {
     const cidrs = Array.from(page.document.querySelectorAll('#subnets-table tbody tr'))
         .filter(row => row.style.display !== 'none').map(row => row.querySelector('code').textContent);
     assert.deepEqual(cidrs, ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24']);
+});
+
+test('cancelling a flush stays silent while a wrong token reports the mismatch', async () => {
+    const { page, toasts } = firewallPage();
+    await settle();
+    const flush = page.document.getElementById('flush-blocked-btn');
+    let answer = null, prompts = 0;
+    page.window.prompt = () => { prompts++; return answer; };
+    flush.click();
+    await settle();
+    assert.deepEqual(toasts, []);
+    answer = 'wrong';
+    flush.click();
+    await settle();
+    assert.equal(prompts, 2);
+    assert.equal(page.pending('/api/v1/firewall/flush').length, 0);
+    assert.deepEqual(toasts, [{ message: 'Confirmation token did not match', kind: 'error' }]);
 });
 
 test('the flush prompt asks for the danger styling', async () => {
