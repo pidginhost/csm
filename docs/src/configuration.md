@@ -132,7 +132,7 @@ alerts:
     enabled: true
     to: ["admin@example.com"]
     from: "csm@csm.example.com"
-    smtp: "localhost:25"
+    smtp: "localhost:25"                # a non-local relay must offer STARTTLS with a trusted certificate
     disabled_checks: []                 # check names to keep in web/history but exclude from email
   webhook:
     enabled: false

@@ -2,8 +2,10 @@ package alert
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/smtp"
 	"strings"
 	"time"
@@ -35,13 +37,41 @@ func SendEmail(cfg *config.Config, subject, body string) error {
 	host := smtpHost(smtpAddr)
 	deadline := time.Now().Add(emailSendTimeout)
 
-	if err := sendSMTPWithDeadline(smtpAddr, host, from, to, []byte(msg), deadline, true); err != nil {
-		if fallbackErr := sendSMTPWithDeadline(smtpAddr, host, from, to, []byte(msg), deadline, false); fallbackErr != nil {
+	// Off the host, a relay that drops or breaks STARTTLS would otherwise get
+	// the alert in plaintext; only a loopback relay may fall back.
+	if !isLoopbackRelay(host) {
+		return sendSMTPWithDeadline(smtpAddr, host, from, to, []byte(msg), deadline, smtpTLSRequired)
+	}
+	if err := sendSMTPWithDeadline(smtpAddr, host, from, to, []byte(msg), deadline, smtpTLSOpportunistic); err != nil {
+		if fallbackErr := sendSMTPWithDeadline(smtpAddr, host, from, to, []byte(msg), deadline, smtpTLSOff); fallbackErr != nil {
 			return fmt.Errorf("%w (original: %v)", fallbackErr, err)
 		}
 	}
 
 	return nil
+}
+
+type smtpTLSMode int
+
+const (
+	smtpTLSOff smtpTLSMode = iota
+	smtpTLSOpportunistic
+	smtpTLSRequired
+)
+
+// smtpRootCAs is the trust store for relay certificates; nil means the
+// system roots.
+var smtpRootCAs *x509.CertPool
+
+// isLoopbackRelay reports whether host names this machine's loopback
+// interface, where the alert never crosses a network.
+func isLoopbackRelay(host string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 func smtpHost(addr string) string {
@@ -52,7 +82,7 @@ func smtpHost(addr string) string {
 	return strings.Split(addr, ":")[0]
 }
 
-func sendSMTPWithDeadline(addr, host, from string, to []string, msg []byte, deadline time.Time, tryStartTLS bool) error {
+func sendSMTPWithDeadline(addr, host, from string, to []string, msg []byte, deadline time.Time, mode smtpTLSMode) error {
 	timeout := time.Until(deadline)
 	if timeout <= 0 {
 		return fmt.Errorf("smtp send timed out after %s", emailSendTimeout)
@@ -75,9 +105,13 @@ func sendSMTPWithDeadline(addr, host, from string, to []string, msg []byte, dead
 	if err := c.Hello(host); err != nil {
 		return fmt.Errorf("smtp hello: %w", err)
 	}
-	if tryStartTLS {
-		if ok, _ := c.Extension("STARTTLS"); ok {
-			if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+	if mode != smtpTLSOff {
+		ok, _ := c.Extension("STARTTLS")
+		if !ok && mode == smtpTLSRequired {
+			return fmt.Errorf("smtp relay %s does not offer STARTTLS, which a non-loopback relay must", addr)
+		}
+		if ok {
+			if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: smtpRootCAs}); err != nil {
 				return fmt.Errorf("smtp starttls: %w", err)
 			}
 		}
