@@ -39,10 +39,10 @@ func TestSharedFormattingHelpersHandleMissingValues(t *testing.T) {
 	for _, fragment := range []string{
 		`if (bytes == null || (typeof bytes === 'string' && bytes.trim() === '')) return '';`,
 		`bytes = Number(bytes);`,
-		`if (!isFinite(bytes)) return '';`,
+		`if (!Number.isFinite(bytes)) return '';`,
 		`if (n == null || (typeof n === 'string' && n.trim() === '')) return '';`,
-		`if (!isFinite(v)) return '';`,
-		`parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');`,
+		`if (!Number.isFinite(v)) return '';`,
+		`parts[0] = parts[0].replace(/^(-?)(\d+)/, function(m, sign, digits) { return sign + CSM.groupDigits(digits); });`,
 		`CSM.prefs && typeof CSM.prefs.formatDateTime === 'function'`,
 	} {
 		if !strings.Contains(text, fragment) {
@@ -719,11 +719,9 @@ func TestDashboardSummaryUsesWindowedStatsCounts(t *testing.T) {
 	for _, want := range []string{
 		`settled('/api/v1/stats')`,
 		`var statsData = results[2].data;`,
-		`var crit24h = 0, high24h = 0;`,
-		`if (statsData && statsData.last_24h) {`,
-		`statsData.last_24h.critical`,
-		`statsData.last_24h.high`,
-		`_updateSubtitle(activeTotal, crit24h, high24h);`,
+		`var day = statsData && statsData.last_24h;`,
+		`if (day && Number.isFinite(day.critical) && Number.isFinite(day.high)) {`,
+		`_updateSubtitle(activeTotal, day.critical, day.high);`,
 		`+ ' (24h)';`,
 	} {
 		if !strings.Contains(jsText, want) {
@@ -803,7 +801,7 @@ func TestSizeAndSeverityColumnsSortNumerically(t *testing.T) {
 	quarantineText := string(quarantine)
 	for _, want := range []string{
 		`var size = Number(f.size || 0);`,
-		`if (!isFinite(size)) size = 0;`,
+		`if (!Number.isFinite(size)) size = 0;`,
 		`<td data-sort="'+size+'">'+formatSize(f.size)+'</td>`,
 	} {
 		if !strings.Contains(quarantineText, want) {
@@ -818,7 +816,7 @@ func TestSizeAndSeverityColumnsSortNumerically(t *testing.T) {
 	cleanupText := string(cleanup)
 	for _, want := range []string{
 		`var bodyBytes = Number(b.body_bytes || 0);`,
-		`if (!isFinite(bodyBytes)) bodyBytes = 0;`,
+		`if (!Number.isFinite(bodyBytes)) bodyBytes = 0;`,
 		`'<td data-sort="' + bodyBytes + '">' + formatSize(b.body_bytes) + '</td>'`,
 	} {
 		if !strings.Contains(cleanupText, want) {
@@ -833,7 +831,7 @@ func TestSizeAndSeverityColumnsSortNumerically(t *testing.T) {
 	rulesText := string(rules)
 	for _, want := range []string{
 		`var size = Number(f.size || 0);`,
-		`if (!isFinite(size)) size = 0;`,
+		`if (!Number.isFinite(size)) size = 0;`,
 		`'<td class="text-muted" data-sort="' + size + '">' + fmtSize(f.size) + '</td>'`,
 	} {
 		if !strings.Contains(rulesText, want) {
@@ -917,10 +915,10 @@ func TestHardeningAndRedisGuardZeroAndNoLimit(t *testing.T) {
 	hardeningText := string(hardening)
 	for _, want := range []string{
 		"var rawTotal = Number(report.total);",
-		"var total = report.total != null && isFinite(rawTotal) && rawTotal > 0 ? Math.floor(rawTotal) : report.results.length;",
+		"var total = report.total != null && Number.isFinite(rawTotal) && rawTotal > 0 ? Math.floor(rawTotal) : report.results.length;",
 		"var rawScore = Number(report.score);",
-		"var score = report.score != null && isFinite(rawScore) && rawScore >= 0 ? Math.floor(rawScore) : 0;",
-		"if (report.score == null || !isFinite(rawScore) || rawScore < 0) {",
+		"var score = report.score != null && Number.isFinite(rawScore) && rawScore >= 0 ? Math.floor(rawScore) : 0;",
+		"if (report.score == null || !Number.isFinite(rawScore) || rawScore < 0) {",
 		"if (report.results[si].status === 'pass') score++;",
 		"var pct = total > 0 ? Math.round((score / total) * 100) : 0;",
 		"document.getElementById('score-text').textContent = score + ' / ' + total + ' checks passed';",
@@ -3388,7 +3386,7 @@ func TestThreatAttackersFilterPack(t *testing.T) {
 		`function attackerURLInputs(countrySel, fromEl, toEl) {`,
 		`function populateAttackerCountryFilter(rows) {`,
 		`var selected = CSM.urlState.get('country') || countrySel.value || '';`,
-		`Object.keys(countries).sort().forEach(addCountry);`,
+		`Object.keys(countries).sort(CSM.compareText).forEach(addCountry);`,
 		`var countrySel = populateAttackerCountryFilter(data || []);`,
 		`{ id: 'attackers-country', attr: 'data-country' },`,
 		`{ id: 'attackers-verdict', attr: 'data-verdict' }`,
@@ -5544,7 +5542,7 @@ func TestDestructiveActionsConfirmAndOfferUndo(t *testing.T) {
 	if !strings.Contains(modsecRulesText, "CSM.confirm('Stop excluding rule ' + ruleID + '?") {
 		t.Error("modsec-rules.js exclusion removal must confirm before re-arming firewall escalation for the rule")
 	}
-	if !strings.Contains(modsecRulesText, "if (btn.disabled) return;\n            var ruleID = parseInt") ||
+	if !strings.Contains(modsecRulesText, "if (btn.disabled) return;\n            var ruleID = Number.parseInt") ||
 		!strings.Contains(modsecRulesText, "_escalationBusy = true;\n            updateEscalationControls();\n            CSM.confirm") ||
 		!strings.Contains(modsecRulesText, "return setEscalation(ruleID, true).catch(") ||
 		!strings.Contains(modsecRulesText, "_escalationBusy = false;\n                updateEscalationControls();") ||

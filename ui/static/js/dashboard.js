@@ -66,6 +66,8 @@
                         savePref('csm-notif', 'on');
                     }
                     updateNotifIcon();
+                }).catch(function(err) {
+                    CSM.toast('Could not enable desktop alerts: ' + CSM.errorText(err), 'error');
                 });
             }
         });
@@ -75,7 +77,7 @@
     // fires browser Notifications for new severity=2 entries; the dashboard
     // no longer renders a live feed but the alert path stays useful.
     // Newest finding time seen, in epoch millis; NaN until the first poll.
-    var lastNotifAt = NaN;
+    var lastNotifAt = Number.NaN;
     var lastNotifKeys = new Set();
     var notifInternalChecks = { auto_response: 1, auto_block: 1, check_timeout: 1, health: 1 };
 
@@ -91,7 +93,7 @@
     }
 
     function notifyFindings(findings, live) {
-        var initial = isNaN(lastNotifAt);
+        var initial = Number.isNaN(lastNotifAt);
         // A burst may arrive newest first. Compare every member to the
         // previous batch, and retain identities at the boundary so two
         // findings within the same millisecond both notify, once each.
@@ -101,7 +103,7 @@
         var batchKeys = new Set();
         findings.forEach(function(f) {
             var at = CSM.parseTimestamp(f.timestamp);
-            if (isNaN(at) || at < cutoff) return;
+            if (Number.isNaN(at) || at < cutoff) return;
             var key = JSON.stringify([f.timestamp, f.check, f.message, f.details]);
             if (batchKeys.has(key) || (at === cutoff && lastNotifKeys.has(key))) return;
             batchKeys.add(key);
@@ -773,7 +775,7 @@
     var trendChart = null;
     var VALID_TREND_DAYS = { 7: 1, 30: 1, 90: 1 };
     var trendDays = (function() {
-        var stored = parseInt(readPref('csm-trend-days') || '30', 10);
+        var stored = Number.parseInt(readPref('csm-trend-days') || '30', 10);
         return VALID_TREND_DAYS[stored] ? stored : 30;
     })();
 
@@ -942,16 +944,16 @@
         var current = trendDays;
         var btns = document.querySelectorAll('.trend-period-btn');
         btns.forEach(function(b) {
-            var d = parseInt(b.getAttribute('data-days'), 10);
+            var d = Number.parseInt(b.getAttribute('data-days'), 10);
             b.classList.toggle('active', d === current);
             b.setAttribute('aria-pressed', d === current ? 'true' : 'false');
             b.addEventListener('click', function() {
-                var picked = parseInt(this.getAttribute('data-days'), 10);
+                var picked = Number.parseInt(this.getAttribute('data-days'), 10);
                 if (!VALID_TREND_DAYS[picked]) return;
                 trendDays = picked;
                 savePref('csm-trend-days', String(picked));
                 btns.forEach(function(x) {
-                    var on = parseInt(x.getAttribute('data-days'), 10) === picked;
+                    var on = Number.parseInt(x.getAttribute('data-days'), 10) === picked;
                     x.classList.toggle('active', on);
                     x.setAttribute('aria-pressed', on ? 'true' : 'false');
                 });
@@ -1101,16 +1103,14 @@
             // Without incidents or findings the queue cannot say nothing
             // needs action.
             var failed = results[0].error || results[1].error;
-            if (failed) {
-                console.error('loadPriorityQueue:', failed);
-                CSM.loadError(document.getElementById('priority-queue'), loadPriorityQueue,
-                    { title: 'Failed to load the priority queue', error: failed });
-                return;
-            }
+            if (failed) throw failed;
             var incData = results[0].data;
             var findData = results[1].data;
             var statsData = results[2].data;
-            var incidents = incData.items || [];
+            if (!incData || !Array.isArray(incData.items) || !findData || !Array.isArray(findData.items)) {
+                throw new Error('Missing incident or finding list');
+            }
+            var incidents = incData.items;
 
             // incidents is only the first page (limit=5) used to render the
             // queue. The subtitle count must be the true active-incident total
@@ -1118,21 +1118,13 @@
             // reads "5 active incidents" while hundreds are open or contained.
             var activeTotal = typeof incData.total === 'number' ? incData.total : incidents.length;
 
-            var findings = findData.items || [];
-
-            // The subtitle is labelled "(24h)", so its critical/high counts must
-            // come from /stats (genuinely 24h-windowed). The findings/enriched
-            // counts are all-active and would mislabel the window.
-            var crit24h = 0, high24h = 0;
-            if (statsData && statsData.last_24h) {
-                if (typeof statsData.last_24h.critical === 'number') crit24h = statsData.last_24h.critical;
-                if (typeof statsData.last_24h.high === 'number')     high24h = statsData.last_24h.high;
-            }
+            var findings = findData.items;
 
             // Take top 5 incidents + up to 5 critical/high findings (newest first)
             var items = [];
             for (var i = 0; i < Math.min(incidents.length, 5); i++) {
                 var inc = incidents[i];
+                if (!inc || !inc.id) throw new Error('Missing incident ID');
                 var owner = _incidentOwner(inc);
                 items.push({
                     severity: inc.severity,
@@ -1148,7 +1140,8 @@
             var critHighFindings = [];
             for (var j = 0; j < findings.length; j++) {
                 var f = findings[j];
-                var sev = String(f.severity || '').toUpperCase();
+                if (!f || typeof f.severity !== 'string' || !f.severity) throw new Error('Missing finding severity');
+                var sev = f.severity.toUpperCase();
                 if ((sev === 'CRITICAL' || sev === 'HIGH') && critHighFindings.length < 5) {
                     critHighFindings.push(f);
                 }
@@ -1169,7 +1162,15 @@
             _renderPriorityQueue(items);
             // The 24h counts come from /stats; without them the subtitle
             // keeps what it said.
-            if (statsData) _updateSubtitle(activeTotal, crit24h, high24h);
+            var day = statsData && statsData.last_24h;
+            if (day && Number.isFinite(day.critical) && Number.isFinite(day.high)) {
+                _updateSubtitle(activeTotal, day.critical, day.high);
+            }
+        }).catch(function(err) {
+            if (seq !== queueSeq) return;
+            console.error('loadPriorityQueue:', err);
+            CSM.loadError(document.getElementById('priority-queue'), loadPriorityQueue,
+                { title: 'Failed to load the priority queue', error: err });
         });
     }
 

@@ -114,6 +114,7 @@ CSM.Table = function(opts) {
     this._searchInput = null;
     this._searchDebounce = null;
     this._listeners = [];
+    this._restoreHeaders = [];
     this._createdControls = false;
 
     if (opts.density === 'compact') {
@@ -189,8 +190,8 @@ CSM.Table = function(opts) {
             var perPageSelf = this;
             this._syncPerPageSelect(opts);
             csmTableListen(this, perPageEl, 'change', function() {
-                var n = parseInt(this.value, 10);
-                perPageSelf.perPage = (isFinite(n) && n > 0) ? n : 0;
+                var n = Number.parseInt(this.value, 10);
+                perPageSelf.perPage = (Number.isFinite(n) && n > 0) ? n : 0;
                 perPageSelf.currentPage = 1;
                 perPageSelf.render();
                 perPageSelf._saveState();
@@ -246,6 +247,20 @@ CSM.Table = function(opts) {
                 if (header.querySelector('input[type="checkbox"]')) return;
                 if (header.textContent.trim() === 'Action' || header.textContent.trim() === 'Actions') return;
 
+                // Some pages replace only the body. Return the surviving header
+                // to its original state when its sort listeners are removed.
+                var attrs = ['title', 'tabindex', 'aria-sort'].map(function(name) {
+                    return [name, header.getAttribute(name)];
+                });
+                var cursor = header.style.cursor;
+                tbl._restoreHeaders.push(function() {
+                    attrs.forEach(function(attr) {
+                        if (attr[1] === null) header.removeAttribute(attr[0]);
+                        else header.setAttribute(attr[0], attr[1]);
+                    });
+                    header.style.cursor = cursor;
+                    header.classList.remove('sort-asc', 'sort-desc');
+                });
                 header.style.cursor = 'pointer';
                 header.title = 'Click to sort';
                 // Sortable from the keyboard too; aria-sort says the order.
@@ -317,6 +332,9 @@ CSM.Table.prototype.destroy = function() {
         l.el.removeEventListener(l.eventName, l.fn);
     }
     this._listeners = [];
+    (this._restoreHeaders || []).forEach(function(restore) { restore(); });
+    this._restoreHeaders = [];
+    if (this.countTargetEl) this.countTargetEl.textContent = '';
     if (this.controlsEl) {
         if (this._createdControls && this.controlsEl.parentNode) {
             this.controlsEl.parentNode.removeChild(this.controlsEl);
@@ -388,7 +406,7 @@ CSM.Table.prototype.applySort = function() {
                 // Compare instants: sub-second digits vary in length, so
                 // the text does not sort in time order.
                 var tA = CSM.parseTimestamp(tsA), tB = CSM.parseTimestamp(tsB);
-                if (!isNaN(tA) && !isNaN(tB)) return asc ? tA - tB : tB - tA;
+                if (!Number.isNaN(tA) && !Number.isNaN(tB)) return asc ? tA - tB : tB - tA;
                 return asc ? tsA.localeCompare(tsB) : tsB.localeCompare(tsA);
             }
         }
@@ -398,8 +416,8 @@ CSM.Table.prototype.applySort = function() {
         var valA = (sortElA ? sortElA.getAttribute('data-sort') : cellA.textContent).trim().toLowerCase();
         var valB = (sortElB ? sortElB.getAttribute('data-sort') : cellB.textContent).trim().toLowerCase();
         // Try numeric sort - only if the entire value is a number
-        var numA = parseFloat(valA), numB = parseFloat(valB);
-        if (!isNaN(numA) && !isNaN(numB) && String(numA) === valA && String(numB) === valB) {
+        var numA = Number.parseFloat(valA), numB = Number.parseFloat(valB);
+        if (!Number.isNaN(numA) && !Number.isNaN(numB) && String(numA) === valA && String(numB) === valB) {
             return asc ? numA - numB : numB - numA;
         }
         return asc ? valA.localeCompare(valB) : valB.localeCompare(valA);
@@ -516,7 +534,7 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
     var buttons = this.controlsEl.querySelectorAll('[data-page]');
     for (var b = 0; b < buttons.length; b++) {
         buttons[b].addEventListener('click', function() {
-            self.currentPage = parseInt(this.getAttribute('data-page'));
+            self.currentPage = Number.parseInt(this.getAttribute('data-page'), 10);
             self.render();
             self._saveState();
         });

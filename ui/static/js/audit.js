@@ -130,7 +130,7 @@ function loadAudit() {
             var raw = row.getAttribute('data-audit-ts') || '';
             if (!raw) return true;
             var ts = CSM.parseTimestamp(raw);
-            if (isNaN(ts)) return true;
+            if (Number.isNaN(ts)) return true;
             var from = _auditFromInput ? CSM.prefs.dayBoundary(_auditFromInput.value, false) : null;
             var to = _auditToInput ? CSM.prefs.dayBoundary(_auditToInput.value, true) : null;
             if (from !== null && ts < from) return false;

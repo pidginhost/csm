@@ -13,7 +13,7 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00
 function decodeEntities(s) {
     return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
         if (e[0] === '#') {
-            const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+            const code = e[1] === 'x' || e[1] === 'X' ? Number.parseInt(e.slice(2), 16) : Number.parseInt(e.slice(1), 10);
             return String.fromCodePoint(code);
         }
         const k = e.toLowerCase();
@@ -253,7 +253,7 @@ class Element extends Node {
     set open(v) { this.toggleAttribute('open', !!v); }
     get readOnly() { return this.hasAttribute('readonly'); }
     set readOnly(v) { this.toggleAttribute('readonly', !!v); }
-    get tabIndex() { const v = this.getAttribute('tabindex'); return v === null ? -1 : parseInt(v, 10); }
+    get tabIndex() { const v = this.getAttribute('tabindex'); return v === null ? -1 : Number.parseInt(v, 10); }
     set tabIndex(v) { this.setAttribute('tabindex', v); }
 
     // Form state lives in properties once a script sets it, as in a browser.
@@ -530,7 +530,7 @@ function parseCompound(s, i) {
         let m;
         if ((m = /^#([\w-]+)/.exec(rest))) { c.id = m[1]; }
         else if ((m = /^\.([\w-]+)/.exec(rest))) { c.classes.push(m[1]); }
-        else if ((m = /^\[\s*([\w-]+)\s*(?:([\^*$|~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+)))?\s*\]/.exec(rest))) {
+        else if ((m = /^\[\s*([\w-]+)\s*(?:([\^*$|~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*)?\]/.exec(rest))) {
             c.attrs.push({ name: m[1], op: m[2] || null, value: m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : m[5] });
         } else if ((m = /^:not\(([^)]*)\)/.exec(rest))) { c.pseudos.push({ not: parseSelector(m[1]) }); }
         else if ((m = /^:([\w-]+)/.exec(rest))) { c.pseudos.push({ name: m[1] }); }

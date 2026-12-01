@@ -1,7 +1,7 @@
 // Run with: node --test ui/threat_test.js
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, templateBody, items, SHARED, settle } = require('./pagekit.js');
+const { loadPage, templateBody, items, SHARED, settle, byText } = require('./pagekit.js');
 
 function autoObject() {
     return new Proxy({}, { get(t, k) { if (typeof k === 'symbol') return t[k]; if (!(k in t)) t[k] = autoObject(); return t[k]; } });
@@ -215,7 +215,7 @@ test('select-all never checks rows hidden by paging or filters', async () => {
     await showOnly(page, 'RO');
     selectAll(page);
     const boxes = Array.from(page.document.querySelectorAll('.bulk-ip-cb'));
-    assert.deepEqual(boxes.filter(cb => cb.checked).map(cb => cb.getAttribute('data-ip')).sort(), ['192.0.2.1', '192.0.2.2']);
+    assert.deepEqual(boxes.filter(cb => cb.checked).map(cb => cb.getAttribute('data-ip')).sort(byText), ['192.0.2.1', '192.0.2.2']);
 });
 
 test('Spam column shows verdict counts, score and listing threshold', async () => {
@@ -415,7 +415,7 @@ test('IP detail names the network its spam evidence is recorded for', async () =
     const withNetwork = (await lookup({ spam_score: 50,
         attack_record: { event_count: 0, attack_counts: {}, accounts: {}, mail: spam, spam_network: '2001:db8:1:2::/64' } })).html;
     assert.match(withNetwork, /2 spam, 0 ham, score 50/);
-    assert.match(withNetwork.replace(/<[^>]+>/g, ''), /Spam evidence is recorded for 2001:db8:1:2::\/64/);
+    assert.match(withNetwork.replace(/<[^<>]+>/g, ''), /Spam evidence is recorded for 2001:db8:1:2::\/64/);
 
     const own = (await lookup({ spam_score: 50,
         attack_record: { event_count: 0, attack_counts: {}, accounts: {}, mail: spam } })).html;

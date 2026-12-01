@@ -4,7 +4,7 @@
 // cell that shows the address.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, SHARED, settle } = require('./pagekit.js');
+const { loadPage, SHARED, settle, byText } = require('./pagekit.js');
 
 function cells(ips) {
     return '<table id="t">' + ips.map(ip => '<tr><td class="geo-cell" data-ip="' + ip + '">old</td></tr>').join('') + '</table>';
@@ -18,7 +18,7 @@ test('each address is looked up once and painted into every matching cell', asyn
     const req = page.respond('/api/v1/geoip/batch', 200, { results: {
         '192.0.2.1': { country: 'RO' }, '192.0.2.2': {}
     } });
-    assert.deepEqual(Array.from(req.body.ips).sort(), ['192.0.2.1', '192.0.2.2']);
+    assert.deepEqual(Array.from(req.body.ips).sort(byText), ['192.0.2.1', '192.0.2.2']);
     await settle();
     const text = Array.from(page.document.querySelectorAll('.geo-cell'), c => c.textContent);
     assert.deepEqual(text, ['in RO', 'old', 'in RO'], 'an empty format result must leave the cell as it is');

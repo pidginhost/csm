@@ -140,3 +140,39 @@ func TestFindingShortcutDocumentationStaysInOneTable(t *testing.T) {
 		}
 	}
 }
+
+// No page moves focus into a field on load. A screen reader then starts in
+// the field and skips the heading and any error above it, such as a failed
+// sign-in.
+func TestTemplatesDoNotAutofocus(t *testing.T) {
+	files, err := filepath.Glob("../../ui/templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if regexp.MustCompile(`(?i)<[^>]*\sautofocus[\s>=/]`).Match(src) {
+			t.Errorf("%s moves focus on load with autofocus", filepath.Base(file))
+		}
+	}
+}
+
+// Key and value tables head each value with its setting, so a screen reader
+// names the value it reads.
+func TestFirewallConfigTablesHaveRowHeaders(t *testing.T) {
+	text := readTemplateText(t, "firewall")
+	for _, id := range []string{"fw-config-table", "fw-config-table2"} {
+		start := strings.Index(text, `id="`+id+`"`)
+		if start < 0 {
+			t.Fatalf("firewall.html has no %s", id)
+		}
+		table := text[start : start+strings.Index(text[start:], "</table>")]
+		rows := strings.Count(table, "<tr>")
+		if rows == 0 || strings.Count(table, `<th scope="row"`) != rows {
+			t.Errorf("%s: %d rows, %d row headers", id, rows, strings.Count(table, `<th scope="row"`))
+		}
+	}
+}

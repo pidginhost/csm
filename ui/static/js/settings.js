@@ -27,7 +27,7 @@
     let busyDisabledControls = null;
 
     function byId(id) { return document.getElementById(id); }
-    function clearNode(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+    function clearNode(el) { if (el) el.replaceChildren(); }
     function hasURLState() { return typeof CSM !== "undefined" && CSM.urlState; }
 
     function iconEl(name, extraClass) {
@@ -143,7 +143,7 @@
                 item.addEventListener("click", function (ev) {
                     ev.preventDefault();
                     confirmLeaveIfDirty().then(function () {
-                        loadSection(s.id, {urlMode: "push"});
+                        void loadSection(s.id, {urlMode: "push"});
                     }).catch(function () { /* stay on current section */ });
                 });
                 nav.appendChild(item);
@@ -306,6 +306,12 @@
         opts = opts || {};
         const seq = ++sectionLoadSeq;
         sectionLoading = true;
+        dirtySections.delete(currentSection);
+        dirty = false;
+        currentSection = id;
+        currentSchema = null;
+        currentETag = null;
+        refreshDirtyMarkers();
         setActiveNav(id);
         updateSectionURL(id, opts.urlMode || "replace");
 
@@ -320,32 +326,34 @@
         loading.appendChild(document.createTextNode("Loading..."));
         panel.appendChild(loading);
 
+        // The URL already names this section; Retry must not add a history
+        // entry for it again.
+        function retry() {
+            void loadSection(id, {urlMode: "replace", refresh: opts.refresh});
+        }
         // CSM.request throws for both network failures and !ok HTTP responses,
         // so a single catch is enough — no separate resp.ok branch.
-        let data;
         try {
             const resp = await CSM.request("/api/v1/settings/" + encodeURIComponent(id), {headers: {Accept: "application/json"}, refresh: opts.refresh});
-            data = await resp.json();
+            const data = await resp.json();
+            if (seq !== sectionLoadSeq) return;
+            if (!data || !data.section || data.section.id !== id || !Array.isArray(data.section.fields) ||
+                !data.values || typeof data.values !== "object" || Array.isArray(data.values) ||
+                typeof data.etag !== "string" || !data.etag) {
+                throw new Error("Incomplete or mismatched settings response");
+            }
+            currentETag = data.etag;
+            currentSchema = data.section;
+            initialValues = JSON.parse(JSON.stringify(data.values));
+            renderForm(data);
         } catch (e) {
             if (seq !== sectionLoadSeq) return;
-            sectionLoading = false;
-            // The URL already names this section; Retry must not add a
-            // history entry for it again.
-            renderError("Failed to load this settings section", e, function () {
-                loadSection(id, {urlMode: "replace", refresh: opts.refresh});
-            });
-            return;
+            currentSchema = null;
+            currentETag = null;
+            renderError("Failed to load this settings section", e, retry);
+        } finally {
+            if (seq === sectionLoadSeq) sectionLoading = false;
         }
-        if (seq !== sectionLoadSeq) return;
-        sectionLoading = false;
-        currentSection = id;
-        currentETag = data.etag;
-        currentSchema = data.section;
-        initialValues = JSON.parse(JSON.stringify(data.values || {}));
-        dirty = false;
-        dirtySections.delete(id);
-        refreshDirtyMarkers();
-        renderForm(data);
     }
 
     function renderError(title, err, retry) {
@@ -448,7 +456,7 @@
         btnReset.addEventListener("click", function () {
             if (!dirty) return;
             confirmLeaveIfDirty().then(function () {
-                loadSection(currentSection, {urlMode: "replace"});
+                void loadSection(currentSection, {urlMode: "replace"});
             }).catch(function () { /* keep edits */ });
         });
         footer.appendChild(btn);
@@ -883,12 +891,12 @@
         }
         if (field.type === "int") {
             if (el.value === "") return null;
-            return parseInt(el.value, 10);
+            return Number.parseInt(el.value, 10);
         }
         if (field.type === "float") {
             if (el.value === "") return null;
-            const f = parseFloat(el.value);
-            return isNaN(f) ? null : f;
+            const f = Number.parseFloat(el.value);
+            return Number.isNaN(f) ? null : f;
         }
         if (field.type === "[]string") {
             return el.value.split("\n").map(function (s) { return s.trim(); }).filter(function (s) { return s !== ""; });
@@ -985,7 +993,7 @@
             }
             if (resp.status === 412) {
                 CSM.toast("Config changed externally; reloading…", "warning");
-                loadSection(currentSection, {urlMode: "replace"});
+                void loadSection(currentSection, {urlMode: "replace"});
                 return;
             }
             if (resp.status === 422) {
@@ -1011,7 +1019,7 @@
             } else {
                 CSM.toast("Saved. Applied live.", "success");
             }
-            loadSection(currentSection, {urlMode: "replace"});
+            void loadSection(currentSection, {urlMode: "replace"});
         } finally {
             saving = false;
             setPanelBusy(false);
@@ -1174,8 +1182,8 @@
             } catch (e) {
                 return;
             }
-            const minutes = parseInt(minutesStr, 10);
-            if (isNaN(minutes) || minutes < 1 || minutes > 30) {
+            const minutes = Number.parseInt(minutesStr, 10);
+            if (Number.isNaN(minutes) || minutes < 1 || minutes > 30) {
                 CSM.toast("Timeout must be 1-30 minutes.", "error");
                 return;
             }
@@ -1211,7 +1219,7 @@
                 CSM.toast("Network error: " + (e && e.message ? e.message : "request failed"), "error");
                 return;
             }
-            if (resp.status === 412) { CSM.toast("Config changed externally; reloading…", "warning"); loadSection(currentSection); return; }
+            if (resp.status === 412) { CSM.toast("Config changed externally; reloading…", "warning"); void loadSection(currentSection); return; }
             if (resp.status === 422) {
                 const data = await resp.json().catch(function () { return {}; });
                 showValidationErrors(data.errors || []);
@@ -1302,7 +1310,7 @@
             if (remaining <= 0) {
                 clearInterval(rollbackTimer);
                 rollbackTimer = null;
-                pollUntilRollbackGone();
+                void pollUntilRollbackGone();
             }
         }
         tick();
@@ -1347,7 +1355,7 @@
                 clearNode(banner);
                 banner.classList.add("d-none");
                 CSM.toast("Firewall changes confirmed.", "success");
-                loadSection(currentSection);
+                void loadSection(currentSection);
             } else {
                 CSM.toast(await failText(resp, "Confirm"), "error");
             }
@@ -1442,15 +1450,15 @@
             }
             const target = isKnown(qsSection) ? qsSection
                 : (isKnown(hash) ? hash : first);
-            loadSection(target, {urlMode: "replace", refresh: true});
-            checkPendingRollbackOnLoad();
+            void loadSection(target, {urlMode: "replace", refresh: true});
+            void checkPendingRollbackOnLoad();
             // Refresh reloads the open section; unsaved edits get the same
             // discard question as leaving the section.
             if (CSM.refresh) CSM.refresh.onRefresh(function () {
                 if (!currentSection || sectionLoading || saving || tentativeApplyRunning) return;
                 confirmLeaveIfDirty().then(function () {
                     if (sectionLoading || saving || tentativeApplyRunning) return;
-                    loadSection(currentSection, {urlMode: "none", refresh: true});
+                    void loadSection(currentSection, {urlMode: "none", refresh: true});
                 }, function () { /* kept */ });
             });
             // Back/forward changes the visible section without a full page
@@ -1472,11 +1480,11 @@
                         pendingPopstateSection = null;
                         popstateConfirmOpen = false;
                         if (target && target !== currentSection) {
-                            loadSection(target, {urlMode: "none"});
+                            void loadSection(target, {urlMode: "none"});
                         } else if (target === currentSection && dirty) {
                             // The operator returned to the current URL before confirming;
                             // OK still means discard the edits in this section.
-                            loadSection(currentSection, {urlMode: "replace"});
+                            void loadSection(currentSection, {urlMode: "replace"});
                         }
                     }).catch(function () {
                         pendingPopstateSection = null;

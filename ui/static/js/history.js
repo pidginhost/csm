@@ -260,16 +260,16 @@
     if (params.get('to')) { toDate = params.get('to'); document.getElementById('date-to').value = toDate; }
     if (params.get('severity')) { sevFilter = params.get('severity'); document.getElementById('sev-filter').value = sevFilter; }
     if (params.get('hsearch')) { searchTerm = params.get('hsearch'); document.getElementById('history-search').value = searchTerm; }
-    if (params.get('hpage')) { page = parseInt(params.get('hpage'), 10) || 0; }
+    if (params.get('hpage')) { page = Number.parseInt(params.get('hpage'), 10) || 0; }
     var perPageEl = document.getElementById('history-per-page');
     var perPageParam = params.get('hperpage');
     if (perPageEl && perPageParam && Array.prototype.some.call(perPageEl.options, function(o) { return o.value === perPageParam; })) {
-        perPage = parseInt(perPageParam, 10);
+        perPage = Number.parseInt(perPageParam, 10);
         perPageEl.value = perPageParam;
     }
     if (perPageEl) {
         perPageEl.addEventListener('change', function() {
-            perPage = parseInt(this.value, 10) || 50;
+            perPage = Number.parseInt(this.value, 10) || 50;
             page = 0;
             loadHistory();
         });

@@ -879,7 +879,7 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
             groups[key].push(row);
             row.setAttribute('data-csm-group', key);
         });
-        groupOrder.sort();
+        groupOrder.sort(CSM.compareText);
 
         var colCount = 7;
         var theadRow = document.querySelector('#findings-table thead tr');

@@ -3,6 +3,14 @@
 (function() {
 
 var fmtSize = CSM.formatSize;
+var _filesTable = null;
+var filesSeq = 0;
+
+// dropFilesTable retires the table over the previous list before the body is
+// replaced, so its search and filter do not render the old rows back.
+function dropFilesTable() {
+    if (_filesTable) { _filesTable.destroy(); _filesTable = null; }
+}
 
 function loadStatus() {
     var stats = document.getElementById('stat-yaml').closest('.row');
@@ -22,9 +30,12 @@ function loadStatus() {
 }
 
 function loadFiles() {
+    var seq = ++filesSeq;
+    var tbody = document.getElementById('rules-tbody');
     CSM.get('/api/v1/rules/list').then(function(resp) {
+        if (seq !== filesSeq) return;
         var data = resp.items;
-        var tbody = document.getElementById('rules-tbody');
+        dropFilesTable();
         if (!data || data.length === 0) {
             tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">No rule files found</td></tr>';
             return;
@@ -36,7 +47,7 @@ function loadFiles() {
                 ? '<span class="badge bg-purple-lt">YARA</span>'
                 : '<span class="badge bg-blue-lt">YAML</span>';
             var size = Number(f.size || 0);
-            if (!isFinite(size)) size = 0;
+            if (!Number.isFinite(size)) size = 0;
             html += '<tr data-type="' + CSM.attr(f.type || 'yaml') + '">';
             html += '<td><code class="font-monospace">' + CSM.esc(f.name) + '</code></td>';
             html += '<td>' + typeBadge + '</td>';
@@ -44,7 +55,7 @@ function loadFiles() {
             html += '</tr>';
         }
         tbody.innerHTML = html;
-        new CSM.Table({
+        _filesTable = new CSM.Table({
             tableId: 'rules-table',
             sortable: true,
             searchId: 'rule-files-search',
@@ -59,7 +70,12 @@ function loadFiles() {
                 reason: 'Try clearing the search or type filter.'
             }
         });
-    }).catch(function(err) { CSM.loadError(document.getElementById('rules-tbody'), loadFiles, { title: 'Failed to load rule files', error: err }); });
+    }).catch(function(err) {
+        if (seq !== filesSeq) return;
+        dropFilesTable();
+        tbody.replaceChildren();
+        CSM.loadError(tbody, loadFiles, { title: 'Failed to load rule files', error: err });
+    });
 }
 
 document.getElementById('btn-reload').addEventListener('click', function() {
@@ -238,7 +254,7 @@ function loadCheckTypes() {
         var dl = document.getElementById('check-types');
         if (!dl) return;
         dl.innerHTML = '';
-        Object.keys(types).sort().forEach(function(t) {
+        Object.keys(types).sort(CSM.compareText).forEach(function(t) {
             var opt = document.createElement('option');
             opt.value = t;
             dl.appendChild(opt);

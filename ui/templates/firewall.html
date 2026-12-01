@@ -338,8 +338,27 @@
                 <p class="text-muted small">Read-only summary. Edits land through the firewall section of <a href="/settings?section=firewall">Settings</a>, which uses the tentative-apply flow with rollback timer for safety.</p>
                 <div class="d-flex flex-wrap gap-2 mb-3" id="fw-config-flags"></div>
                 <div class="row" id="fw-config">
-                    <div class="col-lg-6"><div class="table-responsive"><table class="table table-vcenter card-table table-sm" id="fw-config-table"></table></div></div>
-                    <div class="col-lg-6"><div class="table-responsive"><table class="table table-vcenter card-table table-sm" id="fw-config-table2"></table></div></div>
+                    <div class="col-lg-6"><div class="table-responsive"><table class="table table-vcenter card-table table-sm" id="fw-config-table">
+                        <tbody>
+                            <tr><th scope="row" class="text-muted fw-normal">TCP In</th><td data-fw-config="tcp_in"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">TCP Out</th><td data-fw-config="tcp_out"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">UDP In</th><td data-fw-config="udp_in"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">UDP Out</th><td data-fw-config="udp_out"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">Restricted TCP</th><td data-fw-config="restricted_tcp"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">Passive FTP</th><td data-fw-config="passive_ftp"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">Infra IPs</th><td data-fw-config="infra_ips"></td></tr>
+                        </tbody>
+                    </table></div></div>
+                    <div class="col-lg-6"><div class="table-responsive"><table class="table table-vcenter card-table table-sm" id="fw-config-table2">
+                        <tbody>
+                            <tr><th scope="row" class="text-muted fw-normal">Conn rate</th><td data-fw-config="conn_rate"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">Conn limit</th><td data-fw-config="conn_limit"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">Deny limit</th><td data-fw-config="deny_limit"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">Country block</th><td data-fw-config="country_block"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">DynDNS allow</th><td data-fw-config="dyndns_allow"></td></tr>
+                            <tr><th scope="row" class="text-muted fw-normal">Port flood rules</th><td data-fw-config="port_flood_rules"></td></tr>
+                        </tbody>
+                    </table></div></div>
                 </div>
             </div>
         </div>

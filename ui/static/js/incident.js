@@ -24,6 +24,7 @@
 
     var activeTab = 'incidents';
     var incidentsLoaded = false;
+    var incidentsTable = null;
     // Each load bumps its counter; a response for an older request is dropped.
     var incidentsSeq = 0;
     var groupsSeq = 0;
@@ -137,7 +138,7 @@
 
     function currentGroupedPageSize() {
         var sel = document.getElementById('grouped-page-size');
-        var n = parseInt(sel ? sel.value : '50', 10);
+        var n = Number.parseInt(sel ? sel.value : '50', 10);
         return n > 0 ? n : 50;
     }
 
@@ -282,7 +283,7 @@
 
     function currentPageSize() {
         var sel = document.getElementById('incident-page-size');
-        var n = parseInt(sel ? sel.value : '50', 10);
+        var n = Number.parseInt(sel ? sel.value : '50', 10);
         return n > 0 ? n : 50;
     }
 
@@ -306,16 +307,29 @@
         window.history.replaceState(null, '', window.location.pathname + window.location.search + '#' + encodeURIComponent(id));
     }
 
+    function highlightSelectedIncident() {
+        document.querySelectorAll('#incidents-content tr[data-incident-id]').forEach(function(row) {
+            row.classList.toggle('table-active', row.getAttribute('data-incident-id') === selectedID);
+        });
+    }
+
     function openIncident(id, updateHash) {
         if (!id) return;
         selectedID = id;
         if (updateHash !== false) setIncidentHash(id);
-        renderIncidentList();
+        highlightSelectedIncident();
         loadIncidentDetail(id);
+    }
+
+    // dropIncidentsTable retires the table over the previous list before the
+    // list markup is replaced.
+    function dropIncidentsTable() {
+        if (incidentsTable) { incidentsTable.destroy(); incidentsTable = null; }
     }
 
     function loadIncidents() {
         var container = document.getElementById('incidents-content');
+        dropIncidentsTable();
         CSM.loading(container);
         var limit = currentPageSize();
         var statusParam = currentStatusParam();
@@ -365,6 +379,7 @@
     function renderIncidentList() {
         var container = document.getElementById('incidents-content');
         var rows = incidents;
+        dropIncidentsTable();
         if (rows.length === 0) {
             container.innerHTML = CSM.emptyStateBlock({ icon: 'circle-check', title: 'No incidents', reason: 'No incidents match the current filter.' });
             incidentBulk().refresh();
@@ -389,7 +404,7 @@
         }
         html += '</tbody></table></div>';
         container.innerHTML = html;
-        new CSM.Table({
+        incidentsTable = new CSM.Table({
             tableId: 'incidents-correlated-table',
             perPage: 0,
             search: false,
@@ -852,7 +867,7 @@
         if (!id) {
             selectedID = '';
             CSM.detailPanel.close();
-            renderIncidentList();
+            highlightSelectedIncident();
             return;
         }
         switchTab('incidents');

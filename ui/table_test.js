@@ -1,7 +1,7 @@
 // Run with: node --test ui/table_test.js
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, RUNTIME } = require('./pagekit.js');
+const { loadPage, RUNTIME, byText } = require('./pagekit.js');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -35,8 +35,8 @@ test('re-creating a table on the same element retires the previous instance', as
     await wait(350);
 
     const all = page.document.querySelectorAll('#t tbody tr').map(r => r.textContent);
-    assert.deepEqual(all.sort(), ['delta', 'gamma'], 'stale rows came back');
-    assert.deepEqual(visibleRows(page).sort(), ['delta', 'gamma']);
+    assert.deepEqual(all.sort(byText), ['delta', 'gamma'], 'stale rows came back');
+    assert.deepEqual(visibleRows(page).sort(byText), ['delta', 'gamma']);
     assert.equal(page.run("CSM._tableInstances.filter(function (t) { return t.table && t.table.id === 't'; }).length"), 1);
 });
 

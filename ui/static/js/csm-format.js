@@ -24,7 +24,7 @@ CSM.attr = CSM.esc;
 // This is the single home for the normalisation regex that pages used to
 // copy inline before their own new Date() calls.
 CSM.parseTimestamp = function(raw) {
-    if (raw === null || raw === undefined || raw === '') return NaN;
+    if (raw === null || raw === undefined || raw === '') return Number.NaN;
     var iso = String(raw).replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/, '$1T$2');
     return new Date(iso).getTime();
 };
@@ -42,7 +42,7 @@ function csmRelativeSpan(sec) {
 CSM.timeAgo = function(dateStr) {
     if (!dateStr) return '';
     var ts = CSM.parseTimestamp(dateStr);
-    if (isNaN(ts)) return '';
+    if (Number.isNaN(ts)) return '';
     var diff = Math.floor((Date.now() - ts) / 1000);
     if (diff < 0) return -diff < 60 ? 'in under 1m' : 'in ' + csmRelativeSpan(-diff);
     if (diff < 60) return 'just now';
@@ -82,14 +82,34 @@ CSM.initTimeAgo = function() {
     _startTimeAgo();
 })();
 
+// Sort comparator for text in UTF-16 code-unit order, the order sort() uses
+// with no comparator. Unlike localeCompare it does not depend on the browser
+// locale, so lists of check names, accounts and country codes keep one order.
+CSM.compareText = function(a, b) {
+    a = String(a);
+    b = String(b);
+    if (a < b) return -1;
+    return a > b ? 1 : 0;
+};
+
 // Format file sizes: bytes -> "1.2 KB", "3.4 MB"
 CSM.formatSize = function(bytes) {
     if (bytes == null || (typeof bytes === 'string' && bytes.trim() === '')) return '';
     bytes = Number(bytes);
-    if (!isFinite(bytes)) return '';
+    if (!Number.isFinite(bytes)) return '';
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
     return (bytes / 1048576).toFixed(1) + ' MB';
+};
+
+// Group a run of decimal digits in threes from the right: "1234567" ->
+// "1,234,567". A loop rather than a lookahead regex, which backtracks
+// quadratically on long runs.
+CSM.groupDigits = function(digits) {
+    var head = digits.length % 3 || 3;
+    var out = digits.slice(0, head);
+    for (var i = head; i < digits.length; i += 3) out += ',' + digits.slice(i, i + 3);
+    return out;
 };
 
 // Format number with locale thousands separator. Missing values and values
@@ -97,12 +117,12 @@ CSM.formatSize = function(bytes) {
 CSM.formatNumber = function(n) {
     if (n == null || (typeof n === 'string' && n.trim() === '')) return '';
     var v = Number(n);
-    if (!isFinite(v)) return '';
+    if (!Number.isFinite(v)) return '';
     try {
         return v.toLocaleString();
     } catch (e) {
         var parts = String(v).split('.');
-        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        parts[0] = parts[0].replace(/^(-?)(\d+)/, function(m, sign, digits) { return sign + CSM.groupDigits(digits); });
         return parts.join('.');
     }
 };
@@ -113,7 +133,7 @@ CSM.formatNumber = function(n) {
 CSM.formatDuration = function(seconds) {
     if (seconds === null || seconds === undefined || seconds === '') return '';
     var total = Math.floor(Number(seconds));
-    if (!isFinite(total) || total < 0) return '';
+    if (!Number.isFinite(total) || total < 0) return '';
     if (total === 0) return '0s';
     var units = [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]];
     for (var i = 0; i < units.length; i++) {
@@ -134,7 +154,7 @@ CSM.formatDuration = function(seconds) {
 CSM.fmtDate = function(ts, opts) {
     if (!ts) return '\u2014';
     var d = new Date(ts);
-    if (isNaN(d.getTime())) return '\u2014';
+    if (Number.isNaN(d.getTime())) return '\u2014';
     var result = '';
     if (CSM.prefs && typeof CSM.prefs.formatDateTime === 'function') {
         result = CSM.prefs.formatDateTime(d).replace(/:\d{2}$/, '');
@@ -184,8 +204,8 @@ function isValidIPv4(s) {
     var parts = s.split('.');
     if (parts.length !== 4) return false;
     for (var i = 0; i < 4; i++) {
-        var n = parseInt(parts[i], 10);
-        if (isNaN(n) || n < 0 || n > 255 || parts[i] !== String(n)) return false;
+        var n = Number.parseInt(parts[i], 10);
+        if (Number.isNaN(n) || n < 0 || n > 255 || parts[i] !== String(n)) return false;
     }
     return true;
 }
@@ -235,7 +255,7 @@ CSM.validateCIDR = function(s) {
     var prefix = s.slice(slash + 1);
     if (!/^\d{1,3}$/.test(prefix) || !CSM.validateIP(addr)) return false;
     var max = addr.indexOf(':') >= 0 ? 128 : 32;
-    var n = parseInt(prefix, 10);
+    var n = Number.parseInt(prefix, 10);
     return n >= 0 && n <= max;
 };
 
