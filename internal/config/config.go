@@ -897,8 +897,9 @@ type Config struct {
 	// off. An entry governed by another key is ignored here with a warning.
 	// The mode is fixed when a program loads, so changes need a restart.
 	KernelMitigations struct {
-		Enabled *bool             `yaml:"enabled,omitempty"`
-		Entries map[string]string `yaml:"entries,omitempty"`
+		Enabled *bool `yaml:"enabled,omitempty"`
+		// Keep unknown YAML values so validation can warn without aborting startup.
+		Entries map[string]any `yaml:"entries,omitempty"`
 	} `yaml:"kernel_mitigations" hotreload:"restart"`
 
 	Challenge struct {

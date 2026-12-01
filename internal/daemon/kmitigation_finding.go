@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,16 +19,22 @@ func kernelMitigationFinding(e kmitigation.Entry, ev kmitigation.Event) alert.Fi
 	if ev.Verdict.Refused() {
 		verdict, outcome = "refused", "The kernel refused this call (block mode)."
 	}
-	who := "exe=" + ev.Exe
+	field, identity := "exe", ev.Exe
 	if ev.Exe == "" {
-		who = "comm=" + ev.Comm
+		field, identity = "comm", ev.Comm
+	}
+	quoted := strconv.Quote(identity)
+	who := field + "=" + quoted[1:len(quoted)-1]
+	seen := ev.SeenAt
+	if seen.IsZero() {
+		seen = time.Now()
 	}
 	return alert.Finding{
 		Severity:  alert.Critical,
 		Check:     "kernel_mitigation",
 		Message:   fmt.Sprintf("%s exploit precondition %s: uid=%d %s", strings.Join(e.CVEs, ", "), verdict, ev.UID, who),
 		TenantID:  checks.HostingAccountForUser(checks.LookupUser(ev.UID)),
-		Timestamp: time.Now(),
+		Timestamp: seen,
 		Details: fmt.Sprintf("Kernel mitigation %s: %s.\nuid=%d pid=%d ppid=%d comm=%q parent=%q exe=%q\n%s",
 			e.ID, e.Summary, ev.UID, ev.PID, ev.PPID, ev.Comm, ev.ParentComm, ev.Exe, outcome),
 	}

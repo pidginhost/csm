@@ -2271,6 +2271,11 @@
       "publication": [
         {
           "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestKernelMitigationPublishesQueueHealth",
+          "mode": "kernel"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
           "name": "TestQueueSourcesBackendRegistration",
           "mode": "portable"
         },
@@ -2359,6 +2364,11 @@
       ],
       "bounds": "Each active ring reports its loaded map capacity and occupancy in bytes, separately from decoded output. Reservation losses and unconsumed shutdown submissions are retained; final loss can be a lower bound.",
       "publication": [
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestKernelMitigationPublishesQueueHealth",
+          "mode": "kernel"
+        },
         {
           "package": "github.com/pidginhost/csm/internal/daemon",
           "name": "TestBPFProgramsCarryKernelLossCounters",

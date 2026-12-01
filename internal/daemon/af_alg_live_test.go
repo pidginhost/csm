@@ -333,6 +333,11 @@ func TestAFAlgHonorsKernelMitigationsKillSwitch(t *testing.T) {
 			cfg.KernelMitigations.Enabled = &off
 			ch := make(chan alert.Finding, 2)
 			got := StartAFAlgLiveMonitor(ch, cfg, kmitigation.Applicability{Applicable: true})
+			if got != nil {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				t.Cleanup(func() { got.Run(ctx) })
+			}
 			switch {
 			case tc.mode == "" && got != nil:
 				t.Fatalf("monitor %s started under bpf with mitigations disabled", got.Mode())
@@ -346,5 +351,22 @@ func TestAFAlgHonorsKernelMitigationsKillSwitch(t *testing.T) {
 				t.Fatalf("status = %+v", st)
 			}
 		})
+	}
+}
+
+func TestAFAlgDisabledCatalogReportsFailedAutoFallback(t *testing.T) {
+	original := auditLogPath
+	t.Cleanup(func() { auditLogPath = original })
+	auditLogPath = t.TempDir() + "/missing"
+	cfg := &config.Config{}
+	off := false
+	cfg.KernelMitigations.Enabled = &off
+	ch := make(chan alert.Finding, 1)
+	if got := StartAFAlgLiveMonitor(ch, cfg, kmitigation.Applicability{Applicable: true}); got != nil {
+		t.Fatalf("unexpected backend %s", got.Mode())
+	}
+	f := receiveBPFUnavailableFinding(t, ch)
+	if f.Severity != alert.High || !strings.Contains(f.Message, `choice="auto"`) || !strings.Contains(f.Details, "audit") {
+		t.Fatalf("missing fallback failure: %+v", f)
 	}
 }

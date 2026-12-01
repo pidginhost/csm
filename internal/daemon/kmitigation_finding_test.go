@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
@@ -69,4 +70,20 @@ func TestKernelMitigationFindingStampsOwner(t *testing.T) {
 	}
 	requireOwner(t, got[:1], "kernel_mitigation", "alice")
 	requireOwner(t, got[1:], "kernel_mitigation", "")
+}
+
+func TestKernelMitigationFindingKeepsEventTimeAndEscapesIdentity(t *testing.T) {
+	seen := time.Unix(100, 0)
+	for _, ev := range []kmitigation.Event{
+		{Comm: "task\nname", SeenAt: seen},
+		{Exe: "/bin/file\nname", SeenAt: seen},
+	} {
+		f := kernelMitigationFinding(testZerocopyEntry, ev)
+		if strings.Contains(f.Message, "\n") || !strings.Contains(f.Message, `\nname`) {
+			t.Errorf("unsafe finding summary: %q", f.Message)
+		}
+		if !f.Timestamp.Equal(seen) {
+			t.Errorf("timestamp = %v, want event time %v", f.Timestamp, seen)
+		}
+	}
 }

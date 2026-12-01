@@ -867,7 +867,7 @@ The required kernel suite verifies pending records, stalls, drain recovery and u
 
 ##### `bpf.af_alg.output`, `bpf.connection.output`, `bpf.execution.output` and `bpf.sensitive_files.output`
 
-When their BPF backends are active, these rows report the 256-slot userspace delivery queues.
+When their BPF backends are active, these rows report the 256-slot userspace delivery queues. Each active generic kernel mitigation publishes the same two rows as `bpf.kmitigation.<entry-id>.output` and `bpf.kmitigation.<entry-id>.kernel`.
 
 - Losses include decoding failures, admission refusals, consumer panics and buffered output left after the reader stops.
 - A received event stays running until evaluation and delivery to the finding queue finish. That includes events filtered on purpose during evaluation.

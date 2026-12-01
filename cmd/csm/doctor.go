@@ -797,7 +797,8 @@ func backendDoctorChecks(cfg *config.Config, backends map[string]string) []Docto
 		check := DoctorCheck{Name: "backend: " + feature, Status: "ok", Message: backends[feature]}
 		switch {
 		case backends[feature] != bpf.BackendNone:
-		case strings.EqualFold(strings.TrimSpace(configured[feature]), bpf.BackendNone):
+		case strings.EqualFold(strings.TrimSpace(configured[feature]), bpf.BackendNone),
+			feature == "af_alg" && cfg.AFAlgLiveMonitorDisabled():
 			check.Message = "disabled by config"
 		default:
 			check.Status = "warn"

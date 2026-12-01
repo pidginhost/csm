@@ -92,6 +92,7 @@ func TestInventoryMatchesRuntimeContracts(t *testing.T) {
 		{"detect.file_placement_bpf", "daemon/placement_bpf.go: LSM inode_rename and inode_link load", "detection.placement_backend", "none", []Privilege{"CAP_BPF", "CAP_PERFMON", Root}, []string{"kernel:BPF programs and maps"}},
 		{"detect.file_placement_fanotify", "daemon/placement_fid_linux.go: filesystem marks and open_by_handle_at", "detection.placement_backend", "none", []Privilege{CapSysAdmin, CapDACReadSearch, Root}, nil},
 		{"detect.af_alg_sockets", "daemon/af_alg_bpf.go: LSM program denies sockets", "detection.af_alg_backend", "none", []Privilege{"CAP_BPF", "CAP_PERFMON"}, []string{"kernel:AF_ALG socket denial"}},
+		{"detect.af_alg_writes", "kmitigation/catalog/afalgzerocopy: LSM file permission", "kernel_mitigations.enabled", "false", []Privilege{CapBPF, CapPerfmon}, []string{"kernel:AF_ALG write denial"}},
 		{"detect.kernel_oom", "checks/performance.go: CheckSwapAndOOM reads dmesg", "", "", []Privilege{"CAP_SYSLOG"}, nil},
 		{"detect.bpf_probe", "health/capabilities.go: probe loads and attaches even when monitors are disabled", "", "", []Privilege{"CAP_BPF", "CAP_PERFMON", "CAP_NET_ADMIN"}, nil},
 		{"detect.kernel_livepatch_probe", "daemon/daemon.go: startup kernel probe is unconditional", "", "", []Privilege{Root}, []string{"/var/cache/kcare"}},
@@ -576,6 +577,7 @@ func TestRiskTierNumbers(t *testing.T) {
 var reviewedRiskTiers = map[string]RiskTier{
 	"detect.account_databases":      RiskObserve,
 	"detect.af_alg_sockets":         RiskContain,
+	"detect.af_alg_writes":          RiskContain,
 	"detect.audit_rules":            RiskObserve,
 	"detect.bpf_probe":              RiskReversible,
 	"detect.filesystem_events":      RiskObserve,
@@ -689,6 +691,7 @@ func TestRiskTiersMatchReviewedInventory(t *testing.T) {
 // inventory does not yet cover, with the exact gap each one states.
 var reviewedRecoveryGaps = map[string]string{
 	"detect.af_alg_sockets":         "This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks.",
+	"detect.af_alg_writes":          "This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks.",
 	"detect.bpf_probe":              "This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks.",
 	"detect.file_placement_bpf":     "This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks.",
 	"detect.kernel_livepatch_probe": "This inventory does not specify recovery of incidental external cache or log writes by probe commands.",
