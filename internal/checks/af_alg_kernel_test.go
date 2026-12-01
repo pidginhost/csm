@@ -148,7 +148,7 @@ func TestKernelHasBuiltInAFAlgAEAD_NoConfigAvailableIsFalseNotError(t *testing.T
 	}
 }
 
-func TestKcareHasCopyFailPatch_True(t *testing.T) {
+func TestObserveAFAlgKernelStateLivepatch_True(t *testing.T) {
 	withMockCmd(t, &mockCmd{
 		run: func(name string, args ...string) ([]byte, error) {
 			if name == "kcarectl" {
@@ -157,18 +157,18 @@ func TestKcareHasCopyFailPatch_True(t *testing.T) {
 			return nil, nil
 		},
 	})
-	if !kcareHasCopyFailPatch() {
+	if !observeAFAlgKernelState().LivepatchActive {
 		t.Error("expected true when kcarectl reports the CVE")
 	}
 }
 
-func TestKcareHasCopyFailPatch_FalseWhenKcarectlAbsent(t *testing.T) {
+func TestObserveAFAlgKernelStateLivepatch_FalseWhenKcarectlAbsent(t *testing.T) {
 	withMockCmd(t, &mockCmd{
 		run: func(name string, args ...string) ([]byte, error) {
 			return nil, os.ErrNotExist
 		},
 	})
-	if kcareHasCopyFailPatch() {
+	if observeAFAlgKernelState().LivepatchActive {
 		t.Error("kcarectl absent must mean NOT patched")
 	}
 }
@@ -327,5 +327,29 @@ func TestKernelCarePatchInfoDiscardsFailedCommandOutput(t *testing.T) {
 	t.Setenv("PATH", dir)
 	if got := KernelCarePatchInfo(); got != "" {
 		t.Fatalf("accepted partial patch info %q", got)
+	}
+}
+
+func TestAFAlgKernelStateFrom(t *testing.T) {
+	cases := []struct {
+		name      string
+		config    string
+		readable  bool
+		patchInfo string
+		want      AFAlgKernelState
+	}{
+		{"built in", "CONFIG_CRYPTO_USER_API_AEAD=y\n", true, "", AFAlgKernelState{BuiltIn: true, ConfigReadable: true}},
+		{"module", "  CONFIG_CRYPTO_USER_API_AEAD=m\n", true, "", AFAlgKernelState{Modular: true, ConfigReadable: true}},
+		{"not set", "# CONFIG_CRYPTO_USER_API_AEAD is not set\n", true, "", AFAlgKernelState{ConfigReadable: true}},
+		{"unreadable", "", false, "", AFAlgKernelState{}},
+		{"livepatched", "CONFIG_CRYPTO_USER_API_AEAD=y\n", true, "kpatch-cve: CVE-2026-31431\n", AFAlgKernelState{BuiltIn: true, ConfigReadable: true, LivepatchActive: true}},
+		{"other cve", "CONFIG_CRYPTO_USER_API_AEAD=y\n", true, "kpatch-cve: CVE-2026-314310\n", AFAlgKernelState{BuiltIn: true, ConfigReadable: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AFAlgKernelStateFrom(tc.config, tc.readable, tc.patchInfo); got != tc.want {
+				t.Fatalf("AFAlgKernelStateFrom = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

@@ -24,18 +24,15 @@ func TestAFAlgEntryApplicabilityMatchesCheckState(t *testing.T) {
 		{"module", "CONFIG_CRYPTO_USER_API_AEAD=m\n", true},
 		{"not set", "# CONFIG_CRYPTO_USER_API_AEAD is not set\n", true},
 		{"unreadable", "", false},
+		{"padded module", "  CONFIG_CRYPTO_USER_API_AEAD=m  \n", true},
+		{"other value", "CONFIG_CRYPTO_USER_API_AEAD=n\n", true},
 	}
-	kcare := []string{"kpatch-cve: CVE-2026-31431\n", "kpatch-cve: CVE-2026-0001\n", ""}
+	kcare := []string{"kpatch-cve: CVE-2026-31431\n", "kpatch-cve: CVE-2026-0001\n", "kpatch-cve: CVE-2026-314310\n", ""}
 	for _, c := range configs {
 		for _, info := range kcare {
 			t.Run(fmt.Sprintf("%s/%q", c.name, info), func(t *testing.T) {
 				facts := kmitigation.HostFacts{KernelConfig: c.text, KernelConfigReadable: c.readable, KernelCarePatchInfo: info}
-				state := checks.AFAlgKernelState{
-					BuiltIn:         c.readable && c.text == "CONFIG_CRYPTO_USER_API_AEAD=y\n",
-					Modular:         c.readable && c.text == "CONFIG_CRYPTO_USER_API_AEAD=m\n",
-					ConfigReadable:  c.readable,
-					LivepatchActive: info == "kpatch-cve: CVE-2026-31431\n",
-				}
+				state := checks.AFAlgKernelStateFrom(c.text, c.readable, info)
 				got := kmitigation.Applicable(afalgblock.Entry, facts).Applicable
 				if want := state.IsCopyFailExploitable(); got != want {
 					t.Fatalf("entry applicable = %v, check state exploitable = %v", got, want)
