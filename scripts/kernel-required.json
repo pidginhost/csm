@@ -94,5 +94,9 @@
   {
     "Package": "github.com/pidginhost/csm/internal/kmitigation",
     "Name": "TestKernelAFAlgBlockAllowsRoot"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgUnsetModeNeverRefuses"
   }
 ]
