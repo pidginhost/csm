@@ -58,13 +58,7 @@ missing_signature_allowed() {
     fi
     major="${BASH_REMATCH[1]}"
     minor="${BASH_REMATCH[2]}"
-    if [[ "$major" -lt 2 ]]; then
-        return 0
-    fi
-    if [[ "$major" -eq 2 ]] && [[ "$minor" -lt 2 ]]; then
-        return 0
-    fi
-    return 1
+    [[ "$major" == [01] || ( "$major" == 2 && "$minor" == [01] ) ]]
 }
 
 # OpenSSL can verify Ed25519 from the command line only through
@@ -229,16 +223,12 @@ missing_assets_checksum_allowed() {
     patch="${BASH_REMATCH[3]}"
 
     # v3.23.1 was the last release published without an assets checksum.
-    if [[ "$major" -lt 3 ]]; then
+    if [[ "$major" == [012] ]]; then
         return 0
     fi
-    if [[ "$major" -gt 3 ]] || [[ "$minor" -gt 23 ]]; then
-        return 1
-    fi
-    if [[ "$minor" -lt 23 ]]; then
-        return 0
-    fi
-    [[ "$patch" -le 1 ]]
+    # Version components have no size limit. Bound the minor before arithmetic.
+    [[ "$major" == 3 && ${#minor} -le 2 ]] || return 1
+    [[ "$minor" -lt 23 || ( "$minor" == 23 && "$patch" == [01] ) ]]
 }
 
 validate_assets_archive() {
@@ -339,7 +329,7 @@ echo "   CSM - Continuous Security Monitor"
 echo "  ====================================="
 echo ""
 
-[[ "$(id -u)" -ne 0 ]] && die "Must be run as root"
+[[ "$(id -u)" != 0 ]] && die "Must be run as root"
 
 parse_args "$@"
 

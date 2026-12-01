@@ -112,8 +112,12 @@ pkg_download() { /bin/cp "$SOURCE_SIGNATURE" "$2"; printf 200; }`
 }
 
 func TestLegacySignatureExceptionRequiresCompletePreSigningVersion(t *testing.T) {
+	versions := []string{
+		"v1.0.0", "v2.1.9", "v2.2.0", "v2.1.9-suffix", "v1.0.0/current", "v01.0.0",
+		"v18446744073709551616.0.0", "v2.18446744073709551616.0", "latest", "",
+	}
 	for _, script := range deploySignatureScripts() {
-		for _, version := range []string{"v1.0.0", "v2.1.9", "v2.2.0", "v2.1.9-suffix", "v1.0.0/current", "v01.0.0", "latest", ""} {
+		for _, version := range versions {
 			t.Run(script.name+"/"+version, func(t *testing.T) {
 				stubs := rawinCapableOpenSSL("404") + oldOpenSSL() + "\nCSM_SIGNING_KEY_PEM=''\n"
 				output, code := runVerifySignatureWithVersion(t, script, stubs, nil, version)

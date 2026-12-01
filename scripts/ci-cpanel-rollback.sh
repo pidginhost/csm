@@ -13,6 +13,13 @@ timeout=${CPANEL_ROLLBACK_TIMEOUT:-600}
 interval=${CPANEL_ROLLBACK_INTERVAL:-5}
 ssh_opts=(-o ConnectTimeout=5 -o BatchMode=yes)
 
+# Bash's test builtin rejects out-of-range integers before arithmetic can wrap.
+if [[ ! "$timeout" =~ ^[0-9]+$ ]] || ! test "$timeout" -gt 0 2>/dev/null; then
+    echo "ERROR: CPANEL_ROLLBACK_TIMEOUT must be a positive integer in seconds" >&2
+    exit 2
+fi
+timeout=$((10#$timeout))
+
 # Use the runner's monotonic clock. Wall-clock adjustments during a poll
 # must never make the pre-rollback system look young enough.
 uptime_ticks() {
