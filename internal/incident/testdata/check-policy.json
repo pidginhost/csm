@@ -166,6 +166,7 @@
       "joomla_extensions_injection",
       "js_keylogger_dataflow",
       "js_taint_scan_incomplete",
+      "kernel_mitigation",
       "local_threat_score",
       "magento_admin_injection",
       "magento_content_injection",
