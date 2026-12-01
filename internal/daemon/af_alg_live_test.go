@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
@@ -292,5 +293,19 @@ func TestAFAlgSkipsInapplicableHost(t *testing.T) {
 				t.Fatalf("status = %+v, want off with reason %q", st, tc.reason)
 			}
 		})
+	}
+}
+
+// A host where the AF_ALG entry does not apply (livepatched, or a kernel
+// without the aead interface) has no AF_ALG monitor to report, so doctor
+// must not warn that it lacks a live backend.
+func TestAFAlgInapplicableHostLeavesBackendUnset(t *testing.T) {
+	prev := bpf.ActiveKind("af_alg")
+	bpf.SetActive("af_alg", "")
+	t.Cleanup(func() { bpf.SetActive("af_alg", prev) })
+
+	StartAFAlgLiveMonitor(make(chan alert.Finding, 1), &config.Config{}, kmitigation.Applicability{Reason: "livepatched by KernelCare"})
+	if got := bpf.ActiveKind("af_alg"); got != "" {
+		t.Fatalf("af_alg backend = %q on an inapplicable host, want unset", got)
 	}
 }
