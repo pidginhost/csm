@@ -141,6 +141,7 @@ var attributionEvidence = map[string]string{
 	"detached_web_process":         "TestDetachedWebProcessFindingStampsOwner",
 	"detached_web_process_respawn": "TestDetachedShellRespawnStampsOwner",
 	"af_alg_socket_use":            "TestAFALGFindingStampsOwner",
+	"kernel_mitigation":            "TestKernelMitigationFindingStampsOwner",
 	"cpanel_file_upload":           "TestCPanelLoginFindingsStampOwner",
 	"cpanel_multi_ip_login":        "TestCPanelLoginFindingsStampOwner",
 	"ftp_login_after_bruteforce":   "TestFTPLoginAfterBruteforceStampsOwner",

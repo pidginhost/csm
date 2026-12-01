@@ -830,6 +830,7 @@ Attribution gaps:
 | `joomla_extensions_injection` | security event |  |  |
 | `js_keylogger_dataflow` | security event |  |  |
 | `js_taint_scan_incomplete` | ignored | self-health |  |
+| `kernel_mitigation` | security event |  |  |
 | `kernel_module` | ignored | host-scope |  |
 | `local_threat_score` | ignored | attacker-side |  |
 | `magento_admin_injection` | security event |  |  |
