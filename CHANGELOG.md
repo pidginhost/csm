@@ -11,7 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- Email alerts through a relay other than localhost now need a verified TLS connection and are never resent in plaintext. Remote relays without STARTTLS or a trusted certificate stop getting alerts until fixed.
+- Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 
 ### Fixed
 
