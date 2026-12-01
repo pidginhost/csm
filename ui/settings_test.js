@@ -211,6 +211,20 @@ test('tentative apply warnings survive the sign-in the restart forces', async ()
     assert.doesNotMatch(later.document.getElementById('settings-banner').textContent, /9443/);
 });
 
+test('cancelling a section change keeps the edits and stays silent', async () => {
+    const page = await settingsPage('alerts');
+    toggle(page, 'f_alerts_enabled');
+    let asked = 0;
+    page.window.CSM.confirm = () => { asked++; return Promise.reject(page.window.CSM.cancelError()); };
+    const before = page.requests.length;
+    page.document.querySelector('[data-section="firewall"]').click();
+    await settle();
+    assert.equal(asked, 1);
+    assert.equal(page.requests.length, before);
+    assert.equal(page.document.getElementById('f_alerts_enabled').checked, true);
+    assert.deepEqual(page.toasts, []);
+});
+
 test('the tentative apply question says the restart signs everyone out', async () => {
     const page = await settingsPage('firewall');
     let asked = '';

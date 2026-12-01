@@ -18,16 +18,12 @@ function attacker(ip, country) {
 // threatPage loads Threat Intel with the given Top Attackers rows, all on one
 // page of the table, and records confirms, toasts and undo offers.
 async function threatPage(rows, opts = {}) {
+    const log = { confirms: [], toasts: [], undo: [] };
     const page = loadPage(templateBody('threat'), SHARED.concat(['threat.js']), {
         url: opts.url || 'https://csm.example.test/threat',
         storage: { 'csm-threat-attackers': JSON.stringify({ perPage: 0 }) },
-        globals: { Chart: chart }
+        globals: { Chart: chart, confirm(message) { log.confirms.push(message); return !opts.cancel; } }
     });
-    const log = { confirms: [], toasts: [], undo: [] };
-    page.window.CSM.confirm = (message) => {
-        log.confirms.push(message);
-        return opts.cancel ? Promise.reject(new Error('cancelled')) : Promise.resolve();
-    };
     page.window.CSM.toast = (message, kind) => { log.toasts.push({ message, kind }); };
     page.window.CSM.undo = { offer(entry) { log.undo.push(entry); } };
     page.respond('/api/v1/threat/stats', 200, {});
@@ -109,11 +105,16 @@ test('24h block still calls the 24h endpoint', async () => {
     assert.equal(posts(page, '/api/v1/threat/block-ip-permanent').length, 0);
 });
 
-test('cancelled permanent block sends nothing', async () => {
-    const { page } = await threatPage([attacker('192.0.2.12')], { cancel: true });
+test('cancelling single and bulk blocks sends nothing and stays silent', async () => {
+    const { page, log } = await threatPage([attacker('192.0.2.12')], { cancel: true });
     page.document.querySelector('.quick-block-perm-btn[data-ip="192.0.2.12"]').click();
     await settle();
+    selectAll(page);
+    page.document.getElementById('bulk-block-perm-btn').click();
+    await settle();
+    assert.equal(log.confirms.length, 2);
     assert.equal(page.requests.filter(r => r.method === 'POST').length, 0);
+    assert.deepEqual(log.toasts, []);
 });
 
 test('bulk permanent block posts the permanent action', async () => {

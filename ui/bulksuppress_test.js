@@ -132,11 +132,12 @@ test('bulk suppression opens one confirmation and unlocks after cancellation', a
     clickSuppress(page);
     clickSuppress(page);
     assert.equal(asks, 1);
-    reject(null);
+    reject(page.window.CSM.cancelError());
     await settle();
     clickSuppress(page);
     assert.equal(asks, 2);
     assert.equal(page.pending('/api/v1/suppressions').length, 0);
-    reject(null);
+    reject(page.window.CSM.cancelError());
     await settle();
+    assert.deepEqual(page.toasts, []);
 });

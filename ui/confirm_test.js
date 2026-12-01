@@ -97,27 +97,27 @@ test('a danger prompt names the action on a red button, then the next prompt is 
 test('a cancelled confirm or prompt rejects with a cancel error', async () => {
     const p = page();
     const CSM = p.window.CSM;
-    const reasons = [];
+    function checkCancel(reason) {
+        assert.equal(Object.prototype.toString.call(reason), '[object Error]');
+        assert.equal(CSM.isCancel(reason), true, String(reason));
+        return true;
+    }
     const byButton = CSM.confirm('Delete?');
     p.document.getElementById('csm-confirm-cancel').click();
-    reasons.push(await byButton.catch(e => e));
+    await assert.rejects(byButton, checkCancel);
     const byEscape = CSM.prompt('Reason?', '');
     const esc = new p.window.Event('keydown', { bubbles: true, cancelable: true });
     esc.key = 'Escape';
     p.document.activeElement.dispatchEvent(esc);
-    reasons.push(await byEscape.catch(e => e));
+    await assert.rejects(byEscape, checkCancel);
     const superseded = CSM.confirm('First?');
     const second = CSM.confirm('Second?');
-    reasons.push(await superseded.catch(e => e));
+    await assert.rejects(superseded, checkCancel);
     p.document.getElementById('csm-confirm-ok').click();
     await second;
     const native = loadPage('', SHARED, { globals: { confirm: () => false, prompt: () => null } }).window.CSM;
-    reasons.push(await native.confirm('Delete?').catch(e => e));
-    reasons.push(await native.prompt('Reason?').catch(e => e));
-    for (const reason of reasons) {
-        assert.equal(Object.prototype.toString.call(reason), '[object Error]', String(reason));
-        assert.equal(CSM.isCancel(reason), true, String(reason));
-    }
+    await assert.rejects(native.confirm('Delete?'), checkCancel);
+    await assert.rejects(native.prompt('Reason?'), checkCancel);
     assert.equal(CSM.isCancel(new Error('request failed')), false);
     assert.equal(CSM.isCancel(undefined), false);
 });
