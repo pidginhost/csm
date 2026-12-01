@@ -206,7 +206,7 @@ func TestSummaryHookSeesEligibleObservations(t *testing.T) {
 	cfg.Alerts.Email.Enabled = true
 	cfg.Alerts.Email.To = []string{"ops@example.com"}
 	cfg.Alerts.Email.From = "csm@example.com"
-	cfg.Alerts.Email.SMTP = "192.0.2.25:25"
+	cfg.Alerts.Email.SMTP = "localhost:25"
 	cfg.Alerts.Email.DisabledChecks = []string{"challenge_route"}
 	installFakeMailer(t)
 	route := Finding{Check: "challenge_route", Severity: Warning, Message: "CHALLENGE: 203.0.113.41 sent to PoW challenge (expires in 30m0s)"}
@@ -431,7 +431,7 @@ func TestEveryDispatchEntryAppliesClassSplit(t *testing.T) {
 			cfg.Alerts.Email.Enabled = true
 			cfg.Alerts.Email.To = []string{"ops@example.com"}
 			cfg.Alerts.Email.From = "csm@example.com"
-			cfg.Alerts.Email.SMTP = "192.0.2.25:25"
+			cfg.Alerts.Email.SMTP = "localhost:25"
 			cfg.Alerts.Webhook.Enabled = true
 			cfg.Alerts.Webhook.URL = hooks.server(t).URL
 			gate := newMapGate()
@@ -486,7 +486,7 @@ func TestDisabledChecksStayEmailOnly(t *testing.T) {
 	cfg.Alerts.Email.Enabled = true
 	cfg.Alerts.Email.To = []string{"ops@example.com"}
 	cfg.Alerts.Email.From = "csm@example.com"
-	cfg.Alerts.Email.SMTP = "192.0.2.25:25"
+	cfg.Alerts.Email.SMTP = "localhost:25"
 	cfg.Alerts.Email.DisabledChecks = []string{"test_alert", "challenge_route"}
 	mailer := installFakeMailer(t)
 	var hooks webhookBodies

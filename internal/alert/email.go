@@ -2,8 +2,10 @@ package alert
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/smtp"
 	"strings"
 	"time"
@@ -32,39 +34,72 @@ func SendEmail(cfg *config.Config, subject, body string) error {
 		body,
 	)
 
-	host := smtpHost(smtpAddr)
+	host, _, err := net.SplitHostPort(smtpAddr)
+	if err != nil {
+		return fmt.Errorf("smtp relay %s: %w", smtpAddr, err)
+	}
 	deadline := time.Now().Add(emailSendTimeout)
-
-	if err := sendSMTPWithDeadline(smtpAddr, host, from, to, []byte(msg), deadline, true); err != nil {
-		if fallbackErr := sendSMTPWithDeadline(smtpAddr, host, from, to, []byte(msg), deadline, false); fallbackErr != nil {
-			return fmt.Errorf("%w (original: %v)", fallbackErr, err)
+	message := []byte(msg)
+	canRetry, err := sendSMTPWithDeadline(smtpAddr, host, from, to, message, deadline, false)
+	if err != nil && canRetry {
+		if _, retryErr := sendSMTPWithDeadline(smtpAddr, host, from, to, message, deadline, true); retryErr != nil {
+			return fmt.Errorf("%w (original: %v)", retryErr, err)
 		}
+		return nil
 	}
-
-	return nil
+	return err
 }
 
-func smtpHost(addr string) string {
-	host, _, err := net.SplitHostPort(addr)
-	if err == nil {
-		return strings.Trim(host, "[]")
+type smtpTLSMode int
+
+const (
+	smtpTLSOff smtpTLSMode = iota
+	smtpTLSOpportunistic
+	smtpTLSRequired
+)
+
+// smtpRootCAs is the trust store for relay certificates; nil means the
+// system roots.
+var smtpRootCAs *x509.CertPool
+
+// isLoopbackRelay checks the configured host. The TCP peer is checked after dialing.
+func isLoopbackRelay(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsLoopback()
 	}
-	return strings.Split(addr, ":")[0]
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	return lower == "localhost" || strings.HasSuffix(lower, ".localhost")
 }
 
-func sendSMTPWithDeadline(addr, host, from string, to []string, msg []byte, deadline time.Time, tryStartTLS bool) error {
+func sendSMTPWithDeadline(addr, host, from string, to []string, msg []byte, deadline time.Time, plaintextRetry bool) (canRetry bool, err error) {
 	timeout := time.Until(deadline)
 	if timeout <= 0 {
-		return fmt.Errorf("smtp send timed out after %s", emailSendTimeout)
+		return false, fmt.Errorf("smtp send timed out after %s", emailSendTimeout)
 	}
-	conn, dialErr := smtpDial(timeout, addr)
-	if dialErr != nil {
-		return fmt.Errorf("smtp dial %s: %w", addr, dialErr)
+	localHost := isLoopbackRelay(host)
+	conn, err := smtpDial(timeout, addr)
+	if err != nil {
+		return localHost, fmt.Errorf("smtp dial %s: %w", addr, err)
 	}
+	// Name resolution can return a different peer on the retry.
+	peer, ok := conn.RemoteAddr().(*net.TCPAddr)
+	loopback := localHost && ok && peer.IP.IsLoopback()
 	if err := conn.SetDeadline(deadline); err != nil {
 		_ = conn.Close()
-		return fmt.Errorf("smtp deadline: %w", err)
+		return loopback, fmt.Errorf("smtp deadline: %w", err)
 	}
+
+	mode := smtpTLSRequired
+	if loopback {
+		mode = smtpTLSOpportunistic
+		if plaintextRetry {
+			mode = smtpTLSOff
+		}
+	}
+	return loopback, sendSMTPMessage(conn, addr, host, from, to, msg, mode)
+}
+
+func sendSMTPMessage(conn net.Conn, addr, host, from string, to []string, msg []byte, mode smtpTLSMode) error {
 	c, clientErr := smtp.NewClient(conn, host)
 	if clientErr != nil {
 		_ = conn.Close()
@@ -75,9 +110,13 @@ func sendSMTPWithDeadline(addr, host, from string, to []string, msg []byte, dead
 	if err := c.Hello(host); err != nil {
 		return fmt.Errorf("smtp hello: %w", err)
 	}
-	if tryStartTLS {
-		if ok, _ := c.Extension("STARTTLS"); ok {
-			if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+	if mode != smtpTLSOff {
+		ok, _ := c.Extension("STARTTLS")
+		if !ok && mode == smtpTLSRequired {
+			return fmt.Errorf("smtp relay %s does not offer STARTTLS, which a non-loopback relay must", addr)
+		}
+		if ok {
+			if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: smtpRootCAs}); err != nil {
 				return fmt.Errorf("smtp starttls: %w", err)
 			}
 		}

@@ -1,0 +1,370 @@
+package alert
+
+import (
+	"bufio"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"io"
+	"math/big"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/config"
+)
+
+type smtpPeerConn struct {
+	net.Conn
+	peer *net.TCPAddr
+}
+
+func (c smtpPeerConn) RemoteAddr() net.Addr { return c.peer }
+
+// tlsRelay is an SMTP relay on a local socket that records whether the
+// message body arrived and whether it arrived inside TLS.
+type tlsRelay struct {
+	offerStartTLS bool
+	cert          *tls.Certificate // nil: the TLS handshake fails
+
+	mu          sync.Mutex
+	connections int
+	gotData     bool
+	dataOverTLS bool
+}
+
+func (r *tlsRelay) install(t *testing.T, peers ...net.IP) {
+	t.Helper()
+	// A real socket, not net.Pipe: a client that rejects the certificate
+	// stops reading mid-handshake, and an unbuffered pipe would deadlock.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			r.mu.Lock()
+			r.connections++
+			r.mu.Unlock()
+			go r.serve(conn)
+		}
+	}()
+	previous := smtpDial
+	smtpDial = func(timeout time.Duration, _ string) (net.Conn, error) {
+		conn, err := net.DialTimeout("tcp", ln.Addr().String(), timeout)
+		if err != nil || len(peers) == 0 {
+			return conn, err
+		}
+		ip := peers[0]
+		peers = peers[1:]
+		return smtpPeerConn{conn, &net.TCPAddr{IP: ip, Port: 25}}, nil
+	}
+	t.Cleanup(func() {
+		smtpDial = previous
+		_ = ln.Close()
+	})
+}
+
+func (r *tlsRelay) serve(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	c := conn
+	inTLS := false
+	rd := bufio.NewReader(c)
+	write := func(s string) { _, _ = c.Write([]byte(s)) }
+	write("220 relay\r\n")
+	for {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			return
+		}
+		cmd := strings.ToLower(strings.TrimSpace(line))
+		switch {
+		case strings.HasPrefix(cmd, "ehlo"):
+			if r.offerStartTLS && !inTLS {
+				write("250-relay\r\n250 STARTTLS\r\n")
+			} else {
+				write("250 relay\r\n")
+			}
+		case cmd == "starttls":
+			write("220 go ahead\r\n")
+			if r.cert == nil {
+				return
+			}
+			tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{*r.cert}, MinVersion: tls.VersionTLS12})
+			if tc.Handshake() != nil {
+				return
+			}
+			c, inTLS, rd = tc, true, bufio.NewReader(tc)
+		case strings.HasPrefix(cmd, "data"):
+			write("354 go\r\n")
+			for {
+				l, err := rd.ReadString('\n')
+				if err != nil {
+					return
+				}
+				if l == ".\r\n" {
+					break
+				}
+			}
+			r.mu.Lock()
+			r.gotData, r.dataOverTLS = true, inTLS
+			r.mu.Unlock()
+			write("250 queued\r\n")
+		case cmd == "quit":
+			write("221 bye\r\n")
+			// Like a real relay, let the client close first so its TLS
+			// close_notify has somewhere to go.
+			_, _ = io.Copy(io.Discard, c)
+			return
+		default:
+			write("250 ok\r\n")
+		}
+	}
+}
+
+func (r *tlsRelay) result() (connections int, gotData, overTLS bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.connections, r.gotData, r.dataOverTLS
+}
+
+// relayCert returns a certificate for host and a pool that trusts it.
+func relayCert(t *testing.T, host string) (*tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: host},
+		DNSNames:              []string{host},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		tmpl.DNSNames = nil
+		tmpl.IPAddresses = []net.IP{ip}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, pool
+}
+
+func trustRelay(t *testing.T, pool *x509.CertPool) {
+	t.Helper()
+	previous := smtpRootCAs
+	smtpRootCAs = pool
+	t.Cleanup(func() { smtpRootCAs = previous })
+}
+
+func relayConfig(addr string) *config.Config {
+	cfg := &config.Config{}
+	cfg.Alerts.Email.To = []string{"admin@example.com"}
+	cfg.Alerts.Email.From = "csm@example.com"
+	cfg.Alerts.Email.SMTP = addr
+	return cfg
+}
+
+func TestSendEmailRemoteRelayRequiresStartTLS(t *testing.T) {
+	relay := &tlsRelay{}
+	relay.install(t)
+
+	err := SendEmail(relayConfig("smtp.example.test:25"), "sub", "secret body")
+	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("err = %v, want a STARTTLS requirement error", err)
+	}
+	if _, gotData, _ := relay.result(); gotData {
+		t.Fatal("alert was sent in plaintext to a relay without STARTTLS")
+	}
+}
+
+func TestSendEmailRemoteRelayDoesNotFallBackAfterTLSFailure(t *testing.T) {
+	relay := &tlsRelay{offerStartTLS: true} // handshake fails
+	relay.install(t)
+
+	err := SendEmail(relayConfig("smtp.example.test:25"), "sub", "secret body")
+	if err == nil || !strings.Contains(err.Error(), "starttls") {
+		t.Fatalf("err = %v, want the starttls failure", err)
+	}
+	connections, gotData, _ := relay.result()
+	if gotData {
+		t.Fatal("alert was resent in plaintext after STARTTLS failed")
+	}
+	if connections != 1 {
+		t.Fatalf("connections = %d, want 1 (no plaintext retry)", connections)
+	}
+}
+
+func TestSendEmailRemoteRelayRejectsUntrustedCertificate(t *testing.T) {
+	cert, _ := relayCert(t, "smtp.example.test")
+	relay := &tlsRelay{offerStartTLS: true, cert: cert}
+	relay.install(t)
+
+	err := SendEmail(relayConfig("smtp.example.test:25"), "sub", "secret body")
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("err = %v, want a certificate verification error", err)
+	}
+	if _, gotData, _ := relay.result(); gotData {
+		t.Fatal("alert reached a relay with an untrusted certificate")
+	}
+}
+
+func TestSendEmailDeliversOverTLS(t *testing.T) {
+	for _, host := range []string{"smtp.example.test", "mail.localhost"} {
+		t.Run(host, func(t *testing.T) {
+			cert, pool := relayCert(t, host)
+			trustRelay(t, pool)
+			relay := &tlsRelay{offerStartTLS: true, cert: cert}
+			relay.install(t)
+
+			if err := SendEmail(relayConfig(net.JoinHostPort(host, "25")), "sub", "body"); err != nil {
+				t.Fatalf("SendEmail: %v", err)
+			}
+			if connections, gotData, overTLS := relay.result(); connections != 1 || !gotData || !overTLS {
+				t.Fatalf("connections=%d gotData=%v overTLS=%v, want one TLS delivery", connections, gotData, overTLS)
+			}
+		})
+	}
+}
+
+func TestSendEmailRequiresTLSOnNonLoopbackPeer(t *testing.T) {
+	remote := net.ParseIP("192.0.2.25")
+	for _, tc := range []struct {
+		name  string
+		peers []net.IP
+	}{
+		{"initial connection", []net.IP{remote}},
+		{"fallback connection", []net.IP{net.IPv4(127, 0, 0, 1), remote}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := &tlsRelay{offerStartTLS: len(tc.peers) == 2}
+			relay.install(t, tc.peers...)
+			err := SendEmail(relayConfig("mail.localhost:25"), "sub", "body")
+			connections, gotData, _ := relay.result()
+			if err == nil || gotData || connections != len(tc.peers) {
+				t.Fatalf("err=%v connections=%d gotData=%v, want refusal after %d connections", err, connections, gotData, len(tc.peers))
+			}
+		})
+	}
+}
+
+func TestSendEmailLoopbackRetriesFailedDial(t *testing.T) {
+	relay := &tlsRelay{}
+	relay.install(t)
+	dial := smtpDial
+	attempts := 0
+	smtpDial = func(timeout time.Duration, addr string) (net.Conn, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, io.EOF
+		}
+		return dial(timeout, addr)
+	}
+	if err := SendEmail(relayConfig("localhost:25"), "sub", "body"); err != nil {
+		t.Fatal(err)
+	}
+	if _, gotData, _ := relay.result(); !gotData || attempts != 2 {
+		t.Fatalf("gotData=%v attempts=%d, want delivery on the second dial", gotData, attempts)
+	}
+}
+
+func TestSendEmailScopedRelayVerifiesIPCertificate(t *testing.T) {
+	cert, pool := relayCert(t, "2001:db8::1")
+	trustRelay(t, pool)
+	relay := &tlsRelay{offerStartTLS: true, cert: cert}
+	relay.install(t)
+
+	if err := SendEmail(relayConfig("[2001:db8::1%eth0]:25"), "sub", "body"); err != nil {
+		t.Fatalf("SendEmail: %v", err)
+	}
+	if _, gotData, overTLS := relay.result(); !gotData || !overTLS {
+		t.Fatalf("gotData=%v overTLS=%v, want delivery inside TLS", gotData, overTLS)
+	}
+}
+
+func TestSendEmailRemoteRelayRejectsWrongCertificateName(t *testing.T) {
+	cert, pool := relayCert(t, "other.example.test")
+	trustRelay(t, pool)
+	relay := &tlsRelay{offerStartTLS: true, cert: cert}
+	relay.install(t)
+
+	err := SendEmail(relayConfig("smtp.example.test:25"), "sub", "body")
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("err = %v, want a certificate name error", err)
+	}
+	if connections, gotData, _ := relay.result(); connections != 1 || gotData {
+		t.Fatalf("connections=%d gotData=%v, want one rejected delivery", connections, gotData)
+	}
+}
+
+func TestSendEmailLoopbackRelayKeepsPlaintextFallback(t *testing.T) {
+	for _, addr := range []string{"localhost:25", "127.0.0.1:25", "[::1]:25", "mail.localhost:25"} {
+		t.Run(addr, func(t *testing.T) {
+			relay := &tlsRelay{offerStartTLS: true} // handshake fails
+			relay.install(t)
+
+			if err := SendEmail(relayConfig(addr), "sub", "body"); err != nil {
+				t.Fatalf("SendEmail: %v", err)
+			}
+			connections, gotData, overTLS := relay.result()
+			if !gotData || overTLS || connections != 2 {
+				t.Fatalf("connections=%d gotData=%v overTLS=%v, want plaintext retry on loopback", connections, gotData, overTLS)
+			}
+		})
+	}
+}
+
+func TestSendEmailLoopbackRelayWithoutStartTLS(t *testing.T) {
+	relay := &tlsRelay{}
+	relay.install(t)
+
+	if err := SendEmail(relayConfig("localhost:25"), "sub", "body"); err != nil {
+		t.Fatalf("SendEmail: %v", err)
+	}
+	if _, gotData, _ := relay.result(); !gotData {
+		t.Fatal("loopback relay without STARTTLS did not get the alert")
+	}
+}
+
+func TestIsLoopbackRelay(t *testing.T) {
+	for host, want := range map[string]bool{
+		"localhost":                  true,
+		"LOCALHOST":                  true,
+		"mail.localhost":             true,
+		"127.0.0.1":                  true,
+		"127.0.0.53":                 true,
+		"::1":                        true,
+		"192.0.2.10":                 false,
+		"2001:db8::1":                false,
+		"2001:db8::1%mail.localhost": false,
+		"localhost.example":          false,
+		"notlocalhost":               false,
+		"":                           false,
+	} {
+		if got := isLoopbackRelay(host); got != want {
+			t.Errorf("isLoopbackRelay(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
