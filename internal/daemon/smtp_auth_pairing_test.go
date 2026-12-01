@@ -17,6 +17,7 @@ func newPairingDaemon(t *testing.T, cfg *config.Config) (*Daemon, *staticClock) 
 	t.Helper()
 	clock := &staticClock{t: time.Date(2026, 10, 31, 20, 0, 0, 0, time.UTC)}
 	d := New(cfg, nil, nil, "")
+	d.knownCustomers.now = clock.Now
 	d.smtpAuthTracker = newTestTracker(t, clock)
 	d.mailAuthTracker = newTestMailTracker(t, clock)
 	d.fileSMTPAuthTracker = newTestTracker(t, clock)
