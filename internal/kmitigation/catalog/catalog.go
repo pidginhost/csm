@@ -6,12 +6,14 @@ package catalog
 import (
 	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgzerocopy"
 )
 
 // All returns the catalog in its fixed order.
 func All() []kmitigation.Entry {
 	return []kmitigation.Entry{
 		afalgblock.Entry,
+		afalgzerocopy.Entry,
 	}
 }
 
