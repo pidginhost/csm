@@ -116,14 +116,24 @@ func readKernelRelease() (string, error) {
 // (with a nil error) when kcarectl is absent or fails — KernelCare is
 // optional and its absence is not an error condition.
 func kcareHasCopyFailPatch() bool {
+	return kcareReportsCopyFailPatched([]byte(KernelCarePatchInfo()))
+}
+
+// KernelCarePatchInfo returns kcarectl --patch-info output, or "" when
+// KernelCare is absent or the call fails. Kernel mitigations search it for
+// the CVEs they cover.
+func KernelCarePatchInfo() string {
 	out, err := cmdExec.RunAllowNonZero("kcarectl", "--patch-info")
 	if err != nil {
-		return false
+		return ""
 	}
-	if len(out) == 0 {
-		return false
-	}
-	return kcareReportsCopyFailPatched(out)
+	return string(out)
+}
+
+// KernelConfigText returns the running kernel's build config and whether it
+// was readable (/boot/config-$(uname -r), then /proc/config.gz).
+func KernelConfigText() (string, bool) {
+	return readKernelConfigText()
 }
 
 // AFAlgKernelState is the assembled view of how the running kernel
