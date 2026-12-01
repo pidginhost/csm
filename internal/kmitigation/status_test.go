@@ -203,3 +203,28 @@ func TestRecordLoadFailure(t *testing.T) {
 		t.Fatal("a later record kept the failure flag")
 	}
 }
+
+// A reader never sees a load failure without its flag.
+func TestRecordLoadFailureIsAtomic(t *testing.T) {
+	resetStatusesForTest(t)
+	e := Entry{ID: "x"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 2000 {
+			RecordLoadFailure(e, errors.New("boom"))
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		for _, st := range Statuses() {
+			if st.Reason == "load failed: boom" && !st.Failed {
+				t.Fatal("observed a load failure without its flag")
+			}
+		}
+	}
+}

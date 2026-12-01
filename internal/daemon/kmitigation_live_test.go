@@ -253,3 +253,53 @@ func TestKernelMitigationBackendCoalescesFloods(t *testing.T) {
 		t.Fatalf("EventCount = %d, want every event counted", b.EventCount())
 	}
 }
+
+// A window that expires between flush ticks still reports its repeats before
+// the next event opens a new one.
+func TestKernelMitigationBackendSummarizesExpiredWindowOnNextEvent(t *testing.T) {
+	clock := time.Unix(1700000000, 0)
+	ch := make(chan alert.Finding, 10)
+	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	ev := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 10, Comm: "x"}
+	for range 5 {
+		b.handle(ev)
+	}
+	<-ch
+	clock = clock.Add(kmitigationAlertWindow)
+	b.handle(ev)
+	if len(ch) != 2 {
+		t.Fatalf("findings = %d, want the pending summary and the new event", len(ch))
+	}
+	if f := <-ch; !strings.Contains(f.Message, "and 4 more within") {
+		t.Fatalf("first finding = %q, want the summary", f.Message)
+	}
+	if f := <-ch; strings.Contains(f.Message, "more within") {
+		t.Fatalf("second finding = %q, want the new event", f.Message)
+	}
+}
+
+// The summary keeps the repeats attributable: it lists the first distinct
+// processes and counts events from the rest.
+func TestKernelMitigationSummaryListsProcesses(t *testing.T) {
+	clock := time.Unix(1700000000, 0)
+	ch := make(chan alert.Finding, 4)
+	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	b.handle(kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 1, Comm: "first"})
+	<-ch
+	for pid := uint32(2); pid <= 20; pid++ {
+		b.handle(kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: pid, Comm: "loop"})
+		b.handle(kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: pid, Comm: "loop"})
+	}
+	clock = clock.Add(kmitigationAlertWindow)
+	b.flush()
+	f := <-ch
+	if !strings.Contains(f.Details, `pid=2 comm="loop"`) || !strings.Contains(f.Details, `pid=9 comm="loop"`) {
+		t.Fatalf("summary details lack the first processes:\n%s", f.Details)
+	}
+	if strings.Contains(f.Details, `pid=10 comm="loop"`) {
+		t.Fatalf("summary lists more than %d processes:\n%s", kmitigationSummaryProcs, f.Details)
+	}
+	if !strings.Contains(f.Details, "22 events from other processes") {
+		t.Fatalf("summary does not count the rest:\n%s", f.Details)
+	}
+}
