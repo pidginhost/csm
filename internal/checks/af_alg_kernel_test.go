@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -149,7 +150,7 @@ func TestKernelHasBuiltInAFAlgAEAD_NoConfigAvailableIsFalseNotError(t *testing.T
 
 func TestKcareHasCopyFailPatch_True(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			if name == "kcarectl" {
 				return []byte("kpatch-cve: CVE-2026-31431\n"), nil
 			}
@@ -163,7 +164,7 @@ func TestKcareHasCopyFailPatch_True(t *testing.T) {
 
 func TestKcareHasCopyFailPatch_FalseWhenKcarectlAbsent(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return nil, os.ErrNotExist
 		},
 	})
@@ -289,7 +290,7 @@ func TestKernelConfigTextExport(t *testing.T) {
 
 func TestKernelCarePatchInfo(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			if name == "kcarectl" && len(args) == 1 && args[0] == "--patch-info" {
 				return []byte("kpatch-cve: CVE-2026-31431\n"), nil
 			}
@@ -303,11 +304,28 @@ func TestKernelCarePatchInfo(t *testing.T) {
 
 func TestKernelCarePatchInfoEmptyOnError(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
+		run: func(string, ...string) ([]byte, error) {
 			return []byte("partial"), os.ErrNotExist
 		},
 	})
 	if got := KernelCarePatchInfo(); got != "" {
 		t.Fatalf("KernelCarePatchInfo on error = %q, want empty", got)
+	}
+}
+
+func TestCopyFailLivepatchRequiresExactCVE(t *testing.T) {
+	if kcareReportsCopyFailPatched([]byte("kpatch-cve: CVE-2026-314310")) {
+		t.Fatal("wrong CVE reported as patched")
+	}
+}
+
+func TestKernelCarePatchInfoDiscardsFailedCommandOutput(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kcarectl"), []byte("#!/bin/sh\necho 'kpatch-cve: CVE-2026-31431'\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if got := KernelCarePatchInfo(); got != "" {
+		t.Fatalf("accepted partial patch info %q", got)
 	}
 }

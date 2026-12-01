@@ -29,6 +29,9 @@ func TestStatusJSONCarriesStatusField(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, buf.String())
 	}
+	if entries, ok := m["kernel_mitigations"].([]any); !ok || len(entries) != 0 {
+		t.Errorf("offline kernel_mitigations = %#v, want []", m["kernel_mitigations"])
+	}
 	if m["status"] != "offline" {
 		t.Fatalf("status = %v, want offline", m["status"])
 	}

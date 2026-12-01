@@ -501,7 +501,7 @@ func TestAuditAlgifAEAD_PassesWhenLivepatchCoversCopyFail(t *testing.T) {
 		},
 	})
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			if name == "kcarectl" {
 				return []byte("kpatch-cve: CVE-2026-31431\n"), nil
 			}

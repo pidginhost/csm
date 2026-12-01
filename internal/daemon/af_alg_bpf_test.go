@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/kmitigation"
 )
 
 func TestProbeBPFLSMMatchesAttachment(t *testing.T) {
@@ -29,6 +30,9 @@ func TestProbeBPFLSMMatchesAttachment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	mon.Run(ctx)
+	if st := afAlgMitigationStatus(t); st.Mode != kmitigation.ModeOff || st.Reason == "" {
+		t.Fatalf("detached mitigation still reports %+v", st)
+	}
 }
 
 // TestTryStartBPFLSM_AttachesAndShutsDown loads the AF_ALG LSM program,
@@ -41,13 +45,16 @@ func TestTryStartBPFLSM_AttachesAndShutsDown(t *testing.T) {
 		t.Skip("BPF program load requires root / CAP_BPF")
 	}
 	ch := make(chan alert.Finding, 8)
-	mon, err := tryStartBPFLSM(context.Background(), ch, &config.Config{})
+	mon, err := tryStartBPFLSM(context.Background(), ch, &config.Config{Mode: config.ModeObserve})
 	if err != nil {
 		// Acceptable on hosts without BPF LSM trampoline support.
 		t.Skipf("BPF LSM unavailable on this kernel: %v", err)
 	}
 	if mon == nil {
 		t.Fatal("backend was nil with no error")
+	}
+	if st := afAlgMitigationStatus(t); st.Mode != kmitigation.ModeDetect {
+		t.Fatalf("observe mode loaded mitigation in %s", st.Mode)
 	}
 	if mon.Mode() != "bpf-lsm" {
 		t.Fatalf("Mode = %q, want bpf-lsm", mon.Mode())

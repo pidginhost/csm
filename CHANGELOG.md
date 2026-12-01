@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- Kernel protection stays active when a livepatch report fails or lists a different vulnerability with a similar identifier.
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
 - Upgrades reject older releases even when their version numbers differ in length.
@@ -25,6 +26,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Kernel mitigation status and metrics agree on the active mode and show when monitoring stops.
+- Kernel alerts omit executable paths that could not be read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.
 - The cPanel release test rejects an invalid timeout before requesting a snapshot rollback.
 - Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.

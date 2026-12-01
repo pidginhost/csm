@@ -35,7 +35,7 @@ func tryStartBPFLSM(_ context.Context, alertCh chan<- alert.Finding, cfg *config
 	if res.Mode == kmitigation.ModeOff {
 		return nil, fmt.Errorf("%w: %s", bpf.ErrUnsupported, res.Reason)
 	}
-	h, err := kmitigation.Start(res.Mode, afalgblock.LoadAFAlgBlock)
+	h, err := kmitigation.Start(res.Mode, afalgblock.Entry.Spec)
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", afalgblock.Entry.ID, err)
 	}
@@ -51,11 +51,15 @@ func (a *afAlgBPF) QueueStatuses(now time.Time) map[string]queuehealth.Status {
 }
 
 func (a *afAlgBPF) Run(ctx context.Context) {
-	stopReader := a.h.Reader.Start(ctx)
+	// The owner detaches the hook before cancellation closes its reader.
+	stopReader := a.h.Reader.Start(context.WithoutCancel(ctx))
 	defer func() {
 		_ = a.h.Detach()
 		stopReader()
 		a.h.Close()
+		count := a.h.Reader.EventCount()
+		kmitigation.Record(afalgblock.Entry, kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "monitor stopped"}, func() uint64 { return count })
+		setAFAlgBackendMetric("none")
 	}()
 
 	errorsCh := a.h.Reader.Errors()

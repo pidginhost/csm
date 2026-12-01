@@ -47,24 +47,28 @@ func TestApplicableLivepatch(t *testing.T) {
 	builtIn := "CONFIG_CRYPTO_USER_API_AEAD=y\n"
 	patched := Applicability{Reason: "livepatched by KernelCare"}
 
-	got := Applicable(testEntry, HostFacts{KernelConfig: builtIn, KernelConfigReadable: true, KernelCarePatchInfo: "patch for CVE-2026-31431 applied"})
+	got := Applicable(testEntry, HostFacts{KernelConfig: builtIn, KernelConfigReadable: true, KernelCarePatchInfo: "kpatch-cve: CVE-2026-31431"})
 	if got != patched {
 		t.Fatalf("patched entry = %+v, want %+v", got, patched)
 	}
 	// Livepatch wins even where the config alone would rule the entry out.
-	got = Applicable(testEntry, HostFacts{KernelConfig: "CONFIG_CRYPTO=y\n", KernelConfigReadable: true, KernelCarePatchInfo: "CVE-2026-31431"})
+	got = Applicable(testEntry, HostFacts{KernelConfig: "CONFIG_CRYPTO=y\n", KernelConfigReadable: true, KernelCarePatchInfo: "kpatch-cve: CVE-2026-31431"})
 	if got != patched {
 		t.Fatalf("patched entry without aead = %+v, want %+v", got, patched)
 	}
-	got = Applicable(testEntry, HostFacts{KernelConfig: builtIn, KernelConfigReadable: true, KernelCarePatchInfo: "CVE-2026-0001"})
+	got = Applicable(testEntry, HostFacts{KernelConfig: builtIn, KernelConfigReadable: true, KernelCarePatchInfo: "kpatch-cve: CVE-2026-0001"})
 	if !got.Applicable {
 		t.Fatalf("other CVE patched = %+v, want applicable", got)
 	}
 	two := testEntry
 	two.CVEs = []string{"CVE-2026-31431", "CVE-2026-0002"}
-	got = Applicable(two, HostFacts{KernelConfig: builtIn, KernelConfigReadable: true, KernelCarePatchInfo: "CVE-2026-31431"})
+	got = Applicable(two, HostFacts{KernelConfig: builtIn, KernelConfigReadable: true, KernelCarePatchInfo: "kpatch-cve: CVE-2026-31431"})
 	if !got.Applicable {
 		t.Fatalf("one of two CVEs patched = %+v, want applicable", got)
+	}
+	info := "kpatch-cve: CVE-2026-31431\nkpatch-cve-url: https://example.org/CVE-2026-0002"
+	if got := Applicable(two, HostFacts{KernelCarePatchInfo: info}); got != patched {
+		t.Fatalf("both CVEs patched = %+v, want %+v", got, patched)
 	}
 }
 
@@ -110,5 +114,17 @@ func TestResolve(t *testing.T) {
 				t.Fatalf("Resolve = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestApplicableDistinguishesCVEIdentifiers(t *testing.T) {
+	for _, info := range []string{
+		"kpatch-cve: CVE-2026-314310",
+		"kpatch-name: bugs/CVE-2026-314312-other.patch",
+		"kpatch-cve: CVE-2026-0001\nkpatch-description: related to CVE-2026-31431",
+	} {
+		if got := Applicable(testEntry, HostFacts{KernelCarePatchInfo: info}); !got.Applicable {
+			t.Errorf("%s disabled mitigation: %s", info, got.Reason)
+		}
 	}
 }

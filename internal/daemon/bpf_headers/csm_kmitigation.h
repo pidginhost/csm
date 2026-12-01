@@ -61,9 +61,9 @@ static __always_inline int csm_kmit_verdict(void *ring, int err) {
          * bpf_get_current_task_btf() propagates the trusted tag. */
         struct mm_struct *mm = task->mm;
         struct file *exe_file = mm ? mm->exe_file : 0;
-        if (exe_file) {
-            bpf_d_path(&exe_file->f_path, (char *)e->exe, sizeof(e->exe));
-        } else {
+        /* A failed lookup can leave a partial path in the destination. */
+        if (!exe_file || bpf_d_path(&exe_file->f_path, (char *)e->exe,
+                                    sizeof(e->exe)) < 0) {
             __builtin_memset(e->exe, 0, sizeof(e->exe));
         }
 

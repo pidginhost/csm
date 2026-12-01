@@ -74,7 +74,7 @@ func setAFAlgBackendMetric(active string) {
 // live monitor (the periodic critical-tier check still runs). Returns nil
 // when no backend ends up active; the metric csm_af_alg_backend{kind=...}
 // reflects whichever path was selected.
-func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config) AFAlgLiveMonitor {
+func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config, app kmitigation.Applicability) AFAlgLiveMonitor {
 	choice := strings.ToLower(strings.TrimSpace(cfg.Detection.AFAlgBackend))
 	if choice == "" {
 		choice = AFAlgBackendAuto
@@ -96,6 +96,15 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config) AFA
 	}
 	if choice == AFAlgBackendAuditd {
 		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "detection.af_alg_backend: auditd"})
+	}
+
+	if !app.Applicable {
+		if choice != AFAlgBackendAuditd {
+			recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: app.Reason})
+		}
+		csmlog.Info("af_alg live listener: skipped", "reason", app.Reason)
+		setAFAlgBackendMetric("none")
+		return nil
 	}
 
 	var bpfErr error

@@ -3,6 +3,7 @@
 package kmitigation_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -69,5 +70,34 @@ func TestStartPropagatesLoadError(t *testing.T) {
 	_, err := kmitigation.Start(kmitigation.ModeDetect, func() (*ebpf.CollectionSpec, error) { return nil, boom })
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want wrapped load error", err)
+	}
+}
+
+func TestStartRequiresAttachableProgramsAndFixedMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		edit         func(*ebpf.CollectionSpec)
+	}{
+		{"empty", "no programs", func(s *ebpf.CollectionSpec) { clear(s.Programs) }},
+		{"mutable mode", "constant", func(s *ebpf.CollectionSpec) { s.Variables["csm_kmit_mode"].SectionName = ".data" }},
+		{"cgroup LSM", "unsupported", func(s *ebpf.CollectionSpec) { s.Programs["csm_block_af_alg"].AttachType = ebpf.AttachLSMCgroup }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, err := afalgblock.Entry.Spec()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(spec)
+			h, err := kmitigation.Start(kmitigation.ModeDetect, func() (*ebpf.CollectionSpec, error) { return spec, nil })
+			if h != nil {
+				stop := h.Reader.Start(context.Background())
+				_ = h.Detach()
+				stop()
+				h.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("err = %v, want %q", err, tc.reason)
+			}
+		})
 	}
 }
