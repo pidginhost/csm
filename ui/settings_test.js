@@ -214,7 +214,7 @@ test('tentative apply warnings survive the sign-in the restart forces', async ()
 test('the tentative apply question says the restart signs everyone out', async () => {
     const page = await settingsPage('firewall');
     let asked = '';
-    page.window.CSM.confirm = (message) => { asked = message; return Promise.reject(); };
+    page.window.CSM.confirm = (message) => { asked = message; return Promise.reject(page.window.CSM.cancelError()); };
     toggle(page, 'f_firewall_enabled');
     page.document.getElementById('settings-tentative-apply').click();
     await settle();

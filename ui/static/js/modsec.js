@@ -528,7 +528,7 @@
                                 CSM.toast(err.message || 'Apply failed', 'error');
                                 syncModSecBulkButton(modsecBulkBtn);
                             });
-                    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+                    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
                 });
             }
         }

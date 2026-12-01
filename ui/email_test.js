@@ -1708,7 +1708,7 @@ function stubConfirm(page, ok = true) {
     const asked = [];
     page.window.CSM.confirm = (message, opts) => {
         asked.push({ message, opts: opts || {} });
-        return ok ? Promise.resolve() : Promise.reject();
+        return ok ? Promise.resolve() : Promise.reject(page.window.CSM.cancelError());
     };
     return asked;
 }

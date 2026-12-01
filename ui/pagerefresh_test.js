@@ -82,7 +82,7 @@ test('Refresh asks before discarding staged ModSecurity rule changes', async () 
     toggle.checked = false;
     toggle.dispatchEvent(new page.window.Event('change'));
     const asked = [];
-    page.window.CSM.confirm = (message, opts) => { asked.push({ message, opts }); return Promise.reject(null); };
+    page.window.CSM.confirm = (message, opts) => { asked.push({ message, opts }); return Promise.reject(page.window.CSM.cancelError()); };
     const before = page.requests.length;
     page.window.CSM.refresh.manual();
     await settle();
@@ -97,7 +97,7 @@ test('Refresh asks before discarding unsaved verified bot edits', async () => {
     await answerAll(page, { '/api/v1/verified-bots': { etag: 'e', items: [{ name: 'examplebot', ua_substrings: ['examplebot'] }], total: 1 } });
     page.document.querySelector('.vb-name').value = 'renamed';
     const asked = [];
-    page.window.CSM.confirm = (message, opts) => { asked.push({ message, opts }); return Promise.reject(null); };
+    page.window.CSM.confirm = (message, opts) => { asked.push({ message, opts }); return Promise.reject(page.window.CSM.cancelError()); };
     const before = page.requests.length;
     page.window.CSM.refresh.manual();
     await settle();

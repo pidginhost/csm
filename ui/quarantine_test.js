@@ -185,7 +185,7 @@ test('Quarantine filters by an entry account field outside /home', async () => {
 test('Quarantine restore asks as a dangerous action', async () => {
     const page = await quarantinePage([file('a'), file('b')]);
     const asked = [];
-    page.window.CSM.confirm = (message, opts) => { asked.push(opts || {}); return Promise.reject(); };
+    page.window.CSM.confirm = (message, opts) => { asked.push(opts || {}); return Promise.reject(page.window.CSM.cancelError()); };
     row(page, 'a').querySelector('.restore-btn').click();
     tick(page, page.document.getElementById('q-select-all'));
     page.document.getElementById('bulk-restore-btn').click();

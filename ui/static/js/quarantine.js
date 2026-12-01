@@ -203,7 +203,7 @@ function restoreFile(id) {
                 else { CSM.toast('Restored: ' + data.path, 'success'); }
             }).catch(function(e){ CSM.toast(CSM.errorText(e), 'error'); }).then(loadQuarantine);
         });
-    }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+    }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
 }
 function viewFile(id, path) {
     CSM.get('/api/v1/quarantine-preview?id=' + encodeURIComponent(id), { allowNonOK: true, silent: true })
@@ -299,7 +299,7 @@ if (bulkRestoreBtn) {
                     CSM.toast('Restored ' + succeeded + ' of ' + (succeeded + failed) + ' file(s)', failed > 0 ? 'warning' : 'success');
                 }).then(loadQuarantine);
             }, { id: 'bulk-restore-btn', html: '<i class="ti ti-restore me-1"></i>Restoring...' });
-        }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+        }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
     });
 }
 
@@ -325,7 +325,7 @@ if (bulkDeleteBtn) {
                     CSM.toast('Deleted ' + deleted + ' file(s), then failed: ' + (err.message || 'request failed'), 'error');
                 }).then(loadQuarantine);
             }, { id: 'bulk-delete-btn', html: '<i class="ti ti-trash me-1"></i>Deleting...' });
-        }).catch(function(err) { if (err) CSM.toast(err.message || 'Request failed', 'error'); });
+        }).catch(function(err) { if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error'); });
     });
 }
 
