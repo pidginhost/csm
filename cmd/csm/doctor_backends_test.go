@@ -47,7 +47,7 @@ func TestDoctorAcceptsBackendDisabledByConfig(t *testing.T) {
 }
 
 func TestDoctorKernelMitigationChecks(t *testing.T) {
-	wire := `{"snapshot":{"started_at":"2026-09-09T12:00:00Z","store_healthy":true,"watchers":{"fanotify":true},"backends":{},"kernel_mitigations":[{"id":"a","cves":["CVE-2026-0001"],"mode":"block","events":2},{"id":"b","cves":["CVE-2026-0002"],"mode":"off","reason":"livepatched by KernelCare","events":0}]}}`
+	wire := `{"snapshot":{"started_at":"2026-09-09T12:00:00Z","store_healthy":true,"watchers":{"fanotify":true},"backends":{},"kernel_mitigations":[{"id":"a","cves":["CVE-2026-0001"],"mode":"block","events":2},{"id":"b","cves":["CVE-2026-0002"],"mode":"off","reason":"livepatched by KernelCare","events":0},{"id":"c","cves":["CVE-2026-0003"],"mode":"detect","reason":"observe mode","events":0}]}}`
 	report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return []byte(wire), nil }, integrityOK)
 	checks := map[string]DoctorCheck{}
 	for _, c := range report.Checks {
@@ -58,6 +58,9 @@ func TestDoctorKernelMitigationChecks(t *testing.T) {
 	}
 	if c, ok := checks["kernel mitigation: b"]; !ok || c.Status != "ok" || c.Message != "off: livepatched by KernelCare" {
 		t.Errorf("kernel mitigation b = %+v, found %v; want ok with the off reason", c, ok)
+	}
+	if c, ok := checks["kernel mitigation: c"]; !ok || c.Status != "ok" || c.Message != "detect: observe mode" {
+		t.Errorf("kernel mitigation c = %+v, found %v; want the reason it only reports", c, ok)
 	}
 }
 
