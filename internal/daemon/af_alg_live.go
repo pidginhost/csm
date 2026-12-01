@@ -9,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/kmitigation"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/metrics"
 )
@@ -67,13 +68,14 @@ func setAFAlgBackendMetric(active string) {
 // cfg.Detection.AFAlgBackend. "" / "auto" tries BPF LSM first (when
 // compiled in and kernel-supported) and falls back to the audit listener.
 // "bpf" requires BPF — no audit fallback if BPF is unavailable, useful for
-// hosts where the operator deliberately wants the kernel-side block or
-// nothing. "auditd" pins the audit listener even on BPF-capable hosts, the
+// hosts where the operator deliberately wants the kernel-side program or
+// nothing (it refuses in enforce mode and reports in observe mode). When app
+// says the AF_ALG entry does not apply to this kernel, nothing starts. "auditd" pins the audit listener even on BPF-capable hosts, the
 // kill switch when a BPF-tagged release misbehaves. "none" disables the
 // live monitor (the periodic critical-tier check still runs). Returns nil
 // when no backend ends up active; the metric csm_af_alg_backend{kind=...}
 // reflects whichever path was selected.
-func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config) AFAlgLiveMonitor {
+func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config, app kmitigation.Applicability) AFAlgLiveMonitor {
 	choice := strings.ToLower(strings.TrimSpace(cfg.Detection.AFAlgBackend))
 	if choice == "" {
 		choice = AFAlgBackendAuto
@@ -90,6 +92,20 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config) AFA
 	if choice == AFAlgBackendNone {
 		csmlog.Info("af_alg live monitor: disabled by config")
 		setAFAlgBackendMetric("none")
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "disabled by detection.af_alg_backend"})
+		return nil
+	}
+	if choice == AFAlgBackendAuditd {
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "detection.af_alg_backend: auditd"})
+	}
+
+	if !app.Applicable {
+		if choice != AFAlgBackendAuditd {
+			recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: app.Reason})
+		}
+		// No monitor applies here, so no backend kind is reported; doctor
+		// would otherwise warn about a missing live backend.
+		csmlog.Info("af_alg live listener: skipped", "reason", app.Reason)
 		return nil
 	}
 
@@ -101,6 +117,7 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config) AFA
 			return mon
 		} else if err != nil {
 			bpfErr = err
+			recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: err.Error()})
 			csmlog.Info("af_alg live monitor: BPF LSM unavailable",
 				"state", "bpf-lsm-unsupported",
 				"reason", err.Error(),

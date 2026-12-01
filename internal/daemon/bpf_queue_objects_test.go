@@ -7,23 +7,24 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf"
-	afalg "github.com/pidginhost/csm/internal/daemon/af_alg_bpfprog"
 	connection "github.com/pidginhost/csm/internal/daemon/connection_bpfprog"
 	execution "github.com/pidginhost/csm/internal/daemon/exec_bpfprog"
 	placement "github.com/pidginhost/csm/internal/daemon/placement_bpfprog"
 	sensitive "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 )
 
 func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		dir  string
 		load func() (*ebpf.CollectionSpec, error)
 	}{
-		{"af_alg", afalg.LoadAFAlg},
-		{"connection", connection.LoadConnection},
-		{"execution", execution.LoadExec},
-		{"placement", placement.LoadPlacement},
-		{"sensitive_files", sensitive.LoadSensitiveFile},
+		{"af_alg", "../kmitigation/catalog/afalgblock", afalgblock.LoadAFAlgBlock},
+		{"connection", "connection_bpfprog", connection.LoadConnection},
+		{"execution", "exec_bpfprog", execution.LoadExec},
+		{"placement", "placement_bpfprog", placement.LoadPlacement},
+		{"sensitive_files", "sensitive_file_bpfprog", sensitive.LoadSensitiveFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			native, err := tc.load()
@@ -31,14 +32,7 @@ func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
 				t.Fatal(err)
 			}
 			specs := []*ebpf.CollectionSpec{native}
-			dir := tc.name
-			if dir == "execution" {
-				dir = "exec"
-			}
-			if dir == "sensitive_files" {
-				dir = "sensitive_file"
-			}
-			objects, err := filepath.Glob(filepath.Join(dir+"_bpfprog", "*_bpfel.o"))
+			objects, err := filepath.Glob(filepath.Join(tc.dir, "*_bpfel.o"))
 			if err != nil || len(objects) != 2 {
 				t.Fatalf("architecture objects=%v err=%v", objects, err)
 			}

@@ -41,6 +41,8 @@ import (
 	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/ipmap"
+	"github.com/pidginhost/csm/internal/kmitigation"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/mailranges"
@@ -1250,43 +1252,33 @@ func (d *Daemon) Run() error {
 	}
 
 	// Live AF_ALG listener (Copy Fail / CVE-2026-31431) — only started
-	// when the kernel is actually exploitable. Hosts with a KernelCare
+	// when its kernel mitigation entry applies. Hosts with a KernelCare
 	// livepatch covering CVE-2026-31431, OR built without the AF_ALG
 	// aead interface entirely, skip the listener: there's nothing to
 	// detect, and the inotify watch + 500ms tick would just burn cycles.
 	// The hardening audit + periodic critical-tier check stay active
 	// either way, so re-introduction of the vulnerability (e.g., a
 	// kernel rollback) is still surfaced via the slower path.
-	kstate := checks.ObserveAFAlgKernelState()
-	switch {
-	case !kstate.IsCopyFailExploitable():
-		csmlog.Info("af_alg live listener: skipped",
-			"reason", "kernel not exploitable",
-			"state", kstate.String(),
+	afAlg := kmitigation.Applicable(afalgblock.Entry, mitigationHostFacts())
+	if mon := StartAFAlgLiveMonitor(d.alertCh, d.cfg, afAlg); mon != nil {
+		csmlog.Info("af_alg live listener: started",
+			"backend", mon.Mode(),
 		)
-	default:
-		if mon := StartAFAlgLiveMonitor(d.alertCh, d.cfg); mon == nil {
-			csmlog.Warn("af_alg live listener: not started",
-				"reason", "no backend available",
-				"state", kstate.String(),
-			)
-			d.MarkWatcher("afalg", false)
-		} else {
-			csmlog.Info("af_alg live listener: started",
-				"backend", mon.Mode(),
-				"state", kstate.String(),
-			)
-			d.registerBackendQueues("bpf.af_alg", mon)
-			d.wg.Add(1)
-			obs.Go("af-alg-listener", func() {
-				defer d.wg.Done()
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				go func() { <-d.stopCh; cancel() }()
-				mon.Run(ctx)
-			})
-			d.MarkWatcher("afalg", true)
-		}
+		d.registerBackendQueues("bpf.af_alg", mon)
+		d.wg.Add(1)
+		obs.Go("af-alg-listener", func() {
+			defer d.wg.Done()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { <-d.stopCh; cancel() }()
+			mon.Run(ctx)
+		})
+		d.MarkWatcher("afalg", true)
+	} else if afAlg.Applicable {
+		csmlog.Warn("af_alg live listener: not started",
+			"reason", "no backend available",
+		)
+		d.MarkWatcher("afalg", false)
 	}
 
 	d.startPHPRelay()

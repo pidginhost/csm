@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -149,7 +150,7 @@ func TestKernelHasBuiltInAFAlgAEAD_NoConfigAvailableIsFalseNotError(t *testing.T
 
 func TestKcareHasCopyFailPatch_True(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			if name == "kcarectl" {
 				return []byte("kpatch-cve: CVE-2026-31431\n"), nil
 			}
@@ -163,7 +164,7 @@ func TestKcareHasCopyFailPatch_True(t *testing.T) {
 
 func TestKcareHasCopyFailPatch_FalseWhenKcarectlAbsent(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return nil, os.ErrNotExist
 		},
 	})
@@ -261,5 +262,70 @@ func TestAFAlgKernelState_IsCopyFailExploitable(t *testing.T) {
 					got, c.want, c.state, c.state.String())
 			}
 		})
+	}
+}
+
+func TestKernelConfigTextExport(t *testing.T) {
+	withMockOS(t, &mockOS{
+		readFile: func(name string) ([]byte, error) {
+			switch name {
+			case "/proc/sys/kernel/osrelease":
+				return []byte("5.14.0-test\n"), nil
+			case "/boot/config-5.14.0-test":
+				return []byte("CONFIG_CRYPTO_USER_API_AEAD=m\n"), nil
+			}
+			return nil, os.ErrNotExist
+		},
+	})
+	text, ok := KernelConfigText()
+	if !ok || text != "CONFIG_CRYPTO_USER_API_AEAD=m\n" {
+		t.Fatalf("KernelConfigText = %q, %v", text, ok)
+	}
+
+	withMockOS(t, &mockOS{readFile: func(string) ([]byte, error) { return nil, os.ErrNotExist }})
+	if text, ok := KernelConfigText(); ok || text != "" {
+		t.Fatalf("unreadable config = %q, %v, want \"\", false", text, ok)
+	}
+}
+
+func TestKernelCarePatchInfo(t *testing.T) {
+	withMockCmd(t, &mockCmd{
+		run: func(name string, args ...string) ([]byte, error) {
+			if name == "kcarectl" && len(args) == 1 && args[0] == "--patch-info" {
+				return []byte("kpatch-cve: CVE-2026-31431\n"), nil
+			}
+			return nil, os.ErrNotExist
+		},
+	})
+	if got := KernelCarePatchInfo(); got != "kpatch-cve: CVE-2026-31431\n" {
+		t.Fatalf("KernelCarePatchInfo = %q", got)
+	}
+}
+
+func TestKernelCarePatchInfoEmptyOnError(t *testing.T) {
+	withMockCmd(t, &mockCmd{
+		run: func(string, ...string) ([]byte, error) {
+			return []byte("partial"), os.ErrNotExist
+		},
+	})
+	if got := KernelCarePatchInfo(); got != "" {
+		t.Fatalf("KernelCarePatchInfo on error = %q, want empty", got)
+	}
+}
+
+func TestCopyFailLivepatchRequiresExactCVE(t *testing.T) {
+	if kcareReportsCopyFailPatched([]byte("kpatch-cve: CVE-2026-314310")) {
+		t.Fatal("wrong CVE reported as patched")
+	}
+}
+
+func TestKernelCarePatchInfoDiscardsFailedCommandOutput(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kcarectl"), []byte("#!/bin/sh\necho 'kpatch-cve: CVE-2026-31431'\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if got := KernelCarePatchInfo(); got != "" {
+		t.Fatalf("accepted partial patch info %q", got)
 	}
 }

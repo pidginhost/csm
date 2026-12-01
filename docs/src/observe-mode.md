@@ -38,6 +38,7 @@ Observe mode disables automatic host remediation. It also skips this host integr
 - Reconciling the Exim forward guard, including removing an installed guard when its switch is disabled.
 - Reconciling the antispam integration, including removing it when its switch is disabled. An installed integration is reported as `observe_mode` and left in place.
 - Re-applying the AF_ALG kernel mitigation on each run of the critical checks. This applies on hosts hardened with `csm harden --copy-fail`, where `/etc/modprobe.d/csm-copy-fail-mitigation.conf` is present.
+- Refusing syscalls through the [kernel mitigation catalog](cve-mitigations.md#kernel-mitigation-catalog). The AF_ALG program reports non-root socket attempts at Critical severity. Other host controls can still refuse the socket.
 
 Existing host protections are left in place.
 

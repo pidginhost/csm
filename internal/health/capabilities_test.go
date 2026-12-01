@@ -275,3 +275,12 @@ func TestResponsePreviewCapability(t *testing.T) {
 		t.Error("missing response preview capability")
 	}
 }
+
+func TestCapabilitiesAdvertiseKernelMitigationStatus(t *testing.T) {
+	for _, c := range Capabilities() {
+		if c == "status.kernel_mitigations.v1" {
+			return
+		}
+	}
+	t.Fatal("status.kernel_mitigations.v1 missing")
+}
