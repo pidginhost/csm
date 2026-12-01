@@ -890,6 +890,17 @@ type Config struct {
 		VerdictCallback bool `yaml:"verdict_callback"`
 	} `yaml:"bpf_enforcement" hotreload:"safe"`
 
+	// KernelMitigations controls the kernel CVE mitigation catalog: small
+	// BPF programs CSM loads where a CVE applies. Enabled nil means on;
+	// false stops every catalog program, the AF_ALG block included.
+	// Entries sets one entry by ID to auto (its default), block, detect or
+	// off. An entry governed by another key is ignored here with a warning.
+	// The mode is fixed when a program loads, so changes need a restart.
+	KernelMitigations struct {
+		Enabled *bool             `yaml:"enabled,omitempty"`
+		Entries map[string]string `yaml:"entries,omitempty"`
+	} `yaml:"kernel_mitigations" hotreload:"restart"`
+
 	Challenge struct {
 		Enabled    bool   `yaml:"enabled"`     // enable challenge pages instead of hard block for some IPs
 		ListenAddr string `yaml:"listen_addr"` // bind address for the challenge listener (default: 127.0.0.1)
