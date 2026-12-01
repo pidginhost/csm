@@ -28,6 +28,9 @@ var (
 // entry that cannot start is reported in status and skipped; the others and
 // the daemon carry on.
 func (d *Daemon) startKernelMitigations(facts kmitigation.HostFacts) {
+	for _, w := range d.cfg.KernelMitigationWarnings() {
+		csmlog.Warn("kernel mitigation configuration", "field", w.Field, "reason", w.Message)
+	}
 	for _, e := range catalog.All() {
 		if e.Owner != "" {
 			continue

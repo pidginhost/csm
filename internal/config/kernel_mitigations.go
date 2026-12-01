@@ -22,6 +22,18 @@ func (cfg *Config) KernelMitigationsEnabled() bool {
 	return cfg.KernelMitigations.Enabled == nil || *cfg.KernelMitigations.Enabled
 }
 
+// AFAlgLiveMonitorDisabled reports whether the configured AF_ALG listener
+// has been turned off. Auto can still use the audit listener.
+func (cfg *Config) AFAlgLiveMonitorDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(cfg.Detection.AFAlgBackend)) {
+	case "none":
+		return true
+	case "bpf":
+		return !cfg.KernelMitigationsEnabled()
+	}
+	return false
+}
+
 // KernelMitigationSetting returns the normalized setting for one entry: ""
 // when absent, and auto for a value CSM does not know.
 func (cfg *Config) KernelMitigationSetting(id string) string {
@@ -29,11 +41,16 @@ func (cfg *Config) KernelMitigationSetting(id string) string {
 	if !ok {
 		return ""
 	}
-	v = strings.ToLower(strings.TrimSpace(v))
-	if !kernelMitigationValues[v] {
+	setting := normalizedKernelMitigationValue(v)
+	if !kernelMitigationValues[setting] {
 		return "auto"
 	}
-	return v
+	return setting
+}
+
+func normalizedKernelMitigationValue(raw any) string {
+	value, _ := raw.(string)
+	return strings.ToLower(strings.TrimSpace(value))
 }
 
 func kernelMitigationIDs(cfg *Config) []string {
@@ -45,9 +62,9 @@ func kernelMitigationIDs(cfg *Config) []string {
 	return ids
 }
 
-// validateKernelMitigations only warns: a release that drops or renames an
-// entry must not stop a host whose config still names it.
-func validateKernelMitigations(cfg *Config) []ValidationResult {
+// KernelMitigationWarnings lists ignored settings. A release that drops an
+// entry must still start on a host whose configuration names it.
+func (cfg *Config) KernelMitigationWarnings() []ValidationResult {
 	var out []ValidationResult
 	for _, id := range kernelMitigationIDs(cfg) {
 		field := "kernel_mitigations.entries." + id
@@ -60,9 +77,9 @@ func validateKernelMitigations(cfg *Config) []ValidationResult {
 			out = append(out, ValidationResult{"warn", field, fmt.Sprintf("this entry is governed by %s; the setting is ignored", owner)})
 			continue
 		}
-		raw := strings.ToLower(strings.TrimSpace(cfg.KernelMitigations.Entries[id]))
+		raw := normalizedKernelMitigationValue(cfg.KernelMitigations.Entries[id])
 		if !kernelMitigationValues[raw] {
-			out = append(out, ValidationResult{"warn", field, fmt.Sprintf("%q is not one of auto, block, detect or off; using auto", cfg.KernelMitigations.Entries[id])})
+			out = append(out, ValidationResult{"warn", field, "expected one of auto, block, detect or off; using auto"})
 		}
 	}
 	return out

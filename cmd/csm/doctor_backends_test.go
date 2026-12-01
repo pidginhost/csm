@@ -74,3 +74,16 @@ func TestDoctorKernelMitigationChecksAbsentFromOldDaemon(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorAFAlgWithCatalogDisabled(t *testing.T) {
+	cfg := validDoctorConfig()
+	off := false
+	cfg.KernelMitigations.Enabled = &off
+	for _, tc := range []struct{ choice, status string }{{" BPF ", "ok"}, {"auto", "warn"}, {"auditd", "warn"}} {
+		cfg.Detection.AFAlgBackend = tc.choice
+		checks := backendDoctorChecks(cfg, map[string]string{"af_alg": "none"})
+		if len(checks) != 1 || checks[0].Status != tc.status {
+			t.Errorf("backend %q: checks = %+v, want %s", tc.choice, checks, tc.status)
+		}
+	}
+}

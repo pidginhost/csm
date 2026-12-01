@@ -66,7 +66,7 @@ func TestMain(m *testing.M) {
 
 var probeActions = map[string]bool{
 	"afalg-socket": true, "afalg-splice": true, "afalg-write": true,
-	"afalg-send": true, "afalg-read": true, "unix-write": true,
+	"afalg-send": true, "afalg-read": true, "unix-write": true, "file-write": true,
 }
 
 // runProbeAction performs one probe syscall sequence in the child. Only the
@@ -78,6 +78,15 @@ func runProbeAction(action string) error {
 		if err == nil {
 			_ = unix.Close(fd)
 		}
+		return err
+	case "file-write":
+		f, err := os.CreateTemp("", "csm-kmit-write-*")
+		mustProbe(err)
+		defer func() {
+			mustProbe(f.Close())
+			mustProbe(os.Remove(f.Name()))
+		}()
+		_, err = f.Write([]byte("probe"))
 		return err
 	case "unix-write":
 		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
@@ -375,27 +384,33 @@ func TestKernelAFAlgZerocopyDetectObservesSplice(t *testing.T) {
 	requireAFAlgOpenable(t)
 	h, stop := startAFAlgZerocopy(t, kmitigation.ModeDetect)
 	defer stop()
-	comm := runProbe(t, "afalg-splice", 1001, false, "allowed")
-	ev, ok := nextEvent(t, h.Reader.Events(), comm, 5*time.Second)
-	if !ok {
-		t.Fatal("no event for the observed splice")
-	}
-	if ev.Verdict != kmitigation.VerdictObserved || ev.UID != 1001 {
-		t.Fatalf("event = %+v, want observed by uid 1001", ev)
+	for _, uid := range []uint32{1001, 0} {
+		comm := runProbe(t, "afalg-splice", uid, false, "allowed")
+		ev, ok := nextEvent(t, h.Reader.Events(), comm, 5*time.Second)
+		if !ok {
+			t.Fatalf("no event for the observed splice as uid %d", uid)
+		}
+		if ev.Verdict != kmitigation.VerdictObserved || ev.UID != uid {
+			t.Fatalf("event = %+v, want observed by uid %d", ev, uid)
+		}
 	}
 }
 
 // The hook runs on every read and write on the host; anything that is not
 // a write into an AF_ALG socket must pass silently, even in block mode.
 func TestKernelAFAlgZerocopyIgnoresOtherFiles(t *testing.T) {
-	requireAFAlgOpenable(t)
-	h, stop := startAFAlgZerocopy(t, kmitigation.ModeBlock)
-	defer stop()
-	for _, action := range []string{"unix-write", "afalg-read"} {
-		comm := runProbe(t, action, 1001, false, "allowed")
-		if ev, ok := nextEvent(t, h.Reader.Events(), comm, 200*time.Millisecond); ok {
-			t.Fatalf("%s produced an event: %+v", action, ev)
-		}
+	for _, action := range []string{"file-write", "unix-write", "afalg-read"} {
+		t.Run(action, func(t *testing.T) {
+			if action == "afalg-read" {
+				requireAFAlgOpenable(t)
+			}
+			h, stop := startAFAlgZerocopy(t, kmitigation.ModeBlock)
+			defer stop()
+			comm := runProbe(t, action, 1001, false, "allowed")
+			if ev, ok := nextEvent(t, h.Reader.Events(), comm, 200*time.Millisecond); ok {
+				t.Fatalf("%s produced an event: %+v", action, ev)
+			}
+		})
 	}
 }
 

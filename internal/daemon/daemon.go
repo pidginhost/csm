@@ -1275,7 +1275,7 @@ func (d *Daemon) Run() error {
 			mon.Run(ctx)
 		})
 		d.MarkWatcher("afalg", true)
-	} else if afAlg.Applicable {
+	} else if afAlg.Applicable && !d.cfg.AFAlgLiveMonitorDisabled() {
 		csmlog.Warn("af_alg live listener: not started",
 			"reason", "no backend available",
 		)

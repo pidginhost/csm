@@ -44,7 +44,7 @@ func TestKernelMitigationsDefaults(t *testing.T) {
 
 func TestKernelMitigationSettingNormalizes(t *testing.T) {
 	cfg := &Config{}
-	cfg.KernelMitigations.Entries = map[string]string{"a": " Block ", "b": "detect", "c": "OFF", "d": "auto", "e": "bogus"}
+	cfg.KernelMitigations.Entries = map[string]any{"a": " Block ", "b": "detect", "c": "OFF", "d": "auto", "e": "bogus"}
 	for id, want := range map[string]string{"a": "block", "b": "detect", "c": "off", "d": "auto", "e": "auto"} {
 		if got := cfg.KernelMitigationSetting(id); got != want {
 			t.Errorf("setting %s = %q, want %q", id, got, want)
@@ -65,7 +65,7 @@ func kernelMitigationResults(cfg *Config) []ValidationResult {
 func TestValidateKernelMitigationsWarnsOnly(t *testing.T) {
 	withTestKernelMitigationCatalog(t)
 	cfg := &Config{Hostname: "host.example.com"}
-	cfg.KernelMitigations.Entries = map[string]string{
+	cfg.KernelMitigations.Entries = map[string]any{
 		"cve-2026-0000-unknown": "block",
 		ownedEntryID:            "detect",
 	}
@@ -89,7 +89,7 @@ func TestValidateKernelMitigationsWarnsOnly(t *testing.T) {
 func TestValidateKernelMitigationsBadValue(t *testing.T) {
 	withTestKernelMitigationCatalog(t)
 	cfg := &Config{Hostname: "host.example.com"}
-	cfg.KernelMitigations.Entries = map[string]string{testUnownedEntryID: "sometimes"}
+	cfg.KernelMitigations.Entries = map[string]any{testUnownedEntryID: "sometimes"}
 	results := kernelMitigationResults(cfg)
 	found := false
 	for _, r := range results {
@@ -106,7 +106,7 @@ func TestValidateKernelMitigationsBadValue(t *testing.T) {
 func TestObserveConflictsExplicitKernelMitigationBlock(t *testing.T) {
 	withTestKernelMitigationCatalog(t)
 	cfg := &Config{Mode: ModeObserve}
-	cfg.KernelMitigations.Entries = map[string]string{
+	cfg.KernelMitigations.Entries = map[string]any{
 		testUnownedEntryID: "Block",
 		ownedEntryID:       "block", // owned: ignored here, so no conflict
 		"cve-2026-0000-x":  "block", // unknown: ignored
@@ -121,7 +121,7 @@ func TestObserveConflictsExplicitKernelMitigationBlock(t *testing.T) {
 	}
 
 	for _, v := range []string{"detect", "auto", "off"} {
-		cfg.KernelMitigations.Entries = map[string]string{testUnownedEntryID: v}
+		cfg.KernelMitigations.Entries = map[string]any{testUnownedEntryID: v}
 		if c := observeConflicts(cfg); len(c) != 0 {
 			t.Fatalf("observe + %s = %v, want no conflict", v, c)
 		}
@@ -132,5 +132,21 @@ func TestKernelMitigationOwnerUsesCatalog(t *testing.T) {
 	owner, ok := kernelMitigationOwner("cve-2026-31431-af-alg-block")
 	if !ok || owner != "detection.af_alg_backend" {
 		t.Fatalf("catalog lookup = %q, %v", owner, ok)
+	}
+}
+
+func TestKernelMitigationLoadWarnsForUnknownValues(t *testing.T) {
+	const id = "cve-2026-31431-af-alg-zerocopy"
+	for _, value := range []string{"future-mode", "[block]", "{mode: block}", "null"} {
+		t.Run(value, func(t *testing.T) {
+			cfg, err := LoadBytes([]byte("mode: observe\nkernel_mitigations:\n  entries:\n    " + id + ": " + value + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			results := kernelMitigationResults(cfg)
+			if cfg.KernelMitigationSetting(id) != "auto" || len(results) != 1 || results[0].Level != "warn" || results[0].Field != "kernel_mitigations.entries."+id {
+				t.Fatalf("setting = %q, validation = %+v", cfg.KernelMitigationSetting(id), results)
+			}
+		})
 	}
 }

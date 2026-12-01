@@ -98,7 +98,7 @@ func TestKernelMitigationStartResolvesConfiguredMode(t *testing.T) {
 			}
 			cfg.KernelMitigations.Enabled = tc.enabled
 			if tc.setting != "" {
-				cfg.KernelMitigations.Entries = map[string]string{testGenericEntry.ID: tc.setting}
+				cfg.KernelMitigations.Entries = map[string]any{testGenericEntry.ID: tc.setting}
 			}
 			ch := make(chan alert.Finding, 2)
 			b := startKernelMitigation(ch, cfg, testGenericEntry, tc.facts)
@@ -128,7 +128,7 @@ func TestKernelMitigationLoadFailure(t *testing.T) {
 			withFakeMitigationRuntime(t, errors.New("verifier said no"))
 			cfg := &config.Config{}
 			if tc.setting != "" {
-				cfg.KernelMitigations.Entries = map[string]string{testGenericEntry.ID: tc.setting}
+				cfg.KernelMitigations.Entries = map[string]any{testGenericEntry.ID: tc.setting}
 			}
 			ch := make(chan alert.Finding, 2)
 			if b := startKernelMitigation(ch, cfg, testGenericEntry, applicableFacts); b != nil {
@@ -154,7 +154,7 @@ func TestKernelMitigationUnsupportedExplicitSettingIsReported(t *testing.T) {
 	withFakeMitigationRuntime(t, nil)
 	kmitigationCaps = func() bpf.Capabilities { return bpf.Capabilities{} }
 	cfg := &config.Config{}
-	cfg.KernelMitigations.Entries = map[string]string{testGenericEntry.ID: "block"}
+	cfg.KernelMitigations.Entries = map[string]any{testGenericEntry.ID: "block"}
 	ch := make(chan alert.Finding, 2)
 	if b := startKernelMitigation(ch, cfg, testGenericEntry, applicableFacts); b != nil {
 		t.Fatal("backend started without kernel support")
@@ -179,5 +179,17 @@ func TestKernelMitigationBackendEmitsFindings(t *testing.T) {
 	}
 	if b.EventCount() != 1 {
 		t.Fatalf("EventCount = %d, want 1", b.EventCount())
+	}
+}
+
+func TestKernelMitigationStartupWarnsForIgnoredSetting(t *testing.T) {
+	cfg := &config.Config{}
+	off := false
+	cfg.KernelMitigations.Enabled = &off
+	cfg.KernelMitigations.Entries = map[string]any{"future-entry": "block"}
+	d := &Daemon{cfg: cfg}
+	warnings := captureWarnings(t, func() { d.startKernelMitigations(applicableFacts) })
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "kernel_mitigations.entries.future-entry") || !strings.Contains(warnings[0], "ignored") {
+		t.Fatalf("startup warnings = %v", warnings)
 	}
 }
