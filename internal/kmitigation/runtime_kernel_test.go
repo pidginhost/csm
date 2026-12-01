@@ -14,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 
+	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 )
@@ -208,5 +211,51 @@ func TestKernelAFAlgBlockAllowsRoot(t *testing.T) {
 	}
 	if ev, ok := nextEvent(t, h, 200*time.Millisecond); ok {
 		t.Fatalf("root socket produced an event: %+v", ev)
+	}
+}
+
+// The loader always sets the mode. A program loaded without it must still
+// never refuse: zero is the header's fail-safe default.
+func TestKernelAFAlgUnsetModeNeverRefuses(t *testing.T) {
+	if openAFAlgChild() {
+		return
+	}
+	requireAFAlgOpenable(t)
+	spec, err := afalgblock.Entry.Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll, err := ebpf.NewCollection(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coll.Close()
+	attached, err := link.AttachLSM(link.LSMOptions{Program: coll.Programs["csm_block_af_alg"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := bpf.NewReader(coll.Maps["events"], coll.Maps["queue_stats"], kmitigation.DecodeEvent)
+	if err != nil {
+		_ = attached.Close()
+		t.Fatal(err)
+	}
+	stop := reader.Start(context.Background())
+	defer func() {
+		_ = attached.Close()
+		stop()
+	}()
+
+	if got := runAFAlgChild(t, "TestKernelAFAlgUnsetModeNeverRefuses", false); got != "allowed" {
+		t.Fatalf("non-root AF_ALG socket with the mode unset = %s, want allowed", got)
+	}
+	select {
+	case work := <-reader.Events():
+		var ev kmitigation.Event
+		work.Process(func(e kmitigation.Event) { ev = e })
+		if ev.Verdict != kmitigation.VerdictObserved || ev.UID != 1001 {
+			t.Fatalf("event = %+v, want observed by uid 1001", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event for the observed socket")
 	}
 }
