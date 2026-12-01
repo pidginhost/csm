@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
@@ -77,6 +78,7 @@ func Build(p Provider, version string, capabilities []string) Snapshot {
 		BinaryHash:             p.BinaryHash(),
 		Capabilities:           caps,
 		Backends:               bpf.ActiveKinds(),
+		KernelMitigations:      kmitigation.Statuses(),
 		DryRunBlocks:           p.DryRunBlocksCount(),
 		Automation:             p.AutomationStatus(),
 		Update:                 p.UpdateInfo(),

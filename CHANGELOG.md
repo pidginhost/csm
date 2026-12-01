@@ -15,6 +15,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
 - Upgrades reject older releases even when their version numbers differ in length.
 
+### Added
+
+- Status and doctor now list each kernel CVE mitigation, whether it blocks or only reports, and why it is off where it does not apply.
+
 ### Changed
 
 - On observe-mode hosts, AF_ALG socket attempts are now reported instead of refused, so observe mode no longer changes how the host behaves.

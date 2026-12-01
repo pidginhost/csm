@@ -25,6 +25,7 @@ import (
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/integrity"
+	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
@@ -171,6 +172,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 		report.Checks = append(report.Checks, st)
 	}
 	report.Checks = append(report.Checks, backendDoctorChecks(cfg, sr.Snapshot.Backends)...)
+	report.Checks = append(report.Checks, kernelMitigationDoctorChecks(sr.Snapshot.KernelMitigations)...)
 	if !sr.Snapshot.StoreHealthy {
 		report.Checks = append(report.Checks, DoctorCheck{
 			Name:    "bbolt store healthy",
@@ -803,6 +805,21 @@ func backendDoctorChecks(cfg *config.Config, backends map[string]string) []Docto
 			check.Fix = fmt.Sprintf("see why in journalctl -u csm.service -g %s; detection.%s_backend: none turns this monitor off on purpose", feature, feature)
 		}
 		checks = append(checks, check)
+	}
+	return checks
+}
+
+// kernelMitigationDoctorChecks reports each kernel CVE mitigation the daemon
+// resolved. Off is informational: the reason says why the entry does not
+// apply or cannot load, and a missing live backend already warns above.
+func kernelMitigationDoctorChecks(sts []kmitigation.Status) []DoctorCheck {
+	checks := make([]DoctorCheck, 0, len(sts))
+	for _, st := range sts {
+		msg := string(st.Mode)
+		if st.Mode == kmitigation.ModeOff && st.Reason != "" {
+			msg += ": " + st.Reason
+		}
+		checks = append(checks, DoctorCheck{Name: "kernel mitigation: " + st.ID, Status: "ok", Message: msg})
 	}
 	return checks
 }
