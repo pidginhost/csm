@@ -42,7 +42,7 @@ func TestLoginUpgradeNotificationFilterKeepsObservers(t *testing.T) {
 	cfg.Alerts.Email.Enabled = true
 	cfg.Alerts.Email.To = []string{"ops@example.invalid"}
 	cfg.Alerts.Email.From = "csm@example.invalid"
-	cfg.Alerts.Email.SMTP = "192.0.2.20:25"
+	cfg.Alerts.Email.SMTP = "localhost:25"
 	cfg.Alerts.Webhook.Enabled = true
 	cfg.Alerts.Webhook.URL = srv.URL
 	findings := []Finding{{Check: "ftp_login", Severity: Warning}}
