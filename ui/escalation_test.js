@@ -148,7 +148,7 @@ test('an escalation confirmation also holds Refresh until it is cancelled', asyn
     page.window.CSM.refresh.manual();
     await settle();
     assert.equal(page.pending('/api/v1/modsec/rules').length, 0);
-    reject(null);
+    reject(page.window.CSM.cancelError());
     await settle();
     assert.equal(toggle.checked, true);
     assert.equal(toggle.disabled, false);

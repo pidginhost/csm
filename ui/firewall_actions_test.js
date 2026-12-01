@@ -244,6 +244,23 @@ test('Expires sorts by expiry with permanent blocks last', async () => {
     assert.deepEqual(cidrs, ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24']);
 });
 
+test('cancelling a flush stays silent while a wrong token reports the mismatch', async () => {
+    const { page, toasts } = firewallPage();
+    await settle();
+    const flush = page.document.getElementById('flush-blocked-btn');
+    let answer = null, prompts = 0;
+    page.window.prompt = () => { prompts++; return answer; };
+    flush.click();
+    await settle();
+    assert.deepEqual(toasts, []);
+    answer = 'wrong';
+    flush.click();
+    await settle();
+    assert.equal(prompts, 2);
+    assert.equal(page.pending('/api/v1/firewall/flush').length, 0);
+    assert.deepEqual(toasts, [{ message: 'Confirmation token did not match', kind: 'error' }]);
+});
+
 test('the flush prompt asks for the danger styling', async () => {
     const { page } = firewallPage();
     await settle();

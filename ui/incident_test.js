@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
+const { loadPage, SHARED } = require('./pagekit.js');
 
 function incidentPage(overrides = {}) {
     const element = { value: 'all', addEventListener() {}, getAttribute() { return ''; }, setAttribute() {} };
@@ -79,16 +80,22 @@ test('incident block waits for themed confirmation and sends permanent duration'
     assert.equal(request.body.incident_id, 'inc_test');
 });
 
-test('cancelled confirmation is handled without blocking', async () => {
+test('a cancelled incident block stays silent and leaves the button enabled', async () => {
     let called = false;
+    const toasts = [];
+    const questions = [];
+    const dialog = loadPage('', SHARED, { globals: { confirm(message) { questions.push(message); return false; } } });
     const page = incidentPage({
-        confirm() { return Promise.reject(new Error('cancelled')); },
-        post() { called = true; }
+        confirm: dialog.window.CSM.confirm,
+        post() { called = true; },
+        toast(message, kind) { toasts.push({ message, kind }); }
     });
     const button = { disabled: false };
     await page.blockIncidentIP('inc_test', '192.0.2.10', button);
+    assert.equal(questions.length, 1);
     assert.equal(called, false);
     assert.equal(button.disabled, false);
+    assert.deepEqual(toasts, []);
 });
 
 test('failed incident block allows retry', async () => {
@@ -112,17 +119,6 @@ test('a failed incident block says why and allows a retry', async () => {
     await page.blockIncidentIP('inc_test', '192.0.2.10', button);
     assert.equal(button.disabled, false);
     assert.ok(toasts.some(t => t.kind === 'error' && /firewall engine unavailable/.test(t.message)), JSON.stringify(toasts));
-});
-
-test('a cancelled incident block shows nothing', async () => {
-    const toasts = [];
-    const page = incidentPage({
-        confirm() { return Promise.reject(new Error('cancelled')); },
-        post() { throw new Error('must not post'); },
-        toast(message, kind) { toasts.push({ message, kind }); }
-    });
-    await page.blockIncidentIP('inc_test', '192.0.2.10', { disabled: false });
-    assert.deepEqual(toasts, []);
 });
 
 test('a failed incident status change says why', async () => {
