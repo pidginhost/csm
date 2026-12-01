@@ -9,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/kmitigation"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/metrics"
 )
@@ -90,7 +91,11 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config) AFA
 	if choice == AFAlgBackendNone {
 		csmlog.Info("af_alg live monitor: disabled by config")
 		setAFAlgBackendMetric("none")
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "disabled by detection.af_alg_backend"})
 		return nil
+	}
+	if choice == AFAlgBackendAuditd {
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "detection.af_alg_backend: auditd"})
 	}
 
 	var bpfErr error
@@ -101,6 +106,7 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config) AFA
 			return mon
 		} else if err != nil {
 			bpfErr = err
+			recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: err.Error()})
 			csmlog.Info("af_alg live monitor: BPF LSM unavailable",
 				"state", "bpf-lsm-unsupported",
 				"reason", err.Error(),

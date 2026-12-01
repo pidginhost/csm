@@ -11,6 +11,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/kmitigation"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 )
 
 // withFakeBPFProbe swaps tryStartBPFLSMFn for the duration of a test. The
@@ -221,5 +223,50 @@ func receiveBPFUnavailableFinding(t *testing.T, ch <-chan alert.Finding) alert.F
 	default:
 		t.Fatal("expected bpf_unavailable finding")
 		return alert.Finding{}
+	}
+}
+
+func afAlgMitigationStatus(t *testing.T) kmitigation.Status {
+	t.Helper()
+	for _, st := range kmitigation.Statuses() {
+		if st.ID == afalgblock.Entry.ID {
+			return st
+		}
+	}
+	t.Fatalf("no status recorded for %s", afalgblock.Entry.ID)
+	return kmitigation.Status{}
+}
+
+func TestStartAFAlgLiveMonitor_RecordsMitigationStatus(t *testing.T) {
+	original := auditLogPath
+	t.Cleanup(func() { auditLogPath = original })
+	tmp := t.TempDir() + "/audit.log"
+	auditLogPath = tmp
+	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withFakeBPFProbe(t, func(_ context.Context, _ chan<- alert.Finding, _ *config.Config) (AFAlgLiveMonitor, error) {
+		return nil, errors.New("kernel too old")
+	})
+
+	cases := []struct {
+		backend string
+		want    kmitigation.Status
+	}{
+		{AFAlgBackendNone, kmitigation.Status{Mode: kmitigation.ModeOff, Reason: "disabled by detection.af_alg_backend"}},
+		{AFAlgBackendAuditd, kmitigation.Status{Mode: kmitigation.ModeOff, Reason: "detection.af_alg_backend: auditd"}},
+		{AFAlgBackendAuto, kmitigation.Status{Mode: kmitigation.ModeOff, Reason: "kernel too old"}},
+		{AFAlgBackendBPF, kmitigation.Status{Mode: kmitigation.ModeOff, Reason: "kernel too old"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.backend, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Detection.AFAlgBackend = tc.backend
+			StartAFAlgLiveMonitor(make(chan alert.Finding, 4), cfg)
+			got := afAlgMitigationStatus(t)
+			if got.Mode != tc.want.Mode || got.Reason != tc.want.Reason || len(got.CVEs) != 1 || got.CVEs[0] != "CVE-2026-31431" {
+				t.Fatalf("status = %+v, want mode %s reason %q", got, tc.want.Mode, tc.want.Reason)
+			}
+		})
 	}
 }
