@@ -17,7 +17,10 @@ import (
 
 func TestProbeBPFLSMMatchesAttachment(t *testing.T) {
 	caps := bpf.Probe()
-	mon, err := tryStartBPFLSM(context.Background(), make(chan alert.Finding, 8), &config.Config{})
+	// Observe mode loads the entry report-only: BPF LSM hooks are kernel-wide
+	// and test:kernel runs packages in parallel, so a block-mode attach here
+	// could refuse another package's AF_ALG test socket.
+	mon, err := tryStartBPFLSM(context.Background(), make(chan alert.Finding, 8), &config.Config{Mode: config.ModeObserve})
 	if !caps.LSMAttach || !caps.Ringbuf {
 		if !errors.Is(err, bpf.ErrUnsupported) || mon != nil {
 			t.Fatalf("unsupported capabilities: monitor=%v err=%v", mon, err)

@@ -5,7 +5,7 @@
   {"Package":"github.com/pidginhost/csm/internal/yaraworker","Name":"TestWorkerCompileRefusesFilesystemIncludes"},
   {"Package":"github.com/pidginhost/csm/internal/yara","Name":"TestCompiledRulesRoundTrip"},
   {"Package":"github.com/pidginhost/csm/internal/checks","Name":"TestContentReverifyCompressedArchiveResolvesYARAFinding"},
-  {"Package":"github.com/pidginhost/csm/internal/daemon","Name":"TestDecodeAFAlgEventStampsDetectionTime"},
+  {"Package":"github.com/pidginhost/csm/internal/daemon","Name":"TestAFAlgEventFromMitigationStampsDetectionTime"},
   {"Package":"github.com/pidginhost/csm/internal/maillog","Name":"TestFactory_ExplicitJournalReturnsJournalReaderOrError"},
   {"Package":"github.com/pidginhost/csm/cmd/csm","Name":"TestDoctorReportsQueueOverloadAndEvidence"},
   {"Package":"github.com/pidginhost/csm/cmd/csm","Name":"TestDoctorReportsKernelQueueMeasurements"},

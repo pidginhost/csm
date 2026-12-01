@@ -68,8 +68,9 @@ func setAFAlgBackendMetric(active string) {
 // cfg.Detection.AFAlgBackend. "" / "auto" tries BPF LSM first (when
 // compiled in and kernel-supported) and falls back to the audit listener.
 // "bpf" requires BPF — no audit fallback if BPF is unavailable, useful for
-// hosts where the operator deliberately wants the kernel-side block or
-// nothing. "auditd" pins the audit listener even on BPF-capable hosts, the
+// hosts where the operator deliberately wants the kernel-side program or
+// nothing (it refuses in enforce mode and reports in observe mode). When app
+// says the AF_ALG entry does not apply to this kernel, nothing starts. "auditd" pins the audit listener even on BPF-capable hosts, the
 // kill switch when a BPF-tagged release misbehaves. "none" disables the
 // live monitor (the periodic critical-tier check still runs). Returns nil
 // when no backend ends up active; the metric csm_af_alg_backend{kind=...}
@@ -102,8 +103,9 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config, app
 		if choice != AFAlgBackendAuditd {
 			recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: app.Reason})
 		}
+		// No monitor applies here, so no backend kind is reported; doctor
+		// would otherwise warn about a missing live backend.
 		csmlog.Info("af_alg live listener: skipped", "reason", app.Reason)
-		setAFAlgBackendMetric("none")
 		return nil
 	}
 

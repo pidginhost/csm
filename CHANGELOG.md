@@ -26,8 +26,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Kernel mitigation status and metrics agree on the active mode and show when monitoring stops.
-- Kernel alerts omit executable paths that could not be read in full.
+- AF_ALG alerts omit executable paths the kernel could not read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.
 - The cPanel release test rejects an invalid timeout before requesting a snapshot rollback.
 - Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.
