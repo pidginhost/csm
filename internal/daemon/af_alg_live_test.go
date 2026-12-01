@@ -309,3 +309,42 @@ func TestAFAlgInapplicableHostLeavesBackendUnset(t *testing.T) {
 		t.Fatalf("af_alg backend = %q on an inapplicable host, want unset", got)
 	}
 }
+
+// kernel_mitigations.enabled: false keeps every catalog program out of the
+// kernel. AF_ALG then runs on the audit listener under auto and runs nothing
+// under bpf, without an unavailable finding: the operator chose this.
+func TestAFAlgHonorsKernelMitigationsKillSwitch(t *testing.T) {
+	original := auditLogPath
+	t.Cleanup(func() { auditLogPath = original })
+	tmp := t.TempDir() + "/audit.log"
+	auditLogPath = tmp
+	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withFakeBPFProbe(t, func(context.Context, chan<- alert.Finding, *config.Config) (AFAlgLiveMonitor, error) {
+		t.Fatal("BPF started although kernel mitigations are disabled")
+		return nil, nil
+	})
+	off := false
+	for _, tc := range []struct{ backend, mode string }{{"auto", "auditd-tail"}, {"bpf", ""}} {
+		t.Run(tc.backend, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Detection.AFAlgBackend = tc.backend
+			cfg.KernelMitigations.Enabled = &off
+			ch := make(chan alert.Finding, 2)
+			got := StartAFAlgLiveMonitor(ch, cfg, kmitigation.Applicability{Applicable: true})
+			switch {
+			case tc.mode == "" && got != nil:
+				t.Fatalf("monitor %s started under bpf with mitigations disabled", got.Mode())
+			case tc.mode != "" && (got == nil || got.Mode() != tc.mode):
+				t.Fatalf("monitor = %v, want %s", got, tc.mode)
+			}
+			if len(ch) != 0 {
+				t.Fatalf("emitted %d findings for a deliberate disable", len(ch))
+			}
+			if st := afAlgMitigationStatus(t); st.Mode != kmitigation.ModeOff || st.Reason != "disabled by kernel_mitigations.enabled" {
+				t.Fatalf("status = %+v", st)
+			}
+		})
+	}
+}

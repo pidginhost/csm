@@ -109,6 +109,19 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config, app
 		return nil
 	}
 
+	// The operator turned every kernel mitigation program off: auto keeps
+	// the audit listener, bpf (BPF or nothing) runs nothing. Deliberate, so
+	// no unavailable finding.
+	if !cfg.KernelMitigationsEnabled() && (choice == AFAlgBackendAuto || choice == AFAlgBackendBPF) {
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "disabled by kernel_mitigations.enabled"})
+		csmlog.Info("af_alg live monitor: kernel program disabled by kernel_mitigations.enabled", "choice", choice)
+		if choice == AFAlgBackendBPF {
+			setAFAlgBackendMetric("none")
+			return nil
+		}
+		choice = AFAlgBackendAuditd
+	}
+
 	var bpfErr error
 	if choice == AFAlgBackendAuto || choice == AFAlgBackendBPF {
 		if mon, err := tryStartBPFLSMFn(context.Background(), alertCh, cfg); err == nil && mon != nil {

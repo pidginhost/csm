@@ -1,0 +1,183 @@
+//go:build linux
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cilium/ebpf"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/kmitigation"
+	"github.com/pidginhost/csm/internal/queuehealth"
+)
+
+var testGenericEntry = kmitigation.Entry{
+	ID:          "cve-2026-0002-generic-test",
+	CVEs:        []string{"CVE-2026-0002"},
+	Summary:     "Test entry",
+	Kind:        kmitigation.KindBlock,
+	DefaultMode: kmitigation.ModeDetect,
+	Selector:    kmitigation.Selector{KernelConfig: map[string][]string{"CONFIG_TEST": {"y"}}},
+	Needs:       kmitigation.Needs{LSMAttach: true, Ringbuf: true},
+	Spec:        func() (*ebpf.CollectionSpec, error) { return nil, errors.New("not loaded in unit tests") },
+}
+
+var applicableFacts = kmitigation.HostFacts{KernelConfig: "CONFIG_TEST=y\n", KernelConfigReadable: true}
+
+type fakeMitigationReader struct{ count uint64 }
+
+func (fakeMitigationReader) Start(context.Context) func()                       { return func() {} }
+func (fakeMitigationReader) Events() <-chan queuehealth.Work[kmitigation.Event] { return nil }
+func (fakeMitigationReader) Errors() <-chan error                               { return nil }
+func (r fakeMitigationReader) EventCount() uint64                               { return r.count }
+func (fakeMitigationReader) QueueStatuses(time.Time) map[string]queuehealth.Status {
+	return nil
+}
+
+// withFakeMitigationRuntime makes the BPF runtime look built and capable and
+// records the mode each Start call asked for.
+func withFakeMitigationRuntime(t *testing.T, startErr error) *[]kmitigation.Mode {
+	t.Helper()
+	var started []kmitigation.Mode
+	origBuilt, origCaps, origStart := kmitigationBuilt, kmitigationCaps, startKernelMitigationFn
+	kmitigationBuilt = true
+	kmitigationCaps = func() bpf.Capabilities { return bpf.Capabilities{LSMAttach: true, Ringbuf: true} }
+	startKernelMitigationFn = func(mode kmitigation.Mode, _ func() (*ebpf.CollectionSpec, error)) (*kmitigation.Handle, error) {
+		started = append(started, mode)
+		if startErr != nil {
+			return nil, startErr
+		}
+		return &kmitigation.Handle{Reader: fakeMitigationReader{count: 3}}, nil
+	}
+	t.Cleanup(func() { kmitigationBuilt, kmitigationCaps, startKernelMitigationFn = origBuilt, origCaps, origStart })
+	return &started
+}
+
+func mitigationStatus(t *testing.T, id string) kmitigation.Status {
+	t.Helper()
+	for _, st := range kmitigation.Statuses() {
+		if st.ID == id {
+			return st
+		}
+	}
+	t.Fatalf("no status recorded for %s", id)
+	return kmitigation.Status{}
+}
+
+func TestKernelMitigationStartResolvesConfiguredMode(t *testing.T) {
+	off := false
+	cases := []struct {
+		name    string
+		setting string
+		enabled *bool
+		observe bool
+		facts   kmitigation.HostFacts
+		started []kmitigation.Mode
+		want    kmitigation.Status
+	}{
+		{"default detect", "", nil, false, applicableFacts, []kmitigation.Mode{kmitigation.ModeDetect}, kmitigation.Status{Mode: kmitigation.ModeDetect, Events: 3}},
+		{"configured block", "block", nil, false, applicableFacts, []kmitigation.Mode{kmitigation.ModeBlock}, kmitigation.Status{Mode: kmitigation.ModeBlock, Events: 3}},
+		{"block in observe", "block", nil, true, applicableFacts, []kmitigation.Mode{kmitigation.ModeDetect}, kmitigation.Status{Mode: kmitigation.ModeDetect, Reason: "observe mode", Events: 3}},
+		{"entry off", "off", nil, false, applicableFacts, nil, kmitigation.Status{Mode: kmitigation.ModeOff, Reason: "disabled by config"}},
+		{"global off", "block", &off, false, applicableFacts, nil, kmitigation.Status{Mode: kmitigation.ModeOff, Reason: "disabled by kernel_mitigations.enabled"}},
+		{"not applicable", "", nil, false, kmitigation.HostFacts{KernelConfig: "CONFIG_TEST=n\n", KernelConfigReadable: true}, nil, kmitigation.Status{Mode: kmitigation.ModeOff, Reason: "kernel built without CONFIG_TEST"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			started := withFakeMitigationRuntime(t, nil)
+			cfg := &config.Config{}
+			if tc.observe {
+				cfg.Mode = config.ModeObserve
+			}
+			cfg.KernelMitigations.Enabled = tc.enabled
+			if tc.setting != "" {
+				cfg.KernelMitigations.Entries = map[string]string{testGenericEntry.ID: tc.setting}
+			}
+			ch := make(chan alert.Finding, 2)
+			b := startKernelMitigation(ch, cfg, testGenericEntry, tc.facts)
+			if (b != nil) != (len(tc.started) != 0) {
+				t.Fatalf("backend = %v, want started %v", b, tc.started)
+			}
+			if len(*started) != len(tc.started) || (len(tc.started) == 1 && (*started)[0] != tc.started[0]) {
+				t.Fatalf("Start modes = %v, want %v", *started, tc.started)
+			}
+			st := mitigationStatus(t, testGenericEntry.ID)
+			if st.Mode != tc.want.Mode || st.Reason != tc.want.Reason || st.Events != tc.want.Events {
+				t.Fatalf("status = %+v, want %+v", st, tc.want)
+			}
+			if len(ch) != 0 {
+				t.Fatalf("unexpected findings: %d", len(ch))
+			}
+		})
+	}
+}
+
+func TestKernelMitigationLoadFailure(t *testing.T) {
+	for _, tc := range []struct {
+		setting  string
+		findings int
+	}{{"", 0}, {"detect", 1}, {"block", 1}} {
+		t.Run("setting="+tc.setting, func(t *testing.T) {
+			withFakeMitigationRuntime(t, errors.New("verifier said no"))
+			cfg := &config.Config{}
+			if tc.setting != "" {
+				cfg.KernelMitigations.Entries = map[string]string{testGenericEntry.ID: tc.setting}
+			}
+			ch := make(chan alert.Finding, 2)
+			if b := startKernelMitigation(ch, cfg, testGenericEntry, applicableFacts); b != nil {
+				t.Fatal("backend returned after a load failure")
+			}
+			st := mitigationStatus(t, testGenericEntry.ID)
+			if st.Mode != kmitigation.ModeOff || !strings.Contains(st.Reason, "verifier said no") {
+				t.Fatalf("status = %+v", st)
+			}
+			if len(ch) != tc.findings {
+				t.Fatalf("findings = %d, want %d (an explicit setting that cannot load is reported)", len(ch), tc.findings)
+			}
+			if tc.findings == 1 {
+				if f := <-ch; f.Check != "bpf_unavailable" || !strings.Contains(f.Message, testGenericEntry.ID) {
+					t.Fatalf("finding = %+v", f)
+				}
+			}
+		})
+	}
+}
+
+func TestKernelMitigationUnsupportedExplicitSettingIsReported(t *testing.T) {
+	withFakeMitigationRuntime(t, nil)
+	kmitigationCaps = func() bpf.Capabilities { return bpf.Capabilities{} }
+	cfg := &config.Config{}
+	cfg.KernelMitigations.Entries = map[string]string{testGenericEntry.ID: "block"}
+	ch := make(chan alert.Finding, 2)
+	if b := startKernelMitigation(ch, cfg, testGenericEntry, applicableFacts); b != nil {
+		t.Fatal("backend started without kernel support")
+	}
+	if len(ch) != 1 {
+		t.Fatalf("findings = %d, want 1", len(ch))
+	}
+	cfg.KernelMitigations.Entries = nil
+	startKernelMitigation(ch, cfg, testGenericEntry, applicableFacts)
+	if len(ch) != 1 {
+		t.Fatal("auto on a host without BPF LSM must not raise a finding")
+	}
+}
+
+func TestKernelMitigationBackendEmitsFindings(t *testing.T) {
+	ch := make(chan alert.Finding, 1)
+	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch}
+	b.handle(kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 0, Comm: "x"})
+	f := <-ch
+	if f.Check != "kernel_mitigation" || !strings.Contains(f.Message, "refused") {
+		t.Fatalf("finding = %+v", f)
+	}
+	if b.EventCount() != 1 {
+		t.Fatalf("EventCount = %d, want 1", b.EventCount())
+	}
+}

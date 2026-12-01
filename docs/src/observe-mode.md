@@ -63,6 +63,7 @@ CSM checks these keys:
 - `auto_response.php_relay.freeze`
 - `auto_response.mail_auth_recovery.restart_enabled`
 - `auto_response.virtual_patch_exposed_files` set to `auto`
+- `kernel_mitigations.entries.<id>` set to `block`
 
 It also refuses three settings that act on a host independently of `auto_response.enabled`:
 
