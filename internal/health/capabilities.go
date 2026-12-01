@@ -49,9 +49,10 @@ func Capabilities() []string {
 		"mail.antispam.learning.postfix.v1", // the same learning on Postfix hosts from Dovecot Junk folders, with a dedicated Redis
 		"detect.http_scanner_profile.v1",    // URL scanner-profile detector + challenge/block action
 		"challenge.stats.v1",
-		"verified_bots.editor.v1",   // operator-managed verified-bot allowlist (rDNS + IP ranges) with web editor
-		"status.firewall_health.v1", // status snapshot reports firewall enabled/managed state + block counts
-		"mode.observe.v1",           // observe posture: detection and alerting without host changes
+		"verified_bots.editor.v1",      // operator-managed verified-bot allowlist (rDNS + IP ranges) with web editor
+		"status.firewall_health.v1",    // status snapshot reports firewall enabled/managed state + block counts
+		"mode.observe.v1",              // observe posture: detection and alerting without host changes
+		"status.kernel_mitigations.v1", // status lists each kernel CVE mitigation and its mode
 		"status.queue_health.v1",
 		"status.admission.v1",      // status carries the admission ledger, ingress and owner view
 		"token.expires_at.v1",      // per-credential expiry

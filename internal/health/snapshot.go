@@ -3,6 +3,8 @@ package health
 import (
 	"time"
 
+	"github.com/pidginhost/csm/internal/kmitigation"
+
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
@@ -36,6 +38,9 @@ type Snapshot struct {
 	// Backends names the backend each live monitor selected at startup:
 	// bpf, legacy or none.
 	Backends map[string]string `json:"backends"`
+	// KernelMitigations lists each kernel CVE mitigation with its mode, or
+	// off with the reason. Always a list, never null.
+	KernelMitigations []kmitigation.Status `json:"kernel_mitigations"`
 	// DryRunBlocks is the count of firewall blocks that were intercepted by
 	// auto_response.dry_run and logged rather than applied to nftables.
 	// Cleared whenever auto-response is live; dry-run mode keeps a recent

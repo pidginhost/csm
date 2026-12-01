@@ -45,3 +45,29 @@ func TestDoctorAcceptsBackendDisabledByConfig(t *testing.T) {
 		t.Errorf("none under auto %+v, want warn", c)
 	}
 }
+
+func TestDoctorKernelMitigationChecks(t *testing.T) {
+	wire := `{"snapshot":{"started_at":"2026-09-09T12:00:00Z","store_healthy":true,"watchers":{"fanotify":true},"backends":{},"kernel_mitigations":[{"id":"a","cves":["CVE-2026-0001"],"mode":"block","events":2},{"id":"b","cves":["CVE-2026-0002"],"mode":"off","reason":"livepatched by KernelCare","events":0}]}}`
+	report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return []byte(wire), nil }, integrityOK)
+	checks := map[string]DoctorCheck{}
+	for _, c := range report.Checks {
+		checks[c.Name] = c
+	}
+	if c, ok := checks["kernel mitigation: a"]; !ok || c.Status != "ok" || c.Message != "block" {
+		t.Errorf("kernel mitigation a = %+v, found %v; want ok block", c, ok)
+	}
+	if c, ok := checks["kernel mitigation: b"]; !ok || c.Status != "ok" || c.Message != "off: livepatched by KernelCare" {
+		t.Errorf("kernel mitigation b = %+v, found %v; want ok with the off reason", c, ok)
+	}
+}
+
+// A daemon from before kernel mitigations sends no list; doctor adds nothing.
+func TestDoctorKernelMitigationChecksAbsentFromOldDaemon(t *testing.T) {
+	wire := `{"snapshot":{"started_at":"2026-09-09T12:00:00Z","store_healthy":true,"watchers":{"fanotify":true},"backends":{}}}`
+	report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return []byte(wire), nil }, integrityOK)
+	for _, c := range report.Checks {
+		if strings.HasPrefix(c.Name, "kernel mitigation: ") {
+			t.Fatalf("unexpected check from an old daemon: %+v", c)
+		}
+	}
+}

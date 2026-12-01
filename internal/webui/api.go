@@ -85,6 +85,7 @@ func (s *Server) apiStatus(w http.ResponseWriter, _ *http.Request) {
 		"binary_hash":            snap.BinaryHash,
 		"capabilities":           snap.Capabilities,
 		"backends":               snap.Backends,
+		"kernel_mitigations":     snap.KernelMitigations,
 		"dry_run_blocks":         snap.DryRunBlocks,
 		"automation":             snap.Automation,
 		"mode":                   snap.Mode,
