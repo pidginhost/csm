@@ -1,0 +1,26 @@
+// Package catalog lists every kernel mitigation entry CSM ships, in a fixed
+// order. Entries with an Owner are started by that owner; the daemon's
+// generic loop starts the rest.
+package catalog
+
+import (
+	"github.com/pidginhost/csm/internal/kmitigation"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
+)
+
+// All returns the catalog in its fixed order.
+func All() []kmitigation.Entry {
+	return []kmitigation.Entry{
+		afalgblock.Entry,
+	}
+}
+
+// Lookup returns the entry with the given ID.
+func Lookup(id string) (kmitigation.Entry, bool) {
+	for _, e := range All() {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return kmitigation.Entry{}, false
+}
