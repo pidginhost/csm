@@ -103,8 +103,13 @@ type coalesceState struct {
 	windowStart time.Time
 	suppressed  uint64
 	last        kmitigation.Event
-	procs       []string // first distinct repeating processes, "pid=N comm=..."
-	otherProcs  uint64   // repeats from processes beyond the cap
+	procs       []mitigationProcess
+	otherProcs  uint64 // repeats from processes beyond the cap
+}
+
+type mitigationProcess struct {
+	pid  uint32
+	comm string
 }
 
 // kmitigationBackend consumes one generic entry's events. handle and flush
@@ -136,16 +141,19 @@ func (b *kmitigationBackend) Run(ctx context.Context) {
 		kmitigation.Record(b.entry, kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "monitor stopped"}, func() uint64 { return count })
 	}()
 
-	errorsCh := b.h.Reader.Errors()
-	eventsCh := b.h.Reader.Events()
+	b.consume(ctx, b.h.Reader.Events(), b.h.Reader.Errors())
+}
+
+func (b *kmitigationBackend) consume(ctx context.Context, eventsCh <-chan queuehealth.Work[kmitigation.Event], errorsCh <-chan error) {
 	tick := time.NewTicker(kmitigationAlertWindow / 6)
 	defer tick.Stop()
+	defer b.flush(true)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			b.flush()
+			b.flush(false)
 		case err, ok := <-errorsCh:
 			if !ok {
 				errorsCh = nil
@@ -185,14 +193,13 @@ func (b *kmitigationBackend) handle(ev kmitigation.Event) {
 func (st *coalesceState) add(ev kmitigation.Event) {
 	st.suppressed++
 	st.last = ev
-	proc := fmt.Sprintf("pid=%d comm=%q", ev.PID, ev.Comm)
 	for _, p := range st.procs {
-		if p == proc {
+		if p.pid == ev.PID {
 			return
 		}
 	}
 	if len(st.procs) < kmitigationSummaryProcs {
-		st.procs = append(st.procs, proc)
+		st.procs = append(st.procs, mitigationProcess{pid: ev.PID, comm: ev.Comm})
 		return
 	}
 	st.otherProcs++
@@ -200,29 +207,33 @@ func (st *coalesceState) add(ev kmitigation.Event) {
 
 // summary reports a window's repeats with the processes behind them.
 func (b *kmitigationBackend) summary(st *coalesceState) alert.Finding {
-	f := kernelMitigationFinding(b.entry, st.last)
-	f.Message += fmt.Sprintf(" and %d more within %s", st.suppressed, kmitigationAlertWindow)
-	f.Details += "\nRepeats came from: " + strings.Join(st.procs, ", ")
+	f := kernelMitigationReport(b.entry, st.last)
+	f.Message += fmt.Sprintf(", %d more within %s", st.suppressed, kmitigationAlertWindow)
+	var procs strings.Builder
+	for i, p := range st.procs {
+		if i != 0 {
+			procs.WriteString(", ")
+		}
+		fmt.Fprintf(&procs, "pid=%d comm=%q", p.pid, p.comm)
+	}
+	f.Details += "\nRepeats came from: " + procs.String()
 	if st.otherProcs > 0 {
 		f.Details += fmt.Sprintf(", and %d events from other processes", st.otherProcs)
 	}
 	return f
 }
 
-// flush reports one summary per key whose window ended with repeats, starts
-// a new window for it, and forgets keys that stayed quiet.
-func (b *kmitigationBackend) flush() {
+// flush retires expired windows, including partial windows when the reader stops.
+func (b *kmitigationBackend) flush(final bool) {
 	now := b.clock()
 	for key, st := range b.seen {
-		if now.Sub(st.windowStart) < kmitigationAlertWindow {
+		if !final && now.Sub(st.windowStart) < kmitigationAlertWindow {
 			continue
 		}
-		if st.suppressed == 0 {
-			delete(b.seen, key)
-			continue
+		if st.suppressed > 0 {
+			b.emit(b.summary(st))
 		}
-		b.emit(b.summary(st))
-		b.seen[key] = &coalesceState{windowStart: now}
+		delete(b.seen, key)
 	}
 }
 

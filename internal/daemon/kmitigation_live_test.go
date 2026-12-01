@@ -232,20 +232,20 @@ func TestKernelMitigationBackendCoalescesFloods(t *testing.T) {
 	<-ch
 	<-ch
 
-	b.flush()
+	b.flush(false)
 	if len(ch) != 0 {
 		t.Fatal("flush inside the window reported early")
 	}
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush()
+	b.flush(false)
 	if len(ch) != 1 {
 		t.Fatalf("summaries = %d, want 1 (only uid 1001 observed had repeats)", len(ch))
 	}
-	if f := <-ch; !strings.Contains(f.Message, "and 999 more within 1m0s") || !strings.Contains(f.Message, "uid=1001") {
+	if f := <-ch; f.Message != "CVE-2026-0002 exploit precondition observed: uid=1001, 999 more within 1m0s" {
 		t.Fatalf("summary = %q", f.Message)
 	}
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush()
+	b.flush(false)
 	if len(ch) != 0 || len(b.seen) != 0 {
 		t.Fatalf("idle keys not pruned: %d findings, %d keys", len(ch), len(b.seen))
 	}
@@ -270,10 +270,10 @@ func TestKernelMitigationBackendSummarizesExpiredWindowOnNextEvent(t *testing.T)
 	if len(ch) != 2 {
 		t.Fatalf("findings = %d, want the pending summary and the new event", len(ch))
 	}
-	if f := <-ch; !strings.Contains(f.Message, "and 4 more within") {
+	if f := <-ch; f.Message != "CVE-2026-0002 exploit precondition observed: uid=1001, 4 more within 1m0s" {
 		t.Fatalf("first finding = %q, want the summary", f.Message)
 	}
-	if f := <-ch; strings.Contains(f.Message, "more within") {
+	if f := <-ch; f.Message != "CVE-2026-0002 exploit precondition observed: uid=1001 comm=x" {
 		t.Fatalf("second finding = %q, want the new event", f.Message)
 	}
 }
@@ -291,7 +291,7 @@ func TestKernelMitigationSummaryListsProcesses(t *testing.T) {
 		b.handle(kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: pid, Comm: "loop"})
 	}
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush()
+	b.flush(false)
 	f := <-ch
 	if !strings.Contains(f.Details, `pid=2 comm="loop"`) || !strings.Contains(f.Details, `pid=9 comm="loop"`) {
 		t.Fatalf("summary details lack the first processes:\n%s", f.Details)
@@ -301,5 +301,94 @@ func TestKernelMitigationSummaryListsProcesses(t *testing.T) {
 	}
 	if !strings.Contains(f.Details, "22 events from other processes") {
 		t.Fatalf("summary does not count the rest:\n%s", f.Details)
+	}
+}
+
+func TestKernelMitigationFirstEventAfterSummaryIsImmediate(t *testing.T) {
+	clock := time.Unix(1, 0)
+	ch := make(chan alert.Finding, 4)
+	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	ev := kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 1001, Comm: "first"}
+	b.handle(ev)
+	b.handle(ev)
+	clock = clock.Add(kmitigationAlertWindow)
+	b.flush(false)
+	ev.Comm = "next"
+	b.handle(ev)
+	if len(ch) != 3 {
+		t.Fatalf("got %d findings, want first event, summary and next event", len(ch))
+	}
+	<-ch
+	<-ch
+	if f := <-ch; !strings.HasSuffix(f.Message, "comm=next") {
+		t.Fatalf("new window's first finding = %q", f.Message)
+	}
+}
+
+func TestKernelMitigationSummaryAttributesRepeatsByPID(t *testing.T) {
+	clock := time.Unix(1, 0)
+	ch := make(chan alert.Finding, 2)
+	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	ev := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 10, Comm: "main"}
+	b.handle(ev)
+	for _, comm := range []string{"worker\n1", "worker2"} {
+		ev.Comm = comm
+		b.handle(ev)
+	}
+	ev.PID, ev.Comm = 20, "last"
+	b.handle(ev)
+	clock = clock.Add(kmitigationAlertWindow)
+	b.flush(false)
+	if len(ch) != 2 {
+		t.Fatalf("got %d findings, want initial finding and summary", len(ch))
+	}
+	<-ch
+	f := <-ch
+	if f.Message != "CVE-2026-0002 exploit precondition observed: uid=1001, 3 more within 1m0s" {
+		t.Errorf("summary attributes the count incorrectly: %q", f.Message)
+	}
+	if !strings.HasSuffix(f.Details, `Repeats came from: pid=10 comm="worker\n1", pid=20 comm="last"`) {
+		t.Errorf("unexpected process evidence: %q", f.Details)
+	}
+}
+
+func TestKernelMitigationRepeatAllocations(t *testing.T) {
+	var st coalesceState
+	ev := kmitigation.Event{PID: 1001, Comm: "worker"}
+	st.add(ev)
+	if got := testing.AllocsPerRun(100, func() { st.add(ev) }); got != 0 {
+		t.Errorf("recording a known process allocated %v times per repeat", got)
+	}
+}
+
+func TestKernelMitigationReportsPendingRepeatsAtStop(t *testing.T) {
+	for _, stop := range []string{"canceled", "reader closed"} {
+		t.Run(stop, func(t *testing.T) {
+			clock := time.Unix(1, 0)
+			ch := make(chan alert.Finding, 4)
+			b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+			ev := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 10, Comm: "worker"}
+			b.handle(ev)
+			b.handle(ev)
+			ev.UID++
+			b.handle(ev)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			events := make(chan queuehealth.Work[kmitigation.Event])
+			if stop == "canceled" {
+				cancel()
+			} else {
+				close(events)
+			}
+			b.consume(ctx, events, nil)
+			if len(ch) != 3 {
+				t.Fatalf("got %d findings, want two first writes and one summary", len(ch))
+			}
+			<-ch
+			<-ch
+			if f := <-ch; f.Message != "CVE-2026-0002 exploit precondition observed: uid=1001, 1 more within 1m0s" {
+				t.Fatalf("final summary = %q", f.Message)
+			}
+		})
 	}
 }
