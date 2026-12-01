@@ -33,7 +33,7 @@ If the main config is missing on upgrade and there is no regular legacy config t
 sudo /opt/csm/deploy.sh upgrade
 ```
 
-The upgrade refuses to install a release older than the one running. To roll back deliberately, run it with `CSM_ALLOW_DOWNGRADE=1`.
+The upgrade compares the major, minor and patch numbers in order and refuses to install an older release. To roll back deliberately, run it with `CSM_ALLOW_DOWNGRADE=1`.
 
 ### What the helper does
 

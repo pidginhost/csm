@@ -44,7 +44,7 @@ EMBEDDED_SIGNING_KEY="-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEALRRysqHZcownF7dREUhxRaeGP3znMcG0QYH3pou5CPc=
 -----END PUBLIC KEY-----"
 
-if [ -z "$CSM_SIGNING_KEY_PEM" ] && [ -n "$EMBEDDED_SIGNING_KEY" ]; then
+if [[ -z "$CSM_SIGNING_KEY_PEM" ]] && [[ -n "$EMBEDDED_SIGNING_KEY" ]]; then
     CSM_SIGNING_KEY_PEM="$EMBEDDED_SIGNING_KEY"
 fi
 
@@ -59,13 +59,7 @@ missing_signature_allowed() {
     fi
     major="${BASH_REMATCH[1]}"
     minor="${BASH_REMATCH[2]}"
-    if [ "$major" -lt 2 ]; then
-        return 0
-    fi
-    if [ "$major" -eq 2 ] && [ "$minor" -lt 2 ]; then
-        return 0
-    fi
-    return 1
+    [[ "$major" == [01] || ( "$major" == 2 && "$minor" == [01] ) ]]
 }
 
 # OpenSSL can verify Ed25519 from the command line only through
@@ -89,8 +83,8 @@ openssl_verifies_ed25519() {
 csm_release_verifier() {
     local candidate probe
     for candidate in "${CSM_VERIFIER_BINARY:-}" /opt/csm/csm /usr/bin/csm /usr/local/bin/csm; do
-        [ -n "$candidate" ] || continue
-        [ -x "$candidate" ] || continue
+        [[ -n "$candidate" ]] || continue
+        [[ -x "$candidate" ]] || continue
         probe=$("$candidate" verify-release 2>&1 || true)
         case "$probe" in
             *"usage: csm verify-release"*) ;;
@@ -105,7 +99,7 @@ csm_release_verifier() {
 # python3-cryptography ships with EL8 and CloudLinux 8 and verifies Ed25519,
 # which keeps the first upgrade to a verify-release build on the signed path.
 python_verifies_ed25519() {
-    [ "${CSM_DISABLE_PYTHON_VERIFIER:-0}" != 1 ] || return 1
+    [[ "${CSM_DISABLE_PYTHON_VERIFIER:-0}" != 1 ]] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
     # Ignore caller-controlled module paths when running as root.
     python3 -I - >/dev/null 2>&1 <<'CSM_PY_PROBE'
@@ -155,7 +149,7 @@ verify_signature() {
     local sig_file="${file}.sig"
     local sig_http
     sig_http=$(curl -sS -w '%{http_code}' -L -o "$sig_file" "$sig_url")
-    if [ "$sig_http" = "404" ] && [ "$CSM_REQUIRE_SIGNATURES" != "1" ]; then
+    if [[ "$sig_http" = "404" ]] && [[ "$CSM_REQUIRE_SIGNATURES" != "1" ]]; then
         rm -f "$sig_file"
         if missing_signature_allowed "$release_version"; then
             echo "WARNING: signature not published for this pre-signing release (404), skipping verification" >&2
@@ -163,12 +157,12 @@ verify_signature() {
         fi
         die "signature not published for ${release_version:-an unknown release} (HTTP 404): every release since v2.2.0 is signed, refusing the unverified artifact"
     fi
-    if [ "$sig_http" != "200" ]; then
+    if [[ "$sig_http" != "200" ]]; then
         die "Signature download failed (HTTP ${sig_http}) from ${sig_url}"
     fi
     # A downloaded checksum is not an independent authenticity check. Current
     # artifacts must never execute merely because the host lacks a verifier.
-    [ -n "$CSM_SIGNING_KEY_PEM" ] || die "No signing key configured; refusing the unverified artifact"
+    [[ -n "$CSM_SIGNING_KEY_PEM" ]] || die "No signing key configured; refusing the unverified artifact"
     # Choose the verifier before creating any temporary file, so a host with
     # no verifier at all fails on that fact rather than on a missing utility.
     local verifier=""
@@ -189,9 +183,9 @@ verify_signature() {
     # No RETURN trap for cleanup: it would outlive this function and re-fire
     # at the caller's return, where set -u aborts on the vanished locals.
     local verify_status=0
-    if [ "$verifier" = openssl ]; then
+    if [[ "$verifier" = openssl ]]; then
         openssl pkeyutl -verify -pubin -inkey "$key_file" -rawin -sigfile "$sig_file" -in "$file" >/dev/null 2>&1 || verify_status=$?
-    elif [ "$verifier" = python ]; then
+    elif [[ "$verifier" = python ]]; then
         verify_with_python "$key_file" "$sig_file" "$file" >/dev/null 2>&1 || verify_status=$?
     else
         # OpenSSL 1.1.1 on EL8 and CloudLinux 8 cannot verify Ed25519; the
@@ -199,7 +193,7 @@ verify_signature() {
         "$verifier" verify-release "$key_file" "$sig_file" "$file" >/dev/null 2>&1 || verify_status=$?
     fi
     rm -f "$key_file" "$sig_file"
-    if [ "$verify_status" -eq 0 ]; then
+    if [[ "$verify_status" -eq 0 ]]; then
         echo "Signature verified OK" >&2
     else
         die "SIGNATURE VERIFICATION FAILED - artifact may be tampered with!"
@@ -208,16 +202,16 @@ verify_signature() {
 
 resolve_release_tag() {
     # Cache the resolved tag for the session.
-    if [ -n "${_RESOLVED_TAG:-}" ]; then echo "$_RESOLVED_TAG"; return; fi
+    if [[ -n "${_RESOLVED_TAG:-}" ]]; then echo "$_RESOLVED_TAG"; return; fi
     _RESOLVED_TAG=$(curl -sS "${GITHUB_API}/releases/latest" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//')
-    [ -z "$_RESOLVED_TAG" ] && die "Could not determine latest release tag"
+    [[ -z "$_RESOLVED_TAG" ]] && die "Could not determine latest release tag"
     echo "$_RESOLVED_TAG"
 }
 
 get_download_url() {
     local asset="$1" version="${2:-latest}"
     local tag ver
-    if [ "$version" = "latest" ]; then
+    if [[ "$version" = "latest" ]]; then
         tag=$(resolve_release_tag)
     else
         tag="$version"
@@ -235,13 +229,13 @@ download_package() {
 
     local http_code
     http_code=$(curl -sS -w '%{http_code}' -L -o "${tmpdir}/${ARTIFACT_NAME}" "$(get_download_url "$ARTIFACT_NAME" "$version")")
-    if [ "$http_code" != "200" ]; then
+    if [[ "$http_code" != "200" ]]; then
         rm -rf "$tmpdir"
         die "Binary download failed (HTTP ${http_code}). Check https://github.com/${GITHUB_REPO}/releases"
     fi
 
     http_code=$(curl -sS -w '%{http_code}' -L -o "${tmpdir}/${ARTIFACT_NAME}.sha256" "$(get_download_url "${ARTIFACT_NAME}.sha256" "$version")")
-    if [ "$http_code" != "200" ]; then
+    if [[ "$http_code" != "200" ]]; then
         rm -rf "$tmpdir"
         die "Checksum download failed (HTTP ${http_code})."
     fi
@@ -266,7 +260,7 @@ verify_checksum() {
     local expected actual
     expected=$(awk '{print $1}' "$checksum_file")
     actual=$(sha256sum "$file" | awk '{print $1}')
-    if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    if [[ -z "$expected" ]] || [[ "$expected" != "$actual" ]]; then
         die "CHECKSUM VERIFICATION FAILED for $(basename "$file")
   Expected: ${expected}
   Got:      ${actual}"
@@ -276,7 +270,7 @@ verify_checksum() {
 missing_assets_checksum_allowed() {
     local version="${1#v}"
     local major minor patch
-    if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
         return 1
     fi
     major="${BASH_REMATCH[1]}"
@@ -284,16 +278,12 @@ missing_assets_checksum_allowed() {
     patch="${BASH_REMATCH[3]}"
 
     # v3.23.1 was the last release published without an assets checksum.
-    if [ "$major" -lt 3 ]; then
+    if [[ "$major" == [012] ]]; then
         return 0
     fi
-    if [ "$major" -gt 3 ] || [ "$minor" -gt 23 ]; then
-        return 1
-    fi
-    if [ "$minor" -lt 23 ]; then
-        return 0
-    fi
-    [ "$patch" -le 1 ]
+    # Version components have no size limit. Bound the minor before arithmetic.
+    [[ "$major" == 3 && ${#minor} -le 2 ]] || return 1
+    [[ "$minor" -lt 23 || ( "$minor" == 23 && "$patch" == [01] ) ]]
 }
 
 validate_assets_archive() {
@@ -335,12 +325,12 @@ download_and_stage_assets() {
 
     code=$(curl -sS -w '%{http_code}' -L -o "$archive" \
         "$(get_download_url "csm-assets.tar.gz" "$version")")
-    [ "$code" = "200" ] || die "Assets download failed (HTTP ${code})"
+    [[ "$code" = "200" ]] || die "Assets download failed (HTTP ${code})"
     code=$(curl -sS -w '%{http_code}' -L -o "$checksum" \
         "$(get_download_url "csm-assets.tar.gz.sha256" "$version")")
-    if [ "$code" = "200" ]; then
+    if [[ "$code" = "200" ]]; then
         verify_checksum "$archive" "$checksum"
-    elif [ "$code" = "404" ] && [ "$CSM_REQUIRE_SIGNATURES" != "1" ] && missing_assets_checksum_allowed "$release_version"; then
+    elif [[ "$code" = "404" ]] && [[ "$CSM_REQUIRE_SIGNATURES" != "1" ]] && missing_assets_checksum_allowed "$release_version"; then
         echo "WARNING: assets checksum not published for this release (404), skipping checksum verification" >&2
         rm -f "$checksum"
     else
@@ -353,7 +343,7 @@ download_and_stage_assets() {
     mkdir -p "$stage"
     tar xzf "$archive" -C "$stage" --no-same-owner --no-same-permissions || die "Asset archive extraction failed"
     for required in ui configs pam deploy.sh; do
-        [ -e "${stage}/${required}" ] || die "Asset archive missing ${required}"
+        [[ -e "${stage}/${required}" ]] || die "Asset archive missing ${required}"
     done
     echo "$stage"
 }
@@ -362,7 +352,7 @@ activate_assets() {
     local stage="$1" backup="$2" entry file
     mkdir -p "$backup" "${backup}/rules" "${backup}/activated-rules"
     for entry in ui configs pam deploy.sh; do
-        if [ -e "${INSTALL_DIR}/${entry}" ] || [ -L "${INSTALL_DIR}/${entry}" ]; then
+        if [[ -e "${INSTALL_DIR}/${entry}" ]] || [[ -L "${INSTALL_DIR}/${entry}" ]]; then
             mv "${INSTALL_DIR}/${entry}" "${backup}/${entry}" || return 1
         fi
         mv "${stage}/${entry}" "${INSTALL_DIR}/${entry}" || return 1
@@ -370,7 +360,7 @@ activate_assets() {
 
     mkdir -p "${INSTALL_DIR}/rules"
     for file in malware.yml malware.yar; do
-        if [ -f "${INSTALL_DIR}/rules/${file}" ]; then
+        if [[ -f "${INSTALL_DIR}/rules/${file}" ]]; then
             cp -p "${INSTALL_DIR}/rules/${file}" "${backup}/rules/${file}" || return 1
         fi
         # Mark the rule before overwriting it so rollback also removes a
@@ -387,14 +377,14 @@ rollback_assets() {
     for entry in ui configs pam deploy.sh; do
         # An entry still in the stage was never activated, so the live copy
         # (if any) is the previous release - leave it in place.
-        if [ ! -e "${stage}/${entry}" ] && [ ! -L "${stage}/${entry}" ]; then
+        if [[ ! -e "${stage}/${entry}" ]] && [[ ! -L "${stage}/${entry}" ]]; then
             if ! rm -rf "${INSTALL_DIR:?}/${entry}" 2>/dev/null; then
                 echo "WARNING: could not remove ${INSTALL_DIR}/${entry} during rollback" >&2
                 rollback_status=1
             fi
         fi
-        if [ -e "${backup}/${entry}" ] || [ -L "${backup}/${entry}" ]; then
-            if [ -e "${INSTALL_DIR}/${entry}" ] || [ -L "${INSTALL_DIR}/${entry}" ]; then
+        if [[ -e "${backup}/${entry}" ]] || [[ -L "${backup}/${entry}" ]]; then
+            if [[ -e "${INSTALL_DIR}/${entry}" ]] || [[ -L "${INSTALL_DIR}/${entry}" ]]; then
                 echo "WARNING: could not restore ${entry} because the live path still exists" >&2
                 rollback_status=1
             elif ! mv "${backup}/${entry}" "${INSTALL_DIR}/${entry}" 2>/dev/null; then
@@ -404,12 +394,12 @@ rollback_assets() {
         fi
     done
     for file in malware.yml malware.yar; do
-        if [ -f "${backup}/activated-rules/${file}" ]; then
+        if [[ -f "${backup}/activated-rules/${file}" ]]; then
             if ! rm -f "${INSTALL_DIR}/rules/${file}" 2>/dev/null; then
                 echo "WARNING: could not remove rules/${file} during rollback" >&2
                 rollback_status=1
             fi
-            if [ -f "${backup}/rules/${file}" ] && \
+            if [[ -f "${backup}/rules/${file}" ]] && \
                 ! cp -p "${backup}/rules/${file}" "${INSTALL_DIR}/rules/${file}" 2>/dev/null; then
                 echo "WARNING: could not restore rules/${file} during rollback" >&2
                 rollback_status=1
@@ -449,7 +439,7 @@ rollback_upgrade() {
     fi
     # The restored binary's rehash predates config-driven immutability, so
     # re-arm from the state observed before the upgrade.
-    if [ "$binary_was_immutable" = "1" ]; then
+    if [[ "$binary_was_immutable" = "1" ]]; then
         if ! chattr +i "$BINARY_PATH" 2>/dev/null; then
             echo "WARNING: could not restore the binary's immutable flag" >&2
             rollback_status=1
@@ -462,7 +452,7 @@ rollback_upgrade() {
         rollback_status=1
     fi
     echo "Rollback material kept at ${tmpdir}" >&2
-    if [ "$rollback_status" -ne 0 ]; then
+    if [[ "$rollback_status" -ne 0 ]]; then
         die "${reason} - rollback incomplete; inspect the warnings above"
     fi
     die "${reason} - rolled back to previous version"
@@ -473,7 +463,7 @@ stop_services() {
     echo "Stopping ${SERVICE_NAME}..."
     systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
     local i=0
-    while pgrep -f "${BINARY_PATH} daemon" > /dev/null 2>&1 && [ $i -lt 10 ]; do
+    while pgrep -f "${BINARY_PATH} daemon" > /dev/null 2>&1 && [[ $i -lt 10 ]]; do
         sleep 1
         i=$((i + 1))
     done
@@ -500,14 +490,15 @@ start_services() {
 # firewall state. CSM_UPGRADE_HEALTH_SETTLE accepts 1-3600 seconds (default 20).
 verify_upgrade_health() {
     local settle="${CSM_UPGRADE_HEALTH_SETTLE:-20}"
-    # Invalid input to test's integer comparison only ends the loop; it does
-    # not fail the gate, even under errexit. Bound it before comparing.
-    if [[ ! "$settle" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$settle" -gt 3600 ]; then
+    # An integer comparison evaluates invalid input as an arithmetic
+    # expression, and a failed one only ends the loop without failing the
+    # gate, even under errexit. Bound it before comparing.
+    if [[ ! "$settle" =~ ^[1-9][0-9]{0,3}$ ]] || [[ "$settle" -gt 3600 ]]; then
         echo "Health check failed: CSM_UPGRADE_HEALTH_SETTLE must be an integer from 1 to 3600" >&2
         return 1
     fi
     local i=0
-    while [ "$i" -lt "$settle" ]; do
+    while [[ "$i" -lt "$settle" ]]; do
         if ! sleep 1; then
             echo "Health check failed: could not wait for the daemon to settle" >&2
             return 1
@@ -535,9 +526,9 @@ verify_upgrade_health() {
 }
 
 do_install() {
-    if [ "$(id -u)" -ne 0 ]; then die "Must be run as root"; fi
+    if [[ "$(id -u)" != 0 ]]; then die "Must be run as root"; fi
 
-    if [ -e "$BINARY_PATH" ] || [ -L "$BINARY_PATH" ]; then die "CSM is already installed. Run: $0 upgrade"; fi
+    if [[ -e "$BINARY_PATH" ]] || [[ -L "$BINARY_PATH" ]]; then die "CSM is already installed. Run: $0 upgrade"; fi
 
     echo "=== Continuous Security Monitor - Install ==="
     echo ""
@@ -585,12 +576,11 @@ do_install() {
     echo "  4. Test:           ${BINARY_PATH} check"
 }
 
-# version_key turns "csm 3.30.0 (build: ...)" or "v3.30.0" into a key that
-# sorts numerically; prints nothing when no x.y.z version is present.
+# Extract the numeric version triple from a tag or the binary's version output.
 version_key() {
     local text="$1"
     if [[ "$text" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-        printf '%08d%08d%08d\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+        printf '%s\n' "${BASH_REMATCH[0]}"
     fi
 }
 
@@ -602,22 +592,25 @@ refuse_downgrade() {
     local current_key target_key
     current_key=$(version_key "$1")
     target_key=$(version_key "$2")
-    if [ -z "$current_key" ] || [ -z "$target_key" ]; then
+    if [[ -z "$current_key" ]] || [[ -z "$target_key" ]]; then
         return 0
     fi
-    if [ "$target_key" \< "$current_key" ]; then
-        if [ "${CSM_ALLOW_DOWNGRADE:-0}" = "1" ]; then
-            echo "WARNING: downgrade from ${1} to ${2} allowed by CSM_ALLOW_DOWNGRADE=1" >&2
-            return 0
-        fi
-        die "refusing downgrade from ${1} to ${2}; set CSM_ALLOW_DOWNGRADE=1 to install an older release"
+    # Stable version sort compares digit runs without rounding or fixed-width padding.
+    if printf '%s\n' "$current_key" "$target_key" | LC_ALL=C sort -sVC; then
+        return 0
+    elif [[ $? != 1 ]]; then
+        die "could not compare release versions"
     fi
-    return 0
+    if [[ "${CSM_ALLOW_DOWNGRADE:-0}" = "1" ]]; then
+        echo "WARNING: downgrade from ${1} to ${2} allowed by CSM_ALLOW_DOWNGRADE=1" >&2
+        return 0
+    fi
+    die "refusing downgrade from ${1} to ${2}; set CSM_ALLOW_DOWNGRADE=1 to install an older release"
 }
 
 do_upgrade() {
-    if [ "$(id -u)" -ne 0 ]; then die "Must be run as root"; fi
-    if [ ! -f "$BINARY_PATH" ]; then die "CSM not installed. Run: $0 install"; fi
+    if [[ "$(id -u)" != 0 ]]; then die "Must be run as root"; fi
+    if [[ ! -f "$BINARY_PATH" ]]; then die "CSM not installed. Run: $0 install"; fi
 
     echo "=== Continuous Security Monitor - Upgrade ==="
     echo ""
@@ -638,7 +631,7 @@ do_upgrade() {
     local new_version
     new_version=$("${tmpdir}/${ARTIFACT_NAME}" version)
 
-    if [ "$old_version" = "$new_version" ]; then
+    if [[ "$old_version" = "$new_version" ]]; then
         rm -rf "$tmpdir"
         echo "Already running the latest version."
         start_services
@@ -671,7 +664,7 @@ do_upgrade() {
         rollback_upgrade "Asset activation failed"
     fi
 
-    if [ -f "${INSTALL_DIR}/php_shield.php" ]; then
+    if [[ -f "${INSTALL_DIR}/php_shield.php" ]]; then
         echo "Updating PHP Shield..."
         if ! "$BINARY_PATH" install --php-shield-only; then
             echo "WARNING: PHP Shield update failed; runtime protection events may be unavailable" >&2
@@ -696,7 +689,7 @@ do_upgrade() {
 }
 
 do_check() {
-    if [ ! -f "$BINARY_PATH" ]; then echo "CSM not installed."; exit 1; fi
+    if [[ ! -f "$BINARY_PATH" ]]; then echo "CSM not installed."; exit 1; fi
 
     local current
     current=$("$BINARY_PATH" version 2>/dev/null || echo "unknown")
@@ -710,11 +703,11 @@ do_check() {
     http_code=$(curl -sS -w '%{http_code}' -L -o "${tmpdir}/latest.sha256" \
         "$(get_download_url "${ARTIFACT_NAME}.sha256" "latest")")
 
-    if [ "$http_code" = "200" ]; then
+    if [[ "$http_code" = "200" ]]; then
         local remote_hash local_hash
         remote_hash=$(awk '{print $1}' "${tmpdir}/latest.sha256")
         local_hash=$(sha256sum "$BINARY_PATH" | awk '{print $1}')
-        if [ "$remote_hash" = "$local_hash" ]; then
+        if [[ "$remote_hash" = "$local_hash" ]]; then
             echo "Up to date."
         else
             echo "Update available. Run: $0 upgrade"

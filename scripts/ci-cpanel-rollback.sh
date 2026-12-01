@@ -5,13 +5,20 @@
 #
 # Usage: ci-cpanel-rollback.sh <server-id> <snapshot> <ip>
 set -euo pipefail
-[ "$#" = 3 ] || { echo "ERROR: usage: ci-cpanel-rollback.sh SERVER SNAPSHOT IP" >&2; exit 2; }
+[[ "$#" = 3 ]] || { echo "ERROR: usage: ci-cpanel-rollback.sh SERVER SNAPSHOT IP" >&2; exit 2; }
 server=$1
 snapshot=$2
 ip=$3
 timeout=${CPANEL_ROLLBACK_TIMEOUT:-600}
 interval=${CPANEL_ROLLBACK_INTERVAL:-5}
 ssh_opts=(-o ConnectTimeout=5 -o BatchMode=yes)
+
+# Bash's test builtin rejects out-of-range integers before arithmetic can wrap.
+if [[ ! "$timeout" =~ ^[0-9]+$ ]] || ! test "$timeout" -gt 0 2>/dev/null; then
+    echo "ERROR: CPANEL_ROLLBACK_TIMEOUT must be a positive integer in seconds" >&2
+    exit 2
+fi
+timeout=$((10#$timeout))
 
 # Use the runner's monotonic clock. Wall-clock adjustments during a poll
 # must never make the pre-rollback system look young enough.
@@ -30,7 +37,7 @@ while :; do
     now=$(uptime_ticks)
     age_ticks=$((now - start))
     elapsed=$((age_ticks / 100))
-    if [ "$elapsed" -ge "$timeout" ]; then
+    if [[ "$elapsed" -ge "$timeout" ]]; then
         echo "ERROR: cPanel test server ${server} did not boot from ${snapshot} with cPanel services up within ${timeout}s" >&2
         exit 1
     fi

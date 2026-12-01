@@ -43,7 +43,7 @@ EMBEDDED_SIGNING_KEY="-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEALRRysqHZcownF7dREUhxRaeGP3znMcG0QYH3pou5CPc=
 -----END PUBLIC KEY-----"
 
-if [ -z "$CSM_SIGNING_KEY_PEM" ] && [ -n "$EMBEDDED_SIGNING_KEY" ]; then
+if [[ -z "$CSM_SIGNING_KEY_PEM" ]] && [[ -n "$EMBEDDED_SIGNING_KEY" ]]; then
     CSM_SIGNING_KEY_PEM="$EMBEDDED_SIGNING_KEY"
 fi
 
@@ -58,13 +58,7 @@ missing_signature_allowed() {
     fi
     major="${BASH_REMATCH[1]}"
     minor="${BASH_REMATCH[2]}"
-    if [ "$major" -lt 2 ]; then
-        return 0
-    fi
-    if [ "$major" -eq 2 ] && [ "$minor" -lt 2 ]; then
-        return 0
-    fi
-    return 1
+    [[ "$major" == [01] || ( "$major" == 2 && "$minor" == [01] ) ]]
 }
 
 # OpenSSL can verify Ed25519 from the command line only through
@@ -88,8 +82,8 @@ openssl_verifies_ed25519() {
 csm_release_verifier() {
     local candidate probe
     for candidate in "${CSM_VERIFIER_BINARY:-}" /opt/csm/csm /usr/bin/csm /usr/local/bin/csm; do
-        [ -n "$candidate" ] || continue
-        [ -x "$candidate" ] || continue
+        [[ -n "$candidate" ]] || continue
+        [[ -x "$candidate" ]] || continue
         probe=$("$candidate" verify-release 2>&1 || true)
         case "$probe" in
             *"usage: csm verify-release"*) ;;
@@ -104,7 +98,7 @@ csm_release_verifier() {
 # python3-cryptography ships with EL8 and CloudLinux 8 and verifies Ed25519,
 # which keeps the first upgrade to a verify-release build on the signed path.
 python_verifies_ed25519() {
-    [ "${CSM_DISABLE_PYTHON_VERIFIER:-0}" != 1 ] || return 1
+    [[ "${CSM_DISABLE_PYTHON_VERIFIER:-0}" != 1 ]] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
     # Ignore caller-controlled module paths when running as root.
     python3 -I - >/dev/null 2>&1 <<'CSM_PY_PROBE'
@@ -155,7 +149,7 @@ verify_signature() {
     sig_file="${file}.sig"
     local sig_http
     sig_http=$(curl -sS -w '%{http_code}' -L -o "$sig_file" "$sig_url")
-    if [ "$sig_http" = "404" ] && [ "$CSM_REQUIRE_SIGNATURES" != "1" ]; then
+    if [[ "$sig_http" = "404" ]] && [[ "$CSM_REQUIRE_SIGNATURES" != "1" ]]; then
         rm -f "$sig_file"
         if missing_signature_allowed "$release_version"; then
             echo "  WARNING: signature not published for this pre-signing release (404), skipping verification" >&2
@@ -163,12 +157,12 @@ verify_signature() {
         fi
         die "signature not published for ${release_version:-an unknown release} (HTTP 404): every release since v2.2.0 is signed, refusing the unverified artifact"
     fi
-    if [ "$sig_http" != "200" ]; then
+    if [[ "$sig_http" != "200" ]]; then
         die "Signature download failed (HTTP ${sig_http}) from ${sig_url}"
     fi
     # A downloaded checksum is not an independent authenticity check. Current
     # artifacts must never execute merely because the host lacks a verifier.
-    [ -n "$CSM_SIGNING_KEY_PEM" ] || die "No signing key configured; refusing the unverified artifact"
+    [[ -n "$CSM_SIGNING_KEY_PEM" ]] || die "No signing key configured; refusing the unverified artifact"
     # Choose the verifier before creating any temporary file, so a host with
     # no verifier at all fails on that fact rather than on a missing utility.
     local verifier=""
@@ -189,9 +183,9 @@ verify_signature() {
     # No RETURN trap for cleanup: it would outlive this function and re-fire
     # at the caller's return, where set -u aborts on the vanished locals.
     local verify_status=0
-    if [ "$verifier" = openssl ]; then
+    if [[ "$verifier" = openssl ]]; then
         openssl pkeyutl -verify -pubin -inkey "$key_file" -rawin -sigfile "$sig_file" -in "$file" >/dev/null 2>&1 || verify_status=$?
-    elif [ "$verifier" = python ]; then
+    elif [[ "$verifier" = python ]]; then
         verify_with_python "$key_file" "$sig_file" "$file" >/dev/null 2>&1 || verify_status=$?
     else
         # OpenSSL 1.1.1 on EL8 and CloudLinux 8 cannot verify Ed25519; the
@@ -199,7 +193,7 @@ verify_signature() {
         "$verifier" verify-release "$key_file" "$sig_file" "$file" >/dev/null 2>&1 || verify_status=$?
     fi
     rm -f "$key_file" "$sig_file"
-    if [ "$verify_status" -eq 0 ]; then
+    if [[ "$verify_status" -eq 0 ]]; then
         info "Signature verified OK"
     else
         die "SIGNATURE VERIFICATION FAILED - binary may be tampered with!"
@@ -211,7 +205,7 @@ verify_checksum() {
     local expected actual
     expected=$(awk '{print $1}' "$checksum_file")
     actual=$(sha256sum "$file" | awk '{print $1}')
-    if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    if [[ -z "$expected" ]] || [[ "$expected" != "$actual" ]]; then
         die "CHECKSUM VERIFICATION FAILED for $(basename "$file")
   Expected: ${expected}
   Got:      ${actual}"
@@ -221,7 +215,7 @@ verify_checksum() {
 missing_assets_checksum_allowed() {
     local version="${1#v}"
     local major minor patch
-    if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
         return 1
     fi
     major="${BASH_REMATCH[1]}"
@@ -229,16 +223,12 @@ missing_assets_checksum_allowed() {
     patch="${BASH_REMATCH[3]}"
 
     # v3.23.1 was the last release published without an assets checksum.
-    if [ "$major" -lt 3 ]; then
+    if [[ "$major" == [012] ]]; then
         return 0
     fi
-    if [ "$major" -gt 3 ] || [ "$minor" -gt 23 ]; then
-        return 1
-    fi
-    if [ "$minor" -lt 23 ]; then
-        return 0
-    fi
-    [ "$patch" -le 1 ]
+    # Version components have no size limit. Bound the minor before arithmetic.
+    [[ "$major" == 3 && ${#minor} -le 2 ]] || return 1
+    [[ "$minor" -lt 23 || ( "$minor" == 23 && "$patch" == [01] ) ]]
 }
 
 validate_assets_archive() {
@@ -279,7 +269,7 @@ detect_arch() {
 }
 
 parse_args() {
-    while [ $# -gt 0 ]; do
+    while [[ $# -gt 0 ]]; do
         case "$1" in
             --email)     ARG_EMAIL="$2"; shift 2 ;;
             --hostname)  ARG_HOSTNAME="$2"; shift 2 ;;
@@ -302,12 +292,12 @@ parse_args() {
 
 prompt() {
     local var_name="$1" prompt_text="$2" default="$3"
-    if [ "$ARG_NON_INTERACTIVE" = "1" ]; then
+    if [[ "$ARG_NON_INTERACTIVE" = "1" ]]; then
         eval "$var_name=\"$default\""
         return
     fi
     local input=""
-    if [ -n "$default" ]; then
+    if [[ -n "$default" ]]; then
         read -rp "  $prompt_text [$default]: " input
         eval "$var_name=\"${input:-$default}\""
     else
@@ -318,14 +308,14 @@ prompt() {
 
 get_download_url() {
     local arch="$1"
-    if [ -n "$ARG_VERSION" ]; then
+    if [[ -n "$ARG_VERSION" ]]; then
         local ver="${ARG_VERSION#v}"
         echo "https://github.com/${GITHUB_REPO}/releases/download/${ARG_VERSION}/csm-${ver}-linux-${arch}"
     else
         # Fetch latest tag to build the versioned asset name.
         local tag
         tag=$(curl -sS "${GITHUB_API}/releases/latest" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//')
-        [ -z "$tag" ] && die "Could not determine latest release tag"
+        [[ -z "$tag" ]] && die "Could not determine latest release tag"
         local ver="${tag#v}"
         echo "https://github.com/${GITHUB_REPO}/releases/download/${tag}/csm-${ver}-linux-${arch}"
     fi
@@ -339,12 +329,12 @@ echo "   CSM - Continuous Security Monitor"
 echo "  ====================================="
 echo ""
 
-[ "$(id -u)" -ne 0 ] && die "Must be run as root"
+[[ "$(id -u)" != 0 ]] && die "Must be run as root"
 
 parse_args "$@"
 
 # Check existing installation
-if [ -e "$BINARY_PATH" ] || [ -L "$BINARY_PATH" ]; then
+if [[ -e "$BINARY_PATH" ]] || [[ -L "$BINARY_PATH" ]]; then
     CURRENT=$("$BINARY_PATH" version 2>/dev/null || echo "unknown")
     echo "  CSM is already installed: ${CURRENT}"
     echo "  Use /opt/csm/deploy.sh upgrade instead."
@@ -365,10 +355,10 @@ BINARY_URL=$(get_download_url "$ARCH")
 CHECKSUM_URL="${BINARY_URL}.sha256"
 
 HTTP_CODE=$(curl -sS -w '%{http_code}' -L -o "${TMPDIR}/csm" "$BINARY_URL")
-[ "$HTTP_CODE" != "200" ] && die "Binary download failed (HTTP ${HTTP_CODE}). Check https://github.com/${GITHUB_REPO}/releases"
+[[ "$HTTP_CODE" != "200" ]] && die "Binary download failed (HTTP ${HTTP_CODE}). Check https://github.com/${GITHUB_REPO}/releases"
 
 HTTP_CODE=$(curl -sS -w '%{http_code}' -L -o "${TMPDIR}/csm.sha256" "$CHECKSUM_URL")
-[ "$HTTP_CODE" != "200" ] && die "Checksum download failed (HTTP ${HTTP_CODE})"
+[[ "$HTTP_CODE" != "200" ]] && die "Checksum download failed (HTTP ${HTTP_CODE})"
 
 info "Verifying checksum..."
 verify_checksum "${TMPDIR}/csm" "${TMPDIR}/csm.sha256"
@@ -384,11 +374,11 @@ info "Version: ${VERSION}"
 info "Downloading UI assets and rules..."
 ASSETS_URL=$(echo "$BINARY_URL" | sed "s/csm-[^/]*$/csm-assets.tar.gz/")
 HTTP_CODE=$(curl -sS -w '%{http_code}' -L -o "${TMPDIR}/assets.tar.gz" "$ASSETS_URL")
-[ "$HTTP_CODE" = "200" ] || die "Assets download failed (HTTP ${HTTP_CODE})"
+[[ "$HTTP_CODE" = "200" ]] || die "Assets download failed (HTTP ${HTTP_CODE})"
 HTTP_CODE=$(curl -sS -w '%{http_code}' -L -o "${TMPDIR}/assets.tar.gz.sha256" "${ASSETS_URL}.sha256")
-if [ "$HTTP_CODE" = "200" ]; then
+if [[ "$HTTP_CODE" = "200" ]]; then
     verify_checksum "${TMPDIR}/assets.tar.gz" "${TMPDIR}/assets.tar.gz.sha256"
-elif [ "$HTTP_CODE" = "404" ] && [ "$CSM_REQUIRE_SIGNATURES" != "1" ] && missing_assets_checksum_allowed "$RELEASE_VERSION"; then
+elif [[ "$HTTP_CODE" = "404" ]] && [[ "$CSM_REQUIRE_SIGNATURES" != "1" ]] && missing_assets_checksum_allowed "$RELEASE_VERSION"; then
     echo "  WARNING: assets checksum not published for this release (404), skipping checksum verification" >&2
     rm -f "${TMPDIR}/assets.tar.gz.sha256"
 else
@@ -398,7 +388,7 @@ verify_signature "${TMPDIR}/assets.tar.gz" "${ASSETS_URL}.sig" "$RELEASE_VERSION
 validate_assets_archive "${TMPDIR}/assets.tar.gz"
 tar xzf "${TMPDIR}/assets.tar.gz" -C "$INSTALL_DIR" --no-same-owner --no-same-permissions || die "Asset archive extraction failed"
 for required in ui configs pam deploy.sh; do
-    [ -e "${INSTALL_DIR}/${required}" ] || die "Asset archive missing ${required}"
+    [[ -e "${INSTALL_DIR}/${required}" ]] || die "Asset archive missing ${required}"
 done
 # The loader checks the directory as well as each rule. Set its mode even
 # when an earlier install created it under a group-writable umask.
@@ -422,23 +412,23 @@ echo ""
 echo "  --- Configuration ---"
 
 DETECTED_HOST=$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo "")
-if [ -n "$ARG_HOSTNAME" ]; then
+if [[ -n "$ARG_HOSTNAME" ]]; then
     CONF_HOST="$ARG_HOSTNAME"
 else
     prompt CONF_HOST "Hostname" "$DETECTED_HOST"
 fi
 
 DETECTED_EMAIL=""
-[ -f /var/cpanel/cpanel.config ] && DETECTED_EMAIL=$(grep '^contactemail=' /var/cpanel/cpanel.config 2>/dev/null | cut -d= -f2 || true)
-[ -z "$DETECTED_EMAIL" ] && DETECTED_EMAIL="root@${CONF_HOST}"
-if [ -n "$ARG_EMAIL" ]; then
+[[ -f /var/cpanel/cpanel.config ]] && DETECTED_EMAIL=$(grep '^contactemail=' /var/cpanel/cpanel.config 2>/dev/null | cut -d= -f2 || true)
+[[ -z "$DETECTED_EMAIL" ]] && DETECTED_EMAIL="root@${CONF_HOST}"
+if [[ -n "$ARG_EMAIL" ]]; then
     CONF_EMAIL="$ARG_EMAIL"
 else
     prompt CONF_EMAIL "Alert email" "$DETECTED_EMAIL"
 fi
 
 CONFIG_PREEXISTED=0
-[ -f "$CONFIG_PATH" ] && CONFIG_PREEXISTED=1
+[[ -f "$CONFIG_PATH" ]] && CONFIG_PREEXISTED=1
 
 # Run binary install (generates config, systemd, auditd, WHM, logrotate)
 info "Installing services..."
@@ -448,7 +438,7 @@ if ! "$BINARY_PATH" install; then
 fi
 
 # Patch config with detected values
-[ -f "$CONFIG_PATH" ] || die "csm install did not write $CONFIG_PATH"
+[[ -f "$CONFIG_PATH" ]] || die "csm install did not write $CONFIG_PATH"
 CONF_HOST_SED=$(printf '%s' "$CONF_HOST" | sed 's/[\/&\\"]/\\&/g')
 CONF_EMAIL_SED=$(printf '%s' "$CONF_EMAIL" | sed 's/[\/&\\"]/\\&/g')
 sed -i "s/SET_HOSTNAME_HERE/${CONF_HOST_SED}/g" "$CONFIG_PATH" || die "Could not set hostname in $CONFIG_PATH"
@@ -457,9 +447,9 @@ sed -i "s/SET_EMAIL_HERE/${CONF_EMAIL_SED}/g" "$CONFIG_PATH" || die "Could not s
 # csm install generates the token with crypto/rand and writes it atomically.
 # Read that exact value so the success message never prints an unused token.
 AUTH_TOKEN=$(sed -n 's/^[[:space:]]*auth_token:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG_PATH" | head -n1)
-if [ "$CONFIG_PREEXISTED" = "0" ]; then
-    [ -n "$AUTH_TOKEN" ] || die "csm install did not write a WebUI auth token"
-elif [ -z "$AUTH_TOKEN" ]; then
+if [[ "$CONFIG_PREEXISTED" = "0" ]]; then
+    [[ -n "$AUTH_TOKEN" ]] || die "csm install did not write a WebUI auth token"
+elif [[ -z "$AUTH_TOKEN" ]]; then
     AUTH_TOKEN="(legacy token disabled; use a configured scoped token)"
 fi
 

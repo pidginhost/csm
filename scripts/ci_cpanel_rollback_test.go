@@ -154,6 +154,25 @@ func TestCPanelRollback(t *testing.T) {
 			want: []string{"ssh licence"},
 		},
 		{
+			name:  "zero-padded decimal timeout",
+			args:  []string{"91", "fixture-base", "192.0.2.10"},
+			env:   []string{"CPANEL_ROLLBACK_TIMEOUT=008"},
+			valid: true,
+			want:  []string{"ssh probe 1", "ssh licence"},
+		},
+		{
+			name:   "timeout expression",
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
+			env:    []string{"CPANEL_ROLLBACK_TIMEOUT=1+2"},
+			absent: []string{"phctl", "ssh"},
+		},
+		{
+			name:   "timeout exceeds integer range",
+			args:   []string{"91", "fixture-base", "192.0.2.10"},
+			env:    []string{"CPANEL_ROLLBACK_TIMEOUT=18446744073709551616"},
+			absent: []string{"phctl", "ssh"},
+		},
+		{
 			name:   "usage",
 			args:   []string{"91", "fixture-base"},
 			absent: []string{"phctl"},

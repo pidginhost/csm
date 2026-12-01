@@ -12,9 +12,13 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
+- Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
+- Upgrades reject older releases even when their version numbers differ in length.
 
 ### Fixed
 
+- Installers and upgrades stop when they cannot confirm the user is root.
+- The cPanel release test rejects an invalid timeout before requesting a snapshot rollback.
 - Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.
 - Site login pages with a "Continue with Google" button are no longer flagged and quarantined as Google phishing.
 - Removing CSM on cPanel through the CLI or package manager keeps the ModSecurity user configuration that Apache needs to start.
