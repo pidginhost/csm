@@ -61,6 +61,9 @@ func observeConflicts(cfg *Config) []observeConflict {
 		"auto_response.mail_auth_recovery.restart_enabled", "false")
 	add(cfg.VirtualPatchMode() == VirtualPatchAuto,
 		"auto_response.virtual_patch_exposed_files", "off or manual")
+	for _, key := range kernelMitigationBlockKeys(cfg) {
+		add(true, key, "auto, detect or off")
+	}
 
 	return out
 }
