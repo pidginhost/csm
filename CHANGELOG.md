@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Security
+
+- Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
+
 ### Fixed
 
 - Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.

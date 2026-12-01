@@ -120,6 +120,12 @@ webui:
 infra_ips: ["10.0.0.0/8"]
 ```
 
+For email alerts, `alerts.email.smtp` accepts a host and port. CSM tries STARTTLS first.
+Plaintext delivery is allowed only for a loopback IP, `localhost`, or a name ending
+in `.localhost` when the connection also reaches a loopback address. CSM checks
+each connection, including retries. All other relays must offer STARTTLS and
+present a certificate for the configured host that the system trusts.
+
 ## Full Reference
 
 ```yaml
@@ -132,7 +138,7 @@ alerts:
     enabled: true
     to: ["admin@example.com"]
     from: "csm@csm.example.com"
-    smtp: "localhost:25"
+    smtp: "localhost:25"                # a non-local relay must offer STARTTLS with a trusted certificate
     disabled_checks: []                 # check names to keep in web/history but exclude from email
   webhook:
     enabled: false

@@ -71,7 +71,7 @@ func installFakeMailer(t *testing.T) *fakeMailer {
 	smtpDial = func(time.Duration, string) (net.Conn, error) {
 		client, server := net.Pipe()
 		go m.serve(server)
-		return client, nil
+		return smtpPeerConn{client, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 25}}, nil
 	}
 	t.Cleanup(func() { smtpDial = previous })
 	return m
@@ -134,7 +134,7 @@ func repeatGateConfig(t *testing.T, webhookURL string) *config.Config {
 	cfg.Alerts.Email.Enabled = true
 	cfg.Alerts.Email.To = []string{"ops@example.com"}
 	cfg.Alerts.Email.From = "csm@example.com"
-	cfg.Alerts.Email.SMTP = "192.0.2.25:25"
+	cfg.Alerts.Email.SMTP = "localhost:25"
 	if webhookURL != "" {
 		cfg.Alerts.Webhook.Enabled = true
 		cfg.Alerts.Webhook.URL = webhookURL
