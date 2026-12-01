@@ -28,6 +28,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Kernel write alerts report the first write in each window immediately, attribute repeats to distinct process IDs, and include pending repeats when monitoring stops.
 - AF_ALG alerts omit executable paths the kernel could not read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.
 - The cPanel release test rejects an invalid timeout before requesting a snapshot rollback.

@@ -204,27 +204,35 @@ func TestRecordLoadFailure(t *testing.T) {
 	}
 }
 
-// A reader never sees a load failure without its flag.
+// Each snapshot must contain either the complete failure or the active state.
 func TestRecordLoadFailureIsAtomic(t *testing.T) {
 	resetStatusesForTest(t)
 	e := Entry{ID: "x"}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range 2000 {
-			RecordLoadFailure(e, errors.New("boom"))
-		}
-	}()
-	for {
-		select {
-		case <-done:
-			return
-		default:
-		}
-		for _, st := range Statuses() {
-			if st.Reason == "load failed: boom" && !st.Failed {
-				t.Fatal("observed a load failure without its flag")
+	err := errors.New("boom")
+	ready := make(chan struct{})
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		RecordLoadFailure(e, err)
+		close(ready)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				Record(e, Resolution{Mode: ModeDetect}, nil)
+				RecordLoadFailure(e, err)
 			}
+		}
+	})
+	defer func() { close(stop); writer.Wait() }()
+	<-ready
+	for range 2000 {
+		st := Statuses()[0]
+		active := st.Mode == ModeDetect && st.Reason == "" && !st.Failed
+		failed := st.Mode == ModeOff && st.Reason == "load failed: boom" && st.Failed
+		if !active && !failed {
+			t.Fatalf("observed a partial state: %+v", st)
 		}
 	}
 }
