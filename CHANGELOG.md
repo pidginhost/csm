@@ -12,7 +12,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - Findings hide credentials in quoted and escaped HTTP headers, cookies and bearer tokens.
-- Java process findings stay with their verified owner and cannot be silenced by paths in command arguments.
 - Kernel protection stays active when a livepatch report fails or lists a different vulnerability with a similar identifier.
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
@@ -31,7 +30,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Java build shells produce fewer false High alerts, and a full alert queue no longer logs a warning for every start.
 - Repeated AF_ALG socket attempts by one user now raise one alert and a summary per minute instead of an alert per attempt.
 - AF_ALG alerts omit executable paths the kernel could not read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.
