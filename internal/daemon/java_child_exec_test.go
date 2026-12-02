@@ -90,6 +90,14 @@ func TestJavaChildCutFilenameJudgedByComm(t *testing.T) {
 	}
 }
 
+func TestJavaChildQueuesAmbiguousTruncatedTool(t *testing.T) {
+	m := newJavaChildMonitor(make(chan alert.Finding, 1))
+	m.observe(ExecEvent{UID: 1001, PID: 4100, PPID: 4000, Comm: "inetutils-telne", Filename: strings.Repeat("/", execFilenameMax)})
+	if got := m.queue.Snapshot(time.Now()).Depth; got != 1 {
+		t.Fatalf("queued %d starts, want one for inspection", got)
+	}
+}
+
 func TestJavaChildObserveDoesNotAllocate(t *testing.T) {
 	m := newJavaChildMonitor(make(chan alert.Finding, 1))
 	ev := ExecEvent{UID: 1001, PID: 42, PPID: 4000, Filename: "/usr/bin/dash (deleted)"}
@@ -142,17 +150,26 @@ func TestJavaChildWorkerJudgesQueuedStarts(t *testing.T) {
 		}
 		return &alert.Finding{Check: checks.JavaSpawnedShellCheck, Severity: alert.Warning, DedupKey: "uid:1001:shell"}
 	})
-	stop := m.start(context.Background(), cache, func(f *alert.Finding, ev ExecEvent) { f.Details = "attached " + ev.Comm })
+	stop := m.start(context.Background(), cache, func(f *alert.Finding, ev ExecEvent) {
+		f.Details = "attached " + ev.Comm
+		f.Process = &processctx.ProcessContext{Account: "service", Cmdline: []string{"child arguments"}, Parent: &processctx.ProcessContext{Cmdline: []string{"parent arguments"}}}
+	})
+	t.Cleanup(stop)
 	m.observe(ExecEvent{UID: 1001, PID: 4100, PPID: 4000, Comm: "sh", ParentComm: "http-nio-8080-e", Filename: "/bin/sh"})
 	select {
 	case f := <-alertCh:
 		if f.Check != checks.JavaSpawnedShellCheck || f.Details != "attached sh" {
 			t.Fatalf("finding = %+v, want the judged start with process context attached", f)
 		}
+		if f.Process == nil || f.Process.Parent == nil {
+			t.Fatal("attached process chain missing")
+		}
+		if f.Process.Account != "" || len(f.Process.Cmdline) != 0 || len(f.Process.Parent.Cmdline) != 0 {
+			t.Fatal("cache replaced the verified owner or reintroduced command arguments")
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("queued start was not judged")
 	}
-	stop()
 	want := checks.JavaChildStart{PID: 4100, PPID: 4000, UID: 1001, Program: "/bin/sh", Comm: "sh", Thread: "http-nio-8080-e"}
 	if s, _ := got.Load().(checks.JavaChildStart); s != want {
 		t.Fatalf("judged %+v, want %+v", s, want)
@@ -232,6 +249,9 @@ func TestJavaChildWorkerCoalescesPerKey(t *testing.T) {
 	if len(alertCh) != 3 || javaChildEmitInterval != 10*time.Minute {
 		t.Fatalf("delivered %d findings after the interval %s, want 3", len(alertCh), javaChildEmitInterval)
 	}
+	if _, stale := m.last["uid:1001:payload"]; stale {
+		t.Error("expired account key retained")
+	}
 	pids := []int{}
 	for len(alertCh) > 0 {
 		pids = append(pids, (<-alertCh).PID)
@@ -251,7 +271,16 @@ func TestJavaChildFullChannelKeepsAllowance(t *testing.T) {
 	judge := func(pid uint32) {
 		m.judge(context.Background(), newTestJavaChildCache(), ExecEvent{UID: 1001, PID: pid, PPID: 4000, Filename: "/usr/bin/curl"}, func(*alert.Finding, ExecEvent) {})
 	}
+	tracker := queuehealth.New(1, time.Minute)
+	t.Cleanup(alert.RegisterQueue(alertCh, tracker))
+	logs := captureCSMLog(t)
 	judge(100)
+	if output := logs(); output != "" {
+		t.Errorf("logged a dropped start: %s", output)
+	}
+	if got := tracker.Snapshot(time.Now()).DroppedTotal; got != 1 {
+		t.Errorf("ingest lost %d findings, want 1", got)
+	}
 	if f := <-alertCh; f.Check != "other" {
 		t.Fatalf("channel held %+v", f)
 	}

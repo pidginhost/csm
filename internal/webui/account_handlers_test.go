@@ -904,3 +904,16 @@ func TestAPIFindingsSkipsInternalChecks(t *testing.T) {
 		t.Errorf("findings count = %d, want 1 (only webshell)", len(data))
 	}
 }
+
+func TestJavaFindingUsesOnlyVerifiedOwner(t *testing.T) {
+	f := alert.Finding{Check: "java_spawned_shell", Details: "cmdline: cd /home/alice/build"}
+	for _, owner := range []string{"", "bob"} {
+		f.TenantID = owner
+		if got := findingAccount(f); got != owner {
+			t.Errorf("history account = %q, want %q", got, owner)
+		}
+		if accountFindingMatches(f, "alice", []string{"/home/alice/"}) || accountFindingMatches(f, "bob", []string{"/home/bob/"}) != (owner == "bob") {
+			t.Errorf("account detail attributed incorrectly for owner %q", owner)
+		}
+	}
+}

@@ -19,7 +19,7 @@ import (
 )
 
 // A program named java that starts a shell is judged live: the exec monitor
-// queues the shell, the worker finds a java parent in /proc and reports a
+// queues the shell, the worker identifies its Java parent and reports a
 // Warning for the shell.
 func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -29,7 +29,15 @@ func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jvm := filepath.Join(t.TempDir(), "java")
+	dir := t.TempDir()
+	// The non-root child must execute the named file. Its exec event is
+	// also the parent identity when the worker cannot read its /proc entry.
+	for _, path := range []string{filepath.Dir(dir), dir} {
+		if err := os.Chmod(path, 0o711); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jvm := filepath.Join(dir, "java")
 	if err = os.WriteFile(jvm, shell, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -50,20 +58,10 @@ func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 		<-done
 	}()
 
-	// uid 1001 cannot traverse the root-owned temp directories, so the copy
-	// runs through an inherited descriptor; /proc still resolves its
-	// executable to the file named java. The first command forks a shell; the
-	// sleep keeps the parent alive, and the trailing builtin stops the shell
-	// from replacing itself with sleep before the worker reads /proc.
-	file, err := os.Open(jvm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
+	// The final builtin keeps the parent from replacing itself with sleep.
 	runCtx, runCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer runCancel()
-	child := exec.CommandContext(runCtx, "/proc/self/fd/3", "-c", "sh -c true; sleep 2; exit 0")
-	child.ExtraFiles = []*os.File{file}
+	child := exec.CommandContext(runCtx, jvm, "-c", "sh -c true; sleep 2; exit 0")
 	child.Env = []string{"PATH=/usr/bin:/bin"}
 	child.Dir = "/"
 	child.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1001, Gid: 1001}}
@@ -78,17 +76,30 @@ func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 	for {
 		select {
 		case f := <-alertCh:
-			if f.Check != checks.JavaSpawnedShellCheck {
+			if f.Check != checks.JavaSpawnedShellCheck || !strings.Contains(f.Details, ", exe: "+jvm+",") {
 				continue
 			}
 			if f.Severity != alert.Warning || f.DedupKey != "uid:1001:shell" {
 				t.Fatalf("finding %s key %q, want a Warning keyed uid:1001:shell", f.Severity, f.DedupKey)
 			}
-			if !strings.Contains(f.Details, "Java process: PID "+strconv.Itoa(parent)+", exe: "+jvm) {
+			if f.Process == nil || f.Process.PPID <= 1 {
+				t.Fatalf("finding lacks the Java parent: %+v", f.Process)
+			}
+			// A container can see a different PID for this process than the
+			// host tracepoint. In that case verify the kernel PID against the
+			// independent exec record for this test's unique executable.
+			if f.Process.PPID != parent {
+				cache, _ := ProcessCtx()
+				entry, ok := cache.Get(f.Process.PPID)
+				if !ok || entry.Exe != jvm {
+					t.Fatalf("kernel parent %d did not execute %s", f.Process.PPID, jvm)
+				}
+			}
+			if !strings.Contains(f.Details, "Java process: PID "+strconv.Itoa(f.Process.PPID)+", exe: "+jvm) {
 				t.Fatalf("details do not name the java parent %d at %s:\n%s", parent, jvm, f.Details)
 			}
 			program, _, _ := strings.Cut(strings.TrimPrefix(f.Message, "Java process started a shell: "), " (PID ")
-			if f.PID == parent || f.PID <= 1 || filepath.Base(program) != "sh" || !strings.HasSuffix(f.Message, "(PID "+strconv.Itoa(f.PID)+")") {
+			if f.PID == f.Process.PPID || f.PID <= 1 || filepath.Base(program) != "sh" || !strings.HasSuffix(f.Message, "(PID "+strconv.Itoa(f.PID)+")") {
 				t.Fatalf("finding PID %d message %q, want the inner sh", f.PID, f.Message)
 			}
 			if err := <-waitErr; err != nil {

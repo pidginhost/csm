@@ -2,12 +2,12 @@ package daemon
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
-	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/processctx"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
@@ -32,8 +32,9 @@ type javaChildMonitor struct {
 	alertCh chan<- alert.Finding
 	queue   *queuehealth.Channel[ExecEvent]
 	// last is the time each key was last delivered. Only the worker uses it.
-	last map[string]time.Time
-	now  func() time.Time
+	last      map[string]time.Time
+	now       func() time.Time
+	nextSweep time.Time
 }
 
 func newJavaChildMonitor(alertCh chan<- alert.Finding) *javaChildMonitor {
@@ -95,7 +96,7 @@ func (m *javaChildMonitor) run(ctx context.Context, cache *processctx.Cache, att
 
 func (m *javaChildMonitor) judge(ctx context.Context, cache *processctx.Cache, ev ExecEvent, attach func(*alert.Finding, ExecEvent)) {
 	cachedParentExe := func() string {
-		if pc := cache.Materialize(int(ev.PPID)); pc != nil {
+		if pc, ok := cache.Get(int(ev.PPID)); ok {
 			return pc.Exe
 		}
 		return ""
@@ -112,12 +113,25 @@ func (m *javaChildMonitor) judge(ctx context.Context, cache *processctx.Cache, e
 		return
 	}
 	now := m.now()
+	if !now.Before(m.nextSweep) {
+		maps.DeleteFunc(m.last, func(_ string, last time.Time) bool {
+			return now.Sub(last) >= javaChildEmitInterval
+		})
+		m.nextSweep = now.Add(javaChildEmitInterval)
+	}
 	if last, ok := m.last[f.DedupKey]; ok && now.Sub(last) < javaChildEmitInterval {
 		return
 	}
 	attach(f, ev)
+	// Cache arguments are truncated and may omit the flag identifying a
+	// credential. Details already carries the redacted command we judged.
+	for p := f.Process; p != nil; p = p.Parent {
+		p.Cmdline = nil
+	}
+	if f.Process != nil {
+		f.Process.Account = f.TenantID
+	}
 	if !alert.TryEnqueue(m.alertCh, *f) {
-		csmlog.Warn("java child: alert channel full, dropping finding")
 		return
 	}
 	m.last[f.DedupKey] = now
