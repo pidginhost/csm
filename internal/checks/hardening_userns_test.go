@@ -12,27 +12,33 @@ func TestAuditUserNamespaces(t *testing.T) {
 		limit    = "/proc/sys/user/max_user_namespaces"
 		clone    = "/proc/sys/kernel/unprivileged_userns_clone"
 		restrict = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+		complain = restrict + "_complain"
 		enabled  = "/sys/module/apparmor/parameters/enabled"
 	)
 	// files maps a path to its contents (string) or read error; a missing
 	// path does not exist. The namespace entry exists unless nsErr is set.
 	for _, tc := range []struct {
 		name          string
-		nsErr         error
+		nsErr, mntErr error
 		files         map[string]any
 		want, message string
 		fix           []string
 		notFix        string
 	}{
 		{name: "no user namespace support", nsErr: os.ErrNotExist, files: map[string]any{limit: "15000\n"}, want: "pass", message: "no user namespace support"},
-		{name: "ns entry unreadable is not absence", nsErr: os.ErrPermission, files: map[string]any{limit: "15000\n"}, want: "fail", message: "user.max_user_namespaces = 15000", fix: []string{"user.max_user_namespaces=0"}},
+		{name: "ns entry unreadable is not absence", nsErr: os.ErrPermission, files: map[string]any{limit: "15000\n"}, want: "warn", message: "/proc/self/ns"},
+		{name: "procfs unavailable", nsErr: os.ErrNotExist, mntErr: os.ErrNotExist, want: "warn", message: "/proc/self/ns"},
 		{name: "limit zero", files: map[string]any{limit: "0\n", clone: "1\n"}, want: "pass", message: "max_user_namespaces = 0"},
 		{name: "limit zero beats unreadable clone", files: map[string]any{limit: "0\n", clone: os.ErrPermission}, want: "pass", message: "max_user_namespaces = 0"},
 		{name: "Debian clone off", files: map[string]any{limit: "15000\n", clone: "0\n"}, want: "pass", message: "unprivileged_userns_clone = 0"},
 		{name: "clone off beats unreadable limit", files: map[string]any{limit: os.ErrPermission, clone: "0\n"}, want: "pass", message: "unprivileged_userns_clone = 0"},
+		{name: "limit zero beats unreadable AppArmor", files: map[string]any{limit: "0\n", restrict: os.ErrPermission}, want: "pass", message: "max_user_namespaces = 0"},
+		{name: "clone off beats unreadable AppArmor", files: map[string]any{clone: "0\n", restrict: os.ErrPermission}, want: "pass", message: "unprivileged_userns_clone = 0"},
+		{name: "empty clone setting", files: map[string]any{limit: "15000\n", clone: ""}, want: "warn", message: "Cannot read kernel.unprivileged_userns_clone"},
 		{name: "unreadable limit", files: map[string]any{limit: os.ErrPermission}, want: "warn", message: "Cannot read user.max_user_namespaces"},
 		{name: "unreadable clone", files: map[string]any{limit: "15000\n", clone: os.ErrPermission}, want: "warn", message: "Cannot read kernel.unprivileged_userns_clone"},
-		{name: "no settings", want: "warn", message: "no user namespace setting"},
+		{name: "no settings", want: "warn", message: "global user namespace settings"},
+		{name: "only AppArmor setting visible", files: map[string]any{restrict: "1\n"}, want: "warn", message: "global user namespace settings"},
 		{name: "RHEL open", files: map[string]any{limit: "15000\n"}, want: "fail", message: "user.max_user_namespaces = 15000",
 			fix: []string{"user.max_user_namespaces=0", "PrivateUsers=", "lsns -t user"}},
 		{name: "Debian open", files: map[string]any{limit: "15000\n", clone: "1\n"}, want: "fail", message: "kernel.unprivileged_userns_clone = 1",
@@ -43,20 +49,29 @@ func TestAuditUserNamespaces(t *testing.T) {
 			fix: []string{"user.max_user_namespaces=0"}},
 		{name: "AppArmor restriction off", files: map[string]any{limit: "15000\n", clone: "1\n", restrict: "0\n", enabled: "Y\n"}, want: "fail", message: "kernel.unprivileged_userns_clone = 1",
 			fix: []string{"kernel.unprivileged_userns_clone=0"}},
-		{name: "AppArmor not enabled", files: map[string]any{limit: "15000\n", restrict: "1\n", enabled: "N\n"}, want: "fail", message: "user.max_user_namespaces = 15000",
+		{name: "restricted with unreadable sysfs", files: map[string]any{limit: "15000\n", restrict: "1\n", enabled: os.ErrPermission}, want: "warn", message: "AppArmor",
 			fix: []string{"user.max_user_namespaces=0"}},
-		{name: "AppArmor disabled at boot", files: map[string]any{limit: "15000\n", restrict: "1\n", enabled: syscall.EINVAL}, want: "fail", message: "user.max_user_namespaces = 15000",
+		{name: "nonzero AppArmor setting", files: map[string]any{limit: "15000\n", restrict: "2\n"}, want: "warn", message: "AppArmor",
+			fix: []string{"user.max_user_namespaces=0"}},
+		{name: "unreadable complain mode", files: map[string]any{limit: "15000\n", restrict: "1\n", complain: os.ErrPermission}, want: "warn", message: "Cannot read kernel.apparmor_restrict_unprivileged_userns_complain"},
+		{name: "AppArmor complain mode", files: map[string]any{limit: "15000\n", restrict: "1\n", complain: "1\n"}, want: "fail", message: "complain mode",
+			fix: []string{"user.max_user_namespaces=0"}},
+		{name: "AppArmor disabled at boot", files: map[string]any{limit: "15000\n", enabled: syscall.EINVAL}, want: "fail", message: "user.max_user_namespaces = 15000",
 			fix: []string{"user.max_user_namespaces=0"}},
 		{name: "unreadable AppArmor setting", files: map[string]any{limit: "15000\n", restrict: os.ErrPermission}, want: "warn", message: "Cannot read kernel.apparmor_restrict_unprivileged_userns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			stat := func(path string) (os.FileInfo, error) {
+				if path == "/proc/self/ns/mnt" {
+					return fakeFileInfo{name: "mnt"}, tc.mntErr
+				}
+				if path == "/proc/self/ns/user" {
+					return fakeFileInfo{name: "user"}, tc.nsErr
+				}
+				return nil, os.ErrNotExist
+			}
 			withMockOS(t, &mockOS{
-				stat: func(path string) (os.FileInfo, error) {
-					if path == "/proc/self/ns/user" {
-						return fakeFileInfo{name: "user"}, tc.nsErr
-					}
-					return nil, os.ErrNotExist
-				},
+				stat: stat, lstat: stat,
 				readFile: func(path string) ([]byte, error) {
 					switch v := tc.files[path].(type) {
 					case string:
@@ -87,6 +102,11 @@ func TestAuditUserNamespaces(t *testing.T) {
 			}
 			if tc.notFix != "" && strings.Contains(r.Fix, tc.notFix) {
 				t.Errorf("fix %q contains %q", r.Fix, tc.notFix)
+			}
+			if before, _, global := strings.Cut(r.Fix, "sysctl -w user.max_user_namespaces=0"); global {
+				if !strings.Contains(before, "root services") || !strings.Contains(before, "PrivateUsers=") {
+					t.Errorf("global limit command lacks a preceding root service warning: %q", r.Fix)
+				}
 			}
 			if d := autoFixDescription(r, nil); d != "" {
 				t.Errorf("must stay manual, got auto-fix %q", d)
