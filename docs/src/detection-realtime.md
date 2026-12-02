@@ -91,7 +91,7 @@ The monitor rejects a symlink at the final path component and verifies the file'
 
 `detection.placement_backend` selects how the monitor sees placements. It takes effect after a restart.
 
-- `bpf` uses BPF LSM rename and link hooks. It sees renames, including both sides of a rename exchange, hard links, including a temporary file published with `linkat`, and directories moved in. It needs a BPF-tagged build and a kernel that can attach BPF LSM programs. Chosen explicitly, it has no fallback.
+- `bpf` uses BPF LSM rename and link hooks. It sees renames, including both sides of a rename exchange, hard links, including a temporary file published with `linkat`, and directories moved in. It needs a BPF-tagged build and a kernel with `bpf` in its active LSM list. `cat /sys/kernel/security/lsm` shows the list and the `lsm=` boot parameter sets it. Chosen explicitly, it has no fallback.
 - `legacy` uses a second fanotify group that reports directory entries, on kernel 5.9 or newer. It sees files and directories moved in, and new entries, which include hard links and temporary files published with `linkat`. A new file that its own close-write already analyzed is not analyzed twice.
 - `auto` (default) tries `bpf`, then `legacy`, then runs without a backend.
 - `none` turns the monitor off. Placed files are left to the deep scan.
@@ -178,7 +178,7 @@ You cannot configure the set. If a path could be excluded, an attacker who knew 
 
 `detection.sensitive_files_backend` chooses the backend.
 
-- The `bpf` backend attaches an LSM hook that catches writes as they happen. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
+- The `bpf` backend attaches an LSM hook that catches writes as they happen. It needs a BPF-tagged build and a kernel with `bpf` in its active LSM list, shown in `/sys/kernel/security/lsm` and set with the `lsm=` boot parameter. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
 - The `legacy` backend hashes the content of the watched files on the same interval.
 
 ### What counts as a change

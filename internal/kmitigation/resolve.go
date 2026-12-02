@@ -87,7 +87,7 @@ func Resolve(e Entry, configured Configured, observe bool, app Applicability, ca
 func (n Needs) missing(caps bpf.Capabilities) []string {
 	var out []string
 	if n.LSMAttach && !caps.LSMAttach {
-		out = append(out, "BPF LSM attach")
+		out = append(out, "BPF LSM (bpf in the kernel's LSM list)")
 	}
 	if n.Ringbuf && !caps.Ringbuf {
 		out = append(out, "BPF ring buffer")
