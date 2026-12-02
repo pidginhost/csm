@@ -12,8 +12,9 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-// execPoller wraps the periodic CheckSuspiciousProcesses + CheckFakeKernelThreads
-// in a goroutine. Used when the BPF backend is unavailable or operator-disabled.
+// execPoller wraps the periodic CheckSuspiciousProcesses, CheckFakeKernelThreads
+// and CheckJavaSpawnedShells in a goroutine. Used when the BPF backend is
+// unavailable or operator-disabled.
 // Detection latency for already-running processes equals the poll interval (default
 // 30 minutes, matching the existing deep-tier cadence).
 type execPoller struct {
@@ -50,9 +51,13 @@ func (p *execPoller) Run(ctx context.Context) {
 		case <-t.C:
 			emit(checks.CheckSuspiciousProcesses(ctx, p.cfg, (*state.Store)(nil)))
 			emit(checks.CheckFakeKernelThreads(ctx, p.cfg, (*state.Store)(nil)))
+			emit(checkJavaSpawnedShells(ctx, p.cfg, (*state.Store)(nil)))
 		}
 	}
 }
+
+// checkJavaSpawnedShells is indirected so tests can observe the poller.
+var checkJavaSpawnedShells = checks.CheckJavaSpawnedShells
 
 func execPollerInterval(cfg *config.Config) time.Duration {
 	if d := cfg.Detection.ExecMonitorPollInterval; d > 0 {

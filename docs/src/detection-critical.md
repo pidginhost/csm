@@ -18,6 +18,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
+| `java_spawned_shell` | A non-root Java process started a shell, downloader or network tool. A shell is a Warning; a downloader, network tool, reverse shell or exploit payload is High. See [Shells started by Java](#shells-started-by-java). |
 | `php_processes` | PHP process execution, working dirs, environment variables |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
 | `uid0_accounts` | Unauthorized root (UID 0) accounts |
@@ -66,6 +67,35 @@ BusyBox is treated as a shell only when running a shell applet. Processes with i
 Scripts are not programs here, because their interpreter lives outside the document root.
 
 Starts that arrive faster than the live monitor can inspect them are counted in the `bpf.execution.docroot` queue health row. [How program verdicts are cached](#how-program-verdicts-are-cached) has the remaining rules.
+
+### Shells started by Java
+
+`java_spawned_shell` reports a Java process, running as an ordinary user, that starts a shell, a downloader or a network tool. Remote code execution in a Java application, such as Log4Shell, usually starts this way: the injected code runs a shell or fetches a second stage.
+
+| What the Java process started | Severity |
+|-------------------------------|----------|
+| A shell | Warning |
+| A shell whose command runs a downloader or network tool | High |
+| A reverse shell or exploit payload: a shell that takes its commands from the Java process, code piped into a shell, a disguised command, or a network redirect such as `/dev/tcp` | High |
+| `curl`, `wget`, `nc`, `ncat`, `netcat`, `socat`, `telnet` or `tftp`, including the BusyBox versions | High |
+
+How CSM decides:
+
+- A Java process is one whose program is named `java`.
+- Only programs the Java process starts itself count. Recent Java versions start each program through a helper, `jspawnhelper`, that turns into the program, so the Java parent stays visible. A wrapper that starts the program as its own child, such as `timeout`, hides it.
+- The live exec monitor judges each start. In legacy mode CSM checks the running processes at each poll, so a short command can finish unseen. With the exec monitor off, the check does not run.
+- Java processes running as root are not covered.
+
+Build servers such as Jenkins, Gradle and Maven daemons, and some applications start shells as part of their work. That is why a plain shell is a Warning.
+
+- Each account reports a plain shell once a day. On an account whose application starts shells, a later plain shell the same day is part of that report. Downloads, network tools and exploit payloads are reported on their own.
+- To quiet a build account, dismiss its shell finding on the Findings page. The dismissal holds while the account keeps starting shells and lapses after a day without one. It never hides a High finding.
+- A suppression rule for `java_spawned_shell` on the Rules page silences the check on the whole host, High findings included. Do not give this check a path pattern: the command line in the finding comes from the process and can name any path.
+- CSM never stops these processes.
+
+A Java process that also connects out to an LDAP or RMI port shows up as `user_outbound_connection`. Together the two findings point at a JNDI injection such as Log4Shell.
+
+Starts that arrive faster than the monitor can judge them are counted in the `bpf.execution.java_child` queue health row.
 
 ### Kernel module severity
 
