@@ -1,6 +1,11 @@
 # Attack replay corpus
 
-The attack replay corpus is a set of known attack samples and near-miss controls. The required `test:attack-corpus` job plants them in a temporary cPanel account and runs them through the three production paths that read files: realtime analysis, the scheduled deep tier and the operator full account scan. Each path applies its own production responders. Package publication and GitHub releases depend on the job.
+The attack replay corpus is a set of known attack samples and near-miss controls. The required `test:attack-corpus` job replays them through the production paths. Package publication and GitHub releases depend on the job.
+
+- File samples are planted in a temporary cPanel account and run through the three paths that read files: realtime analysis, the scheduled deep tier and the operator full account scan. Each path applies its own production responders.
+- Event samples are recorded log lines and mail spool messages. The events path feeds them to the daemon's log and spool readers at their recorded times.
+
+Every path's findings are then replayed through the incident correlator, and each sample states the incident they must form.
 
 The job fails when a path does any of these:
 
@@ -9,10 +14,10 @@ The job fails when a path does any of these:
 - It flags or changes a control.
 - It remediates differently.
 - It starts catching a recorded gap. A gap is a recorded reason why one path misses one sample.
+- Its findings stop forming the expected incident, form it at a lower severity, or form one where the sample records an incident gap.
+- A control's findings form an incident.
 
 Unit tests prove that a detector works on the input it was written for. The corpus proves that the whole path still works: admission, path scoping, severity, quarantine eligibility and the responders. A change that breaks a detector end to end fails here even when every unit test passes.
-
-The corpus measures file content only. Log and event replay and expected incidents are later stages.
 
 ## Running it
 
@@ -29,11 +34,11 @@ The script first checks that the YARA-X C library matches the Go module and the 
 
 The script writes to `attack-corpus-results/`, which the job keeps for one year, including on failure:
 
-- `realtime.json`, `tier.json` and `fullscan.json` hold per sample results and a per-category summary: detected, gaps, missed, false positives, closed gaps, remediation mismatches and errors. The script fails if any of the three is empty.
+- `realtime.json`, `tier.json`, `fullscan.json` and `events.json` hold per sample results and a per-category summary: detected, gaps, incident gaps, missed, false positives, closed gaps, remediation mismatches and errors. Each result lists the incidents its findings formed, by kind and severity. The script fails if any of the four is empty.
 - `engines.txt` holds the Go version, YARA-X version, commit, the private corpus line (see [Private half](#private-half)) and run time.
 - `tests.jsonl` holds the `go test -json` event stream.
 
-Reports carry check names, severities, planted paths and verdicts. They never carry sample content or finding text, because either can quote decoded bytes.
+Reports carry check names, severities, planted paths, incident kinds and verdicts. They never carry sample content or finding text, because either can quote decoded bytes.
 
 The output directory and its report files are open only to their owner, including when the script reuses an existing directory. CI artifact access still follows the project's artifact permissions.
 
@@ -49,9 +54,9 @@ The script does not change the umask. Under the usual 022 the drivers therefore 
 
 The `TestAttackCorpus` tests that do not replay the corpus check the drivers themselves, on their own samples, and need no report directory.
 
-## The three paths
+## The file paths
 
-Every path uses the same setup:
+Every file path uses the same setup:
 
 - Every sample runs alone, with its own account tree, cPanel domain map, state store, quarantine directory and monitor.
 - The platform is pinned to cPanel, the layout the samples use.
@@ -84,6 +89,25 @@ The driver runs the account scan with the options that `csm scan <account> --ful
 
 The tier and the full scan run PHP taint analysis in-process. Production runs it in a separate worker, which has its own tests.
 
+## The events path
+
+The events path replays event samples through the daemon's readers:
+
+- Every sample runs alone, in its own `testing/synctest` bubble, with a fresh daemon, state store and spool directory. The config is the shipped template, as on the file paths.
+- The bubble clock moves to each event's recorded time before the event is read. Every timer, tracker window and timestamp in the daemon sees the recorded time, so a sample gives the same verdict on any day.
+- Each log source is read through the production watch spec for its path: `/var/log/secure`, `/var/log/messages`, the cPanel session and access logs and the Exim main log. Mail log lines go through the production mail log dispatcher. A spool message is written to the spool and handed to the production spool handler.
+- No background goroutine runs. What a ticker would do at the recorded time, such as releasing held cPanel login failures, the driver does through the same production function.
+
+Every finding the readers raise belongs to the sample, because each sample starts from empty state.
+
+## Incidents
+
+After a path runs, the harness writes its findings as audit log rows and replays them through the production incident correlator, under the shipped config. This is the same row format and replay that recorded audit logs use, so a host's recording and a corpus run correlate the same way.
+
+- Findings at one instant are one dispatch batch and are deduplicated, as the daemon does before correlating.
+- A file sample's account home is read as `/home/corpus`, the path production gives the account, because incident keys take the account from a home path.
+- Findings a path did not admit are left out, as for finding expectations.
+
 ## Offline
 
 The run never reaches the network:
@@ -108,13 +132,14 @@ Content is base64 at rest. It is decoded only in memory or under a test's tempor
 | Field | Meaning |
 |-------|---------|
 | `name` | Unique across both halves of the corpus, public and private. |
-| `category` | One of `webshell`, `dropper`, `malicious_plugin`, `credential_stealer`, `injected_js`, `phishing_kit`, `spam_script`, `persistence`, `binary`, `archive`. |
+| `category` | For a file sample one of `webshell`, `dropper`, `malicious_plugin`, `credential_stealer`, `injected_js`, `phishing_kit`, `spam_script`, `persistence`, `binary`, `archive`. For an event sample one of `ssh_bruteforce`, `ftp_bruteforce`, `cpanel_bruteforce`, `cpanel_takeover`, `mail_bruteforce`, `credential_spray`, `mailbox_takeover`, `outbound_spam`. |
 | `kind` | `malicious` or `control`. |
 | `source` | `synthetic`, `fixture` or `real`. |
 | `description` | One line on what the sample is. It also names any policy, shortfall or offline lookup that explains its expectations. |
 | `provenance` | Where the content came from. For a fixture: the test it was taken from and how the planted shape differs. For a synthetic sample: `written for the corpus`. |
 | `files` | The files to plant. See [Planted files](#planted-files). |
-| `expect` | One entry for each of `realtime`, `tier` and `fullscan`. See [Expectations for a path](#expectations-for-a-path). |
+| `events` | Instead of `files`, the events to replay. See [Events](#events). |
+| `expect` | For a file sample, one entry for each of `realtime`, `tier` and `fullscan`. For an event sample, one entry for `events`. See [Expectations for a path](#expectations-for-a-path). |
 
 ### Planted files
 
@@ -128,15 +153,33 @@ All files of a sample are planted before the first one is replayed. Manifest ord
 
 Every self-test bundle sample is referenced exactly once, so the bundle and the corpus cannot drift apart.
 
+### Events
+
+Each entry in `events` is one log or one spool message. A log entry has:
+
+- a `source`: `secure`, `messages`, `cpanel_session_log`, `cpanel_access_log`, `exim_mainlog` or `maillog`,
+- a `b64` file beside the manifest holding the lines exactly as the log writes them, one event per line,
+- a `year` when the source's lines carry none (`secure`, `messages` and `maillog`), and no `year` otherwise.
+
+Each line's leading timestamp is its event time, read in the local time zone where the line has no zone, as the readers read it. Lines in one log must not go back in time.
+
+A spool entry has `source` `exim_spool`, an `at` time in RFC 3339, the Exim `message_id`, a `header` file holding the message's `-H` file and an optional `data` file holding its `-D` file, both base64 beside the manifest.
+
+All entries merge into one replay ordered by time. At one instant, the entry listed first in the manifest goes first.
+
 ### Expectations for a path
 
-An `expect` entry never holds both `findings` and `gap`.
+An `expect` entry never holds both `findings` and `gap`, nor both `incident` and `incident_gap`.
 
 | Key | Meaning |
 |-----|---------|
-| `findings` | Each has `check`, `file` (a planted path) and `min_severity` (`warning`, `high` or `critical`). Every listed finding must arrive at that severity or above. Extra findings are reported, not failed. |
+| `findings` | Each has `check`, `file` (a planted path; event samples name none) and `min_severity` (`warning`, `high` or `critical`). Every listed finding must arrive at that severity or above. Extra findings are reported, not failed. |
 | `gap` | Why this path misses the sample. |
-| `remediation` | Per planted file: `quarantined`, `cleaned` or `untouched`. A file left out is expected untouched. `cleaned` needs the SHA-256 of the cleaned bytes in `cleaned_sha256`. |
+| `remediation` | Per planted file: `quarantined`, `cleaned` or `untouched`. A file left out is expected untouched. `cleaned` needs the SHA-256 of the cleaned bytes in `cleaned_sha256`. Event samples expect no remediation. |
+| `incident` | The incident the path's findings must form: a `kind` and a `min_severity`. Other incidents are reported, not failed. |
+| `incident_gap` | Why the path's findings form no incident. |
+
+A malicious sample's path that expects findings carries exactly one of `incident` or `incident_gap`. A path with a `gap`, and every control, carries neither.
 
 ### Which remediation to expect
 
@@ -227,9 +270,9 @@ When a detector heuristic, not an explicit policy, leaves a file in place that s
 
 ## Controls
 
-A control is the legitimate file a detector for that category is most likely to confuse. Examples are a cPanel MultiPHP handler in `.htaccess`, an inline base64 image, a vendored phar and a capability-checked upload handler.
+A control is the legitimate input a detector for that category is most likely to confuse. File examples are a cPanel MultiPHP handler in `.htaccess`, an inline base64 image, a vendored phar and a capability-checked upload handler. Event examples are a user who mistypes a password before logging in, and a normal webmail session.
 
-Every category needs at least one malicious sample and one control, or the run fails. A control expects no findings and `untouched` on every path, and cannot carry a gap.
+Every category needs at least one malicious sample and one control, or the run fails. A control expects no findings, no incident and `untouched` on every path, and cannot carry a gap. On the events path any finding during a control's run fails the gate.
 
 | Finding during a control's run | Result |
 |--------------------------------|--------|
@@ -243,11 +286,11 @@ Each failure in the report and the test log starts with its kind:
 
 | Prefix | Meaning |
 |---|---|
-| `missed:` | An expected finding did not arrive. |
-| `severity:` | An expected finding arrived below its `min_severity`. |
-| `false positive:` | A control drew a finding. |
+| `missed:` | An expected finding or incident did not arrive. |
+| `severity:` | An expected finding or incident arrived below its `min_severity`. |
+| `false positive:` | A control drew a finding or formed an incident. |
 | `remediation:` | A planted file ended quarantined, cleaned, untouched or removed other than expected. |
-| `gap closed:` | A path caught a sample recorded as a gap on it. |
+| `gap closed:` | A path caught a sample recorded as a gap on it, or formed an incident where the sample records an incident gap. |
 | `error:` | The driver did not complete for this sample, or a control drew a finding that names no planted file. |
 
 Driver errors appear in the test log by type only, unless `CSM_ATTACK_CORPUS_SHOW_ERRORS=1` is set (see [Environment](#environment)).
@@ -260,6 +303,7 @@ A run fails before its first sample in these cases:
 - A required private half is not set.
 - A private sample reuses a public sample's name.
 - A category lacks a malicious sample or a control.
+- A path has no samples to replay.
 - A self-test sample is not referenced exactly once.
 - An engine did not load.
 
@@ -327,6 +371,9 @@ What the corpus does not measure yet:
 - The full scan quarantine step is a copy of the scan job's loop. A change to that loop must be mirrored in the driver.
 - The daemon's batch responders are not driven. See [Batch responders are not driven](#batch-responders-are-not-driven).
 - The `cleaned` remediation is not exercised. See [`cleaned` is not exercised](#cleaned-is-not-exercised).
+- The events path drives no responder: no address is blocked, no mailbox suspended and no message frozen.
+- Web server access logs, the journal, the Postfix queue and ModSecurity are not replayed.
+- The incident replay correlates every finding a path raised, once per instant. In production the daemon does not correlate a finding it already alerted on again, and responders add findings of their own. Neither is modeled, so a replay can see more sightings and fewer response findings than the host would.
 
 ### Batch responders are not driven
 
