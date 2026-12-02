@@ -149,6 +149,18 @@ An optional `context` key carries background beside the details. An example is M
 
 `context` is not part of `finding_id` or receipt matching, so a change in it alone never produces a new record. Recognized credentials in context are redacted before alert and audit output, using the same policy as messages and details.
 
+#### Incident inputs
+
+These optional keys record what incident correlation reads beyond the fields above, so a recorded stream replays to the same incidents. Each is omitted when the finding has no value for it.
+
+| Key | Meaning |
+|-----|---------|
+| `source_ip` | The attacker address the finding names. |
+| `cp_user` | The cPanel account a mail script ran as. |
+| `spray_targets` | The accounts or mailboxes one source tried, for aggregate login findings. |
+| `mail_login_failure` | `true` when an address finding was raised because the address failed mailbox logins. |
+| `producer` | The reader that saw the finding's input, such as a log file or the journal. |
+
 ### Process context
 
 Exec and outbound-connection findings on BPF-backed hosts carry an optional `process` object. It holds the PID, PPID, UID, user, cPanel account (when known), comm, exe, sanitized cmdline, and a parent chain.

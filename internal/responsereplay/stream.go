@@ -123,6 +123,12 @@ type wireEvent struct {
 	Mailbox   string       `json:"mailbox,omitempty"`
 	Process   *wireProcess `json:"process,omitempty"`
 	CIDRs     []string     `json:"cidrs,omitempty"`
+
+	SourceIP         string   `json:"source_ip,omitempty"`
+	CPUser           string   `json:"cp_user,omitempty"`
+	SprayTargets     []string `json:"spray_targets,omitempty"`
+	MailLoginFailure bool     `json:"mail_login_failure,omitempty"`
+	Producer         string   `json:"producer,omitempty"`
 }
 
 type wireProcess struct {

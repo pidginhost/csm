@@ -3,6 +3,8 @@ package alert
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/processctx"
@@ -33,6 +35,14 @@ type AuditEvent struct {
 	Mailbox   string                     `json:"mailbox,omitempty"`
 	Process   *processctx.ProcessContext `json:"process,omitempty"`
 	CIDRs     []string                   `json:"cidrs,omitempty"`
+	// The fields below are what incident correlation reads beyond the ones
+	// above, so a recorded stream replays to the incidents the host formed.
+	SourceIP         string   `json:"source_ip,omitempty"`
+	CPUser           string   `json:"cp_user,omitempty"`
+	SprayTargets     []string `json:"spray_targets,omitempty"`
+	MailLoginFailure bool     `json:"mail_login_failure,omitempty"`
+	// Producer names the reader that saw the finding's input.
+	Producer string `json:"producer,omitempty"`
 }
 
 // AuditSink is what every audit-log destination implements. Emit must
@@ -80,7 +90,49 @@ func NewAuditEvent(hostname string, f Finding) AuditEvent {
 		Mailbox:   f.Mailbox,
 		Process:   f.Process,
 		CIDRs:     f.CIDRs,
+
+		SourceIP:         f.SourceIP,
+		CPUser:           f.CPUser,
+		SprayTargets:     slices.Clone(f.SprayTargets),
+		MailLoginFailure: f.MailLoginFailure,
+		Producer:         f.Observation.Producer,
 	}
+}
+
+// Finding rebuilds the finding a recorded row describes, with every field
+// incident correlation reads. Its observation keeps only the producer: the
+// reader's position is local to the host that recorded it.
+func (e AuditEvent) Finding() (Finding, error) {
+	var sev Severity
+	switch e.Severity {
+	case "WARNING":
+		sev = Warning
+	case "HIGH":
+		sev = High
+	case "CRITICAL":
+		sev = Critical
+	default:
+		return Finding{}, fmt.Errorf("audit row %s: unknown severity %q", e.FindingID, e.Severity)
+	}
+	return Finding{
+		Severity:         sev,
+		Check:            e.Check,
+		Message:          e.Message,
+		Details:          e.Details,
+		Context:          e.Context,
+		FilePath:         e.FilePath,
+		TenantID:         e.TenantID,
+		Domain:           e.Domain,
+		Mailbox:          e.Mailbox,
+		Process:          e.Process,
+		CIDRs:            slices.Clone(e.CIDRs),
+		SourceIP:         e.SourceIP,
+		CPUser:           e.CPUser,
+		SprayTargets:     slices.Clone(e.SprayTargets),
+		MailLoginFailure: e.MailLoginFailure,
+		Observation:      Observation{Producer: e.Producer},
+		Timestamp:        e.Timestamp,
+	}, nil
 }
 
 // FindingID hashes the canonical fields of a Finding to a stable

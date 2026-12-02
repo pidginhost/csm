@@ -73,7 +73,9 @@ Calibration reads these fields, so the tool keeps them unless they contain an id
 - severities,
 - path structure below the account,
 - plugin and file names,
-- process names.
+- process names,
+- the reader that saw each finding's input,
+- whether an address finding came from failed mail logins.
 
 Loopback addresses, system users such as `root` or `nobody`, and bare numeric uids are kept too. They identify nobody and carry meaning.
 
@@ -379,7 +381,7 @@ The first stamped row establishes the replay clock, including dates before year 
 
 ### Reputation findings
 
-The audit log does not record a finding's structured source address. A reputation finding names its address only in that field and in its message. By default it therefore has no address in a replay and is counted as missing one.
+The response replay does not read a row's `source_ip` field, which older audit logs lack. A reputation finding otherwise names its address only in its message. By default it therefore has no address in a replay and is counted as missing one.
 
 `--reconstruct-reputation-source` recovers the address from that message's fixed form. The report then counts the recovered rows and lists the reconstruction among its assumptions.
 
