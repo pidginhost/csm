@@ -45,9 +45,23 @@ func newJavaChildMonitor(alertCh chan<- alert.Finding) *javaChildMonitor {
 	}
 }
 
+// execFilenameMax is the longest execve path an exec event carries. A longer
+// path arrives cut, and its basename is then wrong.
+const execFilenameMax = 255
+
+// javaChildProgram is the name a start is judged by: its execve path, or the
+// kernel's name for it when the path was cut, since the kernel takes that
+// name from the whole path.
+func javaChildProgram(ev ExecEvent) string {
+	if len(ev.Filename) >= execFilenameMax {
+		return ev.Comm
+	}
+	return ev.Filename
+}
+
 // observe runs on the exec event loop and does no I/O.
 func (m *javaChildMonitor) observe(ev ExecEvent) {
-	if ev.UID == 0 || ev.PPID <= 1 || !checks.IsJavaChildCandidate(ev.Filename) {
+	if ev.UID == 0 || ev.PPID <= 1 || !checks.IsJavaChildCandidate(javaChildProgram(ev)) {
 		return
 	}
 	m.queue.TrySend(ev)
@@ -88,7 +102,7 @@ func (m *javaChildMonitor) judge(ctx context.Context, cache *processctx.Cache, e
 	}
 	f := inspectJavaChild(checks.JavaChildStart{
 		PID: int(ev.PID), PPID: int(ev.PPID), UID: int(ev.UID),
-		Program: ev.Filename, Comm: ev.Comm, Thread: ev.ParentComm,
+		Program: javaChildProgram(ev), Comm: ev.Comm, Thread: ev.ParentComm,
 	}, cachedParentExe)
 	if f == nil {
 		return

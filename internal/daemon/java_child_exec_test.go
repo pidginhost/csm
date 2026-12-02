@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -46,6 +47,46 @@ func TestJavaChildObserveFiltersOnEventLoop(t *testing.T) {
 	m.observe(ExecEvent{UID: 1001, PID: 21, PPID: 4000, Filename: "/usr/bin/curl"})
 	if depth := m.queue.Snapshot(time.Now()).Depth; depth != 2 {
 		t.Fatalf("queued %d starts, want the shell and the tool", depth)
+	}
+}
+
+// The BPF program cuts the execve path to fit its buffer, which can leave a
+// wrong basename. The kernel names the start from the whole path, so its
+// name decides then.
+func TestJavaChildCutFilenameJudgedByComm(t *testing.T) {
+	cut := func(path string) string {
+		b := make([]byte, execEventSize)
+		copy(b[44:44+255], path)
+		ev, err := decodeExecEvent(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev.Filename
+	}
+	padding := "/" + strings.Repeat("./", 127)
+	shell := ExecEvent{UID: 1001, PID: 4100, PPID: 4000, Comm: "sh", Filename: cut(padding + "bin/sh")}
+	lookalike := ExecEvent{UID: 1001, PID: 4101, PPID: 4000, Comm: "shellcheck", Filename: cut(padding[:len(padding)-2] + "shellcheck")}
+	if checks.IsJavaChildCandidate(shell.Filename) || !checks.IsJavaChildCandidate(lookalike.Filename) {
+		t.Fatalf("fixture paths %q and %q do not lose their names", shell.Filename, lookalike.Filename)
+	}
+
+	m := newJavaChildMonitor(make(chan alert.Finding, 1))
+	m.observe(lookalike)
+	m.observe(shell)
+	if depth := m.queue.Snapshot(time.Now()).Depth; depth != 1 {
+		t.Fatalf("queued %d starts, want only the shell", depth)
+	}
+	var judged []checks.JavaChildStart
+	stubJavaChildInspect(t, func(s checks.JavaChildStart, _ func() string) *alert.Finding {
+		judged = append(judged, s)
+		return nil
+	})
+	work := <-m.queue.Items()
+	work.Process(func(ev ExecEvent) {
+		m.judge(context.Background(), newTestJavaChildCache(), ev, func(*alert.Finding, ExecEvent) {})
+	})
+	if len(judged) != 1 || judged[0].PID != 4100 || judged[0].Program != "sh" {
+		t.Fatalf("judged %+v, want the shell named by the kernel", judged)
 	}
 }
 
