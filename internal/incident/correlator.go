@@ -139,6 +139,10 @@ type CorrelatorConfig struct {
 	// The block answers this observation instead of minting its own root.
 	// It is kept in memory only; nil keeps no roots.
 	Root func(f alert.Finding) PreparedRoot
+
+	// Now is the correlator's clock; nil means time.Now. A replay sets it to
+	// each recorded finding's time.
+	Now func() time.Time
 }
 
 // IncidentAutoBlockConfig drives the generic incident-driven firewall
@@ -236,6 +240,9 @@ func NewCorrelator(cfg CorrelatorConfig) *Correlator {
 		openThreshold:         threshold,
 		now:                   time.Now,
 		lastPersistAt:         map[string]time.Time{},
+	}
+	if cfg.Now != nil {
+		c.now = cfg.Now
 	}
 	c.spray = newSprayDetector(cfg.SpraySuppression, incidentMergeWindow, func() time.Time { return c.now() }, cfg.IsWhitelisted)
 	return c
