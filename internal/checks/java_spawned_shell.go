@@ -1,11 +1,13 @@
 package checks
 
 import (
-	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +40,7 @@ var javaToolFamily = map[string]string{
 var javaPrefixWords = map[string]bool{
 	"{": true, "!": true, "if": true, "then": true, "else": true, "elif": true,
 	"do": true, "while": true, "until": true, "time": true,
-	"command": true, "builtin": true, "eval": true,
+	"command": true, "builtin": true,
 }
 
 // javaWrappers run the command that follows their own options and operands,
@@ -105,6 +107,23 @@ func isJavaShellName(name string) bool {
 // IsJavaChildCandidate reports whether a started program is one this check
 // judges. It runs on the exec event loop, so it is name work only.
 func IsJavaChildCandidate(program string) bool {
+	if isJavaChildProgram(program) {
+		return true
+	}
+	// A cut exec path falls back to the kernel comm, itself limited to
+	// 15 bytes. Only the worker can distinguish longer names from peers
+	// with that same prefix.
+	if len(program) == 15 {
+		for tool := range javaToolFamily {
+			if strings.HasPrefix(tool, program) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isJavaChildProgram(program string) bool {
 	base := programBase(program)
 	return base == "busybox" || javaToolFamily[base] != "" || isJavaShellName(base)
 }
@@ -120,7 +139,7 @@ func InspectJavaChild(s JavaChildStart, cachedParentExe func() string) *alert.Fi
 	jvm, err := osFS.Readlink(procExePath(s.PPID))
 	if err != nil {
 		jvm = ""
-		if cachedParentExe != nil {
+		if cachedParentExe != nil && errors.Is(err, fs.ErrNotExist) {
 			jvm = cachedParentExe()
 		}
 	}
@@ -128,7 +147,19 @@ func InspectJavaChild(s JavaChildStart, cachedParentExe func() string) *alert.Fi
 	if filepath.Base(jvm) != "java" {
 		return nil
 	}
-	cmdline := javaChildCmdline(s.PID, s.Comm)
+	resolvingComm := !isJavaChildProgram(s.Program)
+	if resolvingComm {
+		exe := getProcessExe(strconv.Itoa(s.PID))
+		base := programBase(exe)
+		if s.Comm != s.Program || !strings.HasPrefix(base, s.Comm) || javaToolFamily[base] == "" {
+			return nil
+		}
+		s.Program = exe
+	}
+	cmdline, matches := javaChildCmdline(s)
+	if resolvingComm && !matches {
+		return nil
+	}
 	v, ok := javaChildVerdict(s.Program, cmdline)
 	if !ok {
 		return nil
@@ -136,27 +167,27 @@ func InspectJavaChild(s JavaChildStart, cachedParentExe func() string) *alert.Fi
 	return javaChildFinding(s, jvm, cmdline, v)
 }
 
-// javaChildCmdline reads the start's command line, then its name. A shell
-// execs in place, so the command line counts only while the name still
-// matches the start: otherwise it describes the next program.
-func javaChildCmdline(pid int, comm string) []byte {
-	id := strconv.Itoa(pid)
-	cmdline, err := osFS.ReadFile(filepath.Join("/proc", id, "cmdline"))
-	if err != nil || len(cmdline) == 0 {
-		return nil
+// Recheck the process identity after reading argv. The child may have
+// replaced itself, or its PID may now belong to another account.
+func javaChildCmdline(s JavaChildStart) ([]byte, bool) {
+	id := strconv.Itoa(s.PID)
+	cmdline, readErr := osFS.ReadFile(filepath.Join("/proc", id, "cmdline"))
+	status, err := osFS.ReadFile(filepath.Join("/proc", id, "status"))
+	uid, ok := processStatusUID(status)
+	if err != nil || !ok || uid != s.UID || !strings.HasPrefix(string(status), "Name:\t"+s.Comm+"\n") {
+		return nil, false
 	}
-	current, err := osFS.ReadFile(filepath.Join("/proc", id, "comm"))
-	if err != nil || strings.TrimSuffix(string(current), "\n") != comm {
-		return nil
+	if readErr != nil || len(cmdline) == 0 {
+		return nil, true
 	}
-	return cmdline
+	return cmdline, true
 }
 
 // javaChildVerdict classifies a start by the program the kernel ran and, when
 // it was captured, its raw command line. ok is false for a program this check
 // does not report.
 func javaChildVerdict(program string, cmdline []byte) (javaVerdict, bool) {
-	if !IsJavaChildCandidate(program) {
+	if !isJavaChildProgram(program) {
 		return javaVerdict{}, false
 	}
 	warning := javaVerdict{severity: alert.Warning, class: "shell", message: javaShellMessage}
@@ -180,13 +211,8 @@ func javaChildVerdict(program string, cmdline []byte) (javaVerdict, bool) {
 		}
 		name, args = applet, splitArgv([]byte(rest))
 	}
-	if cmdline != nil {
-		if reason := javaAnywhereShape(cmdline); reason != "" {
-			return javaPayload(reason), true
-		}
-	}
 	if family := javaToolFamily[name]; family != "" {
-		if reason := javaCommandShape(name, unquoteJavaWords(args)); reason != "" {
+		if reason := javaCommandShape(name, args); reason != "" {
 			return javaPayload(reason), true
 		}
 		return javaVerdict{severity: alert.High, class: "tool:" + family, message: javaToolMessage, reason: "network tool " + name}, true
@@ -211,7 +237,7 @@ func javaChildVerdict(program string, cmdline []byte) (javaVerdict, bool) {
 }
 
 func splitArgv(b []byte) []string {
-	s := strings.TrimRight(string(b), "\x00")
+	s := strings.TrimSuffix(string(b), "\x00")
 	if s == "" {
 		return nil
 	}
@@ -219,7 +245,7 @@ func splitArgv(b []byte) []string {
 }
 
 // shellInvocation reads a shell's arguments: whether it takes its commands
-// from its input (no -c, and no script operand or an -s or -i option), and
+// from its input (no -c, and no script operand or an -s option), and
 // with -c its operands, the script first.
 func shellInvocation(args []string) (readsInput bool, script []string) {
 	commandString, inputOption := false, false
@@ -234,12 +260,14 @@ func shellInvocation(args []string) (readsInput bool, script []string) {
 			break
 		}
 		switch {
+		case a == "--help" || a == "--version":
+			return false, nil
 		case a == "--rcfile" || a == "--init-file":
 			i++
 		case a[1] != '-':
 			if a[0] == '-' {
 				commandString = commandString || strings.ContainsRune(a, 'c')
-				inputOption = inputOption || strings.ContainsAny(a, "si")
+				inputOption = inputOption || strings.ContainsRune(a, 's')
 			}
 			// Each o or O in a cluster takes the next word, as in -eo pipefail.
 			i += strings.Count(a, "o") + strings.Count(a, "O")
@@ -253,22 +281,6 @@ func shellInvocation(args []string) (readsInput bool, script []string) {
 		return false, args[i:]
 	}
 	return operands == 0 || inputOption || javaStdinPaths[args[i]], nil
-}
-
-// javaAnywhereShape finds a reverse-shell marker anywhere in a command line.
-func javaAnywhereShape(cmdline []byte) string {
-	s := lowerASCII(string(deleteShellQuotes(bytes.ReplaceAll(cmdline, []byte{0}, []byte{' '}))))
-	switch {
-	case strings.Contains(s, "/dev/tcp/"):
-		return "network redirect /dev/tcp"
-	case strings.Contains(s, "/dev/udp/"):
-		return "network redirect /dev/udp"
-	case strings.Contains(s, "gsocket"):
-		return "reverse shell tool gsocket"
-	case strings.Contains(s, "semutmerah"):
-		return "reverse shell tool semutmerah"
-	}
-	return ""
 }
 
 // javaCommandShape finds a network tool that runs a program, in one simple
@@ -318,277 +330,324 @@ func netcatRunsProgram(a string) bool {
 	return false
 }
 
-func unquoteJavaWords(words []string) []string {
-	out := make([]string, len(words))
-	for i, w := range words {
-		out[i] = string(deleteShellQuotes([]byte(w)))
-	}
-	return out
+// The classifier reads shell syntax without executing it or expanding data.
+// Only literal command words, input sources and tool arguments affect severity.
+type javaScriptEvidence struct {
+	rank         int
+	reason, tool string
 }
 
-// javaScriptShape finds a payload shape in a shell's -c script, ranking
-// netcat, socat, a shell that reads its input, then a disguised command.
-// Without one, tool is the first network tool the script runs.
+// More specific evidence wins when a script contains several indicators.
+const (
+	javaDisguised = iota + 1
+	javaShellInput
+	javaSocatExec
+	javaNetcatExec
+	javaReverseTool
+	javaNetworkRedirect
+)
+
+func (e *javaScriptEvidence) record(rank int, reason string) {
+	if rank > e.rank {
+		e.rank, e.reason = rank, reason
+	}
+}
+
 func javaScriptShape(script string) (reason, tool string) {
-	s, ifs := normalizeJavaScript(script)
-	var netcat, socat, shell, disguised string
-	if ifs {
-		disguised = "disguised command ($IFS)"
-	}
-	for _, c := range splitSimpleCommands(s) {
-		name, args, brace := javaSimpleCommand(c.words)
-		if name == "" {
-			continue
-		}
-		if brace && disguised == "" {
-			disguised = "disguised command (brace list)"
-		}
-		if reason := javaCommandShape(name, args); reason != "" {
-			if name == "socat" {
-				socat = cmp.Or(socat, reason)
-			} else {
-				netcat = cmp.Or(netcat, reason)
-			}
-			continue
-		}
-		if tool == "" && javaToolFamily[name] != "" {
-			tool = name
-		}
-		if shell == "" && (isJavaShellName(name) || isBusyboxShellApplet(name)) {
-			if readsInput, _ := shellInvocation(args); readsInput {
-				shell = javaReadsInput
-				if c.piped {
-					shell = "code piped into " + name
-				}
-			}
-		}
-	}
-	for _, reason := range []string{netcat, socat, shell, disguised} {
-		if reason != "" {
-			return reason, ""
-		}
-	}
-	return "", tool
+	var e javaScriptEvidence
+	e.scan(script, 0, 0, false)
+	return e.reason, e.tool
 }
 
-// javaMaxNesting bounds the BusyBox and shell -c layers opened to find what
-// a simple command runs, so attacker text cannot make the lexer quadratic.
 const javaMaxNesting = 4
 
-// javaSimpleCommand returns the program a simple command runs and its
-// arguments, through BusyBox and the -c script of a nested shell, whose
-// quotes normalization already removed. brace reports a brace list in
-// command position.
-func javaSimpleCommand(raw []string) (name string, args []string, brace bool) {
-	words, brace := commandWords(raw)
-	for depth := 0; len(words) > 0; depth++ {
-		name, args = filepath.Base(words[0]), words[1:]
-		if depth == javaMaxNesting {
+// $IFS is significant only when it separates a literal command from its arguments.
+var javaIFSCommand = regexp.MustCompile(`^[a-zA-Z0-9_./-]+\$(?:IFS(?:[^a-zA-Z0-9_]|$)|\{IFS(?:\}|:))`)
+
+type javaWord struct {
+	text    string
+	literal bool // no shell quotes or escapes
+}
+
+type javaCommand struct {
+	words         []javaWord
+	redirect      string
+	stdinRedirect bool
+	piped         bool
+}
+
+func (c *javaCommand) add(w javaWord, e *javaScriptEvidence) {
+	if c.redirect == "" {
+		c.words = append(c.words, w)
+		return
+	}
+	fd := strings.TrimRight(c.redirect, "<>&|-")
+	op := c.redirect[len(fd):]
+	if (fd == "" || fd == "0") && strings.HasPrefix(op, "<") {
+		inherited := javaStdinPaths[w.text] || op == "<&" && w.text == "0"
+		c.stdinRedirect = !strings.HasPrefix(op, "<<") && !inherited
+	}
+	switch {
+	case strings.HasPrefix(w.text, "/dev/tcp/"):
+		e.record(javaNetworkRedirect, "network redirect /dev/tcp")
+	case strings.HasPrefix(w.text, "/dev/udp/"):
+		e.record(javaNetworkRedirect, "network redirect /dev/udp")
+	}
+	c.redirect = ""
+}
+
+type javaHereDoc struct {
+	delimiter         string
+	quoted, stripTabs bool
+}
+
+// A here-document is input data. Only substitutions in an unquoted body
+// execute in the enclosing shell.
+func (e *javaScriptEvidence) hereDoc(s string, h javaHereDoc, depth int, redirected bool) int {
+	end, consumed := 0, len(s)
+	for end < len(s) {
+		line, _, newline := strings.Cut(s[end:], "\n")
+		next := end + len(line)
+		if newline {
+			next++
+		}
+		if h.stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if line == h.delimiter {
+			consumed = next
 			break
 		}
-		switch {
-		case name == "busybox" && len(args) > 0:
-			words = args
-		case isJavaShellName(name) || isBusyboxShellApplet(name):
-			_, script := shellInvocation(args)
-			if len(script) == 0 {
-				return name, args, brace
+		end = next
+	}
+	if !h.quoted {
+		body := s[:end]
+		for i := 0; i < len(body); {
+			switch body[i] {
+			case '\\':
+				i += 2
+			case '$', '`':
+				i += max(1, e.substitution(body[i:], depth, redirected))
+			default:
+				i++
 			}
-			var nested bool
-			words, nested = commandWords(script)
-			brace = brace || nested
-		default:
-			return name, args, brace
 		}
 	}
-	return name, args, brace
+	return consumed
 }
 
-// normalizeJavaScript deletes quotes and backslashes and replaces each $IFS
-// splice with a space. Case stays: shell words and option letters are case
-// sensitive. ifs reports a splice glued to a command word, the way payloads
-// avoid spaces.
-func normalizeJavaScript(script string) (string, bool) {
-	s := deleteShellQuotes([]byte(script))
-	var b strings.Builder
-	b.Grow(len(s))
-	ifs := false
-	for i := 0; i < len(s); {
-		n := ifsSpliceLen(s[i:])
-		if n == 0 {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		if i > 0 && isCommandWordByte(s[i-1]) {
-			ifs = true
-		}
-		b.WriteByte(' ')
-		i += n
+func (e *javaScriptEvidence) substitution(s string, depth int, redirected bool) int {
+	if strings.HasPrefix(s, "$(") {
+		return 2 + e.scan(s[2:], depth+1, ')', redirected)
 	}
-	return b.String(), ifs
-}
-
-// ifsSpliceLen returns the length of a $IFS or ${IFS...} expansion at the
-// start of s, or 0.
-func ifsSpliceLen(s []byte) int {
-	switch {
-	case bytes.HasPrefix(s, []byte("${IFS")):
-		if len(s) > 5 && isNameByte(s[5]) {
-			return 0
-		}
-		if end := bytes.IndexByte(s, '}'); end > 0 {
-			return end + 1
-		}
-	case bytes.HasPrefix(s, []byte("$IFS")):
-		if len(s) > 4 && isNameByte(s[4]) {
-			return 0
-		}
-		return 4
+	if s[0] == '`' {
+		return 1 + e.scan(s[1:], depth+1, '`', redirected)
 	}
 	return 0
 }
 
-func deleteShellQuotes(b []byte) []byte {
-	out := make([]byte, 0, len(b))
-	for _, c := range b {
-		if c != '\'' && c != '"' && c != '\\' {
-			out = append(out, c)
-		}
+// scan returns the number of bytes consumed, including the closing delimiter
+// of a substitution when present. Its caller resumes in the original quote.
+func (e *javaScriptEvidence) scan(s string, depth int, closeByte byte, redirected bool) int {
+	if depth > javaMaxNesting {
+		return len(s)
 	}
-	return out
-}
-
-func isNameByte(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
-}
-
-func isCommandWordByte(c byte) bool {
-	return isNameByte(c) || c == '/' || c == '.' || c == '-'
-}
-
-type simpleCommand struct {
-	words []string
-	piped bool // follows a single |
-}
-
-// splitSimpleCommands splits a normalized script at |, ||, &&, ;, &, (, ),
-// backtick, $( and newline. & inside a redirection (>&, <&, &>) and | after >
-// stay in their word.
-func splitSimpleCommands(s string) []simpleCommand {
-	var cmds []simpleCommand
-	var cur simpleCommand
+	var c javaCommand
+	var docs []javaHereDoc
 	var word strings.Builder
+	var quote byte
+	started, literal := false, true
 	flush := func() {
-		if word.Len() > 0 {
-			cur.words = append(cur.words, word.String())
+		if started {
+			if strings.HasSuffix(c.redirect, "<<") && !strings.HasSuffix(c.redirect, "<<<") || strings.HasSuffix(c.redirect, "<<-") {
+				docs = append(docs, javaHereDoc{word.String(), !literal, strings.HasSuffix(c.redirect, "-")})
+			}
+			c.add(javaWord{word.String(), literal}, e)
 			word.Reset()
+			started, literal = false, true
 		}
 	}
 	end := func(piped bool) {
 		flush()
-		if len(cur.words) > 0 {
-			cmds = append(cmds, cur)
-		}
-		cur = simpleCommand{piped: piped}
+		e.judge(c, depth, redirected)
+		c = javaCommand{piped: piped}
 	}
-	wordEnds := func(c byte) bool {
-		w := word.String()
-		return w != "" && w[len(w)-1] == c
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		next := byte(0)
-		if i+1 < len(s) {
-			next = s[i+1]
+	for i := 0; i < len(s); {
+		ch := s[i]
+		i++
+		if quote == 0 && ch == closeByte && closeByte != 0 {
+			end(false)
+			return i
 		}
 		switch {
-		case c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f':
+		case ch == quote && quote != 0:
+			quote = 0
+		case quote == 0 && (ch == '\'' || ch == '"'):
+			quote, started, literal = ch, true, false
+		case quote != '\'' && ch == '\\' && i < len(s):
+			next := s[i]
+			if quote == '"' && !strings.ContainsRune("\\`$\"\n", rune(next)) {
+				word.WriteByte(ch)
+			} else {
+				i++
+				if next != '\n' {
+					word.WriteByte(next)
+					started, literal = true, false
+				}
+			}
+		case quote != '\'' && (ch == '`' || ch == '$' && strings.HasPrefix(s[i:], "(")):
+			i += e.substitution(s[i-1:], depth, redirected) - 1
+			// Its output is unknown and cannot establish a literal name.
+			word.WriteByte('$')
+			started, literal = true, false
+		case quote != 0:
+			word.WriteByte(ch)
+		case ch == '#' && !started:
+			if n := strings.IndexByte(s[i:], '\n'); n >= 0 {
+				i += n
+			} else {
+				i = len(s)
+			}
+		case ch == ' ' || ch == '\t':
 			flush()
-		case c == '\n' || c == ';' || c == '(' || c == ')' || c == '`':
-			end(false)
-		case c == '$' && next == '(':
-			end(false)
-			i++
-		case c == '|' && wordEnds('>'):
-			word.WriteByte(c)
-		case c == '|':
-			if next == '|' {
-				end(false)
-				i++
-				continue
+		case ch == '<' || ch == '>' || ch == '&' && strings.HasPrefix(s[i:], ">"):
+			fd := ""
+			if started && literal && strings.Trim(word.String(), "0123456789") == "" {
+				fd = word.String()
+				word.Reset()
+				started = false
 			}
-			if next == '&' {
+			flush()
+			start := i - 1
+			for i < len(s) && strings.ContainsRune("<>&|", rune(s[i])) {
 				i++
 			}
-			end(true)
-		case c == '&' && (wordEnds('>') || wordEnds('<') || next == '>'):
-			word.WriteByte(c)
-		case c == '&':
-			if next == '&' {
+			if s[start:i] == "<<" && strings.HasPrefix(s[i:], "-") {
 				i++
 			}
-			end(false)
+			c.redirect = fd + s[start:i]
+		case strings.ContainsRune("|;&()\n", rune(ch)):
+			piped := ch == '|'
+			if (ch == '|' || ch == '&') && i < len(s) && (ch == s[i] || s[i] == '&') {
+				piped = ch == '|' && s[i] == '&'
+				i++
+			}
+			end(piped)
+			if ch == '\n' {
+				for _, doc := range docs {
+					i += e.hereDoc(s[i:], doc, depth, redirected)
+				}
+				docs = nil
+			}
 		default:
-			word.WriteByte(c)
+			word.WriteByte(ch)
+			started = true
 		}
 	}
 	end(false)
-	return cmds
+	return len(s)
 }
 
-// commandWords drops a simple command's redirections and, before its command
-// word, the assignments, prefix words and wrappers with their options and
-// operands. It expands brace lists; brace reports one in command position.
-func commandWords(raw []string) (words []string, brace bool) {
-	skipTarget, skipValue, wrapperOptions := false, false, false
-	values, operands := "", 0
-	for _, w := range raw {
-		if skipTarget {
-			skipTarget = false
+func (e *javaScriptEvidence) judge(c javaCommand, depth int, parentRedirect bool) {
+	words := c.words
+	for len(words) > 0 {
+		w := words[0]
+		words = words[1:]
+		if isAssignmentWord(w.text) || w.literal && javaPrefixWords[w.text] {
 			continue
 		}
-		if op := strings.TrimLeft(w, "0123456789"); strings.HasPrefix(op, "<") || strings.HasPrefix(op, ">") || strings.HasPrefix(w, "&>") {
-			skipTarget = strings.Trim(op, "<>&|") == ""
+		name := filepath.Base(w.text)
+		if spec, ok := javaWrappers[name]; ok {
+			for len(words) > 0 && strings.HasPrefix(words[0].text, "-") {
+				opt := words[0].text
+				words = words[1:]
+				if opt == "--" {
+					break
+				}
+				if at := strings.IndexAny(opt[1:], spec.values); !strings.HasPrefix(opt, "--") && at >= 0 && at == len(opt)-2 && len(words) > 0 {
+					words = words[1:]
+				}
+			}
+			words = words[min(spec.operands, len(words)):]
 			continue
 		}
-		if len(words) == 0 {
-			switch {
-			case skipValue:
-				skipValue = false
-				continue
-			case wrapperOptions && w == "--":
-				wrapperOptions = false
-				continue
-			case wrapperOptions && w[0] == '-':
-				// A cluster whose first value option ends it takes the next word.
-				at := strings.IndexAny(w[1:], values)
-				skipValue = !strings.HasPrefix(w, "--") && at >= 0 && at == len(w)-2
-				continue
-			case operands > 0:
-				operands--
-				wrapperOptions = false
-				continue
+		if w.literal {
+			// A splice disguises a literal command, not two variable values.
+			if javaIFSCommand.MatchString(w.text) {
+				e.record(javaDisguised, "disguised command ($IFS)")
 			}
-			wrapperOptions = false
-			if javaPrefixWords[w] || isAssignmentWord(w) {
-				continue
-			}
-			if spec, ok := javaWrappers[filepath.Base(w)]; ok {
-				values, operands, wrapperOptions = spec.values, spec.operands, true
-				continue
+			// Only command-position lists matter. Never multiply a suffix by
+			// the number of elements: the disguise itself is already evidence.
+			if inner, tail, ok := strings.Cut(strings.TrimPrefix(w.text, "{"), "}"); strings.HasPrefix(w.text, "{") && ok && strings.Contains(inner, ",") && !strings.Contains(inner, "{") {
+				e.record(javaDisguised, "disguised command (brace list)")
+				if tail != "" {
+					return
+				}
+				first, rest, _ := strings.Cut(inner, ",")
+				name = filepath.Base(first)
+				if name == "busybox" {
+					// The disguise already establishes a payload. Do not copy
+					// the remaining argv repeatedly through nested applets.
+					return
+				}
+				var args []javaWord
+				for field := range strings.SplitSeq(rest, ",") {
+					args = append(args, javaWord{text: field})
+				}
+				words = append(args, words...)
 			}
 		}
-		if items, ok := expandBraceList(w); ok {
-			if len(items) > 0 && len(words) == 0 {
-				brace = true
+		if name == "eval" {
+			args := make([]string, len(words))
+			for i, arg := range words {
+				args[i] = arg.text
 			}
-			words = append(words, items...)
+			e.scan(strings.Join(args, " "), depth+1, 0, c.stdinRedirect || parentRedirect)
+			return
+		}
+		if name == "busybox" {
 			continue
 		}
-		words = append(words, w)
+		for _, tool := range []string{"gsocket", "semutmerah"} {
+			if strings.Contains(name, tool) {
+				e.record(javaReverseTool, "reverse shell tool "+tool)
+			}
+		}
+		if javaToolFamily[name] == "" && !isJavaShellName(name) && !isBusyboxShellApplet(name) {
+			return
+		}
+		args := make([]string, len(words))
+		for i, word := range words {
+			args[i] = word.text
+		}
+		if javaToolFamily[name] != "" {
+			e.tool = cmp.Or(e.tool, name)
+			if reason := javaCommandShape(name, args); reason != "" {
+				if name == "socat" {
+					e.record(javaSocatExec, reason)
+				} else {
+					e.record(javaNetcatExec, reason)
+				}
+			}
+			return
+		}
+		redirected := c.stdinRedirect || parentRedirect && !c.piped
+		readsInput, script := shellInvocation(args)
+		if len(script) > 0 {
+			e.scan(script[0], depth+1, 0, redirected)
+		} else if readsInput && !redirected {
+			if c.piped {
+				e.record(javaShellInput, "code piped into "+name)
+			} else {
+				e.record(javaShellInput, javaReadsInput)
+			}
+		}
+		return
 	}
-	return words, brace
+}
+
+func isNameByte(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 func isAssignmentWord(w string) bool {
@@ -604,29 +663,6 @@ func isAssignmentWord(w string) bool {
 	return true
 }
 
-// expandBraceList expands a word that starts with a brace list, {a,b}x, into
-// ax and bx.
-func expandBraceList(w string) ([]string, bool) {
-	if !strings.HasPrefix(w, "{") {
-		return nil, false
-	}
-	end := strings.IndexByte(w, '}')
-	if end < 0 {
-		return nil, false
-	}
-	inner, suffix := w[1:end], w[end+1:]
-	if !strings.Contains(inner, ",") || strings.Contains(inner, "{") {
-		return nil, false
-	}
-	var out []string
-	for _, item := range strings.Split(inner, ",") {
-		if item+suffix != "" {
-			out = append(out, item+suffix)
-		}
-	}
-	return out, true
-}
-
 func javaChildFinding(s JavaChildStart, jvm string, cmdline []byte, v javaVerdict) *alert.Finding {
 	shown := "not captured"
 	if cmdline != nil {
@@ -640,7 +676,8 @@ func javaChildFinding(s JavaChildStart, jvm string, cmdline []byte, v javaVerdic
 	if v.severity == alert.High {
 		last = "Reason: " + v.reason
 	}
-	user, account := processIdentityForUID(s.UID)
+	user, _ := processIdentityForUID(s.UID)
+	account := HostingAccountForUser(user)
 	return &alert.Finding{
 		Severity: v.severity,
 		Check:    JavaSpawnedShellCheck,
@@ -651,7 +688,7 @@ func javaChildFinding(s JavaChildStart, jvm string, cmdline []byte, v javaVerdic
 			last,
 		}, "\n"),
 		PID:       s.PID,
-		TenantID:  HostingAccountForUser(user),
+		TenantID:  account,
 		DedupKey:  "uid:" + strconv.Itoa(s.UID) + ":" + v.class,
 		Process:   &processctx.ProcessContext{PID: s.PID, PPID: s.PPID, UID: s.UID, User: user, Account: account},
 		Timestamp: time.Now(),

@@ -67,6 +67,7 @@ func Capabilities() []string {
 		"support_bundle.v1",
 		"store.backup.schedule.v1", // the backup: block runs store export on a schedule and prunes old archives
 		"response.preview_diff.v1",
+		"detect.java_spawned_shell.v1",
 	}
 	if firewall.Supported() {
 		caps = append(caps,

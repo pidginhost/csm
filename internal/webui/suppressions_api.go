@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"errors"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,14 @@ func (s *Server) knownCheck(name string) bool {
 		}
 	}
 	return false
+}
+
+func validateSuppressionPattern(check, pattern string) error {
+	if check == checks.JavaSpawnedShellCheck && pattern != "" {
+		return errors.New("process arguments cannot establish a trusted path. Dismiss the Java finding by key")
+	}
+	_, err := filepath.Match(pattern, "")
+	return err
 }
 
 func (s *Server) apiSuppressions(w http.ResponseWriter, r *http.Request) {
@@ -65,8 +74,8 @@ func (s *Server) apiSuppressions(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, "path_pattern and all_paths are mutually exclusive", http.StatusBadRequest)
 			return
 		case req.PathPattern != "":
-			if _, err := filepath.Match(req.PathPattern, ""); err != nil {
-				writeJSONError(w, "path_pattern is not a valid glob: "+err.Error(), http.StatusBadRequest)
+			if err := validateSuppressionPattern(req.Check, req.PathPattern); err != nil {
+				writeJSONError(w, "invalid path_pattern: "+err.Error(), http.StatusBadRequest)
 				return
 			}
 		}

@@ -15,6 +15,15 @@ const redactedToken = "[REDACTED]"
 // headers, bearer tokens, and URL userinfo or query credentials.
 // Whitespace is preserved so the rest of the line stays readable.
 func RedactCommandLine(s string) string {
+	return redactCommandLine(s, 0)
+}
+
+func redactCommandLine(s string, depth int) string {
+	// Nested shell strings can quote further commands. Omit the innermost
+	// text if its nesting exceeds what we can safely inspect.
+	if depth > 8 {
+		return redactedToken
+	}
 	if s == "" {
 		return s
 	}
@@ -44,7 +53,7 @@ func RedactCommandLine(s string) string {
 	redactNextPair := false
 	sshpassPending := false
 	headerNext := false
-	authNext := false
+	pendingHeader := headerDone
 	for i := range tokens {
 		tok := &tokens[i]
 		text := tok.text
@@ -62,10 +71,18 @@ func RedactCommandLine(s string) string {
 				changed = true
 				continue
 			}
-		case authNext:
-			authNext = false
-			if authSchemes[strings.ToLower(text)] {
-				redactNext = true
+		case pendingHeader != headerDone:
+			pending := pendingHeader
+			pendingHeader = headerDone
+			// A bare header label can precede another option. Let that
+			// option protect its value even in the flattened display.
+			if strings.HasPrefix(text, "-") {
+				if separatedSecretFlags[strings.ToLower(text)] || separatedPairFlags[strings.ToLower(text)] || headerFlags[strings.ToLower(text)] || text == "-H" || text == "-b" {
+					break
+				}
+			}
+			if pending == headerAuthNext && authSchemes[strings.ToLower(text)] {
+				pendingHeader = headerValueNext
 				continue
 			}
 			tok.text = redactedToken
@@ -78,17 +95,29 @@ func RedactCommandLine(s string) string {
 		if r, next, ok := redactHeaderArg(text, flagged); ok {
 			tok.text = r
 			changed = changed || r != text
-			redactNext = next == headerValueNext
-			authNext = next == headerAuthNext
+			pendingHeader = next
 			continue
 		}
 		if text == "-H" || headerFlags[strings.ToLower(text)] {
 			headerNext = true
 			continue
 		}
-		if text == "Bearer" || text == "BEARER" || (curlAt >= 0 && i > curlAt && text == "-b") {
+		if text == "Bearer" || text == "BEARER" {
 			redactNext = true
 			continue
+		}
+
+		// curl reads a cookie file when -b has no name=value pair.
+		if curlAt >= 0 && i > curlAt && strings.HasPrefix(text, "-b") {
+			switch {
+			case text == "-b" && i+1 < len(tokens) && strings.Contains(tokens[i+1].text, "="):
+				redactNext = true
+				continue
+			case strings.Contains(text[2:], "="):
+				tok.text = "-b" + redactedToken
+				changed = true
+				continue
+			}
 		}
 
 		if mysqlAt >= 0 && i > mysqlAt && len(text) > 2 && strings.HasPrefix(text, "-p") && text[2] != '-' {
@@ -135,6 +164,16 @@ func RedactCommandLine(s string) string {
 				continue
 			}
 		}
+		if !tok.argv && len(text) > 2 && isQuote(text[0]) && text[len(text)-1] == text[0] && i > 0 {
+			prev := tokens[i-1].text
+			if strings.HasPrefix(prev, "-") && strings.Contains(prev, "c") {
+				inner := text[1 : len(text)-1]
+				if r := redactCommandLine(inner, depth+1); r != inner {
+					text = text[:1] + r + text[len(text)-1:]
+					tok.text, changed = text, true
+				}
+			}
+		}
 		if !tok.argv {
 			if r, ok := redactBearerWords(text); ok {
 				tok.text, text = r, r
@@ -142,7 +181,7 @@ func RedactCommandLine(s string) string {
 			}
 		}
 		if tok.argv && strings.ContainsAny(text, " \t\n\r\v\f") {
-			if r := RedactCommandLine(text); r != text {
+			if r := redactCommandLine(text, depth+1); r != text {
 				tok.text = r
 				changed = true
 				continue
@@ -176,7 +215,7 @@ func RedactCommandLine(s string) string {
 	// that representation too, after protecting values with known argv
 	// boundaries. The display has no NULs, so this cannot recurse again.
 	if strings.IndexByte(s, 0) >= 0 {
-		return RedactCommandLine(display)
+		return redactCommandLine(display, depth+1)
 	}
 	return display
 }
@@ -316,21 +355,39 @@ func redactHeaderArg(text string, flagged bool) (r string, next headerPending, o
 // quote. Authorization, Proxy-Authorization and Cookie count anywhere; a
 // secret-named header (PRIVATE-TOKEN, X-Api-Key) only after a header flag.
 func redactHeader(h string, flagged bool) (string, headerPending, bool) {
+	end := len(h)
 	body := h
-	if body != "" && (body[0] == '\'' || body[0] == '"') {
+	var outer string
+	if body != "" && isQuote(body[0]) {
+		outer = body[:1]
 		body = body[1:]
+		if strings.HasSuffix(body, outer) {
+			body = body[:len(body)-1]
+			end--
+		}
 	}
-	colon := strings.IndexByte(body, ':')
-	if colon <= 0 || !isHeaderName(body[:colon]) {
+	label, _, ok := strings.Cut(body, ":")
+	if !ok {
 		return h, headerDone, false
 	}
-	name := strings.ToLower(body[:colon])
+	name := strings.ToLower(label)
+	if strings.ContainsAny(name, "'\"\\") {
+		name = strings.Map(func(r rune) rune {
+			if r == '\'' || r == '"' || r == '\\' {
+				return -1
+			}
+			return r
+		}, name)
+	}
 	auth := name == "authorization" || name == "proxy-authorization"
-	if !auth && name != "cookie" && (!flagged || !sensitiveKey(name)) {
+	if !auth && name != "cookie" && (!flagged || !isHeaderName(name) || !sensitiveKey(name)) {
 		return h, headerDone, false
 	}
-	start := skipQuotes(h, len(h)-len(body)+skipBlanks(body, colon+1))
-	if start == len(h) {
+	start := skipBlanks(h[:end], len(outer)+len(label)+1)
+	if start == end {
+		if outer != "" {
+			return h, headerDone, true
+		}
 		if auth {
 			return h, headerAuthNext, true
 		}
@@ -338,57 +395,66 @@ func redactHeader(h string, flagged bool) (string, headerPending, bool) {
 	}
 	if auth {
 		word := start
-		for word < len(h) && !isBlank(h[word]) && !isQuoteOrEscape(h[word]) {
+		for word < end && !isBlank(h[word]) && h[word] != '\\' {
 			word++
 		}
 		if authSchemes[strings.ToLower(h[start:word])] {
-			start = skipQuotes(h, skipBlanks(h, word))
-			if start == len(h) {
+			start = skipBlanks(h[:end], word)
+			if start == end {
+				if outer != "" {
+					return h, headerDone, true
+				}
 				return h, headerValueNext, true
 			}
 		}
 	}
-	return maskSpan(h, start, isQuoteOrEscape), headerDone, true
+	// The entire remainder is one header value. Interior quotes and escapes
+	// can be part of a cookie or split a credential into shell fragments.
+	value := redactedToken
+	if end-start >= 2 && isQuote(h[start]) && h[end-1] == h[start] {
+		value = h[start:start+1] + value + h[end-1:end]
+	}
+	return h[:start] + value + outer, headerDone, true
 }
 
 // redactBearerWords masks the word after a Bearer scheme inside one quoted
 // token, such as the value of a header with an ordinary name.
 func redactBearerWords(text string) (string, bool) {
-	out := text
-	for _, scheme := range []string{"Bearer", "BEARER"} {
-		for from := 0; ; {
-			at := strings.Index(out[from:], scheme)
-			if at < 0 {
-				break
-			}
-			at += from
-			from = at + len(scheme)
-			if at > 0 && isAlnum(out[at-1]) {
-				continue
-			}
-			start := skipBlanks(out, from)
-			if start == from {
-				continue
-			}
-			start = skipQuotes(out, start)
-			out = maskSpan(out, start, func(c byte) bool { return isBlank(c) || isQuoteOrEscape(c) })
+	var out strings.Builder
+	last := 0
+	for i := 0; i+len("Bearer") < len(text); i++ {
+		if (i > 0 && isAlnum(text[i-1])) || (text[i:i+6] != "Bearer" && text[i:i+6] != "BEARER") {
+			continue
 		}
+		start := skipBlanks(text, i+6)
+		if start == i+6 {
+			continue
+		}
+		for start < len(text) && isQuote(text[start]) {
+			start++
+		}
+		end := start
+		for end < len(text) && !isBlank(text[end]) {
+			if text[end] == '\\' && end+1 < len(text) {
+				end++
+			}
+			end++
+		}
+		for end > start && isQuote(text[end-1]) {
+			end--
+		}
+		if end > start && text[start:end] != redactedToken {
+			out.WriteString(text[last:start])
+			out.WriteString(redactedToken)
+			last = end
+		}
+		i = end - 1
 	}
-	return out, out != text
-}
-
-// maskSpan replaces s[start:] up to the first byte stop accepts. Quotes and
-// escapes are never masked, so the token keeps its shape and a second pass
-// finds the same span already redacted.
-func maskSpan(s string, start int, stop func(byte) bool) string {
-	end := start
-	for end < len(s) && !stop(s[end]) {
-		end++
+	if last == 0 {
+		return text, false
 	}
-	if end == start || s[start:end] == redactedToken {
-		return s
-	}
-	return s[:start] + redactedToken + s[end:]
+	out.WriteString(text[last:])
+	return out.String(), true
 }
 
 func isHeaderName(name string) bool {
@@ -401,16 +467,13 @@ func isHeaderName(name string) bool {
 }
 
 func skipBlanks(s string, i int) int {
-	for i < len(s) && isBlank(s[i]) {
-		i++
-	}
-	return i
-}
-
-// skipQuotes steps over the quotes that open a value, so the value itself is
-// masked and the quotes stay balanced.
-func skipQuotes(s string, i int) int {
-	for i < len(s) && (s[i] == '\'' || s[i] == '"') {
+	for i < len(s) {
+		if s[i] == '\\' && i+1 < len(s) && isBlank(s[i+1]) {
+			i++
+		}
+		if !isBlank(s[i]) {
+			break
+		}
 		i++
 	}
 	return i
@@ -420,7 +483,7 @@ func isBlank(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
 }
 
-func isQuoteOrEscape(c byte) bool { return c == '\'' || c == '"' || c == '\\' }
+func isQuote(c byte) bool { return c == '\'' || c == '"' }
 
 func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'

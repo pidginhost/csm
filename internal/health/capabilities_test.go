@@ -284,3 +284,9 @@ func TestCapabilitiesAdvertiseKernelMitigationStatus(t *testing.T) {
 	}
 	t.Fatal("status.kernel_mitigations.v1 missing")
 }
+
+func TestJavaShellCapability(t *testing.T) {
+	if !contains(Capabilities(), "detect.java_spawned_shell.v1") {
+		t.Error("Java shell detection is missing from capabilities")
+	}
+}

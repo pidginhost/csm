@@ -86,17 +86,17 @@ How CSM decides:
 - The live exec monitor judges each start. In legacy mode CSM checks the running processes at each poll, so a short command can finish unseen. With the exec monitor off, the check does not run.
 - Java processes running as root are not covered.
 
-Build servers such as Jenkins, Gradle and Maven daemons, and some applications start shells as part of their work. That is why a plain shell is a Warning.
+Build servers such as Jenkins, Gradle and Maven daemons, and some applications start shells as part of their work. A plain shell is a Warning, including a shell that runs a local script through redirected input.
 
 - Each account reports a plain shell once a day. On an account whose application starts shells, a later plain shell the same day is part of that report. Downloads, network tools and exploit payloads are reported on their own.
-- Java findings do not appear on the Active tab of the Findings page. They appear on its History tab and in Incidents.
+- Java findings do not appear on the Active tab of the Findings page. They appear on its History tab and in Incidents. The process owner determines the hosting account. A system service without a hosting account stays unattributed.
 - To quiet a build account, dismiss its shell finding through the API: `POST /api/v1/dismiss` with the key `dedup:java_spawned_shell:uid:<uid>:shell`. See [Dismissals](api.md#dismissals). The dismissal holds while the account keeps starting shells and lapses after a day without one. It never hides a High finding.
-- A suppression rule for `java_spawned_shell` on the Rules page silences the check on the whole host, High findings included. Do not give this check a path pattern: the command line in the finding comes from the process and can name any path.
+- A suppression rule for `java_spawned_shell` on the Rules page silences the check on the whole host, High findings included. Path patterns do not apply because command arguments can name any path.
 - CSM never stops these processes.
 
 A Java process that also connects out to an LDAP or RMI port shows up as `user_outbound_connection`. Together the two findings point at a JNDI injection such as Log4Shell.
 
-Starts that arrive faster than the monitor can judge them are counted in the `bpf.execution.java_child` queue health row.
+The `bpf.execution.java_child` queue health row counts starts lost before inspection. The finding ingest queue counts findings lost after inspection.
 
 ### Kernel module severity
 
