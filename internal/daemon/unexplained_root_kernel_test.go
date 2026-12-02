@@ -385,7 +385,7 @@ func unexplainedRootRole(t *testing.T) bool {
 		grandchild.Env = []string{rootRoleEnv + "=exit", rootTagEnv + "=" + arg}
 		grandchild.Stderr = os.Stderr
 		must(t, grandchild.Run())
-	case "hold", "drop", "drop-keepcaps":
+	case "hold", "drop", "drop-keepcaps", "drop-keepcaps-capset":
 		// The forced fork report names the kernel thread and process ids.
 		renameThread(t, tag)
 		must(t, exec.Command("/bin/true").Run())
@@ -397,10 +397,15 @@ func unexplainedRootRole(t *testing.T) bool {
 			if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
 				t.Fatal(err)
 			}
-			if role == "drop-keepcaps" {
+			if role != "drop" {
 				must(t, unix.Prctl(unix.PR_SET_KEEPCAPS, 1, 0, 0, 0))
 			}
 			must(t, setresuidThread(rootTestUID, rootTestUID, rootTestUID))
+			if role == "drop-keepcaps-capset" {
+				// Empty every set of this thread only, as cap_set_proc does.
+				var caps [2]unix.CapUserData
+				must(t, unix.Capset(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &caps[0]))
+			}
 			fmt.Println("dropped")
 		}
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -616,7 +621,8 @@ func TestKernelUnexplainedRootLegitimatePathsSilent(t *testing.T) {
 }
 
 // A root thread that drops every root id loses its slot exactly when the
-// kernel empties its permitted set; keepcaps keeps both.
+// kernel empties its permitted set: at once, or with keepcaps not until a
+// capset call empties it.
 func TestKernelUnexplainedRootDropClearsSlot(t *testing.T) {
 	if unexplainedRootRole(t) {
 		return
@@ -624,7 +630,7 @@ func TestKernelUnexplainedRootDropClearsSlot(t *testing.T) {
 	for _, tc := range []struct {
 		role  string
 		keeps bool
-	}{{"drop", false}, {"drop-keepcaps", true}} {
+	}{{"drop", false}, {"drop-keepcaps", true}, {"drop-keepcaps-capset", false}} {
 		t.Run(tc.role, func(t *testing.T) {
 			tag := rootTag()
 			w := loadUnexplainedRoot(t, tag)

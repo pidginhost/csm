@@ -53,6 +53,7 @@ const (
 	UnexplainedRootMapQueueStats     = "queue_stats"
 	UnexplainedRootMapRootCtl        = "root_ctl"
 	UnexplainedRootMapRootOk         = "root_ok"
+	UnexplainedRootProgCsmRootCommit = "csm_root_commit"
 	UnexplainedRootProgCsmRootExec   = "csm_root_exec"
 	UnexplainedRootProgCsmRootExit   = "csm_root_exit"
 	UnexplainedRootProgCsmRootFork   = "csm_root_fork"
@@ -107,6 +108,7 @@ type UnexplainedRootSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type UnexplainedRootProgramSpecs struct {
+	CsmRootCommit *ebpf.ProgramSpec `ebpf:"csm_root_commit"`
 	CsmRootExec   *ebpf.ProgramSpec `ebpf:"csm_root_exec"`
 	CsmRootExit   *ebpf.ProgramSpec `ebpf:"csm_root_exit"`
 	CsmRootFork   *ebpf.ProgramSpec `ebpf:"csm_root_fork"`
@@ -183,6 +185,7 @@ type UnexplainedRootVariables struct {
 //
 // It can be passed to LoadUnexplainedRootObjects or ebpf.CollectionSpec.LoadAndAssign.
 type UnexplainedRootPrograms struct {
+	CsmRootCommit *ebpf.Program `ebpf:"csm_root_commit"`
 	CsmRootExec   *ebpf.Program `ebpf:"csm_root_exec"`
 	CsmRootExit   *ebpf.Program `ebpf:"csm_root_exit"`
 	CsmRootFork   *ebpf.Program `ebpf:"csm_root_fork"`
@@ -194,6 +197,7 @@ type UnexplainedRootPrograms struct {
 
 func (p *UnexplainedRootPrograms) Close() error {
 	return _UnexplainedRootClose(
+		p.CsmRootCommit,
 		p.CsmRootExec,
 		p.CsmRootExit,
 		p.CsmRootFork,

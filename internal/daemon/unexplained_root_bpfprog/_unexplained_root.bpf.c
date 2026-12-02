@@ -36,12 +36,6 @@ struct user_pt_regs {
 #define CSM_PF_IO_WORKER 0x00000010
 // CAP_SETUID is bit 7, in the low 32 bits of every kernel_cap_t layout.
 #define CSM_CAP_SETUID   (1u << 7)
-#define CSM_SECBIT_NO_SETUID_FIXUP (1u << 2)
-#define CSM_SECBIT_KEEP_CAPS       (1u << 4)
-// LSM_SETID_*; FS (8) never clears the permitted set.
-#define CSM_SETID_ID  1
-#define CSM_SETID_RE  2
-#define CSM_SETID_RES 4
 #define CSM_NO_ID 0xffffffffu
 #define CSM_EEXIST 17
 #define CSM_ANCESTOR_HOPS 8
@@ -120,12 +114,11 @@ static __always_inline bool setuid_cap(const struct cred *c) {
     return lo & CSM_CAP_SETUID;
 }
 
-// The membership predicate. cleared means the capability module is about to
-// empty the permitted set.
-static __always_inline bool privileged(const struct cred *c, bool cleared) {
+// The membership predicate.
+static __always_inline bool privileged(const struct cred *c) {
     struct ids i;
     read_ids(c, &i);
-    return root_id(&i) || (!cleared && setuid_cap(c));
+    return root_id(&i) || setuid_cap(c);
 }
 
 static __always_inline __u64 ctl(__u32 idx) {
@@ -291,7 +284,7 @@ int BPF_PROG(csm_root_fork, struct task_struct *parent, struct task_struct *chil
     }
     const struct cred *cc = BPF_CORE_READ(child, real_cred);
     int st = check(parent, cc, HOOK_FORK);
-    if (privileged(cc, false) && (!ctl(0) || st == 1 || (st == 0 && vouched(parent)))) {
+    if (privileged(cc) && (!ctl(0) || st == 1 || (st == 0 && vouched(parent)))) {
         vouch(tid, tgid);
     } else {
         // Also clears a stale slot left for a reused tid.
@@ -310,8 +303,8 @@ int BPF_KPROBE(csm_root_exec, struct linux_binprm *bprm) {
     // An escalated task keeps no slot across exec, so an exec cannot
     // launder a capability an exploit gave it.
     bool clean = !ctl(0) || st == 1 ||
-                 (st == 0 && (!privileged(BPF_CORE_READ(t, real_cred), false) || vouched(t)));
-    if (clean && privileged(BPF_CORE_READ(bprm, cred), false)) {
+                 (st == 0 && (!privileged(BPF_CORE_READ(t, real_cred)) || vouched(t)));
+    if (clean && privileged(BPF_CORE_READ(bprm, cred))) {
         vouch(tid, tgid);
     } else {
         bpf_map_delete_elem(&root_ok, &tid);
@@ -320,32 +313,28 @@ int BPF_KPROBE(csm_root_exec, struct linux_binprm *bprm) {
 }
 
 // setuid, setreuid, setresuid and setfsuid, native and compat, before
-// commit_creds. The capability module's fixup runs after this probe, so
-// its effect on the permitted set is emulated here.
+// commit_creds, which lowers the slot if the call leaves no privilege.
 SEC("kprobe/security_task_fix_setuid")
-int BPF_KPROBE(csm_root_setuid, struct cred *new, const struct cred *old, int flags) {
+int BPF_KPROBE(csm_root_setuid, struct cred *new, const struct cred *old) {
     struct task_struct *t = (void *)bpf_get_current_task();
     // Catches an escalated task that switches to a user to hide.
     check(t, old, HOOK_SETUID);
-    bool cleared = false;
-    if (flags & (CSM_SETID_ID | CSM_SETID_RE | CSM_SETID_RES)) {
-        // cap_emulate_setxuid: leaving every root id empties the permitted
-        // set unless securebits keep it.
-        struct ids o, n;
-        read_ids(old, &o);
-        read_ids(new, &n);
-        bool was = !o.uid || !o.euid || !o.suid;
-        bool is  = !n.uid || !n.euid || !n.suid;
-        __u32 sb = 0;
-        BPF_CORE_READ_INTO(&sb, old, securebits);
-        cleared = was && !is && !(sb & (CSM_SECBIT_NO_SETUID_FIXUP | CSM_SECBIT_KEEP_CAPS));
+    // Once armed, a setuid call never adds a slot.
+    if (!ctl(0) && privileged(new)) {
+        vouch(BPF_CORE_READ(t, pid), BPF_CORE_READ(t, tgid));
     }
-    __u32 tid = BPF_CORE_READ(t, pid), tgid = BPF_CORE_READ(t, tgid);
-    if (!privileged(new, cleared)) {
+    return 0;
+}
+
+// Every change to a task's own credentials ends here, after the capability
+// module's setuid fixup: setuid calls, capset, prctl, keyctl, user namespace
+// entry and exec. A task left with no root id and no CAP_SETUID loses its
+// slot, whatever securebits delayed the loss.
+SEC("kprobe/commit_creds")
+int BPF_KPROBE(csm_root_commit, struct cred *new) {
+    if (!privileged(new)) {
+        __u32 tid = (__u32)bpf_get_current_pid_tgid();
         bpf_map_delete_elem(&root_ok, &tid);
-    } else if (!ctl(0)) {
-        // Once armed, a setuid call never adds a slot.
-        vouch(tid, tgid);
     }
     return 0;
 }
@@ -418,7 +407,7 @@ int csm_root_seed(struct bpf_iter__task *ctx) {
         return 0;
     }
     const struct cred *rc = BPF_CORE_READ(t, real_cred);
-    if (!privileged(rc, false)) {
+    if (!privileged(rc)) {
         return 0;
     }
     long err = bpf_map_update_elem(&root_ok, &tid, &tgid, BPF_NOEXIST);
