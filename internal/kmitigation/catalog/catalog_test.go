@@ -58,3 +58,17 @@ func TestCatalogLookup(t *testing.T) {
 		t.Fatal("Lookup found a missing entry")
 	}
 }
+
+// The unexplained-root entry is configured like the catalog, but its
+// programs are not LSM programs, so the generic loop must never start it.
+func TestCatalogLookupKnowsUnexplainedRoot(t *testing.T) {
+	e, ok := Lookup("unexplained-root")
+	if !ok || e.ID != kmitigation.UnexplainedRoot.ID || e.Owner != "" {
+		t.Fatalf("Lookup(unexplained-root) = %+v, %v", e, ok)
+	}
+	for _, e := range All() {
+		if e.ID == kmitigation.UnexplainedRoot.ID {
+			t.Fatal("All() lists unexplained-root")
+		}
+	}
+}

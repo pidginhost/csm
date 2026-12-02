@@ -1518,7 +1518,7 @@ The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. 
 
 ## kernel_mitigations
 
-`kernel_mitigations.enabled` controls all catalog programs. The `entries` map accepts `auto`, `block`, `detect` or `off` for programs governed by the catalog. The AF_ALG socket monitor has its own backend setting. See [Kernel mitigation catalog](cve-mitigations.md#kernel-mitigation-catalog).
+`kernel_mitigations.enabled` controls all catalog programs. The `entries` map accepts `auto`, `block`, `detect` or `off` for programs governed by the catalog. The AF_ALG socket monitor has its own backend setting. See [Kernel mitigation catalog](cve-mitigations.md#kernel-mitigation-catalog). This includes `unexplained-root`, which reports processes holding root that no legitimate route granted.
 
 ## bpf_enforcement
 

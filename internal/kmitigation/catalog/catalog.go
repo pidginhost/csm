@@ -17,9 +17,10 @@ func All() []kmitigation.Entry {
 	}
 }
 
-// Lookup returns the entry with the given ID.
+// Lookup returns the entry with the given ID. It also knows the
+// unexplained-root entry, which the daemon starts outside All().
 func Lookup(id string) (kmitigation.Entry, bool) {
-	for _, e := range All() {
+	for _, e := range append(All(), kmitigation.UnexplainedRoot) {
 		if e.ID == id {
 			return e, true
 		}

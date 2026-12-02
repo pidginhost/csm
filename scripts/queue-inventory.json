@@ -2275,6 +2275,7 @@
       "rows": [
         "bpf.af_alg.output",
         "bpf.kmitigation.cve-2026-31431-af-alg-zerocopy.output",
+        "bpf.kmitigation.unexplained-root.output",
         "bpf.connection.output",
         "bpf.execution.output",
         "bpf.sensitive_files.output"
@@ -2403,6 +2404,7 @@
       "rows": [
         "bpf.af_alg.kernel",
         "bpf.kmitigation.cve-2026-31431-af-alg-zerocopy.kernel",
+        "bpf.kmitigation.unexplained-root.kernel",
         "bpf.connection.kernel",
         "bpf.execution.kernel",
         "bpf.sensitive_files.kernel"
