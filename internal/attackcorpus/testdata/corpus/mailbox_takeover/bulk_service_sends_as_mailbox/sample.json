@@ -1,0 +1,28 @@
+{
+  "name": "bulk_service_sends_as_mailbox",
+  "category": "mailbox_takeover",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "Bulk mailing software logs in with a stolen mailbox password and sends through it.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
+  "events": [
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "email_compromised_account",
+          "min_severity": "critical"
+        }
+      ],
+      "incident": {
+        "kind": "mailbox_takeover",
+        "min_severity": "critical"
+      }
+    }
+  }
+}

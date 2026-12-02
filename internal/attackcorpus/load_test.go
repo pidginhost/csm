@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -278,7 +279,7 @@ func TestLoadDirectory(t *testing.T) {
 func TestValidateCoverage(t *testing.T) {
 	complete := func() []Sample {
 		var out []Sample
-		for _, c := range Categories {
+		for _, c := range slices.Concat(Categories, EventCategories) {
 			out = append(out,
 				Sample{Name: string(c) + "_m", Category: string(c), Kind: "malicious"},
 				Sample{Name: string(c) + "_c", Category: string(c), Kind: "control"})
@@ -317,6 +318,8 @@ func TestValidateCoverage(t *testing.T) {
 		{name: "empty", samples: nil, want: "category webshell has no malicious sample"},
 		{name: "no malicious", samples: withBundle(drop(complete(), string(Archive)+"_m")), want: "category archive has no malicious sample"},
 		{name: "no control", samples: withBundle(drop(complete(), string(Persistence)+"_c")), want: "category persistence has no control sample"},
+		{name: "no malicious event sample", samples: withBundle(drop(complete(), string(SSHBruteforce)+"_m")), want: "category ssh_bruteforce has no malicious sample"},
+		{name: "no control event sample", samples: withBundle(drop(complete(), string(OutboundSpam)+"_c")), want: "category outbound_spam has no control sample"},
 		{name: "bundle sample unreferenced", samples: missing, want: "selftest sample " + bundle[0].Name + " referenced 0 times"},
 		{name: "bundle sample twice", samples: twice, want: "selftest sample " + bundle[0].Name + " referenced 2 times"},
 	}
