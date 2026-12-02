@@ -9,7 +9,7 @@ import "sync"
 // feature (e.g. AF_ALG kernel-side blocking) may need multiple capability bits
 // (LSMAttach + Ringbuf).
 type Capabilities struct {
-	LSMAttach  bool // BPF LSM programs can attach (kernel >= 5.7 with BPF LSM trampoline)
+	LSMAttach  bool // BPF LSM programs attach and run (bpf in the active LSM list, kernel >= 5.7)
 	CgroupSock bool // BPF_PROG_TYPE_CGROUP_SOCK_ADDR can attach to cgroup/connect4 (>= 4.10)
 	Tracepoint bool // BPF_PROG_TYPE_TRACEPOINT can attach to sched/sched_process_exec (>= 4.7)
 	Ringbuf    bool // BPF_MAP_TYPE_RINGBUF available (>= 5.8)
