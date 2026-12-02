@@ -142,9 +142,9 @@ func TestJVMOptionEnvKeepsOnlyJavaOptions(t *testing.T) {
 		name, environ string
 		want          jvmOptionEnv
 	}{
-		{"prefix is not the name", "JAVA_TOOL_OPTIONS_EXTRA=-XX:UseAVX=2\x00", jvmOptionEnv{Unknown: jvmReasonEnvPrivate}},
-		{"suffix is not the name", "MY_JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00", jvmOptionEnv{Unknown: jvmReasonEnvPrivate}},
-		{"entry without equals", "JAVA_TOOL_OPTIONS\x00_JAVA_OPTIONS=-Xint\x00", jvmOptionEnv{Unknown: jvmReasonEnvPrivate}},
+		{"prefix is not the name", "JAVA_TOOL_OPTIONS_EXTRA=-XX:UseAVX=2\x00", jvmOptionEnv{}},
+		{"suffix is not the name", "MY_JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00", jvmOptionEnv{}},
+		{"entry without equals", "JAVA_TOOL_OPTIONS\x00_JAVA_OPTIONS=-Xint\x00", jvmOptionEnv{Options: "-Xint"}},
 		{"empty blob", "", jvmOptionEnv{}},
 		{"first entry wins", "JAVA_TOOL_OPTIONS=-XX:-UseBASE64Intrinsics\x00JAVA_TOOL_OPTIONS=-XX:+UseBASE64Intrinsics\x00", jvmOptionEnv{ToolOptions: "-XX:-UseBASE64Intrinsics"}},
 		{"first empty entry wins", "JDK_JAVA_OPTIONS=\x00JDK_JAVA_OPTIONS=-XX:UseAVX=2", jvmOptionEnv{}},
@@ -172,14 +172,21 @@ func TestJVMOptionEnvCopiesValues(t *testing.T) {
 	}
 }
 
-func TestJVMEnvironmentStopsBeforeUnrelatedValue(t *testing.T) {
-	for _, prefix := range []string{"", "JAVA_TOOL_OPTIONS=-Xmx128m\x00"} {
-		const tail = "=fixture-marker\x00_JAVA_OPTIONS=-XX:UseAVX=2\x00"
-		data := prefix + "JAVA_TOOL_OPTIONS_EXTRA" + tail
-		r := strings.NewReader(data)
-		env, empty, err := readJVMOptionEnv(r)
-		if err != nil || empty || env.Unknown == "" || env.Options != "" || r.Len() < len(tail) {
-			t.Fatalf("unrelated value consumed or treated as complete (remaining %d)", r.Len())
-		}
+func TestJVMEnvironmentSkipsUnrelatedValues(t *testing.T) {
+	data := "PATH=/usr/bin\x00JAVA_TOOL_OPTIONS_EXTRA=fixture-marker\x00_JAVA_OPTIONS=-XX:UseAVX=2\x00"
+	env, empty, err := readJVMOptionEnv(strings.NewReader(data))
+	if err != nil || empty || env.Unknown != "" || env.Options != "-XX:UseAVX=2" {
+		t.Fatalf("readJVMOptionEnv = %+v, empty %v, err %v", env, empty, err)
+	}
+	if rendered := fmt.Sprintf("%#v", env); strings.Contains(rendered, "fixture-marker") || strings.Contains(rendered, "/usr/bin") {
+		t.Fatalf("unrelated value kept: %s", rendered)
+	}
+}
+
+func TestJVMEnvironmentOverLimitIsUnknown(t *testing.T) {
+	data := strings.Repeat("A", jvmOptionsLimit) + "\x00_JAVA_OPTIONS=-XX:UseAVX=2\x00"
+	env, _, err := readJVMOptionEnv(strings.NewReader(data))
+	if err != nil || env.Unknown != jvmReasonEnvLarge {
+		t.Fatalf("readJVMOptionEnv = %+v, err %v", env, err)
 	}
 }
