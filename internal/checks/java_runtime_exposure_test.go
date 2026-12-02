@@ -630,6 +630,33 @@ func TestJavaRuntimeExposure_ReplacedJsvcMapping(t *testing.T) {
 	}
 }
 
+// jsvc comes from its own package, so updating it leaves the runtime alone:
+// only the libjvm mapping says whether the runtime was replaced.
+func TestJavaRuntimeExposure_ReplacedJsvcBinaryKeepsRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    []alert.Severity
+	}{
+		{version: "17.0.21.1", want: nil},
+		{version: "17.0.13", want: []alert.Severity{alert.High}},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			h := newJVMTestHost(t)
+			h.file("host", "/usr/lib/jvm/java-17-openjdk-amd64/release", "IMPLEMENTOR=\"Debian\"\nJAVA_VERSION=\""+tc.version+"\"\n")
+			h.add(&jvmTestProc{pid: 4242, exe: "/usr/bin/jsvc (deleted)", uid: 1001,
+				maps: jvmMapsLine("/usr/lib/jvm/java-17-openjdk-amd64/lib/server/libjvm.so")})
+			got := jvmScanFindings(t)
+			var sev []alert.Severity
+			for _, f := range got {
+				sev = append(sev, f.Severity)
+			}
+			if !slices.Equal(sev, tc.want) || len(got) == 1 && strings.Contains(got[0].Details, "restart it") {
+				t.Fatalf("findings = %+v", got)
+			}
+		})
+	}
+}
+
 func TestJavaRuntimeExposure_JRELayoutReleaseFallback(t *testing.T) {
 	h := newJVMTestHost(t)
 	h.file("host", "/opt/jdk8/release", "JAVA_VERSION=\"1.8.0_511\"\nFULL_VERSION=\"1.8.0_511-perf-b33\"\n")

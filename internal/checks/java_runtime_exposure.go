@@ -199,12 +199,14 @@ func (s *jvmScan) inspect(pid int) *jvmProcess {
 	if err != nil {
 		return nil
 	}
-	exe, replaced := strings.CutSuffix(exe, jvmDeletedSuffix)
+	exe, deleted := strings.CutSuffix(exe, jvmDeletedSuffix)
 	launcher := filepath.Base(exe)
 	if launcher != "java" && launcher != "jsvc" {
 		return nil
 	}
-	p := &jvmProcess{PID: pid, UID: -1, Launcher: launcher, Replaced: replaced, Display: exe}
+	// jsvc is packaged apart from the runtime, so only its libjvm mapping can
+	// show that the runtime was replaced.
+	p := &jvmProcess{PID: pid, UID: -1, Launcher: launcher, Replaced: deleted && launcher == "java", Display: exe}
 	if status, statusErr := osFS.ReadFile(dir + "/status"); statusErr == nil {
 		if uid, ok := processStatusUID(status); ok {
 			p.UID = uid
