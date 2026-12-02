@@ -212,13 +212,16 @@ func shellInvocation(args []string) (readsInput bool, script string, hasScript b
 		if len(a) < 2 || (a[0] != '-' && a[0] != '+') {
 			break
 		}
-		if a[0] == '-' && a[1] != '-' {
-			commandString = commandString || strings.ContainsRune(a, 'c')
-			inputOption = inputOption || strings.ContainsAny(a, "si")
-		}
-		switch a {
-		case "-o", "+o", "-O", "+O", "--rcfile", "--init-file":
+		switch {
+		case a == "--rcfile" || a == "--init-file":
 			i++
+		case a[1] != '-':
+			if a[0] == '-' {
+				commandString = commandString || strings.ContainsRune(a, 'c')
+				inputOption = inputOption || strings.ContainsAny(a, "si")
+			}
+			// Each o or O in a cluster takes the next word, as in -eo pipefail.
+			i += strings.Count(a, "o") + strings.Count(a, "O")
 		}
 	}
 	operands := len(args) - min(i, len(args))
