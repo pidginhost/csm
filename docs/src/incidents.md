@@ -959,6 +959,7 @@ Attribution gaps:
 | `threat_feed_stale` | ignored | self-health |  |
 | `trusted_proxy_unusable` | ignored | self-health |  |
 | `uid0_account` | ignored | host-scope |  |
+| `unexplained_root` | security event |  |  |
 | `user_outbound_connection` | ignored | informational |  |
 | `vulnerable_plugins` | ignored | posture |  |
 | `vulnerable_timthumb` | ignored | posture |  |

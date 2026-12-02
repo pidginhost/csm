@@ -12,10 +12,13 @@ import (
 // mitigation prefix and a 40-byte tail.
 const unexplainedRootEventSize = kmitigation.EventSize + 40
 
-// Values match R_HELPER_FILE and CSM_NO_ID in _unexplained_root.bpf.c.
+// Values match R_* and CSM_NO_ID in _unexplained_root.bpf.c.
 const (
-	rootReasonHelperFile = 4
-	rootNoID             = 0xffffffff
+	rootReasonNoRecord     = 1
+	rootReasonUserMismatch = 2
+	rootReasonHelperFile   = 4
+	rootReasonTableFull    = 8
+	rootNoID               = 0xffffffff
 )
 
 // rootTail is struct csm_root_event after the kernel mitigation prefix.

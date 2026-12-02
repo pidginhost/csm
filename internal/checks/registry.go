@@ -452,6 +452,7 @@ var checkRegistry = []CheckInfo{
 	{Name: "af_alg_enforcement_corrected", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "af_alg_socket_use", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
 	{Name: "kernel_mitigation", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
+	{Name: "unexplained_root", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
 	{Name: "account_scan_error", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "account_scan_truncated", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "bpf_unavailable", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
