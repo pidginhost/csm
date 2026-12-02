@@ -357,6 +357,8 @@ func auditOS() []store.AuditResult {
 	// unpatched kernels.
 	results = append(results, auditAlgifAEAD())
 	results = append(results, auditSCTP())
+	// Many kernel root exploits start inside an unprivileged user namespace.
+	results = append(results, auditUserNamespaces())
 
 	// Sysctl checks (table-driven)
 	sysctlChecks := []struct {
