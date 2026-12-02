@@ -48,9 +48,8 @@ type fileid struct {
 }
 
 func startSensitiveFileBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *config.Config) (*sensitiveFileBPF, error) {
-	caps := bpf.Probe()
-	if !caps.LSMAttach || !caps.Ringbuf {
-		return nil, bpf.ErrUnsupported
+	if missing := bpf.Probe().MissingLSMFeatures(true, true); missing != "" {
+		return nil, fmt.Errorf("%w: %s", bpf.ErrUnsupported, missing)
 	}
 
 	objs := &bpfprog.SensitiveFileObjects{}

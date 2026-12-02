@@ -47,9 +47,8 @@ type placementBPF struct {
 }
 
 func startPlacementBPF(_ context.Context, fm *FileMonitor) (*placementBPF, error) {
-	caps := bpf.Probe()
-	if !caps.LSMAttach || !caps.Ringbuf {
-		return nil, bpf.ErrUnsupported
+	if missing := bpf.Probe().MissingLSMFeatures(true, true); missing != "" {
+		return nil, fmt.Errorf("%w: %s", bpf.ErrUnsupported, missing)
 	}
 	all, err := readMountinfo()
 	if err != nil {

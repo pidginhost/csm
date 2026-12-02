@@ -61,8 +61,8 @@ func Resolve(e Entry, configured Configured, observe bool, app Applicability, ca
 	if !built {
 		return Resolution{Mode: ModeOff, Reason: "BPF support not compiled in"}
 	}
-	if missing := e.Needs.missing(caps); len(missing) > 0 {
-		return Resolution{Mode: ModeOff, Reason: "kernel lacks " + strings.Join(missing, ", ")}
+	if missing := caps.MissingLSMFeatures(e.Needs.LSMAttach, e.Needs.Ringbuf); missing != "" {
+		return Resolution{Mode: ModeOff, Reason: missing}
 	}
 
 	want := e.DefaultMode
@@ -82,15 +82,4 @@ func Resolve(e Entry, configured Configured, observe bool, app Applicability, ca
 		return Resolution{Mode: ModeDetect, Reason: "observe mode"}
 	}
 	return Resolution{Mode: ModeBlock}
-}
-
-func (n Needs) missing(caps bpf.Capabilities) []string {
-	var out []string
-	if n.LSMAttach && !caps.LSMAttach {
-		out = append(out, "BPF LSM (bpf in the kernel's LSM list)")
-	}
-	if n.Ringbuf && !caps.Ringbuf {
-		out = append(out, "BPF ring buffer")
-	}
-	return out
 }
