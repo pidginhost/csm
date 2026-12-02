@@ -147,21 +147,33 @@ func isShellCommand(exe string, cmdline []byte) bool {
 	case "sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh":
 		return true
 	case "busybox":
-		arg0, rest, ok := strings.Cut(string(cmdline), "\x00")
-		if !ok {
-			return false
-		}
-		applet := filepath.Base(strings.TrimPrefix(arg0, "-"))
-		for strings.HasPrefix(applet, "busybox") {
-			applet, rest, ok = strings.Cut(rest, "\x00")
-			if !ok {
-				return false
-			}
-			applet = filepath.Base(applet)
-		}
-		return applet == "sh" || applet == "ash" || applet == "hush" || applet == "bash"
+		applet, _, ok := busyboxApplet(cmdline)
+		return ok && isBusyboxShellApplet(applet)
 	}
 	return false
+}
+
+// busyboxApplet returns the applet a BusyBox command line runs, argv[0] or
+// the first argument after leading busybox names, and the NUL-separated
+// arguments after it.
+func busyboxApplet(cmdline []byte) (applet, rest string, ok bool) {
+	arg0, rest, ok := strings.Cut(string(cmdline), "\x00")
+	if !ok {
+		return "", "", false
+	}
+	applet = filepath.Base(strings.TrimPrefix(arg0, "-"))
+	for strings.HasPrefix(applet, "busybox") {
+		applet, rest, ok = strings.Cut(rest, "\x00")
+		if !ok {
+			return "", "", false
+		}
+		applet = filepath.Base(applet)
+	}
+	return applet, rest, true
+}
+
+func isBusyboxShellApplet(applet string) bool {
+	return applet == "sh" || applet == "ash" || applet == "hush" || applet == "bash"
 }
 
 func isShellProcess(pid, exe string) bool {

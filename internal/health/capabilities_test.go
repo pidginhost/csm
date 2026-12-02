@@ -290,3 +290,9 @@ func TestJavaRuntimeExposureCapability(t *testing.T) {
 		t.Fatal("missing JVM exposure capability")
 	}
 }
+
+func TestJavaShellCapability(t *testing.T) {
+	if !contains(Capabilities(), "detect.java_spawned_shell.v1") {
+		t.Error("Java shell detection is missing from capabilities")
+	}
+}

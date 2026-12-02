@@ -111,3 +111,11 @@ func TestMarkAlertedResetsDedupWindow(t *testing.T) {
 		t.Fatalf("expected suppression after MarkAlerted resets the window, got %d re-emits", len(got))
 	}
 }
+
+func TestJavaShellSuppressionIgnoresCommandText(t *testing.T) {
+	s := &Store{}
+	f := alert.Finding{Check: "java_spawned_shell", Details: "cmdline: cd /home/alice/build"}
+	if s.IsSuppressed(f, []SuppressionRule{{Check: f.Check, PathPattern: "/home/alice/*"}}) || !s.IsSuppressed(f, []SuppressionRule{{Check: f.Check}}) {
+		t.Fatal("only a check-wide suppression applies to a Java shell")
+	}
+}
