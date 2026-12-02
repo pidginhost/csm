@@ -52,3 +52,27 @@ func TestAFAlgEventFromMitigationStampsDetectionTime(t *testing.T) {
 		t.Fatalf("Timestamp %q does not round-trip to %v", ev.Timestamp, seen)
 	}
 }
+
+// The summary of a refused loop names the user and counts the repeats; the
+// processes behind them go in the details, since they may differ.
+func TestAFAlgAlertsSummarizeRefusedLoop(t *testing.T) {
+	clock := time.Unix(1700000000, 0)
+	ch := make(chan alert.Finding, 4)
+	m := afAlgAlerts(ch)
+	m.now = func() time.Time { return clock }
+	for pid := uint32(1); pid <= 3; pid++ {
+		m.handle(kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 1001, PID: pid, Comm: "loop", Exe: "/tmp/loop"})
+	}
+	if f := <-ch; f.Message != "AF_ALG socket opened by uid=1001 exe=/tmp/loop" {
+		t.Fatalf("first finding = %q", f.Message)
+	}
+	clock = clock.Add(kmitigationAlertWindow)
+	m.flush(false)
+	f := <-ch
+	if f.Check != "af_alg_socket_use" || f.Message != "AF_ALG socket opened by uid=1001, 2 more within 1m0s" {
+		t.Fatalf("summary = %q (%s)", f.Message, f.Check)
+	}
+	if !strings.Contains(f.Details, `pid=2 comm="loop", pid=3 comm="loop"`) {
+		t.Fatalf("summary details lack the repeating processes:\n%s", f.Details)
+	}
+}

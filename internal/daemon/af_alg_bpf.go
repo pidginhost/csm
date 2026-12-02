@@ -13,15 +13,14 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
-	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
 type afAlgBPF struct {
-	h       *kmitigation.Handle
-	alertCh chan<- alert.Finding
-	cfg     *config.Config
-	count   atomic.Uint64
+	h      *kmitigation.Handle
+	alerts *mitigationAlerts
+	cfg    *config.Config
+	count  atomic.Uint64
 }
 
 // tryStartBPFLSM loads the AF_ALG kernel mitigation entry through the
@@ -40,7 +39,11 @@ func tryStartBPFLSM(_ context.Context, alertCh chan<- alert.Finding, cfg *config
 		return nil, fmt.Errorf("start %s: %w", afalgblock.Entry.ID, err)
 	}
 	kmitigation.Record(afalgblock.Entry, res, h.Reader.EventCount)
-	return &afAlgBPF{h: h, alertCh: alertCh, cfg: cfg}, nil
+	return newAFAlgBPF(h, alertCh, cfg), nil
+}
+
+func newAFAlgBPF(h *kmitigation.Handle, alertCh chan<- alert.Finding, cfg *config.Config) *afAlgBPF {
+	return &afAlgBPF{h: h, alerts: afAlgAlerts(alertCh), cfg: cfg}
 }
 
 func (a *afAlgBPF) Mode() string       { return "bpf-lsm" }
@@ -62,34 +65,13 @@ func (a *afAlgBPF) Run(ctx context.Context) {
 		setAFAlgBackendMetric("none")
 	}()
 
-	errorsCh := a.h.Reader.Errors()
-	eventsCh := a.h.Reader.Events()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case err, ok := <-errorsCh:
-			if !ok {
-				errorsCh = nil
-				continue
-			}
-			emitBPFReaderError(a.alertCh, "AF_ALG", err)
-		case work, ok := <-eventsCh:
-			if !ok {
-				return
-			}
-			work.Process(func(ev kmitigation.Event) {
-				a.count.Add(1)
-				a.handle(ev)
-			})
-		}
-	}
+	consumeMitigationEvents(ctx, a.h.Reader.Events(), a.h.Reader.Errors(), "AF_ALG", a.alerts, a.handle)
 }
 
+// handle runs on the Run goroutine only. The opt-in kill reaction still sees
+// every event, not only the reported ones.
 func (a *afAlgBPF) handle(e kmitigation.Event) {
-	ev := afAlgEventFromMitigation(e)
-	if !alert.TryEnqueue(a.alertCh, afAlgBPFFinding(ev, e.Verdict)) {
-		csmlog.Warn("af_alg bpf: alert channel full; finding dropped", "uid", ev.UID, "exe", ev.Exe)
-	}
-	reactToAFAlgEvent(a.cfg, ev)
+	a.count.Add(1)
+	a.alerts.handle(e)
+	reactToAFAlgEvent(a.cfg, afAlgEventFromMitigation(e))
 }

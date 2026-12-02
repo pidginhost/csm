@@ -66,3 +66,24 @@ func TestTryStartBPFLSM_AttachesAndShutsDown(t *testing.T) {
 	defer cancel()
 	mon.Run(ctx)
 }
+
+// A loop on the refused socket() call reaches the hook once per attempt. The
+// shared alert channel must get the first attempt per (uid, verdict) and one
+// summary per window, never one finding per attempt.
+func TestAFAlgBPFCoalescesRefusedLoop(t *testing.T) {
+	ch := make(chan alert.Finding, 2000)
+	a := newAFAlgBPF(nil, ch, &config.Config{})
+	ev := kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 1001, PID: 42, Comm: "loop", Exe: "/tmp/loop"}
+	for range 1000 {
+		a.handle(ev)
+	}
+	if len(ch) != 1 {
+		t.Fatalf("findings after 1000 refused attempts = %d, want 1", len(ch))
+	}
+	if f := <-ch; f.Check != "af_alg_socket_use" || f.Message != "AF_ALG socket opened by uid=1001 exe=/tmp/loop" {
+		t.Fatalf("first finding = %q (%s)", f.Message, f.Check)
+	}
+	if a.EventCount() != 1000 {
+		t.Fatalf("EventCount = %d, want every attempt counted", a.EventCount())
+	}
+}

@@ -171,7 +171,7 @@ func TestKernelMitigationUnsupportedExplicitSettingIsReported(t *testing.T) {
 
 func TestKernelMitigationBackendEmitsFindings(t *testing.T) {
 	ch := make(chan alert.Finding, 1)
-	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch}
+	b := newKmitigationBackend(testGenericEntry, nil, ch)
 	b.handle(kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 0, Comm: "x"})
 	f := <-ch
 	if f.Check != "kernel_mitigation" || !strings.Contains(f.Message, "refused") {
@@ -215,7 +215,8 @@ func TestKernelMitigationLoadFailureMarksStatusFailed(t *testing.T) {
 func TestKernelMitigationBackendCoalescesFloods(t *testing.T) {
 	clock := time.Unix(1700000000, 0)
 	ch := make(chan alert.Finding, 10)
-	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	b := newKmitigationBackend(testGenericEntry, nil, ch)
+	b.alerts.now = func() time.Time { return clock }
 	flood := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, Comm: "x"}
 	for range 1000 {
 		b.handle(flood)
@@ -232,12 +233,12 @@ func TestKernelMitigationBackendCoalescesFloods(t *testing.T) {
 	<-ch
 	<-ch
 
-	b.flush(false)
+	b.alerts.flush(false)
 	if len(ch) != 0 {
 		t.Fatal("flush inside the window reported early")
 	}
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush(false)
+	b.alerts.flush(false)
 	if len(ch) != 1 {
 		t.Fatalf("summaries = %d, want 1 (only uid 1001 observed had repeats)", len(ch))
 	}
@@ -245,9 +246,9 @@ func TestKernelMitigationBackendCoalescesFloods(t *testing.T) {
 		t.Fatalf("summary = %q", f.Message)
 	}
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush(false)
-	if len(ch) != 0 || len(b.seen) != 0 {
-		t.Fatalf("idle keys not pruned: %d findings, %d keys", len(ch), len(b.seen))
+	b.alerts.flush(false)
+	if len(ch) != 0 || len(b.alerts.seen) != 0 {
+		t.Fatalf("idle keys not pruned: %d findings, %d keys", len(ch), len(b.alerts.seen))
 	}
 	if b.EventCount() != 1002 {
 		t.Fatalf("EventCount = %d, want every event counted", b.EventCount())
@@ -259,7 +260,8 @@ func TestKernelMitigationBackendCoalescesFloods(t *testing.T) {
 func TestKernelMitigationBackendSummarizesExpiredWindowOnNextEvent(t *testing.T) {
 	clock := time.Unix(1700000000, 0)
 	ch := make(chan alert.Finding, 10)
-	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	b := newKmitigationBackend(testGenericEntry, nil, ch)
+	b.alerts.now = func() time.Time { return clock }
 	ev := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 10, Comm: "x"}
 	for range 5 {
 		b.handle(ev)
@@ -283,7 +285,8 @@ func TestKernelMitigationBackendSummarizesExpiredWindowOnNextEvent(t *testing.T)
 func TestKernelMitigationSummaryListsProcesses(t *testing.T) {
 	clock := time.Unix(1700000000, 0)
 	ch := make(chan alert.Finding, 4)
-	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	b := newKmitigationBackend(testGenericEntry, nil, ch)
+	b.alerts.now = func() time.Time { return clock }
 	b.handle(kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 1, Comm: "first"})
 	<-ch
 	for pid := uint32(2); pid <= 20; pid++ {
@@ -291,7 +294,7 @@ func TestKernelMitigationSummaryListsProcesses(t *testing.T) {
 		b.handle(kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: pid, Comm: "loop"})
 	}
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush(false)
+	b.alerts.flush(false)
 	f := <-ch
 	if !strings.Contains(f.Details, `pid=2 comm="loop"`) || !strings.Contains(f.Details, `pid=9 comm="loop"`) {
 		t.Fatalf("summary details lack the first processes:\n%s", f.Details)
@@ -307,12 +310,13 @@ func TestKernelMitigationSummaryListsProcesses(t *testing.T) {
 func TestKernelMitigationFirstEventAfterSummaryIsImmediate(t *testing.T) {
 	clock := time.Unix(1, 0)
 	ch := make(chan alert.Finding, 4)
-	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	b := newKmitigationBackend(testGenericEntry, nil, ch)
+	b.alerts.now = func() time.Time { return clock }
 	ev := kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 1001, Comm: "first"}
 	b.handle(ev)
 	b.handle(ev)
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush(false)
+	b.alerts.flush(false)
 	ev.Comm = "next"
 	b.handle(ev)
 	if len(ch) != 3 {
@@ -328,7 +332,8 @@ func TestKernelMitigationFirstEventAfterSummaryIsImmediate(t *testing.T) {
 func TestKernelMitigationSummaryAttributesRepeatsByPID(t *testing.T) {
 	clock := time.Unix(1, 0)
 	ch := make(chan alert.Finding, 2)
-	b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+	b := newKmitigationBackend(testGenericEntry, nil, ch)
+	b.alerts.now = func() time.Time { return clock }
 	ev := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 10, Comm: "main"}
 	b.handle(ev)
 	for _, comm := range []string{"worker\n1", "worker2"} {
@@ -338,7 +343,7 @@ func TestKernelMitigationSummaryAttributesRepeatsByPID(t *testing.T) {
 	ev.PID, ev.Comm = 20, "last"
 	b.handle(ev)
 	clock = clock.Add(kmitigationAlertWindow)
-	b.flush(false)
+	b.alerts.flush(false)
 	if len(ch) != 2 {
 		t.Fatalf("got %d findings, want initial finding and summary", len(ch))
 	}
@@ -366,7 +371,8 @@ func TestKernelMitigationReportsPendingRepeatsAtStop(t *testing.T) {
 		t.Run(stop, func(t *testing.T) {
 			clock := time.Unix(1, 0)
 			ch := make(chan alert.Finding, 4)
-			b := &kmitigationBackend{entry: testGenericEntry, alertCh: ch, now: func() time.Time { return clock }}
+			b := newKmitigationBackend(testGenericEntry, nil, ch)
+			b.alerts.now = func() time.Time { return clock }
 			ev := kmitigation.Event{Verdict: kmitigation.VerdictObserved, UID: 1001, PID: 10, Comm: "worker"}
 			b.handle(ev)
 			b.handle(ev)
@@ -380,7 +386,7 @@ func TestKernelMitigationReportsPendingRepeatsAtStop(t *testing.T) {
 			} else {
 				close(events)
 			}
-			b.consume(ctx, events, nil)
+			consumeMitigationEvents(ctx, events, nil, testGenericEntry.ID, b.alerts, b.handle)
 			if len(ch) != 3 {
 				t.Fatalf("got %d findings, want two first writes and one summary", len(ch))
 			}
