@@ -35,10 +35,10 @@ func SpraySuppressionFromConfig(cfg *config.Config, blockExpiry time.Duration) S
 // Replay feeds a recorded finding stream through a correlator set up the
 // way the daemon sets one up from cfg, and returns the incidents it formed.
 // Rows are fed in time order, each as one observation, with the clock at
-// the row's time. The recorder decides what a row is: the daemon writes one
-// per dispatched observation, after deduplicating its batch. Nothing is
-// persisted or blocked and no address is whitelisted. A row without a time,
-// or with a severity CSM never writes, is an error.
+// the row's time. An audit log also holds repeat observations the daemon
+// does not correlate again, so its replay can count more sightings than the
+// host did. Nothing is persisted or blocked and no address is whitelisted.
+// A row without a time, or one Finding cannot rebuild, is an error.
 func Replay(cfg *config.Config, rows []alert.AuditEvent) ([]Incident, error) {
 	ordered := slices.Clone(rows)
 	slices.SortStableFunc(ordered, func(a, b alert.AuditEvent) int { return cmp.Compare(a.Timestamp.UnixNano(), b.Timestamp.UnixNano()) })

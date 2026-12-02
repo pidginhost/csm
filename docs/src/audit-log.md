@@ -151,7 +151,7 @@ An optional `context` key carries background beside the details. An example is M
 
 #### Incident inputs
 
-These optional fields let replay recover the finding's incident kind, correlation key and login targets. Older rows may lack them. Audit also records source observations filtered from live notifications, so row counts can differ from live incident counts.
+These optional fields let a replay recover a finding's incident kind, correlation key and login targets. Older rows lack them. The log also holds repeat observations the daemon does not correlate again, so a replay can count more sightings than the host did.
 
 | Key | Meaning |
 |-----|---------|
