@@ -1798,3 +1798,36 @@ func FuzzRequestedFile(f *testing.F) {
 		}
 	})
 }
+
+func FuzzParseJavaVersion(f *testing.F) {
+	for _, seed := range []string{"17.0.13", "21.0.13.1+2-LTS", "27-ea", "26-ea+5", "1.8.0_412-b08", "1.7.0_80", "1.9.0", "17..0", "", "-17", "1234567890.0", "17.0.14-internal+0-adhoc.user.jdk"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		num, feature, _, ok := parseJavaVersion(s)
+		if !ok {
+			return
+		}
+		if num == "" || strings.Trim(num, "0123456789.") != "" || strings.Contains(num, "..") {
+			t.Fatalf("parseJavaVersion(%q) num %q is not dotted digits", s, num)
+		}
+		first, _, _ := strings.Cut(num, ".")
+		if n, err := strconv.Atoi(first); err != nil || n != feature {
+			t.Fatalf("parseJavaVersion(%q) feature %d does not match num %q", s, feature, num)
+		}
+	})
+}
+
+func FuzzParseJavaRelease(f *testing.F) {
+	f.Add([]byte("JAVA_VERSION=\"17.0.13\"\nIMPLEMENTOR=\"Eclipse Adoptium\"\n"))
+	f.Add([]byte("IMPLEMENTOR=\"Acme\x1b[31m\"\r\nOS_ARCH=amd64\n# JAVA_VERSION=\"9\"\n"))
+	f.Add([]byte("JVM_VARIANT=\"\"\nFULL_VERSION=\"1.8.0_511-perf-b33\""))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r := parseJavaRelease(data)
+		for _, v := range []string{r.JavaVersion, r.RuntimeVersion, r.Implementor, r.ImplementorVersion, r.FullVersion, r.OSArch, r.JVMVariant} {
+			if len(v) > jvmReleaseValueMax || !printableASCII([]byte(v)) {
+				t.Fatalf("parseJavaRelease kept %q", v)
+			}
+		}
+	})
+}
