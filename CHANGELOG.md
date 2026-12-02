@@ -28,6 +28,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Repeated AF_ALG socket attempts by one user now raise one alert and a summary per minute instead of an alert per attempt.
 - AF_ALG alerts omit executable paths the kernel could not read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.
 - The cPanel release test rejects an invalid timeout before requesting a snapshot rollback.
