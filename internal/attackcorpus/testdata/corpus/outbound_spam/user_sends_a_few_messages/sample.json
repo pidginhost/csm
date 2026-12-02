@@ -1,0 +1,17 @@
+{
+  "name": "user_sends_a_few_messages",
+  "category": "outbound_spam",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "A user sends a handful of messages through SMTP AUTH over an afternoon.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
+  "events": [
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {}
+  }
+}

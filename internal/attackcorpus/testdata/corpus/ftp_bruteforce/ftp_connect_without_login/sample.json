@@ -1,0 +1,18 @@
+{
+  "name": "ftp_connect_without_login",
+  "category": "ftp_bruteforce",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "An FTP client connects and leaves without trying a password.",
+  "provenance": "Synthetic lines in the format pure-ftpd writes to /var/log/messages on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "messages",
+      "b64": "messages.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {}
+  }
+}

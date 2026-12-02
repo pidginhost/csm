@@ -1,0 +1,36 @@
+{
+  "name": "smtp_mailbox_walk",
+  "category": "credential_spray",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "One address tries one password against many mailboxes of a domain over SMTP AUTH.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
+  "events": [
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "email_auth_failure_realtime",
+          "min_severity": "high"
+        },
+        {
+          "check": "smtp_bruteforce",
+          "min_severity": "critical"
+        },
+        {
+          "check": "mail_bruteforce_suspected",
+          "min_severity": "high"
+        }
+      ],
+      "incident": {
+        "kind": "mailbox_bruteforce",
+        "min_severity": "critical"
+      }
+    }
+  }
+}

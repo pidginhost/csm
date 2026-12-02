@@ -1,0 +1,33 @@
+{
+  "name": "imap_guess_then_login",
+  "category": "mailbox_takeover",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "IMAP password guesses for one mailbox, then a successful login from the guessing address.",
+  "provenance": "Synthetic lines in the format Dovecot writes to /var/log/maillog on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "maillog",
+      "b64": "maillog.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "mail_bruteforce",
+          "min_severity": "critical"
+        },
+        {
+          "check": "mail_account_compromised",
+          "min_severity": "critical"
+        }
+      ],
+      "incident": {
+        "kind": "mailbox_takeover",
+        "min_severity": "critical"
+      }
+    }
+  }
+}

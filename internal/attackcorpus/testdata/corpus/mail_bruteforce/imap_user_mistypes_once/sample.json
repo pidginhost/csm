@@ -1,0 +1,18 @@
+{
+  "name": "imap_user_mistypes_once",
+  "category": "mail_bruteforce",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "A mail client sends a wrong password once, then the user logs in.",
+  "provenance": "Synthetic lines in the format Dovecot writes to /var/log/maillog on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "maillog",
+      "b64": "maillog.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {}
+  }
+}
