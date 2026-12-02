@@ -47,6 +47,40 @@ func TestDecodeEventFullWidthStrings(t *testing.T) {
 	}
 }
 
+func TestDecodeEventKeepsTail(t *testing.T) {
+	b := make([]byte, EventSize+40)
+	binary.LittleEndian.PutUint32(b[8:12], 4242)
+	for i := EventSize; i < len(b); i++ {
+		b[i] = byte(i)
+	}
+	want := string(b[EventSize:])
+
+	ev, err := DecodeEvent(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The ring reader reuses its sample buffer, so Tail must not alias it.
+	for i := EventSize; i < len(b); i++ {
+		b[i] = 0
+	}
+	if ev.Tail != want || len(ev.Tail) != 40 {
+		t.Fatalf("Tail = %x (%d bytes), want %x", ev.Tail, len(ev.Tail), want)
+	}
+	if ev.PID != 4242 {
+		t.Fatalf("PID = %d, want 4242: the prefix must decode as before", ev.PID)
+	}
+}
+
+func TestDecodeEventPrefixOnlyHasNoTail(t *testing.T) {
+	ev, err := DecodeEvent(make([]byte, EventSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Tail != "" {
+		t.Fatalf("Tail = %q, want empty for a bare csm_kmit_event", ev.Tail)
+	}
+}
+
 func TestDecodeEventShortBuffer(t *testing.T) {
 	if _, err := DecodeEvent(make([]byte, EventSize-1)); err == nil {
 		t.Fatal("DecodeEvent accepted a short buffer")
