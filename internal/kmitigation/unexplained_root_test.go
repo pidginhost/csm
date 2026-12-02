@@ -38,7 +38,7 @@ func TestUnexplainedRootEntryResolves(t *testing.T) {
 		{ConfiguredBlock, false, ringbuf, Resolution{Mode: ModeDetect, Reason: "entry can only detect"}},
 		{ConfiguredBlock, true, ringbuf, Resolution{Mode: ModeDetect, Reason: "entry can only detect"}},
 		{ConfiguredOff, false, ringbuf, Resolution{Mode: ModeOff, Reason: "disabled by config"}},
-		{"", false, bpf.Capabilities{LSMAttach: true}, Resolution{Mode: ModeOff, Reason: "kernel lacks BPF ring buffer"}},
+		{"", false, bpf.Capabilities{LSMAttach: true}, Resolution{Mode: ModeOff, Reason: "BPF ring buffer unavailable"}},
 	} {
 		if got := Resolve(e, tc.configured, tc.observe, app, tc.caps, true); got != tc.want {
 			t.Errorf("Resolve(%q, observe=%v, %+v) = %+v, want %+v", tc.configured, tc.observe, tc.caps, got, tc.want)

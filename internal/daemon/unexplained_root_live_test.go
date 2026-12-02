@@ -102,7 +102,7 @@ func TestUnexplainedRootWithoutRingbuf(t *testing.T) {
 			if b := startUnexplainedRoot(ch, unexplainedRootConfig(tc.setting, nil), kmitigation.HostFacts{}); b != nil || *calls != 0 {
 				t.Fatalf("backend = %v after %d loader calls, want none", b, *calls)
 			}
-			if st := mitigationStatus(t, kmitigation.UnexplainedRoot.ID); st.Mode != kmitigation.ModeOff || st.Reason != "kernel lacks BPF ring buffer" || st.Failed {
+			if st := mitigationStatus(t, kmitigation.UnexplainedRoot.ID); st.Mode != kmitigation.ModeOff || st.Reason != "BPF ring buffer unavailable" || st.Failed {
 				t.Fatalf("status = %+v", st)
 			}
 			if len(ch) != tc.findings {
