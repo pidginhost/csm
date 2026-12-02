@@ -31,12 +31,14 @@ type Event struct {
 	ParentComm string
 	Exe        string
 	SeenAt     time.Time
+	Tail       string // bytes after the 304-byte prefix, for monitors that extend the event
 }
 
 // EventSize is sizeof(struct csm_kmit_event).
 const EventSize = 304
 
 // DecodeEvent unpacks struct csm_kmit_event and stamps the detection time.
+// Bytes past the prefix land in Tail as a copy, so the caller may reuse b.
 func DecodeEvent(b []byte) (Event, error) {
 	if len(b) < EventSize {
 		return Event{}, fmt.Errorf("kernel mitigation event: %d bytes, want %d", len(b), EventSize)
@@ -50,6 +52,7 @@ func DecodeEvent(b []byte) (Event, error) {
 		ParentComm: cString(b[32:48]),
 		Exe:        cString(b[48:304]),
 		SeenAt:     time.Now(),
+		Tail:       string(b[EventSize:]),
 	}, nil
 }
 

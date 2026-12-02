@@ -143,6 +143,7 @@ var attributionEvidence = map[string]string{
 	"java_spawned_shell":           "TestJavaSpawnedShellFindingStampsOwner",
 	"af_alg_socket_use":            "TestAFALGFindingStampsOwner",
 	"kernel_mitigation":            "TestKernelMitigationFindingStampsOwner",
+	"unexplained_root":             "TestUnexplainedRootFindingStampsOwner",
 	"cpanel_file_upload":           "TestCPanelLoginFindingsStampOwner",
 	"cpanel_multi_ip_login":        "TestCPanelLoginFindingsStampOwner",
 	"ftp_login_after_bruteforce":   "TestFTPLoginAfterBruteforceStampsOwner",

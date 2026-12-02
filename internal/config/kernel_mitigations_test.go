@@ -144,6 +144,28 @@ func TestKernelMitigationOwnerUsesCatalog(t *testing.T) {
 	}
 }
 
+func TestKernelMitigationUnexplainedRootSetting(t *testing.T) {
+	const field = "kernel_mitigations.entries.unexplained-root"
+	for _, tc := range []struct {
+		value    string
+		warnings int
+	}{{"detect", 0}, {"block", 0}, {"off", 0}, {"bogus", 1}} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg, err := LoadBytes([]byte("kernel_mitigations:\n  entries:\n    unexplained-root: " + tc.value + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			results := kernelMitigationResults(cfg)
+			if len(results) != tc.warnings {
+				t.Fatalf("validation = %+v, want %d warnings", results, tc.warnings)
+			}
+			if tc.warnings == 1 && (results[0].Level != "warn" || results[0].Field != field || !strings.Contains(results[0].Message, "auto, block, detect or off")) {
+				t.Fatalf("validation = %+v", results)
+			}
+		})
+	}
+}
+
 func TestKernelMitigationLoadWarnsForUnknownValues(t *testing.T) {
 	const id = "cve-2026-31431-af-alg-zerocopy"
 	for _, value := range []string{"future-mode", "[block]", "{mode: block}", "null"} {
