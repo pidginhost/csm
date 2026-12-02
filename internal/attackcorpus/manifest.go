@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/safepath"
 )
 
@@ -33,10 +34,29 @@ const (
 	Archive           Category = "archive"
 )
 
-// Categories lists every category; each needs a malicious sample and a control.
+// Categories lists every file sample category; each needs a malicious sample
+// and a control.
 var Categories = []Category{
 	Webshell, Dropper, MaliciousPlugin, CredentialStealer, InjectedJS,
 	PhishingKit, SpamScript, Persistence, Binary, Archive,
+}
+
+// Event sample categories: attacks a host sees in its logs and mail spool.
+const (
+	SSHBruteforce    Category = "ssh_bruteforce"
+	FTPBruteforce    Category = "ftp_bruteforce"
+	CpanelBruteforce Category = "cpanel_bruteforce"
+	CpanelTakeover   Category = "cpanel_takeover"
+	MailBruteforce   Category = "mail_bruteforce"
+	CredentialSpray  Category = "credential_spray"
+	MailboxTakeover  Category = "mailbox_takeover"
+	OutboundSpam     Category = "outbound_spam"
+)
+
+// EventCategories lists every event sample category.
+var EventCategories = []Category{
+	SSHBruteforce, FTPBruteforce, CpanelBruteforce, CpanelTakeover,
+	MailBruteforce, CredentialSpray, MailboxTakeover, OutboundSpam,
 }
 
 // Path is a detection path a sample is replayed through.
@@ -46,10 +66,31 @@ const (
 	Realtime Path = "realtime"
 	Tier     Path = "tier"
 	FullScan Path = "fullscan"
+	// Events replays an event sample's logs and spool through the daemon's
+	// readers.
+	Events Path = "events"
 )
 
-// Paths lists every detection path; a manifest states its expectation for each.
-var Paths = []Path{Realtime, Tier, FullScan}
+// FilePaths lists the paths a file sample states its expectation for.
+var FilePaths = []Path{Realtime, Tier, FullScan}
+
+// Paths lists every detection path.
+var Paths = []Path{Realtime, Tier, FullScan, Events}
+
+// paths lists the paths the sample is replayed through.
+func (s Sample) paths() []Path {
+	if len(s.Events) > 0 {
+		return []Path{Events}
+	}
+	return FilePaths
+}
+
+// incidentKinds are the kinds an expectation can name.
+var incidentKinds = []incident.Kind{
+	incident.KindWebAccountCompromise, incident.KindWebAttack, incident.KindMailboxBruteforce,
+	incident.KindMailboxTakeover, incident.KindPostExploitProcess, incident.KindHostIntegrityRisk,
+	incident.KindCredentialSpray, incident.KindHostTakeover,
+}
 
 // Remediation is what a path leaves on disk for one planted file.
 type Remediation string
@@ -78,7 +119,8 @@ type File struct {
 // ExpectedFinding is a finding a path must report.
 type ExpectedFinding struct {
 	Check string `json:"check"`
-	File  string `json:"file"`
+	// File is the sample path the finding names; event samples name none.
+	File string `json:"file"`
 	// MinSeverity is warning, high or critical, in any case.
 	MinSeverity string `json:"min_severity"`
 }
@@ -90,6 +132,16 @@ type PathExpect struct {
 	Gap           string                 `json:"gap"`
 	Remediation   map[string]Remediation `json:"remediation"`
 	CleanedSHA256 map[string]string      `json:"cleaned_sha256"`
+	// Incident is the incident the path's findings must form. IncidentGap
+	// says why they form none instead.
+	Incident    *IncidentExpect `json:"incident,omitempty"`
+	IncidentGap string          `json:"incident_gap,omitempty"`
+}
+
+// IncidentExpect is an incident of Kind at MinSeverity or above.
+type IncidentExpect struct {
+	Kind        string `json:"kind"`
+	MinSeverity string `json:"min_severity"`
 }
 
 // Sample is one corpus entry, read from <category>/<name>/sample.json.
@@ -99,11 +151,13 @@ type Sample struct {
 	// Kind is malicious or control.
 	Kind string `json:"kind"`
 	// Source is synthetic, fixture or real.
-	Source      string              `json:"source"`
-	Description string              `json:"description"`
-	Provenance  string              `json:"provenance"`
-	Files       []File              `json:"files"`
-	Expect      map[Path]PathExpect `json:"expect"`
+	Source      string `json:"source"`
+	Description string `json:"description"`
+	Provenance  string `json:"provenance"`
+	Files       []File `json:"files"`
+	// Events replaces Files in an event sample.
+	Events []Event             `json:"events,omitempty"`
+	Expect map[Path]PathExpect `json:"expect"`
 	// Dir is the sample directory the manifest was read from.
 	Dir string `json:"-"`
 	// Half is public or private.
@@ -141,15 +195,28 @@ func checkPath(p string) error {
 }
 
 func (s Sample) validate(dir *safepath.Dir) error {
+	fileCategory := slices.Contains(Categories, Category(s.Category))
+	eventCategory := slices.Contains(EventCategories, Category(s.Category))
 	switch {
-	case !slices.Contains(Categories, Category(s.Category)):
+	case !fileCategory && !eventCategory:
 		return fmt.Errorf("unknown category %q", s.Category)
 	case s.Kind != "malicious" && s.Kind != "control":
 		return fmt.Errorf("unknown kind %q", s.Kind)
 	case s.Source != "synthetic" && s.Source != "fixture" && s.Source != "real":
 		return fmt.Errorf("unknown source %q", s.Source)
-	case len(s.Files) == 0:
+	case len(s.Files) > 0 && len(s.Events) > 0:
+		return errors.New("files and events are exclusive")
+	case len(s.Events) > 0 && !eventCategory:
+		return fmt.Errorf("event sample in file category %q", s.Category)
+	case len(s.Events) == 0 && eventCategory:
+		return fmt.Errorf("file sample in event category %q", s.Category)
+	case len(s.Files) == 0 && len(s.Events) == 0:
 		return errors.New("no files")
+	}
+	if len(s.Events) > 0 {
+		if _, err := steps(dir, s.Events); err != nil {
+			return err
+		}
 	}
 
 	files := make(map[string]bool, len(s.Files))
@@ -187,11 +254,11 @@ func (s Sample) validate(dir *safepath.Dir) error {
 	}
 
 	for p := range s.Expect {
-		if !slices.Contains(Paths, p) {
+		if !slices.Contains(s.paths(), p) {
 			return fmt.Errorf("expect: unknown path %q", p)
 		}
 	}
-	for _, p := range Paths {
+	for _, p := range s.paths() {
 		e, ok := s.Expect[p]
 		if !ok {
 			return fmt.Errorf("missing expect for %s", p)
@@ -212,11 +279,21 @@ func (s Sample) validateExpect(e PathExpect, files map[string]bool) error {
 	case s.Kind == "malicious" && strings.TrimSpace(e.Gap) == "" && len(e.Findings) == 0:
 		return errors.New("a malicious sample needs findings or a gap")
 	}
+	if err := s.validateIncident(e); err != nil {
+		return err
+	}
+	events := len(s.Events) > 0
+	if events && (len(e.Remediation) > 0 || len(e.CleanedSHA256) > 0) {
+		return errors.New("an event sample expects no remediation")
+	}
 	for _, f := range e.Findings {
 		if f.Check == "" {
 			return fmt.Errorf("finding for %q has no check", f.File)
 		}
-		if !files[f.File] {
+		if events && f.File != "" {
+			return fmt.Errorf("finding %s: an event sample's finding names no file", f.Check)
+		}
+		if !events && !files[f.File] {
 			return fmt.Errorf("finding file %q is not in files", f.File)
 		}
 		if _, ok := severityLevel(f.MinSeverity); !ok {
@@ -241,6 +318,30 @@ func (s Sample) validateExpect(e PathExpect, files map[string]bool) error {
 		if e.Remediation[file] != Cleaned {
 			return fmt.Errorf("cleaned_sha256 for %q, which is not cleaned", file)
 		}
+	}
+	return nil
+}
+
+func (s Sample) validateIncident(e PathExpect) error {
+	if e.Incident == nil && e.IncidentGap == "" {
+		return nil
+	}
+	switch {
+	case e.Incident != nil && e.IncidentGap != "":
+		return errors.New("incident and incident_gap are exclusive")
+	case s.Kind == "control":
+		return errors.New("a control expects no incident or incident_gap")
+	case e.Gap != "":
+		return errors.New("a path with a gap expects no incident or incident_gap")
+	case e.Incident == nil && strings.TrimSpace(e.IncidentGap) == "":
+		return errors.New("incident_gap is blank")
+	case e.Incident == nil:
+		return nil
+	case !slices.Contains(incidentKinds, incident.Kind(e.Incident.Kind)):
+		return fmt.Errorf("unknown incident kind %q", e.Incident.Kind)
+	}
+	if _, ok := severityLevel(e.Incident.MinSeverity); !ok {
+		return fmt.Errorf("incident %s: unknown severity %q", e.Incident.Kind, e.Incident.MinSeverity)
 	}
 	return nil
 }
