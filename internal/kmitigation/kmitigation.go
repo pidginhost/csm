@@ -56,6 +56,9 @@ type Needs struct {
 // Entry describes one catalog mitigation. ID is a status and metric key and
 // is never renamed once shipped.
 type Entry struct {
+	// Owner is the config key that governs an entry outside the catalog's
+	// generic startup loop, or "" for an entry that loop runs.
+	Owner       string
 	ID          string
 	CVEs        []string
 	Summary     string

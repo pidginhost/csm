@@ -11,6 +11,7 @@ import (
 
 func TestEntryDescriptor(t *testing.T) {
 	want := kmitigation.Entry{
+		Owner:       "detection.af_alg_backend",
 		ID:          "cve-2026-31431-af-alg-block",
 		CVEs:        []string{"CVE-2026-31431"},
 		Summary:     "Refuses AF_ALG sockets from non-root users (Copy Fail)",

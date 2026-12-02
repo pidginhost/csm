@@ -1259,7 +1259,8 @@ func (d *Daemon) Run() error {
 	// The hardening audit + periodic critical-tier check stay active
 	// either way, so re-introduction of the vulnerability (e.g., a
 	// kernel rollback) is still surfaced via the slower path.
-	afAlg := kmitigation.Applicable(afalgblock.Entry, mitigationHostFacts())
+	mitigationFacts := mitigationHostFacts()
+	afAlg := kmitigation.Applicable(afalgblock.Entry, mitigationFacts)
 	if mon := StartAFAlgLiveMonitor(d.alertCh, d.cfg, afAlg); mon != nil {
 		csmlog.Info("af_alg live listener: started",
 			"backend", mon.Mode(),
@@ -1274,12 +1275,14 @@ func (d *Daemon) Run() error {
 			mon.Run(ctx)
 		})
 		d.MarkWatcher("afalg", true)
-	} else if afAlg.Applicable {
+	} else if afAlg.Applicable && !d.cfg.AFAlgLiveMonitorDisabled() {
 		csmlog.Warn("af_alg live listener: not started",
 			"reason", "no backend available",
 		)
 		d.MarkWatcher("afalg", false)
 	}
+
+	d.startKernelMitigations(mitigationFacts)
 
 	d.startPHPRelay()
 

@@ -3,6 +3,7 @@ package kmitigation
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -186,5 +187,52 @@ func TestStatusesReleasesLockBeforeReadingEvents(t *testing.T) {
 	}
 	if st := Statuses()[0]; st.Mode != ModeOff || st.Events != 0 {
 		t.Fatalf("next snapshot = %+v", st)
+	}
+}
+
+func TestRecordLoadFailure(t *testing.T) {
+	resetStatusesForTest(t)
+	e := Entry{ID: "x", CVEs: []string{"CVE-2026-0001"}}
+	RecordLoadFailure(e, errors.New("verifier said no"))
+	st := Statuses()[0]
+	if st.Mode != ModeOff || st.Reason != "load failed: verifier said no" || !st.Failed {
+		t.Fatalf("status = %+v", st)
+	}
+	Record(e, Resolution{Mode: ModeOff, Reason: "disabled by config"}, nil)
+	if Statuses()[0].Failed {
+		t.Fatal("a later record kept the failure flag")
+	}
+}
+
+// Each snapshot must contain either the complete failure or the active state.
+func TestRecordLoadFailureIsAtomic(t *testing.T) {
+	resetStatusesForTest(t)
+	e := Entry{ID: "x"}
+	err := errors.New("boom")
+	ready := make(chan struct{})
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		RecordLoadFailure(e, err)
+		close(ready)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				Record(e, Resolution{Mode: ModeDetect}, nil)
+				RecordLoadFailure(e, err)
+			}
+		}
+	})
+	defer func() { close(stop); writer.Wait() }()
+	<-ready
+	for range 2000 {
+		st := Statuses()[0]
+		active := st.Mode == ModeDetect && st.Reason == "" && !st.Failed
+		failed := st.Mode == ModeOff && st.Reason == "load failed: boom" && st.Failed
+		if !active && !failed {
+			t.Fatalf("observed a partial state: %+v", st)
+		}
 	}
 }

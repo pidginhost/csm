@@ -3,6 +3,10 @@
  * Shared pieces of a kernel mitigation catalog entry. Include after
  * <vmlinux.h>, the libbpf headers and csm_ringbuf.h.
  *
+ * Define CSM_KMIT_NO_D_PATH before including this header in a program on a
+ * hook where the verifier refuses bpf_d_path (file_permission is one); its
+ * events then carry an empty exe.
+ *
  * The loader sets csm_kmit_mode before the program loads, so the kernel
  * decides refuse-or-allow on its own. Zero (never set) behaves as detect:
  * a loader that forgets the mode can never turn refusal on.
@@ -53,6 +57,9 @@ static __always_inline int csm_kmit_verdict(void *ring, int err) {
             __builtin_memset(e->parent_comm, 0, sizeof(e->parent_comm));
         }
 
+#ifdef CSM_KMIT_NO_D_PATH
+        __builtin_memset(e->exe, 0, sizeof(e->exe));
+#else
         /* bpf_d_path() requires a PTR_TRUSTED struct path *. Chasing the
          * pointer with BPF_CORE_READ yields a scalar (probe-read return
          * value), which fails the verifier on kernel >=6.12 with
@@ -66,6 +73,7 @@ static __always_inline int csm_kmit_verdict(void *ring, int err) {
                                     sizeof(e->exe)) < 0) {
             __builtin_memset(e->exe, 0, sizeof(e->exe));
         }
+#endif
 
         csm_ringbuf_submit(e);
     }

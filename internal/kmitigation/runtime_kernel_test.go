@@ -23,6 +23,7 @@ import (
 	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/kmitigation"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgzerocopy"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
@@ -37,7 +38,7 @@ func TestAFAlgEventMatchesProbe(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) != 3 || os.Args[1] != "afalg-socket" {
+	if len(os.Args) != 3 || !probeActions[os.Args[1]] {
 		os.Exit(m.Run())
 	}
 	// The LSM hook sees all host processes and reports their kernel PIDs,
@@ -47,12 +48,11 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fd, err := unix.Socket(unix.AF_ALG, unix.SOCK_SEQPACKET, 0)
+	err := runProbeAction(os.Args[1])
 	switch {
 	case err == nil:
-		_ = unix.Close(fd)
 		fmt.Println("allowed")
-	case errors.Is(err, unix.EAFNOSUPPORT):
+	case os.Args[1] == "afalg-socket" && errors.Is(err, unix.EAFNOSUPPORT):
 		// The hook allowed the call through to a kernel without AF_ALG.
 		fmt.Println("allowed")
 	case errors.Is(err, unix.EPERM):
@@ -64,10 +64,90 @@ func TestMain(m *testing.M) {
 	os.Exit(0)
 }
 
-// runAFAlgChild returns the probe's unique task name. An inherited
-// descriptor permits executing it without granting the child traversal of
-// the root-owned Go build directories.
+var probeActions = map[string]bool{
+	"afalg-socket": true, "afalg-splice": true, "afalg-write": true,
+	"afalg-send": true, "afalg-read": true, "unix-write": true, "file-write": true,
+}
+
+// runProbeAction performs one probe syscall sequence in the child. Only the
+// final operation's error is reported; setup failures exit the child.
+func runProbeAction(action string) error {
+	switch action {
+	case "afalg-socket":
+		fd, err := unix.Socket(unix.AF_ALG, unix.SOCK_SEQPACKET, 0)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+		return err
+	case "file-write":
+		f, err := os.CreateTemp("", "csm-kmit-write-*")
+		mustProbe(err)
+		defer func() {
+			mustProbe(f.Close())
+			mustProbe(os.Remove(f.Name()))
+		}()
+		_, err = f.Write([]byte("probe"))
+		return err
+	case "unix-write":
+		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+		mustProbe(err)
+		_, err = unix.Write(pair[0], []byte("probe"))
+		return err
+	}
+	op := afAlgHashOpSocket()
+	data := make([]byte, 4096)
+	switch action {
+	case "afalg-splice":
+		var pipe [2]int
+		mustProbe(unix.Pipe(pipe[:]))
+		_, err := unix.Write(pipe[1], data)
+		mustProbe(err)
+		_, err = unix.Splice(pipe[0], nil, op, nil, len(data), 0)
+		return err
+	case "afalg-write":
+		_, err := unix.Write(op, data)
+		return err
+	case "afalg-send":
+		return unix.Sendto(op, data, 0, nil)
+	case "afalg-read":
+		mustProbe(unix.Sendto(op, data, 0, nil))
+		_, err := unix.Read(op, make([]byte, 32))
+		return err
+	}
+	return fmt.Errorf("unknown probe action %q", action)
+}
+
+// afAlgHashOpSocket opens a sha256 AF_ALG operation socket. accept4 goes
+// through the raw syscall because the unix package cannot decode an AF_ALG
+// peer address.
+func afAlgHashOpSocket() int {
+	fd, err := unix.Socket(unix.AF_ALG, unix.SOCK_SEQPACKET, 0)
+	mustProbe(err)
+	mustProbe(unix.Bind(fd, &unix.SockaddrALG{Type: "hash", Name: "sha256"}))
+	op, _, errno := unix.Syscall6(unix.SYS_ACCEPT4, uintptr(fd), 0, 0, unix.SOCK_CLOEXEC, 0, 0)
+	if errno != 0 {
+		mustProbe(errno)
+	}
+	return int(op)
+}
+
+func mustProbe(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "probe setup:", err)
+		os.Exit(1)
+	}
+}
+
+// runAFAlgChild runs the AF_ALG socket probe; see runProbe.
 func runAFAlgChild(t *testing.T, uid uint32, longPath bool, want string) string {
+	t.Helper()
+	return runProbe(t, "afalg-socket", uid, longPath, want)
+}
+
+// runProbe runs one probe action as uid and returns its unique task name. An
+// inherited descriptor permits executing the test binary without granting
+// the child traversal of the root-owned Go build directories.
+func runProbe(t *testing.T, action string, uid uint32, longPath bool, want string) string {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -95,7 +175,7 @@ func runAFAlgChild(t *testing.T, uid uint32, longPath bool, want string) string 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	comm := rand.Text()[:15] // TASK_COMM_LEN includes a trailing NUL.
-	child := exec.CommandContext(ctx, "/proc/self/fd/3", "afalg-socket", comm)
+	child := exec.CommandContext(ctx, "/proc/self/fd/3", action, comm)
 	child.ExtraFiles = []*os.File{file}
 	child.Env = []string{}
 	child.Stderr = os.Stderr
@@ -105,7 +185,7 @@ func runAFAlgChild(t *testing.T, uid uint32, longPath bool, want string) string 
 		t.Fatalf("AF_ALG child: %v", err)
 	}
 	if got := strings.TrimSpace(string(out)); got != want {
-		t.Fatalf("AF_ALG socket as uid %d = %q, want %q", uid, got, want)
+		t.Fatalf("%s as uid %d = %q, want %q", action, uid, got, want)
 	}
 	return comm
 }
@@ -255,5 +335,90 @@ func TestKernelAFAlgUnsetModeNeverRefuses(t *testing.T) {
 	}
 	if ev.Verdict != kmitigation.VerdictObserved || ev.UID != 1001 {
 		t.Fatalf("event = %+v, want observed by uid 1001", ev)
+	}
+}
+
+func startAFAlgZerocopy(t *testing.T, mode kmitigation.Mode) (*kmitigation.Handle, func()) {
+	t.Helper()
+	h, err := kmitigation.Start(mode, afalgzerocopy.Entry.Spec)
+	if err != nil {
+		var verr *ebpf.VerifierError
+		if errors.As(err, &verr) {
+			t.Fatalf("Start(%s): %+v", mode, verr) // %+v prints the full verifier log
+		}
+		t.Fatalf("Start(%s): %v", mode, err)
+	}
+	stop := h.Reader.Start(context.Background())
+	return h, func() {
+		if err := h.Detach(); err != nil {
+			t.Error(err)
+		}
+		stop()
+		h.Close()
+	}
+}
+
+func TestKernelAFAlgZerocopyBlockRefusesSplice(t *testing.T) {
+	requireAFAlgOpenable(t)
+	h, stop := startAFAlgZerocopy(t, kmitigation.ModeBlock)
+	defer stop()
+	for _, uid := range []uint32{1001, 0} {
+		for _, action := range []string{"afalg-splice", "afalg-write"} {
+			comm := runProbe(t, action, uid, false, "EPERM")
+			ev, ok := nextEvent(t, h.Reader.Events(), comm, 5*time.Second)
+			if !ok {
+				t.Fatalf("%s as uid %d: no event", action, uid)
+			}
+			if !ev.Verdict.Refused() || ev.UID != uid {
+				t.Fatalf("%s as uid %d: event %+v, want refused", action, uid, ev)
+			}
+		}
+		comm := runProbe(t, "afalg-send", uid, false, "allowed")
+		if ev, ok := nextEvent(t, h.Reader.Events(), comm, 200*time.Millisecond); ok {
+			t.Fatalf("send as uid %d produced an event: %+v", uid, ev)
+		}
+	}
+}
+
+func TestKernelAFAlgZerocopyDetectObservesSplice(t *testing.T) {
+	requireAFAlgOpenable(t)
+	h, stop := startAFAlgZerocopy(t, kmitigation.ModeDetect)
+	defer stop()
+	for _, uid := range []uint32{1001, 0} {
+		comm := runProbe(t, "afalg-splice", uid, false, "allowed")
+		ev, ok := nextEvent(t, h.Reader.Events(), comm, 5*time.Second)
+		if !ok {
+			t.Fatalf("no event for the observed splice as uid %d", uid)
+		}
+		if ev.Verdict != kmitigation.VerdictObserved || ev.UID != uid {
+			t.Fatalf("event = %+v, want observed by uid %d", ev, uid)
+		}
+	}
+}
+
+// The hook runs on every read and write on the host; anything that is not
+// a write into an AF_ALG socket must pass silently, even in block mode.
+func TestKernelAFAlgZerocopyIgnoresOtherFiles(t *testing.T) {
+	for _, action := range []string{"file-write", "unix-write", "afalg-read"} {
+		t.Run(action, func(t *testing.T) {
+			if action == "afalg-read" {
+				requireAFAlgOpenable(t)
+			}
+			h, stop := startAFAlgZerocopy(t, kmitigation.ModeBlock)
+			defer stop()
+			comm := runProbe(t, action, 1001, false, "allowed")
+			if ev, ok := nextEvent(t, h.Reader.Events(), comm, 200*time.Millisecond); ok {
+				t.Fatalf("%s produced an event: %+v", action, ev)
+			}
+		})
+	}
+}
+
+// The verifier must accept the program in both modes, including on kernels
+// that refuse AF_ALG for other reasons.
+func TestKernelAFAlgZerocopyLoads(t *testing.T) {
+	for _, mode := range []kmitigation.Mode{kmitigation.ModeDetect, kmitigation.ModeBlock} {
+		_, stop := startAFAlgZerocopy(t, mode)
+		stop()
 	}
 }
