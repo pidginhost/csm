@@ -1,0 +1,19 @@
+{
+  "name": "cpanel_form_login_guess",
+  "category": "cpanel_bruteforce",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "Password guesses against the cPanel login form from one address.",
+  "provenance": "Synthetic lines in the cpsrvd session_log and access_log formats.",
+  "events": [
+    {
+      "source": "cpanel_access_log",
+      "b64": "cpanel_access_log.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "gap": "cpsrvd logs cPanel form login failures to login_log, which CSM does not read; the access_log handler reports WHM and webmail login posts only."
+    }
+  }
+}

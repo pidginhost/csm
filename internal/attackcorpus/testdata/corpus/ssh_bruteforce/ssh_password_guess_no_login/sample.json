@@ -1,0 +1,20 @@
+{
+  "name": "ssh_password_guess_no_login",
+  "category": "ssh_bruteforce",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "Password guesses for several names over SSH from one address, none successful.",
+  "provenance": "Synthetic lines in the format sshd writes to /var/log/secure on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "secure",
+      "b64": "secure.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {
+      "gap": "The secure log watcher reports accepted SSH logins only. Failed passwords reach CSM through the PAM listener, which this replay does not drive."
+    }
+  }
+}
