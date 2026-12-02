@@ -3,7 +3,7 @@
 The attack replay corpus is a set of known attack samples and near-miss controls. The required `test:attack-corpus` job replays them through the production paths. Package publication and GitHub releases depend on the job.
 
 - File samples are planted in a temporary cPanel account and run through the three paths that read files: realtime analysis, the scheduled deep tier and the operator full account scan. Each path applies its own production responders.
-- Event samples are recorded log lines and mail spool messages. The events path feeds them to the daemon's log and spool readers at their recorded times.
+- Event samples are recorded log lines and mail spool messages. The events path replays log records at their recorded times. The shipped configuration leaves the spool readers disabled.
 
 Every path's findings are then replayed through the incident correlator, and each sample states the incident they must form.
 
@@ -93,9 +93,9 @@ The tier and the full scan run PHP taint analysis in-process. Production runs it
 
 The events path replays event samples through the daemon's readers:
 
-- Every sample runs alone, in its own `testing/synctest` bubble, with a fresh daemon, state store and spool directory. The config is the shipped template, as on the file paths.
-- The bubble clock moves to each event's recorded time before the event is read. Every timer, tracker window and timestamp in the daemon sees the recorded time, so a sample gives the same verdict on any day.
-- Each log source is read through the production watch spec for its path: `/var/log/secure`, `/var/log/messages`, the cPanel session and access logs and the Exim main log. Mail log lines go through the production mail log dispatcher, as the file reader delivers them.
+- Every sample runs alone, in its own `testing/synctest` bubble, with a fresh daemon, state store and temporary log directory. The config is the shipped template, as on the file paths.
+- The bubble clock moves to each event's recorded time before the event is read. A recording must fit between the clock's start at midnight UTC on January 1, 2000 and its last timer in April 2262, including time to release held findings.
+- Each log source is read through the production watch spec for its path: `/var/log/secure`, `/var/log/messages`, the cPanel session and access logs and the Exim main log. Mail log lines within the file reader's size limit go through the production mail log dispatcher with their file position. The limit includes the newline.
 - The spool readers, email antivirus and the PHP relay check, ship disabled, so a spool message reaches no reader, as on a host with the shipped config. A config that enables either fails the sample instead of passing it unread.
 - The host has one hosting account, `example`, which owns `example.com` with the mailboxes `info` and `sales`. Ownership and mailbox lookups never read the machine running the test.
 - No background goroutine runs. What a ticker would do at the recorded time, such as releasing held cPanel login failures, the driver does through the same production function.
@@ -315,6 +315,7 @@ A run fails before its first sample in these cases:
 
 - A test filter excludes the sample.
 - A driver stops early.
+- An event watcher fails to consume its record or the finding queue drops a finding.
 - A check panics, times out or reports partial coverage.
 - A quarantine fails.
 
@@ -375,7 +376,7 @@ What the corpus does not measure yet:
 - The full scan quarantine step is a copy of the scan job's loop. A change to that loop must be mirrored in the driver.
 - The daemon's batch responders are not driven. See [Batch responders are not driven](#batch-responders-are-not-driven).
 - The `cleaned` remediation is not exercised. See [`cleaned` is not exercised](#cleaned-is-not-exercised).
-- The events path drives no responder: no address is blocked, no mailbox suspended and no message frozen.
+- The events path stops before batch response. Inline mail checks use the shipped dry-run setting.
 - Web server access logs, the journal, the PAM listener, the Postfix queue and ModSecurity are not replayed. Failed SSH passwords reach the daemon through the PAM listener, so the events path records them as a gap.
 - Lines without a time zone are read in the local zone. A sample that mixes zoned and unzoned sources therefore depends on the zone the gate runs in, which is UTC in CI.
 - The incident replay correlates every finding a path raised, once per instant. In production the daemon does not correlate a finding it already alerted on again, and responders add findings of their own. Neither is modeled, so a replay can see more sightings and fewer response findings than the host would.

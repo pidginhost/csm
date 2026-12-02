@@ -21,6 +21,10 @@
         {
           "check": "email_rate_critical",
           "min_severity": "critical"
+        },
+        {
+          "check": "email_compromised_account",
+          "min_severity": "high"
         }
       ],
       "incident": {

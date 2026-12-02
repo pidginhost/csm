@@ -36,7 +36,7 @@ func replayIncidents(findings []Observed, home string) ([]SeenIncident, error) {
 	}
 	var latest time.Time
 	for _, o := range findings {
-		if at := o.Finding.Timestamp; !at.IsZero() && (latest.IsZero() || at.After(latest)) {
+		if at := o.Timestamp; !at.IsZero() && (latest.IsZero() || at.After(latest)) {
 			latest = at
 		}
 	}

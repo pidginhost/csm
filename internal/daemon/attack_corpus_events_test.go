@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,8 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -74,24 +77,34 @@ type eventReplay struct {
 // step's time and returns every finding the daemon queued, in order.
 func replayEvents(t *testing.T, steps []attackcorpus.Step) attackcorpus.Outcome {
 	fail := func(err error) attackcorpus.Outcome { return attackcorpus.Outcome{Err: err} }
+	// The bubble can only advance, and its timers use signed Unix nanoseconds.
+	const settle = staleSession401Hold + logWatcherPollInterval
+	if len(steps) > 0 && (steps[0].At.Before(time.Now()) || steps[len(steps)-1].At.After(time.Unix(0, math.MaxInt64).Add(-settle))) {
+		return fail(errors.New("event time outside the replay clock range"))
+	}
 	r, err := newEventReplay(t, steps)
 	if err != nil {
 		return fail(err)
 	}
 	for _, step := range steps {
-		time.Sleep(time.Until(step.At))
-		// The stale-session flush ticks every poll; at a step it would
-		// already have released everything due.
-		r.d.emitDueStaleSession401(time.Now())
+		if wait := time.Until(step.At); wait > 0 {
+			time.Sleep(wait)
+			r.d.emitDueStaleSession401(time.Now())
+			// A full flush must not block a synchronous reader's next send.
+			r.drain()
+		}
 		if err := r.feed(step); err != nil {
 			return fail(err)
 		}
 		r.drain()
 	}
 	// Past the longest hold, every held finding is released or explained.
-	time.Sleep(staleSession401Hold + logWatcherPollInterval)
+	time.Sleep(settle)
 	r.d.emitDueStaleSession401(time.Now())
 	r.drain()
+	if lost := r.d.alertQueue.Snapshot(time.Now()).DroppedTotal; lost != 0 {
+		return fail(fmt.Errorf("finding queue dropped %d", lost))
+	}
 	return attackcorpus.Outcome{Findings: r.findings}
 }
 
@@ -119,10 +132,9 @@ func newEventReplay(t *testing.T, steps []attackcorpus.Step) (*eventReplay, erro
 		config.SetActive(previousCfg)
 		_ = db.Close()
 	})
-	platform.ResetForTest()
-	cpanel := platform.PanelCPanel
-	platform.SetOverrides(platform.Overrides{Panel: &cpanel})
-	t.Cleanup(platform.ResetForTest)
+	previousBackendProbe := hostHasMailBackend
+	hostHasMailBackend = eventHost.IsCPanel
+	t.Cleanup(func() { hostHasMailBackend = previousBackendProbe })
 	// The replay host has one hosting account, which owns the sample domain,
 	// so ownership never comes from the machine running the test.
 	t.Cleanup(checks.SetAccountOwnerLookupForTest(func(domain string) (string, bool) {
@@ -138,14 +150,26 @@ func newEventReplay(t *testing.T, steps []attackcorpus.Step) (*eventReplay, erro
 		return ""
 	}))
 	resetEventState(t)
+	previousRelay, previousExtractor := PHPRelayEvaluator(), defaultAccountExtractor.Load()
+	SetPHPRelayEvaluator(nil)
+	t.Cleanup(func() {
+		SetPHPRelayEvaluator(previousRelay)
+		SetAccountExtractor(previousExtractor)
+	})
 	if err := installAccountExtractorFromConfig(cfg); err != nil {
 		return nil, err
 	}
 
-	// New points mailbox response at the new daemon's login standing.
+	// New installs both bindings for the process.
+	previousSelfWriteStore := checks.SetSelfWriteStore(nil)
 	previousStanding := mailboxResponseStanding.Load()
-	t.Cleanup(func() { mailboxResponseStanding.Store(previousStanding) })
+	t.Cleanup(func() {
+		checks.SetSelfWriteStore(previousSelfWriteStore)
+		mailboxResponseStanding.Store(previousStanding)
+	})
 	d := New(cfg, nil, nil, "")
+	d.alertQueue = queuehealth.New(cap(d.alertCh), time.Minute)
+	t.Cleanup(alert.RegisterQueue(d.alertCh, d.alertQueue))
 	// Run and startLogWatchers set these before any log is read.
 	d.hijackDetector = NewPasswordHijackDetector(cfg, d.alertCh, d.stopCh)
 	d.staleSession401 = newStaleSession401s()
@@ -209,16 +233,20 @@ func (r *eventReplay) feed(step attackcorpus.Step) error {
 		return err
 	}
 	if step.Source != attackcorpus.MailLog {
-		r.watchers[step.Source].readNewLines()
+		w := r.watchers[step.Source]
+		w.readNewLines()
+		if w.offset != offset+int64(len(step.Line))+1 {
+			return fmt.Errorf("%s watcher did not consume the appended record", step.Source)
+		}
+		return nil
+	}
+	if len(step.Line)+1 > maillog.MaxFileLineBytes {
 		return nil
 	}
 	// The mail log file reader delivers each line with its newline and the
 	// position it read it at.
-	line := maillog.Line{Source: "file", Message: step.Line + "\n", Position: maillog.Position{
-		Stream:     alert.FileStream(dev, ino),
-		Cursor:     alert.RecordCursor(offset, step.Line+"\n"),
-		ObservedAt: time.Now(),
-	}}
+	message := step.Line + "\n"
+	line := maillog.Line{Source: "file", Message: message, Position: maillog.FilePosition(dev, ino, offset, message)}
 	if !r.d.dispatchMailLogLine(line, r.d.handleMailLine) {
 		return errors.New("mail log dispatch stopped")
 	}
@@ -256,14 +284,12 @@ func (r *eventReplay) spool(attackcorpus.Step) error {
 
 // drain takes every finding the daemon queued, in queue order.
 func (r *eventReplay) drain() {
-	for {
-		select {
-		case f := <-r.d.alertCh:
-			r.findings = append(r.findings, attackcorpus.ObservedFrom(f, ""))
-		default:
-			return
-		}
+	batch := r.d.drainAlertChannel(nil)
+	alert.FillTimestamps(batch, time.Now())
+	for _, f := range batch {
+		r.findings = append(r.findings, attackcorpus.ObservedFrom(f, ""))
 	}
+	alert.FinishQueued(batch)
 }
 
 // resetEventState gives a sample the package state a freshly started daemon
@@ -282,16 +308,115 @@ func resetEventState(t *testing.T) {
 		unverifiedGeoAlerts.mu.Lock()
 		clear(unverifiedGeoAlerts.at)
 		unverifiedGeoAlerts.mu.Unlock()
-		SetPHPRelayEvaluator(nil)
-		SetAccountExtractor(nil)
 	}
 	reset()
 	t.Cleanup(reset)
 }
 
+func TestAttackCorpusEventsMailRecordBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now().Add(time.Hour)
+		const prefix = "Jan  1 01:00:00 host dovecot: imap-login: Disconnected (auth failed, 1 attempts in 2 secs): user=<info@example.com>, method=PLAIN, rip=203.0.113.90, lip=192.0.2.10, TLS, session=<AbCd3fGh1JkL> "
+		exact := prefix + strings.Repeat("x", maillog.MaxFileLineBytes-len(prefix)-1)
+		var steps []attackcorpus.Step
+		for i, line := range []string{exact + "x", exact, exact, exact, exact, exact} {
+			steps = append(steps, attackcorpus.Step{Source: attackcorpus.MailLog, At: at.Add(time.Duration(i) * time.Second), Line: line})
+		}
+		o := replayEvents(t, steps)
+		if o.Err != nil || len(o.Findings) == 0 {
+			t.Fatalf("mail replay returned %d findings, err %v", len(o.Findings), o.Err)
+		}
+		if f := o.Findings[0]; f.Check != "mail_bruteforce" || !f.Timestamp.Equal(steps[5].At) {
+			t.Errorf("first finding = %s at %s, want mail_bruteforce at %s", f.Check, f.Timestamp, steps[5].At)
+		}
+	})
+}
+
+func TestAttackCorpusEventsClockRange(t *testing.T) {
+	for _, year := range []int{1999, 2500} {
+		synctest.Test(t, func(t *testing.T) {
+			o := replayEvents(t, []attackcorpus.Step{{Source: attackcorpus.EximSpool, At: time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)}})
+			if o.Err == nil {
+				t.Errorf("replay accepted an unreachable clock time in %d", year)
+			}
+		})
+	}
+}
+
+func TestAttackCorpusEventsHeldQueueLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const line = `203.0.113.92 - - [11/30/2026:07:00:05 +0000] "GET /cpsess0123456789/execute/Themes/list HTTP/1.1" 401 0 "-" "curl/8.0" "-" "-" 2083`
+		at := time.Date(2026, 11, 30, 7, 0, 5, 0, time.UTC)
+		steps := slices.Repeat([]attackcorpus.Step{{Source: attackcorpus.CpanelAccessLog, At: at, Line: line}}, 501)
+		o := replayEvents(t, steps)
+		if o.Err == nil || o.Err.Error() != "finding queue dropped 1" {
+			t.Errorf("loss of a held finding: got %v", o.Err)
+		}
+	})
+}
+
+func TestAttackCorpusEventsRestoresHooks(t *testing.T) {
+	st := new(state.Store)
+	previousStore := checks.SetSelfWriteStore(st)
+	t.Cleanup(func() { checks.SetSelfWriteStore(previousStore) })
+
+	originalExtractor, originalRelay := defaultAccountExtractor.Load(), PHPRelayEvaluator()
+	t.Cleanup(func() {
+		SetAccountExtractor(originalExtractor)
+		SetPHPRelayEvaluator(originalRelay)
+	})
+	extractor, err := NewAccountExtractor("builtin:postfix-sasl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &evaluator{}
+	SetAccountExtractor(extractor)
+	SetPHPRelayEvaluator(relay)
+	previousProbe := hostHasMailBackend
+	hostHasMailBackend = func() bool { return false }
+	t.Cleanup(func() { hostHasMailBackend = previousProbe })
+	for range 2 {
+		synctest.Test(t, func(t *testing.T) {
+			if _, err := newEventReplay(t, nil); err != nil {
+				t.Fatal(err)
+			}
+			if currentAccountExtractor() == extractor || PHPRelayEvaluator() != nil || !hostHasMailBackend() {
+				t.Fatal("sample inherited the outer mail hooks")
+			}
+		})
+		if defaultAccountExtractor.Load() != extractor || PHPRelayEvaluator() != relay {
+			t.Error("replay cleared the outer mail hooks")
+		}
+		if hostHasMailBackend() {
+			t.Error("replay replaced the outer mail backend probe")
+		}
+	}
+	if got := checks.SetSelfWriteStore(previousStore); got != st {
+		t.Error("replay disconnected the outer self-write store")
+	}
+}
+
+func TestAttackCorpusEventsUnreadStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		step := attackcorpus.Step{Source: attackcorpus.SecureLog, At: time.Now(), Line: "Jan  1 00:00:00 host sshd[42]: Connection closed"}
+		r, err := newEventReplay(t, []attackcorpus.Step{step})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The production reader reopens a failed descriptor on this poll
+		// and defers reading the new record until the next one.
+		if err := r.watchers[step.Source].file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.feed(step); err == nil {
+			t.Error("driver accepted a step the watcher did not consume")
+		}
+	})
+}
+
 // Every log source resolves to the reader a cPanel host runs for it.
 func TestAttackCorpusEventsResolveEveryLogSource(t *testing.T) {
-	d := New(&config.Config{}, nil, nil, "")
+	d := &Daemon{webPeer: newWebPeerLog()}
 	specs := d.fixedLogSpecs(eventHost, d.handleEximLine, shouldWatchEximMainlog(eventHost, nil))
 	for _, src := range attackcorpus.Sources {
 		path, ok := eventLogPaths[src]
@@ -381,7 +506,7 @@ func TestAttackCorpusEventsDriver(t *testing.T) {
 		if s.Name == "a_guesses" {
 			// The fifth failure trips the tracker at its recorded time.
 			want := time.Date(2026, 11, 30, 7, 0, 8, 0, time.Local)
-			if len(o.Findings) == 0 || !o.Findings[0].Finding.Timestamp.Equal(want) {
+			if len(o.Findings) == 0 || !o.Findings[0].Timestamp.Equal(want) {
 				t.Errorf("first finding is not stamped %s: %+v", want, o.Findings)
 			}
 		}

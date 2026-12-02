@@ -21,11 +21,11 @@ func TestFileReaderPositionNamesFileOffsetAndBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev, ino := fileIdentity(info)
-	a := filePosition(dev, ino, 0, "first\n")
+	a := FilePosition(dev, ino, 0, "first\n")
 	if a.Stream != alert.FileStream(dev, ino) || a.Cursor != alert.RecordCursor(0, "first") || a.ObservedAt.IsZero() {
 		t.Fatalf("position %+v, want the file and the line's offset and bytes", a)
 	}
-	if b := filePosition(dev, ino, 0, "other\n"); b.Stream != a.Stream || b.Cursor == a.Cursor {
+	if b := FilePosition(dev, ino, 0, "other\n"); b.Stream != a.Stream || b.Cursor == a.Cursor {
 		t.Fatalf("another line at the offset named %+v like %+v", b, a)
 	}
 }

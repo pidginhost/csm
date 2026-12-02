@@ -18,16 +18,13 @@ import (
 
 // Observed is one finding a path reported, as the judge sees it.
 type Observed struct {
-	Check    string         `json:"check"`
-	Severity alert.Severity `json:"severity"`
+	// The judge and incident replay must read the same check and severity.
+	alert.Finding `json:"-"`
 	// File is the sample path the finding names, "" when unattributed.
 	File string `json:"file"`
 	// Text is the finding's message and details. Details can quote sample
 	// content, so Text is for the judge only and never reaches a report.
 	Text string `json:"-"`
-	// Finding is the whole finding, which the judge replays for incidents.
-	// Like Text it never reaches a report.
-	Finding alert.Finding `json:"-"`
 }
 
 // MarshalJSON writes the severity by name: alert.Severity has no JSON form of
@@ -42,7 +39,7 @@ func (o Observed) MarshalJSON() ([]byte, error) {
 
 // ObservedFrom converts a finding, so every driver builds Text the same way.
 func ObservedFrom(f alert.Finding, file string) Observed {
-	return Observed{Check: f.Check, Severity: f.Severity, File: file, Text: f.Message + "\n" + f.Details, Finding: f}
+	return Observed{File: file, Text: f.Message + "\n" + f.Details, Finding: f}
 }
 
 // Outcome is what a driver saw when it ran one sample through one path.

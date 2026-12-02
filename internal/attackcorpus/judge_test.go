@@ -54,7 +54,7 @@ func untouched() map[string]Remediation {
 
 func realtimeOK() Outcome {
 	return Outcome{
-		Findings:    []Observed{{Check: "test_check", Severity: alert.High, File: fileA}},
+		Findings:    []Observed{{Finding: alert.Finding{Check: "test_check", Severity: alert.High}, File: fileA}},
 		Remediation: map[string]Remediation{fileA: Quarantined, fileB: Untouched},
 	}
 }
@@ -74,8 +74,8 @@ func TestJudgeMissed(t *testing.T) {
 	// Same check on another file and another check on the expected file:
 	// neither is the expected finding.
 	o.Findings = []Observed{
-		{Check: "test_check", Severity: alert.Critical, File: fileB},
-		{Check: "other_check", Severity: alert.Critical, File: fileA},
+		{Finding: alert.Finding{Check: "test_check", Severity: alert.Critical}, File: fileB},
+		{Finding: alert.Finding{Check: "other_check", Severity: alert.Critical}, File: fileA},
 	}
 	r := Judge(judgeSample(), Realtime, o)
 	wantFailures(t, r, "missed: test_check on "+fileA)
@@ -96,8 +96,8 @@ func TestJudgeSeverityBelowMinimum(t *testing.T) {
 
 	// The strongest matching finding counts, and the manifest case does not.
 	o.Findings = []Observed{
-		{Check: "test_check", Severity: alert.Warning, File: fileA},
-		{Check: "test_check", Severity: alert.Critical, File: fileA},
+		{Finding: alert.Finding{Check: "test_check", Severity: alert.Warning}, File: fileA},
+		{Finding: alert.Finding{Check: "test_check", Severity: alert.Critical}, File: fileA},
 	}
 	wantFailures(t, Judge(judgeSample(), Realtime, o))
 }
@@ -105,8 +105,8 @@ func TestJudgeSeverityBelowMinimum(t *testing.T) {
 func TestJudgeControlFinding(t *testing.T) {
 	o := Outcome{
 		Findings: []Observed{
-			{Check: "test_check", Severity: alert.Warning, File: fileB},
-			{Check: "dir_check", Severity: alert.Warning, File: "public_html"},
+			{Finding: alert.Finding{Check: "test_check", Severity: alert.Warning}, File: fileB},
+			{Finding: alert.Finding{Check: "dir_check", Severity: alert.Warning}, File: "public_html"},
 		},
 		Remediation: untouched(),
 	}
@@ -120,8 +120,8 @@ func TestJudgeControlFinding(t *testing.T) {
 func TestJudgeUnattributedFindingOnControlIsReported(t *testing.T) {
 	o := Outcome{
 		Findings: []Observed{
-			{Check: "named_check", Severity: alert.High, Text: "Suspicious file: /tmp/x/acct/" + fileA + "\nmore"},
-			{Check: "host_check", Severity: alert.High, Text: "nothing about the planted files"},
+			{Finding: alert.Finding{Check: "named_check", Severity: alert.High}, Text: "Suspicious file: /tmp/x/acct/" + fileA + "\nmore"},
+			{Finding: alert.Finding{Check: "host_check", Severity: alert.High}, Text: "nothing about the planted files"},
 		},
 		Remediation: untouched(),
 	}
@@ -148,7 +148,7 @@ func TestJudgeRemediationMismatch(t *testing.T) {
 
 func TestJudgeCleanedHashMismatch(t *testing.T) {
 	o := Outcome{
-		Findings:      []Observed{{Check: "test_check", Severity: alert.Critical, File: fileA}},
+		Findings:      []Observed{{Finding: alert.Finding{Check: "test_check", Severity: alert.Critical}, File: fileA}},
 		Remediation:   map[string]Remediation{fileA: Cleaned, fileB: Untouched},
 		CleanedSHA256: map[string]string{fileA: sumY},
 	}
@@ -161,7 +161,7 @@ func TestJudgeCleanedHashMismatch(t *testing.T) {
 
 func TestJudgeGapClosed(t *testing.T) {
 	o := Outcome{
-		Findings:    []Observed{{Check: "test_check", Severity: alert.Critical, File: fileA}},
+		Findings:    []Observed{{Finding: alert.Finding{Check: "test_check", Severity: alert.Critical}, File: fileA}},
 		Remediation: untouched(),
 	}
 	r := Judge(judgeSample(), Tier, o)
@@ -171,16 +171,16 @@ func TestJudgeGapClosed(t *testing.T) {
 	}
 
 	// Next to a finding on the planted file, a directory finding adds no failure.
-	o.Findings = append(o.Findings, Observed{Check: "dir_check", Severity: alert.Critical, File: "public_html"})
+	o.Findings = append(o.Findings, Observed{Finding: alert.Finding{Check: "dir_check", Severity: alert.Critical}, File: "public_html"})
 	wantFailures(t, Judge(judgeSample(), Tier, o), "gap closed: test_check on "+fileA)
 
 	// An unattributed finding closes the gap when its text names a planted
 	// file, as a detector that names the file only in its details would.
-	o.Findings = []Observed{{Check: "host_check", Severity: alert.Critical, Text: "Suspicious file: /tmp/x/acct/" + fileA}}
+	o.Findings = []Observed{{Finding: alert.Finding{Check: "host_check", Severity: alert.Critical}, Text: "Suspicious file: /tmp/x/acct/" + fileA}}
 	wantFailures(t, Judge(judgeSample(), Tier, o), "gap closed: host_check names "+fileA)
 
 	// One that names no planted file does not.
-	o.Findings = []Observed{{Check: "host_check", Severity: alert.Critical, Text: "nothing about the planted files"}}
+	o.Findings = []Observed{{Finding: alert.Finding{Check: "host_check", Severity: alert.Critical}, Text: "nothing about the planted files"}}
 	wantFailures(t, Judge(judgeSample(), Tier, o))
 }
 
@@ -189,8 +189,8 @@ func TestJudgeGapClosed(t *testing.T) {
 func TestJudgeGapIgnoresUnplantedPaths(t *testing.T) {
 	o := Outcome{
 		Findings: []Observed{
-			{Check: "dir_check", Severity: alert.Critical, File: "public_html"},
-			{Check: "test_check", Severity: alert.Critical, File: "public_html/c.php"},
+			{Finding: alert.Finding{Check: "dir_check", Severity: alert.Critical}, File: "public_html"},
+			{Finding: alert.Finding{Check: "test_check", Severity: alert.Critical}, File: "public_html/c.php"},
 		},
 		Remediation: untouched(),
 	}
@@ -213,8 +213,8 @@ func TestJudgeError(t *testing.T) {
 func TestJudgeExtraFindingsPass(t *testing.T) {
 	o := realtimeOK()
 	o.Findings = append(o.Findings,
-		Observed{Check: "other_check", Severity: alert.Warning, File: fileB},
-		Observed{Check: "host_check", Severity: alert.Critical, Text: fileB})
+		Observed{Finding: alert.Finding{Check: "other_check", Severity: alert.Warning}, File: fileB},
+		Observed{Finding: alert.Finding{Check: "host_check", Severity: alert.Critical}, Text: fileB})
 	r := Judge(judgeSample(), Realtime, o)
 	wantFailures(t, r)
 	if want := []Observed{o.Findings[2], o.Findings[0], o.Findings[1]}; !reflect.DeepEqual(r.Findings, want) {
@@ -226,12 +226,12 @@ func TestJudgeExtraFindingsPass(t *testing.T) {
 // file, check, severity and text.
 func TestJudgeSortsFindings(t *testing.T) {
 	sorted := []Observed{
-		{Check: "host_check", Severity: alert.Warning, Text: fileB},
-		{Check: "host_check", Severity: alert.Warning, Text: "unrelated"},
-		{Check: "other_check", Severity: alert.Warning, File: fileA},
-		{Check: "test_check", Severity: alert.Warning, File: fileA},
-		{Check: "test_check", Severity: alert.High, File: fileA},
-		{Check: "other_check", Severity: alert.Critical, File: fileB},
+		{Finding: alert.Finding{Check: "host_check", Severity: alert.Warning}, Text: fileB},
+		{Finding: alert.Finding{Check: "host_check", Severity: alert.Warning}, Text: "unrelated"},
+		{Finding: alert.Finding{Check: "other_check", Severity: alert.Warning}, File: fileA},
+		{Finding: alert.Finding{Check: "test_check", Severity: alert.Warning}, File: fileA},
+		{Finding: alert.Finding{Check: "test_check", Severity: alert.High}, File: fileA},
+		{Finding: alert.Finding{Check: "other_check", Severity: alert.Critical}, File: fileB},
 	}
 	var controlFailures []string
 	for i, order := range [][]int{{0, 1, 2, 3, 4, 5}, {5, 4, 3, 2, 1, 0}, {2, 5, 1, 4, 0, 3}} {
@@ -256,9 +256,9 @@ func TestJudgeSortsFindings(t *testing.T) {
 }
 
 func TestJudgeNotAdmittedIsNotDetected(t *testing.T) {
-	extra := Observed{Check: "other_check", Severity: alert.Warning, File: fileB}
+	extra := Observed{Finding: alert.Finding{Check: "other_check", Severity: alert.Warning}, File: fileB}
 	o := Outcome{
-		Findings:    []Observed{{Check: "test_check", Severity: alert.Critical, File: fileA}, extra},
+		Findings:    []Observed{{Finding: alert.Finding{Check: "test_check", Severity: alert.Critical}, File: fileA}, extra},
 		Remediation: untouched(),
 		NotAdmitted: []string{fileA},
 	}
@@ -276,7 +276,7 @@ func TestJudgeNotAdmittedIsNotDetected(t *testing.T) {
 
 func TestJudgeKeepsControlFindingsAfterAdmissionRejection(t *testing.T) {
 	o := Outcome{
-		Findings:    []Observed{{Check: "test_check", Severity: alert.High, File: fileA}},
+		Findings:    []Observed{{Finding: alert.Finding{Check: "test_check", Severity: alert.High}, File: fileA}},
 		Remediation: untouched(),
 		NotAdmitted: []string{fileA},
 	}
@@ -299,7 +299,7 @@ func TestJudgeTextGapHonorsAdmission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := Outcome{
-				Findings:    []Observed{{Check: "test_check", Severity: alert.High, Text: tc.text}},
+				Findings:    []Observed{{Finding: alert.Finding{Check: "test_check", Severity: alert.High}, Text: tc.text}},
 				Remediation: untouched(),
 				NotAdmitted: []string{fileA},
 			}
@@ -319,7 +319,7 @@ func TestJudgeRejectsUnattributedControlFindings(t *testing.T) {
 		s := judgeControl()
 		s.Files = []File{{Path: "@crontab"}}
 		o := Outcome{
-			Findings:    []Observed{{Check: "test_check", Severity: alert.High, Text: text}},
+			Findings:    []Observed{{Finding: alert.Finding{Check: "test_check", Severity: alert.High}, Text: text}},
 			Remediation: map[string]Remediation{"@crontab": Untouched},
 		}
 		wantFailures(t, Judge(s, Tier, o), "error: unattributed finding test_check on control")
