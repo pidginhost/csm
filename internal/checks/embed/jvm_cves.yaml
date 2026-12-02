@@ -1,0 +1,149 @@
+# Curated JVM vulnerability data for java_runtime_exposure.
+#
+# Versions use the runtime release file's upstream numbering (JAVA_VERSION),
+# never distro package versions. Every boundary names the pages that state it.
+# Add a boundary only when a primary source states it; leave it out and the
+# check reports Warning (verify) instead of High.
+#
+# Vendor rows: "confirmed" lists the Java releases for which the vendor's own
+# source names its fixed builds, every one numbered at or above the line's
+# "fixed". On a release with a fix only a confirmed vendor is High; a listed
+# vendor that is not confirmed, and a vendor not listed here, get Warning.
+# Never confirm a vendor that ships a fix under a lower number (a security-only
+# build line, a distro backport into an older version). On a release without
+# a fix every listed vendor is High and an unlisted one gets Warning.
+cves:
+  - id: CVE-2026-114938
+    name: Java4Shell
+    summary: "Heap overflow in the HotSpot Base64 decoder on x86-64 CPUs with AVX-512 VBMI. OpenJDK 17.0.6 and every later release are affected until their fixed update."
+    reference: "https://openjdk.org/groups/vulnerability/advisories/2026-11-17"
+    arch: [x86_64]
+    cpu_flags: [avx512f, avx512bw, avx512vbmi, bmi2]
+    cpu_source: "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+    unaffected_jvms:
+      - variant: openj9
+        source: "https://github.com/openjdk/jdk/commit/5177a70b385c16f26ede191fdac7aaba0bed0f8b"
+    workarounds:
+      - flag: UseBASE64Intrinsics
+        off: true
+        text: "-XX:-UseBASE64Intrinsics"
+        source: "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - flag: UseAVX
+        max: 2
+        text: "-XX:UseAVX=2"
+        source: "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+    lines:
+      - feature: 8
+        marker: perf
+        verify: true
+        note: "Oracle lists its JDK 8 Performance Pack builds as affected"
+        sources: ["https://www.csa.gov.sg/alerts-and-advisories/alerts/al-2026-166/"]
+      - feature: 17
+        introduced: "17.0.6"
+        fixed: "17.0.21.1"
+        sources:
+          - "https://access.redhat.com/security/cve/CVE-2026-114938"
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://adoptium.net/news/2026/11/eclipse-temurin-8u514-110331-170211-210131-25051-27011-available"
+          - "https://bugzilla.redhat.com/show_bug.cgi?id=2574227"
+      - feature: 18
+        introduced: "18"
+        sources:
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - feature: 19
+        introduced: "19"
+        sources:
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - feature: 20
+        introduced: "20"
+        sources:
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - feature: 21
+        introduced: "21"
+        fixed: "21.0.13.1"
+        sources:
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/eclipse-temurin-8u514-110331-170211-210131-25051-27011-available"
+          - "https://bugzilla.redhat.com/show_bug.cgi?id=2574227"
+      - feature: 22
+        introduced: "22"
+        sources:
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - feature: 23
+        introduced: "23"
+        sources:
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - feature: 24
+        introduced: "24"
+        sources:
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - feature: 25
+        introduced: "25"
+        fixed: "25.0.5.1"
+        sources:
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/eclipse-temurin-8u514-110331-170211-210131-25051-27011-available"
+          - "https://bugzilla.redhat.com/show_bug.cgi?id=2574227"
+      - feature: 26
+        introduced: "26"
+        sources:
+          - "https://mail.openjdk.org/pipermail/jdk-updates-dev/2022-November/018480.html"
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"
+      - feature: 27
+        introduced: "27"
+        fixed: "27.0.1.1"
+        sources:
+          - "https://access.redhat.com/security/vulnerabilities/RHSB-2026-018"
+          - "https://adoptium.net/news/2026/11/eclipse-temurin-8u514-110331-170211-210131-25051-27011-available"
+    vendors:
+      - implementor: "Eclipse Adoptium"
+        confirmed: [17, 21, 25, 27]
+        sources: ["https://adoptium.net/news/2026/11/temurin-november-2026-cspu-java4shell"]
+      - implementor: "Red Hat, Inc."
+        confirmed: [17, 21, 25]
+        sources: ["https://bugzilla.redhat.com/show_bug.cgi?id=2574227"]
+      - implementor: "Microsoft"
+        confirmed: [17, 21, 25]
+        sources: ["https://devblogs.microsoft.com/java/?p=233299"]
+      - implementor: "Debian"
+        confirmed: [17, 21, 25, 27]
+        sources: ["https://security-tracker.debian.org/tracker/CVE-2026-114938"]
+      - implementor: "Ubuntu"
+        confirmed: [17, 21]
+        sources: ["https://osv.dev/vulnerability/USN-9156-1", "https://lwn.net/Articles/1108546/"]
+      # Corretto writes upstream numbering to JAVA_VERSION (17.0.21.1 on
+      # Corretto 17.0.21.1.2), and its changelogs name no fixed build below it.
+      - implementor: "Amazon.com Inc."
+        confirmed: [17, 21, 25, 27]
+        sources:
+          - "https://raw.githubusercontent.com/corretto/corretto-17/develop/CHANGELOG.md"
+          - "https://raw.githubusercontent.com/corretto/corretto-21/develop/CHANGELOG.md"
+          - "https://raw.githubusercontent.com/corretto/corretto-25/develop/CHANGELOG.md"
+          - "https://raw.githubusercontent.com/corretto/corretto-27/develop/CHANGELOG.md"
+      - implementor: "Oracle Corporation"
+        confirmed: []
+        sources: ["https://calif.io/java4shell/", "https://www.csa.gov.sg/alerts-and-advisories/alerts/al-2026-166/"]
+      # Azul's security-only builds (17.0.20.1.201 and so on) carry the fix
+      # below upstream's number; never confirm Azul for those releases.
+      - implementor: "Azul Systems, Inc."
+        confirmed: []
+        sources: ["https://docs.azul.com/core/pdfs/november-2026/azul-zulu-ca-release-notes-november-2026-rev1.1.pdf"]
+      - implementor: "SAP SE"
+        confirmed: []
+        sources: ["https://calif.io/java4shell/"]
+      - implementor: "BellSoft"
+        confirmed: []
+        sources: ["https://calif.io/java4shell/"]

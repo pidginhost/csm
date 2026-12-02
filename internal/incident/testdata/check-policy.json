@@ -328,6 +328,7 @@
       "auto_response",
       "auto_response_paused",
       "challenge_route",
+      "java_runtime_exposure",
       "outdated_plugins",
       "reputation_quota_exhausted",
       "shared_senders_stale",
