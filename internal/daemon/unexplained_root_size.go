@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// The unexplained-root table is preallocated, so its size is fixed memory:
-// about 2.5 MB at the floor and 20 MB at the ceiling.
+// The kernel preallocates this table, so its memory use is bounded at load.
 const (
 	rootTableFloor   = 32768
 	rootTableCeiling = 262144

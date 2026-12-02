@@ -21,7 +21,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - A new kernel protection reports zero-copy writes into AF_ALG sockets, the Copy Fail exploit path, including from root.
 - Operators can disable all catalog protections or set how the new write protection responds.
 - Status and doctor show each kernel mitigation's mode and explain why it is off or limited to reporting.
-- Critical alert when a process gains root without sudo, su or another legitimate route, the usual trace of a successful local kernel exploit.
+- CSM alerts on unexplained root privileges and kernel helper attempts involving files with unsafe ownership or permissions.
 
 ### Changed
 

@@ -126,7 +126,13 @@ func newKmitigationBackend(e kmitigation.Entry, h *kmitigation.Handle, alertCh c
 	}}
 }
 
-func (b *kmitigationBackend) Mode() string       { return "bpf-lsm" }
+func (b *kmitigationBackend) Mode() string {
+	if b.entry.Needs.LSMAttach {
+		return "bpf-lsm"
+	}
+	return bpf.BackendBPF
+}
+
 func (b *kmitigationBackend) EventCount() uint64 { return b.count.Load() }
 
 func (b *kmitigationBackend) QueueStatuses(now time.Time) map[string]queuehealth.Status {

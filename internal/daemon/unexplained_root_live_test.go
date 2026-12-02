@@ -76,6 +76,9 @@ func TestUnexplainedRootStartResolvesConfiguredMode(t *testing.T) {
 			if (b != nil) != (tc.calls == 1) || *calls != tc.calls {
 				t.Fatalf("backend = %v after %d loader calls, want %d", b, *calls, tc.calls)
 			}
+			if b != nil && b.Mode() != bpf.BackendBPF {
+				t.Fatalf("backend mode = %s", b.Mode())
+			}
 			st := mitigationStatus(t, kmitigation.UnexplainedRoot.ID)
 			if st.Mode != tc.want.Mode || st.Reason != tc.want.Reason || st.Events != tc.want.Events || st.Failed {
 				t.Fatalf("status = %+v, want %+v", st, tc.want)
@@ -141,9 +144,9 @@ func TestUnexplainedRootLoadFailure(t *testing.T) {
 func TestUnexplainedRootBackendCoalescesPerAccount(t *testing.T) {
 	resetProcessCtxForTest()
 	t.Cleanup(resetProcessCtxForTest)
-	stubProcessStartTime(t, 4242, time.Time{})
+	boot := withRootProcessClock(t)
 	cache, _ := ProcessCtx()
-	cache.PutFromExec(4242, 4200, 1001, "sh", "/usr/bin/sh")
+	cache.PutFromExecStartedAt(4242, 4200, 1001, "sh", "/usr/bin/sh", boot.Add(time.Second))
 	withFakeUnexplainedRoot(t, "", nil)
 	ch := make(chan alert.Finding, 10)
 	b := startUnexplainedRoot(ch, &config.Config{}, kmitigation.HostFacts{})
@@ -153,7 +156,7 @@ func TestUnexplainedRootBackendCoalescesPerAccount(t *testing.T) {
 	clock := time.Unix(1700000000, 0)
 	b.alerts.now = func() time.Time { return clock }
 
-	inPlace := rootEvent(t, rootTail{UserUID: 1001, AncUID: 1002, FileUID: rootNoID, Hook: 4, Reason: 1 | 2})
+	inPlace := rootEvent(t, rootTail{StartBootNS: 1000000000, UserUID: 1001, AncUID: 1002, FileUID: rootNoID, Hook: 4, Reason: 1 | 2})
 	euidOnly := rootEvent(t, rootTail{UID: 1001, SUID: 1001, UserUID: 1001, AncUID: 1001, FileUID: rootNoID, Hook: 3, Reason: 1})
 	other := rootEvent(t, rootTail{UID: 1003, UserUID: 1003, AncUID: 1003, FileUID: rootNoID, Hook: 2, Reason: 1})
 	for _, ev := range []kmitigation.Event{inPlace, euidOnly, euidOnly, other} {
@@ -209,9 +212,9 @@ func TestUnexplainedRootBackendKeepsFindingKindsApart(t *testing.T) {
 		sev    alert.Severity
 		prefix string
 	}{
-		{alert.High, "Process holds root"},
+		{alert.High, "CSM could not verify"},
 		{alert.Critical, "Process holds root"},
-		{alert.Critical, "Kernel ran a helper program"},
+		{alert.Critical, "Kernel attempted to start a helper"},
 	}
 	if len(ch) != len(want) {
 		t.Fatalf("findings = %d, want %d", len(ch), len(want))
@@ -227,7 +230,7 @@ func TestUnexplainedRootBackendKeepsFindingKindsApart(t *testing.T) {
 	if len(ch) != 1 {
 		t.Fatalf("summaries = %d, want 1", len(ch))
 	}
-	if f := <-ch; f.Severity != alert.High || f.Message != "Process holds root that no exec, setuid call or kernel helper granted: uid=1001, 1 more within 1m0s" {
+	if f := <-ch; f.Severity != alert.High || f.Message != "CSM could not verify how this process obtained root: uid=1001, 1 more within 1m0s" {
 		t.Fatalf("summary = %v %q", f.Severity, f.Message)
 	}
 }
