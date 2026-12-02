@@ -166,7 +166,7 @@ func javaChildVerdict(program string, cmdline []byte) (javaVerdict, bool) {
 		}
 	}
 	if family := javaToolFamily[name]; family != "" {
-		if reason := javaCommandShape(name, normalizeJavaWords(args)); reason != "" {
+		if reason := javaCommandShape(name, unquoteJavaWords(args)); reason != "" {
 			return javaPayload(reason), true
 		}
 		return javaVerdict{severity: alert.High, class: "tool:" + family, message: javaToolMessage, reason: "network tool " + name}, true
@@ -251,19 +251,19 @@ func javaAnywhereShape(cmdline []byte) string {
 }
 
 // javaCommandShape finds a network tool that runs a program, in one simple
-// command's normalized words after its command word.
+// command's unquoted words after its command word.
 func javaCommandShape(name string, args []string) string {
 	switch {
 	case javaToolFamily[name] == "nc":
 		for _, a := range args {
-			if a == "-e" || strings.HasPrefix(a, "-e/") || a == "--exec" || strings.HasPrefix(a, "--exec=") ||
-				a == "--sh-exec" || strings.HasPrefix(a, "--sh-exec=") {
+			if netcatRunsProgram(a) {
 				return "netcat runs a program"
 			}
 		}
 	case name == "socat":
 		for _, a := range args {
-			if strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") {
+			// socat reads address types in any case.
+			if a = lowerASCII(a); strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") {
 				return "socat runs a program"
 			}
 		}
@@ -271,10 +271,36 @@ func javaCommandShape(name string, args []string) string {
 	return ""
 }
 
-func normalizeJavaWords(words []string) []string {
+// netcatValueOptions are the short options of the netcat family that take a
+// value, so the letters after one in a cluster are that value.
+const netcatValueOptions = "dgGHIiKMmOoPpqRsTVWwXxZ"
+
+// netcatRunsProgram reports a netcat option that runs a program: -e or -c,
+// alone or in a cluster, or a long exec option.
+func netcatRunsProgram(a string) bool {
+	if long, ok := strings.CutPrefix(a, "--"); ok {
+		long, _, _ = strings.Cut(long, "=")
+		return long == "exec" || long == "sh-exec" || long == "lua-exec"
+	}
+	if len(a) < 2 || a[0] != '-' {
+		return false
+	}
+	for i := 1; i < len(a); i++ {
+		c := a[i]
+		switch {
+		case c == 'e' || c == 'c':
+			return true
+		case strings.IndexByte(netcatValueOptions, c) >= 0 || !isNameByte(c) || c == '_':
+			return false
+		}
+	}
+	return false
+}
+
+func unquoteJavaWords(words []string) []string {
 	out := make([]string, len(words))
 	for i, w := range words {
-		out[i] = lowerASCII(string(deleteShellQuotes([]byte(w))))
+		out[i] = string(deleteShellQuotes([]byte(w)))
 	}
 	return out
 }
@@ -324,9 +350,10 @@ func javaScriptShape(script string) string {
 	return ""
 }
 
-// normalizeJavaScript deletes quotes and backslashes, replaces each $IFS
-// splice with a space, and lowercases. ifs reports a splice glued to a
-// command word, the way payloads avoid spaces.
+// normalizeJavaScript deletes quotes and backslashes and replaces each $IFS
+// splice with a space. Case stays: shell words and option letters are case
+// sensitive. ifs reports a splice glued to a command word, the way payloads
+// avoid spaces.
 func normalizeJavaScript(script string) (string, bool) {
 	s := deleteShellQuotes([]byte(script))
 	var b strings.Builder
@@ -335,7 +362,7 @@ func normalizeJavaScript(script string) (string, bool) {
 	for i := 0; i < len(s); {
 		n := ifsSpliceLen(s[i:])
 		if n == 0 {
-			b.WriteByte(lowerByte(s[i]))
+			b.WriteByte(s[i])
 			i++
 			continue
 		}
@@ -376,13 +403,6 @@ func deleteShellQuotes(b []byte) []byte {
 		}
 	}
 	return out
-}
-
-func lowerByte(c byte) byte {
-	if c >= 'A' && c <= 'Z' {
-		return c + 'a' - 'A'
-	}
-	return c
 }
 
 func isNameByte(c byte) bool {
