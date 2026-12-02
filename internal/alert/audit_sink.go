@@ -121,7 +121,7 @@ func (e AuditEvent) Finding() (Finding, error) {
 	default:
 		return Finding{}, errors.New("unknown audit row severity")
 	}
-	return Finding{
+	f := Finding{
 		recordedID:       e.FindingID,
 		Severity:         sev,
 		Check:            e.Check,
@@ -133,14 +133,21 @@ func (e AuditEvent) Finding() (Finding, error) {
 		Domain:           e.Domain,
 		Mailbox:          e.Mailbox,
 		Process:          e.Process,
-		CIDRs:            slices.Clone(e.CIDRs),
-		SourceIP:         e.SourceIP,
 		CPUser:           e.CPUser,
 		SprayTargets:     slices.Clone(e.SprayTargets),
 		MailLoginFailure: e.MailLoginFailure,
 		Observation:      Observation{Producer: e.Producer},
 		Timestamp:        e.Timestamp,
-	}, nil
+	}
+	restoreAuditAddresses(&f, e)
+	return f, nil
+}
+
+// restoreAuditAddresses copies back the addresses a row recorded from the
+// finding a classified producer built.
+func restoreAuditAddresses(f *Finding, e AuditEvent) {
+	f.SourceIP = e.SourceIP
+	f.CIDRs = slices.Clone(e.CIDRs)
 }
 
 // FindingID returns the original ID for findings rebuilt from audit rows.

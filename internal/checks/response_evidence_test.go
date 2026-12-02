@@ -308,6 +308,13 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 	}
 }`,
 	},
+	"internal/alert.restoreAuditAddresses": {
+		reason: "restores the addresses an audit row recorded from a finding a classified producer built, for incident replay",
+		declaration: `func restoreAuditAddresses(f *Finding, e AuditEvent) {
+	f.SourceIP = e.SourceIP
+	f.CIDRs = slices.Clone(e.CIDRs)
+}`,
+	},
 	"internal/state.fromPendingRecords": {
 		reason: "restores the subnets and attribution a finding carried when it was parked at shutdown",
 		declaration: `func fromPendingRecords(records []pendingFinding) []alert.Finding {
