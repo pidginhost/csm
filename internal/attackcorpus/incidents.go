@@ -3,8 +3,8 @@ package attackcorpus
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,10 +18,6 @@ type SeenIncident struct {
 	Kind     string `json:"kind"`
 	Severity string `json:"severity"`
 }
-
-// corpusHome is where the replay reads a planted account home: incident keys
-// take the account from a path under /home.
-const corpusHome = "/home/corpus"
 
 // stampFallback dates a run whose findings carry no time at all.
 var stampFallback = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -40,29 +36,38 @@ func replayIncidents(findings []Observed, home string) ([]SeenIncident, error) {
 	}
 	var latest time.Time
 	for _, o := range findings {
-		if o.Finding.Timestamp.After(latest) {
-			latest = o.Finding.Timestamp
+		if at := o.Finding.Timestamp; !at.IsZero() && (latest.IsZero() || at.After(latest)) {
+			latest = at
 		}
 	}
 	if latest.IsZero() {
 		latest = stampFallback
 	}
-	seen := map[string]bool{}
-	var rows []alert.AuditEvent
+	batches := make(map[time.Time][]alert.Finding)
 	for _, o := range findings {
 		f := o.Finding
 		if f.Timestamp.IsZero() {
 			f.Timestamp = latest
 		}
-		if home != "" && (f.FilePath == home || strings.HasPrefix(f.FilePath, home+"/")) {
-			f.FilePath = corpusHome + strings.TrimPrefix(f.FilePath, home)
+		if home != "" {
+			// A scan driver can attribute a path from the message when
+			// the finding has no structured path.
+			if f.FilePath == "" && o.File != "@crontab" && filepath.IsLocal(o.File) {
+				f.FilePath = filepath.Join(home, o.File)
+			}
+			if rel, pathErr := filepath.Rel(home, f.FilePath); pathErr == nil && filepath.IsLocal(rel) {
+				f.FilePath = filepath.Join("/home", filepath.Base(home), rel)
+			}
 		}
-		batch := fmt.Sprint(f.Timestamp.UnixNano(), " ", f.Key())
-		if seen[batch] {
-			continue
+		at := f.Timestamp.UTC()
+		batches[at] = append(batches[at], f)
+	}
+	var rows []alert.AuditEvent
+	// Replay orders the distinct instants. Each batch retains dispatch order.
+	for _, batch := range batches {
+		for _, f := range alert.Deduplicate(batch) {
+			rows = append(rows, alert.NewAuditEvent("", f))
 		}
-		seen[batch] = true
-		rows = append(rows, alert.NewAuditEvent("", f))
 	}
 	incidents, err := incident.Replay(cfg, rows)
 	if err != nil {

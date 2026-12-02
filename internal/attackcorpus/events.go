@@ -1,11 +1,14 @@
 package attackcorpus
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,7 +61,7 @@ type Step struct {
 	Header, Data []byte
 }
 
-var eximMessageID = regexp.MustCompile(`^[0-9A-Za-z]{6}-[0-9A-Za-z]{6,11}-[0-9A-Za-z]{2,4}$`)
+var eximMessageID = regexp.MustCompile(`^[0-9A-Za-z]{6}-(?:[0-9A-Za-z]{6}-[0-9A-Za-z]{2}|[0-9A-Za-z]{11}-[0-9A-Za-z]{4})$`)
 
 // Steps decodes a loaded event sample into one replay: every stream at its
 // own lines' times, merged by time, with the stream listed first in the
@@ -86,11 +89,11 @@ func steps(dir *safepath.Dir, events []Event) ([]Step, error) {
 	for i, e := range events {
 		got, err := eventSteps(dir, e)
 		if err != nil {
-			return nil, fmt.Errorf("event %d (%s): %w", i+1, e.Source, err)
+			return nil, fmt.Errorf("event %d: %w", i+1, err)
 		}
 		if e.Source == EximSpool {
 			if ids[e.MessageID] {
-				return nil, fmt.Errorf("event %d: duplicate message id %s", i+1, e.MessageID)
+				return nil, fmt.Errorf("event %d: duplicate message id", i+1)
 			}
 			ids[e.MessageID] = true
 		}
@@ -102,7 +105,7 @@ func steps(dir *safepath.Dir, events []Event) ([]Step, error) {
 
 func eventSteps(dir *safepath.Dir, e Event) ([]Step, error) {
 	if !slices.Contains(Sources, e.Source) {
-		return nil, fmt.Errorf("unknown source %q", e.Source)
+		return nil, errors.New("unknown source")
 	}
 	if e.Source == EximSpool {
 		return spoolStep(dir, e)
@@ -112,9 +115,9 @@ func eventSteps(dir *safepath.Dir, e Event) ([]Step, error) {
 		return nil, errors.New("a log event has no spool fields")
 	case e.B64 == "":
 		return nil, errors.New("a log event needs b64")
-	case undated(e.Source) && (e.Year < 1971 || e.Year > 9999):
+	case syslogSource(e.Source) && e.Year != 0 && (e.Year < 1971 || e.Year > 9999):
 		return nil, errors.New("lines without a year need a year from 1971 to 9999")
-	case !undated(e.Source) && e.Year != 0:
+	case !syslogSource(e.Source) && e.Year != 0:
 		return nil, errors.New("year is only for lines without one")
 	}
 	data, err := eventFile(dir, e.B64)
@@ -123,16 +126,27 @@ func eventSteps(dir *safepath.Dir, e Event) ([]Step, error) {
 	}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	out := make([]Step, 0, len(lines))
+	usedYear := false
 	for n, line := range lines {
-		at, ok := lineTime(e.Source, line, e.Year)
-		if !ok {
-			// Fixed text: a line can quote sample content.
+		line = strings.TrimSuffix(line, "\r")
+		if syslogSource(e.Source) && len(line) >= len(time.Stamp) && !startsWithDigit(line) {
+			if e.Year == 0 {
+				return nil, fmt.Errorf("line %d: lines without a year need a year from 1971 to 9999", n+1)
+			}
+			usedYear = true
+		}
+		at, ok := lineTime(e.Source, line, e.Year, time.Local)
+		if !ok || at.IsZero() {
+			// A line can quote sample content.
 			return nil, fmt.Errorf("line %d: no %s timestamp", n+1, e.Source)
 		}
 		if len(out) > 0 && at.Before(out[len(out)-1].At) {
 			return nil, fmt.Errorf("line %d goes back in time", n+1)
 		}
 		out = append(out, Step{Source: e.Source, At: at, Line: line})
+	}
+	if e.Year != 0 && !usedYear {
+		return nil, errors.New("year is only for lines without one")
 	}
 	return out, nil
 }
@@ -146,16 +160,27 @@ func spoolStep(dir *safepath.Dir, e Event) ([]Step, error) {
 	case e.Header == "":
 		return nil, errors.New("a spool event needs a header file")
 	}
-	at, err := time.Parse(time.RFC3339, e.At)
-	if err != nil {
+	at, ok := rfc3339(e.At)
+	if !ok || at.IsZero() {
 		return nil, errors.New("a spool event needs at, in RFC 3339")
 	}
-	step := Step{Source: EximSpool, At: at, MessageID: e.MessageID}
-	if step.Header, err = eventFile(dir, e.Header); err != nil {
+	readPart := func(file, suffix string) ([]byte, error) {
+		data, err := eventFile(dir, file)
+		if err != nil {
+			return nil, fmt.Errorf("spool %s: %w", suffix, err)
+		}
+		if !bytes.HasPrefix(data, []byte(e.MessageID+suffix+"\n")) {
+			return nil, fmt.Errorf("spool %s does not match message id", suffix)
+		}
+		return data, nil
+	}
+	header, err := readPart(e.Header, "-H")
+	if err != nil {
 		return nil, err
 	}
+	step := Step{Source: EximSpool, At: at, MessageID: e.MessageID, Header: header}
 	if e.Data != "" {
-		if step.Data, err = eventFile(dir, e.Data); err != nil {
+		if step.Data, err = readPart(e.Data, "-D"); err != nil {
 			return nil, err
 		}
 	}
@@ -164,65 +189,133 @@ func spoolStep(dir *safepath.Dir, e Event) ([]Step, error) {
 
 func eventFile(dir *safepath.Dir, name string) ([]byte, error) {
 	if filepath.Base(name) != name || !filepath.IsLocal(name) || !strings.HasSuffix(name, ".b64") {
-		return nil, fmt.Errorf("%q must be a .b64 file beside the manifest", name)
+		return nil, errors.New("event input must be a .b64 file beside the manifest")
 	}
-	return content(dir, File{B64: name})
+	data, err := content(dir, File{B64: name})
+	if err != nil {
+		return nil, errors.New("cannot read or decode event input")
+	}
+	return data, nil
 }
 
-// undated reports a source whose lines carry no year.
-func undated(src Source) bool {
+// These sources can carry either a BSD syslog stamp or an RFC 3339 timestamp.
+func syslogSource(src Source) bool {
 	return src == SecureLog || src == MessagesLog || src == MailLog
 }
 
-// lineTime reads a line's leading timestamp the way the source writes it,
-// in local time where the line has no zone, as the readers take it.
-func lineTime(src Source, line string, year int) (time.Time, bool) {
-	switch src {
-	case SecureLog, MessagesLog, MailLog:
-		if len(line) < len(time.Stamp) {
-			return time.Time{}, false
-		}
-		t, err := time.ParseInLocation(time.Stamp, line[:len(time.Stamp)], time.Local)
-		if err != nil {
-			return time.Time{}, false
-		}
-		return time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local), true
-	case CpanelSessionLog:
-		stamp, ok := bracketed(line, 0)
-		if !ok {
-			return time.Time{}, false
-		}
-		for _, layout := range []string{"2006-01-02 15:04:05 -0700", time.DateTime} {
-			if t, err := time.ParseInLocation(layout, stamp, time.Local); err == nil {
-				return t, true
-			}
-		}
-	case CpanelAccessLog:
-		// host - user [01/02/2006:15:04:05 -0700] "request" ...
-		stamp, ok := bracketed(line, len("01/02/2006:15:04:05 -0700"))
-		if !ok {
-			return time.Time{}, false
-		}
-		t, err := time.Parse("01/02/2006:15:04:05 -0700", stamp)
-		return t, err == nil
-	case EximMainlog:
-		p, _, ok := eximlog.SplitPrefix(line, time.Local)
-		return p.Time, ok
+// Go's time parser normalizes some invalid zone offsets. Check the wire
+// format before asking it to validate the date and clock.
+var rfc3339Shape = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+func rfc3339(stamp string) (time.Time, bool) {
+	if !rfc3339Shape.MatchString(stamp) {
+		return time.Time{}, false
 	}
-	return time.Time{}, false
+	t, err := time.Parse(time.RFC3339Nano, stamp)
+	return t, err == nil
 }
 
-// bracketed returns the text of the line's first [...], which must be size
-// bytes long when size is set.
-func bracketed(line string, size int) (string, bool) {
-	open := strings.IndexByte(line, '[')
-	if open < 0 {
+// zoneAbsent marks civil time until it has been checked against the local
+// zone. An explicit offset parsed by Exim never gets this location.
+var zoneAbsent = time.FixedZone("unspecified", 0)
+
+// localInstant rejects both missing and repeated wall times at a zone change.
+func localInstant(wall time.Time, loc *time.Location) (time.Time, bool) {
+	t := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), wall.Nanosecond(), loc)
+	_, offset := t.Zone()
+	if !wall.Equal(t.Add(time.Duration(offset) * time.Second)) {
+		return time.Time{}, false
+	}
+	start, end := t.ZoneBounds()
+	for _, neighbor := range []time.Time{start.Add(-time.Nanosecond), end} {
+		_, other := neighbor.In(loc).Zone()
+		if other != offset {
+			_, candidate := wall.Add(-time.Duration(other) * time.Second).In(loc).Zone()
+			if candidate == other {
+				return time.Time{}, false
+			}
+		}
+	}
+	return t, true
+}
+
+var numericZone = regexp.MustCompile(` [+-](?:[01][0-9]|2[0-3])[0-5][0-9]$`)
+var accessRequestStart = regexp.MustCompile(`\][ \t]+"`)
+
+// accessStamp locates the timestamp between the user and request. Either
+// field can contain brackets, so two candidate boundaries cannot date a line.
+func accessStamp(line string) (string, bool) {
+	peer, rest, ok := strings.Cut(line, " ")
+	if _, err := netip.ParseAddr(peer); !ok || err != nil {
 		return "", false
 	}
-	end := strings.IndexByte(line[open:], ']')
-	if end < 0 {
+	ident, rest, ok := strings.Cut(rest, " ")
+	if !ok || (ident != "-" && ident != "proxy") {
 		return "", false
 	}
-	stamp := line[open+1 : open+end]
-	return stamp, size == 0 || len(stamp) == size
+	starts := accessRequestStart.FindAllStringIndex(rest, 2)
+	if len(starts) != 1 {
+		return "", false
+	}
+	head := rest[:starts[0][0]]
+	open := strings.LastIndexByte(head, '[')
+	if open < 2 || (head[open-1] != ' ' && head[open-1] != '\t') || strings.ContainsRune(head[:open], '"') {
+		return "", false
+	}
+	return head[open+1:], true
+}
+
+func startsWithDigit(s string) bool {
+	return len(s) > 0 && s[0] >= '0' && s[0] <= '9'
+}
+
+// lineTime reads the source's timestamp and never searches log messages for a date.
+func lineTime(src Source, line string, year int, loc *time.Location) (time.Time, bool) {
+	switch src {
+	case SecureLog, MessagesLog, MailLog:
+		if startsWithDigit(line) {
+			end := strings.IndexAny(line, " \t")
+			if end < 0 {
+				end = len(line)
+			}
+			return rfc3339(line[:end])
+		}
+		const size = len(time.Stamp)
+		if year < 1971 || year > 9999 || len(line) < size || (len(line) > size && line[size] != ' ' && line[size] != '\t') {
+			return time.Time{}, false
+		}
+		wall, err := time.Parse("2006 "+time.Stamp, strconv.Itoa(year)+" "+line[:size])
+		if err == nil {
+			return localInstant(wall, loc)
+		}
+	case CpanelSessionLog:
+		head, tail, ok := strings.Cut(line, "]")
+		if !ok || !strings.HasPrefix(head, "[") || (tail != "" && tail[0] != ' ' && tail[0] != '\t') {
+			return time.Time{}, false
+		}
+		stamp := strings.TrimSpace(head[1:])
+		if numericZone.MatchString(stamp) {
+			t, err := time.Parse(time.DateTime+" -0700", stamp)
+			return t, err == nil
+		}
+		wall, err := time.Parse(time.DateTime, stamp)
+		if err == nil {
+			return localInstant(wall, loc)
+		}
+	case CpanelAccessLog:
+		const layout = "01/02/2006:15:04:05 -0700"
+		stamp, ok := accessStamp(line)
+		if !ok || len(stamp) != len(layout) || !numericZone.MatchString(stamp) {
+			return time.Time{}, false
+		}
+		t, err := time.Parse(layout, stamp)
+		return t, err == nil
+	case EximMainlog:
+		t, ok := eximlog.LineTime(line, zoneAbsent)
+		if ok && t.Location() == zoneAbsent {
+			return localInstant(t, loc)
+		}
+		return t, ok
+	}
+	return time.Time{}, false
 }

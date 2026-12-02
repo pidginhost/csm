@@ -1,14 +1,17 @@
 package incident_test
 
 import (
+	"net"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/incident"
+	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 var replayStart = time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
@@ -72,6 +75,7 @@ func TestReplayFeedsRowsInTimeOrder(t *testing.T) {
 	}
 	reversed := slices.Clone(rows)
 	slices.Reverse(reversed)
+	before := slices.Clone(reversed)
 	got, err := incident.Replay(&config.Config{}, reversed)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +83,7 @@ func TestReplayFeedsRowsInTimeOrder(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != want[0].Kind || !got[0].CreatedAt.Equal(want[0].CreatedAt) || !reflect.DeepEqual(got[0].CorrelationKey, want[0].CorrelationKey) {
 		t.Errorf("reversed replay = %+v, want %+v", got, want)
 	}
-	if !reflect.DeepEqual(rows, []alert.AuditEvent{bruteForceRow("203.0.113.5", 0), bruteForceRow("203.0.113.5", 20*time.Minute), bruteForceRow("203.0.113.5", 21*time.Minute)}) {
+	if !reflect.DeepEqual(reversed, before) {
 		t.Error("replay reordered the caller's rows")
 	}
 }
@@ -125,5 +129,61 @@ func TestReplayRejectsUnusableRows(t *testing.T) {
 		if _, err := incident.Replay(&config.Config{}, []alert.AuditEvent{row}); err == nil {
 			t.Errorf("%s row accepted", name)
 		}
+	}
+}
+
+func TestReplayConfiguredWhitelist(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Reputation.Whitelist = []string{"::ffff:203.0.113.5"}
+	rows := []alert.AuditEvent{bruteForceRow("203.0.113.5", 0), bruteForceRow("203.0.113.5", time.Minute)}
+	got, err := incident.Replay(cfg, rows)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("whitelisted sightings formed %d incidents, error %v", len(got), err)
+	}
+}
+
+func TestReplayAcrossUnixNanoLimit(t *testing.T) {
+	early := bruteForceRow("203.0.113.5", 0)
+	early.Timestamp = time.Unix(0, 1<<63-1).UTC()
+	late := early
+	late.Timestamp = early.Timestamp.Add(time.Minute)
+	got, err := incident.Replay(&config.Config{}, []alert.AuditEvent{late, early})
+	if err != nil || len(got) != 1 || !got[0].CreatedAt.Equal(early.Timestamp) || !got[0].UpdatedAt.Equal(late.Timestamp) {
+		t.Fatalf("incident did not span the two rows in time order, error %v", err)
+	}
+}
+
+func TestReplayErrorWithholdsRowContent(t *testing.T) {
+	row := bruteForceRow("203.0.113.5", 0)
+	row.FindingID = "untrusted-row-text"
+	row.Timestamp = time.Time{}
+	if _, err := incident.Replay(&config.Config{}, []alert.AuditEvent{row}); err == nil || strings.Contains(err.Error(), row.FindingID) {
+		t.Fatal("expected an error without row content")
+	}
+}
+
+func TestReplayWithoutConfig(t *testing.T) {
+	rows := []alert.AuditEvent{bruteForceRow("203.0.113.5", 0), bruteForceRow("203.0.113.5", time.Minute)}
+	got, err := incident.Replay(nil, rows)
+	if err != nil || len(got) != 1 || got[0].Kind != incident.KindMailboxBruteforce {
+		t.Fatal("missing default correlation without config")
+	}
+}
+
+func TestReplayCrawlerExemption(t *testing.T) {
+	_, subnet, err := net.ParseCIDR("203.0.113.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := threatintel.FetchedRangesSnapshot()
+	t.Cleanup(func() { threatintel.PublishFetchedRanges(old) })
+	threatintel.PublishFetchedRanges(map[string][]*net.IPNet{"googlebot": {subnet}})
+	rows := []alert.AuditEvent{
+		bruteForceRow("203.0.113.5", 0), bruteForceRow("203.0.113.5", time.Minute),
+		bruteForceRow("203.0.113.20", 0), bruteForceRow("203.0.113.20", time.Minute),
+	}
+	got, err := incident.Replay(&config.Config{}, rows)
+	if err != nil || len(got) != 1 || got[0].CorrelationKey == nil || got[0].CorrelationKey.RemoteIP != "203.0.113.20" {
+		t.Fatal("only the unlisted address should form an incident")
 	}
 }
