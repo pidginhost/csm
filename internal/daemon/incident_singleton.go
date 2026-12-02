@@ -89,16 +89,12 @@ var incidentClosedRetention = incident.ClosedRetention{
 	Auto:     7 * 24 * time.Hour,
 }
 
-// incidentOpenThreshold is the number of correlated findings required
-// before a finding subject to the threshold opens an incident. Two means an
-// isolated probe (a single dictionary-attack guess, one modsec hit
-// from a wandering scanner) is treated as a finding only and never
-// promoted to an incident on its own; the next correlated event
-// inside the merge window does the promotion. Declared as var so
-// tests that exercise the correlator wiring (where one finding is
-// expected to land in one incident immediately) can pin it to 1
-// via resetIncidentForTest. Production code never mutates this.
-var incidentOpenThreshold = 2
+// incidentOpenThreshold is incident.OpenThreshold, so a recorded stream
+// replays under the daemon's threshold. Declared as var so tests that
+// exercise the correlator wiring (where one finding is expected to land in
+// one incident immediately) can pin it to 1 via resetIncidentForTest.
+// Production code never mutates this.
+var incidentOpenThreshold = incident.OpenThreshold
 
 // IncidentCorrelator returns the daemon-wide incident correlator.
 // On first call: builds the correlator, restores prior state from
@@ -119,16 +115,7 @@ func IncidentCorrelator() *incident.Correlator {
 		var onSprayBlock func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool
 		var onIncidentBlock func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool
 		if cfg := globalCfgForIncidents(); cfg != nil {
-			spray = incident.SpraySuppressionConfig{
-				Enabled:            cfg.Incidents.SpraySuppression.Enabled,
-				DryRun:             cfg.Incidents.SpraySuppression.DryRun,
-				DistinctMailboxes:  cfg.Incidents.SpraySuppression.DistinctMailboxes,
-				BlockExpiry:        autoResponseBlockExpiry(cfg),
-				SeverityEscalateAt: cfg.Incidents.SpraySuppression.SeverityEscalateAt,
-				PerCheck:           cfg.IncidentsSpraySuppressionPerCheck(),
-				MaxTrackedIPs:      cfg.Incidents.SpraySuppression.MaxTrackedIPs,
-				BlockAtSeverity:    cfg.Incidents.SpraySuppression.BlockAtSeverity,
-			}
+			spray = incident.SpraySuppressionFromConfig(cfg, autoResponseBlockExpiry(cfg))
 			// Only wire the firewall hand-off when block-on-spray is
 			// configured and the daemon has a blocker installed. The live
 			// auto_response gate is checked at decision time so SIGHUP
