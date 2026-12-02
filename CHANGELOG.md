@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- Server Hardening flags hosts where any local user can create user namespaces, which many kernel root exploits need.
 - Kernel protection stays active when a livepatch report fails or lists a different vulnerability with a similar identifier.
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
