@@ -142,5 +142,9 @@
   {
     "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelUnexplainedRootTableFullStaysLoud"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootRefusesPrivatePIDNamespace"
   }
 ]

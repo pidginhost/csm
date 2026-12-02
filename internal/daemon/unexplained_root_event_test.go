@@ -13,7 +13,7 @@ import (
 // design pins, so the test fails if the decoder reads a field from anywhere
 // else.
 func rootEventBytes(tail rootTail) []byte {
-	b := make([]byte, 344)
+	b := make([]byte, 352)
 	le := binary.LittleEndian
 	le.PutUint32(b[0:4], uint32(kmitigation.VerdictObserved))
 	le.PutUint32(b[4:8], tail.UID)
@@ -34,13 +34,14 @@ func rootEventBytes(tail rootTail) []byte {
 	le.PutUint16(b[340:], tail.FileMode)
 	b[342] = tail.Hook
 	b[343] = tail.Reason
+	le.PutUint64(b[344:], tail.StartBootNS)
 	return b
 }
 
 func TestUnexplainedRootEventMatchesKernelLayout(t *testing.T) {
 	var gen bpfprog.UnexplainedRootCsmRootEvent
-	if unexplainedRootEventSize != 344 || binary.Size(gen) != unexplainedRootEventSize {
-		t.Fatalf("event size = %d, generated struct = %d, want 344", unexplainedRootEventSize, binary.Size(gen))
+	if unexplainedRootEventSize != 352 || binary.Size(gen) != unexplainedRootEventSize {
+		t.Fatalf("event size = %d, generated struct = %d, want 352", unexplainedRootEventSize, binary.Size(gen))
 	}
 	if binary.Size(rootTail{}) != unexplainedRootEventSize-kmitigation.EventSize {
 		t.Fatalf("rootTail = %d bytes, want %d", binary.Size(rootTail{}), unexplainedRootEventSize-kmitigation.EventSize)
@@ -48,7 +49,7 @@ func TestUnexplainedRootEventMatchesKernelLayout(t *testing.T) {
 	typ := reflect.TypeOf(gen)
 	for name, off := range map[string]uintptr{
 		"Tid": 304, "Uid": 308, "Euid": 312, "Suid": 316, "Fsuid": 320, "SubEuid": 324,
-		"UserUid": 328, "AncUid": 332, "FileUid": 336, "FileMode": 340, "Hook": 342, "Reason": 343,
+		"UserUid": 328, "AncUid": 332, "FileUid": 336, "FileMode": 340, "Hook": 342, "Reason": 343, "StartBootNs": 344,
 	} {
 		f, ok := typ.FieldByName(name)
 		if !ok || f.Offset != off {
@@ -59,7 +60,7 @@ func TestUnexplainedRootEventMatchesKernelLayout(t *testing.T) {
 
 func TestDecodeUnexplainedRootEventReadsTail(t *testing.T) {
 	want := rootTail{
-		TID: 4243, UID: 1001, EUID: 0, SUID: 1002, FSUID: 1003, SubEUID: 1004,
+		StartBootNS: 12345678901234, TID: 4243, UID: 1001, EUID: 0, SUID: 1002, FSUID: 1003, SubEUID: 1004,
 		UserUID: 1005, AncUID: 1006, FileUID: 1007, FileMode: 0o4755, Hook: 3, Reason: 1 | 8,
 	}
 	ev, err := decodeUnexplainedRootEvent(rootEventBytes(want))

@@ -48,6 +48,7 @@ func TestUnexplainedRootProgramsAttachWhereTheDesignSays(t *testing.T) {
 		"csm_root_free":   {ebpf.RawTracepoint, ebpf.AttachNone, "sched_process_free"},
 		"csm_root_exec":   {ebpf.Kprobe, ebpf.AttachNone, "security_bprm_committing_creds"},
 		"csm_root_setuid": {ebpf.Kprobe, ebpf.AttachNone, "security_task_fix_setuid"},
+		"csm_root_abort":  {ebpf.Kprobe, ebpf.AttachNone, "abort_creds"},
 		"csm_root_commit": {ebpf.Kprobe, ebpf.AttachNone, "commit_creds"},
 		"csm_root_helper": {ebpf.Kprobe, ebpf.AttachNone, "security_bprm_check"},
 		"csm_root_seed":   {ebpf.Tracing, ebpf.AttachTraceIter, "task"},
@@ -80,8 +81,8 @@ func TestUnexplainedRootMapsAndConstant(t *testing.T) {
 	for name, spec := range unexplainedRootSpecs(t) {
 		t.Run(name, func(t *testing.T) {
 			ok := spec.Maps["root_ok"]
-			if ok == nil || ok.Type != ebpf.Hash || ok.KeySize != 4 || ok.ValueSize != 4 || ok.Flags&unix.BPF_F_NO_PREALLOC != 0 {
-				t.Errorf("root_ok = %+v, want a preallocated u32 to u32 hash", ok)
+			if ok == nil || ok.Type != ebpf.Hash || ok.KeySize != 8 || ok.ValueSize != 16 || ok.Flags&unix.BPF_F_NO_PREALLOC != 0 || ok.Flags&unix.BPF_F_WRONLY == 0 {
+				t.Errorf("root_ok = %+v, want a preallocated task hash with a write-only loader descriptor", ok)
 			}
 			ctl := spec.Maps["root_ctl"]
 			if ctl == nil || ctl.Type != ebpf.Array || ctl.KeySize != 4 || ctl.ValueSize != 8 || ctl.MaxEntries != 3 {
@@ -99,5 +100,19 @@ func TestUnexplainedRootMapsAndConstant(t *testing.T) {
 				t.Fatalf("shipped csm_test_comm = %q, err=%v, want all zero", got, err)
 			}
 		})
+	}
+}
+
+func TestUnexplainedRootAttachOrder(t *testing.T) {
+	fork := false
+	for _, hook := range unexplainedRootHooks {
+		if hook.prog == bpfprog.UnexplainedRootProgCsmRootFork {
+			fork = true
+		} else if fork {
+			t.Errorf("%s attaches after fork can create a tracking entry", hook.target)
+		}
+	}
+	if !fork {
+		t.Fatal("missing fork hook")
 	}
 }

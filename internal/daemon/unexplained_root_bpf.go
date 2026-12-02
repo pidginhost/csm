@@ -32,6 +32,21 @@ const (
 	rootCtlSawKernel1 uint32 = 2
 )
 
+// Attach cleanup and credential tracking before fork starts recording children.
+var unexplainedRootHooks = []struct {
+	prog, target string
+	tracepoint   bool
+}{
+	{bpfprog.UnexplainedRootProgCsmRootFree, "sched_process_free", true},
+	{bpfprog.UnexplainedRootProgCsmRootExec, "security_bprm_committing_creds", false},
+	{bpfprog.UnexplainedRootProgCsmRootAbort, "abort_creds", false},
+	{bpfprog.UnexplainedRootProgCsmRootSetuid, "security_task_fix_setuid", false},
+	{bpfprog.UnexplainedRootProgCsmRootCommit, "commit_creds", false},
+	{bpfprog.UnexplainedRootProgCsmRootHelper, "security_bprm_check", false},
+	{bpfprog.UnexplainedRootProgCsmRootExit, "sched_process_exit", true},
+	{bpfprog.UnexplainedRootProgCsmRootFork, "sched_process_fork", true},
+}
+
 // startUnexplainedRootBPF loads the monitor, attaches its hooks, seeds the
 // table from the running tasks and arms it. The hooks go first so a task
 // created during the seed pass is still tracked. The reason is non-empty
@@ -58,18 +73,7 @@ func startUnexplainedRootBPF() (*kmitigation.Handle, string, error) {
 		coll.Close()
 		return nil, "", cause
 	}
-	for _, hook := range []struct {
-		prog, target string
-		tracepoint   bool
-	}{
-		{bpfprog.UnexplainedRootProgCsmRootFork, "sched_process_fork", true},
-		{bpfprog.UnexplainedRootProgCsmRootExit, "sched_process_exit", true},
-		{bpfprog.UnexplainedRootProgCsmRootFree, "sched_process_free", true},
-		{bpfprog.UnexplainedRootProgCsmRootExec, "security_bprm_committing_creds", false},
-		{bpfprog.UnexplainedRootProgCsmRootSetuid, "security_task_fix_setuid", false},
-		{bpfprog.UnexplainedRootProgCsmRootCommit, "commit_creds", false},
-		{bpfprog.UnexplainedRootProgCsmRootHelper, "security_bprm_check", false},
-	} {
+	for _, hook := range unexplainedRootHooks {
 		var l link.Link
 		if hook.tracepoint {
 			l, err = link.AttachRawTracepoint(link.RawTracepointOptions{Name: hook.target, Program: coll.Programs[hook.prog]})

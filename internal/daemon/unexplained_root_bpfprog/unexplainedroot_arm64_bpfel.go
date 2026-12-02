@@ -31,18 +31,25 @@ type UnexplainedRootCsmRootEvent struct {
 		ParentComm [16]uint8
 		Exe        [256]uint8
 	}
-	Tid      uint32
-	Uid      uint32
-	Euid     uint32
-	Suid     uint32
-	Fsuid    uint32
-	SubEuid  uint32
-	UserUid  uint32
-	AncUid   uint32
-	FileUid  uint32
-	FileMode uint16
-	Hook     uint8
-	Reason   uint8
+	Tid         uint32
+	Uid         uint32
+	Euid        uint32
+	Suid        uint32
+	Fsuid       uint32
+	SubEuid     uint32
+	UserUid     uint32
+	AncUid      uint32
+	FileUid     uint32
+	FileMode    uint16
+	Hook        uint8
+	Reason      uint8
+	StartBootNs uint64
+}
+
+type UnexplainedRootRootSlot struct {
+	_            structs.HostLayout
+	PidTgid      uint64
+	PendingSetid uint64
 }
 
 // Names of all BPF objects in the ELF.
@@ -53,6 +60,7 @@ const (
 	UnexplainedRootMapQueueStats     = "queue_stats"
 	UnexplainedRootMapRootCtl        = "root_ctl"
 	UnexplainedRootMapRootOk         = "root_ok"
+	UnexplainedRootProgCsmRootAbort  = "csm_root_abort"
 	UnexplainedRootProgCsmRootCommit = "csm_root_commit"
 	UnexplainedRootProgCsmRootExec   = "csm_root_exec"
 	UnexplainedRootProgCsmRootExit   = "csm_root_exit"
@@ -108,6 +116,7 @@ type UnexplainedRootSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type UnexplainedRootProgramSpecs struct {
+	CsmRootAbort  *ebpf.ProgramSpec `ebpf:"csm_root_abort"`
 	CsmRootCommit *ebpf.ProgramSpec `ebpf:"csm_root_commit"`
 	CsmRootExec   *ebpf.ProgramSpec `ebpf:"csm_root_exec"`
 	CsmRootExit   *ebpf.ProgramSpec `ebpf:"csm_root_exit"`
@@ -185,6 +194,7 @@ type UnexplainedRootVariables struct {
 //
 // It can be passed to LoadUnexplainedRootObjects or ebpf.CollectionSpec.LoadAndAssign.
 type UnexplainedRootPrograms struct {
+	CsmRootAbort  *ebpf.Program `ebpf:"csm_root_abort"`
 	CsmRootCommit *ebpf.Program `ebpf:"csm_root_commit"`
 	CsmRootExec   *ebpf.Program `ebpf:"csm_root_exec"`
 	CsmRootExit   *ebpf.Program `ebpf:"csm_root_exit"`
@@ -197,6 +207,7 @@ type UnexplainedRootPrograms struct {
 
 func (p *UnexplainedRootPrograms) Close() error {
 	return _UnexplainedRootClose(
+		p.CsmRootAbort,
 		p.CsmRootCommit,
 		p.CsmRootExec,
 		p.CsmRootExit,

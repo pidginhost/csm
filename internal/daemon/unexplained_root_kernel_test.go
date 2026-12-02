@@ -37,6 +37,7 @@ const (
 	rootHookSetuid = 3
 	rootHookExit   = 4
 	rootHookHelper = 6
+	rootHookCommit = 7
 )
 
 // A child re-runs this test binary with a role, its command name and an
@@ -68,8 +69,7 @@ type rootWatch struct {
 func rootTag() string { return rand.Text()[:15] }
 
 // loadUnexplainedRoot loads the shipped object the way the daemon does.
-// The monitor treats a task named forced as never vouched; "" loads the
-// production logic with no such task.
+// The marker enables test observations. An empty marker loads the production predicates.
 func loadUnexplainedRoot(t *testing.T, forced string) *rootWatch {
 	t.Helper()
 	w := &rootWatch{events: make(chan rootReport, 1<<16)}
@@ -83,7 +83,11 @@ func loadUnexplainedRoot(t *testing.T, forced string) *rootWatch {
 	h, reason, err := startUnexplainedRootBPF()
 	unexplainedRootTestComm, unexplainedRootHostPIDNS, unexplainedRootOnLoad = origComm, origNS, origOnLoad
 	if err != nil {
-		t.Fatalf("load: %+v", err) // %+v prints a verifier log in full
+		var verifier *ebpf.VerifierError
+		if errors.As(err, &verifier) {
+			t.Fatalf("load: %v\n%+v", err, verifier)
+		}
+		t.Fatalf("load: %v", err)
 	}
 	if reason != "" {
 		t.Errorf("load reason = %q, want none", reason)
@@ -146,7 +150,7 @@ func (w *rootWatch) quiet(t *testing.T, control, subject string) {
 	if !ok {
 		t.Fatal("no report from the control child")
 	}
-	if ev.Comm != control {
+	if ev.Comm != control || ev.tail.Hook != rootHookExit {
 		t.Fatalf("legitimate path reported: hook=%d reason=%d pid=%d comm=%q parent=%q exe=%q tail=%+v", ev.tail.Hook, ev.tail.Reason, ev.PID, ev.Comm, ev.ParentComm, ev.Exe, ev.tail)
 	}
 	// A dropped event could have been the subject's.
@@ -160,15 +164,27 @@ func (w *rootWatch) quiet(t *testing.T, control, subject string) {
 // slot reads tid's entry in the table of threads allowed to hold root.
 func (w *rootWatch) slot(t *testing.T, tid uint32) (uint32, bool) {
 	t.Helper()
-	var tgid uint32
-	err := w.table.Lookup(tid, &tgid)
-	if errors.Is(err, ebpf.ErrKeyNotExist) {
-		return 0, false
+	var key uint64
+	var slot bpfprog.UnexplainedRootRootSlot
+	// The production descriptor is write-only. The privileged test runner
+	// opens its own descriptor to inspect the frozen table.
+	info, err := w.table.Info()
+	must(t, err)
+	id, ok := info.ID()
+	if !ok {
+		t.Fatal("tracking map has no kernel id")
 	}
-	if err != nil {
-		t.Fatal(err)
+	reader, err := ebpf.NewMapFromID(id)
+	must(t, err)
+	defer func() { _ = reader.Close() }()
+	it := reader.Iterate()
+	for it.Next(&key, &slot) {
+		if uint32(slot.PidTgid) == tid {
+			return uint32(slot.PidTgid >> 32), true
+		}
 	}
-	return tgid, true
+	must(t, it.Err())
+	return 0, false
 }
 
 // requireRootReport checks a missing-slot report about a task whose ids are
@@ -176,7 +192,7 @@ func (w *rootWatch) slot(t *testing.T, tid uint32) (uint32, bool) {
 func requireRootReport(t *testing.T, ev rootReport) {
 	t.Helper()
 	tl := ev.tail
-	if tl.Reason != rootReasonNoRecord || tl.UID != 0 || tl.EUID != 0 || tl.SUID != 0 || tl.FSUID != 0 || tl.SubEUID != 0 || tl.UserUID != 0 || tl.TID == 0 || ev.PID == 0 || ev.UID != 0 {
+	if tl.Reason != rootReasonNoRecord || tl.UID != 0 || tl.EUID != 0 || tl.SUID != 0 || tl.FSUID != 0 || tl.SubEUID != 0 || tl.UserUID != 0 || tl.StartBootNS == 0 || tl.TID == 0 || ev.PID == 0 || ev.UID != 0 {
 		t.Fatalf("report = %+v tail %+v, want NO_RECORD for an all-root task", ev.Event, tl)
 	}
 }
@@ -322,6 +338,13 @@ func copyFile(t *testing.T, from, to string) {
 	}
 }
 
+func setFileCapSetuid(t *testing.T, path string) {
+	t.Helper()
+	// vfs_cap_data revision 2, effective: CAP_SETUID permitted.
+	caps := []byte{1, 0, 0, 2, 1 << 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	must(t, unix.Setxattr(path, "security.capability", caps, 0))
+}
+
 func renameThread(t *testing.T, name string) {
 	t.Helper()
 	if err := os.WriteFile("/proc/thread-self/comm", []byte(name), 0); err != nil {
@@ -370,6 +393,24 @@ func unexplainedRootRole(t *testing.T) bool {
 	case "fork":
 		renameThread(t, tag)
 		must(t, exec.Command("/bin/true").Run())
+	case "inspect-helper":
+		renameThread(t, tag)
+		t.Fatal(syscall.Exec(arg, []string{arg}, nil))
+	case "exec-caller":
+		renameThread(t, tag)
+		t.Fatal(syscall.Exec("/bin/true", []string{"true"}, nil))
+	case "commit":
+		renameThread(t, tag)
+		must(t, unix.Prctl(unix.PR_SET_KEEPCAPS, 1, 0, 0, 0))
+	case "pidns":
+		h, _, err := startUnexplainedRootBPF()
+		if h != nil {
+			_ = h.Detach()
+			h.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "host PID namespace") {
+			t.Fatalf("load in private PID namespace: got %v", err)
+		}
 	case "setresuid-root":
 		// Recent kernels return before the hook when a call changes no
 		// id, so the thread leaves root first.
@@ -497,6 +538,7 @@ func TestKernelUnexplainedRootReports(t *testing.T) {
 		{"fork", "fork", rootHookFork},
 		{"drop to a user to hide", "setresuid-drop", rootHookSetuid},
 		{"exit", "exit", rootHookExit},
+		{"credential commit", "commit", rootHookCommit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tag := rootTag()
@@ -522,14 +564,12 @@ func TestKernelUnexplainedRootReports(t *testing.T) {
 	t.Run("exec", func(t *testing.T) {
 		tag := rootTag()
 		w := loadUnexplainedRoot(t, tag)
-		// Exec renames the task after its file before the hook runs.
-		path := filepath.Join(t.TempDir(), tag)
-		copyFile(t, "/bin/true", path)
-		must(t, os.Chmod(path, 0o755))
-		must(t, exec.Command(path).Run())
+		runRole(t, selfCommand(t, "exec-caller", tag))
 		ev := w.expect(t, tag, rootHookExec)
-		if ev.Exe != tag {
-			t.Fatalf("exe = %q, want %q", ev.Exe, tag)
+		exe, err := os.Executable()
+		must(t, err)
+		if ev.Exe != filepath.Base(exe) {
+			t.Fatalf("exe = %q, want caller %q", ev.Exe, filepath.Base(exe))
 		}
 		requireRootReport(t, ev)
 	})
@@ -572,10 +612,24 @@ func TestKernelUnexplainedRootLegitimatePathsSilent(t *testing.T) {
 	t.Run("file capability", func(t *testing.T) {
 		subject := rootTag()
 		path := subjectCopy(t, subject, 0o755)
-		// vfs_cap_data revision 2, effective: CAP_SETUID permitted.
-		caps := []byte{0x01, 0, 0, 0x02, 1 << 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-		must(t, unix.Setxattr(path, "security.capability", caps, 0))
+		setFileCapSetuid(t, path)
 		run(t, subject, path, "file-caps", rootTestUID)
+	})
+	t.Run("file capability in a namespace mapping host root", func(t *testing.T) {
+		subject, control := rootTag(), rootTag()
+		path := subjectCopy(t, subject, 0o755)
+		setFileCapSetuid(t, path)
+		cmd := subjectCommand(t, path, "file-caps", subject, rootTestUID)
+		mapping := []syscall.SysProcIDMap{
+			{ContainerID: 0, HostID: 0, Size: 1},
+			{ContainerID: rootTestUID, HostID: rootTestUID, Size: 1},
+		}
+		cmd.SysProcAttr.Cloneflags = syscall.CLONE_NEWUSER
+		cmd.SysProcAttr.UidMappings, cmd.SysProcAttr.GidMappings = mapping, mapping
+		cmd.SysProcAttr.Credential.NoSetGroups = true
+		w := loadUnexplainedRoot(t, control)
+		runRole(t, cmd)
+		w.quiet(t, control, subject)
 	})
 	t.Run("root switches ids and drops", func(t *testing.T) {
 		subject := rootTag()
@@ -586,6 +640,12 @@ func TestKernelUnexplainedRootLegitimatePathsSilent(t *testing.T) {
 		target := filepath.Join(t.TempDir(), subject)
 		must(t, os.Symlink("/bin/true", target))
 		run(t, subject, subjectLink(t, subject), "exec-from-thread", 0, rootArgEnv+"="+target)
+	})
+	t.Run("root thread execs after leader drops privilege", func(t *testing.T) {
+		subject := rootTag()
+		target := filepath.Join(t.TempDir(), subject)
+		must(t, os.Symlink("/bin/true", target))
+		run(t, subject, subjectLink(t, subject), "exec-after-leader-drop", 0, rootArgEnv+"="+target)
 	})
 	t.Run("root process started before the monitor", func(t *testing.T) {
 		subject := rootTag()
@@ -624,6 +684,26 @@ func TestKernelUnexplainedRootLegitimatePathsSilent(t *testing.T) {
 // The zombie-leader role has to start on the thread group leader, and only
 // package initialization runs there: runtime.main locks it to that thread.
 func init() {
+	if os.Getenv(rootRoleEnv) == "exec-after-leader-drop" {
+		runtime.LockOSThread()
+		ready, dropped := make(chan struct{}), make(chan struct{})
+		go func() {
+			runtime.LockOSThread()
+			close(ready)
+			<-dropped
+			target := os.Getenv(rootArgEnv)
+			err := syscall.Exec(target, []string{target}, nil)
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}()
+		<-ready
+		if err := setresuidThread(rootTestUID, rootTestUID, rootTestUID); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		close(dropped)
+		select {}
+	}
 	if os.Getenv(rootRoleEnv) == "zombie-leader" {
 		zombieLeaderRole(os.Getenv(rootTagEnv), os.Getenv(rootArgEnv))
 	}
@@ -778,73 +858,62 @@ func TestKernelUnexplainedRootDropClearsSlot(t *testing.T) {
 	}
 }
 
-// The kernel starting a helper from a file a user owns is reported. The
-// test points the module loader at such a script and makes the kernel ask
-// for a protocol family module.
+// Exercise file ownership and mode with unprivileged execs, then observe
+// a real kernel helper with the host's normal module loader still in place.
 func TestKernelUnexplainedRootHelperFile(t *testing.T) {
 	if unexplainedRootRole(t) {
 		return
 	}
-	const modprobe = "/proc/sys/kernel/modprobe"
-	b, err := os.ReadFile(modprobe)
-	must(t, err)
-	original := strings.TrimSpace(string(b))
-	// A run that died before its cleanup leaves the loader on its own
-	// helper; chaining to that would break module loading on this host.
-	var st unix.Stat_t
-	if !filepath.IsAbs(original) || unix.Stat(original, &st) != nil || st.Uid != 0 {
-		t.Fatalf("%s = %q, want an absolute root-owned path before the test changes it", modprobe, original)
+	tag := rootTag()
+	w := loadUnexplainedRoot(t, tag)
+	caller := subjectCopy(t, rootTag(), 0755)
+	for _, tc := range []struct {
+		name  string
+		owner int
+		mode  os.FileMode
+		want  bool
+	}{
+		{"owned-by-user", rootTestUID, 0755, true},
+		{"group-writable", 0, 0775, true},
+		{"root-owned", 0, 0755, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(filepath.Dir(caller), tc.name)
+			must(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700))
+			must(t, os.Chown(path, tc.owner, 0))
+			must(t, os.Chmod(path, tc.mode))
+			// An ordinary user may run the same file without a helper alert.
+			runRole(t, subjectCommand(t, caller, "inspect-helper", rootTag(), rootTestUID, rootArgEnv+"="+path))
+			w.quiet(t, tag, tc.name)
+			runRole(t, subjectCommand(t, caller, "inspect-helper", tag, rootTestUID, rootArgEnv+"="+path))
+			if !tc.want {
+				w.quiet(t, tag, tc.name)
+				return
+			}
+			ev, ok := w.next(10*time.Second, func(ev rootReport) bool {
+				return ev.tail.Hook == rootHookHelper && ev.Exe == tc.name
+			})
+			if !ok || ev.tail.Reason != rootReasonHelperFile || ev.tail.FileUID != uint32(tc.owner) ||
+				ev.tail.FileMode&07777 != uint16(tc.mode) || ev.UID != uint32(tc.owner) {
+				t.Fatalf("helper report = %+v, received=%v", ev, ok)
+			}
+		})
 	}
 
-	holder := rootTag()
-	w := loadUnexplainedRoot(t, holder)
-	_, stdout := startRole(t, selfCommand(t, "hold", holder))
-	expectLine(t, stdout, "ready")
-	kpid := w.expect(t, holder, rootHookFork).PID
-
-	// Helpers run in the host mount namespace, which reaches this
-	// container's files only through a process inside it.
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	must(t, err)
-	hostDir := fmt.Sprintf("/proc/%d/root%s", kpid, dir)
-	script := filepath.Join(dir, "helper.sh")
-	// Other tests may load modules meanwhile, so the script chains on.
-	body := fmt.Sprintf("#!/bin/sh\ntouch %s/ran\nexec %s \"$@\"\n", hostDir, original)
-	must(t, os.WriteFile(script, []byte(body), 0o755))
-	must(t, os.Chown(script, rootTestUID, rootTestUID))
-	must(t, os.Chmod(script, 0o755))
-
-	// Registered after the holder, so it runs while the holder still lives.
-	t.Cleanup(func() {
-		if werr := os.WriteFile(modprobe, []byte(original), 0); werr != nil {
-			t.Errorf("restore %s to %q: %v", modprobe, original, werr)
-			return
-		}
-		if got, rerr := os.ReadFile(modprobe); rerr != nil || strings.TrimSpace(string(got)) != original {
-			t.Errorf("%s = %q (%v) after restore, want %q", modprobe, got, rerr, original)
-		}
-	})
-	must(t, os.WriteFile(modprobe, []byte(hostDir+"/helper.sh"), 0))
-
-	// No kernel builds NetBEUI, so the socket asks for net-pf-13. Recent
-	// kernels no longer ask for a module on an unknown binary format.
-	if fd, serr := unix.Socket(unix.AF_NETBEUI, unix.SOCK_DGRAM, 0); !errors.Is(serr, unix.EAFNOSUPPORT) {
-		if serr == nil {
-			_ = unix.Close(fd)
-		}
-		t.Fatalf("socket(AF_NETBEUI) = %v, want EAFNOSUPPORT", serr)
+	// An unavailable protocol asks the kernel's own module loader for a
+	// module. A test load records the helper file even when it is safe.
+	fd, err := unix.Socket(unix.AF_NETBEUI, unix.SOCK_DGRAM, 0)
+	if err == nil {
+		_ = unix.Close(fd)
 	}
-	if _, err = os.Stat(filepath.Join(dir, "ran")); err != nil {
-		t.Fatalf("the kernel never started the helper (%v); an SELinux denial or a module loading restriction stops this test", err)
+	if !errors.Is(err, unix.EAFNOSUPPORT) {
+		t.Fatalf("module request returned %v", err)
 	}
 	ev, ok := w.next(10*time.Second, func(ev rootReport) bool {
-		return ev.tail.Hook == rootHookHelper && ev.Exe == "helper.sh"
+		return ev.tail.Hook == rootHookHelper && ev.tail.Reason == 0 && ev.Exe != ""
 	})
-	if !ok {
-		t.Fatal("no report for the helper")
-	}
-	if ev.tail.Reason != rootReasonHelperFile || ev.tail.FileUID != rootTestUID || ev.tail.FileMode&0o7777 != 0o755 || ev.UID != rootTestUID {
-		t.Fatalf("helper report = %+v tail %+v, want HELPER_FILE owned by uid %d", ev.Event, ev.tail, rootTestUID)
+	if !ok || ev.tail.FileUID != 0 || ev.tail.FileMode&0022 != 0 {
+		t.Fatalf("no root-owned kernel helper observed: %+v", ev)
 	}
 }
 
@@ -891,4 +960,13 @@ func TestKernelUnexplainedRootTableFullStaysLoud(t *testing.T) {
 	if ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
 		t.Fatalf("reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
 	}
+}
+
+func TestKernelUnexplainedRootRefusesPrivatePIDNamespace(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	cmd := selfCommand(t, "pidns", "")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID}
+	runRole(t, cmd)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/kmitigation"
+	"github.com/pidginhost/csm/internal/processctx"
 )
 
 // rootEvent decodes a hand-laid event, so the finding sees the attributed
@@ -104,19 +105,21 @@ func TestUnexplainedRootHelperFinding(t *testing.T) {
 	})
 	ev.Exe = "helper.sh"
 	f := unexplainedRootFinding(ev)
-	if f.Message != `Kernel ran a helper program from a file a user can change: owner uid=1001 file="helper.sh"` {
+	if f.Message != `Kernel attempted to start a helper with unsafe file ownership or permissions: owner uid=1001 file="helper.sh"` {
 		t.Fatalf("Message = %q", f.Message)
 	}
 	for _, want := range []string{
-		"Seen at: kernel helper start\n",
-		"Why: The kernel started a helper from a file owned by uid 1001 with mode 0775.\n",
+		"Seen at: kernel helper exec attempt\n",
+		`file="helper.sh"`,
+		"Verify the helper file and whether the kernel executed it.",
+		"Why: The kernel attempted to start a helper from a file owned by uid 1001 with mode 0775.\n",
 		"Attributed to uid 1001 from the helper file owner.",
 	} {
 		if !strings.Contains(f.Details, want) {
 			t.Errorf("Details lack %q:\n%s", want, f.Details)
 		}
 	}
-	if r := unexplainedRootReport(ev); r.Message != "Kernel ran a helper program from a file a user can change: owner uid=1001" {
+	if r := unexplainedRootReport(ev); r.Message != "Kernel attempted to start a helper with unsafe file ownership or permissions: owner uid=1001" {
 		t.Fatalf("report Message = %q", r.Message)
 	}
 }
@@ -149,7 +152,7 @@ func TestUnexplainedRootFindingIdentitySuffix(t *testing.T) {
 
 func TestUnexplainedRootFindingWithoutAccount(t *testing.T) {
 	f := unexplainedRootFinding(rootEvent(t, rootTail{UserUID: 0, AncUID: rootNoID, FileUID: rootNoID, Hook: 5, Reason: 1}))
-	if !strings.Contains(f.Message, "uid=0 ") || !strings.Contains(f.Details, "Attributed to no account: every user ID in the event is root.") {
+	if !strings.Contains(f.Message, "uid=0 ") || !strings.Contains(f.Details, "No hosting account could be identified.") {
 		t.Fatalf("finding = %q\n%s", f.Message, f.Details)
 	}
 	if f.TenantID != "" {
@@ -176,25 +179,51 @@ func TestUnexplainedRootFindingStampsOwner(t *testing.T) {
 	requireOwner(t, got[1:], "unexplained_root", "")
 }
 
-func TestAttachUnexplainedRootProcess(t *testing.T) {
-	resetProcessCtxForTest()
-	t.Cleanup(resetProcessCtxForTest)
-	stubProcessStartTime(t, 4242, time.Time{})
-	cache, _ := ProcessCtx()
-	// The cache holds the exec-time uid, which an escalation changes, so
-	// the snapshot must match on pid and comm only.
-	cache.PutFromExec(4242, 4200, 1001, "sh", "/usr/bin/sh")
-	ev := rootEvent(t, escalatedTail)
-	f := unexplainedRootFinding(ev)
-	attachUnexplainedRootProcess(cache, &f, ev)
-	if f.Process == nil || f.Process.PID != 4242 || f.Process.UID != 1001 {
-		t.Fatalf("Process = %+v, want the cached pid 4242", f.Process)
+func withRootProcessClock(t *testing.T) time.Time {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte("btime 1700000000\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
+	saved := rootProcessClock
+	rootProcessClock = processctx.NewProcReader(dir, time.Second)
+	t.Cleanup(func() { rootProcessClock = saved })
+	return time.Unix(1700000000, 0)
+}
 
-	ev.Comm = "other"
-	f = unexplainedRootFinding(ev)
-	attachUnexplainedRootProcess(cache, &f, ev)
-	if f.Process != nil {
-		t.Fatalf("a reused pid with another comm attached %+v", f.Process)
+func TestAttachUnexplainedRootProcess(t *testing.T) {
+	boot := withRootProcessClock(t)
+	tail := escalatedTail
+	tail.StartBootNS = 1234567890
+	ev := rootEvent(t, tail)
+	start := boot.Add(1230 * time.Millisecond)
+	for _, tc := range []struct {
+		name, comm string
+		start      time.Time
+		want       bool
+	}{
+		{"same process", "sh", start, true},
+		{"different comm", "other", start, false},
+		{"reused pid and comm", "sh", start.Add(time.Second), false},
+		{"unknown start", "sh", time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := processctx.NewCache(10, time.Minute)
+			cache.PutFromExecStartedAt(4242, 4200, 1001, tc.comm, "/usr/bin/sh", tc.start)
+			f := unexplainedRootFinding(ev)
+			attachUnexplainedRootProcess(cache, &f, ev)
+			if (f.Process != nil) != tc.want {
+				t.Fatalf("attached process = %+v, want present=%v", f.Process, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnexplainedRootCapacityFindingAdvice(t *testing.T) {
+	tail := escalatedTail
+	tail.Reason = rootReasonTableFull | rootReasonNoRecord
+	f := unexplainedRootFinding(rootEvent(t, tail))
+	if !strings.Contains(f.Message, "could not verify") || strings.Contains(f.Details, "rebuild") {
+		t.Fatalf("capacity finding states a compromise: %s\n%s", f.Message, f.Details)
 	}
 }

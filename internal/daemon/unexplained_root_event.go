@@ -9,8 +9,8 @@ import (
 )
 
 // unexplainedRootEventSize is sizeof(struct csm_root_event): the kernel
-// mitigation prefix and a 40-byte tail.
-const unexplainedRootEventSize = kmitigation.EventSize + 40
+// mitigation prefix and a 48-byte tail.
+const unexplainedRootEventSize = kmitigation.EventSize + 48
 
 // Values match R_* and CSM_NO_ID in _unexplained_root.bpf.c.
 const (
@@ -26,6 +26,7 @@ type rootTail struct {
 	TID, UID, EUID, SUID, FSUID, SubEUID, UserUID, AncUID, FileUID uint32
 	FileMode                                                       uint16
 	Hook, Reason                                                   uint8
+	StartBootNS                                                    uint64
 }
 
 func parseRootTail(tail string) (rootTail, error) {

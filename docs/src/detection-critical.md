@@ -24,7 +24,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | `kernel_modules` | Kernel module loading (post-baseline). High, with one Warning case. See [Kernel module severity](#kernel-module-severity). |
 | `af_alg_socket_use` | AF_ALG socket use that may indicate Copy Fail exploit activity |
 | `kernel_mitigation` | A kernel CVE mitigation from the [catalog](cve-mitigations.md#kernel-mitigation-catalog) refused or reported an exploit precondition |
-| `unexplained_root` | A process holds root that no legitimate route granted, or the kernel ran a helper from a file a user controls. See [Unexplained root](cve-mitigations.md#unexplained-root). |
+| `unexplained_root` | A process holds root that no legitimate route granted, or the kernel tried to start a helper from a user-controlled file. See [Unexplained root](cve-mitigations.md#unexplained-root). |
 | `af_alg_enforcement` | AF_ALG hardening policy drift and correction status |
 
 ### Processes left running by a web request
