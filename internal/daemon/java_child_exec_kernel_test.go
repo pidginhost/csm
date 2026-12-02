@@ -33,7 +33,7 @@ func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 	// The non-root child must execute the named file. Its exec event is
 	// also the parent identity when the worker cannot read its /proc entry.
 	for _, path := range []string{filepath.Dir(dir), dir} {
-		if err := os.Chmod(path, 0o711); err != nil {
+		if err = os.Chmod(path, 0o711); err != nil {
 			t.Fatal(err)
 		}
 	}
