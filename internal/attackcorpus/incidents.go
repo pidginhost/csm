@@ -51,8 +51,6 @@ func replayIncidents(findings []Observed, home string) ([]SeenIncident, error) {
 	var rows []alert.AuditEvent
 	for _, o := range findings {
 		f := o.Finding
-		// The judged fields are the driver's word for the finding.
-		f.Check, f.Severity = o.Check, o.Severity
 		if f.Timestamp.IsZero() {
 			f.Timestamp = latest
 		}
