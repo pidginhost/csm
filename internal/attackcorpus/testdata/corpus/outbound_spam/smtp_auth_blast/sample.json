@@ -1,0 +1,32 @@
+{
+  "name": "smtp_auth_blast",
+  "category": "outbound_spam",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "A stolen mailbox password sends a steady stream of messages through SMTP AUTH.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
+  "events": [
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "email_rate_warning",
+          "min_severity": "high"
+        },
+        {
+          "check": "email_rate_critical",
+          "min_severity": "critical"
+        }
+      ],
+      "incident": {
+        "kind": "mailbox_takeover",
+        "min_severity": "critical"
+      }
+    }
+  }
+}

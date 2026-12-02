@@ -205,12 +205,12 @@ func PublicDir() string {
 	return filepath.Join(filepath.Dir(file), "testdata", "corpus")
 }
 
-// ValidateCoverage requires a malicious sample and a control in every
-// category and, with requireSelftest, every self-test bundle sample referenced
-// exactly once, so the bundle and the corpus cannot drift.
+// ValidateCoverage requires a malicious sample and a control in every file
+// and event category and, with requireSelftest, every self-test bundle sample
+// referenced exactly once, so the bundle and the corpus cannot drift.
 func ValidateCoverage(samples []Sample, requireSelftest bool) error {
 	var errs []error
-	for _, c := range Categories {
+	for _, c := range slices.Concat(Categories, EventCategories) {
 		var malicious, control bool
 		for _, s := range samples {
 			if s.Category == string(c) {

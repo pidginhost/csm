@@ -1,0 +1,32 @@
+{
+  "name": "smtp_many_addresses_one_mailbox",
+  "category": "credential_spray",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "Addresses in several networks each try one password against the same mailbox over SMTP AUTH.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
+  "events": [
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "email_auth_failure_realtime",
+          "min_severity": "high"
+        },
+        {
+          "check": "smtp_account_spray",
+          "min_severity": "high"
+        }
+      ],
+      "incident": {
+        "kind": "mailbox_bruteforce",
+        "min_severity": "high"
+      }
+    }
+  }
+}

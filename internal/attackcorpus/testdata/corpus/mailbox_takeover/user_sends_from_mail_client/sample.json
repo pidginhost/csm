@@ -1,0 +1,17 @@
+{
+  "name": "user_sends_from_mail_client",
+  "category": "mailbox_takeover",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "A user sends one message through SMTP AUTH from a mail client.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
+  "events": [
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {}
+  }
+}
