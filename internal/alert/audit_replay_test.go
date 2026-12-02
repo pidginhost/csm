@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func incidentInputs() Finding {
 		CPUser:           "acct",
 		SprayTargets:     []string{"a@example.com", "b@example.com"},
 		MailLoginFailure: true,
-		Observation:      Observation{Producer: "maillog", Stream: "f:1:2", Cursor: "9", ObservedAt: time.Unix(1_700_000_001, 0)},
+		Observation:      Observation{Producer: "mail_log", Stream: "f:1:2", Cursor: "9", ObservedAt: time.Unix(1_700_000_001, 0)},
 		Timestamp:        time.Unix(1_700_000_000, 0).UTC(),
 	}
 }
@@ -53,7 +54,7 @@ func TestAuditRowRebuildsIncidentInputs(t *testing.T) {
 		"cp_user":            "acct",
 		"spray_targets":      []any{"a@example.com", "b@example.com"},
 		"mail_login_failure": true,
-		"producer":           "maillog",
+		"producer":           "mail_log",
 	} {
 		if !reflect.DeepEqual(rows[0][key], value) {
 			t.Errorf("row %s = %v, want %v", key, rows[0][key], value)
@@ -75,6 +76,7 @@ func TestAuditRowRebuildsIncidentInputs(t *testing.T) {
 	// Only the producer of an observation is recorded; its position is
 	// local to the reader that saw the line.
 	want.Observation = Observation{Producer: want.Observation.Producer}
+	want.recordedID = ev.FindingID
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rebuilt finding = %+v\nwant %+v", got, want)
 	}
@@ -120,5 +122,64 @@ func TestAuditRowCopiesSprayTargets(t *testing.T) {
 	f.SprayTargets[0] = "changed@example.com"
 	if !slices.Equal(ev.SprayTargets, []string{"a@example.com", "b@example.com"}) {
 		t.Errorf("row spray targets alias the finding: %v", ev.SprayTargets)
+	}
+}
+
+func TestAuditReceiptsKeepIncidentInputs(t *testing.T) {
+	isolateAuditManager(t)
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	cfg := cfgWithJSONLAudit(t, path)
+	rows := []Finding{
+		{}, {CPUser: "alice"}, {SprayTargets: []string{"alice"}},
+		{MailLoginFailure: true}, {Observation: Observation{Producer: "mail_log"}},
+		{CIDRs: []string{"203.0.113.0/24"}},
+	}
+	for i := range rows {
+		rows[i].Check = "mail_bruteforce"
+		rows[i].Timestamp = time.Unix(100, 0)
+	}
+	for range 2 {
+		emitAuditWithSources(cfg, nil, rows)
+	}
+	if got := len(readJSONLines(t, path)); got != len(rows) {
+		t.Fatalf("wrote %d distinct observations, want %d", got, len(rows))
+	}
+}
+
+func TestAuditSprayTargetsUseLogRedaction(t *testing.T) {
+	f := Finding{SprayTargets: []string{"token=example", "alice"}}
+	row := NewAuditEvent("", f)
+	if !slices.Equal(row.SprayTargets, []string{"token=[REDACTED]", "alice"}) || f.SprayTargets[0] != "token=example" {
+		t.Error("audit target redaction failed to protect the log or mutated the input")
+	}
+}
+
+func TestRebuiltFindingKeepsRecordedID(t *testing.T) {
+	f := Finding{Severity: High, Check: "mail_bruteforce", Message: "token=example"}
+	row := NewAuditEvent("", f)
+	if f.Message == row.Message {
+		t.Fatal("fixture needs a redacted message")
+	}
+	for _, id := range []string{row.FindingID, "fid-recorded"} {
+		row.FindingID = id
+		rebuilt, err := row.Finding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := FindingID(rebuilt); got != id {
+			t.Errorf("rebuilt ID = %q, want recorded ID %q", got, id)
+		}
+	}
+}
+
+func TestAuditRowRejectsUnsupportedSchema(t *testing.T) {
+	for _, version := range []int{0, AuditSchemaVersion + 1} {
+		if _, err := (AuditEvent{V: version, Severity: "HIGH"}).Finding(); err == nil {
+			t.Errorf("accepted audit version %d", version)
+		}
+	}
+	row := AuditEvent{V: AuditSchemaVersion, Severity: "private-label", FindingID: "private-id"}
+	if _, err := row.Finding(); err == nil || strings.Contains(err.Error(), "private") {
+		t.Error("invalid audit metadata must produce a fixed diagnostic")
 	}
 }

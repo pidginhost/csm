@@ -21,7 +21,7 @@ func TestAnonymizerScrubsIncidentInputs(t *testing.T) {
 		CPUser:           "alice",
 		SprayTargets:     []string{"bob@example.org", "carol"},
 		MailLoginFailure: true,
-		Producer:         "maillog",
+		Producer:         "mail_log",
 	}
 	a := NewAnonymizer(testSalt())
 	a.Learn([]alert.AuditEvent{input})
@@ -41,7 +41,7 @@ func TestAnonymizerScrubsIncidentInputs(t *testing.T) {
 			t.Errorf("spray target %q is not the pseudonym the message uses", target)
 		}
 	}
-	if !out.MailLoginFailure || out.Producer != "maillog" {
+	if !out.MailLoginFailure || out.Producer != "mail_log" {
 		t.Errorf("non-identity inputs changed: failure %v, producer %q", out.MailLoginFailure, out.Producer)
 	}
 	if !slices.Equal(input.SprayTargets, []string{"bob@example.org", "carol"}) {
@@ -72,7 +72,7 @@ func TestAnonymizerCoversEveryAuditField(t *testing.T) {
 		"finding_id": "scrubbed", "message": "scrubbed", "details": "scrubbed", "context": "scrubbed",
 		"file_path": "scrubbed", "hostname": "scrubbed", "tenant_id": "scrubbed", "domain": "scrubbed",
 		"mailbox": "scrubbed", "process": "scrubbed", "cidrs": "scrubbed", "source_ip": "scrubbed",
-		"cp_user": "scrubbed", "spray_targets": "scrubbed", "producer": "leak-checked",
+		"cp_user": "scrubbed", "spray_targets": "scrubbed", "producer": "registered reader",
 	}
 	typ := reflect.TypeFor[alert.AuditEvent]()
 	seen := map[string]bool{}
@@ -87,5 +87,65 @@ func TestAnonymizerCoversEveryAuditField(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("decision for %q, which the audit row no longer has", name)
 		}
+	}
+}
+
+func TestVerifyIncidentMetadata(t *testing.T) {
+	a := NewAnonymizer(testSalt())
+	input := alert.AuditEvent{CPUser: "journal", Producer: "mail_journal"}
+	a.Learn([]alert.AuditEvent{input})
+	if got := a.Verify([]alert.AuditEvent{a.Event(input)}); len(got) != 0 {
+		t.Error("valid reader rejected because its name contains an account")
+	}
+	for _, row := range []alert.AuditEvent{
+		{Producer: "unregistered-reader"}, {SourceIP: "unlearned-name"},
+		{SourceIP: "2001:db8::1%private-interface"}, {SourceIP: "2001:db8::2"},
+	} {
+		if len(a.Verify([]alert.AuditEvent{row})) == 0 {
+			t.Error("unrecognized structured value accepted")
+		}
+	}
+}
+
+func TestAnonymizerLearnsSubmittedLoginNames(t *testing.T) {
+	for _, raw := range []string{"staff.php", "staff.example", "team/login", "123456789", "staff/team@example.org"} {
+		row := alert.AuditEvent{SprayTargets: []string{raw}, Details: "Users targeted: " + raw}
+		a := NewAnonymizer(testSalt())
+		a.Learn([]alert.AuditEvent{row})
+		out := a.Event(row)
+		if out.SprayTargets[0] == raw || out.Details != "Users targeted: "+out.SprayTargets[0] {
+			t.Error("submitted login differs between structured and displayed targets")
+		}
+		if len(a.Verify([]alert.AuditEvent{{Details: raw}})) == 0 || len(a.Verify([]alert.AuditEvent{out})) != 0 {
+			t.Error("verification did not distinguish the submitted login from its pseudonym")
+		}
+	}
+}
+
+func TestVerifyLoginNamesBesideMappedAddresses(t *testing.T) {
+	a := NewAnonymizer(testSalt())
+	row := alert.AuditEvent{
+		SourceIP: "203.0.113.7", Message: "203.0.113.7 and 2001:db8::1",
+		SprayTargets: []string{"198", "2001"},
+	}
+	a.Learn([]alert.AuditEvent{row})
+	out := a.Event(row)
+	if leaks := a.Verify([]alert.AuditEvent{out}); len(leaks) != 0 {
+		t.Fatal("address pseudonyms mistaken for submitted numeric logins")
+	}
+	out.Message += " 198"
+	if len(a.Verify([]alert.AuditEvent{out})) == 0 {
+		t.Fatal("raw login next to a pseudonym was accepted")
+	}
+}
+
+func TestNumericLoginKeepsRecordedSubnet(t *testing.T) {
+	const subnet = "203.0.113.0/24"
+	a := NewAnonymizer(testSalt())
+	row := alert.AuditEvent{SourceIP: subnet, CIDRs: []string{subnet}, Details: "from " + subnet, SprayTargets: []string{"24"}}
+	a.Learn([]alert.AuditEvent{row})
+	out := a.Event(row)
+	if !strings.HasSuffix(out.SourceIP, "/24") || out.CIDRs[0] != out.SourceIP || out.Details != "from "+out.SourceIP || len(a.Verify([]alert.AuditEvent{out})) > 0 {
+		t.Fatal("numeric login changed the subnet or prevented publication")
 	}
 }
