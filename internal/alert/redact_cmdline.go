@@ -11,7 +11,8 @@ const redactedToken = "[REDACTED]"
 // (or any text quoting one): the MySQL family's attached -pSECRET, KEY=VALUE
 // tokens whose key names a password, token, secret or API key (on options
 // and on environment assignments alike), separated --password VALUE forms,
-// curl-style user:password pairs, and URL userinfo or query credentials.
+// curl-style user:password pairs, HTTP authorization, cookie and token
+// headers, bearer tokens, and URL userinfo or query credentials.
 // Whitespace is preserved so the rest of the line stays readable.
 func RedactCommandLine(s string) string {
 	if s == "" {
@@ -24,6 +25,7 @@ func RedactCommandLine(s string) string {
 
 	mysqlAt := -1
 	sshpassAt := -1
+	curlAt := -1
 	for i, tok := range tokens {
 		base := strings.ToLower(path.Base(strings.Trim(tok.text, "\"'")))
 		if mysqlAt < 0 && mysqlFamily[base] {
@@ -32,12 +34,17 @@ func RedactCommandLine(s string) string {
 		if sshpassAt < 0 && base == "sshpass" {
 			sshpassAt = i
 		}
+		if curlAt < 0 && base == "curl" {
+			curlAt = i
+		}
 	}
 
 	changed := false
 	redactNext := false
 	redactNextPair := false
 	sshpassPending := false
+	headerNext := false
+	authNext := false
 	for i := range tokens {
 		tok := &tokens[i]
 		text := tok.text
@@ -55,6 +62,33 @@ func RedactCommandLine(s string) string {
 				changed = true
 				continue
 			}
+		case authNext:
+			authNext = false
+			if authSchemes[strings.ToLower(text)] {
+				redactNext = true
+				continue
+			}
+			tok.text = redactedToken
+			changed = changed || tok.text != text
+			continue
+		}
+
+		flagged := headerNext
+		headerNext = false
+		if r, next, ok := redactHeaderArg(text, flagged); ok {
+			tok.text = r
+			changed = changed || r != text
+			redactNext = next == headerValueNext
+			authNext = next == headerAuthNext
+			continue
+		}
+		if text == "-H" || headerFlags[strings.ToLower(text)] {
+			headerNext = true
+			continue
+		}
+		if text == "Bearer" || text == "BEARER" || (curlAt >= 0 && i > curlAt && text == "-b") {
+			redactNext = true
+			continue
 		}
 
 		if mysqlAt >= 0 && i > mysqlAt && len(text) > 2 && strings.HasPrefix(text, "-p") && text[2] != '-' {
@@ -80,6 +114,12 @@ func RedactCommandLine(s string) string {
 			redactNext = true
 			continue
 		}
+		if eq := strings.IndexByte(text, '='); eq > 0 && eq < len(text)-1 &&
+			separatedSecretFlags[strings.ToLower(text[:eq])] && text[eq+1:] != redactedToken {
+			tok.text = text[:eq+1] + redactedToken
+			changed = true
+			continue
+		}
 		if separatedPairFlags[strings.ToLower(text)] {
 			redactNextPair = true
 			continue
@@ -93,6 +133,12 @@ func RedactCommandLine(s string) string {
 				tok.text = r
 				changed = true
 				continue
+			}
+		}
+		if !tok.argv {
+			if r, ok := redactBearerWords(text); ok {
+				tok.text, text = r, r
+				changed = true
 			}
 		}
 		if tok.argv && strings.ContainsAny(text, " \t\n\r\v\f") {
@@ -227,6 +273,157 @@ var separatedSecretFlags = map[string]bool{
 	"--password": true, "--passwd": true, "--pass": true, "--pw": true, "-pw": true,
 	"--token": true, "--secret": true, "--api-key": true, "--apikey": true,
 	"--access-token": true, "--auth-token": true, "--client-secret": true,
+	"--oauth2-bearer": true, "--cookie": true,
+}
+
+// headerFlags take an HTTP header as the next argument or after '='. -H is
+// matched case-sensitively: lowercase -h is a host or help flag elsewhere.
+var headerFlags = map[string]bool{"--header": true, "--proxy-header": true}
+
+// authSchemes stay readable in an Authorization value; the credential after
+// them is masked. Basic and Token are ordinary words outside an auth header.
+var authSchemes = map[string]bool{
+	"bearer": true, "basic": true, "token": true, "digest": true, "negotiate": true,
+}
+
+type headerPending int
+
+const (
+	headerDone      headerPending = iota
+	headerValueNext               // the header's value is the next token
+	headerAuthNext                // an auth scheme or the credential is next
+)
+
+// redactHeaderArg masks the value of a credential-bearing HTTP header held
+// in one token: the token after a header flag (flagged), a header attached
+// to -H or --header=, or a free-standing Authorization or Cookie label. ok
+// reports that the token is such a header; next says whether its value
+// continues in the following token.
+func redactHeaderArg(text string, flagged bool) (r string, next headerPending, ok bool) {
+	prefix, header := "", text
+	if !flagged {
+		if strings.HasPrefix(text, "-H") && len(text) > 2 {
+			prefix, header, flagged = "-H", text[2:], true
+		} else if eq := strings.IndexByte(text, '='); eq > 0 && headerFlags[strings.ToLower(text[:eq])] {
+			prefix, header, flagged = text[:eq+1], text[eq+1:], true
+		}
+	}
+	r, next, ok = redactHeader(header, flagged)
+	return prefix + r, next, ok
+}
+
+// redactHeader handles one "Name: value" header, optionally opened by a
+// quote. Authorization, Proxy-Authorization and Cookie count anywhere; a
+// secret-named header (PRIVATE-TOKEN, X-Api-Key) only after a header flag.
+func redactHeader(h string, flagged bool) (string, headerPending, bool) {
+	body := h
+	if body != "" && (body[0] == '\'' || body[0] == '"') {
+		body = body[1:]
+	}
+	colon := strings.IndexByte(body, ':')
+	if colon <= 0 || !isHeaderName(body[:colon]) {
+		return h, headerDone, false
+	}
+	name := strings.ToLower(body[:colon])
+	auth := name == "authorization" || name == "proxy-authorization"
+	if !auth && name != "cookie" && (!flagged || !sensitiveKey(name)) {
+		return h, headerDone, false
+	}
+	start := skipQuotes(h, len(h)-len(body)+skipBlanks(body, colon+1))
+	if start == len(h) {
+		if auth {
+			return h, headerAuthNext, true
+		}
+		return h, headerValueNext, true
+	}
+	if auth {
+		word := start
+		for word < len(h) && !isBlank(h[word]) && !isQuoteOrEscape(h[word]) {
+			word++
+		}
+		if authSchemes[strings.ToLower(h[start:word])] {
+			start = skipQuotes(h, skipBlanks(h, word))
+			if start == len(h) {
+				return h, headerValueNext, true
+			}
+		}
+	}
+	return maskSpan(h, start, isQuoteOrEscape), headerDone, true
+}
+
+// redactBearerWords masks the word after a Bearer scheme inside one quoted
+// token, such as the value of a header with an ordinary name.
+func redactBearerWords(text string) (string, bool) {
+	out := text
+	for _, scheme := range []string{"Bearer", "BEARER"} {
+		for from := 0; ; {
+			at := strings.Index(out[from:], scheme)
+			if at < 0 {
+				break
+			}
+			at += from
+			from = at + len(scheme)
+			if at > 0 && isAlnum(out[at-1]) {
+				continue
+			}
+			start := skipBlanks(out, from)
+			if start == from {
+				continue
+			}
+			start = skipQuotes(out, start)
+			out = maskSpan(out, start, func(c byte) bool { return isBlank(c) || isQuoteOrEscape(c) })
+		}
+	}
+	return out, out != text
+}
+
+// maskSpan replaces s[start:] up to the first byte stop accepts. Quotes and
+// escapes are never masked, so the token keeps its shape and a second pass
+// finds the same span already redacted.
+func maskSpan(s string, start int, stop func(byte) bool) string {
+	end := start
+	for end < len(s) && !stop(s[end]) {
+		end++
+	}
+	if end == start || s[start:end] == redactedToken {
+		return s
+	}
+	return s[:start] + redactedToken + s[end:]
+}
+
+func isHeaderName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		if !isAlnum(name[i]) && name[i] != '-' && name[i] != '_' {
+			return false
+		}
+	}
+	return name != ""
+}
+
+func skipBlanks(s string, i int) int {
+	for i < len(s) && isBlank(s[i]) {
+		i++
+	}
+	return i
+}
+
+// skipQuotes steps over the quotes that open a value, so the value itself is
+// masked and the quotes stay balanced.
+func skipQuotes(s string, i int) int {
+	for i < len(s) && (s[i] == '\'' || s[i] == '"') {
+		i++
+	}
+	return i
+}
+
+func isBlank(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func isQuoteOrEscape(c byte) bool { return c == '\'' || c == '"' || c == '\\' }
+
+func isAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // separatedPairFlags take a user:password (or user%password) pair next.
