@@ -825,6 +825,7 @@ Attribution gaps:
 | `infra_ips_unresolvable` | ignored | self-health |  |
 | `integrity` | ignored | host-scope |  |
 | `ip_reputation` | ignored | attacker-side |  |
+| `java_spawned_shell` | security event |  |  |
 | `joomla_admin_injection` | security event |  |  |
 | `joomla_content_injection` | security event |  |  |
 | `joomla_extensions_injection` | security event |  |  |

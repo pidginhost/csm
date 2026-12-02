@@ -161,6 +161,7 @@
       "htaccess_spam_redirect",
       "htaccess_user_agent_cloak",
       "infra_ips_unresolvable",
+      "java_spawned_shell",
       "joomla_admin_injection",
       "joomla_content_injection",
       "joomla_extensions_injection",

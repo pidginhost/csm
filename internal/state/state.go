@@ -121,6 +121,7 @@ func (e *Entry) aliveAt() time.Time {
 var lapsingAcknowledgments = map[string]bool{
 	"auto_block":                     true,
 	"email_av_degraded":              true,
+	"java_spawned_shell":             true,
 	"self_deleting_dropper_realtime": true,
 	"sensitive_file_modified":        true,
 	"smtp_probe_abuse":               true,
