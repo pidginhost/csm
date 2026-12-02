@@ -94,7 +94,7 @@ The tier and the full scan run PHP taint analysis in-process. Production runs it
 The events path replays event samples through the daemon's readers:
 
 - Every sample runs alone, in its own `testing/synctest` bubble, with a fresh daemon, state store and temporary log directory. The config is the shipped template, as on the file paths.
-- The bubble clock moves to each event's recorded time before the event is read. A recording must fit between the clock's start at midnight UTC on January 1, 2000 and its last timer in April 2262, including time to release held findings.
+- The bubble clock moves to each event's recorded time before the event is read. Every timer, tracker window and timestamp in the daemon sees the recorded time, so a sample gives the same verdict on any day. A recording must fit between the clock's start at midnight UTC on January 1, 2000 and its last timer in April 2262, including time to release held findings.
 - Each log source is read through the production watch spec for its path: `/var/log/secure`, `/var/log/messages`, the cPanel session and access logs and the Exim main log. Mail log lines within the file reader's size limit go through the production mail log dispatcher with their file position. The limit includes the newline.
 - The spool readers, email antivirus and the PHP relay check, ship disabled, so a spool message reaches no reader, as on a host with the shipped config. A config that enables either fails the sample instead of passing it unread.
 - The host has one hosting account, `example`, which owns `example.com` with the mailboxes `info` and `sales`. Ownership and mailbox lookups never read the machine running the test.
