@@ -37,9 +37,29 @@ var javaToolFamily = map[string]string{
 // is the command a script runs.
 var javaPrefixWords = map[string]bool{
 	"{": true, "!": true, "if": true, "then": true, "else": true, "elif": true,
-	"do": true, "while": true, "until": true, "time": true, "exec": true,
-	"command": true, "builtin": true, "eval": true, "nohup": true, "env": true,
+	"do": true, "while": true, "until": true, "time": true,
+	"command": true, "builtin": true, "eval": true,
 }
+
+// javaWrappers run the command that follows their own options and operands,
+// by name or by path. values are the short options that take a value and
+// operands the words before the command, such as the duration of timeout.
+// Long options count in their --name=value form.
+var javaWrappers = map[string]struct {
+	values   string
+	operands int
+}{
+	"env":     {values: "uC"},
+	"exec":    {values: "a"},
+	"nice":    {values: "n"},
+	"nohup":   {},
+	"setsid":  {},
+	"timeout": {values: "sk", operands: 1},
+}
+
+// javaStdinPaths name the standard input, so a shell given one as its script
+// reads its commands from the process that feeds it.
+var javaStdinPaths = map[string]bool{"/dev/stdin": true, "/dev/fd/0": true, "/proc/self/fd/0": true}
 
 const (
 	javaShellMessage     = "Java process started a shell"
@@ -231,7 +251,7 @@ func shellInvocation(args []string) (readsInput bool, script string, hasScript b
 		}
 		return false, args[i], true
 	}
-	return operands == 0 || inputOption, "", false
+	return operands == 0 || inputOption || javaStdinPaths[args[i]], "", false
 }
 
 // javaAnywhereShape finds a reverse-shell marker anywhere in a command line.
@@ -483,11 +503,12 @@ func splitSimpleCommands(s string) []simpleCommand {
 	return cmds
 }
 
-// commandWords drops a simple command's redirections and the leading
-// assignments and prefix words before its command word, and expands brace
-// lists. brace reports a brace list in command position.
+// commandWords drops a simple command's redirections and, before its command
+// word, the assignments, prefix words and wrappers with their options and
+// operands. It expands brace lists; brace reports one in command position.
 func commandWords(raw []string) (words []string, brace bool) {
-	skipTarget := false
+	skipTarget, skipValue, wrapperOptions := false, false, false
+	values, operands := "", 0
 	for _, w := range raw {
 		if skipTarget {
 			skipTarget = false
@@ -497,8 +518,32 @@ func commandWords(raw []string) (words []string, brace bool) {
 			skipTarget = strings.Trim(op, "<>&|") == ""
 			continue
 		}
-		if len(words) == 0 && (javaPrefixWords[w] || isAssignmentWord(w)) {
-			continue
+		if len(words) == 0 {
+			switch {
+			case skipValue:
+				skipValue = false
+				continue
+			case wrapperOptions && w == "--":
+				wrapperOptions = false
+				continue
+			case wrapperOptions && w[0] == '-':
+				// A cluster whose first value option ends it takes the next word.
+				at := strings.IndexAny(w[1:], values)
+				skipValue = !strings.HasPrefix(w, "--") && at >= 0 && at == len(w)-2
+				continue
+			case operands > 0:
+				operands--
+				wrapperOptions = false
+				continue
+			}
+			wrapperOptions = false
+			if javaPrefixWords[w] || isAssignmentWord(w) {
+				continue
+			}
+			if spec, ok := javaWrappers[filepath.Base(w)]; ok {
+				values, operands, wrapperOptions = spec.values, spec.operands, true
+				continue
+			}
 		}
 		if items, ok := expandBraceList(w); ok {
 			if len(items) > 0 && len(words) == 0 {
