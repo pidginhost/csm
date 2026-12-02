@@ -5,37 +5,59 @@ package daemon
 import (
 	"fmt"
 	"strconv"
-	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/kmitigation"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 )
 
 // afAlgBPFFinding builds the finding for one AF_ALG kernel event. The
 // verdict says whether the kernel refused the socket (enforce) or only
 // reported it (observe mode).
-func afAlgBPFFinding(ev checks.AFAlgEvent, v kmitigation.Verdict) alert.Finding {
-	activity := "opened"
+func afAlgBPFFinding(ev kmitigation.Event) alert.Finding {
+	f := afAlgBPFReport(ev)
+	if ev.Exe != "" {
+		quoted := strconv.Quote(ev.Exe)
+		f.Message += " exe=" + quoted[1:len(quoted)-1]
+	}
+	return f
+}
+
+// afAlgBPFReport is afAlgBPFFinding without the executable in the message,
+// the base of a summary whose repeats may come from several processes.
+func afAlgBPFReport(ev kmitigation.Event) alert.Finding {
+	activity := "refused for"
 	outcome := "This call was REFUSED by the kernel-side BPF LSM program; investigate\n" +
 		"the offending process immediately."
-	if !v.Refused() {
-		activity = "attempt"
+	if !ev.Verdict.Refused() {
+		activity = "attempt by"
 		outcome = "In observe mode, CSM did not refuse this call. Investigate\n" +
 			"the offending process immediately."
 	}
 	return alert.Finding{
 		Severity:  alert.Critical,
 		Check:     "af_alg_socket_use",
-		Message:   fmt.Sprintf("AF_ALG socket %s by uid=%s exe=%s", activity, ev.UID, ev.Exe),
-		TenantID:  checks.AFAlgOwner(ev),
-		Timestamp: time.Now(),
+		Message:   fmt.Sprintf("AF_ALG socket %s uid=%d", activity, ev.UID),
+		TenantID:  checks.HostingAccountForUser(checks.LookupUser(ev.UID)),
+		Timestamp: ev.SeenAt,
 		Details: fmt.Sprintf(
-			"Live BPF LSM detection: uid=%s comm=%q exe=%q pid=%s\n"+
+			"Live BPF LSM detection: uid=%d comm=%q exe=%q pid=%d\n"+
 				"AF_ALG is essentially never used by cPanel/PHP workloads. This is\n"+
 				"the kernel-level exploit signature for CVE-2026-31431 (\"Copy Fail\").\n%s",
 			ev.UID, ev.Comm, ev.Exe, ev.PID, outcome,
 		),
+	}
+}
+
+// afAlgAlerts coalesces the AF_ALG block's findings the way every catalog
+// entry's are.
+func afAlgAlerts(alertCh chan<- alert.Finding) *mitigationAlerts {
+	return &mitigationAlerts{
+		id:      afalgblock.Entry.ID,
+		alertCh: alertCh,
+		finding: afAlgBPFFinding,
+		report:  afAlgBPFReport,
 	}
 }
 
