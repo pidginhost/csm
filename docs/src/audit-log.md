@@ -135,7 +135,7 @@ The `v` field is the schema version. CSM bumps it on incompatible changes and wi
 
 `finding_id` is a stable 16-hex-char hash of the canonical fields (timestamp, check, severity, message, file path). Two emits of the same finding produce the same ID, so downstream dedup works across re-runs.
 
-Distinct findings can share a legacy `finding_id` and still need separate records. The legacy `finding_id` remains an action correlation key. Collectors must not treat it alone as a unique-record key.
+Distinct findings can share a legacy `finding_id` and still need separate records. The legacy `finding_id` remains an action correlation key. Collectors must not treat it alone as a unique-record key. Replay keeps the recorded ID so links to actions survive redaction and anonymization.
 
 #### `ts`
 
@@ -151,7 +151,7 @@ An optional `context` key carries background beside the details. An example is M
 
 #### Incident inputs
 
-These optional keys record what incident correlation reads beyond the fields above, so a recorded stream replays to the same incidents. Each is omitted when the finding has no value for it.
+These optional fields let replay recover the finding's incident kind, correlation key and login targets. Older rows may lack them. Audit also records source observations filtered from live notifications, so row counts can differ from live incident counts.
 
 | Key | Meaning |
 |-----|---------|
@@ -214,7 +214,7 @@ Internal state changes, such as daemon startup, reload events and config changes
 
 #### Secrets
 
-Before a record is written, CSM replaces these values in the record's message and details with `[REDACTED]`:
+Before a record is written, CSM replaces these values in the record's message, details, context and submitted login targets with `[REDACTED]`:
 
 - recognized password fields,
 - API tokens,
@@ -243,7 +243,7 @@ CSM keeps a receipt for each observation a destination accepted. It uses the rec
 - Receipts are kept in bounded memory and survive temporary sink failures.
 - A destination that missed a record can receive its replay without duplicating a healthy destination's record.
 - A replay marks its receipt as recently used. When the receipt memory is full, CSM drops the receipts that have gone unused longest first.
-- Receipt matching includes original details, scanner identity and source attribution.
+- Receipt matching includes original details, scanner identity, source address or subnet, account, login targets, failed-login status and reader.
 - Process enrichment alone does not create a new observation.
 - Restarting or reconfiguring sinks clears receipts. Observations that are not in the receipt cache can be emitted again.
 
@@ -280,4 +280,4 @@ The same redaction runs on email digests and on new finding history in both the 
 
 Attack event messages are redacted before truncation, so a truncated line cannot hide a credential behind a cut service tag. Attack events store no finding details.
 
-Account and IP attribution is read from the original finding, and finding IDs are computed from it too, so audit records still correlate with remediation records. Other structured fields are copied unchanged.
+Account and IP attribution is read from the original finding, and finding IDs are computed from it too, so audit records still correlate with remediation records. Submitted login targets receive the same credential redaction as finding text.

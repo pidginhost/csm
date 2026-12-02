@@ -3,7 +3,7 @@ package alert
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
+	"errors"
 	"slices"
 	"time"
 
@@ -36,7 +36,7 @@ type AuditEvent struct {
 	Process   *processctx.ProcessContext `json:"process,omitempty"`
 	CIDRs     []string                   `json:"cidrs,omitempty"`
 	// The fields below are what incident correlation reads beyond the ones
-	// above, so a recorded stream replays to the incidents the host formed.
+	// above to classify findings and identify the actors involved.
 	SourceIP         string   `json:"source_ip,omitempty"`
 	CPUser           string   `json:"cp_user,omitempty"`
 	SprayTargets     []string `json:"spray_targets,omitempty"`
@@ -74,6 +74,10 @@ func NewAuditEvent(hostname string, f Finding) AuditEvent {
 	// change the ID used to join those records to this event.
 	id := FindingID(f)
 	f = SanitizeFinding(f)
+	targets := slices.Clone(f.SprayTargets)
+	for i, target := range targets {
+		targets[i] = redactSensitive(target)
+	}
 	return AuditEvent{
 		V:         AuditSchemaVersion,
 		Timestamp: f.Timestamp.UTC(),
@@ -93,7 +97,7 @@ func NewAuditEvent(hostname string, f Finding) AuditEvent {
 
 		SourceIP:         f.SourceIP,
 		CPUser:           f.CPUser,
-		SprayTargets:     slices.Clone(f.SprayTargets),
+		SprayTargets:     targets,
 		MailLoginFailure: f.MailLoginFailure,
 		Producer:         f.Observation.Producer,
 	}
@@ -103,6 +107,9 @@ func NewAuditEvent(hostname string, f Finding) AuditEvent {
 // incident correlation reads. Its observation keeps only the producer: the
 // reader's position is local to the host that recorded it.
 func (e AuditEvent) Finding() (Finding, error) {
+	if e.V != AuditSchemaVersion {
+		return Finding{}, errors.New("unsupported audit row version")
+	}
 	var sev Severity
 	switch e.Severity {
 	case "WARNING":
@@ -112,9 +119,10 @@ func (e AuditEvent) Finding() (Finding, error) {
 	case "CRITICAL":
 		sev = Critical
 	default:
-		return Finding{}, fmt.Errorf("audit row %s: unknown severity %q", e.FindingID, e.Severity)
+		return Finding{}, errors.New("unknown audit row severity")
 	}
 	return Finding{
+		recordedID:       e.FindingID,
 		Severity:         sev,
 		Check:            e.Check,
 		Message:          e.Message,
@@ -135,7 +143,8 @@ func (e AuditEvent) Finding() (Finding, error) {
 	}, nil
 }
 
-// FindingID hashes the canonical fields of a Finding to a stable
+// FindingID returns the original ID for findings rebuilt from audit rows.
+// For a live finding it hashes the canonical fields to a stable
 // 16-hex-char ID. Two emits of the same finding (same timestamp + the
 // same other fields) produce the same ID, so downstream dedup works
 // across re-runs.
@@ -144,6 +153,9 @@ func (e AuditEvent) Finding() (Finding, error) {
 // concatenation cannot collide via field-boundary ambiguity (e.g. a
 // Check name that ends in the same chars another field starts with).
 func FindingID(f Finding) string {
+	if f.recordedID != "" {
+		return f.recordedID
+	}
 	h := sha256.New()
 	_, _ = h.Write([]byte(f.Timestamp.UTC().Format(time.RFC3339Nano)))
 	_, _ = h.Write([]byte("|"))

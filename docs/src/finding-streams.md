@@ -77,7 +77,7 @@ Calibration reads these fields, so the tool keeps them unless they contain an id
 - the reader that saw each finding's input,
 - whether an address finding came from failed mail logins.
 
-Loopback addresses, system users such as `root` or `nobody`, and bare numeric uids are kept too. They identify nobody and carry meaning.
+Loopback addresses, system users such as `root` or `nobody`, and bare numeric uids are kept too. A numeric name submitted at login is treated as an account.
 
 Paths and mailboxes in process command lines and parent processes also teach the scrubber which identities to remove elsewhere.
 
@@ -92,7 +92,7 @@ Before writing, the tool scans its own output for:
 
 It refuses to write if it finds one. A name glued to underscores or file extensions is still found.
 
-The raw-id scan includes check names and severity labels. These fields otherwise keep their original vocabulary. Structured finding ids must be ids this run emitted.
+The tool refuses unknown reader names and source addresses outside the expected pseudonyms and loopback addresses. The raw-id scan includes reader names, check names and severity labels. These fields otherwise keep their original vocabulary. Structured finding ids must be ids this run emitted.
 
 ### What the tool prints
 
@@ -292,7 +292,7 @@ The matching rules are under Details:
 
 ## What a recording does and does not contain
 
-The audit log is the dispatch record: it holds findings that were alerted, after deduplication. It is not the persisted latest-state set. That set is larger, because every scan re-emits the findings it still sees and the merge refreshes their timestamps.
+The audit log records distinct observations that reached dispatch, including ones filtered from operator notifications. It is not the persisted latest-state set. That set is larger, because every scan re-emits the findings it still sees and the merge refreshes their timestamps.
 
 On one production host a single sweep dispatched 49 critical findings while the active set carried 157 refreshed critical rows.
 
@@ -381,7 +381,7 @@ The first stamped row establishes the replay clock, including dates before year 
 
 ### Reputation findings
 
-The response replay does not read a row's `source_ip` field, which older audit logs lack. A reputation finding otherwise names its address only in its message. By default it therefore has no address in a replay and is counted as missing one.
+Replay uses the structured source address when present. It excludes findings from writable log readers from scan blocks, as live response does. Older rows may lack both the address and reader. A reputation finding with only the usual reputation message counts as missing an address by default.
 
 `--reconstruct-reputation-source` recovers the address from that message's fixed form. The report then counts the recovered rows and lists the reconstruction among its assumptions.
 
