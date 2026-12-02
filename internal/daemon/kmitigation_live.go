@@ -35,49 +35,72 @@ func (d *Daemon) startKernelMitigations(facts kmitigation.HostFacts) {
 		if e.Owner != "" {
 			continue
 		}
-		b := startKernelMitigation(d.alertCh, d.cfg, e, facts)
-		if b == nil {
-			continue
+		if b := startKernelMitigation(d.alertCh, d.cfg, e, facts); b != nil {
+			d.runKernelMitigation(e.ID, b)
 		}
-		d.registerBackendQueues("bpf.kmitigation."+e.ID, b)
-		d.wg.Add(1)
-		obs.Go("kmitigation-"+e.ID, func() {
-			defer d.wg.Done()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			go func() { <-d.stopCh; cancel() }()
-			b.Run(ctx)
-		})
+	}
+	if b := startUnexplainedRoot(d.alertCh, d.cfg, facts); b != nil {
+		d.runKernelMitigation(kmitigation.UnexplainedRoot.ID, b)
 	}
 }
 
-// startKernelMitigation resolves and loads one unowned entry. An explicit
-// block or detect setting that cannot take effect on an applicable host is
-// reported as bpf_unavailable; auto stays quiet on hosts without support.
-func startKernelMitigation(alertCh chan<- alert.Finding, cfg *config.Config, e kmitigation.Entry, facts kmitigation.HostFacts) *kmitigationBackend {
+// runKernelMitigation publishes a started entry's queues and runs it until
+// the daemon stops.
+func (d *Daemon) runKernelMitigation(id string, b *kmitigationBackend) {
+	d.registerBackendQueues("bpf.kmitigation."+id, b)
+	d.wg.Add(1)
+	obs.Go("kmitigation-"+id, func() {
+		defer d.wg.Done()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() { <-d.stopCh; cancel() }()
+		b.Run(ctx)
+	})
+}
+
+// resolveKernelMitigation decides an entry's mode and records it when off.
+// ok is false when the entry must not load. An explicit block or detect
+// setting that cannot take effect on an applicable host is reported as
+// bpf_unavailable; auto stays quiet on hosts without support.
+func resolveKernelMitigation(alertCh chan<- alert.Finding, cfg *config.Config, e kmitigation.Entry, facts kmitigation.HostFacts) (res kmitigation.Resolution, explicit, ok bool) {
 	if !cfg.KernelMitigationsEnabled() {
 		kmitigation.Record(e, kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "disabled by kernel_mitigations.enabled"}, nil)
-		return nil
+		return res, false, false
 	}
 	configured := kmitigation.Configured(cfg.KernelMitigationSetting(e.ID))
-	explicit := configured == kmitigation.ConfiguredBlock || configured == kmitigation.ConfiguredDetect
+	explicit = configured == kmitigation.ConfiguredBlock || configured == kmitigation.ConfiguredDetect
 	app := kmitigation.Applicable(e, facts)
-	res := kmitigation.Resolve(e, configured, cfg.ObserveMode(), app, kmitigationCaps(), kmitigationBuilt)
+	res = kmitigation.Resolve(e, configured, cfg.ObserveMode(), app, kmitigationCaps(), kmitigationBuilt)
 	if res.Mode == kmitigation.ModeOff {
 		kmitigation.Record(e, res, nil)
 		csmlog.Info("kernel mitigation: off", "id", e.ID, "reason", res.Reason)
 		if explicit && app.Applicable {
 			emitBPFUnavailableFinding(alertCh, e.ID, string(configured), "", errors.New(res.Reason))
 		}
+		return res, explicit, false
+	}
+	return res, explicit, true
+}
+
+// kernelMitigationLoadFailed records an entry that resolved to a mode but did
+// not load. Only an explicit setting raises bpf_unavailable.
+func kernelMitigationLoadFailed(alertCh chan<- alert.Finding, cfg *config.Config, e kmitigation.Entry, res kmitigation.Resolution, explicit bool, err error) {
+	kmitigation.RecordLoadFailure(e, err)
+	csmlog.Warn("kernel mitigation: not started", "id", e.ID, "mode", res.Mode, "err", err)
+	if explicit {
+		emitBPFUnavailableFinding(alertCh, e.ID, cfg.KernelMitigationSetting(e.ID), "", err)
+	}
+}
+
+// startKernelMitigation resolves and loads one unowned catalog entry.
+func startKernelMitigation(alertCh chan<- alert.Finding, cfg *config.Config, e kmitigation.Entry, facts kmitigation.HostFacts) *kmitigationBackend {
+	res, explicit, ok := resolveKernelMitigation(alertCh, cfg, e, facts)
+	if !ok {
 		return nil
 	}
 	h, err := startKernelMitigationFn(res.Mode, e.Spec)
 	if err != nil {
-		kmitigation.RecordLoadFailure(e, err)
-		csmlog.Warn("kernel mitigation: not started", "id", e.ID, "mode", res.Mode, "err", err)
-		if explicit {
-			emitBPFUnavailableFinding(alertCh, e.ID, string(configured), "", err)
-		}
+		kernelMitigationLoadFailed(alertCh, cfg, e, res, explicit, err)
 		return nil
 	}
 	kmitigation.Record(e, res, h.Reader.EventCount)
