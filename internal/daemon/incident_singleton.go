@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"errors"
-	"net"
 	"sync"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/store"
-	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 var (
@@ -35,20 +33,6 @@ var (
 	// stays detection-only even with BlockAtSeverity set.
 	incidentSprayBlocker func(ip, reason string, timeout time.Duration, findingID string, root incident.PreparedRoot, entry admission.Entry) (bool, error)
 )
-
-// autoResponseBlockExpiry is the operator's configured block duration, the
-// first rung of the incident auto-block escalation ladder. An unset or
-// unparseable value falls back to a day, matching the firewall default.
-func autoResponseBlockExpiry(cfg *config.Config) time.Duration {
-	if cfg == nil {
-		return 24 * time.Hour
-	}
-	timeout, err := time.ParseDuration(cfg.AutoResponse.BlockExpiry)
-	if err != nil || timeout <= 0 {
-		return 24 * time.Hour
-	}
-	return timeout
-}
 
 // SetIncidentSprayBlocker installs the firewall-side hand-off used by the
 // incident auto-block paths. Call once after the firewall engine is built
@@ -115,7 +99,7 @@ func IncidentCorrelator() *incident.Correlator {
 		var onSprayBlock func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool
 		var onIncidentBlock func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool
 		if cfg := globalCfgForIncidents(); cfg != nil {
-			spray = incident.SpraySuppressionFromConfig(cfg, autoResponseBlockExpiry(cfg))
+			spray = incident.SpraySuppressionFromConfig(cfg)
 			// Only wire the firewall hand-off when block-on-spray is
 			// configured and the daemon has a blocker installed. The live
 			// auto_response gate is checked at decision time so SIGHUP
@@ -155,7 +139,7 @@ func IncidentCorrelator() *incident.Correlator {
 			autoBlock = incident.IncidentAutoBlockConfig{
 				Enabled:         cfg.Incidents.AutoBlock.Enabled,
 				BlockAtSeverity: cfg.Incidents.AutoBlock.BlockAtSeverity,
-				BlockExpiry:     autoResponseBlockExpiry(cfg),
+				BlockExpiry:     cfg.BlockExpiryDuration(),
 				Kinds:           kinds,
 			}
 			if autoBlock.Enabled && autoBlock.BlockAtSeverity != "" && incidentSprayBlocker != nil {
@@ -188,22 +172,16 @@ func IncidentCorrelator() *incident.Correlator {
 			// (a hot-reload field), then the bbolt-backed whitelist operators
 			// add at runtime. Resolve the config per call, but cache the last
 			// immutable snapshot so findings do not scan the list.
-			var configWhitelist reputationWhitelist
+			var whitelist incident.SourceWhitelist
 			whitelisted = func(ip string) bool {
 				if ip == "" {
 					return false
 				}
-				if configWhitelist.contains(globalCfgForIncidents(), ip) {
+				if whitelist.Contains(globalCfgForIncidents(), ip) {
 					return true
 				}
-				if d := store.Global(); d != nil && d.IsWhitelisted(ip) {
-					return true
-				}
-				// Backstop: a verified-crawler IP from a published range
-				// (Googlebot/Bingbot/Applebot) should never anchor a
-				// correlated incident. CDN edge ranges are intentionally
-				// excluded -- see threatintel.IPInAnyBot.
-				return threatintel.DefaultRanges().IPInAnyBot(net.ParseIP(ip))
+				d := store.Global()
+				return d != nil && d.IsWhitelisted(ip)
 			}
 		}
 		incidentCorrelator = incident.NewCorrelator(incident.CorrelatorConfig{

@@ -2,6 +2,7 @@ package attackcorpus
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -128,5 +129,43 @@ func TestReportListsIncidents(t *testing.T) {
 	gap := Judge(withIncident(judgeSample(), Realtime, nil, "never forms"), Realtime, realtimeOK())
 	if c := Summarize([]Result{gap})[Webshell]; c.IncidentGaps != 1 {
 		t.Errorf("incident gaps = %d, want 1", c.IncidentGaps)
+	}
+}
+
+func TestJudgeIncidentKeepsAttributedAccount(t *testing.T) {
+	o := shellFound()
+	first := o.Findings[0]
+	first.Severity, first.Finding.Severity = alert.High, alert.High
+	second := first
+	second.Finding.Timestamp = judgeAt.Add(time.Minute)
+	second.Finding.FilePath = "" // The scan driver attributed the file from its message.
+	second.Finding.CPUser = "acct"
+	s := withIncident(judgeSample(), Realtime, &IncidentExpect{Kind: "web_account_compromise", MinSeverity: "high"}, "")
+	o.Findings = []Observed{first, second}
+	wantFailures(t, Judge(s, Realtime, o))
+	second.Finding.CPUser = ""
+	o.Findings[1] = second
+	wantFailures(t, Judge(s, Realtime, o))
+}
+
+func TestJudgeDistinctInstantsAcrossUnixNanoRange(t *testing.T) {
+	o := shellFound()
+	first := o.Findings[0]
+	first.Finding.Timestamp = time.Unix(0, 0).UTC()
+	second := first
+	second.Finding.Timestamp = first.Finding.Timestamp.Add(1<<63 - 1).Add(1<<63 - 1).Add(2)
+	o.Findings = []Observed{first, second}
+	r := Judge(judgeSample(), Realtime, o)
+	if len(r.Incidents) != 2 {
+		t.Errorf("two distant dispatches formed %d incidents", len(r.Incidents))
+	}
+}
+
+func TestFailedDriverCannotConfirmIncidentGap(t *testing.T) {
+	s := withIncident(judgeSample(), Realtime, nil, "only one finding")
+	r := Judge(s, Realtime, Outcome{Err: errors.New("incomplete")})
+	c := Summarize([]Result{r})[Webshell]
+	if c.IncidentGaps != 0 || c.Errors != 1 {
+		t.Errorf("summary = %+v", c)
 	}
 }

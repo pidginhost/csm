@@ -214,3 +214,141 @@ func TestLoadRejectsBadIncidentExpectations(t *testing.T) {
 		t.Fatalf("valid incident expectation rejected: %v", err)
 	}
 }
+
+func TestEventLineTimestampBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		source Source
+		line   string
+		year   int
+	}{
+		{MessagesLog, "Feb 29 10:00:00 host", 2025},
+		{SecureLog, "Nov 30 10:00:000 host", 2026},
+		{CpanelSessionLog, "unrelated [2026-11-30 10:00:00] info", 0},
+		{CpanelSessionLog, "[2026-11-30 10:00:00 +1160] info", 0},
+		{CpanelAccessLog, `192.0.2.1 - user [11/30/2026:10:00:00 +0000] "x [11/30/2026:11:00:00 +0000] "GET / HTTP/1.1" 200 1`, 0},
+		{CpanelAccessLog, `192.0.2.1 - user [11/30/2026:10:00:00.123 +0000] "GET / HTTP/1.1" 200 1`, 0},
+		{CpanelAccessLog, `192.0.2.1 - user payload "[11/30/2026:11:00:00 +0000]"`, 0},
+	} {
+		if _, ok := lineTime(tc.source, tc.line, tc.year, time.Local); ok {
+			t.Errorf("%s accepted an invalid timestamp", tc.source)
+		}
+	}
+}
+
+func TestEventManifestDatesRFC3339Syslog(t *testing.T) {
+	s := eventSample()
+	s.Events = []Event{{Source: MailLog, B64: "maillog.b64"}}
+	root := t.TempDir()
+	writeEventSample(t, root, s)
+	const stamp = "2026-11-30T10:00:01.123456+03:00"
+	path := filepath.Join(root, s.Category, s.Name, "maillog.b64")
+	if err := os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString([]byte(stamp+" host message"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	samples, err := Load(root, "public")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := samples[0].Steps()
+	want, _ := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil || len(got) != 1 || !got[0].At.Equal(want) {
+		t.Fatal("incorrect syslog timestamp")
+	}
+}
+
+func TestEventSpoolIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		edit func(*Event)
+		want string
+	}{
+		{func(e *Event) { e.MessageID = "1wXyZa-0000001-AB" }, "needs an Exim message id"},
+		{func(e *Event) { e.MessageID = "1wXyZa-000002-AB" }, "spool -H does not match"},
+		{func(e *Event) { e.Data = e.Header }, "spool -D does not match"},
+		{func(e *Event) { e.At = "2026-11-30T11:00:00+24:00" }, "needs at"},
+	} {
+		s := eventSample()
+		tc.edit(&s.Events[5])
+		_, err := loadEvents(t, s)
+		wantErr(t, err, tc.want)
+	}
+}
+
+func TestEventErrorsWithholdInput(t *testing.T) {
+	const marker = "untrusted-event-text"
+	for _, event := range []Event{
+		{Source: marker}, {Source: MailLog, B64: marker, Year: 2026},
+		{Source: MailLog, B64: marker + ".b64", Year: 2026},
+	} {
+		s := eventSample()
+		s.Events = []Event{event}
+		_, err := loadEvents(t, s)
+		if err == nil || strings.Contains(err.Error(), marker) {
+			t.Fatal("expected a fixed event diagnostic")
+		}
+	}
+}
+
+func TestEventDuplicateExpectations(t *testing.T) {
+	s := eventSample()
+	e := s.Expect[Events]
+	other := e.Findings[0]
+	other.MinSeverity = "critical"
+	e.Findings = append(e.Findings, other)
+	s.Expect[Events] = e
+	if _, err := loadEvents(t, s); err == nil {
+		t.Error("accepted conflicting severities for one finding")
+	}
+}
+
+func TestUndatedEventsRequireOneLocalInstant(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		source    Source
+		gap, fold string
+	}{
+		{SecureLog, "Mar  8 02:15:00 host", "Nov  1 01:15:00 host"},
+		{EximMainlog, "2026-03-08 02:15:00 host", "2026-11-01 01:15:00 host"},
+		{CpanelSessionLog, "[2026-03-08 02:15:00] host", "[2026-11-01 01:15:00] host"},
+	} {
+		for _, line := range []string{tc.gap, tc.fold} {
+			if _, ok := lineTime(tc.source, line, 2026, loc); ok {
+				t.Errorf("%s dated a missing or repeated local time", tc.source)
+			}
+		}
+	}
+	for _, stamp := range []string{"2026-11-01 01:15:00 -0400", "2026-11-01 01:15:00 -0500"} {
+		want, err := time.Parse(time.DateTime+" -0700", stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for src, line := range map[Source]string{EximMainlog: stamp + " host", CpanelSessionLog: "[" + stamp + "] host"} {
+			if got, ok := lineTime(src, line, 0, loc); !ok || !got.Equal(want) {
+				t.Errorf("%s lost an explicit offset", src)
+			}
+		}
+	}
+}
+
+func TestEventExpectationErrorsWithholdValues(t *testing.T) {
+	const marker = "untrusted-expectation-text"
+	for name, edit := range map[string]func(*PathExpect){
+		"kind":              func(e *PathExpect) { e.Incident = &IncidentExpect{Kind: marker, MinSeverity: "high"} },
+		"incident severity": func(e *PathExpect) { e.Incident = &IncidentExpect{Kind: "web_attack", MinSeverity: marker} },
+		"finding severity":  func(e *PathExpect) { e.Findings[0].MinSeverity = marker },
+		"finding file":      func(e *PathExpect) { e.Findings[0].File = marker; e.Findings[0].Check = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := eventSample()
+			e := s.Expect[Events]
+			edit(&e)
+			s.Expect[Events] = e
+			_, err := loadEvents(t, s)
+			if err == nil || strings.Contains(err.Error(), marker) {
+				t.Fatal("expected a diagnostic without manifest values")
+			}
+		})
+	}
+}

@@ -106,7 +106,8 @@ Every finding the readers raise belongs to the sample, because each sample start
 
 After a path runs, the harness writes its findings as audit log rows and replays them through the production incident correlator, under the shipped config. This is the same row format and replay that recorded audit logs use, so a host's recording and a corpus run correlate the same way.
 
-- Findings at one instant are one dispatch batch and are deduplicated, as the daemon does before correlating.
+- Findings at one instant are one dispatch batch, deduplicated with the daemon's batch logic before correlating.
+- The configured reputation whitelist, verified crawler ranges and the shipped spray settings apply as in the daemon. Runtime whitelist entries and earlier incidents exist only on a real host, so they do not apply.
 - A file sample's account home is read as `/home/corpus`, the path production gives the account, because incident keys take the account from a home path.
 - Findings a path did not admit are left out, as for finding expectations.
 
@@ -139,6 +140,7 @@ Content is base64 at rest. It is decoded only in memory or under a test's tempor
 | `source` | `synthetic`, `fixture` or `real`. |
 | `description` | One line on what the sample is. It also names any policy, shortfall or offline lookup that explains its expectations. |
 | `provenance` | Where the content came from. For a fixture: the test it was taken from and how the planted shape differs. For a synthetic sample: `written for the corpus`. |
+| `events` | Log streams or spool messages for an event sample. |
 | `files` | The files to plant. See [Planted files](#planted-files). |
 | `events` | Instead of `files`, the events to replay. See [Events](#events). |
 | `expect` | For a file sample, one entry for each of `realtime`, `tier` and `fullscan`. For an event sample, one entry for `events`. See [Expectations for a path](#expectations-for-a-path). |
@@ -161,11 +163,11 @@ Each entry in `events` is one log or one spool message. A log entry has:
 
 - a `source`: `secure`, `messages`, `cpanel_session_log`, `cpanel_access_log`, `exim_mainlog` or `maillog`,
 - a `b64` file beside the manifest holding the lines exactly as the log writes them, one event per line,
-- a `year` when the source's lines carry none (`secure`, `messages` and `maillog`), and no `year` otherwise.
+- a `year` when the lines use the traditional syslog stamp, which has none. `secure`, `messages` and `maillog` lines may instead carry an RFC 3339 stamp, which needs no `year`.
 
-Each line's leading timestamp is its event time, read in the local time zone where the line has no zone, as the readers read it. Lines in one log must not go back in time.
+Each line's leading timestamp is its event time, read in the local time zone where the line has no zone, as the readers read it. A local time that a clock change skips or repeats fails validation. Lines in one log must not go back in time.
 
-A spool entry has `source` `exim_spool`, an `at` time in RFC 3339, the Exim `message_id`, a `header` file holding the message's `-H` file and an optional `data` file holding its `-D` file, both base64 beside the manifest.
+A spool entry has `source` `exim_spool`, an `at` time in RFC 3339, the Exim `message_id`, a `header` file holding the message's `-H` file and an optional `data` file holding its `-D` file, both base64 beside the manifest. Each file starts with the message ID and its suffix on the first line, as Exim writes it.
 
 All entries merge into one replay ordered by time. At one instant, the entry listed first in the manifest goes first.
 
@@ -179,9 +181,11 @@ An `expect` entry never holds both `findings` and `gap`, nor both `incident` and
 | `gap` | Why this path misses the sample. |
 | `remediation` | Per planted file: `quarantined`, `cleaned` or `untouched`. A file left out is expected untouched. `cleaned` needs the SHA-256 of the cleaned bytes in `cleaned_sha256`. Event samples expect no remediation. |
 | `incident` | The incident the path's findings must form: a `kind` and a `min_severity`. Other incidents are reported, not failed. |
-| `incident_gap` | Why the path's findings form no incident. |
+| `incident_gap` | Why the path's findings form no incident. Any incident closes the gap. A replay that did not complete is an error and never confirms a gap. |
 
 A malicious sample's path that expects findings carries exactly one of `incident` or `incident_gap`. A path with a `gap`, and every control, carries neither.
+
+Choose at most one incident expectation per path. Every control fails on any incident. An incomplete replay counts as an error and cannot confirm an incident gap. Event findings omit `file` and event expectations omit remediation.
 
 ### Which remediation to expect
 

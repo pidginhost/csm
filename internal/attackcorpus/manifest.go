@@ -199,11 +199,11 @@ func (s Sample) validate(dir *safepath.Dir) error {
 	eventCategory := slices.Contains(EventCategories, Category(s.Category))
 	switch {
 	case !fileCategory && !eventCategory:
-		return fmt.Errorf("unknown category %q", s.Category)
+		return errors.New("unknown category")
 	case s.Kind != "malicious" && s.Kind != "control":
-		return fmt.Errorf("unknown kind %q", s.Kind)
+		return errors.New("unknown kind")
 	case s.Source != "synthetic" && s.Source != "fixture" && s.Source != "real":
-		return fmt.Errorf("unknown source %q", s.Source)
+		return errors.New("unknown source")
 	case len(s.Files) > 0 && len(s.Events) > 0:
 		return errors.New("files and events are exclusive")
 	case len(s.Events) > 0 && !eventCategory:
@@ -255,7 +255,7 @@ func (s Sample) validate(dir *safepath.Dir) error {
 
 	for p := range s.Expect {
 		if !slices.Contains(s.paths(), p) {
-			return fmt.Errorf("expect: unknown path %q", p)
+			return errors.New("expect: unknown path")
 		}
 	}
 	for _, p := range s.paths() {
@@ -286,18 +286,25 @@ func (s Sample) validateExpect(e PathExpect, files map[string]bool) error {
 	if events && (len(e.Remediation) > 0 || len(e.CleanedSHA256) > 0) {
 		return errors.New("an event sample expects no remediation")
 	}
-	for _, f := range e.Findings {
+	type findingKey struct{ check, file string }
+	seen := make(map[findingKey]bool, len(e.Findings))
+	for i, f := range e.Findings {
+		k := findingKey{f.Check, f.File}
+		if seen[k] {
+			return errors.New("duplicate expected finding")
+		}
+		seen[k] = true
 		if f.Check == "" {
-			return fmt.Errorf("finding for %q has no check", f.File)
+			return fmt.Errorf("finding %d has no check", i+1)
 		}
 		if events && f.File != "" {
-			return fmt.Errorf("finding %s: an event sample's finding names no file", f.Check)
+			return fmt.Errorf("finding %d: an event sample's finding names no file", i+1)
 		}
 		if !events && !files[f.File] {
 			return fmt.Errorf("finding file %q is not in files", f.File)
 		}
 		if _, ok := severityLevel(f.MinSeverity); !ok {
-			return fmt.Errorf("finding %s: unknown severity %q", f.Check, f.MinSeverity)
+			return fmt.Errorf("finding %d: unknown severity", i+1)
 		}
 	}
 	for file, r := range e.Remediation {
@@ -338,10 +345,10 @@ func (s Sample) validateIncident(e PathExpect) error {
 	case e.Incident == nil:
 		return nil
 	case !slices.Contains(incidentKinds, incident.Kind(e.Incident.Kind)):
-		return fmt.Errorf("unknown incident kind %q", e.Incident.Kind)
+		return errors.New("unknown incident kind")
 	}
 	if _, ok := severityLevel(e.Incident.MinSeverity); !ok {
-		return fmt.Errorf("incident %s: unknown severity %q", e.Incident.Kind, e.Incident.MinSeverity)
+		return errors.New("incident: unknown severity")
 	}
 	return nil
 }
