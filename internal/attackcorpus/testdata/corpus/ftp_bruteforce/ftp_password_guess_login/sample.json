@@ -1,0 +1,33 @@
+{
+  "name": "ftp_password_guess_login",
+  "category": "ftp_bruteforce",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "FTP password guesses for one account from one address, ending in a successful login.",
+  "provenance": "Synthetic lines in the format pure-ftpd writes to /var/log/messages on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "messages",
+      "b64": "messages.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "ftp_auth_failure_realtime",
+          "min_severity": "high"
+        },
+        {
+          "check": "ftp_login",
+          "min_severity": "warning"
+        }
+      ],
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "high"
+      }
+    }
+  }
+}
