@@ -48,7 +48,7 @@ const (
 	CpanelBruteforce Category = "cpanel_bruteforce"
 	CpanelTakeover   Category = "cpanel_takeover"
 	MailBruteforce   Category = "mail_bruteforce"
-	CredentialSpray  Category = "credential_spray"
+	CredentialSpray  Category = "credential_spray" // #nosec G101 -- category name, not a credential.
 	MailboxTakeover  Category = "mailbox_takeover"
 	OutboundSpam     Category = "outbound_spam"
 )
