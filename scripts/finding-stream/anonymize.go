@@ -273,6 +273,7 @@ func (a *Anonymizer) Event(e alert.AuditEvent) alert.AuditEvent {
 	} else {
 		out.Details = a.Text(e.Details)
 	}
+	out.Context = a.Text(e.Context)
 	out.Process = a.process(e.Process)
 	if e.CIDRs != nil {
 		out.CIDRs = make([]string, len(e.CIDRs))
@@ -821,7 +822,7 @@ func containsLabel(text, name string) bool {
 // must not make every "xmlrpc_abuse" row a leak. The finding id is a hash
 // and is scanned in case a producer ever puts a path in it.
 func eventText(e alert.AuditEvent) string {
-	parts := []string{e.FindingID, e.Message, e.Details, e.FilePath, e.Hostname, e.TenantID, e.Domain, e.Mailbox}
+	parts := []string{e.FindingID, e.Message, e.Details, e.Context, e.FilePath, e.Hostname, e.TenantID, e.Domain, e.Mailbox}
 	parts = append(parts, e.CIDRs...)
 	for p := e.Process; p != nil; p = p.Parent {
 		parts = append(parts, p.User, p.Account, p.Comm, p.Exe)
