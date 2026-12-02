@@ -11,6 +11,7 @@ import (
 	execution "github.com/pidginhost/csm/internal/daemon/exec_bpfprog"
 	placement "github.com/pidginhost/csm/internal/daemon/placement_bpfprog"
 	sensitive "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
+	unexplainedroot "github.com/pidginhost/csm/internal/daemon/unexplained_root_bpfprog"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgzerocopy"
 )
@@ -27,6 +28,7 @@ func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
 		{"execution", "exec_bpfprog", execution.LoadExec},
 		{"placement", "placement_bpfprog", placement.LoadPlacement},
 		{"sensitive_files", "sensitive_file_bpfprog", sensitive.LoadSensitiveFile},
+		{"unexplained_root", "unexplained_root_bpfprog", unexplainedroot.LoadUnexplainedRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			native, err := tc.load()
