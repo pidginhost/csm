@@ -37,21 +37,37 @@ func unexplainedRootFinding(ev kmitigation.Event) alert.Finding {
 	return f
 }
 
+// unexplainedRootSeverity is Critical unless a full table is the only
+// explanation besides a missing slot: a full table alone can make a
+// legitimate root process look unvouched.
+func unexplainedRootSeverity(t rootTail) alert.Severity {
+	if t.Reason&rootReasonTableFull != 0 && t.Reason&(rootReasonUserMismatch|rootReasonHelperFile) == 0 {
+		return alert.High
+	}
+	return alert.Critical
+}
+
+// unexplainedRootClass gives events the same class when their findings
+// share a severity and a message, so one coalescing window holds them.
+func unexplainedRootClass(ev kmitigation.Event) uint8 {
+	t, _ := parseRootTail(ev.Tail)
+	class := t.Reason & rootReasonHelperFile
+	if unexplainedRootSeverity(t) == alert.Critical {
+		class |= 1
+	}
+	return class
+}
+
 // unexplainedRootReport is the base of every finding and summary. ev.UID is
 // the attributed account, which the decoder set.
 func unexplainedRootReport(ev kmitigation.Event) alert.Finding {
 	t, _ := parseRootTail(ev.Tail)
-	sev := alert.Critical
-	if t.Reason&rootReasonTableFull != 0 && t.Reason&(rootReasonUserMismatch|rootReasonHelperFile) == 0 {
-		// A full table alone can make a legitimate root process look unvouched.
-		sev = alert.High
-	}
 	msg := fmt.Sprintf("Process holds root that no exec, setuid call or kernel helper granted: uid=%d", ev.UID)
 	if t.Reason&rootReasonHelperFile != 0 {
 		msg = fmt.Sprintf("Kernel ran a helper program from a file a user can change: owner uid=%d", ev.UID)
 	}
 	return alert.Finding{
-		Severity:  sev,
+		Severity:  unexplainedRootSeverity(t),
 		Check:     "unexplained_root",
 		Message:   msg,
 		TenantID:  checks.HostingAccountForUser(checks.LookupUser(ev.UID)),

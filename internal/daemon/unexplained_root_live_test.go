@@ -186,6 +186,52 @@ func TestUnexplainedRootBackendCoalescesPerAccount(t *testing.T) {
 	}
 }
 
+// A window keeps one kind of finding: a Critical event or a helper start
+// is never folded into the High window a full table opened for the same
+// account, and goes out at once with its own severity.
+func TestUnexplainedRootBackendKeepsFindingKindsApart(t *testing.T) {
+	withFakeUnexplainedRoot(t, "", nil)
+	ch := make(chan alert.Finding, 10)
+	b := startUnexplainedRoot(ch, &config.Config{}, kmitigation.HostFacts{})
+	if b == nil {
+		t.Fatal("backend not started")
+	}
+	clock := time.Unix(1700000000, 0)
+	b.alerts.now = func() time.Time { return clock }
+
+	tableFull := rootEvent(t, rootTail{UID: 1001, UserUID: 1001, AncUID: 1001, FileUID: rootNoID, Hook: 1, Reason: 1 | 8})
+	inPlace := rootEvent(t, rootTail{UserUID: 1001, AncUID: 1001, FileUID: rootNoID, Hook: 4, Reason: 1 | 2 | 8})
+	helper := rootEvent(t, rootTail{AncUID: rootNoID, FileUID: 1001, FileMode: 0o100755, Hook: 6, Reason: 4 | 8})
+	for _, ev := range []kmitigation.Event{tableFull, inPlace, helper, tableFull} {
+		b.handle(ev)
+	}
+	want := []struct {
+		sev    alert.Severity
+		prefix string
+	}{
+		{alert.High, "Process holds root"},
+		{alert.Critical, "Process holds root"},
+		{alert.Critical, "Kernel ran a helper program"},
+	}
+	if len(ch) != len(want) {
+		t.Fatalf("findings = %d, want %d", len(ch), len(want))
+	}
+	for i, w := range want {
+		if f := <-ch; f.Severity != w.sev || !strings.HasPrefix(f.Message, w.prefix) || !strings.Contains(f.Message, "uid=1001") {
+			t.Fatalf("finding %d = %v %q, want %v %q... uid=1001", i, f.Severity, f.Message, w.sev, w.prefix)
+		}
+	}
+
+	clock = clock.Add(kmitigationAlertWindow)
+	b.alerts.flush(false)
+	if len(ch) != 1 {
+		t.Fatalf("summaries = %d, want 1", len(ch))
+	}
+	if f := <-ch; f.Severity != alert.High || f.Message != "Process holds root that no exec, setuid call or kernel helper granted: uid=1001, 1 more within 1m0s" {
+		t.Fatalf("summary = %v %q", f.Severity, f.Message)
+	}
+}
+
 // The daemon starts the entry after the catalog loop, publishes its queues
 // and records it stopped on shutdown.
 func TestKernelMitigationsStartUnexplainedRoot(t *testing.T) {
