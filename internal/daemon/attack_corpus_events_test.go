@@ -32,8 +32,11 @@ func TestAttackCorpusEvents(t *testing.T) {
 // syslog and mail log are files.
 var eventHost = platform.Info{OS: platform.OSCloudLinux, Panel: platform.PanelCPanel}
 
-// The replay host's hosting account and the domain it owns.
+// The replay host's hosting account, the domain it owns and that domain's
+// mailboxes.
 const eventAccount, eventDomain = "example", "example.com"
+
+var eventMailboxes = []string{"info", "sales"}
 
 // eventLogPaths is where a cPanel host writes each log source. The driver
 // finds the daemon's watch spec by this path, so a registry change fails the
@@ -139,11 +142,18 @@ func newEventReplay(t *testing.T, steps []attackcorpus.Step) (*eventReplay, erro
 		return nil, err
 	}
 
+	// New points mailbox response at the new daemon's login standing.
+	previousStanding := mailboxResponseStanding.Load()
+	t.Cleanup(func() { mailboxResponseStanding.Store(previousStanding) })
 	d := New(cfg, nil, nil, "")
 	// Run and startLogWatchers set these before any log is read.
 	d.hijackDetector = NewPasswordHijackDetector(cfg, d.alertCh, d.stopCh)
 	d.staleSession401 = newStaleSession401s()
-	d.mailboxes = newMailboxResolver(eventHost)
+	// The host's mailboxes come from a fixed inventory, not this machine.
+	d.mailboxes = newCPanelMailboxResolver(&fakeMailboxSource{
+		snapshot: checks.HostingSnapshot{Accounts: []string{eventAccount}, Domains: map[string]string{eventDomain: eventAccount}},
+		lists:    map[string]map[string][]string{eventAccount: {eventDomain: eventMailboxes}},
+	}, time.Now)
 	d.smtpAuthFromExim = shouldWatchEximMainlog(eventHost, nil)
 	t.Cleanup(func() { close(d.stopCh) })
 
@@ -268,6 +278,10 @@ func resetEventState(t *testing.T) {
 		resetSenderProfileState()
 		resetReputationState()
 		resetBulkRecipientState()
+		resetMailboxCapNotices()
+		unverifiedGeoAlerts.mu.Lock()
+		clear(unverifiedGeoAlerts.at)
+		unverifiedGeoAlerts.mu.Unlock()
 		SetPHPRelayEvaluator(nil)
 		SetAccountExtractor(nil)
 	}
