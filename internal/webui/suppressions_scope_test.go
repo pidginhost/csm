@@ -104,3 +104,23 @@ func TestSuppressionWithPathPatternStillWorks(t *testing.T) {
 		t.Fatalf("rules = %+v", rules)
 	}
 }
+
+func TestJavaShellSuppressionRejectsPaths(t *testing.T) {
+	s := newTestServer(t, "tok")
+	w := postSuppression(t, s, `{"check":"java_spawned_shell","path_pattern":"/home/alice/*"}`)
+	if w.Code != http.StatusBadRequest || len(s.store.LoadSuppressions()) != 0 {
+		t.Fatalf("path suppression returned %d and left %d rules", w.Code, len(s.store.LoadSuppressions()))
+	}
+}
+
+func TestImportSkipsJavaShellPathRules(t *testing.T) {
+	s := newTestServer(t, "tok")
+	body := `{"suppressions":[{"check":"java_spawned_shell","path_pattern":"/home/alice/*"},{"check":"java_spawned_shell"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/import", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	s.apiImport(w, req)
+	rules := s.store.LoadSuppressions()
+	if w.Code != http.StatusOK || len(rules) != 1 || rules[0].PathPattern != "" || rules[0].Check != "java_spawned_shell" {
+		t.Fatalf("import status %d, saved rules %+v", w.Code, rules)
+	}
+}

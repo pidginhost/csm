@@ -232,7 +232,7 @@ func extractAccountFromFinding(f alert.Finding) string {
 }
 
 func extractAccountFromFindingAt(f alert.Finding, accountRoots func() []string) string {
-	if f.TenantID != "" {
+	if f.TenantID != "" || f.Check == JavaSpawnedShellCheck {
 		return f.TenantID
 	}
 	roots := accountRoots()

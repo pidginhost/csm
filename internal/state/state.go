@@ -121,6 +121,7 @@ func (e *Entry) aliveAt() time.Time {
 var lapsingAcknowledgments = map[string]bool{
 	"auto_block":                     true,
 	"email_av_degraded":              true,
+	"java_spawned_shell":             true,
 	"self_deleting_dropper_realtime": true,
 	"sensitive_file_modified":        true,
 	"smtp_probe_abuse":               true,
@@ -1851,11 +1852,9 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 		if rule.PathPattern == "" {
 			return true
 		}
-		// Match against the finding's FilePath
-		if f.FilePath != "" {
-			if matched, _ := filepath.Match(rule.PathPattern, f.FilePath); matched {
-				return true
-			}
+		// Java evidence quotes process arguments, which can name any path.
+		if f.Check == "java_spawned_shell" {
+			continue
 		}
 		for _, candidate := range suppressionPathCandidates(f) {
 			if matched, _ := filepath.Match(rule.PathPattern, candidate); matched {

@@ -169,6 +169,9 @@ var checkRegistry = []CheckInfo{
 	{Name: "executable_in_tmp_realtime", Category: CategoryMalware, Correlation: CorrelationSecurityEvent},
 	{Name: "fake_kernel_thread", Category: CategoryMalware, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{NeverChallenge: true}},
 	{Name: "group_writable_php", Category: CategoryMalware, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
+	// Never Critical and never carries an address, so it adds no response
+	// and does not count toward coordinated attacks.
+	{Name: JavaSpawnedShellCheck, Category: CategoryMalware, Correlation: CorrelationSecurityEvent},
 	{Name: "js_keylogger_dataflow", Category: CategoryMalware, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{NeverChallenge: true}},
 	{Name: "js_taint_scan_incomplete", Category: CategoryMalware, Internal: true, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "php_remote_taint", Category: CategoryMalware, Correlation: CorrelationSecurityEvent},

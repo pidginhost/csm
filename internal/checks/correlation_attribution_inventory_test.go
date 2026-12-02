@@ -140,6 +140,7 @@ var attributionEvidence = map[string]string{
 	"exfiltration_paste_site":      "TestExfiltrationFindingStampsOwner",
 	"detached_web_process":         "TestDetachedWebProcessFindingStampsOwner",
 	"detached_web_process_respawn": "TestDetachedShellRespawnStampsOwner",
+	"java_spawned_shell":           "TestJavaSpawnedShellFindingStampsOwner",
 	"af_alg_socket_use":            "TestAFALGFindingStampsOwner",
 	"kernel_mitigation":            "TestKernelMitigationFindingStampsOwner",
 	"cpanel_file_upload":           "TestCPanelLoginFindingsStampOwner",
