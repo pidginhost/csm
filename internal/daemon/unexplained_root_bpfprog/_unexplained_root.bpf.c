@@ -46,7 +46,7 @@ struct user_pt_regs {
 #define CSM_EEXIST 17
 #define CSM_ANCESTOR_HOPS 8
 
-// Values are pinned by internal/daemon/unexplained_root_event.go.
+// The event decoder in internal/daemon reads these values.
 enum { HOOK_FORK = 1, HOOK_EXEC, HOOK_SETUID, HOOK_EXIT, HOOK_SEED, HOOK_HELPER };
 enum { R_NO_RECORD = 1, R_USER_MISMATCH = 2, R_HELPER_FILE = 4, R_TABLE_FULL = 8 };
 
