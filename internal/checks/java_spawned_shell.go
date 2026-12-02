@@ -194,17 +194,18 @@ func javaChildVerdict(program string, cmdline []byte) (javaVerdict, bool) {
 	if cmdline == nil {
 		return warning, true
 	}
-	readsInput, script, hasScript := shellInvocation(args)
+	readsInput, script := shellInvocation(args)
 	if readsInput {
 		return javaPayload(javaReadsInput), true
 	}
-	if hasScript {
-		if reason := javaScriptShape(script); reason != "" {
+	if len(script) > 0 {
+		reason, tool := javaScriptShape(script[0])
+		if reason != "" {
 			return javaPayload(reason), true
 		}
-	}
-	if tool := javaTokenTool(cmdline); tool != "" {
-		return javaVerdict{severity: alert.High, class: "tool:" + javaToolFamily[tool], message: javaShellToolMessage, reason: "command runs " + tool}, true
+		if tool != "" {
+			return javaVerdict{severity: alert.High, class: "tool:" + javaToolFamily[tool], message: javaShellToolMessage, reason: "command runs " + tool}, true
+		}
 	}
 	return warning, true
 }
@@ -219,8 +220,8 @@ func splitArgv(b []byte) []string {
 
 // shellInvocation reads a shell's arguments: whether it takes its commands
 // from its input (no -c, and no script operand or an -s or -i option), and
-// the -c script, which is its first operand.
-func shellInvocation(args []string) (readsInput bool, script string, hasScript bool) {
+// with -c its operands, the script first.
+func shellInvocation(args []string) (readsInput bool, script []string) {
 	commandString, inputOption := false, false
 	i := 0
 	for ; i < len(args); i++ {
@@ -247,11 +248,11 @@ func shellInvocation(args []string) (readsInput bool, script string, hasScript b
 	operands := len(args) - min(i, len(args))
 	if commandString {
 		if operands == 0 {
-			return false, "", false
+			return false, nil
 		}
-		return false, args[i], true
+		return false, args[i:]
 	}
-	return operands == 0 || inputOption || javaStdinPaths[args[i]], "", false
+	return operands == 0 || inputOption || javaStdinPaths[args[i]], nil
 }
 
 // javaAnywhereShape finds a reverse-shell marker anywhere in a command line.
@@ -325,25 +326,22 @@ func unquoteJavaWords(words []string) []string {
 	return out
 }
 
-// javaScriptShape finds a payload shape in a shell's -c script. Shapes rank
+// javaScriptShape finds a payload shape in a shell's -c script, ranking
 // netcat, socat, a shell that reads its input, then a disguised command.
-func javaScriptShape(script string) string {
+// Without one, tool is the first network tool the script runs.
+func javaScriptShape(script string) (reason, tool string) {
 	s, ifs := normalizeJavaScript(script)
 	var netcat, socat, shell, disguised string
 	if ifs {
 		disguised = "disguised command ($IFS)"
 	}
 	for _, c := range splitSimpleCommands(s) {
-		words, brace := commandWords(c.words)
-		if len(words) == 0 {
+		name, args, brace := javaSimpleCommand(c.words)
+		if name == "" {
 			continue
 		}
 		if brace && disguised == "" {
 			disguised = "disguised command (brace list)"
-		}
-		name, args := filepath.Base(words[0]), words[1:]
-		for name == "busybox" && len(args) > 0 {
-			name, args = filepath.Base(args[0]), args[1:]
 		}
 		if reason := javaCommandShape(name, args); reason != "" {
 			if name == "socat" {
@@ -353,8 +351,11 @@ func javaScriptShape(script string) string {
 			}
 			continue
 		}
+		if tool == "" && javaToolFamily[name] != "" {
+			tool = name
+		}
 		if shell == "" && (isJavaShellName(name) || isBusyboxShellApplet(name)) {
-			if readsInput, _, _ := shellInvocation(args); readsInput {
+			if readsInput, _ := shellInvocation(args); readsInput {
 				shell = javaReadsInput
 				if c.piped {
 					shell = "code piped into " + name
@@ -364,10 +365,43 @@ func javaScriptShape(script string) string {
 	}
 	for _, reason := range []string{netcat, socat, shell, disguised} {
 		if reason != "" {
-			return reason
+			return reason, ""
 		}
 	}
-	return ""
+	return "", tool
+}
+
+// javaMaxNesting bounds the BusyBox and shell -c layers opened to find what
+// a simple command runs, so attacker text cannot make the lexer quadratic.
+const javaMaxNesting = 4
+
+// javaSimpleCommand returns the program a simple command runs and its
+// arguments, through BusyBox and the -c script of a nested shell, whose
+// quotes normalization already removed. brace reports a brace list in
+// command position.
+func javaSimpleCommand(raw []string) (name string, args []string, brace bool) {
+	words, brace := commandWords(raw)
+	for depth := 0; len(words) > 0; depth++ {
+		name, args = filepath.Base(words[0]), words[1:]
+		if depth == javaMaxNesting {
+			break
+		}
+		switch {
+		case name == "busybox" && len(args) > 0:
+			words = args
+		case isJavaShellName(name) || isBusyboxShellApplet(name):
+			_, script := shellInvocation(args)
+			if len(script) == 0 {
+				return name, args, brace
+			}
+			var nested bool
+			words, nested = commandWords(script)
+			brace = brace || nested
+		default:
+			return name, args, brace
+		}
+	}
+	return name, args, brace
 }
 
 // normalizeJavaScript deletes quotes and backslashes and replaces each $IFS
@@ -591,27 +625,6 @@ func expandBraceList(w string) ([]string, bool) {
 		}
 	}
 	return out, true
-}
-
-// javaTokenTool returns the first network tool a shell's command line names
-// after argv[0]: a bare name, or a path in a bin or sbin directory.
-func javaTokenTool(cmdline []byte) string {
-	_, rest, _ := bytes.Cut(cmdline, []byte{0})
-	s := lowerASCII(string(deleteShellQuotes(rest)))
-	for _, tok := range strings.FieldsFunc(s, func(r rune) bool { return !isToolTokenRune(r) }) {
-		dir, base := "", tok
-		if slash := strings.LastIndexByte(tok, '/'); slash >= 0 {
-			dir, base = tok[:slash], tok[slash+1:]
-		}
-		if javaToolFamily[base] != "" && (!strings.Contains(tok, "/") || strings.HasSuffix(dir, "/bin") || strings.HasSuffix(dir, "/sbin")) {
-			return base
-		}
-	}
-	return ""
-}
-
-func isToolTokenRune(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' || r == '/'
 }
 
 func javaChildFinding(s JavaChildStart, jvm string, cmdline []byte, v javaVerdict) *alert.Finding {
