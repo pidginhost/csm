@@ -14,11 +14,11 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 )
 
-// maxLogLineBytes caps a single mail-log line. Real syslog lines top
+// MaxFileLineBytes caps a single mail-log line. Real syslog lines top
 // out around 8 KB; 64 KB is generous yet bounded. Without this cap a
 // malformed source could ship a multi-gigabyte "line" and turn the
 // reader into an OOM vector.
-const maxLogLineBytes = 64 * 1024
+const MaxFileLineBytes = 64 * 1024
 
 // defaultGoneGrace is how long the source path must stay missing before
 // the reader declares the source gone. Long enough to ride out a
@@ -372,7 +372,7 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 			r.queue.file.operation()
 			rewindOnTruncate()
 			for {
-				line, truncated, err := pending.read(ctx, reader, maxLogLineBytes)
+				line, truncated, err := pending.read(ctx, reader, MaxFileLineBytes)
 				if err != nil {
 					if ctx.Err() != nil {
 						normal = true
@@ -393,12 +393,12 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 				if truncated {
 					r.queue.lose()
 					r.queue.file.complete(source)
-					fmt.Fprintf(os.Stderr, "maillog file_reader %s: oversized line skipped at %d bytes\n", r.path, maxLogLineBytes)
+					fmt.Fprintf(os.Stderr, "maillog file_reader %s: oversized line skipped at %d bytes\n", r.path, MaxFileLineBytes)
 					continue
 				}
 				var position Position
 				if framed {
-					position = filePosition(lastDev, lastIno, r.queue.file.settledAt(source), line)
+					position = FilePosition(lastDev, lastIno, r.queue.file.settledAt(source), line)
 				}
 				if !r.queue.sendFile(ctx, out, Line{Source: "file", Message: line, Position: position}, source) {
 					normal = true
@@ -432,8 +432,8 @@ func rewindTruncatedFile(f mailLogFile, reader *bufio.Reader) (bool, error) {
 	return true, nil
 }
 
-// filePosition names a file line by the file and the line's offset and bytes,
+// FilePosition names a file line by the file and the line's offset and bytes,
 // as every reader of the file names it.
-func filePosition(dev, ino uint64, offset int64, line string) Position {
+func FilePosition(dev, ino uint64, offset int64, line string) Position {
 	return Position{Stream: alert.FileStream(dev, ino), Cursor: alert.RecordCursor(offset, line), ObservedAt: time.Now()}
 }

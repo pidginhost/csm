@@ -3,7 +3,7 @@
   "category": "credential_spray",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "One address tries one password against many mailboxes of a domain over IMAP.",
+  "description": "One address tries one password against existing and missing mailboxes over IMAP. The shipped settings report mailbox brute force and do not open a credential spray incident.",
   "provenance": "Synthetic lines in the format Dovecot writes to /var/log/maillog on a RHEL-family cPanel host.",
   "events": [
     {

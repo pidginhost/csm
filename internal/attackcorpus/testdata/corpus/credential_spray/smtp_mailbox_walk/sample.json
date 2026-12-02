@@ -3,7 +3,7 @@
   "category": "credential_spray",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "One address tries one password against many mailboxes of a domain over SMTP AUTH.",
+  "description": "One address tries one password against existing and missing mailboxes over SMTP. The shipped settings report mailbox brute force and do not open a credential spray incident.",
   "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
   "events": [
     {

@@ -3,7 +3,7 @@
   "category": "ssh_bruteforce",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "Password guesses for root over SSH from one address, ending in a successful login.",
+  "description": "Password guesses for root over SSH from one address, ending in a successful login. The secure log reader reports the successful login only.",
   "provenance": "Synthetic lines in the format sshd writes to /var/log/secure on a RHEL-family cPanel host.",
   "events": [
     {

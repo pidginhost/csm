@@ -77,7 +77,7 @@ func TestFileReaderPreservesEverySplit(t *testing.T) {
 func TestFileReaderOversizedFragmentsStayDiscarded(t *testing.T) {
 	withPollingMailFile(t, func(t *testing.T, _ string, w *os.File, out <-chan Line) {
 		for range 3 {
-			appendMailAndPoll(t, w, strings.Repeat("A", maxLogLineBytes/2))
+			appendMailAndPoll(t, w, strings.Repeat("A", MaxFileLineBytes/2))
 			expectNoMailLine(t, out)
 		}
 		appendMailAndPoll(t, w, "forged suffix\nvalid next line\n")
@@ -87,7 +87,7 @@ func TestFileReaderOversizedFragmentsStayDiscarded(t *testing.T) {
 
 func TestFileReaderPartialStateResetsOnRotation(t *testing.T) {
 	for _, truncate := range []bool{false, true} {
-		for _, size := range []int{1024, maxLogLineBytes + 10} {
+		for _, size := range []int{1024, MaxFileLineBytes + 10} {
 			t.Run(fmt.Sprintf("truncate=%v/size=%d", truncate, size), func(t *testing.T) {
 				withPollingMailFile(t, func(t *testing.T, path string, w *os.File, out <-chan Line) {
 					appendMailAndPoll(t, w, strings.Repeat("old", size))
@@ -118,7 +118,7 @@ func TestFileReaderLineLimitIncludesNewline(t *testing.T) {
 	for _, extra := range []int{0, 1} {
 		t.Run(fmt.Sprint(extra), func(t *testing.T) {
 			withPollingMailFile(t, func(t *testing.T, _ string, w *os.File, out <-chan Line) {
-				prefix := strings.Repeat("A", maxLogLineBytes-1+extra)
+				prefix := strings.Repeat("A", MaxFileLineBytes-1+extra)
 				appendMailAndPoll(t, w, prefix)
 				expectNoMailLine(t, out)
 				appendMailAndPoll(t, w, "\nnext\n")

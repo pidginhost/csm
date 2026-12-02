@@ -48,9 +48,9 @@ func TestJudgeIncidentFormsOnAccount(t *testing.T) {
 func TestJudgeIncidentBelowMinimum(t *testing.T) {
 	s := withIncident(judgeSample(), Realtime, &IncidentExpect{Kind: "web_account_compromise", MinSeverity: "critical"}, "")
 	o := shellFound()
-	o.Findings[0].Severity, o.Findings[0].Finding.Severity = alert.High, alert.High
+	o.Findings[0].Severity = alert.High
 	second := o.Findings[0]
-	second.Finding.Timestamp = judgeAt.Add(time.Minute)
+	second.Timestamp = judgeAt.Add(time.Minute)
 	o.Findings = append(o.Findings, second)
 	wantFailures(t, Judge(s, Realtime, o), "severity: incident web_account_compromise is HIGH, want CRITICAL or above")
 }
@@ -89,7 +89,7 @@ func TestJudgeIncidentDeduplicatesAnInstant(t *testing.T) {
 func TestJudgeIncidentStampsUnstampedFindings(t *testing.T) {
 	s := withIncident(judgeSample(), Realtime, &IncidentExpect{Kind: "web_account_compromise", MinSeverity: "critical"}, "")
 	o := shellFound()
-	o.Findings[0].Finding.Timestamp = time.Time{}
+	o.Findings[0].Timestamp = time.Time{}
 	wantFailures(t, Judge(s, Realtime, o))
 }
 
