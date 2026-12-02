@@ -48,12 +48,22 @@ func queuedFinding(ch chan<- Finding, f Finding) Finding {
 // TryEnqueue preserves the realtime producers' nonblocking contract while
 // counting every lost finding in the shared ingest queue's health evidence.
 func TryEnqueue(ch chan<- Finding, f Finding) bool {
+	return tryEnqueue(ch, f, queuehealth.Ticket.Reject)
+}
+
+// TryEnqueueRetained leaves loss accounting to the caller's final attempt.
+// The producer still owns the finding when a full channel refuses it.
+func TryEnqueueRetained(ch chan<- Finding, f Finding) bool {
+	return tryEnqueue(ch, f, queuehealth.Ticket.Finish)
+}
+
+func tryEnqueue(ch chan<- Finding, f Finding, onFull func(queuehealth.Ticket, time.Time)) bool {
 	f = queuedFinding(ch, f)
 	select {
 	case ch <- f:
 		return true
 	default:
-		f.queueTicket.Reject(time.Now())
+		onFull(f.queueTicket, time.Now())
 		return false
 	}
 }
