@@ -11,7 +11,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- Java exposure alerts identify the running runtime and warn when CPU features or startup options cannot be verified.
 - CSM reports running Java runtimes exposed to Java4Shell (CVE-2026-114938) and names the fixed update and a startup flag that blocks it meanwhile.
 - Kernel protection stays active when a livepatch report fails or lists a different vulnerability with a similar identifier.
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.

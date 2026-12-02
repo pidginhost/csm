@@ -928,7 +928,7 @@ func TestJVMScanEvidence(t *testing.T) {
 		{"empty flags", jvmTestProc{exe: exe}, "processor: 0\nflags:\n", alert.Warning, "CPU flags"},
 		{"truncated app arguments", jvmTestProc{exe: exe, cmdline: "java\x00Main\x00" + strings.Repeat("x", jvmOptionsLimit)}, "", alert.High, "no workaround"},
 		{"truncated main name", jvmTestProc{exe: exe, cmdline: "java\x00" + strings.Repeat("x", jvmOptionsLimit)}, "", alert.Warning, "command line"},
-		{"unrelated environment first", jvmTestProc{exe: exe, environ: "PATH=/bin\x00_JAVA_OPTIONS=-XX:UseAVX=2\x00"}, "", alert.Warning, "environment"},
+		{"other variables before the options", jvmTestProc{exe: exe, environ: "PATH=/bin\x00LANG=C\x00_JAVA_OPTIONS=-Xmx1g\x00"}, "", alert.High, ""},
 		{"truncated environment", jvmTestProc{exe: exe, cmdline: "java\x00-XX:UseAVX=2\x00Main\x00", environ: "JDK_JAVA_OPTIONS=" + strings.Repeat(" ", jvmOptionsLimit)}, "", alert.Warning, "environment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1048,6 +1048,37 @@ func TestJVMPrivilegedEnvironmentNeedsVerification(t *testing.T) {
 			got := jvmScanFindings(t)
 			if len(got) != 1 || got[0].Severity != alert.Warning || !strings.Contains(got[0].Details, "privileges") {
 				t.Fatalf("unverified privileged environment: %+v", got)
+			}
+		})
+	}
+}
+
+// Real environments start with PATH, HOME or LANG. The Java option variables
+// that follow must still be read, or every JVM degrades to a Warning.
+func TestJavaRuntimeExposure_OptionsAfterOtherVariables(t *testing.T) {
+	cases := []struct {
+		name, environ string
+		want          []alert.Severity
+	}{
+		{"workaround after other variables", "PATH=/usr/bin\x00LANG=C.UTF-8\x00JAVA_TOOL_OPTIONS=-XX:-UseBASE64Intrinsics\x00DB_PASSWORD=synthetic-secret-value\x00", nil},
+		{"no workaround behind other variables", "PATH=/usr/bin\x00HOME=/home/alice\x00", []alert.Severity{alert.High}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newJVMTestHost(t)
+			h.file("host", "/opt/jdk-17/release", jvmTestTemurin)
+			h.add(&jvmTestProc{pid: 4242, exe: "/opt/jdk-17/bin/java", uid: 1001, environ: tc.environ})
+			got := jvmScanFindings(t)
+			if len(got) != len(tc.want) {
+				t.Fatalf("findings = %+v, want severities %v", got, tc.want)
+			}
+			for i, f := range got {
+				if f.Severity != tc.want[i] {
+					t.Fatalf("finding %d severity %v, want %v: %+v", i, f.Severity, tc.want[i], f)
+				}
+				if strings.Contains(f.Details, "synthetic-secret-value") {
+					t.Fatalf("environment value leaked: %s", f.Details)
+				}
 			}
 		})
 	}

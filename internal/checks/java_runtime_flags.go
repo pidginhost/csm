@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"io"
 	"strconv"
 	"strings"
@@ -47,76 +48,42 @@ var jvmTwoTokenOptions = map[string]bool{
 	"--enable-native-access": true, "--source": true, "-d": true, "--describe-module": true,
 }
 
-const jvmReasonEnvPrivate = "the JVM's remaining environment cannot be checked without reading unrelated values"
-
-// Procfs has no named environment lookup. Reading ahead to find a NUL could
-// copy another variable's value. Stop at the first unrecognised key, or as
-// soon as all three first occurrences (the ones getenv uses) are known.
+// readJVMOptionEnv keeps the first entry of each Java option variable, as
+// glibc getenv returns it, and copies only those values out of the blob. The
+// rest of the environment is read, never kept or logged. empty reports a
+// zero-length environment.
 func readJVMOptionEnv(r io.Reader) (env jvmOptionEnv, empty bool, err error) {
-	fields := map[string]*string{
-		"JAVA_TOOL_OPTIONS=": &env.ToolOptions,
-		"JDK_JAVA_OPTIONS=":  &env.JDKOptions,
-		"_JAVA_OPTIONS=":     &env.Options,
+	blob, err := io.ReadAll(io.LimitReader(r, jvmOptionsLimit+1))
+	if err != nil {
+		return jvmOptionEnv{Unknown: jvmReasonOptsRead}, false, err
 	}
-	seen := map[string]bool{}
-	var key, value strings.Builder
-	var dst *string
-	var buf [1]byte
-	// Each byte can require a procfs syscall. Bound both work and storage.
-	const probeLimit = 4096
-	for i := 0; i < probeLimit; i++ {
-		_, err := io.ReadFull(r, buf[:])
-		if err == io.EOF {
-			if dst != nil && !seen[key.String()] {
-				*dst = value.String()
-			}
-			if dst == nil && key.Len() != 0 {
-				env.Unknown = jvmReasonEnvPrivate
-			}
-			return env, i == 0, nil
-		}
-		if err != nil {
-			return jvmOptionEnv{Unknown: jvmReasonOptsRead}, false, err
-		}
-		ch := buf[0]
-		if dst != nil {
-			if ch != 0 {
-				if !seen[key.String()] {
-					value.WriteByte(ch)
-				}
-				continue
-			}
-			if !seen[key.String()] {
-				*dst = value.String()
-				seen[key.String()] = true
-				if len(seen) == len(fields) {
-					return env, false, nil
-				}
-			}
-			dst = nil
-			key.Reset()
-			value.Reset()
+	if len(blob) > jvmOptionsLimit {
+		return jvmOptionEnv{Unknown: jvmReasonEnvLarge}, false, nil
+	}
+	var tool, jdk, opts bool
+	for rest := blob; len(rest) > 0; {
+		var entry []byte
+		entry, rest, _ = bytes.Cut(rest, []byte{0})
+		name, value, ok := bytes.Cut(entry, []byte{'='})
+		if !ok {
 			continue
 		}
-		key.WriteByte(ch)
-		dst = fields[key.String()]
-		if dst != nil {
-			continue
-		}
-		matches := false
-		for name := range fields {
-			if strings.HasPrefix(name, key.String()) {
-				matches = true
-				break
+		switch string(name) {
+		case "JAVA_TOOL_OPTIONS":
+			if !tool {
+				env.ToolOptions, tool = string(value), true
+			}
+		case "JDK_JAVA_OPTIONS":
+			if !jdk {
+				env.JDKOptions, jdk = string(value), true
+			}
+		case "_JAVA_OPTIONS":
+			if !opts {
+				env.Options, opts = string(value), true
 			}
 		}
-		if !matches {
-			env.Unknown = jvmReasonEnvPrivate
-			return env, false, nil
-		}
 	}
-	env.Unknown = jvmReasonEnvLarge
-	return env, false, nil
+	return env, len(blob) == 0, nil
 }
 
 // jvmTokeniseOptions builds the option list once per JVM: JAVA_TOOL_OPTIONS,

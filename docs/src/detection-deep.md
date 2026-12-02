@@ -847,7 +847,7 @@ A Warning names its reason. The usual ones:
 - The runtime is a pre-release (early-access) build.
 - Some JVM options come from an argument file or an options file.
 - CPU feature reports differ across processors or are incomplete.
-- CSM cannot verify the startup environment. Linux exposes it as a single stream. CSM stops at the first unrelated name before reading its value. If that name comes before the Java options, expect a Warning even on a mitigated JVM. See the [Linux environment file reference](https://man7.org/linux/man-pages/man5/proc_pid_environ.5.html).
+- The JVM's environment is too large to read in full.
 
 CSM identifies the runtime from the loaded JVM library. A separate launcher can belong to a different Java installation. Application arguments after the main class do not affect the verdict.
 
