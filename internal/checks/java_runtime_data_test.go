@@ -171,6 +171,8 @@ func TestLoadJVMCVEsRejects(t *testing.T) {
 	cases := []struct {
 		name, old, new, want string
 	}{
+		{"second document", validJVMCVEYAML, validJVMCVEYAML + "---\ncves: []\n", "document"},
+		{"invalid trailing document", validJVMCVEYAML, validJVMCVEYAML + "---\n[", "document"},
 		{"bad id", "id: CVE-2026-114938", "id: CVE-26-1", "id"},
 		{"duplicate id", validJVMCVEYAML, validJVMCVEYAML + cveBlock, "duplicate"},
 		{"http source", `sources: ["https://example.org/17"]`, `sources: ["http://example.org/17"]`, "https"},
@@ -249,17 +251,21 @@ func TestParseJavaVersion(t *testing.T) {
 		{"17.0.14-internal+0-adhoc.user.jdk", want{"17.0.14", 17, true, true}},
 		{"", want{}},
 		{"abc", want{}},
+		{"0", want{}},
+		{"017.0.5", want{}},
+		{"17.0.21.1+", want{}},
+		{"17.0.21.1+broken", want{}},
 		{"17..0", want{}},
 		{"17.0.x", want{}},
 		{"-17", want{}},
 		{"1234567890.0", want{}},
 		{"1.2.3.4.5.6.7.8.9", want{}},
-		{"17.0.13+" + strings.Repeat("a", 57), want{}},
+		{"17.0.13+-" + strings.Repeat("a", 56), want{}},
 		{"17.0.13\n", want{}},
 		{"1.8.0_", want{}},
 		{"17.", want{}},
 	}
-	if n := len("17.0.13+" + strings.Repeat("a", 57)); n != 65 {
+	if n := len("17.0.13+-" + strings.Repeat("a", 56)); n != 65 {
 		t.Fatalf("long case is %d bytes, want 65", n)
 	}
 	for _, tc := range cases {
@@ -276,7 +282,7 @@ func TestParseJavaVersion(t *testing.T) {
 		}
 	}
 	// A 64-byte input is still accepted; only longer ones are refused.
-	if _, _, _, ok := parseJavaVersion("17.0.13+" + strings.Repeat("a", 56)); !ok {
+	if _, _, _, ok := parseJavaVersion("17.0.13+-" + strings.Repeat("a", 55)); !ok {
 		t.Error("64-byte version refused")
 	}
 }
@@ -347,7 +353,6 @@ func TestParseJavaRelease(t *testing.T) {
 type jvmEvalCase struct {
 	name       string
 	rel        *jvmRelease // nil: no readable release file
-	java8      bool
 	replaced   bool
 	unplaced   string
 	cpuUnknown bool
@@ -364,7 +369,7 @@ func jvmRel(implementor, version string) *jvmRelease {
 func evalJVMCase(c jvmCVE, tc jvmEvalCase) jvmDecision {
 	p := &jvmProcess{PID: 4242, UID: 1001, Launcher: "java", Replaced: tc.replaced, Unplaced: tc.unplaced, Display: "/opt/jdk-17"}
 	if tc.unplaced == "" {
-		p.Runtime = &jvmRuntime{Home: "/opt/jdk-17", Release: tc.rel, Java8: tc.java8}
+		p.Runtime = &jvmRuntime{Home: "/opt/jdk-17", Release: tc.rel}
 	}
 	return evaluateJVM(&c, p, !tc.cpuUnknown, tc.flags)
 }
@@ -407,19 +412,18 @@ func TestEvaluateJVM(t *testing.T) {
 		{name: "version mismatch", rel: &jvmRelease{Implementor: adoptium, JavaVersion: "17.0.13", RuntimeVersion: "17.0.19+7"}, want: jvmVerify, reason: "cannot be read with confidence"},
 		{name: "runtime fallback", rel: &jvmRelease{Implementor: adoptium, RuntimeVersion: "17.0.13+11"}, want: jvmExposed},
 		{name: "no version", rel: &jvmRelease{Implementor: adoptium}, want: jvmVerify, reason: "cannot be read", remedy: "fixed update of its Java release"},
+		{name: "unrecognised arch", rel: &jvmRelease{Implementor: adoptium, JavaVersion: "17.0.13", OSArch: "unknown"}, want: jvmVerify, reason: "architecture"},
 		{name: "32-bit runtime", rel: &jvmRelease{Implementor: adoptium, JavaVersion: "17.0.13", OSArch: "x86"}, want: jvmNone},
 		{name: "amd64 spelling", rel: &jvmRelease{Implementor: adoptium, JavaVersion: "17.0.13", OSArch: "amd64"}, want: jvmExposed},
 		{name: "aarch64 runtime", rel: &jvmRelease{Implementor: adoptium, JavaVersion: "17.0.13", OSArch: "aarch64"}, want: jvmNone},
 		{name: "OpenJ9", rel: &jvmRelease{Implementor: "IBM Corporation", JavaVersion: "17.0.13", JVMVariant: "Openj9"}, want: jvmNone},
 		{name: "HotSpot variant named", rel: &jvmRelease{Implementor: adoptium, JavaVersion: "17.0.13", JVMVariant: "Hotspot"}, want: jvmExposed},
 		{name: "no release, Java 9+", want: jvmVerify, reason: "release file"},
-		{name: "no release, Java 8 layout", java8: true, want: jvmNone},
 		{name: "replaced, on disk fixed", replaced: true, rel: jvmRel(adoptium, "17.0.21.1"), want: jvmVerify, reason: "restart", remedy: "Restart each JVM listed"},
-		{name: "replaced, on disk affected", replaced: true, rel: jvmRel(adoptium, "17.0.13"), want: jvmVerify, reason: "restart"},
-		{name: "replaced, on disk Java 11", replaced: true, rel: jvmRel(adoptium, "11.0.20"), want: jvmNone},
-		{name: "replaced, on disk below lower bound", replaced: true, rel: jvmRel(adoptium, "17.0.5"), want: jvmNone},
+		{name: "replaced, on disk affected", replaced: true, rel: jvmRel(adoptium, "17.0.13"), want: jvmVerify, reason: "restart", remedy: "fixed build"},
+		{name: "replaced, on disk Java 11", replaced: true, rel: jvmRel(adoptium, "11.0.20"), want: jvmVerify},
+		{name: "replaced, on disk below lower bound", replaced: true, rel: jvmRel(adoptium, "17.0.5"), want: jvmVerify},
 		{name: "replaced, release gone", replaced: true, want: jvmVerify, reason: "restart"},
-		{name: "replaced, release gone, Java 8 layout", replaced: true, java8: true, want: jvmNone},
 		{name: "workaround on", rel: jvmRel(adoptium, "17.0.13"), flags: jvmFlagState{InEffect: true}, want: jvmNone},
 		{name: "workaround unknown", rel: jvmRel(adoptium, "17.0.13"), flags: argfile, want: jvmVerify, reason: "argument file"},
 		{name: "CPU unknown", rel: jvmRel(adoptium, "17.0.13"), cpuUnknown: true, want: jvmVerify, reason: "CPU flags"},

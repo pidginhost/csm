@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,7 +84,22 @@ func newJVMTestHost(t *testing.T) *jvmTestHost {
 		}
 		return ""
 	}))
-	withMockOS(t, &mockOS{readDir: h.readDir, readlink: h.readlink, readFile: h.readFile, stat: h.stat})
+	envFixture := filepath.Join(t.TempDir(), "environ")
+	fs := &mockOS{readDir: h.readDir, readlink: h.readlink, readFile: h.readFile, stat: h.stat}
+	fs.open = func(name string) (*os.File, error) {
+		if !strings.HasSuffix(name, "/environ") {
+			return nil, os.ErrNotExist
+		}
+		data, err := fs.readFile(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(envFixture, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return os.Open(envFixture)
+	}
+	withMockOS(t, fs)
 	return h
 }
 
@@ -221,7 +237,7 @@ func (h *jvmTestHost) readFile(name string) ([]byte, error) {
 		if p.statusErr != nil {
 			return nil, p.statusErr
 		}
-		return []byte("Name:\tjava\nUid:\t" + strconv.Itoa(p.uid) + "\t" + strconv.Itoa(p.uid) + "\t0\t0\n"), nil
+		return []byte("Name:\tjava\nUid:\t" + strconv.Itoa(p.uid) + "\t" + strconv.Itoa(p.uid) + "\t0\t0\nGid:\t1001\t1001\t1001\t1001\n"), nil
 	case sub == "cmdline":
 		switch {
 		case p.cmdlineErr != nil:
@@ -238,6 +254,10 @@ func (h *jvmTestHost) readFile(name string) ([]byte, error) {
 		}
 		return []byte(p.environ), nil
 	case sub == "maps":
+		if p.maps == "" && strings.HasSuffix(strings.TrimSuffix(p.exe, jvmDeletedSuffix), "/bin/java") {
+			home := filepath.Dir(filepath.Dir(strings.TrimSuffix(p.exe, jvmDeletedSuffix)))
+			return []byte(jvmMapsLine(home + "/lib/server/libjvm.so")), nil
+		}
 		return []byte(p.maps), nil
 	case strings.HasPrefix(sub, "root/"):
 		view := p.fs
@@ -257,7 +277,7 @@ func jvmScanFindings(t *testing.T) []alert.Finding {
 }
 
 func jvmMapsLine(path string) string {
-	return "7f1c2a000000-7f1c2b000000 r-xp 00000000 08:01 1234567                    " + path + "\n"
+	return "7f1c2a000000-7f1c2b000000 r-xp 00000000 08:01 1234567                    " + strings.ReplaceAll(path, "\n", `\012`) + "\n"
 }
 
 func TestJavaRuntimeExposure_ARM64ReadsNothing(t *testing.T) {
@@ -557,8 +577,8 @@ func TestJavaRuntimeExposure_JsvcViaMaps(t *testing.T) {
 func TestJavaRuntimeExposure_JsvcJava8Layout(t *testing.T) {
 	h := newJVMTestHost(t)
 	h.add(&jvmTestProc{pid: 4242, exe: "/usr/bin/jsvc", uid: 1001, maps: jvmMapsLine("/usr/lib/jvm/j8/jre/lib/amd64/server/libjvm.so")})
-	if got := jvmScanFindings(t); got != nil {
-		t.Fatalf("findings = %+v", got)
+	if got := jvmScanFindings(t); len(got) != 1 || got[0].Severity != alert.Warning || !strings.Contains(got[0].Details, "release file") {
+		t.Fatalf("unidentified Java 8 build: %+v", got)
 	}
 	// The JRE home also looks one level up for a JDK release file.
 	if h.count(func(p string) bool { return p == "/proc/4242/root/usr/lib/jvm/j8/release" }) != 1 {
@@ -660,7 +680,7 @@ func TestJavaRuntimeExposure_ReplacedJsvcBinaryKeepsRuntime(t *testing.T) {
 func TestJavaRuntimeExposure_JRELayoutReleaseFallback(t *testing.T) {
 	h := newJVMTestHost(t)
 	h.file("host", "/opt/jdk8/release", "JAVA_VERSION=\"1.8.0_511\"\nFULL_VERSION=\"1.8.0_511-perf-b33\"\n")
-	h.add(&jvmTestProc{pid: 4242, exe: "/opt/jdk8/jre/bin/java", uid: 1001})
+	h.add(&jvmTestProc{pid: 4242, exe: "/opt/jdk8/jre/bin/java", uid: 1001, maps: jvmMapsLine("/opt/jdk8/jre/lib/amd64/server/libjvm.so")})
 	got := jvmScanFindings(t)
 	if len(got) != 1 || got[0].Severity != alert.Warning || !strings.Contains(got[0].Details, "Performance Pack") {
 		t.Fatalf("findings = %+v", got)
@@ -732,7 +752,7 @@ func TestJavaRuntimeExposure_EnvironSecretsNeverLeave(t *testing.T) {
 	h := newJVMTestHost(t)
 	h.file("host", "/opt/jdk-17/release", jvmTestTemurin)
 	h.add(&jvmTestProc{pid: 4242, exe: "/opt/jdk-17/bin/java", uid: 1001,
-		environ: "DB_PASSWORD=synthetic-secret-value\x00JAVA_TOOL_OPTIONS=-Dapm.license=synthetic-secret-value -XX:UseBASE64Intrinsics=false\x00" +
+		environ: "JDK_JAVA_OPTIONS=\x00_JAVA_OPTIONS=\x00JAVA_TOOL_OPTIONS=-Dapm.license=synthetic-secret-value -XX:UseBASE64Intrinsics=false\x00DB_PASSWORD=synthetic-secret-value\x00" +
 			"AWS_SECRET_ACCESS_KEY=synthetic-secret-value\x00",
 		cmdline: "/opt/jdk-17/bin/java\x00-Ddb.password=synthetic-secret-value\x00-jar\x00app.jar\x00"})
 	got := jvmScanFindings(t)
@@ -834,6 +854,9 @@ func TestJavaRuntimeExposure_TruncatedReads(t *testing.T) {
 				t.Errorf("truncated command line: %+v", f)
 			}
 		case strings.Contains(f.Details, "pid 4243"):
+			if slices.Contains(h.requested(), "/proc/4243/environ") {
+				t.Fatal("read the environment before confirming a JVM mapping")
+			}
 			if f.Severity != alert.Warning || !strings.Contains(f.Details, "memory map") {
 				t.Errorf("truncated maps: %+v", f)
 			}
@@ -858,7 +881,11 @@ func TestJavaRuntimeExposure_WorkaroundSilences(t *testing.T) {
 	h := newJVMTestHost(t)
 	h.file("host", "/opt/jdk-17/release", jvmTestTemurin)
 	h.add(&jvmTestProc{pid: 4242, exe: "/opt/jdk-17/bin/java", uid: 1001, cmdline: "/opt/jdk-17/bin/java\x00-XX:-UseBASE64Intrinsics\x00-jar\x00app.jar\x00"})
-	h.add(&jvmTestProc{pid: 4243, exe: "/opt/jdk-17/bin/java", uid: 1001, environ: "PATH=/usr/bin\x00JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00"})
+	h.add(&jvmTestProc{pid: 4243, exe: "/opt/jdk-17/bin/java", uid: 1001, environ: "JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00"})
+	h.add(&jvmTestProc{pid: 4244, exe: "/opt/jdk-17/bin/java", environ: "JAVA_TOOL_OPTIONS=\x00JDK_JAVA_OPTIONS=\x00_JAVA_OPTIONS=-XX:UseAVX=2\x00OTHER=value\x00"})
+	// _JAVA_OPTIONS is applied last. Later unrelated entries cannot
+	// change its first occurrence or override its setting.
+	h.add(&jvmTestProc{pid: 4245, exe: "/opt/jdk-17/bin/java", environ: "_JAVA_OPTIONS=-XX:UseAVX=2\x00OTHER=value\x00"})
 	if got := jvmScanFindings(t); got != nil {
 		t.Fatalf("findings with workarounds = %+v", got)
 	}
@@ -871,5 +898,157 @@ func TestJavaRuntimeExposure_StatusUnreadableShowsUnknownUser(t *testing.T) {
 	got := jvmScanFindings(t)
 	if len(got) != 1 || got[0].TenantID != "" || !strings.Contains(got[0].Details, "pid 4242, user ?:") {
 		t.Fatalf("findings = %+v", got)
+	}
+}
+
+func TestJVMScanEvidence(t *testing.T) {
+	const home = "/opt/jdk"
+	const exe = home + "/bin/java"
+	const fixed = "IMPLEMENTOR=Debian\nJAVA_VERSION=17.0.21.1\n"
+	for _, tc := range []struct {
+		name   string
+		proc   jvmTestProc
+		cpu    string
+		want   alert.Severity
+		reason string
+	}{
+		{"mapped runtime overrides launcher release", jvmTestProc{exe: "/opt/other/bin/java", maps: jvmMapsLine(home + "/lib/server/libjvm.so")}, "", alert.High, "at /opt/jdk"},
+		{"deleted external launcher", jvmTestProc{exe: "/opt/other/bin/java (deleted)", maps: jvmMapsLine(home + "/lib/server/libjvm.so")}, "", alert.High, "at /opt/jdk"},
+		{"mapping without execute permission", jvmTestProc{exe: exe, maps: strings.Replace(jvmMapsLine(home+"/lib/server/libjvm.so"), "r-xp", "r--p", 1)}, "", 0, ""},
+		{"deleted Java 8 library without release", jvmTestProc{exe: "/usr/bin/jsvc", maps: jvmMapsLine("/opt/legacy/jre/lib/amd64/server/libjvm.so (deleted)")}, "", alert.Warning, "replaced"},
+		{"modern runtime named jre", jvmTestProc{exe: "/opt/other/jre/bin/java", maps: jvmMapsLine("/opt/other/jre/lib/server/libjvm.so")}, "", alert.Warning, "release file"},
+		{"ambiguous mapped path", jvmTestProc{exe: exe, maps: jvmMapsLine("/opt/line\nfeed/lib/server/libjvm.so")}, "", alert.Warning, "library path"},
+		{"two loaded runtimes", jvmTestProc{exe: exe, maps: jvmMapsLine(home+"/lib/server/libjvm.so") + jvmMapsLine("/opt/other/lib/server/libjvm.so")}, "", alert.Warning, "multiple"},
+		{"deleted library with live launcher", jvmTestProc{exe: exe, maps: jvmMapsLine(home + "/lib/server/libjvm.so (deleted)")}, "", alert.Warning, "replaced"},
+		{"non JVM with unreadable root", jvmTestProc{exe: "/usr/bin/jsvc", rootErr: os.ErrPermission, maps: jvmMapsLine("/lib/libc.so")}, "", 0, ""},
+		{"non JVM outside root", jvmTestProc{exe: exe, root: "/box", maps: jvmMapsLine("/lib/libc.so")}, "", 0, ""},
+		{"disagreeing CPU flags", jvmTestProc{exe: exe}, "flags: " + jvmTestCPUFlags + "\nflags: bmi2\n", alert.Warning, "CPU flags"},
+		{"processor with missing flags", jvmTestProc{exe: exe}, "processor: 0\nflags: " + jvmTestCPUFlags + "\n\nprocessor: 1\n", alert.Warning, "CPU flags"},
+		{"duplicate report hides missing processor", jvmTestProc{exe: exe}, "processor: 0\nflags: " + jvmTestCPUFlags + "\nflags: " + jvmTestCPUFlags + "\nprocessor: 1\n", alert.Warning, "CPU flags"},
+		{"empty flags", jvmTestProc{exe: exe}, "processor: 0\nflags:\n", alert.Warning, "CPU flags"},
+		{"truncated app arguments", jvmTestProc{exe: exe, cmdline: "java\x00Main\x00" + strings.Repeat("x", jvmOptionsLimit)}, "", alert.High, "no workaround"},
+		{"truncated main name", jvmTestProc{exe: exe, cmdline: "java\x00" + strings.Repeat("x", jvmOptionsLimit)}, "", alert.Warning, "command line"},
+		{"unrelated environment first", jvmTestProc{exe: exe, environ: "PATH=/bin\x00_JAVA_OPTIONS=-XX:UseAVX=2\x00"}, "", alert.Warning, "environment"},
+		{"truncated environment", jvmTestProc{exe: exe, cmdline: "java\x00-XX:UseAVX=2\x00Main\x00", environ: "JDK_JAVA_OPTIONS=" + strings.Repeat(" ", jvmOptionsLimit)}, "", alert.Warning, "environment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newJVMTestHost(t)
+			h.file("host", home+"/release", jvmTestTemurin)
+			h.file("host", "/opt/other/release", fixed)
+			tc.proc.pid = 1234
+			h.add(&tc.proc)
+			if tc.cpu != "" {
+				h.cpuinfo = tc.cpu
+			}
+			got := jvmScanFindings(t)
+			if tc.want == 0 && tc.reason == "" {
+				if len(got) != 0 || slices.Contains(h.requested(), "/proc/1234/environ") {
+					t.Fatal("inspected options or reported a non-JVM")
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Severity != tc.want || !strings.Contains(got[0].Message+got[0].Details, tc.reason) {
+				t.Fatalf("got %+v, want %v containing %q", got, tc.want, tc.reason)
+			}
+		})
+	}
+}
+
+func TestJVMScanExitAfterCmdline(t *testing.T) {
+	h := newJVMTestHost(t)
+	h.file("host", "/opt/jdk/release", jvmTestTemurin)
+	p := h.add(&jvmTestProc{pid: 42, exe: "/opt/jdk/bin/java"})
+	fs := osFS.(*mockOS)
+	read := fs.readFile
+	fs.readFile = func(path string) ([]byte, error) {
+		if strings.HasSuffix(path, "/environ") {
+			p.emptyCmd = true
+		}
+		return read(path)
+	}
+	if got := jvmScanFindings(t); len(got) != 0 {
+		t.Fatalf("exited JVM reported: %+v", got)
+	}
+}
+
+func TestJVMReleaseConfinedToProcessRoot(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := os.MkdirAll(filepath.Join(base, "outside"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "outside", "release"), []byte(jvmTestTemurin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside", filepath.Join(root, "jdk")); err != nil {
+		t.Fatal(err)
+	}
+	if rel := (&jvmScan{}).release(base, nil, "/jdk", false); rel != nil {
+		t.Fatal("read release outside the process root")
+	}
+	if err := os.WriteFile(filepath.Join(root, "metadata"), []byte(jvmTestTemurin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("metadata", filepath.Join(root, "release")); err != nil {
+		t.Fatal(err)
+	}
+	if rel := (&jvmScan{}).release(base, nil, "/", false); rel != nil {
+		t.Fatal("followed the final release symlink")
+	}
+	if err := os.Mkdir(filepath.Join(root, "valid"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "valid", "release"), []byte(jvmTestTemurin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rel := (&jvmScan{}).release(base, nil, "/valid", false); rel == nil || rel.JavaVersion != "17.0.13" {
+		t.Fatal("could not read regular confined release")
+	}
+}
+
+func TestJavaRuntimeExposureUnreadableExeRetainsFindings(t *testing.T) {
+	h := newJVMTestHost(t)
+	h.add(&jvmTestProc{pid: 91, exe: "/opt/jdk/bin/java"})
+	fs := osFS.(*mockOS)
+	orig := fs.readlink
+	fs.readlink = func(path string) (string, error) {
+		if path == "/proc/91/exe" {
+			return "", os.ErrPermission
+		}
+		return orig(path)
+	}
+	ctx, _ := withIncompleteCheckCollector(context.Background())
+	got := CheckJavaRuntimeExposure(ctx, nil, nil)
+	if len(got) != 0 || !checkMarkedIncomplete(ctx, "java_runtime_exposure") {
+		t.Fatal("unreadable processes must preserve prior findings")
+	}
+}
+
+func TestJVMPrivilegedEnvironmentNeedsVerification(t *testing.T) {
+	for name, ids := range map[string]string{
+		"setuid":        "Uid:\t1001 0 0 0\nGid:\t1001 1001 1001 1001\n",
+		"setgid":        "Uid:\t1001 1001 1001 1001\nGid:\t1001 0 0 0\n",
+		"missing group": "Uid:\t1001 1001 1001 1001\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newJVMTestHost(t)
+			h.file("host", "/opt/jdk/release", jvmTestTemurin)
+			h.add(&jvmTestProc{pid: 42, exe: "/opt/jdk/bin/java", environ: "_JAVA_OPTIONS=-XX:UseAVX=2\x00"})
+			fs := osFS.(*mockOS)
+			read := fs.readFile
+			fs.readFile = func(path string) ([]byte, error) {
+				if path == "/proc/42/status" {
+					return []byte(ids), nil
+				}
+				return read(path)
+			}
+			got := jvmScanFindings(t)
+			if len(got) != 1 || got[0].Severity != alert.Warning || !strings.Contains(got[0].Details, "privileges") {
+				t.Fatalf("unverified privileged environment: %+v", got)
+			}
+		})
 	}
 }

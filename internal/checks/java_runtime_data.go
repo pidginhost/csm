@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -76,18 +77,19 @@ type jvmRelease struct {
 type jvmRuntime struct {
 	Home    string
 	Release *jvmRelease // nil when unreadable
-	Java8   bool        // libjvm sits at lib/<arch>/<variant>, the Java 8 layout
 }
 
 type jvmProcess struct {
-	PID      int
-	UID      int    // -1 when status is unreadable
-	Launcher string // "java" or "jsvc"
-	Replaced bool   // java exe or libjvm mapping ends in " (deleted)"
-	OwnRoot  bool   // root differs from CSM's "/"
-	Unplaced string // reason when no home could be derived; Runtime is then nil
-	Display  string // home, or exe path when unplaced, after the root strip
-	Runtime  *jvmRuntime
+	matchingCredentials bool
+	libMapped           bool // only confirmed JVMs may have their options inspected
+	PID                 int
+	UID                 int    // -1 when status is unreadable
+	Launcher            string // "java" or "jsvc"
+	Replaced            bool   // java exe or libjvm mapping ends in " (deleted)"
+	OwnRoot             bool   // root differs from CSM's "/"
+	Unplaced            string // reason when no home could be derived; Runtime is then nil
+	Display             string // home, or exe path when unplaced, after the root strip
+	Runtime             *jvmRuntime
 }
 
 type jvmFlagState struct {
@@ -110,6 +112,8 @@ type jvmDecision struct {
 }
 
 var (
+	// Build metadata may include a distribution revision (for example Ubuntu's tilde).
+	jvmVersionSuffix   = regexp.MustCompile(`^(-[a-zA-Z0-9]+)?(\+([0-9]+(-[A-Za-z0-9._~+-]+)?|-[A-Za-z0-9._~+-]+))?$`)
 	jvmCVEIDPattern    = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 	jvmDataWordPattern = regexp.MustCompile(`^[a-z0-9_]+$`)
 	jvmFlagNamePattern = regexp.MustCompile(`^[A-Za-z0-9]+$`)
@@ -125,6 +129,9 @@ func loadJVMCVEs(data []byte) ([]jvmCVE, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&file); err != nil {
 		return nil, fmt.Errorf("JVM CVE data: %w", err)
+	}
+	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
+		return nil, errors.New("JVM CVE data: expected exactly one YAML document")
 	}
 	if len(file.CVEs) == 0 {
 		return nil, errors.New("JVM CVE data: no CVEs")
@@ -275,7 +282,7 @@ func validateJVMCVELine(l *jvmCVELine) error {
 // the legacy "1.N.0_U" form of Java 6 to 8. num is the dotted number with
 // the legacy form rewritten as "N.0.U"; compare it with comparePluginVersions.
 func parseJavaVersion(s string) (num string, feature int, pre bool, ok bool) {
-	if len(s) > 64 {
+	if len(s) == 0 || len(s) > 64 || s[0] == '0' {
 		return "", 0, false, false
 	}
 	if strings.HasPrefix(s, "1.") {
@@ -287,7 +294,7 @@ func parseJavaVersion(s string) (num string, feature int, pre bool, ok bool) {
 		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
 			i++
 		}
-		if digits := i - start; digits == 0 || digits > 9 {
+		if digits := i - start; digits == 0 || digits > 9 || digits > 1 && s[start] == '0' {
 			return "", 0, false, false
 		}
 		if elements++; elements > 8 {
@@ -300,13 +307,10 @@ func parseJavaVersion(s string) (num string, feature int, pre bool, ok bool) {
 		break
 	}
 	num, rest := s[:i], s[i:]
-	switch {
-	case rest == "" || rest[0] == '+':
-	case rest[0] == '-':
-		pre = true // JEP 322 puts $PRE directly after the number, $OPT only after '+'
-	default:
+	if !jvmVersionSuffix.MatchString(rest) {
 		return "", 0, false, false
 	}
+	pre = strings.HasPrefix(rest, "-")
 	first, _, _ := strings.Cut(num, ".")
 	feature, err := strconv.Atoi(first)
 	if err != nil {
@@ -398,12 +402,14 @@ func printableASCII(b []byte) bool {
 // jvmArchName maps Go and release-file spellings to the data's names.
 func jvmArchName(arch string) string {
 	switch arch {
-	case "amd64":
+	case "amd64", "x86_64":
 		return "x86_64"
-	case "arm64":
+	case "arm64", "aarch64":
 		return "aarch64"
+	case "x86", "i386", "i486", "i586", "i686", "386", "arm", "ppc", "ppc64", "ppc64le", "s390", "s390x", "riscv64", "sparc", "sparcv9", "mips", "mips64", "loongarch64":
+		return arch
 	}
-	return arch
+	return ""
 }
 
 type jvmPlacement struct {
@@ -461,17 +467,14 @@ func jvmReleaseHasMarker(rel *jvmRelease, marker string) bool {
 
 // jvmRuntimeRulesOut applies decision rows 1 to 7: the runtime and the
 // process's Replaced bit alone show the JVM is not exposed. Options are read
-// only when this is false. A replaced process is judged by the on-disk
-// release for rows 4 to 6 and never by row 7.
+// only when this is false.
 func jvmRuntimeRulesOut(c *jvmCVE, p *jvmProcess) bool {
-	if p.Runtime == nil {
+	// A replacement's release file cannot identify the running JVM.
+	if p.Replaced || p.Runtime == nil || p.Runtime.Release == nil {
 		return false
 	}
 	rel := p.Runtime.Release
-	if rel == nil {
-		return p.Runtime.Java8
-	}
-	if rel.OSArch != "" && !slices.Contains(c.Arch, jvmArchName(rel.OSArch)) {
+	if arch := jvmArchName(rel.OSArch); arch != "" && !slices.Contains(c.Arch, arch) {
 		return true
 	}
 	for _, u := range c.UnaffectedJVMs {
@@ -490,7 +493,7 @@ func jvmRuntimeRulesOut(c *jvmCVE, p *jvmProcess) bool {
 	case pl.line.Introduced != "" && versionLess(pl.num, pl.line.Introduced):
 		return true
 	}
-	if p.Replaced || pl.pre || pl.line.Fixed == "" {
+	if pl.pre || pl.line.Fixed == "" {
 		return false
 	}
 	cmp, ok := comparePluginVersions(pl.num, pl.line.Fixed)
@@ -524,6 +527,8 @@ func evaluateJVM(c *jvmCVE, p *jvmProcess, cpuKnown bool, flags jvmFlagState) jv
 		d.reason = p.Unplaced
 	case rel == nil:
 		d.reason = "the runtime's release file is missing or unreadable"
+	case rel.OSArch != "" && jvmArchName(rel.OSArch) == "":
+		d.reason = "the runtime architecture could not be verified"
 	case !pl.placed:
 		d.reason = "the runtime version cannot be read with confidence"
 	case pl.line == nil:
@@ -572,7 +577,7 @@ func jvmRemedy(c *jvmCVE, pl jvmPlacement, replaced bool) string {
 	var s string
 	switch {
 	case replaced:
-		s = "Restart each JVM listed so it runs the updated runtime."
+		s = "Restart each JVM listed after confirming that the installed runtime is a fixed build."
 	case pl.line != nil && pl.line.Fixed != "":
 		s = fmt.Sprintf("Update this runtime to %s or later, then restart each JVM.", pl.line.Fixed)
 	case pl.line != nil && pl.line.Verify:

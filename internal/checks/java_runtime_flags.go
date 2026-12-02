@@ -1,7 +1,7 @@
 package checks
 
 import (
-	"bytes"
+	"io"
 	"strconv"
 	"strings"
 )
@@ -47,34 +47,76 @@ var jvmTwoTokenOptions = map[string]bool{
 	"--enable-native-access": true, "--source": true, "-d": true, "--describe-module": true,
 }
 
-// parseJVMOptionEnv keeps the first entry of each Java option variable, as
-// glibc getenv returns it, and copies the value out of the blob.
-func parseJVMOptionEnv(environ []byte) jvmOptionEnv {
-	var env jvmOptionEnv
-	var tool, jdk, opts bool
-	for len(environ) > 0 {
-		var entry []byte
-		entry, environ, _ = bytes.Cut(environ, []byte{0})
-		name, value, ok := bytes.Cut(entry, []byte{'='})
-		if !ok {
+const jvmReasonEnvPrivate = "the JVM's remaining environment cannot be checked without reading unrelated values"
+
+// Procfs has no named environment lookup. Reading ahead to find a NUL could
+// copy another variable's value. Stop at the first unrecognised key, or as
+// soon as all three first occurrences (the ones getenv uses) are known.
+func readJVMOptionEnv(r io.Reader) (env jvmOptionEnv, empty bool, err error) {
+	fields := map[string]*string{
+		"JAVA_TOOL_OPTIONS=": &env.ToolOptions,
+		"JDK_JAVA_OPTIONS=":  &env.JDKOptions,
+		"_JAVA_OPTIONS=":     &env.Options,
+	}
+	seen := map[string]bool{}
+	var key, value strings.Builder
+	var dst *string
+	var buf [1]byte
+	// Each byte can require a procfs syscall. Bound both work and storage.
+	const probeLimit = 4096
+	for i := 0; i < probeLimit; i++ {
+		_, err := io.ReadFull(r, buf[:])
+		if err == io.EOF {
+			if dst != nil && !seen[key.String()] {
+				*dst = value.String()
+			}
+			if dst == nil && key.Len() != 0 {
+				env.Unknown = jvmReasonEnvPrivate
+			}
+			return env, i == 0, nil
+		}
+		if err != nil {
+			return jvmOptionEnv{Unknown: jvmReasonOptsRead}, false, err
+		}
+		ch := buf[0]
+		if dst != nil {
+			if ch != 0 {
+				if !seen[key.String()] {
+					value.WriteByte(ch)
+				}
+				continue
+			}
+			if !seen[key.String()] {
+				*dst = value.String()
+				seen[key.String()] = true
+				if len(seen) == len(fields) {
+					return env, false, nil
+				}
+			}
+			dst = nil
+			key.Reset()
+			value.Reset()
 			continue
 		}
-		switch string(name) {
-		case "JAVA_TOOL_OPTIONS":
-			if !tool {
-				env.ToolOptions, tool = string(value), true
-			}
-		case "JDK_JAVA_OPTIONS":
-			if !jdk {
-				env.JDKOptions, jdk = string(value), true
-			}
-		case "_JAVA_OPTIONS":
-			if !opts {
-				env.Options, opts = string(value), true
+		key.WriteByte(ch)
+		dst = fields[key.String()]
+		if dst != nil {
+			continue
+		}
+		matches := false
+		for name := range fields {
+			if strings.HasPrefix(name, key.String()) {
+				matches = true
+				break
 			}
 		}
+		if !matches {
+			env.Unknown = jvmReasonEnvPrivate
+			return env, false, nil
+		}
 	}
-	return env
+	env.Unknown = jvmReasonEnvLarge
+	return env, false, nil
 }
 
 // jvmTokeniseOptions builds the option list once per JVM: JAVA_TOOL_OPTIONS,
@@ -82,16 +124,26 @@ func parseJVMOptionEnv(environ []byte) jvmOptionEnv {
 // _JAVA_OPTIONS. argvUnknown marks a command line that was not read in full.
 func jvmTokeniseOptions(launcher string, argv []string, argvUnknown string, env jvmOptionEnv) jvmOptions {
 	var o jvmOptions
-	o.addEnv(env.ToolOptions, false)
-	if launcher == "java" {
-		o.addEnv(env.JDKOptions, true)
-	}
+	o.addEnv(env.ToolOptions)
+	var args []string
 	if len(argv) > 0 {
-		o.addArgv(launcher, argv[1:])
+		args = argv[1:]
 	}
-	o.addUnknown(argvUnknown)
-	o.addEnv(env.Options, false)
+	if launcher == "java" && env.JDKOptions != "" {
+		// The launcher prepends these tokens before consuming operands.
+		prefix, ok := jvmSplitEnv(env.JDKOptions)
+		if !ok {
+			o.addUnknown(jvmReasonFlagForm)
+		}
+		args = append(prefix, args...)
+	}
+	if !o.addArgv(launcher, args) {
+		o.addUnknown(argvUnknown)
+	}
 	o.addUnknown(env.Unknown)
+	// Only a complete first _JAVA_OPTIONS value is retained. It wins even
+	// when other environment variables could not be inspected.
+	o.addEnv(env.Options)
 	return o
 }
 
@@ -101,43 +153,79 @@ func (o *jvmOptions) addUnknown(reason string) {
 	}
 }
 
-func (o *jvmOptions) addEnv(value string, argFiles bool) {
-	for _, tok := range strings.FieldsFunc(value, isASCIISpace) {
-		if len(tok) >= 2 && (tok[0] == '"' || tok[0] == '\'') && tok[len(tok)-1] == tok[0] {
-			tok = tok[1 : len(tok)-1]
-		}
-		if argFiles && strings.HasPrefix(tok, "@") {
-			o.addUnknown(jvmReasonArgFile)
-			continue
-		}
-		o.addToken(tok)
+func (o *jvmOptions) addEnv(value string) {
+	args, ok := jvmSplitEnv(value)
+	for _, arg := range args {
+		o.addToken(arg)
+	}
+	if !ok {
+		o.addUnknown(jvmReasonFlagForm)
 	}
 }
 
-// addArgv reads the java command line up to the end of JVM options: the
-// main class or source file, or the operand of -jar or -m. jsvc has no
-// argument files and its whole command line is scanned.
-func (o *jvmOptions) addArgv(launcher string, args []string) {
-	if launcher != "java" {
-		for _, tok := range args {
-			o.addToken(tok)
-		}
-		return
-	}
-	for i := 0; i < len(args); i++ {
-		tok := args[i]
-		switch {
-		case strings.HasPrefix(tok, "@"):
-			o.addUnknown(jvmReasonArgFile)
-		case !strings.HasPrefix(tok, "-"),
-			tok == "-jar", tok == "-m", tok == "--module", strings.HasPrefix(tok, "--module="):
-			return
-		case jvmTwoTokenOptions[tok]:
+func jvmSplitEnv(value string) ([]string, bool) {
+	var args []string
+	for i := 0; i < len(value); {
+		if isASCIISpace(rune(value[i])) {
 			i++
+			continue
+		}
+		var token strings.Builder
+		var quote byte
+		for ; i < len(value); i++ {
+			ch := value[i]
+			if quote == 0 && isASCIISpace(rune(ch)) {
+				break
+			}
+			switch {
+			case quote != 0 && ch == quote:
+				quote = 0
+			case quote == 0 && (ch == '\'' || ch == '"'):
+				quote = ch
+			default:
+				token.WriteByte(ch)
+			}
+		}
+		if quote != 0 {
+			return args, false
+		}
+		args = append(args, token.String())
+	}
+	return args, true
+}
+
+var jsvcTwoTokenOptions = map[string]bool{
+	"-cp": true, "-classpath": true, "-jvm": true, "-home": true, "-java-home": true,
+	"-user": true, "-cwd": true, "-wait": true, "-restarts": true, "-umask": true,
+	"-pidfile": true, "-outfile": true, "-errfile": true, "-procname": true,
+}
+
+// addArgv returns true once all launcher options have been consumed. An
+// argument file can supply the main class itself, making later arguments
+// application data.
+func (o *jvmOptions) addArgv(launcher string, args []string) bool {
+	twoToken := jvmTwoTokenOptions
+	if launcher == "jsvc" {
+		twoToken = jsvcTwoTokenOptions
+	}
+	operand := false
+	for _, tok := range args {
+		switch {
+		case launcher == "java" && strings.HasPrefix(tok, "@"):
+			o.addUnknown(jvmReasonArgFile)
+			return true
+		case operand:
+			operand = false
+		case !strings.HasPrefix(tok, "-"),
+			launcher == "java" && (tok == "-jar" || tok == "-m" || tok == "--module" || strings.HasPrefix(tok, "--module=")):
+			return true
+		case twoToken[tok]:
+			operand = true
 		default:
 			o.addToken(tok)
 		}
 	}
+	return false
 }
 
 func (o *jvmOptions) addToken(tok string) {
@@ -215,7 +303,7 @@ func jvmWorkaroundSetting(w jvmWorkaround, tok jvmOptionToken) (effect, ok bool)
 		return false, false
 	}
 	n, err := strconv.Atoi(tok.value)
-	if err != nil {
+	if err != nil || n < 0 {
 		return false, false
 	}
 	return n <= *w.Max, true

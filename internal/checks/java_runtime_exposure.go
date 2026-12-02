@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -35,7 +37,7 @@ const (
 	jvmListedMax       = 20
 	jvmDisplayHomeMax  = 256
 	jvmDeletedSuffix   = " (deleted)"
-	jvmReasonOutside   = "the JVM's executable lies outside its root directory"
+	jvmReasonOutside   = "the JVM library lies outside its root directory"
 	jvmReasonRootRead  = "the JVM's root directory could not be read"
 	jvmReasonLibHome   = "the runtime home could not be found from the JVM's library path"
 	jvmReasonMapsLarge = "the JVM's memory map is too large to read"
@@ -44,6 +46,8 @@ const (
 	jvmReasonEnvLarge  = "the JVM's environment is too large to read its options"
 	jvmReasonOptsRead  = "the JVM's options could not be read"
 )
+
+var errMultipleJVMLibs = errors.New("multiple JVM libraries are mapped into the process")
 
 type jvmHostCPU struct {
 	known bool
@@ -127,30 +131,53 @@ func CheckJavaRuntimeExposure(ctx context.Context, _ *config.Config, _ *state.St
 		if convErr != nil || pid <= 0 {
 			continue
 		}
-		p := scan.inspect(pid)
-		if p == nil {
-			continue
-		}
-		var inScope []*jvmCVE
-		for i := range cves {
-			if !jvmRuntimeRulesOut(&cves[i], p) {
-				inScope = append(inScope, &cves[i])
-			}
-		}
-		if len(inScope) == 0 {
-			continue // the environment of an unaffected JVM is never read
-		}
-		opts, ok := readJVMOptions(p)
-		if !ok {
-			continue
-		}
-		for _, c := range inScope {
-			if d := evaluateJVM(c, p, cpu.known, jvmEffectiveFlags(opts, c.Workarounds)); d.verdict != jvmNone {
-				scan.add(c, d, p)
-			}
-		}
+		scan.inspectPID(ctx, pid, cves, cpu)
 	}
 	return scan.findings()
+}
+
+// Keep all reads tied to one process even when its numeric PID is reused.
+func (s *jvmScan) inspectPID(ctx context.Context, pid int, cves []jvmCVE, cpu jvmHostCPU) {
+	dir := "/proc/" + strconv.Itoa(pid)
+	if _, live := osFS.(realOS); live {
+		// Most processes need only this readlink. Recheck a candidate once
+		// its proc directory is pinned before trusting its identity.
+		if readJVMCandidate(ctx, dir) == "" {
+			return
+		}
+		file, err := osFS.Open(dir)
+		if err != nil {
+			if !jvmVanished(err) {
+				markCheckIncomplete(ctx, "java_runtime_exposure")
+			}
+			return
+		}
+		defer file.Close()
+		dir = fmt.Sprintf("/proc/self/fd/%d", file.Fd())
+	}
+	p := s.inspect(ctx, pid, dir)
+	if p == nil {
+		return
+	}
+	var opts jvmOptions
+	optionsRead := false
+	for i := range cves {
+		c := &cves[i]
+		if jvmRuntimeRulesOut(c, p) {
+			continue
+		}
+		if p.libMapped && !optionsRead {
+			var alive bool
+			opts, alive = readJVMOptions(dir, p)
+			if !alive {
+				return
+			}
+			optionsRead = true
+		}
+		if d := evaluateJVM(c, p, cpu.known, jvmEffectiveFlags(opts, c.Workarounds)); d.verdict != jvmNone {
+			s.add(c, d, p)
+		}
+	}
 }
 
 // readJVMHostCPU reads every flags line of /proc/cpuinfo. The CPU is known
@@ -167,10 +194,29 @@ func readJVMHostCPU(cves []jvmCVE) jvmHostCPU {
 		return jvmHostCPU{}
 	}
 	var cpu jvmHostCPU
+	inProcessor, haveFlags := false, false
 	for _, line := range strings.Split(string(data), "\n") {
 		key, value, ok := strings.Cut(line, ":")
-		if !ok || strings.TrimSpace(key) != "flags" {
+		if !ok {
 			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "processor":
+			if inProcessor && !haveFlags {
+				return jvmHostCPU{}
+			}
+			inProcessor, haveFlags = true, false
+			continue
+		case "flags":
+			if inProcessor && haveFlags {
+				return jvmHostCPU{}
+			}
+			haveFlags = true
+		default:
+			continue
+		}
+		if strings.TrimSpace(value) == "" {
+			return jvmHostCPU{}
 		}
 		have := map[string]bool{}
 		for _, f := range strings.Fields(value) {
@@ -183,6 +229,9 @@ func readJVMHostCPU(cves []jvmCVE) jvmHostCPU {
 		}
 		cpu.known, cpu.flags = true, have
 	}
+	if inProcessor && !haveFlags {
+		return jvmHostCPU{}
+	}
 	return cpu
 }
 
@@ -191,28 +240,85 @@ func jvmVanished(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
-// inspect discovers one process. It returns nil for anything that is not a
-// JVM or has exited; every other failure leaves a reason on the record.
-func (s *jvmScan) inspect(pid int) *jvmProcess {
-	dir := "/proc/" + strconv.Itoa(pid)
+func readJVMCandidate(ctx context.Context, dir string) string {
 	exe, err := osFS.Readlink(dir + "/exe")
 	if err != nil {
+		if !jvmVanished(err) {
+			markCheckIncomplete(ctx, "java_runtime_exposure")
+		}
+		return ""
+	}
+	switch filepath.Base(strings.TrimSuffix(exe, jvmDeletedSuffix)) {
+	case "java", "jsvc":
+		return exe
+	}
+	return ""
+}
+
+// HotSpot may ignore environment options for a privileged invocation. Accept
+// them only when the process has matching real and effective users and groups.
+func jvmMatchingCredentials(status []byte) bool {
+	var uid, gid bool
+	for line := range bytes.Lines(status) {
+		key, value, ok := bytes.Cut(line, []byte{':'})
+		if !ok || string(key) != "Uid" && string(key) != "Gid" {
+			continue
+		}
+		ids := bytes.Fields(value)
+		if len(ids) != 4 || !bytes.Equal(ids[0], ids[1]) {
+			return false
+		}
+		if string(key) == "Uid" {
+			uid = true
+		} else {
+			gid = true
+		}
+	}
+	return uid && gid
+}
+
+// inspect discovers one process. It returns nil for anything that is not a
+// JVM or has exited; every other failure leaves a reason on the record.
+func (s *jvmScan) inspect(ctx context.Context, pid int, dir string) *jvmProcess {
+	exe := readJVMCandidate(ctx, dir)
+	if exe == "" {
 		return nil
 	}
-	exe, deleted := strings.CutSuffix(exe, jvmDeletedSuffix)
+	exe, exeDeleted := strings.CutSuffix(exe, jvmDeletedSuffix)
 	launcher := filepath.Base(exe)
-	if launcher != "java" && launcher != "jsvc" {
-		return nil
-	}
 	// jsvc is packaged apart from the runtime, so only its libjvm mapping can
 	// show that the runtime was replaced.
-	p := &jvmProcess{PID: pid, UID: -1, Launcher: launcher, Replaced: deleted && launcher == "java", Display: exe}
+	p := &jvmProcess{PID: pid, UID: -1, Launcher: launcher, Display: exe}
 	if status, statusErr := osFS.ReadFile(dir + "/status"); statusErr == nil {
+		p.matchingCredentials = jvmMatchingCredentials(status)
 		if uid, ok := processStatusUID(status); ok {
 			p.UID = uid
 		}
 	} else if jvmVanished(statusErr) {
 		return nil
+	}
+	lib, deleted, truncated, err := readJVMLibJVM(dir)
+	switch {
+	case jvmVanished(err):
+		return nil
+	case errors.Is(err, errMultipleJVMLibs):
+		p.Unplaced = errMultipleJVMLibs.Error()
+		return p
+	case err != nil:
+		p.Unplaced = jvmReasonMapsRead
+		return p
+	case truncated:
+		p.Unplaced = jvmReasonMapsLarge
+		return p
+	case lib == "":
+		return nil
+	}
+	p.libMapped = true
+	p.Replaced = deleted
+	// Procfs renders both a newline and a literal backslash-012 this way.
+	if strings.Contains(lib, `\012`) {
+		p.Unplaced = jvmReasonLibHome
+		return p
 	}
 	root, err := osFS.Readlink(dir + "/root")
 	if err != nil {
@@ -222,25 +328,25 @@ func (s *jvmScan) inspect(pid int) *jvmProcess {
 		p.Unplaced = jvmReasonRootRead
 		return p
 	}
-	// The kernel renders a chrooted process's paths from above its root, so
-	// they carry the root as a prefix that must go before joining with
-	// /proc/<pid>/root.
-	inRoot := func(path string) (string, bool) {
-		if root == "/" {
-			return path, true
-		}
-		rest, ok := strings.CutPrefix(path, root)
-		return rest, ok && strings.HasPrefix(rest, "/") && !strings.HasSuffix(root, jvmDeletedSuffix)
-	}
 	p.OwnRoot = root != "/"
-	exeIn, ok := inRoot(exe)
+	libIn := lib
+	if p.OwnRoot {
+		rest, ok := strings.CutPrefix(lib, root)
+		if !ok || !strings.HasPrefix(rest, "/") || strings.HasSuffix(root, jvmDeletedSuffix) {
+			p.Unplaced = jvmReasonOutside
+			return p
+		}
+		libIn = rest
+	}
+	home, java8, ok := jvmHomeFromLibJVM(libIn)
 	if !ok {
-		p.Unplaced = jvmReasonOutside
+		p.Unplaced = jvmReasonLibHome
 		return p
 	}
-	p.Display = exeIn
-	if launcher == "java" && filepath.Base(filepath.Dir(exeIn)) != "bin" {
-		return nil
+	if launcher == "java" && exeDeleted {
+		mappedHome := filepath.Join(root, home)
+		launcherHome := filepath.Dir(filepath.Dir(exe))
+		p.Replaced = deleted || mappedHome == launcherHome || java8 && mappedHome == filepath.Join(launcherHome, "jre")
 	}
 	mnt, mntErr := osFS.Readlink(dir + "/ns/mnt")
 	if mntErr != nil && jvmVanished(mntErr) {
@@ -258,68 +364,34 @@ func (s *jvmScan) inspect(pid int) *jvmProcess {
 		}
 	}
 
-	var home string
-	var rel *jvmRelease
-	if launcher == "java" {
-		home = filepath.Dir(filepath.Dir(exeIn))
-		if rel = s.release(dir, key, home); rel != nil {
-			p.Runtime, p.Display = &jvmRuntime{Home: home, Release: rel}, home
-			return p
-		}
-	}
-	// No release at the launcher's home, or jsvc: the running libjvm names
-	// the runtime and confirms the process is a JVM at all.
-	lib, deleted, truncated, err := readJVMLibJVM(dir)
-	switch {
-	case err != nil && jvmVanished(err):
-		return nil
-	case err != nil:
-		p.Unplaced = jvmReasonMapsRead
-		return p
-	case lib == "" && truncated:
-		p.Unplaced = jvmReasonMapsLarge
-		return p
-	case lib == "":
-		return nil
-	}
-	p.Replaced = p.Replaced || deleted
-	libIn, ok := inRoot(lib)
-	if !ok {
-		p.Unplaced = jvmReasonOutside
-		return p
-	}
-	libHome, java8, ok := jvmHomeFromLibJVM(libIn)
-	if !ok {
-		p.Unplaced = jvmReasonLibHome
-		return p
-	}
-	if libHome != home {
-		rel = s.release(dir, key, libHome)
-	}
-	p.Runtime, p.Display = &jvmRuntime{Home: libHome, Release: rel, Java8: java8}, libHome
+	p.Runtime = &jvmRuntime{Home: home, Release: s.release(dir, key, home, java8)}
+	p.Display = home
 	return p
 }
 
 // release reads the runtime's release file through the process's own root.
 // Only parsed files are cached: a failed read may be a process exiting, and
 // caching it would turn another JVM on that runtime into a false Warning.
-func (s *jvmScan) release(dir string, key *jvmRuntimeKey, home string) *jvmRelease {
-	var k jvmRuntimeKey
-	if key != nil {
-		k = *key
-		k.home = home
-		if rel, ok := s.releases[k]; ok {
-			return rel
-		}
-	}
+func (s *jvmScan) release(dir string, key *jvmRuntimeKey, home string, java8 bool) *jvmRelease {
 	candidates := []string{home}
-	if filepath.Base(home) == "jre" {
-		candidates = append(candidates, filepath.Dir(home)) // Java 8 JDK layout
+	if java8 && filepath.Base(home) == "jre" {
+		candidates = append(candidates, filepath.Dir(home))
 	}
 	for _, h := range candidates {
-		data, truncated, err := readRegularFileHead(dir+"/root"+filepath.Join(h, "release"), jvmReleaseLimit)
-		if err != nil || truncated {
+		var k jvmRuntimeKey
+		if key != nil {
+			k = *key
+			k.home = h
+			if rel, ok := s.releases[k]; ok {
+				return rel
+			}
+		}
+		data, err := readJVMRelease(dir, h)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		if err != nil || len(data) > jvmReleaseLimit {
+			return nil
 		}
 		rel := parseJavaRelease(data)
 		if key != nil {
@@ -330,30 +402,64 @@ func (s *jvmScan) release(dir string, key *jvmRuntimeKey, home string) *jvmRelea
 	return nil
 }
 
-// readJVMLibJVM returns the first libjvm.so mapping of a process. When the
-// map was cut short only complete lines count, and truncated reports that a
-// mapping may lie past the cut.
+// The process controls its installation path. Resolve every component below
+// its root so a changed parent symlink cannot select a host release file.
+func readJVMRelease(dir, home string) ([]byte, error) {
+	path := filepath.Join(home, "release")
+	if _, live := osFS.(realOS); !live {
+		return osFS.ReadFile(dir + "/root" + path)
+	}
+	root, err := safepath.OpenDir(dir + "/root")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	parent, err := root.Walk(filepath.Dir(strings.TrimPrefix(path, "/")))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	f, err := parent.OpenFile("release", os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNonRegularFile
+	}
+	return io.ReadAll(io.LimitReader(f, jvmReleaseLimit+1))
+}
+
+// A data-only mapping of libjvm does not establish a running JVM. More
+// than one executable library leaves the active runtime ambiguous.
 func readJVMLibJVM(dir string) (path string, deleted, truncated bool, err error) {
 	data, truncated, err := readRegularFileHead(dir+"/maps", jvmMapsLimit)
-	if err != nil {
-		return "", false, false, err
+	if err != nil || truncated {
+		return "", false, truncated, err
 	}
-	if truncated {
-		data = data[:bytes.LastIndexByte(data, '\n')+1]
-	}
-	for len(data) > 0 {
-		var line []byte
-		line, data, _ = bytes.Cut(data, []byte{'\n'})
+	for line := range bytes.Lines(data) {
 		i := bytes.IndexByte(line, '/')
 		if i < 0 {
 			continue
 		}
-		mapped, gone := bytes.CutSuffix(line[i:], []byte(jvmDeletedSuffix))
-		if bytes.HasSuffix(mapped, []byte("/libjvm.so")) {
-			return string(mapped), gone, false, nil
+		mapped, gone := bytes.CutSuffix(bytes.TrimSuffix(line[i:], []byte{'\n'}), []byte(jvmDeletedSuffix))
+		if !bytes.HasSuffix(mapped, []byte("/libjvm.so")) {
+			continue
 		}
+		fields := bytes.Fields(line[:i])
+		if len(fields) != 5 || len(fields[1]) != 4 || fields[1][2] != 'x' {
+			continue
+		}
+		if path != "" && (path != string(mapped) || deleted != gone) {
+			return "", false, false, errMultipleJVMLibs
+		}
+		path, deleted = string(mapped), gone
 	}
-	return "", false, truncated, nil
+	return path, deleted, false, nil
 }
 
 // jvmHomeFromLibJVM derives the runtime home from <home>/lib/<variant>/libjvm.so
@@ -372,8 +478,7 @@ func jvmHomeFromLibJVM(path string) (home string, java8, ok bool) {
 // readJVMOptions reads the command line and the three Java option variables.
 // It reports false when the process exited; an exiting process reads an empty
 // command line, and judging it would miss a flag that sat there.
-func readJVMOptions(p *jvmProcess) (jvmOptions, bool) {
-	dir := "/proc/" + strconv.Itoa(p.PID)
+func readJVMOptions(dir string, p *jvmProcess) (jvmOptions, bool) {
 	var argv []string
 	var argvUnknown string
 	cmdline, truncated, err := readRegularFileHead(dir+"/cmdline", jvmOptionsLimit)
@@ -385,20 +490,36 @@ func readJVMOptions(p *jvmProcess) (jvmOptions, bool) {
 	default:
 		if truncated {
 			argvUnknown = jvmReasonCmdLong
+			cmdline = cmdline[:bytes.LastIndexByte(cmdline, 0)+1]
 		}
 		argv = strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
 	}
 	var env jvmOptionEnv
-	environ, truncated, err := readRegularFileHead(dir+"/environ", jvmOptionsLimit)
-	switch {
-	case err != nil && jvmVanished(err):
+	f, err := openTenantRegularFile(dir + "/environ")
+	if err == nil {
+		defer f.Close()
+		var empty bool
+		env, empty, err = readJVMOptionEnv(f)
+		if empty {
+			// A live process can have an empty environment. Its command line
+			// disappears as well when the kernel drops the process memory.
+			head, _, cmdErr := readRegularFileHead(dir+"/cmdline", 1)
+			if jvmVanished(cmdErr) || cmdErr == nil && len(head) == 0 {
+				return jvmOptions{}, false
+			}
+			if cmdErr != nil {
+				env.Unknown = jvmReasonOptsRead
+			}
+		}
+	}
+	if jvmVanished(err) {
 		return jvmOptions{}, false
-	case err != nil:
+	}
+	if err != nil {
 		env.Unknown = jvmReasonOptsRead
-	case truncated:
-		env.Unknown = jvmReasonEnvLarge
-	default:
-		env = parseJVMOptionEnv(environ)
+	}
+	if !p.matchingCredentials && (env.ToolOptions != "" || env.Options != "" || p.Launcher == "java" && env.JDKOptions != "") {
+		env = jvmOptionEnv{Unknown: "process privileges may have prevented JVM environment options from taking effect"}
 	}
 	return jvmTokeniseOptions(p.Launcher, argv, argvUnknown, env), true
 }

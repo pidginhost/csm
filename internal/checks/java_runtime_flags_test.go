@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ func TestJVMEffectiveFlags(t *testing.T) {
 	}{
 		{name: "cmdline off", launcher: "java", argv: "-XX:-UseBASE64Intrinsics -jar app.jar", want: inEffect},
 		{name: "UseAVX 2", launcher: "java", argv: "-XX:UseAVX=2 -cp app.jar Main", want: inEffect},
+		{name: "negative UseAVX", launcher: "java", argv: "-XX:UseAVX=-1 Main", want: unknown, reason: jvmReasonFlagForm},
 		{name: "UseAVX 0", launcher: "java", argv: "-XX:UseAVX=0 Main", want: inEffect},
 		{name: "UseAVX 3", launcher: "java", argv: "-XX:UseAVX=3 Main", want: none},
 		{name: "last wins", launcher: "java", argv: "-XX:-UseBASE64Intrinsics -XX:+UseBASE64Intrinsics Main", want: none},
@@ -32,6 +34,12 @@ func TestJVMEffectiveFlags(t *testing.T) {
 		{name: "_JAVA_OPTIONS last", launcher: "java", argv: "-XX:-UseBASE64Intrinsics Main", env: jvmOptionEnv{Options: "-XX:+UseBASE64Intrinsics"}, want: none},
 		{name: "JDK_JAVA_OPTIONS java", launcher: "java", argv: "Main", env: jvmOptionEnv{JDKOptions: "-XX:-UseBASE64Intrinsics"}, want: inEffect},
 		{name: "JDK_JAVA_OPTIONS ignored by jsvc", launcher: "jsvc", argv: "-user tomcat org.example.Daemon", env: jvmOptionEnv{JDKOptions: "-XX:-UseBASE64Intrinsics"}, want: none},
+		{name: "jsvc class argument", launcher: "jsvc", argv: "-user alice org.example.Daemon -XX:UseAVX=2", want: none},
+		{name: "property containing a flag", launcher: "java", argv: "Main", env: jvmOptionEnv{Options: `-Dmessage="one -XX:UseAVX=2 two"`}, want: none},
+		{name: "quoted value inside flag", launcher: "java", argv: "Main", env: jvmOptionEnv{Options: `-XX:UseAVX="2"`}, want: inEffect},
+		{name: "argument file may contain main", launcher: "java", argv: "@args -XX:UseAVX=2", want: unknown, reason: "argument file"},
+		{name: "JDK option takes cmdline operand", launcher: "java", argv: "-XX:UseAVX=2 Main", env: jvmOptionEnv{JDKOptions: "-cp"}, want: none},
+		{name: "JDK class path operand", launcher: "java", argv: "Main", env: jvmOptionEnv{JDKOptions: "-cp -XX:UseAVX=2"}, want: none},
 		{name: "jsvc cmdline", launcher: "jsvc", argv: "-user tomcat -XX:-UseBASE64Intrinsics org.example.Daemon", want: inEffect},
 		{name: "quoted env token", launcher: "java", argv: "Main", env: jvmOptionEnv{ToolOptions: `"-XX:UseAVX=2"`}, want: inEffect},
 		{name: "single-quoted env token", launcher: "java", argv: "Main", env: jvmOptionEnv{ToolOptions: "-Xmx1g\t'-XX:-UseBASE64Intrinsics'"}, want: inEffect},
@@ -40,7 +48,7 @@ func TestJVMEffectiveFlags(t *testing.T) {
 		{name: "app arg after main", launcher: "java", argv: "-jar app.jar @user -XX:-UseBASE64Intrinsics", want: none},
 		{name: "app arg after module", launcher: "java", argv: "--module=app/org.example.Main -XX:-UseBASE64Intrinsics", want: none},
 		{name: "app arg after -m", launcher: "java", argv: "-m app/org.example.Main -XX:-UseBASE64Intrinsics", want: none},
-		{name: "two-token value", launcher: "java", argv: "-cp @lib Main", want: none},
+		{name: "two-token value", launcher: "java", argv: "-cp @lib Main", want: unknown, reason: "argument file"},
 		{name: "two-token value hides no flag", launcher: "java", argv: "--add-opens java.base/java.lang=ALL-UNNAMED -XX:-UseBASE64Intrinsics Main", want: inEffect},
 		{name: "options file", launcher: "java", argv: "-XX:VMOptionsFile=/opt/app/vm.opts Main", want: unknown, reason: "options file"},
 		{name: "hotspotrc", launcher: "java", argv: "-XX:Flags=.hotspotrc Main", want: unknown, reason: "options file"},
@@ -88,7 +96,7 @@ func TestJVMTokeniseOptionsArgvUnknown(t *testing.T) {
 	if !got.InEffect {
 		t.Fatalf("_JAVA_OPTIONS after a truncated command line: %+v", got)
 	}
-	got = jvmEffectiveFlags(jvmTokeniseOptions("java", argv, "", jvmOptionEnv{Options: "-XX:UseAVX=2", Unknown: "the JVM's environment is too large to read its options"}), c.Workarounds)
+	got = jvmEffectiveFlags(jvmTokeniseOptions("java", argv, "", jvmOptionEnv{ToolOptions: "-XX:UseAVX=2", Unknown: "the JVM's environment is too large to read its options"}), c.Workarounds)
 	if got.InEffect || !strings.Contains(got.Unknown, "environment") {
 		t.Fatalf("unreadable environment: %+v", got)
 	}
@@ -110,9 +118,14 @@ func TestJVMEffectiveFlagsPerCVE(t *testing.T) {
 	}
 }
 
+func parseJVMOptionEnv(data []byte) jvmOptionEnv {
+	env, _, _ := readJVMOptionEnv(bytes.NewReader(data))
+	return env
+}
+
 func TestJVMOptionEnvKeepsOnlyJavaOptions(t *testing.T) {
-	environ := "PATH=/usr/bin\x00DB_PASSWORD=synthetic-secret-value\x00JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00" +
-		"AWS_SECRET_ACCESS_KEY=synthetic-secret-value\x00JDK_JAVA_OPTIONS=\x00_JAVA_OPTIONS=-Xmx1g\x00"
+	environ := "JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00" +
+		"JDK_JAVA_OPTIONS=\x00_JAVA_OPTIONS=-Xmx1g\x00PATH=/usr/bin\x00DB_PASSWORD=synthetic-secret-value\x00AWS_SECRET_ACCESS_KEY=synthetic-secret-value\x00"
 	got := parseJVMOptionEnv([]byte(environ))
 	want := jvmOptionEnv{ToolOptions: "-XX:UseAVX=2", JDKOptions: "", Options: "-Xmx1g"}
 	if got != want {
@@ -129,9 +142,9 @@ func TestJVMOptionEnvKeepsOnlyJavaOptions(t *testing.T) {
 		name, environ string
 		want          jvmOptionEnv
 	}{
-		{"prefix is not the name", "JAVA_TOOL_OPTIONS_EXTRA=-XX:UseAVX=2\x00", jvmOptionEnv{}},
-		{"suffix is not the name", "MY_JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00", jvmOptionEnv{}},
-		{"entry without equals", "JAVA_TOOL_OPTIONS\x00_JAVA_OPTIONS=-Xint\x00", jvmOptionEnv{Options: "-Xint"}},
+		{"prefix is not the name", "JAVA_TOOL_OPTIONS_EXTRA=-XX:UseAVX=2\x00", jvmOptionEnv{Unknown: jvmReasonEnvPrivate}},
+		{"suffix is not the name", "MY_JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00", jvmOptionEnv{Unknown: jvmReasonEnvPrivate}},
+		{"entry without equals", "JAVA_TOOL_OPTIONS\x00_JAVA_OPTIONS=-Xint\x00", jvmOptionEnv{Unknown: jvmReasonEnvPrivate}},
 		{"empty blob", "", jvmOptionEnv{}},
 		{"first entry wins", "JAVA_TOOL_OPTIONS=-XX:-UseBASE64Intrinsics\x00JAVA_TOOL_OPTIONS=-XX:+UseBASE64Intrinsics\x00", jvmOptionEnv{ToolOptions: "-XX:-UseBASE64Intrinsics"}},
 		{"first empty entry wins", "JDK_JAVA_OPTIONS=\x00JDK_JAVA_OPTIONS=-XX:UseAVX=2", jvmOptionEnv{}},
@@ -156,5 +169,17 @@ func TestJVMOptionEnvCopiesValues(t *testing.T) {
 	}
 	if got.ToolOptions != "-XX:UseAVX=2" {
 		t.Fatalf("value changed with the blob: %q", got.ToolOptions)
+	}
+}
+
+func TestJVMEnvironmentStopsBeforeUnrelatedValue(t *testing.T) {
+	for _, prefix := range []string{"", "JAVA_TOOL_OPTIONS=-Xmx128m\x00"} {
+		const tail = "=fixture-marker\x00_JAVA_OPTIONS=-XX:UseAVX=2\x00"
+		data := prefix + "JAVA_TOOL_OPTIONS_EXTRA" + tail
+		r := strings.NewReader(data)
+		env, empty, err := readJVMOptionEnv(r)
+		if err != nil || empty || env.Unknown == "" || env.Options != "" || r.Len() < len(tail) {
+			t.Fatalf("unrelated value consumed or treated as complete (remaining %d)", r.Len())
+		}
 	}
 }

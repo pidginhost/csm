@@ -284,3 +284,9 @@ func TestCapabilitiesAdvertiseKernelMitigationStatus(t *testing.T) {
 	}
 	t.Fatal("status.kernel_mitigations.v1 missing")
 }
+
+func TestJavaRuntimeExposureCapability(t *testing.T) {
+	if !contains(Capabilities(), "detect.java_runtime_exposure.v1") {
+		t.Fatal("missing JVM exposure capability")
+	}
+}
