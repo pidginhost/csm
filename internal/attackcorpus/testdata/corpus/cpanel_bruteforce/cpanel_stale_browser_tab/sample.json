@@ -1,0 +1,21 @@
+{
+  "name": "cpanel_stale_browser_tab",
+  "category": "cpanel_bruteforce",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "A browser tab left open after the account logged in again elsewhere fails its API calls until cPanel ends the old session.",
+  "provenance": "Synthetic lines in the cpsrvd session_log and access_log formats.",
+  "events": [
+    {
+      "source": "cpanel_access_log",
+      "b64": "cpanel_access_log.b64"
+    },
+    {
+      "source": "cpanel_session_log",
+      "b64": "cpanel_session_log.b64"
+    }
+  ],
+  "expect": {
+    "events": {}
+  }
+}

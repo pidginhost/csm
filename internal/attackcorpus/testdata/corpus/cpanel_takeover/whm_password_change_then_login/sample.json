@@ -1,0 +1,48 @@
+{
+  "name": "whm_password_change_then_login",
+  "category": "cpanel_takeover",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "The account password is changed through WHM from a foreign address, then the account logs in and uploads a file.",
+  "provenance": "Synthetic lines in the cpsrvd session_log and access_log formats.",
+  "events": [
+    {
+      "source": "cpanel_session_log",
+      "b64": "cpanel_session_log.b64"
+    },
+    {
+      "source": "cpanel_access_log",
+      "b64": "cpanel_access_log.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "whm_password_change_noninfra",
+          "min_severity": "critical"
+        },
+        {
+          "check": "password_hijack_confirmed",
+          "min_severity": "critical"
+        },
+        {
+          "check": "cpanel_password_purge_realtime",
+          "min_severity": "high"
+        },
+        {
+          "check": "cpanel_login_realtime",
+          "min_severity": "warning"
+        },
+        {
+          "check": "cpanel_file_upload_realtime",
+          "min_severity": "warning"
+        }
+      ],
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    }
+  }
+}
