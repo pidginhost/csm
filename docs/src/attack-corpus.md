@@ -177,15 +177,13 @@ An `expect` entry never holds both `findings` and `gap`, nor both `incident` and
 
 | Key | Meaning |
 |-----|---------|
-| `findings` | Each has `check`, `file` (a planted path; event samples name none) and `min_severity` (`warning`, `high` or `critical`). Every listed finding must arrive at that severity or above. Extra findings are reported, not failed. |
+| `findings` | Each has `check`, `file` (a planted path; event samples name none) and `min_severity` (`warning`, `high` or `critical`). Each check and file pair is listed once, and must arrive at that severity or above. Extra findings are reported, not failed. |
 | `gap` | Why this path misses the sample. |
 | `remediation` | Per planted file: `quarantined`, `cleaned` or `untouched`. A file left out is expected untouched. `cleaned` needs the SHA-256 of the cleaned bytes in `cleaned_sha256`. Event samples expect no remediation. |
 | `incident` | The incident the path's findings must form: a `kind` and a `min_severity`. Other incidents are reported, not failed. |
 | `incident_gap` | Why the path's findings form no incident. Any incident closes the gap. A replay that did not complete is an error and never confirms a gap. |
 
 A malicious sample's path that expects findings carries exactly one of `incident` or `incident_gap`. A path with a `gap`, and every control, carries neither.
-
-Choose at most one incident expectation per path. Every control fails on any incident. An incomplete replay counts as an error and cannot confirm an incident gap. Event findings omit `file` and event expectations omit remediation.
 
 ### Which remediation to expect
 
