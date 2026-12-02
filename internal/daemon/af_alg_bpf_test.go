@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,10 +81,31 @@ func TestAFAlgBPFCoalescesRefusedLoop(t *testing.T) {
 	if len(ch) != 1 {
 		t.Fatalf("findings after 1000 refused attempts = %d, want 1", len(ch))
 	}
-	if f := <-ch; f.Check != "af_alg_socket_use" || f.Message != "AF_ALG socket opened by uid=1001 exe=/tmp/loop" {
+	if f := <-ch; f.Check != "af_alg_socket_use" || f.Message != "AF_ALG socket refused for uid=1001 exe=/tmp/loop" {
 		t.Fatalf("first finding = %q (%s)", f.Message, f.Check)
 	}
 	if a.EventCount() != 1000 {
 		t.Fatalf("EventCount = %d, want every attempt counted", a.EventCount())
+	}
+}
+
+func TestAFAlgBPFReactsToCoalescedEvents(t *testing.T) {
+	captureActionRecords(t)
+	old := signalAFAlgProcess
+	t.Cleanup(func() { signalAFAlgProcess = old })
+	var targets []int
+	signalAFAlgProcess = func(_ context.Context, pid int, _ syscall.Signal, _ func() error) error {
+		targets = append(targets, pid)
+		return os.ErrProcessDone
+	}
+	cfg := &config.Config{}
+	cfg.AutoResponse.CopyFailKillProcess = true
+	ch := make(chan alert.Finding, 2)
+	a := newAFAlgBPF(nil, ch, cfg)
+	for _, pid := range []uint32{42, 43} {
+		a.handle(kmitigation.Event{Verdict: kmitigation.VerdictRefused, UID: 1001, PID: pid})
+	}
+	if len(targets) != 2 || targets[0] != 42 || targets[1] != 43 || len(ch) != 1 {
+		t.Fatalf("reaction targets = %v, findings = %d", targets, len(ch))
 	}
 }

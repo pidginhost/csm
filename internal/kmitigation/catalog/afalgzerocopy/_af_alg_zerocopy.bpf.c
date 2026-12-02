@@ -16,7 +16,7 @@
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_tracing.h>
 #include "csm_ringbuf.h"
-// The verifier refuses bpf_d_path in file_permission; events carry comm only.
+// The verifier refuses bpf_d_path in file_permission.
 #define CSM_KMIT_NO_D_PATH
 #include "csm_kmitigation.h"
 

@@ -26,6 +26,7 @@ type coalesceKey struct {
 
 type coalesceState struct {
 	windowStart time.Time
+	pending     *alert.Finding // first finding that the ingest queue could not accept
 	suppressed  uint64
 	last        kmitigation.Event
 	procs       []mitigationProcess
@@ -62,12 +63,14 @@ func (m *mitigationAlerts) handle(ev kmitigation.Event) {
 			return
 		}
 		// The window ended between flush ticks: report it before reuse.
-		if st.suppressed > 0 {
-			m.emit(m.summary(st))
-		}
+		m.finish(st)
 	}
-	m.seen[key] = &coalesceState{windowStart: now}
-	m.emit(m.finding(ev))
+	st := &coalesceState{windowStart: now}
+	m.seen[key] = st
+	first := m.finding(ev)
+	if !alert.TryEnqueueRetained(m.alertCh, first) {
+		st.pending = &first
+	}
 }
 
 func (st *coalesceState) add(ev kmitigation.Event) {
@@ -108,13 +111,32 @@ func (m *mitigationAlerts) flush(final bool) {
 	now := m.clock()
 	for key, st := range m.seen {
 		if !final && now.Sub(st.windowStart) < kmitigationAlertWindow {
+			// Retry on the tick so a full queue cannot turn a tight syscall
+			// loop into a tight retry loop.
+			if st.pending != nil && alert.TryEnqueueRetained(m.alertCh, *st.pending) {
+				st.pending = nil
+			}
 			continue
 		}
-		if st.suppressed > 0 {
-			m.emit(m.summary(st))
-		}
+		m.finish(st)
 		delete(m.seen, key)
 	}
+}
+
+func (m *mitigationAlerts) finish(st *coalesceState) {
+	if st.suppressed == 0 {
+		if st.pending != nil {
+			m.emit(*st.pending)
+		}
+		return
+	}
+	f := m.summary(st)
+	if st.pending != nil {
+		// With only one queue slot available, preserve both the first event
+		// and the repeats in the closing finding.
+		f.Details = "First event: " + st.pending.Details + "\nLast repeat: " + f.Details
+	}
+	m.emit(f)
 }
 
 func (m *mitigationAlerts) clock() time.Time {
