@@ -89,7 +89,8 @@ How CSM decides:
 Build servers such as Jenkins, Gradle and Maven daemons, and some applications start shells as part of their work. That is why a plain shell is a Warning.
 
 - Each account reports a plain shell once a day. On an account whose application starts shells, a later plain shell the same day is part of that report. Downloads, network tools and exploit payloads are reported on their own.
-- To quiet a build account, dismiss its shell finding on the Findings page. The dismissal holds while the account keeps starting shells and lapses after a day without one. It never hides a High finding.
+- Java findings do not appear on the Active tab of the Findings page. They appear on its History tab and in Incidents.
+- To quiet a build account, dismiss its shell finding through the API: `POST /api/v1/dismiss` with the key `dedup:java_spawned_shell:uid:<uid>:shell`. See [Dismissals](api.md#dismissals). The dismissal holds while the account keeps starting shells and lapses after a day without one. It never hides a High finding.
 - A suppression rule for `java_spawned_shell` on the Rules page silences the check on the whole host, High findings included. Do not give this check a path pattern: the command line in the finding comes from the process and can name any path.
 - CSM never stops these processes.
 
