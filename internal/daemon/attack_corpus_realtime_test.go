@@ -279,7 +279,7 @@ func runRealtimeSample(t *testing.T, s attackcorpus.Sample) attackcorpus.Outcome
 	if err != nil {
 		return fail(err)
 	}
-	return attackcorpus.Outcome{Findings: findings, Remediation: remediation, CleanedSHA256: cleaned, NotAdmitted: notAdmitted, Err: scannerErr}
+	return attackcorpus.Outcome{Findings: findings, Remediation: remediation, CleanedSHA256: cleaned, NotAdmitted: notAdmitted, AccountHome: filepath.Join(root, corpusAccount), Err: scannerErr}
 }
 
 // The driver itself must work before any corpus relies on it: a web shell

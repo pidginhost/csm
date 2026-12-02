@@ -341,6 +341,7 @@ func (c *corpusSample) replayTier(s attackcorpus.Sample) (out attackcorpus.Outco
 	}
 	return attackcorpus.Outcome{
 		Findings: c.sinceBaseline(baseline, after), Remediation: remediation, CleanedSHA256: cleaned,
+		AccountHome: filepath.Join(c.root, corpusAccount),
 	}
 }
 
@@ -427,7 +428,7 @@ func (c *corpusSample) replayFullScan(t *testing.T, s attackcorpus.Sample) (out 
 	if err != nil {
 		return fail(err)
 	}
-	return attackcorpus.Outcome{Findings: findings, Remediation: remediation, CleanedSHA256: cleaned}
+	return attackcorpus.Outcome{Findings: findings, Remediation: remediation, CleanedSHA256: cleaned, AccountHome: filepath.Join(c.root, corpusAccount)}
 }
 
 // quarantineAsScanJob is the loop ScanJobManager.annotateQuarantine

@@ -25,6 +25,9 @@ type Observed struct {
 	// Text is the finding's message and details. Details can quote sample
 	// content, so Text is for the judge only and never reaches a report.
 	Text string `json:"-"`
+	// Finding is the whole finding, which the judge replays for incidents.
+	// Like Text it never reaches a report.
+	Finding alert.Finding `json:"-"`
 }
 
 // MarshalJSON writes the severity by name: alert.Severity has no JSON form of
@@ -39,11 +42,13 @@ func (o Observed) MarshalJSON() ([]byte, error) {
 
 // ObservedFrom converts a finding, so every driver builds Text the same way.
 func ObservedFrom(f alert.Finding, file string) Observed {
-	return Observed{Check: f.Check, Severity: f.Severity, File: file, Text: f.Message + "\n" + f.Details}
+	return Observed{Check: f.Check, Severity: f.Severity, File: file, Text: f.Message + "\n" + f.Details, Finding: f}
 }
 
 // Outcome is what a driver saw when it ran one sample through one path.
 type Outcome struct {
+	// Findings are in the order the path raised them. Findings at one
+	// instant are one dispatch batch.
 	Findings      []Observed
 	Remediation   map[string]Remediation
 	CleanedSHA256 map[string]string
@@ -52,7 +57,10 @@ type Outcome struct {
 	// NetworkAttempts counts lookups a driver's own seams answered instead of
 	// the network. Drive adds the requests that reached http.DefaultTransport.
 	NetworkAttempts int64
-	Err             error
+	// AccountHome is the planted account's home. The incident replay reads
+	// it as a home under /home, as on a real host.
+	AccountHome string
+	Err         error
 }
 
 // ObserveRemediation reports what happened to each planted file. A missing
