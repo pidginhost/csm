@@ -755,6 +755,7 @@ func Validate(cfg *Config) []ValidationResult {
 	}
 
 	results = append(results, blockEscalationResults(cfg)...)
+	results = append(results, cfg.KernelMitigationWarnings()...)
 
 	// --- Warnings ---
 	results = append(results, validateWarnings(cfg)...)

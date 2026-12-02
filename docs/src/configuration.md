@@ -1516,6 +1516,10 @@ A corrupt record never authorizes a fallback to a full rehash. A successful star
 
 The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. `ports` must contain TCP ports in the 1-65535 range. See [Direct SMTP egress](direct-smtp-egress.md).
 
+## kernel_mitigations
+
+`kernel_mitigations.enabled` controls all catalog programs. The `entries` map accepts `auto`, `block`, `detect` or `off` for programs governed by the catalog. The AF_ALG socket monitor has its own backend setting. See [Kernel mitigation catalog](cve-mitigations.md#kernel-mitigation-catalog).
+
 ## bpf_enforcement
 
 BPF enforcement requires a BPF-capable connection tracker at runtime. On older servers, `auto` falls back to legacy detection. See [BPF enforcement](bpf-enforcement.md).

@@ -2262,12 +2262,18 @@
       "id": "bpf.delivery",
       "rows": [
         "bpf.af_alg.output",
+        "bpf.kmitigation.cve-2026-31431-af-alg-zerocopy.output",
         "bpf.connection.output",
         "bpf.execution.output",
         "bpf.sensitive_files.output"
       ],
       "bounds": "256 decoded events per active backend. A received event stays in flight through evaluation and finding admission. Kernel rings are separate stages.",
       "publication": [
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestKernelMitigationPublishesQueueHealth",
+          "mode": "kernel"
+        },
         {
           "package": "github.com/pidginhost/csm/internal/daemon",
           "name": "TestQueueSourcesBackendRegistration",
@@ -2351,12 +2357,18 @@
       "id": "bpf.kernel",
       "rows": [
         "bpf.af_alg.kernel",
+        "bpf.kmitigation.cve-2026-31431-af-alg-zerocopy.kernel",
         "bpf.connection.kernel",
         "bpf.execution.kernel",
         "bpf.sensitive_files.kernel"
       ],
       "bounds": "Each active ring reports its loaded map capacity and occupancy in bytes, separately from decoded output. Reservation losses and unconsumed shutdown submissions are retained; final loss can be a lower bound.",
       "publication": [
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestKernelMitigationPublishesQueueHealth",
+          "mode": "kernel"
+        },
         {
           "package": "github.com/pidginhost/csm/internal/daemon",
           "name": "TestBPFProgramsCarryKernelLossCounters",

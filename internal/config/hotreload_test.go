@@ -301,6 +301,7 @@ func TestHotReloadManifestMatchesConfiguredPolicy(t *testing.T) {
 		"stalwart",
 		"updates",
 		"incidents",
+		"kernel_mitigations",
 	}
 	if len(got) != len(wantSafe)+len(wantRestart) {
 		t.Fatalf("manifest field count = %d, want %d: %+v", len(got), len(wantSafe)+len(wantRestart), got)

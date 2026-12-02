@@ -12,6 +12,7 @@ import (
 	placement "github.com/pidginhost/csm/internal/daemon/placement_bpfprog"
 	sensitive "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
+	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgzerocopy"
 )
 
 func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
@@ -21,6 +22,7 @@ func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
 		load func() (*ebpf.CollectionSpec, error)
 	}{
 		{"af_alg", "../kmitigation/catalog/afalgblock", afalgblock.LoadAFAlgBlock},
+		{"af_alg_zerocopy", "../kmitigation/catalog/afalgzerocopy", afalgzerocopy.LoadAFAlgZerocopy},
 		{"connection", "connection_bpfprog", connection.LoadConnection},
 		{"execution", "exec_bpfprog", execution.LoadExec},
 		{"placement", "placement_bpfprog", placement.LoadPlacement},

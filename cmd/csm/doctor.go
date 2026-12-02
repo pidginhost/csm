@@ -797,7 +797,8 @@ func backendDoctorChecks(cfg *config.Config, backends map[string]string) []Docto
 		check := DoctorCheck{Name: "backend: " + feature, Status: "ok", Message: backends[feature]}
 		switch {
 		case backends[feature] != bpf.BackendNone:
-		case strings.EqualFold(strings.TrimSpace(configured[feature]), bpf.BackendNone):
+		case strings.EqualFold(strings.TrimSpace(configured[feature]), bpf.BackendNone),
+			feature == "af_alg" && cfg.AFAlgLiveMonitorDisabled():
 			check.Message = "disabled by config"
 		default:
 			check.Status = "warn"
@@ -819,7 +820,12 @@ func kernelMitigationDoctorChecks(sts []kmitigation.Status) []DoctorCheck {
 		if st.Reason != "" {
 			msg += ": " + st.Reason
 		}
-		checks = append(checks, DoctorCheck{Name: "kernel mitigation: " + st.ID, Status: "ok", Message: msg})
+		check := DoctorCheck{Name: "kernel mitigation: " + st.ID, Status: "ok", Message: msg}
+		if st.Failed {
+			check.Status = "warn"
+			check.Fix = "see why in journalctl -u csm.service -g 'kernel mitigation'; kernel_mitigations.entries." + st.ID + ": off turns it off on purpose"
+		}
+		checks = append(checks, check)
 	}
 	return checks
 }

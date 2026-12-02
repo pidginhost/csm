@@ -89,28 +89,29 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config, app
 		choice = AFAlgBackendAuto
 	}
 
-	if choice == AFAlgBackendNone {
+	enabled := cfg.KernelMitigationsEnabled()
+	switch {
+	case !enabled:
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "disabled by kernel_mitigations.enabled"})
+	case choice == AFAlgBackendNone:
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "disabled by detection.af_alg_backend"})
+	case choice == AFAlgBackendAuditd:
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "detection.af_alg_backend: auditd"})
+	case !app.Applicable:
+		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: app.Reason})
+	}
+	if cfg.AFAlgLiveMonitorDisabled() {
 		csmlog.Info("af_alg live monitor: disabled by config")
 		setAFAlgBackendMetric("none")
-		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "disabled by detection.af_alg_backend"})
 		return nil
 	}
-	if choice == AFAlgBackendAuditd {
-		recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: "detection.af_alg_backend: auditd"})
-	}
-
 	if !app.Applicable {
-		if choice != AFAlgBackendAuditd {
-			recordAFAlgMitigation(kmitigation.Resolution{Mode: kmitigation.ModeOff, Reason: app.Reason})
-		}
-		// No monitor applies here, so no backend kind is reported; doctor
-		// would otherwise warn about a missing live backend.
 		csmlog.Info("af_alg live listener: skipped", "reason", app.Reason)
 		return nil
 	}
 
 	var bpfErr error
-	if choice == AFAlgBackendAuto || choice == AFAlgBackendBPF {
+	if enabled && (choice == AFAlgBackendAuto || choice == AFAlgBackendBPF) {
 		if mon, err := tryStartBPFLSMFn(context.Background(), alertCh, cfg); err == nil && mon != nil {
 			csmlog.Info("af_alg live monitor", "backend", "bpf-lsm", "choice", choice)
 			setAFAlgBackendMetric("bpf-lsm")
@@ -140,6 +141,8 @@ func StartAFAlgLiveMonitor(alertCh chan<- alert.Finding, cfg *config.Config, app
 		setAFAlgBackendMetric("none")
 		if bpfErr != nil {
 			emitBPFUnavailableFinding(alertCh, "af_alg", choice, "", fmt.Errorf("BPF unavailable: %w; audit fallback unavailable: %w", bpfErr, err))
+		} else if choice == AFAlgBackendAuto && !enabled {
+			emitBPFUnavailableFinding(alertCh, "af_alg", choice, "", fmt.Errorf("kernel mitigations disabled; audit fallback unavailable: %w", err))
 		}
 		return nil
 	}

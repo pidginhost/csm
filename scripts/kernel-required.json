@@ -98,5 +98,21 @@
   {
     "Package": "github.com/pidginhost/csm/internal/kmitigation",
     "Name": "TestKernelAFAlgUnsetModeNeverRefuses"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgZerocopyBlockRefusesSplice"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgZerocopyDetectObservesSplice"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgZerocopyIgnoresOtherFiles"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/kmitigation",
+    "Name": "TestKernelAFAlgZerocopyLoads"
   }
 ]
