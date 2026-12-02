@@ -42,12 +42,12 @@ var javaPrefixWords = map[string]bool{
 }
 
 const (
-	javaShellMessage   = "Java process started a shell"
-	javaPayloadMessage = "Java process started a reverse shell or exploit payload"
-	javaToolMessage    = "Java process started a network tool"
-	javaTokenMessage   = "Java process started a shell running a network tool"
-	javaShellReview    = "Build servers and some applications start shells as part of their work. Check whether this application should."
-	javaReadsInput     = "shell reads its commands from the Java process"
+	javaShellMessage     = "Java process started a shell"
+	javaPayloadMessage   = "Java process started a reverse shell or exploit payload"
+	javaToolMessage      = "Java process started a network tool"
+	javaShellToolMessage = "Java process started a shell running a network tool"
+	javaShellReview      = "Build servers and some applications start shells as part of their work. Check whether this application should."
+	javaReadsInput       = "shell reads its commands from the Java process"
 )
 
 // JavaChildStart is one program start whose parent may be a JVM.
@@ -184,7 +184,7 @@ func javaChildVerdict(program string, cmdline []byte) (javaVerdict, bool) {
 		}
 	}
 	if tool := javaTokenTool(cmdline); tool != "" {
-		return javaVerdict{severity: alert.High, class: "tool:" + javaToolFamily[tool], message: javaTokenMessage, reason: "command runs " + tool}, true
+		return javaVerdict{severity: alert.High, class: "tool:" + javaToolFamily[tool], message: javaShellToolMessage, reason: "command runs " + tool}, true
 	}
 	return warning, true
 }
@@ -530,9 +530,7 @@ func expandBraceList(w string) ([]string, bool) {
 func javaTokenTool(cmdline []byte) string {
 	_, rest, _ := bytes.Cut(cmdline, []byte{0})
 	s := lowerASCII(string(deleteShellQuotes(rest)))
-	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' || r == '/')
-	}) {
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool { return !isToolTokenRune(r) }) {
 		dir, base := "", tok
 		if slash := strings.LastIndexByte(tok, '/'); slash >= 0 {
 			dir, base = tok[:slash], tok[slash+1:]
@@ -542,6 +540,10 @@ func javaTokenTool(cmdline []byte) string {
 		}
 	}
 	return ""
+}
+
+func isToolTokenRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' || r == '/'
 }
 
 func javaChildFinding(s JavaChildStart, jvm string, cmdline []byte, v javaVerdict) *alert.Finding {
