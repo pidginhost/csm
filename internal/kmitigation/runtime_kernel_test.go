@@ -360,6 +360,10 @@ func startAFAlgZerocopy(t *testing.T, mode kmitigation.Mode) (*kmitigation.Handl
 
 func TestKernelAFAlgZerocopyBlockRefusesSplice(t *testing.T) {
 	requireAFAlgOpenable(t)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	h, stop := startAFAlgZerocopy(t, kmitigation.ModeBlock)
 	defer stop()
 	for _, uid := range []uint32{1001, 0} {
@@ -371,6 +375,10 @@ func TestKernelAFAlgZerocopyBlockRefusesSplice(t *testing.T) {
 			}
 			if !ev.Verdict.Refused() || ev.UID != uid {
 				t.Fatalf("%s as uid %d: event %+v, want refused", action, uid, ev)
+			}
+			// The hook cannot resolve a path; the event names the executable file.
+			if ev.Exe != filepath.Base(executable) {
+				t.Fatalf("%s as uid %d: exe = %q, want %q", action, uid, ev.Exe, filepath.Base(executable))
 			}
 		}
 		comm := runProbe(t, "afalg-send", uid, false, "allowed")

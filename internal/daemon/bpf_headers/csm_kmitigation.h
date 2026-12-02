@@ -5,7 +5,7 @@
  *
  * Define CSM_KMIT_NO_D_PATH before including this header in a program on a
  * hook where the verifier refuses bpf_d_path (file_permission is one); its
- * events then carry an empty exe.
+ * events then carry the executable's file name without its directory.
  *
  * The loader sets csm_kmit_mode before the program loads, so the kernel
  * decides refuse-or-allow on its own. Zero (never set) behaves as detect:
@@ -58,7 +58,12 @@ static __always_inline int csm_kmit_verdict(void *ring, int err) {
         }
 
 #ifdef CSM_KMIT_NO_D_PATH
-        __builtin_memset(e->exe, 0, sizeof(e->exe));
+        /* Unlike comm, which a task may set to anything, the dentry name is
+         * the file the task was executed from. */
+        const unsigned char *name = BPF_CORE_READ(task, mm, exe_file, f_path.dentry, d_name.name);
+        if (!name || bpf_probe_read_kernel_str(e->exe, sizeof(e->exe), name) < 0) {
+            __builtin_memset(e->exe, 0, sizeof(e->exe));
+        }
 #else
         /* bpf_d_path() requires a PTR_TRUSTED struct path *. Chasing the
          * pointer with BPF_CORE_READ yields a scalar (probe-read return
