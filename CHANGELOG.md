@@ -15,6 +15,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
 - Upgrades reject older releases even when their version numbers differ in length.
+- On servers whose kernel cannot run them, kernel exploit protections now show as off and file watchers in automatic mode try their fallback backend.
+- Existing socket restrictions stay in effect while CSM checks kernel protection.
 
 ### Added
 
@@ -28,6 +30,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Status, doctor and file watcher alerts explain why kernel protection could not start.
 - Repeated AF_ALG socket attempts by one user now raise one alert and a summary per minute instead of an alert per attempt.
 - AF_ALG alerts omit executable paths the kernel could not read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.
