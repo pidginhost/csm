@@ -3,7 +3,7 @@
   "category": "ftp_bruteforce",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "FTP password guesses for one account from one address, ending in a successful login.",
+  "description": "FTP password guesses for one account from one address, ending in a successful login. Shortfall: read from /var/log/messages the login stays a Warning ftp_login; only the journal reader raises the brute force login finding.",
   "provenance": "Synthetic lines in the format pure-ftpd writes to /var/log/messages on a RHEL-family cPanel host.",
   "events": [
     {

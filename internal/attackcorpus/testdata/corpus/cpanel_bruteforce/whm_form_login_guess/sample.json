@@ -3,7 +3,7 @@
   "category": "cpanel_bruteforce",
   "kind": "malicious",
   "source": "synthetic",
-  "description": "Password guesses against the WHM login form from one address.",
+  "description": "Password guesses against the WHM login form from one address. Severity floor: each guess is a Warning, so the incident forms at Warning.",
   "provenance": "Synthetic lines in the cpsrvd session_log and access_log formats.",
   "events": [
     {
