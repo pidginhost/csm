@@ -133,6 +133,10 @@
   },
   {
     "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootZombieLeader"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelUnexplainedRootHelperFile"
   },
   {

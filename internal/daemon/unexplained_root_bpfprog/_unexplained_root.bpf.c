@@ -32,6 +32,7 @@ struct user_pt_regs {
 
 // Flag values are #defines, absent from BTF. 0x10 was PF_VCPU before 5.12,
 // set only while a vCPU runs guest code, never at these hooks.
+#define CSM_PF_EXITING   0x00000004
 #define CSM_PF_KTHREAD   0x00200000
 #define CSM_PF_IO_WORKER 0x00000010
 // CAP_SETUID is bit 7, in the low 32 bits of every kernel_cap_t layout.
@@ -157,9 +158,11 @@ static __always_inline bool forced(struct task_struct *t) {
     return comm[0] == want[0] && comm[1] == want[1];
 }
 
-// A thread without its own slot falls back to its leader's: it shares the
-// leader's address space. A child of a kernel thread is a kernel helper.
-static __always_inline bool vouched(struct task_struct *t) {
+// A thread without its own slot falls back to its leader's while the
+// leader runs: it shares the leader's address space. Once the leader has
+// exited only a thread's own exit may fall back, for kernel-made workers
+// with no fork event. A child of a kernel thread is a kernel helper.
+static __always_inline bool vouched(struct task_struct *t, bool exiting) {
     if (forced(t)) {
         return false;
     }
@@ -168,7 +171,7 @@ static __always_inline bool vouched(struct task_struct *t) {
     if (v && *v == tgid) {
         return true;
     }
-    if (tid != tgid) {
+    if (tid != tgid && (exiting || !(BPF_CORE_READ(t, group_leader, flags) & CSM_PF_EXITING))) {
         v = bpf_map_lookup_elem(&root_ok, &tgid);
         if (v && *v == tgid) {
             return true;
@@ -255,7 +258,7 @@ static __always_inline int check(struct task_struct *t, const struct cred *actin
         return 0;
     }
     __u8 reason = 0;
-    if (!vouched(t)) {
+    if (!vouched(t, hook == HOOK_EXIT)) {
         reason |= R_NO_RECORD;
     }
     // set_user() switches the account record on every legal real-uid change.
@@ -284,7 +287,7 @@ int BPF_PROG(csm_root_fork, struct task_struct *parent, struct task_struct *chil
     }
     const struct cred *cc = BPF_CORE_READ(child, real_cred);
     int st = check(parent, cc, HOOK_FORK);
-    if (privileged(cc) && (!ctl(0) || st == 1 || (st == 0 && vouched(parent)))) {
+    if (privileged(cc) && (!ctl(0) || st == 1 || (st == 0 && vouched(parent, false)))) {
         vouch(tid, tgid);
     } else {
         // Also clears a stale slot left for a reused tid.
@@ -303,7 +306,7 @@ int BPF_KPROBE(csm_root_exec, struct linux_binprm *bprm) {
     // An escalated task keeps no slot across exec, so an exec cannot
     // launder a capability an exploit gave it.
     bool clean = !ctl(0) || st == 1 ||
-                 (st == 0 && (!privileged(BPF_CORE_READ(t, real_cred)) || vouched(t)));
+                 (st == 0 && (!privileged(BPF_CORE_READ(t, real_cred)) || vouched(t, false)));
     if (clean && privileged(BPF_CORE_READ(bprm, cred))) {
         vouch(tid, tgid);
     } else {

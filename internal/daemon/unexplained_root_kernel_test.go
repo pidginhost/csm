@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -618,6 +619,132 @@ func TestKernelUnexplainedRootLegitimatePathsSilent(t *testing.T) {
 		subject := rootTag()
 		run(t, subject, subjectCopy(t, subject, 0o755), "userns", rootTestUID)
 	})
+}
+
+// The zombie-leader role has to start on the thread group leader, and only
+// package initialization runs there: runtime.main locks it to that thread.
+func init() {
+	if os.Getenv(rootRoleEnv) == "zombie-leader" {
+		zombieLeaderRole(os.Getenv(rootTagEnv), os.Getenv(rootArgEnv))
+	}
+}
+
+// zombieLeaderRole leaves a root process whose leader thread has exited and
+// whose newest threads have no slot of their own, then has every locked
+// thread fork. It runs on the leader and never returns.
+func zombieLeaderRole(marker, subject string) {
+	fail := func(err error) {
+		fmt.Fprintln(os.Stderr, "zombie-leader:", err)
+		os.Exit(1)
+	}
+	before, err := renameThreads(marker)
+	if err != nil {
+		fail(err)
+	}
+	// While every thread carries the forced name, a thread cloned now gets
+	// no slot: the monitor treats the cloning thread as unexplained.
+	r, w, err := os.Pipe()
+	if err != nil {
+		fail(err)
+	}
+	const workers = 16
+	tids, results := make(chan int, workers), make(chan error, workers)
+	for range workers {
+		go func() {
+			runtime.LockOSThread()
+			tids <- unix.Gettid()
+			var b [1]byte
+			if _, rerr := r.Read(b[:]); rerr != nil {
+				results <- rerr
+				return
+			}
+			results <- exec.Command("/bin/true").Run()
+		}()
+	}
+	created := 0
+	for range workers {
+		if !before[<-tids] {
+			created++
+		}
+	}
+	if created == 0 {
+		fail(errors.New("no thread was created while the forced name was set"))
+	}
+	if _, err = renameThreads(subject); err != nil {
+		fail(err)
+	}
+	leader := unix.Getpid()
+	go func() {
+		for !threadZombie(leader) {
+			time.Sleep(time.Millisecond)
+		}
+		if _, werr := w.Write(make([]byte, workers)); werr != nil {
+			fail(werr)
+		}
+		for range workers {
+			if rerr := <-results; rerr != nil {
+				fail(rerr)
+			}
+		}
+		os.Exit(0)
+	}()
+	// The leader thread alone exits; the process lives on in its threads.
+	_, _, errno := unix.Syscall(unix.SYS_EXIT, 0, 0, 0)
+	fail(errno)
+}
+
+// renameThreads gives every thread of this process name until a pass finds
+// none left to rename, and returns the threads of that pass. Any thread
+// created after that pass was cloned by a thread that already had the name.
+func renameThreads(name string) (map[int]bool, error) {
+	for {
+		entries, err := os.ReadDir("/proc/self/task")
+		if err != nil {
+			return nil, err
+		}
+		seen, renamed := map[int]bool{}, false
+		for _, e := range entries {
+			tid, aerr := strconv.Atoi(e.Name())
+			if aerr != nil {
+				return nil, aerr
+			}
+			seen[tid] = true
+			path := filepath.Join("/proc/self/task", e.Name(), "comm")
+			b, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if strings.TrimSpace(string(b)) != name {
+				if err = os.WriteFile(path, []byte(name), 0); err != nil {
+					return nil, err
+				}
+				renamed = true
+			}
+		}
+		if !renamed {
+			return seen, nil
+		}
+	}
+}
+
+// threadZombie reports whether thread tid of this process has exited and
+// waits to be reaped.
+func threadZombie(tid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/self/task/%d/stat", tid))
+	if err != nil {
+		return false
+	}
+	_, after, ok := strings.Cut(string(b), ") ")
+	return ok && strings.HasPrefix(after, "Z")
+}
+
+// A root thread with no slot of its own is reported once its leader has
+// exited: no live root thread shares its address space any more.
+func TestKernelUnexplainedRootZombieLeader(t *testing.T) {
+	marker, subject := rootTag(), rootTag()
+	w := loadUnexplainedRoot(t, marker)
+	runRole(t, subjectCommand(t, subjectLink(t, subject), "zombie-leader", marker, 0, rootArgEnv+"="+subject))
+	requireRootReport(t, w.expect(t, subject, rootHookFork))
 }
 
 // A root thread that drops every root id loses its slot exactly when the
