@@ -48,6 +48,7 @@ func TestUnexplainedRootProgramsAttachWhereTheDesignSays(t *testing.T) {
 		"csm_root_free":   {ebpf.RawTracepoint, ebpf.AttachNone, "sched_process_free"},
 		"csm_root_exec":   {ebpf.Kprobe, ebpf.AttachNone, "security_bprm_committing_creds"},
 		"csm_root_setuid": {ebpf.Kprobe, ebpf.AttachNone, "security_task_fix_setuid"},
+		"csm_root_commit": {ebpf.Kprobe, ebpf.AttachNone, "commit_creds"},
 		"csm_root_helper": {ebpf.Kprobe, ebpf.AttachNone, "security_bprm_check"},
 		"csm_root_seed":   {ebpf.Tracing, ebpf.AttachTraceIter, "task"},
 	}

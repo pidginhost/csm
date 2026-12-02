@@ -236,7 +236,7 @@ var operations = []Op{
 		Risk:             RiskReversible,
 		RecoveryGap:      "This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks.",
 		Subsystem:        "detection",
-		Summary:          "trace process creation, program starts, setuid calls and exits through BPF kprobes and tracepoints to report root that no legitimate path granted",
+		Summary:          "trace process creation, program starts, credential changes and exits through BPF kprobes and tracepoints to report root that no legitimate path granted",
 		Privileges:       []Privilege{CapBPF, CapPerfmon, Root},
 		Trigger:          Automatic,
 		Writes:           []string{"kernel:BPF programs and maps"},
