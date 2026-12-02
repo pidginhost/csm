@@ -188,9 +188,17 @@ func (a *Anonymizer) Learn(events []alert.AuditEvent) {
 	for i := range events {
 		e := &events[i]
 		a.learnAccount(e.TenantID)
+		a.learnAccount(e.CPUser)
 		a.learnHost(e.Hostname)
 		a.learnDomain(e.Domain)
 		a.learnEmail(e.Mailbox)
+		for _, target := range e.SprayTargets {
+			if strings.Contains(target, "@") {
+				a.learnEmail(target)
+			} else {
+				a.learnAccount(target)
+			}
+		}
 		a.learnText(eventText(*e))
 		for p := e.Process; p != nil; p = p.Parent {
 			a.learnAccount(p.Account)
@@ -279,6 +287,18 @@ func (a *Anonymizer) Event(e alert.AuditEvent) alert.AuditEvent {
 		out.CIDRs = make([]string, len(e.CIDRs))
 		for i, cidr := range e.CIDRs {
 			out.CIDRs[i] = a.Text(cidr)
+		}
+	}
+	out.SourceIP = a.Text(e.SourceIP)
+	out.CPUser = a.Account(e.CPUser)
+	if e.SprayTargets != nil {
+		out.SprayTargets = make([]string, len(e.SprayTargets))
+		for i, target := range e.SprayTargets {
+			if strings.Contains(target, "@") {
+				out.SprayTargets[i] = a.Email(target)
+			} else {
+				out.SprayTargets[i] = a.Account(target)
+			}
 		}
 	}
 	return out
@@ -822,8 +842,9 @@ func containsLabel(text, name string) bool {
 // must not make every "xmlrpc_abuse" row a leak. The finding id is a hash
 // and is scanned in case a producer ever puts a path in it.
 func eventText(e alert.AuditEvent) string {
-	parts := []string{e.FindingID, e.Message, e.Details, e.Context, e.FilePath, e.Hostname, e.TenantID, e.Domain, e.Mailbox}
+	parts := []string{e.FindingID, e.Message, e.Details, e.Context, e.FilePath, e.Hostname, e.TenantID, e.Domain, e.Mailbox, e.SourceIP, e.CPUser, e.Producer}
 	parts = append(parts, e.CIDRs...)
+	parts = append(parts, e.SprayTargets...)
 	for p := e.Process; p != nil; p = p.Parent {
 		parts = append(parts, p.User, p.Account, p.Comm, p.Exe)
 		parts = append(parts, p.Cmdline...)
