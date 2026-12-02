@@ -350,7 +350,10 @@ int BPF_KPROBE(csm_root_setuid, struct cred *new, const struct cred *old, int fl
     return 0;
 }
 
-// In do_exit after signal->live drops and exit_mm; creds are still valid.
+// In do_exit; creds are still valid. A thread's slot goes now. A leader's
+// stays until the kernel frees the leader: its threads fall back to it, and
+// the threads of an exiting group pass this hook in any order, the leader
+// included.
 SEC("raw_tp/sched_process_exit")
 int BPF_PROG(csm_root_exit, struct task_struct *p) {
     if (BPF_CORE_READ(p, flags) & (CSM_PF_KTHREAD | CSM_PF_IO_WORKER)) {
@@ -358,14 +361,23 @@ int BPF_PROG(csm_root_exit, struct task_struct *p) {
     }
     check(p, NULL, HOOK_EXIT);
     __u32 tid = BPF_CORE_READ(p, pid), tgid = BPF_CORE_READ(p, tgid);
-    int live = BPF_CORE_READ(p, signal, live.counter);
-    // A leader keeps its slot while its threads live.
-    if (tid != tgid || live == 0) {
+    if (tid != tgid) {
         bpf_map_delete_elem(&root_ok, &tid);
     }
-    if (live == 0 && tid != tgid) {
-        bpf_map_delete_elem(&root_ok, &tgid);
+    return 0;
+}
+
+// One RCU grace period after a reaped task's release, so every thread of a
+// leader has exited. Pids are allocated cyclically, so the number is not
+// reused that soon. de_thread releases the old leader as a thread of the
+// task that ran exec, which keeps the slot.
+SEC("raw_tp/sched_process_free")
+int BPF_PROG(csm_root_free, struct task_struct *p) {
+    if (BPF_CORE_READ(p, group_leader) != p) {
+        return 0;
     }
+    __u32 tid = BPF_CORE_READ(p, pid);
+    bpf_map_delete_elem(&root_ok, &tid);
     return 0;
 }
 

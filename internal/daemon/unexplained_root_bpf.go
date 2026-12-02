@@ -64,6 +64,7 @@ func startUnexplainedRootBPF() (*kmitigation.Handle, string, error) {
 	}{
 		{bpfprog.UnexplainedRootProgCsmRootFork, "sched_process_fork", true},
 		{bpfprog.UnexplainedRootProgCsmRootExit, "sched_process_exit", true},
+		{bpfprog.UnexplainedRootProgCsmRootFree, "sched_process_free", true},
 		{bpfprog.UnexplainedRootProgCsmRootExec, "security_bprm_committing_creds", false},
 		{bpfprog.UnexplainedRootProgCsmRootSetuid, "security_task_fix_setuid", false},
 		{bpfprog.UnexplainedRootProgCsmRootHelper, "security_bprm_check", false},

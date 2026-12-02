@@ -56,6 +56,7 @@ const (
 	UnexplainedRootProgCsmRootExec   = "csm_root_exec"
 	UnexplainedRootProgCsmRootExit   = "csm_root_exit"
 	UnexplainedRootProgCsmRootFork   = "csm_root_fork"
+	UnexplainedRootProgCsmRootFree   = "csm_root_free"
 	UnexplainedRootProgCsmRootHelper = "csm_root_helper"
 	UnexplainedRootProgCsmRootSeed   = "csm_root_seed"
 	UnexplainedRootProgCsmRootSetuid = "csm_root_setuid"
@@ -109,6 +110,7 @@ type UnexplainedRootProgramSpecs struct {
 	CsmRootExec   *ebpf.ProgramSpec `ebpf:"csm_root_exec"`
 	CsmRootExit   *ebpf.ProgramSpec `ebpf:"csm_root_exit"`
 	CsmRootFork   *ebpf.ProgramSpec `ebpf:"csm_root_fork"`
+	CsmRootFree   *ebpf.ProgramSpec `ebpf:"csm_root_free"`
 	CsmRootHelper *ebpf.ProgramSpec `ebpf:"csm_root_helper"`
 	CsmRootSeed   *ebpf.ProgramSpec `ebpf:"csm_root_seed"`
 	CsmRootSetuid *ebpf.ProgramSpec `ebpf:"csm_root_setuid"`
@@ -184,6 +186,7 @@ type UnexplainedRootPrograms struct {
 	CsmRootExec   *ebpf.Program `ebpf:"csm_root_exec"`
 	CsmRootExit   *ebpf.Program `ebpf:"csm_root_exit"`
 	CsmRootFork   *ebpf.Program `ebpf:"csm_root_fork"`
+	CsmRootFree   *ebpf.Program `ebpf:"csm_root_free"`
 	CsmRootHelper *ebpf.Program `ebpf:"csm_root_helper"`
 	CsmRootSeed   *ebpf.Program `ebpf:"csm_root_seed"`
 	CsmRootSetuid *ebpf.Program `ebpf:"csm_root_setuid"`
@@ -194,6 +197,7 @@ func (p *UnexplainedRootPrograms) Close() error {
 		p.CsmRootExec,
 		p.CsmRootExit,
 		p.CsmRootFork,
+		p.CsmRootFree,
 		p.CsmRootHelper,
 		p.CsmRootSeed,
 		p.CsmRootSetuid,
