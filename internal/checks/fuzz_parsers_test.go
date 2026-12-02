@@ -1831,3 +1831,32 @@ func FuzzParseJavaRelease(f *testing.F) {
 		}
 	})
 }
+
+func FuzzJVMEffectiveFlags(f *testing.F) {
+	cves, err := loadJVMCVEs(jvmCVEData)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(true, []byte("/opt/jdk/bin/java\x00-XX:-UseBASE64Intrinsics\x00-jar\x00app.jar"), []byte("PATH=/usr/bin\x00JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00"))
+	f.Add(true, []byte("java\x00@/opt/app/jvm.args\x00Main"), []byte("_JAVA_OPTIONS=\"-XX:-UseBASE64Intrinsics\"\x00JAVA_TOOL_OPTIONS_X=1"))
+	f.Add(false, []byte("jsvc\x00-XX:UseAVX=two\x00org.example.Daemon"), []byte("JDK_JAVA_OPTIONS=@x\x00=\x00\x00JDK_JAVA_OPTIONS=-XX:UseAVX=0"))
+	f.Fuzz(func(t *testing.T, java bool, cmdline, environ []byte) {
+		env := parseJVMOptionEnv(environ)
+		padded := append(append([]byte{0}, environ...), 0)
+		for name, value := range map[string]string{"JAVA_TOOL_OPTIONS": env.ToolOptions, "JDK_JAVA_OPTIONS": env.JDKOptions, "_JAVA_OPTIONS": env.Options} {
+			if value != "" && !strings.Contains(string(padded), "\x00"+name+"="+value+"\x00") {
+				t.Fatalf("%s = %q is not an entry of that name", name, value)
+			}
+		}
+		launcher := "jsvc"
+		if java {
+			launcher = "java"
+		}
+		opts := jvmTokeniseOptions(launcher, strings.Split(string(cmdline), "\x00"), "", env)
+		for _, c := range cves {
+			if got := jvmEffectiveFlags(opts, c.Workarounds); got.InEffect && got.Unknown != "" {
+				t.Fatalf("flag state both in effect and unknown: %+v", got)
+			}
+		}
+	})
+}
