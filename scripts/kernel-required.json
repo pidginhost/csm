@@ -114,5 +114,9 @@
   {
     "Package": "github.com/pidginhost/csm/internal/kmitigation",
     "Name": "TestKernelAFAlgZerocopyLoads"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelExecMonitorReportsShellStartedByJava"
   }
 ]

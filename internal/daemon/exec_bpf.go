@@ -21,13 +21,14 @@ import (
 )
 
 type execBPF struct {
-	objs    *bpfprog.ExecObjects
-	link    link.Link
-	reader  *bpf.Reader[ExecEvent]
-	alertCh chan<- alert.Finding
-	cfg     *config.Config
-	count   atomic.Uint64
-	docroot *docrootExecMonitor
+	objs      *bpfprog.ExecObjects
+	link      link.Link
+	reader    *bpf.Reader[ExecEvent]
+	alertCh   chan<- alert.Finding
+	cfg       *config.Config
+	count     atomic.Uint64
+	docroot   *docrootExecMonitor
+	javaChild *javaChildMonitor
 }
 
 func startExecBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *config.Config) (*execBPF, error) {
@@ -55,12 +56,13 @@ func startExecBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *config.C
 	}
 
 	return &execBPF{
-		objs:    objs,
-		link:    tp,
-		reader:  reader,
-		alertCh: alertCh,
-		cfg:     cfg,
-		docroot: newDocrootExecMonitor(cfg, alertCh),
+		objs:      objs,
+		link:      tp,
+		reader:    reader,
+		alertCh:   alertCh,
+		cfg:       cfg,
+		docroot:   newDocrootExecMonitor(cfg, alertCh),
+		javaChild: newJavaChildMonitor(alertCh),
 	}, nil
 }
 
@@ -70,6 +72,7 @@ func (e *execBPF) EventCount() uint64 { return e.count.Load() }
 func (e *execBPF) QueueStatuses(now time.Time) map[string]queuehealth.Status {
 	states := e.reader.QueueStatuses(now)
 	maps.Copy(states, e.docroot.queueStatuses(now))
+	maps.Copy(states, e.javaChild.queueStatuses(now))
 	return states
 }
 
@@ -84,12 +87,15 @@ func (e *execBPF) Run(ctx context.Context) {
 	errorsCh := e.reader.Errors()
 	eventsCh := e.reader.Events()
 	pcCache, pcEnr := ProcessCtx()
-	stopDocroot := e.docroot.start(ctx, func(f *alert.Finding, ev ExecEvent) {
+	attach := func(f *alert.Finding, ev ExecEvent) {
 		attachProcessCtxToExecFinding(pcCache, f, ev)
-	})
-	// Runs before the reader teardown above. The loop below is the only
+	}
+	stopDocroot := e.docroot.start(ctx, attach)
+	stopJavaChild := e.javaChild.start(ctx, pcCache, attach)
+	// These run before the reader teardown above. The loop below is the only
 	// producer, and it has returned by then.
 	defer stopDocroot()
+	defer stopJavaChild()
 	for {
 		select {
 		case <-ctx.Done():
@@ -118,6 +124,7 @@ func (e *execBPF) Run(ctx context.Context) {
 					}
 				}
 				e.docroot.observe(ev)
+				e.javaChild.observe(ev)
 			})
 		}
 	}
