@@ -83,7 +83,7 @@ type jvmProcess struct {
 	PID      int
 	UID      int    // -1 when status is unreadable
 	Launcher string // "java" or "jsvc"
-	Replaced bool   // exe or libjvm mapping ends in " (deleted)"
+	Replaced bool   // java exe or libjvm mapping ends in " (deleted)"
 	OwnRoot  bool   // root differs from CSM's "/"
 	Unplaced string // reason when no home could be derived; Runtime is then nil
 	Display  string // home, or exe path when unplaced, after the root strip
