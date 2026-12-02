@@ -41,5 +41,6 @@ func startUnexplainedRoot(alertCh chan<- alert.Finding, cfg *config.Config, fact
 		return f
 	}
 	b.alerts.report = unexplainedRootReport
+	b.alerts.class = unexplainedRootClass
 	return b
 }
