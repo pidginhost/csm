@@ -32,16 +32,16 @@ const (
 	rootCtlSawKernel1 uint32 = 2
 )
 
-// Attach cleanup and credential tracking before fork starts recording children.
+// Free and credential revocation must be live before any hook can grant a slot.
 var unexplainedRootHooks = []struct {
 	prog, target string
 	tracepoint   bool
 }{
 	{bpfprog.UnexplainedRootProgCsmRootFree, "sched_process_free", true},
+	{bpfprog.UnexplainedRootProgCsmRootCommit, "commit_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootExec, "security_bprm_committing_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootAbort, "abort_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootSetuid, "security_task_fix_setuid", false},
-	{bpfprog.UnexplainedRootProgCsmRootCommit, "commit_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootHelper, "security_bprm_check", false},
 	{bpfprog.UnexplainedRootProgCsmRootExit, "sched_process_exit", true},
 	{bpfprog.UnexplainedRootProgCsmRootFork, "sched_process_fork", true},
