@@ -1,6 +1,10 @@
 package bpf
 
-import "testing"
+import (
+	"errors"
+	"fmt"
+	"testing"
+)
 
 func TestBackendKinds(t *testing.T) {
 	cases := map[string]string{
@@ -90,5 +94,16 @@ func TestActiveKindsIsACopyWithoutUnselectedFeatures(t *testing.T) {
 	SetActive("test_kinds", "")
 	if _, ok := ActiveKinds()["test_kinds"]; ok {
 		t.Fatal("a reset feature still reports a kind")
+	}
+}
+
+func TestUnsupportedReadsAsItsReason(t *testing.T) {
+	reason := "BPF LSM probe: socket_create hook did not run"
+	err := fmt.Errorf("start: %w", Unsupported(reason))
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("%v does not match ErrUnsupported", err)
+	}
+	if got := Unsupported(reason).Error(); got != reason {
+		t.Fatalf("Error() = %q, want %q", got, reason)
 	}
 }
