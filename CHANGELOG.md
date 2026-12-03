@@ -15,7 +15,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- A threat-listed address raises no reputation alert or block when the scan dates all its records before the lookback window.
+- A threat-listed address seen only in log records older than a day no longer triggers a reputation alert or block.
 
 ## [4.17.0] - 2026-12-03
 
