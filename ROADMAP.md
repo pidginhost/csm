@@ -514,19 +514,6 @@ records.
 
 **Size:** M.
 
-### Reputation never blocks an address seen only in SSH logins
-
-**Problem:** the reputation check reads recent SSH logins only from the
-authentication log file, which any local user can write, so a listed address
-seen only in an SSH login alerts and is never blocked.
-
-**Acceptance:** where SSH logs to the journal, the check reads its logins
-there, matched on the SSH service's own unit as the other journal readers
-do, and a listed address seen only in an SSH login is blocked; lines from
-the file stay alert-only.
-
-**Size:** S.
-
 ### SMTP logins have no crack detector
 
 **Problem:** a successful IMAP or POP3 login after repeated failures counts as
@@ -660,14 +647,3 @@ their current meaning, proven per key; the parity test covers only the
 packaged-policy differences.
 
 **Size:** M.
-
-### WordPress companion plugin for signed-cookie operator bypass
-
-**Problem:** a logged-in administrator cannot obtain the challenge bypass
-cookie without a manual request; the plugin lives in a separate repository.
-
-**Acceptance:** [challenge pages](docs/src/challenge.md) names
-`/challenge/admin-token` as a stable contract whose breaking changes need a
-roadmap item and carries an integration note for the plugin.
-
-**Size:** S.

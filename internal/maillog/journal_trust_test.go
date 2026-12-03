@@ -1,6 +1,9 @@
 package maillog
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // journald records the sending process's unit and uid itself, so a program
 // that names itself sshd or postfix cannot claim them.
@@ -114,6 +117,29 @@ func TestJournalMatches(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("matches %q, want %q", got, want)
+		}
+	}
+}
+
+// Each unit or identifier selector must carry the sender filters before
+// the reader counts entries toward a bounded tail.
+func TestJournalSenderMatchGroups(t *testing.T) {
+	units, ids := []string{"sshd", "sshd@"}, []string{"sshd"}
+	for name, tc := range map[string]struct {
+		rules   []SenderRule
+		filters []string
+	}{
+		"no rules":    {},
+		"root":        {[]SenderRule{{Units: units, UIDs: []uint32{0}}}, []string{"_UID=0", "_TRANSPORT=syslog", "_TRANSPORT=journal"}},
+		"two senders": {[]SenderRule{{Units: units, UIDs: []uint32{0}}, {Units: units, UIDs: []uint32{89}}}, []string{"_UID=0", "_UID=89", "_TRANSPORT=syslog", "_TRANSPORT=journal"}},
+		"executable":  {[]SenderRule{{Units: units, UIDs: []uint32{0}, Executables: []string{"sshd"}}}, []string{"_TRANSPORT=syslog", "_TRANSPORT=journal"}},
+	} {
+		want := [][]string{
+			append([]string{"_SYSTEMD_UNIT=sshd.service"}, tc.filters...),
+			append([]string{"SYSLOG_IDENTIFIER=sshd"}, tc.filters...),
+		}
+		if got := journalMatchGroups(units, ids, tc.rules); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Errorf("%s: groups %q, want %q", name, got, want)
 		}
 	}
 }

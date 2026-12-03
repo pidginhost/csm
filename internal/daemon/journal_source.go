@@ -40,17 +40,18 @@ type journalSource struct {
 // journalUsable probes the host once at start; a variable for tests.
 var journalUsable = maillog.JournalUsable
 
-// sshJournal reads sshd's entries: it logs every login from its privileged
-// process, as root, in sshd.service or, on Debian, ssh.service, or in a
-// per-connection instance of either when socket activation starts one.
-var sshJournal = journalSource{
-	name:        "ssh_journal",
-	units:       []string{"sshd", "ssh", "sshd@", "ssh@"},
-	identifiers: []string{"sshd", "sshd-session"},
-	rules:       []maillog.SenderRule{{Units: []string{"sshd", "ssh", "sshd@", "ssh@"}, UIDs: []uint32{0}}},
-	producer:    checks.ProducerSSHJournal,
-	handler:     parseSecureLogLine,
-}
+// sshJournal reads the sshd entries checks.SSHJournal selects and trusts.
+var sshJournal = func() journalSource {
+	units, identifiers, rules := checks.SSHJournal()
+	return journalSource{
+		name:        "ssh_journal",
+		units:       units,
+		identifiers: identifiers,
+		rules:       rules,
+		producer:    checks.ProducerSSHJournal,
+		handler:     parseSecureLogLine,
+	}
+}()
 
 // ftpJournal reads pure-ftpd's entries. It logs a failure as root before
 // login and a session's lines, the login among them, as the logged-in user.
