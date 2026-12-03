@@ -67,7 +67,9 @@ struct csm_root_event {
 
 struct root_slot {
     __u64 pid_tgid;
-    __u64 pending_setid; // matched at commit or abort, never authority by itself
+    // With no pid, a credential awaiting commit or abort. For a seeded
+    // pid, the sequence confirmed by the iterator. Hook grants use zero.
+    __u64 pending_setid;
 };
 
 // Preallocated: run-time allocation in kprobe and tracepoint programs warns
@@ -91,10 +93,10 @@ struct {
     __type(value, struct root_slot);
 } root_miss SEC(".maps");
 
-// 0 armed, 1 failed inserts, 2 the seed saw kernel pid 1.
+enum { CTL_ARMED, CTL_FAILED, CTL_INIT, OK_CONFIRMED, OK_CLOSED, MISS_CONFIRMED, MISS_CLOSED, CTL_COUNT };
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, 3);
+    __uint(max_entries, CTL_COUNT);
     __type(key, __u32);
     __type(value, __u64);
 } root_ctl SEC(".maps");
@@ -130,6 +132,11 @@ static __always_inline bool root_id(const struct ids *i) {
     return !i->uid || !i->euid || !i->suid || !i->fsuid;
 }
 
+// set_user() switches the account record on every legal real-uid change.
+static __always_inline bool user_mismatch(const struct cred *c, __u32 uid) {
+    return bpf_core_field_exists(c->user) && BPF_CORE_READ(c, user, uid.val) != uid;
+}
+
 static __always_inline bool permitted_setuid(const struct cred *c) {
     __u32 lo = 0;
     bpf_core_read(&lo, sizeof(lo), &c->cap_permitted);
@@ -145,6 +152,13 @@ static __always_inline bool privileged(const struct cred *c) {
     struct ids i;
     read_ids(c, &i);
     return root_id(&i) || setuid_cap(c);
+}
+
+// A credential snapshot can authorize a grant only when its account agrees.
+static __always_inline bool grantable(const struct cred *c) {
+    struct ids i;
+    read_ids(c, &i);
+    return (root_id(&i) || setuid_cap(c)) && !user_mismatch(c, i.uid);
 }
 
 static __always_inline __u64 ctl(__u32 idx) {
@@ -173,7 +187,7 @@ static __always_inline __u64 pid_tgid(struct task_struct *t) {
 static __always_inline void write_slot(struct task_struct *t, struct root_slot value) {
     __u64 key = (__u64)t;
     if (bpf_map_update_elem(&root_ok, &key, &value, BPF_ANY)) {
-        ctl_inc(1);
+        ctl_inc(CTL_FAILED);
         // A full root_miss loses the note and t reports as Critical: it fails loud.
         bpf_map_update_elem(&root_miss, &key, &value, BPF_ANY);
     } else {
@@ -185,18 +199,24 @@ static __always_inline void record(struct task_struct *t, __u64 id) {
     write_slot(t, (struct root_slot){.pid_tgid = id});
 }
 
-static __always_inline struct root_slot *slot_in(void *table, struct task_struct *t) {
+static __always_inline struct root_slot slot_in(void *table, struct task_struct *t) {
     __u64 key = (__u64)t;
-    return bpf_map_lookup_elem(table, &key);
+    struct root_slot *slot = bpf_map_lookup_elem(table, &key);
+    return slot ? *slot : (struct root_slot){};
 }
 
-static __always_inline bool held(void *table, struct task_struct *t) {
-    struct root_slot *slot = slot_in(table, t);
-    return slot && slot->pid_tgid;
+static __always_inline __u64 holder(void *table, struct task_struct *t, __u32 confirmed) {
+    struct root_slot slot = slot_in(table, t);
+    return slot.pid_tgid && (!slot.pending_setid || slot.pending_setid <= ctl(confirmed))
+        ? slot.pid_tgid : 0;
 }
 
 static __always_inline bool has_slot(struct task_struct *t) {
-    return held(&root_ok, t);
+    return holder(&root_ok, t, OK_CONFIRMED);
+}
+
+static __always_inline bool missed(struct task_struct *t) {
+    return holder(&root_miss, t, MISS_CONFIRMED);
 }
 
 // forget ends t's time as a legitimately privileged thread.
@@ -204,6 +224,26 @@ static __always_inline void forget(struct task_struct *t) {
     __u64 key = (__u64)t;
     bpf_map_delete_elem(&root_ok, &key);
     bpf_map_delete_elem(&root_miss, &key);
+}
+
+// A seed may already hold the old credentials. If there is no room for
+// the tombstone, close seed admission, then clear any insert that raced
+// between the failed write and closure. Later inserts cannot be confirmed.
+static __always_inline void seed_tombstone(void *table, __u64 key, __u32 closed) {
+    struct root_slot empty = {};
+    if (bpf_map_update_elem(table, &key, &empty, BPF_ANY)) {
+        ctl_set(closed, 1);
+        bpf_map_update_elem(table, &key, &empty, BPF_EXIST);
+    }
+}
+
+static __always_inline void revoke(struct task_struct *t) {
+    if (ctl(CTL_ARMED)) {
+        forget(t);
+    } else {
+        seed_tombstone(&root_ok, (__u64)t, OK_CLOSED);
+        seed_tombstone(&root_miss, (__u64)t, MISS_CLOSED);
+    }
 }
 
 struct kernel_clone_args___worker {
@@ -230,21 +270,19 @@ static __always_inline bool forced(struct task_struct *t) {
 
 // A running privileged leader shares its address space with its threads.
 // An exited leader can only explain a sibling's final exit.
-static __always_inline bool held_by_group(void *table, struct task_struct *t, bool exiting) {
-    if (held(table, t)) {
+static __always_inline bool vouched(struct task_struct *t, bool exiting) {
+    if (forced(t)) {
+        return false;
+    }
+    if (has_slot(t)) {
         return true;
     }
     struct task_struct *leader = BPF_CORE_READ(t, group_leader);
-    return leader != t && (exiting || !(BPF_CORE_READ(leader, flags) & CSM_PF_EXITING)) &&
-           held(table, leader);
-}
-
-static __always_inline bool vouched(struct task_struct *t, bool exiting) {
-    return !forced(t) && held_by_group(&root_ok, t, exiting);
-}
-
-static __always_inline bool missed(struct task_struct *t, bool exiting) {
-    return held_by_group(&root_miss, t, exiting);
+    if (!leader || leader == t || (!exiting && (BPF_CORE_READ(leader, flags) & CSM_PF_EXITING))) {
+        return false;
+    }
+    __u64 id = pid_tgid(leader);
+    return id && holder(&root_ok, leader, OK_CONFIRMED) == id;
 }
 
 // Older kernels called start_boottime real_start_time.
@@ -322,14 +360,13 @@ static __always_inline void emit(struct task_struct *t, const struct cred *rc,
     csm_ringbuf_submit(e);
 }
 
-// check reports t when its real or acting cred holds a root id that no
-// kernel path explains. Returns 1 for root and vouched (or a kernel
-// worker), 0 for no root id, -1 for root not explained, and -2 when only
-// a failed insert leaves it unexplained; then t's own note is retried.
-// Unprivileged tasks cost no map lookup.
-static __always_inline int check(struct task_struct *t, const struct cred *rc, const struct cred *acting, __u8 hook) {
+enum root_state { CORRUPT = -3, MISSED, UNEXPLAINED, UNPRIVILEGED, VOUCHED };
+
+// A missed insert explains a privileged thread only while its own grant
+// remains valid. An inconsistent account invalidates that evidence.
+static __always_inline enum root_state check(struct task_struct *t, const struct cred *rc, const struct cred *acting, __u8 hook) {
     if (kernel_worker(t)) {
-        return 1;
+        return VOUCHED;
     }
     struct ids a, s = {1, 1, 1, 1};
     read_ids(rc, &a);
@@ -337,36 +374,33 @@ static __always_inline int check(struct task_struct *t, const struct cred *rc, c
         read_ids(acting, &s);
     }
     if (!root_id(&a) && !root_id(&s)) {
-        return 0;
+        return UNPRIVILEGED;
     }
     __u8 reason = 0;
     if (!vouched(t, hook == HOOK_EXIT)) {
         reason |= R_NO_RECORD;
-        if (missed(t, hook == HOOK_EXIT)) {
+        if (missed(t)) {
             reason |= R_TABLE_FULL;
         }
     }
-    // set_user() switches the account record on every legal real-uid change.
-    if (bpf_core_field_exists(rc->user) && BPF_CORE_READ(rc, user, uid.val) != a.uid) {
+    if (user_mismatch(rc, a.uid)) {
         reason |= R_USER_MISMATCH;
     }
     if (!reason) {
-        return 1;
+        return VOUCHED;
     }
-    if (ctl(0)) {
+    if (ctl(CTL_ARMED)) {
         emit(t, rc, &a, acting ? s.euid : a.euid, hook, reason, NULL);
     }
-    if (reason != (R_NO_RECORD | R_TABLE_FULL)) {
-        return -1;
+    if (reason & R_USER_MISMATCH) {
+        revoke(t);
+        return CORRUPT;
     }
-    struct root_slot *miss = slot_in(&root_miss, t), note = {};
-    if (miss) {
-        note = *miss;
+    if (!(reason & R_TABLE_FULL)) {
+        return UNEXPLAINED;
     }
-    if (note.pid_tgid) {
-        write_slot(t, note);
-    }
-    return -2;
+    record(t, pid_tgid(t));
+    return MISSED;
 }
 
 // After copy_process set the child's pid, before it first runs. The child's
@@ -377,10 +411,11 @@ int BPF_PROG(csm_root_fork, struct task_struct *parent, struct task_struct *chil
         return 0;
     }
     const struct cred *cc = BPF_CORE_READ(child, real_cred);
-    int st = check(parent, BPF_CORE_READ(parent, real_cred), cc, HOOK_FORK);
+    enum root_state st = check(parent, BPF_CORE_READ(parent, real_cred), cc, HOOK_FORK);
     // A missed parent was legitimately privileged. A rewritten uid is not.
-    if (privileged(cc) && (!ctl(0) || st == 1 || st == -2 ||
-                           (st == 0 && (vouched(parent, false) || missed(parent, false))))) {
+    if (st != CORRUPT && grantable(cc) &&
+        (!ctl(CTL_ARMED) || st == VOUCHED || st == MISSED ||
+         (st == UNPRIVILEGED && (vouched(parent, false) || missed(parent))))) {
         record(child, pid_tgid(child));
     }
     return 0;
@@ -391,11 +426,11 @@ int BPF_PROG(csm_root_fork, struct task_struct *parent, struct task_struct *chil
 SEC("kprobe/security_bprm_committing_creds")
 int BPF_KPROBE(csm_root_exec, struct linux_binprm *bprm) {
     struct task_struct *t = (void *)bpf_get_current_task();
-    if (!privileged(BPF_CORE_READ(bprm, cred))) {
+    if (!grantable(BPF_CORE_READ(bprm, cred))) {
         return 0;
     }
     const struct cred *rc = BPF_CORE_READ(t, real_cred), *acting = BPF_CORE_READ(t, cred);
-    if (!ctl(0) || has_slot(t) || (!privileged(rc) && (rc == acting || !privileged(acting)))) {
+    if (!ctl(CTL_ARMED) || has_slot(t) || (!privileged(rc) && (rc == acting || !privileged(acting)))) {
         record(t, pid_tgid(t));
     }
     return 0;
@@ -404,11 +439,11 @@ int BPF_KPROBE(csm_root_exec, struct linux_binprm *bprm) {
 SEC("kprobe/security_task_fix_setuid")
 int BPF_KPROBE(csm_root_setuid, struct cred *new, const struct cred *old) {
     struct task_struct *t = (void *)bpf_get_current_task();
-    int st = check(t, BPF_CORE_READ(t, real_cred), old, HOOK_SETUID);
+    enum root_state st = check(t, BPF_CORE_READ(t, real_cred), old, HOOK_SETUID);
     // A child namespace can map host uid zero. Its own CAP_SETUID then
     // permits a switch to that uid even though it grants no host capability.
     // The syscall has resolved the target kuid, but an LSM can still deny it.
-    if (st == 0 && permitted_setuid(old) && BPF_CORE_READ(old, user_ns, level) != 0) {
+    if (st == UNPRIVILEGED && permitted_setuid(old) && BPF_CORE_READ(old, user_ns, level) != 0) {
         struct ids ids;
         read_ids(new, &ids);
         if (root_id(&ids) && !has_slot(t)) {
@@ -420,15 +455,19 @@ int BPF_KPROBE(csm_root_setuid, struct cred *new, const struct cred *old) {
 
 // A pending write that found root_ok full waits in root_miss.
 static __always_inline bool pending_setid(struct task_struct *t, struct cred *new) {
-    struct root_slot *ok = slot_in(&root_ok, t), *miss = slot_in(&root_miss, t);
-    return (ok && ok->pending_setid == (__u64)new) || (miss && miss->pending_setid == (__u64)new);
+    struct root_slot slot = slot_in(&root_ok, t);
+    if (!slot.pid_tgid && slot.pending_setid == (__u64)new) {
+        return true;
+    }
+    slot = slot_in(&root_miss, t);
+    return !slot.pid_tgid && slot.pending_setid == (__u64)new;
 }
 
 SEC("kprobe/abort_creds")
 int BPF_KPROBE(csm_root_abort, struct cred *new) {
     struct task_struct *t = (void *)bpf_get_current_task();
     if (pending_setid(t, new)) {
-        forget(t);
+        revoke(t);
     }
     return 0;
 }
@@ -441,18 +480,15 @@ int BPF_KPROBE(csm_root_commit, struct cred *new) {
     if (kernel_worker(t)) {
         return 0;
     }
-    if (pending_setid(t, new)) {
-        record(t, pid_tgid(t));
-    }
-    if (!ctl(0)) {
-        if (privileged(new)) {
+    bool armed = ctl(CTL_ARMED), pending = pending_setid(t, new);
+    if (!armed || pending) {
+        if (grantable(new)) {
             record(t, pid_tgid(t));
-        } else if (privileged(BPF_CORE_READ(t, real_cred))) {
-            // A concurrent seed may already have read the old cred.
-            // BPF_NOEXIST must lose even before the kernel swaps creds.
-            record(t, 0);
+        } else if (pending || privileged(BPF_CORE_READ(t, real_cred))) {
+            revoke(t);
         }
-    } else if (check(t, new, NULL, HOOK_COMMIT) == 0 && !setuid_cap(new)) {
+    }
+    if (armed && check(t, new, NULL, HOOK_COMMIT) == UNPRIVILEGED && !setuid_cap(new)) {
         forget(t);
     }
     return 0;
@@ -482,19 +518,17 @@ int BPF_KPROBE(csm_root_helper, struct linux_binprm *bprm) {
     if (!kernel_start) {
         // Both the executable and the thread identity still belong to the
         // caller here, including when a later binfmt or permission check fails.
-        int st = check(t, rc, BPF_CORE_READ(t, cred), HOOK_EXEC);
-        if (st == -1) {
-            // A missed task keeps its note, or the slot its retry just got.
-            __u64 key = (__u64)t;
-            bpf_map_delete_elem(&root_ok, &key);
-        } else if (st >= 0 && privileged(rc) && !has_slot(t) && (!ctl(0) || vouched(t, false))) {
+        enum root_state st = check(t, rc, BPF_CORE_READ(t, cred), HOOK_EXEC);
+        if (st == UNEXPLAINED && ctl(CTL_ARMED)) {
+            forget(t);
+        } else if (st >= UNPRIVILEGED && grantable(rc) && !has_slot(t) && (!ctl(CTL_ARMED) || vouched(t, false))) {
             // A non-leader may rely on the leader until de_thread kills it.
             record(t, pid_tgid(t));
         }
         if (!forced(t)) {
             return 0;
         }
-    } else {
+    } else if (grantable(rc)) {
         record(t, pid_tgid(t));
     }
 
@@ -513,43 +547,58 @@ int BPF_KPROBE(csm_root_helper, struct linux_binprm *bprm) {
     return 0;
 }
 
+// Only the iterator advances the confirmed sequence. A revocation racing
+// an insert either overwrites it, prevents it with a tombstone, or closes
+// the table before the iterator can confirm it. Only a failed insert of a
+// new key qualifies for overflow.
+static __always_inline bool seed_overflowed(void *table, __u64 key, __u64 id, __u32 confirmed, __u32 closed) {
+    if (ctl(closed)) {
+        return false;
+    }
+    struct root_slot slot = {.pid_tgid = id, .pending_setid = ctl(confirmed) + 1};
+    long err = bpf_map_update_elem(table, &key, &slot, BPF_NOEXIST);
+    if (!err && !ctl(closed)) {
+        ctl_set(confirmed, slot.pending_setid);
+    }
+    return err && err != -CSM_EEXIST;
+}
+
 // Run once before arming. Visits every task in the reader's PID namespace;
 // hook writes made since attach win.
 SEC("iter/task")
 int csm_root_seed(struct bpf_iter__task *ctx) {
     struct task_struct *t = ctx->task;
-    if (!t) {
+    if (!t || ctl(CTL_ARMED)) {
         return 0;
     }
     __u64 id = pid_tgid(t);
     if ((__u32)id == 1) {
         // Only the initial PID namespace shows kernel pid 1.
-        ctl_set(2, 1);
+        ctl_set(CTL_INIT, 1);
     }
     if (kernel_worker(t)) {
         return 0;
     }
     const struct cred *rc = BPF_CORE_READ(t, real_cred);
-    if (!privileged(rc)) {
+    struct ids a;
+    read_ids(rc, &a);
+    if (!root_id(&a) && !setuid_cap(rc)) {
+        return 0;
+    }
+    if (user_mismatch(rc, a.uid)) {
+        if (root_id(&a) && !(BPF_CORE_READ(t, exit_state) & CSM_EXIT_DEAD)) {
+            emit(t, rc, &a, a.euid, HOOK_SEED, R_USER_MISMATCH, NULL);
+        }
         return 0;
     }
     __u64 key = (__u64)t;
-    struct root_slot slot = {.pid_tgid = id};
-    long err = bpf_map_update_elem(&root_ok, &key, &slot, BPF_NOEXIST);
-    if (err && err != -CSM_EEXIST) {
-        ctl_inc(1);
-        bpf_map_update_elem(&root_miss, &key, &slot, BPF_NOEXIST);
+    if (seed_overflowed(&root_ok, key, id, OK_CONFIRMED, OK_CLOSED)) {
+        ctl_inc(CTL_FAILED);
+        seed_overflowed(&root_miss, key, id, MISS_CONFIRMED, MISS_CLOSED);
     }
     // The iterator holds a task reference and can outlive sched_process_free.
     if (BPF_CORE_READ(t, exit_state) & CSM_EXIT_DEAD) {
         forget(t);
-        return 0;
-    }
-    // The only view of a uid written in place before CSM started.
-    struct ids a;
-    read_ids(rc, &a);
-    if (root_id(&a) && bpf_core_field_exists(rc->user) && BPF_CORE_READ(rc, user, uid.val) != a.uid) {
-        emit(t, rc, &a, a.euid, HOOK_SEED, R_USER_MISMATCH, NULL);
     }
     return 0;
 }

@@ -73,16 +73,29 @@ func rootTag() string { return rand.Text()[:15] }
 // The marker enables test observations. An empty marker loads the production predicates.
 func loadUnexplainedRoot(t *testing.T, forced string) *rootWatch {
 	t.Helper()
+	return loadRootWatch(t, forced, unexplainedRootMaxEntries(), nil)
+}
+
+func loadRootWatch(t *testing.T, forced string, size uint32, setup func(*ebpf.Collection)) *rootWatch {
+	t.Helper()
 	w := &rootWatch{events: make(chan rootReport, 1<<16)}
 	var comm [16]byte
 	copy(comm[:], forced)
 	origComm, origNS, origOnLoad := unexplainedRootTestComm, unexplainedRootHostPIDNS, unexplainedRootOnLoad
+	origSize := unexplainedRootMaxEntries
+	unexplainedRootMaxEntries = func() uint32 { return size }
+	defer func() {
+		unexplainedRootMaxEntries = origSize
+		unexplainedRootTestComm, unexplainedRootHostPIDNS, unexplainedRootOnLoad = origComm, origNS, origOnLoad
+	}()
 	unexplainedRootTestComm, unexplainedRootHostPIDNS = comm, false
 	unexplainedRootOnLoad = func(c *ebpf.Collection) {
 		w.table, w.miss, w.ctl = c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss], c.Maps[bpfprog.UnexplainedRootMapRootCtl]
+		if setup != nil {
+			setup(c)
+		}
 	}
 	h, reason, err := startUnexplainedRootBPF()
-	unexplainedRootTestComm, unexplainedRootHostPIDNS, unexplainedRootOnLoad = origComm, origNS, origOnLoad
 	if err != nil {
 		var verifier *ebpf.VerifierError
 		if errors.As(err, &verifier) {
@@ -176,6 +189,7 @@ func rootEntries(t *testing.T, m *ebpf.Map) map[uint64]bpfprog.UnexplainedRootRo
 	reader, err := ebpf.NewMapFromID(id)
 	must(t, err)
 	defer func() { _ = reader.Close() }()
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var key uint64
 		var slot bpfprog.UnexplainedRootRootSlot
@@ -185,10 +199,11 @@ func rootEntries(t *testing.T, m *ebpf.Map) map[uint64]bpfprog.UnexplainedRootRo
 			entries[key] = slot
 		}
 		// Concurrent deletes restart the walk and can exhaust it.
-		if !errors.Is(it.Err(), ebpf.ErrIterationAborted) {
-			must(t, it.Err())
-			return entries
+		if errors.Is(it.Err(), ebpf.ErrIterationAborted) && time.Now().Before(deadline) {
+			continue
 		}
+		must(t, it.Err())
+		return entries
 	}
 }
 
@@ -208,10 +223,7 @@ const rootTestTableSize = 64
 
 func loadSmallUnexplainedRoot(t *testing.T, forced string) *rootWatch {
 	t.Helper()
-	orig := unexplainedRootMaxEntries
-	unexplainedRootMaxEntries = func() uint32 { return rootTestTableSize }
-	defer func() { unexplainedRootMaxEntries = orig }()
-	return loadUnexplainedRoot(t, forced)
+	return loadRootWatch(t, forced, rootTestTableSize, nil)
 }
 
 // fill starts root processes named tag until the table refuses inserts.
@@ -580,6 +592,33 @@ func unexplainedRootRole(t *testing.T) bool {
 		for _, err := in.ReadString('\n'); err == nil; _, err = in.ReadString('\n') {
 			must(t, exec.Command("/bin/true").Run())
 			fmt.Println("forked")
+		}
+	case "worker-fork":
+		fork := func() error {
+			if unix.Gettid() == unix.Getpid() {
+				return errors.New("expected a non-leader thread")
+			}
+			if err := os.WriteFile("/proc/thread-self/comm", []byte(tag), 0); err != nil {
+				return err
+			}
+			if err := unix.Prctl(unix.PR_SET_KEEPCAPS, 1, 0, 0, 0); err != nil {
+				return err
+			}
+			fmt.Println("ready")
+			if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+				return err
+			}
+			return exec.Command(arg).Run()
+		}
+		if unix.Gettid() != unix.Getpid() {
+			must(t, fork())
+		} else {
+			done := make(chan error, 1)
+			go func() {
+				runtime.LockOSThread()
+				done <- fork()
+			}()
+			must(t, <-done)
 		}
 	case "exec-on-cue":
 		renameThread(t, tag)
@@ -1038,6 +1077,149 @@ func TestKernelUnexplainedRootTableFullExcusesNoOtherTask(t *testing.T) {
 	w.drained(t)
 	runRole(t, selfCommand(t, "exit", tag))
 	requireRootReport(t, w.expect(t, tag, rootHookExit))
+}
+
+// A worker with no record of its own must not borrow a leader's missed
+// insert, either for its report or to authorize its child.
+func TestKernelUnexplainedRootMissBelongsToThread(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			subject, child := rootTag(), rootTag()
+			observer := loadUnexplainedRoot(t, subject)
+			target := filepath.Join(t.TempDir(), child)
+			must(t, os.Symlink("/bin/true", target))
+			cmd := selfCommand(t, "worker-fork", subject, rootArgEnv+"="+target)
+			stdin, stdout := startRole(t, cmd)
+			expectLine(t, stdout, "ready")
+			worker := observer.expect(t, subject, rootHookCommit)
+			w := loadRootWatch(t, "", 256, func(c *ebpf.Collection) {
+				ok, miss := c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss]
+				leaderID := uint64(worker.PID)<<32 | uint64(worker.PID)
+				workerID := uint64(worker.PID)<<32 | uint64(worker.tail.TID)
+				var leaderFound, workerFound bool
+				for key, slot := range rootEntries(t, ok) {
+					switch slot.PidTgid {
+					case leaderID:
+						leaderFound = true
+						must(t, miss.Update(key, bpfprog.UnexplainedRootRootSlot{PidTgid: leaderID}, ebpf.UpdateNoExist))
+					case workerID:
+						workerFound = true
+					default:
+						continue
+					}
+					must(t, ok.Delete(key))
+				}
+				if !leaderFound || !workerFound {
+					t.Fatal("expected separate records for the waiting worker and its leader")
+				}
+				if full {
+					fillRootMap(t, ok)
+					fillRootMap(t, miss)
+				}
+			})
+			_, err := io.WriteString(stdin, "\n")
+			must(t, err)
+			must(t, cmd.Wait())
+			requireRootReport(t, w.expect(t, subject, rootHookFork))
+			requireRootReport(t, w.expect(t, child, rootHookExit))
+		})
+	}
+}
+
+// Kernel task addresses never occupy these low keys.
+func fillRootMap(t *testing.T, table *ebpf.Map) func() {
+	t.Helper()
+	var k uint64 = 1
+	for ; k <= uint64(table.MaxEntries())+1; k++ {
+		err := table.Update(k, bpfprog.UnexplainedRootRootSlot{}, ebpf.UpdateNoExist)
+		if errors.Is(err, unix.E2BIG) {
+			return func() {
+				for i := uint64(1); i < k; i++ {
+					must(t, table.Delete(i))
+				}
+			}
+		}
+		must(t, err)
+	}
+	t.Fatal("tracking map exceeded its configured capacity")
+	return nil
+}
+
+// A drop racing the startup scan must veto the old credential snapshot
+// in either destination, including when the primary table later has room.
+func TestKernelUnexplainedRootStartupDrop(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		full bool
+	}{{"room for tombstones", false}, {"both tables exhausted", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tag := rootTag()
+			observer := loadUnexplainedRoot(t, tag)
+			cmd := selfCommand(t, "drop", tag, rootArgEnv+"="+rootTag())
+			stdin, stdout := startRole(t, cmd)
+			expectLine(t, stdout, "ready")
+			tid := observer.expect(t, tag, rootHookFork).tail.TID
+			loadRootWatch(t, "", 256, func(c *ebpf.Collection) {
+				ok, miss := c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss]
+				ctl := c.Maps[bpfprog.UnexplainedRootMapRootCtl]
+				before := rootEntries(t, ok)
+				var key uint64
+				for k, slot := range before {
+					if uint32(slot.PidTgid) == tid {
+						key = k
+						break
+					}
+				}
+				if key == 0 {
+					t.Fatal("startup scan missed the subject")
+				}
+				must(t, ctl.Update(rootCtlArmed, uint64(0), ebpf.UpdateAny))
+				var releaseOK, releaseMiss func()
+				if tc.full {
+					must(t, ok.Delete(key))
+					releaseOK, releaseMiss = fillRootMap(t, ok), fillRootMap(t, miss)
+				}
+				_, err := io.WriteString(stdin, "\n")
+				must(t, err)
+				expectLine(t, stdout, "dropped")
+				for _, table := range []*ebpf.Map{ok, miss} {
+					entries := rootEntries(t, table)
+					slot, found := entries[key]
+					if slot.PidTgid != 0 || slot.PendingSetid != 0 || (!tc.full && !found) {
+						t.Fatal("startup drop did not revoke the subject")
+					}
+				}
+				if tc.full {
+					releaseOK()
+					releaseMiss()
+					// Leave room for a stale snapshot in either table. A live
+					// sibling supplies root credentials for the replay.
+					var sibling uint64
+					for k, slot := range before {
+						if k != key && slot.PidTgid>>32 == before[key].PidTgid>>32 {
+							sibling = k
+							break
+						}
+					}
+					if sibling == 0 {
+						t.Fatal("no privileged sibling for the startup replay")
+					}
+					must(t, ok.Delete(sibling))
+					must(t, seedUnexplainedRoot(c.Programs[bpfprog.UnexplainedRootProgCsmRootSeed]))
+					if rootEntries(t, ok)[sibling].PidTgid != 0 || rootEntries(t, miss)[sibling].PidTgid != 0 {
+						t.Fatal("startup accepted a snapshot after losing a revocation")
+					}
+				}
+				must(t, ctl.Update(rootCtlArmed, uint64(1), ebpf.UpdateAny))
+			})
+		})
+	}
 }
 
 // While the table stays full, the child of a process whose own insert

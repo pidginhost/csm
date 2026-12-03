@@ -12,7 +12,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - With `auto_response.dry_run` off, hosts where sshd logs to the journal now block a threat-listed address seen in a recent SSH login.
-- Unexplained-root alerts stay Critical once the tracking table has filled; only a process CSM could not record is reported as High.
+- Unexplained root privileges still raise a Critical alert when CSM could not track a different thread or a thread dropped privileges during startup.
 
 ## [4.17.0] - 2026-12-03
 

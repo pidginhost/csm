@@ -87,8 +87,8 @@ func TestUnexplainedRootMapsAndConstant(t *testing.T) {
 				}
 			}
 			ctl := spec.Maps["root_ctl"]
-			if ctl == nil || ctl.Type != ebpf.Array || ctl.KeySize != 4 || ctl.ValueSize != 8 || ctl.MaxEntries != 3 {
-				t.Errorf("root_ctl = %+v, want an array of 3 u64", ctl)
+			if ctl == nil || ctl.Type != ebpf.Array || ctl.KeySize != 4 || ctl.ValueSize != 8 || ctl.MaxEntries != 7 {
+				t.Errorf("root_ctl = %+v, want an array of 7 u64", ctl)
 			}
 			if ev := spec.Maps["events"]; ev == nil || ev.Type != ebpf.RingBuf {
 				t.Errorf("events = %+v, want a ring buffer", ev)
@@ -106,6 +106,11 @@ func TestUnexplainedRootMapsAndConstant(t *testing.T) {
 }
 
 func TestUnexplainedRootAttachOrder(t *testing.T) {
+	if len(unexplainedRootHooks) < 2 ||
+		unexplainedRootHooks[0].prog != bpfprog.UnexplainedRootProgCsmRootFree ||
+		unexplainedRootHooks[1].prog != bpfprog.UnexplainedRootProgCsmRootCommit {
+		t.Error("free and credential revocation must attach before any other hook can record a privilege grant")
+	}
 	fork := false
 	for _, hook := range unexplainedRootHooks {
 		if hook.prog == bpfprog.UnexplainedRootProgCsmRootFork {

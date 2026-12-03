@@ -97,7 +97,7 @@ func unexplainedRootDetails(ev kmitigation.Event, t rootTail) string {
 		why = append(why, fmt.Sprintf("The kernel attempted to start a helper from a file owned by uid %d with mode %04o.", t.FileUID, t.FileMode&0o7777))
 	}
 	if t.Reason&rootReasonTableFull != 0 {
-		why = append(why, "CSM's tracking table was full when it tried to record this process, so a legitimate root process can also cause this; restarting CSM resizes the table.")
+		why = append(why, "CSM could not record this thread when its tracking table was full. Restarting CSM resizes the table.")
 	}
 	attributed := "No hosting account could be identified."
 	if uid, from := t.attribute(); from != "" {
