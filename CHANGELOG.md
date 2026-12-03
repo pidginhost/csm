@@ -13,6 +13,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - With `auto_response.dry_run` off, hosts where sshd logs to the journal now block a threat-listed address seen in a recent SSH login.
 
+### Fixed
+
+- The AF_ALG zero-copy write protection no longer reports or refuses root, whose kernel crypto use raised false Critical alerts.
+
 ## [4.17.0] - 2026-12-03
 
 ### Highlights
