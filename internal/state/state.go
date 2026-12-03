@@ -119,6 +119,7 @@ func (e *Entry) aliveAt() time.Time {
 // permanent acknowledgments: a producer that reports once a day or less would
 // otherwise lose the dismissal on every cycle.
 var lapsingAcknowledgments = map[string]bool{
+	"alert_email_failed":             true,
 	"auto_block":                     true,
 	"email_av_degraded":              true,
 	"java_spawned_shell":             true,
