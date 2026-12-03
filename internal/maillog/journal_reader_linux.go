@@ -4,6 +4,7 @@ package maillog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -161,9 +162,9 @@ func openJournal(units, identifiers []string, rules []SenderRule) (*sdjournal.Jo
 }
 
 // ReadJournalTail returns the newest n entries of the units and identifiers
-// from the uids rules trust, oldest first, rendered as the follow reader
-// renders them. The caller still checks each with TrustedLine. On an error
-// it also returns the entries read before it.
+// selected by the sender filters, oldest first, rendered as the follow reader
+// renders them. The caller still checks each with TrustedLine. A partial read
+// returns the readable entries in the window alongside the error.
 func ReadJournalTail(units, identifiers []string, rules []SenderRule, n int) ([]Line, error) {
 	j, err := openJournal(units, identifiers, rules)
 	if err != nil {
@@ -187,23 +188,27 @@ type tailEntries interface {
 // not stretch one read over the whole journal.
 func readJournalTail(j tailEntries, n int) ([]Line, error) {
 	var lines []Line
+	var readErr error
 	for range n {
 		moved, err := j.Previous()
 		if err != nil {
-			slices.Reverse(lines)
-			return lines, fmt.Errorf("journal previous: %w", err)
+			readErr = errors.Join(readErr, fmt.Errorf("journal previous: %w", err))
+			break
 		}
 		if moved == 0 {
 			break
 		}
 		entry, err := j.GetEntry()
 		if err != nil {
+			if readErr == nil {
+				readErr = fmt.Errorf("journal entry: %w", err)
+			}
 			continue
 		}
 		lines = append(lines, JournalLine(entry.Fields, journalPosition(entry)))
 	}
 	slices.Reverse(lines)
-	return lines, nil
+	return lines, readErr
 }
 
 // journalPosition names the entry by its cursor and the time journald

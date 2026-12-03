@@ -81,12 +81,10 @@ func journalMatches(units, identifiers []string) []string {
 	return out
 }
 
-// journalMatchGroups are the journal's match groups for the units' and
-// identifiers' entries, one selection each, which the journal ORs. With
-// rules, each group also names the uids they trust, which the journal ANDs
-// with its selection: no other sender's entry is read at all, so none can
-// fill a bounded read. A rule trusting an executable at any uid keeps
-// every uid.
+// journalMatchGroups selects units and identifiers as alternatives. With
+// sender rules, each alternative also requires a per-message transport and
+// one of the eligible UIDs. Executable rules can accept any UID. TrustedLine
+// checks the actual unit and sender together after the read.
 func journalMatchGroups(units, identifiers []string, rules []SenderRule) [][]string {
 	var uids []string
 	for _, r := range rules {
@@ -102,7 +100,13 @@ func journalMatchGroups(units, identifiers []string, rules []SenderRule) [][]str
 	}
 	var groups [][]string
 	for _, m := range journalMatches(units, identifiers) {
-		groups = append(groups, append([]string{m}, uids...))
+		group := append([]string{m}, uids...)
+		if len(rules) > 0 {
+			// An inherited stdout stream can carry the opener's uid.
+			// Exclude it before it can consume a place in a bounded tail.
+			group = append(group, "_TRANSPORT=syslog", "_TRANSPORT=journal")
+		}
+		groups = append(groups, group)
 	}
 	return groups
 }
