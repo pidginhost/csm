@@ -91,7 +91,7 @@ The monitor rejects a symlink at the final path component and verifies the file'
 
 `detection.placement_backend` selects how the monitor sees placements. It takes effect after a restart.
 
-- `bpf` uses BPF LSM rename and link hooks. It sees renames, including both sides of a rename exchange, hard links, including a temporary file published with `linkat`, and directories moved in. It needs a BPF-tagged build and a kernel that can attach BPF LSM programs. Chosen explicitly, it has no fallback.
+- `bpf` uses BPF LSM rename and link hooks. It sees renames, including both sides of a rename exchange, hard links, including a temporary file published with `linkat`, and directories moved in. It needs a BPF-tagged build, kernel ring buffer support and `bpf` in the active LSM list. Chosen explicitly, it has no fallback.
 - `legacy` uses a second fanotify group that reports directory entries, on kernel 5.9 or newer. It sees files and directories moved in, and new entries, which include hard links and temporary files published with `linkat`. A new file that its own close-write already analyzed is not analyzed twice.
 - `auto` (default) tries `bpf`, then `legacy`, then runs without a backend.
 - `none` turns the monitor off. Placed files are left to the deep scan.
@@ -106,7 +106,7 @@ Without a backend the daemon logs a startup warning that files moved or linked i
 
 ### When a backend fails to start
 
-A failed start raises `bpf_unavailable`, as for the other BPF monitors.
+For both placement and sensitive files, a `bpf_unavailable` finding includes the failed probe operation or the missing kernel feature. If the hook attached but stayed silent, [check the host's active LSM list](cve-mitigations.md#live-detection-and-bpf-blocking).
 
 | Case | Result |
 |------|--------|
@@ -178,7 +178,7 @@ You cannot configure the set. If a path could be excluded, an attacker who knew 
 
 `detection.sensitive_files_backend` chooses the backend.
 
-- The `bpf` backend attaches an LSM hook that catches writes as they happen. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
+- The `bpf` backend attaches an LSM hook that catches writes as they happen. It needs a BPF-tagged build, kernel ring buffer support and `bpf` in the active LSM list. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
 - The `legacy` backend hashes the content of the watched files on the same interval.
 
 ### What counts as a change

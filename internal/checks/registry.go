@@ -169,6 +169,9 @@ var checkRegistry = []CheckInfo{
 	{Name: "executable_in_tmp_realtime", Category: CategoryMalware, Correlation: CorrelationSecurityEvent},
 	{Name: "fake_kernel_thread", Category: CategoryMalware, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{NeverChallenge: true}},
 	{Name: "group_writable_php", Category: CategoryMalware, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
+	// Never Critical and never carries an address, so it adds no response
+	// and does not count toward coordinated attacks.
+	{Name: JavaSpawnedShellCheck, Category: CategoryMalware, Correlation: CorrelationSecurityEvent},
 	{Name: "js_keylogger_dataflow", Category: CategoryMalware, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{NeverChallenge: true}},
 	{Name: "js_taint_scan_incomplete", Category: CategoryMalware, Internal: true, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "php_remote_taint", Category: CategoryMalware, Correlation: CorrelationSecurityEvent},
@@ -452,6 +455,7 @@ var checkRegistry = []CheckInfo{
 	{Name: "af_alg_enforcement_corrected", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "af_alg_socket_use", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
 	{Name: "kernel_mitigation", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
+	{Name: "unexplained_root", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
 	{Name: "account_scan_error", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "account_scan_truncated", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "bpf_unavailable", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
@@ -468,6 +472,7 @@ var checkRegistry = []CheckInfo{
 	{Name: "signature_update_rollback", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "signature_update_rescan_queued", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "suspicious_crontab", Category: CategorySystem, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{NeverChallenge: true}},
+	{Name: "java_runtime_exposure", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 
 	// --- WAF & ModSecurity ----------------------------------------------
 	{Name: "modsec_block_escalation", Category: CategoryWAF, Correlation: CorrelationIgnored, CorrelationReason: reasonAttackerSide, Response: ResponsePolicy{Block: BlockAlways, Evidence: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: attributedByHTTP}},

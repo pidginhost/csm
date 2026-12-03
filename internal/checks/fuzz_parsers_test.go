@@ -1798,3 +1798,65 @@ func FuzzRequestedFile(f *testing.F) {
 		}
 	})
 }
+
+func FuzzParseJavaVersion(f *testing.F) {
+	for _, seed := range []string{"17.0.13", "21.0.13.1+2-LTS", "27-ea", "26-ea+5", "1.8.0_412-b08", "1.7.0_80", "1.9.0", "17..0", "", "-17", "1234567890.0", "17.0.14-internal+0-adhoc.user.jdk"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		num, feature, _, ok := parseJavaVersion(s)
+		if !ok {
+			return
+		}
+		if num == "" || strings.Trim(num, "0123456789.") != "" || strings.Contains(num, "..") {
+			t.Fatalf("parseJavaVersion(%q) num %q is not dotted digits", s, num)
+		}
+		first, _, _ := strings.Cut(num, ".")
+		if n, err := strconv.Atoi(first); err != nil || n != feature {
+			t.Fatalf("parseJavaVersion(%q) feature %d does not match num %q", s, feature, num)
+		}
+	})
+}
+
+func FuzzParseJavaRelease(f *testing.F) {
+	f.Add([]byte("JAVA_VERSION=\"17.0.13\"\nIMPLEMENTOR=\"Eclipse Adoptium\"\n"))
+	f.Add([]byte("IMPLEMENTOR=\"Acme\x1b[31m\"\r\nOS_ARCH=amd64\n# JAVA_VERSION=\"9\"\n"))
+	f.Add([]byte("JVM_VARIANT=\"\"\nFULL_VERSION=\"1.8.0_511-perf-b33\""))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r := parseJavaRelease(data)
+		for _, v := range []string{r.JavaVersion, r.RuntimeVersion, r.Implementor, r.ImplementorVersion, r.FullVersion, r.OSArch, r.JVMVariant} {
+			if len(v) > jvmReleaseValueMax || !printableASCII([]byte(v)) {
+				t.Fatalf("parseJavaRelease kept %q", v)
+			}
+		}
+	})
+}
+
+func FuzzJVMEffectiveFlags(f *testing.F) {
+	cves, err := loadJVMCVEs(jvmCVEData)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(true, []byte("/opt/jdk/bin/java\x00-XX:-UseBASE64Intrinsics\x00-jar\x00app.jar"), []byte("PATH=/usr/bin\x00JAVA_TOOL_OPTIONS=-XX:UseAVX=2\x00"))
+	f.Add(true, []byte("java\x00@/opt/app/jvm.args\x00Main"), []byte("_JAVA_OPTIONS=\"-XX:-UseBASE64Intrinsics\"\x00JAVA_TOOL_OPTIONS_X=1"))
+	f.Add(false, []byte("jsvc\x00-XX:UseAVX=two\x00org.example.Daemon"), []byte("JDK_JAVA_OPTIONS=@x\x00=\x00\x00JDK_JAVA_OPTIONS=-XX:UseAVX=0"))
+	f.Fuzz(func(t *testing.T, java bool, cmdline, environ []byte) {
+		env := parseJVMOptionEnv(environ)
+		padded := append(append([]byte{0}, environ...), 0)
+		for name, value := range map[string]string{"JAVA_TOOL_OPTIONS": env.ToolOptions, "JDK_JAVA_OPTIONS": env.JDKOptions, "_JAVA_OPTIONS": env.Options} {
+			if value != "" && !strings.Contains(string(padded), "\x00"+name+"="+value+"\x00") {
+				t.Fatalf("%s = %q is not an entry of that name", name, value)
+			}
+		}
+		launcher := "jsvc"
+		if java {
+			launcher = "java"
+		}
+		opts := jvmTokeniseOptions(launcher, strings.Split(string(cmdline), "\x00"), "", env)
+		for _, c := range cves {
+			if got := jvmEffectiveFlags(opts, c.Workarounds); got.InEffect && got.Unknown != "" {
+				t.Fatalf("flag state both in effect and unknown: %+v", got)
+			}
+		}
+	})
+}

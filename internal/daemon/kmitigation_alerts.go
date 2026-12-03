@@ -12,8 +12,8 @@ import (
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
-// kmitigationAlertWindow bounds findings per (uid, verdict): the first event
-// reports at once, the rest of the window folds into one summary.
+// kmitigationAlertWindow bounds findings per (uid, verdict, class): the
+// first event reports at once, the rest of the window folds into one summary.
 const kmitigationAlertWindow = time.Minute
 
 // kmitigationSummaryProcs caps how many distinct processes a summary names.
@@ -22,6 +22,7 @@ const kmitigationSummaryProcs = 8
 type coalesceKey struct {
 	uid     uint32
 	refused bool
+	class   uint8
 }
 
 type coalesceState struct {
@@ -40,8 +41,9 @@ type mitigationProcess struct {
 
 // mitigationAlerts turns one mitigation's kernel events into findings. A loop
 // on a hooked call reaches the program once per attempt, so only the first
-// event per (uid, verdict) and window reaches the shared alert channel; the
-// rest fold into one summary. Only the consumer goroutine uses it.
+// event per (uid, verdict, class) and window reaches the shared alert
+// channel; the rest fold into one summary. Only the consumer goroutine uses
+// it.
 type mitigationAlerts struct {
 	id      string // names the mitigation in logs
 	alertCh chan<- alert.Finding
@@ -49,6 +51,10 @@ type mitigationAlerts struct {
 	report  func(kmitigation.Event) alert.Finding // base of a window's summary
 	now     func() time.Time
 	seen    map[coalesceKey]*coalesceState
+	// class separates events whose findings differ in severity or message,
+	// so a summary never speaks for an event it does not match. nil puts
+	// every event in one class.
+	class func(kmitigation.Event) uint8
 }
 
 func (m *mitigationAlerts) handle(ev kmitigation.Event) {
@@ -57,6 +63,9 @@ func (m *mitigationAlerts) handle(ev kmitigation.Event) {
 	}
 	now := m.clock()
 	key := coalesceKey{uid: ev.UID, refused: ev.Verdict.Refused()}
+	if m.class != nil {
+		key.class = m.class(ev)
+	}
 	if st := m.seen[key]; st != nil {
 		if now.Sub(st.windowStart) < kmitigationAlertWindow {
 			st.add(ev)

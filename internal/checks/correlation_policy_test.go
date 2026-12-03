@@ -125,6 +125,7 @@ func TestClassificationExamples(t *testing.T) {
 		"email_phishing_content":      reasonAttackerSide,
 		"php_config_change":           reasonPosture,
 		"php_config_realtime":         reasonPosture,
+		"java_runtime_exposure":       reasonPosture,
 		"email_mail_filters":          reasonSelfHealth,
 		"database_dump":               reasonInformational,
 		"suspicious_file":             reasonHostScope,

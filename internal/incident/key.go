@@ -24,7 +24,7 @@ type Key struct {
 // or degraded visibility rather than an event that needs containment.
 func excludedFromIncidents(check string) bool {
 	switch check {
-	case "vulnerable_plugins", "outdated_plugins":
+	case "vulnerable_plugins", "outdated_plugins", "java_runtime_exposure":
 		// An installed weakness is not evidence that the account was entered.
 		return true
 	case "auto_block", "auto_response", "auto_response_paused", "challenge_route",

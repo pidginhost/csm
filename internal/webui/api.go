@@ -1918,7 +1918,7 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if rule.PathPattern != "" {
-					if _, err := filepath.Match(rule.PathPattern, ""); err != nil {
+					if err := validateSuppressionPattern(rule.Check, rule.PathPattern); err != nil {
 						skipped++
 						continue
 					}
@@ -2060,6 +2060,9 @@ func (s *Server) apiFindingDetail(w http.ResponseWriter, r *http.Request) {
 // /home/{user}/ path in the message, details or file path, else "Account: "
 // / "user: " in the details field (used by login checks).
 func extractAccountFromFinding(f alert.Finding) string {
+	if f.Check == checks.JavaSpawnedShellCheck {
+		return f.TenantID
+	}
 	for _, owner := range []string{f.TenantID, f.CPUser} {
 		if owner = strings.TrimSpace(owner); owner != "" {
 			return owner

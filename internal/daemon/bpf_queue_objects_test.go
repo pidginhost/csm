@@ -11,6 +11,7 @@ import (
 	execution "github.com/pidginhost/csm/internal/daemon/exec_bpfprog"
 	placement "github.com/pidginhost/csm/internal/daemon/placement_bpfprog"
 	sensitive "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
+	unexplainedroot "github.com/pidginhost/csm/internal/daemon/unexplained_root_bpfprog"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgblock"
 	"github.com/pidginhost/csm/internal/kmitigation/catalog/afalgzerocopy"
 )
@@ -27,6 +28,7 @@ func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
 		{"execution", "exec_bpfprog", execution.LoadExec},
 		{"placement", "placement_bpfprog", placement.LoadPlacement},
 		{"sensitive_files", "sensitive_file_bpfprog", sensitive.LoadSensitiveFile},
+		{"unexplained_root", "unexplained_root_bpfprog", unexplainedroot.LoadUnexplainedRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			native, err := tc.load()
@@ -53,14 +55,26 @@ func TestBPFProgramsCarryKernelLossCounters(t *testing.T) {
 				if counters.Type != ebpf.Array || counters.KeySize != 4 || counters.ValueSize != 16 || counters.MaxEntries != 1 {
 					t.Fatalf("kernel counters do not match the userspace wire contract: %+v", counters)
 				}
+				producers := 0
 				for name, program := range spec.Programs {
-					referenced := false
+					ring, referenced := false, false
 					for _, insn := range program.Instructions {
+						if m := spec.Maps[insn.Reference()]; m != nil && m.Type == ebpf.RingBuf {
+							ring = true
+						}
 						referenced = referenced || insn.Reference() == "queue_stats"
 					}
+					// A program that never reserves ring space has no loss to count.
+					if !ring {
+						continue
+					}
+					producers++
 					if !referenced {
 						t.Errorf("%s has no kernel loss accounting instructions", name)
 					}
+				}
+				if producers == 0 {
+					t.Error("no program writes the ring buffer")
 				}
 			}
 		})

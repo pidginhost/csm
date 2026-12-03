@@ -28,6 +28,12 @@ type Reader interface {
 	QueueStatuses(time.Time) map[string]queuehealth.Status
 }
 
+// NewHandle wraps programs a monitor loaded and attached itself, so the
+// shared backend can run and tear them down like a catalog entry.
+func NewHandle(coll *ebpf.Collection, links []link.Link, r Reader) *Handle {
+	return &Handle{Reader: r, coll: coll, links: links}
+}
+
 // Detach removes the entry's programs from their hooks.
 func (h *Handle) Detach() error {
 	var errs []error

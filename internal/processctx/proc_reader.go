@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -109,6 +110,20 @@ func (r *ProcReader) parseStartedAt(stat []byte) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
+	return r.startTimeFromTicks(ticks)
+}
+
+// StartTimeFromBootNS converts a kernel task start time to the same precision
+// as /proc/<pid>/stat, so both observations can identify the same process.
+func (r *ProcReader) StartTimeFromBootNS(ns uint64) (time.Time, bool) {
+	if ns == 0 || ns > math.MaxInt64 {
+		return time.Time{}, false
+	}
+	ticks := int64(ns) / (int64(time.Second) / clockTicksPerSecond())
+	return r.startTimeFromTicks(ticks)
+}
+
+func (r *ProcReader) startTimeFromTicks(ticks int64) (time.Time, bool) {
 	boot, ok := r.bootTime()
 	if !ok {
 		return time.Time{}, false
