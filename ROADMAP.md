@@ -90,7 +90,7 @@ traffic. The names stay out of scoring until decided.
 operator-exclusion checks preserved, reports the overlap with existing
 attack evidence and the score change per mapping, and the decision cites it.
 
-**Depends on:** [attack replay corpus](#attack-replay-corpus). **Size:** M.
+**Size:** M.
 
 ### Auto-response safety model
 
@@ -211,23 +211,6 @@ disabled, never allowlisted; defaults are recalibrated from the numbers.
 
 **Depends on:** the three items above. **Size:** L.
 
-### Attack replay corpus
-
-**Problem:** file content is gated by the
-[attack replay corpus](docs/src/attack-corpus.md) on realtime analysis, the
-deep tier and the full account scan, with expected findings and remediation
-per path. Event-driven detection has partial replay (`scripts/crawl-calibrate`
-for access logs, `scripts/correlation-calibrate` for finding streams);
-authentication, mail log and spool activity have none (stage 2), and no
-sample states its expected incident (stage 3).
-
-**Acceptance:** the replay runs at release acceptance; losing a detected
-sample fails the run; each sample carries expected findings and incident;
-the incident half shares one stream format with the
-[correlation evidence harness](#correlation-evidence-harness).
-
-**Size:** L.
-
 ### Detection quality metrics per release
 
 **Problem:** release evidence records package hashes, upgrade results and
@@ -239,8 +222,7 @@ detector regressions against the previous tag and the performance impact
 under [resource budgets](#resource-and-performance-budgets); a tag is refused
 past defined thresholds.
 
-**Depends on:** [attack replay corpus](#attack-replay-corpus), the clean
-corpus report. **Size:** M.
+**Depends on:** the clean corpus report. **Size:** M.
 
 ## Priority 3 -- root attack surface, supply chain and release integrity
 
@@ -330,16 +312,18 @@ layer. Every item after the harness depends on it.
 
 ### Correlation evidence harness
 
-**Problem:** correlation has no equivalent of the corpus gate: recorded
-finding streams in, expected incidents out, with compromised streams from
-the attack corpus and clean streams that must form nothing.
+**Problem:** correlation has no gate over real recordings: recorded host
+finding streams in, expected incidents out, and clean streams that must form
+nothing. The [attack replay corpus](docs/src/attack-corpus.md) already
+replays each sample's findings through the incident correlator in the audit
+log format, which a recorded stream replays in too.
 
 **Acceptance:** real incidents from past reviews replay to their known
 incident, clean streams form nothing, the run reports correlation
 false-positive and false-negative rates, and every production correlation
 bug becomes a fixture before its fix.
 
-**Depends on:** [attack replay corpus](#attack-replay-corpus). **Size:** M.
+**Size:** M.
 
 ### Cross-account correlation identity gaps
 

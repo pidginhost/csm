@@ -12,7 +12,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/processctx"
 )
 
@@ -83,7 +85,9 @@ var (
 	secretRe          = regexp.MustCompile(`(?is)(["']?(?:passw(?:or)?d|secret|token|api[_-]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|\S+)`)
 	domainCandidateRe = regexp.MustCompile(`(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}`)
 	emittedNameRe     = regexp.MustCompile(`(?:acct|host|dom|user)-[0-9a-f]{6}(?:\.example)?|(?:fid|aid|iid|tid)-[0-9a-f]{32}`)
-	ipv4Re            = regexp.MustCompile(`(?:[0-9]+\.){3}[0-9]+`)
+	// Only complete address pseudonyms emitted by this run mask a login name.
+	emittedAddressRe = regexp.MustCompile(`(?:198\.(?:18|19)(?:\.[0-9]+){2}|2001:db8:[0-9a-f]+:[0-9a-f]+::[0-9a-f]+:[0-9a-f]+)(?:/[0-9]{1,3})?`)
+	ipv4Re           = regexp.MustCompile(`(?:[0-9]+\.){3}[0-9]+`)
 )
 
 // fileExtensions keeps dotted file names out of the domain replacement.
@@ -109,7 +113,8 @@ func (a *Anonymizer) label(kind, value string) string {
 // Account maps a hosting account name; system users and bare uids (a
 // process whose owner has no name) pass through.
 func (a *Anonymizer) Account(raw string) string {
-	if systemUsers[raw] || raw == "" || strings.Trim(raw, "0123456789") == "" {
+	_, login := a.accounts[strings.ToLower(raw)]
+	if systemUsers[raw] || raw == "" || !login && strings.Trim(raw, "0123456789") == "" {
 		return raw
 	}
 	return a.remember("acct-" + a.label("account", raw))
@@ -188,9 +193,18 @@ func (a *Anonymizer) Learn(events []alert.AuditEvent) {
 	for i := range events {
 		e := &events[i]
 		a.learnAccount(e.TenantID)
+		a.learnLogin(e.CPUser)
 		a.learnHost(e.Hostname)
 		a.learnDomain(e.Domain)
 		a.learnEmail(e.Mailbox)
+		for _, target := range e.SprayTargets {
+			if strings.Contains(target, "@") {
+				a.learnEmail(target)
+				a.learnIrregular(strings.ToLower(target))
+			} else {
+				a.learnLogin(target)
+			}
+		}
 		a.learnText(eventText(*e))
 		for p := e.Process; p != nil; p = p.Parent {
 			a.learnAccount(p.Account)
@@ -216,10 +230,19 @@ func (a *Anonymizer) learnText(text string) {
 // stream) and not a file name that happened to sit under a /home/ segment.
 func (a *Anonymizer) learnAccount(name string) {
 	lower := strings.ToLower(name)
-	if lower == "" || systemUsers[lower] || strings.ContainsAny(lower, "/\\") || strings.Trim(lower, "0123456789") == "" {
+	if strings.ContainsAny(lower, "/\\") || strings.Trim(lower, "0123456789") == "" {
 		return
 	}
 	if i := strings.LastIndexByte(lower, '.'); i >= 0 && fileExtensions[lower[i+1:]] {
+		return
+	}
+	a.learnLogin(lower)
+}
+
+// A submitted login is an identity even when it looks like a uid or filename.
+func (a *Anonymizer) learnLogin(name string) {
+	lower := strings.ToLower(name)
+	if lower == "" || systemUsers[lower] {
 		return
 	}
 	a.accounts[lower] = struct{}{}
@@ -251,7 +274,7 @@ func (a *Anonymizer) learnDomain(name string) {
 }
 
 func (a *Anonymizer) learnEmail(addr string) {
-	if at := strings.LastIndexByte(addr, '@'); at > 0 {
+	if at := strings.LastIndexByte(addr, '@'); at >= 0 {
 		a.emails[strings.ToLower(addr)] = struct{}{}
 		a.learnDomain(addr[at+1:])
 	}
@@ -273,11 +296,24 @@ func (a *Anonymizer) Event(e alert.AuditEvent) alert.AuditEvent {
 	} else {
 		out.Details = a.Text(e.Details)
 	}
+	out.Context = a.Text(e.Context)
 	out.Process = a.process(e.Process)
 	if e.CIDRs != nil {
 		out.CIDRs = make([]string, len(e.CIDRs))
 		for i, cidr := range e.CIDRs {
 			out.CIDRs[i] = a.Text(cidr)
+		}
+	}
+	out.SourceIP = a.Text(e.SourceIP)
+	out.CPUser = a.Account(e.CPUser)
+	if e.SprayTargets != nil {
+		out.SprayTargets = make([]string, len(e.SprayTargets))
+		for i, target := range e.SprayTargets {
+			if strings.Contains(target, "@") {
+				out.SprayTargets[i] = a.Email(target)
+			} else {
+				out.SprayTargets[i] = a.Account(target)
+			}
 		}
 	}
 	return out
@@ -354,7 +390,7 @@ func (a *Anonymizer) token(core string) string {
 		a.counts["hosts"]++
 		return a.Host(core)
 	}
-	if _, ok := a.domains[lower]; ok || domainShaped(lower) {
+	if a.isDomainName(lower) {
 		a.counts["domains"]++
 		return a.Domain(core)
 	}
@@ -421,7 +457,7 @@ func (a *Anonymizer) embeddedName(lower, raw string) (string, bool) {
 		a.counts["hosts"]++
 		return a.Host(raw), true
 	}
-	if _, ok := a.domains[lower]; ok || domainShaped(lower) {
+	if a.isDomainName(lower) {
 		a.counts["domains"]++
 		return a.Domain(raw), true
 	}
@@ -512,6 +548,9 @@ func scrubTokens(s string, fn func(core string) string) string {
 // then domain, then account.
 func (a *Anonymizer) irregularName(raw string) string {
 	lower := strings.ToLower(raw)
+	if _, ok := a.emails[lower]; ok {
+		return a.Email(raw)
+	}
 	if _, ok := a.hosts[lower]; ok {
 		a.counts["hosts"]++
 		return a.Host(raw)
@@ -573,6 +612,14 @@ func looksLikeIPv6(m string) bool {
 	return strings.Contains(m, "::") || strings.ContainsAny(m, "abcdefABCDEF") || strings.Count(m, ":") >= 5
 }
 
+// A dotted login is still an account. Only infer a domain when no
+// structured field identified the name.
+func (a *Anonymizer) isDomainName(lower string) bool {
+	_, domain := a.domains[lower]
+	_, account := a.accounts[lower]
+	return domain || !account && domainShaped(lower)
+}
+
 // domainShaped reports whether a lower-cased token reads as a host name
 // rather than a file name or version: at least two well-formed labels and
 // an alphabetic last label that is not a file extension.
@@ -606,18 +653,42 @@ func domainShaped(lower string) bool {
 func (a *Anonymizer) Verify(events []alert.AuditEvent) []string {
 	var problems []string
 	for i := range events {
-		found := a.leaksIn(eventText(events[i]))
-		found = append(found, a.rawIDLeaks(events[i].Check+"\n"+events[i].Severity)...)
+		e := events[i]
+		found := a.leaksIn(eventText(e))
+		found = append(found, a.rawIDLeaks(e.Check+"\n"+e.Severity+"\n"+e.Producer)...)
+		if e.Producer != "" {
+			if _, ok := checks.ProducerParser(admission.ProducerID(e.Producer)); !ok {
+				found = append(found, "unrecognized producer")
+			}
+		}
+		if !a.validFindingSource(e.SourceIP) {
+			found = append(found, "unrecognized source address")
+		}
 		// An output id must be one this run emitted, not merely id-shaped.
-		if id := events[i].FindingID; id != "" && !a.emittedID(id, idFinding) {
+		if id := e.FindingID; id != "" && !a.emittedID(id, idFinding) {
 			found = append(found, "finding id not emitted")
 		}
 		if len(found) > 0 {
 			sort.Strings(found)
-			problems = append(problems, fmt.Sprintf("event %d (%s): %s", i, events[i].Check, strings.Join(found, ", ")))
+			problems = append(problems, fmt.Sprintf("event %d (%s): %s", i, e.Check, strings.Join(found, ", ")))
 		}
 	}
 	return problems
+}
+
+// Older subnet spray rows can carry a prefix in the source field.
+func (a *Anonymizer) validFindingSource(source string) bool {
+	if source == "" {
+		return true
+	}
+	host, _, prefix := strings.Cut(source, "/")
+	if prefix {
+		if _, err := netip.ParsePrefix(source); err != nil {
+			return false
+		}
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Zone() == "" && (addr.Unmap().IsLoopback() || a.emittedAddress(host))
 }
 
 func (a *Anonymizer) leaksIn(text string) []string {
@@ -653,8 +724,11 @@ func (a *Anonymizer) leaksIn(text string) []string {
 			}
 		}
 	}
+	accountText := replaceBounded(masked, emittedAddressRe, func(m string) (string, bool) {
+		return " ", a.validFindingSource(m)
+	})
 	for name := range a.accounts {
-		if containsLabel(masked, name) {
+		if containsLabel(accountText, name) {
 			found["account "+name] = struct{}{}
 		}
 	}
@@ -816,13 +890,14 @@ func containsLabel(text, name string) bool {
 
 // eventText joins every free-text and identity field of an event, raw, so
 // the leak check sees the same bytes the fields hold rather than their
-// JSON escapes. The check name and severity are a closed vocabulary the
+// JSON escapes. The check, severity and producer are metadata the
 // scrubber never rewrites; an account that happens to be called "abuse"
 // must not make every "xmlrpc_abuse" row a leak. The finding id is a hash
 // and is scanned in case a producer ever puts a path in it.
 func eventText(e alert.AuditEvent) string {
-	parts := []string{e.FindingID, e.Message, e.Details, e.FilePath, e.Hostname, e.TenantID, e.Domain, e.Mailbox}
+	parts := []string{e.FindingID, e.Message, e.Details, e.Context, e.FilePath, e.Hostname, e.TenantID, e.Domain, e.Mailbox, e.SourceIP, e.CPUser}
 	parts = append(parts, e.CIDRs...)
+	parts = append(parts, e.SprayTargets...)
 	for p := e.Process; p != nil; p = p.Parent {
 		parts = append(parts, p.User, p.Account, p.Comm, p.Exe)
 		parts = append(parts, p.Cmdline...)

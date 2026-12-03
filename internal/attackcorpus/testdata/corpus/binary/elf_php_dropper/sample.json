@@ -26,6 +26,10 @@
       ],
       "remediation": {
         "public_html/cgi-bin/sysupd": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     },
     "fullscan": {
@@ -38,6 +42,10 @@
       ],
       "remediation": {
         "public_html/cgi-bin/sysupd": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     }
   }

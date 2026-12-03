@@ -655,7 +655,7 @@ func TestReplayCensorsPendingAtEnd(t *testing.T) {
 }
 
 // ip_reputation findings name their address only in the structured source,
-// which recordings lose. By default the replay reports them as missing an
+// which older recordings lack. By default the replay reports them as missing an
 // address; the reconstruction option recovers it from the producer's own
 // message form and says so in the report.
 func TestReplayReconstructsReputationSourcesOnlyWhenAsked(t *testing.T) {
@@ -959,5 +959,25 @@ func TestReplayDisclosesAddressMerging(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("gaps = %v", report["gaps"])
+	}
+}
+
+func TestReplayUsesRecordedAddressAndProducer(t *testing.T) {
+	row := event(fixtureT0, "ip_reputation", alert.Critical, "reputation match", "")
+	row.SourceIP = "192.0.2.1"
+	row.Producer = "mail_journal"
+	logRow := event(fixtureT0, "mail_bruteforce", alert.Critical, "failures from 192.0.2.2", "")
+	logRow.SourceIP, logRow.Producer = "192.0.2.2", "mail_log"
+	path := writeStream(t, t.TempDir(), "findings.jsonl.gz", row, logRow)
+	rec, err := responsereplay.ReadFindings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	classifier, count := newClassifier(options{})
+	if ip := classifier.SourceIP(rec.Findings[0]); ip != row.SourceIP || *count != 0 {
+		t.Errorf("recorded address = %q, reconstructions = %d", ip, *count)
+	}
+	if classifier.Blockable(rec.Findings[1]) {
+		t.Error("a writable mail log was treated as block evidence")
 	}
 }

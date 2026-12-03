@@ -152,7 +152,7 @@ func TestFileReader_SkipsOversizedLineAndContinues(t *testing.T) {
 			return
 		}
 		defer f.Close()
-		if _, err := f.WriteString(strings.Repeat("A", maxLogLineBytes+32) + "\n"); err != nil {
+		if _, err := f.WriteString(strings.Repeat("A", MaxFileLineBytes+32) + "\n"); err != nil {
 			t.Errorf("write oversized line: %v", err)
 			return
 		}

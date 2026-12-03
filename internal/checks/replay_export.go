@@ -22,8 +22,7 @@ func ChallengeRoutesFinding(cfg *config.Config, f alert.Finding) bool {
 }
 
 // RecordedSourceIP recovers the address a recorded finding's parser read.
-// A recording keeps the message but not the structured address, so the
-// address its producer wrote at the message's tail stands in for it, the
+// For older rows without a structured address, read the message tail, the
 // rightmost after " from " or ": ". Only a replay of a recording reads
 // message text; the live responses never do.
 func RecordedSourceIP(f alert.Finding) string {
@@ -45,8 +44,7 @@ func RecordedSourceIP(f alert.Finding) string {
 }
 
 // ReputationMessageSourceIP recovers the address an ip_reputation finding
-// names in its message. The audit log does not record the structured source
-// address, so a replay of a recording can reach it only this way. It reads
+// names in its message when an older row lacks the structured address. It reads
 // nothing but the producers' own form.
 func ReputationMessageSourceIP(f alert.Finding) string {
 	if f.Check != "ip_reputation" {

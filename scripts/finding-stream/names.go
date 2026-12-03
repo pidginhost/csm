@@ -2,6 +2,8 @@ package main
 
 import (
 	"net"
+	"net/netip"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -164,6 +166,7 @@ const (
 	ipv6Name
 	homeName
 	irregularName
+	prefixLength
 )
 
 // Only actual output tokens are protected, including when a learned name
@@ -198,8 +201,18 @@ func foldASCII(s string) string {
 	return string(folded)
 }
 
+var networkRe = regexp.MustCompile(`[0-9A-Fa-f:.]+/[0-9]{1,3}`)
+
 func (a *Anonymizer) scrubRawNames(s string) string {
 	var spans []nameSpan
+	// A numeric login can also occur as the prefix length of a subnet.
+	// Keep that length with the address when rewriting the surrounding text.
+	for _, loc := range networkRe.FindAllStringIndex(s, -1) {
+		raw := s[loc[0]:loc[1]]
+		if _, err := netip.ParsePrefix(raw); err == nil && bounded(s, loc[0], loc[1]) {
+			spans = append(spans, nameSpan{loc[0] + strings.IndexByte(raw, '/'), loc[1], prefixLength})
+		}
+	}
 	for _, loc := range emailRe.FindAllStringIndex(s, -1) {
 		spans = append(spans, nameSpan{loc[0], loc[1], mailName})
 	}
@@ -251,6 +264,8 @@ func (a *Anonymizer) scrubRawNames(s string) string {
 
 func (a *Anonymizer) mapNameSpan(raw string, kind nameKind) string {
 	switch kind {
+	case prefixLength:
+		return raw
 	case mailName:
 		a.counts["emails"]++
 		return a.Email(raw)

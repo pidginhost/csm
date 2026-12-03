@@ -1,4 +1,4 @@
-package daemon
+package incident
 
 import (
 	"net/netip"
@@ -34,14 +34,14 @@ func TestReputationWhitelistAddressForms(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.Reputation.Whitelist = []string{tc.entry}
-			var whitelist reputationWhitelist
-			if got := whitelist.contains(cfg, tc.addr); got != tc.want {
+			var whitelist SourceWhitelist
+			if got := whitelist.Contains(cfg, tc.addr); got != tc.want {
 				t.Fatalf("whitelisted = %v, want %v", got, tc.want)
 			}
 		})
 	}
-	var whitelist reputationWhitelist
-	if whitelist.contains(nil, "203.0.113.50") {
+	var whitelist SourceWhitelist
+	if whitelist.Contains(nil, "203.0.113.50") {
 		t.Fatal("nil config whitelisted an address")
 	}
 }
@@ -51,7 +51,7 @@ func TestReputationWhitelistFollowsSnapshots(t *testing.T) {
 	old.Reputation.Whitelist = []string{"203.0.113.50", "2001:DB8::70"}
 	next := &config.Config{}
 	next.Reputation.Whitelist = []string{"203.0.113.60", "2001:db8::70"}
-	var whitelist reputationWhitelist
+	var whitelist SourceWhitelist
 	for _, cfg := range []*config.Config{old, next, {}, nil, old, next} {
 		wantOld, wantNext := cfg == old, cfg == next
 		for _, tc := range []struct {
@@ -63,7 +63,7 @@ func TestReputationWhitelistFollowsSnapshots(t *testing.T) {
 			{"2001:db8::70", wantOld || wantNext},
 			{"203.0.113.99", false},
 		} {
-			if got := whitelist.contains(cfg, tc.addr); got != tc.want {
+			if got := whitelist.Contains(cfg, tc.addr); got != tc.want {
 				t.Errorf("contains(%q) = %v, want %v", tc.addr, got, tc.want)
 			}
 		}
@@ -76,17 +76,17 @@ func TestReputationWhitelistConcurrentSnapshots(t *testing.T) {
 	configs := []*config.Config{{}, {}}
 	configs[0].Reputation.Whitelist = []string{"203.0.113.50"}
 	configs[1].Reputation.Whitelist = []string{"203.0.113.60"}
-	var whitelist reputationWhitelist
+	var whitelist SourceWhitelist
 	var readers sync.WaitGroup
 	for i := range 8 {
 		readers.Go(func() {
 			cfg := configs[i%len(configs)]
 			for range 1000 {
-				if !whitelist.contains(cfg, cfg.Reputation.Whitelist[0]) {
+				if !whitelist.Contains(cfg, cfg.Reputation.Whitelist[0]) {
 					t.Error("lookup lost the address in its config snapshot")
 					return
 				}
-				if whitelist.contains(cfg, configs[(i+1)%len(configs)].Reputation.Whitelist[0]) {
+				if whitelist.Contains(cfg, configs[(i+1)%len(configs)].Reputation.Whitelist[0]) {
 					t.Error("lookup used an address from another config snapshot")
 					return
 				}
@@ -105,11 +105,11 @@ func BenchmarkReputationWhitelistLookup(b *testing.B) {
 				cfg.Reputation.Whitelist = append(cfg.Reputation.Whitelist, addr.String())
 				addr = addr.Next()
 			}
-			var whitelist reputationWhitelist
-			_ = whitelist.contains(cfg, "203.0.113.50")
+			var whitelist SourceWhitelist
+			_ = whitelist.Contains(cfg, "203.0.113.50")
 			b.ReportAllocs()
 			for b.Loop() {
-				if whitelist.contains(cfg, "203.0.113.50") {
+				if whitelist.Contains(cfg, "203.0.113.50") {
 					b.Fatal("unlisted address matched")
 				}
 			}

@@ -1,0 +1,28 @@
+{
+  "name": "cpanel_api_token_guess",
+  "category": "cpanel_bruteforce",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "Guessed API tokens against the cPanel UAPI from one address.",
+  "provenance": "Synthetic lines in the cpsrvd session_log and access_log formats.",
+  "events": [
+    {
+      "source": "cpanel_access_log",
+      "b64": "cpanel_access_log.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "api_auth_failure_realtime",
+          "min_severity": "high"
+        }
+      ],
+      "incident": {
+        "kind": "web_attack",
+        "min_severity": "high"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "two_users_mistype",
+  "category": "credential_spray",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "Two users at different addresses each mistype their mail password once, then log in.",
+  "provenance": "Synthetic lines in the format Dovecot writes to /var/log/maillog on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "maillog",
+      "b64": "maillog.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {}
+  }
+}

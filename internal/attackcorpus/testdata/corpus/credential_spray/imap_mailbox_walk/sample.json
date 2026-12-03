@@ -1,0 +1,33 @@
+{
+  "name": "imap_mailbox_walk",
+  "category": "credential_spray",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "One address tries one password against existing and missing mailboxes over IMAP. The shipped settings report mailbox brute force and do not open a credential spray incident.",
+  "provenance": "Synthetic lines in the format Dovecot writes to /var/log/maillog on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "maillog",
+      "b64": "maillog.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "mail_bruteforce",
+          "min_severity": "critical"
+        },
+        {
+          "check": "mail_bruteforce_suspected",
+          "min_severity": "high"
+        }
+      ],
+      "incident": {
+        "kind": "mailbox_bruteforce",
+        "min_severity": "critical"
+      }
+    }
+  }
+}
