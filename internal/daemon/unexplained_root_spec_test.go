@@ -80,9 +80,11 @@ func TestUnexplainedRootProgramsAttachWhereTheDesignSays(t *testing.T) {
 func TestUnexplainedRootMapsAndConstant(t *testing.T) {
 	for name, spec := range unexplainedRootSpecs(t) {
 		t.Run(name, func(t *testing.T) {
-			ok := spec.Maps["root_ok"]
-			if ok == nil || ok.Type != ebpf.Hash || ok.KeySize != 8 || ok.ValueSize != 16 || ok.Flags&unix.BPF_F_NO_PREALLOC != 0 || ok.Flags&unix.BPF_F_WRONLY == 0 {
-				t.Errorf("root_ok = %+v, want a preallocated task hash with a write-only loader descriptor", ok)
+			for _, table := range []string{"root_ok", "root_miss"} {
+				m := spec.Maps[table]
+				if m == nil || m.Type != ebpf.Hash || m.KeySize != 8 || m.ValueSize != 16 || m.Flags&unix.BPF_F_NO_PREALLOC != 0 || m.Flags&unix.BPF_F_WRONLY == 0 {
+					t.Errorf("%s = %+v, want a preallocated task hash with a write-only loader descriptor", table, m)
+				}
 			}
 			ctl := spec.Maps["root_ctl"]
 			if ctl == nil || ctl.Type != ebpf.Array || ctl.KeySize != 4 || ctl.ValueSize != 8 || ctl.MaxEntries != 3 {

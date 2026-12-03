@@ -3,8 +3,10 @@
 // root: a kernel path put each one there (an exec whose credentials the
 // kernel computed, a permitted setuid call, a kernel helper, or a fork from
 // one of those). A task that holds root without a slot is reported at its
-// next fork, exec, credential change or exit. A separate rule reports a kernel
-// helper started from a file a user can change.
+// next fork, exec, credential change or exit. When the table is full, a
+// thread denied a slot is noted in root_miss, and only its reports say so.
+// A separate rule reports a kernel helper started from a file a user can
+// change.
 //
 // Kprobes, raw tracepoints and a task iterator only: the same programs load
 // on every supported kernel, need no bpf in the LSM list, and never change
@@ -76,6 +78,17 @@ struct {
     __type(key, __u64);   // task identity, stable across de_thread
     __type(value, struct root_slot);
 } root_ok SEC(".maps");
+
+// The threads whose root_ok insert failed while they were legitimately
+// privileged, with the value they were denied. Preallocated and sized like
+// root_ok.
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_WRONLY);
+    __uint(max_entries, 32768);
+    __type(key, __u64);
+    __type(value, struct root_slot);
+} root_miss SEC(".maps");
 
 // 0 armed, 1 failed inserts, 2 the seed saw kernel pid 1.
 struct {
@@ -160,6 +173,10 @@ static __always_inline void write_slot(struct task_struct *t, struct root_slot v
     __u64 key = (__u64)t;
     if (bpf_map_update_elem(&root_ok, &key, &value, BPF_ANY)) {
         ctl_inc(1);
+        // A full root_miss loses the note and t reports as Critical: it fails loud.
+        bpf_map_update_elem(&root_miss, &key, &value, BPF_ANY);
+    } else {
+        bpf_map_delete_elem(&root_miss, &key);
     }
 }
 
@@ -167,15 +184,25 @@ static __always_inline void record(struct task_struct *t, __u64 id) {
     write_slot(t, (struct root_slot){.pid_tgid = id});
 }
 
-static __always_inline bool has_slot(struct task_struct *t) {
+static __always_inline struct root_slot *slot_in(void *table, struct task_struct *t) {
     __u64 key = (__u64)t;
-    struct root_slot *slot = bpf_map_lookup_elem(&root_ok, &key);
+    return bpf_map_lookup_elem(table, &key);
+}
+
+static __always_inline bool held(void *table, struct task_struct *t) {
+    struct root_slot *slot = slot_in(table, t);
     return slot && slot->pid_tgid;
 }
 
+static __always_inline bool has_slot(struct task_struct *t) {
+    return held(&root_ok, t);
+}
+
+// forget ends t's time as a legitimately privileged thread.
 static __always_inline void forget(struct task_struct *t) {
     __u64 key = (__u64)t;
     bpf_map_delete_elem(&root_ok, &key);
+    bpf_map_delete_elem(&root_miss, &key);
 }
 
 struct kernel_clone_args___worker {
@@ -202,16 +229,21 @@ static __always_inline bool forced(struct task_struct *t) {
 
 // A running privileged leader shares its address space with its threads.
 // An exited leader can only explain a sibling's final exit.
-static __always_inline bool vouched(struct task_struct *t, bool exiting) {
-    if (forced(t)) {
-        return false;
-    }
-    if (has_slot(t)) {
+static __always_inline bool held_by_group(void *table, struct task_struct *t, bool exiting) {
+    if (held(table, t)) {
         return true;
     }
     struct task_struct *leader = BPF_CORE_READ(t, group_leader);
     return leader != t && (exiting || !(BPF_CORE_READ(leader, flags) & CSM_PF_EXITING)) &&
-           has_slot(leader);
+           held(table, leader);
+}
+
+static __always_inline bool vouched(struct task_struct *t, bool exiting) {
+    return !forced(t) && held_by_group(&root_ok, t, exiting);
+}
+
+static __always_inline bool missed(struct task_struct *t, bool exiting) {
+    return held_by_group(&root_miss, t, exiting);
 }
 
 // Older kernels called start_boottime real_start_time.
@@ -291,8 +323,9 @@ static __always_inline void emit(struct task_struct *t, const struct cred *rc,
 
 // check reports t when its real or acting cred holds a root id that no
 // kernel path explains. Returns 1 for root and vouched (or a kernel
-// worker), 0 for no root id, -1 for root not explained. Unprivileged tasks
-// cost no map lookup.
+// worker), 0 for no root id, -1 for root not explained, and -2 when only
+// a failed insert leaves it unexplained. Unprivileged tasks cost no map
+// lookup.
 static __always_inline int check(struct task_struct *t, const struct cred *rc, const struct cred *acting, __u8 hook) {
     if (kernel_worker(t)) {
         return 1;
@@ -308,6 +341,9 @@ static __always_inline int check(struct task_struct *t, const struct cred *rc, c
     __u8 reason = 0;
     if (!vouched(t, hook == HOOK_EXIT)) {
         reason |= R_NO_RECORD;
+        if (missed(t, hook == HOOK_EXIT)) {
+            reason |= R_TABLE_FULL;
+        }
     }
     // set_user() switches the account record on every legal real-uid change.
     if (bpf_core_field_exists(rc->user) && BPF_CORE_READ(rc, user, uid.val) != a.uid) {
@@ -317,10 +353,9 @@ static __always_inline int check(struct task_struct *t, const struct cred *rc, c
         return 1;
     }
     if (ctl(0)) {
-        emit(t, rc, &a, acting ? s.euid : a.euid, hook,
-             reason | (ctl(1) ? R_TABLE_FULL : 0), NULL);
+        emit(t, rc, &a, acting ? s.euid : a.euid, hook, reason, NULL);
     }
-    return -1;
+    return reason == (R_NO_RECORD | R_TABLE_FULL) ? -2 : -1;
 }
 
 // After copy_process set the child's pid, before it first runs. The child's
@@ -332,7 +367,9 @@ int BPF_PROG(csm_root_fork, struct task_struct *parent, struct task_struct *chil
     }
     const struct cred *cc = BPF_CORE_READ(child, real_cred);
     int st = check(parent, BPF_CORE_READ(parent, real_cred), cc, HOOK_FORK);
-    if (privileged(cc) && (!ctl(0) || st == 1 || (st == 0 && vouched(parent, false)))) {
+    // A missed parent was legitimately privileged. A rewritten uid is not.
+    if (privileged(cc) && (!ctl(0) || st == 1 || st == -2 ||
+                           (st == 0 && (vouched(parent, false) || missed(parent, false))))) {
         record(child, pid_tgid(child));
     }
     return 0;
@@ -370,10 +407,10 @@ int BPF_KPROBE(csm_root_setuid, struct cred *new, const struct cred *old) {
     return 0;
 }
 
+// A pending write that found root_ok full waits in root_miss.
 static __always_inline bool pending_setid(struct task_struct *t, struct cred *new) {
-    __u64 key = (__u64)t;
-    struct root_slot *slot = bpf_map_lookup_elem(&root_ok, &key);
-    return slot && slot->pending_setid == (__u64)new;
+    struct root_slot *ok = slot_in(&root_ok, t), *miss = slot_in(&root_miss, t);
+    return (ok && ok->pending_setid == (__u64)new) || (miss && miss->pending_setid == (__u64)new);
 }
 
 SEC("kprobe/abort_creds")
@@ -436,7 +473,10 @@ int BPF_KPROBE(csm_root_helper, struct linux_binprm *bprm) {
         // caller here, including when a later binfmt or permission check fails.
         int st = check(t, rc, BPF_CORE_READ(t, cred), HOOK_EXEC);
         if (st < 0) {
-            forget(t);
+            // A missed task is still the legitimate root task whose insert
+            // failed, so its later reports keep saying so.
+            __u64 key = (__u64)t;
+            bpf_map_delete_elem(&root_ok, &key);
         } else if (privileged(rc) && !has_slot(t) && (!ctl(0) || vouched(t, false))) {
             // A non-leader may rely on the leader until de_thread kills it.
             record(t, pid_tgid(t));
@@ -488,6 +528,7 @@ int csm_root_seed(struct bpf_iter__task *ctx) {
     long err = bpf_map_update_elem(&root_ok, &key, &slot, BPF_NOEXIST);
     if (err && err != -CSM_EEXIST) {
         ctl_inc(1);
+        bpf_map_update_elem(&root_miss, &key, &slot, BPF_NOEXIST);
     }
     // The iterator holds a task reference and can outlive sched_process_free.
     if (BPF_CORE_READ(t, exit_state) & CSM_EXIT_DEAD) {
