@@ -172,10 +172,14 @@ func TestCollectRecentIPsClassifiesWHMAccessAsCPanelSource(t *testing.T) {
 		AccessLogPaths: []string{"/usr/local/cpanel/logs/access_log"},
 	})
 
-	content := "203.0.113.88 - - [" + recentStamp(accessLogStamp) + "] \"GET /json-api/listaccts HTTP/1.1\" 200 1234 \"-\" \"-\"\n"
-	withMockOS(t, writeMockLog(t, "/usr/local/cpanel/logs/access_log", content))
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	content := sightingLines("203.0.113.88", at)["cPanel access"] + "\n"
+	withMockOS(t, writeMockLog(t, reputationWHMAccessLog, content))
 
-	ips := collectRecentIPs(&config.Config{})
+	ips, records, _ := collectRecentSightings(&config.Config{}, time.Now())
+	if got := records["203.0.113.88"].at; !got.Equal(at) {
+		t.Errorf("cPanel sighting at %v, want %v", got, at)
+	}
 	if src := ips["203.0.113.88"]; src != "cPanel/WHM access" {
 		t.Errorf("expected cPanel/WHM access source, got %q (full map %v)", src, ips)
 	}
@@ -201,23 +205,20 @@ func TestCollectRecentIPsDedupesAcrossSources(t *testing.T) {
 	// user can write the auth log file, so cPanel must win regardless of
 	// collection order.
 	forceCPanelPlatform(t)
-	withMockOS(t, &mockOS{
-		open: func(name string) (*os.File, error) {
-			tmp, _ := os.CreateTemp(t.TempDir(), "log")
-			switch name {
-			case "/var/log/auth.log", "/var/log/secure":
-				_, _ = tmp.WriteString(recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.77 port 22 ssh2\n")
-			case "/usr/local/cpanel/logs/access_log":
-				_, _ = tmp.WriteString("203.0.113.77 - - [" + recentStamp(accessLogStamp) + "] \"GET /whm HTTP/1.1\" 200 0 \"-\" \"-\"\n")
-			default:
-				return nil, os.ErrNotExist
-			}
-			_, _ = tmp.Seek(0, 0)
-			return tmp, nil
-		},
-	})
-	ips := collectRecentIPs(&config.Config{})
-	if src := ips["203.0.113.77"]; src != "cPanel/WHM access" {
+	const ip = "203.0.113.77"
+	now := time.Now()
+	panelAt := now.Add(-time.Hour).Truncate(time.Second)
+	login := sshAt(now.Add(-time.Minute), ip) + "\n"
+	withMockOS(t, writeMockLogs(t, map[string]string{
+		"/var/log/auth.log":    login,
+		"/var/log/secure":      login,
+		reputationWHMAccessLog: sightingLines(ip, panelAt)["cPanel access"] + "\n",
+	}))
+	ips, records, _ := collectRecentSightings(&config.Config{}, now)
+	if got := records[ip].at; !got.Equal(panelAt) {
+		t.Errorf("winning sighting at %v, want cPanel access at %v", got, panelAt)
+	}
+	if src := ips[ip]; src != "cPanel/WHM access" {
 		t.Errorf("trusted cPanel access should win, got %q (full map %v)", src, ips)
 	}
 }

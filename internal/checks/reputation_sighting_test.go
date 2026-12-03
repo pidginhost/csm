@@ -70,6 +70,10 @@ func listIPs(t *testing.T, ips ...string) *config.Config {
 	return &config.Config{StatePath: statePath}
 }
 
+func sightingMailLogin(ip string) string {
+	return "host dovecot: imap-login: Aborted login (auth failed, 1 attempts in 2 secs): user=<a@example.com>, method=PLAIN, rip=" + ip + ", lip=192.0.2.1, TLS"
+}
+
 // sightingLines are one recent record of each log the scan reads, all at at,
 // naming ip the way that log's parser reads it.
 func sightingLines(ip string, at time.Time) map[string]string {
@@ -77,7 +81,7 @@ func sightingLines(ip string, at time.Time) map[string]string {
 	return map[string]string{
 		"SSH login":      syslog + " host sshd[1]: Accepted publickey for root from " + ip + " port 22 ssh2",
 		"HTTP request":   ip + ` - - [` + at.Format("02/Jan/2006:15:04:05 -0700") + `] "GET / HTTP/1.1" 200 100 "-" "Mozilla/5.0"`,
-		"mail login":     syslog + " host dovecot: imap-login: Aborted login (auth failed, 1 attempts in 2 secs): user=<a@example.com>, method=PLAIN, rip=" + ip + ", lip=192.0.2.1, TLS",
+		"mail login":     syslog + " " + sightingMailLogin(ip),
 		"cPanel access":  staleSessionAccessLine(ip, "-", at.UTC().Format("01/02/2006:15:04:05"), "/execute/Themes/list", "401"),
 		"SMTP auth fail": at.Format(time.DateTime) + " dovecot_login authenticator failed for (helo) [" + ip + "]:5432: 535 Incorrect authentication data (set_id=a@example.com)",
 		// log_timezone: Exim writes its zone after the time.
@@ -135,10 +139,11 @@ func TestReputationSightingMustBeARecentParsedRecord(t *testing.T) {
 		path, line string
 		trusted    bool
 	}{
-		"dated after the scan":       {"/var/log/secure", now.Add(time.Hour).Format(time.RFC3339) + " host sshd[1]: Accepted publickey for root from 203.0.113.61 port 22 ssh2", false},
-		"unparsed access line":       {sightingAccessLog, "203.0.113.61 garbage", false},
-		"dated but unparsed request": {sightingAccessLog, `203.0.113.61 - - [` + now.Add(-time.Minute).Format("02/Jan/2006:15:04:05 -0700") + `] "GET / HTTP/1.1 200 100`, false},
-		"trusted proxy peer":         {sightingAccessLog, `203.0.113.61 - - [` + now.Add(-time.Minute).Format("02/Jan/2006:15:04:05 -0700") + `] "GET / HTTP/1.1" 200 100 "-" "Mozilla/5.0"`, true},
+		"dated after the scan":                  {"/var/log/secure", now.Add(time.Hour).Format(time.RFC3339) + " host sshd[1]: Accepted publickey for root from 203.0.113.61 port 22 ssh2", false},
+		"unparsed access line":                  {sightingAccessLog, "203.0.113.61 garbage", false},
+		"dated but unparsed request":            {sightingAccessLog, `203.0.113.61 - - [` + now.Add(-time.Minute).Format("02/Jan/2006:15:04:05 -0700") + `] "GET / HTTP/1.1 200 100`, false},
+		"old request from trusted web proxy":    {sightingAccessLog, sightingLines("203.0.113.61", now.Add(-25*time.Hour))["HTTP request"], true},
+		"old request from trusted cPanel proxy": {reputationWHMAccessLog, sightingLines("203.0.113.61", now.Add(-25*time.Hour))["cPanel access"], true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := listIPs(t, "203.0.113.61")
@@ -229,8 +234,8 @@ func TestReputationSightingScanTimeBoundaries(t *testing.T) {
 		at                  time.Time
 		collected, sighting bool
 	}{
-		{"203.0.113.70", now.Add(-reputationSightingWindow), true, true},
-		{"203.0.113.71", now.Add(-reputationSightingWindow - time.Nanosecond), false, false},
+		{"203.0.113.70", now.Add(-24 * time.Hour), true, true},
+		{"203.0.113.71", now.Add(-24*time.Hour - time.Nanosecond), false, false},
 		{"203.0.113.72", now, true, true},
 		{"203.0.113.73", now.Add(time.Nanosecond), true, false},
 		{"203.0.113.74", now.Add(500 * time.Millisecond), true, false},
@@ -243,7 +248,7 @@ func TestReputationSightingScanTimeBoundaries(t *testing.T) {
 	offsets := recordOffsets(lines)
 	ips, records, _ := collectRecentSightings(&config.Config{}, now)
 	for i, c := range cases {
-		if got := ips[c.ip] == "SSH login"; got != c.collected {
+		if source, ok := ips[c.ip]; ok != c.collected || (ok && source != "SSH login") {
 			t.Errorf("%s collected as %q, want collected %v", c.ip, ips[c.ip], c.collected)
 		}
 		r, ok := records[c.ip]
@@ -292,6 +297,7 @@ func TestReputationEximSightingUsesFullServerTime(t *testing.T) {
 		{"rcpt local fraction", "203.0.113.104", rcpt(recent.In(server).Format(local), "203.0.113.104"), true, recent},
 		// Read in the local zone, this day-old record would look recent.
 		{"auth stale in its zone", "203.0.113.105", authFail(now.Add(-25*time.Hour).In(line).Format(zoned), "203.0.113.105"), false, time.Time{}},
+		{"rcpt stale in its zone", "203.0.113.109", rcpt(now.Add(-25*time.Hour).In(line).Format(zoned), "203.0.113.109"), false, time.Time{}},
 		{"auth invalid zone", "203.0.113.106", authFail(recent.In(server).Format(time.DateTime)+" +9999", "203.0.113.106"), true, time.Time{}},
 		{"rcpt out-of-range zone", "203.0.113.107", rcpt(recent.In(server).Format(time.DateTime)+" +2400", "203.0.113.107"), false, time.Time{}},
 		{"rcpt invalid zone", "203.0.113.108", rcpt(recent.In(server).Format(time.DateTime)+" +9999", "203.0.113.108"), false, time.Time{}},
@@ -304,7 +310,7 @@ func TestReputationEximSightingUsesFullServerTime(t *testing.T) {
 	offsets := recordOffsets(lines)
 	ips, records, _ := collectRecentSightings(&config.Config{}, now)
 	for i, c := range cases {
-		if got := ips[c.ip] == "SMTP auth failure"; got != c.collected {
+		if source, ok := ips[c.ip]; ok != c.collected || (ok && source != "SMTP auth failure") {
 			t.Errorf("%s: collected as %q, want collected %v", c.name, ips[c.ip], c.collected)
 		}
 		r, ok := records[c.ip]
@@ -422,11 +428,11 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 	at := func(ago time.Duration) time.Time { return now.Add(-ago) }
 	const a, b, c, d, e, f, g, h, i = "203.0.113.110", "203.0.113.111", "203.0.113.112", "203.0.113.113", "203.0.113.114", "203.0.113.115", "203.0.113.116", "203.0.113.117", "203.0.113.118"
 	ssh := []string{
-		sightingLines(a, at(5*time.Minute))["SSH login"],
-		sightingLines(a, at(20*time.Minute))["SSH login"],
-		sightingLines(b, at(5*time.Minute))["SSH login"],
-		sightingLines("127.0.0.1", at(time.Minute))["SSH login"],
-		sightingLines("192.0.2.50", at(time.Minute))["SSH login"],
+		sshAt(at(5*time.Minute), a),
+		sshAt(at(20*time.Minute), a),
+		sshAt(at(5*time.Minute), b),
+		sshAt(at(time.Minute), "127.0.0.1"),
+		sshAt(at(time.Minute), "192.0.2.50"),
 	}
 	httpLog := []string{
 		sightingLines(c, at(3*time.Minute))["HTTP request"],
@@ -436,17 +442,17 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 	}
 	mail := []string{
 		sightingLines(b, at(time.Minute))["mail login"],
-		sightingLines(h, at(-time.Hour))["mail login"],
-		strings.TrimPrefix(sightingLines(e, at(time.Minute))["mail login"], now.Add(-time.Minute).Format(time.Stamp)+" "),
+		at(-time.Hour).Format(time.RFC3339) + " " + sightingMailLogin(h),
+		sightingMailLogin(e),
 	}
 	cpanel := []string{
 		sightingLines(c, at(time.Minute))["cPanel access"],
 		sightingLines(f, at(time.Minute))["cPanel access"],
 	}
 	exim := []string{
-		sightingLines(g, at(time.Minute))["SMTP auth fail"],
-		sightingLines(d, at(-time.Hour))["SMTP auth fail"],
-		sightingLines(i, at(25*time.Hour))["SMTP auth fail"],
+		sightingLines(g, at(time.Minute))["SMTP zoned"],
+		sightingLines(d, at(-time.Hour))["SMTP zoned"],
+		sightingLines(i, at(25*time.Hour))["SMTP zoned"],
 	}
 	join := func(lines []string) string { return strings.Join(lines, "\n") + "\n" }
 	cfg := &config.Config{InfraIPs: []string{"192.0.2.50"}}

@@ -193,18 +193,23 @@ func TestCheckIPReputationFreshLookupHighScoreEmits(t *testing.T) {
 // --- CheckIPReputation: AbuseIPDB query for unknown IP, low score ---
 
 func TestCheckIPReputationFreshLookupLowScoreNoFinding(t *testing.T) {
+	var calls atomic.Int64
 	withTestAbuseIPDB(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		_, _ = fmt.Fprintln(w, `{"data":{"abuseConfidenceScore":10,"usageType":"ISP"}}`)
 	})
 
 	statePath := t.TempDir()
 	logContent := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 198.51.100.42 port 22 ssh2\n"
-	withMockOS(t, mockOSWithAuthLog(t, logContent))
+	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
 	cfg := &config.Config{StatePath: statePath}
 	cfg.Reputation.AbuseIPDBKey = "test-key"
 
 	findings := CheckIPReputation(context.Background(), cfg, nil)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("AbuseIPDB lookups = %d, want 1", got)
+	}
 	for _, f := range findings {
 		if strings.Contains(f.Message, "198.51.100.42") {
 			t.Errorf("low score fresh lookup should not emit: %+v", f)
@@ -300,7 +305,9 @@ func TestCheckIPReputationUpstreamOnlyEmitsWithoutAbuseKey(t *testing.T) {
 }
 
 func TestCheckIPReputationRspamdEmitsWhenAbuseErrors(t *testing.T) {
+	var abuseCalls atomic.Int64
 	withTestAbuseIPDB(t, func(w http.ResponseWriter, r *http.Request) {
+		abuseCalls.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = fmt.Fprintln(w, `{"errors":[{"detail":"temporary failure"}]}`)
 	})
@@ -317,7 +324,7 @@ func TestCheckIPReputationRspamdEmitsWhenAbuseErrors(t *testing.T) {
 
 	statePath := t.TempDir()
 	logContent := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 198.51.100.88 port 22 ssh2\n"
-	withMockOS(t, mockOSWithAuthLog(t, logContent))
+	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
 	cfg := &config.Config{StatePath: statePath}
 	cfg.Reputation.AbuseIPDBKey = "test-key"
@@ -325,6 +332,9 @@ func TestCheckIPReputationRspamdEmitsWhenAbuseErrors(t *testing.T) {
 	cfg.Reputation.Rspamd.URL = localHTTPTestURL
 
 	findings := CheckIPReputation(context.Background(), cfg, nil)
+	if got := abuseCalls.Load(); got != 1 {
+		t.Fatalf("failed AbuseIPDB lookups = %d, want 1", got)
+	}
 	for _, f := range findings {
 		if f.Check == "ip_reputation" &&
 			strings.Contains(f.Message, "198.51.100.88") &&
@@ -384,13 +394,13 @@ func TestCheckIPReputationRespectsPerCycleLimit(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		lines = append(lines, fmt.Sprintf(recentStamp(time.Stamp)+" host sshd[1]: Accepted publickey for x from 198.51.100.%d port 22 ssh2", i))
 	}
-	withMockOS(t, mockOSWithAuthLog(t, strings.Join(lines, "\n")+"\n"))
+	withMockOS(t, mockOSWithTrustedSightings(t, strings.Join(lines, "\n")+"\n"))
 
 	cfg := &config.Config{StatePath: statePath}
 	cfg.Reputation.AbuseIPDBKey = "test-key"
 
 	_ = CheckIPReputation(context.Background(), cfg, nil)
-	if got := calls.Load(); got > maxQueriesPerCycle {
-		t.Errorf("expected <= %d API calls per cycle, got %d", maxQueriesPerCycle, got)
+	if got := calls.Load(); got != maxQueriesPerCycle {
+		t.Errorf("expected %d API calls per cycle, got %d", maxQueriesPerCycle, got)
 	}
 }

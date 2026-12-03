@@ -21,7 +21,7 @@ func recentStamp(layout string) string { return time.Now().Add(-time.Minute).For
 // the scan on any surface, rewritten web logs included; the same record a
 // minute old does.
 func TestReputationStaleRecordNominatesNothing(t *testing.T) {
-	now := time.Now().Truncate(time.Second)
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	const ip = "203.0.113.120"
 	rewrites := map[string]HTTPRewrite{"rewritten HTTP request": activeRewrite}
 	for kind := range sightingLines(ip, now) {
@@ -29,16 +29,19 @@ func TestReputationStaleRecordNominatesNothing(t *testing.T) {
 	}
 	for name, rw := range rewrites {
 		kind := strings.TrimPrefix(name, "rewritten ")
-		for _, age := range []time.Duration{time.Minute, reputationSightingWindow + time.Minute} {
+		for _, age := range []time.Duration{time.Minute, 24*time.Hour + time.Minute} {
 			t.Run(name+"/"+age.String(), func(t *testing.T) {
 				withHTTPRewrite(t, rw)
 				sightingLogs(t, map[string]string{logPathFor[kind]: sightingLines(ip, now.Add(-age))[kind] + "\n"})
 				cfg := &config.Config{}
 				cfg.MailLogs.File = "/var/log/maillog"
-				ips, _, rewritten := collectRecentSightings(cfg, now)
-				source, nominated := ips[ip]
-				if stale := age > reputationSightingWindow; nominated == stale {
-					t.Fatalf("record %v old: nominated %v via %q (rewritten %v), want %v", age, nominated, source, rewritten[ip], !stale)
+				ips, records, rewritten := collectRecentSightings(cfg, now)
+				recent := age <= 24*time.Hour
+				_, nominated := ips[ip]
+				_, recorded := records[ip]
+				wantRewrite := recent && rw.State != RewriteNone
+				if nominated != recent || recorded != (recent && !wantRewrite) || rewritten[ip] != wantRewrite {
+					t.Fatalf("age %v: nominated %v, recorded %v, rewritten %v", age, nominated, recorded, rewritten[ip])
 				}
 			})
 		}
@@ -51,10 +54,10 @@ func TestReputationStaleRecordNominatesNothing(t *testing.T) {
 func TestReputationStaleEximFailureIsNotBlocked(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	const ip = "203.0.113.121"
-	for _, age := range []time.Duration{time.Minute, reputationSightingWindow + time.Minute} {
+	for _, age := range []time.Duration{time.Minute, 24*time.Hour + time.Minute} {
 		t.Run(age.String(), func(t *testing.T) {
 			cfg := listIPs(t, ip)
-			sightingLogs(t, map[string]string{reputationEximMainlog: sightingLines(ip, now.Add(-age))["SMTP auth fail"] + "\n"})
+			sightingLogs(t, map[string]string{reputationEximMainlog: sightingLines(ip, now.Add(-age))["SMTP zoned"] + "\n"})
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.BlockIPs = true
 			setAutoResponseLive(cfg)
@@ -64,7 +67,7 @@ func TestReputationStaleEximFailureIsNotBlocked(t *testing.T) {
 			t.Cleanup(func() { SetIPBlocker(previous) })
 
 			AutoBlockIPs(cfg, CheckIPReputation(context.Background(), cfg, nil))
-			if blocked := slices.Contains(blocker.blocked, ip); blocked != (age <= reputationSightingWindow) {
+			if blocked := slices.Contains(blocker.blocked, ip); blocked != (age <= 24*time.Hour) {
 				t.Fatalf("failure %v old: blocked = %v", age, blocker.blocked)
 			}
 		})
