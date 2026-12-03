@@ -11,6 +11,8 @@ import (
 	"github.com/coreos/go-systemd/v22/sdjournal"
 )
 
+var errUnreadable = errors.New("entry unreadable")
+
 // tailJournal is a journal of entries, oldest first, read back from its tail.
 type tailJournal struct {
 	entries []*sdjournal.JournalEntry
@@ -46,7 +48,7 @@ func (j *tailJournal) Previous() (uint64, error) {
 
 func (j *tailJournal) GetEntry() (*sdjournal.JournalEntry, error) {
 	if j.unreadable[j.pos] {
-		return nil, errors.New("entry unreadable")
+		return nil, errUnreadable
 	}
 	return j.entries[j.pos], nil
 }
@@ -98,8 +100,8 @@ func TestJournalTailCountsUnreadableEntries(t *testing.T) {
 	j := newTailJournal(5)
 	j.unreadable[3] = true
 	lines, err := readJournalTail(j, 3)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, errUnreadable) {
+		t.Fatalf("tail error = %v, want the entry read error", err)
 	}
 	if want := tailLines(j, 2, 4); !sameLines(lines, want) {
 		t.Fatalf("lines %+v, want %+v", lines, want)

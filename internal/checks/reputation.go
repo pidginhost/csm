@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -762,6 +763,8 @@ const reputationSightingWindow = 24 * time.Hour
 func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]string, records map[string]scanRecord, rewritten map[string]bool) {
 	ips, records, rewritten = make(map[string]string), make(map[string]scanRecord), make(map[string]bool)
 	surfaces := make(map[string]string)
+	oldest := now.Add(-reputationSightingWindow)
+	recent := func(at time.Time) bool { return !at.Before(oldest) && !at.After(now) }
 	add := func(ip, source string, r scanRecord) {
 		addIfNotInfra(ips, ip, source, cfg)
 		previous := surfaces[ip]
@@ -774,7 +777,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 		}
 		// Dated within the window, and never after the scan itself: the
 		// shared skew for scan records does not apply to a sighting.
-		if !r.at.After(now) && !r.at.Before(now.Add(-reputationSightingWindow)) {
+		if recent(r.at) {
 			keepNewest(records, ip, r, now)
 		}
 	}
@@ -790,8 +793,11 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 		if err != nil {
 			csmlog.Warn("reputation: reading sshd journal entries failed", "err", err)
 		}
-		for _, line := range lines {
-			if !maillog.TrustedLine(line, rules) {
+		// keepNewest retains the first journal cursor on a timestamp tie.
+		for _, line := range slices.Backward(lines) {
+			// A quiet journal can retain old logins indefinitely. Even an
+			// unstamped nomination can trigger a legacy block.
+			if !recent(line.Position.ObservedAt) || !maillog.TrustedLine(line, rules) {
 				continue
 			}
 			if _, ip, _, ok := sshAcceptedRecord(strings.Fields(line.Message)); ok {

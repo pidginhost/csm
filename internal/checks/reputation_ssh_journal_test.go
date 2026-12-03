@@ -136,3 +136,42 @@ func TestReputationSSHJournalKeepsEntriesReadBeforeAnError(t *testing.T) {
 		t.Fatalf("finding named %+v, want the journal entry read before the error", f.Observation)
 	}
 }
+
+func TestReputationSSHJournalRequiresRecentPosition(t *testing.T) {
+	now := time.Now().Truncate(time.Microsecond)
+	const ip = "203.0.113.74"
+	cfg := listIPs(t, ip)
+	sightingLogs(t, nil)
+	for name, at := range map[string]time.Time{
+		"stale":        now.Add(-reputationSightingWindow - time.Microsecond),
+		"future":       now.Add(time.Microsecond),
+		"unpositioned": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			line := sshJournalLogin("ssh.service", "0", "journal", ip, at)
+			if at.IsZero() {
+				line.Position = maillog.Position{}
+			}
+			withSSHJournal(t, nil, line)
+			ips, _, _ := collectRecentSightings(cfg, now)
+			if source, ok := ips[ip]; ok {
+				t.Errorf("unusable login nominated %s via %s", ip, source)
+			}
+		})
+	}
+}
+
+func TestReputationSSHJournalKeepsLastLoginAtSameTime(t *testing.T) {
+	now := time.Now().Truncate(time.Microsecond)
+	const ip = "203.0.113.75"
+	cfg := listIPs(t, ip)
+	sightingLogs(t, nil)
+	first := sshJournalLogin("sshd.service", "0", "syslog", ip, now.Add(-reputationSightingWindow))
+	last := first
+	last.Position.Cursor = "jc1:00000000000000000000000000000001"
+	withSSHJournal(t, nil, first, last)
+	_, records, _ := collectRecentSightings(cfg, now)
+	if got := records[ip].cursor; got != last.Position.Cursor {
+		t.Errorf("kept cursor %q, want latest %q", got, last.Position.Cursor)
+	}
+}
