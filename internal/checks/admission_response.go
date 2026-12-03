@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -177,44 +180,77 @@ func respondSpray(f alert.Finding, cidr string) {
 	}
 }
 
-// respondDerived hands admission the block a derived path applies, with the
-// root it carries, through its entry, and reports whether legacy must leave
-// it to admission. A permanent block is never asked for implicitly: it is
-// handed over without a root, as a path that kept none is, and it stays
-// with legacy until admission can apply one. A block asked to last longer
-// than lease, which admission would cut to lease, keeps its legacy block
-// while admission executes; a previewing admission still sees it. It still
-// never blocks a CDN edge, an unreachable client or an address someone else
-// can choose, whatever the lifetime, permanent incident escalation included.
-func respondDerived(req ApplyBlockRequest, lease time.Duration) bool {
+// respondDerived returns nil when legacy should apply the requested lifetime.
+// Admission cannot apply permanent or longer-than-lease blocks. It still owns
+// final attribution refusals for those lifetimes while it executes blocks.
+func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	a := getResponseAdmission()
+	if a != nil {
+		defer timeHandoff(time.Now())
+	}
+	executes := a != nil && a.ExecutesBlocks()
+	legacyLifetime := req.TTL == 0 || req.TTL > cfg.BlockExpiryDuration()
+	if executes {
+		// Record a final attribution refusal before the independent proxy
+		// guard so the correlator can latch a request to a protected address.
+		if err := req.finalRefusal(cfg, legacyLifetime); err != nil {
+			a.Refuse(admission.KindBlockIP, req.refusalFinding(), req.Entry, err)
+			return ErrBlockTakenByAdmission
+		}
+	}
+	// A configured proxy is protected even without an admission owner.
+	if IsTrustedProxy(req.IP, cfg) {
+		return fmt.Errorf("%w: %s is a trusted proxy", firewall.ErrIPProtected, req.IP)
+	}
 	if a == nil {
-		return false
-	}
-	defer timeHandoff(time.Now())
-	executes := a.ExecutesBlocks()
-	c := admission.CauseOf(req.RootErr)
-	// Incident retries can escalate to a permanent lifetime. That must not
-	// discard a refusal of an address someone else can choose.
-	if executes && (c == admission.CauseForgedClient || c == admission.CauseWritableLog || forgeableRewrite(req.RootErr)) {
-		a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
-		return true
-	}
-	legacyLifetime := req.TTL == 0 || lease > 0 && req.TTL > lease
-	// Lifetimes left to legacy keep these safety refusals too, without
-	// submitting a block that admission would shorten.
-	if executes && legacyLifetime && (c == admission.CauseProxyPeer || c == admission.CauseUnreachable) {
-		a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
-		return true
+		return nil
 	}
 	if req.TTL == 0 {
 		answerRoot(a, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
-		return false
+		return nil
 	}
 	if executes && legacyLifetime {
-		return false
+		return nil
 	}
-	return answerPreparedRoot(a, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL)
+	if answerPreparedRoot(a, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL) {
+		return ErrBlockTakenByAdmission
+	}
+	return nil
+}
+
+func (req ApplyBlockRequest) finalRefusal(cfg *config.Config, legacyLifetime bool) error {
+	switch admission.CauseOf(req.RootErr) {
+	case admission.CauseForgedClient, admission.CauseWritableLog, admission.CauseProxyPeer, admission.CauseUnreachable, admission.CauseMissingVerdict:
+		return req.RootErr
+	case admission.CauseRewrittenLog:
+		if forgeableRewrite(req.RootErr) {
+			return req.RootErr
+		}
+	}
+	f := req.RootFinding
+	if f.Attribution == admission.AttributionTrustedHTTPChain {
+		return proxiedClientRefusal()
+	}
+	// Legacy lifetimes bypass the admission queue and its inventory recheck.
+	if legacyLifetime && KnownProxyPeer(req.IP, cfg) && (producerMayRelay(req.Root.Producer()) || mayBeProxyEdge(f.Attribution, admission.ProducerID(f.Observation.Producer))) {
+		return proxyPeerRefusal()
+	}
+	return nil
+}
+
+// A challenge timeout can retain minted evidence without its source finding.
+func (req ApplyBlockRequest) refusalFinding() alert.Finding {
+	if req.RootFinding.Check != "" {
+		return req.RootFinding
+	}
+	severity := alert.Warning
+	switch req.Root.Severity() {
+	case admission.SeverityCritical:
+		severity = alert.Critical
+	case admission.SeverityHigh:
+		severity = alert.High
+	}
+	return alert.Finding{Check: req.Root.Check(), Severity: severity}
 }
 
 // AdmissionRoot keeps a root for a derived path whose retained finding

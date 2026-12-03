@@ -139,7 +139,7 @@ func TestPermanentDerivedBlockStaysLegacy(t *testing.T) {
 	for _, executes := range []bool{true, false} {
 		a := withAdmission(t)
 		a.executes = executes
-		if respondDerived(ApplyBlockRequest{IP: "203.0.113.92", Entry: admission.EntryPermblock}, time.Hour) {
+		if respondDerived(ApplyBlockRequest{IP: "203.0.113.92", Entry: admission.EntryPermblock}, nil) != nil {
 			t.Fatalf("executes %v: a permanent block was taken from legacy", executes)
 		}
 		if calls := a.responses(); len(calls) != 1 || calls[0].via != admission.EntryPermblock {
