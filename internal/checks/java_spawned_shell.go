@@ -18,8 +18,8 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-// JavaSpawnedShellCheck reports a non-root Java process that starts a shell,
-// a downloader or a network tool: the usual first step after remote code
+// JavaSpawnedShellCheck reports a Java process that starts a shell, a
+// downloader or a network tool: the usual first step after remote code
 // execution in a Java application. Build servers start shells too, so a
 // plain shell is a Warning; a payload shape or a network tool is High.
 const JavaSpawnedShellCheck = "java_spawned_shell"
@@ -83,6 +83,9 @@ type JavaChildStart struct {
 	Comm string
 	// Thread is the JVM thread that started it. Live only; may be empty.
 	Thread string
+	// JVMAtExec is the parent executable observed by the kernel on this
+	// start, with just its basename when the launch path is unavailable.
+	JVMAtExec string
 }
 
 type javaVerdict struct {
@@ -128,22 +131,26 @@ func isJavaChildProgram(program string) bool {
 	return base == "busybox" || javaToolFamily[base] != "" || isJavaShellName(base)
 }
 
-// InspectJavaChild judges one start. The parent counts as a JVM when its
-// executable is named java: /proc decides while the parent lives, and
-// cachedParentExe, when given, only after the parent has exited. The cache can
-// hold a stale entry for a reused PID, so it must never override /proc.
+// A live parent supplies the resolved path. The kernel observation still
+// identifies the parent if it exits or replaces its image before inspection.
+func javaParentExe(s JavaChildStart, cachedParentExe func() string) string {
+	exe, err := osFS.Readlink(procExePath(s.PPID))
+	if errors.Is(err, fs.ErrNotExist) && cachedParentExe != nil {
+		exe = cachedParentExe()
+	}
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	if filepath.Base(exe) == "java" {
+		return exe
+	}
+	return s.JVMAtExec
+}
+
+// InspectJavaChild judges one shell or network tool started by a JVM.
 func InspectJavaChild(s JavaChildStart, cachedParentExe func() string) *alert.Finding {
-	if s.UID <= 0 || s.PID <= 1 || s.PPID <= 1 || !IsJavaChildCandidate(s.Program) {
+	if s.UID < 0 || s.PID <= 1 || s.PPID <= 1 || !IsJavaChildCandidate(s.Program) {
 		return nil
 	}
-	jvm, err := osFS.Readlink(procExePath(s.PPID))
-	if err != nil {
-		jvm = ""
-		if cachedParentExe != nil && errors.Is(err, fs.ErrNotExist) {
-			jvm = cachedParentExe()
-		}
-	}
-	jvm = strings.TrimSuffix(jvm, " (deleted)")
+	jvm := javaParentExe(s, cachedParentExe)
 	if filepath.Base(jvm) != "java" {
 		return nil
 	}
@@ -677,7 +684,10 @@ func javaChildFinding(s JavaChildStart, jvm string, cmdline []byte, v javaVerdic
 		last = "Reason: " + v.reason
 	}
 	user, _ := processIdentityForUID(s.UID)
-	account := HostingAccountForUser(user)
+	var account string
+	if s.UID != 0 {
+		account = HostingAccountForUser(user)
+	}
 	return &alert.Finding{
 		Severity: v.severity,
 		Check:    JavaSpawnedShellCheck,
@@ -723,7 +733,7 @@ func CheckJavaSpawnedShells(ctx context.Context, _ *config.Config, _ *state.Stor
 			continue
 		}
 		uid, ok := processStatusUID(status)
-		if !ok || uid == 0 {
+		if !ok {
 			continue
 		}
 		ppid, _, ok := procParentAndTTY(id)

@@ -21,10 +21,18 @@ func TestDecodeExecEvent(t *testing.T) {
 	buf.Write(append([]byte("pcurl"), bytes.Repeat([]byte{0}, 11)...))
 	path := append([]byte("/usr/bin/curl"), bytes.Repeat([]byte{0}, 256-13)...)
 	buf.Write(path)
+	for _, v := range []any{uint16(1), uint16(1), uint64(20), uint64(3), uint64(10), uint64(2)} {
+		if err := binary.Write(&buf, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	got, err := decodeExecEvent(buf.Bytes())
 	if err != nil {
 		t.Fatalf("decode: %v", err)
+	}
+	if !got.JavaParent || !got.RootJVMStart || got.RootJVM != (javaImageID{20, 3}) || got.ParentJVM != (javaImageID{10, 2}) {
+		t.Fatalf("Java image identities wrong: %+v", got)
 	}
 	if got.UID != 1000 || got.PID != 5555 || got.PPID != 4444 {
 		t.Fatalf("scalars wrong: %+v", got)

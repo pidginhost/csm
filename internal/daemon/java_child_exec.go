@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"maps"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -31,6 +32,13 @@ var inspectJavaChild = checks.InspectJavaChild
 type javaChildMonitor struct {
 	alertCh chan<- alert.Finding
 	queue   *queuehealth.Channel[ExecEvent]
+	// Only the event loop accesses these path hints. A slot collision costs
+	// an optional path. The child's kernel record still identifies the JVM.
+	rootJVMs [javaChildQueueSize]struct {
+		pid   uint32
+		image javaImageID
+		path  string
+	}
 	// last is the time each key was last delivered. Only the worker uses it.
 	last      map[string]time.Time
 	now       func() time.Time
@@ -60,9 +68,26 @@ func javaChildProgram(ev ExecEvent) string {
 	return ev.Filename
 }
 
-// observe runs on the exec event loop and does no I/O.
+// A root JVM start supplies a display path only. Its children carry their
+// own evidence even when the JVM started before the monitor or under an alias.
 func (m *javaChildMonitor) observe(ev ExecEvent) {
-	if ev.UID == 0 || ev.PPID <= 1 || !checks.IsJavaChildCandidate(javaChildProgram(ev)) {
+	if ev.RootJVMStart {
+		if ev.RootJVM.leaderStart != 0 && ev.RootJVM.execID != 0 && len(ev.Filename) < execFilenameMax && filepath.Base(ev.Filename) == "java" {
+			slot := &m.rootJVMs[ev.PID%javaChildQueueSize]
+			slot.pid, slot.image, slot.path = ev.PID, ev.RootJVM, ev.Filename
+		}
+		return
+	}
+	if ev.PPID <= 1 || !checks.IsJavaChildCandidate(javaChildProgram(ev)) {
+		return
+	}
+	if ev.JavaParent {
+		ev.JVMAtExec = "java"
+		slot := &m.rootJVMs[ev.PPID%javaChildQueueSize]
+		if slot.pid == ev.PPID && slot.image == ev.ParentJVM && slot.path != "" {
+			ev.JVMAtExec = slot.path
+		}
+	} else if ev.UID == 0 {
 		return
 	}
 	m.queue.TrySend(ev)
@@ -95,15 +120,18 @@ func (m *javaChildMonitor) run(ctx context.Context, cache *processctx.Cache, att
 }
 
 func (m *javaChildMonitor) judge(ctx context.Context, cache *processctx.Cache, ev ExecEvent, attach func(*alert.Finding, ExecEvent)) {
-	cachedParentExe := func() string {
-		if pc, ok := cache.Get(int(ev.PPID)); ok {
-			return pc.Exe
+	var cachedParentExe func() string
+	if ev.UID != 0 && (ev.JVMAtExec == "" || ev.JVMAtExec == "java") {
+		cachedParentExe = func() string {
+			if pc, ok := cache.Get(int(ev.PPID)); ok {
+				return pc.Exe
+			}
+			return ""
 		}
-		return ""
 	}
 	f := inspectJavaChild(checks.JavaChildStart{
 		PID: int(ev.PID), PPID: int(ev.PPID), UID: int(ev.UID),
-		Program: javaChildProgram(ev), Comm: ev.Comm, Thread: ev.ParentComm,
+		Program: javaChildProgram(ev), Comm: ev.Comm, Thread: ev.ParentComm, JVMAtExec: ev.JVMAtExec,
 	}, cachedParentExe)
 	if f == nil {
 		return
@@ -122,7 +150,9 @@ func (m *javaChildMonitor) judge(ctx context.Context, cache *processctx.Cache, e
 	if last, ok := m.last[f.DedupKey]; ok && now.Sub(last) < javaChildEmitInterval {
 		return
 	}
-	attach(f, ev)
+	if ev.UID != 0 {
+		attach(f, ev)
+	}
 	// Cache arguments are truncated and may omit the flag identifying a
 	// credential. Details already carries the redacted command we judged.
 	for p := f.Process; p != nil; p = p.Parent {
