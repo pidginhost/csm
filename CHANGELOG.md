@@ -9,6 +9,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+## [4.17.0] - 2026-12-03
+
 ### Highlights
 
 - A new Critical alert, on by default, reports a process that gains root without sudo, su or another legitimate route, the usual sign of a kernel exploit.
