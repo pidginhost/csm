@@ -77,29 +77,32 @@ func TestApplyBlockLongerBlockUsesOneAdmissionSnapshot(t *testing.T) {
 	}
 }
 
-// A longer derived block whose root admission refused as a CDN edge or a
-// proxied client is blocked by neither path, as one that fits is, and the
-// refusal is counted once.
+// A longer or permanent derived block whose root admission refused as a CDN
+// edge or a proxied client is blocked by neither path, as one that fits is,
+// and the refusal is counted once. Incident escalation reaches both
+// lifetimes: a week on the second block, permanent from the third.
 func TestApplyBlockLongerBlockOfAnUncontainedRootIsNotBlocked(t *testing.T) {
-	for _, cause := range []admission.Cause{admission.CauseProxyPeer, admission.CauseUnreachable} {
-		t.Run(cause.String(), func(t *testing.T) {
-			cfg := pendingTestConfig(t)
-			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
-			applyBlockTestSetup(t, blocker)
-			a := withAdmission(t)
-			a.executes = true
-			_, err := ApplyBlock(cfg, ApplyBlockRequest{
-				IP: "203.0.113.93", EngineReason: "CSM incident block", Reason: "incident rung 2",
-				TTL: 7 * 24 * time.Hour, Source: BlockSourceIncident, Entry: admission.EntryIncident,
-				Check: "wp_login_bruteforce", RootFinding: alert.Finding{Check: "wp_login_bruteforce"}, RootErr: attributionRefusal(cause),
+	for _, ttl := range []time.Duration{7 * 24 * time.Hour, 0} {
+		for _, cause := range []admission.Cause{admission.CauseProxyPeer, admission.CauseUnreachable} {
+			t.Run(ttl.String()+"/"+cause.String(), func(t *testing.T) {
+				cfg := pendingTestConfig(t)
+				blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+				applyBlockTestSetup(t, blocker)
+				a := withAdmission(t)
+				a.executes = true
+				_, err := ApplyBlock(cfg, ApplyBlockRequest{
+					IP: "203.0.113.93", EngineReason: "CSM incident block", Reason: "incident escalation",
+					TTL: ttl, Source: BlockSourceIncident, Entry: admission.EntryIncident,
+					Check: "wp_login_bruteforce", RootFinding: alert.Finding{Check: "wp_login_bruteforce"}, RootErr: attributionRefusal(cause),
+				})
+				if !errors.Is(err, ErrBlockTakenByAdmission) || len(blocker.calls) != 0 {
+					t.Fatalf("ApplyBlock = %v, engine calls %+v; want no block", err, blocker.calls)
+				}
+				if len(a.refused) != 1 {
+					t.Fatalf("refusals counted = %v, want one", a.refused)
+				}
 			})
-			if !errors.Is(err, ErrBlockTakenByAdmission) || len(blocker.calls) != 0 {
-				t.Fatalf("ApplyBlock = %v, engine calls %+v; want no block", err, blocker.calls)
-			}
-			if len(a.refused) != 1 {
-				t.Fatalf("refusals counted = %v, want one", a.refused)
-			}
-		})
+		}
 	}
 }
 

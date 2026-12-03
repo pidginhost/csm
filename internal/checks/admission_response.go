@@ -193,9 +193,17 @@ func respondDerived(req ApplyBlockRequest, lease time.Duration) bool {
 	}
 	defer timeHandoff(time.Now())
 	executes := a.ExecutesBlocks()
+	c := admission.CauseOf(req.RootErr)
 	// Incident retries can escalate to a permanent lifetime. That must not
 	// discard a refusal of an address someone else can choose.
-	if c := admission.CauseOf(req.RootErr); executes && (c == admission.CauseForgedClient || c == admission.CauseWritableLog || forgeableRewrite(req.RootErr)) {
+	if executes && (c == admission.CauseForgedClient || c == admission.CauseWritableLog || forgeableRewrite(req.RootErr)) {
+		a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
+		return true
+	}
+	legacyLifetime := req.TTL == 0 || lease > 0 && req.TTL > lease
+	// Lifetimes left to legacy keep these safety refusals too, without
+	// submitting a block that admission would shorten.
+	if executes && legacyLifetime && (c == admission.CauseProxyPeer || c == admission.CauseUnreachable) {
 		a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
 		return true
 	}
@@ -203,13 +211,7 @@ func respondDerived(req ApplyBlockRequest, lease time.Duration) bool {
 		answerRoot(a, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
 		return false
 	}
-	if executes && lease > 0 && req.TTL > lease {
-		// These legacy-only lifetimes retain their safety refusals, without
-		// submitting a block that admission would shorten.
-		if c := admission.CauseOf(req.RootErr); c == admission.CauseProxyPeer || c == admission.CauseUnreachable {
-			a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
-			return true
-		}
+	if executes && legacyLifetime {
 		return false
 	}
 	return answerPreparedRoot(a, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL)
