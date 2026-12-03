@@ -151,7 +151,7 @@ func TestKernelJavaChildAfterUnobservedParentExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{jvm, sh} {
-		if err := os.WriteFile(path, shell, 0o755); err != nil {
+		if err = os.WriteFile(path, shell, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -162,7 +162,7 @@ func TestKernelJavaChildAfterUnobservedParentExits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Start(); err != nil {
+	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
