@@ -5,6 +5,7 @@
 // one of those). A task that holds root without a slot is reported at its
 // next fork, exec, credential change or exit. When the table is full, a
 // thread denied a slot is noted in root_miss, and only its reports say so.
+// Each such report retries the insert, so the note clears once there is room.
 // A separate rule reports a kernel helper started from a file a user can
 // change.
 //
@@ -324,8 +325,8 @@ static __always_inline void emit(struct task_struct *t, const struct cred *rc,
 // check reports t when its real or acting cred holds a root id that no
 // kernel path explains. Returns 1 for root and vouched (or a kernel
 // worker), 0 for no root id, -1 for root not explained, and -2 when only
-// a failed insert leaves it unexplained. Unprivileged tasks cost no map
-// lookup.
+// a failed insert leaves it unexplained; then t's own note is retried.
+// Unprivileged tasks cost no map lookup.
 static __always_inline int check(struct task_struct *t, const struct cred *rc, const struct cred *acting, __u8 hook) {
     if (kernel_worker(t)) {
         return 1;
@@ -355,7 +356,17 @@ static __always_inline int check(struct task_struct *t, const struct cred *rc, c
     if (ctl(0)) {
         emit(t, rc, &a, acting ? s.euid : a.euid, hook, reason, NULL);
     }
-    return reason == (R_NO_RECORD | R_TABLE_FULL) ? -2 : -1;
+    if (reason != (R_NO_RECORD | R_TABLE_FULL)) {
+        return -1;
+    }
+    struct root_slot *miss = slot_in(&root_miss, t), note = {};
+    if (miss) {
+        note = *miss;
+    }
+    if (note.pid_tgid) {
+        write_slot(t, note);
+    }
+    return -2;
 }
 
 // After copy_process set the child's pid, before it first runs. The child's
@@ -472,12 +483,11 @@ int BPF_KPROBE(csm_root_helper, struct linux_binprm *bprm) {
         // Both the executable and the thread identity still belong to the
         // caller here, including when a later binfmt or permission check fails.
         int st = check(t, rc, BPF_CORE_READ(t, cred), HOOK_EXEC);
-        if (st < 0) {
-            // A missed task is still the legitimate root task whose insert
-            // failed, so its later reports keep saying so.
+        if (st == -1) {
+            // A missed task keeps its note, or the slot its retry just got.
             __u64 key = (__u64)t;
             bpf_map_delete_elem(&root_ok, &key);
-        } else if (privileged(rc) && !has_slot(t) && (!ctl(0) || vouched(t, false))) {
+        } else if (st >= 0 && privileged(rc) && !has_slot(t) && (!ctl(0) || vouched(t, false))) {
             // A non-leader may rely on the leader until de_thread kills it.
             record(t, pid_tgid(t));
         }

@@ -253,6 +253,19 @@ func (w *rootWatch) fill(t *testing.T, tag string) (release func()) {
 	}
 }
 
+// drained waits until the table has room again. The kernel frees a reaped
+// task, and its slot, after an RCU grace period.
+func (w *rootWatch) drained(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(rootEntries(t, w.table)) > rootTestTableSize-16 {
+		if time.Now().After(deadline) {
+			t.Fatal("the table did not drain after its holders exited")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // requireRootReport checks a missing-slot report about a task whose ids are
 // all root.
 func requireRootReport(t *testing.T, ev rootReport) {
@@ -560,6 +573,21 @@ func unexplainedRootRole(t *testing.T) bool {
 	case "wait":
 		fmt.Println("ready")
 		_, _ = io.Copy(io.Discard, os.Stdin)
+	case "fork-on-cue":
+		renameThread(t, tag)
+		fmt.Println("ready")
+		in := bufio.NewReader(os.Stdin)
+		for _, err := in.ReadString('\n'); err == nil; _, err = in.ReadString('\n') {
+			must(t, exec.Command("/bin/true").Run())
+			fmt.Println("forked")
+		}
+	case "exec-on-cue":
+		renameThread(t, tag)
+		fmt.Println("ready")
+		if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal(syscall.Exec(arg, []string{arg}, nil))
 	case "threads":
 		// Wake every thread, as a set-id broadcast does, so they reach the
 		// exit path together, in no fixed order.
@@ -1007,14 +1035,7 @@ func TestKernelUnexplainedRootTableFullExcusesNoOtherTask(t *testing.T) {
 	tag := rootTag()
 	w := loadSmallUnexplainedRoot(t, tag)
 	w.fill(t, rootTag())()
-	// The kernel frees a reaped task, and its slot, after an RCU grace period.
-	deadline := time.Now().Add(10 * time.Second)
-	for len(rootEntries(t, w.table)) > rootTestTableSize-16 {
-		if time.Now().After(deadline) {
-			t.Fatal("the table did not drain after its holders exited")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	w.drained(t)
 	runRole(t, selfCommand(t, "exit", tag))
 	requireRootReport(t, w.expect(t, tag, rootHookExit))
 }
@@ -1038,6 +1059,68 @@ func TestKernelUnexplainedRootMissedParentPassesItOn(t *testing.T) {
 	if ev := w.expect(t, child, rootHookExit); ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
 		t.Fatalf("child reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
 	}
+}
+
+// missedSubject starts a root process while the table is full, so its
+// threads are noted as missed, then drains the table and returns the
+// process waiting for its cue.
+func missedSubject(t *testing.T, w *rootWatch, role, tag string, env ...string) (*exec.Cmd, io.WriteCloser, *bufio.Reader) {
+	t.Helper()
+	release := w.fill(t, rootTag())
+	cmd := selfCommand(t, role, tag, env...)
+	stdin, stdout := startRole(t, cmd)
+	expectLine(t, stdout, "ready")
+	release()
+	w.drained(t)
+	return cmd, stdin, stdout
+}
+
+// A missed root thread is reported once the table has room again, and that
+// report records it: it is vouched from then on.
+func TestKernelUnexplainedRootMissedTaskHeals(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	t.Run("fork twice", func(t *testing.T) {
+		control, subject := rootTag(), rootTag()
+		w := loadSmallUnexplainedRoot(t, control)
+		cmd, stdin, stdout := missedSubject(t, w, "fork-on-cue", subject)
+		for range 2 {
+			_, err := io.WriteString(stdin, "\n")
+			must(t, err)
+			expectLine(t, stdout, "forked")
+		}
+		ev := w.expect(t, subject, rootHookFork)
+		if ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
+			t.Fatalf("first report reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
+		}
+		tid, tgid := ev.tail.TID, ev.PID
+		if got, ok := rootSlot(t, w.table, tid); !ok || got != tgid {
+			t.Fatalf("after the report: slot = %d, %v; want %d", got, ok, tgid)
+		}
+		if _, ok := rootSlot(t, w.miss, tid); ok {
+			t.Fatal("after the report: the healed thread is still noted as missed")
+		}
+		// The second fork and the exit must stay silent.
+		must(t, stdin.Close())
+		must(t, cmd.Wait())
+		w.quiet(t, control, subject)
+	})
+	t.Run("exec", func(t *testing.T) {
+		control, subject, program := rootTag(), rootTag(), rootTag()
+		path := filepath.Join(t.TempDir(), program)
+		must(t, os.Symlink("/bin/true", path))
+		w := loadSmallUnexplainedRoot(t, control)
+		cmd, stdin, _ := missedSubject(t, w, "exec-on-cue", subject, rootArgEnv+"="+path)
+		_, err := io.WriteString(stdin, "\n")
+		must(t, err)
+		must(t, cmd.Wait())
+		if ev := w.expect(t, subject, rootHookExec); ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
+			t.Fatalf("exec report reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
+		}
+		// The program the healed thread runs must stay silent.
+		w.quiet(t, control, program)
+	})
 }
 
 // A missed root thread that drops every root id loses its note with its
