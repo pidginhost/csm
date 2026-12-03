@@ -22,7 +22,8 @@
       ],
       "remediation": {
         "public_html/wp-content/uploads/2026/11/onedrive-verify.zip": "untouched"
-      }
+      },
+      "incident_gap": "one high phishing_kit_realtime finding stays below the open threshold"
     },
     "tier": {
       "findings": [
@@ -34,7 +35,8 @@
       ],
       "remediation": {
         "public_html/wp-content/uploads/2026/11/onedrive-verify.zip": "untouched"
-      }
+      },
+      "incident_gap": "one high phishing_kit_archive finding stays below the open threshold"
     },
     "fullscan": {
       "findings": [
@@ -46,7 +48,8 @@
       ],
       "remediation": {
         "public_html/wp-content/uploads/2026/11/onedrive-verify.zip": "untouched"
-      }
+      },
+      "incident_gap": "one high phishing_kit_archive finding stays below the open threshold"
     }
   }
 }
