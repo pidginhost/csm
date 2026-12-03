@@ -98,8 +98,10 @@ func Validate(cfg *Config) []ValidationResult {
 
 		if cfg.Alerts.Email.SMTP == "" {
 			results = append(results, ValidationResult{"error", "alerts.email.smtp", "email alerts enabled but no SMTP server configured"})
+		} else if addr := SMTPRelayAddress(cfg.Alerts.Email.SMTP); addr == "" {
+			results = append(results, ValidationResult{"warn", "alerts.email.smtp", invalidSMTPRelay})
 		} else {
-			results = append(results, ValidationResult{"ok", "alerts.email.smtp", cfg.Alerts.Email.SMTP})
+			results = append(results, ValidationResult{"ok", "alerts.email.smtp", addr})
 		}
 		results = append(results, smtpCAFileResults(cfg, "warn")...)
 	}
@@ -1913,7 +1915,11 @@ func probeRulesDir(path string) []ValidationResult {
 }
 
 // probeSMTP attempts a TCP dial to the SMTP server.
-func probeSMTP(addr string) []ValidationResult {
+func probeSMTP(raw string) []ValidationResult {
+	addr := SMTPRelayAddress(raw)
+	if addr == "" {
+		return []ValidationResult{{"error", "alerts.email.smtp", invalidSMTPRelay}}
+	}
 	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {
 		return []ValidationResult{{"error", "alerts.email.smtp", fmt.Sprintf("cannot connect to %s: %v", addr, err)}}

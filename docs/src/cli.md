@@ -211,7 +211,7 @@ On Postfix hosts with Dovecot, this line warns when:
 
 #### `alert email relay`
 
-With email alerts on, doctor connects to `alerts.email.smtp` under the TLS rules alert delivery uses, then quits without sending mail. When the relay cannot be reached or fails those rules, the line warns with the error and what to change. It warns rather than fails, so a relay outage never holds back an upgrade.
+With email alerts on, doctor connects to `alerts.email.smtp` under the TLS rules alert delivery uses, then quits without sending mail. When the relay cannot be reached or fails those rules, doctor names the failed step and suggests a fix. It omits relay reply text and malformed addresses. A relay outage produces a warning and an upgrade can proceed.
 
 #### `correlation attribution`
 

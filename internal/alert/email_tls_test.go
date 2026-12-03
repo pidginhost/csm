@@ -33,6 +33,10 @@ func (c smtpPeerConn) RemoteAddr() net.Addr { return c.peer }
 // tlsRelay is an SMTP relay on a local socket that records whether the
 // message body arrived and whether it arrived inside TLS.
 type tlsRelay struct {
+	greeting      string
+	wantHelloName string
+	dataReply     string
+	quitReply     string
 	offerStartTLS bool
 	implicitTLS   bool             // TLS from the first byte, as on port 465
 	cert          *tls.Certificate // nil: the TLS handshake fails
@@ -104,7 +108,14 @@ func (r *tlsRelay) serve(conn net.Conn) {
 	if r.implicitTLS && !handshake() {
 		return
 	}
-	write("220 relay\r\n")
+	if r.greeting != "" {
+		write(r.greeting + "\r\n")
+		if !strings.HasPrefix(r.greeting, "220 ") {
+			return
+		}
+	} else {
+		write("220 relay\r\n")
+	}
 	for {
 		line, err := rd.ReadString('\n')
 		if err != nil {
@@ -112,6 +123,8 @@ func (r *tlsRelay) serve(conn net.Conn) {
 		}
 		cmd := strings.ToLower(strings.TrimSpace(line))
 		switch {
+		case r.wantHelloName != "" && (strings.HasPrefix(cmd, "ehlo ") || strings.HasPrefix(cmd, "helo ")) && strings.Fields(cmd)[1] != r.wantHelloName:
+			write("550 invalid greeting name\r\n")
 		case strings.HasPrefix(cmd, "ehlo"):
 			if r.offerStartTLS && !inTLS {
 				write("250-relay\r\n250 STARTTLS\r\n")
@@ -140,8 +153,16 @@ func (r *tlsRelay) serve(conn net.Conn) {
 			r.mu.Lock()
 			r.gotData, r.dataOverTLS = true, inTLS
 			r.mu.Unlock()
+			if r.dataReply != "" {
+				write(r.dataReply + "\r\n")
+				return
+			}
 			write("250 queued\r\n")
 		case cmd == "quit":
+			if r.quitReply != "" {
+				write(r.quitReply + "\r\n")
+				return
+			}
 			write("221 bye\r\n")
 			// Like a real relay, let the client close first so its TLS
 			// close_notify has somewhere to go.
@@ -592,5 +613,114 @@ func TestSendEmailReportsFailuresToTheHook(t *testing.T) {
 	}
 	if len(reports) != 1 {
 		t.Fatalf("reports = %+v, want only the failed send reported", reports)
+	}
+}
+
+func TestProbeDoesNotPublishReplyText(t *testing.T) {
+	for _, reply := range []string{"554 fixture-marker", "fixture-marker"} {
+		t.Run(reply, func(t *testing.T) {
+			relay := &tlsRelay{greeting: reply}
+			relay.install(t)
+			err := ProbeSMTPRelay(relayConfig("smtp.example.test:25"))
+			if err == nil || strings.Contains(err.Error(), "fixture-marker") {
+				t.Fatal("probe must report a sanitized greeting error")
+			}
+		})
+	}
+}
+
+func TestSendEmailHandlesFinalReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, dataReply, quitReply string
+		wantErr                    bool
+	}{
+		{"rejection", "554 fixture-marker", "", true},
+		{"bad quit after acceptance", "", "421 fixture-marker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := &tlsRelay{dataReply: tc.dataReply, quitReply: tc.quitReply}
+			relay.install(t)
+			var reports []error
+			SetEmailFailureHook(func(_ string, err error) { reports = append(reports, err) })
+			t.Cleanup(func() { SetEmailFailureHook(nil) })
+			err := SendEmail(relayConfig("localhost:25"), "sub", "fixture-marker")
+			if (err != nil) != tc.wantErr {
+				t.Error("incorrect delivery status")
+			}
+			if tc.wantErr {
+				if len(reports) != 1 || !strings.Contains(reports[0].Error(), "554") || strings.Contains(reports[0].Error(), "fixture-marker") {
+					t.Error("hook must report only the rejection code and local context")
+				}
+			} else if len(reports) != 0 {
+				t.Error("reported an accepted message as failed")
+			}
+			if n, got, _ := relay.result(); n != 1 || !got {
+				t.Errorf("connections=%d gotData=%v, want one DATA transaction", n, got)
+			}
+		})
+	}
+}
+
+func TestEmailHookHidesMalformedRelay(t *testing.T) {
+	const addr = "smtp://fixture-marker@smtp.example.test:25"
+	var got bool
+	SetEmailFailureHook(func(relay string, err error) {
+		got = true
+		if strings.Contains(relay+err.Error(), "fixture-marker") {
+			t.Error("hook exposed malformed relay")
+		}
+	})
+	t.Cleanup(func() { SetEmailFailureHook(nil) })
+	if err := SendEmail(relayConfig(addr), "sub", "body"); err == nil || !got {
+		t.Fatal("missing failure")
+	}
+}
+
+func TestPort465AliasesUseImplicitTLS(t *testing.T) {
+	cert, pool := relayCert(t, "localhost")
+	trustRelay(t, pool)
+	relay := &tlsRelay{cert: cert, offerStartTLS: true}
+	relay.install(t)
+	// A plaintext SMTP greeting cannot establish implicit TLS.
+	if err := SendEmail(relayConfig("localhost:0465"), "sub", "body"); err == nil {
+		t.Error("accepted a STARTTLS session on port 465")
+	}
+	if n, got, _ := relay.result(); n != 1 || got {
+		t.Errorf("connections=%d gotData=%v", n, got)
+	}
+}
+
+func TestProbeUsesSenderIdentity(t *testing.T) {
+	relay := &tlsRelay{wantHelloName: "node.example.test"}
+	relay.install(t)
+	cfg := relayConfig("localhost:25")
+	cfg.Hostname = "node.example.test"
+	if err := ProbeSMTPRelay(cfg); err != nil {
+		t.Fatalf("relay refused EHLO: %v", err)
+	}
+}
+
+func TestProbeBoundsRelayGreeting(t *testing.T) {
+	relay := &tlsRelay{greeting: "220 " + strings.Repeat("x", 2<<20)}
+	relay.install(t)
+	if err := ProbeSMTPRelay(relayConfig("localhost:25")); err == nil {
+		t.Fatal("probe accepted an oversized relay greeting")
+	}
+}
+
+func TestPrivateRelayCAWithUnreadableSystemRoots(t *testing.T) {
+	previous := smtpSystemRoots
+	smtpSystemRoots = func() (*x509.CertPool, error) { return nil, os.ErrPermission }
+	t.Cleanup(func() { smtpSystemRoots = previous })
+	cert, _ := relayCert(t, "smtp.example.test")
+	relay := &tlsRelay{implicitTLS: true, cert: cert}
+	relay.install(t)
+	cfg := relayConfig("smtp.example.test:465")
+	if err := ProbeSMTPRelay(cfg); err == nil {
+		t.Fatal("trusted a relay without any usable trust anchors")
+	}
+	cfg.Alerts.Email.SMTPCAFile = writeCAFile(t, cert)
+	if err := ProbeSMTPRelay(cfg); err != nil {
+		t.Fatalf("private CA did not verify relay: %v", err)
 	}
 }

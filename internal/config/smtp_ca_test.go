@@ -1,12 +1,16 @@
 package config
 
 import (
+	"crypto/x509"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // An unusable CA file must not stop a daemon start or reload, which treat
@@ -62,6 +66,57 @@ func TestSMTPCAFileIgnoredWhileEmailIsOff(t *testing.T) {
 	for _, r := range append(Validate(cfg), ValidateDeepSection(cfg, "alerts")...) {
 		if r.Field == "alerts.email.smtp_ca_file" {
 			t.Fatalf("got %v with email alerts off", r)
+		}
+	}
+}
+
+func TestSMTPCAFileBoundsReads(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- AddSMTPCAFile(x509.NewCertPool(), fifo) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accepted FIFO")
+		}
+	case <-time.After(time.Second):
+		w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			_ = w.Close()
+		}
+		t.Error("CA validation blocked opening a FIFO")
+	}
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "bundle")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, MaxConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddSMTPCAFile(x509.NewCertPool(), path); err == nil {
+		t.Error("accepted oversized CA file")
+	}
+}
+
+func TestMalformedRelayWarnsAtStartupAndFailsAtSave(t *testing.T) {
+	cfg := baseValidationConfig()
+	cfg.Alerts.Email.SMTP = "fixture-marker@smtp.example.test:25"
+	startup := ValidateDaemonStartup(cfg)
+	if !hasResult(startup, "warn", "alerts.email.smtp") || hasResult(startup, "error", "alerts.email.smtp") {
+		t.Error("malformed relay should only warn at startup")
+	}
+	save := ValidateDeepSection(cfg, "alerts")
+	if !hasResult(save, "error", "alerts.email.smtp") {
+		t.Error("alerts Settings accepted malformed relay")
+	}
+	for _, r := range append(startup, save...) {
+		if strings.Contains(r.Message, "fixture-marker") {
+			t.Error("validation exposed invalid relay input")
 		}
 	}
 }

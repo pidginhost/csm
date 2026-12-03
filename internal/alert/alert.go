@@ -1067,7 +1067,8 @@ func dispatchWithSources(cfg *config.Config, findings, sources, enforcement, can
 
 	emailFindings := []Finding(nil)
 	if cfg.Alerts.Email.Enabled {
-		emailFindings = filterChecks(findings, cfg.Alerts.Email.DisabledChecks)
+		// A delayed or replayed outage finding must not report its own delivery failure.
+		emailFindings = filterChecks(findings, append(slices.Clip(cfg.Alerts.Email.DisabledChecks), "alert_email_failed"))
 	}
 
 	webhookFindings := []Finding(nil)
