@@ -134,6 +134,9 @@ the file for each TLS connection, so a replaced certificate applies without a re
 `csm validate` warns when the file is missing or holds no certificate, and the Web
 UI refuses to save alert settings until it is fixed.
 
+`csm doctor` connects to the relay under these rules without sending mail and
+warns when it fails. See [Doctor](cli.md#alert-email-relay).
+
 ## Full Reference
 
 ```yaml
