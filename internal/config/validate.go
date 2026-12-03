@@ -101,6 +101,7 @@ func Validate(cfg *Config) []ValidationResult {
 		} else {
 			results = append(results, ValidationResult{"ok", "alerts.email.smtp", cfg.Alerts.Email.SMTP})
 		}
+		results = append(results, smtpCAFileResults(cfg, "warn")...)
 	}
 
 	// --- Webhook ---
@@ -1624,6 +1625,9 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 	switch section {
 	case "alerts":
 		var results []ValidationResult
+		if cfg.Alerts.Email.Enabled {
+			results = append(results, smtpCAFileResults(cfg, "error")...)
+		}
 		if cfg.Alerts.Email.Enabled && cfg.Alerts.Email.SMTP != "" {
 			results = append(results, probeSMTP(cfg.Alerts.Email.SMTP)...)
 		}

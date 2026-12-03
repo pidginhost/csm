@@ -213,6 +213,7 @@ type Config struct {
 			To             []string `yaml:"to"`
 			From           string   `yaml:"from"`
 			SMTP           string   `yaml:"smtp"`
+			SMTPCAFile     string   `yaml:"smtp_ca_file"`
 			DisabledChecks []string `yaml:"disabled_checks"`
 		} `yaml:"email"`
 		Webhook struct {

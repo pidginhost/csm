@@ -15,7 +15,8 @@ alerts:
     to:
       - "SET_EMAIL_HERE"
     from: "csm@SET_HOSTNAME_HERE"
-    smtp: "localhost:25"
+    smtp: "localhost:25"  # port 465 uses implicit TLS; a remote relay needs a trusted certificate
+    smtp_ca_file: ""  # optional PEM file with the relay's CA or self-signed certificate
     disabled_checks: []
   webhook:
     enabled: false
