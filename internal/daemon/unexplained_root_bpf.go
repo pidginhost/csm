@@ -56,7 +56,9 @@ func startUnexplainedRootBPF() (*kmitigation.Handle, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("load unexplained-root spec: %w", err)
 	}
-	spec.Maps[bpfprog.UnexplainedRootMapRootOk].MaxEntries = unexplainedRootMaxEntries()
+	size := unexplainedRootMaxEntries()
+	spec.Maps[bpfprog.UnexplainedRootMapRootOk].MaxEntries = size
+	spec.Maps[bpfprog.UnexplainedRootMapRootMiss].MaxEntries = size
 	if err = spec.Variables[bpfprog.UnexplainedRootVarCsmTestComm].Set(unexplainedRootTestComm); err != nil {
 		return nil, "", fmt.Errorf("set %s: %w", bpfprog.UnexplainedRootVarCsmTestComm, err)
 	}
@@ -107,10 +109,10 @@ func startUnexplainedRootBPF() (*kmitigation.Handle, string, error) {
 	}
 
 	// A frozen map refuses writes from every syscall file descriptor, so
-	// root cannot add itself to the table through the bpf syscall.
+	// root cannot add itself to either table through the bpf syscall.
 	reason := ""
-	tableErr, ctlErr := coll.Maps[bpfprog.UnexplainedRootMapRootOk].Freeze(), ctl.Freeze()
-	if err = cmp.Or(tableErr, ctlErr); err != nil {
+	tableErr, missErr, ctlErr := coll.Maps[bpfprog.UnexplainedRootMapRootOk].Freeze(), coll.Maps[bpfprog.UnexplainedRootMapRootMiss].Freeze(), ctl.Freeze()
+	if err = cmp.Or(tableErr, missErr, ctlErr); err != nil {
 		reason = "tracking table left writable: " + err.Error()
 	}
 	r, err := bpf.NewReader(coll.Maps[bpfprog.UnexplainedRootMapEvents], coll.Maps[bpfprog.UnexplainedRootMapQueueStats], decodeUnexplainedRootEvent)
