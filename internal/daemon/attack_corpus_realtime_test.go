@@ -104,7 +104,8 @@ func TestAttackCorpusRealtimeRejectsScannerFailures(t *testing.T) {
 				"description": "scanner failure after a finding", "provenance": "driver regression",
 				"files": [{"path": "public_html/test.php", "selftest": "benign_wordpress_plugin"}],
 				"expect": {
-					"realtime": {"findings": [{"check": "expected_realtime", "file": "public_html/test.php", "min_severity": "high"}]},
+					"realtime": {"findings": [{"check": "expected_realtime", "file": "public_html/test.php", "min_severity": "high"}],
+						"incident_gap": "one high finding stays below the open threshold"},
 					"tier": {"gap": "not driven by this test"}, "fullscan": {"gap": "not driven by this test"}
 				}}`)
 			samples, err := attackcorpus.Load(dir, "private")
@@ -299,7 +300,8 @@ func TestAttackCorpusRealtimeDriver(t *testing.T) {
 		"description": "request parameter evaluated by a PHP file in uploads", "provenance": "self-test bundle",
 		"files": [{"path": %q, "selftest": "webshell_request_eval"}],
 		"expect": {
-			"realtime": {"findings": [{"check": "php_in_uploads_realtime", "file": %[1]q, "min_severity": "critical"}], "remediation": {%[1]q: "quarantined"}},
+			"realtime": {"findings": [{"check": "php_in_uploads_realtime", "file": %[1]q, "min_severity": "critical"}], "remediation": {%[1]q: "quarantined"},
+				"incident": {"kind": "web_account_compromise", "min_severity": "critical"}},
 			"tier": {"gap": "not driven by this test"},
 			"fullscan": {"gap": "not driven by this test"}
 		}}`, shell))

@@ -53,7 +53,10 @@ func eventSample() Sample {
 			{Source: CpanelAccessLog, B64: "access.b64"},
 			{Source: EximSpool, At: at("10:00:00").Format(time.RFC3339), MessageID: "1wXyZa-000001-AB", Header: "x-H.b64", Data: "x-D.b64"},
 		},
-		Expect: map[Path]PathExpect{Events: {Findings: []ExpectedFinding{{Check: "mail_bruteforce", MinSeverity: "high"}}}},
+		Expect: map[Path]PathExpect{Events: {
+			Findings: []ExpectedFinding{{Check: "mail_bruteforce", MinSeverity: "high"}},
+			Incident: &IncidentExpect{Kind: "mailbox_bruteforce", MinSeverity: "high"},
+		}},
 	}
 }
 
@@ -156,8 +159,14 @@ func TestLoadRejectsBadEventSamples(t *testing.T) {
 		{"spool with b64", event(5, func(e *Event) { e.B64 = "secure.b64" }), "no b64 or year"},
 		{"duplicate message id", func(s *Sample) { s.Events = append(s.Events, s.Events[5]) }, "duplicate message id"},
 		{"finding names a file", func(s *Sample) {
-			s.Expect[Events] = PathExpect{Findings: []ExpectedFinding{{Check: "mail_bruteforce", File: "public_html/a.php", MinSeverity: "high"}}}
+			s.Expect[Events] = PathExpect{
+				Findings: []ExpectedFinding{{Check: "mail_bruteforce", File: "public_html/a.php", MinSeverity: "high"}},
+				Incident: &IncidentExpect{Kind: "mailbox_bruteforce", MinSeverity: "high"},
+			}
 		}, "names no file"},
+		{"findings without incident", func(s *Sample) {
+			s.Expect[Events] = PathExpect{Findings: []ExpectedFinding{{Check: "mail_bruteforce", MinSeverity: "high"}}}
+		}, "needs an incident or incident_gap"},
 		{"remediation", func(s *Sample) {
 			s.Expect[Events] = PathExpect{Findings: findings()[:0], Gap: "not read", Remediation: map[string]Remediation{"a": Untouched}}
 		}, "expects no remediation"},
@@ -192,7 +201,8 @@ func TestLoadRejectsBadIncidentExpectations(t *testing.T) {
 		{"unknown kind", maliciousSample, func(e *PathExpect) { e.Incident = &IncidentExpect{Kind: "takeover", MinSeverity: "high"} }, "unknown incident kind"},
 		{"unknown severity", maliciousSample, func(e *PathExpect) { e.Incident = &IncidentExpect{Kind: "web_attack", MinSeverity: "info"} }, "unknown severity"},
 		{"incident and gap", maliciousSample, func(e *PathExpect) { e.Incident, e.IncidentGap = high, "never forms" }, "exclusive"},
-		{"blank incident gap", maliciousSample, func(e *PathExpect) { e.IncidentGap = "  " }, "blank"},
+		{"blank incident gap", maliciousSample, func(e *PathExpect) { e.Incident, e.IncidentGap = nil, "  " }, "blank"},
+		{"findings without incident", maliciousSample, func(e *PathExpect) { e.Incident = nil }, "needs an incident or incident_gap"},
 		{"control with incident", controlSample, func(e *PathExpect) { e.Incident = high }, "a control expects no incident"},
 		{"control with incident gap", controlSample, func(e *PathExpect) { e.IncidentGap = "never forms" }, "a control expects no incident"},
 		{"finding gap with incident", maliciousSample, func(e *PathExpect) { e.Findings, e.Gap, e.Incident = nil, "misses it", high }, "a path with a gap expects no incident"},
@@ -206,12 +216,19 @@ func TestLoadRejectsBadIncidentExpectations(t *testing.T) {
 			wantErr(t, loadOne(t, s), tc.want)
 		})
 	}
-	s := maliciousSample()
-	e := s.Expect[Tier]
-	e.Incident = high
-	s.Expect[Tier] = e
-	if err := loadOne(t, s); err != nil {
-		t.Fatalf("valid incident expectation rejected: %v", err)
+	for _, edit := range []func(*PathExpect){
+		func(e *PathExpect) { e.Incident = high },
+		func(e *PathExpect) {
+			e.Incident, e.IncidentGap = nil, "one high finding stays below the open threshold"
+		},
+	} {
+		s := maliciousSample()
+		e := s.Expect[Tier]
+		edit(&e)
+		s.Expect[Tier] = e
+		if err := loadOne(t, s); err != nil {
+			t.Fatalf("valid incident expectation rejected: %v", err)
+		}
 	}
 }
 

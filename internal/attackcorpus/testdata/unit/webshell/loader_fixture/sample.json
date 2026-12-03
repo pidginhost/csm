@@ -12,7 +12,8 @@
   "expect": {
     "realtime": {
       "findings": [{"check": "test_check", "file": "public_html/note.php", "min_severity": "High"}],
-      "remediation": {"public_html/note.php": "quarantined"}
+      "remediation": {"public_html/note.php": "quarantined"},
+      "incident": {"kind": "web_account_compromise", "min_severity": "High"}
     },
     "tier": {
       "gap": "fixture records a gap on this path"
@@ -20,7 +21,8 @@
     "fullscan": {
       "findings": [{"check": "test_check", "file": "public_html/note.php", "min_severity": "critical"}],
       "remediation": {"public_html/note.php": "cleaned", "public_html/.htaccess": "untouched"},
-      "cleaned_sha256": {"public_html/note.php": "37c3dee866bc87fc3d52b6b053805dfbe5df3d394fdad9ec535f162a4e695941"}
+      "cleaned_sha256": {"public_html/note.php": "37c3dee866bc87fc3d52b6b053805dfbe5df3d394fdad9ec535f162a4e695941"},
+      "incident_gap": "fixture records an incident gap on this path"
     }
   }
 }

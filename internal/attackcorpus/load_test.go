@@ -44,12 +44,14 @@ func TestLoadParsesSample(t *testing.T) {
 			Realtime: {
 				Findings:    []ExpectedFinding{{Check: "test_check", File: note.Path, MinSeverity: "High"}},
 				Remediation: map[string]Remediation{note.Path: Quarantined},
+				Incident:    &IncidentExpect{Kind: "web_account_compromise", MinSeverity: "High"},
 			},
 			Tier: {Gap: "fixture records a gap on this path"},
 			FullScan: {
 				Findings:      []ExpectedFinding{{Check: "test_check", File: note.Path, MinSeverity: "critical"}},
 				Remediation:   map[string]Remediation{note.Path: Cleaned, htaccess.Path: Untouched},
 				CleanedSHA256: map[string]string{note.Path: "37c3dee866bc87fc3d52b6b053805dfbe5df3d394fdad9ec535f162a4e695941"},
+				IncidentGap:   "fixture records an incident gap on this path",
 			},
 		},
 		Dir:         filepath.Join(dir, "webshell", "loader_fixture"),
@@ -372,11 +374,15 @@ func maliciousSample() Sample {
 		Description: "loader test case",
 		Files:       []File{{Path: "public_html/a.php", B64: "a.b64"}},
 		Expect: map[Path]PathExpect{
-			Realtime: {Findings: findings()},
-			Tier:     {Findings: findings()},
-			FullScan: {Findings: findings()},
+			Realtime: {Findings: findings(), Incident: accountIncident()},
+			Tier:     {Findings: findings(), Incident: accountIncident()},
+			FullScan: {Findings: findings(), Incident: accountIncident()},
 		},
 	}
+}
+
+func accountIncident() *IncidentExpect {
+	return &IncidentExpect{Kind: "web_account_compromise", MinSeverity: "high"}
 }
 
 func controlSample() Sample {
