@@ -101,7 +101,8 @@ func TestAttackCorpusFullScanRejectsQuarantineFailures(t *testing.T) {
 		"files": [{"path": "public_html/wso.php", "selftest": "benign_wordpress_plugin"}],
 		"expect": {
 			"realtime": {"gap": "not driven by this test"}, "tier": {"gap": "not driven by this test"},
-			"fullscan": {"findings": [{"check": "webshell", "file": "public_html/wso.php", "min_severity": "critical"}]}
+			"fullscan": {"findings": [{"check": "webshell", "file": "public_html/wso.php", "min_severity": "critical"}],
+				"incident": {"kind": "web_account_compromise", "min_severity": "critical"}}
 		}}`)
 	samples, err := attackcorpus.Load(dir, "private")
 	if err != nil || len(samples) != 1 {

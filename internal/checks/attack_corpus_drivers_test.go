@@ -503,7 +503,8 @@ func testScanDriver(t *testing.T, p attackcorpus.Path, run func(*testing.T, atta
 	dir := t.TempDir()
 	for name, w := range corpusDriverWant {
 		kind, selftest, realtime := "malicious", "webshell_request_eval", `{"gap": "not driven by this test"}`
-		scan := fmt.Sprintf(`{"findings": [{"check": %q, "file": %q, "min_severity": "critical"}], "remediation": {%[2]q: %q}}`, w.check, w.file, w.remediation)
+		scan := fmt.Sprintf(`{"findings": [{"check": %q, "file": %q, "min_severity": "critical"}], "remediation": {%[2]q: %q},
+			"incident": {"kind": "web_account_compromise", "min_severity": "critical"}}`, w.check, w.file, w.remediation)
 		if w.check == "" {
 			kind, selftest, realtime, scan = "control", "benign_wordpress_plugin", "{}", "{}"
 		}

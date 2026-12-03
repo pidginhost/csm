@@ -331,6 +331,9 @@ func (s Sample) validateExpect(e PathExpect, files map[string]bool) error {
 
 func (s Sample) validateIncident(e PathExpect) error {
 	if e.Incident == nil && e.IncidentGap == "" {
+		if s.Kind == "malicious" && len(e.Findings) > 0 {
+			return errors.New("a malicious path with findings needs an incident or incident_gap")
+		}
 		return nil
 	}
 	switch {
