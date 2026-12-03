@@ -437,6 +437,13 @@ func TestInspectJavaChild(t *testing.T) {
 			4000: {exe: "/usr/sbin/crond", uid: 0, ppid: 1, comm: "crond"},
 			4100: {exe: "/usr/bin/dash", uid: 0, ppid: 4000, comm: "sh", argv: []string{"sh", "-c", "id"}},
 		}, start: JavaChildStart{PID: 4100, PPID: 4000, UID: 0, Program: "/bin/sh", Comm: "sh"}},
+		{name: "live JVM resolved through launch alias", procs: javaTestProcs(shellChild),
+			start: JavaChildStart{PID: 4100, PPID: 4000, UID: 0, Program: "/bin/sh", Comm: "sh", JVMAtExec: "/opt/launcher/java"},
+			want:  &want{sev: alert.Warning, key: "uid:0:shell", contains: []string{"exe: " + testJVMExe}, excludes: []string{"/opt/launcher/java"}}},
+		{name: "confirmed JVM exited before inspection", procs: map[int]javaProc{}, noCache: true,
+			start: JavaChildStart{PID: 4100, PPID: 4000, UID: 0, Program: "/bin/sh", Comm: "sh", JVMAtExec: "java"},
+			want:  &want{sev: alert.Warning, key: "uid:0:shell", contains: []string{"Java process: PID 4000, exe: java"}}},
+		{name: "unknown child UID", procs: javaTestProcs(shellChild), start: JavaChildStart{PID: 4100, PPID: 4000, UID: -1, Program: "/bin/sh", Comm: "sh"}},
 		{name: "init parent", procs: javaTestProcs(shellChild), start: JavaChildStart{PID: 4100, PPID: 1, UID: 1001, Program: "/bin/sh", Comm: "sh"}},
 		{name: "not a candidate", procs: javaTestProcs(javaProc{exe: "/usr/bin/git", uid: 1001, ppid: 4000, comm: "git", argv: []string{"git", "fetch"}}),
 			start: JavaChildStart{PID: 4100, PPID: 4000, UID: 1001, Program: "/usr/bin/git", Comm: "git"}},
@@ -614,6 +621,21 @@ func TestJavaSpawnedShellFindingStampsOwner(t *testing.T) {
 		if f.TenantID != owner || f.Process.Account != owner || extractAccountFromFinding(*f) != owner {
 			t.Errorf("uid %d: tenant %q, correlation owner %q, want %q", uid, f.TenantID, extractAccountFromFinding(*f), owner)
 		}
+	}
+}
+
+// A second login for uid 0 can have a home under the hosting root.
+func TestJavaRootLoginStaysUnattributed(t *testing.T) {
+	root := t.TempDir()
+	withAccountHomeRoots(t, root)
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(passwd, []byte("operator:x:0:0::"+filepath.Join(root, "operator")+":/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(swapDefaultUIDCacheForTest(passwd))
+	f := javaChildFinding(JavaChildStart{PID: 20, PPID: 10, UID: 0, Program: "/bin/sh"}, testJVMExe, nil, javaVerdict{severity: alert.Warning, class: "shell"})
+	if f.Process.User != "operator" || f.TenantID != "" || f.Process.Account != "" || extractAccountFromFinding(*f) != "" {
+		t.Fatalf("uid 0 attributed to a hosting account: %+v", f.Process)
 	}
 }
 

@@ -85,7 +85,7 @@ How CSM decides:
 - A Java process is one whose program is named `java`.
 - Only programs the Java process starts itself count. Recent Java versions start each program through a helper, `jspawnhelper`, that turns into the program, so the Java parent stays visible. A wrapper that starts the program as its own child, such as `timeout`, hides it.
 - The live exec monitor judges each start. In legacy mode CSM checks the running processes at each poll, so a short command can finish unseen. With the exec monitor off, the check does not run.
-- Java processes running as root are covered too.
+- Root Java services are covered. The live monitor can identify their children after the parent exits, even if it missed the parent's start. The finding shows `java` when the launch path is unavailable. A root child has no hosting account.
 
 Build servers such as Jenkins, Gradle and Maven daemons, and some applications start shells as part of their work. A plain shell is a Warning, including a shell that runs a local script through redirected input.
 
