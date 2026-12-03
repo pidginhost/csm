@@ -228,7 +228,7 @@ The severity of an `ip_reputation` finding depends on where the address was seen
 | Passive HTTP or cPanel sighting | High |
 | SSH or mail-auth activity | Critical |
 
-Only a log record from the past 24 hours is a sighting. An address seen only in older records raises no finding.
+CSM ignores records it dates more than 24 hours before the scan. A file record with an unknown or future time can still raise a reputation alert without supplying dated evidence. CSM treats requests from a configured trusted proxy as undated for the proxy address.
 
 CSM also weighs which log named the address:
 

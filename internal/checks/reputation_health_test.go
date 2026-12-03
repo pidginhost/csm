@@ -276,7 +276,7 @@ func TestAbuseQuotaExhaustionLeavesRspamdActive(t *testing.T) {
 			{"ip":"198.51.100.201","action":"reject","score":29}]}`)
 	}))
 
-	withMockOS(t, mockOSWithAuthLog(t,
+	withMockOS(t, mockOSWithTrustedSightings(t,
 		recentStamp(time.Stamp)+" host sshd[1]: Accepted publickey for x from 198.51.100.201 port 22 ssh2\n"))
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.Reputation.AbuseIPDBKey = "test-key"

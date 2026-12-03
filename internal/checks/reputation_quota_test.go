@@ -189,7 +189,7 @@ func TestCheckIPReputationRespectsDailyCap(t *testing.T) {
 	})
 
 	logContent := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.9 port 22 ssh2\n"
-	withMockOS(t, mockOSWithAuthLog(t, logContent))
+	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.Reputation.AbuseIPDBKey = "test-key"
@@ -197,6 +197,11 @@ func TestCheckIPReputationRespectsDailyCap(t *testing.T) {
 	_ = CheckIPReputation(context.Background(), cfg, nil)
 	if calls != 0 {
 		t.Fatalf("expected 0 calls when daily cap already hit, got %d", calls)
+	}
+	withLowDailyCap(t, maxDailyAbuseQueries+1)
+	CheckIPReputation(context.Background(), cfg, nil)
+	if calls != 1 {
+		t.Fatalf("lookups with one slot available = %d, want 1", calls)
 	}
 }
 
