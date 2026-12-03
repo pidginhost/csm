@@ -3,12 +3,13 @@ package checks
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // dovecotLoginLine is a Dovecot 2.4 login summary. Dovecot logs the login
 // name as the client sent it, so user= can hold any text.
 func dovecotLoginLine(user, rip string) string {
-	return "Nov  8 08:40:00 host dovecot[1]: imap-login: Login aborted: Logged out (auth failed, 1 attempts in 17 secs) (auth_failed): user=<" +
+	return recentStamp(time.Stamp) + " host dovecot[1]: imap-login: Login aborted: Logged out (auth failed, 1 attempts in 17 secs) (auth_failed): user=<" +
 		user + ">, method=PLAIN, rip=" + rip + ", lip=192.0.2.1, secured, session=<S>"
 }
 

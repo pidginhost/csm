@@ -39,11 +39,11 @@ func mockOSWithMailLog(t *testing.T, logPath, content string) *mockOS {
 	}
 }
 
-const reputationDovecotFail = "Jun 22 11:03:02 host dovecot[1]: imap-login: " +
+var reputationDovecotFail = recentStamp(time.Stamp) + " host dovecot[1]: imap-login: " +
 	"Login aborted: Connection closed (auth failed, 1 attempts in 2 secs) (auth_failed): " +
 	"user=<vanzari@example.ro>, method=PLAIN, rip=%s, lip=203.0.113.1, TLS: Connection closed\n"
 
-const reputationDovecotSuccess = "Jun 22 11:02:32 host dovecot[1]: imap-login: " +
+var reputationDovecotSuccess = recentStamp(time.Stamp) + " host dovecot[1]: imap-login: " +
 	"Logged in: user=<office@example.ro>, method=PLAIN, rip=%s, lip=203.0.113.1, mpid=1, TLS\n"
 
 // A feed-listed IP that is also actively authenticating to a mailbox is a real

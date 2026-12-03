@@ -127,14 +127,14 @@ func TestReputationFindingNamesItsSighting(t *testing.T) {
 }
 
 // Only a record its log's parser reads, dated by the server within the last
-// day, is a sighting. The legacy finding stays without one, and mints nothing.
+// day, is a sighting. A record dated after the scan, an unparsed one or a
+// trusted proxy's keeps the legacy finding without one, which mints nothing.
 func TestReputationSightingMustBeARecentParsedRecord(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	for name, tc := range map[string]struct {
 		path, line string
 		trusted    bool
 	}{
-		"older than a day":           {"/var/log/secure", now.Add(-25*time.Hour).Format(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.61 port 22 ssh2", false},
 		"dated after the scan":       {"/var/log/secure", now.Add(time.Hour).Format(time.RFC3339) + " host sshd[1]: Accepted publickey for root from 203.0.113.61 port 22 ssh2", false},
 		"unparsed access line":       {sightingAccessLog, "203.0.113.61 garbage", false},
 		"dated but unparsed request": {sightingAccessLog, `203.0.113.61 - - [` + now.Add(-time.Minute).Format("02/Jan/2006:15:04:05 -0700") + `] "GET / HTTP/1.1 200 100`, false},
@@ -220,19 +220,20 @@ func recordOffsets(lines []string) []int64 {
 }
 
 // A sighting is dated within the day before the scan and never after it,
-// to the nanosecond; the address stays in the scan either way.
+// to the nanosecond. An older record leaves its address out of the scan; a
+// later one keeps it in without a sighting.
 func TestReputationSightingScanTimeBoundaries(t *testing.T) {
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
-		ip       string
-		at       time.Time
-		sighting bool
+		ip                  string
+		at                  time.Time
+		collected, sighting bool
 	}{
-		{"203.0.113.70", now.Add(-reputationSightingWindow), true},
-		{"203.0.113.71", now.Add(-reputationSightingWindow - time.Nanosecond), false},
-		{"203.0.113.72", now, true},
-		{"203.0.113.73", now.Add(time.Nanosecond), false},
-		{"203.0.113.74", now.Add(500 * time.Millisecond), false},
+		{"203.0.113.70", now.Add(-reputationSightingWindow), true, true},
+		{"203.0.113.71", now.Add(-reputationSightingWindow - time.Nanosecond), false, false},
+		{"203.0.113.72", now, true, true},
+		{"203.0.113.73", now.Add(time.Nanosecond), true, false},
+		{"203.0.113.74", now.Add(500 * time.Millisecond), true, false},
 	}
 	var lines []string
 	for _, c := range cases {
@@ -242,8 +243,8 @@ func TestReputationSightingScanTimeBoundaries(t *testing.T) {
 	offsets := recordOffsets(lines)
 	ips, records, _ := collectRecentSightings(&config.Config{}, now)
 	for i, c := range cases {
-		if ips[c.ip] != "SSH login" {
-			t.Errorf("%s collected as %q, want SSH login", c.ip, ips[c.ip])
+		if got := ips[c.ip] == "SSH login"; got != c.collected {
+			t.Errorf("%s collected as %q, want collected %v", c.ip, ips[c.ip], c.collected)
 		}
 		r, ok := records[c.ip]
 		if ok != c.sighting {
@@ -261,10 +262,10 @@ func TestReputationSightingScanTimeBoundaries(t *testing.T) {
 }
 
 // An Exim sighting carries the instant Exim wrote: fractional seconds, its
-// zone when logged, and local time otherwise. A time its zone makes stale,
-// or an invalid zone, leaves the address without a sighting; a prefix the
-// RCPT parser rejects, including any zone Exim cannot write, contributes no
-// address at all.
+// zone when logged, and local time otherwise. A time its zone makes stale
+// leaves the address out of the scan, and an invalid zone leaves it without
+// a sighting. A prefix the RCPT parser rejects, including any zone Exim
+// cannot write, contributes no address at all.
 func TestReputationEximSightingUsesFullServerTime(t *testing.T) {
 	// The server zone comes from the scan clock; time.Local stays untouched,
 	// since other goroutines read it.
@@ -290,7 +291,7 @@ func TestReputationEximSightingUsesFullServerTime(t *testing.T) {
 		{"rcpt positive zone", "203.0.113.103", rcpt(recent.In(ist).Format(zoned), "203.0.113.103"), true, recent},
 		{"rcpt local fraction", "203.0.113.104", rcpt(recent.In(server).Format(local), "203.0.113.104"), true, recent},
 		// Read in the local zone, this day-old record would look recent.
-		{"auth stale in its zone", "203.0.113.105", authFail(now.Add(-25*time.Hour).In(line).Format(zoned), "203.0.113.105"), true, time.Time{}},
+		{"auth stale in its zone", "203.0.113.105", authFail(now.Add(-25*time.Hour).In(line).Format(zoned), "203.0.113.105"), false, time.Time{}},
 		{"auth invalid zone", "203.0.113.106", authFail(recent.In(server).Format(time.DateTime)+" +9999", "203.0.113.106"), true, time.Time{}},
 		{"rcpt out-of-range zone", "203.0.113.107", rcpt(recent.In(server).Format(time.DateTime)+" +2400", "203.0.113.107"), false, time.Time{}},
 		{"rcpt invalid zone", "203.0.113.108", rcpt(recent.In(server).Format(time.DateTime)+" +9999", "203.0.113.108"), false, time.Time{}},
@@ -413,12 +414,13 @@ func TestReputationSightingUsesOnlyItsParsersPeerAndTime(t *testing.T) {
 // The sighting never changes which surface the legacy scan keeps: a log
 // the service wrote over one any local user can write, then the strongest,
 // then the first of equal strength in scan order. Only that surface names a
-// record, its newest; an unusable stronger record leaves none. Loopback and
-// infrastructure addresses stay out.
+// record, its newest; a stronger record dated after the scan leaves none, and
+// one older than a day takes no part. Loopback and infrastructure addresses
+// stay out.
 func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	at := func(ago time.Duration) time.Time { return now.Add(-ago) }
-	const a, b, c, d, e, f, g, h = "203.0.113.110", "203.0.113.111", "203.0.113.112", "203.0.113.113", "203.0.113.114", "203.0.113.115", "203.0.113.116", "203.0.113.117"
+	const a, b, c, d, e, f, g, h, i = "203.0.113.110", "203.0.113.111", "203.0.113.112", "203.0.113.113", "203.0.113.114", "203.0.113.115", "203.0.113.116", "203.0.113.117", "203.0.113.118"
 	ssh := []string{
 		sightingLines(a, at(5*time.Minute))["SSH login"],
 		sightingLines(a, at(20*time.Minute))["SSH login"],
@@ -430,17 +432,22 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 		sightingLines(c, at(3*time.Minute))["HTTP request"],
 		sightingLines(d, at(2*time.Minute))["HTTP request"],
 		sightingLines(e, at(2*time.Minute))["HTTP request"],
+		sightingLines(i, at(4*time.Minute))["HTTP request"],
 	}
 	mail := []string{
 		sightingLines(b, at(time.Minute))["mail login"],
-		sightingLines(h, at(25*time.Hour))["mail login"],
+		sightingLines(h, at(-time.Hour))["mail login"],
 		strings.TrimPrefix(sightingLines(e, at(time.Minute))["mail login"], now.Add(-time.Minute).Format(time.Stamp)+" "),
 	}
 	cpanel := []string{
 		sightingLines(c, at(time.Minute))["cPanel access"],
 		sightingLines(f, at(time.Minute))["cPanel access"],
 	}
-	exim := []string{sightingLines(g, at(time.Minute))["SMTP auth fail"], sightingLines(d, at(25*time.Hour))["SMTP auth fail"]}
+	exim := []string{
+		sightingLines(g, at(time.Minute))["SMTP auth fail"],
+		sightingLines(d, at(-time.Hour))["SMTP auth fail"],
+		sightingLines(i, at(25*time.Hour))["SMTP auth fail"],
+	}
 	join := func(lines []string) string { return strings.Join(lines, "\n") + "\n" }
 	cfg := &config.Config{InfraIPs: []string{"192.0.2.50"}}
 	cfg.MailLogs.File = "/var/log/maillog"
@@ -453,7 +460,7 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 	})
 	wantIPs := map[string]string{
 		a: "SSH login", b: "SSH login", c: "HTTP request", d: "SMTP auth failure",
-		e: "HTTP request", f: "cPanel/WHM access", g: "SMTP auth failure", h: reputationViaMailLogin,
+		e: "HTTP request", f: "cPanel/WHM access", g: "SMTP auth failure", h: reputationViaMailLogin, i: "HTTP request",
 	}
 	type rec struct {
 		path  string
@@ -468,6 +475,7 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 		e: {sightingAccessLog, httpLog, 2, at(2 * time.Minute)},
 		f: {reputationWHMAccessLog, cpanel, 1, at(time.Minute)},
 		g: {reputationEximMainlog, exim, 0, at(time.Minute)},
+		i: {sightingAccessLog, httpLog, 3, at(4 * time.Minute)},
 	}
 	ips, records, _ := collectRecentSightings(cfg, now)
 	if fmt.Sprint(ips) != fmt.Sprint(wantIPs) {

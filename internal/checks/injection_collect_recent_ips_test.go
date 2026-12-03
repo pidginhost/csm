@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
@@ -47,8 +48,8 @@ func writeMockLogs(t *testing.T, logs map[string]string) *mockOS {
 }
 
 func TestCollectRecentIPsSSHLogins(t *testing.T) {
-	content := "Apr 14 10:00:00 host sshd[1]: Accepted publickey for root from 203.0.113.5 port 22 ssh2\n" +
-		"Apr 14 10:00:01 host sshd[2]: Failed password for root from 198.51.100.7 port 22 ssh2\n"
+	content := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.5 port 22 ssh2\n" +
+		recentStamp(time.Stamp) + " host sshd[2]: Failed password for root from 198.51.100.7 port 22 ssh2\n"
 	withMockOS(t, writeMockLogs(t, map[string]string{
 		"/var/log/auth.log": content,
 		"/var/log/secure":   content,
@@ -66,8 +67,8 @@ func TestCollectRecentIPsEximSMTPAuthFailure(t *testing.T) {
 	// cPanel hosts always check exim_mainlog, even before the file exists.
 	forceCPanelPlatform(t)
 	// The connecting client is the bracketed address inside the H= field.
-	content := "2026-04-14 10:00:00 H=client [198.51.100.9]:1234 F=<spam@x> rejected RCPT <victim@host>: relay not permitted\n" +
-		"2026-04-14 10:00:01 dovecot_login authenticator failed for (client) [203.0.113.50]:2222: 535 Incorrect authentication data (set_id=bad)\n"
+	content := recentStamp(time.DateTime) + " H=client [198.51.100.9]:1234 F=<spam@x> rejected RCPT <victim@host>: relay not permitted\n" +
+		recentStamp(time.DateTime) + " dovecot_login authenticator failed for (client) [203.0.113.50]:2222: 535 Incorrect authentication data (set_id=bad)\n"
 	withMockOS(t, writeMockLog(t, "/var/log/exim_mainlog", content))
 	ips := collectRecentIPs(&config.Config{})
 	if src := ips["198.51.100.9"]; src != "SMTP auth failure" {
@@ -79,7 +80,7 @@ func TestCollectRecentIPsEximSMTPAuthFailure(t *testing.T) {
 }
 
 func TestCollectRecentIPsDovecotAuthFailure(t *testing.T) {
-	content := "Apr 14 10:00:00 host dovecot: imap-login: Aborted login (auth failed, 1 attempts in 3 secs): " +
+	content := recentStamp(time.Stamp) + " host dovecot: imap-login: Aborted login (auth failed, 1 attempts in 3 secs): " +
 		"user=<alice@x>, method=PLAIN, rip=198.51.100.99, lip=10.0.0.1\n"
 	withMockOS(t, writeMockLog(t, "/custom/mail.log", content))
 	cfg := &config.Config{}
@@ -92,8 +93,8 @@ func TestCollectRecentIPsDovecotAuthFailure(t *testing.T) {
 }
 
 func TestCollectRecentIPsSkipsLocalhostAndEmptyIPs(t *testing.T) {
-	content := "Apr 14 10:00:00 host sshd[1]: Accepted publickey for root from 127.0.0.1 port 22 ssh2\n" +
-		"Apr 14 10:00:01 host sshd[2]: Accepted publickey for root from ::1 port 22 ssh2\n"
+	content := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 127.0.0.1 port 22 ssh2\n" +
+		recentStamp(time.Stamp) + " host sshd[2]: Accepted publickey for root from ::1 port 22 ssh2\n"
 	withMockOS(t, writeMockLogs(t, map[string]string{
 		"/var/log/auth.log": content,
 		"/var/log/secure":   content,
@@ -108,8 +109,8 @@ func TestCollectRecentIPsSkipsLocalhostAndEmptyIPs(t *testing.T) {
 }
 
 func TestCollectRecentIPsSkipsInfraIPs(t *testing.T) {
-	content := "Apr 14 10:00:00 host sshd[1]: Accepted publickey for root from 192.168.1.5 port 22 ssh2\n" +
-		"Apr 14 10:00:01 host sshd[2]: Accepted publickey for root from 203.0.113.99 port 22 ssh2\n"
+	content := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 192.168.1.5 port 22 ssh2\n" +
+		recentStamp(time.Stamp) + " host sshd[2]: Accepted publickey for root from 203.0.113.99 port 22 ssh2\n"
 	withMockOS(t, writeMockLogs(t, map[string]string{
 		"/var/log/auth.log": content,
 		"/var/log/secure":   content,
@@ -130,7 +131,7 @@ func TestCollectRecentIPsWebAccessLogPreferred(t *testing.T) {
 	t.Cleanup(platform.ResetForTest)
 	platform.SetOverrides(platform.Overrides{AccessLogPaths: []string{"/usr/local/apache/logs/access_log"}})
 	// Apache access log with a real Combined Log Format line.
-	content := "203.0.113.42 - - [14/Apr/2026:10:00:00 +0000] \"GET /index.php HTTP/1.1\" 200 1234 \"-\" \"-\"\n"
+	content := "203.0.113.42 - - [" + recentStamp(accessLogStamp) + "] \"GET /index.php HTTP/1.1\" 200 1234 \"-\" \"-\"\n"
 	withMockOS(t, writeMockLog(t, "/usr/local/apache/logs/access_log", content))
 	ips := collectRecentIPs(&config.Config{})
 	if src := ips["203.0.113.42"]; src != "HTTP request" {
@@ -149,8 +150,8 @@ func TestCollectRecentIPsScansEveryWebAccessLogCandidate(t *testing.T) {
 	})
 
 	withMockOS(t, writeMockLogs(t, map[string]string{
-		"/var/log/apache2/access.log":              "192.0.2.10 - - [14/Apr/2026:10:00:00 +0000] \"GET /server-status HTTP/1.1\" 200 1234 \"-\" \"-\"\n",
-		"/var/log/apache2/other_vhosts_access.log": "203.0.113.42 - - [14/Apr/2026:10:00:01 +0000] \"GET /index.php HTTP/1.1\" 200 1234 \"-\" \"-\"\n",
+		"/var/log/apache2/access.log":              "192.0.2.10 - - [" + recentStamp(accessLogStamp) + "] \"GET /server-status HTTP/1.1\" 200 1234 \"-\" \"-\"\n",
+		"/var/log/apache2/other_vhosts_access.log": "203.0.113.42 - - [" + recentStamp(accessLogStamp) + "] \"GET /index.php HTTP/1.1\" 200 1234 \"-\" \"-\"\n",
 	}))
 
 	ips := collectRecentIPs(&config.Config{})
@@ -171,7 +172,7 @@ func TestCollectRecentIPsClassifiesWHMAccessAsCPanelSource(t *testing.T) {
 		AccessLogPaths: []string{"/usr/local/cpanel/logs/access_log"},
 	})
 
-	content := "203.0.113.88 - - [14/Apr/2026:10:00:00 +0000] \"GET /json-api/listaccts HTTP/1.1\" 200 1234 \"-\" \"-\"\n"
+	content := "203.0.113.88 - - [" + recentStamp(accessLogStamp) + "] \"GET /json-api/listaccts HTTP/1.1\" 200 1234 \"-\" \"-\"\n"
 	withMockOS(t, writeMockLog(t, "/usr/local/cpanel/logs/access_log", content))
 
 	ips := collectRecentIPs(&config.Config{})
@@ -186,7 +187,7 @@ func TestCollectRecentIPsEximSMTPAuthFailureOnNonCPanelWhenLogExists(t *testing.
 	t.Cleanup(platform.ResetForTest)
 	platform.SetOverrides(platform.Overrides{Panel: &panel})
 
-	content := "2026-04-14 10:00:00 H=client [198.51.100.20]:1234 F=<spam@x> rejected RCPT <victim@host>: relay not permitted\n"
+	content := recentStamp(time.DateTime) + " H=client [198.51.100.20]:1234 F=<spam@x> rejected RCPT <victim@host>: relay not permitted\n"
 	withMockOS(t, writeMockLog(t, "/var/log/exim_mainlog", content))
 
 	ips := collectRecentIPs(&config.Config{})
@@ -205,9 +206,9 @@ func TestCollectRecentIPsDedupesAcrossSources(t *testing.T) {
 			tmp, _ := os.CreateTemp(t.TempDir(), "log")
 			switch name {
 			case "/var/log/auth.log", "/var/log/secure":
-				_, _ = tmp.WriteString("Apr 14 10:00:00 host sshd[1]: Accepted publickey for root from 203.0.113.77 port 22 ssh2\n")
+				_, _ = tmp.WriteString(recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.77 port 22 ssh2\n")
 			case "/usr/local/cpanel/logs/access_log":
-				_, _ = tmp.WriteString("203.0.113.77 - - [14/Apr/2026:10:00:01 +0000] \"GET /whm HTTP/1.1\" 200 0 \"-\" \"-\"\n")
+				_, _ = tmp.WriteString("203.0.113.77 - - [" + recentStamp(accessLogStamp) + "] \"GET /whm HTTP/1.1\" 200 0 \"-\" \"-\"\n")
 			default:
 				return nil, os.ErrNotExist
 			}
@@ -227,7 +228,7 @@ func TestFirstField(t *testing.T) {
 	cases := []struct {
 		in, want string
 	}{
-		{"203.0.113.5 - - [14/Apr/2026:10:00:00 +0000] \"GET /\"", "203.0.113.5"},
+		{"203.0.113.5 - - [" + recentStamp(accessLogStamp) + "] \"GET /\"", "203.0.113.5"},
 		{"2001:db8::1 rest of line", "2001:db8::1"},
 		{"not-an-ip first field here", ""},
 		{"", ""},
