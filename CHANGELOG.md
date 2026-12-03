@@ -9,6 +9,15 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Highlights
+
+- A new Critical alert, on by default, reports a process that gains root without sudo, su or another legitimate route, the usual sign of a kernel exploit.
+- Email alerts through a remote relay now need STARTTLS with a trusted certificate. Enable it before upgrading, or those alerts stop sending.
+- Kernel exploit protections now show as off where the kernel cannot run them, as with Ubuntu's default boot settings; `csm doctor` names the setting to change.
+- On observe-mode hosts, AF_ALG socket attempts are now reported instead of refused.
+- New checks report Java runtimes exposed to Java4Shell, Java applications that start a shell, and hosts where any local user can create user namespaces.
+- A new kernel protection reports zero-copy writes into AF_ALG sockets, the Copy Fail exploit path.
+
 ### Security
 
 - Server Hardening flags hosts where any local user can create user namespaces, which many kernel root exploits need.
@@ -18,7 +27,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
 - Upgrades reject older releases even when their version numbers differ in length.
-- On servers whose kernel cannot run them, kernel exploit protections now show as off and file watchers in automatic mode try their fallback backend.
+- On servers whose kernel cannot run them, kernel exploit protections now show as off, file watchers in automatic mode try their fallback backend, and both say why.
 - Existing socket restrictions stay in effect while CSM checks kernel protection.
 
 ### Added
@@ -36,15 +45,23 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Status, doctor and file watcher alerts explain why kernel protection could not start.
+#### Kernel protection
+
 - Repeated AF_ALG socket attempts by one user now raise one alert and a summary per minute instead of an alert per attempt.
 - AF_ALG alerts omit executable paths the kernel could not read in full.
-- Installers and upgrades stop when they cannot confirm the user is root.
-- The cPanel release test rejects an invalid timeout before requesting a snapshot rollback.
+
+#### Automatic response
+
 - Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.
+
+#### Findings
+
 - Site login pages with a "Continue with Google" button are no longer flagged and quarantined as Google phishing.
+
+#### Install and upgrade
+
+- Installers and upgrades stop when they cannot confirm the user is root.
 - Removing CSM on cPanel through the CLI or package manager keeps the ModSecurity user configuration that Apache needs to start.
-- Anonymized finding streams now replace account and domain names in a finding's context text too.
 
 #### Web UI
 
@@ -96,7 +113,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Restoring a quarantined file asks as a dangerous action, and its row buttons carry the same icons as Cleanup History.
 - A failed DB backup preview shows one error, and the Sessions table matches the other tables.
 - Loading placeholders use the same spinner on every page, and load errors are announced to screen readers.
-- The sign-in page no longer puts the cursor in the token field on load, so screen readers start with the page heading and any sign-in error. Screen readers now name the setting for each value in the firewall configuration summary.
+- The sign-in page no longer puts the cursor in the token field on load, so screen readers start with the page heading and any sign-in error.
+- Screen readers now name the setting for each value in the firewall configuration summary.
 
 #### Mail
 
