@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/coreos/go-systemd/v22/sdjournal"
@@ -38,26 +39,10 @@ func JournalSupported() bool { return true }
 func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 	out := r.queue.channel()
 
-	j, err := sdjournal.NewJournal()
+	j, err := openJournal(r.units, r.identifiers, nil)
 	if err != nil {
 		close(out)
-		return nil, fmt.Errorf("opening journal: %w", err)
-	}
-	matches := journalMatches(r.units, r.identifiers)
-	for i, match := range matches {
-		if err = j.AddMatch(match); err != nil {
-			_ = j.Close()
-			close(out)
-			return nil, fmt.Errorf("AddMatch %s: %w", match, err)
-		}
-		if i == len(matches)-1 {
-			continue
-		}
-		if err = j.AddDisjunction(); err != nil {
-			_ = j.Close()
-			close(out)
-			return nil, fmt.Errorf("AddDisjunction: %w", err)
-		}
+		return nil, err
 	}
 	if err = j.SeekTail(); err != nil {
 		_ = j.Close()
@@ -147,6 +132,78 @@ func (r *JournalReader) loop(ctx context.Context, j journalEntries, out chan<- L
 			return
 		}
 	}
+}
+
+// openJournal opens the journal selecting the units' and identifiers'
+// entries, from the uids rules trust when there are rules.
+func openJournal(units, identifiers []string, rules []SenderRule) (*sdjournal.Journal, error) {
+	j, err := sdjournal.NewJournal()
+	if err != nil {
+		return nil, fmt.Errorf("opening journal: %w", err)
+	}
+	groups := journalMatchGroups(units, identifiers, rules)
+	for i, group := range groups {
+		for _, match := range group {
+			if err = j.AddMatch(match); err != nil {
+				_ = j.Close()
+				return nil, fmt.Errorf("AddMatch %s: %w", match, err)
+			}
+		}
+		if i == len(groups)-1 {
+			continue
+		}
+		if err = j.AddDisjunction(); err != nil {
+			_ = j.Close()
+			return nil, fmt.Errorf("AddDisjunction: %w", err)
+		}
+	}
+	return j, nil
+}
+
+// ReadJournalTail returns the newest n entries of the units and identifiers
+// from the uids rules trust, oldest first, rendered as the follow reader
+// renders them. The caller still checks each with TrustedLine. On an error
+// it also returns the entries read before it.
+func ReadJournalTail(units, identifiers []string, rules []SenderRule, n int) ([]Line, error) {
+	j, err := openJournal(units, identifiers, rules)
+	if err != nil {
+		return nil, err
+	}
+	// A read-only handle: closing it cannot lose an entry already read.
+	defer func() { _ = j.Close() }()
+	if err := j.SeekTail(); err != nil {
+		return nil, fmt.Errorf("seek tail: %w", err)
+	}
+	return readJournalTail(j, n)
+}
+
+type tailEntries interface {
+	Previous() (uint64, error)
+	GetEntry() (*sdjournal.JournalEntry, error)
+}
+
+// readJournalTail steps back over at most n entries from the tail. An
+// unreadable entry still takes its place in the window: damaged entries must
+// not stretch one read over the whole journal.
+func readJournalTail(j tailEntries, n int) ([]Line, error) {
+	var lines []Line
+	for range n {
+		moved, err := j.Previous()
+		if err != nil {
+			slices.Reverse(lines)
+			return lines, fmt.Errorf("journal previous: %w", err)
+		}
+		if moved == 0 {
+			break
+		}
+		entry, err := j.GetEntry()
+		if err != nil {
+			continue
+		}
+		lines = append(lines, JournalLine(entry.Fields, journalPosition(entry)))
+	}
+	slices.Reverse(lines)
+	return lines, nil
 }
 
 // journalPosition names the entry by its cursor and the time journald

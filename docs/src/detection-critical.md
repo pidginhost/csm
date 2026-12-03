@@ -232,6 +232,7 @@ CSM also weighs which log named the address:
 
 - A sighting in a log the service wrote outranks one in a log file any local user can write.
 - An address named only by such a user-writable file never causes a block and gets no AbuseIPDB lookup.
+- Where syslog goes through journald, SSH sightings come from the login entries sshd's own root process wrote to the journal, and the auth log file is not read. An address seen only in an SSH login can then be blocked.
 - A rewritten HTTP sighting cannot use a syslog record as proof that the address connected.
 
 ### The local threat score

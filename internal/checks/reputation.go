@@ -19,6 +19,8 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/eximlog"
+	csmlog "github.com/pidginhost/csm/internal/log"
+	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/mailstats"
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/netutil"
@@ -736,6 +738,18 @@ func collectRecentIPs(cfg *config.Config) map[string]string {
 	return ips
 }
 
+// sshJournalTail reads sshd's newest n journal entries, oldest first; a
+// variable for tests.
+var sshJournalTail = func(n int) ([]maillog.Line, error) {
+	units, identifiers, rules := SSHJournal()
+	return maillog.ReadJournalTail(units, identifiers, rules, n)
+}
+
+// reputationViaSSHJournal names the sighting of an address in a login sshd
+// recorded in the journal. Unlike an auth log file line, no local user can
+// write one.
+const reputationViaSSHJournal = "SSH login (journal)"
+
 // reputationSightingWindow is how old a local record may be and still
 // corroborate intel.
 const reputationSightingWindow = 24 * time.Hour
@@ -766,15 +780,33 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 	}
 	info := platform.Detect()
 
-	// SSH logins. Path differs by OS family (secure vs auth.log); the old
-	// hardcoded /var/log/secure made this loop dead on Debian/Ubuntu.
-	for _, rec := range tailFileRecords(info.AuthLogPath(), 50) {
-		if !strings.Contains(rec.text, "Accepted") {
-			continue
+	// SSH logins. Where syslog goes through journald, from the entries
+	// sshd's privileged process wrote; the auth log file then only copies
+	// them, next to lines any local user can add. Otherwise from that file,
+	// whose path differs by OS family (secure vs auth.log).
+	if sshLoginsFromJournal.Load() {
+		_, _, rules := SSHJournal()
+		lines, err := sshJournalTail(50)
+		if err != nil {
+			csmlog.Warn("reputation: reading sshd journal entries failed", "err", err)
 		}
-		if _, ip, _, ok := sshAcceptedRecord(strings.Fields(rec.text)); ok {
-			at, _ := syslogLineTime(rec.text, now)
-			add(ip, "SSH login", scanned(rec, at))
+		for _, line := range lines {
+			if !maillog.TrustedLine(line, rules) {
+				continue
+			}
+			if _, ip, _, ok := sshAcceptedRecord(strings.Fields(line.Message)); ok {
+				add(ip, reputationViaSSHJournal, scanRecord{stream: line.Position.Stream, cursor: line.Position.Cursor, at: line.Position.ObservedAt})
+			}
+		}
+	} else {
+		for _, rec := range tailFileRecords(info.AuthLogPath(), 50) {
+			if !strings.Contains(rec.text, "Accepted") {
+				continue
+			}
+			if _, ip, _, ok := sshAcceptedRecord(strings.Fields(rec.text)); ok {
+				at, _ := syslogLineTime(rec.text, now)
+				add(ip, "SSH login", scanned(rec, at))
+			}
 		}
 	}
 
