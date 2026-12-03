@@ -10,6 +10,7 @@
       "admin_cross_account_overlap",
       "af_alg_enforcement_corrected",
       "af_alg_socket_use",
+      "alert_email_failed",
       "antispam_apply_failed",
       "antispam_controller_open",
       "antispam_file_replaced",

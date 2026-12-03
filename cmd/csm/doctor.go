@@ -111,6 +111,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	ftpMissing, ftpRestart := pureFTPDPeerGaps()
 	report.Checks = append(report.Checks, webRewriteDoctorCheck(rewrite, cfg), webPeerLogDoctorCheck(platform.Detect(), rewrite, os.Stat, time.Now()),
 		loginSourcesDoctorCheck(maillog.JournalUsable(), cfg, platform.DetectMTA(), platform.Detect().MailLogPath(), ftpMissing, ftpRestart))
+	report.Checks = append(report.Checks, smtpRelayDoctorCheck(cfg, doctorProbeSMTPRelay)...)
 
 	// 2. Daemon reachable
 	resp, err := readStatus()
