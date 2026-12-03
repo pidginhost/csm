@@ -47,6 +47,16 @@ var ErrNotBuilt = errors.New("BPF support not compiled in (rebuild with -tags bp
 // "newer kernel".
 var ErrUnsupported = errors.New("kernel does not support requested BPF program type")
 
+// Unsupported returns an error that matches ErrUnsupported but reads as the
+// specific reason, so status, doctor and logs do not prefix a precise cause
+// with the generic text.
+func Unsupported(reason string) error { return unsupportedError(reason) }
+
+type unsupportedError string
+
+func (e unsupportedError) Error() string        { return string(e) }
+func (e unsupportedError) Is(target error) bool { return target == ErrUnsupported }
+
 var (
 	backendMetric     *metrics.GaugeVec
 	backendMetricOnce sync.Once

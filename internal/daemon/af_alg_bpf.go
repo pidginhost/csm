@@ -32,7 +32,7 @@ func tryStartBPFLSM(_ context.Context, alertCh chan<- alert.Finding, cfg *config
 	res := kmitigation.Resolve(afalgblock.Entry, kmitigation.ConfiguredAuto, cfg.ObserveMode(),
 		kmitigation.Applicability{Applicable: true}, bpf.Probe(), kmitigation.Built)
 	if res.Mode == kmitigation.ModeOff {
-		return nil, fmt.Errorf("%w: %s", bpf.ErrUnsupported, res.Reason)
+		return nil, bpf.Unsupported(res.Reason)
 	}
 	h, err := kmitigation.Start(res.Mode, afalgblock.Entry.Spec)
 	if err != nil {
