@@ -62,7 +62,7 @@ func javaChildProgram(ev ExecEvent) string {
 
 // observe runs on the exec event loop and does no I/O.
 func (m *javaChildMonitor) observe(ev ExecEvent) {
-	if ev.UID == 0 || ev.PPID <= 1 || !checks.IsJavaChildCandidate(javaChildProgram(ev)) {
+	if ev.PPID <= 1 || !checks.IsJavaChildCandidate(javaChildProgram(ev)) {
 		return
 	}
 	m.queue.TrySend(ev)

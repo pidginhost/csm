@@ -111,3 +111,115 @@ func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 		}
 	}
 }
+
+// execEventsUnder loads the exec program and forwards each decoded event for
+// an executable below dir, in the order the ring delivered them.
+func execEventsUnder(t *testing.T, dir string) (<-chan ExecEvent, *execBPF) {
+	t.Helper()
+	backend, err := startExecBPF(context.Background(), make(chan alert.Finding, 1), &config.Config{})
+	if err != nil {
+		t.Fatalf("start exec monitor: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopReader := backend.reader.Start(ctx)
+	events := make(chan ExecEvent, 64)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for work := range backend.reader.Events() {
+			work.Process(func(ev ExecEvent) {
+				if !strings.HasPrefix(ev.Filename, dir+"/") {
+					return
+				}
+				select {
+				case events <- ev:
+				case <-ctx.Done():
+				}
+			})
+		}
+	}()
+	// The reader closes its output once cancelled, so the consumer stops
+	// before the producer is detached and the reader joined.
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = backend.link.Close()
+		stopReader()
+		_ = backend.objs.Close()
+	})
+	return events, backend
+}
+
+// Root starts are dropped in the kernel unless the parent's executable is
+// named exactly java, so a root JVM's shell reaches userspace while other
+// root starts cost nothing there.
+func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("the exec monitor kernel test runs as root")
+	}
+	shell, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	events, backend := execEventsUnder(t, dir)
+
+	// Each parent is a root copy of the shell under the given name, and its
+	// child a second copy named sh beside it. A symlink named java would not
+	// do: the kernel names the executable it resolved.
+	start := func(parentName string) string {
+		t.Helper()
+		sub := filepath.Join(dir, parentName)
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		parent, child := filepath.Join(sub, parentName), filepath.Join(sub, "sh")
+		for _, path := range []string{parent, child} {
+			if err := os.WriteFile(path, shell, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		// The final builtin keeps the parent from replacing itself with the child.
+		cmd := exec.CommandContext(ctx, parent, "-c", child+" -c true; exit 0")
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
+		cmd.Dir = "/"
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", parentName, err, out)
+		}
+		return child
+	}
+	dropped := map[string]bool{}
+	for _, name := range []string{"javac", "jav", "notjava"} {
+		dropped[start(name)] = true
+	}
+	// The ring delivers in reservation order, so an event from an earlier
+	// parent arrives before the java parent's.
+	passed := start("java")
+
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if dropped[ev.Filename] {
+				t.Fatalf("root start from a parent not named java reached userspace: %+v", ev)
+			}
+			if ev.Filename != passed {
+				continue
+			}
+			if ev.UID != 0 || ev.Comm != "sh" || ev.ParentComm != "java" || ev.PID <= 1 || ev.PPID <= 1 {
+				t.Fatalf("event %+v, want a root sh with a java parent", ev)
+			}
+			// A lost event would leave the dropped parents unproven.
+			for row, status := range backend.reader.QueueStatuses(time.Now()) {
+				if status.DroppedTotal != 0 {
+					t.Fatalf("exec %s queue lost %d events", row, status.DroppedTotal)
+				}
+			}
+			return
+		case <-deadline:
+			t.Fatal("no exec event for a root shell started by a root process named java")
+		}
+	}
+}

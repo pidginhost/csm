@@ -18,8 +18,8 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-// JavaSpawnedShellCheck reports a non-root Java process that starts a shell,
-// a downloader or a network tool: the usual first step after remote code
+// JavaSpawnedShellCheck reports a Java process that starts a shell, a
+// downloader or a network tool: the usual first step after remote code
 // execution in a Java application. Build servers start shells too, so a
 // plain shell is a Warning; a payload shape or a network tool is High.
 const JavaSpawnedShellCheck = "java_spawned_shell"
@@ -133,7 +133,7 @@ func isJavaChildProgram(program string) bool {
 // cachedParentExe, when given, only after the parent has exited. The cache can
 // hold a stale entry for a reused PID, so it must never override /proc.
 func InspectJavaChild(s JavaChildStart, cachedParentExe func() string) *alert.Finding {
-	if s.UID <= 0 || s.PID <= 1 || s.PPID <= 1 || !IsJavaChildCandidate(s.Program) {
+	if s.PID <= 1 || s.PPID <= 1 || !IsJavaChildCandidate(s.Program) {
 		return nil
 	}
 	jvm, err := osFS.Readlink(procExePath(s.PPID))
@@ -723,7 +723,7 @@ func CheckJavaSpawnedShells(ctx context.Context, _ *config.Config, _ *state.Stor
 			continue
 		}
 		uid, ok := processStatusUID(status)
-		if !ok || uid == 0 {
+		if !ok {
 			continue
 		}
 		ppid, _, ok := procParentAndTTY(id)
