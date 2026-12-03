@@ -149,6 +149,12 @@ func runAFAlgChild(t *testing.T, uid uint32, longPath bool, want string) string 
 // the child traversal of the root-owned Go build directories.
 func runProbe(t *testing.T, action string, uid uint32, longPath bool, want string) string {
 	t.Helper()
+	attr := &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+	return runProbeAs(t, action, attr, longPath, want)
+}
+
+func runProbeAs(t *testing.T, action string, attr *syscall.SysProcAttr, longPath bool, want string) string {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -179,13 +185,13 @@ func runProbe(t *testing.T, action string, uid uint32, longPath bool, want strin
 	child.ExtraFiles = []*os.File{file}
 	child.Env = []string{}
 	child.Stderr = os.Stderr
-	child.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+	child.SysProcAttr = attr
 	out, err := child.Output()
 	if err != nil {
 		t.Fatalf("AF_ALG child: %v", err)
 	}
 	if got := strings.TrimSpace(string(out)); got != want {
-		t.Fatalf("%s as uid %d = %q, want %q", action, uid, got, want)
+		t.Fatalf("%s as uid %d = %q, want %q", action, attr.Credential.Uid, got, want)
 	}
 	return comm
 }
@@ -380,9 +386,11 @@ func TestKernelAFAlgZerocopyBlockRefusesSplice(t *testing.T) {
 			t.Fatalf("%s: exe = %q, want %q", action, ev.Exe, filepath.Base(executable))
 		}
 	}
-	comm := runProbe(t, "afalg-send", 1001, false, "allowed")
-	if ev, ok := nextEvent(t, h.Reader.Events(), comm, 200*time.Millisecond); ok {
-		t.Fatalf("send produced an event: %+v", ev)
+	for _, uid := range []uint32{0, 1001} {
+		comm := runProbe(t, "afalg-send", uid, false, "allowed")
+		if ev, ok := nextEvent(t, h.Reader.Events(), comm, 200*time.Millisecond); ok {
+			t.Fatalf("send as uid %d produced an event: %+v", uid, ev)
+		}
 	}
 }
 
@@ -400,25 +408,44 @@ func TestKernelAFAlgZerocopyDetectObservesSplice(t *testing.T) {
 	}
 }
 
-// Copy Fail is a local privilege escalation, so root gains nothing from it.
-// Root's zero-copy and plain writes pass silently in both modes, while a
-// non-root write right after them still reports.
+// Both probes see uid 0. Only the first has uid 0 on the host. Their host
+// groups are reversed so using the gid instead of the uid fails this test.
 func TestKernelAFAlgZerocopyExemptsRoot(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatalf("kernel tests run as root, euid = %d", os.Geteuid())
 	}
 	requireAFAlgOpenable(t)
+	const mappedUID = 1001
+	hostRoot := &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: 1001}}
+	mappedRoot := &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: mappedUID, Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: 0, Size: 1}},
+		Credential:  &syscall.Credential{Uid: 0, Gid: 0, NoSetGroups: true},
+	}
 	for _, tc := range []struct {
-		mode        kmitigation.Mode
-		nonRootWant string
-	}{{kmitigation.ModeDetect, "allowed"}, {kmitigation.ModeBlock, "EPERM"}} {
+		mode    kmitigation.Mode
+		result  string
+		verdict kmitigation.Verdict
+	}{
+		{kmitigation.ModeDetect, "allowed", kmitigation.VerdictObserved},
+		{kmitigation.ModeBlock, "EPERM", kmitigation.VerdictRefused},
+	} {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			h, stop := startAFAlgZerocopy(t, tc.mode)
 			defer stop()
 			for _, action := range []string{"afalg-splice", "afalg-write"} {
-				root := runProbe(t, action, 0, false, "allowed")
-				marker := runProbe(t, action, 1001, false, tc.nonRootWant)
-				requireNoEventBefore(t, h.Reader.Events(), root, marker)
+				root := runProbeAs(t, action, hostRoot, false, "allowed")
+				marker := runProbeAs(t, action, mappedRoot, false, tc.result)
+				ev := requireNoEventBefore(t, h.Reader.Events(), root, marker)
+				if ev.UID != mappedUID || ev.Verdict != tc.verdict {
+					t.Fatalf("%s: event %+v, want host uid %d and verdict %v", action, ev, mappedUID, tc.verdict)
+				}
+			}
+			for stage, status := range h.Reader.QueueStatuses(time.Now()) {
+				if status.DroppedTotal != 0 {
+					t.Fatalf("%s lost %d events while checking for silent root writes", stage, status.DroppedTotal)
+				}
 			}
 		})
 	}
@@ -427,7 +454,7 @@ func TestKernelAFAlgZerocopyExemptsRoot(t *testing.T) {
 // requireNoEventBefore fails if comm's event arrives before marker's. The
 // ring buffer keeps order and comm's probe exited before marker's started, so
 // the marker's event bounds the wait.
-func requireNoEventBefore(t *testing.T, events <-chan queuehealth.Work[kmitigation.Event], comm, marker string) {
+func requireNoEventBefore(t *testing.T, events <-chan queuehealth.Work[kmitigation.Event], comm, marker string) kmitigation.Event {
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
@@ -442,7 +469,7 @@ func requireNoEventBefore(t *testing.T, events <-chan queuehealth.Work[kmitigati
 			case comm:
 				t.Fatalf("unexpected event: %+v", ev)
 			case marker:
-				return
+				return ev
 			}
 		case <-timeout:
 			t.Fatalf("no event for the marker probe %q", marker)
