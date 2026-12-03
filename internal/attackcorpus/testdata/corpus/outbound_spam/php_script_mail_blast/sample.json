@@ -1,0 +1,40 @@
+{
+  "name": "php_script_mail_blast",
+  "category": "outbound_spam",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "A PHP script planted in an uploads directory sends a stream of messages through the local sendmail.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes, and Exim spool files for the first messages.",
+  "events": [
+    {
+      "source": "exim_spool",
+      "at": "2026-11-30T11:00:00Z",
+      "message_id": "1wQe00-0007Ij-4O",
+      "header": "1wQe00-0007Ij-4O-H.b64",
+      "data": "1wQe00-0007Ij-4O-D.b64"
+    },
+    {
+      "source": "exim_spool",
+      "at": "2026-11-30T11:00:02Z",
+      "message_id": "1wQe01-0007Ij-4O",
+      "header": "1wQe01-0007Ij-4O-H.b64",
+      "data": "1wQe01-0007Ij-4O-D.b64"
+    },
+    {
+      "source": "exim_spool",
+      "at": "2026-11-30T11:00:04Z",
+      "message_id": "1wQe02-0007Ij-4O",
+      "header": "1wQe02-0007Ij-4O-H.b64",
+      "data": "1wQe02-0007Ij-4O-D.b64"
+    },
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "gap": "The PHP relay detector, which reads the spool, ships disabled, and the Exim log rate rule counts SMTP AUTH sends only."
+    }
+  }
+}

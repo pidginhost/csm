@@ -25,6 +25,10 @@
       ],
       "remediation": {
         "public_html/assets/js/analytics.js": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     },
     "fullscan": {

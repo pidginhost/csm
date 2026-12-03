@@ -20,15 +20,15 @@ import (
 	"unicode/utf8"
 )
 
-// Finding is one recorded finding, reduced to what replay reads. There is no
-// source address field: the audit schema has none, and replay extracts it
-// from the message exactly as the live path does.
+// Finding is one recorded finding, reduced to what replay reads.
 type Finding struct {
 	At        time.Time
 	Check     string
 	Severity  string
 	Message   string
 	Details   string
+	SourceIP  string
+	Producer  string
 	FindingID string
 	// Ordinal is the 1-based row of the finding in its recording.
 	Ordinal int
@@ -123,6 +123,12 @@ type wireEvent struct {
 	Mailbox   string       `json:"mailbox,omitempty"`
 	Process   *wireProcess `json:"process,omitempty"`
 	CIDRs     []string     `json:"cidrs,omitempty"`
+
+	SourceIP         string   `json:"source_ip,omitempty"`
+	CPUser           string   `json:"cp_user,omitempty"`
+	SprayTargets     []string `json:"spray_targets,omitempty"`
+	MailLoginFailure bool     `json:"mail_login_failure,omitempty"`
+	Producer         string   `json:"producer,omitempty"`
 }
 
 type wireProcess struct {
@@ -210,7 +216,10 @@ func decodeFinding(data []byte) (Finding, bool, error) {
 	case e.Timestamp == nil:
 		return Finding{}, false, errMissingTime
 	}
-	f := Finding{At: *e.Timestamp, Check: e.Check, Severity: e.Severity, Message: e.Message, Details: e.Details, FindingID: e.FindingID}
+	f := Finding{
+		At: *e.Timestamp, Check: e.Check, Severity: e.Severity, Message: e.Message,
+		Details: e.Details, FindingID: e.FindingID, SourceIP: e.SourceIP, Producer: e.Producer,
+	}
 	return f, !e.Timestamp.IsZero(), nil
 }
 

@@ -22,6 +22,10 @@
       ],
       "remediation": {
         "public_html/wp-content/plugins/demo-slider/assets/images/light_square.png": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     },
     "tier": {
@@ -34,6 +38,10 @@
       ],
       "remediation": {
         "public_html/wp-content/plugins/demo-slider/assets/images/light_square.png": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     },
     "fullscan": {
@@ -46,6 +54,10 @@
       ],
       "remediation": {
         "public_html/wp-content/plugins/demo-slider/assets/images/light_square.png": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     }
   }

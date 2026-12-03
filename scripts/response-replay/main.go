@@ -185,7 +185,7 @@ type policyInfo struct {
 	HTTPScannerAction         string `json:"http_scanner_action"`
 	BlockCpanelLogins         bool   `json:"block_cpanel_logins"`
 	PHPRelayIPRecipientMode   string `json:"php_relay_ip_recipient_mode"`
-	// The audit log does not record a finding's structured source address.
+	// Older audit rows omit the structured source address.
 	// When set, ip_reputation addresses are recovered from the producer's
 	// message form; the report counts and states it.
 	ReconstructReputationSource bool `json:"reconstruct_reputation_source"`
@@ -236,7 +236,10 @@ func parseSeverity(s string) (alert.Severity, bool) {
 
 func toAlert(f responsereplay.Finding) alert.Finding {
 	sev, _ := parseSeverity(f.Severity)
-	return alert.Finding{Check: f.Check, Severity: sev, Message: f.Message, Details: f.Details}
+	return alert.Finding{
+		Check: f.Check, Severity: sev, Message: f.Message, Details: f.Details,
+		SourceIP: f.SourceIP, Observation: alert.Observation{Producer: f.Producer},
+	}
 }
 
 // newClassifier builds the model's decisions from the live registry
@@ -253,7 +256,7 @@ func newClassifier(o options) (responsereplay.Classifier, *int) {
 		Blockable:      func(f responsereplay.Finding) bool { return checks.BlockableFinding(cfg, toAlert(f)) },
 		ChallengeFirst: func(f responsereplay.Finding) bool { return checks.ChallengeRoutesFinding(cfg, toAlert(f)) },
 		SourceIP: func(f responsereplay.Finding) string {
-			if ip := checks.RecordedSourceIP(toAlert(f)); ip != "" || !o.reconstructReputation {
+			if ip := checks.RecordedSourceIP(toAlert(f)); ip != "" || f.SourceIP != "" || !o.reconstructReputation {
 				return ip
 			}
 			ip := checks.ReputationMessageSourceIP(toAlert(f))

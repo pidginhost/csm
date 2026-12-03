@@ -9,7 +9,7 @@ mkdir -p -m 700 "$output"
 chmod 700 "$output"
 output=$(cd "$output" && pwd -P)
 # Old local reports must never satisfy the current run after a missing test.
-for report in realtime.json tier.json fullscan.json engines.txt tests.jsonl; do
+for report in realtime.json tier.json fullscan.json events.json engines.txt tests.jsonl; do
     : > "$output/$report"
     chmod 600 "$output/$report"
 done
@@ -112,6 +112,6 @@ export CGO_LDFLAGS
 start=$(date +%s)
 go test -json -count=1 -timeout=30m -tags yara ./internal/attackcorpus ./internal/daemon ./internal/checks \
     -run '^TestAttackCorpus' | tee "$output/tests.jsonl"
-for path in realtime tier fullscan; do
+for path in realtime tier fullscan events; do
     [[ -s "$output/$path.json" ]]
 done

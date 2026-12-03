@@ -18,12 +18,15 @@ import (
 //   - Gaps: a result on a path with a gap and no "gap closed:" failure.
 //   - Missed: a "missed:" or "severity:" failure; an expected finding absent
 //     and one below its minimum both leave the path short of its contract.
+//   - IncidentGaps: a completed replay on a path with an incident gap and no "gap
+//     closed: incident" failure.
 //   - FalsePositives, ClosedGaps, RemediationMismatches, Errors: a "false
 //     positive:", "gap closed:", "remediation:" or "error:" failure.
 type Counts struct {
 	Samples               int `json:"samples"`
 	Detected              int `json:"detected"`
 	Gaps                  int `json:"gaps"`
+	IncidentGaps          int `json:"incident_gaps"`
 	Missed                int `json:"missed"`
 	FalsePositives        int `json:"false_positives"`
 	ClosedGaps            int `json:"closed_gaps"`
@@ -50,6 +53,9 @@ func Summarize(results []Result) map[Category]Counts {
 		}
 		if r.Gap != "" {
 			c.Gaps += 1 - has("gap closed")
+		}
+		if r.IncidentGap != "" && has("error") == 0 && !slices.ContainsFunc(r.Failures, func(f string) bool { return strings.HasPrefix(f, "gap closed: incident ") }) {
+			c.IncidentGaps++
 		}
 		c.Missed += has("missed", "severity")
 		c.FalsePositives += has("false positive")
