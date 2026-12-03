@@ -44,10 +44,10 @@ func TestReputationFindingsCarryTheirIntel(t *testing.T) {
 		"203.0.113.47": {Score: 90, Category: "Hacking", CheckedAt: checked},
 	}})
 	withMockOS(t, mockOSWithAuthLog(t, strings.Join([]string{
-		"Apr 14 10:00:00 host sshd[1]: Accepted publickey for root from 203.0.113.45 port 22 ssh2",
-		"Apr 14 10:00:01 host sshd[1]: Accepted publickey for root from 203.0.113.46 port 22 ssh2",
-		"Apr 14 10:00:02 host sshd[1]: Accepted publickey for root from 203.0.113.47 port 22 ssh2",
-		"Apr 14 10:00:03 host sshd[1]: Accepted publickey for root from 203.0.113.48 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.45 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.46 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.47 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.48 port 22 ssh2",
 	}, "\n")+"\n"))
 	before := time.Now()
 	findings := CheckIPReputation(context.Background(), &config.Config{StatePath: statePath}, nil)

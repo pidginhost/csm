@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -29,7 +30,7 @@ func TestSSHReputationRequiresSuccessRecord(t *testing.T) {
 			for _, ip := range []string{"192.0.2.50", "203.0.113.9", "198.51.100.7"} {
 				GetThreatDB().badIPs[ip] = "test-feed"
 			}
-			withMockOS(t, mockOSWithAuthLog(t, "Oct  2 12:00:00 host "+tc.line+"\n"))
+			withMockOS(t, mockOSWithAuthLog(t, recentStamp(time.Stamp)+" host "+tc.line+"\n"))
 			cfg := &config.Config{StatePath: statePath}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.BlockIPs = true

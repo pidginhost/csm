@@ -70,7 +70,7 @@ func TestWritableSightingNeverDisplacesTrustedOne(t *testing.T) {
 // nominations would otherwise spend the lookups trusted sightings need.
 func TestWritableOnlySightingGetsNoLookup(t *testing.T) {
 	cfg, _ := reputationQueueFixture(t, 1)
-	withMockOS(t, mockOSWithAuthLog(t, "Sep 10 10:00:00 host sshd[1]: Accepted publickey for alice from 198.51.100.1 port 22 ssh2\n"))
+	withMockOS(t, mockOSWithAuthLog(t, recentStamp(time.Stamp)+" host sshd[1]: Accepted publickey for alice from 198.51.100.1 port 22 ssh2\n"))
 	var queries atomic.Int32
 	withReputationQueueTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		queries.Add(1)
