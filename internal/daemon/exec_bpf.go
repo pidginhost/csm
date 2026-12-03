@@ -112,6 +112,11 @@ func (e *execBPF) Run(ctx context.Context) {
 			}
 			work.Process(func(ev ExecEvent) {
 				e.count.Add(1)
+				// General exec checks and ancestry scoring only consume non-root starts.
+				if ev.UID == 0 {
+					e.javaChild.observe(ev)
+					return
+				}
 				req := processctxRequestFromExec(ev)
 				populateProcessCtxFromExec(pcCache, ev, req.StartedAt)
 				if ev.PID != 0 {

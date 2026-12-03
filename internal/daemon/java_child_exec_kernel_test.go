@@ -21,8 +21,8 @@ import (
 // A program named java that starts a shell is judged live: the exec monitor
 // queues the shell, the worker identifies its Java parent and reports a
 // Warning for the shell. A root JVM is judged the same way. Where the worker
-// cannot see the kernel's PIDs, as in a container, only the recorded start of
-// the JVM identifies it.
+// cannot see the kernel's PIDs, as in a container, the kernel records the Java parent
+// and its launch path with separate exec events.
 func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("the exec monitor kernel test runs as root")
@@ -57,6 +57,7 @@ func reportsShellStartedByJava(t *testing.T, cred *syscall.Credential, key strin
 		t.Fatal(err)
 	}
 
+	parentEvents, _ := execEventsUnder(t, dir)
 	alertCh := make(chan alert.Finding, 500)
 	backend, err := startExecBPF(context.Background(), alertCh, &config.Config{})
 	if err != nil {
@@ -103,12 +104,21 @@ func reportsShellStartedByJava(t *testing.T, cred *syscall.Credential, key strin
 			// A container can see a different PID for this process than the
 			// host tracepoint. In that case verify the kernel PID against the
 			// independent exec record for this test's unique executable.
-			if f.Process.PPID != parent {
+			if cred == nil {
 				cache, _ := ProcessCtx()
-				entry, ok := cache.Get(f.Process.PPID)
-				if !ok || entry.Exe != jvm {
-					t.Fatalf("kernel parent %d did not execute %s", f.Process.PPID, jvm)
+				for _, pid := range []int{f.Process.PPID, f.PID} {
+					if _, ok := cache.Get(pid); ok {
+						t.Fatalf("root Java exec PID %d entered the shared process cache", pid)
+					}
 				}
+			}
+			select {
+			case ev := <-parentEvents:
+				if ev.Filename != jvm || int(ev.PID) != f.Process.PPID {
+					t.Fatalf("parent exec %+v does not identify JVM PID %d", ev, f.Process.PPID)
+				}
+			case <-deadline:
+				t.Fatal("missing independent JVM start")
 			}
 			if !strings.Contains(f.Details, "Java process: PID "+strconv.Itoa(f.Process.PPID)+", exe: "+jvm) {
 				t.Fatalf("details do not name the java parent %d at %s:\n%s", parent, jvm, f.Details)
@@ -123,6 +133,79 @@ func reportsShellStartedByJava(t *testing.T, cred *syscall.Credential, key strin
 			return
 		case <-deadline:
 			t.Fatal("no java_spawned_shell finding for a shell started by a process named java")
+		}
+	}
+}
+
+// The monitor attaches after the JVM starts and drains its records only
+// after the JVM and shell exit. Neither /proc nor a previous JVM record
+// can supply the parent identity.
+func TestKernelJavaChildAfterUnobservedParentExits(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("kernel test requires root")
+	}
+	dir := t.TempDir()
+	jvm, sh := filepath.Join(dir, "java"), filepath.Join(dir, "sh")
+	shell, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{jvm, sh} {
+		if err := os.WriteFile(path, shell, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, jvm, "-c", `read ready; "$1" -c true; exit $?`, jvm, sh)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	}()
+	findings := make(chan alert.Finding, 64)
+	backend, err := startExecBPF(ctx, findings, &config.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-ready:
+		case <-ctx.Done():
+		}
+		backend.Run(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	close(ready)
+	for {
+		select {
+		case f := <-findings:
+			if f.Check != checks.JavaSpawnedShellCheck || !strings.Contains(f.Message, sh+" (PID ") {
+				continue
+			}
+			if f.DedupKey != "uid:0:shell" || f.Severity != alert.Warning || !strings.Contains(f.Details, ", exe: java,") {
+				t.Fatalf("unexpected root shell finding: %+v", f)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal("missing root shell finding after JVM exit")
 		}
 	}
 }
@@ -184,7 +267,7 @@ func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
 	// named java would not do: the kernel names the executable it resolved.
 	start := func(parentName string) (string, string) {
 		t.Helper()
-		sub := filepath.Join(dir, parentName)
+		sub := filepath.Join(dir, "root exec "+parentName)
 		if err := os.Mkdir(sub, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +280,7 @@ func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		// The final builtin keeps the parent from replacing itself with the child.
-		cmd := exec.CommandContext(ctx, parent, "-c", child+" -c true; exit 0")
+		cmd := exec.CommandContext(ctx, parent, "-c", `"$1" -c true; exit $?`, parent, child)
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		cmd.Dir = "/"
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -229,8 +312,12 @@ func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
 			if ev.UID != 0 || ev.PID <= 1 || ev.PPID <= 1 {
 				t.Fatalf("event %+v, want a root start", ev)
 			}
-			if (ev.Filename == jvm && ev.Comm != "java") || (ev.Filename == shellChild && (ev.Comm != "sh" || ev.ParentComm != "java")) {
-				t.Fatalf("event %+v, want the java start or its sh", ev)
+			if ev.Filename == jvm {
+				if ev.Comm != "java" || ev.JavaParent || !ev.RootJVMStart || ev.RootJVM.leaderStart == 0 {
+					t.Fatalf("unexpected root JVM start: %+v", ev)
+				}
+			} else if ev.Comm != "sh" || ev.ParentComm != "java" || !ev.JavaParent || ev.RootJVMStart || ev.ParentJVM.leaderStart == 0 {
+				t.Fatalf("unexpected root shell start: %+v", ev)
 			}
 			if len(pending) > 0 {
 				continue
