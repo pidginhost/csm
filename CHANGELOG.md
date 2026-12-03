@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- Alert email diagnostics keep credentials and message content out of findings and doctor output.
 - With `auto_response.dry_run` off, hosts where sshd logs to the journal now block a threat-listed address seen in a recent SSH login.
 - When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from permanent blocks, even after a restart.
 
@@ -21,6 +22,18 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Fixed
 
 - The AF_ALG write protection no longer reports or refuses host root, so its kernel crypto use stops raising false Critical alerts.
+
+### Added
+
+- Email alerts can trust a private CA or a relay's self-signed certificate listed in `alerts.email.smtp_ca_file`.
+- Email alerts through a relay on port 465 now use implicit TLS, with the same certificate checks as STARTTLS.
+- `csm doctor` connects to the alert email relay with the same TLS checks as delivery and warns with the fix when it fails.
+- A failed alert email now raises a High finding naming the relay, so the Web UI, history and webhooks show that email is down.
+
+### Fixed
+
+- A relay outage appears on the other alert channels without generating another email.
+- A relay disconnect after accepting an email no longer causes duplicate delivery or a false outage report.
 
 ## [4.17.0] - 2026-12-03
 

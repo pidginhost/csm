@@ -60,7 +60,7 @@ func outboundDependencies(cfg *Config) []outboundDependency {
 	}
 
 	if cfg.Alerts.Email.Enabled && cfg.Alerts.Email.SMTP != "" {
-		addHostPort("alerts.email.smtp", cfg.Alerts.Email.SMTP)
+		addHostPort("alerts.email.smtp", SMTPRelayAddress(cfg.Alerts.Email.SMTP))
 	}
 	if cfg.Alerts.Webhook.Enabled && cfg.Alerts.Webhook.URL != "" {
 		addURL("alerts.webhook.url", cfg.Alerts.Webhook.URL)

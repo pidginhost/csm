@@ -132,6 +132,10 @@ type Daemon struct {
 	alertHold        chan struct{}
 	alertReleaseOnce sync.Once
 	droppedAlerts    int64 // atomic counter for alert channel backpressure drops
+	// emailFailureMu guards lastEmailFailure, when the last
+	// alert_email_failed finding was queued.
+	emailFailureMu   sync.Mutex
+	lastEmailFailure time.Time
 	stopCh           chan struct{}
 	phpEscalations   chan alert.Finding
 	scanCtx          context.Context
@@ -942,6 +946,7 @@ func (d *Daemon) Run() error {
 	// Publish the collector before any producer can read it or call its hook.
 	d.blockDigest = d.buildBlockDigest(d.currentCfg())
 	alert.SetSummaryHook(d.noteSummary)
+	alert.SetEmailFailureHook(d.noteEmailFailure)
 
 	// Own the admission ledger before anything can respond automatically.
 	// The legacy consumers of its applied blocks run beside it.
@@ -1495,6 +1500,7 @@ func (d *Daemon) Run() error {
 	// Drain again once tracked workers are gone and before state is closed.
 	d.flushPendingAlertsOnShutdown()
 	alert.SetSummaryHook(nil)
+	alert.SetEmailFailureHook(nil)
 	alert.ClosePhpanelQueues()
 	d.stopAbuseReporting()
 	d.closeFindingBus()
