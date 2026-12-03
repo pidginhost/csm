@@ -696,7 +696,7 @@ Status, `csm doctor` and the findings history show the results. Forecast endings
 
 #### Blocks that stay on the older path
 
-- Permanent blocks, mail spray blocks, and derived blocks (challenge timeouts, central intelligence and incident blocks) that ask for longer than `auto_response.block_expiry`. They stay there even when their evidence was refused, with one exception: a `forged_client` refusal and a final rewrite refusal hold for every block lifetime, including permanent incident escalation. Longer derived blocks still never block a known CDN edge or a client behind a trusted proxy.
+- Permanent blocks, mail spray blocks, and derived blocks (challenge timeouts, central intelligence and incident blocks) that ask for longer than `auto_response.block_expiry`. They stay there even when their evidence was refused, with one exception: a `forged_client` refusal and a final rewrite refusal hold for every block lifetime, including permanent incident escalation. Longer and permanent derived blocks still never block a known CDN edge or a client behind a trusted proxy.
 - A block refused only because admission could not take new work at all.
 - A block refused because the web server rewrote the client address from a proxy header, in one of two cases: Apache, while CSM has never trusted its current web peer-log reader; or nginx reading a proxy header, in a configuration CSM reads whole and without PROXY protocol.
 
