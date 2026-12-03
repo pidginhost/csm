@@ -120,11 +120,19 @@ webui:
 infra_ips: ["10.0.0.0/8"]
 ```
 
-For email alerts, `alerts.email.smtp` accepts a host and port. CSM tries STARTTLS first.
-Plaintext delivery is allowed only for a loopback IP, `localhost`, or a name ending
-in `.localhost` when the connection also reaches a loopback address. CSM checks
-each connection, including retries. All other relays must offer STARTTLS and
-present a certificate for the configured host that the system trusts.
+For email alerts, `alerts.email.smtp` accepts a host and port. On port 465 CSM
+speaks TLS from the first byte and never retries in plaintext. On other ports CSM
+tries STARTTLS first. Plaintext delivery is allowed only for a loopback IP,
+`localhost`, or a name ending in `.localhost` when the connection also reaches a
+loopback address. CSM checks each connection, including retries. All other relays
+must offer STARTTLS.
+
+The relay must present a certificate for the configured host that the system
+trusts or that `alerts.email.smtp_ca_file` holds. Put a private CA or the relay's
+self-signed certificate there in PEM form; it adds to the system roots. CSM rereads
+the file for each TLS connection, so a replaced certificate applies without a restart.
+`csm validate` warns when the file is missing or holds no certificate, and the Web
+UI refuses to save alert settings until it is fixed.
 
 ## Full Reference
 
@@ -138,7 +146,8 @@ alerts:
     enabled: true
     to: ["admin@example.com"]
     from: "csm@csm.example.com"
-    smtp: "localhost:25"                # a non-local relay must offer STARTTLS with a trusted certificate
+    smtp: "localhost:25"                # port 465 uses implicit TLS; a non-local relay needs a trusted certificate
+    smtp_ca_file: ""                    # PEM CA or self-signed relay certificate, trusted beside the system roots
     disabled_checks: []                 # check names to keep in web/history but exclude from email
   webhook:
     enabled: false

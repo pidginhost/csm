@@ -8,9 +8,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -30,12 +33,15 @@ func (c smtpPeerConn) RemoteAddr() net.Addr { return c.peer }
 // message body arrived and whether it arrived inside TLS.
 type tlsRelay struct {
 	offerStartTLS bool
+	implicitTLS   bool             // TLS from the first byte, as on port 465
 	cert          *tls.Certificate // nil: the TLS handshake fails
 
 	mu          sync.Mutex
 	connections int
 	gotData     bool
 	dataOverTLS bool
+	handshakes  int
+	sawStartTLS bool
 }
 
 func (r *tlsRelay) install(t *testing.T, peers ...net.IP) {
@@ -80,6 +86,23 @@ func (r *tlsRelay) serve(conn net.Conn) {
 	inTLS := false
 	rd := bufio.NewReader(c)
 	write := func(s string) { _, _ = c.Write([]byte(s)) }
+	handshake := func() bool {
+		if r.cert == nil {
+			return false
+		}
+		tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{*r.cert}, MinVersion: tls.VersionTLS12})
+		if tc.Handshake() != nil {
+			return false
+		}
+		r.mu.Lock()
+		r.handshakes++
+		r.mu.Unlock()
+		c, inTLS, rd = tc, true, bufio.NewReader(tc)
+		return true
+	}
+	if r.implicitTLS && !handshake() {
+		return
+	}
 	write("220 relay\r\n")
 	for {
 		line, err := rd.ReadString('\n')
@@ -95,15 +118,13 @@ func (r *tlsRelay) serve(conn net.Conn) {
 				write("250 relay\r\n")
 			}
 		case cmd == "starttls":
+			r.mu.Lock()
+			r.sawStartTLS = true
+			r.mu.Unlock()
 			write("220 go ahead\r\n")
-			if r.cert == nil {
+			if !handshake() {
 				return
 			}
-			tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{*r.cert}, MinVersion: tls.VersionTLS12})
-			if tc.Handshake() != nil {
-				return
-			}
-			c, inTLS, rd = tc, true, bufio.NewReader(tc)
 		case strings.HasPrefix(cmd, "data"):
 			write("354 go\r\n")
 			for {
@@ -135,6 +156,12 @@ func (r *tlsRelay) result() (connections int, gotData, overTLS bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.connections, r.gotData, r.dataOverTLS
+}
+
+func (r *tlsRelay) tlsResult() (handshakes int, sawStartTLS bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.handshakes, r.sawStartTLS
 }
 
 // relayCert returns a certificate for host and a pool that trusts it.
@@ -172,11 +199,22 @@ func relayCert(t *testing.T, host string) (*tls.Certificate, *x509.CertPool) {
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, pool
 }
 
+// trustRelay stands pool in for the system roots.
 func trustRelay(t *testing.T, pool *x509.CertPool) {
 	t.Helper()
-	previous := smtpRootCAs
-	smtpRootCAs = pool
-	t.Cleanup(func() { smtpRootCAs = previous })
+	previous := smtpSystemRoots
+	smtpSystemRoots = func() (*x509.CertPool, error) { return pool.Clone(), nil }
+	t.Cleanup(func() { smtpSystemRoots = previous })
+}
+
+// writeCAFile writes cert as a PEM file for alerts.email.smtp_ca_file.
+func writeCAFile(t *testing.T, cert *tls.Certificate) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "relay-ca.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func relayConfig(addr string) *config.Config {
@@ -366,5 +404,163 @@ func TestIsLoopbackRelay(t *testing.T) {
 		if got := isLoopbackRelay(host); got != want {
 			t.Errorf("isLoopbackRelay(%q) = %v, want %v", host, got, want)
 		}
+	}
+}
+
+func TestSendEmailTrustsSMTPCAFile(t *testing.T) {
+	for _, port := range []string{"25", "465"} {
+		t.Run(port, func(t *testing.T) {
+			trustRelay(t, x509.NewCertPool())
+			cert, _ := relayCert(t, "smtp.example.test")
+			relay := &tlsRelay{offerStartTLS: true, implicitTLS: port == "465", cert: cert}
+			relay.install(t)
+			cfg := relayConfig(net.JoinHostPort("smtp.example.test", port))
+			cfg.Alerts.Email.SMTPCAFile = writeCAFile(t, cert)
+
+			if err := SendEmail(cfg, "sub", "body"); err != nil {
+				t.Fatalf("SendEmail: %v", err)
+			}
+			if connections, gotData, overTLS := relay.result(); connections != 1 || !gotData || !overTLS {
+				t.Fatalf("connections=%d gotData=%v overTLS=%v, want one TLS delivery", connections, gotData, overTLS)
+			}
+		})
+	}
+}
+
+func TestSendEmailCAFileKeepsSystemRoots(t *testing.T) {
+	cert, pool := relayCert(t, "smtp.example.test")
+	trustRelay(t, pool)
+	other, _ := relayCert(t, "other.example.test")
+	relay := &tlsRelay{offerStartTLS: true, cert: cert}
+	relay.install(t)
+	cfg := relayConfig("smtp.example.test:25")
+	cfg.Alerts.Email.SMTPCAFile = writeCAFile(t, other)
+
+	if err := SendEmail(cfg, "sub", "body"); err != nil {
+		t.Fatalf("SendEmail: %v", err)
+	}
+	if _, gotData, overTLS := relay.result(); !gotData || !overTLS {
+		t.Fatalf("gotData=%v overTLS=%v, want delivery to a relay the system roots trust", gotData, overTLS)
+	}
+}
+
+func TestSendEmailRefusesUnusableCAFile(t *testing.T) {
+	dir := t.TempDir()
+	notPEM := filepath.Join(dir, "not.pem")
+	if err := os.WriteFile(notPEM, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"missing": filepath.Join(dir, "missing.pem"), "no certificate": notPEM} {
+		t.Run(name, func(t *testing.T) {
+			cert, pool := relayCert(t, "smtp.example.test")
+			trustRelay(t, pool)
+			relay := &tlsRelay{offerStartTLS: true, cert: cert}
+			relay.install(t)
+			cfg := relayConfig("smtp.example.test:25")
+			cfg.Alerts.Email.SMTPCAFile = path
+
+			err := SendEmail(cfg, "sub", "body")
+			if err == nil || !strings.Contains(err.Error(), "smtp_ca_file") || !strings.Contains(err.Error(), path) {
+				t.Fatalf("err = %v, want an smtp_ca_file error naming %s", err, path)
+			}
+			if _, gotData, _ := relay.result(); gotData {
+				t.Fatal("alert was sent although the configured CA file is unusable")
+			}
+		})
+	}
+}
+
+// A loopback relay keeps its plaintext retry when TLS cannot start, whatever
+// the reason, as before the CA file existed.
+func TestSendEmailLoopbackRelayFallsBackWithUnusableCAFile(t *testing.T) {
+	cert, pool := relayCert(t, "localhost")
+	trustRelay(t, pool)
+	relay := &tlsRelay{offerStartTLS: true, cert: cert}
+	relay.install(t)
+	cfg := relayConfig("localhost:25")
+	cfg.Alerts.Email.SMTPCAFile = filepath.Join(t.TempDir(), "missing.pem")
+
+	if err := SendEmail(cfg, "sub", "body"); err != nil {
+		t.Fatalf("SendEmail: %v", err)
+	}
+	if connections, gotData, overTLS := relay.result(); connections != 2 || !gotData || overTLS {
+		t.Fatalf("connections=%d gotData=%v overTLS=%v, want the plaintext retry", connections, gotData, overTLS)
+	}
+}
+
+func TestSendEmailImplicitTLSOnPort465(t *testing.T) {
+	cert, pool := relayCert(t, "smtp.example.test")
+	trustRelay(t, pool)
+	relay := &tlsRelay{implicitTLS: true, cert: cert}
+	relay.install(t)
+
+	if err := SendEmail(relayConfig("smtp.example.test:465"), "sub", "body"); err != nil {
+		t.Fatalf("SendEmail: %v", err)
+	}
+	connections, gotData, overTLS := relay.result()
+	handshakes, sawStartTLS := relay.tlsResult()
+	if connections != 1 || !gotData || !overTLS || handshakes != 1 || sawStartTLS {
+		t.Fatalf("connections=%d gotData=%v overTLS=%v handshakes=%d starttls=%v, want one implicit TLS delivery",
+			connections, gotData, overTLS, handshakes, sawStartTLS)
+	}
+}
+
+func TestSendEmailImplicitTLSNeverFallsBack(t *testing.T) {
+	for _, host := range []string{"smtp.example.test", "localhost"} {
+		t.Run(host, func(t *testing.T) {
+			trustRelay(t, x509.NewCertPool())
+			cert, _ := relayCert(t, host)
+			relay := &tlsRelay{implicitTLS: true, cert: cert}
+			relay.install(t)
+
+			err := SendEmail(relayConfig(net.JoinHostPort(host, "465")), "sub", "body")
+			if err == nil || !strings.Contains(err.Error(), "certificate") {
+				t.Fatalf("err = %v, want a certificate verification error", err)
+			}
+			if connections, gotData, _ := relay.result(); connections != 1 || gotData {
+				t.Fatalf("connections=%d gotData=%v, want one refused connection and no retry", connections, gotData)
+			}
+		})
+	}
+}
+
+func TestProbeSMTPRelayAppliesTheSendPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, addr string
+		relay      func(cert *tls.Certificate) *tlsRelay
+		trusted    bool
+		wantErr    string
+		handshakes int
+	}{
+		{"verified starttls", "smtp.example.test:25", func(c *tls.Certificate) *tlsRelay { return &tlsRelay{offerStartTLS: true, cert: c} }, true, "", 1},
+		{"implicit tls", "smtp.example.test:465", func(c *tls.Certificate) *tlsRelay { return &tlsRelay{implicitTLS: true, cert: c} }, true, "", 1},
+		{"plaintext loopback", "localhost:25", func(*tls.Certificate) *tlsRelay { return &tlsRelay{} }, false, "", 0},
+		{"no starttls", "smtp.example.test:25", func(*tls.Certificate) *tlsRelay { return &tlsRelay{} }, false, "STARTTLS", 0},
+		{"untrusted certificate", "smtp.example.test:25", func(c *tls.Certificate) *tlsRelay { return &tlsRelay{offerStartTLS: true, cert: c} }, false, "certificate", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, _, _ := net.SplitHostPort(tc.addr)
+			cert, pool := relayCert(t, host)
+			if !tc.trusted {
+				pool = x509.NewCertPool()
+			}
+			trustRelay(t, pool)
+			relay := tc.relay(cert)
+			relay.install(t)
+
+			err := ProbeSMTPRelay(relayConfig(tc.addr))
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("ProbeSMTPRelay: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			connections, gotData, _ := relay.result()
+			handshakes, _ := relay.tlsResult()
+			if connections != 1 || gotData || handshakes != tc.handshakes {
+				t.Fatalf("connections=%d gotData=%v handshakes=%d, want one connection, no message, %d handshakes",
+					connections, gotData, handshakes, tc.handshakes)
+			}
+		})
 	}
 }
