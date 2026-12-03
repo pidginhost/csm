@@ -135,8 +135,8 @@ func TestCheckIPReputationPersistsQuotaOn429(t *testing.T) {
 	})
 
 	logContent := strings.Join([]string{
-		"Apr 18 10:00:00 host sshd[1]: Accepted publickey for x from 198.51.100.1 port 22 ssh2",
-		"Apr 18 10:00:01 host sshd[1]: Accepted publickey for x from 198.51.100.2 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.1 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.2 port 22 ssh2",
 	}, "\n") + "\n"
 	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
@@ -188,8 +188,8 @@ func TestCheckIPReputationRespectsDailyCap(t *testing.T) {
 		_, _ = fmt.Fprintln(w, `{"data":{"abuseConfidenceScore":10}}`)
 	})
 
-	logContent := "Apr 18 10:00:00 host sshd[1]: Accepted publickey for x from 198.51.100.9 port 22 ssh2\n"
-	withMockOS(t, mockOSWithAuthLog(t, logContent))
+	logContent := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.9 port 22 ssh2\n"
+	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
 	cfg := &config.Config{StatePath: t.TempDir()}
 	cfg.Reputation.AbuseIPDBKey = "test-key"
@@ -197,6 +197,11 @@ func TestCheckIPReputationRespectsDailyCap(t *testing.T) {
 	_ = CheckIPReputation(context.Background(), cfg, nil)
 	if calls != 0 {
 		t.Fatalf("expected 0 calls when daily cap already hit, got %d", calls)
+	}
+	withLowDailyCap(t, maxDailyAbuseQueries+1)
+	CheckIPReputation(context.Background(), cfg, nil)
+	if calls != 1 {
+		t.Fatalf("lookups with one slot available = %d, want 1", calls)
 	}
 }
 
@@ -210,9 +215,9 @@ func TestCheckIPReputationIncrementsDailyCounter(t *testing.T) {
 	})
 
 	logContent := strings.Join([]string{
-		"Apr 18 10:00:00 host sshd[1]: Accepted publickey for x from 198.51.100.1 port 22 ssh2",
-		"Apr 18 10:00:01 host sshd[1]: Accepted publickey for x from 198.51.100.2 port 22 ssh2",
-		"Apr 18 10:00:02 host sshd[1]: Accepted publickey for x from 198.51.100.3 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.1 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.2 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.3 port 22 ssh2",
 	}, "\n") + "\n"
 	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
@@ -249,9 +254,9 @@ func TestCheckIPReputationNearDailyCapReservesOnlyRemainingSlots(t *testing.T) {
 	}))
 
 	logContent := strings.Join([]string{
-		"Apr 18 10:00:00 host sshd[1]: Accepted publickey for x from 198.51.100.1 port 22 ssh2",
-		"Apr 18 10:00:01 host sshd[1]: Accepted publickey for x from 198.51.100.2 port 22 ssh2",
-		"Apr 18 10:00:02 host sshd[1]: Accepted publickey for x from 198.51.100.3 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.1 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.2 port 22 ssh2",
+		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.3 port 22 ssh2",
 	}, "\n") + "\n"
 	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
@@ -293,7 +298,7 @@ func TestCheckIPReputationErrorCacheExpiresQuickly(t *testing.T) {
 	})
 
 	statePath := t.TempDir()
-	logContent := "Apr 18 10:00:00 host sshd[1]: Accepted publickey for x from 198.51.100.77 port 22 ssh2\n"
+	logContent := recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for x from 198.51.100.77 port 22 ssh2\n"
 	withMockOS(t, mockOSWithTrustedSightings(t, logContent))
 
 	cfg := &config.Config{StatePath: statePath}

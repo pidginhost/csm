@@ -241,7 +241,17 @@ func TestWritableLogReputationNeverBlocks(t *testing.T) {
 				cfg.MailLogs.File = "/var/log/maillog"
 				line := sightingLines("198.51.100.7", at)[surface]
 				sightingLogs(t, map[string]string{logPathFor[surface]: line + "\n"})
-				f := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "198.51.100.7")
+				findings := CheckIPReputation(context.Background(), cfg, nil)
+				if age > reputationSightingWindow {
+					// A day-old record is no sighting: nothing is reported to block.
+					for _, f := range findings {
+						if f.Check == "ip_reputation" && f.SourceIP == "198.51.100.7" {
+							t.Fatalf("day-old writable record reported %+v", f)
+						}
+					}
+					return
+				}
+				f := reputationFindingFor(t, findings, "198.51.100.7")
 				_, _, err := AdmissionEvidence(f)
 				if admission.CauseOf(err) != admission.CauseWritableLog {
 					t.Errorf("reputation mint = %v, want writable_log", err)
