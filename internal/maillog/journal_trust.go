@@ -81,6 +81,36 @@ func journalMatches(units, identifiers []string) []string {
 	return out
 }
 
+// journalMatchGroups selects units and identifiers as alternatives. With
+// sender rules, each alternative also requires a per-message transport and
+// one of the eligible UIDs. Executable rules can accept any UID. TrustedLine
+// checks the actual unit and sender together after the read.
+func journalMatchGroups(units, identifiers []string, rules []SenderRule) [][]string {
+	var uids []string
+	for _, r := range rules {
+		if len(r.Executables) > 0 {
+			uids = nil
+			break
+		}
+		for _, u := range r.UIDs {
+			if m := "_UID=" + strconv.FormatUint(uint64(u), 10); !slices.Contains(uids, m) {
+				uids = append(uids, m)
+			}
+		}
+	}
+	var groups [][]string
+	for _, m := range journalMatches(units, identifiers) {
+		group := append([]string{m}, uids...)
+		if len(rules) > 0 {
+			// An inherited stdout stream can carry the opener's uid.
+			// Exclude it before it can consume a place in a bounded tail.
+			group = append(group, "_TRANSPORT=syslog", "_TRANSPORT=journal")
+		}
+		groups = append(groups, group)
+	}
+	return groups
+}
+
 // journalUnitName is the full unit name journald records for unit.
 func journalUnitName(unit string) string {
 	unit = strings.TrimSpace(unit)
