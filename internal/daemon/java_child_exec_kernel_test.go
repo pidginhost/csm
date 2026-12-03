@@ -20,11 +20,26 @@ import (
 
 // A program named java that starts a shell is judged live: the exec monitor
 // queues the shell, the worker identifies its Java parent and reports a
-// Warning for the shell.
+// Warning for the shell. A root JVM is judged the same way. Where the worker
+// cannot see the kernel's PIDs, as in a container, only the recorded start of
+// the JVM identifies it.
 func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("the exec monitor kernel test runs as root")
 	}
+	for _, tc := range []struct {
+		name string
+		cred *syscall.Credential
+		key  string
+	}{
+		{"ordinary user", &syscall.Credential{Uid: 1001, Gid: 1001}, "uid:1001:shell"},
+		{"root", nil, "uid:0:shell"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { reportsShellStartedByJava(t, tc.cred, tc.key) })
+	}
+}
+
+func reportsShellStartedByJava(t *testing.T, cred *syscall.Credential, key string) {
 	shell, err := os.ReadFile("/bin/sh")
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +79,7 @@ func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 	child := exec.CommandContext(runCtx, jvm, "-c", "sh -c true; sleep 2; exit 0")
 	child.Env = []string{"PATH=/usr/bin:/bin"}
 	child.Dir = "/"
-	child.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1001, Gid: 1001}}
+	child.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	if err = child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +94,8 @@ func TestKernelExecMonitorReportsShellStartedByJava(t *testing.T) {
 			if f.Check != checks.JavaSpawnedShellCheck || !strings.Contains(f.Details, ", exe: "+jvm+",") {
 				continue
 			}
-			if f.Severity != alert.Warning || f.DedupKey != "uid:1001:shell" {
-				t.Fatalf("finding %s key %q, want a Warning keyed uid:1001:shell", f.Severity, f.DedupKey)
+			if f.Severity != alert.Warning || f.DedupKey != key {
+				t.Fatalf("finding %s key %q, want a Warning keyed %s", f.Severity, f.DedupKey, key)
 			}
 			if f.Process == nil || f.Process.PPID <= 1 {
 				t.Fatalf("finding lacks the Java parent: %+v", f.Process)
@@ -150,9 +165,9 @@ func execEventsUnder(t *testing.T, dir string) (<-chan ExecEvent, *execBPF) {
 	return events, backend
 }
 
-// Root starts are dropped in the kernel unless the parent's executable is
-// named exactly java, so a root JVM's shell reaches userspace while other
-// root starts cost nothing there.
+// Root starts are dropped in the kernel unless the started executable or the
+// parent's is named exactly java, so a root JVM's start and its shell reach
+// userspace while other root starts cost nothing there.
 func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("the exec monitor kernel test runs as root")
@@ -164,10 +179,10 @@ func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
 	dir := t.TempDir()
 	events, backend := execEventsUnder(t, dir)
 
-	// Each parent is a root copy of the shell under the given name, and its
-	// child a second copy named sh beside it. A symlink named java would not
-	// do: the kernel names the executable it resolved.
-	start := func(parentName string) string {
+	// Each parent is a root copy of the shell under the given name, started by
+	// this test, and its child a second copy named sh beside it. A symlink
+	// named java would not do: the kernel names the executable it resolved.
+	start := func(parentName string) (string, string) {
 		t.Helper()
 		sub := filepath.Join(dir, parentName)
 		if err := os.Mkdir(sub, 0o755); err != nil {
@@ -188,30 +203,39 @@ func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v: %s", parentName, err, out)
 		}
-		return child
+		return parent, child
 	}
 	dropped := map[string]bool{}
 	for _, name := range []string{"javac", "jav", "notjava"} {
-		dropped[start(name)] = true
+		parent, child := start(name)
+		dropped[parent], dropped[child] = true, true
 	}
 	// The ring delivers in reservation order, so an event from an earlier
 	// parent arrives before the java parent's.
-	passed := start("java")
+	jvm, shellChild := start("java")
+	pending := map[string]bool{jvm: true, shellChild: true}
 
 	deadline := time.After(10 * time.Second)
 	for {
 		select {
 		case ev := <-events:
 			if dropped[ev.Filename] {
-				t.Fatalf("root start from a parent not named java reached userspace: %+v", ev)
+				t.Fatalf("root start with no java executable reached userspace: %+v", ev)
 			}
-			if ev.Filename != passed {
+			if !pending[ev.Filename] {
 				continue
 			}
-			if ev.UID != 0 || ev.Comm != "sh" || ev.ParentComm != "java" || ev.PID <= 1 || ev.PPID <= 1 {
-				t.Fatalf("event %+v, want a root sh with a java parent", ev)
+			delete(pending, ev.Filename)
+			if ev.UID != 0 || ev.PID <= 1 || ev.PPID <= 1 {
+				t.Fatalf("event %+v, want a root start", ev)
 			}
-			// A lost event would leave the dropped parents unproven.
+			if (ev.Filename == jvm && ev.Comm != "java") || (ev.Filename == shellChild && (ev.Comm != "sh" || ev.ParentComm != "java")) {
+				t.Fatalf("event %+v, want the java start or its sh", ev)
+			}
+			if len(pending) > 0 {
+				continue
+			}
+			// A lost event would leave the dropped starts unproven.
 			for row, status := range backend.reader.QueueStatuses(time.Now()) {
 				if status.DroppedTotal != 0 {
 					t.Fatalf("exec %s queue lost %d events", row, status.DroppedTotal)
@@ -219,7 +243,7 @@ func TestKernelExecMonitorPassesRootStartsOnlyFromJava(t *testing.T) {
 			}
 			return
 		case <-deadline:
-			t.Fatal("no exec event for a root shell started by a root process named java")
+			t.Fatalf("no exec event for the root starts %v", pending)
 		}
 	}
 }
