@@ -81,9 +81,8 @@ func TestEmailFailureHookCoversDispatchAndDailySummary(t *testing.T) {
 	takeEmailFailure(t, d)
 }
 
-// The finding cannot be emailed either. It must still reach history, the
-// webhook and the event stream once, and its own failed email must not feed
-// another finding back into the channel.
+// Reporting an outage must still reach history, the webhook and the event
+// stream once, even when dispatch resumes after the reporting interval.
 func TestEmailFailureFindingReachesOtherChannelsWithoutLooping(t *testing.T) {
 	var mu sync.Mutex
 	var posts []string
@@ -120,6 +119,8 @@ func TestEmailFailureFindingReachesOtherChannelsWithoutLooping(t *testing.T) {
 
 	d.dispatchBatch([]alert.Finding{{Severity: alert.Critical, Check: "check_panic", Message: "first fixture panic", Timestamp: time.Now()}})
 	failure := takeEmailFailure(t, d)
+	// A queued or replayed finding can outlive the rate limit.
+	d.lastEmailFailure = time.Now().Add(-emailFailureInterval)
 	eventsBefore := events.calls.Load()
 	d.dispatchBatch([]alert.Finding{failure})
 	if n := len(d.alertCh); n != 0 {
@@ -174,5 +175,30 @@ func TestEmailFailureHookLifetime(t *testing.T) {
 	}
 	if at("alert.SetEmailFailureHook(nil)") < at("d.flushPendingAlertsOnShutdown()") {
 		t.Fatal("the failure receiver stops before the final drain")
+	}
+}
+
+func TestEmailFailureRetriesWhenQueueHasSpace(t *testing.T) {
+	d := &Daemon{alertCh: make(chan alert.Finding, 1)}
+	d.alertCh <- alert.Finding{}
+	done := make(chan struct{})
+	go func() {
+		d.noteEmailFailure(unreachableRelay, errors.New("smtp dial failed"))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("hook blocked on a full queue")
+	}
+	<-d.alertCh
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() { d.noteEmailFailure(unreachableRelay, errors.New("smtp dial failed")) })
+	}
+	wg.Wait()
+	takeEmailFailure(t, d)
+	if d.droppedAlerts != 1 {
+		t.Errorf("drops=%d, want only the initial full queue", d.droppedAlerts)
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 )
 
 func TestSMTPRelayDoctorCheckWarnsWithTheFix(t *testing.T) {
@@ -80,4 +82,40 @@ func TestBuildDoctorReportProbesTheAlertRelay(t *testing.T) {
 	if !strings.Contains(string(out), `"name":"alert email relay","status":"warn"`) {
 		t.Fatalf("JSON report lacks the relay check: %s", out)
 	}
+}
+
+func TestDoctorHidesMalformedSMTPRelay(t *testing.T) {
+	cfg := validDoctorConfig()
+	for _, addr := range []string{"smtp://fixture-marker@smtp.example.test:25", "fixture-marker@smtp.example.test:25"} {
+		cfg.Alerts.Email.SMTP = addr
+		cfg.Firewall = &firewall.FirewallConfig{Enabled: true, TCPOut: []int{443}}
+		checks, _ := doctorConfigValidation(cfg)
+		for _, c := range checks {
+			if strings.Contains(c.Message, "fixture-marker") {
+				t.Error("config diagnostics exposed malformed relay credentials")
+			}
+		}
+		checks = smtpRelayDoctorCheck(cfg, alert.ProbeSMTPRelay)
+		if len(checks) != 1 || checks[0].Status != "warn" || strings.Contains(checks[0].Message, "fixture-marker") {
+			t.Error("doctor must warn without printing malformed relay credentials")
+		}
+	}
+}
+
+func TestDoctorHidesInvalidCAValue(t *testing.T) {
+	cfg := validDoctorConfig()
+	cfg.Alerts.Email.SMTPCAFile = "fixture-marker: misplaced value"
+	checks, invalid := doctorConfigValidation(cfg)
+	if invalid {
+		t.Fatal("unreadable CA failed config validation")
+	}
+	for _, c := range checks {
+		if c.Name == "config: alerts.email.smtp_ca_file" {
+			if c.Status != "warn" || strings.Contains(c.Message, "fixture-marker") {
+				t.Error("expected a safe CA warning")
+			}
+			return
+		}
+	}
+	t.Fatal("missing CA warning")
 }

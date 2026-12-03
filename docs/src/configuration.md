@@ -131,15 +131,18 @@ The relay must present a certificate for the configured host that the system
 trusts or that `alerts.email.smtp_ca_file` holds. Put a private CA or the relay's
 self-signed certificate there in PEM form; it adds to the system roots. CSM rereads
 the file for each TLS connection, so a replaced certificate applies without a restart.
-`csm validate` warns when the file is missing or holds no certificate, and the Web
-UI refuses to save alert settings until it is fixed.
+`csm validate` warns when the file is unreadable, exceeds 4 MiB, or holds no
+certificate. The Web UI refuses to save alert settings until it is fixed.
 
 `csm doctor` connects to the relay under these rules without sending mail and
 warns when it fails. See [Doctor](cli.md#alert-email-relay).
 
 When an alert email fails, the daemon raises a High `alert_email_failed` finding
-that names the relay and the error, at most once an hour. Email cannot carry it,
-so it shows in the Web UI, history, webhooks, the audit log and the event stream.
+at most once an hour. It names the relay and the failed delivery step. A relay
+rejection includes its numeric SMTP code. Reply text and malformed addresses
+stay out of diagnostics. The finding goes to the usual non-email channels and
+never triggers another email. A relay that accepts a message has taken delivery,
+even if it disconnects before acknowledging QUIT.
 
 ## Full Reference
 
