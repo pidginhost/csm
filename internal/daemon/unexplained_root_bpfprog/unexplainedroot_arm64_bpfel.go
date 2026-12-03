@@ -59,6 +59,7 @@ const (
 	UnexplainedRootMapEvents         = "events"
 	UnexplainedRootMapQueueStats     = "queue_stats"
 	UnexplainedRootMapRootCtl        = "root_ctl"
+	UnexplainedRootMapRootMiss       = "root_miss"
 	UnexplainedRootMapRootOk         = "root_ok"
 	UnexplainedRootProgCsmRootAbort  = "csm_root_abort"
 	UnexplainedRootProgCsmRootCommit = "csm_root_commit"
@@ -134,6 +135,7 @@ type UnexplainedRootMapSpecs struct {
 	Events     *ebpf.MapSpec `ebpf:"events"`
 	QueueStats *ebpf.MapSpec `ebpf:"queue_stats"`
 	RootCtl    *ebpf.MapSpec `ebpf:"root_ctl"`
+	RootMiss   *ebpf.MapSpec `ebpf:"root_miss"`
 	RootOk     *ebpf.MapSpec `ebpf:"root_ok"`
 }
 
@@ -169,6 +171,7 @@ type UnexplainedRootMaps struct {
 	Events     *ebpf.Map `ebpf:"events"`
 	QueueStats *ebpf.Map `ebpf:"queue_stats"`
 	RootCtl    *ebpf.Map `ebpf:"root_ctl"`
+	RootMiss   *ebpf.Map `ebpf:"root_miss"`
 	RootOk     *ebpf.Map `ebpf:"root_ok"`
 }
 
@@ -177,6 +180,7 @@ func (m *UnexplainedRootMaps) Close() error {
 		m.Events,
 		m.QueueStats,
 		m.RootCtl,
+		m.RootMiss,
 		m.RootOk,
 	)
 }
