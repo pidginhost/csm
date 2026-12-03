@@ -18,6 +18,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Email alerts can trust a private CA or a relay's self-signed certificate listed in `alerts.email.smtp_ca_file`.
 - Email alerts through a relay on port 465 now use implicit TLS, with the same certificate checks as STARTTLS.
 - `csm doctor` connects to the alert email relay with the same TLS checks as delivery and warns with the fix when it fails.
+- A failed alert email now raises a High finding naming the relay, so the Web UI, history and webhooks show that email is down.
 
 ## [4.17.0] - 2026-12-03
 

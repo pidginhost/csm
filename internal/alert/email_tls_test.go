@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -562,5 +563,34 @@ func TestProbeSMTPRelayAppliesTheSendPolicy(t *testing.T) {
 					connections, gotData, handshakes, tc.handshakes)
 			}
 		})
+	}
+}
+
+func TestSendEmailReportsFailuresToTheHook(t *testing.T) {
+	type report struct {
+		relay string
+		err   error
+	}
+	var reports []report
+	SetEmailFailureHook(func(relay string, err error) { reports = append(reports, report{relay, err}) })
+	t.Cleanup(func() { SetEmailFailureHook(nil) })
+	relay := &tlsRelay{}
+	relay.install(t)
+
+	err := SendEmail(relayConfig("smtp.example.test:25"), "sub", "body")
+	if err == nil {
+		t.Fatal("SendEmail succeeded through a relay without STARTTLS")
+	}
+	if len(reports) != 1 || reports[0].relay != "smtp.example.test:25" || !errors.Is(reports[0].err, err) {
+		t.Fatalf("reports = %+v, want the one failure for smtp.example.test:25", reports)
+	}
+	if err := SendEmail(relayConfig("localhost:25"), "sub", "body"); err != nil {
+		t.Fatalf("SendEmail to loopback: %v", err)
+	}
+	if err := ProbeSMTPRelay(relayConfig("smtp.example.test:25")); err == nil {
+		t.Fatal("ProbeSMTPRelay succeeded through a relay without STARTTLS")
+	}
+	if len(reports) != 1 {
+		t.Fatalf("reports = %+v, want only the failed send reported", reports)
 	}
 }

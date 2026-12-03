@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/smtp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -21,7 +22,32 @@ var smtpDial = func(timeout time.Duration, addr string) (net.Conn, error) {
 // smtpSystemRoots returns the trust store alerts.email.smtp_ca_file adds to.
 var smtpSystemRoots = x509.SystemCertPool
 
-func SendEmail(cfg *config.Config, subject, body string) error {
+var (
+	emailFailureHookMu sync.RWMutex
+	emailFailureHook   func(relay string, err error)
+)
+
+// SetEmailFailureHook installs or clears the receiver of SendEmail failures.
+// Every alert email goes through SendEmail, so one receiver sees failures of
+// dispatched findings and of the daily summary alike. It must not block.
+func SetEmailFailureHook(h func(relay string, err error)) {
+	emailFailureHookMu.Lock()
+	emailFailureHook = h
+	emailFailureHookMu.Unlock()
+}
+
+func SendEmail(cfg *config.Config, subject, body string) (err error) {
+	defer func() {
+		if err == nil {
+			return
+		}
+		emailFailureHookMu.RLock()
+		h := emailFailureHook
+		emailFailureHookMu.RUnlock()
+		if h != nil {
+			h(cfg.Alerts.Email.SMTP, err)
+		}
+	}()
 	to := cfg.Alerts.Email.To
 	from := cfg.Alerts.Email.From
 

@@ -137,6 +137,10 @@ UI refuses to save alert settings until it is fixed.
 `csm doctor` connects to the relay under these rules without sending mail and
 warns when it fails. See [Doctor](cli.md#alert-email-relay).
 
+When an alert email fails, the daemon raises a High `alert_email_failed` finding
+that names the relay and the error, at most once an hour. Email cannot carry it,
+so it shows in the Web UI, history, webhooks, the audit log and the event stream.
+
 ## Full Reference
 
 ```yaml
