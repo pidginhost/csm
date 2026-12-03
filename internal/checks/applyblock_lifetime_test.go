@@ -8,6 +8,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // A derived block that asks to last longer than block_expiry keeps its
@@ -162,5 +163,69 @@ func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A derived request can outlive the proxy inventory used to mint its root.
+func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteNone})
+	for _, ttl := range []time.Duration{7 * 24 * time.Hour, 0} {
+		for _, tc := range []struct {
+			name                 string
+			sessionPeer, preview bool
+		}{
+			{name: "web peer"},
+			{name: "SSH peer", sessionPeer: true},
+			{name: "preview", preview: true},
+		} {
+			t.Run(ttl.String()+"/"+tc.name, func(t *testing.T) {
+				cfg := pendingTestConfig(t)
+				blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+				applyBlockTestSetup(t, blocker)
+				a := withAdmission(t)
+				a.executes = !tc.preview
+				f := httpPeerFinding("203.0.113.91")
+				if tc.sessionPeer {
+					f.Check, f.Attribution = "ssh_login_unknown_ip", admission.AttributionPeer
+					f.Observation.Producer = string(ProducerSSHJournal)
+				}
+				withKnownProxyPrefixes(t)
+				root := realRoot(t, f)
+				withKnownProxyPrefixes(t, "203.0.113.0/24")
+				_, err := ApplyBlock(cfg, ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, Root: root, Source: BlockSourceIncident, Entry: admission.EntryIncident})
+				if tc.sessionPeer || tc.preview {
+					if err != nil || len(blocker.calls) != 1 || blocker.calls[0].timeout != ttl || len(a.refused) != 0 {
+						t.Fatalf("legacy block: err=%v calls=%+v refusals=%v", err, blocker.calls, a.refused)
+					}
+				} else if !errors.Is(err, ErrBlockTakenByAdmission) || len(blocker.calls) != 0 || len(a.refused) != 1 || a.refused[0] != f.Check || len(a.responses()) != 0 {
+					t.Fatalf("err=%v calls=%+v refusals=%v submissions=%d", err, blocker.calls, a.refused, len(a.responses()))
+				}
+			})
+		}
+	}
+}
+
+// A rewrite can mask the unreachable cause at mint time. The parser still
+// recorded that this client was forwarded through a trusted proxy.
+func TestIncidentBlockOfForwardedClient(t *testing.T) {
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive, Server: platform.WSApache})
+	f := httpPeerFinding("203.0.113.91")
+	f.Attribution = admission.AttributionTrustedHTTPChain
+	_, _, rootErr := AdmissionEvidence(f)
+	if admission.CauseOf(rootErr) != admission.CauseRewrittenLog || forgeableRewrite(rootErr) {
+		t.Fatalf("expected the Apache header rewrite exception, got %v", rootErr)
+	}
+	for _, ttl := range []time.Duration{time.Hour, 7 * 24 * time.Hour, 0} {
+		t.Run(ttl.String(), func(t *testing.T) {
+			cfg := pendingTestConfig(t)
+			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+			applyBlockTestSetup(t, blocker)
+			a := withAdmission(t)
+			a.executes = true
+			_, err := ApplyBlock(cfg, ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: rootErr, Entry: admission.EntryIncident, Source: BlockSourceIncident})
+			if !errors.Is(err, ErrBlockTakenByAdmission) || len(blocker.calls) != 0 || len(a.responses()) != 0 || len(a.refused) != 1 {
+				t.Fatalf("err=%v calls=%+v refusals=%v submissions=%d", err, blocker.calls, a.refused, len(a.responses()))
+			}
+		})
 	}
 }
