@@ -81,6 +81,32 @@ func journalMatches(units, identifiers []string) []string {
 	return out
 }
 
+// journalMatchGroups are the journal's match groups for the units' and
+// identifiers' entries, one selection each, which the journal ORs. With
+// rules, each group also names the uids they trust, which the journal ANDs
+// with its selection: no other sender's entry is read at all, so none can
+// fill a bounded read. A rule trusting an executable at any uid keeps
+// every uid.
+func journalMatchGroups(units, identifiers []string, rules []SenderRule) [][]string {
+	var uids []string
+	for _, r := range rules {
+		if len(r.Executables) > 0 {
+			uids = nil
+			break
+		}
+		for _, u := range r.UIDs {
+			if m := "_UID=" + strconv.FormatUint(uint64(u), 10); !slices.Contains(uids, m) {
+				uids = append(uids, m)
+			}
+		}
+	}
+	var groups [][]string
+	for _, m := range journalMatches(units, identifiers) {
+		groups = append(groups, append([]string{m}, uids...))
+	}
+	return groups
+}
+
 // journalUnitName is the full unit name journald records for unit.
 func journalUnitName(unit string) string {
 	unit = strings.TrimSpace(unit)

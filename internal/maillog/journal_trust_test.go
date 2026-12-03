@@ -1,6 +1,9 @@
 package maillog
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // journald records the sending process's unit and uid itself, so a program
 // that names itself sshd or postfix cannot claim them.
@@ -114,6 +117,27 @@ func TestJournalMatches(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("matches %q, want %q", got, want)
+		}
+	}
+}
+
+// A read for trusted senders also asks the journal for their uids alone: a
+// user can write entries under a selected identifier, and they must not
+// fill a bounded window. A rule that trusts an executable at any uid keeps
+// every uid.
+func TestJournalSenderMatchGroups(t *testing.T) {
+	units, ids := []string{"sshd", "sshd@"}, []string{"sshd"}
+	for name, tc := range map[string]struct {
+		rules []SenderRule
+		want  [][]string
+	}{
+		"no rules":    {nil, [][]string{{"_SYSTEMD_UNIT=sshd.service"}, {"SYSLOG_IDENTIFIER=sshd"}}},
+		"root":        {[]SenderRule{{Units: units, UIDs: []uint32{0}}}, [][]string{{"_SYSTEMD_UNIT=sshd.service", "_UID=0"}, {"SYSLOG_IDENTIFIER=sshd", "_UID=0"}}},
+		"two senders": {[]SenderRule{{Units: units, UIDs: []uint32{0}}, {Units: units, UIDs: []uint32{89}}}, [][]string{{"_SYSTEMD_UNIT=sshd.service", "_UID=0", "_UID=89"}, {"SYSLOG_IDENTIFIER=sshd", "_UID=0", "_UID=89"}}},
+		"executable":  {[]SenderRule{{Units: units, UIDs: []uint32{0}, Executables: []string{"sshd"}}}, [][]string{{"_SYSTEMD_UNIT=sshd.service"}, {"SYSLOG_IDENTIFIER=sshd"}}},
+	} {
+		if got := journalMatchGroups(units, ids, tc.rules); !slices.EqualFunc(got, tc.want, slices.Equal[[]string]) {
+			t.Errorf("%s: groups %q, want %q", name, got, tc.want)
 		}
 	}
 }

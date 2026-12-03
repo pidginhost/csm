@@ -17,6 +17,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -115,6 +116,16 @@ var sshLoginsFromJournal atomic.Bool
 // SetSSHLoginsFromJournal records whether the daemon reads SSH logins from
 // sshd's journal entries.
 func SetSSHLoginsFromJournal(on bool) { sshLoginsFromJournal.Store(on) }
+
+// SSHJournal selects sshd's journal entries and trusts those its privileged
+// process wrote: sshd logs every login from it, as root, in sshd.service or,
+// on Debian, ssh.service, or in a per-connection instance of either when
+// socket activation starts one. The identifiers select the instances, which
+// no exact unit name covers.
+func SSHJournal() (units, identifiers []string, rules []maillog.SenderRule) {
+	units = []string{"sshd", "ssh", "sshd@", "ssh@"}
+	return units, []string{"sshd", "sshd-session"}, []maillog.SenderRule{{Units: units, UIDs: []uint32{0}}}
+}
 
 // SSHAcceptedLoginFinding parses an sshd "Accepted <method> for <user> from
 // <ip> port <n>" line and reports it unless the address is infrastructure.

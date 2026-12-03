@@ -31,3 +31,8 @@ var ErrJournalUnsupported = errors.New("journal reader not compiled in (build wi
 func (*JournalReader) Run(_ context.Context) (<-chan Line, error) {
 	return nil, ErrJournalUnsupported
 }
+
+// ReadJournalTail returns ErrJournalUnsupported on stub builds.
+func ReadJournalTail(_, _ []string, _ []SenderRule, _ int) ([]Line, error) {
+	return nil, ErrJournalUnsupported
+}

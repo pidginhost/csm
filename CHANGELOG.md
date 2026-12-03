@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Security
+
+- With `auto_response.dry_run` off, a threat-listed address seen only in SSH logins is now blocked on hosts where sshd logs to the journal.
+
 ## [4.17.0] - 2026-12-03
 
 ### Highlights
