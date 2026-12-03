@@ -22,7 +22,8 @@
       ],
       "remediation": {
         "@crontab": "untouched"
-      }
+      },
+      "incident_gap": "the realtime suspicious_crontab finding names the cron spool file and no account, so it keys no incident"
     },
     "tier": {
       "gap": "the deep tier runs no crontab check; only the critical tier's crontabs check reads the spool"
@@ -37,6 +38,10 @@
       ],
       "remediation": {
         "@crontab": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     }
   }

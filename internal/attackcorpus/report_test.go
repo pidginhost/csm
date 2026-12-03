@@ -91,9 +91,9 @@ func TestWriteReportHasNoContent(t *testing.T) {
 	// the control; neither the text nor the content may reach the report.
 	o := Outcome{
 		Findings: []Observed{
-			{Check: "named_check", Severity: alert.High, Text: textMarker + " " + planted[fileA] + "\n" + sampleMarker},
-			{Check: "host_check", Severity: alert.Warning, Text: "unrelated"},
-			{Check: "other_check", Severity: alert.Critical, Text: "unrelated"},
+			{Finding: alert.Finding{Check: "named_check", Severity: alert.High}, Text: textMarker + " " + planted[fileA] + "\n" + sampleMarker},
+			{Finding: alert.Finding{Check: "host_check", Severity: alert.Warning}, Text: "unrelated"},
+			{Finding: alert.Finding{Check: "other_check", Severity: alert.Critical}, Text: "unrelated"},
 		},
 		Remediation: map[string]Remediation{fileA: Untouched},
 	}

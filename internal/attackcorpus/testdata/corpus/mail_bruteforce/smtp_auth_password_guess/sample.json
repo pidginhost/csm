@@ -1,0 +1,32 @@
+{
+  "name": "smtp_auth_password_guess",
+  "category": "mail_bruteforce",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "SMTP AUTH password guesses for one mailbox from one address.",
+  "provenance": "Synthetic lines in the Exim main log format a cPanel host writes.",
+  "events": [
+    {
+      "source": "exim_mainlog",
+      "b64": "exim_mainlog.b64"
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "email_auth_failure_realtime",
+          "min_severity": "high"
+        },
+        {
+          "check": "smtp_bruteforce",
+          "min_severity": "critical"
+        }
+      ],
+      "incident": {
+        "kind": "mailbox_bruteforce",
+        "min_severity": "critical"
+      }
+    }
+  }
+}

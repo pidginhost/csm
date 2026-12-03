@@ -157,3 +157,22 @@ func TestRunReportsInvalidRecordings(t *testing.T) {
 		}
 	}
 }
+
+func TestCalibrationKeepsRecordedConditionKey(t *testing.T) {
+	f := alert.Finding{Check: "ftp_bruteforce", Severity: alert.Critical, SourceIP: "192.0.2.4", Timestamp: time.Unix(100, 0)}
+	data, err := json.Marshal(alert.NewAuditEvent("", f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "stream.jsonl")
+	if err = os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := readStream(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Finding.Key() != f.Key() {
+		t.Fatal("recorded address lost from the active condition key")
+	}
+}

@@ -64,6 +64,9 @@ func (s Severity) String() string {
 
 // Finding represents a single security check result.
 type Finding struct {
+	// An audit row can carry redacted text or a pseudonymized ID. Hashing
+	// its display fields again would break links to recorded actions.
+	recordedID  string
 	queueTicket queuehealth.Ticket
 	Severity    Severity `json:"severity"`
 	// DemotedFrom retains the severity an automatically demoted finding came

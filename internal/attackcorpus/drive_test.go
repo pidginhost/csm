@@ -199,6 +199,35 @@ func TestDriveRejectsUnknownPath(t *testing.T) {
 	}
 }
 
+// Each path replays only the samples it applies to: file samples on the
+// file paths, event samples on the events path.
+func TestDriveReplaysOnlyItsSamples(t *testing.T) {
+	root := t.TempDir()
+	file, event := maliciousSample(), eventSample()
+	file.Name, event.Name = "private_file", "private_event"
+	writeSample(t, filepath.Join(root, file.Category, file.Name), file)
+	writeEventSample(t, root, event)
+	env := map[string]string{"CSM_ATTACK_CORPUS_REPORT_DIR": t.TempDir(), "CSM_ATTACK_CORPUS_PRIVATE": root}
+	for _, p := range Paths {
+		_, _, samples, err := prepare(p, func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		for _, s := range samples {
+			if !slices.Contains(s.paths(), p) {
+				t.Errorf("%s replays %s, an event sample = %v", p, s.Name, len(s.Events) > 0)
+			}
+		}
+		want := file.Name
+		if p == Events {
+			want = event.Name
+		}
+		if !slices.ContainsFunc(samples, func(s Sample) bool { return s.Name == want }) {
+			t.Errorf("%s does not replay %s", p, want)
+		}
+	}
+}
+
 func TestDrivePrivateCorpus(t *testing.T) {
 	reports := t.TempDir()
 	run := func(private string) ([]Sample, error) {

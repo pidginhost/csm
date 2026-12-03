@@ -73,9 +73,17 @@ func auditObservationKey(f Finding) [sha256.Size]byte {
 		f.Timestamp.UTC().Format(time.RFC3339Nano), f.Check, f.Severity.String(),
 		f.Message, f.FilePath, f.Details, strconv.Itoa(f.PID), f.SourceIP,
 		f.TenantID, f.Domain, f.Mailbox, f.DedupKey, f.CoverageScope,
+		f.CPUser, f.Observation.Producer, strconv.FormatBool(f.MailLoginFailure),
 	} {
 		// Quote preserves boundaries and invalid UTF-8 from raw log input.
 		data = strconv.AppendQuote(data, field)
+	}
+	for _, group := range [][]string{f.CIDRs, f.SprayTargets} {
+		data = append(data, '[')
+		for _, field := range group {
+			data = strconv.AppendQuote(data, field)
+		}
+		data = append(data, ']')
 	}
 	return sha256.Sum256(data)
 }

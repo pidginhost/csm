@@ -25,7 +25,8 @@
       ],
       "remediation": {
         "public_html/wp-content/cache/object/loader.php": "untouched"
-      }
+      },
+      "incident_gap": "one high suspicious_php_content finding stays below the open threshold"
     },
     "fullscan": {
       "gap": "YARA misses base64_decode built from fragments, and the full scan content pass raised nothing outside uploads"
