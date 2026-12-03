@@ -580,7 +580,14 @@ func TestAttackCorpusTierPinsPHPContentCadence(t *testing.T) {
 		"name": "rolling_only", "category": "webshell", "kind": "malicious", "source": "fixture",
 		"description": "a loader outside the fixed php_content directories", "provenance": "self-test bundle",
 		"files": [{"path": %q, "selftest": "obfuscated_base64_loader"}],
-		"expect": {"realtime": {"gap": "not driven by this test"}, "tier": {"gap": "not driven by this test"}, "fullscan": {"gap": "not driven by this test"}}}`, loader))
+		"expect": {
+			"realtime": {"gap": "not driven by this test"},
+			"tier": {
+				"findings": [{"check": "suspicious_php_content", "file": %[1]q, "min_severity": "high"}],
+				"incident_gap": "one high suspicious_php_content finding stays below the open threshold"
+			},
+			"fullscan": {"gap": "not driven by this test"}
+		}}`, loader))
 	samples, err := attackcorpus.Load(dir, "private")
 	if err != nil || len(samples) != 1 {
 		t.Fatalf("Load = %d samples, %v; want 1", len(samples), err)
@@ -594,8 +601,8 @@ func TestAttackCorpusTierPinsPHPContentCadence(t *testing.T) {
 	if o.Err != nil {
 		t.Fatalf("driver error: %s", attackcorpus.DriverErrorText(o.Err))
 	}
-	if !slices.ContainsFunc(o.Findings, func(f attackcorpus.Observed) bool { return f.File == loader }) {
-		t.Errorf("rolling coverage did not reach %s: %s", loader, observed)
+	if r := attackcorpus.Judge(samples[0], attackcorpus.Tier, o); !r.Pass {
+		t.Errorf("rolling coverage: %v; findings %s", r.Failures, observed)
 	}
 	if got := atomic.LoadInt32(&phpContentHostScanCount); got != 4 {
 		t.Errorf("php_content scan count = %d after the replay, want 4 restored", got)

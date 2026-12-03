@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,8 +122,8 @@ func TestAttackCorpusFullScanRejectsQuarantineFailures(t *testing.T) {
 	} else if !strings.Contains(o.Err.Error(), "quarantine failed") {
 		t.Error("driver error does not identify the failed quarantine")
 	}
-	if r := attackcorpus.Judge(samples[0], attackcorpus.FullScan, o); r.Pass {
-		t.Error("failed quarantine passed the corpus gate")
+	if r := attackcorpus.Judge(samples[0], attackcorpus.FullScan, o); r.Pass || !slices.Equal(r.Failures, []string{"error: driver did not complete"}) {
+		t.Errorf("failed quarantine verdict = pass %v, failures %v; want only a driver error", r.Pass, r.Failures)
 	}
 }
 

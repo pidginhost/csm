@@ -105,7 +105,7 @@ func TestAttackCorpusRealtimeRejectsScannerFailures(t *testing.T) {
 				"files": [{"path": "public_html/test.php", "selftest": "benign_wordpress_plugin"}],
 				"expect": {
 					"realtime": {"findings": [{"check": "expected_realtime", "file": "public_html/test.php", "min_severity": "high"}],
-						"incident_gap": "one high finding stays below the open threshold"},
+						"incident_gap": "one high expected_realtime finding stays below the open threshold"},
 					"tier": {"gap": "not driven by this test"}, "fullscan": {"gap": "not driven by this test"}
 				}}`)
 			samples, err := attackcorpus.Load(dir, "private")

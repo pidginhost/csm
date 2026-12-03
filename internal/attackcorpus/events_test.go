@@ -219,7 +219,7 @@ func TestLoadRejectsBadIncidentExpectations(t *testing.T) {
 	for _, edit := range []func(*PathExpect){
 		func(e *PathExpect) { e.Incident = high },
 		func(e *PathExpect) {
-			e.Incident, e.IncidentGap = nil, "one high finding stays below the open threshold"
+			e.Incident, e.IncidentGap = nil, "one high test_check finding stays below the open threshold"
 		},
 	} {
 		s := maliciousSample()
