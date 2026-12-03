@@ -15,7 +15,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- The AF_ALG zero-copy write protection no longer reports or refuses root, whose kernel crypto use raised false Critical alerts.
+- AF_ALG writes by host root pass silently while writes by namespace root mapped to a non-root host user stay covered.
 
 ## [4.17.0] - 2026-12-03
 

@@ -223,7 +223,7 @@ var operations = []Op{
 		Risk:             RiskContain,
 		RecoveryGap:      "This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks.",
 		Subsystem:        "detection",
-		Summary:          "report writes into AF_ALG sockets from non-root users, or refuse them in block mode",
+		Summary:          "report writes into AF_ALG sockets from nonzero host UIDs, or refuse them in block mode",
 		Privileges:       []Privilege{CapBPF, CapPerfmon, Root},
 		Trigger:          Automatic,
 		Writes:           []string{"kernel:AF_ALG write denial"},
