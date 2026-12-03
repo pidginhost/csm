@@ -155,7 +155,8 @@ type Incident struct {
 	RemoteIPEvidenceCheck    string `json:"remote_ip_evidence_check,omitempty"`
 	RemoteIPEvidenceSeverity string `json:"remote_ip_evidence_severity,omitempty"`
 	// RemoteIPEvidenceProducer is the reader that stamped that finding.
-	RemoteIPEvidenceProducer string `json:"remote_ip_evidence_producer,omitempty"`
+	RemoteIPEvidenceProducer string      `json:"remote_ip_evidence_producer,omitempty"`
+	RemoteIPVerdict          rootVerdict `json:"remote_ip_verdict,omitzero"`
 }
 
 // AutoBlockState is the escalation ladder's memory for one incident. Count is
@@ -289,7 +290,8 @@ type IncidentEvent struct {
 	RemoteIP  string    `json:"remote_ip,omitempty"`
 	// Producer is the reader that stamped the finding, kept so a restore
 	// can tell a service's own record from a forged syslog line.
-	Producer string `json:"producer,omitempty"`
+	Producer    string      `json:"producer,omitempty"`
+	RootVerdict rootVerdict `json:"root_verdict,omitzero"`
 	// root retains the attesting finding's prepared evidence or mint
 	// refusal for the block it may lead to; never stored. It is a pointer
 	// because timelines are copied on every read: most events carry none.
@@ -303,6 +305,30 @@ type PreparedRoot struct {
 	admission.Evidence
 	Finding alert.Finding
 	Err     error
+}
+
+// A verdict can veto a legacy escalation after the evidence leaves memory.
+// It cannot authorize an admission submission or recreate minted evidence.
+type rootVerdict struct {
+	Checked     bool                  `json:"checked"`
+	Cause       admission.Cause       `json:"cause,omitempty"`
+	Attribution admission.Attribution `json:"attribution,omitempty"`
+}
+
+func (v rootVerdict) recalled(check, severity, producer string) PreparedRoot {
+	sev, _ := parseSeverity(severity)
+	root := PreparedRoot{Finding: alert.Finding{
+		Check: check, Severity: sev, Attribution: v.Attribution,
+		Observation: alert.Observation{Producer: producer},
+	}}
+	cause := v.Cause
+	if !v.Checked {
+		cause = admission.CauseMissingVerdict
+	}
+	if cause != 0 {
+		root.Err = &admission.Error{Reason: admission.ReasonAttribution, Cause: cause, Detail: "incident address attribution: " + cause.String()}
+	}
+	return root
 }
 
 // IncidentAction is an automated or operator action that touched the
