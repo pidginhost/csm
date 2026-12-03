@@ -823,8 +823,43 @@ CSM never quarantines these files on its own. Review each one first.
 | `rpm_integrity` | System binary verification via rpm -V |
 | `open_basedir` | open_basedir restriction validation |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
+| `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
 
 A package integrity re-check keeps the finding while the package verifier still reports a modification for the flagged file. Changing the file's executable mode or removing the file does not by itself resolve that finding.
+
+### Java runtimes
+
+`java_runtime_exposure` reports running Java virtual machines (JVMs) whose runtime is exposed to a known JVM vulnerability. It checks every JVM started by the `java` launcher or by `jsvc`. It reads the runtime's `release` file, the JVM's command line and the Java option variables it started with. It never runs code inside a JVM and never starts one.
+
+The first vulnerability covered is CVE-2026-114938, "Java4Shell". See [CVE Mitigations](cve-mitigations.md#cve-2026-114938---java4shell-openjdk).
+
+| Case | Result |
+|------|--------|
+| The runtime is in an affected range, the CPU has every feature the flaw needs, and the JVM started without a workaround flag | High |
+| CSM cannot place the runtime with confidence | Warning, to verify |
+| The runtime is fixed or not affected, the CPU lacks a needed feature, or a workaround flag is in effect | No finding |
+
+A Warning names its reason. The usual ones:
+
+- The vendor's build is not in CSM's data, or the vendor has not confirmed which of its builds carry the fix for that release. Compare the version in the finding with the vendor's advisory.
+- The runtime was updated on disk after the JVM started. Restart the JVM.
+- The runtime's `release` file is missing, or its version cannot be read.
+- The runtime is a pre-release (early-access) build.
+- Some JVM options come from an argument file or an options file.
+- CPU feature reports differ across processors or are incomplete.
+- The JVM's environment is too large to read in full.
+
+CSM identifies the runtime from the loaded JVM library. A separate launcher can belong to a different Java installation. Application arguments after the main class do not affect the verdict.
+
+Only `-XX:-UseBASE64Intrinsics` and `-XX:UseAVX=2` (or a lower value) count as a workaround.
+
+How findings are grouped:
+
+- One finding covers a runtime installation for one hosting account and lists its JVMs. A runtime used by several accounts gets a finding in each account.
+- Paths are shown as the JVM sees them. For a JVM in a container, in CageFS or in a jailed shell, look inside that view.
+- A JVM in a container is listed under the hosting account that owns its user ID on the host, if any.
+- Dismissing a finding accepts that runtime for that account at that severity, for every JVM on it. A finding for a newer runtime version, a Warning that becomes High, or a JVM left running on a runtime replaced on disk alerts again.
+- `disabled_checks` turns the check off.
 
 ## DNS & SSL
 
@@ -929,6 +964,7 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 | `waf_status` | It detects ModSecurity on Apache, Nginx, and LiteSpeed across all supported distros. |
 | `perf_mysql_config`, `perf_redis_config`, `perf_error_logs` | They rely on standard service locations. |
 | `perf_wp_myisam` | It uses shared WordPress discovery in the deep tier, including account home layouts when no panel map is available. |
+| `java_runtime_exposure` | It reads running processes and Java runtime files. Containers and CageFS are included. |
 
 ### Generic web roots on plain Linux
 

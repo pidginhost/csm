@@ -3,55 +3,105 @@
 package bpf
 
 import (
+	"errors"
+	"fmt"
 	"os"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/link"
+	"golang.org/x/sys/unix"
 )
 
-// Probe loads and attaches a one-instruction throwaway program of each BPF
-// type CSM may use, reporting which ones the kernel accepts. The probe is
-// conclusive for every program type where the eventual backend requires an
-// attachment: it does not read /proc/config.gz or /sys/kernel/btf/vmlinux,
-// because RHEL 8 sets CONFIG_BPF_LSM=y while lacking the trampoline runtime
-// the verifier needs to attach LSM programs.
+// probeKernel loads a throwaway program of each BPF type CSM may use and
+// reports which ones the kernel accepts. Where the eventual backend needs an
+// attachment, the probe attaches too, and for LSM it also proves the hook
+// runs. Kernel config and BTF files are not read: they cannot show what the
+// running kernel does with a program.
 //
-// Each sub-probe loads the program, attaches it where attach is required,
-// immediately detaches and closes it. Failures (kernel too old, BPF disabled
-// at boot, missing BTF, missing trampoline, no cgroup v2 mount) are swallowed:
-// the corresponding cap is left false. Probe() in capability.go caches this
-// result for the process lifetime.
+// Each sub-probe cleans up what it created. Failures (kernel too old, BPF
+// disabled at boot, missing BTF, missing trampoline, no cgroup v2 mount)
+// leave the matching cap false. Probe() in capability.go caches this result
+// for the process lifetime.
 func probeKernel() Capabilities {
-	return Capabilities{
-		LSMAttach:  probeLSM(),
+	caps := Capabilities{
 		CgroupSock: probeCgroupSock(),
 		Tracepoint: probeTracepoint(),
 		Ringbuf:    probeRingbuf(),
 	}
+	err := probeLSM(socketCreateProbeInstructions)
+	caps.LSMAttach = err == nil
+	if err != nil {
+		caps.LSMProbeError = err.Error()
+	}
+	return caps
 }
 
-func probeLSM() bool {
-	prog, err := ebpf.NewProgram(&ebpf.ProgramSpec{
-		Name:       "csm_cap_lsm",
-		Type:       ebpf.LSM,
-		AttachType: ebpf.AttachLSMMac,
-		AttachTo:   "socket_create",
-		License:    "GPL",
-		Instructions: asm.Instructions{
-			asm.Mov.Imm(asm.R0, 0),
-			asm.Return(),
-		},
+// probeLSM succeeds only if an attached socket_create hook sets its flag.
+// A socket opened by another process is equally good evidence.
+func probeLSM(instructions func(int) asm.Instructions) error {
+	flag, err := ebpf.NewMap(&ebpf.MapSpec{
+		Type:       ebpf.Array,
+		KeySize:    4,
+		ValueSize:  4,
+		MaxEntries: 1,
 	})
 	if err != nil {
-		return false
+		return fmt.Errorf("create flag map: %w", err)
+	}
+	defer func() { _ = flag.Close() }()
+
+	prog, err := ebpf.NewProgram(&ebpf.ProgramSpec{
+		Name:         "csm_cap_lsm",
+		Type:         ebpf.LSM,
+		AttachType:   ebpf.AttachLSMMac,
+		AttachTo:     "socket_create",
+		License:      "GPL",
+		Instructions: instructions(flag.FD()),
+	})
+	if err != nil {
+		return fmt.Errorf("load lsm/socket_create: %w", err)
 	}
 	defer func() { _ = prog.Close() }()
+
 	l, err := link.AttachLSM(link.LSMOptions{Program: prog})
 	if err != nil {
-		return false
+		return fmt.Errorf("attach lsm/socket_create: %w", err)
 	}
-	return l.Close() == nil
+	fd, socketErr := unix.Socket(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if socketErr == nil {
+		_ = unix.Close(fd)
+	}
+	if err = l.Close(); err != nil {
+		return fmt.Errorf("detach lsm/socket_create: %w", err)
+	}
+
+	var set uint32
+	if err = flag.Lookup(uint32(0), &set); err != nil {
+		return fmt.Errorf("read flag map: %w", err)
+	}
+	return lsmProbeResult(set, socketErr)
+}
+
+func socketCreateProbeInstructions(flagFD int) asm.Instructions {
+	return asm.Instructions{
+		asm.LoadMapValue(asm.R2, flagFD, 0),
+		asm.StoreImm(asm.R2, 0, 1, asm.Word),
+		// socket_create has four arguments. The next slot holds the
+		// preceding LSM program's verdict, which the probe must preserve.
+		asm.LoadMem(asm.R0, asm.R1, 4*8, asm.DWord),
+		asm.Return(),
+	}
+}
+
+func lsmProbeResult(flag uint32, socketErr error) error {
+	if flag == 1 {
+		return nil
+	}
+	if socketErr != nil {
+		return fmt.Errorf("open probe socket: %w", socketErr)
+	}
+	return errors.New("socket_create hook did not run. Check the host's lsm= boot setting for bpf")
 }
 
 func probeCgroupSock() bool {

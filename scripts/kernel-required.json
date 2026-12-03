@@ -4,6 +4,14 @@
     "Name": "TestKernelReaderDeliversEvents"
   },
   {
+    "Package": "github.com/pidginhost/csm/internal/bpf",
+    "Name": "TestKernelLSMProbeSeesItsHookRun"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/bpf",
+    "Name": "TestKernelLSMProbePreservesVerdict"
+  },
+  {
     "Package": "github.com/pidginhost/csm/internal/firewall",
     "Name": "TestKernelInfraIntervalsApplyAndReload"
   },
@@ -114,5 +122,41 @@
   {
     "Package": "github.com/pidginhost/csm/internal/kmitigation",
     "Name": "TestKernelAFAlgZerocopyLoads"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelExecMonitorReportsShellStartedByJava"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootReports"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootLineageReports"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootLegitimatePathsSilent"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootDropClearsSlot"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootZombieLeader"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootHelperFile"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootTableFullStaysLoud"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelUnexplainedRootRefusesPrivatePIDNamespace"
   }
 ]

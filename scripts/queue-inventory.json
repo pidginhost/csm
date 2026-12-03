@@ -696,6 +696,18 @@
       "queue": "bpf.execution.docroot"
     },
     {
+      "id": "internal/daemon/java_child_exec.go::newJavaChildMonitor::queue::accounted_channel::1",
+      "path": "internal/daemon/java_child_exec.go",
+      "owner": "newJavaChildMonitor",
+      "target": "queue",
+      "kind": "accounted_channel",
+      "source": "queuehealth.NewChannel[ExecEvent](javaChildQueueSize, time.Minute)",
+      "capacity": "1024",
+      "class": "work",
+      "rationale": "Owns shell and network tool starts from the exec event loop until their parent is checked, so a /proc read never holds up exec events.",
+      "queue": "bpf.execution.java_child"
+    },
+    {
       "id": "internal/daemon/fanotify.go::newFileMonitorCore::analyzerCh::channel::1",
       "path": "internal/daemon/fanotify.go",
       "owner": "newFileMonitorCore",
@@ -2263,6 +2275,7 @@
       "rows": [
         "bpf.af_alg.output",
         "bpf.kmitigation.cve-2026-31431-af-alg-zerocopy.output",
+        "bpf.kmitigation.unexplained-root.output",
         "bpf.connection.output",
         "bpf.execution.output",
         "bpf.sensitive_files.output"
@@ -2354,10 +2367,44 @@
       ]
     },
     {
+      "id": "bpf.execution.java_child",
+      "rows": [
+        "bpf.execution.java_child"
+      ],
+      "bounds": "1024 non-root shell and network tool starts, judged by one worker that reads the parent's executable and the start's command line. A received start stays in flight until it is judged and any finding is admitted. Starts refused by a full queue, starts left waiting at shutdown, and findings suppressed during shutdown count as lost and are not judged again.",
+      "publication": [
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestJavaChildQueuePublished",
+          "mode": "portable"
+        }
+      ],
+      "lifecycle": [
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestJavaChildWorkerJudgesQueuedStarts",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestJavaChildStopAccountsForPendingStarts",
+          "mode": "portable"
+        }
+      ],
+      "anchors": [
+        {
+          "path": "internal/daemon/java_child_exec.go",
+          "symbol": "javaChildMonitor.queue",
+          "shape": "*queuehealth.Channel[ExecEvent]"
+        }
+      ]
+    },
+    {
       "id": "bpf.kernel",
       "rows": [
         "bpf.af_alg.kernel",
         "bpf.kmitigation.cve-2026-31431-af-alg-zerocopy.kernel",
+        "bpf.kmitigation.unexplained-root.kernel",
         "bpf.connection.kernel",
         "bpf.execution.kernel",
         "bpf.sensitive_files.kernel"

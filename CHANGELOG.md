@@ -11,16 +11,23 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- Server Hardening flags hosts where any local user can create user namespaces, which many kernel root exploits need.
+- CSM reports running Java runtimes exposed to Java4Shell (CVE-2026-114938) and names the fixed update and a startup flag that blocks it meanwhile.
+- Findings hide credentials in quoted and escaped HTTP headers, cookies and bearer tokens.
 - Kernel protection stays active when a livepatch report fails or lists a different vulnerability with a similar identifier.
 - Email alerts require verified TLS unless both the configured relay and the connected address are loopback. Enable STARTTLS with a trusted certificate on remote relays.
 - Installers and upgrades require release signatures and asset checksums even when newer version numbers contain unusually large components.
 - Upgrades reject older releases even when their version numbers differ in length.
+- On servers whose kernel cannot run them, kernel exploit protections now show as off and file watchers in automatic mode try their fallback backend.
+- Existing socket restrictions stay in effect while CSM checks kernel protection.
 
 ### Added
 
+- CSM reports a Java application that starts a shell, downloader or network tool, the usual first step after a Java exploit.
 - A new kernel protection reports zero-copy writes into AF_ALG sockets, the Copy Fail exploit path, including from root.
 - Operators can disable all catalog protections or set how the new write protection responds.
 - Status and doctor show each kernel mitigation's mode and explain why it is off or limited to reporting.
+- Critical alert when a process gains root without sudo, su or another legitimate route, or the kernel runs a helper from a user-writable file.
 - The audit log records the attacker address, the account and mailboxes a finding names, and the reader that saw it. Response replays use them.
 
 ### Changed
@@ -29,6 +36,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Status, doctor and file watcher alerts explain why kernel protection could not start.
 - Repeated AF_ALG socket attempts by one user now raise one alert and a summary per minute instead of an alert per attempt.
 - AF_ALG alerts omit executable paths the kernel could not read in full.
 - Installers and upgrades stop when they cannot confirm the user is root.

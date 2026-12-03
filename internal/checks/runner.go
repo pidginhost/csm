@@ -238,6 +238,7 @@ var runnerFindingNames = map[string][]string{
 	"email_weak_password":   {"email_weak_password", "email_password_audit_incomplete"},
 	"exfiltration_paste":    {"exfiltration_paste_site"},
 	"fake_kernel_threads":   {"fake_kernel_thread"},
+	"java_runtime_exposure": {"java_runtime_exposure"},
 	// new_php_in_languages and new_php_in_upgrade were emitted until a20c6f76;
 	// they stay here so a completed scan clears rows written by older versions.
 	"file_index":         {"new_executable_in_config", "new_php_in_languages", "new_php_in_sensitive_dir", "new_php_in_sensitive_dir_clean", "new_php_in_upgrade", "new_php_in_uploads", "new_php_in_uploads_clean", "new_suspicious_php", "new_webshell_file", "obfuscated_php", "suspicious_php_content"},
@@ -551,6 +552,7 @@ func deepChecks() []namedCheck {
 		{"wp_plugin_inventory", CheckWPPluginVerification},
 		{"vulnerable_plugins", CheckVulnerablePlugins},
 		{"vulnerable_timthumb", CheckVulnerableTimThumb},
+		{"java_runtime_exposure", CheckJavaRuntimeExposure},
 		{"supply_chain", CheckSupplyChain},
 		{"email_weak_password", CheckEmailPasswords},
 		{"email_forwarder_audit", CheckForwarders},

@@ -14,6 +14,8 @@ func FuzzRedactCommandLine(f *testing.F) {
 		`pg_dump --password="unterminated`,
 		`sshpass -p's e c r e t' ssh host`,
 		`curl https://user:pass@example.test/hook?token=secret`,
+		"curl\x00-H\x00Authorization: Bearer fixture\x00",
+		"curl -H 'Cookie: a=b' --oauth2-bearer",
 		"\x00\x00\x00",
 		"",
 	} {
