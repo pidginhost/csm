@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // CSM exec monitor. Tracepoint sched/sched_process_exec emits one event per
 // userland process exec. Userspace decides which become findings; this
-// program filters root early and skips emit when the ringbuf is full.
+// program drops root execs early, except those whose parent's executable is
+// named java, and skips emit when the ringbuf is full.
 
 #include <vmlinux.h>
 #include <bpf/bpf_helpers.h>
@@ -26,11 +27,28 @@ struct {
 // Force BTF emission of exec_event so bpf2go's -type flag finds it.
 const struct exec_event *unused __attribute__((unused));
 
+// parent_is_java reports whether the real parent's executable file is named
+// exactly java. It only prefilters root execs: userspace still verifies the
+// parent through /proc. The raw read covers the terminating NUL, so javac
+// does not match; a NULL mm or a failed read reads as not java.
+static __always_inline bool parent_is_java(struct task_struct *task) {
+    const unsigned char *name =
+        BPF_CORE_READ(task, real_parent, mm, exe_file, f_path.dentry, d_name.name);
+    char buf[5];
+    if (!name || bpf_probe_read_kernel(buf, sizeof(buf), name) < 0) {
+        return false;
+    }
+    return buf[0] == 'j' && buf[1] == 'a' && buf[2] == 'v' && buf[3] == 'a' && buf[4] == '\0';
+}
+
 SEC("tracepoint/sched/sched_process_exec")
 int csm_on_exec(struct trace_event_raw_sched_process_exec *ctx) {
     __u64 ug = bpf_get_current_uid_gid();
     __u32 uid = (__u32)(ug & 0xffffffff);
-    if (uid == 0) {
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+    // Root execs are frequent on panel hosts. Only the Java child check reads
+    // them, so the rest stop here.
+    if (uid == 0 && !parent_is_java(task)) {
         return 0;
     }
 
@@ -42,7 +60,6 @@ int csm_on_exec(struct trace_event_raw_sched_process_exec *ctx) {
     e->uid = uid;
     e->pid = (__u32)(bpf_get_current_pid_tgid() >> 32);
 
-    struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
     e->ppid = BPF_CORE_READ(task, real_parent, tgid);
 
     bpf_get_current_comm(&e->comm, sizeof(e->comm));
