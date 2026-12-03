@@ -759,13 +759,19 @@ const reputationSightingWindow = 24 * time.Hour
 // the strongest surface that can supply evidence. Rewritten HTTP logs can
 // report an address without displacing a direct sighting from another log;
 // rewritten names the addresses such a log reported.
-// The kept record is that surface's newest within the sighting window.
+// The kept record is that surface's newest within the sighting window. A
+// record its log dates before the window nominates nothing: the finding
+// would carry no sighting, and a legacy response would still act on it.
 func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]string, records map[string]scanRecord, rewritten map[string]bool) {
 	ips, records, rewritten = make(map[string]string), make(map[string]scanRecord), make(map[string]bool)
 	surfaces := make(map[string]string)
 	oldest := now.Add(-reputationSightingWindow)
 	recent := func(at time.Time) bool { return !at.Before(oldest) && !at.After(now) }
+	stale := func(r scanRecord) bool { return !r.at.IsZero() && r.at.Before(oldest) }
 	add := func(ip, source string, r scanRecord) {
+		if stale(r) {
+			return
+		}
 		addIfNotInfra(ips, ip, source, cfg)
 		previous := surfaces[ip]
 		if !addIfNotInfra(surfaces, ip, source, cfg) {
@@ -828,9 +834,13 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 		for _, rec := range records {
 			if ip := firstField(rec.text); ip != "" {
 				if CurrentHTTPRewrite().State != RewriteNone {
+					r := accessLogSighting(rec, ip, cfg)
+					if stale(r) {
+						continue
+					}
 					// The peer log can still show the address connected
 					// for itself.
-					if r := accessLogSighting(rec, ip, cfg); !r.at.IsZero() && webPeerDirect(ip, r.at, seenAt) {
+					if !r.at.IsZero() && webPeerDirect(ip, r.at, seenAt) {
 						add(ip, "HTTP request", r)
 						continue
 					}

@@ -1587,7 +1587,7 @@ func TestDiscoverShadowFiles_ShortPath(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCollectRecentIPs_SSHLogAccepted(t *testing.T) {
-	sshLog := "Apr 13 10:00:00 host sshd: Accepted publickey for root from 203.0.113.10 port 22 ssh2\n"
+	sshLog := recentStamp(time.Stamp) + " host sshd: Accepted publickey for root from 203.0.113.10 port 22 ssh2\n"
 	tmpDir := t.TempDir()
 	sshPath := filepath.Join(tmpDir, "secure")
 	if err := os.WriteFile(sshPath, []byte(sshLog), 0600); err != nil {
@@ -1611,7 +1611,7 @@ func TestCollectRecentIPs_SSHLogAccepted(t *testing.T) {
 }
 
 func TestCollectRecentIPs_DovecotAuthFailure(t *testing.T) {
-	mailLog := "Apr 13 10:00:00 host dovecot: imap-login: auth failed, rip=198.51.100.5, session=<abc>\n"
+	mailLog := recentStamp(time.Stamp) + " host dovecot: imap-login: auth failed, rip=198.51.100.5, session=<abc>\n"
 	tmpDir := t.TempDir()
 	mailPath := filepath.Join(tmpDir, "maillog")
 	if err := os.WriteFile(mailPath, []byte(mailLog), 0600); err != nil {
@@ -1662,7 +1662,7 @@ func TestCollectRecentIPs_SkipsLoopback(t *testing.T) {
 
 func TestCollectRecentIPs_EximAuthFailure(t *testing.T) {
 	forceCPanelPlatform(t)
-	eximLog := "2026-04-13 10:00:00 dovecot_login authenticator failed for (host) [198.51.100.20]:1234: 535 Incorrect authentication data (set_id=a@example.com)\n"
+	eximLog := recentStamp(time.DateTime) + " dovecot_login authenticator failed for (host) [198.51.100.20]:1234: 535 Incorrect authentication data (set_id=a@example.com)\n"
 	tmpDir := t.TempDir()
 	eximPath := filepath.Join(tmpDir, "exim_mainlog")
 	if err := os.WriteFile(eximPath, []byte(eximLog), 0600); err != nil {

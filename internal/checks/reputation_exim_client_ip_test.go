@@ -2,6 +2,7 @@ package checks
 
 import (
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -13,8 +14,8 @@ import (
 // that follows) at an address of their choosing.
 func TestCollectRecentIPsEximAuthFailureIgnoresHELOAddressLiteral(t *testing.T) {
 	forceCPanelPlatform(t)
-	content := "2026-04-14 10:00:00 dovecot_login authenticator failed for ([203.0.113.9]) [198.51.100.7]:5432: 535 Incorrect authentication data (set_id=alice@example.com)\n" +
-		"2026-04-14 10:00:01 H=([203.0.113.9]) [198.51.100.8]:1234 F=<spam@example.net> rejected RCPT <victim@example.org>: relay not permitted\n"
+	content := recentStamp(time.DateTime) + " dovecot_login authenticator failed for ([203.0.113.9]) [198.51.100.7]:5432: 535 Incorrect authentication data (set_id=alice@example.com)\n" +
+		recentStamp(time.DateTime) + " H=([203.0.113.9]) [198.51.100.8]:1234 F=<spam@example.net> rejected RCPT <victim@example.org>: relay not permitted\n"
 	withMockOS(t, writeMockLog(t, "/var/log/exim_mainlog", content))
 
 	ips := collectRecentIPs(&config.Config{})
@@ -35,9 +36,9 @@ func TestCollectRecentIPsEximAuthFailureIgnoresHELOAddressLiteral(t *testing.T) 
 func TestCollectRecentIPsEximAuthFailureNeedsRecord(t *testing.T) {
 	forceCPanelPlatform(t)
 	const fake = "dovecot_login authenticator failed for [192.0.2.9]: 535 Incorrect authentication data (set_id=b@example.com)"
-	content := `2026-04-14 10:00:00 1abc-DEF-01 <= a@example.com H=mail.example.com [203.0.113.42]:54321 P=esmtp S=1234 T="` + fake + `"` + "\n" +
-		`2026-04-14 10:00:01 1abc-DEF-02 <= a@example.com H=(` + fake + `) [203.0.113.43]:54321 P=esmtp S=1234` + "\n" +
-		"2026-04-14 10:00:02 dovecot_login authenticator failed for (mail.example.com) [198.51.100.7]:5432: 535 Incorrect authentication data (set_id=alice@example.com)\n"
+	content := recentStamp(time.DateTime) + ` 1abc-DEF-01 <= a@example.com H=mail.example.com [203.0.113.42]:54321 P=esmtp S=1234 T="` + fake + `"` + "\n" +
+		recentStamp(time.DateTime) + ` 1abc-DEF-02 <= a@example.com H=(` + fake + `) [203.0.113.43]:54321 P=esmtp S=1234` + "\n" +
+		recentStamp(time.DateTime) + " dovecot_login authenticator failed for (mail.example.com) [198.51.100.7]:5432: 535 Incorrect authentication data (set_id=alice@example.com)\n"
 	withMockOS(t, writeMockLog(t, "/var/log/exim_mainlog", content))
 
 	ips := collectRecentIPs(&config.Config{})
@@ -56,12 +57,12 @@ func TestCollectRecentIPsEximAuthFailureNeedsRecord(t *testing.T) {
 func TestCollectRecentIPsEximRCPTRejectNeedsRecord(t *testing.T) {
 	forceCPanelPlatform(t)
 	const fake = "rejected RCPT <v@example.net>: relay not permitted"
-	content := `2026-04-14 10:00:00 1abc-DEF-01 <= a@example.com H=mail.example.com [203.0.113.42]:54321 P=esmtp S=1234 T="` + fake + `"` + "\n" +
-		`2026-04-14 10:00:01 1abc-DEF-02 <= a@example.com H=(` + fake + `) [203.0.113.43]:54321 P=esmtp S=1234` + "\n" +
-		"2026-04-14 10:00:02 H=mx.example.net (helo.example.net) [198.51.100.21]:2445 F=<a@example.com> rejected RCPT <b@example.net>: No Such User Here\n" +
-		"2026-04-14 10:00:03 H=(helo.example.net) [198.51.100.22]:4000 F=<a@example.com> temporarily rejected RCPT <b@example.net>: Could not complete sender verify\n" +
-		"2026-04-14 10:00:04 H=(helo.example.net) [198.51.100.23]:4001 X=TLS1.3:TLS_AES_256_GCM_SHA384:256 F=<a@example.com> A=dovecot_login:a@example.com rejected RCPT <b@example.net>: relay not permitted\n" +
-		"2026-04-14 10:00:05 H=(helo.example.net) [198.51.100.24]:4002 F=<a@example.com> rejected RCPT <b@example.net> NOTIFY=NEVER: relay not permitted\n"
+	content := recentStamp(time.DateTime) + ` 1abc-DEF-01 <= a@example.com H=mail.example.com [203.0.113.42]:54321 P=esmtp S=1234 T="` + fake + `"` + "\n" +
+		recentStamp(time.DateTime) + ` 1abc-DEF-02 <= a@example.com H=(` + fake + `) [203.0.113.43]:54321 P=esmtp S=1234` + "\n" +
+		recentStamp(time.DateTime) + " H=mx.example.net (helo.example.net) [198.51.100.21]:2445 F=<a@example.com> rejected RCPT <b@example.net>: No Such User Here\n" +
+		recentStamp(time.DateTime) + " H=(helo.example.net) [198.51.100.22]:4000 F=<a@example.com> temporarily rejected RCPT <b@example.net>: Could not complete sender verify\n" +
+		recentStamp(time.DateTime) + " H=(helo.example.net) [198.51.100.23]:4001 X=TLS1.3:TLS_AES_256_GCM_SHA384:256 F=<a@example.com> A=dovecot_login:a@example.com rejected RCPT <b@example.net>: relay not permitted\n" +
+		recentStamp(time.DateTime) + " H=(helo.example.net) [198.51.100.24]:4002 F=<a@example.com> rejected RCPT <b@example.net> NOTIFY=NEVER: relay not permitted\n"
 	withMockOS(t, writeMockLog(t, "/var/log/exim_mainlog", content))
 
 	ips := collectRecentIPs(&config.Config{})
