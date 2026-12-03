@@ -26,6 +26,10 @@
       ],
       "remediation": {
         "public_html/wp-content/uploads/2026/11/kswapd0": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     },
     "fullscan": {
@@ -38,6 +42,10 @@
       ],
       "remediation": {
         "public_html/wp-content/uploads/2026/11/kswapd0": "untouched"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
       }
     }
   }
