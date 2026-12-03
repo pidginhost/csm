@@ -18,7 +18,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
-| `java_spawned_shell` | A non-root Java process started a shell, downloader or network tool. A shell is a Warning; a downloader, network tool, reverse shell or exploit payload is High. See [Shells started by Java](#shells-started-by-java). |
+| `java_spawned_shell` | A Java process started a shell, downloader or network tool. A shell is a Warning; a downloader, network tool, reverse shell or exploit payload is High. See [Shells started by Java](#shells-started-by-java). |
 | `php_processes` | PHP process execution, working dirs, environment variables |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
 | `uid0_accounts` | Unauthorized root (UID 0) accounts |
@@ -71,7 +71,7 @@ Starts that arrive faster than the live monitor can inspect them are counted in 
 
 ### Shells started by Java
 
-`java_spawned_shell` reports a Java process, running as an ordinary user, that starts a shell, a downloader or a network tool. Remote code execution in a Java application, such as Log4Shell, usually starts this way: the injected code runs a shell or fetches a second stage.
+`java_spawned_shell` reports a Java process that starts a shell, a downloader or a network tool. Remote code execution in a Java application, such as Log4Shell, usually starts this way: the injected code runs a shell or fetches a second stage.
 
 | What the Java process started | Severity |
 |-------------------------------|----------|
@@ -85,7 +85,7 @@ How CSM decides:
 - A Java process is one whose program is named `java`.
 - Only programs the Java process starts itself count. Recent Java versions start each program through a helper, `jspawnhelper`, that turns into the program, so the Java parent stays visible. A wrapper that starts the program as its own child, such as `timeout`, hides it.
 - The live exec monitor judges each start. In legacy mode CSM checks the running processes at each poll, so a short command can finish unseen. With the exec monitor off, the check does not run.
-- Java processes running as root are not covered.
+- Root Java services are covered. The live monitor can identify their children after the parent exits, even if it missed the parent's start. The finding shows `java` when the launch path is unavailable. A root child has no hosting account.
 
 Build servers such as Jenkins, Gradle and Maven daemons, and some applications start shells as part of their work. A plain shell is a Warning, including a shell that runs a local script through redirected input.
 

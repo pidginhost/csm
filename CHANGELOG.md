@@ -15,6 +15,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - With `auto_response.dry_run` off, hosts where sshd logs to the journal now block a threat-listed address seen in a recent SSH login.
 - When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from permanent blocks, even after a restart.
 - Unexplained root privileges still raise a Critical alert when CSM could not track a different thread or a thread dropped privileges during startup.
+- CSM reports shells and network tools started by short-lived root Java services and preserves the severity of unrelated findings.
+- A Java application running as root that starts a shell, downloader or network tool is now reported like one running as an ordinary user.
 
 ### Fixed
 

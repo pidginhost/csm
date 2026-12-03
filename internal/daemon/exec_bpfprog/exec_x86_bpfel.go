@@ -20,13 +20,25 @@ type ExecCsmQueueStats struct {
 }
 
 type ExecExecEvent struct {
-	_          structs.HostLayout
-	Uid        uint32
-	Pid        uint32
-	Ppid       uint32
-	Comm       [16]uint8
-	ParentComm [16]uint8
-	Filename   [256]uint8
+	_            structs.HostLayout
+	Uid          uint32
+	Pid          uint32
+	Ppid         uint32
+	Comm         [16]uint8
+	ParentComm   [16]uint8
+	Filename     [256]uint8
+	JavaParent   uint16
+	RootJvmStart uint16
+	RootJvm      struct {
+		_           structs.HostLayout
+		LeaderStart uint64
+		ExecId      uint64
+	}
+	ParentJvm struct {
+		_           structs.HostLayout
+		LeaderStart uint64
+		ExecId      uint64
+	}
 }
 
 // Names of all BPF objects in the ELF.

@@ -28,11 +28,10 @@ func newTestJavaChildCache() *processctx.Cache {
 }
 
 // The exec event loop only filters by name and queues; the JVM check runs on
-// the worker.
+// the worker. A root start is queued too: a root JVM's shell runs as root.
 func TestJavaChildObserveFiltersOnEventLoop(t *testing.T) {
 	m := newJavaChildMonitor(make(chan alert.Finding, 1))
 	for _, ev := range []ExecEvent{
-		{UID: 0, PID: 10, PPID: 4000, Filename: "/bin/sh"},
 		{UID: 1001, PID: 11, PPID: 0, Filename: "/bin/sh"},
 		{UID: 1001, PID: 12, PPID: 1, Filename: "/bin/sh"},
 		{UID: 1001, PID: 13, PPID: 4000, Filename: "/usr/bin/git"},
@@ -45,8 +44,49 @@ func TestJavaChildObserveFiltersOnEventLoop(t *testing.T) {
 	}
 	m.observe(ExecEvent{UID: 1001, PID: 20, PPID: 4000, Filename: "/bin/sh"})
 	m.observe(ExecEvent{UID: 1001, PID: 21, PPID: 4000, Filename: "/usr/bin/curl"})
-	if depth := m.queue.Snapshot(time.Now()).Depth; depth != 2 {
-		t.Fatalf("queued %d starts, want the shell and the tool", depth)
+	m.observe(ExecEvent{UID: 0, PID: 22, PPID: 4000, Filename: "/bin/sh", JavaParent: true})
+	var queued []uint32
+	for range 3 {
+		select {
+		case work := <-m.queue.Items():
+			work.Process(func(ev ExecEvent) { queued = append(queued, ev.PID) })
+		default:
+		}
+	}
+	if len(queued) != 3 || queued[0] != 20 || queued[1] != 21 || queued[2] != 22 {
+		t.Fatalf("queued PIDs %v, want the shell, the tool and the root shell", queued)
+	}
+}
+
+// A root JVM path describes only that image. Losing its start record or
+// reusing its PID must leave the parent evidence from the child intact.
+func TestJavaChildRootParentIdentity(t *testing.T) {
+	m := newJavaChildMonitor(make(chan alert.Finding, 1))
+	id := javaImageID{100, 5}
+	m.observe(ExecEvent{UID: 0, PID: 50, RootJVMStart: true, RootJVM: id, Filename: "/opt/jdk/bin/java"})
+	for _, tc := range []struct {
+		parent javaImageID
+		want   string
+	}{
+		{id, "/opt/jdk/bin/java"},
+		{javaImageID{101, 5}, "java"},
+		{javaImageID{100, 6}, "java"},
+	} {
+		m.observe(ExecEvent{UID: 0, PID: 51, PPID: 50, Filename: "/bin/sh", JavaParent: true, ParentJVM: tc.parent})
+		select {
+		case work := <-m.queue.Items():
+			work.Process(func(ev ExecEvent) {
+				if ev.JVMAtExec != tc.want {
+					t.Errorf("parent = %q, want %q", ev.JVMAtExec, tc.want)
+				}
+			})
+		default:
+			t.Fatal("confirmed child was not queued")
+		}
+	}
+	m.observe(ExecEvent{UID: 0, PID: 52, PPID: 50, Filename: "/bin/sh", RootJVMStart: true, RootJVM: id, JavaParent: true, ParentJVM: id})
+	if m.queue.Snapshot(time.Now()).Depth != 0 {
+		t.Fatal("JVM start under a shell alias counted as its own child")
 	}
 }
 
