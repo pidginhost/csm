@@ -1,0 +1,21 @@
+{
+  "name": "portal_single_sign_on",
+  "category": "cpanel_takeover",
+  "kind": "control",
+  "source": "synthetic",
+  "description": "The hosting portal opens a cPanel session for the account through the API, and the user browses the dashboard.",
+  "provenance": "Synthetic lines in the cpsrvd session_log and access_log formats.",
+  "events": [
+    {
+      "source": "cpanel_session_log",
+      "b64": "cpanel_session_log.b64"
+    },
+    {
+      "source": "cpanel_access_log",
+      "b64": "cpanel_access_log.b64"
+    }
+  ],
+  "expect": {
+    "events": {}
+  }
+}

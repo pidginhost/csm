@@ -1,23 +1,31 @@
-package daemon
+package incident
 
 import (
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/threatintel"
 )
 
+// SourceWhitelist matches configured addresses and verified crawler ranges.
 // Config publication replaces immutable snapshots. Retain only the last one
 // so whitelist lookup stays constant-time without retaining reload history.
-type reputationWhitelist struct {
+type SourceWhitelist struct {
 	mu       sync.Mutex
 	cfg      *config.Config
 	ips      map[netip.Addr]bool
 	literals map[string]bool
 }
 
-func (w *reputationWhitelist) contains(cfg *config.Config, addr string) bool {
+// Contains reports whether this source is exempt from incident correlation.
+func (w *SourceWhitelist) Contains(cfg *config.Config, addr string) bool {
+	return w.containsConfigured(cfg, addr) || threatintel.DefaultRanges().IPInAnyBot(net.ParseIP(addr))
+}
+
+func (w *SourceWhitelist) containsConfigured(cfg *config.Config, addr string) bool {
 	if cfg == nil || addr == "" {
 		return false
 	}

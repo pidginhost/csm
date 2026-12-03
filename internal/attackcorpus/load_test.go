@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,14 +42,16 @@ func TestLoadParsesSample(t *testing.T) {
 		Files:       []File{note, htaccess},
 		Expect: map[Path]PathExpect{
 			Realtime: {
-				Findings:    []ExpectedFinding{{Check: "test_check", File: note.Path, MinSeverity: "High"}},
+				Findings:    []ExpectedFinding{{Check: "test_check", File: note.Path, MinSeverity: "Critical"}},
 				Remediation: map[string]Remediation{note.Path: Quarantined},
+				Incident:    &IncidentExpect{Kind: "web_account_compromise", MinSeverity: "High"},
 			},
 			Tier: {Gap: "fixture records a gap on this path"},
 			FullScan: {
-				Findings:      []ExpectedFinding{{Check: "test_check", File: note.Path, MinSeverity: "critical"}},
+				Findings:      []ExpectedFinding{{Check: "auto_response", File: note.Path, MinSeverity: "critical"}},
 				Remediation:   map[string]Remediation{note.Path: Cleaned, htaccess.Path: Untouched},
 				CleanedSHA256: map[string]string{note.Path: "37c3dee866bc87fc3d52b6b053805dfbe5df3d394fdad9ec535f162a4e695941"},
+				IncidentGap:   "auto_response records the cleanup and is excluded from incident correlation",
 			},
 		},
 		Dir:         filepath.Join(dir, "webshell", "loader_fixture"),
@@ -278,7 +281,7 @@ func TestLoadDirectory(t *testing.T) {
 func TestValidateCoverage(t *testing.T) {
 	complete := func() []Sample {
 		var out []Sample
-		for _, c := range Categories {
+		for _, c := range slices.Concat(Categories, EventCategories) {
 			out = append(out,
 				Sample{Name: string(c) + "_m", Category: string(c), Kind: "malicious"},
 				Sample{Name: string(c) + "_c", Category: string(c), Kind: "control"})
@@ -317,6 +320,8 @@ func TestValidateCoverage(t *testing.T) {
 		{name: "empty", samples: nil, want: "category webshell has no malicious sample"},
 		{name: "no malicious", samples: withBundle(drop(complete(), string(Archive)+"_m")), want: "category archive has no malicious sample"},
 		{name: "no control", samples: withBundle(drop(complete(), string(Persistence)+"_c")), want: "category persistence has no control sample"},
+		{name: "no malicious event sample", samples: withBundle(drop(complete(), string(SSHBruteforce)+"_m")), want: "category ssh_bruteforce has no malicious sample"},
+		{name: "no control event sample", samples: withBundle(drop(complete(), string(OutboundSpam)+"_c")), want: "category outbound_spam has no control sample"},
 		{name: "bundle sample unreferenced", samples: missing, want: "selftest sample " + bundle[0].Name + " referenced 0 times"},
 		{name: "bundle sample twice", samples: twice, want: "selftest sample " + bundle[0].Name + " referenced 2 times"},
 	}
@@ -369,11 +374,15 @@ func maliciousSample() Sample {
 		Description: "loader test case",
 		Files:       []File{{Path: "public_html/a.php", B64: "a.b64"}},
 		Expect: map[Path]PathExpect{
-			Realtime: {Findings: findings()},
-			Tier:     {Findings: findings()},
-			FullScan: {Findings: findings()},
+			Realtime: {Findings: findings(), Incident: accountIncident()},
+			Tier:     {Findings: findings(), Incident: accountIncident()},
+			FullScan: {Findings: findings(), Incident: accountIncident()},
 		},
 	}
+}
+
+func accountIncident() *IncidentExpect {
+	return &IncidentExpect{Kind: "web_account_compromise", MinSeverity: "high"}
 }
 
 func controlSample() Sample {

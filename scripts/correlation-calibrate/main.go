@@ -117,6 +117,7 @@ func findingOf(ev alert.AuditEvent) alert.Finding {
 		Details:   ev.Details,
 		FilePath:  ev.FilePath,
 		TenantID:  ev.TenantID,
+		SourceIP:  ev.SourceIP,
 		Timestamp: ev.Timestamp,
 	}
 }

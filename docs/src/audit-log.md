@@ -135,7 +135,7 @@ The `v` field is the schema version. CSM bumps it on incompatible changes and wi
 
 `finding_id` is a stable 16-hex-char hash of the canonical fields (timestamp, check, severity, message, file path). Two emits of the same finding produce the same ID, so downstream dedup works across re-runs.
 
-Distinct findings can share a legacy `finding_id` and still need separate records. The legacy `finding_id` remains an action correlation key. Collectors must not treat it alone as a unique-record key.
+Distinct findings can share a legacy `finding_id` and still need separate records. The legacy `finding_id` remains an action correlation key. Collectors must not treat it alone as a unique-record key. Replay keeps the recorded ID so links to actions survive redaction and anonymization.
 
 #### `ts`
 
@@ -148,6 +148,18 @@ A producer that builds a finding without a time gets the moment the daemon recei
 An optional `context` key carries background beside the details. An example is ModSecurity being switched off for the account a malware finding concerns.
 
 `context` is not part of `finding_id` or receipt matching, so a change in it alone never produces a new record. Recognized credentials in context are redacted before alert and audit output, using the same policy as messages and details.
+
+#### Incident inputs
+
+These optional fields let a replay recover a finding's incident kind, correlation key and login targets. Older rows lack them. The log also holds repeat observations the daemon does not correlate again, so a replay can count more sightings than the host did.
+
+| Key | Meaning |
+|-----|---------|
+| `source_ip` | The attacker address the finding names. |
+| `cp_user` | The cPanel account a mail script ran as. |
+| `spray_targets` | The accounts or mailboxes one source tried, for aggregate login findings. |
+| `mail_login_failure` | `true` when an address finding was raised because the address failed mailbox logins. |
+| `producer` | The reader that saw the finding's input, such as a log file or the journal. |
 
 ### Process context
 
@@ -202,7 +214,7 @@ Internal state changes, such as daemon startup, reload events and config changes
 
 #### Secrets
 
-Before a record is written, CSM replaces these values in the record's message and details with `[REDACTED]`:
+Before a record is written, CSM replaces these values in the record's message, details, context and submitted login targets with `[REDACTED]`:
 
 - recognized password fields,
 - API tokens,
@@ -231,7 +243,7 @@ CSM keeps a receipt for each observation a destination accepted. It uses the rec
 - Receipts are kept in bounded memory and survive temporary sink failures.
 - A destination that missed a record can receive its replay without duplicating a healthy destination's record.
 - A replay marks its receipt as recently used. When the receipt memory is full, CSM drops the receipts that have gone unused longest first.
-- Receipt matching includes original details, scanner identity and source attribution.
+- Receipt matching includes original details, scanner identity, source address or subnet, account, login targets, failed-login status and reader.
 - Process enrichment alone does not create a new observation.
 - Restarting or reconfiguring sinks clears receipts. Observations that are not in the receipt cache can be emitted again.
 
@@ -268,4 +280,4 @@ The same redaction runs on email digests and on new finding history in both the 
 
 Attack event messages are redacted before truncation, so a truncated line cannot hide a credential behind a cut service tag. Attack events store no finding details.
 
-Account and IP attribution is read from the original finding, and finding IDs are computed from it too, so audit records still correlate with remediation records. Other structured fields are copied unchanged.
+Account and IP attribution is read from the original finding, and finding IDs are computed from it too, so audit records still correlate with remediation records. Submitted login targets receive the same credential redaction as finding text.

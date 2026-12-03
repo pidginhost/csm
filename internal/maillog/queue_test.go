@@ -155,7 +155,7 @@ func TestMailQueueCountsOversizedRecordOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 3 {
-			appendMailAndPoll(t, writer, strings.Repeat("A", maxLogLineBytes))
+			appendMailAndPoll(t, writer, strings.Repeat("A", MaxFileLineBytes))
 			if got := queue.QueueStatuses(time.Now())["delivery"]; got.DroppedTotal != 0 || got.Depth != 0 {
 				t.Fatalf("incomplete fragments counted as whole lost records: %+v", got)
 			}

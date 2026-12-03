@@ -100,7 +100,7 @@ func TestFileSourcePartialRecordWaitsForInput(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		partial := strings.Repeat("P", maxLogLineBytes*3+7)
+		partial := strings.Repeat("P", MaxFileLineBytes*3+7)
 		appendMailAndPoll(t, w, partial)
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()

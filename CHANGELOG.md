@@ -28,6 +28,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Operators can disable all catalog protections or set how the new write protection responds.
 - Status and doctor show each kernel mitigation's mode and explain why it is off or limited to reporting.
 - Critical alert when a process gains root without sudo, su or another legitimate route, or the kernel runs a helper from a user-writable file.
+- The audit log records the attacker address, the account and mailboxes a finding names, and the reader that saw it. Response replays use them.
 
 ### Changed
 
@@ -43,6 +44,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Automatic subnet blocks no longer cut off verified search and AI crawlers such as Googlebot, GPTBot or ClaudeBot.
 - Site login pages with a "Continue with Google" button are no longer flagged and quarantined as Google phishing.
 - Removing CSM on cPanel through the CLI or package manager keeps the ModSecurity user configuration that Apache needs to start.
+- Anonymized finding streams now replace account and domain names in a finding's context text too.
 
 #### Web UI
 

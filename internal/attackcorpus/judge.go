@@ -22,6 +22,8 @@ type Result struct {
 	Findings        []Observed             `json:"findings,omitempty"`
 	Remediation     map[string]Remediation `json:"remediation"`
 	Gap             string                 `json:"gap,omitempty"`
+	Incidents       []SeenIncident         `json:"incidents,omitempty"`
+	IncidentGap     string                 `json:"incident_gap,omitempty"`
 	NotAdmitted     []string               `json:"not_admitted,omitempty"`
 	NetworkAttempts int64                  `json:"network_attempts"`
 }
@@ -43,23 +45,44 @@ type Result struct {
 // findings and exclude proven unrelated host findings before returning an
 // outcome.
 //
+// An event sample names no file, so every finding on it is the sample's: on
+// a control a false positive, on a path with a gap a closed gap.
+//
+// The judged findings, in the driver's order, are then replayed through the
+// incident correlator. A control forms no incident ("false positive:
+// incident K"), an incident gap closes on any incident ("gap closed:
+// incident K formed"), and an expected incident must form at its severity
+// ("missed: incident K", "severity: incident K is ..."). Other incidents are
+// reported, never failed.
+//
 // Findings are sorted by file, check, severity and text, so reports and
 // failures do not depend on the order scanners report in.
 func Judge(s Sample, p Path, o Outcome) Result {
 	e := s.Expect[p]
 	r := Result{
 		Sample: s.Name, Category: s.Category, Kind: s.Kind, Half: s.Half, Path: p,
-		Remediation: o.Remediation, Gap: e.Gap, NotAdmitted: o.NotAdmitted, NetworkAttempts: o.NetworkAttempts,
+		Remediation: o.Remediation, Gap: e.Gap, IncidentGap: e.IncidentGap, NotAdmitted: o.NotAdmitted, NetworkAttempts: o.NetworkAttempts,
 	}
 	for _, f := range o.Findings {
 		if s.Kind == "control" || !slices.Contains(o.NotAdmitted, f.File) {
 			r.Findings = append(r.Findings, f)
 		}
 	}
+	// The stream keeps the driver's order; reports sort.
+	stream := slices.Clone(r.Findings)
 	slices.SortFunc(r.Findings, func(a, b Observed) int {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Check, b.Check), cmp.Compare(a.Severity, b.Severity), cmp.Compare(a.Text, b.Text))
 	})
 	r.Failures = failures(s, e, r.Findings, o)
+	if o.Err == nil {
+		incidents, err := replayIncidents(stream, o.AccountHome)
+		if err != nil {
+			r.Failures = append(r.Failures, "error: incident replay did not complete")
+		} else {
+			r.Incidents = incidents
+			r.Failures = append(r.Failures, incidentFailures(s, e, incidents)...)
+		}
+	}
 	r.Pass = len(r.Failures) == 0
 	return r
 }
@@ -80,11 +103,15 @@ func failures(s Sample, e PathExpect, findings []Observed, o Outcome) []string {
 			}
 		}
 		floor, _ := severityLevel(want.MinSeverity)
+		name := want.Check
+		if want.File != "" {
+			name += " on " + want.File
+		}
 		switch {
 		case best < 0:
-			add("missed: %s on %s", want.Check, want.File)
+			add("missed: %s", name)
 		case best < floor:
-			add("severity: %s on %s is %s, want %s or above", want.Check, want.File, best, floor)
+			add("severity: %s is %s, want %s or above", name, best, floor)
 		}
 	}
 
@@ -97,6 +124,12 @@ func failures(s Sample, e PathExpect, findings []Observed, o Outcome) []string {
 			})
 		}
 		switch {
+		// An event sample names no file: every finding is the sample's own.
+		case len(s.Events) > 0 && s.Kind == "control":
+			add("false positive: %s", f.Check)
+		case len(s.Events) > 0 && e.Gap != "":
+			add("gap closed: %s", f.Check)
+		case len(s.Events) > 0:
 		case f.File == "" && s.Kind == "control" && named >= 0:
 			add("false positive: %s names %s", f.Check, s.Files[named].Path)
 		case f.File == "" && s.Kind == "control":

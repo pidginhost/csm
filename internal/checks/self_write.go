@@ -40,10 +40,13 @@ func selfWriteKey(path string) string { return "_selfwrite:" + path }
 // what CSM wrote. Without it, a daemon restart -- or a crontab the cPanel
 // wrapper reformats after CSM hands it over -- makes CSM's own write look like
 // a third-party change to the sensitive-file detectors.
-func SetSelfWriteStore(st *state.Store) {
+// It returns the previous store for scoped replacements.
+func SetSelfWriteStore(st *state.Store) *state.Store {
 	selfWriteMu.Lock()
 	defer selfWriteMu.Unlock()
+	previous := selfWriteStore
 	selfWriteStore = st
+	return previous
 }
 
 type selfWriteRecord struct {

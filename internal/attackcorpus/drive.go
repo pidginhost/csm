@@ -107,7 +107,11 @@ func prepare(p Path, getenv func(string) string) (reportDir, skip string, sample
 	if err = ValidateCoverage(public, true); err != nil {
 		return "", "", nil, fmt.Errorf("public corpus: %w", err)
 	}
-	return reportDir, "", append(public, samples...), nil
+	samples = slices.DeleteFunc(append(public, samples...), func(s Sample) bool { return !slices.Contains(s.paths(), p) })
+	if len(samples) == 0 {
+		return "", "", nil, fmt.Errorf("the corpus has no samples for %s", p)
+	}
+	return reportDir, "", samples, nil
 }
 
 // Drive replays every corpus sample through path p, one subtest per sample,

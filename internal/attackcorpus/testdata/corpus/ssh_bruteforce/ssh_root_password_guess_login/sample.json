@@ -1,0 +1,29 @@
+{
+  "name": "ssh_root_password_guess_login",
+  "category": "ssh_bruteforce",
+  "kind": "malicious",
+  "source": "synthetic",
+  "description": "Password guesses for root over SSH from one address, ending in a successful login. The secure log reader reports the successful login only.",
+  "provenance": "Synthetic lines in the format sshd writes to /var/log/secure on a RHEL-family cPanel host.",
+  "events": [
+    {
+      "source": "secure",
+      "b64": "secure.b64",
+      "year": 2026
+    }
+  ],
+  "expect": {
+    "events": {
+      "findings": [
+        {
+          "check": "ssh_login_unknown_ip",
+          "min_severity": "critical"
+        }
+      ],
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
+    }
+  }
+}
