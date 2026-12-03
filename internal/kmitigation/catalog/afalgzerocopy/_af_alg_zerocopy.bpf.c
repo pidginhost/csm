@@ -8,6 +8,9 @@
 // into an AF_ALG socket is refused too; libkcapi falls back to send() on
 // EPERM.
 //
+// Host uid 0 is exempt, as in the AF_ALG socket block: Copy Fail is a local
+// privilege escalation, so root gains nothing from it.
+//
 // This hook runs on every read and write on the host: the cheap checks come
 // first.
 
@@ -49,6 +52,9 @@ int BPF_PROG(csm_af_alg_zerocopy, struct file *file, int mask, int ret) {
         return 0;
     }
     if (BPF_CORE_READ(sock, sk, __sk_common.skc_family) != AF_ALG) {
+        return 0;
+    }
+    if ((__u32)(bpf_get_current_uid_gid() & 0xffffffff) == 0) {
         return 0;
     }
     return csm_kmit_verdict(&events, -EPERM);
