@@ -369,7 +369,8 @@ web_server:
   modsec_audit_logs: []                 # candidate ModSecurity audit logs
   # Override the per-vhost access-log glob patterns. Empty uses the
   # auto-detected default for the panel (cPanel, Plesk, DirectAdmin,
-  # bare Apache, or bare Nginx).
+  # bare Apache, or bare Nginx). A pattern under /home also covers
+  # registered accounts on further cPanel home partitions (/home2).
   domlog_globs: []
   # IPs or CIDRs trusted by periodic access-log scans and the challenge server
   # to append or replace X-Forwarded-For with their observed peer. Other
