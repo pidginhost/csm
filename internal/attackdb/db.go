@@ -608,14 +608,26 @@ func extractAccount(message, details string) string {
 			}
 		}
 	}
-	// Try /home/username/ pattern
-	if idx := strings.Index(message, "/home/"); idx >= 0 {
-		rest := message[idx+6:]
-		if slash := strings.Index(rest, "/"); slash > 0 {
-			return rest[:slash]
+	return homeAccountInText(message)
+}
+
+// homeAccountInText returns the account in the first /home/<account>/ or
+// further cPanel home partition (/home2/<account>/) reference in text.
+// checks resolves registered partitions too, but importing it here would
+// form an import cycle; partitions are always "home" plus digits.
+func homeAccountInText(text string) string {
+	for rest := text; ; {
+		idx := strings.Index(rest, "/home")
+		if idx < 0 {
+			return ""
+		}
+		rest = rest[idx+len("/home"):]
+		tail := strings.TrimLeft(rest, "0123456789")
+		account, _, found := strings.Cut(strings.TrimPrefix(tail, "/"), "/")
+		if strings.HasPrefix(tail, "/") && found && account != "" {
+			return account
 		}
 	}
-	return ""
 }
 
 func truncate(s string, n int) string {

@@ -2057,7 +2057,8 @@ func (s *Server) apiFindingDetail(w http.ResponseWriter, r *http.Request) {
 
 // extractAccountFromFinding returns the cPanel account a finding belongs to:
 // the owner the check recorded (TenantID, or CPUser for mail relay), else a
-// /home/{user}/ path in the message, details or file path, else "Account: "
+// <account root>/{user}/ path (/home, /home2 and so on) in the message,
+// details or file path, else "Account: "
 // / "user: " in the details field (used by login checks).
 func extractAccountFromFinding(f alert.Finding) string {
 	if f.Check == checks.JavaSpawnedShellCheck {
@@ -2075,11 +2076,8 @@ func extractAccountFromFinding(f alert.Finding) string {
 		return ""
 	}
 	for _, s := range []string{f.Message, f.Details, f.FilePath} {
-		if idx := strings.Index(s, "/home/"); idx >= 0 {
-			rest := s[idx+6:]
-			if end := strings.IndexByte(rest, '/'); end > 0 {
-				return rest[:end]
-			}
+		if account := checks.AccountNameInText(s); account != "" {
+			return account
 		}
 	}
 	for _, prefix := range []string{"Account: ", "user: "} {
