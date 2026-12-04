@@ -711,7 +711,9 @@ IMAP and POP successes during this degraded period do not update spray memory, r
 
 Mail login attribution uses the connection fields outside the raw login name. Names containing field-like text or angle brackets remain one account name. Records without a usable remote address do not count toward IP blocking or login trust.
 
-A reputation exemption requires a mail or cPanel login in the last day that the service itself recorded: the mail service's own log or journal entry, or cPanel's session log. A line in a mail log file, which any local user can write, never qualifies.
+A mail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal. A line in a mail log file that any local user can write never qualifies.
+
+For cPanel, the session log must date a login to the customer's own account. A session opened through the API or on someone else's behalf does not qualify. A trusted proxy's address does not identify the customer. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
 
 The last trusted login is saved independently of FTP activity, which cannot erase or renew the exemption. Older saved customer summaries without verified login history do not qualify. A new trusted login is required.
 

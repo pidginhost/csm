@@ -999,18 +999,24 @@ func extractEximDomain(line string) string {
 	return rest
 }
 
-// parseSessionNew reads a new cPanel or webmail session from session_log.
-// cpsrvd writes it only for an authenticated session.
-func parseSessionNew(line string) (app, ip, account string, ok bool) {
+// parseSessionNew keeps the session metadata alongside the peer from the
+// record envelope. The address in the detail fields need not be the peer.
+func parseSessionNew(line string) (checks.SessionRecord, string, bool) {
 	r, ok := checks.ParseSessionRecord(line)
-	if !ok || r.Event != "NEW" || (r.Service != "cpaneld" && r.Service != "webmaild") {
-		return "", "", "", false
+	if !ok || r.Event != "NEW" {
+		return checks.SessionRecord{}, "", false
+	}
+	switch r.Service {
+	case "cpaneld", "webmaild":
+	case "cpsrvd":
+		if r.Attr("app") != "cpaneld" {
+			return checks.SessionRecord{}, "", false
+		}
+	default:
+		return checks.SessionRecord{}, "", false
 	}
 	addr, ok := r.ClientAddr()
-	if !ok {
-		return "", "", "", false
-	}
-	return r.Service, addr.String(), r.Account, true
+	return r, addr.String(), ok
 }
 
 // isInfraIPDaemon is the realtime path's infra test. It delegates to the
