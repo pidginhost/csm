@@ -80,13 +80,15 @@ func TestUnexplainedRootProgramsAttachWhereTheDesignSays(t *testing.T) {
 func TestUnexplainedRootMapsAndConstant(t *testing.T) {
 	for name, spec := range unexplainedRootSpecs(t) {
 		t.Run(name, func(t *testing.T) {
-			ok := spec.Maps["root_ok"]
-			if ok == nil || ok.Type != ebpf.Hash || ok.KeySize != 8 || ok.ValueSize != 16 || ok.Flags&unix.BPF_F_NO_PREALLOC != 0 || ok.Flags&unix.BPF_F_WRONLY == 0 {
-				t.Errorf("root_ok = %+v, want a preallocated task hash with a write-only loader descriptor", ok)
+			for _, table := range []string{"root_ok", "root_miss"} {
+				m := spec.Maps[table]
+				if m == nil || m.Type != ebpf.Hash || m.KeySize != 8 || m.ValueSize != 16 || m.Flags&unix.BPF_F_NO_PREALLOC != 0 || m.Flags&unix.BPF_F_WRONLY == 0 {
+					t.Errorf("%s = %+v, want a preallocated task hash with a write-only loader descriptor", table, m)
+				}
 			}
 			ctl := spec.Maps["root_ctl"]
-			if ctl == nil || ctl.Type != ebpf.Array || ctl.KeySize != 4 || ctl.ValueSize != 8 || ctl.MaxEntries != 3 {
-				t.Errorf("root_ctl = %+v, want an array of 3 u64", ctl)
+			if ctl == nil || ctl.Type != ebpf.Array || ctl.KeySize != 4 || ctl.ValueSize != 8 || ctl.MaxEntries != 7 {
+				t.Errorf("root_ctl = %+v, want an array of 7 u64", ctl)
 			}
 			if ev := spec.Maps["events"]; ev == nil || ev.Type != ebpf.RingBuf {
 				t.Errorf("events = %+v, want a ring buffer", ev)
@@ -104,6 +106,11 @@ func TestUnexplainedRootMapsAndConstant(t *testing.T) {
 }
 
 func TestUnexplainedRootAttachOrder(t *testing.T) {
+	if len(unexplainedRootHooks) < 2 ||
+		unexplainedRootHooks[0].prog != bpfprog.UnexplainedRootProgCsmRootFree ||
+		unexplainedRootHooks[1].prog != bpfprog.UnexplainedRootProgCsmRootCommit {
+		t.Error("free and credential revocation must attach before any other hook can record a privilege grant")
+	}
 	fork := false
 	for _, hook := range unexplainedRootHooks {
 		if hook.prog == bpfprog.UnexplainedRootProgCsmRootFork {

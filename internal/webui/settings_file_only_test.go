@@ -54,7 +54,7 @@ func TestKnownHostBindingSettingsFieldsAreFileOnly(t *testing.T) {
 		"mail_logs":     {"file"},
 		"stalwart":      {"log_dir", "api_url", "api_key_file"},
 		"firewall":      {"country_db_path"},
-		"alerts":        {"webhook.hmac_secret_env"},
+		"alerts":        {"webhook.hmac_secret_env", "email.smtp_ca_file"},
 		"auto_response": {"verdict_callback.hmac_secret_env"},
 		"reputation":    {"rspamd.token_env", "upstream.token_env", "central.pubkey_env"},
 	}
@@ -132,6 +132,7 @@ func TestSettingsPOSTRejectsFileOnlyFieldsAndLeavesConfigUntouched(t *testing.T)
 		{"performance", `{"wp_cron_fix.php_bin":"/tmp/php"}`, "wp_cron_fix.php_bin"},
 		{"reputation", `{"upstream.token_env":"CSM_OTHER_SECRET"}`, "upstream.token_env"},
 		{"email_av", `{"clamd_socket":"/run/docker.sock"}`, "clamd_socket"},
+		{"alerts", `{"email.smtp_ca_file":"/tmp/csm-ca.pem"}`, "email.smtp_ca_file"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.section+"/"+tc.field, func(t *testing.T) {

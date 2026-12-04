@@ -749,15 +749,15 @@ func (c *Correlator) mutateWithFindingLocked(inc *Incident, f alert.Finding, now
 		ev.Producer = f.Observation.Producer
 		if c.cfg.Root != nil && c.cfg.AddressEvidence != nil && c.cfg.AddressEvidence(f.Check, f.Severity) {
 			root := c.cfg.Root(f)
-			ev.root = &root
+			_, refused := admission.ReasonOf(root.Err)
+			ev.RootVerdict = rootVerdict{Checked: root.Check() != "" || refused, Cause: admission.CauseOf(root.Err), Attribution: f.Attribution}
+			if ev.RootVerdict.Checked {
+				ev.root = &root
+			}
 		}
 		if (!inc.RemoteIPEvidence || inc.RemoteIPEvidenceFinding == "") && c.cfg.AddressEvidence != nil && inc.CorrelationKey != nil && c.eventAttests(ev) {
 			if key := normalizeIncidentRemoteIP(inc.CorrelationKey.RemoteIP); key != "" && key == normalizeIncidentRemoteIP(src) {
-				inc.RemoteIPEvidence = true
-				inc.RemoteIPEvidenceFinding = ev.FindingID
-				inc.RemoteIPEvidenceCheck = ev.Check
-				inc.RemoteIPEvidenceSeverity = ev.Severity
-				inc.RemoteIPEvidenceProducer = ev.Producer
+				inc.rememberAddressEvidence(ev)
 				transition = true
 			}
 		}
@@ -1688,13 +1688,25 @@ func (c *Correlator) blockAddressAttested(inc *Incident, ip string) bool {
 	return false
 }
 
+func (inc *Incident) rememberAddressEvidence(ev IncidentEvent) {
+	inc.RemoteIPEvidence = true
+	inc.RemoteIPEvidenceFinding = ev.FindingID
+	inc.RemoteIPEvidenceCheck = ev.Check
+	inc.RemoteIPEvidenceSeverity = ev.Severity
+	inc.RemoteIPEvidenceProducer = ev.Producer
+	inc.RemoteIPVerdict = ev.RootVerdict
+}
+
 // rememberedAddressEvidence rechecks authority kept beyond timeline
 // trimming. An old bit without its attesting policy identity is no proof.
 func (c *Correlator) rememberedAddressEvidence(inc *Incident, ip string) bool {
 	if !inc.RemoteIPEvidence || inc.RemoteIPEvidenceCheck == "" || c.cfg.AddressEvidence == nil || inc.CorrelationKey == nil || normalizeIncidentRemoteIP(inc.CorrelationKey.RemoteIP) != ip {
 		return false
 	}
-	return c.eventAttests(IncidentEvent{Check: inc.RemoteIPEvidenceCheck, Severity: inc.RemoteIPEvidenceSeverity, Producer: inc.RemoteIPEvidenceProducer})
+	return c.eventAttests(IncidentEvent{
+		Check: inc.RemoteIPEvidenceCheck, Severity: inc.RemoteIPEvidenceSeverity,
+		Producer: inc.RemoteIPEvidenceProducer, RootVerdict: inc.RemoteIPVerdict,
+	})
 }
 
 // restoreAddressEvidence migrates verifiable old proof from a retained
@@ -1708,10 +1720,7 @@ func (c *Correlator) restoreAddressEvidence(inc *Incident) {
 				for i := len(inc.Timeline) - 1; i >= 0; i-- {
 					ev := inc.Timeline[i]
 					if ev.Kind == "finding" && ev.FindingID != "" && normalizeIncidentRemoteIP(ev.RemoteIP) == ip && c.eventAttests(ev) {
-						inc.RemoteIPEvidenceFinding = ev.FindingID
-						inc.RemoteIPEvidenceCheck = ev.Check
-						inc.RemoteIPEvidenceSeverity = ev.Severity
-						inc.RemoteIPEvidenceProducer = ev.Producer
+						inc.rememberAddressEvidence(ev)
 						break
 					}
 				}
@@ -1724,6 +1733,7 @@ func (c *Correlator) restoreAddressEvidence(inc *Incident) {
 	inc.RemoteIPEvidenceCheck = ""
 	inc.RemoteIPEvidenceSeverity = ""
 	inc.RemoteIPEvidenceProducer = ""
+	inc.RemoteIPVerdict = rootVerdict{}
 	if c.cfg.AddressEvidence == nil || inc.CorrelationKey == nil {
 		return
 	}
@@ -1734,11 +1744,7 @@ func (c *Correlator) restoreAddressEvidence(inc *Incident) {
 	for i := len(inc.Timeline) - 1; i >= 0; i-- {
 		ev := inc.Timeline[i]
 		if ev.Kind == "finding" && normalizeIncidentRemoteIP(ev.RemoteIP) == ip && c.eventAttests(ev) {
-			inc.RemoteIPEvidence = true
-			inc.RemoteIPEvidenceFinding = ev.FindingID
-			inc.RemoteIPEvidenceCheck = ev.Check
-			inc.RemoteIPEvidenceSeverity = ev.Severity
-			inc.RemoteIPEvidenceProducer = ev.Producer
+			inc.rememberAddressEvidence(ev)
 			return
 		}
 	}
@@ -1755,7 +1761,7 @@ func (c *Correlator) eventAttests(ev IncidentEvent) bool {
 	}
 	// A syslog file line names no one who connected, whether its refusal
 	// is still in memory or only its producer survived a restore.
-	if ev.root != nil && admission.CauseOf(ev.root.Err) == admission.CauseWritableLog {
+	if ev.RootVerdict.Cause == admission.CauseWritableLog {
 		return false
 	}
 	if c.cfg.UnverifiedAddress != nil && c.cfg.UnverifiedAddress(ev.Check, ev.Producer) {
@@ -1766,8 +1772,7 @@ func (c *Correlator) eventAttests(ev IncidentEvent) bool {
 
 // attesting names the finding a block of ip rests on and the admission root
 // kept for it: the newest timeline finding with address evidence for it,
-// or the one recorded with RemoteIPEvidence, without a root, once timeline
-// trimming dropped that event.
+// or the recorded attribution verdict once the minted evidence is gone.
 func (c *Correlator) attesting(inc *Incident, ip string) (string, PreparedRoot) {
 	ip = normalizeIncidentRemoteIP(ip)
 	if ip == "" {
@@ -1777,15 +1782,18 @@ func (c *Correlator) attesting(inc *Incident, ip string) (string, PreparedRoot) 
 		ev := inc.Timeline[i]
 		if ev.Kind == "finding" && ev.FindingID != "" && normalizeIncidentRemoteIP(ev.RemoteIP) == ip && c.eventAttests(ev) {
 			if ev.root == nil {
-				return ev.FindingID, PreparedRoot{}
+				return ev.FindingID, ev.RootVerdict.recalled(ev.Check, ev.Severity, ev.Producer)
 			}
-			return ev.FindingID, *ev.root
+			root := *ev.root
+			root.Finding.Attribution = ev.RootVerdict.Attribution
+			root.Finding.Observation.Producer = ev.Producer
+			return ev.FindingID, root
 		}
 	}
 	if inc.RemoteIPEvidence && inc.CorrelationKey != nil && normalizeIncidentRemoteIP(inc.CorrelationKey.RemoteIP) == ip {
-		return inc.RemoteIPEvidenceFinding, PreparedRoot{}
+		return inc.RemoteIPEvidenceFinding, inc.RemoteIPVerdict.recalled(inc.RemoteIPEvidenceCheck, inc.RemoteIPEvidenceSeverity, inc.RemoteIPEvidenceProducer)
 	}
-	return "", PreparedRoot{}
+	return "", rootVerdict{}.recalled("", "", "")
 }
 
 func incidentBlockCandidate(inc *Incident) string {

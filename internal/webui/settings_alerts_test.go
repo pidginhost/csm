@@ -3,9 +3,12 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -126,5 +129,53 @@ alerts:
 	s.apiTestAlert(alertResponse, httptest.NewRequest("POST", "/api/v1/test-alert", nil))
 	if alertResponse.Code != http.StatusServiceUnavailable {
 		t.Fatalf("test alert with live channels off: %d; %s", alertResponse.Code, alertResponse.Body.String())
+	}
+}
+
+// A daemon start only warns about an unusable smtp_ca_file; saving alert
+// settings refuses it so the operator sees it before alerts stop.
+func TestSettingsAlertsRefuseUnusableSMTPCAFile(t *testing.T) {
+	relay, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Close() })
+	go func() {
+		for {
+			conn, acceptErr := relay.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	caFile := filepath.Join(t.TempDir(), "missing.pem")
+	s, cfgPath := newSettingsTestServer(t, "tok", `hostname: alerts.example.test
+alerts:
+  email:
+    enabled: true
+    to: ["ops@example.com"]
+    from: csm@example.com
+    smtp: "`+relay.Addr().String()+`"
+    smtp_ca_file: "`+caFile+`"
+`)
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := postSettingsChange(t, s, "alerts", `{"max_per_hour":20}`)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("code = %d, want 422; %s", w.Code, w.Body.String())
+	}
+	errs := settingsFieldErrors(t, w)
+	if msg := errs["alerts.email.smtp_ca_file"]; len(errs) != 1 || !strings.Contains(msg, caFile) {
+		t.Fatalf("errors = %v, want only the smtp_ca_file error naming %s", errs, caFile)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("config file changed although the save was refused")
 	}
 }
