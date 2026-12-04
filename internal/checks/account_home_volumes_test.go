@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,11 +17,11 @@ import (
 // leaves the rest of account-root resolution unstubbed.
 func withPlatformHomeRoot(t *testing.T, root string) {
 	t.Helper()
-	old := platformAccountHomeRoots
-	platformAccountHomeRoots = func() []string { return []string{root} }
+	old := accountHomeRoots
+	accountHomeRoots = func() []string { return []string{root} }
 	registeredVolumes.reset()
 	t.Cleanup(func() {
-		platformAccountHomeRoots = old
+		accountHomeRoots = old
 		registeredVolumes.reset()
 	})
 }
@@ -62,11 +63,11 @@ func TestAccountHomeRootsAddRegisteredHomeVolumes(t *testing.T) {
 	}
 
 	want := []string{filepath.Join(base, "home"), filepath.Join(base, "home2")}
-	if got := accountHomeRoots(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("accountHomeRoots() = %q, want %q", got, want)
-	}
 	if got := AccountHomeRoots(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("AccountHomeRoots() = %q, want %q", got, want)
+	}
+	if root, name, ok := accountRootOf(filepath.Join(want[1], "carol/public_html/index.php")); !ok || root != want[1] || name != "carol" {
+		t.Errorf("attribution on discovered volume = %s, %s, %v", root, name, ok)
 	}
 }
 
@@ -79,8 +80,8 @@ func TestAccountHomeRootsWithoutRegistryKeepPlatformRoots(t *testing.T) {
 	withPlatformHomeRoot(t, filepath.Join(base, "home"))
 	withMockOS(t, registryOS{users: filepath.Join(base, "absent")})
 	withMockPasswd(t, "carol:x:1002:1002::"+filepath.Join(base, "home2", "carol")+":/bin/bash\n")
-	if got, want := accountHomeRoots(), []string{filepath.Join(base, "home")}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("accountHomeRoots() = %q, want %q", got, want)
+	if got, want := AccountHomeRoots(), []string{filepath.Join(base, "home")}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("AccountHomeRoots() = %q, want %q", got, want)
 	}
 }
 
@@ -137,7 +138,7 @@ func TestRegisteredHomeVolumesRefreshAfterTTL(t *testing.T) {
 	base := partitionedHost(t)
 	roots := []string{filepath.Join(base, "home")}
 	start := time.Unix(1_800_000_000, 0)
-	if got, want := registeredVolumes.get(roots, start), []string{filepath.Join(base, "home2")}; !reflect.DeepEqual(got, want) {
+	if got, want := registeredVolumes.get(roots, start).volumes, []string{filepath.Join(base, "home2")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("volumes = %q, want %q", got, want)
 	}
 
@@ -153,14 +154,14 @@ func TestRegisteredHomeVolumesRefreshAfterTTL(t *testing.T) {
 		"dave:x:1003:1003::" + filepath.Join(base, "home3", "dave") + ":/bin/bash",
 	}, "\n")+"\n")
 
-	if got := registeredVolumes.get(roots, start.Add(homeVolumeTTL-time.Second)); len(got) != 1 {
+	if got := registeredVolumes.get(roots, start.Add(homeVolumeTTL-time.Second)).volumes; len(got) != 1 {
 		t.Fatalf("volumes recomputed inside the TTL: %q", got)
 	}
 	want := []string{filepath.Join(base, "home2"), filepath.Join(base, "home3")}
-	if got := registeredVolumes.get(roots, start.Add(homeVolumeTTL)); !reflect.DeepEqual(got, want) {
+	if got := registeredVolumes.get(roots, start.Add(homeVolumeTTL)).volumes; !reflect.DeepEqual(got, want) {
 		t.Fatalf("volumes after the TTL = %q, want %q", got, want)
 	}
-	if got := registeredVolumes.get([]string{filepath.Join(base, "other")}, start.Add(homeVolumeTTL)); len(got) != 0 {
+	if got := registeredVolumes.get([]string{filepath.Join(base, "other")}, start.Add(homeVolumeTTL)).volumes; len(got) != 0 {
 		t.Fatalf("cached volumes reused for different roots: %q", got)
 	}
 }
@@ -186,17 +187,163 @@ func TestRegisteredHomeVolumesSurviveUnreadableRegistry(t *testing.T) {
 	roots := []string{filepath.Join(base, "home")}
 	start := time.Unix(1_800_000_000, 0)
 	want := []string{filepath.Join(base, "home2")}
-	if got := registeredVolumes.get(roots, start); !reflect.DeepEqual(got, want) {
+	if got := registeredVolumes.get(roots, start).volumes; !reflect.DeepEqual(got, want) {
 		t.Fatalf("volumes = %q, want %q", got, want)
 	}
 
 	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrPermission})
-	if got := registeredVolumes.get(roots, start.Add(homeVolumeTTL)); !reflect.DeepEqual(got, want) {
+	if got := registeredVolumes.get(roots, start.Add(homeVolumeTTL)).volumes; !reflect.DeepEqual(got, want) {
 		t.Fatalf("unreadable registry dropped volumes: %q, want %q", got, want)
 	}
 
 	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrNotExist})
-	if got := registeredVolumes.get(roots, start.Add(2*homeVolumeTTL)); len(got) != 0 {
+	if got := registeredVolumes.get(roots, start.Add(2*homeVolumeTTL)).volumes; len(got) != 0 {
 		t.Fatalf("removed registry kept volumes: %q", got)
+	}
+}
+
+func TestHomeVolumeRefreshFollowsAccountMove(t *testing.T) {
+	base := partitionedHost(t)
+	roots := []string{filepath.Join(base, "home")}
+	start := time.Now()
+	registeredVolumes.get(roots, start)
+	newVolume := filepath.Join(base, "home3")
+	if err := os.MkdirAll(filepath.Join(newVolume, "carol"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(defaultUIDCache.path, []byte("carol:x:1002:1002::"+newVolume+"/carol:/bin/bash\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := registeredVolumes.get(roots, start.Add(homeVolumeTTL)).volumes; !slices.Equal(got, []string{newVolume}) {
+		t.Fatalf("roots after move = %v, want %s", got, newVolume)
+	}
+	if got := accountHomeDir("carol"); got != filepath.Join(newVolume, "carol") {
+		t.Fatalf("scoped scan after move uses %s", got)
+	}
+}
+
+func TestHomeVolumeLateCallerUsesLatestRefresh(t *testing.T) {
+	base := partitionedHost(t)
+	roots := []string{filepath.Join(base, "home")}
+	now := time.Now()
+	want := registeredVolumes.get(roots, now).volumes
+	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrNotExist})
+	if got := registeredVolumes.get(roots, now.Add(-time.Millisecond)).volumes; !slices.Equal(got, want) {
+		t.Fatalf("earlier caller expired newer snapshot: %v, want %v", got, want)
+	}
+}
+
+func TestDiscoveredVolumeValidatesEachAccountHome(t *testing.T) {
+	base := partitionedHost(t)
+	withInventoryPanel(t, platform.PanelCPanel)
+	volume := filepath.Join(base, "home2")
+	withMockPasswd(t, strings.Join([]string{
+		"alice:x:1001:1001::" + filepath.Join(base, "home/alice") + ":/bin/bash",
+		"carol:x:1002:1002::" + filepath.Join(volume, "carol") + ":/bin/bash",
+		"linked:x:1003:1003::" + filepath.Join(volume, "linked") + ":/bin/bash",
+		"unregistered:x:1004:1004::" + filepath.Join(volume, "unregistered") + ":/bin/bash",
+	}, "\n")+"\n")
+	if err := os.MkdirAll(filepath.Join(volume, "unregistered", "public_html"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "users", "linked"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(volume, "carol"), filepath.Join(volume, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"linked", "unregistered"} {
+		if got, want := accountHomeDir(name), filepath.Join(base, "home", name); got != want {
+			t.Errorf("scoped home = %q, want %q", got, want)
+		}
+	}
+	accounts, err := EnumerateScanAccounts(nil)
+	if err != nil || !slices.Equal(accounts, []string{"alice", "carol"}) {
+		t.Errorf("scan accounts = %q, %v", accounts, err)
+	}
+	want := []string{filepath.Join(base, "home/alice/public_html"), filepath.Join(volume, "carol/public_html")}
+	if got, complete := deepScanRoots(nil); !complete || !slices.Equal(got, want) {
+		t.Errorf("deep roots = %q, %v, want %q", got, complete, want)
+	}
+	for _, pattern := range []string{"linked/public_html", "unregistered/public_html"} {
+		if got, err := accountHomeGlob(pattern); err != nil || len(got) != 0 {
+			t.Errorf("scoped glob %s = %v, %v", pattern, got, err)
+		}
+	}
+	if got := cmsDiscover(context.Background(), "test", "*/public_html"); !slices.Equal(got, want) {
+		t.Errorf("CMS roots = %v, want %v", got, want)
+	}
+}
+
+func TestColdRegistryFailureMarksCoverageIncomplete(t *testing.T) {
+	base := partitionedHost(t)
+	withInventoryPanel(t, platform.PanelCPanel)
+	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrPermission})
+	if roots, complete := deepScanRoots(nil); complete || !slices.Equal(roots, []string{filepath.Join(base, "home/alice/public_html")}) {
+		t.Errorf("deep roots with unreadable registry = %q, complete %v", roots, complete)
+	}
+	if homes, err := readAccountHomes(); err == nil || len(homes) != 1 || homes[0].Name() != "alice" {
+		t.Errorf("inventory with unreadable registry = %v, %v", homes, err)
+	}
+}
+
+func TestWorkerHomeVolumesIncludeNewAccountsBeforeScanRefresh(t *testing.T) {
+	base := partitionedHost(t)
+	initial := AccountHomeRoots()
+	volume := filepath.Join(base, "home3")
+	if slices.Contains(initial, volume) {
+		t.Fatal("unexpected initial volume", initial)
+	}
+	withMockPasswd(t, "dave:x:1003:1003::"+volume+"/dave:/bin/bash\n")
+	if err := os.MkdirAll(filepath.Join(volume, "dave"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "users", "dave"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := AccountHomeVolumes(); !slices.Contains(got, volume) {
+		t.Fatalf("new worker would see %s: hidden roots %v", volume, got)
+	}
+}
+
+func TestUnreadablePasswdKeepsKnownHomeVolumes(t *testing.T) {
+	base := partitionedHost(t)
+	roots := []string{filepath.Join(base, "home")}
+	start := time.Now()
+	registeredVolumes.get(roots, start)
+	t.Cleanup(swapDefaultUIDCacheForTest(filepath.Join(base, "absent-passwd")))
+	got := registeredVolumes.get(roots, start.Add(homeVolumeTTL))
+	if got.err == nil || !slices.Equal(got.volumes, []string{filepath.Join(base, "home2")}) {
+		t.Fatalf("lost prior volume or missed passwd error: %+v", got)
+	}
+}
+
+func TestFixKeepsAccountBoundaryAcrossVolumeRefresh(t *testing.T) {
+	base := partitionedHost(t)
+	volume := filepath.Join(base, "home2")
+	allowed := effectiveFixRoots(nil)
+	if !slices.Contains(allowed, volume) {
+		t.Fatalf("fix roots %q lack %s", allowed, volume)
+	}
+	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrNotExist})
+	registeredVolumes.reset()
+	home := filepath.Join(volume, "carol")
+	if got := RemediationAccountBoundary(filepath.Join(home, "public_html", "index.php")); got != home {
+		t.Errorf("boundary after refresh = %q, want %q", got, home)
+	}
+	if _, err := sanitizeFixPath(home, allowed); err == nil {
+		t.Fatal("account home became a remediation target during refresh")
+	}
+}
+
+func TestEnumerateAfterRegistryRemovalUsesOnlyPlatformRoots(t *testing.T) {
+	base := partitionedHost(t)
+	if got := AccountHomeRoots(); len(got) != 2 {
+		t.Fatal("missing initial partition", got)
+	}
+	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrNotExist})
+	got, err := EnumerateScanAccounts(nil)
+	if err != nil || !slices.Equal(got, []string{"alice"}) {
+		t.Fatalf("accounts without registry = %v, %v", got, err)
 	}
 }

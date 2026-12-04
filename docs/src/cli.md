@@ -57,7 +57,7 @@ An account whose home is on an additional home partition is found through the cP
 
 Passwd home fallback accepts an account-named directory directly under a sibling home volume, such as `/home2`. It rejects symlinked volumes and homes. Arbitrary passwd locations outside this boundary are not used for account scans.
 
-A home volume that holds such an account counts as an account root, like `/home`. Server-wide scans, scheduled deep checks, quarantine and restore cover it. A volume is picked up within two minutes of its first account, without a restart. Quarantine and restore there need a write grant; see [further home partitions](custom-account-roots.md#further-home-partitions).
+Server-wide scans and scheduled deep checks follow registered accounts when they move between home partitions. On additional partitions, the default deep scan visits each registered home's `public_html`. An unreadable registry or passwd file makes discovery incomplete. Quarantine and restore on these partitions need a write grant. See [further home partitions](custom-account-roots.md#further-home-partitions).
 
 ### Full scans
 

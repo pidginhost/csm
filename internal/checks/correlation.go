@@ -228,7 +228,7 @@ func sortedKeys[V any](m map[string]V) []string {
 // Details. The structured sources win so a path mentioned in free text
 // cannot re-attribute a finding whose producer knew its owner.
 func extractAccountFromFinding(f alert.Finding) string {
-	return extractAccountFromFindingAt(f, accountHomeRoots)
+	return extractAccountFromFindingAt(f, AccountHomeRoots)
 }
 
 func extractAccountFromFindingAt(f alert.Finding, accountRoots func() []string) string {

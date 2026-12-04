@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,78 +14,107 @@ import (
 	"github.com/pidginhost/csm/internal/platform"
 )
 
-// accountHomeRoots answers "where do hosting accounts live" for every
-// account-scoped check, remediation and re-check: the platform's roots, then
-// the further home partitions registered cPanel accounts live on. A seam so
-// tests can point the package at a temp tree.
-var accountHomeRoots = func() []string {
-	roots := platformAccountHomeRoots()
-	return append(append([]string(nil), roots...), registeredVolumes.get(roots, time.Now())...)
-}
+// accountHomeRoots supplies the platform defaults, independently of any
+// additional homes the cPanel registry may authorize.
+var accountHomeRoots = func() []string { return platform.Detect().AccountHomeRoots() }
 
-var platformAccountHomeRoots = func() []string { return platform.Detect().AccountHomeRoots() }
-
-// homeVolumeTTL bounds how long a newly used home partition goes unseen.
-// Per-path callers cannot afford a registry walk on every call.
 const homeVolumeTTL = time.Minute
 
-// homeVolumeCache holds registeredHomeVolumes for one set of roots.
-type homeVolumeCache struct {
-	mu      sync.Mutex
-	key     string
-	at      time.Time
+// The published slices are immutable. A partial read can supply scan targets
+// but cannot establish that findings outside them have disappeared.
+type registeredHomes struct {
+	homes   []string
 	volumes []string
+	err     error
+}
+
+type homeVolumeCache struct {
+	mu     sync.RWMutex
+	key    []string
+	at     time.Time
+	result registeredHomes
 }
 
 var registeredVolumes homeVolumeCache
 
-func (c *homeVolumeCache) get(roots []string, now time.Time) []string {
-	key := strings.Join(roots, "\x00")
+func (c *homeVolumeCache) fresh(roots []string, now time.Time) bool {
+	return !c.at.IsZero() && now.Sub(c.at) < homeVolumeTTL && slices.Equal(roots, c.key)
+}
+
+func (c *homeVolumeCache) get(roots []string, now time.Time) registeredHomes {
+	c.mu.RLock()
+	if c.fresh(roots, now) {
+		result := c.result
+		c.mu.RUnlock()
+		return result
+	}
+	c.mu.RUnlock()
+	return c.refresh(roots, now, false)
+}
+
+func (c *homeVolumeCache) refresh(roots []string, now time.Time, force bool) registeredHomes {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if key == c.key && !c.at.IsZero() && !now.Before(c.at) && now.Sub(c.at) < homeVolumeTTL {
-		return c.volumes
+	if force || !c.fresh(roots, now) {
+		previous := c.result
+		if !slices.Equal(roots, c.key) {
+			previous = registeredHomes{}
+		}
+		c.result = discoverRegisteredHomes(roots, previous)
+		c.key, c.at = slices.Clone(roots), now
 	}
-	volumes, ok := registeredHomeVolumes(roots)
-	if !ok && key == c.key {
-		// An unreadable registry must not drop a volume: stateful scans would
-		// retire the findings on it as if its files were gone.
-		volumes = c.volumes
-	}
-	c.key, c.at, c.volumes = key, now, volumes
-	return volumes
+	return c.result
 }
 
 func (c *homeVolumeCache) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.key, c.at, c.volumes = "", time.Time{}, nil
+	c.key, c.at, c.result = nil, time.Time{}, registeredHomes{}
 }
 
-// registeredHomeVolumes returns the sibling home volumes outside roots that
-// hold a registered cPanel account, and whether the registry was readable.
-func registeredHomeVolumes(roots []string) ([]string, bool) {
+func discoverRegisteredHomes(roots []string, previous registeredHomes) registeredHomes {
+	if !slices.ContainsFunc(roots, func(r string) bool { return isHomeVolumeName(filepath.Base(r)) }) {
+		return registeredHomes{}
+	}
 	entries, err := osFS.ReadDir("/var/cpanel/users")
+	if os.IsNotExist(err) || (err == nil && len(entries) == 0) {
+		return registeredHomes{}
+	}
 	if err != nil {
-		return nil, os.IsNotExist(err)
+		previous.err = err
+		return previous
 	}
-	known := make(map[string]bool, len(roots))
-	for _, root := range roots {
-		known[filepath.Clean(root)] = true
+	homes, err := defaultUIDCache.refreshHomes()
+	if err != nil {
+		previous.err = err
+		return previous
 	}
-	var volumes []string
-	for _, e := range entries {
-		// Most accounts live under a root; skip them before any syscall.
-		if known[filepath.Dir(defaultUIDCache.HomeDir(e.Name()))] {
+
+	var result registeredHomes
+	volumes := make(map[string]bool)
+	for _, entry := range entries {
+		account := entry.Name()
+		home := homes[account]
+		if !entry.Type().IsRegular() || !siblingAccountHome(roots, account, home) {
 			continue
 		}
-		if home, ok := registeredAccountHome(roots, e.Name()); ok && !known[filepath.Dir(home)] {
-			known[filepath.Dir(home)] = true
-			volumes = append(volumes, filepath.Dir(home))
+		_, valid, err := inspectHome(home)
+		if err != nil {
+			result.err = err
+			_, valid = slices.BinarySearch(previous.homes, home)
+		}
+		if valid {
+			result.homes = append(result.homes, home)
+			volume := filepath.Dir(home)
+			if !volumes[volume] {
+				volumes[volume] = true
+				result.volumes = append(result.volumes, volume)
+			}
 		}
 	}
-	sort.Strings(volumes)
-	return volumes, true
+	sort.Strings(result.homes)
+	sort.Strings(result.volumes)
+	return result
 }
 
 // accountHome is one account directory under one of the roots.
@@ -112,9 +142,19 @@ func listAccountHomes() ([]accountHome, error) {
 // readAccountHomes skips absent roots, but reports other read failures even
 // when another root supplies accounts.
 func readAccountHomes() ([]accountHome, error) {
+	roots := accountHomeRoots()
+	homes, err := readPlatformHomes(roots)
+	additional, volumeErr := registeredVolumes.get(roots, time.Now()).presentHomes()
+	if err == nil {
+		err = volumeErr
+	}
+	return append(homes, additional...), err
+}
+
+func readPlatformHomes(roots []string) ([]accountHome, error) {
 	var homes []accountHome
 	var firstErr error
-	for _, root := range accountHomeRoots() {
+	for _, root := range roots {
 		entries, err := osFS.ReadDir(root)
 		if err != nil {
 			if !os.IsNotExist(err) && firstErr == nil {
@@ -129,11 +169,34 @@ func readAccountHomes() ([]accountHome, error) {
 	return homes, firstErr
 }
 
+func (extra registeredHomes) presentHomes() ([]accountHome, error) {
+	var homes []accountHome
+	firstErr := extra.err
+	for _, home := range extra.homes {
+		info, valid, err := inspectHome(home)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if valid {
+			homes = append(homes, accountHome{Root: filepath.Dir(home), Entry: fs.FileInfoToDirEntry(info)})
+		}
+	}
+	return homes, firstErr
+}
+
 // AccountHomeRoots returns the directories hosting accounts live under on
 // this platform: /home, or /var/www/vhosts on Plesk, plus any further home
 // partition (/home2, /home3) holding a registered cPanel account.
 func AccountHomeRoots() []string {
-	return accountHomeRoots()
+	roots, _ := AccountHomeRootsChecked()
+	return roots
+}
+
+// AccountHomeRootsChecked also reports incomplete partition discovery.
+func AccountHomeRootsChecked() ([]string, error) {
+	roots := accountHomeRoots()
+	extra := registeredVolumes.get(roots, time.Now())
+	return slices.Concat(roots, extra.volumes), extra.err
 }
 
 // protectHomeDirs are the trees ProtectHome=yes already hides from a unit.
@@ -142,8 +205,12 @@ var protectHomeDirs = []string{"/home", "/root", "/run/user"}
 // AccountHomeVolumes returns the account roots that ProtectHome does not
 // hide from a unit, such as /home2 or a Plesk vhosts root.
 func AccountHomeVolumes() []string {
+	// A worker inherits its filesystem restrictions at launch. Include homes
+	// provisioned since the last scan even while the scan cache is fresh.
+	roots := accountHomeRoots()
+	extra := registeredVolumes.refresh(roots, time.Now(), true)
 	var out []string
-	for _, root := range accountHomeRoots() {
+	for _, root := range slices.Concat(roots, extra.volumes) {
 		dir := filepath.Clean(root)
 		hidden := slices.ContainsFunc(protectHomeDirs, func(p string) bool {
 			return dir == p || strings.HasPrefix(dir, p+"/")
@@ -161,16 +228,16 @@ func accountContentDir(name string) bool {
 		name != "logs" && name != "ssl" && name != "tmp"
 }
 
-// accountHomeDir resolves an account's home directory: the first root that
-// holds it, then a registered cPanel account's home on another partition,
+// accountHomeDir resolves an account's home directory: a registered home on a
+// sibling partition, then the first platform root that holds the account,
 // or the first root when it exists nowhere (callers that need existence
 // check it themselves).
 func accountHomeDir(account string) string {
 	roots := accountHomeRoots()
-	if home, ok := accountHomeUnder(roots, account); ok {
+	if home, ok := registeredAccountHome(roots, account); ok {
 		return home
 	}
-	if home, ok := registeredAccountHome(roots, account); ok {
+	if home, ok := accountHomeUnder(roots, account); ok {
 		return home
 	}
 	return defaultAccountHome(roots, account)
@@ -208,76 +275,114 @@ func defaultAccountHome(roots []string, account string) string {
 // passwd names its home; the home must be a real directory named after the
 // account, so a redirected or symlinked home is never scanned in its name.
 func registeredAccountHome(roots []string, account string) (string, bool) {
-	if !validAccountName.MatchString(account) {
-		return "", false
-	}
-	if _, err := osFS.Stat(filepath.Join("/var/cpanel/users", account)); err != nil {
-		return "", false
-	}
 	home := defaultUIDCache.HomeDir(account)
-	if !filepath.IsAbs(home) || filepath.Clean(home) != home || filepath.Base(home) != account {
+	if !siblingAccountHome(roots, account, home) {
 		return "", false
 	}
-	// Only extend the configured home-volume boundary to a sibling volume.
-	// A passwd entry alone must not authorize another account or system tree.
-	volume := filepath.Dir(home)
-	allowed := false
-	for _, root := range roots {
-		if isHomeVolumeName(filepath.Base(root)) && isHomeVolumeName(filepath.Base(volume)) &&
-			filepath.Dir(root) == filepath.Dir(volume) {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
+	if info, err := osFS.Stat(filepath.Join("/var/cpanel/users", account)); err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
-	volumeInfo, err := osFS.Lstat(volume)
-	if err != nil || !volumeInfo.IsDir() || volumeInfo.Mode()&os.ModeSymlink != 0 {
-		return "", false
-	}
-	info, err := osFS.Lstat(home)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", false
-	}
-	return filepath.Clean(home), true
+	_, valid, _ := inspectHome(home)
+	return home, valid
 }
 
-// accountHomeGlob globs "<root>/<pattern>" under every root and returns the
-// concatenated matches. pattern typically starts with "*" (any account).
+func siblingAccountHome(roots []string, account, home string) bool {
+	if !validAccountName.MatchString(account) || !filepath.IsAbs(home) || filepath.Clean(home) != home || filepath.Base(home) != account {
+		return false
+	}
+	volume := filepath.Dir(home)
+	return !slices.Contains(roots, volume) && siblingHomeVolume(roots, volume)
+}
+
+func siblingHomeVolume(roots []string, volume string) bool {
+	return isHomeVolumeName(filepath.Base(volume)) && slices.ContainsFunc(roots, func(root string) bool {
+		return isHomeVolumeName(filepath.Base(root)) && filepath.Dir(root) == filepath.Dir(volume)
+	})
+}
+
+// A fix must keep the same tenant boundary if partition discovery refreshes
+// after the caller has admitted its roots. This test only restricts a target.
+func potentialAccountRoot(roots []string, dir string) bool {
+	return slices.Contains(roots, dir) || siblingHomeVolume(roots, dir)
+}
+
+// RemediationAccountBoundary returns the enclosing account home for an
+// already admitted path. Neither quarantine nor restore may cross it.
+func RemediationAccountBoundary(path string) string {
+	roots := accountHomeRoots()
+	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if potentialAccountRoot(roots, filepath.Dir(dir)) {
+			return dir
+		}
+	}
+	return ""
+}
+
+// Recheck both components before using a cached home as a scan root.
+func inspectHome(home string) (os.FileInfo, bool, error) {
+	var info os.FileInfo
+	var err error
+	for _, path := range []string{filepath.Dir(home), home} {
+		info, err = osFS.Lstat(path)
+		if err != nil {
+			if webRootAbsent(err) {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		if !info.IsDir() {
+			return nil, false, nil
+		}
+	}
+	return info, true, nil
+}
+
+// accountScanPatterns expands only the account component. Platform roots keep
+// their ordinary globs. On other volumes each home comes from the registry.
+func accountScanPatterns(pattern string) ([]string, error) {
+	roots := accountHomeRoots()
+	account, suffix, _ := strings.Cut(pattern, "/")
+	if account != "*" {
+		if home, ok := registeredAccountHome(roots, account); ok {
+			return []string{filepath.Join(home, suffix)}, nil
+		}
+	}
+	patterns := make([]string, 0, len(roots))
+	for _, root := range roots {
+		patterns = append(patterns, filepath.Join(root, pattern))
+	}
+	if account != "*" {
+		return patterns, nil
+	}
+	homes, err := registeredVolumes.get(roots, time.Now()).presentHomes()
+	for _, home := range homes {
+		patterns = append(patterns, filepath.Join(home.Path(), suffix))
+	}
+	return patterns, err
+}
+
+// accountHomeGlob globs a path starting with an account name or "*" across
+// the account homes available for scanning.
 func accountHomeGlob(pattern string) ([]string, error) {
+	patterns, firstErr := accountScanPatterns(pattern)
 	var out []string
-	var firstErr error
-	for _, root := range accountHomeRoots() {
-		matches, err := osFS.Glob(filepath.Join(root, pattern))
+	for _, p := range patterns {
+		matches, err := osFS.Glob(p)
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 		out = append(out, matches...)
 	}
-	if out == nil {
-		return nil, firstErr
-	}
-	return out, nil
+	return out, firstErr
 }
 
 // accountHomePatterns returns "<root>/*" for every account root: the glob
 // form of "every account home".
 func accountHomePatterns() []string {
-	roots := accountHomeRoots()
+	roots := AccountHomeRoots()
 	out := make([]string, 0, len(roots))
 	for _, root := range roots {
 		out = append(out, filepath.Join(root, "*"))
-	}
-	return out
-}
-
-// accountHomeSubPatterns returns "<root>/*/<sub>" for every account root.
-func accountHomeSubPatterns(sub string) []string {
-	roots := accountHomeRoots()
-	out := make([]string, 0, len(roots))
-	for _, root := range roots {
-		out = append(out, filepath.Join(root, "*", sub))
 	}
 	return out
 }
@@ -286,7 +391,7 @@ func accountHomeSubPatterns(sub string) []string {
 // must lie strictly inside an account directory: a root or an account home
 // itself is not "inside an account".
 func accountRootOf(path string) (root, account string, ok bool) {
-	return accountRootOfAt(path, accountHomeRoots())
+	return accountRootOfAt(path, AccountHomeRoots())
 }
 
 func accountRootOfAt(path string, roots []string) (root, account string, ok bool) {
@@ -309,7 +414,7 @@ func accountRootOfAt(path string, roots []string) (root, account string, ok bool
 // isAccountRoot reports whether dir is one of the account roots.
 func isAccountRoot(dir string) bool {
 	clean := filepath.Clean(dir)
-	for _, r := range accountHomeRoots() {
+	for _, r := range AccountHomeRoots() {
 		if filepath.Clean(r) == clean {
 			return true
 		}
@@ -320,7 +425,7 @@ func isAccountRoot(dir string) bool {
 // underAccountRoot reports whether path is at or below any account root.
 func underAccountRoot(path string) bool {
 	clean := filepath.Clean(path)
-	for _, r := range accountHomeRoots() {
+	for _, r := range AccountHomeRoots() {
 		r = filepath.Clean(r)
 		if clean == r || strings.HasPrefix(clean, r+string(filepath.Separator)) {
 			return true
@@ -333,7 +438,7 @@ func underAccountRoot(path string) bool {
 // (the prefix form used to test "is this path inside an account") followed
 // by extra prefixes verbatim.
 func accountRootPrefixes(extra ...string) []string {
-	roots := accountHomeRoots()
+	roots := AccountHomeRoots()
 	out := make([]string, 0, len(roots)+len(extra))
 	for _, root := range roots {
 		out = append(out, filepath.Clean(root)+string(filepath.Separator))
@@ -366,7 +471,7 @@ func effectiveFixRoots(override []string, extra ...string) []string {
 	if override != nil {
 		return override
 	}
-	roots := append([]string(nil), accountHomeRoots()...)
+	roots := append([]string(nil), AccountHomeRoots()...)
 	if cfg := config.Active(); cfg != nil {
 		// Failed roots are excluded; doctor reports the resolution errors.
 		// One tenant's symlink must not disable fixes for other accounts.

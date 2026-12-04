@@ -124,7 +124,11 @@ func serviceAccountContentRoots(cfg *config.Config, includeDefaultHome bool) ([]
 	if len(patterns) > 0 && len(roots) == 0 {
 		return nil, fmt.Errorf("configured account roots match no existing content directories")
 	}
-	for _, root := range checks.AccountHomeRoots() {
+	platformRoots, err := checks.AccountHomeRootsChecked()
+	if err != nil {
+		return nil, fmt.Errorf("discover account home partitions: %w", err)
+	}
+	for _, root := range platformRoots {
 		if root == "/home" && !includeDefaultHome {
 			continue
 		}
@@ -187,6 +191,7 @@ func doctorAccountRootAccess(cfg *config.Config) []DoctorCheck {
 		check.Status, check.Message = "warn", "cannot inspect csm.service write access: "+err.Error()
 		return []DoctorCheck{check}
 	}
+	var failures []string
 	for _, root := range roots {
 		covered := false
 		for _, grant := range access.WritePaths {
@@ -196,20 +201,21 @@ func doctorAccountRootAccess(cfg *config.Config) []DoctorCheck {
 			}
 		}
 		if access.ProtectSystem == "strict" && !covered {
-			check.Message = "service has no write grant for " + root
-			return []DoctorCheck{check}
+			failures = append(failures, "service has no write grant for "+root)
+			continue
 		}
 		if access.MainPID != 0 {
 			writable, err := accountServiceRootWritable(access.MainPID, root)
 			if err != nil {
-				check.Message = fmt.Sprintf("cannot inspect live service root %s: %v", root, err)
-				return []DoctorCheck{check}
-			}
-			if !writable {
-				check.Message = "account root is read-only in the running service: " + root
-				return []DoctorCheck{check}
+				failures = append(failures, fmt.Sprintf("cannot inspect live service root %s: %v", root, err))
+			} else if !writable {
+				failures = append(failures, "account root is read-only in the running service: "+root)
 			}
 		}
+	}
+	if len(failures) > 0 {
+		check.Message = strings.Join(failures, "; ")
+		return []DoctorCheck{check}
 	}
 	check.Status, check.Message, check.Fix = "ok", "configured content roots are writable in the running service", ""
 	if access.MainPID == 0 {

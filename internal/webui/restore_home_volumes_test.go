@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -28,5 +29,18 @@ func TestQuarantineRestoreCoversHomeVolumes(t *testing.T) {
 	path := filepath.Join(home2, "carol", "public_html", "x.php")
 	if got, want := homeAccountRoot(path), filepath.Join(home2, "carol"); got != want {
 		t.Errorf("homeAccountRoot(%s) = %q, want %q", path, got, want)
+	}
+}
+
+func TestRestoreRootsRejectRetargetedHomeVolume(t *testing.T) {
+	base, outside := t.TempDir(), t.TempDir()
+	volume := filepath.Join(base, "home2")
+	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{volume}))
+	if err := os.Symlink(outside, volume); err != nil {
+		t.Fatal(err)
+	}
+	roots, _ := quarantineRootsForConfig(nil)
+	if slices.Contains(roots, outside) {
+		t.Fatalf("restore granted a home volume alias target: %q", roots)
 	}
 }

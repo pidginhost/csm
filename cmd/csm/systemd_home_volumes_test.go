@@ -84,3 +84,23 @@ func TestSystemdRootsDropInGrantsHomeVolume(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorListsAllMissingHomeVolumeGrants(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{first, second}))
+	old := readAccountServiceAccess
+	t.Cleanup(func() { readAccountServiceAccess = old })
+	readAccountServiceAccess = func() (accountServiceAccess, error) {
+		return accountServiceAccess{ProtectSystem: "strict"}, nil
+	}
+	var failures []string
+	for _, check := range doctorAccountRootAccess(validDoctorConfig()) {
+		if check.Status == "fail" {
+			failures = append(failures, check.Message)
+		}
+	}
+	message := strings.Join(failures, "\n")
+	if !strings.Contains(message, first) || !strings.Contains(message, second) {
+		t.Fatalf("missing grants for %s and %s, got %q", first, second, message)
+	}
+}
