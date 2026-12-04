@@ -590,7 +590,7 @@ A mail login after failed logins on the same mailbox raises `mail_account_compro
 | A few | High, so the address is not blocked. The sign weighs like a new country and never suspends a mailbox alone |
 | At least `mail_bruteforce_threshold`, counted over every spelling of the address | Critical. The login was guessed. This sign suspends the mailbox on its own |
 
-Failures count only inside the tracker window and on the same mailbox. Only trusted login observations add a sign. An address with prior standing on the mailbox or established history on several other mailboxes raises a High advisory with no sign.
+Failures count only inside the tracker window and on the same mailbox. Only trusted login observations add a sign. An address with prior standing on the mailbox or established history on several other mailboxes raises a High advisory with no sign. Its advisory cannot silence a later login that adds evidence.
 
 A guessed login (at least `mail_bruteforce_threshold` failures) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
 
