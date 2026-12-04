@@ -226,7 +226,7 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 		// a real customer on a recycled dynamic/CGNAT address, not a drive-by
 		// scanner. Reputation auto-block keys on mere passive access, so without
 		// this skip a legitimate customer whose ISP-recycled IP appears in a
-		// public feed gets a 24h block the instant they open webmail. Genuine
+		// public feed gets a block the instant they open webmail or cPanel. Genuine
 		// attacks from the same IP are still caught by the brute-force,
 		// compromise, and takeover detectors, which do not honour this exemption.
 		if recentlyAuthenticated(ip, now) {
@@ -955,8 +955,8 @@ func stampReputationSightings(findings []alert.Finding, records map[string]scanR
 	}
 }
 
-// recentlyAuthenticated reports whether ip logged in to a mailbox in the last
-// day, as the mail service recorded it. A source that holds valid mail
+// recentlyAuthenticated reports whether ip logged in to a mailbox or cPanel in
+// the last day, as the service recorded it. A source that holds valid
 // credentials is a real customer, not a drive-by scanner: a threat-feed match
 // on such an IP is almost always a recycled dynamic/CGNAT address rather than
 // the attacker the feed once listed. Residential ISPs rotate these pools
@@ -966,7 +966,7 @@ func stampReputationSightings(findings []alert.Finding, records map[string]scanR
 // Successful SSH logins are deliberately excluded: a clean SSH auth from a
 // feed-listed IP is itself a red flag (a cracked or attacker-controlled host),
 // and collectRecentIPs already surfaces those IPs precisely so their reputation
-// is checked. Authenticated mail attackers (compromised accounts) remain covered
+// is checked. Authenticated attackers (compromised accounts) remain covered
 // by the brute-force, compromise, and account-takeover detectors, which do not
 // honour this exemption. A mail log file line is never such a login: any local
 // user can write one.
@@ -975,12 +975,12 @@ func recentlyAuthenticated(ip string, now time.Time) bool {
 	return lookup != nil && (*lookup)(ip, now.Add(-trustedLoginExcuse))
 }
 
-// trustedLoginExcuse is how recent a customer's mail login must be to excuse
-// its address.
+// trustedLoginExcuse is how recent a customer's mail or cPanel login must be
+// to excuse its address.
 const trustedLoginExcuse = 24 * time.Hour
 
-// trustedMailLogin reports whether ip logged in to a mail service since the
-// given time, as the service's own log or journal recorded it. The daemon
+// trustedMailLogin reports whether ip logged in to a mail service or cPanel
+// since the given time, as the service's own log or journal recorded it. The daemon
 // sets it; a mail log file line, which any local user can write, never
 // counts, and without it no address is excused.
 var trustedMailLogin atomic.Pointer[func(ip string, since time.Time) bool]

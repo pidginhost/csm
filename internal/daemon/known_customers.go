@@ -160,8 +160,9 @@ func (k *knownCustomers) Note(ip, kind, account string, at time.Time, src loginS
 	k.note(ip, kind, account, at, src, false)
 }
 
-// NoteTrusted also retains mail history for reputation checks. Callers must
-// have verified that the login came from the service's own log or journal.
+// NoteTrusted also retains mail and cPanel login history for reputation
+// checks. Callers must have verified that the login came from the service's
+// own log or journal.
 func (k *knownCustomers) NoteTrusted(ip, kind, account string, at time.Time, src loginSource) {
 	k.note(ip, kind, account, at, src, true)
 }
@@ -188,7 +189,7 @@ func (k *knownCustomers) note(ip, kind, account string, at time.Time, src loginS
 	c := store.KnownCustomer{Kind: kind, Account: strings.Clone(normalizeSprayMailbox(account)), At: at, Syslog: syslog}
 	if trusted {
 		switch kind {
-		case knownCustomerIMAP, knownCustomerPOP, knownCustomerSMTP, knownCustomerWebmail:
+		case knownCustomerIMAP, knownCustomerPOP, knownCustomerSMTP, knownCustomerWebmail, knownCustomerCpanel:
 			c.MailAt = at
 		}
 	}
@@ -606,9 +607,9 @@ func (d *Daemon) noteFTPCustomers(findings []alert.Finding) {
 	}
 }
 
-// trustedMailLoginSince asks for mail history independently of the customer
-// summary: an FTP or cPanel login must neither erase nor renew it. Only live
-// trusted readers set MailAt; legacy saved summaries are not login proof.
+// trustedMailLoginSince asks for mail or cPanel login history independently
+// of the customer summary: an FTP login must neither erase nor renew it. Only
+// live trusted readers set MailAt; legacy saved summaries are not login proof.
 func (d *Daemon) trustedMailLoginSince(ip string, since time.Time) bool {
 	// An exemption names one address. The set keeps an IPv6 login only by
 	// its /64, which can hold other tenants of a provider.

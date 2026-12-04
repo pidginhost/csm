@@ -711,9 +711,9 @@ IMAP and POP successes during this degraded period do not update spray memory, r
 
 Mail login attribution uses the connection fields outside the raw login name. Names containing field-like text or angle brackets remain one account name. Records without a usable remote address do not count toward IP blocking or login trust.
 
-A reputation exemption requires a mail login in the last day that the mail service itself recorded (its own log or journal entry). A line in a mail log file, which any local user can write, never qualifies.
+A reputation exemption requires a mail or cPanel login in the last day that the service itself recorded: the mail service's own log or journal entry, or cPanel's session log. A line in a mail log file, which any local user can write, never qualifies.
 
-The last trusted mail login is saved independently of FTP and cPanel activity, which cannot erase or renew the exemption. Older saved customer summaries without verified mail history do not qualify. A new trusted mail login is required.
+The last trusted login is saved independently of FTP activity, which cannot erase or renew the exemption. Older saved customer summaries without verified login history do not qualify. A new trusted login is required.
 
 ### Login standing
 
