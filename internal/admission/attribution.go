@@ -118,10 +118,13 @@ const (
 	// CauseWritableLog: the address came from a syslog file line, which any
 	// local user can write with any program name.
 	CauseWritableLog
+	// CauseMissingVerdict: a retained incident address has no record of
+	// the attribution decision made for its source finding.
+	CauseMissingVerdict
 	causeEnd
 )
 
-var causeNames = [...]string{"", "no_observation", "kind_not_allowed", "target_mismatch", "unreachable", "proxy_peer", "rewritten_log", "forged_client", "writable_log"}
+var causeNames = [...]string{"", "no_observation", "kind_not_allowed", "target_mismatch", "unreachable", "proxy_peer", "rewritten_log", "forged_client", "writable_log", "missing_verdict"}
 
 func (c Cause) Valid() bool { return c > 0 && c < causeEnd }
 

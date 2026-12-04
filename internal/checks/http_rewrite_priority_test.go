@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -55,8 +56,9 @@ func TestHTTPRewriteFormatTakesPriorityOverHeader(t *testing.T) {
 				if taken, accepted := respond(admission.KindBlockIP, f, f.SourceIP, 0); !taken || accepted {
 					t.Fatalf("direct refusal: taken %v, accepted %v", taken, accepted)
 				}
+				cfg := pendingTestConfig(t)
 				for _, ttl := range []time.Duration{0, time.Hour, 2 * time.Hour} {
-					if !respondDerived(ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: err, Entry: admission.EntryIncident}, time.Hour) {
+					if !errors.Is(respondDerived(ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: err, Entry: admission.EntryIncident}, cfg), ErrBlockTakenByAdmission) {
 						t.Errorf("refused derived block with TTL %v was left to legacy", ttl)
 					}
 				}
@@ -161,9 +163,10 @@ func TestApachePeerTrustRevocationKeepsRefusalFinal(t *testing.T) {
 	}
 	a := withAdmission(t)
 	a.executes = true
+	cfg := pendingTestConfig(t)
 	for _, ttl := range []time.Duration{0, time.Hour, 2 * time.Hour} {
 		req := ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: err, Entry: admission.EntryIncident}
-		if !respondDerived(req, time.Hour) {
+		if !errors.Is(respondDerived(req, cfg), ErrBlockTakenByAdmission) {
 			t.Errorf("revoked trust allowed derived block with TTL %v", ttl)
 		}
 	}

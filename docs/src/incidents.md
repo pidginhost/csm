@@ -634,6 +634,7 @@ Attribution gaps:
 | `admin_panel_bruteforce` | ignored | attacker-side |  |
 | `af_alg_enforcement_corrected` | ignored | self-health |  |
 | `af_alg_socket_use` | security event |  |  |
+| `alert_email_failed` | ignored | self-health |  |
 | `antispam_apply_failed` | ignored | self-health |  |
 | `antispam_controller_open` | ignored | self-health |  |
 | `antispam_feed` | ignored | self-health |  |
