@@ -114,17 +114,16 @@ func (e *mailIPEntry) establishedGood(account string, now time.Time, window time
 // this IP holds established good standing from before the active attack.
 // Standing learned alongside its failures cannot vouch for that attack even
 // after it ages. Caller must hold t.mu.
-func (e *mailIPEntry) establishedOtherGoodAccounts(account string, now time.Time, window time.Duration, failuresSince time.Time) int {
-	n := 0
-	for acct := range e.goodLast {
-		if acct == account {
-			continue
-		}
-		if e.establishedGood(acct, now, window) && (failuresSince.IsZero() || e.goodFirst[acct].Before(failuresSince)) {
-			n++
+func establishedOtherGoodAccounts(entries []*mailIPEntry, account string, now time.Time, window time.Duration, failuresSince time.Time) int {
+	mailboxes := make(map[string]struct{})
+	for _, e := range entries {
+		for acct := range e.goodLast {
+			if acct != account && e.establishedGood(acct, now, window) && (failuresSince.IsZero() || e.goodFirst[acct].Before(failuresSince)) {
+				mailboxes[acct] = struct{}{}
+			}
 		}
 	}
-	return n
+	return len(mailboxes)
 }
 
 // establishedGoodConfined reports whether this IP looks like a misconfigured
@@ -575,10 +574,9 @@ type mailAccountEntry struct {
 	// on its own. Both classes use the configured alert quiet period.
 	bruteCompromiseSuppressed          time.Time
 	untrustedBruteCompromiseSuppressed time.Time
-	// Standing advisories cannot silence a later crack after the cap is
-	// exceeded. Keep trusted and untrusted logins independent here too.
-	standingCompromiseSuppressed          time.Time
-	untrustedStandingCompromiseSuppressed time.Time
+	// Advisories without mailbox evidence cannot silence a later crack.
+	advisoryCompromiseSuppressed          time.Time
+	untrustedAdvisoryCompromiseSuppressed time.Time
 	lastSeen                              time.Time
 }
 
@@ -1310,8 +1308,9 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	// A mailbox that already succeeds from this IP, or that it held good
 	// source on before the failures, is a legit owner who mistyped.
 	failures := t.accountFailures(ip, account, cutoff)
+	aliases := aliasEntries(t.ips, ip, t.aliased)
 	successes, established := 0, false
-	for _, alias := range aliasEntries(t.ips, ip, t.aliased) {
+	for _, alias := range aliases {
 		successes += countTimesAtOrAfter(alias.successAccounts[account], cutoff)
 		established = established || alias.establishedGood(account, now, t.window)
 	}
@@ -1371,7 +1370,7 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	// A login read from a log any local user can write still alerts, but it
 	// must not remove standing or trust that real logins earned.
 	if trusted && !standing {
-		for _, alias := range aliasEntries(t.ips, ip, t.aliased) {
+		for _, alias := range aliases {
 			delete(alias.goodFirst, account)
 			delete(alias.goodLast, account)
 		}
@@ -1389,6 +1388,15 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 		a = &mailAccountEntry{ips: make(map[string]time.Time), lastSeen: now}
 		t.accounts[account] = a
 	}
+	otherMailboxes := 0
+	if !standing {
+		var failuresSince time.Time
+		if t.spray != nil {
+			failuresSince = t.spray.FirstUntrustedFailure(ip)
+		}
+		otherMailboxes = establishedOtherGoodAccounts(aliases, account, now, t.window, failuresSince)
+	}
+	advisory := standing || otherMailboxes >= mailEstablishedSourceAccounts
 	// Untrusted alerts keep their own quiet period, so one never silences a
 	// trusted compromise that follows.
 	suppressed := &a.compromiseSuppressed
@@ -1401,17 +1409,17 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 			suppressed = &a.untrustedBruteCompromiseSuppressed
 		}
 	}
-	if standing {
-		suppressed = &a.standingCompromiseSuppressed
+	if advisory {
+		suppressed = &a.advisoryCompromiseSuppressed
 		if !trusted {
-			suppressed = &a.untrustedStandingCompromiseSuppressed
+			suppressed = &a.untrustedAdvisoryCompromiseSuppressed
 		}
 	}
 	if now.Before(*suppressed) {
 		return nil
 	}
 	*suppressed = now.Add(t.suppression)
-	if bruteForced && !standing {
+	if bruteForced && !advisory {
 		// A stronger alert also quiets weaker repeats for this mailbox.
 		if trusted {
 			a.compromiseSuppressed = *suppressed
@@ -1430,20 +1438,17 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	// than a takeover: real credential attacks come from sources with no
 	// legitimate multi-mailbox history on this host. Keep the finding for
 	// visibility but downgrade it below the auto-block bar.
-	var failuresSince time.Time
-	if t.spray != nil {
-		failuresSince = t.spray.FirstUntrustedFailure(ip)
-	}
 	sign := false
-	if standing {
+	switch {
+	case standing:
 		severity = alert.High
 		message += " (address has login standing)"
 		details = "This address had login standing on this mailbox before these failures began: trusted logins on more than one day, so this is more likely the owner correcting a saved password than a takeover. Verify with the customer; not auto-blocked and the mailbox is not suspended."
-	} else if n := e.establishedOtherGoodAccounts(account, now, t.window, failuresSince); n >= mailEstablishedSourceAccounts {
+	case advisory:
 		severity = alert.High
 		message += " (established multi-mailbox source)"
-		details = fmt.Sprintf("Source IP holds established successful logins to %d other mailboxes on this host, so this is more likely a shared office or agency device with a stale credential than a takeover. Verify with the customer before acting; not auto-blocked.", n)
-	} else if !bruteForced {
+		details = fmt.Sprintf("Source IP holds established successful logins to %d other mailboxes on this host, so this is more likely a shared office or agency device with a stale credential than a takeover. Verify with the customer before acting; not auto-blocked.", otherMailboxes)
+	case !bruteForced:
 		// An owner on a new device who mistypes a few times looks the same:
 		// alert and count one sign for the mailbox, but never block.
 		severity, sign = alert.High, true

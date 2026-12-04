@@ -128,3 +128,47 @@ func TestMailAuthTracker_DowngradedCompromiseDoesNotTrainGoodSource(t *testing.T
 		t.Fatal("a downgraded compromise success must not establish good-source standing")
 	}
 }
+
+func TestEstablishedAdvisoryCannotSilenceMailboxEvidence(t *testing.T) {
+	const office, newIP, mailbox = "192.0.2.1", "192.0.2.2", "owner@example.com"
+	for _, failures := range []int{2, 5} {
+		clock := &staticClock{t: standingBase}
+		tr := newTestMailTracker(t, clock)
+		establishOfficeStanding(tr, clock, office, "one@example.com", "two@example.com")
+		for _, ip := range []string{office, newIP} {
+			for range failures {
+				tr.Record(ip, mailbox)
+			}
+			f := compromiseFinding(tr.RecordSuccess(ip, mailbox))
+			switch {
+			case ip == office:
+				if f == nil || f.Severity != alert.High || f.CompromiseSign {
+					t.Fatalf("office login = %+v, want advisory", f)
+				}
+			case failures < tr.perIPThreshold:
+				if !subThresholdCrack(f) {
+					t.Errorf("login after %d failures = %+v, want a mailbox sign", failures, f)
+				}
+			case f == nil || f.Severity != alert.Critical || !f.BruteForced:
+				t.Errorf("login after %d failures = %+v, want guessed login", failures, f)
+			}
+		}
+	}
+}
+
+func TestMultiMailboxHistoryAcrossAddressSpellings(t *testing.T) {
+	const ip, alias, mailbox = "192.0.2.1", "::ffff:192.0.2.1", "owner@example.com"
+	for _, second := range []string{"one@example.com", "two@example.com"} {
+		clock := &staticClock{t: standingBase}
+		tr := newTestMailTracker(t, clock)
+		tr.RecordSuccess(ip, "one@example.com")
+		tr.RecordSuccess(alias, second)
+		clock.advance(tr.window + time.Second)
+		recordMail(tr, ip, mailbox, mailbox)
+		f := compromiseFinding(tr.RecordSuccess(ip, mailbox))
+		wantSign := second == "one@example.com"
+		if f == nil || f.Severity != alert.High || f.CompromiseSign != wantSign {
+			t.Errorf("history on %s and one@example.com: finding = %+v, want sign %v", second, f, wantSign)
+		}
+	}
+}
