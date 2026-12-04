@@ -583,16 +583,16 @@ New sending evidence reopens a login-only incident that left the mailbox open, s
 
 ### A login after failed logins
 
-A mail login after failed logins on the same mailbox keeps its Critical `mail_account_compromised` finding and is also a sign. An owner who mistypes a password produces the same pattern, so the weight depends on the number of failures:
+A mail login after failed logins on the same mailbox raises `mail_account_compromised` and is also a sign. An owner who mistypes a password produces the same pattern, so the severity and weight depend on the number of failures:
 
-| Failures on the mailbox before the login | Weight of the sign |
-|------------------------------------------|--------------------|
-| A few | It weighs like a new country and never suspends a mailbox alone |
-| At least `mail_bruteforce_threshold`, counted over every spelling of the address | The login was guessed. This sign suspends the mailbox on its own |
+| Failures on the mailbox before the login | Finding and weight of the sign |
+|------------------------------------------|--------------------------------|
+| A few | High, so the address is not blocked. The sign weighs like a new country and never suspends a mailbox alone |
+| At least `mail_bruteforce_threshold`, counted over every spelling of the address | Critical. The login was guessed. This sign suspends the mailbox on its own |
 
 Failures count only inside the tracker window and on the same mailbox. A login to a mailbox the address has login standing on is a High finding and adds no sign.
 
-A guessed login (at least `mail_bruteforce_threshold` failures) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign.
+A guessed login (at least `mail_bruteforce_threshold` failures) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
 
 This sign uses the logged login time, including when a backlog is read. Expired logins and logins from before a mailbox's release do not become new evidence. The resulting incident records which hosting account owns the mailbox. The response uses that record even if the general account lookup is unavailable or stale.
 
@@ -656,6 +656,7 @@ The `mail_bruteforce` and `mail_bruteforce_suspected` alerts name the mailboxes 
 | Case | What CSM does |
 |------|---------------|
 | A Critical `mail_account_compromised` | Can trigger an IP block. A guessed password can trigger mailbox suspension on its own or an outgoing mail hold for a bare cPanel account login. Weaker login evidence needs corroboration. On cPanel and Stalwart, suspension requires live auto-response and `auto_response.suspend_mailboxes` enabled. Stalwart also requires its API key. See [Mailbox compromise evidence](#mailbox-compromise-evidence) |
+| A login after fewer than `mail_bruteforce_threshold` failures on the same mailbox | High advisory. The source is not auto-blocked. The login is one sign, and another sign suspends the mailbox |
 | The source has established history on at least two other mailboxes from before its current untrusted failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | The source has [login standing](#login-standing) on the mailbox from before the failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | A login after failures on other mailboxes | Critical only in enforce mode when one of them was a missing mailbox many networks tried. Every other spray case is a High advisory |
@@ -993,7 +994,7 @@ CSM stops the account's sign-ins through Stalwart's API after one of these:
 - a Critical `email_compromised_account` finding
 - a Critical `email_cloud_relay_abuse` finding
 
-Stopping sign-ins also stops the account sending. A Critical `mail_account_compromised` login adds one sign and needs another sign before the incident suspends the mailbox.
+Stopping sign-ins also stops the account sending. A `mail_account_compromised` login after a few failed logins adds one sign and needs another sign before the incident suspends the mailbox.
 
 The mailbox is listed on the Email page, Suspended tab, where Release allows sign-ins again on the same account. Release does not change the password. Sign-ins someone else had already stopped are left alone and not listed.
 

@@ -23,7 +23,7 @@ func TestMailStaleExceptionDoesNotDowngradeVictimCrack(t *testing.T) {
 			feed(d, clock, makeDovecotFailLine(proto, ip, victim), makeDovecotFailLine(proto, ip, victim))
 			got := feed(d, clock, makeDovecotSuccessLine(proto, ip, victim))
 			f, ok := findingByCheck(got, "mail_account_compromised")
-			if !ok || f.Severity != alert.Critical {
+			if !ok || !subThresholdCrack(&f) {
 				t.Fatalf("standing earned during victim failures downgraded its crack: %+v", got)
 			}
 			if sprayHasTrust(d, ip, victim) {

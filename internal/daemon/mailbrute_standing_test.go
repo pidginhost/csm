@@ -253,9 +253,9 @@ func TestMailStandingCompromiseSoftened(t *testing.T) {
 	earnStanding(t, s, "198.51.100.1", standingBox)
 	recordMail(tr, standingIP, standingBox, standingBox)
 	f := findCheck(tr.recordSuccessAt(standingIP, standingBox, clock.Now(), knownCustomerIMAP, true), "mail_account_compromised")
-	if f == nil || f.Severity != alert.High || !strings.HasSuffix(f.Message, " (address has login standing)") ||
+	if f == nil || f.Severity != alert.High || f.CompromiseSign || !strings.HasSuffix(f.Message, " (address has login standing)") ||
 		!strings.Contains(f.Details, "login standing") {
-		t.Fatalf("compromise = %+v, want the softened High finding", f)
+		t.Fatalf("compromise = %+v, want the softened High finding without a sign", f)
 	}
 	if checks.AddressEvidence(f.Check, f.Severity) {
 		t.Fatal("the softened compromise can drive a block")
@@ -274,13 +274,13 @@ func TestMailStandingCompromiseSoftened(t *testing.T) {
 	}
 }
 
-func TestMailStandingCompromiseWithoutStandingStaysCritical(t *testing.T) {
+func TestMailStandingCompromiseWithoutStandingIsACrack(t *testing.T) {
 	clock := &staticClock{t: standingBase}
 	tr, _ := newStandingMailTracker(t, clock)
 	recordMail(tr, standingIP, standingBox, standingBox)
 	f := findCheck(tr.recordSuccessAt(standingIP, standingBox, clock.Now(), knownCustomerIMAP, true), "mail_account_compromised")
-	if f == nil || f.Severity != alert.Critical {
-		t.Fatalf("compromise = %+v, want Critical", f)
+	if !subThresholdCrack(f) {
+		t.Fatalf("compromise = %+v, want a crack sign", f)
 	}
 }
 
@@ -299,8 +299,8 @@ func TestMailStandingLaterStandingDoesNotSoften(t *testing.T) {
 		t.Fatal("setup: no standing as of now")
 	}
 	f := findCheck(tr.recordSuccessAt(standingIP, standingBox, clock.Now(), knownCustomerIMAP, true), "mail_account_compromised")
-	if f == nil || f.Severity != alert.Critical {
-		t.Fatalf("compromise = %+v, want Critical", f)
+	if !subThresholdCrack(f) {
+		t.Fatalf("compromise = %+v, want a crack sign", f)
 	}
 }
 
@@ -314,8 +314,8 @@ func TestMailStandingCrackRevokesMailbox(t *testing.T) {
 	earnStanding(t, s, "198.51.100.1", standingBox)
 	s.Changes()
 	recordMail(tr, "192.0.2.9", standingBox, standingBox)
-	if f := findCheck(tr.recordSuccessAt("192.0.2.9", standingBox, clock.Now(), knownCustomerIMAP, true), "mail_account_compromised"); f == nil || f.Severity != alert.Critical {
-		t.Fatalf("compromise = %+v, want Critical", f)
+	if f := findCheck(tr.recordSuccessAt("192.0.2.9", standingBox, clock.Now(), knownCustomerIMAP, true), "mail_account_compromised"); !subThresholdCrack(f) {
+		t.Fatalf("compromise = %+v, want a crack sign", f)
 	}
 	if hasRow(s, standingIP, standingBox) || hasRow(s, "198.51.100.1", standingBox) || !hasRow(s, standingIP, otherBox) {
 		t.Fatal("the crack did not withdraw exactly the mailbox's standing")
@@ -466,8 +466,8 @@ func TestMailStandingUntrustedCrackKeepsStanding(t *testing.T) {
 	recordMail(tr, standingIP, standingBox, standingBox)
 	clock.advance(time.Minute)
 	out := tr.recordSuccessAt(standingIP, standingBox, clock.Now(), knownCustomerIMAP, false)
-	if f := findCheck(out, "mail_account_compromised"); f == nil || f.Severity != alert.Critical {
-		t.Fatalf("untrusted compromise = %+v, want Critical", out)
+	if f := findCheck(out, "mail_account_compromised"); !subThresholdCrack(f) {
+		t.Fatalf("untrusted compromise = %+v, want a crack sign", out)
 	}
 	if !s.Has("198.51.100.1", standingBox, standingBase) {
 		t.Fatal("untrusted compromise revoked another address's standing")
@@ -709,14 +709,16 @@ func TestMailStandingDecisionsUseEarliestAddressEpisode(t *testing.T) {
 					check = "mail_account_compromised"
 				}
 				severity := alert.Critical
-				if prior {
+				if prior || kind == "compromise" {
 					severity = alert.High
 					if kind != "compromise" {
 						check = "mail_bruteforce_suspected"
 					}
 				}
-				if f := findCheck(out, check); len(out) != 1 || f == nil || f.Severity != severity {
-					t.Fatalf("want one %s at %v, got %+v", check, severity, out)
+				// Only a compromise without standing is a sign for the mailbox.
+				sign := kind == "compromise" && !prior
+				if f := findCheck(out, check); len(out) != 1 || f == nil || f.Severity != severity || f.CompromiseSign != sign {
+					t.Fatalf("want one %s at %v with sign %v, got %+v", check, severity, sign, out)
 				}
 				if kind == "compromise" && hasRow(s, standingIP, standingBox) != prior {
 					t.Fatal("compromise did not revoke exactly the standing earned during the episode")
@@ -737,8 +739,8 @@ func TestMailCompromiseKeepsSpraySingleMailboxAdvisory(t *testing.T) {
 	tr.Record(second, standingBox)
 	clock.advance(61 * time.Minute)
 	recordMail(tr, first, standingBox, standingBox)
-	if f := findCheck(tr.RecordSuccess(first, standingBox), "mail_account_compromised"); f == nil || f.Severity != alert.Critical {
-		t.Fatalf("setup: crack = %+v, want Critical", f)
+	if f := findCheck(tr.RecordSuccess(first, standingBox), "mail_account_compromised"); !subThresholdCrack(f) {
+		t.Fatalf("setup: crack = %+v, want a crack sign", f)
 	}
 	recordMail(tr, second, standingBox, standingBox)
 	if f := findCheck(tr.RecordSuccess(second, standingBox), "mail_account_compromised"); f == nil || f.SourceIP != second {

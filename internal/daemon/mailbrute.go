@@ -1434,6 +1434,7 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 	if t.spray != nil {
 		failuresSince = t.spray.FirstUntrustedFailure(ip)
 	}
+	sign := false
 	if standing {
 		severity = alert.High
 		message += " (address has login standing)"
@@ -1442,18 +1443,25 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 		severity = alert.High
 		message += " (established multi-mailbox source)"
 		details = fmt.Sprintf("Source IP holds established successful logins to %d other mailboxes on this host, so this is more likely a shared office or agency device with a stale credential than a takeover. Verify with the customer before acting; not auto-blocked.", n)
+	} else if !bruteForced {
+		// An owner on a new device who mistypes a few times looks the same:
+		// alert and count one sign for the mailbox, but never block.
+		severity, sign = alert.High, true
+		message = fmt.Sprintf("Possible mail account compromise: successful login for %s from %s after %d failed logins", loginAccount, ip, failures)
+		details = "Fewer failures than the brute-force threshold came before this login, so it may be the owner mistyping a password. Verify with the customer; not auto-blocked. Another sign of compromise suspends the mailbox."
 	}
 	return []alert.Finding{{
-		Severity:    severity,
-		Check:       "mail_account_compromised",
-		Message:     message,
-		Details:     details,
-		Timestamp:   at,
-		SourceIP:    ip,
-		Attribution: admission.AttributionPeer,
-		Domain:      compDomain,
-		Mailbox:     loginAccount,
-		BruteForced: bruteForced,
+		Severity:       severity,
+		Check:          "mail_account_compromised",
+		Message:        message,
+		Details:        details,
+		Timestamp:      at,
+		SourceIP:       ip,
+		Attribution:    admission.AttributionPeer,
+		Domain:         compDomain,
+		Mailbox:        loginAccount,
+		BruteForced:    bruteForced,
+		CompromiseSign: sign,
 	}}
 }
 

@@ -21,6 +21,13 @@ func establishOfficeStanding(tr *mailAuthTracker, clock *staticClock, ip string,
 	}
 }
 
+// subThresholdCrack reports a login after fewer failures than the brute-force
+// threshold from an address without standing: High so it never blocks the
+// address, yet one sign of compromise for its mailbox.
+func subThresholdCrack(f *alert.Finding) bool {
+	return f != nil && f.Severity == alert.High && f.CompromiseSign && !f.BruteForced
+}
+
 func compromiseFinding(out []alert.Finding) *alert.Finding {
 	for i := range out {
 		if out[i].Check == "mail_account_compromised" {
@@ -42,15 +49,15 @@ func TestMailAuthTracker_CompromiseDowngradedForEstablishedMultiMailboxSource(t 
 	if f == nil {
 		t.Fatal("compromise finding must still be emitted for visibility")
 	}
-	if f.Severity != alert.High {
-		t.Fatalf("severity = %v, want High for an established multi-mailbox source", f.Severity)
+	if f.Severity != alert.High || f.CompromiseSign {
+		t.Fatalf("finding = %+v, want High and no compromise sign for an established multi-mailbox source", f)
 	}
 	if !strings.Contains(f.Details, "2 other mailboxes") {
 		t.Fatalf("details %q missing established-source annotation", f.Details)
 	}
 }
 
-func TestMailAuthTracker_CompromiseStaysCriticalWithSingleEstablishedAccount(t *testing.T) {
+func TestMailAuthTracker_CompromiseNotSoftenedWithSingleEstablishedAccount(t *testing.T) {
 	clock := &staticClock{t: time.Date(2026, 4, 14, 12, 0, 0, 0, time.UTC)}
 	tr := newTestMailTracker(t, clock)
 	ip := "203.0.113.5"
@@ -62,12 +69,12 @@ func TestMailAuthTracker_CompromiseStaysCriticalWithSingleEstablishedAccount(t *
 	if f == nil {
 		t.Fatal("compromise finding missing")
 	}
-	if f.Severity != alert.Critical {
-		t.Fatalf("severity = %v, want Critical: one prior mailbox is not an office pattern", f.Severity)
+	if !subThresholdCrack(f) {
+		t.Fatalf("finding = %+v, want a crack sign: one prior mailbox is not an office pattern", f)
 	}
 }
 
-func TestMailAuthTracker_CompromiseStaysCriticalWhenOtherSuccessesAreFresh(t *testing.T) {
+func TestMailAuthTracker_CompromiseNotSoftenedWhenOtherSuccessesAreFresh(t *testing.T) {
 	clock := &staticClock{t: time.Date(2026, 4, 14, 12, 0, 0, 0, time.UTC)}
 	tr := newTestMailTracker(t, clock)
 	ip := "203.0.113.5"
@@ -82,12 +89,12 @@ func TestMailAuthTracker_CompromiseStaysCriticalWhenOtherSuccessesAreFresh(t *te
 	if f == nil {
 		t.Fatal("compromise finding missing")
 	}
-	if f.Severity != alert.Critical {
-		t.Fatalf("severity = %v, want Critical: fresh successes are not established standing", f.Severity)
+	if !subThresholdCrack(f) {
+		t.Fatalf("finding = %+v, want a crack sign: fresh successes are not established standing", f)
 	}
 }
 
-func TestMailAuthTracker_CompromiseStaysCriticalWhenOtherStandingIsStale(t *testing.T) {
+func TestMailAuthTracker_CompromiseNotSoftenedWhenOtherStandingIsStale(t *testing.T) {
 	clock := &staticClock{t: time.Date(2026, 4, 14, 12, 0, 0, 0, time.UTC)}
 	tr := newTestMailTracker(t, clock)
 	ip := "203.0.113.5"
@@ -100,8 +107,8 @@ func TestMailAuthTracker_CompromiseStaysCriticalWhenOtherStandingIsStale(t *test
 	if f == nil {
 		t.Fatal("compromise finding missing")
 	}
-	if f.Severity != alert.Critical {
-		t.Fatalf("severity = %v, want Critical: stale standing must not vouch for a compromise", f.Severity)
+	if !subThresholdCrack(f) {
+		t.Fatalf("finding = %+v, want a crack sign: stale standing must not vouch for a compromise", f)
 	}
 }
 

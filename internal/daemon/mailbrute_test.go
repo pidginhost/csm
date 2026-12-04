@@ -359,8 +359,8 @@ func TestMailAuthTracker_RecordSuccess_FiresCompromiseWhenIPWasFailing(t *testin
 	if fired == nil {
 		t.Fatalf("expected mail_account_compromised finding; out=%v", out)
 	}
-	if fired.Severity != alert.Critical {
-		t.Errorf("severity = %v, want Critical", fired.Severity)
+	if !subThresholdCrack(fired) {
+		t.Errorf("finding = %+v, want a crack sign below the brute-force threshold", fired)
 	}
 	if !strings.Contains(fired.Message, "203.0.113.5") || !strings.Contains(fired.Message, "alice@example.com") {
 		t.Errorf("message %q must contain both IP and account", fired.Message)
