@@ -24,6 +24,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `csm doctor` connects to the alert email relay with the same TLS checks as delivery and warns with the fix when it fails.
 - A failed alert email now raises a High finding naming the relay, so the Web UI, history and webhooks show that email is down.
 
+### Changed
+
+- Malware scans now use YARA-X 1.25.0 and produce the same matches with the shipped rules.
+
 ### Fixed
 
 - A threat-listed address seen only in log records older than a day no longer triggers a reputation alert or block.
