@@ -102,13 +102,8 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.BlockIPs || !CheckResponseEnabled(cfg, check) {
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, ErrAutoBlockDisabled
 	}
-	// A trusted proxy carries every visitor behind it: refuse it as the
-	// engine refuses infra, before admission is asked.
-	if IsTrustedProxy(req.IP, cfg) {
-		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, fmt.Errorf("%w: %s is a trusted proxy", firewall.ErrIPProtected, req.IP)
-	}
-	if respondDerived(req, parseExpiry(cfg.AutoResponse.BlockExpiry)) {
-		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, ErrBlockTakenByAdmission
+	if err := respondDerived(req, cfg); err != nil {
+		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, err
 	}
 	// Admission refuses such a root while it applies blocks; this holds when
 	// it does not, during an engine outage or a held policy.

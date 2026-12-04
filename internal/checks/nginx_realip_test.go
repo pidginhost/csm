@@ -348,8 +348,9 @@ func TestNginxProxyProtocolRefusalStopsLegacyBlocks(t *testing.T) {
 			if owned, accepted := respond(admission.KindBlockIP, f, f.SourceIP, 0); !owned || accepted {
 				t.Errorf("refused address returned to legacy: owned=%v accepted=%v", owned, accepted)
 			}
+			cfg := pendingTestConfig(t)
 			for _, ttl := range []time.Duration{time.Minute, 2 * time.Hour, 0} {
-				if !respondDerived(ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: err, Entry: admission.EntryCentral}, time.Hour) {
+				if !errors.Is(respondDerived(ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: err, Entry: admission.EntryCentral}, cfg), ErrBlockTakenByAdmission) {
 					t.Errorf("refused address returned to legacy with lifetime %v", ttl)
 				}
 			}

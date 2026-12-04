@@ -12,10 +12,22 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - With `auto_response.dry_run` off, hosts where sshd logs to the journal now block a threat-listed address seen in a recent SSH login.
+- When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from permanent blocks, even after a restart.
+- Unexplained-root alerts stay Critical after the tracking table fills; only a thread CSM could not record is reported as High.
+- A Java application running as root that starts a shell, downloader or network tool is now reported like one running as an ordinary user.
+
+### Added
+
+- Email alerts can trust a private CA or a relay's self-signed certificate listed in `alerts.email.smtp_ca_file`.
+- Email alerts through a relay on port 465 now use implicit TLS, with the same certificate checks as STARTTLS.
+- `csm doctor` connects to the alert email relay with the same TLS checks as delivery and warns with the fix when it fails.
+- A failed alert email now raises a High finding naming the relay, so the Web UI, history and webhooks show that email is down.
 
 ### Fixed
 
 - A threat-listed address seen only in log records older than a day no longer triggers a reputation alert or block.
+- The AF_ALG write protection no longer reports or refuses host root, so its kernel crypto use stops raising false Critical alerts.
+- Alert email through a local relay is no longer sent twice when the relay drops the connection after accepting it.
 
 ## [4.17.0] - 2026-12-03
 

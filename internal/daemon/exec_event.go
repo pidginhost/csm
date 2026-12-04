@@ -5,19 +5,26 @@ import (
 	"errors"
 )
 
-// ExecEvent matches struct exec_event in exec.bpf.c byte for byte:
-// scalars are little-endian (host order on amd64/arm64), comm/parent_comm
-// are 16-byte null-padded, filename is 256-byte null-padded.
-type ExecEvent struct {
-	UID        uint32
-	PID        uint32
-	PPID       uint32
-	Comm       string
-	ParentComm string
-	Filename   string
+type javaImageID struct {
+	leaderStart uint64
+	execID      uint64
 }
 
-const execEventSize = 4 + 4 + 4 + 16 + 16 + 256
+// ExecEvent holds a decoded exec tracepoint record.
+type ExecEvent struct {
+	UID                      uint32
+	PID                      uint32
+	PPID                     uint32
+	Comm                     string
+	ParentComm               string
+	Filename                 string
+	JavaParent, RootJVMStart bool
+	RootJVM, ParentJVM       javaImageID
+	// JVMAtExec names the confirmed parent when this event enters the Java queue.
+	JVMAtExec string
+}
+
+const execEventSize = 4 + 4 + 4 + 16 + 16 + 256 + 4 + 2*16
 
 func decodeExecEvent(b []byte) (ExecEvent, error) {
 	if len(b) < execEventSize {
@@ -31,5 +38,13 @@ func decodeExecEvent(b []byte) (ExecEvent, error) {
 	ev.Comm = nullTerm(b[12:28])
 	ev.ParentComm = nullTerm(b[28:44])
 	ev.Filename = nullTerm(b[44 : 44+256])
+	ev.JavaParent = binary.LittleEndian.Uint16(b[300:302]) != 0
+	ev.RootJVMStart = binary.LittleEndian.Uint16(b[302:304]) != 0
+	ev.RootJVM = decodeJavaImageID(b[304:320])
+	ev.ParentJVM = decodeJavaImageID(b[320:336])
 	return ev, nil
+}
+
+func decodeJavaImageID(b []byte) javaImageID {
+	return javaImageID{leaderStart: binary.LittleEndian.Uint64(b[:8]), execID: binary.LittleEndian.Uint64(b[8:16])}
 }

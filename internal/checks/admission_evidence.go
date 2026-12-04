@@ -26,7 +26,7 @@ func AdmissionEvidence(f alert.Finding) (admission.ProducerID, admission.Evidenc
 	// blocking it as one of them is never an automatic response, whatever
 	// else is wrong with the finding.
 	if mayBeProxyEdge(f.Attribution, producer) && KnownProxyPeer(f.SourceIP, config.Active()) {
-		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseProxyPeer, Detail: "the address is a known CDN or proxy edge"}
+		return "", admission.EvidenceInput{}, proxyPeerRefusal()
 	}
 	// When the web server may replace the logged address, only the peer log
 	// can verify it. An unknown state is treated the same way.
@@ -51,7 +51,7 @@ func AdmissionEvidence(f alert.Finding) (admission.ProducerID, admission.Evidenc
 	// A client behind a trusted proxy sends no packets to this host, so no
 	// response this build applies can contain it.
 	if f.Attribution == admission.AttributionTrustedHTTPChain {
-		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the address is a client behind a trusted proxy"}
+		return "", admission.EvidenceInput{}, proxiedClientRefusal()
 	}
 	target, err := admission.CanonicalAddress(f.SourceIP, admission.Caps{IPv6: true})
 	if err != nil {
@@ -83,6 +83,14 @@ func rewrittenPeerRefusal(f alert.Finding, producer admission.ProducerID) error 
 		}
 	}
 	return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseRewrittenLog, Detail: "the web server may replace the client address it logs"}
+}
+
+func proxiedClientRefusal() error {
+	return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the address is a client behind a trusted proxy"}
+}
+
+func proxyPeerRefusal() error {
+	return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseProxyPeer, Detail: "the address is a known CDN or proxy edge"}
 }
 
 // mayBeProxyEdge reports whether a finding's address can be an edge that
