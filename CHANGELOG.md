@@ -27,7 +27,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Access-log patterns match the selected accounts across cPanel home partitions, and findings identify the affected file's account when messages mention another home.
+- Findings name the account that owns the affected file, even when their message mentions another account's home.
 - A threat-listed address seen only in log records older than a day no longer triggers a reputation alert or block.
 - The AF_ALG write protection no longer reports or refuses host root, so its kernel crypto use stops raising false Critical alerts.
 - Alert email through a local relay is no longer sent twice when the relay drops the connection after accepting it.
