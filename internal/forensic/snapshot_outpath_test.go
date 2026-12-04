@@ -79,3 +79,40 @@ func TestSnapshot_Write_RemovesArchiveWhenSidecarCreationFails(t *testing.T) {
 		t.Fatalf("existing sidecar changed: data=%q err=%v", got, err)
 	}
 }
+
+// cPanel can place an account on a further home partition such as /home2.
+// Evidence written there is readable by the suspect account, so the guard
+// must follow the account's real home, not assume /home/<account>.
+func TestSnapshot_Write_RefusesOutPathInHomeOnPartition(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home2", "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(home, "snap.tar.gz")
+	s := minimalSnapshot(out)
+	s.Home = home
+	if _, _, err := s.Write(); err == nil {
+		t.Fatal("archive written inside the account's home on a further partition")
+	}
+	if _, err := os.Lstat(out); !os.IsNotExist(err) {
+		t.Fatalf("archive left in the account's home: %v", err)
+	}
+}
+
+// The recent-files listing walks the account's real home.
+func TestSnapshot_Write_ListsRecentFilesUnderAccountHome(t *testing.T) {
+	const home = "/home2/alice"
+	var listed string
+	s := minimalSnapshot(filepath.Join(t.TempDir(), "snap.tar.gz"))
+	s.Home = home
+	s.Sources.ListRecentFiles = func(root string, _ time.Time) ([]byte, error) {
+		listed = root
+		return []byte("none\n"), nil
+	}
+	if _, _, err := s.Write(); err != nil {
+		t.Fatal(err)
+	}
+	if listed != home {
+		t.Fatalf("recent files listed under %q, want %q", listed, home)
+	}
+}
