@@ -299,8 +299,11 @@ func TestMailSprayOneCompromisePerLogin(t *testing.T) {
 			}
 			// Two failures make the crack a High sign; the spray block is Critical.
 			f, _ := findingByCheck(got, "mail_account_compromised")
-			if f.Mailbox != "a@example.com" || f.BlockTTL != tc.ttl || (tc.ttl > 0 && f.Severity != alert.Critical) || (tc.ttl == 0 && !subThresholdCrack(&f)) {
-				t.Fatalf("finding = %+v, want a@example.com with BlockTTL %v", f, tc.ttl)
+			if f.Mailbox != "a@example.com" || f.BlockTTL != tc.ttl || f.BruteForced {
+				t.Fatalf("finding = %+v, want a@example.com with BlockTTL %v and ordinary crack weight", f, tc.ttl)
+			}
+			if tc.ttl > 0 && f.Severity != alert.Critical || tc.ttl == 0 && !subThresholdCrack(&f) {
+				t.Fatalf("unexpected compromise verdict: %+v", f)
 			}
 		})
 	}

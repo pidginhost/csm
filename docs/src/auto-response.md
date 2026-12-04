@@ -150,7 +150,7 @@ With auto-response, `block_ips` and the firewall enabled, these findings can req
 | `smtp_bruteforce` | SMTP authentication flood. An address that fails only on mailboxes it has login standing on gets an advisory instead. |
 | `smtp_probe_abuse` | Raw SMTP connect-rate flood before AUTH |
 | `mail_bruteforce` | IMAP/POP3/ManageSieve authentication flood without matching successful mailbox activity. An address that fails only on mailboxes it has login standing on gets an advisory instead. |
-| `mail_account_compromised` | Successful login from an IP that repeatedly failed auth on the same mailbox, or a mail login after the address failed on two or more mailboxes including a different one, or on a mailbox that does not exist. Only Critical findings block. High advisories are visibility only, including a login after fewer than `mail_bruteforce_threshold` failures on its mailbox and a login to a mailbox the address had login standing on before the failures. |
+| `mail_account_compromised` | Successful login from an IP that repeatedly failed auth on the same mailbox, or a mail login after the address failed on two or more mailboxes including a different one, or on a mailbox that does not exist. Only Critical findings can block the address. A trusted login after a few failures can still count toward mailbox suspension. |
 | `admin_panel_bruteforce` | phpMyAdmin or Joomla admin POST flood |
 | `ssh_login_unknown_ip` | SSH login from an IP with no prior history, whether the realtime watcher or the periodic scan saw it first |
 | `c2_connection` | Outbound connection to a known C2 server |
@@ -168,7 +168,7 @@ With auto-response, `block_ips` and the firewall enabled, these findings can req
 - `mail_account_spray` and `smtp_account_spray` report attacks on a mailbox without requesting an IP block. The corresponding subnet findings, `mail_subnet_spray` and `smtp_subnet_spray`, can request a block of the affected IPv4 /24.
 - A distributed HTTP flood rollup does not block. It describes one targeted vhost, not one source IP. The per-IP findings behind it still block normally.
 - `http_asn_crawl` is handled separately, because one finding can carry several CIDRs. Only Critical findings with confirmed PHP worker saturation can tempban those CIDRs, using `auto_response.http_asn_crawl_tempban`. Dry run and the subnet safety guards still apply.
-- `mail_bruteforce_suspected` and the High forms of `mail_account_compromised` are visibility only. They feed no direct, incident or spray blocking. A separate blockable finding can still block the same source. `mail_bruteforce_suspected` also reports SMTP, IMAP and POP password sprays while spray detection runs in observe mode.
+- `mail_bruteforce_suspected` and the High forms of `mail_account_compromised` provide no IP block evidence. A separate blockable finding can still block the same source. `mail_bruteforce_suspected` also reports SMTP, IMAP and POP password sprays while spray detection runs in observe mode.
 - Central intelligence and incident blocking act on an address only when a finding names it as an attacker. The remote end of an outbound connection, a customer login, and advisories such as ModSecurity warnings or visitors of a mail-sending script do not count, even when another finding raised the incident's severity. A listed command-and-control server is blocked only by the C2 connection check, when `block_ips` is on.
 
 Queued block candidates are checked against the current check policy and the login-blocking setting before each retry. On upgrade, old queue entries that name no check are dropped; a new eligible finding can queue the block again. Existing firewall blocks and permanent evidence stay.
@@ -572,7 +572,7 @@ Set `auto_response.suspend_mailboxes: false` to keep every finding and incident 
 
 | Evidence | Response |
 |----------|----------|
-| A login after failed logins on the same mailbox (`mail_account_compromised`) | One sign of compromise. After a few failures the finding is High and suspends the mailbox only together with another sign. After at least `mail_bruteforce_threshold` failures on that mailbox the password was guessed: the finding is Critical and this sign alone suspends the mailbox. |
+| A login after failed logins on the same mailbox (`mail_account_compromised`) | A trusted login from an unfamiliar source after a few failures adds one sign. The High finding can contribute to mailbox suspension with other evidence. When that source reaches `mail_bruteforce_threshold` failures on the mailbox, its successful login is Critical and can suspend the mailbox on its own. |
 | Several signs for one mailbox | Suspended with a single Critical `email_mailbox_compromise` finding. See [Mailbox Compromise Evidence](detection-realtime.md#mailbox-compromise-evidence). |
 | Confirmed sending abuse, such as a Critical `email_compromised_account` finding | CSM can suspend the mailbox on this finding alone, even after it reaches the hourly suspension limit. A weaker sign, such as a forged sender, needs other evidence. |
 | A login by the cPanel account's own username | Names no mailbox. After `mail_bruteforce_threshold` failures CSM holds the account's outgoing mail, since that password also opens cPanel and every mailbox. A Critical `email_mailbox_response` finding says what was done. After fewer failures it only alerts. |

@@ -284,17 +284,15 @@ func stolenLoginResponses(cfg *config.Config, findings []alert.Finding) []alert.
 		if f.Check != "mail_account_compromised" || (f.Severity != alert.Critical && !f.CompromiseSign) || !trustedMailLogin(f.Observation) {
 			continue
 		}
-		subject := f.Mailbox
-		// These spellings belong to cPanel. On Stalwart a bare login
-		// containing '+' or '%' must not name another account's mailbox.
-		if activeMailBackend.name() == "cpanel" {
-			subject = loginMailbox(subject)
-		}
+		subject := loginMailbox(f.Mailbox)
 		if subject == "" {
 			continue
 		}
-		// Whoever cracked the mailbox may have earned standing on it.
-		mailboxResponseStanding.Load().Revoke(subject)
+		// A High sign comes only from the tracker, which already revoked
+		// standing. Delayed delivery must not revoke it a second time.
+		if f.Severity == alert.Critical {
+			mailboxResponseStanding.Load().Revoke(subject)
+		}
 		if !strings.Contains(subject, "@") {
 			// The cPanel account's own login opens cPanel and every mailbox.
 			// Guessed after a brute-force run, its outgoing mail is held; a
@@ -353,9 +351,10 @@ func dryRunMailOp(subject string) string {
 }
 
 // loginMailbox turns cPanel's alternative login forms, user+domain and
-// user%domain, into the mailbox address they name.
+// user%domain, into the mailbox address they name. Those spellings are
+// literal account names on Stalwart.
 func loginMailbox(name string) string {
-	if strings.Contains(name, "@") {
+	if strings.Contains(name, "@") || activeMailBackend.name() != "cpanel" {
 		return name
 	}
 	if i := strings.LastIndexAny(name, "+%"); i > 0 && strings.Contains(name[i+1:], ".") {

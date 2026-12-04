@@ -590,7 +590,7 @@ A mail login after failed logins on the same mailbox raises `mail_account_compro
 | A few | High, so the address is not blocked. The sign weighs like a new country and never suspends a mailbox alone |
 | At least `mail_bruteforce_threshold`, counted over every spelling of the address | Critical. The login was guessed. This sign suspends the mailbox on its own |
 
-Failures count only inside the tracker window and on the same mailbox. A login to a mailbox the address has login standing on is a High finding and adds no sign.
+Failures count only inside the tracker window and on the same mailbox. Only trusted login observations add a sign. An address with prior standing on the mailbox or established history on several other mailboxes raises a High advisory with no sign.
 
 A guessed login (at least `mail_bruteforce_threshold` failures) still raises the stronger sign when an earlier login after only a few failures has already alerted and repeat alerts for it are being held back. A spray verdict on the same login does not lower that weight. The stronger weight exists only in the running process. Replayed findings use the weaker sign, and a replayed High finding adds none.
 
@@ -656,7 +656,7 @@ The `mail_bruteforce` and `mail_bruteforce_suspected` alerts name the mailboxes 
 | Case | What CSM does |
 |------|---------------|
 | A Critical `mail_account_compromised` | Can trigger an IP block. A guessed password can trigger mailbox suspension on its own or an outgoing mail hold for a bare cPanel account login. Weaker login evidence needs corroboration. On cPanel and Stalwart, suspension requires live auto-response and `auto_response.suspend_mailboxes` enabled. Stalwart also requires its API key. See [Mailbox compromise evidence](#mailbox-compromise-evidence) |
-| A login after fewer than `mail_bruteforce_threshold` failures on the same mailbox | High advisory. The source is not auto-blocked. The login is one sign, and another sign suspends the mailbox |
+| A login after fewer than `mail_bruteforce_threshold` failures on the same mailbox | High advisory. The source is not auto-blocked. A trusted login from an unfamiliar source contributes one sign toward mailbox suspension |
 | The source has established history on at least two other mailboxes from before its current untrusted failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | The source has [login standing](#login-standing) on the mailbox from before the failures | High advisory. The source is not auto-blocked and the mailbox is not suspended |
 | A login after failures on other mailboxes | Critical only in enforce mode when one of them was a missing mailbox many networks tried. Every other spray case is a High advisory |
@@ -665,7 +665,7 @@ A compromise from an IP with established history on at least two other mailboxes
 
 ### Established good sources
 
-Established good sources with a confined stale-password pattern emit `mail_bruteforce_suspected` instead of an IP block. Wider spraying, and compromise from a source without established multi-mailbox history, still block.
+Established good sources with a confined stale-password pattern emit `mail_bruteforce_suspected` instead of an IP block. Wider spraying and Critical compromise findings can still block.
 
 ### Spray detection shared with SMTP
 
