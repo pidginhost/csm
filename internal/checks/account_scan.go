@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -341,7 +342,7 @@ func accountScanFindingInScope(f alert.Finding, account string) bool {
 // and how long that prefix is. "/home" keeps cPanel's multi-home tolerance
 // (/home2, /home3) so findings from those trees still resolve.
 func accountRootPrefixLen(text string) (int, bool) {
-	for _, root := range accountHomeRoots() {
+	for _, root := range AccountHomeRoots() {
 		root = filepath.ToSlash(filepath.Clean(root))
 		if !strings.HasPrefix(text, root) {
 			continue
@@ -365,7 +366,7 @@ func containsHomeReference(path string) bool {
 }
 
 func textHomeScope(text, account string) (hasHomeRef, hasAccountRef bool) {
-	for _, root := range accountHomeRoots() {
+	for _, root := range AccountHomeRoots() {
 		root = filepath.ToSlash(filepath.Clean(root))
 		for i := 0; i < len(text); {
 			idx := strings.Index(text[i:], root)
@@ -472,14 +473,29 @@ func scanHomeDirPath(entry os.DirEntry) string {
 // WebRootPatterns returns the configured web-root globs, including the
 // platform default when the operator did not set account_roots.
 func WebRootPatterns(cfg *config.Config) []string {
-	switch {
-	case cfg != nil && len(cfg.AccountRoots) > 0:
-		return append([]string(nil), cfg.AccountRoots...)
-	case platform.Detect().IsCPanel():
-		return accountHomeSubPatterns("public_html")
-	default:
+	if cfg != nil && len(cfg.AccountRoots) > 0 {
+		return slices.Clone(cfg.AccountRoots)
+	}
+	if !platform.Detect().IsCPanel() {
 		return nil
 	}
+	return primaryWebRootPatterns(AccountHomeRoots())
+}
+
+func primaryWebRootPatterns(roots []string) []string {
+	patterns := make([]string, 0, len(roots))
+	for _, root := range roots {
+		patterns = append(patterns, filepath.Join(root, "*", "public_html"))
+	}
+	return patterns
+}
+
+func webRootPatternsChecked(cfg *config.Config) ([]string, bool) {
+	if (cfg != nil && len(cfg.AccountRoots) > 0) || !platform.Detect().IsCPanel() {
+		return WebRootPatterns(cfg), true
+	}
+	patterns, err := accountScanPatterns("*/public_html")
+	return patterns, err == nil
 }
 
 // ResolveWebRoots returns the list of directory paths CSM should scan for
@@ -508,10 +524,9 @@ func resolveWebRootsChecked(cfg *config.Config) ([]string, bool) {
 }
 
 func resolveWebRootsWithGlob(cfg *config.Config, glob func(string) ([]string, bool)) ([]string, bool) {
-	patterns := WebRootPatterns(cfg)
+	patterns, complete := webRootPatternsChecked(cfg)
 
 	var roots []string
-	complete := true
 	seen := make(map[string]struct{})
 	for _, pattern := range patterns {
 		matches, patternComplete := glob(pattern)

@@ -26,8 +26,7 @@ func accountSuspended(account string) bool {
 
 // EnumerateScanAccounts returns the sorted list of cPanel account usernames
 // eligible for a server-wide scan. Source of truth: the cPanel user registry
-// (/var/cpanel/users) intersected with present home directories (/home/<user>).
-// All filesystem access goes through the package osFS hook so it is fakeable.
+// intersected with present account homes, including registered sibling partitions.
 //
 // Fallback: when /var/cpanel/users is absent (non-cPanel platform), the
 // function falls back to enumerating /home subdirectories whose names pass
@@ -48,7 +47,10 @@ func EnumerateScanAccounts(_ *config.Config) ([]string, error) {
 
 	// Build a set of names present under the account roots for the
 	// intersection step.
-	homes, _ := listAccountHomes()
+	homes, err := readAccountHomes()
+	if err != nil {
+		return nil, err
+	}
 	homeSet := make(map[string]struct{}, len(homes))
 	for _, h := range homes {
 		homeSet[h.Name()] = struct{}{}
@@ -83,19 +85,14 @@ func EnumerateScanAccounts(_ *config.Config) ([]string, error) {
 // truth in this path, a hard read error (anything other than os.ErrNotExist) is
 // propagated so callers can distinguish a broken enumeration from an empty host.
 func enumerateFromHome() ([]string, error) {
-	homes, err := listAccountHomes()
+	homes, err := readPlatformHomes(accountHomeRoots())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	homeEntries := make([]os.DirEntry, 0, len(homes))
-	for _, h := range homes {
-		homeEntries = append(homeEntries, h.Entry)
-	}
-
-	seen := make(map[string]struct{}, len(homeEntries))
+	seen := make(map[string]struct{}, len(homes))
 	var accounts []string
-	for _, e := range homeEntries {
-		name := e.Name()
+	for _, h := range homes {
+		name := h.Name()
 		if !control.ValidScanAccountTarget(name) {
 			continue
 		}

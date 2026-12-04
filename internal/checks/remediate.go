@@ -473,7 +473,7 @@ func resolveExistingFixPath(path string, allowedRoots []string) (string, os.File
 	if err != nil {
 		return "", nil, err
 	}
-	if accountRoot := homeAccountRoot(cleanPath); accountRoot != "" && !isPathWithinOrEqual(resolved, accountRoot) {
+	if accountRoot := RemediationAccountBoundary(cleanPath); accountRoot != "" && !isPathWithinOrEqual(resolved, accountRoot) {
 		return "", nil, refuseFileResponse(fmt.Errorf("resolved path escapes account boundary: %s", resolved))
 	}
 
@@ -542,7 +542,7 @@ func fixTargetDepthBelow(path, root string) int {
 // A root itself is never a target, and under /home neither is an account's
 // home directory: quarantining or chmod-ing either takes a whole tree away.
 func fixTargetMinDepth(root string) int {
-	if isAccountRoot(root) {
+	if potentialAccountRoot(accountHomeRoots(), filepath.Clean(root)) {
 		return 2
 	}
 	return 1

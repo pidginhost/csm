@@ -34,7 +34,7 @@ csm doctor
 
 ### Further home partitions
 
-cPanel can place accounts on further home partitions such as `/home2`. Once a registered account's passwd home is on one, CSM scans that partition like `/home`. The packaged service grants only `/home`, so quarantine and restore on the partition need the same drop-in. `csm doctor` reports each partition that has no grant.
+cPanel can place accounts on further home partitions such as `/home2`. CSM discovers each registered account's home on these partitions and follows account moves on the next discovery refresh. The packaged service grants only `/home`, so quarantine and restore on the partition need the same drop-in. `csm doctor` reports each partition that has no grant.
 
 ### When to regenerate
 
@@ -86,6 +86,7 @@ This section is reference material: the exact scope of the setting, its safety r
 
 - CSM rejects symlinks in a configured root or its ancestors.
 - CSM excludes unsafe trees from remediation without disabling other tenants' valid roots.
+- Restore rejects a discovered partition that has become a symlink.
 - CSM pins destination directories during restore, including when a tenant renames a directory while the operation is running.
 
 ### Disposable systemd service test
