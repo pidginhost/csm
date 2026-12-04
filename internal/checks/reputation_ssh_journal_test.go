@@ -68,6 +68,21 @@ func TestReputationSSHJournalLoginIsBlocked(t *testing.T) {
 	}
 }
 
+// A customer login on the same address does not excuse a trusted SSH sighting.
+func TestReputationCustomerLoginKeepsSSHJournalSighting(t *testing.T) {
+	const ip = "203.0.113.70"
+	cfg := listIPs(t, ip)
+	sightingLogs(t, nil)
+	withSSHJournal(t, nil, sshJournalLogin("sshd.service", "0", "syslog", ip, time.Now().Add(-time.Minute)))
+	SetTrustedMailLoginLookup(func(addr string, _ time.Time) bool { return addr == ip })
+	t.Cleanup(func() { SetTrustedMailLoginLookup(nil) })
+
+	f := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), ip)
+	if f.Severity != alert.Critical || f.Observation.Cursor != sshJournalCursor {
+		t.Fatalf("expected a Critical finding with the SSH journal cursor, got %+v", f)
+	}
+}
+
 // Only an entry sshd's own root process wrote in its unit is a login: a
 // user's process inside the unit, another unit's root process, or an output
 // stream that a child can inherit names no one who connected.

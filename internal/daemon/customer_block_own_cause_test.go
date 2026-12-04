@@ -59,6 +59,20 @@ func TestCustomerBlockSubnetExcludesOwnCauseBeforeSampling(t *testing.T) {
 	}
 }
 
+func TestCustomerBlockKeepsLoginFromHighMailAdvisory(t *testing.T) {
+	d := &Daemon{knownCustomers: newKnownCustomers(time.Now)}
+	f := stolenLogin("owner@example.com", alert.High)
+	f.CompromiseSign = true
+	d.knownCustomers.Note(f.SourceIP, knownCustomerIMAP, f.Mailbox, f.Timestamp, syslogFed)
+	cause := alert.CauseOf(f)
+	notice := alert.Finding{Check: "auto_block", Severity: alert.Critical, Cause: &cause,
+		Message: "AUTO-NETBLOCK: 203.0.113.0/24 blocked"}
+	blocks := d.customerBlocks([]alert.Finding{f, notice})
+	if len(blocks) != 1 || len(blocks[0].Hits) != 1 || blocks[0].Hits[0].Account != f.Mailbox {
+		t.Fatalf("customer blocks = %+v, want the advisory login included", blocks)
+	}
+}
+
 // A block that lands in a later batch than the compromise it answers, from
 // a queued retry, the incident correlator or central intelligence, skips the
 // compromised login as a same-batch block does: the compromise email

@@ -47,10 +47,10 @@ func TestParseSessionNew(t *testing.T) {
 		{sessionNewLine("webmaild", "2001:db8::10", "office@example.com"), "webmaild", "2001:db8::10", "office@example.com"},
 		{"[2026-11-05 09:00:00 +0000] info [cpaneld] 198.51.100.10 NEW bob:tok", "cpaneld", "198.51.100.10", "bob"},
 	} {
-		app, ip, account, ok := parseSessionNew(tc.line)
-		if !ok || app != tc.app || ip != tc.ip || account != tc.account {
+		r, ip, ok := parseSessionNew(tc.line)
+		if !ok || r.Service != tc.app || ip != tc.ip || r.Account != tc.account {
 			t.Errorf("parseSessionNew(%q) = %q, %q, %q, %v; want %q, %q, %q, true",
-				tc.line, app, ip, account, ok, tc.app, tc.ip, tc.account)
+				tc.line, r.Service, ip, r.Account, ok, tc.app, tc.ip, tc.account)
 		}
 	}
 }
@@ -82,8 +82,8 @@ func TestParseSessionNewRejectsForgedFields(t *testing.T) {
 		"other service":           ts + "info [whostmgrd] 203.0.113.20 NEW root:tok address=203.0.113.20",
 		"tag glued to next field": ts + "info [cpaneld]203.0.113.21 NEW alice:tok",
 	} {
-		if app, ip, account, ok := parseSessionNew(line); ok {
-			t.Errorf("%s: parseSessionNew(%q) = %q, %q, %q, true; want rejected", name, line, app, ip, account)
+		if r, ip, ok := parseSessionNew(line); ok {
+			t.Errorf("%s: parseSessionNew(%q) = %q, %q, %q, true; want rejected", name, line, r.Service, ip, r.Account)
 		}
 	}
 }

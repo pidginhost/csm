@@ -166,6 +166,10 @@ type Finding struct {
 	// BruteForced marks a mail login that followed at least the brute-force
 	// threshold of failures on its mailbox: guessed, not mistyped.
 	BruteForced bool `json:"-"`
+	// CompromiseSign marks a mail login below Critical that still counts as
+	// one sign of mailbox compromise: a few failures, then success, from an
+	// address without standing. Internal-only like BruteForced.
+	CompromiseSign bool `json:"-"`
 	// SprayTargets carries the per-account targets for aggregate auth
 	// findings. It is internal-only so API payloads keep the public Finding
 	// contract while the incident correlator can count distinct targets.

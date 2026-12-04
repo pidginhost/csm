@@ -105,7 +105,7 @@ func TestMailAccountFoldPreservesAuthenticatedIdentity(t *testing.T) {
 			}
 			findings := tr.RecordSuccess("192.0.2.50", tt.login)
 			f := onlyCheck(t, findings, "mail_account_compromised")
-			if f.Severity != alert.Critical || f.Mailbox != tt.mailbox || f.Domain != tt.domain || f.TenantID != tt.owner {
+			if !subThresholdCrack(&f) || f.Mailbox != tt.mailbox || f.Domain != tt.domain || f.TenantID != tt.owner {
 				t.Errorf("compromise lost authenticated identity: %+v", f)
 			}
 			claimValue := tt.mailbox
@@ -149,7 +149,7 @@ func TestMailAccountFoldDetectsCrackAcrossSpellings(t *testing.T) {
 	tr.Record(ip, "ALICE@Example.COM")
 	tr.Record(ip, " alice@example.com ")
 	f := onlyCheck(t, tr.RecordSuccess(ip, "Alice@Example.COM"), "mail_account_compromised")
-	if f.Severity != alert.Critical || f.Mailbox != "Alice@example.com" {
+	if !subThresholdCrack(&f) || f.Mailbox != "Alice@example.com" {
 		t.Fatalf("case variants hid a compromise: %+v", f)
 	}
 	if got := tr.RecordSuccess(ip, " ALICE@example.com "); len(got) != 0 {

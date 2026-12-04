@@ -9,8 +9,9 @@ import (
 )
 
 // A crack after at least the per-address brute-force threshold of failures on
-// its mailbox is marked as guessed, across spellings of the address; fewer
-// failures look like an owner mistyping.
+// its mailbox is marked as guessed and Critical, across spellings of the
+// address. Fewer failures look like an owner mistyping: the login is a High
+// sign of compromise that never blocks the address.
 func TestMailCrackMarksBruteForce(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -30,8 +31,12 @@ func TestMailCrackMarksBruteForce(t *testing.T) {
 				clock.advance(time.Second)
 			}
 			f := findCheck(tr.recordSuccessAt("198.51.100.20", "user@example.com", clock.Now(), knownCustomerIMAP, true), "mail_account_compromised")
-			if f == nil || f.Severity != alert.Critical || f.BruteForced != tc.want {
-				t.Fatalf("crack = %s, want Critical with BruteForced %v", fmt.Sprint(f), tc.want)
+			severity := alert.High
+			if tc.want {
+				severity = alert.Critical
+			}
+			if f == nil || f.Severity != severity || f.BruteForced != tc.want || f.CompromiseSign == tc.want {
+				t.Fatalf("crack = %s, want %s with BruteForced %v and a sign only below Critical", fmt.Sprint(f), severity, tc.want)
 			}
 		})
 	}
