@@ -32,9 +32,13 @@ systemctl restart csm.service
 csm doctor
 ```
 
+### Further home partitions
+
+cPanel can place accounts on further home partitions such as `/home2`. Once a registered account's passwd home is on one, CSM scans that partition like `/home`. The packaged service grants only `/home`, so quarantine and restore on the partition need the same drop-in. `csm doctor` reports each partition that has no grant.
+
 ### When to regenerate
 
-Regenerate the fragment after changing roots or provisioning a tree outside existing grants.
+Regenerate the fragment after changing roots, provisioning a tree outside existing grants, or placing accounts on a new home partition.
 
 Changing `account_roots` requires a daemon restart. If integrity verification is enabled, update its baseline for an intentional configuration change before restarting, as described in [Configuration](configuration.md).
 
@@ -43,6 +47,7 @@ Changing `account_roots` requires a daemon restart. If integrity verification is
 `csm systemd-roots` only prints the drop-in. The generated fragment appends grants to the packaged service; it does not reset that list.
 
 - It grants existing content directories or their nearest root-controlled ancestor.
+- It grants each further cPanel home partition that holds a registered account, such as `/home2`, whole, as the packaged service grants `/home`.
 - It adds mount ordering for those paths.
 - It refuses symlink roots and broad grants such as `/`, `/srv`, or `/etc`.
 - It escapes path quoting and systemd specifiers.
@@ -57,7 +62,7 @@ If the command cannot find a narrow, root-controlled ancestor, move the accounts
 
 ### `csm doctor`
 
-`csm doctor` checks configured custom roots and detected panel roots outside the packaged home grant. It reports missing roots, unsafe aliases, missing service grants, and read-only mounts in the running daemon's filesystem view. A stopped service or an unavailable systemd connection is reported as unverified access.
+`csm doctor` checks configured custom roots, further cPanel home partitions and detected panel roots outside the packaged home grant. It reports missing roots, unsafe aliases, missing service grants, and read-only mounts in the running daemon's filesystem view. A stopped service or an unavailable systemd connection is reported as unverified access.
 
 Reloading unit files alone does not change the running service's mount namespace. Restart the service and run doctor again.
 

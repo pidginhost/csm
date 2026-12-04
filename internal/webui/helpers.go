@@ -541,7 +541,7 @@ var quarantineRestoreRoots []string
 func quarantineRootsForConfig(cfg *config.Config) ([]string, error) {
 	roots := quarantineRestoreRoots
 	if roots == nil {
-		roots = append(platform.Detect().AccountHomeRoots(), "/tmp", "/dev/shm", "/var/tmp")
+		roots = append(checks.AccountHomeRoots(), "/tmp", "/dev/shm", "/var/tmp")
 	}
 	roots = append([]string(nil), roots...)
 	// Only platform-owned roots can have aliases (for example /tmp on a
@@ -616,7 +616,7 @@ func nearestExistingAncestor(path string) (string, error) {
 
 func homeAccountRoot(path string) string {
 	clean := filepath.Clean(path)
-	for _, root := range platform.Detect().AccountHomeRoots() {
+	for _, root := range checks.AccountHomeRoots() {
 		rest, found := strings.CutPrefix(clean, filepath.Clean(root)+string(filepath.Separator))
 		if !found {
 			continue

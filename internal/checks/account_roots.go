@@ -3,17 +3,89 @@ package checks
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
 
 // accountHomeRoots answers "where do hosting accounts live" for every
-// account-scoped check, remediation and re-check. A seam so tests can point
-// the package at a temp tree; production follows platform detection.
-var accountHomeRoots = func() []string { return platform.Detect().AccountHomeRoots() }
+// account-scoped check, remediation and re-check: the platform's roots, then
+// the further home partitions registered cPanel accounts live on. A seam so
+// tests can point the package at a temp tree.
+var accountHomeRoots = func() []string {
+	roots := platformAccountHomeRoots()
+	return append(append([]string(nil), roots...), registeredVolumes.get(roots, time.Now())...)
+}
+
+var platformAccountHomeRoots = func() []string { return platform.Detect().AccountHomeRoots() }
+
+// homeVolumeTTL bounds how long a newly used home partition goes unseen.
+// Per-path callers cannot afford a registry walk on every call.
+const homeVolumeTTL = time.Minute
+
+// homeVolumeCache holds registeredHomeVolumes for one set of roots.
+type homeVolumeCache struct {
+	mu      sync.Mutex
+	key     string
+	at      time.Time
+	volumes []string
+}
+
+var registeredVolumes homeVolumeCache
+
+func (c *homeVolumeCache) get(roots []string, now time.Time) []string {
+	key := strings.Join(roots, "\x00")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if key == c.key && !c.at.IsZero() && !now.Before(c.at) && now.Sub(c.at) < homeVolumeTTL {
+		return c.volumes
+	}
+	volumes, ok := registeredHomeVolumes(roots)
+	if !ok && key == c.key {
+		// An unreadable registry must not drop a volume: stateful scans would
+		// retire the findings on it as if its files were gone.
+		volumes = c.volumes
+	}
+	c.key, c.at, c.volumes = key, now, volumes
+	return volumes
+}
+
+func (c *homeVolumeCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.key, c.at, c.volumes = "", time.Time{}, nil
+}
+
+// registeredHomeVolumes returns the sibling home volumes outside roots that
+// hold a registered cPanel account, and whether the registry was readable.
+func registeredHomeVolumes(roots []string) ([]string, bool) {
+	entries, err := osFS.ReadDir("/var/cpanel/users")
+	if err != nil {
+		return nil, os.IsNotExist(err)
+	}
+	known := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		known[filepath.Clean(root)] = true
+	}
+	var volumes []string
+	for _, e := range entries {
+		// Most accounts live under a root; skip them before any syscall.
+		if known[filepath.Dir(defaultUIDCache.HomeDir(e.Name()))] {
+			continue
+		}
+		if home, ok := registeredAccountHome(roots, e.Name()); ok && !known[filepath.Dir(home)] {
+			known[filepath.Dir(home)] = true
+			volumes = append(volumes, filepath.Dir(home))
+		}
+	}
+	sort.Strings(volumes)
+	return volumes, true
+}
 
 // accountHome is one account directory under one of the roots.
 type accountHome struct {
@@ -58,7 +130,8 @@ func readAccountHomes() ([]accountHome, error) {
 }
 
 // AccountHomeRoots returns the directories hosting accounts live under on
-// this platform: /home, or /var/www/vhosts on Plesk.
+// this platform: /home, or /var/www/vhosts on Plesk, plus any further home
+// partition (/home2, /home3) holding a registered cPanel account.
 func AccountHomeRoots() []string {
 	return accountHomeRoots()
 }
@@ -66,32 +139,16 @@ func AccountHomeRoots() []string {
 // protectHomeDirs are the trees ProtectHome=yes already hides from a unit.
 var protectHomeDirs = []string{"/home", "/root", "/run/user"}
 
-// AccountHomeVolumes returns the directories holding account homes that
-// ProtectHome does not hide from a unit: the account roots, and the sibling
-// home volumes registered cPanel accounts live on.
+// AccountHomeVolumes returns the account roots that ProtectHome does not
+// hide from a unit, such as /home2 or a Plesk vhosts root.
 func AccountHomeVolumes() []string {
-	roots := accountHomeRoots()
-	dirs := make(map[string]bool)
-	for _, root := range roots {
-		dirs[filepath.Clean(root)] = true
-	}
-	if entries, err := osFS.ReadDir("/var/cpanel/users"); err == nil {
-		for _, e := range entries {
-			if home, ok := registeredAccountHome(roots, e.Name()); ok {
-				dirs[filepath.Dir(home)] = true
-			}
-		}
-	}
 	var out []string
-	for dir := range dirs {
-		hidden := false
-		for _, p := range protectHomeDirs {
-			if dir == p || strings.HasPrefix(dir, p+"/") {
-				hidden = true
-				break
-			}
-		}
-		if !hidden {
+	for _, root := range accountHomeRoots() {
+		dir := filepath.Clean(root)
+		hidden := slices.ContainsFunc(protectHomeDirs, func(p string) bool {
+			return dir == p || strings.HasPrefix(dir, p+"/")
+		})
+		if !hidden && !slices.Contains(out, dir) {
 			out = append(out, dir)
 		}
 	}

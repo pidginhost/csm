@@ -57,6 +57,8 @@ An account whose home is on an additional home partition is found through the cP
 
 Passwd home fallback accepts an account-named directory directly under a sibling home volume, such as `/home2`. It rejects symlinked volumes and homes. Arbitrary passwd locations outside this boundary are not used for account scans.
 
+A home volume that holds such an account counts as an account root, like `/home`. Server-wide scans, scheduled deep checks, quarantine and restore cover it. A volume is picked up within two minutes of its first account, without a restart. Quarantine and restore there need a write grant; see [further home partitions](custom-account-roots.md#further-home-partitions).
+
 ### Full scans
 
 A full scan (`--full`) bypasses the per-account file cap. It also runs the YARA rules over the account's document roots, one file at a time through the YARA worker. The default account scan has no YARA pass.
@@ -101,7 +103,7 @@ Exit status 3 means the scan did not cover everything:
 | `csm rehash` | Re-record the binary, `csm.yaml` and conf.d hashes without scanning. See [Rehash](#rehash). |
 | `csm status` | Show current state, last run, active findings, and automation rollout state. Add `--json` for the full health snapshot (watchers, severity counts, store health, blocklist size, capabilities, version, hashes, automation). |
 | `csm verify-release <key.pem> <file.sig> <file>` | Verify a release artifact's Ed25519 signature without OpenSSL; the supported verification path on EL8 and CloudLinux 8. |
-| `csm systemd-roots` | Print a validated systemd drop-in granting write access to configured account trees; see [custom account roots](custom-account-roots.md). |
+| `csm systemd-roots` | Print a validated systemd drop-in granting write access to configured account trees and further cPanel home partitions; see [custom account roots](custom-account-roots.md). |
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |
 | `csm action show <id>` | Print, as JSON, what the admission ledger recorded for one automatic response. Asks the running daemon. See [Action show](#action-show). |
 | `csm actions [--since <when>] [--op <id>] [--limit N] [--json]` | Print what CSM did to this host: quarantines, cleans, process kills and firewall changes, with the digest before and after a file change. Reads the log directly, so it answers after a crash. See [action log](action-log.md). |
