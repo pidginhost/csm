@@ -235,7 +235,12 @@ func extractAccountFromFindingAt(f alert.Finding, accountRoots func() []string) 
 	if f.TenantID != "" || f.Check == JavaSpawnedShellCheck {
 		return f.TenantID
 	}
-	roots := accountRoots()
+	return AccountFromFindingPaths(f, accountRoots())
+}
+
+// AccountFromFindingPaths prefers the file the check examined over paths
+// mentioned in the description.
+func AccountFromFindingPaths(f alert.Finding, roots []string) string {
 	if filepath.IsAbs(f.FilePath) {
 		if _, account, ok := accountRootOfAt(f.FilePath, roots); ok {
 			return account

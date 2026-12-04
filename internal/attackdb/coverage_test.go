@@ -168,11 +168,24 @@ func TestExtractAccountFromHomePartitionPath(t *testing.T) {
 		"scanned /home2/dave/public_html":       "dave",
 		"scanned /home12/erin/x.php":            "erin",
 		"/homework/x/y then /home3/frank/a.php": "frank",
+		"/home2/dave and /home3/frank/a.php":    "frank",
+		"/home/alice.smith/site":                "alice.smith",
 		"/home2/dave":                           "",
 		"/homeX/dave/x.php":                     "",
 	} {
 		if got := extractAccount(text, ""); got != want {
 			t.Errorf("extractAccount(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestExtractFindingAccountFromPartitionFields(t *testing.T) {
+	for _, f := range []alert.Finding{
+		{Details: "Path: /home2/dave/index.php"},
+		{FilePath: "/home2/dave/index.php", Message: "also mentions /home/alice/x"},
+	} {
+		if got := extractFindingAccount(f); got != "dave" {
+			t.Errorf("extractFindingAccount(%+v) = %q, want dave", f, got)
 		}
 	}
 }

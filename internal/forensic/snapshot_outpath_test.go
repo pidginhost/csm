@@ -116,3 +116,9 @@ func TestSnapshot_Write_ListsRecentFilesUnderAccountHome(t *testing.T) {
 		t.Fatalf("recent files listed under %q, want %q", listed, home)
 	}
 }
+
+func TestValidateOutPathStillProtectsPrimaryHomeAfterMove(t *testing.T) {
+	if err := ValidateOutPath("alice", "/home2/alice", "/home/alice/snapshot.tar.gz"); err == nil {
+		t.Fatal("accepted the account's old home as an evidence destination")
+	}
+}

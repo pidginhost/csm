@@ -155,12 +155,39 @@ func discoverFreshDomlogs(ctx context.Context, maxFiles int, maxAge time.Duratio
 // also covers registered homes on further partitions (/home2), where those
 // accounts keep their logs.
 func globDomlogs(pattern string) ([]string, error) {
-	for _, root := range accountHomeRoots() {
-		if rel, ok := strings.CutPrefix(pattern, filepath.Clean(root)+string(filepath.Separator)); ok {
-			return accountHomeGlob(rel)
-		}
+	matches, err := osFS.Glob(pattern)
+	if err != nil {
+		return matches, err
 	}
-	return osFS.Glob(pattern)
+	roots := accountHomeRoots()
+	for _, root := range roots {
+		rel, ok := strings.CutPrefix(pattern, filepath.Clean(root)+"/")
+		if !ok {
+			continue
+		}
+		accountPattern, suffix, _ := strings.Cut(rel, "/")
+		// Only extend patterns that stay inside the selected account.
+		if !filepath.IsLocal(suffix) {
+			return matches, nil
+		}
+		homes, firstErr := registeredVolumes.get(roots, time.Now()).presentHomes()
+		for _, home := range homes {
+			match, err := filepath.Match(accountPattern, home.Name())
+			if err != nil {
+				return matches, err
+			}
+			if !match {
+				continue
+			}
+			extra, err := osFS.Glob(home.Path() + "/" + suffix)
+			if err != nil {
+				return matches, err
+			}
+			matches = append(matches, extra...)
+		}
+		return matches, firstErr
+	}
+	return matches, nil
 }
 
 // Stateful consumers must preserve findings when discovery could not enumerate

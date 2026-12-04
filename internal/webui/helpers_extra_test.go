@@ -75,6 +75,8 @@ func TestExtractAccountFromFindingOnHomePartition(t *testing.T) {
 		{FilePath: "/home2/dave/public_html/evil.php"},
 		{Message: "Malware in /home2/dave/public_html/file.php"},
 		{Details: "Path: /home2/dave/tmp/x.php"},
+		{Message: "between /home2/carol and /home2/dave/tmp/x.php"},
+		{FilePath: "/home2/dave/tmp/x.php", Message: "also mentions /home/alice/x"},
 	} {
 		if got := extractAccountFromFinding(f); got != "dave" {
 			t.Errorf("extractAccountFromFinding(%+v) = %q, want dave", f, got)
