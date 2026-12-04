@@ -1448,7 +1448,12 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 		// alert and count one sign for the mailbox, but never block.
 		severity, sign = alert.High, true
 		message = fmt.Sprintf("Possible mail account compromise: successful login for %s from %s after %d failed logins", loginAccount, ip, failures)
-		details = "Fewer failures than the brute-force threshold came before this login, so it may be the owner mistyping a password. Verify with the customer; not auto-blocked. Another sign of compromise suspends the mailbox."
+		details = "The owner may have mistyped the password. Verify the login with the customer. This finding does not block the address."
+		// The tracker already withdrew standing on the logged spelling.
+		// Withdraw the mailbox spelling too before the finding can be parked.
+		if mailbox := loginMailbox(loginAccount); trusted && mailbox != loginAccount {
+			t.standing.Revoke(mailbox)
+		}
 	}
 	return []alert.Finding{{
 		Severity:       severity,

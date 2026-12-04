@@ -331,7 +331,7 @@ func (d *Daemon) customerBlocks(actions []alert.Finding) []blockdigest.CustomerB
 	byTarget := make(map[string]int)
 	now := time.Now()
 	for _, f := range actions {
-		if f.Check == "mail_account_compromised" || f.Check == "ftp_login_after_bruteforce" {
+		if f.Check == "ftp_login_after_bruteforce" || (f.Check == "mail_account_compromised" && checks.AddressEvidence(f.Check, f.Severity)) {
 			d.blockCauses.note(f, now)
 		}
 	}
