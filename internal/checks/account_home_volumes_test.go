@@ -387,3 +387,61 @@ func TestDiscoverFreshDomlogsIncludeHomeVolumes(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveAccountHomeDirRequiresRegisteredPartition(t *testing.T) {
+	base := partitionedHost(t)
+	if err := os.Mkdir(filepath.Join(base, "home", "carol"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home2", "carol")
+	if got, err := ResolveAccountHomeDir("carol"); err != nil || got != home {
+		t.Fatalf("resolved %q, %v; want %q", got, err, home)
+	}
+	if err := os.Rename(home, home+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveAccountHomeDir("carol"); err == nil || got != "" {
+		t.Fatalf("used %q with offline partition: %v", got, err)
+	}
+	if got, err := ResolveAccountHomeDir("alice"); err != nil || got != filepath.Join(base, "home", "alice") {
+		t.Fatalf("primary home = %q, %v", got, err)
+	}
+}
+
+func TestDomlogAccountGlobsPreserveMatchesAcrossPartitions(t *testing.T) {
+	base := partitionedHost(t)
+	for _, dir := range []string{"home/alice", "home/carol", "home2/carol", "home2/copy"} {
+		writeAccessLog(t, filepath.Join(base, dir, "access-logs", "site_log"), time.Now())
+	}
+	for pattern, homes := range map[string][]string{
+		"a*":    {"home/alice"},
+		"c*":    {"home/carol", "home2/carol"},
+		"[ac]*": {"home/alice", "home/carol", "home2/carol"},
+		"carol": {"home/carol", "home2/carol"},
+		"?????": {"home/alice", "home/carol", "home2/carol"},
+	} {
+		var want []string
+		for _, home := range homes {
+			want = append(want, filepath.Join(base, home, "access-logs", "site_log"))
+		}
+		got, err := globDomlogs(filepath.Join(base, "home", pattern, "access-logs", "*_log"))
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s matched %v, %v; want %v", pattern, got, err, want)
+		}
+	}
+}
+
+func TestDomlogGlobCannotExpandOutsideRegisteredHome(t *testing.T) {
+	base := partitionedHost(t)
+	for _, volume := range []string{"home", "home2"} {
+		writeAccessLog(t, filepath.Join(base, volume, "shared", "site_log"), time.Now())
+	}
+	pattern := filepath.Join(base, "home") + "/*/../shared/site_log"
+	want, err := osFS.Glob(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := globDomlogs(pattern); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("pattern leaving account matched %v, %v; want original matches %v", got, err, want)
+	}
+}

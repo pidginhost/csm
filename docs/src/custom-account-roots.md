@@ -34,7 +34,7 @@ csm doctor
 
 ### Further home partitions
 
-cPanel can place accounts on further home partitions such as `/home2`. CSM discovers each registered account's home on these partitions and follows account moves on the next discovery refresh. The packaged service grants only `/home`, so quarantine and restore on the partition need the same drop-in. `csm doctor` reports each partition that has no grant. Real-time monitoring starts watching a new partition at the restart that applies the drop-in.
+cPanel can place accounts on further home partitions such as `/home2`. CSM discovers each registered account's home on these partitions and follows account moves on the next discovery refresh. The packaged service grants only `/home`, so quarantine and restore on the partition need the same drop-in. `csm doctor` reports each partition that has no grant. With default account roots, real-time monitoring starts watching a new partition at the restart that applies the drop-in.
 
 ### When to regenerate
 

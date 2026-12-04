@@ -15,7 +15,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from permanent blocks, even after a restart.
 - Unexplained-root alerts stay Critical after the tracking table fills; only a thread CSM could not record is reported as High.
 - A Java application running as root that starts a shell, downloader or network tool is now reported like one running as an ordinary user.
-- Server-wide scans, scheduled deep checks, real-time monitoring, brute-force detection and forensic snapshots now cover accounts on additional cPanel home partitions. Install the `csm systemd-roots` drop-in so quarantine and restore work there; `csm doctor` flags it until then.
+- Scans, real-time monitoring, brute-force detection and forensic snapshots cover additional cPanel home partitions. For quarantine and restore, install the `csm systemd-roots` drop-in flagged by `csm doctor`.
+- Forensic snapshots refuse an unavailable account home and keep evidence outside both the current and original home.
 
 ### Added
 
@@ -26,6 +27,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Access-log patterns match the selected accounts across cPanel home partitions, and findings identify the affected file's account when messages mention another home.
 - A threat-listed address seen only in log records older than a day no longer triggers a reputation alert or block.
 - The AF_ALG write protection no longer reports or refuses host root, so its kernel crypto use stops raising false Critical alerts.
 - Alert email through a local relay is no longer sent twice when the relay drops the connection after accepting it.

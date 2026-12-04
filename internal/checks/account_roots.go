@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -243,8 +244,33 @@ func accountHomeDir(account string) string {
 	return defaultAccountHome(roots, account)
 }
 
-// AccountHomeDir is accountHomeDir for callers outside this package.
-func AccountHomeDir(account string) string { return accountHomeDir(account) }
+// ResolveAccountHomeDir requires an existing home. An evidence collection
+// must not fall back to a stale primary home when the partition is offline.
+func ResolveAccountHomeDir(account string) (string, error) {
+	if !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." {
+		return "", fmt.Errorf("invalid account name %q", account)
+	}
+	roots := accountHomeRoots()
+	homes, err := defaultUIDCache.refreshHomes()
+	if err != nil {
+		return "", err
+	}
+	if home := homes[account]; siblingAccountHome(roots, account, home) {
+		if registryErr := validateRegisteredHome(account, home); registryErr != nil {
+			return "", registryErr
+		}
+		return home, nil
+	}
+	home := AccountHomeDirIn(roots, account)
+	info, err := osFS.Lstat(home)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", home)
+	}
+	return home, nil
+}
 
 // AccountHomeDirIn is accountHomeDir over the given roots, without the
 // registry lookup.
@@ -282,11 +308,25 @@ func registeredAccountHome(roots []string, account string) (string, bool) {
 	if !siblingAccountHome(roots, account, home) {
 		return "", false
 	}
-	if info, err := osFS.Stat(filepath.Join("/var/cpanel/users", account)); err != nil || !info.Mode().IsRegular() {
-		return "", false
+	return home, validateRegisteredHome(account, home) == nil
+}
+
+func validateRegisteredHome(account, home string) error {
+	info, err := osFS.Stat(filepath.Join("/var/cpanel/users", account))
+	if err != nil {
+		return err
 	}
-	_, valid, _ := inspectHome(home)
-	return home, valid
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("invalid registry entry for %s", account)
+	}
+	_, valid, err := inspectHome(home)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return fmt.Errorf("%s is missing or is not a real account directory", home)
+	}
+	return nil
 }
 
 func siblingAccountHome(roots []string, account, home string) bool {
@@ -449,29 +489,37 @@ func accountRootPrefixes(extra ...string) []string {
 	return append(out, extra...)
 }
 
-// AccountNameInText returns the account named by a "<root>/<account>/"
-// reference in free text, over every account root including further home
-// partitions, or "" when none is present.
-func AccountNameInText(text string) string {
-	return accountNameInTextAt(text, AccountHomeRoots())
-}
-
 // accountNameInTextAt returns the account named by the first
 // "<root>/<account>/" reference in free text (a finding message or
 // details), or "" when none is present.
 func accountNameInTextAt(text string, roots []string) string {
 	for _, root := range roots {
 		prefix := filepath.Clean(root) + string(filepath.Separator)
-		idx := strings.Index(text, prefix)
-		if idx < 0 {
-			continue
-		}
-		rest := text[idx+len(prefix):]
-		if slash := strings.IndexByte(rest, '/'); slash > 0 {
-			return rest[:slash]
+		for remaining := text; ; {
+			_, rest, found := strings.Cut(remaining, prefix)
+			if !found {
+				break
+			}
+			name, _, complete := strings.Cut(rest, "/")
+			if complete && isHomeAccountName(name) {
+				return name
+			}
+			remaining = rest
 		}
 	}
 	return ""
+}
+
+func isHomeAccountName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	for i := range len(name) {
+		if !isHomeAccountByte(name[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // effectiveFixRoots returns the allowed roots for a remediation: an

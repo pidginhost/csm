@@ -76,7 +76,7 @@ The incident list and the grouped view are both filterable by every status. Bulk
 
 ### Account
 
-Account views use the recorded finding owner when available, with account paths as a fallback. They also recognize resolved paths under linked account roots, including files already moved into quarantine.
+Account views use the recorded finding owner when available, with account paths as a fallback. They also recognize resolved paths under linked account roots, including files already moved into quarantine. In the Findings list and attack records, the affected file takes precedence over paths mentioned in the description.
 
 ### Audit Log
 

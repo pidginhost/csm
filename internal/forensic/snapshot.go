@@ -326,8 +326,14 @@ func ValidateOutPath(account, home, outPath string) error {
 	}
 	home = filepath.Clean(accountHome(account, home))
 	homes := []string{home}
-	if realHome, err := filepath.EvalSymlinks(home); err == nil {
-		homes = append(homes, realHome)
+	if primary := accountHome(account, ""); primary != home {
+		// The account may still control files left behind after a move.
+		homes = append(homes, primary)
+	}
+	for _, h := range homes {
+		if realHome, err := filepath.EvalSymlinks(h); err == nil && realHome != h {
+			homes = append(homes, realHome)
+		}
 	}
 	paths := []string{abs}
 	if realAbs, err := filepath.EvalSymlinks(abs); err == nil {
@@ -339,7 +345,7 @@ func ValidateOutPath(account, home, outPath string) error {
 	for _, h := range homes {
 		for _, p := range paths {
 			if pathWithin(h, p) {
-				return fmt.Errorf("out path must not be inside %s/", home)
+				return fmt.Errorf("out path must not be inside %s/", h)
 			}
 		}
 	}
