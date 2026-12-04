@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -80,84 +81,27 @@ func TestCustomAccountRootsInSystemdService(t *testing.T) {
 	if rootChecks != 1 {
 		t.Fatalf("doctor must inspect the running service exactly once: %s", doctor)
 	}
-	t.Setenv("TMPDIR", root)
-	dir := t.TempDir()
-	path := filepath.Join(dir, "detected.php")
-	payload := "<?php eval($_POST['cmd']); /*" + strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 64) + "*/"
-	if err := os.WriteFile(path, []byte(payload), 0640); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chown(path, 1001, 1002); err != nil {
-		t.Fatal(err)
-	}
-	stamp := time.Date(2024, 2, 3, 4, 5, 6, 123456789, time.UTC)
-	if err := os.Chtimes(path, stamp, stamp); err != nil {
-		t.Fatal(err)
-	}
-	original, statErr := os.Stat(path)
-	if statErr != nil {
-		t.Fatal(statErr)
-	}
-	scanner := signatures.NewScanner(os.Getenv("CSM_TEST_RULES_DIR"))
-	if err := scanner.LoadError(); err != nil {
-		t.Fatal(err)
-	}
-	matches := scanner.ScanFile(path, len(payload)+1)
-	if len(matches) == 0 || matches[0].Severity != "critical" {
-		t.Fatalf("production rules did not detect the fixture: %+v", matches)
-	}
 	server := newRestoreServer(t)
 	server.cfg.AccountRoots = []string{root}
 	server.cfg.AutoResponse.Enabled, server.cfg.AutoResponse.QuarantineFiles = true, true
-	finding := alert.Finding{Severity: alert.Critical, Check: "signature_match_realtime", FilePath: path, Details: fmt.Sprintf("Category: %s\n", matches[0].Category)}
-	qpath, ok, _ := checks.InlineQuarantineGatedIdentified(server.cfg, &finding, path, []byte(payload), original)
-	if !ok {
-		t.Fatal("detected content was not quarantined under the service sandbox")
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("original still exists: %v", err)
-	}
-	listed := httptest.NewRecorder()
-	server.apiQuarantine(listed, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
-	if listed.Code != http.StatusOK {
-		t.Fatalf("quarantine listing=%d %s", listed.Code, listed.Body.String())
-	}
-	var entries []struct {
-		ID   string `json:"id"`
-		Path string `json:"original_path"`
-	}
-	decodeItems(t, listed.Body.Bytes(), &entries)
-	var ids []string
-	for _, entry := range entries {
-		if entry.Path == path {
-			ids = append(ids, entry.ID)
+	t.Setenv("TMPDIR", root)
+	dir := t.TempDir()
+	quarantineAndRestore(t, server, dir, 1001, 1002)
+	t.Run("home partition", func(t *testing.T) {
+		volumeRoot := os.Getenv("CSM_TEST_HOME_VOLUME_ROOT")
+		if !strings.HasPrefix(volumeRoot, "/home2/carol/") {
+			t.Fatal("a registered account on a further home partition is required")
 		}
-	}
-	if len(ids) != 1 {
-		t.Fatalf("quarantine listing lost or duplicated the capture: %+v", entries)
-	}
-	restored := httptest.NewRecorder()
-	server.apiQuarantineRestore(restored, newRestoreRequest(t, map[string]string{"id": ids[0]}))
-	if restored.Code != http.StatusOK {
-		t.Fatalf("restore=%d %s", restored.Code, restored.Body.String())
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stat := info.Sys().(*syscall.Stat_t)
-	if stat.Uid != 1001 || stat.Gid != 1002 || info.Mode().Perm() != 0640 || !info.ModTime().Equal(stamp) {
-		t.Fatalf("restored attributes=%+v", info)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || string(data) != payload {
-		t.Fatalf("restored bytes differ: %v", err)
-	}
-	for _, evidence := range []string{qpath, qpath + ".meta"} {
-		if _, err := os.Stat(evidence); !os.IsNotExist(err) {
-			t.Fatalf("restored evidence remains: %s %v", evidence, err)
+		if roots := checks.AccountHomeRoots(); !slices.Contains(roots, "/home2") {
+			t.Fatalf("account roots %q lack the registered home partition", roots)
 		}
-	}
+		accounts, err := checks.EnumerateScanAccounts(server.cfg)
+		if err != nil || !slices.Contains(accounts, "carol") {
+			t.Fatalf("scan accounts %q lack carol: %v", accounts, err)
+		}
+		t.Setenv("TMPDIR", volumeRoot)
+		quarantineAndRestore(t, server, t.TempDir(), 1003, 100)
+	})
 
 	for _, attack := range []bool{false, true} {
 		destination := filepath.Join(outside, "guard")
@@ -209,6 +153,87 @@ func TestCustomAccountRootsInSystemdService(t *testing.T) {
 			}
 		}
 	}
+}
+
+// quarantineAndRestore plants a sample in dir owned by uid and gid, detects
+// and quarantines it under the service sandbox, lists it and restores it with
+// its owner, mode, time and bytes.
+func quarantineAndRestore(t *testing.T, server *Server, dir string, uid, gid int) {
+	t.Helper()
+	path := filepath.Join(dir, "detected.php")
+	payload := "<?php eval($_POST['cmd']); /*" + strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 64) + "*/"
+	if err := os.WriteFile(path, []byte(payload), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Date(2024, 2, 3, 4, 5, 6, 123456789, time.UTC)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	original, statErr := os.Stat(path)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	scanner := signatures.NewScanner(os.Getenv("CSM_TEST_RULES_DIR"))
+	if err := scanner.LoadError(); err != nil {
+		t.Fatal(err)
+	}
+	matches := scanner.ScanFile(path, len(payload)+1)
+	if len(matches) == 0 || matches[0].Severity != "critical" {
+		t.Fatalf("production rules did not detect the fixture: %+v", matches)
+	}
+	finding := alert.Finding{Severity: alert.Critical, Check: "signature_match_realtime", FilePath: path, Details: fmt.Sprintf("Category: %s\n", matches[0].Category)}
+	qpath, ok, _ := checks.InlineQuarantineGatedIdentified(server.cfg, &finding, path, []byte(payload), original)
+	if !ok {
+		t.Fatal("detected content was not quarantined under the service sandbox")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("original still exists: %v", err)
+	}
+	listed := httptest.NewRecorder()
+	server.apiQuarantine(listed, httptest.NewRequest(http.MethodGet, "/api/v1/quarantine", nil))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("quarantine listing=%d %s", listed.Code, listed.Body.String())
+	}
+	var entries []struct {
+		ID   string `json:"id"`
+		Path string `json:"original_path"`
+	}
+	decodeItems(t, listed.Body.Bytes(), &entries)
+	var ids []string
+	for _, entry := range entries {
+		if entry.Path == path {
+			ids = append(ids, entry.ID)
+		}
+	}
+	if len(ids) != 1 {
+		t.Fatalf("quarantine listing lost or duplicated the capture: %+v", entries)
+	}
+	restored := httptest.NewRecorder()
+	server.apiQuarantineRestore(restored, newRestoreRequest(t, map[string]string{"id": ids[0]}))
+	if restored.Code != http.StatusOK {
+		t.Fatalf("restore=%d %s", restored.Code, restored.Body.String())
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if int(stat.Uid) != uid || int(stat.Gid) != gid || info.Mode().Perm() != 0640 || !info.ModTime().Equal(stamp) {
+		t.Fatalf("restored attributes=%+v", info)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != payload {
+		t.Fatalf("restored bytes differ: %v", err)
+	}
+	for _, evidence := range []string{qpath, qpath + ".meta"} {
+		if _, err := os.Stat(evidence); !os.IsNotExist(err) {
+			t.Fatalf("restored evidence remains: %s %v", evidence, err)
+		}
+	}
+
 }
 
 func testServiceConfigurationWrites(t *testing.T) {

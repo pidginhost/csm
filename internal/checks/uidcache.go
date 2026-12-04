@@ -61,7 +61,7 @@ func (c *uidCache) Lookup(uid uint32) string {
 	if name, ok := c.m[uid]; ok {
 		return name
 	}
-	c.parseLocked()
+	_ = c.parseLocked()
 	if name, ok := c.m[uid]; ok {
 		return name
 	}
@@ -83,31 +83,40 @@ func (c *uidCache) Refresh() {
 // is unknown. Producers use it to tell a hosting account from a system user.
 func (c *uidCache) HomeDir(name string) string {
 	c.mu.RLock()
-	home, ok := c.homes[name]
+	home := c.homes[name]
 	fresh := time.Since(c.lastHomeRead) < uidCacheMissTTL
 	c.mu.RUnlock()
-	if ok || fresh {
+	if fresh {
 		return home
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if home, ok = c.homes[name]; ok || time.Since(c.lastHomeRead) < uidCacheMissTTL {
-		return home
+	if time.Since(c.lastHomeRead) < uidCacheMissTTL {
+		return c.homes[name]
 	}
-	// Throttle misses across all names without storing attacker-chosen keys.
-	// Expiry lets newly provisioned accounts become attributable after a miss.
-	c.parseLocked()
+	// A single refresh picks up moved accounts and throttles unknown names.
+	_ = c.parseLocked()
 	return c.homes[name]
+}
+
+// refreshHomes publishes one passwd snapshot for the whole registry walk.
+// A later refresh replaces the map, so readers can keep this snapshot.
+func (c *uidCache) refreshHomes() (map[string]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := c.parseLocked()
+	return c.homes, err
 }
 
 // parseLocked replaces the cache contents with a fresh scan. Caller holds the
 // write lock.
-func (c *uidCache) parseLocked() {
+func (c *uidCache) parseLocked() error {
 	c.lastHomeRead = time.Now()
 	data, err := os.ReadFile(c.path)
 	if err != nil {
-		return
+		return err
 	}
+	c.homes = make(map[string]string)
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.SplitN(line, ":", 7)
 		if len(fields) < 3 {
@@ -122,4 +131,5 @@ func (c *uidCache) parseLocked() {
 			c.homes[fields[0]] = fields[5]
 		}
 	}
+	return nil
 }

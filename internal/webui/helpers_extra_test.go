@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 // --- parseModeString --------------------------------------------------
@@ -64,6 +65,22 @@ func TestExtractAccountFromFindingEmpty(t *testing.T) {
 	f := alert.Finding{Message: "no account info"}
 	if got := extractAccountFromFinding(f); got != "" {
 		t.Errorf("got %q, want empty", got)
+	}
+}
+
+// cPanel places accounts on further home partitions such as /home2.
+func TestExtractAccountFromFindingOnHomePartition(t *testing.T) {
+	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{"/home", "/home2"}))
+	for _, f := range []alert.Finding{
+		{FilePath: "/home2/dave/public_html/evil.php"},
+		{Message: "Malware in /home2/dave/public_html/file.php"},
+		{Details: "Path: /home2/dave/tmp/x.php"},
+		{Message: "between /home2/carol and /home2/dave/tmp/x.php"},
+		{FilePath: "/home2/dave/tmp/x.php", Message: "also mentions /home/alice/x"},
+	} {
+		if got := extractAccountFromFinding(f); got != "dave" {
+			t.Errorf("extractAccountFromFinding(%+v) = %q, want dave", f, got)
+		}
 	}
 }
 

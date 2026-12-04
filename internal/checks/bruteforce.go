@@ -151,6 +151,45 @@ func discoverFreshDomlogs(ctx context.Context, maxFiles int, maxAge time.Duratio
 	return discoverFreshDomlogsWithErrors(ctx, maxFiles, maxAge, nil)
 }
 
+// globDomlogs globs one access-log pattern. A pattern below an account root
+// also covers registered homes on further partitions (/home2), where those
+// accounts keep their logs.
+func globDomlogs(pattern string) ([]string, error) {
+	matches, err := osFS.Glob(pattern)
+	if err != nil {
+		return matches, err
+	}
+	roots := accountHomeRoots()
+	for _, root := range roots {
+		rel, ok := strings.CutPrefix(pattern, filepath.Clean(root)+"/")
+		if !ok {
+			continue
+		}
+		accountPattern, suffix, _ := strings.Cut(rel, "/")
+		// Only extend patterns that stay inside the selected account.
+		if !filepath.IsLocal(suffix) {
+			return matches, nil
+		}
+		homes, firstErr := registeredVolumes.get(roots, time.Now()).presentHomes()
+		for _, home := range homes {
+			match, err := filepath.Match(accountPattern, home.Name())
+			if err != nil {
+				return matches, err
+			}
+			if !match {
+				continue
+			}
+			extra, err := osFS.Glob(home.Path() + "/" + suffix)
+			if err != nil {
+				return matches, err
+			}
+			matches = append(matches, extra...)
+		}
+		return matches, firstErr
+	}
+	return matches, nil
+}
+
 // Stateful consumers must preserve findings when discovery could not enumerate
 // their logs. Best-effort traffic summaries can leave onError nil.
 func discoverFreshDomlogsWithErrors(ctx context.Context, maxFiles int, maxAge time.Duration, onError func(error)) []string {
@@ -182,7 +221,7 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		matches, err := osFS.Glob(pattern)
+		matches, err := globDomlogs(pattern)
 		if err != nil && onError != nil {
 			onError(err)
 		}

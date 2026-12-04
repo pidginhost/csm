@@ -2,10 +2,13 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 func TestListRecentMtimesSkipsPrivateMailAndCageFSDirs(t *testing.T) {
@@ -98,7 +101,10 @@ func TestDiscoverForensicTargetsFindsNestedWordPressRoots(t *testing.T) {
 		}
 	}
 
-	targets, audit := discoverForensicTargetsInRootWithAudit(root)
+	targets, audit, err := discoverForensicTargetsInRootWithAudit(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := map[string]string{}
 	paths := map[string]string{}
 	for _, target := range targets {
@@ -161,7 +167,10 @@ func TestDiscoverForensicTargetsAuditsInvalidConfigs(t *testing.T) {
 		}
 	}
 
-	targets, audit := discoverForensicTargetsInRootWithAudit(root)
+	targets, audit, err := discoverForensicTargetsInRootWithAudit(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(targets) != 1 {
 		t.Fatalf("got targets %v, want one valid default-prefix target", targets)
 	}
@@ -194,5 +203,34 @@ func TestForensicSchemaValidatorAllowsAtSignOnlyForSchema(t *testing.T) {
 		if forensicSchemaValid(bad) {
 			t.Fatalf("unsafe schema %q should be invalid", bad)
 		}
+	}
+}
+
+func TestForensicSnapshotRefusesMissingAccountHome(t *testing.T) {
+	if out := os.Getenv("CSM_TEST_FORENSIC_OUTPUT"); out != "" {
+		os.Args = []string{"csm", "forensic-snapshot", "absent", "--out", out}
+		t.Cleanup(checks.SetAccountHomeRootsForTest([]string{filepath.Dir(out)}))
+		runForensicSnapshot()
+		return
+	}
+	out := filepath.Join(t.TempDir(), "snap.tar.gz")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestForensicSnapshotRefusesMissingAccountHome$")
+	cmd.Env = append(os.Environ(), "CSM_TEST_FORENSIC_OUTPUT="+out)
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "account home") {
+		t.Fatalf("missing home: err=%v, output=%s", err, output)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("unexpected archive: %v", err)
+	}
+}
+
+func TestForensicWalksReportUnavailableRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	if _, _, err := discoverForensicTargetsInRootWithAudit(root); !os.IsNotExist(err) {
+		t.Fatalf("discover targets: err=%v, want not exist", err)
+	}
+	if _, err := listRecentMtimes(root, time.Now()); !os.IsNotExist(err) {
+		t.Fatalf("missing home: err=%v, want not exist", err)
 	}
 }

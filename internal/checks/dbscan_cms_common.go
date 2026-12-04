@@ -3,7 +3,6 @@ package checks
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -51,13 +50,17 @@ func runCMSQuery(creds wpDBCreds, query string) ([]string, bool) {
 func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string {
 	var out []string
 	for _, p := range patterns {
-		for _, root := range accountHomeRoots() {
+		expanded, err := accountScanPatterns(p)
+		if err != nil {
+			markCheckIncomplete(ctx, owner)
+		}
+		for _, path := range expanded {
 			if ctx.Err() != nil {
 				markCheckIncomplete(ctx, owner)
 				return uniqueStrings(out)
 			}
 			// One root's matches cannot cover another root's discovery error.
-			matches, err := osFS.Glob(filepath.Join(root, p))
+			matches, err := osFS.Glob(path)
 			if err != nil {
 				markCheckIncomplete(ctx, owner)
 			}
