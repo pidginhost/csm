@@ -162,6 +162,21 @@ func TestExtractAccountFromHomePath(t *testing.T) {
 	}
 }
 
+// cPanel places accounts on further home partitions such as /home2.
+func TestExtractAccountFromHomePartitionPath(t *testing.T) {
+	for text, want := range map[string]string{
+		"scanned /home2/dave/public_html":       "dave",
+		"scanned /home12/erin/x.php":            "erin",
+		"/homework/x/y then /home3/frank/a.php": "frank",
+		"/home2/dave":                           "",
+		"/homeX/dave/x.php":                     "",
+	} {
+		if got := extractAccount(text, ""); got != want {
+			t.Errorf("extractAccount(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestExtractAccountNotFound(t *testing.T) {
 	if got := extractAccount("no account markers here", ""); got != "" {
 		t.Errorf("got %q, want empty", got)

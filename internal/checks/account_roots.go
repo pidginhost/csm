@@ -449,6 +449,13 @@ func accountRootPrefixes(extra ...string) []string {
 	return append(out, extra...)
 }
 
+// AccountNameInText returns the account named by a "<root>/<account>/"
+// reference in free text, over every account root including further home
+// partitions, or "" when none is present.
+func AccountNameInText(text string) string {
+	return accountNameInTextAt(text, AccountHomeRoots())
+}
+
 // accountNameInTextAt returns the account named by the first
 // "<root>/<account>/" reference in free text (a finding message or
 // details), or "" when none is present.
