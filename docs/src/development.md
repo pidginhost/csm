@@ -18,7 +18,7 @@ Some tests and builds need more than Go:
 |--------------|---------------|
 | Linux tests | PHP CLI and python3-cryptography, for the shipped PHP runtime and the release verification regressions. |
 | Web UI JavaScript tests | Node 24 or newer. |
-| Builds with `yara,journal,bpf` | CGO, pkg-config, YARA-X 1.24.0 and the systemd development library. Use the release builder or the documented test images. |
+| Builds with `yara,journal,bpf` | CGO, pkg-config, YARA-X 1.25.0 and the systemd development library. Use the release builder or the documented test images. |
 
 Two of these tests skip when their dependency is missing, and CI turns that skip into a failure so a missing dependency cannot pass silently:
 
