@@ -243,6 +243,9 @@ func accountHomeDir(account string) string {
 	return defaultAccountHome(roots, account)
 }
 
+// AccountHomeDir is accountHomeDir for callers outside this package.
+func AccountHomeDir(account string) string { return accountHomeDir(account) }
+
 // AccountHomeDirIn is accountHomeDir over the given roots, without the
 // registry lookup.
 func AccountHomeDirIn(roots []string, account string) string {

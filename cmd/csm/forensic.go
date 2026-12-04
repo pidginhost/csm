@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/forensic"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
@@ -61,14 +62,16 @@ func runForensicSnapshot() {
 		fmt.Fprintf(os.Stderr, "csm forensic-snapshot: invalid account name: %q\n", account)
 		os.Exit(1)
 	}
-	if err := forensic.ValidateOutPath(account, out); err != nil {
+	home := checks.AccountHomeDir(account)
+	if err := forensic.ValidateOutPath(account, home, out); err != nil {
 		fmt.Fprintf(os.Stderr, "csm forensic-snapshot: %v\n", err)
 		os.Exit(1)
 	}
 
-	targets, audit := discoverForensicTargetsWithAudit(account)
+	targets, audit := discoverForensicTargetsInRootWithAudit(home)
 	snap := forensic.Snapshot{
 		Account:        account,
+		Home:           home,
 		OutPath:        out,
 		Timestamp:      time.Now().UTC(),
 		DiscoveryAudit: audit,
@@ -106,13 +109,9 @@ Flags:
 `)
 }
 
-// discoverForensicTargets walks /home/<account> for wp-config.php files and
-// extracts the DB_NAME and $table_prefix pair from each file. Used in
-// production wiring; tests inject a fixed slice.
-func discoverForensicTargetsWithAudit(account string) ([]forensic.SchemaTarget, forensic.DiscoveryAudit) {
-	return discoverForensicTargetsInRootWithAudit("/home/" + account)
-}
-
+// discoverForensicTargetsInRootWithAudit walks an account home for
+// wp-config.php files and extracts the DB_NAME and $table_prefix pair from
+// each file.
 func discoverForensicTargetsInRootWithAudit(accountRoot string) ([]forensic.SchemaTarget, forensic.DiscoveryAudit) {
 	var matches []string
 	audit := forensic.DiscoveryAudit{
@@ -120,7 +119,7 @@ func discoverForensicTargetsInRootWithAudit(accountRoot string) ([]forensic.Sche
 		PrivatePathsExcluded: true,
 		PrivateTopPaths:      forensicPrivateTopPaths(),
 	}
-	// #nosec G703 -- production callers build accountRoot as /home/<validated cPanel account>; tests pass t.TempDir.
+	// #nosec G703 -- production callers pass the resolved home of a validated cPanel account; tests pass t.TempDir.
 	_ = filepath.WalkDir(accountRoot, func(p string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil //nolint:nilerr // skip unreadable account paths without aborting the snapshot.
