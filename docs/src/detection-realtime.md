@@ -6,7 +6,7 @@ Each section below describes one watcher or tracker: what it reads, which findin
 
 ## fanotify File Monitor (< 1 second)
 
-The file monitor watches the filesystems that contain `/home`, `/tmp`, `/dev/shm`, `/var/tmp`, the configured `account_roots` and the detected cPanel document roots. Missing roots are skipped.
+The file monitor watches the filesystems that contain `/home`, `/tmp`, `/dev/shm`, `/var/tmp`, the configured `account_roots` and the detected cPanel document roots. Missing roots are skipped. On cPanel this includes each further home partition that holds a registered account at startup, such as `/home2`. A partition added later is watched after the next restart.
 
 The watcher receives close-write events, not create events. It reads the file through the descriptor the event delivered, so it scans the file that was written even if that file was renamed, replaced or deleted before analysis. No rename event is needed to inspect those bytes.
 

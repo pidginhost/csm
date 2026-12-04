@@ -15,7 +15,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from permanent blocks, even after a restart.
 - Unexplained-root alerts stay Critical after the tracking table fills; only a thread CSM could not record is reported as High.
 - A Java application running as root that starts a shell, downloader or network tool is now reported like one running as an ordinary user.
-- Server-wide scans and scheduled deep checks now cover accounts on additional cPanel home partitions. Install the `csm systemd-roots` drop-in so quarantine and restore work there; `csm doctor` flags it until then.
+- Server-wide scans, scheduled deep checks and real-time monitoring now cover accounts on additional cPanel home partitions. Install the `csm systemd-roots` drop-in so quarantine and restore work there; `csm doctor` flags it until then.
 
 ### Added
 
