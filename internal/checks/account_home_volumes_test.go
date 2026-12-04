@@ -366,3 +366,24 @@ func TestRealtimeRootPatternsIncludeHomeVolumes(t *testing.T) {
 		t.Errorf("realtime watch patterns = %v, want %s", got, want)
 	}
 }
+
+// Brute-force detection reads each account's access-logs directory. An
+// account on a further partition keeps its logs under that partition's home.
+func TestDiscoverFreshDomlogsIncludeHomeVolumes(t *testing.T) {
+	base := partitionedHost(t)
+	platform.ResetForTest()
+	t.Cleanup(platform.ResetForTest)
+	platform.SetOverrides(platform.Overrides{DomlogGlobs: []string{filepath.Join(base, "home", "*", "access-logs", "*_log")}})
+	now := time.Now()
+	primary := filepath.Join(base, "home", "alice", "access-logs", "a.example_log")
+	partition := filepath.Join(base, "home2", "carol", "access-logs", "c.example_log")
+	writeAccessLog(t, primary, now)
+	writeAccessLog(t, partition, now)
+
+	got := discoverFreshDomlogs(context.Background(), 0, 0)
+	for _, want := range []string{primary, partition} {
+		if !slices.Contains(got, resolveReal(t, want)) {
+			t.Errorf("access logs = %v, want %s", got, want)
+		}
+	}
+}
