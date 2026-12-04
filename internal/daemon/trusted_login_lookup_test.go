@@ -28,6 +28,26 @@ func TestTrustedMailLoginSince(t *testing.T) {
 	}
 }
 
+// A cPanel login cpsrvd wrote to session_log proves the address holds the
+// account's password, like a webmail login there, so it excuses the address
+// from reputation blocks.
+func TestTrustedCpanelLoginExcusesAddress(t *testing.T) {
+	resetPurgeTrackerState()
+	cfg := &config.Config{}
+	d := New(cfg, nil, nil, "")
+	d.hijackDetector = NewPasswordHijackDetector(cfg, d.alertCh, d.stopCh)
+	d.staleSession401 = newStaleSession401s()
+	at := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	d.knownCustomers.now = func() time.Time { return at.Add(time.Hour) }
+	d.cpanelSessionLogHandler(sessionNewLine("cpaneld", "203.0.113.67", "alice"), cfg)
+	if !d.trustedMailLoginSince("203.0.113.67", at.Add(-23*time.Hour)) {
+		t.Fatal("a recorded cPanel login did not excuse its address")
+	}
+	if d.trustedMailLoginSince("203.0.113.67", at.Add(time.Minute)) {
+		t.Fatal("a cPanel login excused its address before it happened")
+	}
+}
+
 // An FTP login read from the system log file is not a customer login; one
 // pure-ftpd wrote to the journal is.
 func TestFileFTPLoginIsNotACustomer(t *testing.T) {
@@ -48,7 +68,8 @@ func TestFileFTPLoginIsNotACustomer(t *testing.T) {
 	}
 }
 
-// Non-mail customer history cannot erase or renew a real mail login.
+// Other customer history cannot erase a real mail login, and only a cPanel
+// login renews it.
 func TestTrustedMailLoginKeepsIndependentTime(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	for _, other := range []string{knownCustomerCpanel, knownCustomerFTP} {
@@ -87,8 +108,9 @@ func TestTrustedMailLoginKeepsIndependentTime(t *testing.T) {
 				}
 				clock.advance(24 * time.Hour)
 				restored.NoteTrusted(ip, other, "alice", clock.Now(), serviceLog)
-				if d.trustedMailLoginSince(ip, clock.Now().Add(-24*time.Hour)) {
-					t.Fatal("non-mail login renewed expired mail exemption")
+				// A cPanel login is itself an exemption; an FTP login is not.
+				if renewed, want := d.trustedMailLoginSince(ip, clock.Now().Add(-24*time.Hour)), other == knownCustomerCpanel; renewed != want {
+					t.Fatalf("%s login renewed expired exemption: %v, want %v", other, renewed, want)
 				}
 			})
 		}
