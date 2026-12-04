@@ -61,6 +61,7 @@ type rootWatch struct {
 	h      *kmitigation.Handle
 	events chan rootReport
 	table  *ebpf.Map
+	miss   *ebpf.Map
 	ctl    *ebpf.Map
 }
 
@@ -72,16 +73,29 @@ func rootTag() string { return rand.Text()[:15] }
 // The marker enables test observations. An empty marker loads the production predicates.
 func loadUnexplainedRoot(t *testing.T, forced string) *rootWatch {
 	t.Helper()
+	return loadRootWatch(t, forced, unexplainedRootMaxEntries(), nil)
+}
+
+func loadRootWatch(t *testing.T, forced string, size uint32, setup func(*ebpf.Collection)) *rootWatch {
+	t.Helper()
 	w := &rootWatch{events: make(chan rootReport, 1<<16)}
 	var comm [16]byte
 	copy(comm[:], forced)
 	origComm, origNS, origOnLoad := unexplainedRootTestComm, unexplainedRootHostPIDNS, unexplainedRootOnLoad
+	origSize := unexplainedRootMaxEntries
+	unexplainedRootMaxEntries = func() uint32 { return size }
+	defer func() {
+		unexplainedRootMaxEntries = origSize
+		unexplainedRootTestComm, unexplainedRootHostPIDNS, unexplainedRootOnLoad = origComm, origNS, origOnLoad
+	}()
 	unexplainedRootTestComm, unexplainedRootHostPIDNS = comm, false
 	unexplainedRootOnLoad = func(c *ebpf.Collection) {
-		w.table, w.ctl = c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootCtl]
+		w.table, w.miss, w.ctl = c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss], c.Maps[bpfprog.UnexplainedRootMapRootCtl]
+		if setup != nil {
+			setup(c)
+		}
 	}
 	h, reason, err := startUnexplainedRootBPF()
-	unexplainedRootTestComm, unexplainedRootHostPIDNS, unexplainedRootOnLoad = origComm, origNS, origOnLoad
 	if err != nil {
 		var verifier *ebpf.VerifierError
 		if errors.As(err, &verifier) {
@@ -161,14 +175,12 @@ func (w *rootWatch) quiet(t *testing.T, control, subject string) {
 	}
 }
 
-// slot reads tid's entry in the table of threads allowed to hold root.
-func (w *rootWatch) slot(t *testing.T, tid uint32) (uint32, bool) {
+// rootEntries reads a tracking map by key. The production descriptor is
+// write-only, so the privileged test runner opens its own to inspect the
+// frozen map.
+func rootEntries(t *testing.T, m *ebpf.Map) map[uint64]bpfprog.UnexplainedRootRootSlot {
 	t.Helper()
-	var key uint64
-	var slot bpfprog.UnexplainedRootRootSlot
-	// The production descriptor is write-only. The privileged test runner
-	// opens its own descriptor to inspect the frozen table.
-	info, err := w.table.Info()
+	info, err := m.Info()
 	must(t, err)
 	id, ok := info.ID()
 	if !ok {
@@ -177,14 +189,93 @@ func (w *rootWatch) slot(t *testing.T, tid uint32) (uint32, bool) {
 	reader, err := ebpf.NewMapFromID(id)
 	must(t, err)
 	defer func() { _ = reader.Close() }()
-	it := reader.Iterate()
-	for it.Next(&key, &slot) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var key uint64
+		var slot bpfprog.UnexplainedRootRootSlot
+		entries := map[uint64]bpfprog.UnexplainedRootRootSlot{}
+		it := reader.Iterate()
+		for it.Next(&key, &slot) {
+			entries[key] = slot
+		}
+		// Concurrent deletes restart the walk and can exhaust it.
+		if errors.Is(it.Err(), ebpf.ErrIterationAborted) && time.Now().Before(deadline) {
+			continue
+		}
+		must(t, it.Err())
+		return entries
+	}
+}
+
+// rootSlot returns the thread group id m holds for thread tid.
+func rootSlot(t *testing.T, m *ebpf.Map, tid uint32) (uint32, bool) {
+	t.Helper()
+	for _, slot := range rootEntries(t, m) {
 		if uint32(slot.PidTgid) == tid {
 			return uint32(slot.PidTgid >> 32), true
 		}
 	}
-	must(t, it.Err())
 	return 0, false
+}
+
+// rootTestTableSize is small enough for a test to fill.
+const rootTestTableSize = 64
+
+func loadSmallUnexplainedRoot(t *testing.T, forced string) *rootWatch {
+	t.Helper()
+	return loadRootWatch(t, forced, rootTestTableSize, nil)
+}
+
+// fill starts root processes named tag until the table refuses inserts.
+// The overflow stays small: a task whose insert failed and found no room
+// to note that either reports without the full-table caveat. The processes
+// keep their entries until release, which reaps them.
+func (w *rootWatch) fill(t *testing.T, tag string) (release func()) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), tag)
+	must(t, os.Symlink("/bin/cat", path))
+	r, hold, err := os.Pipe()
+	must(t, err)
+	n := rootTestTableSize - len(rootEntries(t, w.table)) + 16
+	cmds := make([]*exec.Cmd, 0, n)
+	t.Cleanup(func() {
+		_ = hold.Close()
+		for _, cmd := range cmds {
+			_ = cmd.Wait()
+		}
+	})
+	for range n {
+		cmd := exec.Command(path)
+		cmd.Stdin = r
+		must(t, cmd.Start())
+		cmds = append(cmds, cmd)
+	}
+	must(t, r.Close())
+	var failed uint64
+	must(t, w.ctl.Lookup(uint32(1), &failed))
+	if failed == 0 {
+		t.Fatalf("no failed insert after %d root processes", n)
+	}
+	return func() {
+		must(t, hold.Close())
+		for _, cmd := range cmds {
+			must(t, cmd.Wait())
+		}
+		cmds = nil
+	}
+}
+
+// drained waits until the table has room again. The kernel frees a reaped
+// task, and its slot, after an RCU grace period.
+func (w *rootWatch) drained(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(rootEntries(t, w.table)) > rootTestTableSize-16 {
+		if time.Now().After(deadline) {
+			t.Fatal("the table did not drain after its holders exited")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // requireRootReport checks a missing-slot report about a task whose ids are
@@ -473,6 +564,8 @@ func unexplainedRootRole(t *testing.T) bool {
 		must(t, setresuidThread(-1, 0, -1))
 		must(t, syscall.Setresuid(rootTestUID, rootTestUID, rootTestUID))
 		requireIDs(t, rootTestUID, rootTestUID, rootTestUID)
+	case "spawn":
+		must(t, exec.Command(arg).Run())
 	case "exec-from-thread":
 		// This thread is locked; when it is the leader, another goroutine
 		// cannot run on it, so the exec happens on a non-leader thread.
@@ -492,6 +585,48 @@ func unexplainedRootRole(t *testing.T) bool {
 	case "wait":
 		fmt.Println("ready")
 		_, _ = io.Copy(io.Discard, os.Stdin)
+	case "fork-on-cue":
+		renameThread(t, tag)
+		fmt.Println("ready")
+		in := bufio.NewReader(os.Stdin)
+		for _, err := in.ReadString('\n'); err == nil; _, err = in.ReadString('\n') {
+			must(t, exec.Command("/bin/true").Run())
+			fmt.Println("forked")
+		}
+	case "worker-fork":
+		fork := func() error {
+			if unix.Gettid() == unix.Getpid() {
+				return errors.New("expected a non-leader thread")
+			}
+			if err := os.WriteFile("/proc/thread-self/comm", []byte(tag), 0); err != nil {
+				return err
+			}
+			if err := unix.Prctl(unix.PR_SET_KEEPCAPS, 1, 0, 0, 0); err != nil {
+				return err
+			}
+			fmt.Println("ready")
+			if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+				return err
+			}
+			return exec.Command(arg).Run()
+		}
+		if unix.Gettid() != unix.Getpid() {
+			must(t, fork())
+		} else {
+			done := make(chan error, 1)
+			go func() {
+				runtime.LockOSThread()
+				done <- fork()
+			}()
+			must(t, <-done)
+		}
+	case "exec-on-cue":
+		renameThread(t, tag)
+		fmt.Println("ready")
+		if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal(syscall.Exec(arg, []string{arg}, nil))
 	case "threads":
 		// Wake every thread, as a set-id broadcast does, so they reach the
 		// exit path together, in no fixed order.
@@ -845,13 +980,13 @@ func TestKernelUnexplainedRootDropClearsSlot(t *testing.T) {
 			expectLine(t, stdout, "ready")
 			ev := w.expect(t, tag, rootHookFork)
 			tid, tgid := ev.tail.TID, ev.PID
-			if got, ok := w.slot(t, tid); !ok || got != tgid {
+			if got, ok := rootSlot(t, w.table, tid); !ok || got != tgid {
 				t.Fatalf("before the drop: slot = %d, %v; want %d", got, ok, tgid)
 			}
 			_, err := io.WriteString(stdin, "\n")
 			must(t, err)
 			expectLine(t, stdout, "dropped")
-			if got, ok := w.slot(t, tid); ok != tc.keeps || (ok && got != tgid) {
+			if got, ok := rootSlot(t, w.table, tid); ok != tc.keeps || (ok && got != tgid) {
 				t.Fatalf("after the drop: slot = %d, %v; want present=%v", got, ok, tc.keeps)
 			}
 		})
@@ -920,45 +1055,284 @@ func TestKernelUnexplainedRootHelperFile(t *testing.T) {
 // With the table full, a legitimate root process whose insert failed is
 // reported, and the report says the table was full.
 func TestKernelUnexplainedRootTableFullStaysLoud(t *testing.T) {
-	const sleepers = 128
-	orig := unexplainedRootMaxEntries
-	unexplainedRootMaxEntries = func() uint32 { return 64 }
-	defer func() { unexplainedRootMaxEntries = orig }()
-	w := loadUnexplainedRoot(t, "")
-
+	w := loadSmallUnexplainedRoot(t, "")
 	tag := rootTag()
-	path := filepath.Join(t.TempDir(), tag)
-	must(t, os.Symlink("/bin/cat", path))
-	r, release, err := os.Pipe()
-	must(t, err)
-	cmds := make([]*exec.Cmd, 0, sleepers)
-	t.Cleanup(func() {
-		_ = release.Close()
-		for _, cmd := range cmds {
-			_ = cmd.Wait()
-		}
-	})
-	for range sleepers {
-		cmd := exec.Command(path)
-		cmd.Stdin = r
-		must(t, cmd.Start())
-		cmds = append(cmds, cmd)
-	}
-	must(t, r.Close())
-	must(t, release.Close())
-	for _, cmd := range cmds {
-		must(t, cmd.Wait())
-	}
-	cmds = nil
-
-	var failed uint64
-	must(t, w.ctl.Lookup(uint32(1), &failed))
-	if failed == 0 {
-		t.Fatalf("no failed insert with %d root processes and 64 slots", sleepers)
-	}
+	w.fill(t, tag)()
 	ev := w.expect(t, tag, rootHookExit)
 	if ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
 		t.Fatalf("reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
+	}
+}
+
+// A table that was full once excuses no other task: after the processes
+// that filled it are gone, an unexplained root task is reported without the
+// full-table caveat.
+func TestKernelUnexplainedRootTableFullExcusesNoOtherTask(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	tag := rootTag()
+	w := loadSmallUnexplainedRoot(t, tag)
+	w.fill(t, rootTag())()
+	w.drained(t)
+	runRole(t, selfCommand(t, "exit", tag))
+	requireRootReport(t, w.expect(t, tag, rootHookExit))
+}
+
+// A worker with no record of its own must not borrow a leader's missed
+// insert, either for its report or to authorize its child.
+func TestKernelUnexplainedRootMissBelongsToThread(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			subject, child := rootTag(), rootTag()
+			observer := loadUnexplainedRoot(t, subject)
+			target := filepath.Join(t.TempDir(), child)
+			must(t, os.Symlink("/bin/true", target))
+			cmd := selfCommand(t, "worker-fork", subject, rootArgEnv+"="+target)
+			stdin, stdout := startRole(t, cmd)
+			expectLine(t, stdout, "ready")
+			worker := observer.expect(t, subject, rootHookCommit)
+			w := loadRootWatch(t, "", 256, func(c *ebpf.Collection) {
+				ok, miss := c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss]
+				leaderID := uint64(worker.PID)<<32 | uint64(worker.PID)
+				workerID := uint64(worker.PID)<<32 | uint64(worker.tail.TID)
+				var leaderFound, workerFound bool
+				for key, slot := range rootEntries(t, ok) {
+					switch slot.PidTgid {
+					case leaderID:
+						leaderFound = true
+						must(t, miss.Update(key, bpfprog.UnexplainedRootRootSlot{PidTgid: leaderID}, ebpf.UpdateNoExist))
+					case workerID:
+						workerFound = true
+					default:
+						continue
+					}
+					must(t, ok.Delete(key))
+				}
+				if !leaderFound || !workerFound {
+					t.Fatal("expected separate records for the waiting worker and its leader")
+				}
+				if full {
+					fillRootMap(t, ok)
+					fillRootMap(t, miss)
+				}
+			})
+			_, err := io.WriteString(stdin, "\n")
+			must(t, err)
+			must(t, cmd.Wait())
+			requireRootReport(t, w.expect(t, subject, rootHookFork))
+			requireRootReport(t, w.expect(t, child, rootHookExit))
+		})
+	}
+}
+
+// Kernel task addresses never occupy these low keys.
+func fillRootMap(t *testing.T, table *ebpf.Map) func() {
+	t.Helper()
+	var k uint64 = 1
+	for ; k <= uint64(table.MaxEntries())+1; k++ {
+		err := table.Update(k, bpfprog.UnexplainedRootRootSlot{}, ebpf.UpdateNoExist)
+		if errors.Is(err, unix.E2BIG) {
+			return func() {
+				for i := uint64(1); i < k; i++ {
+					must(t, table.Delete(i))
+				}
+			}
+		}
+		must(t, err)
+	}
+	t.Fatal("tracking map exceeded its configured capacity")
+	return nil
+}
+
+// A drop racing the startup scan must veto the old credential snapshot
+// in either destination, including when the primary table later has room.
+func TestKernelUnexplainedRootStartupDrop(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		full bool
+	}{{"room for tombstones", false}, {"both tables exhausted", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tag := rootTag()
+			observer := loadUnexplainedRoot(t, tag)
+			cmd := selfCommand(t, "drop", tag, rootArgEnv+"="+rootTag())
+			stdin, stdout := startRole(t, cmd)
+			expectLine(t, stdout, "ready")
+			tid := observer.expect(t, tag, rootHookFork).tail.TID
+			loadRootWatch(t, "", 256, func(c *ebpf.Collection) {
+				ok, miss := c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss]
+				ctl := c.Maps[bpfprog.UnexplainedRootMapRootCtl]
+				before := rootEntries(t, ok)
+				var key uint64
+				for k, slot := range before {
+					if uint32(slot.PidTgid) == tid {
+						key = k
+						break
+					}
+				}
+				if key == 0 {
+					t.Fatal("startup scan missed the subject")
+				}
+				must(t, ctl.Update(rootCtlArmed, uint64(0), ebpf.UpdateAny))
+				var releaseOK, releaseMiss func()
+				if tc.full {
+					must(t, ok.Delete(key))
+					releaseOK, releaseMiss = fillRootMap(t, ok), fillRootMap(t, miss)
+				}
+				_, err := io.WriteString(stdin, "\n")
+				must(t, err)
+				expectLine(t, stdout, "dropped")
+				for _, table := range []*ebpf.Map{ok, miss} {
+					entries := rootEntries(t, table)
+					slot, found := entries[key]
+					if slot.PidTgid != 0 || slot.PendingSetid != 0 || (!tc.full && !found) {
+						t.Fatal("startup drop did not revoke the subject")
+					}
+				}
+				if tc.full {
+					releaseOK()
+					releaseMiss()
+					// Leave room for a stale snapshot in either table. A live
+					// sibling supplies root credentials for the replay.
+					var sibling uint64
+					for k, slot := range before {
+						if k != key && slot.PidTgid>>32 == before[key].PidTgid>>32 {
+							sibling = k
+							break
+						}
+					}
+					if sibling == 0 {
+						t.Fatal("no privileged sibling for the startup replay")
+					}
+					must(t, ok.Delete(sibling))
+					must(t, seedUnexplainedRoot(c.Programs[bpfprog.UnexplainedRootProgCsmRootSeed]))
+					if rootEntries(t, ok)[sibling].PidTgid != 0 || rootEntries(t, miss)[sibling].PidTgid != 0 {
+						t.Fatal("startup accepted a snapshot after losing a revocation")
+					}
+				}
+				must(t, ctl.Update(rootCtlArmed, uint64(1), ebpf.UpdateAny))
+			})
+		})
+	}
+}
+
+// While the table stays full, the child of a process whose own insert
+// failed is as legitimate as its parent, so its report carries the
+// full-table caveat instead of a bare missing record.
+func TestKernelUnexplainedRootMissedParentPassesItOn(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	w := loadSmallUnexplainedRoot(t, "")
+	w.fill(t, rootTag())
+	parent, child := rootTag(), rootTag()
+	target := filepath.Join(t.TempDir(), child)
+	must(t, os.Symlink("/bin/true", target))
+	runRole(t, subjectCommand(t, subjectLink(t, parent), "spawn", parent, 0, rootArgEnv+"="+target))
+	if ev := w.expect(t, parent, rootHookFork); ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
+		t.Fatalf("parent reason = %d, want NO_RECORD|TABLE_FULL from its own failed insert", ev.tail.Reason)
+	}
+	if ev := w.expect(t, child, rootHookExit); ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
+		t.Fatalf("child reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
+	}
+}
+
+// missedSubject starts a root process while the table is full, so its
+// threads are noted as missed, then drains the table and returns the
+// process waiting for its cue.
+func missedSubject(t *testing.T, w *rootWatch, role, tag string, env ...string) (*exec.Cmd, io.WriteCloser, *bufio.Reader) {
+	t.Helper()
+	release := w.fill(t, rootTag())
+	cmd := selfCommand(t, role, tag, env...)
+	stdin, stdout := startRole(t, cmd)
+	expectLine(t, stdout, "ready")
+	release()
+	w.drained(t)
+	return cmd, stdin, stdout
+}
+
+// A missed root thread is reported once the table has room again, and that
+// report records it: it is vouched from then on.
+func TestKernelUnexplainedRootMissedTaskHeals(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	t.Run("fork twice", func(t *testing.T) {
+		control, subject := rootTag(), rootTag()
+		w := loadSmallUnexplainedRoot(t, control)
+		cmd, stdin, stdout := missedSubject(t, w, "fork-on-cue", subject)
+		for range 2 {
+			_, err := io.WriteString(stdin, "\n")
+			must(t, err)
+			expectLine(t, stdout, "forked")
+		}
+		ev := w.expect(t, subject, rootHookFork)
+		if ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
+			t.Fatalf("first report reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
+		}
+		tid, tgid := ev.tail.TID, ev.PID
+		if got, ok := rootSlot(t, w.table, tid); !ok || got != tgid {
+			t.Fatalf("after the report: slot = %d, %v; want %d", got, ok, tgid)
+		}
+		if _, ok := rootSlot(t, w.miss, tid); ok {
+			t.Fatal("after the report: the healed thread is still noted as missed")
+		}
+		// The second fork and the exit must stay silent.
+		must(t, stdin.Close())
+		must(t, cmd.Wait())
+		w.quiet(t, control, subject)
+	})
+	t.Run("exec", func(t *testing.T) {
+		control, subject, program := rootTag(), rootTag(), rootTag()
+		path := filepath.Join(t.TempDir(), program)
+		must(t, os.Symlink("/bin/true", path))
+		w := loadSmallUnexplainedRoot(t, control)
+		cmd, stdin, _ := missedSubject(t, w, "exec-on-cue", subject, rootArgEnv+"="+path)
+		_, err := io.WriteString(stdin, "\n")
+		must(t, err)
+		must(t, cmd.Wait())
+		if ev := w.expect(t, subject, rootHookExec); ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
+			t.Fatalf("exec report reason = %d, want NO_RECORD|TABLE_FULL", ev.tail.Reason)
+		}
+		// The program the healed thread runs must stay silent.
+		w.quiet(t, control, program)
+	})
+}
+
+// A missed root thread that drops every root id loses its note with its
+// slot. Regaining root afterwards takes an exec or setuid call, which
+// writes a fresh entry, or an exploit, which this harness cannot run.
+func TestKernelUnexplainedRootDropClearsMiss(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
+	tag := rootTag()
+	w := loadSmallUnexplainedRoot(t, tag)
+	w.fill(t, rootTag())
+	stdin, stdout := startRole(t, selfCommand(t, "drop", tag, rootArgEnv+"="+rootTag()))
+	expectLine(t, stdout, "ready")
+	ev := w.expect(t, tag, rootHookFork)
+	if ev.tail.Reason != rootReasonNoRecord|rootReasonTableFull {
+		t.Fatalf("reason = %d, want NO_RECORD|TABLE_FULL from the thread's own failed insert", ev.tail.Reason)
+	}
+	tid, tgid := ev.tail.TID, ev.PID
+	if got, ok := rootSlot(t, w.miss, tid); !ok || got != tgid {
+		t.Fatalf("before the drop: miss = %d, %v; want %d", got, ok, tgid)
+	}
+	if _, ok := rootSlot(t, w.table, tid); ok {
+		t.Fatal("before the drop: the missed thread has a slot")
+	}
+	_, err := io.WriteString(stdin, "\n")
+	must(t, err)
+	expectLine(t, stdout, "dropped")
+	if got, ok := rootSlot(t, w.miss, tid); ok {
+		t.Fatalf("after the drop: miss = %d, want none", got)
 	}
 }
 

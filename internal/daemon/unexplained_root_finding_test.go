@@ -90,7 +90,7 @@ func TestUnexplainedRootFindingExplainsEachReason(t *testing.T) {
 		"Seen at: process exit\n",
 		"Why: No exec of a setuid or file-capability program, permitted setuid call or kernel helper gave this process root. ",
 		"The process's user ID was changed without the kernel's account switch (account record uid=1002). ",
-		"CSM's tracking table was full, so a legitimate root process can also cause this; restarting CSM resizes the table.\n",
+		"CSM could not record this thread when its tracking table was full. Restarting CSM resizes the table.\n",
 		"Attributed to uid 1002 from the account record.",
 	} {
 		if !strings.Contains(f.Details, want) {

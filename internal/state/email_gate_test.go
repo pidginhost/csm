@@ -479,6 +479,7 @@ func TestExplicitIdentityAcknowledgmentLapsesWithCondition(t *testing.T) {
 		{"ordinary", alert.Finding{Check: "smtp_probe_abuse", Severity: alert.High, Message: "SMTP probe abuse from 203.0.113.5"}, false},
 		{"scan identity", alert.Finding{Check: "db_post_injection", Severity: alert.High, Message: "Injected script in posts", DedupKey: "db=\"alice_wp\" prefix=\"wp_\""}, false},
 		{"java event", alert.Finding{Check: "java_spawned_shell", Severity: alert.Warning, Message: "Java process started a shell: /bin/sh (PID 4100)", DedupKey: "uid:1001:shell"}, true},
+		{"alert email failure", alert.Finding{Check: "alert_email_failed", Severity: alert.High, Message: "alert email through smtp.example.test:25 failed: smtp dial smtp.example.test:25: i/o timeout", DedupKey: "smtp.example.test:25"}, true},
 	}
 	for _, ack := range []string{"dismissal", "baseline"} {
 		for _, refresh := range []string{"report", "kept"} {

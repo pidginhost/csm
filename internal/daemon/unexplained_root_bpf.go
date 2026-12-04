@@ -32,16 +32,16 @@ const (
 	rootCtlSawKernel1 uint32 = 2
 )
 
-// Attach cleanup and credential tracking before fork starts recording children.
+// Free and credential revocation must be live before any hook can grant a slot.
 var unexplainedRootHooks = []struct {
 	prog, target string
 	tracepoint   bool
 }{
 	{bpfprog.UnexplainedRootProgCsmRootFree, "sched_process_free", true},
+	{bpfprog.UnexplainedRootProgCsmRootCommit, "commit_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootExec, "security_bprm_committing_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootAbort, "abort_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootSetuid, "security_task_fix_setuid", false},
-	{bpfprog.UnexplainedRootProgCsmRootCommit, "commit_creds", false},
 	{bpfprog.UnexplainedRootProgCsmRootHelper, "security_bprm_check", false},
 	{bpfprog.UnexplainedRootProgCsmRootExit, "sched_process_exit", true},
 	{bpfprog.UnexplainedRootProgCsmRootFork, "sched_process_fork", true},
@@ -56,7 +56,9 @@ func startUnexplainedRootBPF() (*kmitigation.Handle, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("load unexplained-root spec: %w", err)
 	}
-	spec.Maps[bpfprog.UnexplainedRootMapRootOk].MaxEntries = unexplainedRootMaxEntries()
+	size := unexplainedRootMaxEntries()
+	spec.Maps[bpfprog.UnexplainedRootMapRootOk].MaxEntries = size
+	spec.Maps[bpfprog.UnexplainedRootMapRootMiss].MaxEntries = size
 	if err = spec.Variables[bpfprog.UnexplainedRootVarCsmTestComm].Set(unexplainedRootTestComm); err != nil {
 		return nil, "", fmt.Errorf("set %s: %w", bpfprog.UnexplainedRootVarCsmTestComm, err)
 	}
@@ -107,10 +109,10 @@ func startUnexplainedRootBPF() (*kmitigation.Handle, string, error) {
 	}
 
 	// A frozen map refuses writes from every syscall file descriptor, so
-	// root cannot add itself to the table through the bpf syscall.
+	// root cannot add itself to either table through the bpf syscall.
 	reason := ""
-	tableErr, ctlErr := coll.Maps[bpfprog.UnexplainedRootMapRootOk].Freeze(), ctl.Freeze()
-	if err = cmp.Or(tableErr, ctlErr); err != nil {
+	tableErr, missErr, ctlErr := coll.Maps[bpfprog.UnexplainedRootMapRootOk].Freeze(), coll.Maps[bpfprog.UnexplainedRootMapRootMiss].Freeze(), ctl.Freeze()
+	if err = cmp.Or(tableErr, missErr, ctlErr); err != nil {
 		reason = "tracking table left writable: " + err.Error()
 	}
 	r, err := bpf.NewReader(coll.Maps[bpfprog.UnexplainedRootMapEvents], coll.Maps[bpfprog.UnexplainedRootMapQueueStats], decodeUnexplainedRootEvent)
