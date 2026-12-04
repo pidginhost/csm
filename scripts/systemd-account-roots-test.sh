@@ -37,6 +37,15 @@ mount -t tmpfs tmpfs "$volume"
 mkdir -p "$content"
 chown 1001:1002 "$volume/accounts/alice" "$content"
 printf untouched > "$outside/guard"
+# cPanel places accounts on further home partitions. The registry and passwd,
+# not the configuration, make /home2 an account root that needs a grant.
+partition_content=/home2/carol/public_html
+mkdir -p /home /home2
+mount -t tmpfs -o mode=0755 tmpfs /home2
+getent passwd carol >/dev/null || useradd --no-create-home --home-dir /home2/carol --uid 1003 --no-user-group --gid 100 carol
+mkdir -p "$partition_content" /var/cpanel/users
+chown 1003:100 /home2/carol "$partition_content"
+printf 'USER=carol\n' > /var/cpanel/users/carol
 mkdir -p /etc/csm/conf.d /opt/csm/quarantine /opt/csm/policies /opt/csm/rules /var/lib/csm /var/log/csm
 cat > /etc/csm/csm.yaml <<CONFIG
 hostname: service-test
@@ -80,6 +89,7 @@ Restart=no
 WatchdogSec=0
 Environment=CSM_TEST_ACCOUNT_ROOT=$content
 Environment=CSM_TEST_OUTSIDE_ROOT=$outside
+Environment=CSM_TEST_HOME_VOLUME_ROOT=$partition_content
 Environment=CSM_TEST_RULES_DIR=/src/configs
 Environment=CSM_TEST_BINARY=$artifacts/csm
 Environment=CSM_TEST_CONFIG=/etc/csm/csm.yaml

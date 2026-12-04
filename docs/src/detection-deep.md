@@ -931,7 +931,7 @@ The deep checks are the most cPanel-biased part of CSM, because they iterate acc
 
 ### cPanel-only checks
 
-These checks are skipped on plain Linux.
+These checks are skipped on plain Linux. On cPanel, `/home` below also stands for every further home partition holding a registered account, such as `/home2`.
 
 | Checks | What they read |
 |--------|----------------|

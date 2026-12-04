@@ -475,21 +475,6 @@ traversal are tested; each adapter's limits are documented.
 
 **Size:** M.
 
-### Accounts on additional home partitions
-
-**Problem:** a single-account scan resolves an account whose home sits on an
-additional home partition such as `/home2`, but `csm scan --all --full` skips
-those accounts, the scheduled deep scan does not walk their document roots,
-and quarantine cannot write there because the service sandbox grants `/home`
-only.
-
-**Acceptance:** account enumeration, the deep scan and quarantine resolve
-homes through the account registry with no hardcoded `/home`; an account on a
-second partition is scanned by all three paths, and a file there is
-quarantined and restored under the sandbox.
-
-**Size:** M.
-
 ### Email AV on Postfix hosts
 
 **Problem:** Email AV scans attachments only on the Exim spool. On a Postfix

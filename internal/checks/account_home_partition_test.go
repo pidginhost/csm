@@ -24,8 +24,8 @@ func (r registryOS) Stat(name string) (os.FileInfo, error) {
 	return r.realOS.Stat(name)
 }
 
-// withPartitionedAccounts builds <base>/home as the only configured account
-// root, registers accounts, and returns base.
+// withPartitionedAccounts builds <base>/home as the platform's account root,
+// registers accounts, and returns base.
 func withPartitionedAccounts(t *testing.T, passwd string, registered ...string) string {
 	t.Helper()
 	base := t.TempDir()
@@ -40,7 +40,7 @@ func withPartitionedAccounts(t *testing.T, passwd string, registered ...string) 
 			t.Fatal(err)
 		}
 	}
-	withAccountHomeRoots(t, filepath.Join(base, "home"))
+	withPlatformHomeRoot(t, filepath.Join(base, "home"))
 	withMockOS(t, registryOS{users: users})
 	withMockPasswd(t, strings.ReplaceAll(passwd, "BASE", base))
 	return base
