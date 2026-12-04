@@ -76,7 +76,7 @@ func TestSpamScoreDecays(t *testing.T) {
 func TestMailAuthCountsOnlyMailChecks(t *testing.T) {
 	db := newTestDB(t)
 	for _, check := range []string{"smtp_bruteforce", "smtp_probe_abuse", "mail_bruteforce", "mail_account_compromised"} {
-		db.RecordFinding(alert.Finding{Check: check, SourceIP: "203.0.113.31", Timestamp: mailNow, Message: "x"})
+		db.RecordFinding(alert.Finding{Check: check, Severity: alert.Critical, SourceIP: "203.0.113.31", Timestamp: mailNow, Message: "x"})
 	}
 	db.RecordFinding(alert.Finding{Check: "wp_login_bruteforce", SourceIP: "203.0.113.32", Timestamp: mailNow, Message: "x"})
 	if m := db.records["203.0.113.31"].Mail; m == nil || m.AuthAttacks != 4 || !m.LastAuthAttack.Equal(mailNow) {
@@ -84,6 +84,28 @@ func TestMailAuthCountsOnlyMailChecks(t *testing.T) {
 	}
 	if db.records["203.0.113.32"].Mail != nil {
 		t.Fatal("a web login attack got a mail section")
+	}
+}
+
+func TestMailCompromiseAdvisoryDoesNotScoreItsAddress(t *testing.T) {
+	db := newTestDB(t)
+	f := alert.Finding{Check: "mail_account_compromised", Severity: alert.High, SourceIP: "192.0.2.1", Timestamp: mailNow}
+	for _, liveSign := range []bool{true, false} {
+		f.CompromiseSign = liveSign
+		db.RecordFinding(f)
+	}
+	rec := db.LookupIP(f.SourceIP)
+	if rec == nil || rec.EventCount != 2 || rec.AttackCounts[AttackAuthSuccess] != 2 || rec.ThreatScore != 0 {
+		t.Errorf("advisory history = %+v, want two unscored logins", rec)
+	}
+	if auth, _ := db.MapSources(mailNow); len(auth) != 0 {
+		t.Errorf("mail attack map contains advisory address %v", auth)
+	}
+	f.Severity = alert.Critical
+	db.RecordFinding(f)
+	rec = db.LookupIP(f.SourceIP)
+	if rec == nil || rec.Mail == nil || rec.Mail.AuthAttacks != 1 || rec.AttackCounts[AttackBruteForce] != 1 || rec.ThreatScore != 17 {
+		t.Fatalf("Critical login = %+v, want one scored attack", rec)
 	}
 }
 

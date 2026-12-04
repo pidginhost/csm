@@ -297,8 +297,13 @@ func TestMailSprayOneCompromisePerLogin(t *testing.T) {
 			if n := countChecks(got, "mail_account_compromised"); n != 1 {
 				t.Fatalf("compromise findings = %d, want 1: %+v", n, got)
 			}
-			if f, _ := findingByCheck(got, "mail_account_compromised"); f.Severity != alert.Critical || f.Mailbox != "a@example.com" || f.BlockTTL != tc.ttl {
-				t.Fatalf("finding = %+v, want Critical on a@example.com with BlockTTL %v", f, tc.ttl)
+			// Two failures make the crack a High sign; the spray block is Critical.
+			f, _ := findingByCheck(got, "mail_account_compromised")
+			if f.Mailbox != "a@example.com" || f.BlockTTL != tc.ttl || f.BruteForced {
+				t.Fatalf("finding = %+v, want a@example.com with BlockTTL %v and ordinary crack weight", f, tc.ttl)
+			}
+			if tc.ttl > 0 && f.Severity != alert.Critical || tc.ttl == 0 && !subThresholdCrack(&f) {
+				t.Fatalf("unexpected compromise verdict: %+v", f)
 			}
 		})
 	}
@@ -404,8 +409,8 @@ func TestMailCrackedMailboxEarnsNoTrust(t *testing.T) {
 		feed(d, clock, makeDovecotFailLine("imap", ip, "a@example.com"), makeDovecotFailLine("imap", ip, "a@example.com"))
 		return feed(d, clock, makeDovecotSuccessLine("imap", ip, "a@example.com"))
 	}
-	if f, ok := findingByCheck(crack(), "mail_account_compromised"); !ok || f.Severity != alert.Critical {
-		t.Fatalf("crack raised no Critical compromise: %+v", f)
+	if f, ok := findingByCheck(crack(), "mail_account_compromised"); !ok || !subThresholdCrack(&f) {
+		t.Fatalf("crack raised no compromise sign: %+v", f)
 	}
 	if f, ok := findingByCheck(crack(), "mail_account_compromised"); ok {
 		t.Fatalf("second crack inside suppression raised a finding: %+v", f)
@@ -429,8 +434,8 @@ func TestMailCrackedMailboxCannotRegainTrust(t *testing.T) {
 			t.Run(mode+"/"+next, func(t *testing.T) {
 				d, clock := newPairingDaemon(t, sprayTestConfig(mode))
 				feed(d, clock, makeDovecotFailLine("imap", ip, mailbox), makeDovecotFailLine("imap", ip, mailbox))
-				if f, ok := findingByCheck(feed(d, clock, makeDovecotSuccessLine("imap", ip, mailbox)), "mail_account_compromised"); !ok || f.Severity != alert.Critical {
-					t.Fatalf("crack raised no Critical compromise: %+v", f)
+				if f, ok := findingByCheck(feed(d, clock, makeDovecotSuccessLine("imap", ip, mailbox)), "mail_account_compromised"); !ok || !subThresholdCrack(&f) {
+					t.Fatalf("crack raised no compromise sign: %+v", f)
 				}
 				for range 8 {
 					switch next {
@@ -469,8 +474,8 @@ func TestMailCrackRevokesFreshGoodStanding(t *testing.T) {
 	d, clock := newPairingDaemon(t, sprayTestConfig("enforce"))
 	feed(d, clock, makeDovecotSuccessLine("imap", ip, mailbox))
 	feed(d, clock, makeDovecotFailLine("imap", ip, mailbox), makeDovecotFailLine("imap", ip, mailbox))
-	if f, ok := findingByCheck(feed(d, clock, makeDovecotSuccessLine("imap", ip, mailbox)), "mail_account_compromised"); !ok || f.Severity != alert.Critical {
-		t.Fatalf("crack raised no Critical compromise: %+v", f)
+	if f, ok := findingByCheck(feed(d, clock, makeDovecotSuccessLine("imap", ip, mailbox)), "mail_account_compromised"); !ok || !subThresholdCrack(&f) {
+		t.Fatalf("crack raised no compromise sign: %+v", f)
 	}
 	clock.advance(11 * time.Minute)
 	if _, ok := d.mailAuthTracker.ExportGoodSource()[ip][mailbox]; ok {
@@ -495,8 +500,8 @@ func TestMailCrackAfterAccountEvictionEarnsNoTrust(t *testing.T) {
 		t.Fatal("setup did not evict the account")
 	}
 	got := feed(d, clock, makeDovecotSuccessLine("imap", ip, mailbox))
-	if f, ok := findingByCheck(got, "mail_account_compromised"); !ok || f.Severity != alert.Critical {
-		t.Errorf("crack raised no Critical compromise: %+v", got)
+	if f, ok := findingByCheck(got, "mail_account_compromised"); !ok || !subThresholdCrack(&f) {
+		t.Errorf("crack raised no compromise sign: %+v", got)
 	}
 	if sprayHasTrust(d, ip, mailbox) {
 		t.Error("account eviction let the cracked login earn trust")

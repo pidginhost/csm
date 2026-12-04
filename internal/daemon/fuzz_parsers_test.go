@@ -255,6 +255,7 @@ func FuzzExtractPureFTPDClientIP(f *testing.F) {
 func FuzzParseSessionNew(f *testing.F) {
 	for _, line := range []string{
 		sessionNewLine("cpaneld", "203.0.113.5", "alice"),
+		strings.Replace(sessionNewLine("cpaneld", "203.0.113.5", "alice"), "[cpaneld]", "[cpsrvd]", 1),
 		sessionNewLine("webmaild", "2001:db8::5", "office@example.com"),
 		"[2026-11-05 09:00:00 +0000] info [whostmgrd] 203.0.113.5 NEW x[cpaneld]:tok address=[webmaild] 203.0.113.6 NEW bob:tok",
 		"[2026-11-05 09:00:00 +0000] info [cpaneld] 203.0.113.5 PURGE alice:tok logout",
@@ -266,18 +267,19 @@ func FuzzParseSessionNew(f *testing.F) {
 		f.Add(line)
 	}
 	f.Fuzz(func(t *testing.T, line string) {
-		app, ip, account, ok := parseSessionNew(line)
+		r, ip, ok := parseSessionNew(line)
 		if !ok {
 			return
 		}
 		if _, err := netip.ParseAddr(ip); err != nil {
 			t.Fatalf("accepted address %q: %v", ip, err)
 		}
-		if account == "" || strings.ContainsAny(account, ": \t\r\n") {
-			t.Fatalf("accepted account %q", account)
+		if r.Account == "" || strings.ContainsAny(r.Account, ": \t\r\n") {
+			t.Fatalf("accepted account %q", r.Account)
 		}
-		if app != "cpaneld" && app != "webmaild" {
-			t.Fatalf("accepted app %q", app)
+		cpanel := r.Service == "cpaneld" || (r.Service == "cpsrvd" && r.Attr("app") == "cpaneld")
+		if !cpanel && r.Service != "webmaild" {
+			t.Fatalf("accepted service %q", r.Service)
 		}
 	})
 }

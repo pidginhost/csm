@@ -385,6 +385,11 @@ func (db *DB) RecordFinding(f alert.Finding) {
 		return
 	}
 
+	// A mail compromise advisory describes a successful login. Keep its
+	// history without treating the address as a brute-force source.
+	if config.CanonicalCheckName(f.Check) == "mail_account_compromised" && f.Severity != alert.Critical {
+		attackType = AttackAuthSuccess
+	}
 	account := extractFindingAccount(f)
 	// Attribute the original finding, then redact before truncation can remove
 	// the service tag or other context needed to recognize a credential.
@@ -421,7 +426,9 @@ func (db *DB) RecordFinding(f alert.Finding) {
 	rec.LastSeen = now
 	rec.EventCount++
 	rec.AttackCounts[attackType]++
-	recordMailAuthLocked(rec, f.Check, now)
+	if attackType == AttackBruteForce {
+		recordMailAuthLocked(rec, f.Check, now)
+	}
 	if account != "" {
 		rec.Accounts[account]++
 		if attackType == AttackAuthSuccess {

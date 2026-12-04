@@ -14,7 +14,7 @@ An alert about a cPanel service subdomain keeps the logged address as unverified
 
 ### Authenticated activity
 
-Successful cPanel, FTP, webmail and PAM login audit events, and authenticated File Manager writes, stay in event history and account counts as `auth_success` (Authenticated Activity). They add no event-volume or multi-account score. Multi-IP login and authentication-failure signals keep their own scoring.
+Successful cPanel, FTP, webmail and PAM login audit events, and authenticated File Manager writes, stay in event history and account counts as `auth_success` (Authenticated Activity). They add no event-volume or multi-account score. High mail login advisories also count as authenticated activity. Only Critical mail compromise findings count as login attacks for scoring and the antispam IP map. Multi-IP login and authentication-failure signals keep their own scoring.
 
 ### Mail evidence
 

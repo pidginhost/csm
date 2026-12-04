@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -107,8 +108,8 @@ func TestCrackEvidenceUsesLoginTime(t *testing.T) {
 			}
 			findings := tr.recordSuccessAt("203.0.113.7", "real@victim.example", at, knownCustomerIMAP, true)
 			f := onlyCheck(t, findings, "mail_account_compromised")
-			if f.Severity != alert.Critical || !f.Timestamp.Equal(at) {
-				t.Errorf("crack = %+v, want Critical at the logged time %s", f, at)
+			if !subThresholdCrack(&f) || !f.Timestamp.Equal(at) {
+				t.Errorf("crack = %+v, want a crack sign at the logged time %s", f, at)
 			}
 			got := stolenLoginResponses(cfg, findings)
 			e, err := db.GetMailboxEvidence("real@victim.example")
@@ -269,6 +270,82 @@ func TestBruteForceCrackReplayedFindingStaysWeak(t *testing.T) {
 	e, err := db.GetMailboxEvidence(f.Mailbox)
 	if err != nil || mailboxEvidenceScore(e) != 2 {
 		t.Fatalf("replayed evidence = %+v, %v", e, err)
+	}
+}
+
+// A login after a few failures from an address without standing is High so
+// it never blocks, yet it stays one sign for the mailbox.
+func TestCrackBelowThresholdHighRecordsEvidence(t *testing.T) {
+	db, calls := evidenceCase(t)
+	f := stolenLogin("real@victim.example", alert.High)
+	f.CompromiseSign = true
+	if got := stolenLoginResponses(eximAutoHoldConfig(), []alert.Finding{f}); len(got) != 0 || len(*calls) != 0 {
+		t.Fatalf("one sign acted alone: %+v, %v", got, *calls)
+	}
+	e, err := db.GetMailboxEvidence(f.Mailbox)
+	if err != nil || len(e.Signals) != 1 || e.Signals[0].Kind != signalCrack || mailboxEvidenceScore(e) != 2 {
+		t.Fatalf("evidence = %+v (err %v), want one crack sign worth 2", e, err)
+	}
+	inc := onlyIncident(t, observeMailboxSignal(eximAutoHoldConfig(), f.Mailbox, newCountry("RU", f.Timestamp)))
+	if !strings.HasPrefix(inc.Message, "Suspended mailbox "+f.Mailbox) || len(*calls) != 2 {
+		t.Fatalf("corroborated High login: incident=%+v calls=%v", inc, *calls)
+	}
+}
+
+// Parking a High login drops its ledger sign. Standing is withdrawn when the
+// tracker sees the login, so delayed live delivery and replay agree on it.
+func TestHighMailLoginAcrossPendingReplay(t *testing.T) {
+	for _, parked := range []bool{false, true} {
+		t.Run(fmt.Sprint("parked=", parked), func(t *testing.T) {
+			db, calls := evidenceCase(t)
+			clock := &staticClock{t: time.Now().UTC().Truncate(time.Second).Add(-48 * time.Hour)}
+			tr, standing := newStandingMailTracker(t, clock)
+			withMailboxResponseStanding(t, standing)
+			const mailbox = "real@victim.example"
+			const login = "real+victim.example"
+			standing.Note(standingIP, mailbox, clock.Now().Add(-30*time.Hour))
+			standing.Note(standingIP, mailbox, clock.Now().Add(-time.Hour))
+			if !standing.Has(standingIP, mailbox, clock.Now()) {
+				t.Fatal("setup: no mailbox standing")
+			}
+			recordMail(tr, "192.0.2.1", login, login)
+			f := onlyCheck(t, tr.RecordSuccess("192.0.2.1", login), "mail_account_compromised")
+			if !subThresholdCrack(&f) || hasRow(standing, standingIP, mailbox) {
+				t.Fatalf("login did not withdraw standing at detection: %+v", f)
+			}
+			f.Observation = alert.Observation{Producer: string(checks.ProducerMailJournal), Stream: "journal", Cursor: "test", ObservedAt: clock.Now()}
+			clock.advance(48 * time.Hour)
+			standing.Note(standingIP, mailbox, clock.Now().Add(-30*time.Hour))
+			standing.Note(standingIP, mailbox, clock.Now().Add(-time.Hour))
+			if parked {
+				st, err := state.Open(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = st.Close() })
+				if err = st.AppendPendingFindings([]alert.Finding{f}); err != nil {
+					t.Fatal(err)
+				}
+				out, err := st.TakePendingFindings()
+				if err != nil || len(out) != 1 {
+					t.Fatalf("pending findings = %+v, %v", out, err)
+				}
+				f.CompromiseSign = false
+				if !reflect.DeepEqual(f, out[0]) {
+					t.Fatalf("replayed finding = %+v, want %+v", out[0], f)
+				}
+				f = out[0]
+			}
+			got := stolenLoginResponses(eximAutoHoldConfig(), []alert.Finding{f})
+			e, err := db.GetMailboxEvidence(mailbox)
+			wantScore := 2
+			if parked {
+				wantScore = 0
+			}
+			if err != nil || mailboxEvidenceScore(e) != wantScore || len(got) != 0 || len(*calls) != 0 || !hasRow(standing, standingIP, mailbox) {
+				t.Fatalf("delivery changed standing or response: ledger=%+v findings=%+v calls=%v err=%v", e, got, *calls, err)
+			}
+		})
 	}
 }
 
