@@ -27,7 +27,7 @@ func TestSessionConsumersRejectFalseEvents(t *testing.T) {
 			if len(purgeTracker.sessions) != 0 || len(purgeTracker.purges) != 0 {
 				t.Error("false event populated purge tracking")
 			}
-			if _, _, _, ok := parseSessionNew(line); ok {
+			if _, _, ok := parseSessionNew(line); ok {
 				t.Error("false event supplied a known customer")
 			}
 			ch := make(chan alert.Finding, 4)

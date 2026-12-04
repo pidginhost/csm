@@ -231,18 +231,46 @@ func pruneExplanations[K comparable](entries map[K]observedExplanation, now time
 func (d *Daemon) cpanelSessionLogHandler(line string, cfg *config.Config) []alert.Finding {
 	ParseSessionLineForHijack(line, d.hijackDetector)
 	d.staleSession401.observeSessionLine(line, time.Now())
-	if app, ip, account, ok := parseSessionNew(line); ok {
-		kind := knownCustomerCpanel
-		if app == "webmaild" {
-			kind = knownCustomerWebmail
-		}
-		d.knownCustomers.NoteTrusted(ip, kind, account, customerLoginTime(line, time.Now()), serviceLog)
+	if r, ip, ok := parseSessionNew(line); ok {
+		d.noteSessionCustomer(r, ip, cfg)
 	}
 	findings := parseSessionLogLine(line, cfg)
 	if user, ip, at, ok := webmailLogin(line); ok {
 		findings = append(findings, observeMailboxLoginGeo(cfg, user, ip, at, true, true)...)
 	}
 	return findings
+}
+
+func (d *Daemon) noteSessionCustomer(r checks.SessionRecord, ip string, cfg *config.Config) {
+	k := d.knownCustomers
+	if k == nil {
+		return
+	}
+	now := k.now()
+	at := r.At
+	if at.IsZero() {
+		at = now
+	}
+	if r.Service == "webmaild" {
+		k.NoteTrusted(ip, knownCustomerWebmail, r.Account, at, serviceLog)
+		return
+	}
+	if !r.At.IsZero() && !at.After(now) && cpanelAccountLogin(r) && !checks.IsTrustedProxy(ip, cfg) {
+		k.NoteTrusted(ip, knownCustomerCpanel, r.Account, at, serviceLog)
+	} else if r.Service == "cpaneld" {
+		// Keep the existing cpaneld summary for block alerts even when
+		// the session cannot identify the account owner's address.
+		k.Note(ip, knownCustomerCpanel, r.Account, at, serviceLog)
+	}
+}
+
+// An API or impersonated session identifies the caller acting on behalf
+// of the account. Missing or conflicting metadata cannot establish ownership.
+func cpanelAccountLogin(r checks.SessionRecord) bool {
+	method := r.Attr("method")
+	return r.Attr("app") == "cpaneld" && r.Account != "root" &&
+		r.Attr("creator") == r.Account && r.Attr("possessed") == "0" &&
+		(method == "handle_form_login" || method == "handle_auth_transfer")
 }
 
 // cpanelAccessLogHandler holds back the API auth failures a stale browser

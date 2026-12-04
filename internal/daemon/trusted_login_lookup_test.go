@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,23 +29,70 @@ func TestTrustedMailLoginSince(t *testing.T) {
 	}
 }
 
-// A cPanel login cpsrvd wrote to session_log proves the address holds the
-// account's password, like a webmail login there, so it excuses the address
-// from reputation blocks.
+// A session can belong to a customer even when someone else opened it.
 func TestTrustedCpanelLoginExcusesAddress(t *testing.T) {
 	resetPurgeTrackerState()
+	t.Cleanup(resetPurgeTrackerState)
+	const ip = "203.0.113.67"
+	at := time.Now().Truncate(time.Second).Add(-time.Hour)
+	stamp := at.UTC().Format("2006-01-02 15:04:05 -0700")
+	login := strings.Replace(sessionNewLine("cpaneld", ip, "alice"), "2026-11-05 09:00:00 +0000", stamp, 1)
+	cfg := &config.Config{}
+	cfg.WebServer.TrustedProxies = []string{"198.51.100.8"}
+	for _, tc := range []struct {
+		name, line, peer string
+		excused          bool
+	}{
+		{"direct", login, ip, true},
+		{"cpsrvd", strings.Replace(login, "[cpaneld]", "[cpsrvd]", 1), ip, true},
+		{"own account transfer", strings.Replace(login, "handle_form_login", "handle_auth_transfer", 1), ip, true},
+		{"API session", strings.Replace(login, "handle_form_login", "create_user_session", 1), ip, false},
+		{"possessed", strings.Replace(login, "possessed=0", "possessed=1", 1), ip, false},
+		{"root creator", strings.Replace(login, "creator=alice", "creator=root", 1), ip, false},
+		{"reseller creator", strings.Replace(login, "creator=alice", "creator=reseller", 1), ip, false},
+		{"conflicting method", login + ",method=create_session", ip, false},
+		{"conflicting app", login + ",app=whostmgrd", ip, false},
+		{"undated", strings.Replace(login, stamp, "unknown time", 1), ip, false},
+		{"future", strings.Replace(login, stamp, at.Add(2*time.Hour).UTC().Format("2006-01-02 15:04:05 -0700"), 1), ip, false},
+		{"proxy", strings.ReplaceAll(login, ip, "198.51.100.8"), "198.51.100.8", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := New(cfg, nil, nil, "")
+			d.hijackDetector = NewPasswordHijackDetector(cfg, d.alertCh, d.stopCh)
+			d.staleSession401 = newStaleSession401s()
+			d.cpanelSessionLogHandler(tc.line, cfg)
+			hit := mustLookup(t, d.knownCustomers, tc.peer)
+			if hit.Kind != knownCustomerCpanel || hit.Account != "alice" {
+				t.Fatalf("customer summary = %+v", hit)
+			}
+			if got := d.trustedMailLoginSince(tc.peer, at); got != tc.excused {
+				t.Errorf("reputation exemption = %v, want %v", got, tc.excused)
+			}
+			if d.trustedMailLoginSince(tc.peer, at.Add(time.Second)) {
+				t.Error("exemption outlasted the recorded login")
+			}
+		})
+	}
+}
+
+// A generic cpsrvd event on behalf of another account provides no new
+// customer history. In particular it must not change block summaries.
+func TestCpsrvdDelegatedSessionIsNotCustomerEvidence(t *testing.T) {
 	cfg := &config.Config{}
 	d := New(cfg, nil, nil, "")
 	d.hijackDetector = NewPasswordHijackDetector(cfg, d.alertCh, d.stopCh)
 	d.staleSession401 = newStaleSession401s()
-	at := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
-	d.knownCustomers.now = func() time.Time { return at.Add(time.Hour) }
-	d.cpanelSessionLogHandler(sessionNewLine("cpaneld", "203.0.113.67", "alice"), cfg)
-	if !d.trustedMailLoginSince("203.0.113.67", at.Add(-23*time.Hour)) {
-		t.Fatal("a recorded cPanel login did not excuse its address")
+	const ip = "192.0.2.24"
+	line := sessionNewLine("cpaneld", ip, "alice")
+	d.knownCustomers.now = func() time.Time { return time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC) }
+	line = strings.Replace(line, "[cpaneld]", "[cpsrvd]", 1)
+	line = strings.Replace(line, "creator=alice", "creator=root", 1)
+	d.cpanelSessionLogHandler(line, cfg)
+	if _, ok := d.knownCustomers.Lookup(ip); ok {
+		t.Error("delegated cpsrvd session identified its peer as a customer")
 	}
-	if d.trustedMailLoginSince("203.0.113.67", at.Add(time.Minute)) {
-		t.Fatal("a cPanel login excused its address before it happened")
+	if d.trustedMailLoginSince(ip, d.knownCustomers.now().Add(-24*time.Hour)) {
+		t.Error("delegated cpsrvd session excused its peer")
 	}
 }
 
@@ -106,10 +154,13 @@ func TestTrustedMailLoginKeepsIndependentTime(t *testing.T) {
 				if !d.trustedMailLoginSince(ip, now.Add(-24*time.Hour)) {
 					t.Fatal("restart lost mail login")
 				}
-				clock.advance(24 * time.Hour)
+				clock.advance(24*time.Hour + time.Second)
+				since := clock.Now().Add(-24 * time.Hour)
+				if d.trustedMailLoginSince(ip, since) {
+					t.Fatal("previous login still qualifies before renewal")
+				}
 				restored.NoteTrusted(ip, other, "alice", clock.Now(), serviceLog)
-				// A cPanel login is itself an exemption; an FTP login is not.
-				if renewed, want := d.trustedMailLoginSince(ip, clock.Now().Add(-24*time.Hour)), other == knownCustomerCpanel; renewed != want {
+				if renewed, want := d.trustedMailLoginSince(ip, since), other == knownCustomerCpanel; renewed != want {
 					t.Fatalf("%s login renewed expired exemption: %v, want %v", other, renewed, want)
 				}
 			})

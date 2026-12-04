@@ -229,7 +229,8 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 		// public feed gets a block the instant they open webmail or cPanel. Genuine
 		// attacks from the same IP are still caught by the brute-force,
 		// compromise, and takeover detectors, which do not honour this exemption.
-		if recentlyAuthenticated(ip, now) {
+		// A login sshd recorded is independent evidence from that address.
+		if source != reputationViaSSHJournal && recentlyAuthenticated(ip, now) {
 			continue
 		}
 
