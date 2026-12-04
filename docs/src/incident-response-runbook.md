@@ -51,6 +51,8 @@ sha256sum -c /root/csm-forensics/<account>-*.sha256
 tar -xOzf /root/csm-forensics/<account>-*.tar.gz manifest.txt
 ```
 
+The snapshot uses the account's current home, including a registered cPanel home on another partition. If that home is unavailable, the command stops. Choose an output directory outside both the current home and the original primary home.
+
 Check the manifest for these:
 
 - Private-path exclusions.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -539,14 +540,16 @@ func listMetaFiles(dir string) []string {
 var quarantineRestoreRoots []string
 
 func quarantineRootsForConfig(cfg *config.Config) ([]string, error) {
-	roots := quarantineRestoreRoots
+	roots := slices.Clone(quarantineRestoreRoots)
+	aliasRoots := roots
 	if roots == nil {
-		roots = append(platform.Detect().AccountHomeRoots(), "/tmp", "/dev/shm", "/var/tmp")
+		scratch := []string{"/tmp", "/dev/shm", "/var/tmp"}
+		roots = append(checks.AccountHomeRoots(), scratch...)
+		// Only the platform defaults and scratch directories support aliases.
+		// A previously discovered partition may have been replaced since refresh.
+		aliasRoots = append(platform.Detect().AccountHomeRoots(), scratch...)
 	}
-	roots = append([]string(nil), roots...)
-	// Only platform-owned roots can have aliases (for example /tmp on a
-	// development host). Snapshot them before adding tenant-owned roots.
-	for _, root := range roots {
+	for _, root := range aliasRoots {
 		if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root {
 			roots = append(roots, resolved)
 		}
@@ -615,16 +618,5 @@ func nearestExistingAncestor(path string) (string, error) {
 }
 
 func homeAccountRoot(path string) string {
-	clean := filepath.Clean(path)
-	for _, root := range platform.Detect().AccountHomeRoots() {
-		rest, found := strings.CutPrefix(clean, filepath.Clean(root)+string(filepath.Separator))
-		if !found {
-			continue
-		}
-		account, tail, inside := strings.Cut(rest, string(filepath.Separator))
-		if inside && tail != "" {
-			return filepath.Join(root, account)
-		}
-	}
-	return ""
+	return checks.RemediationAccountBoundary(path)
 }

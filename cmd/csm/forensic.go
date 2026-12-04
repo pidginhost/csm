@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/forensic"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
@@ -61,14 +62,24 @@ func runForensicSnapshot() {
 		fmt.Fprintf(os.Stderr, "csm forensic-snapshot: invalid account name: %q\n", account)
 		os.Exit(1)
 	}
-	if err := forensic.ValidateOutPath(account, out); err != nil {
-		fmt.Fprintf(os.Stderr, "csm forensic-snapshot: %v\n", err)
+	home, err := checks.ResolveAccountHomeDir(account)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "csm forensic-snapshot: resolving account home: %v\n", err)
+		os.Exit(1)
+	}
+	if pathErr := forensic.ValidateOutPath(account, home, out); pathErr != nil {
+		fmt.Fprintf(os.Stderr, "csm forensic-snapshot: %v\n", pathErr)
 		os.Exit(1)
 	}
 
-	targets, audit := discoverForensicTargetsWithAudit(account)
+	targets, audit, err := discoverForensicTargetsInRootWithAudit(home)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "csm forensic-snapshot: reading account home: %v\n", err)
+		os.Exit(1)
+	}
 	snap := forensic.Snapshot{
 		Account:        account,
+		Home:           home,
 		OutPath:        out,
 		Timestamp:      time.Now().UTC(),
 		DiscoveryAudit: audit,
@@ -106,22 +117,21 @@ Flags:
 `)
 }
 
-// discoverForensicTargets walks /home/<account> for wp-config.php files and
-// extracts the DB_NAME and $table_prefix pair from each file. Used in
-// production wiring; tests inject a fixed slice.
-func discoverForensicTargetsWithAudit(account string) ([]forensic.SchemaTarget, forensic.DiscoveryAudit) {
-	return discoverForensicTargetsInRootWithAudit("/home/" + account)
-}
-
-func discoverForensicTargetsInRootWithAudit(accountRoot string) ([]forensic.SchemaTarget, forensic.DiscoveryAudit) {
+// discoverForensicTargetsInRootWithAudit walks an account home for
+// wp-config.php files and extracts the DB_NAME and $table_prefix pair from
+// each file.
+func discoverForensicTargetsInRootWithAudit(accountRoot string) ([]forensic.SchemaTarget, forensic.DiscoveryAudit, error) {
 	var matches []string
 	audit := forensic.DiscoveryAudit{
 		AccountRoot:          accountRoot,
 		PrivatePathsExcluded: true,
 		PrivateTopPaths:      forensicPrivateTopPaths(),
 	}
-	// #nosec G703 -- production callers build accountRoot as /home/<validated cPanel account>; tests pass t.TempDir.
-	_ = filepath.WalkDir(accountRoot, func(p string, entry fs.DirEntry, walkErr error) error {
+	// #nosec G703 -- production callers pass the resolved home of a validated cPanel account; tests pass t.TempDir.
+	err := filepath.WalkDir(accountRoot, func(p string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil && p == accountRoot {
+			return walkErr
+		}
 		if walkErr != nil {
 			return nil //nolint:nilerr // skip unreadable account paths without aborting the snapshot.
 		}
@@ -143,6 +153,9 @@ func discoverForensicTargetsInRootWithAudit(accountRoot string) ([]forensic.Sche
 		matches = append(matches, p)
 		return nil
 	})
+	if err != nil {
+		return nil, audit, err
+	}
 	sort.Slice(matches, func(i, j int) bool {
 		di := forensicPathDepth(accountRoot, matches[i])
 		dj := forensicPathDepth(accountRoot, matches[j])
@@ -190,7 +203,7 @@ func discoverForensicTargetsInRootWithAudit(accountRoot string) ([]forensic.Sche
 		seen[schema] = true
 		out = append(out, forensic.SchemaTarget{Schema: schema, TablePrefix: prefix, ConfigPath: p})
 	}
-	return out, audit
+	return out, audit, nil
 }
 
 func forensicPathDepth(root, path string) int {
@@ -207,7 +220,7 @@ var (
 )
 
 func parseWPConfigForensic(path string) (string, string) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path discovered under /home/<validated cPanel account>.
+	data, err := os.ReadFile(path) // #nosec G304 -- path discovered under the selected account home.
 	if err != nil {
 		return "", ""
 	}
@@ -293,6 +306,9 @@ func listRecentMtimes(accountRoot string, since time.Time) ([]byte, error) {
 	var b strings.Builder
 	cutoff := since.UTC()
 	err := filepath.Walk(accountRoot, func(p string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil && p == accountRoot {
+			return walkErr
+		}
 		if walkErr != nil {
 			// Permission or transient FS errors: skip the entry, don't abort.
 			return nil //nolint:nilerr // intentional skip on walk errors

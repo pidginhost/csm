@@ -76,7 +76,9 @@ type Sources struct {
 // are required; Sources is required when running outside the default
 // production wiring (see cmd/csm for the defaults).
 type Snapshot struct {
-	Account        string
+	Account string
+	// Home is the account's home directory. Empty means /home/<account>.
+	Home           string
 	OutPath        string
 	Timestamp      time.Time
 	DiscoveryAudit DiscoveryAudit
@@ -111,7 +113,7 @@ func (s Snapshot) Write() (string, string, error) {
 	if s.OutPath == "" {
 		return "", "", errors.New("forensic snapshot: OutPath required")
 	}
-	if err := ValidateOutPath(s.Account, s.OutPath); err != nil {
+	if err := ValidateOutPath(s.Account, s.Home, s.OutPath); err != nil {
 		return "", "", err
 	}
 	if s.Sources.DiscoverTargets == nil {
@@ -210,7 +212,7 @@ func (s Snapshot) Write() (string, string, error) {
 
 	// Recent files.
 	if s.Sources.ListRecentFiles != nil {
-		data, err := s.Sources.ListRecentFiles("/home/"+s.Account, ts.Add(-7*24*time.Hour))
+		data, err := s.Sources.ListRecentFiles(accountHome(s.Account, s.Home), ts.Add(-7*24*time.Hour))
 		name := "files/recent-mtimes.tsv"
 		if err != nil {
 			recentStatus = "error"
@@ -303,10 +305,18 @@ func writeDiscoveryAudit(b *strings.Builder, audit DiscoveryAudit) {
 	}
 }
 
+func accountHome(account, home string) string {
+	if home == "" {
+		return "/home/" + account
+	}
+	return home
+}
+
 // ValidateOutPath rejects destinations that would land inside the
-// target account's home directory. Writing forensic evidence somewhere
-// the suspect user can read defeats the point.
-func ValidateOutPath(account, outPath string) error {
+// target account's home directory (empty home means /home/<account>).
+// Writing forensic evidence somewhere the suspect user can read defeats
+// the point.
+func ValidateOutPath(account, home, outPath string) error {
 	if !AccountNameValid(account) {
 		return fmt.Errorf("invalid account name: %q", account)
 	}
@@ -314,10 +324,16 @@ func ValidateOutPath(account, outPath string) error {
 	if err != nil {
 		return fmt.Errorf("resolving out path: %w", err)
 	}
-	home := filepath.Clean("/home/" + account)
+	home = filepath.Clean(accountHome(account, home))
 	homes := []string{home}
-	if realHome, err := filepath.EvalSymlinks(home); err == nil {
-		homes = append(homes, realHome)
+	if primary := accountHome(account, ""); primary != home {
+		// The account may still control files left behind after a move.
+		homes = append(homes, primary)
+	}
+	for _, h := range homes {
+		if realHome, err := filepath.EvalSymlinks(h); err == nil && realHome != h {
+			homes = append(homes, realHome)
+		}
 	}
 	paths := []string{abs}
 	if realAbs, err := filepath.EvalSymlinks(abs); err == nil {
@@ -329,7 +345,7 @@ func ValidateOutPath(account, outPath string) error {
 	for _, h := range homes {
 		for _, p := range paths {
 			if pathWithin(h, p) {
-				return fmt.Errorf("out path must not be inside /home/%s/", account)
+				return fmt.Errorf("out path must not be inside %s/", h)
 			}
 		}
 	}

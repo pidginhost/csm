@@ -12,6 +12,7 @@ import (
 
 	systemdbus "github.com/coreos/go-systemd/v22/dbus"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -98,10 +99,17 @@ func trustedServiceGrant(path string) (string, error) {
 		}
 		trusted = current
 	}
-	if trusted == "" || (filepath.Dir(trusted) == "/" && trusted != "/home") {
+	if broadServiceGrant(trusted, checks.AccountHomeRoots()) {
 		return "", fmt.Errorf("no narrow root-owned service grant for %s; place accounts beneath a root-owned directory such as /srv/csm-accounts", path)
 	}
 	return trusted, nil
+}
+
+// broadServiceGrant reports whether path is no grant at all or a top-level
+// system directory. /home and the account roots, which include further home
+// partitions such as /home2, are the top-level directories accounts live in.
+func broadServiceGrant(path string, accountRoots []string) bool {
+	return path == "" || (filepath.Dir(path) == "/" && path != "/home" && !slices.Contains(accountRoots, path))
 }
 
 func serviceAccountContentRoots(cfg *config.Config, includeDefaultHome bool) ([]string, error) {
@@ -116,7 +124,11 @@ func serviceAccountContentRoots(cfg *config.Config, includeDefaultHome bool) ([]
 	if len(patterns) > 0 && len(roots) == 0 {
 		return nil, fmt.Errorf("configured account roots match no existing content directories")
 	}
-	for _, root := range platform.Detect().AccountHomeRoots() {
+	platformRoots, err := checks.AccountHomeRootsChecked()
+	if err != nil {
+		return nil, fmt.Errorf("discover account home partitions: %w", err)
+	}
+	for _, root := range platformRoots {
 		if root == "/home" && !includeDefaultHome {
 			continue
 		}
@@ -179,6 +191,7 @@ func doctorAccountRootAccess(cfg *config.Config) []DoctorCheck {
 		check.Status, check.Message = "warn", "cannot inspect csm.service write access: "+err.Error()
 		return []DoctorCheck{check}
 	}
+	var failures []string
 	for _, root := range roots {
 		covered := false
 		for _, grant := range access.WritePaths {
@@ -188,20 +201,21 @@ func doctorAccountRootAccess(cfg *config.Config) []DoctorCheck {
 			}
 		}
 		if access.ProtectSystem == "strict" && !covered {
-			check.Message = "service has no write grant for " + root
-			return []DoctorCheck{check}
+			failures = append(failures, "service has no write grant for "+root)
+			continue
 		}
 		if access.MainPID != 0 {
 			writable, err := accountServiceRootWritable(access.MainPID, root)
 			if err != nil {
-				check.Message = fmt.Sprintf("cannot inspect live service root %s: %v", root, err)
-				return []DoctorCheck{check}
-			}
-			if !writable {
-				check.Message = "account root is read-only in the running service: " + root
-				return []DoctorCheck{check}
+				failures = append(failures, fmt.Sprintf("cannot inspect live service root %s: %v", root, err))
+			} else if !writable {
+				failures = append(failures, "account root is read-only in the running service: "+root)
 			}
 		}
+	}
+	if len(failures) > 0 {
+		check.Message = strings.Join(failures, "; ")
+		return []DoctorCheck{check}
 	}
 	check.Status, check.Message, check.Fix = "ok", "configured content roots are writable in the running service", ""
 	if access.MainPID == 0 {

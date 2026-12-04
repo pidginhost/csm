@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -600,6 +602,11 @@ func extractFindingAccount(f alert.Finding) string {
 	if tenant := strings.TrimSpace(f.TenantID); tenant != "" {
 		return tenant
 	}
+	if path := filepath.Clean(f.FilePath); filepath.IsAbs(path) {
+		if m := homeAccountPath.FindStringSubmatch(path); m != nil && strings.HasPrefix(path, m[0]) {
+			return m[1]
+		}
+	}
 	return extractAccount(f.Message, f.Details)
 }
 
@@ -615,15 +622,17 @@ func extractAccount(message, details string) string {
 			}
 		}
 	}
-	// Try /home/username/ pattern
-	if idx := strings.Index(message, "/home/"); idx >= 0 {
-		rest := message[idx+6:]
-		if slash := strings.Index(rest, "/"); slash > 0 {
-			return rest[:slash]
+	for _, text := range []string{message, details} {
+		if m := homeAccountPath.FindStringSubmatch(text); m != nil {
+			return m[1]
 		}
 	}
 	return ""
 }
+
+// A finding can outlive its account's partition. Parse the recorded path
+// without consulting the current registry.
+var homeAccountPath = regexp.MustCompile(`/home[0-9]*/([a-zA-Z0-9_-][a-zA-Z0-9_.-]*)/`)
 
 func truncate(s string, n int) string {
 	r := []rune(s)

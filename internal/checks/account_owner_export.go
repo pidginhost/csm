@@ -101,7 +101,7 @@ func accountHomeExists(user string) bool {
 	if HostingAccountForUser(user) == "" {
 		return false
 	}
-	for _, root := range accountHomeRoots() {
+	for _, root := range AccountHomeRoots() {
 		if info, err := osFS.Stat(filepath.Join(root, user)); err == nil && info.IsDir() {
 			return true
 		}
