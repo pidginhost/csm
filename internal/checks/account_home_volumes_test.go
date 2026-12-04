@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
 
@@ -345,5 +346,23 @@ func TestEnumerateAfterRegistryRemovalUsesOnlyPlatformRoots(t *testing.T) {
 	got, err := EnumerateScanAccounts(nil)
 	if err != nil || !slices.Equal(got, []string{"alice"}) {
 		t.Fatalf("accounts without registry = %v, %v", got, err)
+	}
+}
+
+// Realtime monitoring places its watches and recognises account trees from
+// these patterns when the daemon starts, so a partition holding a registered
+// account must be in them before any domain is served from it.
+func TestRealtimeRootPatternsIncludeHomeVolumes(t *testing.T) {
+	panel := platform.PanelCPanel
+	platform.ResetForTest()
+	t.Cleanup(platform.ResetForTest)
+	platform.SetOverrides(platform.Overrides{Panel: &panel})
+	want := filepath.Join(partitionedHost(t), "home2", "*")
+
+	if got := AccountHomePatterns(); !slices.Contains(got, want) {
+		t.Errorf("account tree patterns = %v, want %s", got, want)
+	}
+	if got := PHPConfigRealtimeRootPatterns(&config.Config{}); !slices.Contains(got, want) {
+		t.Errorf("realtime watch patterns = %v, want %s", got, want)
 	}
 }
