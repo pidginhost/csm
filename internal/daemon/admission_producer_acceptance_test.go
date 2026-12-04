@@ -173,13 +173,27 @@ func TestProducerAcceptanceCloudRelayIsLocal(t *testing.T) {
 	}
 }
 
-// A successful mail login from an address that was failing is direct C3
-// evidence; from an established multi-mailbox source it is High and refused.
+// A successful mail login after at least the brute-force threshold of
+// failures is direct C3 evidence. After fewer failures, or from an
+// established multi-mailbox source, it is High and refused.
 func TestProducerAcceptanceMailCompromise(t *testing.T) {
 	producerAcceptanceState(t)
 	clock := &staticClock{t: time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)}
 	tr := newTestMailTracker(t, clock)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < tr.perIPThreshold-1; i++ {
+		tr.Record("192.0.2.22", "carol@example.com")
+	}
+	few := onlyCheck(t, tr.RecordSuccess("192.0.2.22", "carol@example.com"), "mail_account_compromised")
+	if !subThresholdCrack(&few) {
+		t.Fatalf("compromise after a few failures %+v, want a High crack sign", few)
+	}
+	if _, err := producerAcceptanceMint(t, few); err == nil {
+		t.Fatal("compromise after a few failures minted evidence")
+	} else if reason, ok := admission.ReasonOf(err); !ok || reason != admission.ReasonPolicy {
+		t.Fatalf("compromise after a few failures: error %v, want a policy refusal", err)
+	}
+
+	for i := 0; i < tr.perIPThreshold; i++ {
 		tr.Record("192.0.2.20", "alice@example.com")
 	}
 	critical := onlyCheck(t, tr.RecordSuccess("192.0.2.20", "alice@example.com"), "mail_account_compromised")

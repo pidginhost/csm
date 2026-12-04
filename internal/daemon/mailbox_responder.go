@@ -273,14 +273,15 @@ func mailRestrictionDetails(rec store.MailboxSuspension) string {
 var hostHasMailBackend = func() bool { return platform.Detect().IsCPanel() }
 
 // stolenLoginResponses records each Critical login after brute force as
-// crack evidence in its mailbox's ledger. A guessed login needs no other
-// sign to suspend; a weaker crack does. High findings (login standing, an
-// established multi-mailbox source, spray advisories) add nothing. A guessed
-// bare cPanel account login holds its outgoing mail.
+// crack evidence in its mailbox's ledger, and each High login after a few
+// failures marked as a sign. A guessed login needs no other sign to suspend;
+// a weaker crack does. Other High findings (login standing, an established
+// multi-mailbox source, spray advisories) add nothing. A guessed bare cPanel
+// account login holds its outgoing mail.
 func stolenLoginResponses(cfg *config.Config, findings []alert.Finding) []alert.Finding {
 	var out []alert.Finding
 	for _, f := range findings {
-		if f.Check != "mail_account_compromised" || f.Severity != alert.Critical || !trustedMailLogin(f.Observation) {
+		if f.Check != "mail_account_compromised" || (f.Severity != alert.Critical && !f.CompromiseSign) || !trustedMailLogin(f.Observation) {
 			continue
 		}
 		subject := f.Mailbox

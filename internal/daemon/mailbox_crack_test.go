@@ -107,8 +107,8 @@ func TestCrackEvidenceUsesLoginTime(t *testing.T) {
 			}
 			findings := tr.recordSuccessAt("203.0.113.7", "real@victim.example", at, knownCustomerIMAP, true)
 			f := onlyCheck(t, findings, "mail_account_compromised")
-			if f.Severity != alert.Critical || !f.Timestamp.Equal(at) {
-				t.Errorf("crack = %+v, want Critical at the logged time %s", f, at)
+			if !subThresholdCrack(&f) || !f.Timestamp.Equal(at) {
+				t.Errorf("crack = %+v, want a crack sign at the logged time %s", f, at)
 			}
 			got := stolenLoginResponses(cfg, findings)
 			e, err := db.GetMailboxEvidence("real@victim.example")
@@ -269,6 +269,21 @@ func TestBruteForceCrackReplayedFindingStaysWeak(t *testing.T) {
 	e, err := db.GetMailboxEvidence(f.Mailbox)
 	if err != nil || mailboxEvidenceScore(e) != 2 {
 		t.Fatalf("replayed evidence = %+v, %v", e, err)
+	}
+}
+
+// A login after a few failures from an address without standing is High so
+// it never blocks, yet it stays one sign for the mailbox.
+func TestCrackBelowThresholdHighRecordsEvidence(t *testing.T) {
+	db, calls := evidenceCase(t)
+	f := stolenLogin("real@victim.example", alert.High)
+	f.CompromiseSign = true
+	if got := stolenLoginResponses(eximAutoHoldConfig(), []alert.Finding{f}); len(got) != 0 || len(*calls) != 0 {
+		t.Fatalf("one sign acted alone: %+v, %v", got, *calls)
+	}
+	e, err := db.GetMailboxEvidence(f.Mailbox)
+	if err != nil || len(e.Signals) != 1 || e.Signals[0].Kind != signalCrack || mailboxEvidenceScore(e) != 2 {
+		t.Fatalf("evidence = %+v (err %v), want one crack sign worth 2", e, err)
 	}
 }
 
