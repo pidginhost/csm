@@ -222,8 +222,7 @@ func (l *AdmissionLedger) arriveTx(q *queueTx, a admission.Arrival) (admission.C
 		if !stored.SameExceptFinding(e) {
 			return "", false, err
 		}
-		// A report-only tail has already acknowledged the primary finding.
-		if !a.ReportsOnly {
+		if !a.ReportsOnly && !a.PrimaryReported {
 			if err = linkTx(q.tx, e.ID(), e.FindingID()); err != nil {
 				return "", false, err
 			}

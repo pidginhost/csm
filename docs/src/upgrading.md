@@ -305,6 +305,7 @@ Never delete the state database or replace it with an older copy to get past the
 | Schema 13 was reached | Supports both schema 13 and elapsed episode records. |
 | Schema 15 was reached | Reads schema 15, understands the recorded verified generation, and retains and cleans up these rows. |
 | Live re-admissions happened | Also keeps the episode's original verified end and caps queued returns, the blocks waiting to be applied again, at that end. A build that only reads the format can give an old queued return a full new lifetime. |
+| Admission stored a block marked for preview only | Recognizes preview-only blocks. This requirement lasts even if a later request changes the queued block to execution. |
 
 ### What preview and live admission record
 
