@@ -700,7 +700,7 @@ Status, `csm doctor` and the findings history show the results. Forecast endings
 - A block refused only because admission could not take new work at all.
 - A block refused because the web server rewrote the client address from a proxy header, in one of two cases: Apache, while CSM has never trusted its current web peer-log reader; or nginx reading a proxy header, in a configuration CSM reads whole and without PROXY protocol.
 
-An incident keeps the address attribution decision even after its timeline is trimmed or the daemon restarts. After a restart, an incident's next block waits for a new finding that names its address; the restored timeline alone never requests one. While admission is live, derived requests recheck the current CDN inventory before a fallback can block the address. An active incident records a refused permanent request once. Later findings do not repeat it.
+An incident keeps the address attribution decision even after its timeline is trimmed or the daemon restarts. A restored incident, including a credential spray, waits for a new finding that identifies the address as a threat before requesting another block. The same wait applies if trimming removes its only such finding. While admission is live, derived requests recheck the current CDN inventory before a fallback can block the address. An active incident records a refused permanent request once. Later findings do not repeat it.
 
 A rewrite refusal is final, and nothing goes to the older path, in these cases:
 

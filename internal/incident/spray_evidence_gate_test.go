@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 )
 
@@ -48,5 +49,52 @@ func TestSprayBlockNeedsAnAttestedAddress(t *testing.T) {
 				t.Fatalf("spray blocks %d, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+func TestRestoredSprayWaitsForItsOwnAttestation(t *testing.T) {
+	const attesting = "modsec_csm_block_escalation"
+	const advisory = "wp_login_bruteforce"
+	now := time.Unix(1_700_000_000, 0)
+	cfg := CorrelatorConfig{
+		Now:             func() time.Time { return now },
+		AddressEvidence: func(check string, _ alert.Severity) bool { return check == attesting },
+		Root:            testRoots(t),
+		SpraySuppression: SpraySuppressionConfig{
+			Enabled: true, DistinctMailboxes: 1, BlockAtSeverity: "high",
+			PerCheck: map[string]bool{attesting: true, advisory: true},
+		},
+	}
+	first := NewCorrelator(cfg)
+	id := feed(t, first, &now, attestingFinding(attesting, alert.High, 1))
+	snapshot := first.Snapshot()
+	if len(snapshot) != 1 || snapshot[0].Kind != KindCredentialSpray {
+		t.Fatal("expected one open spray incident")
+	}
+
+	fresh := attestingFinding(attesting, alert.High, 3)
+	refusal := &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable}
+	cfg.Root = func(f alert.Finding) PreparedRoot { return PreparedRoot{Finding: f, Err: refusal} }
+	var requests []string
+	var last PreparedRoot
+	cfg.OnSprayBlock = func(_, _ string, _ time.Duration, findingID string, root PreparedRoot) bool {
+		requests = append(requests, findingID)
+		last = root
+		return true
+	}
+	second := NewCorrelator(cfg)
+	second.Restore(snapshot)
+	if got := feed(t, second, &now, attestingFinding(advisory, alert.High, 2)); got != id {
+		t.Fatalf("advisory joined %q, want restored spray %q", got, id)
+	}
+	inc, _ := second.Get(id)
+	if len(requests) != 0 || inc.AutoBlock.Count != 0 || len(second.pendingSprayBlocks) != 0 || len(second.pendingIncidentBlocks) != 0 {
+		t.Fatalf("restored spray requested or latched a block: requests=%v state=%+v", requests, inc.AutoBlock)
+	}
+	feed(t, second, &now, fresh)
+	fresh.Timestamp = now
+	inc, _ = second.Get(id)
+	if len(requests) != 1 || requests[0] != alert.FindingID(fresh) || last.Err != refusal || inc.AutoBlock.Count != 1 {
+		t.Fatalf("fresh spray request=%v refusal=%v state=%+v", requests, last.Err, inc.AutoBlock)
 	}
 }

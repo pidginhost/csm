@@ -12,7 +12,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - A newly recognized proxy stays protected when admission cannot accept a derived block.
-- After a restart, an active incident's next automatic block now waits for a new finding instead of being dropped without a block.
+- A restored incident now waits for a new finding that identifies the address as a threat before requesting its next automatic block.
 - A shared device's mail login advisory no longer hides a later suspicious login to the same mailbox.
 - With `auto_response.dry_run` off, hosts where sshd logs to the journal now block a threat-listed address seen in a recent SSH login.
 - When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from permanent blocks, even after a restart.
