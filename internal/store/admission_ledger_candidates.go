@@ -171,15 +171,15 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 	if err = admission.BindTarget(req.Target, req.Entry, primary); err != nil {
 		return admission.Candidate{}, false, err
 	}
-	if req.Entry != 0 {
-		if err = l.reg.ValidateVia(req.Entry, primary); err != nil {
-			return admission.Candidate{}, false, err
-		}
+	if req.Entry == 0 {
+		req.Entry = primary.Entry()
+	} else if err = l.reg.ValidateVia(req.Entry, primary); err != nil {
+		return admission.Candidate{}, false, err
 	}
 	cur, err := loadCandidate(tx, id)
 	switch {
 	case err == nil:
-		return l.coalesceTx(q, cur, ids, req.Preview)
+		return l.coalesceTx(q, cur, ids, req, primary)
 	case !errors.Is(err, errCandidateMissing):
 		return admission.Candidate{}, false, err
 	}
@@ -200,14 +200,10 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 	if err != nil {
 		return admission.Candidate{}, false, err
 	}
-	entry := primary.Entry()
-	if req.Entry != 0 {
-		entry = req.Entry
-	}
 	c := admission.Candidate{
 		Key:         key,
 		Scope:       admission.Scope{Owner: owner, Effect: key.Kind.Effect()},
-		Entry:       entry,
+		Entry:       req.Entry,
 		PreviewTTL:  req.PreviewTTL,
 		Preview:     req.Preview,
 		Check:       primary.Check(),
@@ -236,7 +232,7 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 // in-flight candidate's roots are frozen, so it only acknowledges roots it
 // already holds. A queued candidate stays a preview only while every
 // arrival is one.
-func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []admission.EvidenceID, preview bool) (admission.Candidate, bool, error) {
+func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []admission.EvidenceID, req admission.CandidateRequest, primary admission.Evidence) (admission.Candidate, bool, error) {
 	tx, now := q.tx, q.now
 	if cur.State.Terminal() {
 		return admission.Candidate{}, false, admission.ErrCandidateTerminal
@@ -264,7 +260,17 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if _, err = scopeOwner(l.Inventory(), supplied); err != nil {
 		return admission.Candidate{}, false, err
 	}
-	merged := mergeRoots(cur.Roots, ids)
+	// Only the first executable request sets the policy for the block legacy
+	// skipped. Keep its roots even when earlier previews filled the candidate.
+	upgrade := cur.State == admission.StateQueued && cur.Preview && !req.Preview
+	var merged []admission.EvidenceID
+	if upgrade {
+		cur.Preview, cur.PreviewTTL = false, req.PreviewTTL
+		cur.Entry, cur.Check, cur.FindingID = req.Entry, primary.Check(), primary.FindingID()
+		merged = mergeRoots(ids, cur.Roots)
+	} else {
+		merged = mergeRoots(cur.Roots, ids)
+	}
 	roots, err := loadRoots(tx, l.reg, merged)
 	if err != nil {
 		return admission.Candidate{}, false, err
@@ -285,9 +291,7 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if !now.Before(cur.AgeOut) {
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	}
-	cleared := cur.Preview && !preview
-	cur.Preview = cur.Preview && preview
-	if slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner && !cleared {
+	if !upgrade && slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner {
 		return cur, false, nil
 	}
 	id, _ := cur.ID()
@@ -297,6 +301,13 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	}
 	if err = q.remapHistoryRoots(cur, merged); err != nil {
 		return admission.Candidate{}, false, err
+	}
+	for _, root := range cur.Roots {
+		if !slices.Contains(merged, root) {
+			if err = q.unname(root); err != nil {
+				return admission.Candidate{}, false, err
+			}
+		}
 	}
 	for _, root := range merged {
 		if !slices.Contains(cur.Roots, root) {

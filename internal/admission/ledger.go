@@ -36,7 +36,7 @@ type CandidateRequest struct {
 	// Entry is the derived entry answering Primary again, bound to the
 	// registry; zero takes Primary's own.
 	Entry Entry
-	// PreviewTTL is the selected lifetime, fixed on the first candidate.
+	// PreviewTTL is the lifetime selected for this request.
 	// Zero uses the configured response lifetime at reservation.
 	PreviewTTL time.Duration
 	// Preview asks for a block the legacy writer still applies.

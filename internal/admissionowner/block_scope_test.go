@@ -327,3 +327,38 @@ func TestDryRunForecastsBlockLeftToLegacy(t *testing.T) {
 		t.Fatalf("want one forecast admission and no live charge, got %+v", fc)
 	}
 }
+
+// The selected scan block must survive a queued incident preview for the same
+// address, even when the incident response is disabled before execution.
+func TestScanBlockRunsAfterIncidentPreview(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	p := validPolicy(1)
+	o, r, _ := policyOwner(t, f, blocks, p)
+	checks.SetResponseAdmission(o)
+	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
+	turn(t, o)
+	root, err := o.Mint(sshFinding(f.host.now(), "offset=shared", alert.High))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, 7*24*time.Hour) {
+		t.Fatal("long incident block was taken")
+	}
+	if !checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryScan, time.Hour) {
+		t.Fatal("short scan block was left to legacy")
+	}
+	if err = o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	p.Epoch++
+	p.Allows = func(c admission.Candidate, _ func() []admission.Evidence) bool { return c.Entry == admission.EntryScan }
+	r.publish(p)
+	turn(t, o)
+	_, applied := blocks.calls()
+	if len(applied) != 1 || len(applied[0]) != 1 || applied[0][0].IP != targetOf(root) ||
+		!applied[0][0].ExpiresAt.Equal(blocks.LeaseNow().Add(time.Hour)) {
+		t.Fatalf("want one scan block for one hour, got %+v", applied)
+	}
+}

@@ -726,15 +726,17 @@ func TestIngressMergeClearsPreview(t *testing.T) {
 	f.publish()
 	s := f.sub(subSpec{target: "2001:db8::20"})
 	s.Preview = true
+	s.PreviewTTL = 7 * 24 * time.Hour
 	if err := f.in.Submit(s); err != nil {
 		t.Fatal(err)
 	}
 	s.Preview = false
+	s.PreviewTTL = time.Hour
 	if err := f.in.Submit(s); err != nil {
 		t.Fatal(err)
 	}
-	if f.held(s).item.Submission.Preview {
-		t.Fatal("the held response stayed a preview")
+	if got := f.held(s).item.Submission; got.Preview || got.PreviewTTL != time.Hour {
+		t.Fatalf("held block: preview %t, lifetime %s; want execution for one hour", got.Preview, got.PreviewTTL)
 	}
 	challenge := f.sub(subSpec{target: "2001:db8::21"})
 	challenge.Kind, challenge.Preview = KindChallenge, true

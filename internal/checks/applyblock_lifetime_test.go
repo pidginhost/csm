@@ -171,7 +171,7 @@ func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 // A derived request can outlive the proxy inventory used to mint its root.
 func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
 	withHTTPRewrite(t, HTTPRewrite{State: RewriteNone})
-	for _, ttl := range []time.Duration{7 * 24 * time.Hour, 0} {
+	for _, ttl := range []time.Duration{time.Hour, 7 * 24 * time.Hour, 0} {
 		for _, tc := range []struct {
 			name                 string
 			sessionPeer, preview bool
@@ -187,6 +187,9 @@ func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
 				applyBlockTestSetup(t, blocker)
 				a := withAdmission(t)
 				a.executes = !tc.preview
+				if ttl == time.Hour {
+					a.respondErr = &admission.Error{Reason: admission.ReasonEngineUnavailable}
+				}
 				f := httpPeerFinding("203.0.113.91")
 				if tc.sessionPeer {
 					f.Check, f.Attribution = "ssh_login_unknown_ip", admission.AttributionPeer

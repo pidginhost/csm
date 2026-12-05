@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -164,5 +165,40 @@ func TestPreviewRefusesAttemptOnLiveLedger(t *testing.T) {
 	}
 	if _, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, expires); err != nil || !granted {
 		t.Fatalf("reservation after execute duplicate = %t, %v", granted, err)
+	}
+}
+
+// A full set of preview roots cannot crowd out the observation that owns the block.
+func TestExecutionReplacesPreviewPolicy(t *testing.T) {
+	f := liveLedgerFixture(t)
+	const addr = "192.0.2.20"
+	for i := range admission.MaxRoots {
+		root := f.published(evidenceSpec{
+			target: addr, producer: f.mail, check: "mail_takeover",
+			severity: admission.SeverityCritical, cursor: fmt.Sprint(i),
+		})
+		req := f.request(addr, root)
+		req.Preview, req.PreviewTTL = true, 7*24*time.Hour
+		if _, _, err := f.l.Enqueue(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := f.mint(evidenceSpec{target: addr, finding: "0000000000000001", cursor: "ssh"})
+	if _, err := f.l.PublishEvidence(root); err != nil {
+		t.Fatal(err)
+	}
+	req := f.request(addr, root.ID())
+	req.Entry, req.PreviewTTL = admission.EntryChallengeTimeout, time.Hour
+	c, created, err := f.l.Enqueue(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || c.Preview || c.PreviewTTL != time.Hour ||
+		c.Entry != req.Entry || c.Check != root.Check() || c.FindingID != root.FindingID() ||
+		len(c.Roots) != admission.MaxRoots || !slices.Contains(c.Roots, root.ID()) {
+		t.Fatalf("execution inherited the preview policy or lost its primary root: %+v", c)
+	}
+	if _, err := OpenAdmissionLedger(f.db, f.reg); err != nil {
+		t.Fatalf("reopening upgraded candidate: %v", err)
 	}
 }
