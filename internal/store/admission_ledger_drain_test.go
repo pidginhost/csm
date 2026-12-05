@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -62,6 +63,40 @@ func TestAdmissionLedgerReopensAfterADrain(t *testing.T) {
 	}
 	if _, err := OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
 		t.Fatalf("drained attempt still counted in the set: %v", err)
+	}
+}
+
+// The outbox proves an early retirement by its drain, with the retirement
+// row pending and once it is delivered: an attempt retired before its
+// expiry without a drain record is refused at open.
+func TestAdmissionLedgerRefusesAnEarlyRetirementWithoutItsDrain(t *testing.T) {
+	for _, delivered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delivered=%t", delivered), func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			_, a := f.admitted(7 * 24 * time.Hour)
+			if _, _, _, err := f.l.Execute(a.Attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionUnknown); err != nil {
+				t.Fatal(err)
+			}
+			f.ackAll()
+			f.tickAt(f.wall.Add(25 * time.Hour))
+			_, got, _, err := f.l.RetireDrained(a.Attempt.ID, 24*time.Hour)
+			if err != nil || got.Drained.IsZero() {
+				t.Fatalf("drain = %+v, %v", got, err)
+			}
+			if delivered {
+				f.ackAll()
+			}
+			got.Drained = time.Time{}
+			if err = f.db.bolt.Update(func(tx *bolt.Tx) error { return putAttempt(tx, got) }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+				t.Fatalf("early retirement without its drain: %v", err)
+			}
+		})
 	}
 }
 

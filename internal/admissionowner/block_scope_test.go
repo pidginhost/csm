@@ -362,3 +362,64 @@ func TestScanBlockRunsAfterIncidentPreview(t *testing.T) {
 		t.Fatalf("want one scan block for one hour, got %+v", applied)
 	}
 }
+
+// A served live preview never stale-refuses a later executable block for
+// its address: admission never blocked it, so nothing ended for the stale
+// rule to protect. Legacy dropped its spray entry once the block was taken.
+func TestScanBlockRunsAfterServedPreview(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		earlier time.Duration
+	}{
+		{"equal observation", 0},
+		{"earlier observation", time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			o, _, _ := policyOwner(t, f, blocks, validPolicy(1))
+			checks.SetResponseAdmission(o)
+			t.Cleanup(func() { checks.SetResponseAdmission(nil) })
+			turn(t, o)
+			at := f.host.now()
+			spray, err := o.Mint(sshFinding(at, "offset=spray", alert.High))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = o.RespondPreview(admission.KindBlockIP, targetOf(spray), spray, admission.EntryScan, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if err = o.do(o.drain); err != nil {
+				t.Fatal(err)
+			}
+			queued := queuedCandidates(t, o)
+			if len(queued) != 1 || !queued[0].Preview {
+				t.Fatalf("queued = %+v, want one preview", queued)
+			}
+			id, err := queued[0].ID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn(t, o)
+			if c := candidate(t, o, id); c.State != admission.StateDryRun {
+				t.Fatalf("preview = %+v, want it served as a dry run", c)
+			}
+			root, err := o.Mint(sshFinding(at.Add(-tc.earlier), "offset=brute", alert.High))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryScan, time.Hour) {
+				t.Fatal("executable scan block was left to legacy")
+			}
+			if err = o.do(o.drain); err != nil {
+				t.Fatal(err)
+			}
+			turn(t, o)
+			_, applied := blocks.calls()
+			if len(applied) != 1 || len(applied[0]) != 1 || applied[0][0].IP != targetOf(root) {
+				t.Fatalf("want the scan block applied once after the preview, got %+v", applied)
+			}
+		})
+	}
+}

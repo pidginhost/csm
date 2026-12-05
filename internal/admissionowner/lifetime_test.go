@@ -110,6 +110,9 @@ func TestUnknownRetirementUsesReloadedLease(t *testing.T) {
 	if got := attemptOf(t, o, c); !got.Drained.Equal(a.Reserved.Add(time.Hour)) {
 		t.Errorf("drain after shortening lease = %v", got.Drained)
 	}
+	if v, err := o.Action(string(a.Attempt.ID)); err != nil || len(v.Attempts) != 1 || !v.Attempts[0].Drained.Equal(a.Reserved.Add(time.Hour)) {
+		t.Errorf("action view of the drain = %+v, %v", v, err)
+	}
 	o.halt(false)
 	fresh := newFakeBlocks()
 	opts := executeOptions(f, fresh)

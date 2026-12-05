@@ -245,6 +245,7 @@ The command uses `candidate_id` for the candidate and `attempts[].action_id` for
 | `action_id`, `seq`, `state`, `reserved`, `expires_at` | Always. |
 | `disposition`, `lane`, `finished` | Optional. |
 | `retired` | Only when true. |
+| `drained` | Only when admission retired the attempt before its expiry: the lease had passed and nothing of the block remained. |
 
 ### How a lookup is recorded
 
