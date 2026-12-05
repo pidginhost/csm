@@ -521,7 +521,7 @@ func TestStalwartReleaseUsesRef(t *testing.T) {
 	row := stalwartRow("user@example.com", "c")
 	putRows(t, db, row)
 
-	if err := releaseMailboxSuspension(row.ID, "198.51.100.9"); err != nil {
+	if err := releaseMailboxSuspension(row.ID, "198.51.100.9", false); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(f.enabled, []string{"c"}) {

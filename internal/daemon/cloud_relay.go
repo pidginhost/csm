@@ -243,7 +243,7 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 
 	// Registered before the unlock defer so owner I/O runs after it.
 	defer func() { stampMailAccountOwner(findings, user) }()
-	unlock := lockMailResponse(store.MailboxSuspensionID(activeMailBackend.name(), user))
+	unlock := lockMailResponse(evidenceAddressLock(activeMailBackend.name(), user))
 	defer unlock()
 	w := lockCloudRelayWindowForUpdate(user, now)
 	defer w.mu.Unlock()
@@ -351,8 +351,9 @@ func retroCloudRelayResponse(cfg *config.Config, f alert.Finding) {
 // forgetCloudRelayEvidence drops a released mailbox's cloud-relay window so
 // sends from before the release cannot trigger again.
 func forgetCloudRelayEvidence(user string) {
+	mailbox := store.MailboxEvidenceKey(user)
 	cloudRelayWindows.Range(func(key, val any) bool {
-		if strings.EqualFold(key.(string), user) {
+		if store.MailboxEvidenceKey(key.(string)) == mailbox {
 			w := val.(*cloudRelayWindow)
 			w.mu.Lock()
 			cloudRelayWindows.CompareAndDelete(key, val)

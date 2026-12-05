@@ -49,6 +49,9 @@ type MailboxSuspension struct {
 	SuspendedAt time.Time  `json:"suspended_at"`
 	ReleasedAt  *time.Time `json:"released_at,omitempty"`
 	ReleasedBy  string     `json:"released_by,omitempty"`
+	// Preserve the boundary when evidence expires or a restriction has to
+	// be reapplied before its previous release can be confirmed.
+	IncidentStart time.Time `json:"incident_start,omitzero"`
 	// RecentMailboxSuspensions preserves allowance usage when an account
 	// hold replaces this response or an alias changes its domain.
 	// Nil means an older row; an empty list means its usage has expired.
@@ -135,8 +138,9 @@ func (db *DB) ListMailboxSuspensions() ([]MailboxSuspension, error) {
 	return out, err
 }
 
-// MarkMailboxSuspensionReleased stamps the release time and who released it.
-func (db *DB) MarkMailboxSuspensionReleased(id string, at time.Time, by string) error {
+// MarkMailboxSuspensionReleased commits the cleaned profiles, ledger cutoff
+// and release record together.
+func (db *DB) MarkMailboxSuspensionReleased(id string, at time.Time, by string, profiles map[string]SenderProfile) error {
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(mailboxSuspensionsBucket))
 		v := b.Get([]byte(id))
@@ -154,7 +158,22 @@ func (db *DB) MarkMailboxSuspensionReleased(id string, at time.Time, by string) 
 			if err != nil {
 				return err
 			}
-			if err := tx.Bucket([]byte(mailboxEvidenceBucket)).Put([]byte(MailboxEvidenceKey(s.Subject)), marker); err != nil {
+			evidence := tx.Bucket([]byte(mailboxEvidenceBucket))
+			key := MailboxEvidenceKey(s.Subject)
+			var ledger MailboxEvidence
+			if raw := evidence.Get([]byte(key)); raw != nil && json.Unmarshal(raw, &ledger) == nil {
+				if first := ledger.earliestSignal(time.Time{}); !first.IsZero() {
+					if err := preserveSuspendedIncidentStarts(tx, map[string]time.Time{key: first}); err != nil {
+						return err
+					}
+				}
+			}
+			if err := evidence.Put([]byte(key), marker); err != nil {
+				return err
+			}
+		}
+		for mailbox, profile := range profiles {
+			if err := putSenderProfile(tx, mailbox, profile); err != nil {
 				return err
 			}
 		}
@@ -165,4 +184,69 @@ func (db *DB) MarkMailboxSuspensionReleased(id string, at time.Time, by string) 
 		}
 		return b.Put([]byte(id), payload)
 	})
+}
+
+// preserveSuspendedIncidentStarts runs in the transaction removing evidence.
+// A batch expiry walks the suspensions once, including Stalwart rows whose ID
+// is an account ID hash while the evidence uses the login address.
+func preserveSuspendedIncidentStarts(tx *bolt.Tx, lost map[string]time.Time) error {
+	if len(lost) == 0 {
+		return nil
+	}
+	b := tx.Bucket([]byte(mailboxSuspensionsBucket))
+	var updates []MailboxSuspension
+	if err := b.ForEach(func(_, v []byte) error {
+		var s MailboxSuspension
+		// A damaged suspension has no readable identity. Leave its row
+		// intact while other mailboxes continue recording evidence.
+		if json.Unmarshal(v, &s) == nil && s.ReleasedAt == nil {
+			first, ok := lost[MailboxEvidenceKey(s.Subject)]
+			if ok && (s.IncidentStart.IsZero() || first.Before(s.IncidentStart)) {
+				s.IncidentStart = first
+				updates = append(updates, s)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, s := range updates {
+		data, err := json.Marshal(s)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(s.ID), data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MailboxIncidentStart reads the open suspension and the live ledger in one
+// snapshot, so a concurrent expiry cannot move a signal between the two reads.
+func (db *DB) MailboxIncidentStart(id string, window time.Duration) (time.Time, error) {
+	var start time.Time
+	err := db.bolt.View(func(tx *bolt.Tx) error {
+		v := tx.Bucket([]byte(mailboxSuspensionsBucket)).Get([]byte(id))
+		if v == nil {
+			return ErrMailboxSuspensionNotFound
+		}
+		var s MailboxSuspension
+		if err := json.Unmarshal(v, &s); err != nil {
+			return err
+		}
+		start = s.SuspendedAt.Add(-window)
+		if !s.IncidentStart.IsZero() && s.IncidentStart.Before(start) {
+			start = s.IncidentStart
+		}
+		if v := tx.Bucket([]byte(mailboxEvidenceBucket)).Get([]byte(MailboxEvidenceKey(s.Subject))); v != nil {
+			var e MailboxEvidence
+			if err := json.Unmarshal(v, &e); err != nil {
+				return err
+			}
+			start = e.earliestSignal(start)
+		}
+		return nil
+	})
+	return start, err
 }

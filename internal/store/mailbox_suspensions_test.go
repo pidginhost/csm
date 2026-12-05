@@ -100,7 +100,7 @@ func TestMarkMailboxSuspensionReleased(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC().Truncate(time.Second)
-	if err := db.MarkMailboxSuspensionReleased(s.ID, at, "admin"); err != nil {
+	if err := db.MarkMailboxSuspensionReleased(s.ID, at, "admin", nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := db.GetMailboxSuspension(s.ID)
@@ -110,7 +110,7 @@ func TestMarkMailboxSuspensionReleased(t *testing.T) {
 	if got.ReleasedAt == nil || !got.ReleasedAt.Equal(at) || got.ReleasedBy != "admin" {
 		t.Fatalf("released = %v by %q, want %v by admin", got.ReleasedAt, got.ReleasedBy, at)
 	}
-	err = db.MarkMailboxSuspensionReleased(MailboxSuspensionID("cpanel", "nobody@example.com"), at, "admin")
+	err = db.MarkMailboxSuspensionReleased(MailboxSuspensionID("cpanel", "nobody@example.com"), at, "admin", nil)
 	if !errors.Is(err, ErrMailboxSuspensionNotFound) {
 		t.Fatalf("unknown ID: err = %v, want ErrMailboxSuspensionNotFound", err)
 	}

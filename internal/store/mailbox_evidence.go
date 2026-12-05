@@ -58,6 +58,25 @@ type MailboxEvidence struct {
 	SendingHandled bool `json:"sending_handled,omitempty"`
 }
 
+// earliestSignal returns the first dated observation, or the supplied
+// boundary if every signal is later.
+func (e MailboxEvidence) earliestSignal(boundary time.Time) time.Time {
+	for _, signal := range e.Signals {
+		if !signal.First.IsZero() && (boundary.IsZero() || signal.First.Before(boundary)) {
+			boundary = signal.First
+		}
+	}
+	return boundary
+}
+
+func (e MailboxEvidence) lostFirst(first time.Time) bool {
+	if first.IsZero() {
+		return false
+	}
+	next := e.earliestSignal(time.Time{})
+	return next.IsZero() || next.After(first)
+}
+
 func (e MailboxEvidence) empty() bool {
 	return len(e.Signals) == 0 && e.LastNewCountry.IsZero() && e.ReportedAt == nil && e.ClearedAt.IsZero()
 }
@@ -76,7 +95,13 @@ func (db *DB) UpdateMailboxEvidence(mailbox string, fn func(*MailboxEvidence)) (
 				return err
 			}
 		}
+		first := e.earliestSignal(time.Time{})
 		fn(&e)
+		if e.lostFirst(first) {
+			if err := preserveSuspendedIncidentStarts(tx, map[string]time.Time{string(key): first}); err != nil {
+				return err
+			}
+		}
 		if e.empty() {
 			return b.Delete(key)
 		}
@@ -116,6 +141,7 @@ func (db *DB) PruneMailboxEvidence(fn func(mailbox string, e *MailboxEvidence)) 
 		b := tx.Bucket([]byte(mailboxEvidenceBucket))
 		var expired [][]byte
 		rewritten := map[string][]byte{}
+		lost := make(map[string]time.Time)
 		cursor := b.Cursor()
 		for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
 			var e MailboxEvidence
@@ -125,7 +151,11 @@ func (db *DB) PruneMailboxEvidence(fn func(mailbox string, e *MailboxEvidence)) 
 				}
 				continue
 			}
+			first := e.earliestSignal(time.Time{})
 			fn(string(k), &e)
+			if e.lostFirst(first) {
+				lost[string(k)] = first
+			}
 			if e.empty() {
 				expired = append(expired, append([]byte(nil), k...))
 				continue
@@ -137,6 +167,9 @@ func (db *DB) PruneMailboxEvidence(fn func(mailbox string, e *MailboxEvidence)) 
 			if !bytes.Equal(v, val) {
 				rewritten[string(k)] = val
 			}
+		}
+		if err := preserveSuspendedIncidentStarts(tx, lost); err != nil {
+			return err
 		}
 		for _, k := range expired {
 			if err := b.Delete(k); err != nil {

@@ -102,6 +102,12 @@ func senderBaseline(p store.SenderProfile, now time.Time) senderBaselineStats {
 	b := senderBaselineStats{countries: map[string]bool{}}
 	today := senderDayKey(now)
 	oldest, oldestCountry := senderHistoryCutoffs(now)
+	if accepted := p.FalseAlarm; accepted != nil && accepted.Day == today {
+		b.maxHourIPs, b.maxDayIPs, b.maxRecipients = accepted.MaxHourIPs, accepted.DayIPs, accepted.Recipients
+		for _, c := range accepted.Countries {
+			b.countries[c] = true
+		}
+	}
 	for country, last := range p.Countries {
 		if last >= oldestCountry && last < today {
 			b.countries[country] = true
@@ -294,7 +300,7 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 
 	// Registered before the unlock defer so owner I/O runs after it.
 	defer func() { stampMailAccountOwner(findings, user) }()
-	unlock := lockMailResponse(store.MailboxSuspensionID(activeMailBackend.name(), user))
+	unlock := lockMailResponse(evidenceAddressLock(activeMailBackend.name(), user))
 	defer unlock()
 	w := lockSenderWindow(user, now)
 	defer w.mu.Unlock()
@@ -332,6 +338,9 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 
 	today := senderDayKey(now)
 	if w.dayKey != today {
+		if accepted := w.profile.FalseAlarm; accepted != nil && accepted.Day < today {
+			w.profile.FalseAlarm = nil
+		}
 		w.profile.Expire(senderHistoryCutoffs(now))
 		w.baseline = senderBaseline(w.profile, now)
 		w.dayKey = today
@@ -341,24 +350,11 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 		day = &store.SenderDay{}
 		w.profile.Days[today] = day
 	}
-	day.Sends++
-	if ip != "" {
-		day.IPs = addDistinct(day.IPs, ip, senderMaxDaySet)
+	updateSenderDay(day, ip, country, recipients, hourIPs)
+	if accepted := w.profile.FalseAlarm; accepted != nil && accepted.Day == today {
+		day = &accepted.Current
+		updateSenderDay(day, ip, country, recipients, hourIPs)
 	}
-	if country != "" {
-		day.Countries = addDistinct(day.Countries, country, senderMaxDaySet)
-	}
-	var messageRecipients []string
-	for _, r := range recipients {
-		r = strings.ToLower(r)
-		day.Recipients = addDistinct(day.Recipients, r, senderMaxDaySet)
-		// Only the distinction between one and multiple recipients matters.
-		messageRecipients = addDistinct(messageRecipients, r, 2)
-	}
-	if len(messageRecipients) == 1 {
-		day.SingleRecipients = addDistinct(day.SingleRecipients, messageRecipients[0], senderMaxDaySet)
-	}
-	day.MaxHourIPs = max(day.MaxHourIPs, hourIPs)
 	w.dirty = true
 	base := w.baseline
 
@@ -437,6 +433,27 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 	}}
 }
 
+func updateSenderDay(day *store.SenderDay, ip, country string, recipients []string, hourIPs int) {
+	day.Sends++
+	if ip != "" {
+		day.IPs = addDistinct(day.IPs, ip, senderMaxDaySet)
+	}
+	if country != "" {
+		day.Countries = addDistinct(day.Countries, country, senderMaxDaySet)
+	}
+	var messageRecipients []string
+	for _, r := range recipients {
+		r = strings.ToLower(r)
+		day.Recipients = addDistinct(day.Recipients, r, senderMaxDaySet)
+		// Only the distinction between one and multiple recipients matters.
+		messageRecipients = addDistinct(messageRecipients, r, 2)
+	}
+	if len(messageRecipients) == 1 {
+		day.SingleRecipients = addDistinct(day.SingleRecipients, messageRecipients[0], senderMaxDaySet)
+	}
+	day.MaxHourIPs = max(day.MaxHourIPs, hourIPs)
+}
+
 // respondToMailboxCompromise suspends the abused credential and marks its
 // domain so rate alerts stay quiet while the response settles. The domain
 // marker is correlation state, not an auto-response action, so it is kept
@@ -457,63 +474,35 @@ func respondToMailboxCompromise(cfg *config.Config, authUser, check, reason stri
 	return stopped
 }
 
-// forgetSenderEvidence drops a released mailbox's sending evidence: its
-// rolling hour and today's counts. Sends from before a release must not
-// suspend the mailbox again.
-func forgetSenderEvidence(user string, now time.Time) error {
+// The address lock excludes new sends until the release commits. Flushing
+// leaves maintenance free to evict a clean window while the backend runs.
+func prepareSenderRelease(db *store.DB, user string) (map[string]store.SenderProfile, []string, error) {
 	if !strings.Contains(user, "@") {
-		return nil
+		return nil, nil, nil
 	}
-	db := store.Global()
-	keys := map[string]bool{}
-	if db != nil {
-		stored, err := db.SenderProfileKeys(user)
-		if err != nil {
-			return err
+	mailbox := store.MailboxEvidenceKey(user)
+	var cached []string
+	var flushErr error
+	senderWindows.Range(func(key, val any) bool {
+		name := key.(string)
+		if store.MailboxEvidenceKey(name) != mailbox {
+			return true
 		}
-		for _, key := range stored {
-			keys[key] = true
+		w := val.(*senderWindow)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.db == db && !w.flush(name) {
+			flushErr = fmt.Errorf("save sender profile for %s", name)
+			return false
 		}
-	}
-	senderWindows.Range(func(key, _ any) bool {
-		if strings.EqualFold(key.(string), user) {
-			keys[key.(string)] = true
-		}
+		cached = append(cached, name)
 		return true
 	})
-	for key := range keys {
-		if err := forgetSenderWindow(key, now, db); err != nil {
-			return err
-		}
+	if flushErr != nil {
+		return nil, nil, flushErr
 	}
-	return nil
-}
-
-func forgetSenderWindow(user string, now time.Time, db *store.DB) error {
-	w := lockSenderWindow(user, now)
-	defer w.mu.Unlock()
-	if (!w.loaded || w.db != db) && db != nil {
-		profile, err := db.GetSenderProfile(user)
-		if err != nil {
-			return fmt.Errorf("load sender profile for %s: %w", user, err)
-		} else {
-			w.profile = profile
-			w.db, w.loaded, w.dayKey = db, true, ""
-		}
-	}
-	w.events, w.countries = nil, nil
-	w.firedAt, w.firedSeverity = time.Time{}, 0
-	if w.loaded {
-		// A release clears potentially compromised sends. Only older,
-		// naturally expired days contribute to country memory.
-		delete(w.profile.Days, senderDayKey(now))
-		w.profile.Expire(senderHistoryCutoffs(now))
-		w.dirty = true
-		if !w.flush(user) {
-			return fmt.Errorf("save cleared sender profile for %s", user)
-		}
-	}
-	return nil
+	profiles, err := db.MailboxSenderProfiles(mailbox)
+	return profiles, cached, err
 }
 
 // senderEvictWindow is how long a per-user window may stay idle before it is

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -632,23 +633,22 @@ func TestForgetSenderEvidence_StopsRetrigger(t *testing.T) {
 	withGlobalStore(t, func(db *store.DB) {
 		cfg := cloudRelayTestConfig()
 		user := "user@example.com"
+		dayStart := time.Now().UTC().Truncate(24 * time.Hour)
 		for i := 0; i < 5; i++ {
-			if got := sendAt(t, cfg, senderTestNow.Add(time.Duration(i)*90*time.Minute), user, fmt.Sprintf("203.0.113.%d", i+1), "a@example.net"); len(got) != 0 {
+			if got := sendAt(t, cfg, dayStart.Add(time.Duration(i)*90*time.Minute), user, fmt.Sprintf("203.0.113.%d", i+1), "a@example.net"); len(got) != 0 {
 				t.Fatalf("send %d: unexpected %+v", i+1, got)
 			}
 		}
-		if err := forgetSenderEvidence(user, senderTestNow.Add(6*time.Hour+time.Minute)); err != nil {
-			t.Fatal(err)
-		}
+		releaseTestSender(t, db, user)
 		profile, err := db.GetSenderProfile(user)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if profile.Days[senderDayKey(senderTestNow)] != nil {
-			t.Fatalf("today's counts survived the release: %+v", profile.Days)
+		if !reflect.DeepEqual(profile.Days[senderDayKey(dayStart)], &store.SenderDay{Sends: 5}) {
+			t.Fatalf("expected only today's activity after release: %+v", profile.Days)
 		}
 		// Without the reset, this sixth address of the day raises a finding.
-		if got := sendAt(t, cfg, senderTestNow.Add(7*time.Hour+30*time.Minute), user, "203.0.113.6", "a@example.net"); len(got) != 0 {
+		if got := sendAt(t, cfg, dayStart.Add(7*time.Hour+30*time.Minute), user, "203.0.113.6", "a@example.net"); len(got) != 0 {
 			t.Fatalf("sends from before the release triggered again: %+v", got)
 		}
 	})
@@ -658,26 +658,112 @@ func TestForgetSenderEvidence_PreservesOnlyPriorCountries(t *testing.T) {
 	resetSenderProfileState()
 	withGlobalStore(t, func(db *store.DB) {
 		user := "user@example.com"
-		last := senderDayKey(senderTestNow.AddDate(0, 0, -31))
+		dayStart := time.Now().UTC().Truncate(24 * time.Hour)
+		last := senderDayKey(dayStart.AddDate(0, 0, -31))
 		if err := db.SetSenderProfile(user, store.SenderProfile{
 			Days: map[string]*store.SenderDay{
-				last:                        {Sends: 1, Countries: []string{"DE"}, Recipients: []string{"old@example.net"}},
-				senderDayKey(senderTestNow): {Sends: 1, Countries: []string{"US"}},
+				last:                   {Sends: 1, Countries: []string{"DE"}, Recipients: []string{"old@example.net"}},
+				senderDayKey(dayStart): {Sends: 1, Countries: []string{"US"}},
 			},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := forgetSenderEvidence(user, senderTestNow); err != nil {
-			t.Fatal(err)
-		}
+		releaseTestSender(t, db, user)
 		p, err := db.GetSenderProfile(user)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Days) != 0 || len(p.Countries) != 1 || p.Countries["DE"] != last {
+		if !reflect.DeepEqual(p.Days, map[string]*store.SenderDay{senderDayKey(dayStart): {Sends: 1}}) || len(p.Countries) != 1 || p.Countries["DE"] != last {
 			t.Fatalf("release must discard today's evidence and retain the prior sighting: %+v", p)
 		}
 	})
+}
+
+// After a compromise, the attacker's sends must not vouch for a return from
+// the same place. A false alarm keeps them, so the same sending is not
+// suspended again.
+func TestMailboxRelease_CompromiseForgetsIncidentSends(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		falseAlarm  bool
+		incidentAgo int  // days before the release that the mailbox was suspended
+		planted     bool // the attacker also sent once, three days before the suspension
+		prune       bool
+		loaded      bool // the attacker sent just before the release, so its window is cached
+		want        []alert.Severity
+	}{
+		{name: "false alarm keeps the incident", falseAlarm: true, incidentAgo: 2},
+		{name: "compromise forgets the incident day", incidentAgo: 2, want: []alert.Severity{alert.Critical}},
+		{name: "compromise forgets a sign before the suspension", incidentAgo: 2, planted: true, want: []alert.Severity{alert.Critical}},
+		{name: "compromise rebuilds a cached window", incidentAgo: 0, planted: true, loaded: true, want: []alert.Severity{alert.Critical}},
+		{name: "false alarm keeps a remembered country", falseAlarm: true, incidentAgo: 20, prune: true, want: []alert.Severity{alert.High}},
+		{name: "compromise forgets a remembered country", incidentAgo: 20, prune: true, want: []alert.Severity{alert.Critical}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetSenderProfileState()
+			stubGeo(t, map[string]string{"198.51.100.7": "US", "203.0.113.5": "RO"})
+			withGlobalStore(t, func(db *store.DB) {
+				user := "office@example.com"
+				now := time.Now()
+				suspended := now.AddDate(0, 0, -tc.incidentAgo)
+				// Two days of its own sending; the incident adds the third
+				// active day that new-country detection needs.
+				p := store.SenderProfile{Days: map[string]*store.SenderDay{}, Countries: map[string]string{}}
+				ro := []int{6, 8}
+				if tc.incidentAgo > senderBaselineDays {
+					ro = append(ro, 10)
+				}
+				for _, ago := range ro {
+					p.Days[senderDayKey(now.AddDate(0, 0, -ago))] = &store.SenderDay{
+						Sends: 3, IPs: []string{"203.0.113.5"}, MaxHourIPs: 1, Countries: []string{"RO"}, Recipients: []string{"a@example.net"},
+					}
+				}
+				burst := manyRecipients(senderRcptFloorDay)
+				p.Days[senderDayKey(suspended)] = &store.SenderDay{
+					Sends: len(burst), IPs: []string{"198.51.100.7"}, MaxHourIPs: 1, Countries: []string{"US"}, Recipients: burst, SingleRecipients: burst,
+				}
+				if tc.planted {
+					planted := suspended.AddDate(0, 0, -3)
+					p.Days[senderDayKey(planted)] = &store.SenderDay{
+						Sends: 1, IPs: []string{"198.51.100.7"}, MaxHourIPs: 1, Countries: []string{"US"}, Recipients: []string{"b@example.net"},
+					}
+					if _, err := db.UpdateMailboxEvidence(user, func(e *store.MailboxEvidence) {
+						e.Signals = append(e.Signals, store.MailboxSignal{Kind: signalNewCountry, Key: "US", First: planted, Last: planted, Count: 1})
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := db.SetSenderProfile(user, p); err != nil {
+					t.Fatal(err)
+				}
+				if tc.prune {
+					pruneSenderHistory(now)
+				}
+				if tc.loaded {
+					sendAt(t, cloudRelayTestConfig(), now.Add(-time.Minute), user, "198.51.100.7", "x@example.net")
+				}
+				row := store.MailboxSuspension{
+					ID: store.MailboxSuspensionID(activeMailBackend.name(), user), Backend: activeMailBackend.name(),
+					Subject: user, Kind: store.SuspensionKindMailbox, SuspendedAt: suspended,
+				}
+				if err := db.PutMailboxSuspension(row); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := finishMailboxRelease(db, row, "operator", tc.falseAlarm, nil); err != nil {
+					t.Fatal(err)
+				}
+				var got []alert.Severity
+				for _, rcpt := range burst {
+					for _, f := range sendAt(t, cloudRelayTestConfig(), now, user, "198.51.100.7", rcpt) {
+						got = append(got, f.Severity)
+					}
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("the same sending after release: got severities %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
 }
 
 // A payroll run each month from the same cloud address must not read as a

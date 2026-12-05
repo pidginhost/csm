@@ -2,6 +2,7 @@ package webui
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -21,7 +22,8 @@ type MailboxSuspensionRow struct {
 // implements it; tests use a fake.
 type MailboxSuspensions interface {
 	ListSuspensions() ([]MailboxSuspensionRow, error)
-	ReleaseSuspension(id, actor string) error
+	// A false alarm keeps the mailbox's sending history, including the release day.
+	ReleaseSuspension(id, actor string, falseAlarm bool) error
 }
 
 // ErrSuspensionReleased reports a release of a suspension already lifted.
@@ -73,8 +75,16 @@ func (s *Server) apiEmailSuspensionAction(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, "Mailbox suspensions are not available on this host", http.StatusServiceUnavailable)
 		return
 	}
+	// No body, or no false_alarm, is a release after a compromise.
+	var req struct {
+		FalseAlarm bool `json:"false_alarm"`
+	}
+	if err := decodeJSONBodyLimited(w, r, 1024, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSONError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
 	actor, _ := s.requestActor(r)
-	if err := s.mailboxSuspensions.ReleaseSuspension(id, actor); err != nil {
+	if err := s.mailboxSuspensions.ReleaseSuspension(id, actor, req.FalseAlarm); err != nil {
 		switch {
 		case errors.Is(err, store.ErrMailboxSuspensionNotFound):
 			writeJSONError(w, "Suspension not found", http.StatusNotFound)
@@ -85,6 +95,10 @@ func (s *Server) apiEmailSuspensionAction(w http.ResponseWriter, r *http.Request
 		}
 		return
 	}
-	s.auditLog(r, "email_mailbox_release", id, "released a mailbox suspension")
+	detail := "released a mailbox suspension"
+	if req.FalseAlarm {
+		detail += " as a false alarm"
+	}
+	s.auditLog(r, "email_mailbox_release", id, detail)
 	writeOK(w, map[string]any{"id": id})
 }
