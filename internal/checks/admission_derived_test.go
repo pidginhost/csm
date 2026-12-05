@@ -43,8 +43,8 @@ func TestApplyBlockAsksAdmissionThroughItsEntry(t *testing.T) {
 		t.Fatal("blocked with block_ips off")
 	}
 	want := []respondCall{
-		{kind: admission.KindBlockIP, check: "wp_login_bruteforce", target: "203.0.113.50", cursor: "offset=7", via: admission.EntryChallengeTimeout, rooted: true},
-		{kind: admission.KindBlockIP, target: "203.0.113.51", via: admission.EntryIncident},
+		{kind: admission.KindBlockIP, check: "wp_login_bruteforce", target: "203.0.113.50", cursor: "offset=7", via: admission.EntryChallengeTimeout, rooted: true, ttl: time.Hour},
+		{kind: admission.KindBlockIP, target: "203.0.113.51", via: admission.EntryIncident, ttl: time.Hour},
 		{kind: admission.KindBlockIP, target: "203.0.113.50", via: admission.EntryIncident},
 	}
 	if got := a.responses(); !sameResponses(got, want) {

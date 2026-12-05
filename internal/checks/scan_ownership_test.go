@@ -90,10 +90,10 @@ type scanSwitchAdmission struct {
 	afterRead func()
 }
 
-func (a scanSwitchAdmission) ExecutesBlocks() bool {
-	executes := a.fakeAdmission.ExecutesBlocks()
+func (a scanSwitchAdmission) ExecutesBlock(entry admission.Entry, lifetime time.Duration) (bool, bool) {
+	live, executes := a.fakeAdmission.ExecutesBlock(entry, lifetime)
 	a.afterRead()
-	return executes
+	return live, executes
 }
 
 // A concurrent owner replacement or policy publication cannot turn a spray
