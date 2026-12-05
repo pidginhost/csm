@@ -49,6 +49,9 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	case c.State == admission.StateDryRun || c.Reason == admission.ReasonVerdictAllow:
 		err = raiseSchema(tx, admissionSchemaShadow)
 	}
+	if err == nil && c.Preview {
+		err = addFeature(tx, featurePreview)
+	}
 	if err != nil {
 		return err
 	}
@@ -173,7 +176,7 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 	cur, err := loadCandidate(tx, id)
 	switch {
 	case err == nil:
-		return l.coalesceTx(q, cur, ids)
+		return l.coalesceTx(q, cur, ids, req.Preview)
 	case !errors.Is(err, errCandidateMissing):
 		return admission.Candidate{}, false, err
 	}
@@ -203,6 +206,7 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 		Scope:       admission.Scope{Owner: owner, Effect: key.Kind.Effect()},
 		Entry:       entry,
 		PreviewTTL:  req.PreviewTTL,
+		Preview:     req.Preview,
 		Check:       primary.Check(),
 		FindingID:   primary.FindingID(),
 		Roots:       ids,
@@ -227,8 +231,9 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 // records its new assessment. The request alone and the merged set must
 // both assess for the target; queue age and age-out never move. An
 // in-flight candidate's roots are frozen, so it only acknowledges roots it
-// already holds.
-func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []admission.EvidenceID) (admission.Candidate, bool, error) {
+// already holds. A queued candidate stays a preview only while every
+// arrival is one.
+func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []admission.EvidenceID, preview bool) (admission.Candidate, bool, error) {
 	tx, now := q.tx, q.now
 	if cur.State.Terminal() {
 		return admission.Candidate{}, false, admission.ErrCandidateTerminal
@@ -277,7 +282,9 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if !now.Before(cur.AgeOut) {
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	}
-	if slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner {
+	cleared := cur.Preview && !preview
+	cur.Preview = cur.Preview && preview
+	if slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner && !cleared {
 		return cur, false, nil
 	}
 	id, _ := cur.ID()

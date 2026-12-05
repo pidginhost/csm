@@ -39,6 +39,8 @@ type CandidateRequest struct {
 	// PreviewTTL is the selected lifetime, fixed on the first candidate.
 	// Zero uses the configured response lifetime at reservation.
 	PreviewTTL time.Duration
+	// Preview asks for a block the legacy writer still applies.
+	Preview bool
 	// Support lists further roots, such as independent corroboration.
 	Support []EvidenceID
 }
