@@ -1807,9 +1807,9 @@ test('queue rows read oldest first with age, sender, recipients, size, reason an
     ]);
     const doc = page.document;
     assert.deepEqual(Array.from(doc.querySelectorAll('#email-queue-table thead th')).map(flat),
-        ['Age', 'From', 'To', 'Size', 'Why stuck', 'State', 'Actions']);
+        ['', 'Age', 'From', 'To', 'Size', 'Why stuck', 'State', 'Actions']);
     assert.deepEqual(queueRows(page).map(r => r.getAttribute('data-queue-id')), QID, 'rows are not in the server order, oldest first');
-    const [bounce, login, plain] = queueRows(page).map(r => Array.from(r.children).slice(0, 6).map(flat));
+    const [bounce, login, plain] = queueRows(page).map(r => Array.from(r.children).slice(1, 7).map(flat));
     assert.deepEqual(bounce, ['3d 7h', 'bounce', 'ghost@example.net', '2.0 KB', 'frozen: undeliverable bounce', 'Frozen']);
     assert.deepEqual(login, ['5h', 'news@example.com (shopuser)', 'r0@example.net +119 more', '512 B', 'rate limited', 'Queued']);
     assert.deepEqual(plain, ['30m', 'shop@example.com', 'first@example.net', '1.5 KB', 'connection refused', 'Queued']);
@@ -1952,6 +1952,139 @@ test('each queue action names the message and its first recipient, then posts to
     assert.equal(page.requests.filter(r => r.method === 'POST').length, 0);
 });
 
+// queueBulk is the bulk button for action on the Queue tab.
+function queueBulk(page, action) {
+    return page.document.getElementById('email-queue-bulk-' + action);
+}
+
+function pickQueued(page, ...ids) {
+    for (const id of ids) queueRow(page, id).querySelector('.email-queue-cb').click();
+}
+
+test('queue rows can be picked, and each bulk action counts only the picked messages it applies to', async () => {
+    const page = await queuePage([
+        queueMsg(QID[0], { frozen: true }),
+        queueMsg(QID[1]),
+        queueMsg(QID[2], { unreadable: 'spool data file missing', size: 0 })
+    ]);
+    const doc = page.document;
+    for (const id of QID) {
+        const cb = queueRow(page, id).querySelector('.email-queue-cb');
+        assert.ok(cb, 'no checkbox on ' + id);
+        assert.equal(cb.getAttribute('aria-label'), 'Select message ' + id);
+    }
+    const shown = () => ['thaw', 'retry', 'bounce', 'delete'].filter(a => !queueBulk(page, a).classList.contains('d-none'));
+    assert.deepEqual(shown(), [], 'bulk actions show with nothing picked');
+    pickQueued(page, QID[1]);
+    assert.deepEqual(shown(), ['retry', 'bounce', 'delete'], 'Thaw shows for a message that is not frozen');
+    doc.getElementById('email-queue-select-all').click();
+    assert.deepEqual(shown(), ['thaw', 'retry', 'bounce', 'delete']);
+    assert.deepEqual(['thaw', 'retry', 'bounce', 'delete'].map(a => flat(queueBulk(page, a))),
+        ['Thaw 1 message(s)', 'Retry 2 message(s)', 'Return 2 message(s)', 'Delete 3 message(s)']);
+    doc.getElementById('email-queue-select-all').click();
+    assert.deepEqual(shown(), [], 'clearing the pick left bulk actions on screen');
+});
+
+test('a queue bulk action asks once, posts each applicable message in turn and sums up', async () => {
+    for (const [action, okLabel, danger, words, done] of [
+        ['thaw', 'Thaw', false, /^Thaw 2 messages\? Exim tries them again on its next queue run\. 1 picked message is not frozen and is skipped\.$/, ['thawed', 'Thawed 2 of 2', 'success']],
+        ['retry', 'Retry now', false, /^Try delivering 2 messages now\? 1 picked message exim cannot read is skipped\.$/, ['attempt_started', 'Delivery attempts started for 2 of 2', 'success']],
+        ['bounce', 'Return to sender', true, /^Give up on 2 messages and return them to their senders\? Exim stops trying and sends each sender a bounce, except for messages that are bounces themselves\. 1 picked message exim cannot read is skipped\.$/, ['bounced', 'Returned 2 of 2', 'success']],
+        ['delete', 'Delete', true, /^Delete 3 messages\? No bounce is sent and this cannot be undone\.$/, ['removed', 'Deleted 3 of 3', 'success']]
+    ]) {
+        const list = action === 'thaw'
+            ? [queueMsg(QID[0], { frozen: true }), queueMsg(QID[1], { frozen: true }), queueMsg(QID[2])]
+            : [queueMsg(QID[0], { frozen: true }), queueMsg(QID[1]), queueMsg(QID[2], { unreadable: 'spool data file missing', size: 0 })];
+        const page = await queuePage(list);
+        const asked = stubConfirm(page);
+        pickQueued(page, ...QID);
+        queueBulk(page, action).click();
+        await settle();
+        assert.equal(asked.length, 1, action + ' did not ask once');
+        assert.match(asked[0].message, words);
+        assert.equal(asked[0].opts.okLabel, okLabel);
+        assert.equal(!!asked[0].opts.danger, danger, action + ' danger');
+        const targets = action === 'thaw' ? QID.slice(0, 2) : action === 'delete' ? QID : QID.slice(0, 2);
+        for (const id of targets) {
+            const posts = page.requests.filter(r => r.method === 'POST');
+            assert.equal(posts.length, targets.indexOf(id) + 1, action + ' did not post one message at a time');
+            assert.equal(posts[posts.length - 1].url, '/api/v1/email/queue/' + id + '/' + action);
+            assert.ok(Object.prototype.hasOwnProperty.call(posts[posts.length - 1].headers, 'X-CSRF-Token'), action + ' posted without the CSRF header');
+            page.respond('/api/v1/email/queue/' + id + '/' + action, 200, { outcome: done[0] });
+            await settle();
+        }
+        assert.equal(page.requests.filter(r => r.method === 'POST').length, targets.length, action + ' posted a skipped message');
+        assert.deepEqual(page.toasts, [[done[1], done[2]]], action);
+        assert.equal(page.pending('/api/v1/email/queue?').length, 1, 'the list did not reload after bulk ' + action);
+        assert.equal(page.document.querySelectorAll('.email-queue-cb:checked').length, 0, 'the pick outlived the bulk ' + action);
+    }
+
+    // Cancel posts nothing and leaves the pick.
+    const page = await queuePage([queueMsg(QID[0]), queueMsg(QID[1])]);
+    stubConfirm(page, false);
+    pickQueued(page, QID[0], QID[1]);
+    queueBulk(page, 'delete').click();
+    await settle();
+    assert.equal(page.requests.filter(r => r.method === 'POST').length, 0);
+    assert.equal(page.document.querySelectorAll('.email-queue-cb:checked').length, 2);
+    assert.equal(queueBulk(page, 'delete').disabled, false, 'a cancelled bulk delete stayed busy');
+});
+
+test('a queue bulk action says what it could not do', async () => {
+    const ids = QID.concat(['1aB2cD-000004-Ab']);
+    const page = await queuePage(ids.map(id => queueMsg(id)));
+    stubConfirm(page);
+    pickQueued(page, ...ids);
+    queueBulk(page, 'delete').click();
+    await settle();
+    for (const [id, status, body] of [
+        [ids[0], 200, { outcome: 'removed' }],
+        [ids[1], 409, { error: 'Message is no longer in the queue', outcome: 'gone' }],
+        [ids[2], 500, { error: 'Queue action failed: exim -Mrm: exit status 1', outcome: 'unchanged' }],
+        // A reply without an outcome cannot say what happened.
+        [ids[3], 200, {}]
+    ]) {
+        page.respond('/api/v1/email/queue/' + id + '/delete', status, body);
+        await settle();
+    }
+    assert.deepEqual(page.toasts, [['Deleted 1 of 4; 1 no longer in the queue, 1 not changed, 1 unknown. Refresh to check.', 'warning']]);
+});
+
+test('a queue bulk action locks its messages until it ends, across a refresh', async () => {
+    const list = [queueMsg(QID[0]), queueMsg(QID[1]), queueMsg(QID[2])];
+    const page = await queuePage(list);
+    stubConfirm(page);
+    pickQueued(page, QID[0], QID[1]);
+    queueBulk(page, 'retry').click();
+    await settle();
+    page.window.CSM.refresh.manual();
+    await settle();
+    page.respond('/api/v1/email/queue?', 200, queueList(list.concat([queueMsg('1aB2cD-000004-Ab')])));
+    await settle();
+    for (const id of QID.slice(0, 2)) {
+        const row = queueRow(page, id);
+        assert.equal(row.querySelector('[data-queue-action="delete"]').disabled, true, id + ' can be deleted mid-bulk');
+        assert.equal(row.querySelector('.email-queue-cb').disabled, true, id + ' can be picked again mid-bulk');
+        assert.equal(row.querySelector('.email-queue-cb').checked, true, id + ' lost its pick on refresh');
+    }
+    assert.equal(queueRow(page, QID[2]).querySelector('.email-queue-cb').disabled, false);
+    queueBulk(page, 'retry').click();
+    await settle();
+    assert.equal(page.requests.filter(r => r.method === 'POST').length, 1, 'a second bulk retry started');
+});
+
+test('a rebuilt queue page keeps picked messages that are still listed', async () => {
+    const page = await queuePage([queueMsg(QID[0]), queueMsg(QID[1])]);
+    pickQueued(page, QID[1]);
+    page.window.CSM.refresh.manual();
+    await settle();
+    page.respond('/api/v1/email/queue?', 200, queueList([queueMsg(QID[1]), queueMsg(QID[2])]));
+    await settle();
+    assert.equal(queueRow(page, QID[1]).querySelector('.email-queue-cb').checked, true, 'the pick was dropped');
+    assert.equal(queueRow(page, QID[2]).querySelector('.email-queue-cb').checked, false);
+    assert.equal(flat(queueBulk(page, 'delete')), 'Delete 1 message(s)');
+});
+
 test('queue action outcomes read as plain toasts', async () => {
     for (const [action, status, body, toast] of [
         ['delete', 200, { outcome: 'removed' }, ['Deleted', 'success']],
@@ -1992,7 +2125,7 @@ test('a message exim cannot read shows why, an unknown size and only Delete', as
         queueMsg(QID[1], { size: 0, frozen: true, unreadable: 'spool data file missing',
             reason: { class: 'unreadable', text: 'exim cannot read this message', raw: 'spool data file missing' } })
     ]);
-    const [envelopeless, noData] = queueRows(page).map(r => Array.from(r.children).slice(0, 6).map(flat));
+    const [envelopeless, noData] = queueRows(page).map(r => Array.from(r.children).slice(1, 7).map(flat));
     assert.deepEqual(envelopeless, ['30m', '--', '--', '--', 'exim cannot read this message', 'Unreadable']);
     assert.deepEqual(noData, ['30m', 'shop@example.com', 'first@example.net', '--', 'exim cannot read this message', 'Unreadable']);
     for (const id of QID.slice(0, 2)) {
@@ -2182,7 +2315,7 @@ test('an unchanged queue page keeps its rows, the focus and the open message', a
     assert.match(flat(row.nextElementSibling), /Already delivered: 3/);
     assert.equal(page.pending('/api/v1/email/queue/' + QID[1]).length, 0, 'the open message was read again');
     // The ages still move on.
-    assert.equal(flat(row.children[0]), '30m 30s');
+    assert.equal(flat(row.children[1]), '30m 30s');
 });
 
 test('a rebuilt queue page gives the focus back and keeps open messages on screen', async () => {
