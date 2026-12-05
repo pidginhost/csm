@@ -18,6 +18,8 @@ type Submission struct {
 	Via      Entry
 	// PreviewTTL is a selected legacy lifetime; zero uses the owner fallback.
 	PreviewTTL time.Duration
+	// Preview marks a block the legacy writer still applies.
+	Preview bool
 }
 
 // held identifies one held response: an observation may ask for several
@@ -182,6 +184,9 @@ func (in *Ingress) Submit(s Submission) error {
 	if s.PreviewTTL < 0 {
 		return refused(refuse(ReasonInvalid, "response lifetime is negative"), Tier{})
 	}
+	if s.Preview && s.Kind != KindBlockIP {
+		return refused(refuse(ReasonInvalid, "only a block can be preview-only"), Tier{})
+	}
 	if s.Via != 0 {
 		if err := in.reg.ValidateVia(s.Via, e); err != nil {
 			return refused(err, Tier{})
@@ -204,6 +209,8 @@ func (in *Ingress) Submit(s Submission) error {
 		default:
 			return refused(h.item.Submission.Evidence.Conflict(e), Tier{})
 		}
+		// Legacy skipped a block any duplicate does not preview.
+		h.item.Submission.Preview = h.item.Submission.Preview && s.Preview
 		h.item.Selected++
 		return nil
 	}

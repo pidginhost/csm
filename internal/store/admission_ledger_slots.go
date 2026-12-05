@@ -64,7 +64,7 @@ func (l *AdmissionLedger) HasChargedWork() (bool, error) {
 		}
 		live, err := q.live()
 		for _, lc := range live {
-			found = found || (lc.c.State == admission.StateQueued && lc.c.Key.Kind.CeilingCost() > 0 && !q.now.Before(lc.c.NotBefore))
+			found = found || (lc.c.State == admission.StateQueued && lc.c.Key.Kind.CeilingCost() > 0 && !lc.c.Preview && !q.now.Before(lc.c.NotBefore))
 		}
 		return err
 	})

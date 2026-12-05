@@ -718,3 +718,25 @@ func TestIngressHealthReportsAStoppedIngress(t *testing.T) {
 		t.Fatalf("after a malformed snapshot = %+v", h)
 	}
 }
+
+// A held response stays a preview only while every duplicate is one, and
+// only a block can be a preview.
+func TestIngressMergeClearsPreview(t *testing.T) {
+	f := newIngressFixture(t)
+	f.publish()
+	s := f.sub(subSpec{target: "2001:db8::20"})
+	s.Preview = true
+	if err := f.in.Submit(s); err != nil {
+		t.Fatal(err)
+	}
+	s.Preview = false
+	if err := f.in.Submit(s); err != nil {
+		t.Fatal(err)
+	}
+	if f.held(s).item.Submission.Preview {
+		t.Fatal("the held response stayed a preview")
+	}
+	challenge := f.sub(subSpec{target: "2001:db8::21"})
+	challenge.Kind, challenge.Preview = KindChallenge, true
+	wantReason(t, "preview challenge", f.in.Submit(challenge), ReasonInvalid)
+}
