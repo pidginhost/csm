@@ -1,10 +1,31 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
 )
+
+func TestSenderProfile_RollbackReadsDailyHistory(t *testing.T) {
+	for _, days := range []map[string]*SenderDay{
+		{},
+		{"2026-03-10": {Sends: 1, Countries: []string{"DE"}}},
+	} {
+		p := SenderProfile{Days: days, Countries: map[string]string{"US": "2026-02-01"}}
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The previous daemon used the default JSON decoder and only read days.
+		var legacy struct {
+			Days map[string]*SenderDay `json:"days"`
+		}
+		if err := json.Unmarshal(data, &legacy); err != nil || !reflect.DeepEqual(days, legacy.Days) {
+			t.Fatalf("legacy reader got days %+v, error %v; want %+v", legacy.Days, err, days)
+		}
+	}
+}
 
 func TestSenderProfile_SetAndGet(t *testing.T) {
 	db, err := Open(t.TempDir())
