@@ -101,10 +101,9 @@ type senderBaselineStats struct {
 func senderBaseline(p store.SenderProfile, now time.Time) senderBaselineStats {
 	b := senderBaselineStats{countries: map[string]bool{}}
 	today := senderDayKey(now)
-	oldest := senderDayKey(now.UTC().AddDate(0, 0, -senderBaselineDays))
-	oldestCountry := senderDayKey(now.UTC().AddDate(0, 0, -senderCountryMemoryDays))
+	oldest, oldestCountry := senderHistoryCutoffs(now)
 	for country, last := range p.Countries {
-		if last >= oldestCountry {
+		if last >= oldestCountry && last < today {
 			b.countries[country] = true
 		}
 	}
@@ -124,6 +123,11 @@ func senderBaseline(p store.SenderProfile, now time.Time) senderBaselineStats {
 }
 
 func senderDayKey(t time.Time) string { return t.UTC().Format("2006-01-02") }
+
+func senderHistoryCutoffs(now time.Time) (oldest, oldestCountry string) {
+	utc := now.UTC()
+	return senderDayKey(utc.AddDate(0, 0, -senderBaselineDays)), senderDayKey(utc.AddDate(0, 0, -senderCountryMemoryDays))
+}
 
 // senderThreshold is the floor or twice the mailbox's own maximum plus one,
 // whichever is higher.
@@ -328,8 +332,7 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 
 	today := senderDayKey(now)
 	if w.dayKey != today {
-		w.profile.Expire(senderDayKey(now.UTC().AddDate(0, 0, -senderBaselineDays)),
-			senderDayKey(now.UTC().AddDate(0, 0, -senderCountryMemoryDays)))
+		w.profile.Expire(senderHistoryCutoffs(now))
 		w.baseline = senderBaseline(w.profile, now)
 		w.dayKey = today
 	}
@@ -501,7 +504,10 @@ func forgetSenderWindow(user string, now time.Time, db *store.DB) error {
 	w.events, w.countries = nil, nil
 	w.firedAt, w.firedSeverity = time.Time{}, 0
 	if w.loaded {
+		// A release clears potentially compromised sends. Only older,
+		// naturally expired days contribute to country memory.
 		delete(w.profile.Days, senderDayKey(now))
+		w.profile.Expire(senderHistoryCutoffs(now))
 		w.dirty = true
 		if !w.flush(user) {
 			return fmt.Errorf("save cleared sender profile for %s", user)
@@ -546,6 +552,13 @@ func (w *senderWindow) flush(user string) bool {
 	if !w.dirty || w.db == nil {
 		return true
 	}
+	// A window last used before midnight can be saved after the daily
+	// sweep. Apply the same cutoffs, holding them through the write.
+	senderHistoryPrune.RLock()
+	defer senderHistoryPrune.RUnlock()
+	if w.db == senderHistoryPrune.db {
+		w.profile.Expire(senderHistoryPrune.oldest, senderHistoryPrune.oldestCountry)
+	}
 	if err := w.db.SetSenderProfile(user, w.profile); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to save sender profile for %s: %v\n",
 			time.Now().Format("2006-01-02 15:04:05"), user, err)
@@ -571,9 +584,10 @@ func evictSenderWindows(now time.Time) {
 }
 
 var senderHistoryPrune struct {
-	sync.Mutex
-	db  *store.DB
-	day string
+	sync.RWMutex
+	db                    *store.DB
+	day                   string
+	oldest, oldestCountry string
 }
 
 func pruneSenderHistory(now time.Time) {
@@ -587,19 +601,20 @@ func pruneSenderHistory(now time.Time) {
 	if senderHistoryPrune.db == db && senderHistoryPrune.day == today {
 		return
 	}
-	oldest := senderDayKey(now.UTC().AddDate(0, 0, -senderBaselineDays))
-	oldestCountry := senderDayKey(now.UTC().AddDate(0, 0, -senderCountryMemoryDays))
+	oldest, oldestCountry := senderHistoryCutoffs(now)
 	if err := db.PruneSenderProfiles(oldest, oldestCountry); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to expire sender history: %v\n",
 			now.Format("2006-01-02 15:04:05"), err)
 		return
 	}
+	senderHistoryPrune.db, senderHistoryPrune.day = db, ""
+	senderHistoryPrune.oldest, senderHistoryPrune.oldestCountry = oldest, oldestCountry
 	if err := pruneMailboxEvidence(db, now); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to expire mailbox evidence: %v\n",
 			now.Format("2006-01-02 15:04:05"), err)
 		return
 	}
-	senderHistoryPrune.db, senderHistoryPrune.day = db, today
+	senderHistoryPrune.day = today
 }
 
 func (w *senderWindow) observeSource(now time.Time, ip, country string) {
