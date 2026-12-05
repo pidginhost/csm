@@ -68,7 +68,7 @@ func HistoryCost(c Candidate, evidence []int) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	n := 2*candidateIDLen + record + MaxHistoryEntryBytes + 3*HistoryIndexKeyLen + MaxAttempts*(actionIDLen+MaxAttemptBytes) + MaxEpisodeBytes
+	n := 2*candidateIDLen + record + MaxHistoryEntryBytes + 3*HistoryIndexKeyLen + MaxAttempts*actionIDLen + maxAttemptChainBytes + MaxEpisodeBytes
 	for _, size := range evidence {
 		if size <= 0 || size > MaxEvidenceBytes {
 			return 0, refuse(ReasonInvalid, "evidence size is out of range")

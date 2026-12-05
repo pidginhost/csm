@@ -159,7 +159,7 @@ type StorageStatus struct {
 
 // UnresolvedStatus counts the attempts whose outcome is unresolved: those
 // running and those that ended unknown and are not yet retired, with the
-// earliest expiry after which one of the unknown ones can be retired.
+// earliest deadline at which one of the unknown ones can be retired.
 type UnresolvedStatus struct {
 	Running int       `json:"running"`
 	Unknown int       `json:"unknown"`
@@ -344,7 +344,7 @@ func DoctorChecks(s *LedgerStatus, in *IngressHealth, now time.Time, executing b
 	if u := s.Unresolved; u.Unknown > 0 {
 		rows = append(rows, DoctorRow{
 			Name: UnresolvedOutcomesRow, Status: DoctorWarn,
-			Message: fmt.Sprintf("%d automatic blocks have an unproven outcome; each holds its address until it has expired and the firewall shows nothing of it; the next can retire at %s", u.Unknown, u.Retires.UTC().Format(time.RFC3339)) + "; " + closing,
+			Message: fmt.Sprintf("%d automatic blocks have an unproven outcome; each holds its address until a recovery check finds nothing left; the next can retire at %s", u.Unknown, u.Retires.UTC().Format(time.RFC3339)) + "; " + closing,
 			Fix:     "none needed while the count falls; if it keeps growing, check the firewall rows and the admission execution row",
 		})
 	}

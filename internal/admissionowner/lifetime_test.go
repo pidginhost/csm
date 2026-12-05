@@ -88,3 +88,72 @@ func TestOwnerDrainsAnUnknownLongerThanTheLease(t *testing.T) {
 		t.Fatalf("engine asked %d more times before the held unknown's expiry", got-calls)
 	}
 }
+
+func TestUnknownRetirementUsesReloadedLease(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	o, reader, mono := policyOwner(t, f, blocks, validPolicy(1))
+	c, a := unknownBlock(t, o, p, f, blocks, "192.0.2.50")
+	next := validPolicy(2)
+	next.BlockExpiry = time.Hour
+	reader.publish(next)
+	if err := o.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.Status().Ledger.Unresolved.Retires; !got.Equal(a.Reserved.Add(time.Hour)) {
+		t.Errorf("reported retirement = %v, want the new lease deadline", got)
+	}
+	f.host.advance(time.Hour)
+	mono.advance(time.Hour)
+	turn(t, o)
+	if got := attemptOf(t, o, c); !got.Drained.Equal(a.Reserved.Add(time.Hour)) {
+		t.Errorf("drain after shortening lease = %v", got.Drained)
+	}
+	o.halt(false)
+	fresh := newFakeBlocks()
+	opts := executeOptions(f, fresh)
+	opts.Policy = reader.read
+	restarted := f.start(opts)
+	turn(t, restarted)
+	status := restarted.status()
+	if got := attemptOf(t, restarted, c); !got.Retired || !got.Drained.Equal(a.Reserved.Add(time.Hour)) {
+		t.Fatalf("reopened attempt = %+v", got)
+	}
+	if status.Ledger.Unresolved.Unknown != 0 || status.Ledger.Effects.General != 0 || len(fresh.retireCalls()) != 0 {
+		t.Fatalf("restart restored drained work: unresolved %+v, effects %+v, checks %+v", status.Ledger.Unresolved, status.Ledger.Effects, fresh.retireCalls())
+	}
+}
+
+func TestHeldLongBlockRecheckedAtAdmissionExpiry(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	policy := validPolicy(1)
+	policy.BlockExpiry = time.Hour
+	o, _, mono := policyOwner(t, f, blocks, policy)
+	const addr = "192.0.2.51"
+	blocks.set(func(b *fakeBlocks) { b.present[addr] = true })
+	c, a := unknownBlock(t, o, p, f, blocks, addr)
+	f.host.advance(time.Hour)
+	mono.advance(time.Hour)
+	turn(t, o)
+	if calls := blocks.retireCalls(); len(calls) != 1 || attemptOf(t, o, c).Retired {
+		t.Fatalf("held at lease deadline: %+v", calls)
+	}
+	blocks.set(func(b *fakeBlocks) { delete(b.present, addr) })
+	// Admission can advance across suspend while the monotonic timer pauses.
+	f.host.advance(a.ExpiresAt.Sub(f.host.now()))
+	if err := o.do(func() error {
+		if err := o.tick(); err != nil {
+			return err
+		}
+		o.schedule()
+		return o.scheduleErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := attemptOf(t, o, c); !got.Retired || !got.Drained.IsZero() {
+		t.Fatalf("retirement at absolute expiry: %+v", got)
+	}
+}

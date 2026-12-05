@@ -47,7 +47,7 @@ func TestStoredRecordsFitTheirBounds(t *testing.T) {
 		bound int
 	}{
 		{"candidate", c, MaxCandidateBytes},
-		{"attempt", AttemptRecord{Attempt: third, State: StateUnknown, Disposition: DispositionUnknown, ExpiresAt: far, Reserved: far.Add(-time.Hour), Finished: far, Lane: LaneCorroborated, Retired: true}, MaxAttemptBytes},
+		{"attempt", AttemptRecord{Attempt: third, State: StateUnknown, Disposition: DispositionUnknown, ExpiresAt: far, Reserved: far.Add(-time.Hour), Finished: far.Add(-time.Minute), Lane: LaneCorroborated, Retired: true, Drained: far.Add(-time.Second)}, MaxAttemptBytes},
 		{"report links", links, MaxReportLinksBytes},
 		{"history entry", HistoryEntry{RootMask: (1 << MaxRoots) - 1, General: MaxHistoryBytes / 2, Reserved: MaxHistoryBytes / 2, Ended: far.Add(-HistoryTarget), Eligible: far}, MaxHistoryEntryBytes},
 		{"pinned history entry", HistoryEntry{RootMask: (1 << MaxRoots) - 1, General: MaxHistoryBytes / 2, Reserved: MaxHistoryBytes / 2, Ended: far, Pinned: true}, MaxHistoryEntryBytes},
@@ -58,6 +58,35 @@ func TestStoredRecordsFitTheirBounds(t *testing.T) {
 		if err != nil || len(data) > tc.bound {
 			t.Errorf("largest %s: %d bytes (bound %d), %v", tc.name, len(data), tc.bound, err)
 		}
+	}
+}
+
+// The persisted reservation covers all retries, including a final drain.
+func TestAttemptChainFitsHistoryReservation(t *testing.T) {
+	id, err := largestCandidate(t).ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	far := time.Unix(0, math.MaxInt64).UTC()
+	size := 0
+	for seq := uint32(1); seq <= MaxAttempts; seq++ {
+		attempt, err := NewAttempt(id, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := AttemptRecord{Attempt: attempt, State: StateFailed, Disposition: DispositionFailed,
+			Lane: LaneCorroborated, Reserved: far.Add(-time.Hour), Finished: far.Add(-time.Minute), ExpiresAt: far}
+		if seq == MaxAttempts {
+			a.State, a.Disposition, a.Retired, a.Drained = StateUnknown, DispositionUnknown, true, far.Add(-time.Second)
+		}
+		data, err := a.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		size += len(data)
+	}
+	if size > maxAttemptChainBytes {
+		t.Fatalf("attempt chain needs %d bytes, reserved %d", size, maxAttemptChainBytes)
 	}
 }
 

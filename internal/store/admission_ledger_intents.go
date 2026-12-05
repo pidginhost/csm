@@ -502,7 +502,7 @@ func ReadAdmissionClock(db *DB) (admission.Clock, error) {
 // records the event in the slot the outcome held. On an attempt already
 // retired it is a no-op that reports false.
 func (l *AdmissionLedger) RetireUnproven(id admission.ActionID) (admission.Candidate, admission.AttemptRecord, bool, error) {
-	return l.retireUnknown(id, func(a admission.AttemptRecord) time.Time { return a.ExpiresAt })
+	return l.retireUnknown(id, 0)
 }
 
 // RetireDrained is RetireUnproven for an unknown attempt that outlasts the
@@ -514,17 +514,12 @@ func (l *AdmissionLedger) RetireDrained(id admission.ActionID, lease time.Durati
 	if lease <= 0 {
 		return admission.Candidate{}, admission.AttemptRecord{}, false, admission.ErrNotReady
 	}
-	return l.retireUnknown(id, func(a admission.AttemptRecord) time.Time {
-		if drain := a.Reserved.Add(lease); drain.Before(a.ExpiresAt) {
-			return drain
-		}
-		return a.ExpiresAt
-	})
+	return l.retireUnknown(id, lease)
 }
 
-// retireUnknown retires the uncertainty of an unknown attempt once due(a)
+// retireUnknown retires the uncertainty of an unknown attempt once its deadline
 // has passed. Before the attempt's expiry its slot goes with it.
-func (l *AdmissionLedger) retireUnknown(id admission.ActionID, due func(admission.AttemptRecord) time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
+func (l *AdmissionLedger) retireUnknown(id admission.ActionID, lease time.Duration) (admission.Candidate, admission.AttemptRecord, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now, err := l.clock()
@@ -547,7 +542,7 @@ func (l *AdmissionLedger) retireUnknown(id admission.ActionID, due func(admissio
 			return admission.ErrTransitionConflict
 		case a.Retired:
 			return nil
-		case now.Before(due(a)):
+		case now.Before(a.RetirementDue(lease)):
 			return admission.ErrNotReady
 		}
 		pending, txErr := auditPending(tx, a.Attempt.Candidate)

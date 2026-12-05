@@ -303,6 +303,8 @@ type Owner struct {
 	replacementsHour minuteTotals
 	rotations        uint64
 	rotationsHour    minuteTotals
+	// retireHeld names unknown blocks found present during an early check.
+	retireHeld map[admission.ActionID]bool
 	// Per-action monotonic waits keep held entries from monopolizing a batch.
 	retireRetry map[admission.ActionID]time.Time
 	// retireDelay is each action's current wait while the ledger refuses
@@ -909,7 +911,8 @@ func (o *Owner) schedule() {
 	// A policy change can resume held work or probes without an arrival,
 	// reload or ledger deadline, including after an idle dry run.
 	policyDue := o.executable() && o.opts.Policy().Epoch > o.seenEpoch
-	if !o.scheduleDue && (o.wakeAt.IsZero() || monoNow().Before(o.wakeAt)) && !probeDue && !policyDue {
+	retirementDue := o.mayRetire() && !o.retireDue.IsZero() && !o.now.Before(o.retireDue) && !monoNow().Before(o.retireAt)
+	if !o.scheduleDue && !retirementDue && (o.wakeAt.IsZero() || monoNow().Before(o.wakeAt)) && !probeDue && !policyDue {
 		return
 	}
 	if !o.scheduleWait.due(monoNow()) {
@@ -1544,7 +1547,7 @@ func (o *Owner) refreshStatus() {
 	s.Owner.PreviewReplacements, s.Owner.PreviewReplacementsLastHour = o.replacements, o.replacementsHour.total(monoNow())
 	s.Owner.PreviewRotations, s.Owner.PreviewRotationsLastHour = o.rotations, o.rotationsHour.total(monoNow())
 	if o.ledger != nil {
-		ls := o.ledger.Status()
+		ls := o.ledger.StatusWithRetirement(o.retirementTime)
 		s.Ledger = &ls
 		if ls.Unresolved.Unknown > 0 {
 			s.Owner.RetirementHeldBy = o.retirementHeldBy()
