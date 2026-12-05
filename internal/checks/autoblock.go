@@ -463,7 +463,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// the kernel and the hourly budget below are the legacy path's, and
 		// a block admission takes leaves them alone. Mail spray keeps its
 		// legacy block, whose lifetime and budget admission does not model,
-		// so an executing admission is not handed it.
+		// so an executing admission only previews it.
 		if !challengeSelected(cfg, f) {
 			if taken, accepted := respond(admission.KindBlockIP, f, ip, 0); taken {
 				if accepted {

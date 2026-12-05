@@ -84,10 +84,11 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 		return false, false
 	}
 	live, executes := a.ExecutesBlock(scopeEntry(via), f.BlockTTL)
-	// Spray lifetime and budget stay with legacy. Use the handoff's owner
-	// and execution snapshot so a concurrent publication cannot take it.
-	if kind == admission.KindBlockIP && f.BlockTTL > 0 && live {
-		return false, false
+	// Spray stays with legacy and its hourly budget until its flip.
+	var ttl []time.Duration
+	if kind == admission.KindBlockIP && f.BlockTTL > 0 {
+		executes = false
+		ttl = []time.Duration{f.BlockTTL}
 	}
 	e, err := a.Mint(f)
 	// Building evidence, including a web peer verdict's wait for the peer
@@ -97,7 +98,7 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 		a.Refuse(kind, f, via, err)
 		return taken(executes, kind, err, nil), false
 	}
-	err = submit(a, live, executes, kind, target, e, via)
+	err = submit(a, live, executes, kind, target, e, via, ttl...)
 	accepted := err == nil && executes && kind == admission.KindBlockIP
 	return taken(executes, kind, nil, err), accepted
 }
@@ -195,8 +196,9 @@ func respondSpray(f alert.Finding, cidr string) {
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.
-// Admission cannot apply permanent or longer-than-lease blocks. It still owns
-// final attribution refusals for those lifetimes while it executes blocks.
+// Admission cannot apply permanent or longer-than-lease blocks, so it only
+// previews them. It still owns final attribution refusals for those
+// lifetimes while it executes blocks.
 func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	a := getResponseAdmission()
 	if a != nil {
@@ -227,9 +229,6 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	}
 	if req.TTL == 0 {
 		answerRoot(a, live, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
-		return nil
-	}
-	if live && !executes {
 		return nil
 	}
 	if answerPreparedRoot(a, live, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL) {
