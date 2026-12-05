@@ -459,8 +459,9 @@ func respondToMailboxCompromise(cfg *config.Config, authUser, check, reason stri
 
 // forgetSenderEvidence drops a released mailbox's sending evidence: its
 // rolling hour and today's counts. Sends from before a release must not
-// suspend the mailbox again.
-func forgetSenderEvidence(user string, now time.Time) error {
+// suspend the mailbox again. Days from since on keep only their send counts,
+// so a compromise's sources and volume cannot vouch for a return.
+func forgetSenderEvidence(user string, now, since time.Time) error {
 	if !strings.Contains(user, "@") {
 		return nil
 	}
@@ -482,14 +483,14 @@ func forgetSenderEvidence(user string, now time.Time) error {
 		return true
 	})
 	for key := range keys {
-		if err := forgetSenderWindow(key, now, db); err != nil {
+		if err := forgetSenderWindow(key, now, since, db); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func forgetSenderWindow(user string, now time.Time, db *store.DB) error {
+func forgetSenderWindow(user string, now, since time.Time, db *store.DB) error {
 	w := lockSenderWindow(user, now)
 	defer w.mu.Unlock()
 	if (!w.loaded || w.db != db) && db != nil {
@@ -504,10 +505,14 @@ func forgetSenderWindow(user string, now time.Time, db *store.DB) error {
 	w.events, w.countries = nil, nil
 	w.firedAt, w.firedSeverity = time.Time{}, 0
 	if w.loaded {
-		// A release clears potentially compromised sends. Only older,
-		// naturally expired days contribute to country memory.
+		// A release clears today's sends. After a compromise, days from the
+		// incident on keep only their counts. Only older, naturally expired
+		// days contribute to country memory.
+		w.profile.Forget(senderDayKey(since))
 		delete(w.profile.Days, senderDayKey(now))
 		w.profile.Expire(senderHistoryCutoffs(now))
+		// The cached baseline may hold forgotten days; the next send rebuilds it.
+		w.dayKey = ""
 		w.dirty = true
 		if !w.flush(user) {
 			return fmt.Errorf("save cleared sender profile for %s", user)

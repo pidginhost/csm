@@ -70,6 +70,22 @@ func (p *SenderProfile) Expire(oldest, oldestCountry string) bool {
 	return changed
 }
 
+// Forget keeps only the send count of each day from the given one on, and
+// drops countries last seen in that span. The days still count as activity,
+// but where they came from and how much they sent no longer set the bar.
+func (p *SenderProfile) Forget(from string) {
+	for key, day := range p.Days {
+		if key >= from && day != nil {
+			p.Days[key] = &SenderDay{Sends: day.Sends}
+		}
+	}
+	for country, last := range p.Countries {
+		if last >= from {
+			delete(p.Countries, country)
+		}
+	}
+}
+
 // SenderProfileKeys returns the stored spellings of a mailbox. Authentication
 // logs can vary in case while cPanel suspends and releases the same mailbox.
 func (db *DB) SenderProfileKeys(mailbox string) ([]string, error) {

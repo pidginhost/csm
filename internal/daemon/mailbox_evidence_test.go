@@ -214,7 +214,7 @@ func TestMailboxEvidence_ReleaseForgetsEvidence(t *testing.T) {
 	observeMailboxSignal(cfg, "real@victim.example", newCountry("DE", at))
 	onlyIncident(t, observeMailboxSignal(cfg, "real@victim.example", newCountry("BR", at)))
 
-	if err := releaseMailboxSuspension(store.MailboxSuspensionID("cpanel", "real@victim.example"), "admin"); err != nil {
+	if err := releaseMailboxSuspension(store.MailboxSuspensionID("cpanel", "real@victim.example"), "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	e, err := db.GetMailboxEvidence("real@victim.example")
@@ -313,7 +313,7 @@ func TestMailboxEvidence_QueuedBeforeRelease(t *testing.T) {
 		},
 	})
 	released := make(chan error, 1)
-	go func() { released <- releaseMailboxSuspension(row.ID, "admin") }()
+	go func() { released <- releaseMailboxSuspension(row.ID, "admin", false) }()
 	<-entered
 	done := make(chan []alert.Finding, 1)
 	var returned atomic.Bool

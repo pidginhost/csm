@@ -2269,12 +2269,21 @@
             tr.appendChild(status);
             var actions = node('td', 'text-end');
             if (!r.released_at) {
-                var btn = node('button', 'btn btn-sm btn-outline-warning', 'Release');
-                btn.type = 'button';
-                btn.setAttribute('data-suspension-action', 'release');
-                btn.disabled = !!_suspendedBusy[r.id];
-                btn.addEventListener('click', function() { releaseSuspended(r, btn); });
-                actions.appendChild(btn);
+                // A mailbox can be released as a false alarm, which keeps what
+                // it sent; a plain release treats it as compromised.
+                var choices = r.kind === 'account' ? [['release', 'Release', 'btn-outline-warning']]
+                    : [['false-alarm', 'False alarm', 'btn-outline-secondary'], ['release', 'Release', 'btn-outline-warning']];
+                var btns = choices.map(function(c) {
+                    var b = node('button', 'btn btn-sm ms-1 ' + c[2], c[1]);
+                    b.type = 'button';
+                    b.setAttribute('data-suspension-action', c[0]);
+                    b.disabled = !!_suspendedBusy[r.id];
+                    actions.appendChild(b);
+                    return b;
+                });
+                btns.forEach(function(b, i) {
+                    b.addEventListener('click', function() { releaseSuspended(r, btns, choices[i][0] === 'false-alarm'); });
+                });
             }
             tr.appendChild(actions);
             tbody.appendChild(tr);
@@ -2294,19 +2303,23 @@
 
     // releaseSuspended asks first, then lifts what CSM applied. A refused
     // release leaves the row suspended; the error says why.
-    function releaseSuspended(r, btn) {
+    function releaseSuspended(r, btns, falseAlarm) {
         if (_suspendedBusy[r.id]) return;
         _suspendedBusy[r.id] = true;
-        btn.disabled = true;
+        btns.forEach(function(b) { b.disabled = true; });
         // Releasing an account hold delivers the mail cPanel held, spam
         // included, so it asks differently.
         var asked = r.kind === 'account'
             ? CSM.confirm('Release the outgoing mail hold on cPanel account ' + (r.account || r.subject) +
                 '? Mail held in the queue is delivered at once, so delete any spam on the Queue tab first.', { okLabel: 'Release', danger: true })
-            : CSM.confirm('Release ' + r.subject + '? Logins and sending resume at once.', { okLabel: 'Release' });
+            : falseAlarm
+                ? CSM.confirm('Release ' + r.subject + ' as a false alarm? Logins and sending resume at once. ' +
+                    'CSM keeps what the mailbox sent, so the same sending does not suspend it again.', { okLabel: 'Release' })
+                : CSM.confirm('Release ' + r.subject + '? Logins and sending resume at once. ' +
+                    'CSM forgets what the mailbox sent since the incident, so the same sending suspends it again.', { okLabel: 'Release' });
         asked
             .then(function() {
-                return CSM.post('/api/v1/email/suspensions/' + encodeURIComponent(r.id) + '/release', {})
+                return CSM.post('/api/v1/email/suspensions/' + encodeURIComponent(r.id) + '/release', { false_alarm: !!falseAlarm })
                     .then(function() { CSM.toast('Released', 'success'); })
                     .catch(function(err) { CSM.toast('Release failed: ' + CSM.errorText(err), 'error'); });
             })
