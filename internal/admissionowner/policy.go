@@ -194,6 +194,7 @@ func (o *Owner) refreshPolicy() error {
 		return err
 	}
 	prev := o.policy
+	p.ExecutableEntries = slices.Clone(p.ExecutableEntries)
 	o.policy, o.policyErr, o.policyHeld = p, nil, nil
 	o.noteMode()
 	if !p.DryRun {

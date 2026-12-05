@@ -53,6 +53,18 @@ type ApplyBlockRequest struct {
 	Check string
 }
 
+// originatingCheck is the check whose switch gates the block: the root's,
+// then the retained finding's, then the request's own.
+func (req ApplyBlockRequest) originatingCheck() string {
+	if check := req.Root.Check(); check != "" {
+		return check
+	}
+	if req.RootFinding.Check != "" {
+		return req.RootFinding.Check
+	}
+	return req.Check
+}
+
 // ApplyBlockResult carries the engine outcome plus the auto_block findings
 // the caller must route into its alert pipeline (scan batch or the daemon's
 // async block recorder) so digests and alerting see every block source.
@@ -90,16 +102,9 @@ var ErrBlockTakenByAdmission = errors.New("block left to admission")
 // are already gated upstream, and letting them starve or be starved by the
 // scan budget would change containment behavior.
 func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, error) {
-	check := req.Root.Check()
-	if check == "" {
-		check = req.RootFinding.Check
-	}
-	if check == "" {
-		check = req.Check
-	}
 	// The switches gate every automatic block, not only scan blocks. The
 	// engine's dry-run gate still applies below them.
-	if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.BlockIPs || !CheckResponseEnabled(cfg, check) {
+	if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.BlockIPs || !CheckResponseEnabled(cfg, req.originatingCheck()) {
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, ErrAutoBlockDisabled
 	}
 	if err := respondDerived(req, cfg); err != nil {

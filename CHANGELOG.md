@@ -33,6 +33,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- While admission enforces blocks, a disabled automatic response no longer blocks through the older path.
 - Findings name the account that owns the affected file, even when their message mentions another account's home.
 - A threat-listed address seen only in log records older than a day no longer triggers a reputation alert or block.
 - The AF_ALG write protection no longer reports or refuses host root, so its kernel crypto use stops raising false Critical alerts.

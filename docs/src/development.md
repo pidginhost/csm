@@ -2478,16 +2478,13 @@ Per-address funnels hand every selected block or challenge to admission before t
 
 #### When admission replaces the legacy block
 
-While admission executes blocks, the legacy block is skipped in two cases:
-
-- Admission accepts the block.
-- Admission refuses the block because the client is behind a trusted proxy or is a CDN edge.
+The funnel reads the owner's entry list, block lease and execution mode at handoff. For an eligible block, acceptance or a final refusal skips the legacy block. A closed ingress, an error outside admission, or a nonfinal rewritten-address refusal allows legacy to handle it if the entry is still enabled.
 
 A skipped legacy block makes no engine call, tracker row, queued retry or hourly charge.
 
 For a block admission accepts, the scan also drops every other legacy block of that address in the same pass: its queued retry, findings admission could not take, and mail spray findings.
 
-Every other mint or synchronous ingress refusal keeps the legacy block.
+While admission is live, a block legacy keeps is queued with a preview stamp, and the owner only previews it. Dry run never stamps.
 
 Acceptance is not application. A later hold, dry-run change or queue displacement never returns that request to legacy.
 
@@ -2497,7 +2494,7 @@ When admission takes a derived block, the request ends before it reaches the fir
 
 Mail spray blocks stay legacy, whatever their lifetime, so they keep their own hourly budget. So do derived blocks asked to last longer than `auto_response.block_expiry`, which admission would cut to that expiry. While admission executes, the funnel hands both to it as previews with their roots and lifetimes, and legacy still applies them.
 
-The funnel reads `auto_response.block_expiry` the same way the scan loop does, with a 24-hour fallback for an empty, unparsable or nonpositive value. The daemon passes a nonpositive value to the policy unchanged, and the policy refuses it. The owner then executes nothing, so legacy keeps every block.
+The owner uses its installed block lease at handoff. An empty or unparsable expiry defaults to 24 hours. A nonpositive expiry holds execution and leaves new blocks to legacy. A shorter lease on a later reload caps the first attempt but leaves the queued block with admission. When admission is live, a derived block that falls back to legacy still has to pass its entry's current switches, including for a permanent block. With a switch off, neither path blocks and the block is not previewed.
 
 #### Subnet funnels
 

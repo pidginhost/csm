@@ -33,6 +33,7 @@ func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, blocker := applyWiringSetup(t)
+			cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "critical"
 			a := withRecordingAdmission(t)
 			a.executes = true
 			d := New(cfg, nil, nil, "")
