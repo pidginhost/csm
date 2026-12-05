@@ -38,6 +38,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Alert email through a local relay is no longer sent twice when the relay drops the connection after accepting it.
 - A mail login after a few failed attempts now raises a High alert instead of blocking the address or counting as an attack.
 - A threat-listed IPv4 address that logged in to cPanel in the last day is no longer challenged or blocked for that listing.
+- A mailbox that sends from the same country once a month, such as a payroll run, is no longer suspended as compromised for that country.
 
 ## [4.17.0] - 2026-12-03
 

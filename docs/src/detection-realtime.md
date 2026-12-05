@@ -529,6 +529,7 @@ Mailboxes listed in `email_protection.high_volume_senders` are not profiled.
 ### New countries
 
 - A country listed in `suppressions.trusted_countries` is never treated as new.
+- A country the mailbox sent from in the last 62 days is not new, so a monthly run from the same place keeps its country.
 - A mailbox needs established prior activity before a new country counts.
 - A newly seen country remains relevant if unusual sending develops later in the same UTC day.
 
@@ -540,7 +541,7 @@ Recipient fan-out counts distinct envelope recipients of individually addressed 
 
 ### History and restarts
 
-Daily history covers the recent baseline period and expires even for inactive mailboxes. CSM caches it and saves it periodically, before idle eviction and during normal shutdown.
+Daily history covers the recent baseline period and expires even for inactive mailboxes. Source countries from expired days are kept for 62 days. CSM caches it and saves it periodically, before idle eviction and during normal shutdown.
 
 - An abrupt termination can lose submissions since the last save.
 - A restart always starts a fresh hourly window.

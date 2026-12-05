@@ -67,7 +67,7 @@ func TestSenderProfile_PruneRewritesEveryMailboxAcrossPages(t *testing.T) {
 			t.Fatal(setErr)
 		}
 	}
-	if pruneErr := db.PruneSenderProfiles("2026-01-02"); pruneErr != nil {
+	if pruneErr := db.PruneSenderProfiles("2026-01-02", "2026-01-02"); pruneErr != nil {
 		t.Fatal(pruneErr)
 	}
 	for i := 0; i < mailboxes; i++ {
@@ -101,7 +101,7 @@ func TestSenderProfile_PruneAdjacentMailboxes(t *testing.T) {
 			t.Fatal(setErr)
 		}
 	}
-	if pruneErr := db.PruneSenderProfiles("2026-01-02"); pruneErr != nil {
+	if pruneErr := db.PruneSenderProfiles("2026-01-02", "2026-01-02"); pruneErr != nil {
 		t.Fatal(pruneErr)
 	}
 	for i := 0; i < 6; i++ {
@@ -110,5 +110,56 @@ func TestSenderProfile_PruneAdjacentMailboxes(t *testing.T) {
 		if getErr != nil || p.Days != nil {
 			t.Fatalf("expired mailbox %s survived pruning: %+v, %v", user, p, getErr)
 		}
+	}
+}
+
+// Countries outlive the daily baseline so a monthly sender's country stays
+// known; each keeps the last day it was seen until its own cutoff.
+func TestSenderProfile_PruneKeepsExpiredDayCountries(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	profiles := map[string]SenderProfile{
+		"mixed@example.com": {
+			Days: map[string]*SenderDay{
+				"2026-01-01": {Sends: 1, Countries: []string{"US"}},
+				"2026-01-03": {Sends: 1, Countries: []string{"US", "DE"}},
+				"2026-01-05": {Sends: 1, Countries: []string{"RO"}},
+			},
+			Countries: map[string]string{"FR": "2025-10-01", "IT": "2025-12-01", "DE": "2025-12-20"},
+		},
+		"countries-only@example.com": {Days: map[string]*SenderDay{"2026-01-01": {Sends: 1, Countries: []string{"US"}}}},
+		"forgotten@example.com":      {Countries: map[string]string{"FR": "2025-10-01"}},
+	}
+	for user, p := range profiles {
+		if setErr := db.SetSenderProfile(user, p); setErr != nil {
+			t.Fatal(setErr)
+		}
+	}
+	if pruneErr := db.PruneSenderProfiles("2026-01-04", "2025-11-01"); pruneErr != nil {
+		t.Fatal(pruneErr)
+	}
+
+	mixed, err := db.GetSenderProfile("mixed@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mixed.Days) != 1 || mixed.Days["2026-01-05"] == nil {
+		t.Fatalf("expired days must leave the daily history: %+v", mixed.Days)
+	}
+	want := map[string]string{"US": "2026-01-03", "DE": "2026-01-03", "IT": "2025-12-01"}
+	if fmt.Sprint(mixed.Countries) != fmt.Sprint(want) {
+		t.Fatalf("countries = %v, want %v", mixed.Countries, want)
+	}
+
+	only, err := db.GetSenderProfile("countries-only@example.com")
+	if err != nil || len(only.Days) != 0 || only.Countries["US"] != "2026-01-01" {
+		t.Fatalf("a profile with remembered countries must survive its last day: %+v, %v", only, err)
+	}
+	gone, err := db.GetSenderProfile("forgotten@example.com")
+	if err != nil || gone.Days != nil || gone.Countries != nil {
+		t.Fatalf("a profile with nothing left must be removed: %+v, %v", gone, err)
 	}
 }
