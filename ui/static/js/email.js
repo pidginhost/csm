@@ -2509,13 +2509,13 @@
     // confirm names the message and its recipients; the bulk confirm counts
     // the picked messages the action applies to and the ones it skips.
     var QUEUE_ACTIONS = {
-        thaw: { label: 'Thaw', title: 'Thaw', outcome: 'thawed', done: 'Thawed', skip: ['is not frozen and is', 'are not frozen and are'],
+        thaw: { label: 'Thaw', title: 'Thaw', outcome: 'thawed', done: 'Thawed',
             ask: function(t) { return 'Thaw ' + t + '? Exim tries it again on its next queue run.'; },
             askMany: function(t) { return 'Thaw ' + t + '? Exim tries them again on its next queue run.'; } },
-        retry: { label: 'Retry', title: 'Retry now', outcome: 'attempt_started', done: 'Delivery attempts started for', skip: ['exim cannot read is', 'exim cannot read are'],
+        retry: { label: 'Retry', title: 'Retry now', outcome: 'attempt_started', done: 'Delivery attempts started for',
             ask: function(t) { return 'Try delivering ' + t + ' now?'; },
             askMany: function(t) { return 'Try delivering ' + t + ' now?'; } },
-        bounce: { label: 'Return', title: 'Return to sender', danger: true, outcome: 'bounced', done: 'Returned', skip: ['exim cannot read is', 'exim cannot read are'],
+        bounce: { label: 'Return', title: 'Return to sender', danger: true, outcome: 'bounced', done: 'Returned',
             ask: function(t, m) {
                 return 'Give up on ' + t + ' and return it to its sender? ' +
                     (m.bounce ? 'It is a bounce itself, so exim sends no new bounce.' : 'Exim stops trying and sends the sender a bounce.');
@@ -2554,7 +2554,12 @@
     // messages it applies to, and holds them all while a picked message
     // has an action in flight.
     function paintQueueBulk(ids) {
-        var busy = ids.some(function(id) { return _queueBusy[id]; });
+        var batch = queueBatchRunning();
+        var busy = batch || _queueFlushBusy || ids.some(function(id) { return _queueBusy[id]; });
+        var selectAll = document.getElementById('email-queue-select-all');
+        if (selectAll) selectAll.disabled = Object.keys(_queueBusy).length > 0;
+        var flush = document.getElementById('flush-backscatter-btn');
+        if (flush) flush.disabled = batch || _queueFlushBusy;
         QUEUE_BULK_ACTIONS.forEach(function(name) {
             var btn = document.getElementById('email-queue-bulk-' + name);
             if (!btn) return;
@@ -2599,7 +2604,7 @@
                 // An action can empty the last page; show the one before.
                 var pages = Math.max(1, Math.ceil((data.total || 0) / QUEUE_PAGE_SIZE));
                 if (_queuePage > pages) {
-                    _queuePage = pages;
+                    changeQueuePage(pages);
                     loadQueue();
                     return;
                 }
@@ -2628,6 +2633,7 @@
         _queueErr = { error: err };
         _queueSig = '';
         resetQueueTable();
+        _queueBulk.clear();
         var list = document.getElementById('email-queue-list');
         if (list) list.hidden = true;
         _queueSummaryKey = '';
@@ -2658,7 +2664,7 @@
     function renderQueue(data) {
         var items = Array.isArray(data.items) ? data.items : [];
         var sig = JSON.stringify([data.total, items.map(function(m) {
-            return [m.id, m.frozen, m.recipient_count, m.reason, m.sender, m.recipients, m.local_user, m.size, m.bounce, m.arrived];
+            return [m.id, m.frozen, m.unreadable, m.recipient_count, m.reason, m.sender, m.recipients, m.local_user, m.size, m.bounce, m.arrived];
         })]);
         _queue = data;
         _queueErr = null;
@@ -2705,7 +2711,14 @@
         var q = _queue;
         var size = queueSize();
         var list = document.getElementById('email-queue-list');
-        if (list) list.hidden = !((size === null ? q.queued : size) > 0);
+        if (list) {
+            var empty = !((size === null ? q.queued : size) > 0);
+            if (list.hidden !== empty) {
+                list.hidden = empty;
+                if (empty) _queueBulk.clear();
+                else _queueBulk.refresh();
+            }
+        }
         if (size === null) {
             // Wait for the overview; once it has failed, say so.
             if (_overview || _overviewErr) {
@@ -2746,7 +2759,7 @@
             var flush = node('button', 'btn btn-sm btn-outline-danger');
             flush.type = 'button';
             flush.id = 'flush-backscatter-btn';
-            flush.disabled = _queueFlushBusy;
+            flush.disabled = _queueFlushBusy || queueBatchRunning();
             flush.appendChild(node('i', 'ti ti-trash'));
             flush.appendChild(document.createTextNode('\u00a0Flush ' + num(_queueFlushable) + ' frozen backscatter message(s)'));
             line.appendChild(flush);
@@ -2769,13 +2782,17 @@
         return null;
     }
 
-    // setQueueBusy marks a message's action as running, or done, and sets
-    // its buttons and checkbox on screen to match.
-    function setQueueBusy(id, busy) {
-        if (busy) _queueBusy[id] = true;
-        else delete _queueBusy[id];
-        var row = queueRowEl(id);
-        if (row) row.querySelectorAll('[data-queue-action], .email-queue-cb').forEach(function(btn) { btn.disabled = busy; });
+    function queueBatchRunning() {
+        return Object.values(_queueBusy).includes('batch');
+    }
+
+    function setQueueBusy(ids, owner) {
+        ids.forEach(function(id) {
+            if (owner) _queueBusy[id] = owner;
+            else delete _queueBusy[id];
+            var row = queueRowEl(id);
+            if (row) row.querySelectorAll('[data-queue-action], .email-queue-cb').forEach(function(btn) { btn.disabled = !!owner; });
+        });
         _queueBulk.refresh();
     }
 
@@ -3036,7 +3053,7 @@
 
     function queueAction(m, name) {
         if (_queueBusy[m.id]) return;
-        setQueueBusy(m.id, true);
+        setQueueBusy([m.id], 'row');
         var a = QUEUE_ACTIONS[name];
         CSM.confirm(a.ask(queueTarget(m), m), { danger: !!a.danger, okLabel: a.title }).then(function() {
             // exim can take most of a minute to act and to list the queue.
@@ -3049,10 +3066,10 @@
                 })
                 .catch(queueActionError)
                 .then(function() {
-                    setQueueBusy(m.id, false);
+                    setQueueBusy([m.id], null);
                     reloadQueue();
                 });
-        }).catch(function() { setQueueBusy(m.id, false); });
+        }).catch(function() { setQueueBusy([m.id], null); });
     }
 
     // Once an action may have run, an unreadable result is not proof that
@@ -3067,58 +3084,75 @@
     // queueBulkAction reserves every picked message the action applies to
     // before asking, including the ones waiting behind another request in
     // this batch, then acts on them one at a time.
-    function queueBulkAction(name) {
+    async function queueBulkAction(name) {
         var ids = _queueBulk.selectedValues();
-        if (!ids.length || ids.some(function(id) { return _queueBusy[id]; })) return;
-        var msgs = queueEligible(ids, name);
-        if (!msgs.length) return;
+        if (queueBatchRunning() || _queueFlushBusy || ids.some(function(id) { return _queueBusy[id]; })) return;
+        var targets = queueEligible(ids, name).map(function(m) { return m.id; });
+        if (!targets.length) return;
+        var skipped = ids.filter(function(id) { return !targets.includes(id); });
         var a = QUEUE_ACTIONS[name];
-        msgs.forEach(function(m) { setQueueBusy(m.id, true); });
-        var skipped = ids.length - msgs.length;
-        var ask = a.askMany(countMessages(msgs.length));
-        // Every message offers delete, so only the other actions skip any.
-        if (skipped > 0) ask += ' ' + (skipped === 1 ? '1 picked message ' + a.skip[0] : num(skipped) + ' picked messages ' + a.skip[1]) + ' skipped.';
-        var acted = false;
-        CSM.confirm(ask, { danger: !!a.danger, okLabel: a.title }).then(function() {
-            acted = true;
-            var tally = { done: 0, gone: 0, unchanged: 0, unknown: 0 };
-            var chain = Promise.resolve();
-            msgs.forEach(function(m) {
-                chain = chain.then(function() {
-                    // exim can take most of a minute to act and to list the queue.
-                    return CSM.post('/api/v1/email/queue/' + encodeURIComponent(m.id) + '/' + name, {}, { timeoutMs: 60000 })
-                        .then(function(res) {
-                            var outcome = res && res.outcome;
-                            if (outcome === a.outcome) tally.done++;
-                            else if (outcome === 'unchanged') tally.unchanged++;
-                            else tally.unknown++;
-                        })
-                        .catch(function(err) { tally[queueBulkFailure(err)]++; });
-                });
-            });
-            return chain.then(function() {
-                _queueBulk.clear();
-                var rest = [];
-                if (tally.gone) rest.push(num(tally.gone) + ' no longer in the queue');
-                if (tally.unchanged) rest.push(num(tally.unchanged) + ' not changed');
-                if (tally.unknown) rest.push(num(tally.unknown) + ' unknown');
-                var text = a.done + ' ' + num(tally.done) + ' of ' + num(msgs.length);
-                if (rest.length) text += '; ' + rest.join(', ') + '.' + (tally.unknown ? ' Refresh to check.' : '');
-                CSM.toast(text, rest.length ? 'warning' : 'success');
-            });
-        }).catch(function(err) {
+        var ask = a.askMany(countMessages(targets.length));
+        var unreadable = skipped.filter(function(id) { return queueItem(id).unreadable; }).length;
+        if (unreadable) ask += ' ' + (unreadable === 1 ? '1 picked message exim cannot read is' : num(unreadable) + ' picked messages exim cannot read are') + ' skipped.';
+        var thawed = skipped.length - unreadable;
+        if (thawed) ask += ' ' + (thawed === 1 ? '1 picked message is not frozen and is' : num(thawed) + ' picked messages are not frozen and are') + ' skipped.';
+
+        setQueueBusy(targets, 'batch');
+        var confirmed = false;
+        try {
+            await CSM.confirm(ask, { danger: !!a.danger, okLabel: a.title });
+            confirmed = true;
+            // Consume the ineligible picks now. Other picks made during the
+            // batch belong to the operator's next action.
+            if (skipped.length) {
+                skipped.forEach(uncheckQueueRow);
+                _queueBulk.refresh();
+            }
+            var tally = { done: 0, gone: 0, unchanged: 0, unknown: 0, skipped: 0 };
+            for (var id of targets) {
+                // Both the list and the operator's view can change between posts.
+                var m = queueItem(id);
+                if (activeTab('email-tabs') !== 'queue' || !m || !_queueBulk.selectedValues().includes(id) || !queueActionsFor(m).includes(name)) {
+                    tally.skipped++;
+                    continue;
+                }
+                var result = await postQueueBulkItem(id, name);
+                tally[result]++;
+            }
+            var rest = [];
+            if (tally.gone) rest.push(num(tally.gone) + ' no longer in the queue');
+            if (tally.unchanged) rest.push(num(tally.unchanged) + ' not changed');
+            if (tally.skipped) rest.push(num(tally.skipped) + ' skipped');
+            if (tally.unknown) rest.push(num(tally.unknown) + ' unknown');
+            var text = a.done + ' ' + num(tally.done) + ' of ' + num(targets.length);
+            if (rest.length) text += '; ' + rest.join(', ') + '.' + (tally.unknown ? ' Refresh to check.' : '');
+            CSM.toast(text, rest.length ? 'warning' : 'success');
+        } catch (err) {
             if (!CSM.isCancel(err)) CSM.toast(CSM.errorText(err), 'error');
-        }).then(function() {
-            msgs.forEach(function(m) { setQueueBusy(m.id, false); });
-            if (acted) reloadQueue();
-        });
+        } finally {
+            if (confirmed) targets.forEach(uncheckQueueRow);
+            setQueueBusy(targets, null);
+            if (confirmed) reloadQueue();
+        }
     }
 
-    // queueBulkFailure sorts a failed request the way queueActionError
-    // words it for one message.
-    function queueBulkFailure(err) {
-        if (err && err.status === 409) return 'gone';
-        if (err && err.status && !/could not be read back/.test(CSM.errorText(err))) return 'unchanged';
+    function uncheckQueueRow(id) {
+        var row = queueRowEl(id);
+        if (row) row.querySelector('.email-queue-cb').checked = false;
+    }
+
+    async function postQueueBulkItem(id, name) {
+        try {
+            var res = await CSM.post('/api/v1/email/queue/' + encodeURIComponent(id) + '/' + name, {}, { timeoutMs: 60000 });
+            var outcome = res && res.outcome;
+            if (outcome === QUEUE_ACTIONS[name].outcome) return 'done';
+            if (outcome === 'unchanged') return 'unchanged';
+        } catch (err) {
+            var reported = err && err.body && err.body.outcome;
+            if (reported === 'gone' && err.status === 409) return 'gone';
+            // Exim may have acted even though the subsequent queue read failed.
+            if (reported === 'unchanged' && !/the outcome could not be read back:/.test(CSM.errorText(err))) return 'unchanged';
+        }
         return 'unknown';
     }
 
@@ -3156,18 +3190,34 @@
         });
     }
 
-    function firstQueuePage() {
-        _queuePage = 1;
-        loadQueue();
+    // The old rows stop being actionable as soon as the query changes,
+    // including while a search is debouncing or a previous poll is in flight.
+    function changeQueuePage(page) {
+        _queuePage = page;
+        ++_queueSeq;
+        _queue = null;
+        _queueSig = '';
+        resetQueueTable();
+        emptyRow(queueBody, 8, 'loader-2', 'Loading queued messages...', '');
+        _queueBulk.refresh();
     }
 
-    if (queueFilterEl) queueFilterEl.addEventListener('change', firstQueuePage);
-    if (queueSearchEl) queueSearchEl.addEventListener('input', CSM.debounce(firstQueuePage, 300));
+    if (queueFilterEl) queueFilterEl.addEventListener('change', function() {
+        changeQueuePage(1);
+        loadQueue();
+    });
+    if (queueSearchEl) {
+        var searchQueue = CSM.debounce(loadQueue, 300);
+        queueSearchEl.addEventListener('input', function() {
+            changeQueuePage(1);
+            searchQueue();
+        });
+    }
     [['email-queue-prev', -1], ['email-queue-next', 1]].forEach(function(p) {
         var btn = document.getElementById(p[0]);
         if (!btn) return;
         btn.addEventListener('click', function() {
-            _queuePage = Math.max(1, _queuePage + p[1]);
+            changeQueuePage(Math.max(1, _queuePage + p[1]));
             loadQueue();
         });
     });
@@ -3642,12 +3692,11 @@
 
     function setFlushBusy(busy) {
         _queueFlushBusy = busy;
-        var btn = document.getElementById('flush-backscatter-btn');
-        if (btn) btn.disabled = busy;
+        _queueBulk.refresh();
     }
 
     function flushBackscatter() {
-        if (_queueFlushBusy) return;
+        if (_queueFlushBusy || queueBatchRunning()) return;
         setFlushBusy(true);
         CSM.confirm('Remove all frozen null-sender bounce messages from the mail queue? This deletes undeliverable backscatter only -- real mail and live retries are not touched.', { danger: true, okLabel: 'Remove' }).then(function() {
             return CSM.post('/api/v1/email/queue/flush-backscatter', {}, { timeoutMs: 60000 })
@@ -3818,6 +3867,7 @@
             loadForwarders();
         } else if (id === 'queue') {
             if (force) queueCompositionLoaded = false;
+            _queueBulk.refresh();
             loadQueueComposition();
             loadQueue();
         } else if (id === 'held') {

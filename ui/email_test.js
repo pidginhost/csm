@@ -2073,6 +2073,154 @@ test('a queue bulk action locks its messages until it ends, across a refresh', a
     assert.equal(page.requests.filter(r => r.method === 'POST').length, 1, 'a second bulk retry started');
 });
 
+test('a bulk action checks the current picks and eligibility after confirmation', async () => {
+    const page = await queuePage(QID.map(id => queueMsg(id, { frozen: true })));
+    let confirm;
+    page.window.CSM.confirm = () => new Promise(resolve => { confirm = resolve; });
+    pickQueued(page, ...QID);
+    queueBulk(page, 'thaw').click();
+    // One message left the page and another was thawed while the dialog was open.
+    await queueTick(page, [queueMsg(QID[1]), queueMsg(QID[2], { frozen: true })]);
+    confirm();
+    await settle();
+    const url = '/api/v1/email/queue/' + QID[2] + '/thaw';
+    assert.deepEqual(page.requests.filter(r => r.method === 'POST').map(r => r.url), [url]);
+    page.respond(url, 200, { outcome: 'thawed' });
+    await settle();
+    assert.deepEqual(page.toasts, [['Thawed 1 of 3; 2 skipped.', 'warning']]);
+});
+
+test('changing queue views prevents posts for the old page while the new list is pending', async () => {
+    for (const change of ['next', 'filter', 'search']) {
+        const page = await queuePage(QID.map(id => queueMsg(id)), { total: 60, queued: 60 });
+        const doc = page.document;
+        stubConfirm(page);
+        pickQueued(page, ...QID);
+        queueBulk(page, 'delete').click();
+        await settle();
+        if (change === 'next') doc.getElementById('email-queue-next').click();
+        else if (change === 'filter') changeValue(page, doc.getElementById('email-queue-filter'), 'frozen');
+        else {
+            const search = doc.getElementById('email-queue-search');
+            search.value = 'new-recipient';
+            search.dispatchEvent(new page.window.Event('input'));
+        }
+        page.respond('/api/v1/email/queue/' + QID[0] + '/delete', 200, { outcome: 'removed' });
+        await settle();
+        assert.equal(page.requests.filter(r => r.method === 'POST').length, 1, change);
+        assert.deepEqual(page.toasts, [['Deleted 1 of 3; 2 skipped.', 'warning']], change);
+    }
+});
+
+test('a bulk queue action stops sending when the operator switches tabs', async () => {
+    const page = await queuePage(QID.map(id => queueMsg(id)));
+    stubConfirm(page);
+    pickQueued(page, ...QID);
+    queueBulk(page, 'delete').click();
+    await settle();
+    showEmailTab(page, 'overview');
+    page.respond('/api/v1/email/queue/' + QID[0] + '/delete', 200, { outcome: 'removed' });
+    await settle();
+    assert.equal(page.requests.filter(r => r.method === 'POST').length, 1);
+    assert.deepEqual(page.toasts, [['Deleted 1 of 3; 2 skipped.', 'warning']]);
+});
+
+test('a live empty queue drops picks before new mail makes the cached list visible again', async () => {
+    const page = await queuePage(QID.map(id => queueMsg(id)));
+    pickQueued(page, QID[0]);
+    for (const size of [0, 1]) {
+        page.window.CSM.refresh.manual();
+        await settle();
+        page.respond('/api/v1/email/overview', 200, queueOverview(size));
+        await settle();
+    }
+    assert.equal(page.document.getElementById('email-queue-list').hidden, false);
+    assert.equal(queueRow(page, QID[0]).querySelector('.email-queue-cb').checked, false);
+    assert.equal(queueBulk(page, 'delete').disabled, true);
+});
+
+test('a running queue batch keeps its picks locked and preserves later picks on failure', async () => {
+    const page = await queuePage(QID.map(id => queueMsg(id)));
+    const all = page.document.getElementById('email-queue-select-all');
+    stubConfirm(page);
+    pickQueued(page, QID[0], QID[1]);
+    queueBulk(page, 'retry').click();
+    await settle();
+    await queueTick(page, QID.map(id => queueMsg(id, { size: 2048 })));
+    pickQueued(page, QID[2]);
+    all.click();
+    for (const id of QID.slice(0, 2)) {
+        const cb = queueRow(page, id).querySelector('.email-queue-cb');
+        assert.ok(cb.disabled && cb.checked, 'select-all changed a locked pick');
+    }
+    const url = id => '/api/v1/email/queue/' + id + '/retry';
+    page.fail(url(QID[0]), new TypeError('Failed to fetch'));
+    await settle();
+    assert.ok(queueRow(page, QID[0]).querySelector('[data-queue-action="delete"]').disabled);
+    page.respond(url(QID[1]), 200, { outcome: 'attempt_started' });
+    await settle();
+    assert.deepEqual(page.toasts, [['Delivery attempts started for 1 of 2; 1 unknown. Refresh to check.', 'warning']]);
+    for (const id of QID) {
+        const row = queueRow(page, id);
+        assert.equal(row.querySelector('[data-queue-action="delete"]').disabled, false);
+        assert.equal(row.querySelector('.email-queue-cb').disabled, false);
+        assert.equal(row.querySelector('.email-queue-cb').checked, id === QID[2]);
+    }
+    assert.equal(queueBulk(page, 'retry').disabled, false);
+});
+
+test('bulk queue results distinguish verified unchanged from an unreadable outcome', async () => {
+    const page = await queuePage(QID.map(id => queueMsg(id, { frozen: true })));
+    stubConfirm(page);
+    pickQueued(page, ...QID);
+    queueBulk(page, 'thaw').click();
+    await settle();
+    for (const [id, status, body] of [
+        [QID[0], 200, { outcome: 'unchanged' }],
+        [QID[1], 500, { outcome: 'unchanged', error: 'Queue action failed: the outcome could not be read back: timeout' }],
+        [QID[2], 504, { error: 'Gateway timeout' }]
+    ]) {
+        page.respond('/api/v1/email/queue/' + id + '/thaw', status, body);
+        await settle();
+    }
+    assert.deepEqual(page.toasts, [['Thawed 0 of 3; 1 not changed, 2 unknown. Refresh to check.', 'warning']]);
+});
+
+test('bulk thaw explains a skipped frozen message that Exim cannot read', async () => {
+    const page = await queuePage([queueMsg(QID[0], { frozen: true }), queueMsg(QID[1], { frozen: true, unreadable: 'missing data' })]);
+    const asked = stubConfirm(page, false);
+    pickQueued(page, QID[0], QID[1]);
+    queueBulk(page, 'thaw').click();
+    await settle();
+    assert.match(asked[0].message, /1 picked message exim cannot read is skipped/);
+    const row = queueRow(page, QID[0]);
+    assert.equal(row.querySelector('[data-queue-action="thaw"]').disabled, false);
+    assert.equal(row.querySelector('.email-queue-cb').disabled, false);
+});
+
+test('a picked queue batch and a backscatter flush cannot run over each other', async () => {
+    for (const first of ['flush', 'batch']) {
+        const page = await queuePage([queueMsg(QID[0], { bounce: true, frozen: true })]);
+        page.respond('/api/v1/email/queue-composition', 200, { total: 1, bounce: 1, frozen: 1, flushable_backscatter: 1 });
+        await settle();
+        stubConfirm(page);
+        pickQueued(page, QID[0]);
+        const flush = page.document.getElementById('flush-backscatter-btn');
+        const batch = queueBulk(page, 'delete');
+        const [start, other] = first === 'flush' ? [flush, batch] : [batch, flush];
+        start.click();
+        await settle();
+        assert.ok(other.disabled, first);
+        other.click();
+        await settle();
+        const posts = page.requests.filter(r => r.method === 'POST');
+        assert.equal(posts.length, 1);
+        page.respond(posts[0].url, 200, first === 'flush' ? { removed: 1 } : { outcome: 'removed' });
+        await settle();
+        assert.equal(other.disabled, false);
+    }
+});
+
 test('a rebuilt queue page keeps picked messages that are still listed', async () => {
     const page = await queuePage([queueMsg(QID[0]), queueMsg(QID[1])]);
     pickQueued(page, QID[1]);
