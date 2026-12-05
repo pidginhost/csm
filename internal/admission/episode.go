@@ -31,8 +31,8 @@ type EpisodeLine struct {
 	Kind       Kind
 	Generation uint32
 	Candidate  CandidateID
-	// Observed is the latest qualifying observation of this kind. A new
-	// generation needs later evidence; a repeated root cannot reset age.
+	// Observed is the latest qualifying observation of this kind. It
+	// never moves back, even when execution follows a newer preview.
 	Observed time.Time
 	// Answered retains, after the candidate is retired, that its verified
 	// effect or observe preview answers the kind for the rest of the
@@ -250,10 +250,8 @@ const (
 	// episode, and it holds the episode open until it is retired. The ledger
 	// separately holds other kinds on the same target before execution.
 	LineUnresolved
-	// LinePreviewEnded: a live preview ended, for an arrival that executes.
-	// Legacy applied that block and admission never did, so the arrival
-	// takes the next generation on any observation: no admission block
-	// ended for the stale rule to protect.
+	// LinePreviewEnded: a live preview ended and the executable arrival
+	// clears any earlier generation. The preview itself cannot stale it.
 	LinePreviewEnded
 )
 

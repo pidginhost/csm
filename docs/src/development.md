@@ -1485,6 +1485,8 @@ What a later observation does depends on the state of the candidate of its kind:
 | Unknown outcome | Is refused the same way, but never extends the episode. The episode stays open until recovery retires the outcome. |
 | Final failure, or a retired unknown outcome | Can start the next generation. |
 
+A live address preview can yield to an executable block observed at the same time or earlier. The block upgrades a queued preview or starts a generation after a served preview. If an earlier generation executed or was refused, admission still needs evidence newer than that generation. When retained history cannot prove that order, admission refuses the block as stale. Another preview or a dry-run forecast still needs a newer observation after a served preview.
+
 #### Targets held by an unresolved attempt
 
 After an unknown outcome, other kinds may queue at that target. Scheduling and admission defer them as `pending_recovery` until the unknown is retired.
@@ -2484,7 +2486,7 @@ A skipped legacy block makes no engine call, tracker row, queued retry or hourly
 
 For a block admission accepts, the scan also drops every other legacy block of that address in the same pass: its queued retry, findings admission could not take, and mail spray findings.
 
-While admission is live, the funnel stamps each block legacy applies as a preview when it hands it to admission. A refused handoff records its refusal. Dry run queues forecasts without a preview stamp.
+While admission is live, the funnel marks requests that legacy will handle as previews at handoff. The legacy firewall decision comes later. A refused handoff records its refusal. Dry run queues forecasts without a preview stamp.
 
 Acceptance is not application. A later hold, dry-run change or queue displacement never returns that request to legacy.
 
