@@ -749,6 +749,7 @@ func (c *Correlator) mutateWithFindingLocked(inc *Incident, f alert.Finding, now
 		ev.Producer = f.Observation.Producer
 		if c.cfg.Root != nil && c.cfg.AddressEvidence != nil && c.cfg.AddressEvidence(f.Check, f.Severity) {
 			root := c.cfg.Root(f)
+			ev.fresh = true
 			_, refused := admission.ReasonOf(root.Err)
 			ev.RootVerdict = rootVerdict{Checked: root.Check() != "" || refused, Cause: admission.CauseOf(root.Err), Attribution: f.Attribution}
 			if ev.RootVerdict.Checked {
@@ -1603,7 +1604,8 @@ func (c *Correlator) triggerIncidentBlockLocked(inc *Incident, ip string, now ti
 
 // requestBlockLocked marks inc as having a block in flight in pending and
 // returns the callback that asks onBlock for it, or nil when the previous
-// block has not lapsed or a request is already in flight. Caller holds c.mu
+// block has not lapsed, a request is already in flight, or the attesting
+// finding was not seen by this process while roots are minted. Caller holds c.mu
 // and must invoke the callback after unlocking. action is appended only when
 // onBlock reports a live block request, so a declined attempt can retry on a
 // later finding once the in-flight marker is cleared.
@@ -1617,6 +1619,12 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 	if _, ok := c.pendingSprayBlocks[inc.ID]; ok {
 		return nil
 	}
+	// A restored attestation has no root from this process. Wait for a
+	// fresh one: no request and no latch, so the next finding retries.
+	findingID, root, fresh := c.attesting(inc, ip)
+	if !fresh {
+		return nil
+	}
 	pending[inc.ID] = true
 	prior := inc.AutoBlock
 	incidentID := inc.ID
@@ -1625,7 +1633,6 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 	if attempt > 1 {
 		reason += "; block " + strconv.Itoa(attempt) + " after the previous one lapsed"
 	}
-	findingID, root := c.attesting(inc, ip)
 	return func() {
 		var live bool
 		callbackReturned := false
@@ -1773,27 +1780,31 @@ func (c *Correlator) eventAttests(ev IncidentEvent) bool {
 // attesting names the finding a block of ip rests on and the admission root
 // kept for it: the newest timeline finding with address evidence for it,
 // or the recorded attribution verdict once the minted evidence is gone.
-func (c *Correlator) attesting(inc *Incident, ip string) (string, PreparedRoot) {
+// fresh is true when no roots are minted or this process ingested the
+// attesting finding; a restored attestation is never fresh.
+func (c *Correlator) attesting(inc *Incident, ip string) (findingID string, root PreparedRoot, fresh bool) {
+	noRoots := c.cfg.Root == nil
 	ip = normalizeIncidentRemoteIP(ip)
 	if ip == "" {
-		return "", PreparedRoot{}
+		return "", PreparedRoot{}, noRoots
 	}
 	for i := len(inc.Timeline) - 1; i >= 0; i-- {
 		ev := inc.Timeline[i]
 		if ev.Kind == "finding" && ev.FindingID != "" && normalizeIncidentRemoteIP(ev.RemoteIP) == ip && c.eventAttests(ev) {
+			fresh = noRoots || ev.fresh
 			if ev.root == nil {
-				return ev.FindingID, ev.RootVerdict.recalled(ev.Check, ev.Severity, ev.Producer)
+				return ev.FindingID, ev.RootVerdict.recalled(ev.Check, ev.Severity, ev.Producer), fresh
 			}
-			root := *ev.root
+			root = *ev.root
 			root.Finding.Attribution = ev.RootVerdict.Attribution
 			root.Finding.Observation.Producer = ev.Producer
-			return ev.FindingID, root
+			return ev.FindingID, root, fresh
 		}
 	}
 	if inc.RemoteIPEvidence && inc.CorrelationKey != nil && normalizeIncidentRemoteIP(inc.CorrelationKey.RemoteIP) == ip {
-		return inc.RemoteIPEvidenceFinding, inc.RemoteIPVerdict.recalled(inc.RemoteIPEvidenceCheck, inc.RemoteIPEvidenceSeverity, inc.RemoteIPEvidenceProducer)
+		return inc.RemoteIPEvidenceFinding, inc.RemoteIPVerdict.recalled(inc.RemoteIPEvidenceCheck, inc.RemoteIPEvidenceSeverity, inc.RemoteIPEvidenceProducer), noRoots
 	}
-	return "", rootVerdict{}.recalled("", "", "")
+	return "", rootVerdict{}.recalled("", "", ""), noRoots
 }
 
 func incidentBlockCandidate(inc *Incident) string {

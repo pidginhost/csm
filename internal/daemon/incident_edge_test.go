@@ -12,7 +12,8 @@ import (
 )
 
 // Escalation can be triggered by a finding other than the one that supplied
-// the address. Exercise the real hand-off after the latter has left memory.
+// the address. After a restore the restored attestation requests nothing; a
+// fresh one with the same shape gets the protection the case pins.
 func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -23,11 +24,14 @@ func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
 		protected    bool
 		newEdge      bool
 		block        bool
+		// restoredOnly cases pin a restored record; a fresh finding
+		// cannot carry it, so they stop once restored state requests nothing.
+		restoredOnly bool
 	}{
 		{name: "proxied visitor", kind: admission.AttributionTrustedHTTPChain, cause: admission.CauseUnreachable},
 		{name: "trimmed proxied visitor", kind: admission.AttributionTrustedHTTPChain, trim: true, cause: admission.CauseUnreachable},
 		{name: "address also protected as a proxy", kind: admission.AttributionTrustedHTTPChain, cause: admission.CauseUnreachable, protected: true},
-		{name: "old record without a verdict", legacyRecord: true, cause: admission.CauseMissingVerdict},
+		{name: "old record without a verdict", legacyRecord: true, restoredOnly: true},
 		{name: "direct peer", kind: admission.AttributionHTTPPeer, block: true},
 		{name: "peer newly identified as an edge", kind: admission.AttributionHTTPPeer, newEdge: true},
 	} {
@@ -100,12 +104,16 @@ func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
 			settings.Root = prepareIncidentRoot
 			settings.AutoBlock = incident.IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"}
 			requests := 0
+			fresh := f
+			fresh.Timestamp = time.Now()
+			fresh.Observation.ObservedAt = fresh.Timestamp
+			fresh.Observation.Cursor = "offset=10"
 			settings.OnIncidentBlock = func(ip, reason string, ttl time.Duration, fid string, root incident.PreparedRoot) bool {
 				requests++
 				if got := admission.CauseOf(root.Err); got != tc.cause {
-					t.Fatalf("restored refusal = %s, want %s", got, tc.cause)
+					t.Fatalf("fresh refusal = %s, want %s", got, tc.cause)
 				}
-				if ttl != 0 || fid != alert.FindingID(f) {
+				if ttl != 0 || fid != alert.FindingID(fresh) {
 					t.Fatalf("request ttl=%v finding=%s", ttl, fid)
 				}
 				taken, err := d.applyIncidentBlock(ip, reason, ttl, fid, root, admission.EntryIncident)
@@ -116,9 +124,20 @@ func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
 			}
 			c = incident.NewCorrelator(settings)
 			c.Restore([]incident.Incident{stored})
+			// The restored attestation alone requests nothing and the
+			// ladder stays where it was.
 			merge(other)
 			merge(other)
 			got, _ := c.Get(id)
+			if requests != 0 || got.AutoBlock.Count != 2 || len(blocker.calls) != 0 || len(a.refusals) != 0 || len(a.got()) != 0 {
+				t.Fatalf("restored state requested: requests=%d state=%+v calls=%+v refusals=%+v", requests, got.AutoBlock, blocker.calls, a.refusals)
+			}
+			if tc.restoredOnly {
+				return
+			}
+			merge(fresh)
+			merge(other)
+			got, _ = c.Get(id)
 			actions := 0
 			for _, action := range got.Actions {
 				if action.Action == "incident_block_requested" {

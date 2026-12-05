@@ -296,6 +296,9 @@ type IncidentEvent struct {
 	// refusal for the block it may lead to; never stored. It is a pointer
 	// because timelines are copied on every read: most events carry none.
 	root *PreparedRoot
+	// fresh marks an attesting event this process ingested; never stored.
+	// A restored event carries no root, so its rung waits for a fresh one.
+	fresh bool
 }
 
 // PreparedRoot retains the attesting finding's evidence, or its mint

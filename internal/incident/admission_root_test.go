@@ -76,9 +76,11 @@ func TestIncidentBlockCarriesItsAttestingRoot(t *testing.T) {
 	}
 }
 
-// An incident restored from storage kept no root in memory: its block is
-// handed over without one, and admission refuses it.
-func TestRestoredIncidentBlockCarriesNoRoot(t *testing.T) {
+// Review focus 3: after a restart an incident's next rung waits for an
+// attesting finding this process observed. A restored attestation alone
+// requests nothing and latches nothing; the next fresh one is answered
+// with its own root.
+func TestRestoredIncidentWaitsForAFreshRoot(t *testing.T) {
 	roots := testRoots(t)
 	var got []PreparedRoot
 	cfg := CorrelatorConfig{
@@ -90,10 +92,7 @@ func TestRestoredIncidentBlockCarriesNoRoot(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	first.now = func() time.Time { return now }
 	id := feed(t, first, &now, attestingFinding("modsec_csm_block_escalation", alert.High, 1))
-	inc, ok := first.Get(id)
-	if !ok {
-		t.Fatal("no incident")
-	}
+	inc, _ := first.Get(id)
 	data, err := json.Marshal(inc)
 	if err != nil {
 		t.Fatal(err)
@@ -111,8 +110,17 @@ func TestRestoredIncidentBlockCarriesNoRoot(t *testing.T) {
 	second.now = func() time.Time { return now }
 	second.Restore([]Incident{stored})
 	feed(t, second, &now, attestingFinding("wp_login_bruteforce", alert.Critical, 2))
-	if len(got) != 1 || !got[0].Equal(admission.Evidence{}) {
-		t.Fatalf("roots = %+v", got)
+	if len(got) != 0 {
+		t.Fatalf("a restored attestation requested %d blocks", len(got))
+	}
+	if restored, _ := second.Get(id); restored.AutoBlock.Count != 0 {
+		t.Fatalf("ladder latched without a block: %+v", restored.AutoBlock)
+	}
+	fresh := attestingFinding("modsec_csm_block_escalation", alert.Critical, 3)
+	feed(t, second, &now, fresh)
+	fresh.Timestamp = now
+	if len(got) != 1 || !got[0].Equal(roots(fresh).Evidence) {
+		t.Fatalf("roots = %+v; want the fresh finding's root", got)
 	}
 }
 

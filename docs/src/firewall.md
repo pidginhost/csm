@@ -306,7 +306,7 @@ The lifetimes in the table are what the older blocking path applies. Admission f
 
 ### When the ladder resets
 
-The ladder survives restarts and quiet intervals while the incident remains active.
+The ladder survives restarts and quiet intervals while the incident remains active. After a restart, the next rung waits for a new finding that names the address.
 
 Closing the incident resets the ladder, whether an operator closes it or the stale-incident sweep does. A later recurrence starts at the bottom and does not inherit a months-old episode. A pending block callback cannot restore the old ladder after that close.
 
