@@ -130,14 +130,20 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 			live := config.Active()
 			return checks.AutomaticResponseAllowed(live, c.Key.Kind, c.Entry, c.Check) && !checks.BlocksAProxy(live, c, roots)
 		},
-		BlockEntries: func() []admission.Entry { return admissionBlockEntries(config.Active()) },
+		BlockEntries:      func() []admission.Entry { return admissionBlockEntries(config.Active()) },
+		ExecutableEntries: admissionExecutableEntries,
 	}
 }
 
+// admissionExecutableEntries is the rollout list of entries whose automatic
+// IP blocks admission runs while it executes, whatever their switches: a
+// switched-off block is taken and refused, never applied by legacy.
+var admissionExecutableEntries = []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral}
+
 // admissionBlockEntries lists the entries whose automatic IP blocks cfg
-// lets admission run: each allows a block for some check it serves. Other
-// entries only preview. A central block outlasts a block lease shorter
-// than a day, so it then stays on the legacy path.
+// lets admission run: each allows a block for some check it serves. A
+// central block outlasts a block lease shorter than a day, so it then stays
+// on the legacy path.
 func admissionBlockEntries(cfg *config.Config) []admission.Entry {
 	if cfg == nil {
 		return nil
@@ -150,7 +156,7 @@ func admissionBlockEntries(cfg *config.Config) []admission.Entry {
 		served[spec.Entry] = append(served[spec.Entry], spec.Checks...)
 	}
 	var out []admission.Entry
-	for _, e := range []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral} {
+	for _, e := range admissionExecutableEntries {
 		if e == admission.EntryCentral && parseBlockExpiry(cfg.AutoResponse.BlockExpiry) < centralBlockTTL {
 			continue
 		}

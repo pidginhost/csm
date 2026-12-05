@@ -1,10 +1,14 @@
 package admissionowner
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 // queuedRequest queues a block of addr from a root observed now, with
@@ -57,7 +61,7 @@ func queuedRequest(t testing.TB, o *Owner, p *admission.Producer, host *fakeHost
 func TestOwnerExecutesBlocksPerEntryAndLifetime(t *testing.T) {
 	f := newOwnerFixture(t)
 	p := validPolicy(1)
-	p.BlockEntries = func() []admission.Entry { return []admission.Entry{admission.EntryScan, admission.EntryIncident} }
+	p.ExecutableEntries = []admission.Entry{admission.EntryScan, admission.EntryIncident}
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	turn(t, o)
 	for _, tc := range []struct {
@@ -104,5 +108,121 @@ func TestOwnerExecutesStampedClassAfterLeaseDrop(t *testing.T) {
 	}
 	if c := candidate(t, o, previewed); c.State == admission.StateVerified {
 		t.Fatalf("previewed = %+v; a preview-stamped block ran", c)
+	}
+}
+
+// The scope lists the entries admission can execute, whatever the
+// configuration switches. A switched-off entry missing from the status
+// list stays admission's to refuse, so legacy never applies it.
+func TestOwnerExecutesEntryOutsideBlockEntries(t *testing.T) {
+	f := newOwnerFixture(t)
+	p := validPolicy(1)
+	p.BlockEntries = func() []admission.Entry { return []admission.Entry{admission.EntryScan} }
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
+	turn(t, o)
+	if live, executes := o.ExecutesBlock(admission.EntryChallengeTimeout, time.Hour); !live || !executes {
+		t.Fatalf("ExecutesBlock(challenge timeout) = %v, %v; want true, true", live, executes)
+	}
+}
+
+// An incident block with incident blocking switched off is taken from
+// legacy and refused by the live configuration: neither path blocks it.
+func TestDisabledEntryBlockIsTakenAndRefused(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	cfg := &config.Config{StatePath: f.statePath}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs, cfg.AutoResponse.BlockExpiry = true, true, "24h"
+	cfg.Incidents.AutoBlock.Enabled = false
+	p := validPolicy(1)
+	// Status and enablement read the real switches, as the daemon does.
+	p.BlockEntries = func() []admission.Entry {
+		var out []admission.Entry
+		for _, e := range []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral} {
+			if checks.AutomaticResponseAllowed(cfg, admission.KindBlockIP, e, "ssh_brute") {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	p.Allows = func(c admission.Candidate, _ func() []admission.Evidence) bool {
+		return checks.AutomaticResponseAllowed(cfg, c.Key.Kind, c.Entry, c.Check)
+	}
+	o, _, _ := policyOwner(t, f, blocks, p)
+	turn(t, o)
+	checks.SetResponseAdmission(o)
+	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
+	blocker := &funnelBlocker{}
+	checks.SetIPBlocker(blocker)
+	t.Cleanup(func() { checks.SetIPBlocker(nil) })
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+
+	finding := sshFinding(f.host.now(), "offset=incident", alert.High)
+	finding.SourceIP = "192.0.2.40"
+	root, err := o.Mint(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = checks.ApplyBlock(cfg, checks.ApplyBlockRequest{
+		IP: targetOf(root), EngineReason: "CSM incident: brute force", Reason: "incident brute force",
+		TTL: time.Hour, Source: checks.BlockSourceIncident, Root: root, Entry: admission.EntryIncident,
+	})
+	if !errors.Is(err, checks.ErrBlockTakenByAdmission) || len(blocker.addresses) != 0 {
+		t.Fatalf("switched-off incident block: err %v, legacy blocks %v; want it left to admission", err, blocker.addresses)
+	}
+	if err = o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	queued := queuedCandidates(t, o)
+	if len(queued) != 1 {
+		t.Fatalf("queued = %+v, want the incident block", queued)
+	}
+	id, err := queued[0].ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn(t, o)
+	if c := candidate(t, o, id); c.State != admission.StateRefused || c.Reason != admission.ReasonDisabled || c.Attempts != 0 {
+		t.Fatalf("switched-off incident block = %s/%s, attempts %d; want refused as disabled", c.State, c.Reason, c.Attempts)
+	}
+	if _, applies := blocks.calls(); len(applies) != 0 {
+		t.Fatalf("admission applied %+v", applies)
+	}
+}
+
+// A preview handed to a live owner keeps its stamp through the ingress
+// and the drain, and the owner only previews it.
+func TestRespondPreviewQueuesStampedPreview(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	o, _, _ := policyOwner(t, f, blocks, validPolicy(1))
+	turn(t, o)
+	finding := sshFinding(f.host.now(), "offset=preview", alert.High)
+	finding.SourceIP = "192.0.2.41"
+	root, err := o.Mint(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = o.RespondPreview(admission.KindBlockIP, targetOf(root), root, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	queued := queuedCandidates(t, o)
+	if len(queued) != 1 || !queued[0].Preview {
+		t.Fatalf("queued = %+v, want one preview-stamped block", queued)
+	}
+	id, err := queued[0].ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn(t, o)
+	if _, applies := blocks.calls(); len(applies) != 0 {
+		t.Fatalf("a preview-stamped block was applied: %+v", applies)
+	}
+	if c := candidate(t, o, id); c.State == admission.StateVerified || c.Attempts != 0 {
+		t.Fatalf("preview = %+v; want it previewed, never attempted", c)
 	}
 }
