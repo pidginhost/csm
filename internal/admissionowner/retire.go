@@ -21,8 +21,8 @@ const retireRecheck = time.Minute
 // the two leaves an unknown attempt without a row, which the next pass
 // finds clear again. Running attempts are never sent. A degraded clock or a
 // missing engine retires nothing and tries again after a backoff from one
-// second to a minute; a held attempt waits a minute on its own, so a held
-// batch cannot starve the intents behind it.
+// second to a minute. A held attempt waits until expiry, then a minute
+// between checks, so other attempts can reach the engine.
 func (o *Owner) retire() error {
 	if !o.mayRetire() || monoNow().Before(o.retireAt) {
 		return nil
@@ -54,6 +54,8 @@ func (o *Owner) retire() error {
 	o.retireRetry = make(map[admission.ActionID]time.Time)
 	o.retireDelay = make(map[admission.ActionID]time.Duration)
 	o.retireFaults = make(map[admission.ActionID]bool)
+	held := o.retireHeld
+	o.retireHeld = make(map[admission.ActionID]bool)
 	var due []admission.Intent
 	var errs error
 	// Intents are in action order. Rotate the scan so due retries cannot
@@ -63,6 +65,9 @@ func (o *Owner) retire() error {
 		in := intents[(start+offset)%len(intents)]
 		if in.Kind != admission.KindBlockIP {
 			continue
+		}
+		if held[in.Action] {
+			o.retireHeld[in.Action] = true
 		}
 		if d, ok := delays[in.Action]; ok {
 			o.retireDelay[in.Action] = d
@@ -90,7 +95,7 @@ func (o *Owner) retire() error {
 			delete(o.retireFaults, in.Action)
 			continue
 		}
-		if dueAt := o.retireDueAt(in.ExpiresAt, a.Reserved); o.now.Before(dueAt) {
+		if dueAt := o.retirementTime(a); o.now.Before(dueAt) {
 			// The attempt read cleanly, and nothing else can fault before
 			// it is due: an earlier read fault is over.
 			delete(o.retireDelay, in.Action)
@@ -136,7 +141,12 @@ func (o *Owner) retire() error {
 			// before its expiry waits for it.
 			delete(o.retireDelay, in.Action)
 			delete(o.retireFaults, in.Action)
-			o.retryRetirement(in.Action, max(retireRecheck, in.ExpiresAt.Sub(o.now)))
+			if o.now.Before(in.ExpiresAt) {
+				o.retireHeld[in.Action] = true
+				o.noteRetirement(in.ExpiresAt)
+			} else {
+				o.retryRetirement(in.Action, retireRecheck)
+			}
 			continue
 		}
 		if o.now.Before(in.ExpiresAt) {
@@ -152,13 +162,13 @@ func (o *Owner) retire() error {
 	return errs
 }
 
-// retireDueAt is when an unknown attempt reserved at reserved is first
-// checked: its expiry, or once the lease has passed when it outlasts it.
-func (o *Owner) retireDueAt(expires, reserved time.Time) time.Time {
-	if lease := o.lease(); lease > 0 && reserved.Add(lease).Before(expires) {
-		return reserved.Add(lease)
+// Once an early check finds an element, its absolute expiry is the next
+// admission deadline. Fault retries stay on the monotonic clock.
+func (o *Owner) retirementTime(a admission.AttemptRecord) time.Time {
+	if o.retireHeld[a.Attempt.ID] || !o.executable() {
+		return a.ExpiresAt
 	}
-	return expires
+	return a.RetirementDue(o.lease())
 }
 
 // Reads and writes share the same retry policy: a fault must not fail any
@@ -167,6 +177,7 @@ func (o *Owner) retireDueAt(expires, reserved time.Time) time.Time {
 func (o *Owner) retirementResult(id admission.ActionID, err error) error {
 	switch _, refused := admission.ReasonOf(err); {
 	case err == nil:
+		delete(o.retireHeld, id)
 		delete(o.retireDelay, id)
 		delete(o.retireFaults, id)
 		return nil

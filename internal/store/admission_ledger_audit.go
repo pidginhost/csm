@@ -60,7 +60,8 @@ func auditStepMatches(row admission.AuditRow, a admission.AttemptRecord, c admis
 	}
 	switch {
 	case row.Disposition == admission.DispositionExpiredUnproven:
-		return a.State == admission.StateUnknown && a.Retired && retirementProven(a, row.At)
+		return a.State == admission.StateUnknown && a.Retired && retirementProven(a, row.At) &&
+			(a.Drained.IsZero() || row.At.Equal(a.Drained))
 	case row.State == admission.StateReserved:
 		return row.At.Equal(a.Reserved)
 	case row.State == admission.StateExecuting:

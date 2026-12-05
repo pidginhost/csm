@@ -823,7 +823,7 @@ func (o *Owner) finishPending() error {
 		}
 		id := a.Attempt.Candidate
 		if c.State == admission.StateUnknown {
-			o.noteRetirement(o.retireDueAt(c.ExpiresAt, a.Reserved))
+			o.noteRetirement(o.retirementTime(a))
 		}
 		if c.State == admission.StateQueued && outcome.rejected {
 			if o.isolated == nil {

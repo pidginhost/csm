@@ -194,6 +194,10 @@ func (o *Owner) refreshPolicy() error {
 		return err
 	}
 	prev := o.policy
+	if p.BlockExpiry < prev.BlockExpiry {
+		// The earliest unchecked unknown can now be due sooner.
+		o.noteRetirement(o.now)
+	}
 	p.ExecutableEntries = slices.Clone(p.ExecutableEntries)
 	o.policy, o.policyErr, o.policyHeld = p, nil, nil
 	o.noteMode()

@@ -14,6 +14,11 @@ import (
 // another call runs and while the ledger cannot be written. Each section
 // is read on its own; a damaged record fails only its own section.
 func (l *AdmissionLedger) Status() admission.LedgerStatus {
+	return l.StatusWithRetirement(func(a admission.AttemptRecord) time.Time { return a.ExpiresAt })
+}
+
+// StatusWithRetirement uses the owner's current recovery deadlines for unknown attempts.
+func (l *AdmissionLedger) StatusWithRetirement(due func(admission.AttemptRecord) time.Time) admission.LedgerStatus {
 	var s admission.LedgerStatus
 	err := l.db.bolt.View(func(tx *bolt.Tx) error {
 		section := func(read func() error, buckets ...string) string {
@@ -58,7 +63,7 @@ func (l *AdmissionLedger) Status() admission.LedgerStatus {
 		s.Storage.Error = section(func() error { return storageStatus(tx, &s.Storage) }, admissionQueueStateBucket, admissionAttemptsBucket, admissionHistoryBucket)
 		s.Outbox.Error = section(func() error { return outboxStatus(tx, &s.Outbox) }, admissionOutboxBucket)
 		s.Notices.Error = section(func() error { return noticesStatus(tx, &s.Notices) }, admissionOutboxBucket)
-		s.Unresolved.Error = section(func() error { return unresolvedStatus(tx, &s.Unresolved) }, admissionIntentsBucket, admissionAttemptsBucket, admissionCandidatesBucket)
+		s.Unresolved.Error = section(func() error { return unresolvedStatus(tx, &s.Unresolved, due) }, admissionIntentsBucket, admissionAttemptsBucket, admissionCandidatesBucket)
 		s.Effects.Error = section(func() error { return effectsStatus(tx, &s.Effects) }, admissionMetaBucket, admissionQueueStateBucket)
 		return nil
 	})
@@ -297,7 +302,7 @@ func noticesStatus(tx *bolt.Tx, out *admission.NoticesStatus) error {
 
 // unresolvedStatus counts the attempts the intents name, by whether they
 // run or ended unknown.
-func unresolvedStatus(tx *bolt.Tx, out *admission.UnresolvedStatus) error {
+func unresolvedStatus(tx *bolt.Tx, out *admission.UnresolvedStatus, due func(admission.AttemptRecord) time.Time) error {
 	// Intents alone cannot reveal a missing row or a retired attempt that
 	// incorrectly retained its row. Prove both directions before counting.
 	if _, err := proveIntents(tx); err != nil {
@@ -317,8 +322,8 @@ func unresolvedStatus(tx *bolt.Tx, out *admission.UnresolvedStatus) error {
 			out.Running++
 		case admission.StateUnknown:
 			out.Unknown++
-			if out.Retires.IsZero() || a.ExpiresAt.Before(out.Retires) {
-				out.Retires = a.ExpiresAt
+			if at := due(a); out.Retires.IsZero() || at.Before(out.Retires) {
+				out.Retires = at
 			}
 		default:
 			return admission.ErrCorruptRecord

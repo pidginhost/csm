@@ -299,7 +299,8 @@ The lifetimes in the table are what the older blocking path applies. Admission f
 
 - Each path keeps its own lifetime, at most 30 days or `auto_response.block_expiry` when that is longer. Dry-run forecasts show these lifetimes.
 - Lifetimes longer than `auto_response.block_expiry` stay with the older path while admission previews them.
-- An unknown outcome that outlasts `auto_response.block_expiry` is checked once that time has passed since the block was reserved, and frees its slot when nothing of it remains.
+- An unknown outcome that outlasts `auto_response.block_expiry` is checked once that time has passed since the block was reserved, and frees its slot when nothing of it remains. Shortening the lease brings this check forward. If the firewall still holds the block, recovery checks again at its original expiry.
+- When a block might have evicted another admission block, early retirement releases only the new block's slot. The earlier block stays claimed until its own expiry.
 - A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
 - It does not turn a non-positive lifetime into a permanent block.
 - A block that admission applied is never promoted to a permanent block while it stands.
@@ -653,7 +654,7 @@ The admission ledger is the record admission keeps of each automatic response at
 |--------------------------------|------------------------------|
 | Still running | Marks the block unverified and holds it back from the kernel. |
 | Ended unknown | Marks the block unverified and holds it back from the kernel. |
-| Ended unknown and was later found expired and absent | Marks the block unverified, holds it back, then removes it from the saved state. |
+| Ended unknown and recovery confirmed it absent at its lease check or expiry | Marks the block unverified, holds it back, then removes it from the saved state. |
 | Failed | Marks the block unverified, holds it back, then removes it from the saved state. |
 
 Saving can fail at either step:
