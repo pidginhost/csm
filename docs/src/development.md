@@ -2484,7 +2484,7 @@ A skipped legacy block makes no engine call, tracker row, queued retry or hourly
 
 For a block admission accepts, the scan also drops every other legacy block of that address in the same pass: its queued retry, findings admission could not take, and mail spray findings.
 
-While admission is live, it stamps accepted legacy blocks as previews. A refused handoff records its refusal. Dry run queues forecasts without a preview stamp.
+While admission is live, the funnel stamps each block legacy applies as a preview when it hands it to admission. A refused handoff records its refusal. Dry run queues forecasts without a preview stamp.
 
 Acceptance is not application. A later hold, dry-run change or queue displacement never returns that request to legacy.
 

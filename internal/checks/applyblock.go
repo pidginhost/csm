@@ -78,8 +78,9 @@ type ApplyBlockResult struct {
 var ErrNoIPBlocker = errors.New("firewall engine not available")
 
 // ErrAutoBlockDisabled is returned when auto_response.enabled or block_ips is
-// off, or the originating detector is in observe mode.
-// Like ErrNoIPBlocker it means the block did not happen.
+// off, or the originating detector is in observe mode. While admission is
+// live, a legacy fallback also returns it when the block's entry switch is
+// off. Like ErrNoIPBlocker it means the block did not happen.
 var ErrAutoBlockDisabled = errors.New("automatic IP blocking is disabled")
 
 // ErrBlockTakenByAdmission reports that legacy must not apply this block.
