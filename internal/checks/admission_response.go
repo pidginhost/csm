@@ -198,7 +198,8 @@ func respondSpray(f alert.Finding, cidr string) {
 // respondDerived returns nil when legacy should apply the requested lifetime.
 // Admission cannot apply permanent or longer-than-lease blocks, so it only
 // previews them. It still owns final attribution refusals for those
-// lifetimes while it executes blocks.
+// lifetimes while it executes blocks. While admission is live, a block it
+// leaves to legacy must still pass its entry's switches.
 func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	a := getResponseAdmission()
 	if a != nil {
@@ -206,7 +207,7 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	}
 	var live, executes bool
 	if a != nil {
-		live, executes = a.ExecutesBlock(req.Entry, req.TTL)
+		live, executes = a.ExecutesBlock(scopeEntry(req.Entry), req.TTL)
 	}
 	// Zero is a permanent block here, which admission cannot apply.
 	if req.TTL == 0 {
@@ -227,12 +228,23 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	if a == nil {
 		return nil
 	}
+	// A legacy fallback never reaches admission's own switch check. A nil
+	// config is the notification of an already selected permblock.
+	allowed := !live || cfg == nil || AutomaticResponseAllowed(cfg, admission.KindBlockIP, scopeEntry(req.Entry), req.originatingCheck())
+	// A disabled block legacy would apply is neither applied nor previewed.
+	if !allowed && !executes {
+		return ErrAutoBlockDisabled
+	}
 	if req.TTL == 0 {
 		answerRoot(a, live, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
 		return nil
 	}
 	if answerPreparedRoot(a, live, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL) {
 		return ErrBlockTakenByAdmission
+	}
+	// An executing owner that could not take the block leaves it to legacy.
+	if !allowed {
+		return ErrAutoBlockDisabled
 	}
 	return nil
 }

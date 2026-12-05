@@ -37,6 +37,7 @@ func TestExecutingOwnerTakesOnlyRootedDerivedBlocks(t *testing.T) {
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
 	cfg := &config.Config{StatePath: f.statePath}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs, cfg.AutoResponse.BlockExpiry = true, true, "24h"
+	cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 
 	root, err := o.Mint(sshFinding(f.host.now(), "offset=1", alert.High))
 	if err != nil {

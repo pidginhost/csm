@@ -15,6 +15,7 @@ import (
 func TestLongerDerivedBlockIsPreviewedWithItsRoot(t *testing.T) {
 	const week = 7 * 24 * time.Hour
 	cfg := pendingTestConfig(t)
+	cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 	blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 	applyBlockTestSetup(t, blocker)
 	a := withAdmission(t)
@@ -38,19 +39,20 @@ func TestLongerDerivedBlockIsPreviewedWithItsRoot(t *testing.T) {
 // previewed while admission executes: legacy keeps it and its budget.
 func TestMailSprayWithinLeaseIsPreviewed(t *testing.T) {
 	const ip = "203.0.113.98"
-	const day = 24 * time.Hour
+	// At the lease of pendingTestConfig and withAdmission.
+	const ttl = time.Hour
 	cfg := pendingTestConfig(t)
 	blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 	applyBlockTestSetup(t, blocker)
 	a := withAdmission(t)
-	a.executes, a.lease = true, day
-	AutoBlockIPs(cfg, []alert.Finding{{Check: "smtp_bruteforce", Severity: alert.Critical, SourceIP: ip, Message: "SMTP password spray from " + ip, BlockTTL: day, Timestamp: time.Now()}})
+	a.executes = true
+	AutoBlockIPs(cfg, []alert.Finding{{Check: "smtp_bruteforce", Severity: alert.Critical, SourceIP: ip, Message: "SMTP password spray from " + ip, BlockTTL: ttl, Timestamp: time.Now()}})
 	calls := a.responses()
-	if len(calls) != 1 || !calls[0].preview || calls[0].ttl != day || calls[0].target != ip {
-		t.Fatalf("hand-offs = %+v; want one spray preview of a day", calls)
+	if len(calls) != 1 || !calls[0].preview || calls[0].ttl != ttl || calls[0].target != ip {
+		t.Fatalf("hand-offs = %+v; want one spray preview of an hour", calls)
 	}
 	state := loadBlockState(cfg.StatePath)
-	if len(blocker.calls) != 1 || blocker.calls[0].ip != ip || blocker.calls[0].timeout != day || len(state.IPs) != 1 {
+	if len(blocker.calls) != 1 || blocker.calls[0].ip != ip || blocker.calls[0].timeout != ttl || len(state.IPs) != 1 {
 		t.Fatalf("engine calls %+v, tracker %+v; want the legacy spray block", blocker.calls, state.IPs)
 	}
 }

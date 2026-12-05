@@ -85,7 +85,7 @@ func TestOwnerExecutesBlocksPerEntryAndLifetime(t *testing.T) {
 	}
 }
 
-// Review focus 1: a block a funnel left to admission stays admission's
+// A block a funnel left to admission stays admission's
 // after a reload lowers the lease below its lifetime. A preview-stamped
 // block of the same turn is only previewed, since legacy applied it.
 func TestOwnerExecutesStampedClassAfterLeaseDrop(t *testing.T) {
@@ -106,7 +106,7 @@ func TestOwnerExecutesStampedClassAfterLeaseDrop(t *testing.T) {
 	if c := candidate(t, o, owned); c.State != admission.StateVerified {
 		t.Fatalf("owned = %+v", c)
 	}
-	if c := candidate(t, o, previewed); c.State == admission.StateVerified {
+	if c := candidate(t, o, previewed); c.State != admission.StateDryRun || c.Attempts != 0 {
 		t.Fatalf("previewed = %+v; a preview-stamped block ran", c)
 	}
 }
@@ -222,7 +222,108 @@ func TestRespondPreviewQueuesStampedPreview(t *testing.T) {
 	if _, applies := blocks.calls(); len(applies) != 0 {
 		t.Fatalf("a preview-stamped block was applied: %+v", applies)
 	}
-	if c := candidate(t, o, id); c.State == admission.StateVerified || c.Attempts != 0 {
+	if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 {
 		t.Fatalf("preview = %+v; want it previewed, never attempted", c)
+	}
+}
+
+// A live owner previews a block outside its rollout even after a reload
+// adds that entry to the rollout.
+func TestEntryOutsideRolloutStaysPreview(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	policy := validPolicy(1)
+	policy.ExecutableEntries = []admission.Entry{admission.EntryIncident}
+	o, r, _ := policyOwner(t, f, blocks, policy)
+	checks.SetResponseAdmission(o)
+	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
+	turn(t, o)
+	finding := sshFinding(f.host.now(), "offset=preview", alert.High)
+	finding.SourceIP = "192.0.2.41"
+	root, err := o.Mint(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, 0) {
+		t.Fatal("owner took the scan block outside its rollout")
+	}
+	if err = o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	queued := queuedCandidates(t, o)
+	if len(queued) != 1 || !queued[0].Preview {
+		t.Fatalf("queued = %+v, want one preview-stamped block", queued)
+	}
+	id, err := queued[0].ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.publish(validPolicy(2))
+	turn(t, o)
+	if _, applies := blocks.calls(); len(applies) != 0 {
+		t.Fatalf("a preview-stamped block was applied: %+v", applies)
+	}
+	if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 {
+		t.Fatalf("preview = %+v; want it previewed, never attempted", c)
+	}
+}
+
+// The installed scope keeps its own entry list: a publisher that edits
+// the slice it published changes nothing until a reload, which refuses a
+// different list at the same epoch.
+func TestInstalledBlockScopeOwnsItsEntryList(t *testing.T) {
+	f := newOwnerFixture(t)
+	p := validPolicy(1)
+	p.ExecutableEntries = []admission.Entry{admission.EntryScan}
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
+	p.ExecutableEntries[0] = admission.EntryCentral
+	if _, executes := o.ExecutesBlock(admission.EntryScan, 0); !executes {
+		t.Error("publisher changed the installed scope without a reload")
+	}
+	if err := o.Reload(); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("reload with different entries at the same epoch = %v, want ErrPolicy", err)
+	}
+}
+
+// A derived block with no entry is answered through the scan entry.
+func TestApplyBlockUsesImplicitScanEntry(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
+	checks.SetResponseAdmission(o)
+	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
+	root, err := o.Mint(sshFinding(f.host.now(), "offset=implicit", alert.High))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{StatePath: f.statePath}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
+	_, err = checks.ApplyBlock(cfg, checks.ApplyBlockRequest{IP: targetOf(root), TTL: time.Hour, Root: root})
+	if !errors.Is(err, checks.ErrBlockTakenByAdmission) || o.ingress.Len() != 1 {
+		t.Fatalf("implicit entry: err %v, queued %d, want the block accepted", err, o.ingress.Len())
+	}
+}
+
+// In dry run a block left to legacy is forecast and never charged.
+func TestDryRunForecastsBlockLeftToLegacy(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), dryPolicy(1))
+	checks.SetResponseAdmission(o)
+	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
+	root, err := o.Mint(sshFinding(f.host.now(), "offset=forecast", alert.High))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks.AnswerRoot(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, time.Hour) {
+		t.Fatal("dry run took a legacy block")
+	}
+	if err = o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	turn(t, o)
+	if fc := forecastOf(t, o); fc == nil || fc.picks[admission.PredictCapacityAdmit] != 1 || liveUsed(t, o) != 0 {
+		t.Fatalf("want one forecast admission and no live charge, got %+v", fc)
 	}
 }

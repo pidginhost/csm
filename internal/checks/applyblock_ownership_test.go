@@ -31,6 +31,7 @@ func TestApplyBlockLeavesTakenBlocksToAdmission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
+			cfg.Challenge.Enabled = true
 			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 			applyBlockTestSetup(t, blocker)
 			a := withAdmission(t)
@@ -60,6 +61,7 @@ func TestLongDerivedBlockKeepsLegacyLifetimeAfterRefusal(t *testing.T) {
 	for _, cause := range []admission.Cause{admission.CauseNoObservation, admission.CauseRewrittenLog, admission.CauseKindNotAllowed} {
 		t.Run(cause.String(), func(t *testing.T) {
 			cfg := pendingTestConfig(t)
+			cfg.Reputation.Central.Enabled, cfg.Reputation.Central.Action = true, "block_if_local_corroborated"
 			cfg.AutoResponse.BlockExpiry = "1h"
 			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 			applyBlockTestSetup(t, blocker)
@@ -93,6 +95,7 @@ func TestLongDerivedBlockOfALiteSpeedRewriteIsRefused(t *testing.T) {
 		t.Run(string(tc.server), func(t *testing.T) {
 			withHTTPRewrite(t, HTTPRewrite{State: RewriteActive, Server: tc.server})
 			cfg := pendingTestConfig(t)
+			cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 			cfg.AutoResponse.BlockExpiry = "1h"
 			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 			applyBlockTestSetup(t, blocker)
@@ -131,6 +134,7 @@ func TestPermanentDerivedBlockKeepsLiteSpeedRefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			withHTTPRewrite(t, tc.rewrite)
 			cfg := pendingTestConfig(t)
+			cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 			applyBlockTestSetup(t, blocker)
 			a := withAdmission(t)

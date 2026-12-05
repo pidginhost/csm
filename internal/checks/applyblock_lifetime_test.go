@@ -29,6 +29,7 @@ func TestApplyBlockKeepsLongerDerivedBlocksLegacy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
+			cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 			applyBlockTestSetup(t, blocker)
 			a := withAdmission(t)
@@ -141,6 +142,7 @@ func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 		for _, r := range runs {
 			t.Run(tc.setting+"/"+r.name, func(t *testing.T) {
 				cfg := pendingTestConfig(t)
+				cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 				cfg.AutoResponse.BlockExpiry = tc.setting
 				blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 				applyBlockTestSetup(t, blocker)
@@ -180,6 +182,7 @@ func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
 		} {
 			t.Run(ttl.String()+"/"+tc.name, func(t *testing.T) {
 				cfg := pendingTestConfig(t)
+				cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 				blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 				applyBlockTestSetup(t, blocker)
 				a := withAdmission(t)
@@ -225,6 +228,41 @@ func TestIncidentBlockOfForwardedClient(t *testing.T) {
 			_, err := ApplyBlock(cfg, ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: rootErr, Entry: admission.EntryIncident, Source: BlockSourceIncident})
 			if !errors.Is(err, ErrBlockTakenByAdmission) || len(blocker.calls) != 0 || len(a.responses()) != 0 || len(a.refused) != 1 {
 				t.Fatalf("err=%v calls=%+v refusals=%v submissions=%d", err, blocker.calls, a.refused, len(a.responses()))
+			}
+		})
+	}
+}
+
+// While admission is live, a derived block left to legacy still has to pass
+// its entry's switches: a disabled entry gets no legacy block, and a block
+// legacy would have applied is not previewed either.
+func TestDisabledIncidentCannotFallBackToLegacy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ttl    time.Duration
+		answer error
+		handed int
+	}{
+		{"long", 7 * 24 * time.Hour, nil, 0},
+		{"permanent", 0, nil, 0},
+		{"closed ingress", time.Hour, &admission.Error{Reason: admission.ReasonEngineUnavailable}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := pendingTestConfig(t)
+			cfg.Incidents.AutoBlock.Enabled = false
+			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+			applyBlockTestSetup(t, blocker)
+			a := withAdmission(t)
+			a.executes, a.respondErr = true, tc.answer
+			_, err := ApplyBlock(cfg, ApplyBlockRequest{
+				IP: "192.0.2.48", Source: BlockSourceIncident, Entry: admission.EntryIncident,
+				TTL: tc.ttl, Check: "wp_login_bruteforce",
+			})
+			if !errors.Is(err, ErrAutoBlockDisabled) || len(blocker.calls) != 0 {
+				t.Fatalf("disabled entry fallback = %v, calls %+v", err, blocker.calls)
+			}
+			if got := len(a.responses()); got != tc.handed {
+				t.Fatalf("admission handed %d blocks, want %d: %+v", got, tc.handed, a.responses())
 			}
 		})
 	}
