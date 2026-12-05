@@ -196,10 +196,9 @@ func respondSpray(f alert.Finding, cidr string) {
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.
-// Admission cannot apply permanent or longer-than-lease blocks, so it only
-// previews them. It still owns final attribution refusals for those
-// lifetimes while it executes blocks. While admission is live, a block it
-// leaves to legacy must still pass its entry's switches.
+// Admission previews longer temporary blocks and counts permanent requests
+// as rootless refusals. While live it owns final attribution refusals for
+// every lifetime, and a legacy fallback must pass its entry's switches.
 func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	a := getResponseAdmission()
 	if a != nil {
@@ -216,7 +215,7 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	if live {
 		// Record a final attribution refusal before the independent proxy
 		// guard so the correlator can latch a request to a protected address.
-		if err := req.finalRefusal(cfg, !executes); err != nil {
+		if err := req.finalRefusal(cfg); err != nil {
 			a.Refuse(admission.KindBlockIP, req.refusalFinding(), req.Entry, err)
 			return ErrBlockTakenByAdmission
 		}
@@ -249,7 +248,7 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	return nil
 }
 
-func (req ApplyBlockRequest) finalRefusal(cfg *config.Config, legacyLifetime bool) error {
+func (req ApplyBlockRequest) finalRefusal(cfg *config.Config) error {
 	switch admission.CauseOf(req.RootErr) {
 	case admission.CauseForgedClient, admission.CauseWritableLog, admission.CauseProxyPeer, admission.CauseUnreachable, admission.CauseMissingVerdict:
 		return req.RootErr
@@ -262,8 +261,8 @@ func (req ApplyBlockRequest) finalRefusal(cfg *config.Config, legacyLifetime boo
 	if f.Attribution == admission.AttributionTrustedHTTPChain {
 		return proxiedClientRefusal()
 	}
-	// Legacy lifetimes bypass the admission queue and its inventory recheck.
-	if legacyLifetime && KnownProxyPeer(req.IP, cfg) && (producerMayRelay(req.Root.Producer()) || mayBeProxyEdge(f.Attribution, admission.ProducerID(f.Observation.Producer))) {
+	// A closed ingress can send even an eligible block directly to legacy.
+	if KnownProxyPeer(req.IP, cfg) && (producerMayRelay(req.Root.Producer()) || mayBeProxyEdge(f.Attribution, admission.ProducerID(f.Observation.Producer))) {
 		return proxyPeerRefusal()
 	}
 	return nil

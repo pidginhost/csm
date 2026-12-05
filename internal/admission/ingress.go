@@ -212,7 +212,10 @@ func (in *Ingress) Submit(s Submission) error {
 			return refused(h.item.Submission.Evidence.Conflict(e), Tier{})
 		}
 		// Legacy skipped a block any duplicate does not preview.
-		h.item.Submission.Preview = h.item.Submission.Preview && s.Preview
+		if h.item.Submission.Preview && !s.Preview {
+			h.item.Submission.Preview = false
+			h.item.Submission.PreviewTTL = s.PreviewTTL
+		}
 		h.item.Selected++
 		return nil
 	}

@@ -2447,7 +2447,7 @@ A first attempt lasts the legacy-selected lifetime, or the configured response's
 - A policy whose `auto_response.block_expiry` is not positive is refused.
 - Retries keep that absolute expiry.
 
-The first selected temporary lifetime is durable and cannot be extended by a later report of the same candidate. Absent metadata retains the configuration-selected lifetime.
+A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Later reports keep the first executable lifetime. A request without a selected lifetime uses the configured expiry.
 
 #### Coalescing and entry bindings
 
@@ -2484,7 +2484,7 @@ A skipped legacy block makes no engine call, tracker row, queued retry or hourly
 
 For a block admission accepts, the scan also drops every other legacy block of that address in the same pass: its queued retry, findings admission could not take, and mail spray findings.
 
-While admission is live, a block legacy keeps is queued with a preview stamp, and the owner only previews it. Dry run never stamps.
+While admission is live, it stamps accepted legacy blocks as previews. A refused handoff records its refusal. Dry run queues forecasts without a preview stamp.
 
 Acceptance is not application. A later hold, dry-run change or queue displacement never returns that request to legacy.
 

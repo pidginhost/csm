@@ -78,8 +78,8 @@ type Candidate struct {
 	// ExpiresAt is the absolute effect expiry fixed by the first
 	// reservation. Retries keep it.
 	ExpiresAt time.Time
-	// PreviewTTL is the legacy path's selected lifetime, fixed when the
-	// candidate is queued. Zero uses the configured lifetime at reservation.
+	// PreviewTTL is the selected lifetime. The first executable request
+	// replaces a preview's lifetime. Zero uses the configured lifetime.
 	PreviewTTL time.Duration
 	// Preview marks block work the legacy writer still applies: admission
 	// only previews it. An arrival admission must execute clears it.
