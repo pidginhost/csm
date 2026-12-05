@@ -33,6 +33,9 @@ func validPolicy(epoch uint64) ExecutionPolicy {
 		Expiry:      func(admission.Candidate) time.Duration { return 24 * time.Hour },
 		BlockExpiry: 24 * time.Hour,
 		AskVerdict:  noVerdict, Allows: allowAll,
+		BlockEntries: func() []admission.Entry {
+			return []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral}
+		},
 	}
 }
 
@@ -488,7 +491,7 @@ func TestOwnerRejectsNonpositiveLease(t *testing.T) {
 	o, reader, _ := policyOwner(t, f, blocks, validPolicy(1))
 	checks.SetResponseAdmission(o)
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
-	if !o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("fixture owner does not execute blocks")
 	}
 	epoch := uint64(1)
@@ -500,7 +503,7 @@ func TestOwnerRejectsNonpositiveLease(t *testing.T) {
 		if err := o.Reload(); !errors.Is(err, ErrPolicy) {
 			t.Fatalf("lease %s: Reload = %v, want ErrPolicy", lease, err)
 		}
-		if o.ExecutesBlocks() {
+		if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 			t.Fatalf("lease %s: owner executes blocks under a refused policy", lease)
 		}
 		finding := sshFinding(f.host.now(), fmt.Sprintf("offset=lease-%d", i), alert.High)
@@ -520,7 +523,7 @@ func TestOwnerRejectsNonpositiveLease(t *testing.T) {
 	if err := o.Reload(); err != nil {
 		t.Fatalf("Reload with a valid policy = %v", err)
 	}
-	if !o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("owner does not execute blocks after a valid policy returns")
 	}
 }

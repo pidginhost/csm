@@ -146,7 +146,8 @@ func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 				blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 				applyBlockTestSetup(t, blocker)
 				a := withAdmission(t)
-				a.executes = r.executes
+				// The owner's lease is read from the same setting.
+				a.executes, a.lease = r.executes, tc.lease
 				_, err := ApplyBlock(cfg, ApplyBlockRequest{
 					IP: "203.0.113.89", EngineReason: "CSM incident block", Reason: "incident block",
 					TTL: r.ttl, Source: BlockSourceIncident, Entry: admission.EntryIncident,

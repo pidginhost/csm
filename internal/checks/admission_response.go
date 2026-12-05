@@ -33,9 +33,13 @@ type ResponseAdmission interface {
 	// derived entry via when it is set. Admission refuses a target that is
 	// not e's address and does not contain it.
 	Respond(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error
-	// ExecutesBlocks reports whether admission applies the block picks it
-	// takes, so legacy must leave them alone.
-	ExecutesBlocks() bool
+	// RespondPreview hands admission a block legacy applies itself, as
+	// Respond does, for admission to preview only.
+	RespondPreview(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error
+	// ExecutesBlock reports whether admission runs blocks at all (live)
+	// and whether it applies a block of lifetime through entry, so legacy
+	// must leave it alone (executes). Zero lifetime is the entry's own.
+	ExecutesBlock(entry admission.Entry, lifetime time.Duration) (live, executes bool)
 }
 
 type responseAdmissionSlot struct{ a ResponseAdmission }
@@ -79,10 +83,10 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 	if a == nil {
 		return false, false
 	}
-	executes := a.ExecutesBlocks()
+	live, executes := a.ExecutesBlock(scopeEntry(via), f.BlockTTL)
 	// Spray lifetime and budget stay with legacy. Use the handoff's owner
 	// and execution snapshot so a concurrent publication cannot take it.
-	if kind == admission.KindBlockIP && f.BlockTTL > 0 && executes {
+	if kind == admission.KindBlockIP && f.BlockTTL > 0 && live {
 		return false, false
 	}
 	e, err := a.Mint(f)
@@ -93,9 +97,19 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 		a.Refuse(kind, f, via, err)
 		return taken(executes, kind, err, nil), false
 	}
-	err = a.Respond(kind, target, e, via)
+	err = submit(a, live, executes, kind, target, e, via)
 	accepted := err == nil && executes && kind == admission.KindBlockIP
 	return taken(executes, kind, nil, err), accepted
+}
+
+// scopeEntry is the entry a response through via answers through. A zero
+// via is the root's own entry, and every producer table entry is the scan
+// entry.
+func scopeEntry(via admission.Entry) admission.Entry {
+	if via == 0 {
+		return admission.EntryScan
+	}
+	return via
 }
 
 // taken reports whether legacy must leave a response of kind to admission.
@@ -188,12 +202,18 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	if a != nil {
 		defer timeHandoff(time.Now())
 	}
-	executes := a != nil && a.ExecutesBlocks()
-	legacyLifetime := req.TTL == 0 || req.TTL > cfg.BlockExpiryDuration()
-	if executes {
+	var live, executes bool
+	if a != nil {
+		live, executes = a.ExecutesBlock(req.Entry, req.TTL)
+	}
+	// Zero is a permanent block here, which admission cannot apply.
+	if req.TTL == 0 {
+		executes = false
+	}
+	if live {
 		// Record a final attribution refusal before the independent proxy
 		// guard so the correlator can latch a request to a protected address.
-		if err := req.finalRefusal(cfg, legacyLifetime); err != nil {
+		if err := req.finalRefusal(cfg, !executes); err != nil {
 			a.Refuse(admission.KindBlockIP, req.refusalFinding(), req.Entry, err)
 			return ErrBlockTakenByAdmission
 		}
@@ -206,13 +226,13 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 		return nil
 	}
 	if req.TTL == 0 {
-		answerRoot(a, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
+		answerRoot(a, live, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
 		return nil
 	}
-	if executes && legacyLifetime {
+	if live && !executes {
 		return nil
 	}
-	if answerPreparedRoot(a, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL) {
+	if answerPreparedRoot(a, live, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL) {
 		return ErrBlockTakenByAdmission
 	}
 	return nil
@@ -284,7 +304,8 @@ func AnswerPreparedRoot(kind admission.Kind, target string, root admission.Evide
 		return false
 	}
 	defer timeHandoff(time.Now())
-	return answerPreparedRoot(a, a.ExecutesBlocks(), kind, target, root, via, f, err, ttl)
+	live, executes := a.ExecutesBlock(scopeEntry(via), ttl)
+	return answerPreparedRoot(a, live, executes, kind, target, root, via, f, err, ttl)
 }
 
 // AnswerRoot hands admission a response of kind to target a derived path
@@ -296,21 +317,36 @@ func AnswerRoot(kind admission.Kind, target string, root admission.Evidence, via
 		return false
 	}
 	defer timeHandoff(time.Now())
-	return answerRoot(a, a.ExecutesBlocks(), kind, target, root, via, ttl...)
+	var lifetime time.Duration
+	if len(ttl) != 0 {
+		lifetime = ttl[0]
+	}
+	live, executes := a.ExecutesBlock(scopeEntry(via), lifetime)
+	return answerRoot(a, live, executes, kind, target, root, via, ttl...)
 }
 
 // answerPreparedRoot and answerRoot answer with the caller's reading of
 // whether a executes blocks, so one hand-off decides on one reading.
-func answerPreparedRoot(a ResponseAdmission, executes bool, kind admission.Kind, target string, root admission.Evidence, via admission.Entry, f alert.Finding, err error, ttl time.Duration) bool {
+func answerPreparedRoot(a ResponseAdmission, live, executes bool, kind admission.Kind, target string, root admission.Evidence, via admission.Entry, f alert.Finding, err error, ttl time.Duration) bool {
 	if err != nil {
 		a.Refuse(kind, f, via, err)
 		return taken(executes, kind, err, nil)
 	}
-	return answerRoot(a, executes, kind, target, root, via, ttl)
+	return answerRoot(a, live, executes, kind, target, root, via, ttl)
 }
 
-func answerRoot(a ResponseAdmission, executes bool, kind admission.Kind, target string, root admission.Evidence, via admission.Entry, ttl ...time.Duration) bool {
-	return taken(executes, kind, nil, a.Respond(kind, target, root, via, ttl...))
+func answerRoot(a ResponseAdmission, live, executes bool, kind admission.Kind, target string, root admission.Evidence, via admission.Entry, ttl ...time.Duration) bool {
+	return taken(executes, kind, nil, submit(a, live, executes, kind, target, root, via, ttl...))
+}
+
+// submit hands a the response on the caller's one reading of its scope.
+// While admission runs blocks, a block outside that scope is legacy's to
+// apply, so admission only previews it.
+func submit(a ResponseAdmission, live, executes bool, kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	if kind == admission.KindBlockIP && live && !executes {
+		return a.RespondPreview(kind, target, e, via, ttl...)
+	}
+	return a.Respond(kind, target, e, via, ttl...)
 }
 
 // respondNetblock hands admission a netblock escalation. It rests on past

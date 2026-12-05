@@ -3,6 +3,8 @@ package admissionowner
 import (
 	"sync/atomic"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/admission"
 )
 
 // The response funnels read whether the owner applies block picks before
@@ -31,11 +33,11 @@ func TestOwnerPublishesWhetherItExecutesBlocks(t *testing.T) {
 			if err := o.do(func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}
-			if got := o.ExecutesBlocks(); got != tc.want {
-				t.Fatalf("ExecutesBlocks() = %v, want %v", got, tc.want)
+			if got, _ := o.ExecutesBlock(admission.EntryScan, 0); got != tc.want {
+				t.Fatalf("ExecutesBlock(EntryScan, 0) live = %v, want %v", got, tc.want)
 			}
 			o.Stop()
-			if o.ExecutesBlocks() {
+			if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 				t.Fatal("a stopped owner still executes blocks")
 			}
 		})
@@ -53,14 +55,14 @@ func TestOwnerStopsExecutingBlocksUnderANewerDryRunPolicy(t *testing.T) {
 	if err := o.do(func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if !o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("a live owner does not execute blocks")
 	}
 	p := validPolicy(2)
 	p.DryRun = true
 	r.publish(p)
 	turn(t, o)
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Fatal("a dry-run policy still executes blocks")
 	}
 }
@@ -79,20 +81,20 @@ func TestOwnerExecutionTracksEngineAvailability(t *testing.T) {
 		return nil
 	}
 	o := f.start(opts)
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Fatal("an owner whose provider returns nil executes blocks")
 	}
 	available.Store(true)
-	if !o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("an owner with an available engine does not execute blocks")
 	}
 	available.Store(false)
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Fatal("an owner whose engine disappeared still executes blocks")
 	}
 	available.Store(true)
 	o.Stop()
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Fatal("a stopped owner with an available engine executes blocks")
 	}
 }
@@ -106,19 +108,19 @@ func TestOwnerLeavesNewBlocksToLegacyDuringAPolicyHold(t *testing.T) {
 	r := &policyReader{p: validPolicy(1)}
 	opts.Policy = r.read
 	o := f.start(opts)
-	if !o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("a live owner does not execute blocks")
 	}
 	refused := validPolicy(2)
 	refused.BlockExpiry = 0
 	r.publish(refused)
 	turn(t, o)
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Fatal("an owner holding a refused policy takes new blocks")
 	}
 	r.publish(validPolicy(3))
 	turn(t, o)
-	if !o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("a valid newer policy did not resume block execution")
 	}
 }
@@ -128,7 +130,7 @@ func TestOwnerLeavesNewBlocksToLegacyDuringAPolicyHold(t *testing.T) {
 func TestOwnerStopsTakingBlocksBeforeItsTurnFinishes(t *testing.T) {
 	f := newOwnerFixture(t)
 	o := f.start(executeOptions(f, newFakeBlocks()))
-	if !o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); !live {
 		t.Fatal("a live owner does not execute blocks")
 	}
 	entered, refresh, refreshed, release := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -146,12 +148,12 @@ func TestOwnerStopsTakingBlocksBeforeItsTurnFinishes(t *testing.T) {
 	<-entered
 	go func() { o.Stop(); close(stopDone) }()
 	<-o.summaryCtx.Done()
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Error("a stopping owner still takes new blocks")
 	}
 	close(refresh)
 	<-refreshed
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Error("a policy refresh let a stopping owner take new blocks again")
 	}
 	close(release)
@@ -159,7 +161,7 @@ func TestOwnerStopsTakingBlocksBeforeItsTurnFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-stopDone
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Fatal("a stopped owner still takes new blocks")
 	}
 }

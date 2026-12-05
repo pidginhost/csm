@@ -149,7 +149,11 @@ func (o *Owner) refreshPolicy() error {
 			o.publishExecutionHold()
 		}
 		o.syncPreviews()
-		o.executesBlocks.Store(o.mayExecute())
+		scope := &blockScope{live: o.mayExecute(), lease: o.lease()}
+		if scope.live && o.policy.BlockEntries != nil {
+			scope.entries = o.policy.BlockEntries()
+		}
+		o.scope.Store(scope)
 	}()
 	if o.opts.Policy == nil {
 		o.policyErr = fmt.Errorf("%w: no policy provider", ErrPolicy)

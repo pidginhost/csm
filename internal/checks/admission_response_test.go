@@ -19,6 +19,9 @@ type respondCall struct {
 	via    admission.Entry
 	// rooted is false for a derived response that had no root to answer.
 	rooted bool
+	// preview marks a response handed through RespondPreview.
+	preview bool
+	ttl     time.Duration
 }
 
 // fakeAdmission records what the funnels hand admission. Mint returns no
@@ -33,18 +36,19 @@ type fakeAdmission struct {
 	pending *respondCall
 	// mint, when set, returns the evidence Mint hands back.
 	mint func(f alert.Finding) admission.Evidence
-	// executes, mintErr and respondErr set what ExecutesBlocks, Mint and
-	// Respond report.
+	// executes, mintErr and respondErr set what ExecutesBlock, Mint and
+	// Respond report. lease bounds the lifetimes executes covers.
 	executes            bool
+	lease               time.Duration
 	mintErr, respondErr error
 	// mintErrs refuses the mint of findings of the named checks only.
 	mintErrs map[string]error
 }
 
-func (a *fakeAdmission) ExecutesBlocks() bool {
+func (a *fakeAdmission) ExecutesBlock(_ admission.Entry, lifetime time.Duration) (bool, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.executes
+	return a.executes, a.executes && (lifetime == 0 || lifetime <= a.lease)
 }
 
 func (a *fakeAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
@@ -76,6 +80,14 @@ func (a *fakeAdmission) Refuse(_ admission.Kind, f alert.Finding, _ admission.En
 // carries: a root minted earlier, or none. target is the address or prefix
 // the funnel acts on.
 func (a *fakeAdmission) Respond(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	return a.record(false, kind, target, e, via, ttl...)
+}
+
+func (a *fakeAdmission) RespondPreview(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	return a.record(true, kind, target, e, via, ttl...)
+}
+
+func (a *fakeAdmission) record(preview bool, kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var c respondCall
@@ -85,7 +97,10 @@ func (a *fakeAdmission) Respond(kind admission.Kind, target string, e admission.
 	case !e.Equal(admission.Evidence{}):
 		c = respondCall{check: e.Check(), cursor: e.Observation().Cursor, rooted: true}
 	}
-	c.kind, c.target, c.via = kind, target, via
+	c.kind, c.target, c.via, c.preview = kind, target, via, preview
+	if len(ttl) != 0 {
+		c.ttl = ttl[0]
+	}
 	a.calls = append(a.calls, c)
 	return a.respondErr
 }
@@ -127,7 +142,8 @@ func (a *fakeAdmission) responses() []respondCall {
 
 func withAdmission(t *testing.T) *fakeAdmission {
 	t.Helper()
-	a := &fakeAdmission{}
+	// The lease matches pendingTestConfig's block expiry.
+	a := &fakeAdmission{lease: time.Hour}
 	prev := getResponseAdmission()
 	SetResponseAdmission(a)
 	t.Cleanup(func() { SetResponseAdmission(prev) })

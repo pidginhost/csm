@@ -24,6 +24,8 @@ type derivedResponse struct {
 	root   admission.Evidence
 	via    admission.Entry
 	ttl    time.Duration
+	// preview marks a response handed through RespondPreview.
+	preview bool
 }
 
 // recordingAdmission stands for the admission owner: it mints with the
@@ -33,8 +35,9 @@ type recordingAdmission struct {
 	mu        sync.Mutex
 	responses []derivedResponse
 	refusals  []derivedRefusal
-	// executes is what ExecutesBlocks reports.
+	// executes is what ExecutesBlock reports for lifetimes up to lease.
 	executes bool
+	lease    time.Duration
 }
 
 type derivedRefusal struct {
@@ -51,10 +54,10 @@ func (a *recordingAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
 	return mintRoot(a.t, f)
 }
 
-func (a *recordingAdmission) ExecutesBlocks() bool {
+func (a *recordingAdmission) ExecutesBlock(_ admission.Entry, lifetime time.Duration) (bool, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.executes
+	return a.executes, a.executes && (lifetime == 0 || lifetime <= a.lease)
 }
 
 func (a *recordingAdmission) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry, err error) {
@@ -65,13 +68,21 @@ func (a *recordingAdmission) Refuse(kind admission.Kind, f alert.Finding, via ad
 }
 
 func (a *recordingAdmission) Respond(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	return a.record(false, kind, target, e, via, ttl...)
+}
+
+func (a *recordingAdmission) RespondPreview(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	return a.record(true, kind, target, e, via, ttl...)
+}
+
+func (a *recordingAdmission) record(preview bool, kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var selected time.Duration
 	if len(ttl) != 0 {
 		selected = ttl[0]
 	}
-	a.responses = append(a.responses, derivedResponse{kind: kind, target: target, root: e, via: via, ttl: selected})
+	a.responses = append(a.responses, derivedResponse{kind: kind, target: target, root: e, via: via, ttl: selected, preview: preview})
 	return nil
 }
 
@@ -83,7 +94,8 @@ func (a *recordingAdmission) got() []derivedResponse {
 
 func withRecordingAdmission(t *testing.T) *recordingAdmission {
 	t.Helper()
-	a := &recordingAdmission{t: t}
+	// The lease matches applyWiringSetup's block expiry.
+	a := &recordingAdmission{t: t, lease: 24 * time.Hour}
 	checks.SetResponseAdmission(a)
 	t.Cleanup(func() { checks.SetResponseAdmission(nil) })
 	return a

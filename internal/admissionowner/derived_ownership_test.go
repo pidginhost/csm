@@ -166,7 +166,7 @@ func TestTakenBlockNeverFallsBackAfterHandoff(t *testing.T) {
 				if c.State != wantState || c.Reason != wantReason || c.Attempts != 0 {
 					t.Fatalf("accepted block after %s = %+v", mode, c)
 				}
-				if o.ExecutesBlocks() {
+				if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 					t.Fatalf("new blocks still go to the owner after %s", mode)
 				}
 			}
