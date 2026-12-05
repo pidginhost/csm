@@ -418,10 +418,47 @@ func TestSenderBaseline_OnlyPriorUTCDays(t *testing.T) {
 		"2026-03-20": {Sends: 1, MaxHourIPs: 8},
 		"2026-03-21": {Sends: 1, MaxHourIPs: 7},
 	}}
+	p.Countries = map[string]string{
+		"DE": senderDayKey(now.UTC().AddDate(0, 0, -senderCountryMemoryDays)),
+		"US": "2026-03-20", "FR": "2026-03-21",
+	}
 	got := senderBaseline(p, now)
 	if got.activeDays != 1 || got.maxHourIPs != 2 {
 		t.Fatalf("baseline must include only the prior UTC days: %+v", got)
 	}
+	if len(got.countries) != 1 || !got.countries["DE"] {
+		t.Fatalf("remembered countries must also come from prior UTC days: %v", got.countries)
+	}
+}
+
+func TestSenderProfile_FlushAfterMidnightPrune(t *testing.T) {
+	resetSenderProfileState()
+	withGlobalStore(t, func(db *store.DB) {
+		user := "user@example.com"
+		before := time.Date(2026, 3, 10, 23, 59, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		last := senderDayKey(before.AddDate(0, 0, -senderBaselineDays))
+		if err := db.SetSenderProfile(user, store.SenderProfile{
+			Days:      map[string]*store.SenderDay{last: {Countries: []string{"DE"}, Recipients: []string{"old@example.net"}}},
+			Countries: map[string]string{"FR": senderDayKey(before.AddDate(0, 0, -senderCountryMemoryDays))},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		senderProfileAtCountry(cloudRelayTestConfig(), user, "192.0.2.1", "US", nil, before)
+		pruneSenderHistory(after)
+		evictSenderWindows(after.Add(senderEvictWindow))
+
+		p, err := db.GetSenderProfile(user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Countries) != 1 || p.Countries["DE"] != last || p.Days[last] != nil {
+			t.Fatalf("idle eviction overwrote the daily prune: %+v", p)
+		}
+		if day := p.Days[senderDayKey(before)]; day == nil || day.Sends != 1 {
+			t.Fatalf("idle eviction lost the pending submission: %+v", p.Days)
+		}
+	})
 }
 
 func TestSenderProfile_NovelCountryBeforeChurn(t *testing.T) {
@@ -615,4 +652,77 @@ func TestForgetSenderEvidence_StopsRetrigger(t *testing.T) {
 			t.Fatalf("sends from before the release triggered again: %+v", got)
 		}
 	})
+}
+
+func TestForgetSenderEvidence_PreservesOnlyPriorCountries(t *testing.T) {
+	resetSenderProfileState()
+	withGlobalStore(t, func(db *store.DB) {
+		user := "user@example.com"
+		last := senderDayKey(senderTestNow.AddDate(0, 0, -31))
+		if err := db.SetSenderProfile(user, store.SenderProfile{
+			Days: map[string]*store.SenderDay{
+				last:                        {Sends: 1, Countries: []string{"DE"}, Recipients: []string{"old@example.net"}},
+				senderDayKey(senderTestNow): {Sends: 1, Countries: []string{"US"}},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := forgetSenderEvidence(user, senderTestNow); err != nil {
+			t.Fatal(err)
+		}
+		p, err := db.GetSenderProfile(user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Days) != 0 || len(p.Countries) != 1 || p.Countries["DE"] != last {
+			t.Fatalf("release must discard today's evidence and retain the prior sighting: %+v", p)
+		}
+	})
+}
+
+// A payroll run each month from the same cloud address must not read as a
+// new country: the mailbox sent from there before its 14-day baseline.
+func TestSenderProfile_MonthlySenderCountryStaysKnown(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lastSeen int // days before the run that the country was last seen
+		prune    bool
+		want     alert.Severity
+	}{
+		{name: "loaded with the expired day", lastSeen: 31, want: alert.High},
+		{name: "after the daily prune", lastSeen: 31, prune: true, want: alert.High},
+		{name: "last remembered UTC day", lastSeen: 62, prune: true, want: alert.High},
+		{name: "beyond the country memory", lastSeen: 63, prune: true, want: alert.Critical},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetSenderProfileState()
+			stubGeo(t, map[string]string{"198.51.100.7": "US", "203.0.113.5": "RO"})
+			withGlobalStore(t, func(db *store.DB) {
+				user := "office@example.com"
+				seedSenderBaseline(t, db, senderTestNow, user, 5, func(int) *store.SenderDay {
+					return &store.SenderDay{Sends: 3, IPs: []string{"203.0.113.5"}, MaxHourIPs: 1, Countries: []string{"RO"}, Recipients: []string{"a@example.net"}}
+				})
+				p, err := db.GetSenderProfile(user)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.Days[senderDayKey(senderTestNow.AddDate(0, 0, -tc.lastSeen))] = &store.SenderDay{
+					Sends: 12, IPs: []string{"198.51.100.7"}, MaxHourIPs: 1, Countries: []string{"US"}, SingleRecipients: manyRecipients(12),
+				}
+				if err := db.SetSenderProfile(user, p); err != nil {
+					t.Fatal(err)
+				}
+				if tc.prune {
+					pruneSenderHistory(senderTestNow)
+				}
+				var got []alert.Finding
+				for _, rcpt := range manyRecipients(senderRcptFloorDay) {
+					got = append(got, sendAt(t, cloudRelayTestConfig(), senderTestNow, user, "198.51.100.7", rcpt)...)
+				}
+				if len(got) != 1 || got[0].Severity != tc.want {
+					t.Fatalf("payroll run, country last seen %d days earlier: want one finding of severity %v, got %+v", tc.lastSeen, tc.want, got)
+				}
+			})
+		})
+	}
 }

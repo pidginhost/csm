@@ -510,7 +510,7 @@ Four signals raise the finding:
 | Signal | Severity |
 |--------|----------|
 | Sends from several countries within one hour, the pattern of a credential checker validating a stolen password | Critical |
-| Far more distinct source addresses within one hour than the mailbox's own recent maximum | High, Critical when the sends also come from a country the mailbox never sent from |
+| Far more distinct source addresses within one hour than the mailbox's own recent maximum | High, Critical when the sends also come from a new country |
 | Far more distinct source addresses within one day than the mailbox's own recent maximum | High, Critical as above |
 | Far more distinct recipients within one day than the mailbox's own recent maximum, each in its own message | High, Critical as above |
 
@@ -529,6 +529,7 @@ Mailboxes listed in `email_protection.high_volume_senders` are not profiled.
 ### New countries
 
 - A country listed in `suppressions.trusted_countries` is never treated as new.
+- CSM recognizes countries seen in the preceding 62 UTC days, counted from the day of the send.
 - A mailbox needs established prior activity before a new country counts.
 - A newly seen country remains relevant if unusual sending develops later in the same UTC day.
 
@@ -540,8 +541,10 @@ Recipient fan-out counts distinct envelope recipients of individually addressed 
 
 ### History and restarts
 
-Daily history covers the recent baseline period and expires even for inactive mailboxes. CSM caches it and saves it periodically, before idle eviction and during normal shutdown.
+Daily counts, addresses and recipients cover the preceding 14 UTC days and the current day. Older days contribute only their source countries. These limits also apply to idle mailboxes. CSM saves pending history periodically, before idle eviction and during normal shutdown.
 
+- After an upgrade, CSM learns countries from the daily history still on disk and from subsequent sends. An older daemon can read the daily history on rollback. Rewriting a profile with that daemon drops its longer country history.
+- Releasing a mailbox clears the current day's sending evidence. A country seen only in those cleared sends does not become familiar. Earlier sightings keep their original dates.
 - An abrupt termination can lose submissions since the last save.
 - A restart always starts a fresh hourly window.
 - Save failures retain pending history for retry.
