@@ -22,7 +22,7 @@ type MailboxSuspensionRow struct {
 // implements it; tests use a fake.
 type MailboxSuspensions interface {
 	ListSuspensions() ([]MailboxSuspensionRow, error)
-	// A false alarm keeps what the mailbox sent before the release day.
+	// A false alarm keeps the mailbox's sending history, including the release day.
 	ReleaseSuspension(id, actor string, falseAlarm bool) error
 }
 

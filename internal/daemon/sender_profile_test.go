@@ -633,23 +633,22 @@ func TestForgetSenderEvidence_StopsRetrigger(t *testing.T) {
 	withGlobalStore(t, func(db *store.DB) {
 		cfg := cloudRelayTestConfig()
 		user := "user@example.com"
+		dayStart := time.Now().UTC().Truncate(24 * time.Hour)
 		for i := 0; i < 5; i++ {
-			if got := sendAt(t, cfg, senderTestNow.Add(time.Duration(i)*90*time.Minute), user, fmt.Sprintf("203.0.113.%d", i+1), "a@example.net"); len(got) != 0 {
+			if got := sendAt(t, cfg, dayStart.Add(time.Duration(i)*90*time.Minute), user, fmt.Sprintf("203.0.113.%d", i+1), "a@example.net"); len(got) != 0 {
 				t.Fatalf("send %d: unexpected %+v", i+1, got)
 			}
 		}
-		if err := forgetSenderEvidence(user, senderTestNow.Add(6*time.Hour+time.Minute), senderTestNow.Add(6*time.Hour+time.Minute)); err != nil {
-			t.Fatal(err)
-		}
+		releaseTestSender(t, db, user)
 		profile, err := db.GetSenderProfile(user)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if profile.Days[senderDayKey(senderTestNow)] != nil {
-			t.Fatalf("today's counts survived the release: %+v", profile.Days)
+		if !reflect.DeepEqual(profile.Days[senderDayKey(dayStart)], &store.SenderDay{Sends: 5}) {
+			t.Fatalf("expected only today's activity after release: %+v", profile.Days)
 		}
 		// Without the reset, this sixth address of the day raises a finding.
-		if got := sendAt(t, cfg, senderTestNow.Add(7*time.Hour+30*time.Minute), user, "203.0.113.6", "a@example.net"); len(got) != 0 {
+		if got := sendAt(t, cfg, dayStart.Add(7*time.Hour+30*time.Minute), user, "203.0.113.6", "a@example.net"); len(got) != 0 {
 			t.Fatalf("sends from before the release triggered again: %+v", got)
 		}
 	})
@@ -659,23 +658,22 @@ func TestForgetSenderEvidence_PreservesOnlyPriorCountries(t *testing.T) {
 	resetSenderProfileState()
 	withGlobalStore(t, func(db *store.DB) {
 		user := "user@example.com"
-		last := senderDayKey(senderTestNow.AddDate(0, 0, -31))
+		dayStart := time.Now().UTC().Truncate(24 * time.Hour)
+		last := senderDayKey(dayStart.AddDate(0, 0, -31))
 		if err := db.SetSenderProfile(user, store.SenderProfile{
 			Days: map[string]*store.SenderDay{
-				last:                        {Sends: 1, Countries: []string{"DE"}, Recipients: []string{"old@example.net"}},
-				senderDayKey(senderTestNow): {Sends: 1, Countries: []string{"US"}},
+				last:                   {Sends: 1, Countries: []string{"DE"}, Recipients: []string{"old@example.net"}},
+				senderDayKey(dayStart): {Sends: 1, Countries: []string{"US"}},
 			},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := forgetSenderEvidence(user, senderTestNow, senderTestNow); err != nil {
-			t.Fatal(err)
-		}
+		releaseTestSender(t, db, user)
 		p, err := db.GetSenderProfile(user)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Days) != 0 || len(p.Countries) != 1 || p.Countries["DE"] != last {
+		if !reflect.DeepEqual(p.Days, map[string]*store.SenderDay{senderDayKey(dayStart): {Sends: 1}}) || len(p.Countries) != 1 || p.Countries["DE"] != last {
 			t.Fatalf("release must discard today's evidence and retain the prior sighting: %+v", p)
 		}
 	})
@@ -751,7 +749,7 @@ func TestMailboxRelease_CompromiseForgetsIncidentSends(t *testing.T) {
 				if err := db.PutMailboxSuspension(row); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := finishMailboxRelease(db, row, "operator", tc.falseAlarm); err != nil {
+				if _, err := finishMailboxRelease(db, row, "operator", tc.falseAlarm, nil); err != nil {
 					t.Fatal(err)
 				}
 				var got []alert.Severity

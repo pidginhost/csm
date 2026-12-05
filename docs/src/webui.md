@@ -175,7 +175,7 @@ The page starts with headline numbers for the selected range. Each number opens 
 | Overview | Mail decisions chart, rspamd, groups needing attention, protection. |
 | Queue | Why each message is stuck, with retry, return to sender, delete and thaw, for one message or the messages picked on the page. |
 | Held mail | Quarantined malware and held forward copies, to release or delete. |
-| Suspended | Mailboxes and accounts CSM suspended, with live status and Release. False alarm releases a mailbox and keeps its sending history. Release treats it as compromised and forgets what it sent since the incident. Releasing never changes the password. |
+| Suspended | Mailboxes and accounts CSM suspended, with live status and Release. False alarm releases a mailbox and keeps its sending history through the release day. Release treats it as compromised and forgets what it sent since the incident. Releasing never changes the password. |
 | Rejects | Up to the newest 200 rejects in the range. The tab says when the list reaches that limit. |
 | Sending accounts | Mail per hosting account, or per mailbox login on a Postfix host, and abuse events. |
 | Forwarders | Each forwarder and where it sends, with delete per destination. A domain's default address is changed in cPanel. |

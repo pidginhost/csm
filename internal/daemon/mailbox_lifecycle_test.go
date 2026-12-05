@@ -286,12 +286,10 @@ func TestRespondToCompromise_PreexistingAccountHoldIsNotOwned(t *testing.T) {
 }
 
 func TestForgetSenderEvidence_IgnoresNonMailbox(t *testing.T) {
-	withMailboxStore(t)
+	db := withMailboxStore(t)
 	resetSenderProfileState()
 	for _, subject := range []string{"victim.example", "cpuser"} {
-		if err := forgetSenderEvidence(subject, time.Now(), time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		releaseTestSender(t, db, subject)
 		if _, ok := senderWindows.Load(subject); ok {
 			t.Errorf("created sender state for %q", subject)
 		}
@@ -322,15 +320,13 @@ func TestForgetSenderEvidence_CaseFoldedRelease(t *testing.T) {
 	db := withMailboxStore(t)
 	resetSenderProfileState()
 	subject := "real@victim.example"
-	profile := store.SenderProfile{Days: map[string]*store.SenderDay{senderDayKey(time.Now()): {Sends: 12}}}
+	profile := store.SenderProfile{Days: map[string]*store.SenderDay{senderDayKey(time.Now()): {Sends: 12, Countries: []string{"US"}}}}
 	if err := db.SetSenderProfile(subject, profile); err != nil {
 		t.Fatal(err)
 	}
-	if err := forgetSenderEvidence(strings.ToUpper(subject), time.Now(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	releaseTestSender(t, db, strings.ToUpper(subject))
 	got, err := db.GetSenderProfile(subject)
-	if err != nil || len(got.Days) != 0 {
+	if err != nil || !reflect.DeepEqual(got.Days, map[string]*store.SenderDay{senderDayKey(time.Now()): {Sends: 12}}) {
 		t.Fatalf("case variant left sending evidence: profile=%+v err=%v", got, err)
 	}
 }
@@ -506,7 +502,7 @@ func TestListMailboxSuspensions_ExternalReleaseClearsEvidence(t *testing.T) {
 	putRows(t, db, row)
 	now := time.Now()
 	day := senderDayKey(now)
-	if err := db.SetSenderProfile(row.Subject, store.SenderProfile{Days: map[string]*store.SenderDay{day: {Sends: 12}}}); err != nil {
+	if err := db.SetSenderProfile(row.Subject, store.SenderProfile{Days: map[string]*store.SenderDay{day: {Sends: 12, Countries: []string{"US"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	w := lockCloudRelayWindowForUpdate(row.Subject, now)
@@ -520,7 +516,7 @@ func TestListMailboxSuspensions_ExternalReleaseClearsEvidence(t *testing.T) {
 		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
 	profile, err := db.GetSenderProfile(row.Subject)
-	if err != nil || profile.Days[day] != nil {
+	if err != nil || !reflect.DeepEqual(profile.Days[day], &store.SenderDay{Sends: 12}) {
 		t.Errorf("release retained sender evidence: profile=%+v err=%v", profile, err)
 	}
 	if _, ok := cloudRelayWindows.Load(row.Subject); ok {

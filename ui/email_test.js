@@ -4967,7 +4967,7 @@ test('releasing a suspended mailbox asks, posts with the CSRF header and reads t
     btn.click();
     await settle();
     assert.equal(asked[0].message, 'Release real@victim.example? Logins and sending resume at once. ' +
-        'CSM forgets what the mailbox sent since the incident, so the same sending suspends it again.');
+        'CSM forgets the sources and recipients seen since the incident.');
     const sent = page.requests.filter(r => r.method !== 'GET');
     assert.equal(sent.length, 1);
     assert.equal(sent[0].url, '/api/v1/email/suspensions/' + SID[0] + '/release');
@@ -4998,7 +4998,7 @@ test('a false alarm releases the mailbox and keeps what it sent', async () => {
     btn.click();
     await settle();
     assert.equal(asked[0].message, 'Release real@victim.example as a false alarm? Logins and sending resume at once. ' +
-        'CSM keeps what the mailbox sent, so the same sending does not suspend it again.');
+        "CSM keeps the mailbox's sending history, including today.");
     const sent = page.requests.filter(r => r.method !== 'GET');
     assert.equal(sent.length, 1);
     assert.equal(sent[0].url, '/api/v1/email/suspensions/' + SID[0] + '/release');

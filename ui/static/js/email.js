@@ -2314,9 +2314,9 @@
                 '? Mail held in the queue is delivered at once, so delete any spam on the Queue tab first.', { okLabel: 'Release', danger: true })
             : falseAlarm
                 ? CSM.confirm('Release ' + r.subject + ' as a false alarm? Logins and sending resume at once. ' +
-                    'CSM keeps what the mailbox sent, so the same sending does not suspend it again.', { okLabel: 'Release' })
+                    "CSM keeps the mailbox's sending history, including today.", { okLabel: 'Release' })
                 : CSM.confirm('Release ' + r.subject + '? Logins and sending resume at once. ' +
-                    'CSM forgets what the mailbox sent since the incident, so the same sending suspends it again.', { okLabel: 'Release' });
+                    'CSM forgets the sources and recipients seen since the incident.', { okLabel: 'Release' });
         asked
             .then(function() {
                 return CSM.post('/api/v1/email/suspensions/' + encodeURIComponent(r.id) + '/release', { false_alarm: !!falseAlarm })

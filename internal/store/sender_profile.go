@@ -2,7 +2,8 @@ package store
 
 import (
 	"encoding/json"
-	"strings"
+	"fmt"
+	"slices"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -34,9 +35,21 @@ type SenderDay struct {
 // or someone else's.
 type SenderProfile struct {
 	Days map[string]*SenderDay `json:"days"`
+	// On the day of a false alarm, keep the full day for future history,
+	// but judge only fresh sends against what the operator accepted.
+	FalseAlarm *SenderFalseAlarm `json:"false_alarm,omitempty"`
 	// Countries maps each source country of an expired day to the last day
 	// it was seen, so a country outlives the daily history.
 	Countries map[string]string `json:"countries,omitempty"`
+}
+
+type SenderFalseAlarm struct {
+	Day        string    `json:"day"`
+	MaxHourIPs int       `json:"max_hour_ips"`
+	DayIPs     int       `json:"day_ips"`
+	Recipients int       `json:"recipients"`
+	Countries  []string  `json:"countries,omitempty"`
+	Current    SenderDay `json:"current"`
 }
 
 // Expire moves the countries of days before oldest into Countries, each at
@@ -44,6 +57,10 @@ type SenderProfile struct {
 // oldestCountry. It reports whether the profile changed.
 func (p *SenderProfile) Expire(oldest, oldestCountry string) bool {
 	changed := false
+	if p.FalseAlarm != nil && p.FalseAlarm.Day < oldest {
+		p.FalseAlarm = nil
+		changed = true
+	}
 	for key, day := range p.Days {
 		if key >= oldest {
 			continue
@@ -74,6 +91,9 @@ func (p *SenderProfile) Expire(oldest, oldestCountry string) bool {
 // drops countries last seen in that span. The days still count as activity,
 // but where they came from and how much they sent no longer set the bar.
 func (p *SenderProfile) Forget(from string) {
+	if p.FalseAlarm != nil && p.FalseAlarm.Day >= from {
+		p.FalseAlarm = nil
+	}
 	for key, day := range p.Days {
 		if key >= from && day != nil {
 			p.Days[key] = &SenderDay{Sends: day.Sends}
@@ -86,30 +106,56 @@ func (p *SenderProfile) Forget(from string) {
 	}
 }
 
-// SenderProfileKeys returns the stored spellings of a mailbox. Authentication
-// logs can vary in case while cPanel suspends and releases the same mailbox.
-func (db *DB) SenderProfileKeys(mailbox string) ([]string, error) {
-	var keys []string
+// AcceptReleaseDay retains the full UTC day for future history. Today's
+// detector starts with fresh counters and the accepted volume and countries.
+func (p *SenderProfile) AcceptReleaseDay(today string) {
+	if day := p.Days[today]; day != nil {
+		p.FalseAlarm = &SenderFalseAlarm{
+			Day: today, MaxHourIPs: day.MaxHourIPs, DayIPs: len(day.IPs),
+			Recipients: len(day.Recipients), Countries: slices.Clone(day.Countries),
+		}
+	}
+}
+
+// MailboxSenderProfiles returns the readable spellings and the first decoding
+// error. A failed transaction returns nil so callers can distinguish it from
+// an external release with damaged history that must remain unreadable.
+func (db *DB) MailboxSenderProfiles(mailbox string) (map[string]SenderProfile, error) {
+	mailbox = MailboxEvidenceKey(mailbox)
+	profiles := make(map[string]SenderProfile)
+	var damaged error
 	err := db.bolt.View(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(senderProfileBucket)).ForEach(func(k, _ []byte) error {
-			if strings.EqualFold(string(k), mailbox) {
-				keys = append(keys, string(k))
+		return tx.Bucket([]byte(senderProfileBucket)).ForEach(func(k, v []byte) error {
+			if MailboxEvidenceKey(string(k)) == mailbox {
+				var p SenderProfile
+				if err := json.Unmarshal(v, &p); err == nil {
+					profiles[string(k)] = p
+				} else if damaged == nil {
+					damaged = fmt.Errorf("load sender profile for %s: %w", k, err)
+				}
 			}
 			return nil
 		})
 	})
-	return keys, err
+	if err != nil {
+		return nil, err
+	}
+	return profiles, damaged
 }
 
 // SetSenderProfile stores the sending profile for a mailbox.
 func (db *DB) SetSenderProfile(mailbox string, p SenderProfile) error {
 	return db.bolt.Update(func(tx *bolt.Tx) error {
-		val, err := json.Marshal(p)
-		if err != nil {
-			return err
-		}
-		return tx.Bucket([]byte(senderProfileBucket)).Put([]byte(mailbox), val)
+		return putSenderProfile(tx, mailbox, p)
 	})
+}
+
+func putSenderProfile(tx *bolt.Tx, mailbox string, p SenderProfile) error {
+	val, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return tx.Bucket([]byte(senderProfileBucket)).Put([]byte(mailbox), val)
 }
 
 // GetSenderProfile retrieves the sending profile for a mailbox. A missing

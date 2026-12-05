@@ -18,7 +18,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - A Java application running as root that starts a shell, downloader or network tool is now reported like one running as an ordinary user.
 - Scans, real-time monitoring, brute-force detection and forensic snapshots cover additional cPanel home partitions. For quarantine and restore, install the `csm systemd-roots` drop-in flagged by `csm doctor`.
 - Forensic snapshots refuse an unavailable account home and keep evidence outside both the current and original home.
-- Releasing a suspended mailbox now forgets what it sent during the incident, so the same attacker is suspended again. Use False alarm on the Suspended tab when it was not compromised.
+- Release forgets a compromised mailbox's incident sources and recipients. Choose False alarm to keep its sending history, including the release day.
 
 ### Added
 

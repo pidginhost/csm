@@ -155,7 +155,7 @@ func TestRespondToCompromise_ReleasedNeedsNewerEvidence(t *testing.T) {
 
 	respondToCompromise(eximAutoHoldConfig(), sendingCompromise("real@victim.example", time.Now().Add(-2*time.Hour)))
 	releasedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	if err := db.MarkMailboxSuspensionReleased(store.MailboxSuspensionID("cpanel", "real@victim.example"), releasedAt, "admin"); err != nil {
+	if err := db.MarkMailboxSuspensionReleased(store.MailboxSuspensionID("cpanel", "real@victim.example"), releasedAt, "admin", nil); err != nil {
 		t.Fatal(err)
 	}
 	*calls = nil
