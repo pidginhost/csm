@@ -142,6 +142,8 @@ func TestOwnerLeaseReachesEveryPath(t *testing.T) {
 				}
 				wantState := admission.StateObserved
 				if mode == "execute" && kind == admission.KindBlockIP {
+					// The pick is unstamped: it stands for a candidate queued
+					// before the upgrade, which runs with its full lifetime.
 					wantState = admission.StateVerified
 					checks, applies := blocks.calls()
 					if len(checks) != 1 || len(checks[0]) != 1 || !checks[0][0].ExpiresAt.Equal(want) || len(applies) != 1 || len(applies[0]) != 1 || !applies[0][0].ExpiresAt.Equal(want) {

@@ -182,8 +182,9 @@ func proveOutbox(tx *bolt.Tx, s admission.StorageState) error {
 			return decodeErr
 		}
 		// Delivery removes the event row, but cannot remove the clock's
-		// proof that retirement followed the expiry and the outcome.
-		if a.Retired && (now.Before(a.ExpiresAt) || now.Before(a.Finished)) {
+		// proof that retirement followed the expiry, or a recorded drain,
+		// and the outcome.
+		if a.Retired && !retirementProven(a, now) {
 			return admission.ErrCorruptRecord
 		}
 		future += heldAuditSlots(a)

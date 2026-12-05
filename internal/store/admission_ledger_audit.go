@@ -32,6 +32,19 @@ func heldAuditSlots(a admission.AttemptRecord) uint64 {
 	return futureAuditSlots(a.State)
 }
 
+// retirementProven reports whether retired attempt a may have been retired
+// by at: after its outcome, and after its expiry or a recorded drain that
+// followed the outcome and came before the expiry.
+func retirementProven(a admission.AttemptRecord, at time.Time) bool {
+	if at.Before(a.Finished) {
+		return false
+	}
+	if a.Drained.IsZero() {
+		return !at.Before(a.ExpiresAt)
+	}
+	return !at.Before(a.Drained) && !a.Drained.Before(a.Finished) && a.Drained.Before(a.ExpiresAt)
+}
+
 // auditStepMatches proves the row's intent and phase against its retained
 // records. Retry support can grow, but roots paid for by an attempt stay.
 func auditStepMatches(row admission.AuditRow, a admission.AttemptRecord, c admission.Candidate, now time.Time) bool {
@@ -47,7 +60,7 @@ func auditStepMatches(row admission.AuditRow, a admission.AttemptRecord, c admis
 	}
 	switch {
 	case row.Disposition == admission.DispositionExpiredUnproven:
-		return a.State == admission.StateUnknown && a.Retired && !row.At.Before(a.ExpiresAt) && !row.At.Before(a.Finished)
+		return a.State == admission.StateUnknown && a.Retired && retirementProven(a, row.At)
 	case row.State == admission.StateReserved:
 		return row.At.Equal(a.Reserved)
 	case row.State == admission.StateExecuting:

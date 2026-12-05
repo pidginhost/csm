@@ -674,10 +674,13 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // Ledger features. featureLive marks a ledger whose live start ran: a
 // build that predates execution must not open it. featurePreview marks a
 // stored preview stamp, which an older build would drop on re-encode.
+// featureDrain marks an attempt retired before its expiry, which an older
+// build would read as corrupt.
 const (
 	featureLive    uint64 = 1 << 0
 	featurePreview uint64 = 1 << 1
-	knownFeatures         = featureLive | featurePreview
+	featureDrain   uint64 = 1 << 2
+	knownFeatures         = featureLive | featurePreview | featureDrain
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

@@ -1265,10 +1265,12 @@ func (o *Owner) previewLive(p execPick) error {
 // its first attempt's; a first attempt keeps its entry's lifetime, or the
 // configured response's, from now, at most the long lifetime or the block
 // expiry when that is longer. A nonpositive lease never comes from a valid
-// live policy and keeps its earlier meaning: nothing is cut. Execution stays
-// within the block expiry through the preview stamp: only previews,
-// forecasts and unstamped picks from before the upgrade see a longer
-// lifetime.
+// live policy and keeps its earlier meaning: nothing is cut. The preview
+// stamp keeps execution to lifetimes within the lease the funnel read: only
+// previews, forecasts and unstamped picks from before the upgrade see a
+// longer lifetime. A reload that lowers the lease does not cut a pick
+// already stamped executable; it stays bounded by the earlier lease, and an
+// unknown outcome drains once the current lease has passed.
 func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 	if c.Attempts > 0 {
 		return c.ExpiresAt
