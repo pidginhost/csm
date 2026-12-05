@@ -127,6 +127,8 @@ func TestIncidentExclusionPinGateBlocksAnAttestedAddress(t *testing.T) {
 
 // A renamed check in an old snapshot needs the same producer proof as its
 // current name, through cached attestation and retained timeline events.
+// Restored evidence alone requests nothing; a fresh finding from the same
+// producer blocks only when that producer is proof.
 func TestIncidentRestoredSSHProducerProof(t *testing.T) {
 	for _, check := range []string{"ssh_login_realtime", "ssh_login_unknown_ip"} {
 		for _, producer := range []string{"", string(checks.ProducerSSHLog), string(checks.ProducerSSHJournal)} {
@@ -162,6 +164,19 @@ func TestIncidentRestoredSSHProducerProof(t *testing.T) {
 					})
 					if err != nil || created || id != inc.ID {
 						t.Fatalf("advisory did not join restored incident: id=%q created=%v err=%v", id, created, err)
+					}
+					// Restored evidence alone never requests a block.
+					if len(*blocked) != 0 {
+						t.Fatalf("restored evidence blocked %v", *blocked)
+					}
+					// A fresh finding from the same producer keeps the proof:
+					// only the journal blocks.
+					fresh := alert.Finding{Check: check, Severity: alert.Critical, SourceIP: "192.0.2.77", Timestamp: at.Add(time.Second)}
+					if producer != "" {
+						fresh.Observation = alert.Observation{Producer: producer, Stream: "f:1:2", Cursor: "0:0123456789abcdef", ObservedAt: fresh.Timestamp}
+					}
+					if id, _, err = c.OnFinding(fresh); err != nil || id != inc.ID {
+						t.Fatalf("fresh finding did not join restored incident: id=%q err=%v", id, err)
 					}
 					wantBlocks := []string{}
 					if want {
