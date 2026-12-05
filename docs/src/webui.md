@@ -173,7 +173,7 @@ The page starts with headline numbers for the selected range. Each number opens 
 | Tab | What it shows |
 |-----|---------------|
 | Overview | Mail decisions chart, rspamd, groups needing attention, protection. |
-| Queue | Why each message is stuck, with retry, return to sender, delete and thaw. |
+| Queue | Why each message is stuck, with retry, return to sender, delete and thaw, for one message or the messages picked on the page. |
 | Held mail | Quarantined malware and held forward copies, to release or delete. |
 | Suspended | Mailboxes and accounts CSM suspended, with live status and Release. Releasing never changes the password. |
 | Rejects | Up to the newest 200 rejects in the range. The tab says when the list reaches that limit. |
@@ -216,6 +216,8 @@ A refresh keeps your place:
 A failed refresh marks protection status as unavailable and hides stale chart data. An older response cannot overwrite newer health status or the selected outbound abuse range.
 
 Queue actions wait up to a minute. An unreadable outcome is reported as unknown.
+
+Picked queue messages are acted on one at a time. Each bulk button counts the picked messages it applies to: Thaw only frozen ones, and only Delete works on a message exim cannot read. The summary counts what was done, what had already left the queue, what did not change and what is unknown.
 
 ### Held mail ranges
 
