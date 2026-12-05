@@ -184,3 +184,27 @@ func TestSenderProfile_PruneKeepsExpiredDayCountries(t *testing.T) {
 		t.Fatalf("a profile with nothing left must be removed: %+v, %v", gone, err)
 	}
 }
+
+func TestSenderProfile_ForgetKeepsOnlyActivity(t *testing.T) {
+	p := SenderProfile{
+		Days: map[string]*SenderDay{
+			"2026-03-01": {Sends: 2, IPs: []string{"203.0.113.5"}, MaxHourIPs: 1, Countries: []string{"RO"}, Recipients: []string{"a@example.net"}},
+			"2026-03-05": {Sends: 50, IPs: []string{"198.51.100.7"}, MaxHourIPs: 1, Countries: []string{"US"},
+				Recipients: []string{"b@example.net"}, SingleRecipients: []string{"b@example.net"}},
+			"2026-03-06": nil,
+		},
+		Countries: map[string]string{"DE": "2026-02-01", "US": "2026-03-05", "FR": "2026-03-07"},
+	}
+	p.Forget("2026-03-05")
+	want := SenderProfile{
+		Days: map[string]*SenderDay{
+			"2026-03-01": {Sends: 2, IPs: []string{"203.0.113.5"}, MaxHourIPs: 1, Countries: []string{"RO"}, Recipients: []string{"a@example.net"}},
+			"2026-03-05": {Sends: 50},
+			"2026-03-06": nil,
+		},
+		Countries: map[string]string{"DE": "2026-02-01"},
+	}
+	if !reflect.DeepEqual(p, want) {
+		t.Fatalf("Forget(2026-03-05) = %+v, want %+v", p, want)
+	}
+}

@@ -155,7 +155,7 @@ func TestRespondToCompromise_ReleasedNeedsNewerEvidence(t *testing.T) {
 
 	respondToCompromise(eximAutoHoldConfig(), sendingCompromise("real@victim.example", time.Now().Add(-2*time.Hour)))
 	releasedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	if err := db.MarkMailboxSuspensionReleased(store.MailboxSuspensionID("cpanel", "real@victim.example"), releasedAt, "admin"); err != nil {
+	if err := db.MarkMailboxSuspensionReleased(store.MailboxSuspensionID("cpanel", "real@victim.example"), releasedAt, "admin", nil); err != nil {
 		t.Fatal(err)
 	}
 	*calls = nil
@@ -548,7 +548,7 @@ func TestReleaseMailboxSuspension_UndoesAppliedInReverse(t *testing.T) {
 	calls := stubUAPI(t, func([]string) ([]byte, error) { return uapiOK() })
 	sink := captureActionRecords(t)
 
-	if err := releaseMailboxSuspension(row.ID, "admin"); err != nil {
+	if err := releaseMailboxSuspension(row.ID, "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := uapiFns(*calls); !reflect.DeepEqual(got, []string{"unsuspend_outgoing", "unsuspend_login"}) {
@@ -582,7 +582,7 @@ func TestReleaseMailboxSuspension_AccountHold(t *testing.T) {
 	users := stubWHMRelease(t, nil)
 	sink := captureActionRecords(t)
 
-	if err := releaseMailboxSuspension(row.ID, "admin"); err != nil {
+	if err := releaseMailboxSuspension(row.ID, "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(*users, []string{"cpuser"}) {
@@ -608,14 +608,14 @@ func TestReleaseMailboxSuspension_PartialFailureKeepsRow(t *testing.T) {
 	})
 	captureActionRecords(t)
 
-	if err := releaseMailboxSuspension(row.ID, "admin"); err == nil || !strings.Contains(err.Error(), "busy") {
+	if err := releaseMailboxSuspension(row.ID, "admin", false); err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Fatalf("err = %v, want the failed unsuspend", err)
 	}
 	if got := storedRow(t, db, row.ID); got.ReleasedAt != nil {
 		t.Fatalf("a half-released row was marked released: %+v", got)
 	}
 	stubUAPI(t, func([]string) ([]byte, error) { return uapiOK() })
-	if err := releaseMailboxSuspension(row.ID, "admin"); err != nil {
+	if err := releaseMailboxSuspension(row.ID, "admin", false); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if got := storedRow(t, db, row.ID); got.ReleasedAt == nil {
@@ -630,13 +630,13 @@ func TestReleaseMailboxSuspension_UnknownAndReleased(t *testing.T) {
 	stubUAPI(t, func([]string) ([]byte, error) { return uapiOK() })
 	captureActionRecords(t)
 
-	if err := releaseMailboxSuspension(store.MailboxSuspensionID("cpanel", "nobody@victim.example"), "admin"); !errors.Is(err, store.ErrMailboxSuspensionNotFound) {
+	if err := releaseMailboxSuspension(store.MailboxSuspensionID("cpanel", "nobody@victim.example"), "admin", false); !errors.Is(err, store.ErrMailboxSuspensionNotFound) {
 		t.Fatalf("unknown: err = %v", err)
 	}
-	if err := releaseMailboxSuspension(row.ID, "admin"); err != nil {
+	if err := releaseMailboxSuspension(row.ID, "admin", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := releaseMailboxSuspension(row.ID, "admin"); !errors.Is(err, errSuspensionAlreadyReleased) {
+	if err := releaseMailboxSuspension(row.ID, "admin", false); !errors.Is(err, errSuspensionAlreadyReleased) {
 		t.Fatalf("second release: err = %v", err)
 	}
 }
