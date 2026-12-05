@@ -60,6 +60,9 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 
 // rootSet returns the request's roots sorted and unique, bounded by MaxRoots.
 func rootSet(req admission.CandidateRequest) ([]admission.EvidenceID, error) {
+	if req.Preview && req.Kind != admission.KindBlockIP {
+		return nil, refusal(admission.ReasonInvalid, "only a block can be preview-only")
+	}
 	if req.PreviewTTL < 0 {
 		return nil, refusal(admission.ReasonInvalid, "response lifetime is negative")
 	}

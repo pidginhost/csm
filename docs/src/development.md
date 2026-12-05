@@ -1220,7 +1220,7 @@ Detectors hand work to a nonblocking ingress. The ingress applies the same fair 
 
 - It judges freshness at that snapshot's admission time advanced by elapsed monotonic time, so an idle owner does not make new evidence look future-dated.
 - Durable victims remain counted until commit.
-- Reports arriving during a drain remain held for a later report-only commit, and overflow counts persist with their links.
+- Reports arriving during a drain remain held for the next commit. If a duplicate requests execution of a queued preview, that commit also clears the preview stamp. It counts only new reports.
 - Ingress cursor progress and loss counts are checkpointed even when only refusals occurred. Publication cannot overwrite later memory decisions.
 - The owner persists held items in groups.
 - An ingress generation that ends without a clean close is recorded as interrupted, since its unpersisted items cannot be counted.

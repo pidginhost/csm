@@ -58,6 +58,9 @@ type Arrival struct {
 	Reports     []string
 	Dropped     uint32
 	ReportsOnly bool
+	// PrimaryReported means a previous drain already accounted for the
+	// primary finding, even if the request still needs an execution upgrade.
+	PrimaryReported bool
 }
 
 // ArrivalResult is the ledger's decision on one arrival.
