@@ -10,14 +10,15 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 )
 
-// Every first attempt lasts at most the block expiry: a longer selected
-// lifetime, such as an incident's week, or a longer configured response is
-// cut to it, a shorter one stays short, and a retry keeps its first
-// attempt's expiry. Without a positive block expiry nothing is
-// cut.
+// Every first attempt lasts at most the long lifetime, or the block expiry
+// when that is longer: a selected lifetime, such as an incident's week, or a
+// configured response keeps its length up to that cap, a longer one is cut
+// to it, and a retry keeps its first attempt's expiry. Without a positive
+// block expiry nothing is cut.
 func TestOwnerLeaseCapsFirstAttempts(t *testing.T) {
 	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	day, week := 24*time.Hour, 7*24*time.Hour
+	long := admission.LongLifetime
 	fixed := func(d time.Duration) func() time.Duration { return func() time.Duration { return d } }
 	preview := func(entry time.Duration, lease func() time.Duration) *Owner {
 		return &Owner{opts: Options{Expiry: func(admission.Candidate) time.Duration { return entry }, BlockExpiry: lease}}
@@ -27,8 +28,10 @@ func TestOwnerLeaseCapsFirstAttempts(t *testing.T) {
 		c    admission.Candidate
 		want time.Time
 	}{
-		"a selected week is cut":                 {preview(day, fixed(day)), admission.Candidate{PreviewTTL: week}, now.Add(day)},
-		"a longer response is cut":               {preview(2*day, fixed(day)), admission.Candidate{}, now.Add(day)},
+		"a selected week stays":                  {preview(day, fixed(day)), admission.Candidate{PreviewTTL: week}, now.Add(week)},
+		"a longer response stays":                {preview(2*day, fixed(day)), admission.Candidate{}, now.Add(2 * day)},
+		"a response over the long cap is cut":    {preview(90*day, fixed(day)), admission.Candidate{}, now.Add(long)},
+		"a longer block expiry is the cap":       {preview(90*day, fixed(60*day)), admission.Candidate{}, now.Add(60 * day)},
 		"a shorter request stays short":          {preview(day, fixed(day)), admission.Candidate{PreviewTTL: time.Hour}, now.Add(time.Hour)},
 		"the exact block expiry stays":           {preview(day, fixed(day)), admission.Candidate{}, now.Add(day)},
 		"a retry keeps its expiry":               {preview(day, fixed(time.Hour)), admission.Candidate{Attempts: 1, ExpiresAt: now.Add(week)}, now.Add(week)},
@@ -39,7 +42,7 @@ func TestOwnerLeaseCapsFirstAttempts(t *testing.T) {
 		"zero response is not permanent":         {preview(0, fixed(day)), admission.Candidate{}, now},
 		"negative response stays expired":        {preview(-time.Hour, fixed(day)), admission.Candidate{}, now.Add(-time.Hour)},
 		"negative selected stays expired":        {preview(day, fixed(day)), admission.Candidate{PreviewTTL: -time.Hour}, now.Add(-time.Hour)},
-		"largest request is cut before addition": {preview(time.Duration(1<<63-1), fixed(day)), admission.Candidate{}, now.Add(day)},
+		"largest request is cut before addition": {preview(time.Duration(1<<63-1), fixed(day)), admission.Candidate{}, now.Add(long)},
 	} {
 		if got := tc.o.expiryOf(tc.c, now); !got.Equal(tc.want) {
 			t.Errorf("%s: expiry %v, want %v", name, got, tc.want)
@@ -48,10 +51,10 @@ func TestOwnerLeaseCapsFirstAttempts(t *testing.T) {
 	// An executable owner reads the block expiry of its installed policy.
 	exec := &Owner{
 		opts:   Options{Blocks: func() BlockEngine { return nil }, BlockExpiry: fixed(week)},
-		policy: ExecutionPolicy{Expiry: func(admission.Candidate) time.Duration { return day }, BlockExpiry: time.Hour},
+		policy: ExecutionPolicy{Expiry: func(admission.Candidate) time.Duration { return day }, BlockExpiry: 60 * day},
 	}
-	if got := exec.expiryOf(admission.Candidate{PreviewTTL: week}, now); !got.Equal(now.Add(time.Hour)) {
-		t.Fatalf("executable owner expiry %v, want the policy's hour", got)
+	if got := exec.expiryOf(admission.Candidate{PreviewTTL: 90 * day}, now); !got.Equal(now.Add(60 * day)) {
+		t.Fatalf("executable owner expiry %v, want the policy's 60 days", got)
 	}
 }
 
@@ -64,19 +67,24 @@ func TestOwnerLeaseCoversEveryEntryAndKind(t *testing.T) {
 			for _, executable := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/engine=%t", entry, kind, executable), func(t *testing.T) {
 					o := &Owner{opts: Options{
-						Expiry:      func(admission.Candidate) time.Duration { return 7 * 24 * time.Hour },
+						Expiry:      func(admission.Candidate) time.Duration { return 90 * 24 * time.Hour },
 						BlockExpiry: func() time.Duration { return time.Hour },
 					}}
 					if executable {
 						o.opts.Blocks = func() BlockEngine { return nil }
 						o.policy = validPolicy(1)
+						o.policy.Expiry = o.opts.Expiry
 						o.policy.BlockExpiry = time.Hour
 						o.opts.BlockExpiry = func() time.Duration { return 48 * time.Hour }
 					}
-					for _, selected := range []time.Duration{0, 7 * 24 * time.Hour} {
-						c := admission.Candidate{Key: admission.CandidateKey{Kind: kind}, Entry: entry, PreviewTTL: selected}
-						if got := o.expiryOf(c, now); !got.Equal(now.Add(time.Hour)) {
-							t.Errorf("selected %v: expiry %v, want %v", selected, got, now.Add(time.Hour))
+					for _, tc := range []struct{ selected, want time.Duration }{
+						{0, admission.LongLifetime},
+						{7 * 24 * time.Hour, 7 * 24 * time.Hour},
+						{90 * 24 * time.Hour, admission.LongLifetime},
+					} {
+						c := admission.Candidate{Key: admission.CandidateKey{Kind: kind}, Entry: entry, PreviewTTL: tc.selected}
+						if got := o.expiryOf(c, now); !got.Equal(now.Add(tc.want)) {
+							t.Errorf("selected %v: expiry %v, want %v", tc.selected, got, now.Add(tc.want))
 						}
 					}
 				})
@@ -86,7 +94,7 @@ func TestOwnerLeaseCoversEveryEntryAndKind(t *testing.T) {
 }
 
 // The real preview, forecast and execute callers must pass the capped
-// expiry to the ledger, forecast model and engine, including challenges.
+// expiry, the long lifetime here, to the ledger, forecast model and engine, including challenges.
 // A challenge beside live work is previewed without an attempt, so it has
 // no expiry to cap.
 func TestOwnerLeaseReachesEveryPath(t *testing.T) {
@@ -97,7 +105,7 @@ func TestOwnerLeaseReachesEveryPath(t *testing.T) {
 				f := newOwnerFixture(t)
 				blocks := newFakeBlocks()
 				opts := previewOptions(f)
-				opts.Expiry = func(admission.Candidate) time.Duration { return 7 * 24 * time.Hour }
+				opts.Expiry = func(admission.Candidate) time.Duration { return 90 * 24 * time.Hour }
 				opts.BlockExpiry = func() time.Duration { return time.Hour }
 				if mode != "no engine" {
 					blocks.lease = f.host.now
@@ -112,7 +120,7 @@ func TestOwnerLeaseReachesEveryPath(t *testing.T) {
 				o := f.start(opts)
 				id, _ := queuedKind(t, o, producer, f.host, admission.SeverityHigh, "192.0.2.10", kind)
 				turn(t, o)
-				want := f.host.now().Add(time.Hour)
+				want := f.host.now().Add(admission.LongLifetime)
 				c := candidate(t, o, id)
 				if mode == "forecast" && kind == admission.KindBlockIP {
 					fc := forecastOf(t, o)
@@ -175,7 +183,8 @@ func TestOwnerLeaseReloadKeepsEarlierExpiries(t *testing.T) {
 	}
 	check(first)
 	next := dryPolicy(1)
-	next.BlockExpiry = time.Hour
+	next.Expiry = func(admission.Candidate) time.Duration { return 90 * 24 * time.Hour }
+	next.BlockExpiry = 60 * 24 * time.Hour
 	reader.publish(next)
 	if err := o.Reload(); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("same-epoch lease edit = %v, want ErrPolicy", err)
@@ -186,7 +195,7 @@ func TestOwnerLeaseReloadKeepsEarlierExpiries(t *testing.T) {
 	if err := o.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	check(now.Add(time.Hour))
+	check(now.Add(60 * 24 * time.Hour))
 }
 
 // An epoch published again with another block expiry is another policy,

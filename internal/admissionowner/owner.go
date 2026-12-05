@@ -71,6 +71,8 @@ var (
 	terminateExistingLedger = (*store.AdmissionLedger).TerminateExisting
 	// retireLedger retires an unknown attempt; tests make it fail.
 	retireLedger = (*store.AdmissionLedger).RetireUnproven
+	// drainLedger retires an unknown attempt that outlasts the lease.
+	drainLedger = (*store.AdmissionLedger).RetireDrained
 	// unresolvedIntents lists a retirement pass's intents; tests count it.
 	unresolvedIntents = (*store.AdmissionLedger).UnresolvedIntents
 	// previewLedger selects work for a dry-run forecast and endDryRunLedger
@@ -1260,10 +1262,13 @@ func (o *Owner) previewLive(p execPick) error {
 }
 
 // expiryOf is the absolute expiry of a pick's next attempt: a retry keeps
-// its first attempt's; a first attempt lasts the selected legacy lifetime,
-// or the configured response's, from now, and never longer than the block
-// expiry: a longer request, such as an incident's second block or a
-// central block, is cut to it, and a shorter one stays short.
+// its first attempt's; a first attempt keeps its entry's lifetime, or the
+// configured response's, from now, at most the long lifetime or the block
+// expiry when that is longer. A nonpositive lease never comes from a valid
+// live policy and keeps its earlier meaning: nothing is cut. Execution stays
+// within the block expiry through the preview stamp: only previews,
+// forecasts and unstamped picks from before the upgrade see a longer
+// lifetime.
 func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 	if c.Attempts > 0 {
 		return c.ExpiresAt
@@ -1273,7 +1278,7 @@ func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 		duration = o.expiry(c)
 	}
 	if lease := o.lease(); lease > 0 {
-		duration = min(duration, lease)
+		duration = min(duration, max(admission.LongLifetime, lease))
 	}
 	return now.Add(duration)
 }

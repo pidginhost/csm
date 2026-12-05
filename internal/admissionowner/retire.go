@@ -14,8 +14,9 @@ import (
 // still holds waits before the engine is asked again.
 const retireRecheck = time.Minute
 
-// retire retires unknown attempts whose expiry has passed and of which the
-// engine finds nothing left. The engine removes each
+// retire retires unknown attempts that are due and of which the engine
+// finds nothing left: at their expiry, or once the lease has passed when
+// they outlast it. The engine removes each
 // clear attempt's own row first, then the ledger retires it: a stop between
 // the two leaves an unknown attempt without a row, which the next pass
 // finds clear again. Running attempts are never sent. A degraded clock or a
@@ -89,12 +90,12 @@ func (o *Owner) retire() error {
 			delete(o.retireFaults, in.Action)
 			continue
 		}
-		if o.now.Before(in.ExpiresAt) {
+		if dueAt := o.retireDueAt(in.ExpiresAt, a.Reserved); o.now.Before(dueAt) {
 			// The attempt read cleanly, and nothing else can fault before
-			// its expiry: an earlier read fault is over.
+			// it is due: an earlier read fault is over.
 			delete(o.retireDelay, in.Action)
 			delete(o.retireFaults, in.Action)
-			o.noteRetirement(in.ExpiresAt)
+			o.noteRetirement(dueAt)
 			continue
 		}
 		if len(due) == firewall.MaxBlockBatchMembers {
@@ -131,19 +132,33 @@ func (o *Owner) retire() error {
 	for i, in := range due {
 		if !gone[i] {
 			// The attempt read cleanly and the engine answered: an earlier
-			// read fault is over while the element stays.
+			// read fault is over while the element stays. One checked
+			// before its expiry waits for it.
 			delete(o.retireDelay, in.Action)
 			delete(o.retireFaults, in.Action)
-			o.retryRetirement(in.Action, retireRecheck)
+			o.retryRetirement(in.Action, max(retireRecheck, in.ExpiresAt.Sub(o.now)))
 			continue
 		}
-		_, _, _, err = retireLedger(o.ledger, in.Action)
+		if o.now.Before(in.ExpiresAt) {
+			_, _, _, err = drainLedger(o.ledger, in.Action, o.lease())
+		} else {
+			_, _, _, err = retireLedger(o.ledger, in.Action)
+		}
 		if err != nil {
 			err = fmt.Errorf("retiring %s: %w", in.Action, err)
 		}
 		errs = errors.Join(errs, o.retirementResult(in.Action, err))
 	}
 	return errs
+}
+
+// retireDueAt is when an unknown attempt reserved at reserved is first
+// checked: its expiry, or once the lease has passed when it outlasts it.
+func (o *Owner) retireDueAt(expires, reserved time.Time) time.Time {
+	if lease := o.lease(); lease > 0 && reserved.Add(lease).Before(expires) {
+		return reserved.Add(lease)
+	}
+	return expires
 }
 
 // Reads and writes share the same retry policy: a fault must not fail any

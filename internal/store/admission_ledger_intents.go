@@ -2,6 +2,7 @@ package store
 
 import (
 	"strings"
+	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 	bolt "go.etcd.io/bbolt"
@@ -500,6 +501,29 @@ func ReadAdmissionClock(db *DB) (admission.Clock, error) {
 // records the event in the slot the outcome held. On an attempt already
 // retired it is a no-op that reports false.
 func (l *AdmissionLedger) RetireUnproven(id admission.ActionID) (admission.Candidate, admission.AttemptRecord, bool, error) {
+	return l.retireUnknown(id, func(a admission.AttemptRecord) time.Time { return a.ExpiresAt })
+}
+
+// RetireDrained is RetireUnproven for an unknown attempt that outlasts the
+// block lease: it is due once the lease has passed since its reservation,
+// and an early retirement also gives back the slot the outcome held. The
+// owner calls it when it found no element of the attempt. A lease of zero
+// or less bounds nothing and refuses with ErrNotReady.
+func (l *AdmissionLedger) RetireDrained(id admission.ActionID, lease time.Duration) (admission.Candidate, admission.AttemptRecord, bool, error) {
+	if lease <= 0 {
+		return admission.Candidate{}, admission.AttemptRecord{}, false, admission.ErrNotReady
+	}
+	return l.retireUnknown(id, func(a admission.AttemptRecord) time.Time {
+		if drain := a.Reserved.Add(lease); drain.Before(a.ExpiresAt) {
+			return drain
+		}
+		return a.ExpiresAt
+	})
+}
+
+// retireUnknown retires the uncertainty of an unknown attempt once due(a)
+// has passed. Before the attempt's expiry its slot goes with it.
+func (l *AdmissionLedger) retireUnknown(id admission.ActionID, due func(admission.AttemptRecord) time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now, err := l.clock()
@@ -522,7 +546,7 @@ func (l *AdmissionLedger) RetireUnproven(id admission.ActionID) (admission.Candi
 			return admission.ErrTransitionConflict
 		case a.Retired:
 			return nil
-		case now.Before(a.ExpiresAt):
+		case now.Before(due(a)):
 			return admission.ErrNotReady
 		}
 		pending, txErr := auditPending(tx, a.Attempt.Candidate)
@@ -538,6 +562,12 @@ func (l *AdmissionLedger) RetireUnproven(id admission.ActionID) (admission.Candi
 		}
 		if txErr = q.deleteIntent(id); txErr != nil {
 			return txErr
+		}
+		// The sweep frees the slot at the expiry; an early drain frees it now.
+		if now.Before(a.ExpiresAt) {
+			if txErr = q.releaseSlot(a); txErr != nil {
+				return txErr
+			}
 		}
 		h, found, txErr := loadHistoryEntry(tx, a.Attempt.Candidate)
 		if txErr != nil {
