@@ -213,10 +213,8 @@ func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (
 	// again also discards claims overtaken by a concurrent report.
 	unlock := lockMailResponse(response.id)
 	defer unlock()
-	if response.id != addressID {
-		unlockAddress := lockMailResponse(addressID)
-		defer unlockAddress()
-	}
+	unlockAddresses := lockResponseAddresses(db, response.id, mailbox)
+	defer unlockAddresses()
 	e, err = response.currentEvidence(db, mailbox)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: reading mailbox evidence for %s: %v\n", ts(), mailbox, err)

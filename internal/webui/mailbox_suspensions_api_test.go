@@ -177,6 +177,8 @@ func TestEmailSuspensionRelease_FalseAlarm(t *testing.T) {
 		{body: `{"false_alarm":true}`, want: http.StatusOK, falseAlarm: true, audit: "released a mailbox suspension as a false alarm"},
 		{body: `{"false_alarm":"yes"}`, want: http.StatusBadRequest},
 		{body: `{"falseAlarm":true}`, want: http.StatusBadRequest},
+		{body: `{"false_alarm":true}]`, want: http.StatusBadRequest},
+		{body: `{}` + strings.Repeat(" ", 1024), want: http.StatusBadRequest},
 	} {
 		s := newTestServer(t, "tok")
 		fake := &fakeSuspensions{}

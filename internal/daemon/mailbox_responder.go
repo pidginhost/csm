@@ -126,9 +126,37 @@ func compromiseResponse(cfg *config.Config, c mailboxCompromise) mailResponseRes
 	} else {
 		unlock := lockMailResponse(id)
 		defer unlock()
-		result = applyMailResponse(store.Global(), id, c)
+		db := store.Global()
+		unlockAddresses := lockResponseAddresses(db, id, c.Subject)
+		defer unlockAddresses()
+		result = applyMailResponse(db, id, c)
 	}
 	return result
+}
+
+// The caller holds the response ID lock. Stalwart may have to finish an
+// external release for a different alias before recording a new suspension.
+// Acquire address locks in order even when two accounts have traded aliases.
+func lockResponseAddresses(db *store.DB, id, subject string) func() {
+	address := evidenceAddressLock(activeMailBackend.name(), subject)
+	if address == id {
+		return func() {}
+	}
+	if db != nil {
+		prev, found, err := db.GetMailboxSuspension(id)
+		if err == nil && found && prev.ReleasedAt == nil {
+			other := evidenceAddressLock(prev.Backend, prev.Subject)
+			if other != address && other != id {
+				unlockFirst := lockMailResponse(min(other, address))
+				unlockLast := lockMailResponse(max(other, address))
+				return func() {
+					unlockLast()
+					unlockFirst()
+				}
+			}
+		}
+	}
+	return lockMailResponse(address)
 }
 
 func recordMailDryRun(c mailboxCompromise) {
@@ -160,6 +188,7 @@ type mailResponseResult struct {
 func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailResponseResult {
 	stamp := time.Now().Format("2006-01-02 15:04:05")
 	backend := activeMailBackend
+	var incidentStart time.Time
 	var uncertain store.MailboxSuspension
 	var previous store.MailboxSuspension
 	if db != nil {
@@ -184,6 +213,14 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 			}
 			if !known {
 				uncertain = prev
+			} else if _, err := completeMailboxRelease(db, prev, releasedOutsideCSM, false, nil); err == nil {
+				break
+			} else {
+				// Failed bookkeeping must not leave a newly abused mailbox open.
+				fmt.Fprintf(os.Stderr, "[%s] auto-suspend: recording external release for %s: %v\n", stamp, prev.Subject, err)
+			}
+			if strings.Contains(c.Subject, "@") && store.MailboxEvidenceKey(prev.Subject) == store.MailboxEvidenceKey(c.Subject) {
+				incidentStart = releaseIncidentStart(db, prev, time.Now())
 			}
 		case ok && !c.At.After(*prev.ReleasedAt):
 			fmt.Fprintf(os.Stderr, "[%s] auto-suspend: %s was released at %s, after this evidence; not suspending again\n",
@@ -229,16 +266,17 @@ func applyMailResponse(db *store.DB, id string, c mailboxCompromise) mailRespons
 		applied.Kind = store.SuspensionKindAccount
 	}
 	rec := store.MailboxSuspension{
-		ID:          id,
-		Backend:     backend.name(),
-		Subject:     c.Subject,
-		Kind:        applied.Kind,
-		Account:     applied.Account,
-		Ref:         applied.Ref,
-		Applied:     applied.Applied,
-		Check:       c.Check,
-		Reason:      c.Reason,
-		SuspendedAt: time.Now(),
+		ID:            id,
+		Backend:       backend.name(),
+		Subject:       c.Subject,
+		Kind:          applied.Kind,
+		Account:       applied.Account,
+		Ref:           applied.Ref,
+		Applied:       applied.Applied,
+		Check:         c.Check,
+		Reason:        c.Reason,
+		SuspendedAt:   time.Now(),
+		IncidentStart: incidentStart,
 	}
 	rec.RecentMailboxSuspensions = updatedMailboxSuspensionHistory(previous, rec, mailboxApplied)
 	result := mailResponseResult{stopped: true, changed: true, record: rec}
@@ -430,7 +468,7 @@ func listMailboxSuspensions() ([]mailboxSuspensionStatus, error) {
 				st.Active = true
 			default:
 				// Nobody said it was a false alarm, so treat it as a compromise.
-				at, err := finishMailboxRelease(db, current, releasedOutsideCSM, false)
+				at, err := finishMailboxRelease(db, current, releasedOutsideCSM, false, nil)
 				if err != nil {
 					st.StatusUnknown = true
 					break
@@ -469,15 +507,12 @@ func releaseMailboxSuspension(id, actor string, falseAlarm bool) error {
 	if rec.Backend != backend.name() {
 		return fmt.Errorf("suspension was made through %s; this host uses %s", rec.Backend, backend.name())
 	}
-	if err = backend.release(rec, actor); err != nil {
-		return err
-	}
-	_, err = finishMailboxRelease(db, rec, actor, falseAlarm)
+	_, err = finishMailboxRelease(db, rec, actor, falseAlarm, func() error { return backend.release(rec, actor) })
 	return err
 }
 
 // The caller holds the subject lock through both evidence and record updates.
-func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor string, falseAlarm bool) (time.Time, error) {
+func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor string, falseAlarm bool, lift func() error) (time.Time, error) {
 	addressID := evidenceAddressLock(rec.Backend, rec.Subject)
 	if addressID != rec.ID {
 		// Stalwart releases by account ID. Evidence and observational
@@ -485,18 +520,46 @@ func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor strin
 		unlock := lockMailResponse(addressID)
 		defer unlock()
 	}
-	now := time.Now()
-	since := now
-	if !falseAlarm {
-		since = mailboxIncidentStart(db, rec)
+	return completeMailboxRelease(db, rec, actor, falseAlarm, lift)
+}
+
+// The caller holds both the suspension and address locks.
+func completeMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor string, falseAlarm bool, lift func() error) (time.Time, error) {
+	profiles, cached, err := prepareSenderRelease(db, rec.Subject)
+	if err != nil {
+		if lift != nil || profiles == nil {
+			return time.Time{}, err
+		}
+		// The server already lifted the restriction. Clear every readable
+		// spelling and keep damaged records unavailable to the detector.
+		fmt.Fprintf(os.Stderr, "[%s] external mailbox release: %v\n", ts(), err)
 	}
-	if err := forgetSenderEvidence(rec.Subject, now, since); err != nil {
+	if lift != nil {
+		if err := lift(); err != nil {
+			return time.Time{}, err
+		}
+	}
+	now := time.Now()
+	var since time.Time
+	if !falseAlarm && len(profiles) > 0 {
+		since = releaseIncidentStart(db, rec, now)
+	}
+	for key, profile := range profiles {
+		if falseAlarm {
+			profile.AcceptReleaseDay(senderDayKey(now))
+		} else {
+			profile.Forget(senderDayKey(since))
+		}
+		profile.Expire(senderHistoryCutoffs(now))
+		profiles[key] = profile
+	}
+	if err := db.MarkMailboxSuspensionReleased(rec.ID, now, actor, profiles); err != nil {
 		return time.Time{}, err
+	}
+	for _, key := range cached {
+		senderWindows.Delete(key)
 	}
 	forgetCloudRelayEvidence(rec.Subject)
-	if err := db.MarkMailboxSuspensionReleased(rec.ID, now, actor); err != nil {
-		return time.Time{}, err
-	}
 	bulkRecipientWindows.Delete(store.MailboxEvidenceKey(rec.Subject))
 	if !strings.Contains(rec.Subject, "@") && strings.Contains(rec.Subject, ".") {
 		// The spam-outbreak governor held this domain; restart its dedup
@@ -506,23 +569,15 @@ func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor strin
 	return now, nil
 }
 
-// mailboxIncidentStart is the hour before the suspension, or the mailbox's
-// oldest compromise sign if that came first. Before the release replaces the
-// ledger, it still holds that sign. An unreadable ledger widens the span to
-// everything the ledger could have held.
-func mailboxIncidentStart(db *store.DB, rec store.MailboxSuspension) time.Time {
-	start := rec.SuspendedAt.Add(-senderHourWindow)
-	e, err := db.GetMailboxEvidence(rec.Subject)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[%s] mailbox release: read evidence for %s: %v\n", time.Now().Format("2006-01-02 15:04:05"), rec.Subject, err)
-		return rec.SuspendedAt.Add(-mailboxEvidenceTTL)
+func releaseIncidentStart(db *store.DB, rec store.MailboxSuspension, now time.Time) time.Time {
+	start, err := db.MailboxIncidentStart(rec.ID, senderHourWindow)
+	if err == nil {
+		return start
 	}
-	for _, sig := range e.Signals {
-		if !sig.First.IsZero() && sig.First.Before(start) {
-			start = sig.First
-		}
-	}
-	return start
+	// A repeated sign can start before the ledger TTL. Without its date,
+	// no retained source country or volume is trustworthy.
+	fmt.Fprintf(os.Stderr, "[%s] mailbox release: read incident start for %s: %v\n", ts(), rec.Subject, err)
+	return now.UTC().AddDate(0, 0, -senderCountryMemoryDays)
 }
 
 // mailboxSuspensionsAPI serves the web UI's suspension list and Release.

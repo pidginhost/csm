@@ -544,9 +544,9 @@ Recipient fan-out counts distinct envelope recipients of individually addressed 
 Daily counts, addresses and recipients cover the preceding 14 UTC days and the current day. Older days contribute only their source countries. These limits also apply to idle mailboxes. CSM saves pending history periodically, before idle eviction and during normal shutdown.
 
 - After an upgrade, CSM learns countries from the daily history still on disk and from subsequent sends. An older daemon can read the daily history on rollback. Rewriting a profile with that daemon drops its longer country history.
-- Releasing a mailbox clears the current day's sending evidence. A country seen only in those cleared sends does not become familiar.
-- A release marked as a false alarm keeps earlier sightings, so the same sending is not suspended again.
-- Any other release, including one made outside CSM, treats the mailbox as compromised. Days since the incident still count as activity, but their countries, addresses and recipients are forgotten. The incident starts an hour before the suspension, or at the mailbox's oldest compromise sign if that came first.
+- Releasing a mailbox restarts its hourly and daily sending counters. Each day it sent still counts as an active day.
+- False alarm keeps the mailbox's usual volume and known countries, including sends on the release day.
+- Any other release, including one made outside CSM, treats the mailbox as compromised. Days since the incident still count as activity, but their countries, addresses and recipients are forgotten. The incident starts an hour before the suspension, or at the mailbox's oldest compromise sign if that came first. CSM keeps that date when the sign expires during a suspension.
 - An abrupt termination can lose submissions since the last save.
 - A restart always starts a fresh hourly window.
 - Save failures retain pending history for retry.
