@@ -217,7 +217,11 @@ A failed refresh marks protection status as unavailable and hides stale chart da
 
 Queue actions wait up to a minute. An unreadable outcome is reported as unknown.
 
-Picked queue messages are acted on one at a time. Each bulk button counts the picked messages it applies to: Thaw only frozen ones, and only Delete works on a message exim cannot read. The summary counts what was done, what had already left the queue, what did not change and what is unknown.
+Each bulk button counts the picked messages it can act on. Thaw applies to frozen messages that Exim can read. Only Delete applies to unreadable messages.
+
+After confirmation, the Queue tab acts on one message at a time. It skips any pending message that leaves the view or no longer qualifies. Changing the page, filter or search clears the old selection. The batch keeps its messages locked until it finishes. You can pick other rows for your next action.
+
+The summary counts completed actions, messages already gone, unchanged messages, skipped requests and unknown outcomes. Refresh the list to check an unknown outcome.
 
 ### Held mail ranges
 
