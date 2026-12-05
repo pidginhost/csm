@@ -107,10 +107,10 @@ func TestApplyBlockLongerBlockOfAnUncontainedRootIsNotBlocked(t *testing.T) {
 	}
 }
 
-// The lifetime rule reads block_expiry as the scan loop does: an empty,
-// unparsable or nonpositive value falls back to 24 hours. Only a block asked
-// to outlast that lease stays legacy while admission executes, and the
-// legacy block keeps the asked lifetime.
+// block_expiry parses as the scan loop reads it: an empty, unparsable or
+// nonpositive value falls back to 24 hours. With admission's lease set to
+// that value, only a block asked to outlast it stays legacy while admission
+// executes, and the legacy block keeps the asked lifetime.
 func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		setting string

@@ -33,9 +33,7 @@ func validPolicy(epoch uint64) ExecutionPolicy {
 		Expiry:      func(admission.Candidate) time.Duration { return 24 * time.Hour },
 		BlockExpiry: 24 * time.Hour,
 		AskVerdict:  noVerdict, Allows: allowAll,
-		BlockEntries: func() []admission.Entry {
-			return []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral}
-		},
+		ExecutableEntries: []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral},
 	}
 }
 
