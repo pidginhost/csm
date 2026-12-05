@@ -355,6 +355,9 @@ type AttemptRecord struct {
 	// Retired marks an unknown outcome whose uncertainty recovery retired
 	// after its effect expired; the outcome itself stays unknown.
 	Retired bool
+	// Drained is when a retirement before the expiry happened: the lease
+	// had passed and nothing of the attempt remained. Zero otherwise.
+	Drained time.Time
 }
 
 type attemptRecord struct {
@@ -370,6 +373,7 @@ type attemptRecord struct {
 	Finished    int64       `json:"finished,omitempty"`
 	Lane        Lane        `json:"lane,omitempty"`
 	Retired     bool        `json:"retired,omitempty"`
+	Drained     int64       `json:"drained,omitempty"`
 }
 
 func (a AttemptRecord) record() (attemptRecord, error) {
@@ -408,10 +412,19 @@ func (a AttemptRecord) record() (attemptRecord, error) {
 	if a.Retired && a.State != StateUnknown {
 		return bad("only an unknown outcome is retired")
 	}
+	// A drain retires an unknown outcome after it ended and before its
+	// expiry.
+	var drained int64
+	if !a.Drained.IsZero() {
+		var ok bool
+		if drained, ok = unixNano(a.Drained); !ok || !a.Retired || a.Drained.Before(a.Finished) || !a.Drained.Before(a.ExpiresAt) {
+			return bad("attempt drain time is inconsistent")
+		}
+	}
 	return attemptRecord{
 		V: attemptVersion, ID: a.Attempt.ID, Candidate: a.Attempt.Candidate, Seq: a.Attempt.Seq, Prev: a.Attempt.Prev,
 		State: a.State, Disposition: a.Disposition, ExpiresAt: expires, Reserved: reserved, Finished: finished, Lane: a.Lane,
-		Retired: a.Retired,
+		Retired: a.Retired, Drained: drained,
 	}, nil
 }
 
@@ -442,6 +455,7 @@ func UnmarshalAttempt(data []byte) (AttemptRecord, error) {
 		Attempt: Attempt{ID: rec.ID, Candidate: rec.Candidate, Seq: rec.Seq, Prev: rec.Prev},
 		State:   rec.State, Disposition: rec.Disposition, ExpiresAt: fromNano(rec.ExpiresAt),
 		Reserved: fromNano(rec.Reserved), Finished: fromNano(rec.Finished), Lane: rec.Lane, Retired: rec.Retired,
+		Drained: fromNano(rec.Drained),
 	}
 	if again, err := a.record(); err != nil || again != rec {
 		return AttemptRecord{}, ErrCorruptRecord

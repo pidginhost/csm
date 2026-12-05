@@ -299,7 +299,7 @@ The lifetimes in the table are what the older blocking path applies. Admission f
 
 - Each path keeps its own lifetime, at most 30 days or `auto_response.block_expiry` when that is longer. Dry-run forecasts show these lifetimes.
 - Lifetimes longer than `auto_response.block_expiry` stay with the older path while admission previews them.
-- An unknown outcome is checked once its block expiry has passed and frees its slot when nothing of it remains.
+- An unknown outcome that outlasts `auto_response.block_expiry` is checked once that time has passed since the block was reserved, and frees its slot when nothing of it remains.
 - A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
 - It does not turn a non-positive lifetime into a permanent block.
 - A block that admission applied is never promoted to a permanent block while it stands.

@@ -385,7 +385,8 @@ func ReadUnprovenBlockActions(db *DB, ids []string) ([]string, error) {
 
 // ReadSettledBlockActions returns, in order, the actions among ids whose
 // attempt can have left nothing in the kernel: it failed, ended unknown
-// and was retired after its expiry found nothing of it, or was verified
+// and was retired once a check after its expiry, or after the lease for a
+// drained one, found nothing of it, or was verified
 // and then evicted by a removal the applier proved or marked gone after
 // two firewall answers found nothing of it. Startup removes their
 // firewall rows; the other unproven ones stay held. A name the ledger
@@ -587,6 +588,12 @@ func (l *AdmissionLedger) retireUnknown(id admission.ActionID, due func(admissio
 		h.Pinned = false
 		h.Eligible, _ = admission.HistoryTimes(h.Ended, c.ExpiresAt, admission.HistoryUntilExpiry(c))
 		a.Retired = true
+		if now.Before(a.ExpiresAt) {
+			a.Drained = now
+			if txErr = addFeature(tx, featureDrain); txErr != nil {
+				return txErr
+			}
+		}
 		// The event row names the retirement; the attempt keeps its
 		// unknown outcome. Its slot was held since that outcome.
 		event := a
