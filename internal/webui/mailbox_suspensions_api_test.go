@@ -15,19 +15,21 @@ import (
 )
 
 type fakeSuspensions struct {
-	rows       []MailboxSuspensionRow
-	releaseErr error
-	released   []string
-	actors     []string
+	rows        []MailboxSuspensionRow
+	releaseErr  error
+	released    []string
+	actors      []string
+	falseAlarms []bool
 }
 
 func (f *fakeSuspensions) ListSuspensions() ([]MailboxSuspensionRow, error) { return f.rows, nil }
-func (f *fakeSuspensions) ReleaseSuspension(id, actor string) error {
+func (f *fakeSuspensions) ReleaseSuspension(id, actor string, falseAlarm bool) error {
 	if f.releaseErr != nil {
 		return f.releaseErr
 	}
 	f.released = append(f.released, id)
 	f.actors = append(f.actors, actor)
+	f.falseAlarms = append(f.falseAlarms, falseAlarm)
 	return nil
 }
 
@@ -157,5 +159,47 @@ func TestEmailSuspensionRelease_MethodAndAction(t *testing.T) {
 	}
 	if len(fake.released) != 0 {
 		t.Fatalf("a refused request released %v", fake.released)
+	}
+}
+
+// Only an explicit false alarm keeps the incident's sending history; a bare
+// release, or one through an older client, is handled as a compromise.
+func TestEmailSuspensionRelease_FalseAlarm(t *testing.T) {
+	for _, tc := range []struct {
+		body       string
+		want       int
+		falseAlarm bool
+		audit      string
+	}{
+		{body: "", want: http.StatusOK, audit: "released a mailbox suspension"},
+		{body: "{}", want: http.StatusOK, audit: "released a mailbox suspension"},
+		{body: `{"false_alarm":false}`, want: http.StatusOK, audit: "released a mailbox suspension"},
+		{body: `{"false_alarm":true}`, want: http.StatusOK, falseAlarm: true, audit: "released a mailbox suspension as a false alarm"},
+		{body: `{"false_alarm":"yes"}`, want: http.StatusBadRequest},
+		{body: `{"falseAlarm":true}`, want: http.StatusBadRequest},
+	} {
+		s := newTestServer(t, "tok")
+		fake := &fakeSuspensions{}
+		s.SetMailboxSuspensions(fake)
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/email/suspensions/"+testSuspensionID+"/release", strings.NewReader(tc.body))
+		w := httptest.NewRecorder()
+		s.apiEmailSuspensionAction(w, withAuditActor(r, "alice", "browser", "admin"))
+		if w.Code != tc.want {
+			t.Errorf("%q: status = %d, want %d", tc.body, w.Code, tc.want)
+			continue
+		}
+		if tc.want != http.StatusOK {
+			if len(fake.released) != 0 {
+				t.Errorf("%q: a rejected body released %v", tc.body, fake.released)
+			}
+			continue
+		}
+		if len(fake.falseAlarms) != 1 || fake.falseAlarms[0] != tc.falseAlarm {
+			t.Errorf("%q: false alarm passed as %v, want %v", tc.body, fake.falseAlarms, tc.falseAlarm)
+		}
+		data, _ := os.ReadFile(filepath.Join(s.cfg.StatePath, uiAuditFile))
+		if !strings.Contains(string(data), tc.audit) || (!tc.falseAlarm && strings.Contains(string(data), "false alarm")) {
+			t.Errorf("%q: audit log = %s, want %q", tc.body, data, tc.audit)
+		}
 	}
 }

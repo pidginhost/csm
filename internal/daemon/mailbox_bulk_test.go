@@ -155,7 +155,7 @@ func TestBulkWindowHonorsMailboxRelease(t *testing.T) {
 	if err := db.PutMailboxSuspension(row); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := finishMailboxRelease(db, row, "operator"); err != nil {
+	if _, err := finishMailboxRelease(db, row, "operator", false); err != nil {
 		t.Fatal(err)
 	}
 	for _, restart := range []bool{false, true} {

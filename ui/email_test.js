@@ -4966,10 +4966,12 @@ test('releasing a suspended mailbox asks, posts with the CSRF header and reads t
     const btn = suspendedRow(page, SID[0]).querySelector('[data-suspension-action="release"]');
     btn.click();
     await settle();
-    assert.equal(asked[0].message, 'Release real@victim.example? Logins and sending resume at once.');
+    assert.equal(asked[0].message, 'Release real@victim.example? Logins and sending resume at once. ' +
+        'CSM forgets what the mailbox sent since the incident, so the same sending suspends it again.');
     const sent = page.requests.filter(r => r.method !== 'GET');
     assert.equal(sent.length, 1);
     assert.equal(sent[0].url, '/api/v1/email/suspensions/' + SID[0] + '/release');
+    assert.deepEqual(sent[0].body, { false_alarm: false });
     assert.ok(Object.prototype.hasOwnProperty.call(sent[0].headers, 'X-CSRF-Token'), 'sent without the CSRF header');
     page.respond('/api/v1/email/suspensions/' + SID[0] + '/release', 200, { id: SID[0] });
     await settle();
@@ -4985,6 +4987,26 @@ test('releasing an account hold warns that the held mail is delivered', async ()
     assert.equal(asked[0].message, 'Release the outgoing mail hold on cPanel account shopowner? Mail held in the queue is delivered at once, so delete any spam on the Queue tab first.');
     assert.equal(asked[0].opts.danger, true, 'releasing held mail is not marked dangerous');
     assert.equal(page.requests.filter(r => r.method !== 'GET').length, 0, 'a cancelled confirm still released');
+    assert.equal(suspendedRow(page, SID[1]).querySelector('[data-suspension-action="false-alarm"]'), null, 'an account hold offered a false alarm');
+});
+
+test('a false alarm releases the mailbox and keeps what it sent', async () => {
+    const page = await suspendedPage([suspension(SID[0])]);
+    const asked = stubConfirm(page);
+    const btn = suspendedRow(page, SID[0]).querySelector('[data-suspension-action="false-alarm"]');
+    assert.equal(btn.textContent, 'False alarm');
+    btn.click();
+    await settle();
+    assert.equal(asked[0].message, 'Release real@victim.example as a false alarm? Logins and sending resume at once. ' +
+        'CSM keeps what the mailbox sent, so the same sending does not suspend it again.');
+    const sent = page.requests.filter(r => r.method !== 'GET');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, '/api/v1/email/suspensions/' + SID[0] + '/release');
+    assert.deepEqual(sent[0].body, { false_alarm: true });
+    assert.ok(suspendedRow(page, SID[0]).querySelector('[data-suspension-action="release"]').disabled, 'the other release stayed open during the request');
+    page.respond('/api/v1/email/suspensions/' + SID[0] + '/release', 200, { id: SID[0] });
+    await settle();
+    assert.deepEqual(page.toasts, [['Released', 'success']]);
 });
 
 // ---------- Hosts without cPanel ----------

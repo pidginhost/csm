@@ -544,7 +544,9 @@ Recipient fan-out counts distinct envelope recipients of individually addressed 
 Daily counts, addresses and recipients cover the preceding 14 UTC days and the current day. Older days contribute only their source countries. These limits also apply to idle mailboxes. CSM saves pending history periodically, before idle eviction and during normal shutdown.
 
 - After an upgrade, CSM learns countries from the daily history still on disk and from subsequent sends. An older daemon can read the daily history on rollback. Rewriting a profile with that daemon drops its longer country history.
-- Releasing a mailbox clears the current day's sending evidence. A country seen only in those cleared sends does not become familiar. Earlier sightings keep their original dates.
+- Releasing a mailbox clears the current day's sending evidence. A country seen only in those cleared sends does not become familiar.
+- A release marked as a false alarm keeps earlier sightings, so the same sending is not suspended again.
+- Any other release, including one made outside CSM, treats the mailbox as compromised. Days since the incident still count as activity, but their countries, addresses and recipients are forgotten. The incident starts an hour before the suspension, or at the mailbox's oldest compromise sign if that came first.
 - An abrupt termination can lose submissions since the last save.
 - A restart always starts a fresh hourly window.
 - Save failures retain pending history for retry.
@@ -580,7 +582,7 @@ How signs count:
 
 The `email_mailbox_compromise` finding lists the evidence and the restrictions applied. With automatic response disabled or dry-run enabled, the finding says CSM would suspend the mailbox. Further signs update the same incident.
 
-Release restrictions applied by CSM on the Email page, Suspended tab. Release discards the mailbox's evidence, including delayed observations from before release.
+Release restrictions applied by CSM on the Email page, Suspended tab. Release discards the mailbox's evidence, including delayed observations from before release. Use False alarm when the mailbox was not compromised, so its sending history is kept. See [History and restarts](#history-and-restarts).
 
 New sending evidence reopens a login-only incident that left the mailbox open, so a suspension that the hourly cap held back can proceed. A completed suspension keeps its single incident.
 

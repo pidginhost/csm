@@ -429,7 +429,8 @@ func listMailboxSuspensions() ([]mailboxSuspensionStatus, error) {
 			case active:
 				st.Active = true
 			default:
-				at, err := finishMailboxRelease(db, current, releasedOutsideCSM)
+				// Nobody said it was a false alarm, so treat it as a compromise.
+				at, err := finishMailboxRelease(db, current, releasedOutsideCSM, false)
 				if err != nil {
 					st.StatusUnknown = true
 					break
@@ -445,8 +446,9 @@ func listMailboxSuspensions() ([]mailboxSuspensionStatus, error) {
 
 // releaseMailboxSuspension lifts a suspension CSM made, at an operator's
 // request, and forgets the evidence behind it so signs from before the
-// release cannot suspend the mailbox again.
-func releaseMailboxSuspension(id, actor string) error {
+// release cannot suspend the mailbox again. Unless the operator calls it a
+// false alarm, the incident's sends are forgotten too.
+func releaseMailboxSuspension(id, actor string, falseAlarm bool) error {
 	unlock := lockMailResponse(id)
 	defer unlock()
 	db := store.Global()
@@ -470,12 +472,12 @@ func releaseMailboxSuspension(id, actor string) error {
 	if err = backend.release(rec, actor); err != nil {
 		return err
 	}
-	_, err = finishMailboxRelease(db, rec, actor)
+	_, err = finishMailboxRelease(db, rec, actor, falseAlarm)
 	return err
 }
 
 // The caller holds the subject lock through both evidence and record updates.
-func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor string) (time.Time, error) {
+func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor string, falseAlarm bool) (time.Time, error) {
 	addressID := evidenceAddressLock(rec.Backend, rec.Subject)
 	if addressID != rec.ID {
 		// Stalwart releases by account ID. Evidence and observational
@@ -484,7 +486,11 @@ func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor strin
 		defer unlock()
 	}
 	now := time.Now()
-	if err := forgetSenderEvidence(rec.Subject, now); err != nil {
+	since := now
+	if !falseAlarm {
+		since = mailboxIncidentStart(db, rec)
+	}
+	if err := forgetSenderEvidence(rec.Subject, now, since); err != nil {
 		return time.Time{}, err
 	}
 	forgetCloudRelayEvidence(rec.Subject)
@@ -498,6 +504,25 @@ func finishMailboxRelease(db *store.DB, rec store.MailboxSuspension, actor strin
 		recordRecentOutgoingMailHold(rec.Subject)
 	}
 	return now, nil
+}
+
+// mailboxIncidentStart is the hour before the suspension, or the mailbox's
+// oldest compromise sign if that came first. Before the release replaces the
+// ledger, it still holds that sign. An unreadable ledger widens the span to
+// everything the ledger could have held.
+func mailboxIncidentStart(db *store.DB, rec store.MailboxSuspension) time.Time {
+	start := rec.SuspendedAt.Add(-senderHourWindow)
+	e, err := db.GetMailboxEvidence(rec.Subject)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[%s] mailbox release: read evidence for %s: %v\n", time.Now().Format("2006-01-02 15:04:05"), rec.Subject, err)
+		return rec.SuspendedAt.Add(-mailboxEvidenceTTL)
+	}
+	for _, sig := range e.Signals {
+		if !sig.First.IsZero() && sig.First.Before(start) {
+			start = sig.First
+		}
+	}
+	return start
 }
 
 // mailboxSuspensionsAPI serves the web UI's suspension list and Release.
@@ -515,8 +540,8 @@ func (mailboxSuspensionsAPI) ListSuspensions() ([]webui.MailboxSuspensionRow, er
 	return out, nil
 }
 
-func (mailboxSuspensionsAPI) ReleaseSuspension(id, actor string) error {
-	err := releaseMailboxSuspension(id, actor)
+func (mailboxSuspensionsAPI) ReleaseSuspension(id, actor string, falseAlarm bool) error {
+	err := releaseMailboxSuspension(id, actor, falseAlarm)
 	if errors.Is(err, errSuspensionAlreadyReleased) {
 		return webui.ErrSuspensionReleased
 	}
