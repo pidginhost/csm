@@ -290,3 +290,84 @@ func TestAdmissionLedgerStartedChallengePreviewWaits(t *testing.T) {
 		served(t, f, id)
 	})
 }
+
+// A live preview is a record of a legacy block: admission never blocked its
+// address, so its ending cannot stale-refuse an executable block whatever
+// that block's observation time. The block takes the next generation and
+// the line keeps its latest observation. A preview after a preview, an
+// arrival after a refused or attempted generation, and every arrival on a
+// ledger that has not started live still need a later observation.
+func TestAdmissionLedgerServedLivePreviewNeverStalesABlock(t *testing.T) {
+	served := func(t *testing.T, live bool) (*ledgerFixture, admission.Candidate) {
+		f := newLedgerFixture(t)
+		f.begin()
+		if live {
+			if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := f.arrival(evidenceSpec{cursor: "offset=spray", age: time.Minute})
+		a.Request.Preview = true
+		r := f.arrive(a)[0]
+		if r.Err != nil || !r.Created {
+			t.Fatalf("preview arrival = %+v", r)
+		}
+		c, changed, err := f.l.EndDryRun(r.Candidate)
+		if err != nil || !changed || c.State != admission.StateDryRun || !c.Preview {
+			t.Fatalf("serving the preview = %+v, %t, %v", c, changed, err)
+		}
+		return f, c
+	}
+	for _, age := range []time.Duration{time.Minute, 2 * time.Minute} {
+		t.Run(fmt.Sprintf("block observed %v ago", age), func(t *testing.T) {
+			f, preview := served(t, true)
+			next := f.arrive(f.arrival(evidenceSpec{cursor: "offset=brute", age: age}))[0]
+			if next.Err != nil || !next.Created {
+				t.Fatalf("executable arrival = %+v", next)
+			}
+			c := f.candidateOf(next.Candidate)
+			if c.Preview || c.State != admission.StateQueued || c.Key.Episode != preview.Key.Episode || c.Key.Generation != 2 {
+				t.Fatalf("executable block = %+v, want the next generation queued", c)
+			}
+			row, _ := f.episodeAt("192.0.2.10")
+			want := admission.EpisodeLine{Kind: admission.KindBlockIP, Generation: 2, Candidate: next.Candidate, Observed: f.wall.Add(-time.Minute)}
+			if line, ok := row.Line(admission.KindBlockIP); !ok || line != want {
+				t.Fatalf("line = %+v, want %+v", row.Lines, want)
+			}
+		})
+	}
+	t.Run("preview after a preview", func(t *testing.T) {
+		f, _ := served(t, true)
+		a := f.arrival(evidenceSpec{cursor: "offset=again", age: 2 * time.Minute})
+		a.Request.Preview = true
+		wantLedgerReason(t, "older preview", f.arrive(a)[0].Err, admission.ReasonStale)
+	})
+	t.Run("not live", func(t *testing.T) {
+		f, _ := served(t, false)
+		wantLedgerReason(t, "older block", f.arrive(f.arrival(evidenceSpec{cursor: "offset=brute", age: 2 * time.Minute}))[0].Err, admission.ReasonStale)
+	})
+	for _, attempted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after the block ended, attempted=%t", attempted), func(t *testing.T) {
+			f, _ := served(t, true)
+			block := f.arrive(f.arrival(evidenceSpec{cursor: "offset=brute", age: time.Minute}))[0].Candidate
+			if attempted {
+				_, a, _, err := f.l.Reserve(block, admission.LaneGeneral, f.wall.Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.l.Terminate(block, admission.ReasonPolicy); err != nil {
+				t.Fatal(err)
+			}
+			if c := f.candidateOf(block); c.State != admission.StateRefused || (c.Attempts == 1) != attempted {
+				t.Fatalf("fixture: block ended as %+v", c)
+			}
+			for _, age := range []time.Duration{time.Minute, 2 * time.Minute} {
+				wantLedgerReason(t, fmt.Sprintf("block observed %v ago", age), f.arrive(f.arrival(evidenceSpec{cursor: fmt.Sprintf("offset=replay-%v", age), age: age}))[0].Err, admission.ReasonStale)
+			}
+		})
+	}
+}

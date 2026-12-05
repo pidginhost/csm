@@ -250,6 +250,11 @@ const (
 	// episode, and it holds the episode open until it is retired. The ledger
 	// separately holds other kinds on the same target before execution.
 	LineUnresolved
+	// LinePreviewEnded: a live preview ended, for an arrival that executes.
+	// Legacy applied that block and admission never did, so the arrival
+	// takes the next generation on any observation: no admission block
+	// ended for the stale rule to protect.
+	LinePreviewEnded
 )
 
 // LineStateOf is the state of a line whose candidate is c; retired says
@@ -397,7 +402,7 @@ func Place(cur *Episode, states []LineState, kind Kind, observed time.Time, cloc
 				live = true
 			case LineUnresolved:
 				unresolved = true
-			case LineAnswered, LineEnded:
+			case LineAnswered, LineEnded, LinePreviewEnded:
 			default:
 				return EpisodeChoice{}, refuse(ReasonInvalid, "unknown line state")
 			}
@@ -464,11 +469,11 @@ func join(e Episode, states []LineState, kind Kind, observed time.Time, clock Ep
 	switch states[i] {
 	case LineRetry, LineInFlight, LineAnswered:
 		p.Answered = true
-	case LineEnded:
+	case LineEnded, LinePreviewEnded:
 		if p.Generation == math.MaxUint32 {
 			return EpisodeChoice{}, refuse(ReasonInvalid, "episode has no generation left")
 		}
-		if !observed.After(e.Lines[i].Observed) {
+		if states[i] == LineEnded && !observed.After(e.Lines[i].Observed) {
 			return EpisodeChoice{}, refuse(ReasonStale, "an ended generation needs a later qualifying observation")
 		}
 		p.Generation++

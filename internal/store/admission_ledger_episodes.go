@@ -286,6 +286,9 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 			if !left.IsZero() {
 				gone = left
 			}
+			if state == admission.LineEnded && q.started && c.Preview && c.State == admission.StateDryRun && !req.Preview {
+				state = admission.LinePreviewEnded
+			}
 			states = append(states, state)
 		}
 	}
