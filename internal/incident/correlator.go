@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1371,6 +1372,15 @@ func (c *Correlator) Restore(incidents []Incident) {
 	defer c.mu.Unlock()
 	for i := range incidents {
 		inc := incidents[i]
+		// An in-memory snapshot can carry another correlator's roots.
+		// Disk snapshots have none and need no extra timeline allocation.
+		if slices.ContainsFunc(inc.Timeline, func(ev IncidentEvent) bool { return ev.fresh }) {
+			inc.Timeline = slices.Clone(inc.Timeline)
+			for j := range inc.Timeline {
+				inc.Timeline[j].root = nil
+				inc.Timeline[j].fresh = false
+			}
+		}
 		// Recheck stored authority against the current policy before a
 		// merge can trim the source event.
 		c.restoreAddressEvidence(&inc)
