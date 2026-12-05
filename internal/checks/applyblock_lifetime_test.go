@@ -13,8 +13,7 @@ import (
 
 // A derived block that asks to last longer than block_expiry keeps its
 // legacy block while admission executes: admission would cut it to
-// block_expiry. A previewing admission still sees it, and a block that
-// fits is taken.
+// block_expiry, so it only previews the block. A block that fits is taken.
 func TestApplyBlockKeepsLongerDerivedBlocksLegacy(t *testing.T) {
 	const week = 7 * 24 * time.Hour
 	for _, tc := range []struct {
@@ -24,7 +23,7 @@ func TestApplyBlockKeepsLongerDerivedBlocksLegacy(t *testing.T) {
 		handed   int
 		legacy   bool
 	}{
-		{"executing, longer", true, week, 0, true},
+		{"executing, longer", true, week, 1, true},
 		{"previewing, longer", false, week, 1, true},
 		{"executing, at block expiry", true, time.Hour, 1, false},
 	} {

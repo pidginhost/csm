@@ -56,8 +56,7 @@ func TestScanLeavesTakenBlocksToAdmission(t *testing.T) {
 }
 
 // Mail spray keeps its legacy block while admission executes: admission does
-// not model its lifetime or its budget, so it is not handed the block. A
-// previewing admission still sees it.
+// not model its lifetime or its budget, so it only previews the block.
 func TestScanKeepsMailSprayLegacyWhileAdmissionExecutes(t *testing.T) {
 	const ip = "203.0.113.96"
 	for _, tc := range []struct {
@@ -66,7 +65,7 @@ func TestScanKeepsMailSprayLegacyWhileAdmissionExecutes(t *testing.T) {
 		handed   int
 	}{
 		{"previewing", false, 1},
-		{"executing", true, 0},
+		{"executing", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
@@ -77,6 +76,9 @@ func TestScanKeepsMailSprayLegacyWhileAdmissionExecutes(t *testing.T) {
 			AutoBlockIPs(cfg, []alert.Finding{{Check: "smtp_bruteforce", Severity: alert.Critical, SourceIP: ip, Message: "SMTP password spray from " + ip, BlockTTL: 720 * time.Hour, Timestamp: time.Now()}})
 			if got := len(a.responses()); got != tc.handed {
 				t.Fatalf("admission handed %d spray blocks, want %d: %+v", got, tc.handed, a.responses())
+			}
+			if r := a.responses()[0]; r.ttl != 720*time.Hour || r.preview != tc.executes {
+				t.Fatalf("spray hand-off = %+v, want its 720h lifetime, a preview only while admission executes", r)
 			}
 			if len(blocker.calls) != 1 || blocker.calls[0].ip != ip || blocker.calls[0].timeout != 720*time.Hour {
 				t.Fatalf("engine calls = %+v, want the legacy spray block", blocker.calls)

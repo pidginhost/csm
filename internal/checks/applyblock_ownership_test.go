@@ -53,8 +53,9 @@ func TestApplyBlockLeavesTakenBlocksToAdmission(t *testing.T) {
 	}
 }
 
-// A long-lived derived block stays outside admission even when its local
-// evidence was refused. The legacy engine must receive the full lifetime.
+// A long-lived derived block stays with legacy even when its local evidence
+// was refused. Admission counts the refusal once as a preview, and the
+// legacy engine still receives the full lifetime.
 func TestLongDerivedBlockKeepsLegacyLifetimeAfterRefusal(t *testing.T) {
 	for _, cause := range []admission.Cause{admission.CauseNoObservation, admission.CauseRewrittenLog, admission.CauseKindNotAllowed} {
 		t.Run(cause.String(), func(t *testing.T) {
@@ -71,8 +72,8 @@ func TestLongDerivedBlockKeepsLegacyLifetimeAfterRefusal(t *testing.T) {
 			if err != nil || res.Outcome != firewall.BlockOutcomeLive || len(blocker.calls) != 1 || blocker.calls[0].timeout != 24*time.Hour {
 				t.Fatalf("long derived block: result %+v, err %v, calls %+v", res, err, blocker.calls)
 			}
-			if len(a.responses()) != 0 || len(a.refused) != 0 {
-				t.Fatalf("legacy-only block reached admission: responses %+v, refusals %v", a.responses(), a.refused)
+			if len(a.responses()) != 0 || len(a.refused) != 1 {
+				t.Fatalf("legacy-only block: responses %+v, refusals %v; want one counted refusal", a.responses(), a.refused)
 			}
 		})
 	}
@@ -80,7 +81,7 @@ func TestLongDerivedBlockKeepsLegacyLifetimeAfterRefusal(t *testing.T) {
 
 // A long-lived derived block of an address LiteSpeed rewrote is refused for
 // good: any local user can choose that address. Elsewhere the rewritten
-// root keeps its legacy lifetime.
+// root keeps its legacy lifetime, and admission counts its refusal once.
 func TestLongDerivedBlockOfALiteSpeedRewriteIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		server platform.WebServer
@@ -102,8 +103,8 @@ func TestLongDerivedBlockOfALiteSpeedRewriteIsRefused(t *testing.T) {
 				RootFinding: alert.Finding{Check: "wp_login_bruteforce"}, RootErr: attributionRefusal(admission.CauseRewrittenLog),
 			})
 			if tc.legacy {
-				if err != nil || len(blocker.calls) != 1 || len(a.refused) != 0 {
-					t.Fatalf("err %v, calls %+v, refusals %v; want the legacy block", err, blocker.calls, a.refused)
+				if err != nil || len(blocker.calls) != 1 || len(a.refused) != 1 {
+					t.Fatalf("err %v, calls %+v, refusals %v; want the legacy block and one counted refusal", err, blocker.calls, a.refused)
 				}
 				return
 			}

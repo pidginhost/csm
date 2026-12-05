@@ -2495,7 +2495,7 @@ When admission takes a derived block, the request ends before it reaches the fir
 
 #### Blocks that stay legacy
 
-Mail spray blocks stay legacy. So do derived blocks asked to last longer than `auto_response.block_expiry`. Admission would cut both to that expiry.
+Mail spray blocks stay legacy, whatever their lifetime, so they keep their own hourly budget. So do derived blocks asked to last longer than `auto_response.block_expiry`, which admission would cut to that expiry. While admission executes, the funnel hands both to it as previews with their roots and lifetimes, and legacy still applies them.
 
 The funnel reads `auto_response.block_expiry` the same way the scan loop does, with a 24-hour fallback for an empty, unparsable or nonpositive value. The daemon passes a nonpositive value to the policy unchanged, and the policy refuses it. The owner then executes nothing, so legacy keeps every block.
 
