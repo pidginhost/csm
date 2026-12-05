@@ -42,10 +42,13 @@ const (
 	senderRcptFloorDay     = 50 // distinct recipients in one UTC day, each in its own message
 	senderBaselineDays     = 14 // prior days that form the mailbox's own maxima
 	senderBaselineMinDays  = 3  // prior active days before an unseen country counts as new
-	senderDedupCooldown    = time.Hour
-	senderMaxHourEvents    = 1024
-	senderFlushInterval    = time.Minute
-	senderMaxDaySet        = 512 // per-day cap on distinct addresses and recipients kept
+	// senderCountryMemoryDays keeps a monthly sender's country known across
+	// two cycles; the volume maxima still use senderBaselineDays.
+	senderCountryMemoryDays = 62
+	senderDedupCooldown     = time.Hour
+	senderMaxHourEvents     = 1024
+	senderFlushInterval     = time.Minute
+	senderMaxDaySet         = 512 // per-day cap on distinct addresses and recipients kept
 )
 
 type senderEvent struct {
@@ -99,6 +102,12 @@ func senderBaseline(p store.SenderProfile, now time.Time) senderBaselineStats {
 	b := senderBaselineStats{countries: map[string]bool{}}
 	today := senderDayKey(now)
 	oldest := senderDayKey(now.UTC().AddDate(0, 0, -senderBaselineDays))
+	oldestCountry := senderDayKey(now.UTC().AddDate(0, 0, -senderCountryMemoryDays))
+	for country, last := range p.Countries {
+		if last >= oldestCountry {
+			b.countries[country] = true
+		}
+	}
 	for key, d := range p.Days {
 		if d == nil || key >= today || key < oldest {
 			continue
@@ -319,12 +328,8 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 
 	today := senderDayKey(now)
 	if w.dayKey != today {
-		oldest := senderDayKey(now.UTC().AddDate(0, 0, -senderBaselineDays))
-		for key := range w.profile.Days {
-			if key < oldest {
-				delete(w.profile.Days, key)
-			}
-		}
+		w.profile.Expire(senderDayKey(now.UTC().AddDate(0, 0, -senderBaselineDays)),
+			senderDayKey(now.UTC().AddDate(0, 0, -senderCountryMemoryDays)))
 		w.baseline = senderBaseline(w.profile, now)
 		w.dayKey = today
 	}
@@ -380,8 +385,8 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 	if len(churn) > 0 && base.activeDays >= senderBaselineMinDays {
 		for _, seenCountry := range day.Countries {
 			if !base.countries[seenCountry] && !countryTrusted(seenCountry, cfg.Suppressions.TrustedCountries) {
-				reasons = append(reasons, fmt.Sprintf("country %s never seen for this mailbox in %d active days (known: %s)",
-					seenCountry, base.activeDays, strings.Join(sortedKeys(base.countries), ", ")))
+				reasons = append(reasons, fmt.Sprintf("country %s not seen for this mailbox in %d days (known: %s)",
+					seenCountry, senderCountryMemoryDays, strings.Join(sortedKeys(base.countries), ", ")))
 				critical = true
 				break
 			}
@@ -583,7 +588,8 @@ func pruneSenderHistory(now time.Time) {
 		return
 	}
 	oldest := senderDayKey(now.UTC().AddDate(0, 0, -senderBaselineDays))
-	if err := db.PruneSenderProfiles(oldest); err != nil {
+	oldestCountry := senderDayKey(now.UTC().AddDate(0, 0, -senderCountryMemoryDays))
+	if err := db.PruneSenderProfiles(oldest, oldestCountry); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to expire sender history: %v\n",
 			now.Format("2006-01-02 15:04:05"), err)
 		return

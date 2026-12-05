@@ -616,3 +616,50 @@ func TestForgetSenderEvidence_StopsRetrigger(t *testing.T) {
 		}
 	})
 }
+
+// A payroll run each month from the same cloud address must not read as a
+// new country: the mailbox sent from there before its 14-day baseline.
+func TestSenderProfile_MonthlySenderCountryStaysKnown(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lastSeen int // days before the run that the country was last seen
+		prune    bool
+		want     alert.Severity
+	}{
+		{name: "loaded with the expired day", lastSeen: 31, want: alert.High},
+		{name: "after the daily prune", lastSeen: 31, prune: true, want: alert.High},
+		{name: "beyond the country memory", lastSeen: senderCountryMemoryDays + 1, prune: true, want: alert.Critical},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetSenderProfileState()
+			senderHistoryPrune.db = nil
+			stubGeo(t, map[string]string{"198.51.100.7": "US", "203.0.113.5": "RO"})
+			withGlobalStore(t, func(db *store.DB) {
+				user := "office@example.com"
+				seedSenderBaseline(t, db, senderTestNow, user, 5, func(int) *store.SenderDay {
+					return &store.SenderDay{Sends: 3, IPs: []string{"203.0.113.5"}, MaxHourIPs: 1, Countries: []string{"RO"}, Recipients: []string{"a@example.net"}}
+				})
+				p, err := db.GetSenderProfile(user)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.Days[senderDayKey(senderTestNow.AddDate(0, 0, -tc.lastSeen))] = &store.SenderDay{
+					Sends: 12, IPs: []string{"198.51.100.7"}, MaxHourIPs: 1, Countries: []string{"US"}, SingleRecipients: manyRecipients(12),
+				}
+				if err := db.SetSenderProfile(user, p); err != nil {
+					t.Fatal(err)
+				}
+				if tc.prune {
+					pruneSenderHistory(senderTestNow)
+				}
+				var got []alert.Finding
+				for _, rcpt := range manyRecipients(senderRcptFloorDay) {
+					got = append(got, sendAt(t, cloudRelayTestConfig(), senderTestNow, user, "198.51.100.7", rcpt)...)
+				}
+				if len(got) != 1 || got[0].Severity != tc.want {
+					t.Fatalf("payroll run, country last seen %d days earlier: want one finding of severity %v, got %+v", tc.lastSeen, tc.want, got)
+				}
+			})
+		})
+	}
+}

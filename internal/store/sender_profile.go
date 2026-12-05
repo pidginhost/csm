@@ -34,6 +34,40 @@ type SenderDay struct {
 // or someone else's.
 type SenderProfile struct {
 	Days map[string]*SenderDay `json:"days"`
+	// Countries maps each source country of an expired day to the last day
+	// it was seen, so a country outlives the daily history.
+	Countries map[string]string `json:"countries,omitempty"`
+}
+
+// Expire moves the countries of days before oldest into Countries, each at
+// the last day it was seen, and forgets countries last seen before
+// oldestCountry. It reports whether the profile changed.
+func (p *SenderProfile) Expire(oldest, oldestCountry string) bool {
+	changed := false
+	for key, day := range p.Days {
+		if key >= oldest {
+			continue
+		}
+		if day != nil {
+			for _, country := range day.Countries {
+				if p.Countries == nil {
+					p.Countries = map[string]string{}
+				}
+				if key > p.Countries[country] {
+					p.Countries[country] = key
+				}
+			}
+		}
+		delete(p.Days, key)
+		changed = true
+	}
+	for country, last := range p.Countries {
+		if last < oldestCountry {
+			delete(p.Countries, country)
+			changed = true
+		}
+	}
+	return changed
 }
 
 // SenderProfileKeys returns the stored spellings of a mailbox. Authentication
@@ -79,11 +113,12 @@ func (db *DB) GetSenderProfile(mailbox string) (SenderProfile, error) {
 	return p, nil
 }
 
-// PruneSenderProfiles expires old days even for mailboxes that never send
-// again. Empty profiles are removed instead of retaining recipient history.
+// PruneSenderProfiles expires old days and countries even for mailboxes that
+// never send again; see SenderProfile.Expire. Empty profiles are removed
+// instead of retaining recipient history.
 // The walk only collects; bbolt leaves a cursor undefined once the bucket it
 // traverses is written, so every write happens after the walk.
-func (db *DB) PruneSenderProfiles(oldest string) error {
+func (db *DB) PruneSenderProfiles(oldest, oldestCountry string) error {
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(senderProfileBucket))
 		var expired [][]byte
@@ -94,15 +129,9 @@ func (db *DB) PruneSenderProfiles(oldest string) error {
 			if err := json.Unmarshal(value, &p); err != nil {
 				return err
 			}
-			changed := false
-			for day := range p.Days {
-				if day < oldest {
-					delete(p.Days, day)
-					changed = true
-				}
-			}
+			changed := p.Expire(oldest, oldestCountry)
 			switch {
-			case len(p.Days) == 0:
+			case len(p.Days) == 0 && len(p.Countries) == 0:
 				expired = append(expired, append([]byte(nil), key...))
 			case changed:
 				encoded, err := json.Marshal(p)
