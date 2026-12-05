@@ -297,8 +297,9 @@ A permanent block is never re-requested. Concurrent findings still collapse into
 
 The lifetimes in the table are what the older blocking path applies. Admission follows its own rules:
 
-- It caps new temporary lifetimes at `auto_response.block_expiry`, live and in dry-run forecasts.
-- Shorter requests stay short.
+- Each path keeps its own lifetime, at most 30 days or `auto_response.block_expiry` when that is longer. Dry-run forecasts show these lifetimes.
+- Lifetimes longer than `auto_response.block_expiry` stay with the older path while admission previews them.
+- An unknown outcome is checked once its block expiry has passed and frees its slot when nothing of it remains.
 - A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
 - It does not turn a non-positive lifetime into a permanent block.
 - A block that admission applied is never promoted to a permanent block while it stands.
