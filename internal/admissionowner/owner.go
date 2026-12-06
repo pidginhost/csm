@@ -89,6 +89,8 @@ var (
 	// freshLedger says whether a forecast pick's episode may rotate an
 	// equal-tier block; tests answer it.
 	freshLedger = (*store.AdmissionLedger).Fresh
+	// verifiedEndLedger reads a pick's episode cap; tests make it fail.
+	verifiedEndLedger = (*store.AdmissionLedger).VerifiedEnd
 )
 
 // previewLimits lets a schedule serve whatever the ledger's budgets allow,
@@ -1261,12 +1263,11 @@ func (o *Owner) previewLive(p execPick) error {
 	if c.Preview {
 		// The stamp survives a reload or restart under a different lease.
 		flip = admission.StampedPreviewFlip(c.Entry, c.PreviewTTL)
-		// Read the episode cap before committing the terminal transition.
-		// A failed read can then retry the pick with its step still due.
+		// The cap only names the step's expiry: a failed read keeps the
+		// uncapped one rather than hold the turn's execution.
 		var err error
-		expires, err = o.cappedExpiry(c, o.now)
-		if err != nil {
-			return fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
+		if expires, err = o.cappedExpiry(c, o.now); err != nil {
+			expires = o.expiryOf(c, o.now)
 		}
 	}
 	ended, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
@@ -1332,7 +1333,7 @@ func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.T
 	if c.Attempts > 0 || c.Key.Kind != admission.KindBlockIP || c.Key.Generation < 2 {
 		return expires, nil
 	}
-	end, current, err := o.ledger.VerifiedEnd(c)
+	end, current, err := verifiedEndLedger(o.ledger, c)
 	if err != nil || !current {
 		return now, err
 	}
