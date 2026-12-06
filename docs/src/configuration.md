@@ -449,7 +449,7 @@ auto_response:
   netblock_window: "168h"              # blocked IPs count this far back, expired blocks included; omit for the 168h default
   permblock: false                      # promote temp blocks to permanent
   permblock_count: 4                    # temp blocks before promotion; minimum 2, omit for the default
-  permblock_interval: "24h"             # positive counting window; omit for the 24h default
+  permblock_interval: "24h"             # positive counting window, capped at 168h; a longer value runs as 168h with a `csm doctor` warning; omit for the 24h default
   clean_database: false                 # auto-drop confirmed malicious DB objects after backup
   clean_htaccess: false                 # auto-clean .htaccess directives flagged by hardened detectors (backups under /opt/csm/quarantine/pre_clean/)
   virtual_patch_exposed_files: "off"    # off, manual CLI apply, or dry-run-gated auto apply except sample SQL

@@ -225,20 +225,21 @@ func permBlockStrike(cfg *config.Config, ip string, progress func()) bool {
 	if !cfg.AutoResponse.PermBlock || c2Listed(cfg, ip) {
 		return false
 	}
-	count, interval := permBlockLimits(cfg)
+	count, interval := PermBlockLimits(cfg)
 	progress()
 	return checkPermBlockEscalation(cfg.StatePath, ip, count, interval)
 }
 
-// permBlockLimits is the configured permanent-block count and interval.
-func permBlockLimits(cfg *config.Config) (int, time.Duration) {
+// PermBlockLimits is the configured permanent-block count and interval,
+// with the interval clamped to the admission history.
+func PermBlockLimits(cfg *config.Config) (int, time.Duration) {
 	// Load fills the default and validation rejects anything lower, so
 	// this only catches a Config assembled in code.
 	count := cfg.AutoResponse.PermBlockCount
 	if count < config.MinBlockEscalationCount {
 		count = config.DefaultPermBlockCount
 	}
-	return count, parseExpiryWithDefault(cfg.AutoResponse.PermBlockInterval, config.DefaultPermBlockInterval)
+	return count, cfg.PermBlockIntervalDuration()
 }
 
 // requestBlocker takes a full firewall request.
@@ -357,7 +358,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	// interval. Every source counts - a challenge-timeout or central-intel
 	// block is the same repeat-offender evidence as a scan block.
 	if permBlockStrike(cfg, req.IP, progress) {
-		count, interval := permBlockLimits(cfg)
+		count, interval := PermBlockLimits(cfg)
 		permReason := fmt.Sprintf("PERMBLOCK: %d temp blocks within %s", count, interval)
 		progress()
 		if promoteToPermanentBlock(blocker, req.IP, permReason, req.FindingID) {

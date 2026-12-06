@@ -410,7 +410,7 @@ auto_response:
   netblock_window: "168h"    # how far back blocked IPs count, including expired blocks
   permblock: false            # auto-promote to permanent after N temp blocks
   permblock_count: 4          # temp blocks before permanent
-  permblock_interval: "24h"   # window for counting temp blocks
+  permblock_interval: "24h"   # window for counting temp blocks; capped at 168h, longer runs as 168h
   # virtual_patch_exposed_files: write .htaccess "Require all denied" rules for
   # confirmed web-exposed files (DB dumps, backups, config/source leaks).
   #   off (default): detect and alert only.
