@@ -23,18 +23,20 @@ func (l *AdmissionLedger) SetLongPolicy(p admission.LongPolicy) {
 	l.long = p
 }
 
-// loadLong is target's long-block record; false when it has none.
-func loadLong(tx *bolt.Tx, target admission.Target) (admission.LongRecord, bool, error) {
+// loadLong is target's long-block record; false when it has none. A
+// record that fails to decode reads as none: the table is bookkeeping and
+// must never block an outcome or a reservation.
+func loadLong(tx *bolt.Tx, target admission.Target) (admission.LongRecord, bool) {
 	b := tx.Bucket([]byte(admissionLongBucket))
 	if b == nil {
-		return admission.LongRecord{}, false, nil
+		return admission.LongRecord{}, false
 	}
 	raw := b.Get([]byte(target.Key()))
 	if raw == nil {
-		return admission.LongRecord{}, false, nil
+		return admission.LongRecord{}, false
 	}
 	r, err := admission.UnmarshalLongRecord(raw)
-	return r, err == nil, err
+	return r, err == nil
 }
 
 // putLong stores target's record. A new address needs room in the table;
@@ -76,13 +78,10 @@ func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
 	if n < longRecordLimit {
 		return true, nil
 	}
+	// A record that fails to decode goes with the expired ones.
 	var expired [][]byte
 	if err := b.ForEach(func(k, v []byte) error {
-		r, err := admission.UnmarshalLongRecord(v)
-		if err != nil {
-			return err
-		}
-		if r.Expired(q.now, q.long) {
+		if r, err := admission.UnmarshalLongRecord(v); err != nil || r.Expired(q.now, q.long) {
 			expired = append(expired, bytes.Clone(k))
 		}
 		return nil
@@ -98,15 +97,12 @@ func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
 }
 
 // strike counts verified block rec toward its address's long block while
-// the rule is on. An expired record starts over.
+// the rule is on. An expired or undecodable record starts over.
 func (q *queueTx) strike(rec admission.EffectRecord) error {
 	if !q.long.Enabled {
 		return nil
 	}
-	r, found, err := loadLong(q.tx, rec.Target)
-	if err != nil {
-		return err
-	}
+	r, found := loadLong(q.tx, rec.Target)
 	if found && r.Expired(q.now, q.long) {
 		r = admission.LongRecord{}
 	}

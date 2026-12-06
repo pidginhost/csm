@@ -13,9 +13,8 @@ func (f *ledgerFixture) longRecord(addr string) (admission.LongRecord, bool) {
 	var r admission.LongRecord
 	var found bool
 	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
-		var err error
-		r, found, err = loadLong(tx, f.target(addr))
-		return err
+		r, found = loadLong(tx, f.target(addr))
+		return nil
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -89,5 +88,49 @@ func TestAdmissionLedgerLongTableCountsItsOwnWrites(t *testing.T) {
 	}
 	if _, found := f.longRecord("192.0.2.62"); !found {
 		t.Fatal("deleting expired records left no room")
+	}
+}
+
+// A long record is bookkeeping: one that fails to decode never stops a
+// verified outcome. Its own address starts over with one strike, and a
+// full table deletes it to make room for a new address.
+func TestAdmissionLedgerCorruptLongRecordKeepsVerifiedOutcomes(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour})
+	f.verifiedWith("192.0.2.70", admission.SeverityHigh, time.Hour)
+	garbage := func(addr string) {
+		t.Helper()
+		if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+			return tx.Bucket([]byte(admissionLongBucket)).Put([]byte(f.target(addr).Key()), []byte("garbage"))
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	garbage("192.0.2.71")
+	a := f.verifiedWith("192.0.2.71", admission.SeverityHigh, time.Hour)
+	if rec, found := f.effectOf(a); !found || !rec.Verified() {
+		t.Fatalf("effect = %+v, %v; want a verified block", rec, found)
+	}
+	if r, found := f.longRecord("192.0.2.71"); !found || r.Strikes != 1 {
+		t.Fatalf("record = %+v, %v; want a fresh strike over the corrupt one", r, found)
+	}
+	prev := longRecordLimit
+	longRecordLimit = 2
+	t.Cleanup(func() { longRecordLimit = prev })
+	garbage("192.0.2.71")
+	b := f.verifiedWith("192.0.2.72", admission.SeverityHigh, time.Hour)
+	if rec, found := f.effectOf(b); !found || !rec.Verified() {
+		t.Fatalf("effect = %+v, %v; want a verified block", rec, found)
+	}
+	if _, found := f.longRecord("192.0.2.72"); !found {
+		t.Fatal("a corrupt record kept a new address's strike out of a full table")
+	}
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		if tx.Bucket([]byte(admissionLongBucket)).Get([]byte(f.target("192.0.2.71").Key())) != nil {
+			t.Error("the corrupt record survived the sweep")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
