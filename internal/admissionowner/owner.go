@@ -1395,7 +1395,36 @@ func (o *Owner) ExecutesBlock(entry admission.Entry, lifetime time.Duration) (li
 	if s == nil || o.stopping.Load() || !s.live || o.opts.Blocks == nil || o.opts.Blocks() == nil {
 		return false, false
 	}
-	return true, slices.Contains(s.entries, entry) && (lifetime == 0 || s.lease <= 0 || lifetime <= s.lease)
+	return true, slices.Contains(s.entries, entry) && !exceedsLease(lifetime, s.lease)
+}
+
+// exceedsLease reports that a block of lifetime outlasts lease, so a live
+// owner previews it. Zero lifetime is the entry's own and a lease of zero
+// or less is no bound.
+func exceedsLease(lifetime, lease time.Duration) bool {
+	return lifetime > 0 && lease > 0 && lifetime > lease
+}
+
+// previewFlip names the flip under which a live owner previews a block of
+// lifetime through entry under lease, or is empty when none applies.
+// A mail spray within the lease is still forced to preview by the funnel
+// but carries no key.
+func previewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
+	if !exceedsLease(lifetime, lease) {
+		return ""
+	}
+	switch entry {
+	case admission.EntryIncident, admission.EntryIncidentSpray:
+		if lifetime >= admission.LongLifetime {
+			return admission.FlipLong
+		}
+		return admission.FlipIncident7d
+	case admission.EntryCentral:
+		return admission.FlipCentralDay
+	case admission.EntryScan:
+		return admission.FlipMailLoginSpray
+	}
+	return ""
 }
 
 // Refuse counts a response of kind through via that could not be answered
