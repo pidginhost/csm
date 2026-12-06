@@ -1376,7 +1376,7 @@ Each `antispam_learning` finding names one reason. Each reconcile pass reports s
 | `mutation_uncertain` | A write to the learning storage got no answer. CSM reads the stored value before it sends anything else. |
 | `anchor_body_invalid` | A stored message is missing or changed. That cluster's value is held until it is forgotten. |
 | `state_io` | Learning state could not be written, for example on a full disk. Nothing unrecorded is sent and installed scores stay. |
-| `audit_overdue` | The check of every learned value has not finished a round within 24 hours. |
+| `audit_overdue` | The audit of learned values is more than 24 hours behind. Only time with learning on counts, and the count starts again when learning resumes or CSM restarts. |
 | `request_errors` | Learning requests to rspamd failed three times in a row. |
 | `backend_rebuilding` | Learned values are missing from storage, for example after Redis lost its data. CSM restores them from the stored messages and holds new clusters until it is done. |
 | `mailboxes_skipped` | On Postfix, Dovecot mailboxes CSM does not watch, counted by reason; see [Learning requirements](#learning-requirements). Learning goes on for the others. |

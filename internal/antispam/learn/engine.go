@@ -140,27 +140,28 @@ type Engine struct {
 	mu        sync.Mutex
 	gate      antispam.LearningGate
 	gateEpoch uint64
+	// openedAt is when the gate last opened. Audits run only while it is
+	// open, so the overdue clock starts here.
+	openedAt time.Time
 	// paused: the daemon holds native work for a reconcile pass. Unlike a
 	// closed gate it owes no audit rotation; the next SetGate lifts it.
 	paused    bool
 	runCtx    context.Context
 	cancel    context.CancelFunc
 	published []antispam.Problem
-	// Audit progress for Stats.
-	statOldest, statAudit time.Time
-	statRepaired          uint64
+	// Audit progress for Stats and Problems.
+	oldest, statAudit time.Time
+	statRepaired      uint64
 
 	// Owned by the engine goroutine.
 	seenEpoch    uint64
 	started      bool
 	recovered    bool
-	startedAt    time.Time
 	bindErr      error
 	frozen       bool
 	stateErr     error
 	bodyErr      bool
 	requestFails int
-	oldest       time.Time
 	capacity     map[int]bool
 }
 
@@ -210,8 +211,12 @@ func (e *Engine) Run(ctx context.Context) {
 // fresh matching, as after a restart.
 func (e *Engine) SetGate(g antispam.LearningGate) {
 	e.mu.Lock()
-	if e.gate.Install && e.gate.Publish && (!g.Install || !g.Publish) {
+	wasOpen := e.gate.Install && e.gate.Publish
+	if wasOpen && (!g.Install || !g.Publish) {
 		e.gateEpoch++
+	}
+	if !wasOpen && g.Install && g.Publish {
+		e.openedAt = e.cfg.Now()
 	}
 	e.gate, e.paused = g, false
 	e.stopLocked(!g.Install || !g.Publish)
@@ -273,7 +278,20 @@ func (e *Engine) turnCtx(caller context.Context) (context.Context, func(), bool)
 func (e *Engine) Problems() []antispam.Problem {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.Clone(e.published)
+	ps := slices.Clone(e.published)
+	if !e.gate.Install || !e.gate.Publish {
+		return ps
+	}
+	// A persisted rotation can predate the current period of learning.
+	since := e.openedAt
+	if e.oldest.After(since) {
+		since = e.oldest
+	}
+	if e.cfg.Now().Sub(since) > AuditOverdueAfter {
+		ps = append(ps, antispam.Problem{Code: antispam.CodeLearning, Severity: antispam.Warning, Key: antispam.ReasonAuditOverdue,
+			Detail: "the anchor audit has not completed a rotation within " + AuditOverdueAfter.String()})
+	}
+	return ps
 }
 
 func (e *Engine) do(ctx context.Context, fn func()) error {
@@ -300,7 +318,7 @@ func (e *Engine) start() {
 		return
 	}
 	if !e.started {
-		e.started, e.startedAt = true, e.cfg.Now()
+		e.started = true
 	}
 	e.bindErr = e.cfg.Ledger.Bind(e.cfg.HashGeneration, e.cfg.Prefix)
 	if e.bindErr != nil && !errors.Is(e.bindErr, ErrStateMismatch) {
@@ -470,7 +488,6 @@ func (e *Engine) background(ctx context.Context) {
 	e.statRepaired = e.pub.audit.reconstructed
 	if err == nil {
 		e.oldest = prog.OldestUnchecked
-		e.statOldest = prog.OldestUnchecked
 		if prog.RotationDone {
 			e.statAudit = now
 		}
@@ -1622,13 +1639,6 @@ func (e *Engine) refresh() {
 	}
 	if e.pub.RebuildNeeded() {
 		add(antispam.ReasonBackendRebuilding, "anchors are missing from storage; they are being rebuilt and new clusters wait")
-	}
-	since := e.oldest
-	if since.IsZero() {
-		since = e.startedAt
-	}
-	if !since.IsZero() && e.cfg.Now().Sub(since) > AuditOverdueAfter {
-		add(antispam.ReasonAuditOverdue, "the anchor audit has not completed a rotation within "+AuditOverdueAfter.String())
 	}
 	if len(e.capacity) > 0 {
 		add(antispam.ReasonAccountCapacity, strconv.Itoa(len(e.capacity))+" reporters reached their learning allowance; their new reports are skipped")

@@ -459,28 +459,58 @@ func TestObserveSuspendsNativeCalls(t *testing.T) {
 	}
 }
 
+func collectLearnerEndpoint(_ context.Context, _ antispam.Settings, f *antispam.HostFacts) {
+	const socket = "/run/rspamd/controller.sock"
+	const uid = 979
+	f.Controller = antispam.ControllerConfig{Listeners: []antispam.ControllerListener{{Unix: true, Path: socket}}}
+	f.ControllerHost = antispam.ControllerHostFacts{
+		RspamdUID: uid,
+		Sockets: map[string]antispam.SocketFacts{socket: {
+			Socket: antispam.PathFacts{Path: socket, UID: uid, Mode: fs.ModeSocket | 0o600},
+			Parents: []antispam.PathFacts{
+				{Path: "/", Mode: fs.ModeDir | 0o755},
+				{Path: "/run", Mode: fs.ModeDir | 0o755},
+				{Path: "/run/rspamd", Mode: fs.ModeDir | 0o755},
+			},
+		}},
+	}
+}
+
+func TestPassAuditOverdueFollowsFinalGate(t *testing.T) {
+	h := newLearningHost(antispam.Assessment{Action: antispam.Install})
+	r := h.reconciler()
+	r.CollectLearning = collectLearnerEndpoint
+	r.Learner = func() []antispam.Problem {
+		return []antispam.Problem{
+			{Code: antispam.CodeLearning, Severity: antispam.Warning, Key: antispam.ReasonAuditOverdue},
+			{Code: antispam.CodeLearning, Severity: antispam.Warning, Key: antispam.ReasonAnchorDrift},
+		}
+	}
+	check := func(wantOverdue bool) {
+		t.Helper()
+		got := learningFindings(r.Pass(context.Background(), learningDesired()))
+		if _, ok := got[antispam.ReasonAuditOverdue]; ok != wantOverdue {
+			t.Errorf("overdue = %t, want %t", ok, wantOverdue)
+		}
+		if _, ok := got[antispam.ReasonAnchorDrift]; !ok {
+			t.Error("lost the anchor drift finding")
+		}
+	}
+	check(true)
+	r.CollectLearning = nil
+	check(false)
+	r.CollectLearning = collectLearnerEndpoint
+	h.result = antispam.Result{Operation: antispam.OpApply, FailedStep: antispam.LearningCheckStep}
+	check(false)
+}
+
 func TestLearnerTargetUsesHashConfigurationGeneration(t *testing.T) {
 	h := newLearningHost(antispam.Assessment{Action: antispam.Keep, Installed: true})
 	r := h.reconciler()
-	const socket = "/run/rspamd/controller.sock"
-	const uid = 979
-	r.CollectLearning = func(_ context.Context, _ antispam.Settings, f *antispam.HostFacts) {
-		f.Controller = antispam.ControllerConfig{Listeners: []antispam.ControllerListener{{Unix: true, Path: socket}}}
-		f.ControllerHost = antispam.ControllerHostFacts{
-			RspamdUID: uid,
-			Sockets: map[string]antispam.SocketFacts{socket: {
-				Socket: antispam.PathFacts{Path: socket, UID: uid, Mode: fs.ModeSocket | 0o600},
-				Parents: []antispam.PathFacts{
-					{Path: "/", Mode: fs.ModeDir | 0o755},
-					{Path: "/run", Mode: fs.ModeDir | 0o755},
-					{Path: "/run/rspamd", Mode: fs.ModeDir | 0o755},
-				},
-			}},
-		}
-	}
+	r.CollectLearning = collectLearnerEndpoint
 	out := r.Pass(context.Background(), learningDesired())
 	k := syntheticKeys()
-	if out.Learner.Controller != socket || out.Learner.RspamdUID != uid || out.Learner.Prefix != k.Prefix {
+	if out.Learner.Controller != "/run/rspamd/controller.sock" || out.Learner.RspamdUID != 979 || out.Learner.Prefix != k.Prefix {
 		t.Fatalf("unexpected learner target %+v", out.Learner)
 	}
 	// The shared generation includes the pinned hash options, not just
