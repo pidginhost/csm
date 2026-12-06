@@ -2547,9 +2547,8 @@ test('the queue filter, search and pages ask the server', async () => {
     const search = doc.getElementById('email-queue-search');
     search.value = 'Example.NET';
     search.dispatchEvent(new page.window.Event('input'));
-    await new Promise(r => setTimeout(r, 400));
-    await settle();
-    q = query(page.pending('/api/v1/email/queue?')[0].url);
+    const request = await page.waitForRequest('/api/v1/email/queue?');
+    q = query(request.url);
     assert.deepEqual([q.get('q'), q.get('filter'), q.get('page')], ['Example.NET', 'frozen', '1']);
 });
 

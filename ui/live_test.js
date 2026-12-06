@@ -62,7 +62,7 @@ test('a load started by a live update counts as a data load', async () => {
     const s = connect(page, streams);
     page.window.CSM.live.onFinding(() => { page.window.CSM.get('/api/v1/stats'); }, { wait: 5 });
     send(s, { check: 'webshell', message: 'a' });
-    await wait(20);
+    await page.waitForRequest('/api/v1/stats');
     page.respond('/api/v1/stats', 200, {});
     await settle();
     assert.ok(page.window.CSM.refresh.lastFetchAt > 0);
@@ -116,7 +116,7 @@ test('Findings offers the new list as soon as a finding arrives', async () => {
     await settle();
     const s = connect(page, streams);
     send(s, { check: 'webshell', message: 'b' });
-    await wait(1700);
+    await page.waitForRequest('/api/v1/findings/enriched?fields=version');
     page.respond('/api/v1/findings/enriched?fields=version', 200, { version: 'v2', total: 2 });
     await settle();
     assert.equal(page.document.getElementById('refresh-banner').classList.contains('d-none'), false);
@@ -132,7 +132,7 @@ test('Incidents reloads on a new finding but not under a selection', async () =>
     await settle();
     const s = connect(page, streams);
     send(s, { check: 'webshell', message: 'x' });
-    await wait(1700);
+    await page.waitForRequest('/api/v1/incidents?');
     assert.equal(page.pending('/api/v1/incidents?').length, 1, 'no reload after a new finding');
     page.respond('/api/v1/incidents?', 200, { items: [
         { id: 'inc_a', status: 'open', severity: 'HIGH', kind: 'web_attack', updated_at: '2026-09-22T10:00:00Z', findings: [] }

@@ -174,8 +174,7 @@ async function tentativeApply(page) {
     });
     await settle();
     page.respond('/api/v1/status', 200, { started_at_token: 'old' });
-    await settle();
-    await RESTART_POLL();
+    await page.waitForRequest('/api/v1/status');
 }
 
 test('tentative apply offers Confirm once the restarted daemon answers, with the warnings', async () => {

@@ -4,7 +4,7 @@
 // said these pieces existed; these tests say they work.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadPage, SHARED, settle } = require('./pagekit.js');
+const { loadPage, SHARED, settle, until } = require('./pagekit.js');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -58,7 +58,7 @@ test('the event stream reconnects after it closes and reports each state', async
     streams[0].readyState = 2;
     streams[0].onerror();
     assert.equal(page.window.CSM.sse.state, 'reconnecting');
-    await wait(1600);
+    await until(() => streams.length > 1, 'the event stream to reconnect');
     assert.equal(streams.length, 2, 'no reconnect after the stream closed');
     streams[1].onopen();
     assert.deepEqual(Array.from(states), ['connecting', 'connected', 'reconnecting', 'connected']);
@@ -94,40 +94,35 @@ test('a throwing poll callback does not stop the poller', async () => {
     const page = loadPage('', SHARED);
     let calls = 0;
     const poller = page.window.CSM.poll('/api/v1/status', 5, () => { calls++; throw new Error('render failed'); });
-    await wait(20);
+    await until(() => page.pending('/api/v1/status').length === 1, 'the first poll');
     page.respond('/api/v1/status', 200, { ok: true });
-    await wait(30);
+    await until(() => page.pending('/api/v1/status').length === 1, 'a poll after the callback threw');
     assert.equal(calls, 1);
-    assert.equal(page.pending('/api/v1/status').length, 1, 'the poller stopped after its callback threw');
     poller.stop();
 });
 
-test('a poller doubles its interval after a failure and resets after a success', async () => {
+test('a poller doubles its interval after a failure and resets after a success', async t => {
+    // Hold the next poll until its delay has been checked. Otherwise its
+    // request timeout can appear among the timers scheduled by this response.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const page = loadPage('', SHARED);
-    // Read the delays the poller asks for, not elapsed time: a loaded
-    // machine stretches a real timer past any bound.
     const delays = [];
     const pageTimeout = page.window.setTimeout;
     page.window.setTimeout = (fn, ms, ...args) => { delays.push(ms); return pageTimeout(fn, ms, ...args); };
     const poller = page.window.CSM.poll('/api/v1/status', 10, () => {});
-    async function nextDelay(answer) {
-        const start = Date.now();
-        while (page.pending('/api/v1/status').length === 0) {
-            if (Date.now() - start > 5000) throw new Error('no poll');
-            await wait(2);
-        }
-        const seen = delays.length;
+    async function nextDelay(interval, answer) {
+        t.mock.timers.tick(Math.ceil(interval));
+        delays.length = 0;
         answer();
         await settle();
-        return delays.slice(seen);
+        assert.equal(delays.length, 1, 'expected one poll timer after the response');
+        return delays[0];
     }
     assert.deepEqual(delays, [10]);
-    const slow = await nextDelay(() => page.fail('/api/v1/status'));
-    const fast = await nextDelay(() => page.respond('/api/v1/status', 200, {}));
     // Each delay carries up to 30% jitter on top of the interval.
-    assert.equal(slow.length, 1, 'timers after a failure: ' + slow);
-    assert.ok(slow[0] >= 20 && slow[0] <= 26, 'no doubled interval after a failure: ' + slow[0] + 'ms');
-    assert.equal(fast.length, 1, 'timers after a success: ' + fast);
-    assert.ok(fast[0] >= 10 && fast[0] <= 13, 'the interval did not reset after a success: ' + fast[0] + 'ms');
+    const slow = await nextDelay(10, () => page.fail('/api/v1/status'));
+    assert.ok(slow >= 20 && slow <= 26, 'no doubled interval after a failure: ' + slow + 'ms');
+    const fast = await nextDelay(slow, () => page.respond('/api/v1/status', 200, {}));
+    assert.ok(fast >= 10 && fast <= 13, 'the interval did not reset after a success: ' + fast + 'ms');
     poller.stop();
 });
