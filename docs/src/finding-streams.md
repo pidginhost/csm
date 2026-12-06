@@ -293,11 +293,11 @@ Each flip's report line gives its legacy blocks, the blocks matched, the refusal
 
 | State | When |
 |-------|------|
-| pass | Every block matched a step, at least three matched, and the run spans at least 72 hours. |
-| short | Every block matched a step, but fewer than three matched or the run spans less than 72 hours. |
+| pass | Every block matched a step, at least three matched, the run spans at least 72 hours, and the run shows no failure other than entries still short. |
+| short | Every block matched a step, but fewer than three matched, the run spans less than 72 hours, or the run has another failure. |
 | FAIL | A block was refused, is unexplained or could not be classified. |
 
-A failed flip fails the run's gate. A short flip does not. The last line, `flips:`, names each listed flip's state in the judged run. A flip change cites a report whose verdict passes and whose `flips:` line names that flip pass.
+A failed flip fails the run's gate. A short flip does not. A flip passes only when the run shows no failure other than executable entries still short of their floor. Any unexplained block, invalid or queue overflow refusal, or other failed flip holds every flip at short. On a live host, legacy applies no block of an executable entry, so the run's verdict fails until it spans seven days, while a flip can pass at 72 hours. The last line, `flips:`, names each listed flip's state in the judged run. A flip change cites a report whose `flips:` line names that flip pass.
 
 ### What you must still verify
 

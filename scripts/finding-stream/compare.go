@@ -35,8 +35,9 @@ import (
 // its floor holds the gate until the run spans compareMaxWindow, and is
 // then named unproven. Each preview flip the status names is judged apart
 // on its legacy writer's blocks: it passes once compareFlipMinWindow and
-// its floor are met with nothing unexplained or refused. A flip that fails
-// fails the run; one still short does not.
+// its floor are met with nothing unexplained or refused, in a run whose
+// only shortfall is entry coverage. A flip that fails fails the run; one
+// still short does not.
 
 const errCompareUsage cliError = "usage: finding-stream compare --findings FILE --actions FILE [--status FILE]"
 
@@ -629,7 +630,16 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 	writeUnexplained(b, checks, unexplained)
 	fmt.Fprintf(b, "invalid refusals: %d: %s\n", r.invalid, verdict(r.invalid == 0))
 	fmt.Fprintf(b, "queue overflow refusals: %d: %s\n", r.overflow, verdict(r.overflow == 0))
-	failedFlips := r.reportFlips(b, checks, status, flips, span)
+	// Entry coverage is kept apart: a live host's entries stay short for
+	// days while its flips can already be judged.
+	var reasons []string
+	if span < compareMinWindow {
+		reasons = append(reasons, "needs "+compareMinWindow.String())
+	}
+	if len(unexplained) > 0 || r.invalid > 0 || r.overflow > 0 {
+		reasons = append(reasons, "unexplained, invalid or queue overflow decisions")
+	}
+	failedFlips := r.reportFlips(b, checks, status, flips, span, len(reasons) > 0)
 	switch {
 	case epoch == 0:
 		b.WriteString("gate: FAIL: summaries name no run\n")
@@ -668,13 +678,6 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 			short = append(short, target)
 		}
 		fmt.Fprintf(b, "  %s: %d legacy, %d matched: %s\n", target, blocked[target], matched[target], state)
-	}
-	var reasons []string
-	if span < compareMinWindow {
-		reasons = append(reasons, "needs "+compareMinWindow.String())
-	}
-	if len(unexplained) > 0 || r.invalid > 0 || r.overflow > 0 {
-		reasons = append(reasons, "unexplained, invalid or queue overflow decisions")
 	}
 	if len(failedFlips) > 0 {
 		reasons = append(reasons, "preview flips FAIL: "+strings.Join(failedFlips, ", "))
@@ -729,8 +732,10 @@ func (t *flipTally) add(o anonAction, decision string) {
 }
 
 // reportFlips writes the judgment of each flip the status names, records
-// each one's state on r and returns those that failed.
-func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, status *compareStatus, flips map[string]*flipTally, span time.Duration) []string {
+// each one's state on r and returns those that failed. A flip passes only
+// in a run with no other failure: runFailed, or another flip failing,
+// holds every flip at short.
+func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, status *compareStatus, flips map[string]*flipTally, span time.Duration, runFailed bool) []string {
 	r.flips = nil
 	if status == nil || len(status.flips) == 0 {
 		return nil
@@ -741,6 +746,11 @@ func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, s
 		windowState = "short"
 	}
 	fmt.Fprintf(b, "preview flips: window %s, needs %s: %s; floor %d matched blocks of each\n", span, compareFlipMinWindow, windowState, compareFloor)
+	fails := func(flip string) bool {
+		t := flips[flip]
+		return t != nil && (len(t.refused) > 0 || len(t.unexplained) > 0) || len(r.unclassified[flip]) > 0
+	}
+	held := runFailed || slices.ContainsFunc(status.flips, fails)
 	var failed []string
 	for _, flip := range status.flips {
 		t := flips[flip]
@@ -754,10 +764,10 @@ func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, s
 		}
 		state := "pass"
 		switch {
-		case refused > 0 || len(t.unexplained) > 0 || len(r.unclassified[flip]) > 0:
+		case fails(flip):
 			state = "FAIL"
 			failed = append(failed, flip)
-		case !long || t.matched < compareFloor:
+		case held || !long || t.matched < compareFloor:
 			state = "short"
 		}
 		fmt.Fprintf(b, "  %s: %d legacy, %d matched, %d refused", flip, t.legacy, t.matched, refused)
