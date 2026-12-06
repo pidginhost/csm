@@ -400,7 +400,7 @@ It carries no address, id, name or text from the recording.
 
 Candidates the queue dropped (aged out or overflowed) are reported apart from work still queued when the recording ended. The end of the recording cut that work off, not the queue.
 
-The report counts the recorded subnet, ASN-crawl, netblock, permanent and dry-run block rows the model leaves out, and the findings that feed the subnet paths. ASN-crawl subnets spend the same hourly budget the model gives single addresses, so free scan slots in a replay are an upper bound.
+The report counts the recorded subnet, ASN-crawl, netblock, repeat-offender and dry-run block rows the model leaves out, and the findings that feed the subnet paths. ASN-crawl subnets spend the same hourly budget the model gives single addresses, so free scan slots in a replay are an upper bound.
 
 Hourly distributions include empty elapsed hours across the full recorded time span, without allocating a sample for each empty hour.
 

@@ -10,6 +10,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/incident"
 )
@@ -136,24 +137,28 @@ func TestIncidentBlockLadderSurvivesStoreAndRestore(t *testing.T) {
 				}
 				if count == 3 {
 					if len(calls) != 0 || got.AutoBlock != inc.AutoBlock {
-						t.Fatalf("permanent block re-requested: calls=%v state=%+v", calls, got.AutoBlock)
+						t.Fatalf("older permanent block re-requested: calls=%v state=%+v", calls, got.AutoBlock)
 					}
 				} else {
-					wantTTL := time.Duration(0)
+					wantTTL := admission.LongLifetime
 					if count == 1 {
 						wantTTL = 7 * 24 * time.Hour
 					}
 					if len(calls) != 1 || calls[0] != wantTTL || got.AutoBlock.Count != count+1 {
 						t.Fatalf("restored ladder skipped or duplicated a rung: calls=%v state=%+v", calls, got.AutoBlock)
 					}
-					if wantTTL == 0 && !got.AutoBlock.ExpiresAt.IsZero() {
-						t.Fatal("permanent expiry was not persisted")
+					if !got.AutoBlock.ExpiresAt.Equal(got.AutoBlock.LastAt.Add(wantTTL)) {
+						t.Fatalf("rung expiry was not persisted: %+v", got.AutoBlock)
 					}
 				}
 				inc = got
 				inc.UpdatedAt = now.Add(-25 * time.Hour)
 				if count == 1 {
 					inc.AutoBlock.ExpiresAt = now.Add(-time.Hour)
+				}
+				if count == 2 {
+					// A third rung an older build stored as permanent.
+					inc.AutoBlock.ExpiresAt = time.Time{}
 				}
 			}
 		})

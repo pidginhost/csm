@@ -1200,7 +1200,7 @@ func subnetEscalationCIDR(ip string) string {
 	return (&net.IPNet{IP: network, Mask: mask}).String()
 }
 
-// --- Permanent block escalation (LF_PERMBLOCK) ---
+// --- Repeat-offender escalation to 30-day blocks (LF_PERMBLOCK) ---
 
 type permBlockTracker struct {
 	IPs map[string][]time.Time `json:"ips"` // IP -> list of block timestamps
