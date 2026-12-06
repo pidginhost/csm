@@ -11,7 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Spam learning clears overdue audit warnings when learning stops and starts the clock again when learning resumes.
+- Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 
 ## [4.18.0] - 2026-12-06
 
