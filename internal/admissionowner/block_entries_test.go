@@ -18,10 +18,10 @@ func TestOwnerStatusNamesItsBlockEntries(t *testing.T) {
 	var mu sync.Mutex
 	entries := []admission.Entry{admission.EntryScan, admission.EntryIncident}
 	p := dryPolicy(1)
-	p.BlockEntries = func() []admission.Entry {
+	p.BlockPaths = func() ([]admission.Entry, []string) {
 		mu.Lock()
 		defer mu.Unlock()
-		return slices.Clone(entries)
+		return slices.Clone(entries), nil
 	}
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	if got := o.status().Owner.BlockEntries; !slices.Equal(got, []string{"scan", "incident"}) {
@@ -50,10 +50,10 @@ func TestOwnerStatusNamesItsPreviewFlips(t *testing.T) {
 	var mu sync.Mutex
 	flips := []string{admission.FlipIncident7d, admission.FlipLong}
 	p := dryPolicy(1)
-	p.PreviewFlips = func() []string {
+	p.BlockPaths = func() ([]admission.Entry, []string) {
 		mu.Lock()
 		defer mu.Unlock()
-		return slices.Clone(flips)
+		return nil, slices.Clone(flips)
 	}
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	if got := o.status().Owner.PreviewFlips; !slices.Equal(got, []string{"incident_7d", "long"}) {
@@ -70,5 +70,23 @@ func TestOwnerStatusNamesItsPreviewFlips(t *testing.T) {
 	o.Stop()
 	if got := f.start(preview).status().Owner.PreviewFlips; got != nil {
 		t.Fatalf("an owner without the engine names %q", got)
+	}
+}
+
+func TestPublishedOwnerStatusOwnsPreviewFlips(t *testing.T) {
+	f := newOwnerFixture(t)
+	flips := []string{admission.FlipLong}
+	p := dryPolicy(1)
+	p.BlockPaths = func() ([]admission.Entry, []string) { return nil, flips }
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
+	if err := o.do(func() error {
+		o.refreshStatus()
+		flips[0] = admission.FlipCentralDay
+		if got := o.Status().Owner.PreviewFlips; !slices.Equal(got, []string{admission.FlipLong}) {
+			t.Errorf("provider mutation changed published flips to %v", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

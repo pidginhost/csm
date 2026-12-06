@@ -196,7 +196,7 @@ func blockTTLForAttempt(attempt int, configured time.Duration) time.Duration {
 		}
 		return configured
 	case attempt == 2:
-		return 7 * 24 * time.Hour
+		return admission.IncidentSecondLifetime
 	default:
 		return admission.LongLifetime
 	}

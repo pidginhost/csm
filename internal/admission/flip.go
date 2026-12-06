@@ -13,6 +13,9 @@ const (
 	FlipCentralDay     = "central_day"
 )
 
+// IncidentSecondLifetime is the second block on the incident escalation ladder.
+const IncidentSecondLifetime = 7 * 24 * time.Hour
+
 // A zero lifetime matches any positive lifetime for the scan spray.
 var previewShapes = [...]struct {
 	name     string
@@ -20,7 +23,7 @@ var previewShapes = [...]struct {
 	lifetime time.Duration
 }{
 	{},
-	{FlipIncident7d, EntryIncident, 7 * 24 * time.Hour},
+	{FlipIncident7d, EntryIncident, IncidentSecondLifetime},
 	{FlipLong, EntryIncident, LongLifetime},
 	{FlipMailLoginSpray, EntryScan, 0},
 	{FlipCentralDay, EntryCentral, 24 * time.Hour},
