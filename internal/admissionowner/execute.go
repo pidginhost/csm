@@ -132,12 +132,28 @@ func (o *Owner) execute(picks []execPick) error {
 		picks = o.isolate(picks)
 	}
 	members := make([]firewall.BlockMember, len(picks))
+	cands := make([]admission.Candidate, len(picks))
 	for i, p := range picks {
 		m, err := o.memberOf(p, lease)
 		if err != nil {
 			return err
 		}
-		members[i] = m
+		members[i], cands[i] = m, p.c
+	}
+	// The engine checks the final expiries; normal keeps each member's own
+	// for a long reservation the ledger refuses.
+	long, err := longGrantsLedger(o.ledger, cands)
+	if err != nil {
+		return fmt.Errorf("reading long blocks: %w", err)
+	}
+	normal := make([]time.Time, len(members))
+	for i, p := range picks {
+		normal[i] = members[i].ExpiresAt
+		if long[i] {
+			if members[i], long[i], err = o.lengthen(p, members[i], lease); err != nil {
+				return err
+			}
+		}
 	}
 	answers, err := engine.CheckBlockBatchEffects(members)
 	if err == nil && len(answers) != len(members) {
@@ -169,7 +185,18 @@ func (o *Owner) execute(picks []execPick) error {
 		if o.applyHold != nil && len(run) > 0 {
 			continue
 		}
-		_, a, granted, reserveErr := reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, members[i].ExpiresAt)
+		reserve := reserveLedger
+		if long[i] {
+			reserve = reserveLongLedger
+		}
+		_, a, granted, reserveErr := reserve(o.ledger, p.pick.ID, p.pick.Lane, members[i].ExpiresAt)
+		if long[i] && errors.Is(reserveErr, admission.ErrNotReady) {
+			// The long rule never defers a block: it runs at its normal
+			// expiry. No engine check refuses a shorter positive lifetime
+			// that it passed at the long one.
+			members[i].ExpiresAt = normal[i]
+			_, a, granted, reserveErr = reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, normal[i])
+		}
 		if reserveErr != nil {
 			if reason, refused := admission.ReasonOf(reserveErr); refused {
 				if err = o.endCounted(p, reason, admission.CauseOf(reserveErr)); err != nil {
@@ -402,6 +429,24 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, err
 	}
 	addr, _ := p.c.Key.Target.Addr()
 	return firewall.BlockMember{Action: string(next.ID), IP: addr.String(), Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
+}
+
+// lengthen makes member m, of a pick the ledger granted the long lifetime,
+// end that lifetime after lease, and reports whether it did. A same-episode
+// re-admission stays capped at its first block's end, and a block already
+// as long gains nothing. A longer entry lifetime is never taken: the long
+// lifetime always fits the lease cap expiryOf applies.
+func (o *Owner) lengthen(p execPick, m firewall.BlockMember, lease time.Time) (firewall.BlockMember, bool, error) {
+	longAt := lease.Add(admission.LongLifetime)
+	capped, err := o.capExpiry(p.c, lease, longAt)
+	if err != nil {
+		return m, false, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
+	}
+	if !capped.Equal(longAt) || !longAt.After(m.ExpiresAt) {
+		return m, false, nil
+	}
+	m.ExpiresAt = longAt
+	return m, true, nil
 }
 
 // endRefused ends or defers a pick the engine refused before anything was
