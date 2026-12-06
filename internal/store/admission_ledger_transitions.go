@@ -907,9 +907,10 @@ func (q *queueTx) finishAttempt(a *admission.AttemptRecord, c *admission.Candida
 	a.State, a.Disposition, a.Finished = state, d, q.now
 	// A verified block keeps its slot until its expiry, and so does an
 	// unknown one, which may hold it; any other outcome gives it back.
+	verifiedEnd := a.ExpiresAt.Add(-max(lead, 0))
 	switch state {
 	case admission.StateVerified:
-		err = q.markApplied(*a, *c, v, elapsed)
+		err = q.markApplied(*a, *c, v, elapsed, verifiedEnd)
 	case admission.StateUnknown:
 	default:
 		err = q.releaseSlot(*a)
@@ -965,7 +966,7 @@ func (q *queueTx) finishAttempt(a *admission.AttemptRecord, c *admission.Candida
 		if ran, ok := q.executed[a.Attempt.ID]; ok {
 			clock = ran
 		}
-		if err = q.closeEpisode(*c, lead, clock); err != nil {
+		if err = q.closeEpisode(*c, verifiedEnd, clock); err != nil {
 			return false, err
 		}
 		err = q.raise(admission.NoticeKey{Kind: admission.NoticeAppliedSummary}, a.Attempt.Candidate, c.Transitions+1)

@@ -173,7 +173,7 @@ func loadEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord,
 // evicted, until its expiry; a spared victim returns to the pool. An
 // attempt without a record (a preview, or one reserved by an earlier
 // build) holds no slot. The block counts a long-block strike.
-func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, v admission.VictimOutcome, elapsed time.Duration) error {
+func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, v admission.VictimOutcome, elapsed time.Duration, verifiedEnd time.Time) error {
 	rec, key, found, err := loadEffect(q.tx, a)
 	if err != nil {
 		return err
@@ -182,7 +182,7 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 		// Expiry can release a live block's slot before its outcome arrives.
 		// Its candidate still identifies the block that was applied.
 		if q.started && c.Key.Kind == admission.KindBlockIP && !q.now.Before(a.ExpiresAt) {
-			return q.strike(c.Key.Target, c.Long, a.ExpiresAt)
+			return q.strike(c.Key.Target, c.Long, verifiedEnd)
 		}
 		return nil
 	}
@@ -200,7 +200,7 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 		return err
 	}
 	// Only a live ledger has effect records, so strikes are live-only.
-	return q.strike(rec.Target, rec.Long, rec.ExpiresAt)
+	return q.strike(rec.Target, rec.Long, verifiedEnd)
 }
 
 // releaseSlot removes the record attempt a holds, if any, and gives back

@@ -537,3 +537,25 @@ func TestAdmissionLedgerEndedBlockLeavesLongGrantAvailable(t *testing.T) {
 	}
 	f.wantLongGrants([]bool{false, true}, ended, next)
 }
+
+func TestLongRenewalStartsWhenTheKernelLeaseEnds(t *testing.T) {
+	const lead = 30 * time.Hour
+	f := liveLedgerFixture(t)
+	const addr = "192.0.2.60"
+	f.dueBlocks(addr)
+	id := f.queuedAt(addr)
+	end := f.wall.Add(admission.LongLifetime)
+	_, a, granted, err := f.l.ReserveLong(id, admission.LaneGeneral, end.Add(lead))
+	if err != nil || !granted {
+		t.Fatalf("reserve long: granted %t, %v", granted, err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.FinishOnLease(a.Attempt.ID, admission.DispositionApplied, lead); err != nil {
+		t.Fatal(err)
+	}
+	if r, found := f.longRecord(addr); !found || !r.LongEnd.Equal(end) {
+		t.Fatalf("renewal starts at %v, want admission time %v", r.LongEnd, end)
+	}
+}
