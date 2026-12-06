@@ -1406,24 +1406,27 @@ func exceedsLease(lifetime, lease time.Duration) bool {
 	return lifetime > 0 && lease > 0 && lifetime > lease
 }
 
-// previewFlip names the flip under which a live owner previews a block of
-// lifetime through entry under lease, or is empty when none applies.
-// A mail spray within the lease is still forced to preview by the funnel
-// but carries no key.
+// previewFlip classifies the requested lifetime of a live block preview.
+// The scan funnel forces mail sprays to preview at any positive lifetime.
 func previewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
+	if entry == admission.EntryScan && lifetime > 0 {
+		return admission.FlipMailLoginSpray
+	}
 	if !exceedsLease(lifetime, lease) {
 		return ""
 	}
 	switch entry {
 	case admission.EntryIncident, admission.EntryIncidentSpray:
-		if lifetime >= admission.LongLifetime {
+		switch lifetime {
+		case 7 * 24 * time.Hour:
+			return admission.FlipIncident7d
+		case admission.LongLifetime:
 			return admission.FlipLong
 		}
-		return admission.FlipIncident7d
 	case admission.EntryCentral:
-		return admission.FlipCentralDay
-	case admission.EntryScan:
-		return admission.FlipMailLoginSpray
+		if lifetime == 24*time.Hour {
+			return admission.FlipCentralDay
+		}
 	}
 	return ""
 }
