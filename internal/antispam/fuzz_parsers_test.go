@@ -400,7 +400,7 @@ func FuzzEximConfigParsers(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, conf string) {
 		total := strings.Count(conf, "\n") + 1
-		lines, err := UngatedSpamUses(conf)
+		lines, err := UngatedSpamUses(conf, nil)
 		if err != nil && !errors.Is(err, ErrUnverifiable) {
 			t.Fatalf("UngatedSpamUses error %v is not ErrUnverifiable", err)
 		}
@@ -416,19 +416,19 @@ func FuzzEximConfigParsers(f *testing.F) {
 			}
 			previous = n
 		}
-		if _, errC := HasCutthrough(conf); errC != nil && !errors.Is(errC, ErrUnverifiable) {
+		if _, errC := HasCutthrough(conf, nil); errC != nil && !errors.Is(errC, ErrUnverifiable) {
 			t.Fatalf("HasCutthrough error %v is not ErrUnverifiable", errC)
 		}
 		if _, errF := ForeignSpamdAddress(conf); errF != nil && !errors.Is(errF, ErrUnverifiable) {
 			t.Fatalf("ForeignSpamdAddress error %v is not ErrUnverifiable", errF)
 		}
-		blocks, errL := LocateBlocks(conf)
+		blocks, errL := LocateBlocks(conf, nil)
 		for _, b := range blocks {
 			if errL != nil || b.Begin < 1 || b.End <= b.Begin || b.End > total {
 				t.Fatalf("block %+v with err %v outside 1..%d", b, errL, total)
 			}
 		}
-		hookBlocks, hookErr := locateBlocks(conf, "acl", "csm_hook", false)
+		hookBlocks, hookErr := locateBlocks(conf, nil, "acl", "csm_hook", false)
 		for _, b := range hookBlocks {
 			if hookErr != nil || b.Begin < 1 || b.End <= b.Begin || b.End > total {
 				t.Fatalf("hook block %+v with err %v outside 1..%d", b, hookErr, total)
@@ -477,7 +477,7 @@ func FuzzCheckGenerated(f *testing.F) {
 		f.Add(seed, "acl_smtp_rcpt", "acl_smtp_data")
 	}
 	f.Fuzz(func(t *testing.T, conf, rcptACL, dataACL string) {
-		if err := CheckGenerated(conf, h, rcptACL, dataACL); err != nil {
+		if err := CheckGenerated(conf, nil, h, rcptACL, dataACL); err != nil {
 			return
 		}
 		if rcptACL == "" || dataACL == "" || rcptACL == dataACL {
@@ -1121,6 +1121,34 @@ func FuzzQuietRejects(f *testing.F) {
 		}
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatal("quiet reject decision disagrees with explicit false values")
+		}
+	})
+}
+
+// A macro-only include contributes definitions at its directive. Uses and
+// ownership markers must still refer to physical lines of the main file.
+func FuzzEximMacroInclude(f *testing.F) {
+	f.Add("MODE = skip\n", "option = MODE\n")
+	f.Add("FLAG = MODE\n", ".ifdef FLAG\n.endif\n")
+	f.Add("# comment\n", MarkerBegin+"\noption = value\n"+MarkerEnd)
+	f.Fuzz(func(t *testing.T, content, suffix string) {
+		conf := ".include_if_exists " + srsPath + "\n" + suffix
+		inc := testInclude(content)
+		n := strings.Count(conf, "\n") + 1
+		lines, err := UngatedSpamUses(conf, inc)
+		if err != nil && !errors.Is(err, ErrUnverifiable) {
+			t.Fatal("unexpected parser error")
+		}
+		for _, line := range lines {
+			if line < 2 || line > n {
+				t.Fatal("spam use outside the including configuration")
+			}
+		}
+		blocks, err := LocateBlocks(conf, inc)
+		for _, b := range blocks {
+			if err != nil || b.Begin < 2 || b.End <= b.Begin || b.End > n {
+				t.Fatal("misplaced block in including configuration")
+			}
 		}
 	})
 }

@@ -50,6 +50,7 @@ func testCollector(d string, run *fakeRun) collector {
 	return collector{
 		layout: Layout{
 			GeneratedConf:  filepath.Join(d, "exim.conf"),
+			IncludeRoot:    d,
 			LocalConf:      filepath.Join(d, "exim.conf.local"),
 			SpamdDisabled:  filepath.Join(d, "spamddisable"),
 			GlobalEnable:   filepath.Join(d, "global_spamassassin_enable"),
@@ -68,6 +69,27 @@ func testCollector(d string, run *fakeRun) collector {
 		readGroup:      func() ([]byte, error) { return nil, nil },
 		readPasswd:     func() ([]byte, error) { return nil, nil },
 		dovecot:        func(context.Context) (dovecot.Snapshot, error) { return dovecot.Snapshot{Complete: true}, nil },
+	}
+}
+
+// Only an include CSM can follow is read; a missing file reads as empty and
+// an unreadable one is left out, so its include stays unverifiable.
+func TestCollectReadsFollowableIncludes(t *testing.T) {
+	d := t.TempDir()
+	mkdir(t, filepath.Join(d, "etc"))
+	write(t, filepath.Join(d, "etc", "srs"), "SRS_SECRET = x\n")
+	write(t, filepath.Join(d, "etc", "plain"), "SRS_SECRET = x\n")
+	mkdir(t, filepath.Join(d, "etc", "dir"))
+	write(t, filepath.Join(d, "exim.conf"), ".include_if_exists /etc/srs\n.include_if_exists /etc/missing\n"+
+		".include_if_exists /etc/dir\n.include /etc/plain\n")
+	c := testCollector(d, &fakeRun{})
+	if f := c.installed(); len(f.EximIncludes) != 0 {
+		t.Error("disabled antispam read include contents")
+	}
+	f := c.collect(context.Background(), filepath.Join(d, "sock"))
+	want := map[string]string{"/etc/srs": "SRS_SECRET = x\n", "/etc/missing": ""}
+	if !maps.EqualFunc(f.EximIncludes, want, func(got antispam.Secret, want string) bool { return got.Reveal() == want }) {
+		t.Fatal("unexpected set of included files or contents")
 	}
 }
 
@@ -892,5 +914,35 @@ func TestCollectTargetsFollowStack(t *testing.T) {
 	if !slices.Equal(l.Targets, antispam.MutationTargets(antispam.StackExim)) ||
 		!slices.Equal(l.PostfixTargets, antispam.MutationTargets(antispam.StackPostfix)) {
 		t.Errorf("live targets %v / %v", l.Targets, l.PostfixTargets)
+	}
+}
+
+func TestCollectBoundsIncludeSet(t *testing.T) {
+	d := t.TempDir()
+	write(t, filepath.Join(d, "first"), "")
+	if err := os.Truncate(filepath.Join(d, "first"), maxConfigBytes); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(d, "second"), "FLAG = 1\n")
+	write(t, filepath.Join(d, "exim.conf"), ".include_if_exists /first\n.include_if_exists /second\n")
+	f := testCollector(d, &fakeRun{}).collect(context.Background(), filepath.Join(d, "sock"))
+	if len(f.EximIncludes["/first"].Reveal()) != maxConfigBytes {
+		t.Fatal("first include should fit the read bound")
+	}
+	if _, ok := f.EximIncludes["/second"]; ok {
+		t.Error("include set exceeded the configuration read bound")
+	}
+}
+
+func TestReadEximIncludesStaysInHostRoot(t *testing.T) {
+	d := t.TempDir()
+	root := filepath.Join(d, "host")
+	mkdir(t, root)
+	write(t, filepath.Join(d, "outside"), "FLAG = outside\n")
+	if err := os.Symlink("../outside", filepath.Join(root, "settings")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ReadEximIncludes(root, ".include_if_exists /settings\n")["/settings"]; ok {
+		t.Fatal("include resolved outside the selected host root")
 	}
 }

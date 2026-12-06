@@ -129,6 +129,12 @@ func New() *Host {
 
 func (h *Host) path(p string) string { return h.root + p }
 
+// eximIncludes reads the files conf includes in a way CSM can follow. One
+// that cannot be read is left out, so its include stays unverifiable.
+func (h *Host) eximIncludes(conf string) antispam.EximIncludes {
+	return hostfacts.ReadEximIncludes(h.root, conf)
+}
+
 // change is one planned file edit.
 type change struct {
 	target antispam.TargetFacts
@@ -649,7 +655,7 @@ func (t *tx) checkRollbackExim(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return antispam.CheckGeneratedBlocks(conf.content, t.eximBlocks)
+	return antispam.CheckGeneratedBlocks(conf.content, t.h.eximIncludes(conf.content), t.eximBlocks)
 }
 
 // validateExim checks the generated configuration and, when it holds CSM

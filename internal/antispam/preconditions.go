@@ -183,9 +183,11 @@ type HostFacts struct {
 	RspamdService CommandResult
 	EximService   CommandResult
 	GeneratedConf string // /etc/exim.conf
-	GeneratedErr  error
-	LocalConf     string // /etc/exim.conf.local; "" when absent
-	LocalErr      error
+	// EximIncludes holds the files GeneratedConf includes, see EximIncludePaths.
+	EximIncludes EximIncludes
+	GeneratedErr error
+	LocalConf    string // /etc/exim.conf.local; "" when absent
+	LocalErr     error
 	// SystemFilter is the file `exim -bP system_filter` names; "" when none.
 	SystemFilter    string
 	SystemFilterErr error
@@ -320,9 +322,9 @@ func CheckHost(f HostFacts) []Problem {
 	if f.GeneratedErr != nil {
 		add(CodeSpamScoreRules, Temporary, "cannot read the generated Exim configuration; check file access")
 	} else {
-		lines, errU := UngatedSpamUses(f.GeneratedConf)
-		cut, errC := HasCutthrough(f.GeneratedConf)
-		_, errL := LocateBlocks(f.GeneratedConf)
+		lines, errU := UngatedSpamUses(f.GeneratedConf, f.EximIncludes)
+		cut, errC := HasCutthrough(f.GeneratedConf, f.EximIncludes)
+		_, errL := LocateBlocks(f.GeneratedConf, f.EximIncludes)
 		if err := firstUnverifiable(errU, errC, errL); err != nil {
 			add(CodeUnverifiable, Temporary, "cannot verify the generated Exim configuration: %v", err)
 		}
@@ -347,7 +349,7 @@ func CheckHost(f HostFacts) []Problem {
 		add(CodeForeignScanner, Temporary, "cannot read /etc/exim.conf.local; check file access")
 	} else {
 		found, errF := ForeignSpamdAddress(f.LocalConf)
-		blocks, errL := LocateBlocks(f.LocalConf)
+		blocks, errL := LocateBlocks(f.LocalConf, nil)
 		if err := firstUnverifiable(errF, errL); err != nil {
 			add(CodeUnverifiable, Temporary, "cannot verify /etc/exim.conf.local: %v", err)
 		}
