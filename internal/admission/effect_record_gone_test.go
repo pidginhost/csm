@@ -83,7 +83,7 @@ func TestEffectRecordRefusesImpossibleGone(t *testing.T) {
 	}
 }
 
-// The widest gone record, an evicted one with every field at its bound,
+// The widest gone record, an evicted long one with every field at its bound,
 // still fits the record bound.
 func TestEffectRecordWidestGoneFits(t *testing.T) {
 	far := time.Unix(0, 1<<63-1).UTC()
@@ -93,6 +93,7 @@ func TestEffectRecordWidestGoneFits(t *testing.T) {
 	e.Scope, e.ExpiresAt = strings.Repeat("s", 128), far
 	e.Applied, e.Elapsed = far, time.Duration(1<<63-1)
 	e.EvictedBy, e.Evicted, e.Gone = testActionID(t, 9), true, far
+	e.Long = true
 	inv, err := NewInventory(map[string]uint64{strings.Repeat("a", 64): ^uint64(0)}, nil)
 	if err != nil {
 		t.Fatal(err)
