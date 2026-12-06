@@ -281,8 +281,8 @@ func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) {
 	if _, markErr := engine.MarkBlockActionsUnverified(unproven); markErr != nil {
 		csmlog.Warn("firewall holds unproven blocks back in memory only", "err", markErr)
 	}
-	// Settled attempts (failed, or retired after their expiry) applied
-	// nothing that can remain: their rows go. The removal's write also
+	// Settled attempts (failed, or retired after their expiry or a drain)
+	// applied nothing that can remain: their rows go. The removal's write also
 	// carries the marks a failed write above kept in memory.
 	readSettled, remove := ops.settled, ops.removeRows
 	if readSettled == nil {

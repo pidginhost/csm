@@ -13,8 +13,7 @@ import (
 
 // A derived block that asks to last longer than block_expiry keeps its
 // legacy block while admission executes: admission would cut it to
-// block_expiry. A previewing admission still sees it, and a block that
-// fits is taken.
+// block_expiry, so it only previews the block. A block that fits is taken.
 func TestApplyBlockKeepsLongerDerivedBlocksLegacy(t *testing.T) {
 	const week = 7 * 24 * time.Hour
 	for _, tc := range []struct {
@@ -24,12 +23,13 @@ func TestApplyBlockKeepsLongerDerivedBlocksLegacy(t *testing.T) {
 		handed   int
 		legacy   bool
 	}{
-		{"executing, longer", true, week, 0, true},
+		{"executing, longer", true, week, 1, true},
 		{"previewing, longer", false, week, 1, true},
 		{"executing, at block expiry", true, time.Hour, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
+			cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 			applyBlockTestSetup(t, blocker)
 			a := withAdmission(t)
@@ -107,10 +107,10 @@ func TestApplyBlockLongerBlockOfAnUncontainedRootIsNotBlocked(t *testing.T) {
 	}
 }
 
-// The lifetime rule reads block_expiry as the scan loop does: an empty,
-// unparsable or nonpositive value falls back to 24 hours. Only a block asked
-// to outlast that lease stays legacy while admission executes, and the
-// legacy block keeps the asked lifetime.
+// block_expiry parses as the scan loop reads it: an empty, unparsable or
+// nonpositive value falls back to 24 hours. With admission's lease set to
+// that value, only a block asked to outlast it stays legacy while admission
+// executes, and the legacy block keeps the asked lifetime.
 func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		setting string
@@ -142,11 +142,13 @@ func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 		for _, r := range runs {
 			t.Run(tc.setting+"/"+r.name, func(t *testing.T) {
 				cfg := pendingTestConfig(t)
+				cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 				cfg.AutoResponse.BlockExpiry = tc.setting
 				blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 				applyBlockTestSetup(t, blocker)
 				a := withAdmission(t)
-				a.executes = r.executes
+				// The owner's lease is read from the same setting.
+				a.executes, a.lease = r.executes, tc.lease
 				_, err := ApplyBlock(cfg, ApplyBlockRequest{
 					IP: "203.0.113.89", EngineReason: "CSM incident block", Reason: "incident block",
 					TTL: r.ttl, Source: BlockSourceIncident, Entry: admission.EntryIncident,
@@ -169,7 +171,7 @@ func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 // A derived request can outlive the proxy inventory used to mint its root.
 func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
 	withHTTPRewrite(t, HTTPRewrite{State: RewriteNone})
-	for _, ttl := range []time.Duration{7 * 24 * time.Hour, 0} {
+	for _, ttl := range []time.Duration{time.Hour, 7 * 24 * time.Hour, 0} {
 		for _, tc := range []struct {
 			name                 string
 			sessionPeer, preview bool
@@ -180,10 +182,14 @@ func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
 		} {
 			t.Run(ttl.String()+"/"+tc.name, func(t *testing.T) {
 				cfg := pendingTestConfig(t)
+				cfg.Incidents.AutoBlock.Enabled, cfg.Incidents.AutoBlock.BlockAtSeverity = true, "high"
 				blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 				applyBlockTestSetup(t, blocker)
 				a := withAdmission(t)
 				a.executes = !tc.preview
+				if ttl == time.Hour {
+					a.respondErr = &admission.Error{Reason: admission.ReasonEngineUnavailable}
+				}
 				f := httpPeerFinding("203.0.113.91")
 				if tc.sessionPeer {
 					f.Check, f.Attribution = "ssh_login_unknown_ip", admission.AttributionPeer
@@ -225,6 +231,41 @@ func TestIncidentBlockOfForwardedClient(t *testing.T) {
 			_, err := ApplyBlock(cfg, ApplyBlockRequest{IP: f.SourceIP, TTL: ttl, RootFinding: f, RootErr: rootErr, Entry: admission.EntryIncident, Source: BlockSourceIncident})
 			if !errors.Is(err, ErrBlockTakenByAdmission) || len(blocker.calls) != 0 || len(a.responses()) != 0 || len(a.refused) != 1 {
 				t.Fatalf("err=%v calls=%+v refusals=%v submissions=%d", err, blocker.calls, a.refused, len(a.responses()))
+			}
+		})
+	}
+}
+
+// While admission is live, a derived block left to legacy still has to pass
+// its entry's switches: a disabled entry gets no legacy block, and a block
+// legacy would have applied is not previewed either.
+func TestDisabledIncidentCannotFallBackToLegacy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ttl    time.Duration
+		answer error
+		handed int
+	}{
+		{"long", 7 * 24 * time.Hour, nil, 0},
+		{"permanent", 0, nil, 0},
+		{"closed ingress", time.Hour, &admission.Error{Reason: admission.ReasonEngineUnavailable}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := pendingTestConfig(t)
+			cfg.Incidents.AutoBlock.Enabled = false
+			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+			applyBlockTestSetup(t, blocker)
+			a := withAdmission(t)
+			a.executes, a.respondErr = true, tc.answer
+			_, err := ApplyBlock(cfg, ApplyBlockRequest{
+				IP: "192.0.2.48", Source: BlockSourceIncident, Entry: admission.EntryIncident,
+				TTL: tc.ttl, Check: "wp_login_bruteforce",
+			})
+			if !errors.Is(err, ErrAutoBlockDisabled) || len(blocker.calls) != 0 {
+				t.Fatalf("disabled entry fallback = %v, calls %+v", err, blocker.calls)
+			}
+			if got := len(a.responses()); got != tc.handed {
+				t.Fatalf("admission handed %d blocks, want %d: %+v", got, tc.handed, a.responses())
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -45,8 +46,13 @@ type ExecutionPolicy struct {
 	// never retain the loader or call back into the ledger.
 	Allows func(c admission.Candidate, roots func() []admission.Evidence) bool
 	// BlockEntries lists the entries whose automatic IP blocks the live
-	// configuration lets admission run; nil lists none.
+	// configuration lets admission run; nil lists none. Status reports it.
 	BlockEntries func() []admission.Entry
+	// ExecutableEntries is the rollout list of entries whose automatic IP
+	// blocks admission runs, whatever the configuration switches; the live
+	// flip extends it. Allows still refuses a block whose switch is off,
+	// so legacy never applies it. nil lists none.
+	ExecutableEntries []admission.Entry
 }
 
 // ErrPolicy marks an execution policy the owner refused to install.
@@ -83,7 +89,8 @@ func (p ExecutionPolicy) validate() error {
 func (p ExecutionPolicy) same(q ExecutionPolicy) bool {
 	return p.Epoch == q.Epoch && p.Observe == q.Observe && p.DryRun == q.DryRun &&
 		p.VerdictEnabled == q.VerdictEnabled && p.VerdictTimeout == q.VerdictTimeout &&
-		p.CeilingLimit == q.CeilingLimit && p.CeilingSource == q.CeilingSource && p.BlockExpiry == q.BlockExpiry
+		p.CeilingLimit == q.CeilingLimit && p.CeilingSource == q.CeilingSource && p.BlockExpiry == q.BlockExpiry &&
+		slices.Equal(p.ExecutableEntries, q.ExecutableEntries)
 }
 
 // executable reports whether the owner runs block picks (Options.Blocks).
@@ -149,7 +156,11 @@ func (o *Owner) refreshPolicy() error {
 			o.publishExecutionHold()
 		}
 		o.syncPreviews()
-		o.executesBlocks.Store(o.mayExecute())
+		scope := &blockScope{live: o.mayExecute(), lease: o.lease()}
+		if scope.live {
+			scope.entries = o.policy.ExecutableEntries
+		}
+		o.scope.Store(scope)
 	}()
 	if o.opts.Policy == nil {
 		o.policyErr = fmt.Errorf("%w: no policy provider", ErrPolicy)
@@ -183,6 +194,11 @@ func (o *Owner) refreshPolicy() error {
 		return err
 	}
 	prev := o.policy
+	if p.BlockExpiry < prev.BlockExpiry {
+		// The earliest unchecked unknown can now be due sooner.
+		o.noteRetirement(o.now)
+	}
+	p.ExecutableEntries = slices.Clone(p.ExecutableEntries)
 	o.policy, o.policyErr, o.policyHeld = p, nil, nil
 	o.noteMode()
 	if !p.DryRun {

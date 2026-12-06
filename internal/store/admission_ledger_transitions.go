@@ -345,6 +345,10 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		return c, current, false, nil
 	case c.State.Terminal():
 		return c, admission.AttemptRecord{}, false, admission.ErrCandidateTerminal
+	case c.Preview && (hold || q.started):
+		// Only a comparison before live start reserves a preview. That
+		// attempt ends in this transaction and cannot reach execution.
+		return c, admission.AttemptRecord{}, false, admission.ErrTransitionConflict
 	case now.Before(c.NotBefore):
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
 	case !now.Before(c.AgeOut):

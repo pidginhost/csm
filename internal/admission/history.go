@@ -11,7 +11,10 @@ import (
 // record the invariants allow.
 const (
 	// MaxAttemptBytes bounds one encoded attempt record.
-	MaxAttemptBytes = 320
+	MaxAttemptBytes = 352
+	// Only failed attempts can precede a retry. Each fits in 304 bytes
+	// without retirement fields, so the chain keeps its original charge.
+	maxAttemptChainBytes = (MaxAttempts-1)*304 + MaxAttemptBytes
 	// MaxReportLinksBytes bounds one encoded set of report links.
 	MaxReportLinksBytes = 256
 	// MaxHistoryEntryBytes bounds one encoded history entry.

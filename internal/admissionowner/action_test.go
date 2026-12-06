@@ -102,7 +102,7 @@ func TestOwnerShowsRetiredAndMissingHistory(t *testing.T) {
 	calls := len(blocks.retireCalls())
 	for _, ref := range []string{string(a.Attempt.ID), string(a.Attempt.Candidate)} {
 		v, err := o.Action(ref)
-		if err != nil || len(v.Attempts) != 1 || !v.Attempts[0].Retired || v.Attempts[0].Disposition != "unknown" || v.Attempts[0].State != "unknown" {
+		if err != nil || len(v.Attempts) != 1 || !v.Attempts[0].Retired || !v.Attempts[0].Drained.IsZero() || v.Attempts[0].Disposition != "unknown" || v.Attempts[0].State != "unknown" {
 			t.Fatalf("retained retirement = %+v, %v", v, err)
 		}
 	}
