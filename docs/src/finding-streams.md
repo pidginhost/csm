@@ -227,7 +227,7 @@ Ledger and review streams can only be stated absent or not recorded. Without an 
 
 `compare` sets the admission preview against the automatic blocks that the legacy path, the older blocking code, applied. Admission hands each automatic response to its ledger. While the ledger only previews or forecasts, the legacy path decides every automatic block and the ledger sees the same responses.
 
-Compare a dry-run window. Once admission executes, the legacy path does not apply the blocks that admission owns.
+Compare a dry-run window. Once admission executes, the legacy path does not apply the blocks that admission owns. It still applies the blocks a live owner only previews, so a live window is where the preview flips are judged.
 
 `compare` reads the outputs of one joined run. For each legacy automatic block in the preview window, it looks up what the preview did with the block's finding:
 
@@ -239,10 +239,13 @@ Older unstamped finding rows still supply their identifiers and checks for joins
 
 ### The status file
 
-`--status` takes the host's `csm status --json` output, taken at the end of the run being judged. Compare reads only two things from it:
+`--status` takes the host's `csm status --json` output, taken at the end of the run being judged. Compare reads only three things from it:
 
 - the ledger's ingress `generation`, which names that run,
-- the admission owner's `block_entries`.
+- the admission owner's `block_entries`,
+- the admission owner's `preview_flips`.
+
+An entry or flip name outside the known list refuses the file.
 
 ### Runs and windows
 
@@ -256,6 +259,7 @@ Each run's part of the report ends with a gate verdict. Only the run that the st
 
 - The run's window spans at least 48 hours.
 - Nothing is unexplained.
+- No preview flip the status lists fails. See [Preview flips](#preview-flips).
 - The totals of Invalid refusals and of queue overflow refusals are both zero.
 - Three blocks are matched for every entry the status lists.
 - Three blocks are matched for every scan check that blocked, even if a later configuration change removes scan blocking from the status.
@@ -269,6 +273,29 @@ The two three-block conditions have a time limit, and two cases never pass:
 | The comparison ran without `--status` | Never passes. |
 
 The report ends with the verdict on the run that the status names. A pass by an earlier run does not make that run pass.
+
+### Preview flips
+
+A preview flip is a block shape that a live owner previews while the legacy path still applies it. Each flip moves to execution in its own change, which cites one report. Compare judges each flip that the status lists in `preview_flips`, apart from the entries. It sorts each legacy block into a listed flip by its legacy writer:
+
+| Flip | Legacy blocks judged under it |
+|------|-------------------------------|
+| `incident_7d` | Incident and incident spray blocks that asked for 7 days. |
+| `long` | Incident and incident spray blocks that asked for 30 days. |
+| `mail_login_spray` | Scan blocks of `smtp_bruteforce`, `mail_bruteforce` or `mail_account_compromised`. A live owner executes every other scan block, so legacy applies these only as a spray. |
+| `central_day` | Central blocks that asked for a day. |
+
+Any other block, including a `PERMBLOCK` lengthening, stays with its entry. So does a block whose flip the status does not list.
+
+Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks. A flip is in one of three states:
+
+| State | When |
+|-------|------|
+| pass | Three blocks matched, the run spans at least 72 hours, nothing refused or unexplained. |
+| short | Nothing refused or unexplained, but fewer than three matches or less than 72 hours. |
+| FAIL | A block was refused or is unexplained. |
+
+A failed flip fails the run's gate. A short flip does not. The last line, `flips:`, names each listed flip's state in the judged run. A flip change cites a report whose verdict passes and whose `flips:` line names that flip pass.
 
 ### What you must still verify
 
@@ -488,6 +515,8 @@ Spray blocks match through their own entries:
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
+A live preview's step and a stamped preview's summary carry a flip label. Labeled evidence explains only a block judged under that flip, never a block of another flip or of an entry. A block judged under a flip takes only its flip's steps and coalesced decisions as matches. Its flip's refusals are matched only to be counted against the flip, and no designed refusal explains it.
+
 Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution and policy refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 
 Coalesced decisions and designed refusals each spend one summary count from their own run for the same entry, kind and check in the same or an adjacent hour. Summary matches are aggregate lower bounds, not proof about one finding.
@@ -512,6 +541,8 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
 Other policy and attribution refusals stay unexplained.
+
+While `incident_7d` or `long` is judged, the incident paths submit rooted work, so the policy rule no longer explains any incident or incident spray block. Netblock, repeat-offender escalation and challenge timeout blocks keep it.
 
 ### Summary rules and clock steps
 
