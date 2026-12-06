@@ -177,6 +177,15 @@ func (c *comparison) retain() {
 	}
 }
 
+// addStep keeps one live preview step to write with the summaries.
+func (c *comparison) addStep(r actionlog.Record) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.next++
+	c.unwritten = append(c.unwritten, comparisonRow{Record: r, sequence: c.next})
+	c.retain()
+}
+
 // setEpoch names the run the rows written from now on belong to.
 func (c *comparison) setEpoch(epoch uint64) {
 	c.mu.Lock()
@@ -206,7 +215,10 @@ func (c *comparison) take(now time.Time, final bool) ([]actionlog.Record, uint64
 	rows := make([]actionlog.Record, len(c.unwritten))
 	for i, r := range c.unwritten {
 		rows[i] = r.Record
-		rows[i].Epoch = c.epoch
+		// Only a summary names its run; a step names its candidate.
+		if rows[i].Count != 0 {
+			rows[i].Epoch = c.epoch
+		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Timestamp.Before(rows[j].Timestamp) })
 	return rows, c.next

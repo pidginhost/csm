@@ -174,6 +174,17 @@ func LiveStartActionID(at time.Time, seq uint32) ActionID {
 	return ActionID("act_" + hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
+// PreviewActionID names the step a live preview of candidate c records. A
+// candidate ends as a preview at most once, and the hash input has a field
+// an attempt's never has, so the two never collide.
+func PreviewActionID(c CandidateID) ActionID {
+	h := sha256.New()
+	writeField(h, []byte{identityVersion})
+	writeField(h, []byte("live_preview"))
+	writeField(h, []byte(c))
+	return ActionID("act_" + hex.EncodeToString(h.Sum(nil)[:16]))
+}
+
 // NewAttempt derives attempt seq of c. Sequences start at 1.
 func NewAttempt(c CandidateID, seq uint32) (Attempt, error) {
 	if _, err := ParseCandidateID(string(c)); err != nil {
