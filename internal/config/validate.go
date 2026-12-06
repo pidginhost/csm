@@ -941,7 +941,8 @@ func validateWarnings(cfg *Config) []ValidationResult {
 	if raw := cfg.AutoResponse.PermBlockInterval; cfg.AutoResponse.PermBlock {
 		// Mirrors the clamp in PermBlockIntervalDuration; a warning, never an error, so old configs start.
 		if d, err := time.ParseDuration(raw); err == nil && d > admission.HistoryRetention {
-			results = append(results, ValidationResult{"warn", "auto_response.permblock_interval", fmt.Sprintf("%s is longer than the %s history repeat offenses are counted from and runs as %s", raw, admission.HistoryRetention, admission.HistoryRetention)})
+			h := fmt.Sprintf("%dh", int(admission.HistoryRetention.Hours()))
+			results = append(results, ValidationResult{"warn", "auto_response.permblock_interval", fmt.Sprintf("%s is longer than the %s history admission keeps; admission counts repeat offenses over %s", raw, h, h)})
 		}
 	}
 

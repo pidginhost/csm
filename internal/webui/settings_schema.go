@@ -285,7 +285,7 @@ var settingsSections = []SettingsSection{
 			{YAMLPath: "netblock_window", Type: "string", Label: "Netblock window", Placeholder: "168h", Help: "Positive window in which blocked addresses count toward the netblock threshold, including blocks that already expired. Default 168h."},
 			{YAMLPath: "permblock", Type: "bool", Label: "Auto-promote to permanent"},
 			{YAMLPath: "permblock_count", Type: "int", Label: "Temp blocks before permanent", Min: int64p(config.MinBlockEscalationCount), Help: "Temporary blocks inside the window before the address is blocked permanently. Default 4."},
-			{YAMLPath: "permblock_interval", Type: "string", Label: "Permblock window", Placeholder: "24h", Help: "Positive window for counting temporary blocks. Default 24h."},
+			{YAMLPath: "permblock_interval", Type: "string", Label: "Permblock window", Placeholder: "24h", Help: "Positive window for counting temporary blocks. Default 24h. Admission counts at most 168h."},
 			{YAMLPath: "clean_database", Type: "bool", Label: "Auto-clean DB injections"},
 			{YAMLPath: "virtual_patch_exposed_files", Type: "enum", Label: "Virtual-patch web-exposed files", Options: []string{"off", "manual", "auto"}, Help: "Write .htaccess 'Require all denied' rules for confirmed web-exposed files. off: detect only. manual: apply via `csm virtual-patch`. auto: apply each scan except warning-only sample SQL (gated by dry_run)."},
 			{YAMLPath: "dry_run", Type: "bool", Label: "Auto-response dry run", Help: "Preview automatic IP blocks and web-exposed-file virtual patches without enforcing them."},
