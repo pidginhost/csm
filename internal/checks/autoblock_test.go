@@ -1184,9 +1184,9 @@ func (b *engineLikeBlocker) BlockIPOutcome(ip, reason string, timeout time.Durat
 	return firewall.BlockOutcomeLive, nil
 }
 
-func (b *engineLikeBlocker) LengthenBlockWithFindingID(ip, reason, _ string, timeout time.Duration) error {
+func (b *engineLikeBlocker) LengthenBlockWithFindingID(ip, reason, _ string, timeout time.Duration) (firewall.BlockOutcome, error) {
 	b.promotions = append(b.promotions, blockCall{ip: ip, reason: reason, timeout: timeout})
-	return nil
+	return firewall.BlockOutcomeLive, nil
 }
 
 func TestAutoBlockIPs_PromotesViaUpgradeWhenAlreadyBlockedThisCycle(t *testing.T) {

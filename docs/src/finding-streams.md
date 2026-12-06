@@ -368,7 +368,7 @@ Like a manifest, a report needs a build of a known commit without local changes.
 |--------------|---------------------|
 | A block from a challenge timeout, central intel, a credential spray or an incident | Applies it as recorded. It takes a firewall slot but not the hourly budget. |
 | A recorded block with a malformed target | Counts it as an unclassified row. Only a single IP address is accepted as the block target. |
-| A permanent block | Counts it, does not model it. |
+| A repeat-offender escalation, including a permanent promotion in an older recording | Counts the escalation and leaves its effect out of the replay. |
 | A row without a timestamp | Counts it and leaves it out. |
 
 A finding keeps the severity it was recorded with. A later change in how a check grades severity is not applied. An older recording can therefore replay as blockable a finding the current build would only challenge. Every report lists this among its assumptions.

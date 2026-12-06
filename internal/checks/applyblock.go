@@ -219,11 +219,11 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 }
 
 // permBlockStrike counts a temporary block of ip toward repeat-offender
-// escalation and reports whether ip reached the configured count. A listed
+// escalation and returns its tracker when a long block is due. A listed
 // C2 server is no offender.
-func permBlockStrike(cfg *config.Config, ip string, progress func()) bool {
+func permBlockStrike(cfg *config.Config, ip string, progress func()) *permBlockTracker {
 	if !cfg.AutoResponse.PermBlock || c2Listed(cfg, ip) {
-		return false
+		return nil
 	}
 	count, interval := PermBlockLimits(cfg)
 	progress()
@@ -265,7 +265,9 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	var outcome firewall.BlockOutcome
 	var err error
 	durableOutcome := false
-	if durable, ok := blocker.(durableActionBlocker); ok && durable.DurableActionsEnabled() {
+	if req.TTL <= 0 {
+		outcome, err = firewall.BlockOutcomeNoop, errors.New("automatic block requires a positive lifetime")
+	} else if durable, ok := blocker.(durableActionBlocker); ok && durable.DurableActionsEnabled() {
 		durableOutcome = true
 		var admission *firewall.ScanAdmission
 		if req.Source == BlockSourceScan && !req.LoginSpray {
@@ -324,23 +326,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		return res, nil
 	}
 
-	// Record in the local threat DB with the same lifetime as the firewall
-	// block. A permanent record here would re-flag the IP via ip_reputation
-	// after the temp block lapses and re-block it forever (permablock loop).
-	progress()
-	if db := GetThreatDB(); db != nil {
-		db.AddTemporary(req.IP, req.Reason, req.TTL)
-	}
-
-	state.IPs = append(state.IPs, blockedIP{
-		IP:         req.IP,
-		FindingID:  req.FindingID,
-		Reason:     req.Reason,
-		BlockedAt:  time.Now(),
-		ExpiresAt:  time.Now().Add(req.TTL),
-		LoginSpray: req.LoginSpray,
-	})
-
+	blockedAt := autoBlockNow()
 	details := fmt.Sprintf("Reason: %s", req.Reason)
 	progress()
 	if cc, ok := blocker.(cloudflareCoverChecker); ok && cc.CloudflareCovers(req.IP) {
@@ -355,23 +341,61 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		SourceIP:  req.IP,
 	})
 
-	// Repeat-offender escalation: lengthen to 30 days after N temp blocks
-	// within the interval. Every source counts - a challenge-timeout or
-	// central-intel block is the same repeat-offender evidence as a scan block.
-	if permBlockStrike(cfg, req.IP, progress) {
-		count, interval := PermBlockLimits(cfg)
-		permReason := fmt.Sprintf("PERMBLOCK: %d temp blocks within %s", count, interval)
-		progress()
-		if lengthenRepeatBlock(blocker, req.IP, permReason, req.FindingID) {
-			res.Findings = append(res.Findings, alert.Finding{
-				Severity:  alert.Critical,
-				Check:     "auto_block",
-				Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s block lengthened to 30 days (%d temp blocks)", req.IP, count),
-				Timestamp: time.Now(),
-				SourceIP:  req.IP,
-			})
-		}
+	expiresAt, escalation := repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
+	if escalation != "" {
+		res.Findings = append(res.Findings, alert.Finding{
+			Severity:  alert.Critical,
+			Check:     "auto_block",
+			Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s block lengthened to 30 days (%s)", req.IP, escalation),
+			Timestamp: time.Now(),
+			SourceIP:  req.IP,
+		})
 	}
 
+	progress()
+	if db := GetThreatDB(); db != nil {
+		db.AddTemporary(req.IP, req.Reason, expiresAt.Sub(autoBlockNow()))
+	}
+	state.IPs = append(state.IPs, blockedIP{
+		IP:         req.IP,
+		FindingID:  req.FindingID,
+		Reason:     req.Reason,
+		BlockedAt:  blockedAt,
+		ExpiresAt:  expiresAt,
+		LoginSpray: req.LoginSpray,
+	})
+
 	return res, err
+}
+
+// repeatBlockDeadline records the strike for a live block. Only an applied
+// extension changes its evidence deadline and produces a second notice.
+func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRequest, blockedAt time.Time, progress func()) (time.Time, string) {
+	expiresAt := blockedAt.Add(req.TTL)
+	tracker := permBlockStrike(cfg, req.IP, progress)
+	if tracker == nil {
+		return expiresAt, ""
+	}
+	var notice string
+	if req.TTL < admission.LongLifetime {
+		count, interval := PermBlockLimits(cfg)
+		reason := "repeat offense after a long block"
+		notice = "renewal"
+		if len(tracker.IPs[req.IP]) >= count {
+			notice = fmt.Sprintf("%d temp blocks", count)
+			reason = fmt.Sprintf("%s within %s", notice, interval)
+		}
+		progress()
+		start := autoBlockNow()
+		if !lengthenRepeatBlock(blocker, req.IP, "PERMBLOCK: "+reason, req.FindingID) {
+			return expiresAt, ""
+		}
+		expiresAt = start.Add(admission.LongLifetime)
+	}
+	if tracker.LongEnds == nil {
+		tracker.LongEnds = make(map[string]time.Time)
+	}
+	tracker.LongEnds[req.IP] = expiresAt
+	savePermBlockTracker(cfg.StatePath, tracker)
+	return expiresAt, notice
 }
