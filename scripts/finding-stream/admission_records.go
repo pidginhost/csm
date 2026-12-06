@@ -23,6 +23,14 @@ var (
 	admissionPredictions = ledgerNames(func(i int) (string, bool) { p := admission.Prediction(i); return p.String(), p.Valid() })
 	// admissionCauses narrow an attribution refusal.
 	admissionCauses = ledgerNames(func(i int) (string, bool) { c := admission.Cause(i); return c.String(), c.Valid() })
+	// admissionPreviewFlips name what a summary of stamped previews counts.
+	admissionPreviewFlips = func() map[string]bool {
+		names := map[string]bool{}
+		for _, flip := range admission.PreviewFlips() {
+			names[flip] = true
+		}
+		return names
+	}()
 )
 
 // unknown is the fixed summary value for absent or unregistered checks.
@@ -125,9 +133,9 @@ func parseAdmissionTarget(kind, raw string) (parsedTarget, error) {
 }
 
 // validateSummary checks an hourly summary. It carries the check that asked
-// in reason, the entry in actor_detail, a refusal's reason in error and a
-// dry run's prediction, each from a closed form, and nothing that names a
-// target, finding or account.
+// in reason, the entry in actor_detail, a refusal's reason in error, a
+// dry run's prediction and a stamped preview's flip, each from a closed
+// form, and nothing that names a target, finding or account.
 func validateSummary(r actionlog.Record) error {
 	switch {
 	case r.Op != "respond.block_ip":
@@ -151,6 +159,8 @@ func validateSummary(r actionlog.Record) error {
 		return errSummary
 	case r.Cause != "" && (r.Error != admission.ReasonAttribution.String() || !admissionCauses[r.Cause]):
 		return errSummary
+	case r.Preview != "" && !admissionPreviewFlips[r.Preview]:
+		return errSummary
 	}
 	return nil
 }
@@ -168,6 +178,7 @@ func (a *Anonymizer) verifySummary(o anonAction) bool {
 		((o.Result == string(actionlog.Refused) && admissionRefusals[o.Refusal]) || (o.Result != string(actionlog.Refused) && o.Refusal == "")) &&
 		((o.Result == dryRunDecision && admissionPredictions[o.Prediction]) || (o.Result != dryRunDecision && o.Prediction == "")) &&
 		(o.Cause == "" || (o.Refusal == admission.ReasonAttribution.String() && admissionCauses[o.Cause])) &&
+		(o.Preview == "" || admissionPreviewFlips[o.Preview]) &&
 		o.HasError == (o.Refusal != "") &&
 		o.Account == "" && o.ActorIP == "" && o.DurationNS == 0 && o.FindingID == "" && o.IncidentID == "" &&
 		o.ActionID == "" && o.ActionVersion == 0 && o.UndoOf == "" && o.BeforeExists == nil && o.AfterExists == nil

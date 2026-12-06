@@ -248,6 +248,73 @@ func TestAdmissionAttributionSummaryRows(t *testing.T) {
 	}
 }
 
+// A summary of stamped previews keeps the flip it counts, from the
+// owner's fixed list, as a typed field; no other row names a flip.
+func TestAdmissionPreviewSummaryRows(t *testing.T) {
+	if got, want := sortedKeys(admissionPreviewFlips), slices.Sorted(slices.Values(admission.PreviewFlips())); !slices.Equal(got, want) {
+		t.Fatalf("flips = %v, want %v", got, want)
+	}
+	a := NewAnonymizer(testSalt())
+	for _, flip := range admission.PreviewFlips() {
+		for _, decision := range []actionlog.Result{"queued", "coalesced", "observe", actionlog.Refused} {
+			r := summaryRow(decision, "")
+			if decision == actionlog.Refused {
+				r.Error = "policy"
+			}
+			r.ActorDetail, r.Preview = "incident", flip
+			out, err := a.Action(r)
+			if err != nil {
+				t.Fatalf("%s %s: %v", flip, decision, err)
+			}
+			got, _ := marshalMap(t, out)
+			if got["preview"] != flip || got["result"] != string(decision) || got["count"] != 3.0 {
+				t.Errorf("%s %s summary -> %v", flip, decision, got)
+			}
+			if err = a.VerifyAction(out); err != nil {
+				t.Errorf("%s %s: verifier refused %+v: %v", flip, decision, out, err)
+			}
+		}
+	}
+	for name, flip := range map[string]string{"unknown flip": "forever", "free flip": "long for 203.0.113.9"} {
+		r := summaryRow("observe", "")
+		r.Preview = flip
+		if _, err := NewAnonymizer(testSalt()).Action(r); !errors.Is(err, errSummary) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	show := actionlog.Record{V: 1, Timestamp: recordTS, Op: "respond.block_ip", Action: "show",
+		Actor: actionlog.CLI, ActorDetail: "csm action show", Target: "cand_11111111111111111111111111111111", Result: "read"}
+	for name, r := range map[string]actionlog.Record{
+		"action": fullRecord(), "admission step": admissionRow("block_ip", "ip:203.0.113.9", "observe"), "show": show,
+	} {
+		r.Preview = admission.FlipLong
+		if _, err := NewAnonymizer(testSalt()).Action(r); err == nil {
+			t.Errorf("a flip on a %s row was accepted: %+v", name, r)
+		}
+	}
+	r := summaryRow("observe", "")
+	r.Preview = admission.FlipLong
+	good, err := a.Action(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.Preview = "forever"
+	if a.VerifyAction(bad) == nil {
+		t.Errorf("verifier accepted an unknown flip: %+v", bad)
+	}
+	for name, r := range map[string]actionlog.Record{"action": fullRecord(), "show": show} {
+		out, err := a.Action(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Preview = admission.FlipLong
+		if a.VerifyAction(out) == nil {
+			t.Errorf("verifier accepted a flip on a %s row: %+v", name, out)
+		}
+	}
+}
+
 // A dry-run summary keeps its prediction, from the forecast's fixed
 // vocabulary, as a typed field beside the decision; it is not a refusal.
 func TestAdmissionDryRunSummaryRows(t *testing.T) {

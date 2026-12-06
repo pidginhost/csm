@@ -261,6 +261,8 @@ type anonAction struct {
 	// Epoch is the daemon run a summary counts; zero on recordings made
 	// before summaries named their run.
 	Epoch uint64 `json:"epoch,omitempty"`
+	// Preview is the flip whose stamped previews a summary counts.
+	Preview string `json:"preview,omitempty"`
 }
 
 // anonFirewallAudit is the only shape a firewall audit entry leaves in. The
@@ -345,7 +347,7 @@ func validateAction(r actionlog.Record) (parsedTarget, error) {
 	if r.Count != 0 {
 		return parsedTarget{kind: "empty"}, validateSummary(r)
 	}
-	if r.Prediction != "" || r.Cause != "" {
+	if r.Prediction != "" || r.Cause != "" || r.Preview != "" {
 		return parsedTarget{}, errSummary
 	}
 	if r.Op == "respond.block_ip" && isAdmissionKey(r.Target) {
@@ -381,7 +383,7 @@ func (a *Anonymizer) Action(r actionlog.Record) (anonAction, error) {
 	kept := summary || a.actorDetail(&out, r.ActorDetail)
 	if summary {
 		out.Check, out.Entry, out.Refusal, out.Count, out.ReasonKind = r.Reason, r.ActorDetail, r.Error, r.Count, "check"
-		out.Prediction, out.Cause, out.Epoch = r.Prediction, r.Cause, r.Epoch
+		out.Prediction, out.Cause, out.Epoch, out.Preview = r.Prediction, r.Cause, r.Epoch, r.Preview
 	}
 	if r.Before != nil {
 		exists := r.Before.Exists
@@ -651,7 +653,7 @@ func (a *Anonymizer) VerifyAction(o anonAction) error {
 	switch {
 	case o.Action == "show":
 		valid = valid && a.verifyActionShow(o)
-	case o.Count != 0 || o.Check != "" || o.Entry != "" || o.Refusal != "" || o.Prediction != "" || o.Cause != "":
+	case o.Count != 0 || o.Check != "" || o.Entry != "" || o.Refusal != "" || o.Prediction != "" || o.Cause != "" || o.Preview != "":
 		valid = valid && a.verifySummary(o)
 	case strings.HasPrefix(o.ReasonKind, "admission_"):
 		valid = valid && o.Op == "respond.block_ip" && admissionKinds[o.Action] && o.Actor == string(actionlog.Daemon) &&

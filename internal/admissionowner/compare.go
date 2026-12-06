@@ -32,6 +32,8 @@ type compareKey struct {
 	reason     admission.Reason
 	cause      admission.Cause
 	prediction admission.Prediction
+	// preview is the flip a stamped preview counts under.
+	preview string
 }
 
 // Funnels count without waiting on the owner. The fixed check vocabulary
@@ -151,6 +153,7 @@ func (k compareKey) row(end time.Time, n uint64) actionlog.Record {
 	if k.prediction != 0 {
 		r.Prediction = k.prediction.String()
 	}
+	r.Preview = k.preview
 	return r
 }
 
