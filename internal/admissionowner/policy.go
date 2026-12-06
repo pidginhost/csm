@@ -36,6 +36,9 @@ type ExecutionPolicy struct {
 	// BlockExpiry caps a new automatic response's lifetime.
 	// Earlier attempts keep their recorded absolute expiry.
 	BlockExpiry time.Duration
+	// Long is the rule that gives a repeat offender's next block the long
+	// lifetime.
+	Long admission.LongPolicy
 	// AskVerdict asks the callback this policy configures, with the
 	// client's own validation.
 	AskVerdict Asker
@@ -90,7 +93,7 @@ func (p ExecutionPolicy) same(q ExecutionPolicy) bool {
 	return p.Epoch == q.Epoch && p.Observe == q.Observe && p.DryRun == q.DryRun &&
 		p.VerdictEnabled == q.VerdictEnabled && p.VerdictTimeout == q.VerdictTimeout &&
 		p.CeilingLimit == q.CeilingLimit && p.CeilingSource == q.CeilingSource && p.BlockExpiry == q.BlockExpiry &&
-		slices.Equal(p.ExecutableEntries, q.ExecutableEntries)
+		p.Long == q.Long && slices.Equal(p.ExecutableEntries, q.ExecutableEntries)
 }
 
 // executable reports whether the owner runs block picks (Options.Blocks).
@@ -156,6 +159,14 @@ func (o *Owner) refreshPolicy() error {
 			o.publishExecutionHold()
 		}
 		o.syncPreviews()
+		if o.ledger != nil {
+			// Only live execution lengthens blocks or counts them toward one.
+			var long admission.LongPolicy
+			if o.mayExecute() {
+				long = o.policy.Long
+			}
+			o.ledger.SetLongPolicy(long)
+		}
 		scope := &blockScope{live: o.mayExecute(), lease: o.lease()}
 		if scope.live {
 			scope.entries = o.policy.ExecutableEntries

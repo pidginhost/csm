@@ -60,7 +60,11 @@ var (
 	// executeLedger records a batch as running; tests make it refuse.
 	executeLedger = (*store.AdmissionLedger).ExecuteBatch
 	reserveLedger = (*store.AdmissionLedger).Reserve
-	finishLedger  = (*store.AdmissionLedger).FinishOnLease
+	// longGrantsLedger reads which picks take the long lifetime and
+	// reserveLongLedger reserves one; tests make the reservation refuse.
+	longGrantsLedger  = (*store.AdmissionLedger).LongGrants
+	reserveLongLedger = (*store.AdmissionLedger).ReserveLong
+	finishLedger      = (*store.AdmissionLedger).FinishOnLease
 	// finishEvictionLedger finishes a member that claimed a victim, with
 	// what the batch did to it.
 	finishEvictionLedger = (*store.AdmissionLedger).FinishEviction
@@ -1296,7 +1300,11 @@ func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 // expiry did. A retry keeps its first attempt's expiry. A lost or
 // replaced episode cannot grant an older queued return a new lease.
 func (o *Owner) cappedExpiry(c admission.Candidate, now time.Time) (time.Time, error) {
-	expires := o.expiryOf(c, now)
+	return o.capExpiry(c, now, o.expiryOf(c, now))
+}
+
+// capExpiry is cappedExpiry for a pick that would end at expires.
+func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.Time, error) {
 	if c.Attempts > 0 || c.Key.Kind != admission.KindBlockIP || c.Key.Generation < 2 {
 		return expires, nil
 	}
