@@ -872,7 +872,7 @@ func (q *queueTx) finishAttempt(a *admission.AttemptRecord, c *admission.Candida
 	// unknown one, which may hold it; any other outcome gives it back.
 	switch state {
 	case admission.StateVerified:
-		err = q.markApplied(*a, v, elapsed)
+		err = q.markApplied(*a, *c, v, elapsed)
 	case admission.StateUnknown:
 	default:
 		err = q.releaseSlot(*a)

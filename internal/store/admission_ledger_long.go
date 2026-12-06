@@ -56,7 +56,13 @@ func (q *queueTx) putLong(target admission.Target, r admission.LongRecord) error
 		}
 	}
 	key := []byte(target.Key())
-	if b.Get(key) == nil {
+	// A nested bucket at the address is a malformed row. Replacing it
+	// uses its existing slot, just like overwriting undecodable bytes.
+	if b.Bucket(key) != nil {
+		if err := b.DeleteBucket(key); err != nil {
+			return err
+		}
+	} else if b.Get(key) == nil {
 		room, roomErr := q.longRoom(b)
 		if roomErr != nil || !room {
 			// shortcut: a table full of live records drops a new address's strike, so it escalates later; move to oldest-first eviction if fleet data shows the table filling.
@@ -89,26 +95,32 @@ func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
 		return false, err
 	}
 	for _, k := range expired {
-		if err := b.Delete(k); err != nil {
+		var err error
+		if b.Bucket(k) != nil {
+			err = b.DeleteBucket(k)
+		} else {
+			err = b.Delete(k)
+		}
+		if err != nil {
 			return false, err
 		}
 	}
 	return n-len(expired) < longRecordLimit, nil
 }
 
-// strike counts verified block rec toward its address's long block while
+// strike counts a verified block toward its address's long block while
 // the rule is on. An expired or undecodable record starts over.
-func (q *queueTx) strike(rec admission.EffectRecord) error {
+func (q *queueTx) strike(target admission.Target, long bool, expires time.Time) error {
 	if !q.long.Enabled {
 		return nil
 	}
-	r, found := loadLong(q.tx, rec.Target)
+	r, found := loadLong(q.tx, target)
 	if found && r.Expired(q.now, q.long) {
 		r = admission.LongRecord{}
 	}
 	var longEnd time.Time
-	if rec.Long {
-		longEnd = rec.ExpiresAt
+	if long {
+		longEnd = expires
 	}
-	return q.putLong(rec.Target, r.Strike(q.now, q.long, longEnd))
+	return q.putLong(target, r.Strike(q.now, q.long, longEnd))
 }
