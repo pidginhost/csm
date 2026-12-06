@@ -8,8 +8,64 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+// A newer rspamd can recognize text that produced no digest when the
+// original multipart message was retained.
+func TestUnstableAnchorAfterDigestLimit(t *testing.T) {
+	var msg strings.Builder
+	msg.WriteString("Content-Type: multipart/mixed; boundary=outer\r\n\r\n" +
+		"--outer\r\nContent-Type: text/plain\r\n\r\noriginal text that produced the stored anchor\r\n" +
+		"--outer\r\nContent-Type: multipart/mixed; boundary=b\r\nContent-Disposition: attachment\r\n\r\n")
+	for i := 0; i < MaxExplicitDigests; i++ {
+		fmt.Fprintf(&msg, "--b\r\n\r\nshort text in a part without a content type, number %d\r\n", i)
+	}
+	msg.WriteString("--b--\r\n--outer--\r\n")
+	body := []byte(msg.String())
+	text := textOnlyMessage(body)
+	anchor := digest('a')
+	for _, fallback := range []Digest{anchor, digest('b')} {
+		t.Run(shortDigest(fallback), func(t *testing.T) {
+			f := newAuditFixture(t)
+			s := stageCommit(t, f.bodies, body, 1)
+			if err := f.ledger.Update(func(tx LedgerTx) error {
+				if err := tx.PutCluster(Cluster{ID: 1, Anchor: anchor, BodyLen: s.Len, BodySHA: s.SHA}); err != nil {
+					return err
+				}
+				return tx.PutTarget(Target{Digest: anchor, ClusterID: 1, T: 4, Revision: 1, Phase: PhaseRead})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.storage.set(anchor, 2)
+			f.storage.bodies[string(text)] = fallback
+			p := f.publisher()
+			p.client = inspectionHook{nativeClient: f.storage, inspect: func(ctx context.Context, got []byte) (Inspection, error) {
+				if bytes.Equal(got, body) {
+					return ParseInspection([]byte(`{"complete":false,"distinct":65,"results":{},"errors":["too many digests"]}`), nil)
+				}
+				return f.storage.Inspect(ctx, got)
+			}}
+			res, err := p.Turn(context.Background(), anchor)
+			if err != nil || !res.Done {
+				t.Fatalf("result %+v err %v", res, err)
+			}
+			adds, deletes := f.storage.counts()
+			c, ok := f.cluster(t, 1)
+			if !ok || c.Retired != (fallback != anchor) {
+				t.Fatalf("cluster %+v present %v", c, ok)
+			}
+			if fallback == anchor {
+				if res.Value != 4 || !reflect.DeepEqual(adds, []int32{2}) || deletes != 0 {
+					t.Fatalf("value %d adds %v deletes %d", res.Value, adds, deletes)
+				}
+			} else if _, present := f.storage.value(anchor); present || len(adds) != 0 || deletes != 1 {
+				t.Fatalf("anchor present %v adds %v deletes %d", present, adds, deletes)
+			}
+		})
+	}
+}
 
 // Failure to inspect the stored bytes is not proof that their digest changed,
 // even if a different representation can be inspected successfully. A text-only
