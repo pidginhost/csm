@@ -294,7 +294,8 @@ func (c Candidate) MarshalBinary() ([]byte, error) {
 // MaxBytes is the largest encoding c can reach while its identity, scope,
 // roots and queue times stay as they are: its state, reason, outcome,
 // attempts, deadlines and transition count at their widest. Storage
-// accounting reserves it for a candidate whose roots are fixed.
+// accounting reserves it for a candidate whose roots are fixed. The long
+// mark counts only once set: the reservation that sets it pays its bytes.
 func (c Candidate) MaxBytes() (int, error) {
 	rec, err := c.record()
 	if err != nil {

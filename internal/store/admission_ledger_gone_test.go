@@ -255,7 +255,7 @@ func TestAdmissionLedgerVerifiedEvictionMarksTheVictimGone(t *testing.T) {
 func TestAdmissionLedgerOpenProvesGoneRecords(t *testing.T) {
 	for name, damage := range map[string]func(t *testing.T, f *ledgerFixture, rec admission.EffectRecord, tx *bolt.Tx){
 		"counted gone record": func(t *testing.T, _ *ledgerFixture, rec admission.EffectRecord, tx *bolt.Tx) {
-			if err := addEffectTally(tx, rec.Partition, 1); err != nil {
+			if err := addEffectTally(tx, rec, 1); err != nil {
 				t.Fatal(err)
 			}
 		},

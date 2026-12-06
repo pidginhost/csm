@@ -308,7 +308,38 @@ func (l *AdmissionLedger) Reserve(id admission.CandidateID, lane admission.Lane,
 		if txErr != nil {
 			return txErr
 		}
-		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, true, &victim); txErr != nil {
+		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, true, false, &victim); txErr != nil {
+			return txErr
+		}
+		return q.flush()
+	}); err != nil {
+		return admission.Candidate{}, admission.AttemptRecord{}, false, err
+	}
+	l.reserved = l.reserved || granted
+	return c, a, granted, nil
+}
+
+// ReserveLong is Reserve for a block granted the long lifetime. It is not
+// ready unless the ledger is live, the candidate is a first block_ip
+// attempt and the long blocks leave room under the cap of the known set.
+// A readback is as with Reserve.
+func (l *AdmissionLedger) ReserveLong(id admission.CandidateID, lane admission.Lane, expiresAt time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now, err := l.clock()
+	if err != nil {
+		return admission.Candidate{}, admission.AttemptRecord{}, false, err
+	}
+	var c admission.Candidate
+	var a admission.AttemptRecord
+	var granted bool
+	var victim admission.EvictionVictim
+	if err := l.update("reserve", func(tx *bolt.Tx) error {
+		q, txErr := l.openQueue(tx, now)
+		if txErr != nil {
+			return txErr
+		}
+		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, true, true, &victim); txErr != nil {
 			return txErr
 		}
 		return q.flush()
@@ -323,8 +354,9 @@ func (l *AdmissionLedger) Reserve(id admission.CandidateID, lane admission.Lane,
 // a live ledger reserves holds its temporary set slot from now on; only a
 // live owner executes, so no record predates the live start. victim
 // receives the block whose slot the reservation takes, zero for a free
-// slot; a readback finds none.
-func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane admission.Lane, expiresAt time.Time, hold bool, victim *admission.EvictionVictim) (admission.Candidate, admission.AttemptRecord, bool, error) {
+// slot; a readback finds none. With long, the block takes the long
+// lifetime under the cap.
+func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane admission.Lane, expiresAt time.Time, hold, long bool, victim *admission.EvictionVictim) (admission.Candidate, admission.AttemptRecord, bool, error) {
 	tx, now := q.tx, q.now
 	c, err := loadCandidate(tx, id)
 	if err != nil {
@@ -355,6 +387,15 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	case c.Attempts >= admission.MaxAttempts:
 		return c, admission.AttemptRecord{}, false, admission.ErrCorruptRecord
+	}
+	if long {
+		tally, tallyErr := loadEffectTally(tx)
+		if tallyErr != nil {
+			return c, admission.AttemptRecord{}, false, tallyErr
+		}
+		if !hold || !q.started || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || l.set == nil || tally.Long >= admission.LongBlockCap(l.set.Limit) {
+			return c, admission.AttemptRecord{}, false, admission.ErrNotReady
+		}
 	}
 	held, holdErr := q.heldTarget(c.Key.Target)
 	if holdErr != nil {
@@ -423,6 +464,15 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	a := admission.AttemptRecord{Attempt: next, State: admission.StateReserved, ExpiresAt: c.ExpiresAt, Reserved: now, Lane: lane}
 	c.State, c.Attempts, c.Reason, c.NotBefore = admission.StateReserved, next.Seq, 0, time.Time{}
 	c.Transitions++
+	// The mark widens the stored candidate, so it is set before the
+	// history charge pays for it.
+	// shortcut: a retry of a long block keeps its lifetime even if the cap filled meanwhile; retries are engine failures, not attacker-driven.
+	if long {
+		c.Long = true
+		if err = addFeature(tx, featureLongBlocks); err != nil {
+			return c, admission.AttemptRecord{}, false, err
+		}
+	}
 	if err = q.chargeHistory(id, c, lane); err != nil {
 		return c, admission.AttemptRecord{}, false, err
 	}
@@ -794,7 +844,7 @@ func (l *AdmissionLedger) ObserveVictim(id admission.CandidateID, lane admission
 		if txErr != nil {
 			return txErr
 		}
-		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, false, &victim); txErr != nil || !granted {
+		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, false, false, &victim); txErr != nil || !granted {
 			return txErr
 		}
 		from := c.State

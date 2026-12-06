@@ -238,3 +238,69 @@ func TestAdmissionLedgerLongStrikeAfterEffectExpiry(t *testing.T) {
 		}
 	}
 }
+
+// Review focus 5: grants follow the rule and stop at the cap. With room
+// for one long block, two due addresses get one grant, a long
+// reservation past the cap is not ready, and the tally counts the one
+// long block across a reopen.
+func TestAdmissionLedgerLongGrantsStopAtTheCap(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 1, Interval: 24 * time.Hour})
+	f.verifiedWith("192.0.2.60", admission.SeverityHigh, time.Hour)
+	f.verifiedWith("192.0.2.61", admission.SeverityHigh, time.Hour)
+	f.tickAt(f.wall.Add(2 * time.Hour))
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4}) // a cap of one long block
+	f.nextGeneration()
+	first, second := f.candidateOf(f.queuedAt("192.0.2.60")), f.candidateOf(f.queuedAt("192.0.2.61"))
+	grants, err := f.l.LongGrants([]admission.Candidate{first, second})
+	if err != nil || len(grants) != 2 || !grants[0] || grants[1] {
+		t.Fatalf("grants = %v, %v; want the first only", grants, err)
+	}
+	firstID, _ := first.ID()
+	if _, _, _, err = f.l.ReserveLong(firstID, admission.LaneGeneral, f.wall.Add(admission.LongLifetime)); err != nil {
+		t.Fatal(err)
+	}
+	secondID, _ := second.ID()
+	if _, _, _, err = f.l.ReserveLong(secondID, admission.LaneGeneral, f.wall.Add(admission.LongLifetime)); err != admission.ErrNotReady {
+		t.Fatalf("a long reservation past the cap: %v", err)
+	}
+	if _, tally, _ := f.effectRecords(); tally.Long != 1 {
+		t.Fatalf("tally = %+v; want one long block", tally)
+	}
+	if f.l, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
+		t.Fatalf("reopening with a long block: %v", err)
+	}
+}
+
+// A long reservation charges the 12 bytes its long mark adds to the
+// stored candidate, at the reservation, so its history charge equals the
+// cost the reopen recount computes from the stored record.
+func TestAdmissionLedgerLongReservationChargesItsMark(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+	id := f.queuedAt("192.0.2.62")
+	c, _, granted, err := f.l.ReserveLong(id, admission.LaneGeneral, f.wall.Add(admission.LongLifetime))
+	if err != nil || !granted || !c.Long {
+		t.Fatalf("long reservation = %+v, %v, %v", c, granted, err)
+	}
+	if bits, _ := f.metaFeatures(); bits&featureLongBlocks == 0 {
+		t.Fatalf("features = %#x; want the long bit", bits)
+	}
+	plain := c
+	plain.Long = false
+	short, err := plain.MaxBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	long, err := c.MaxBytes()
+	if err != nil || long != short+len(`,"long":true`) {
+		t.Fatalf("long record widens by %d bytes, %v; want 12", long-short, err)
+	}
+	for _, step := range []string{"reserved", "reopened"} {
+		h, found := f.historyEntry(id)
+		if !found || h.Charged() != f.cost(id) {
+			t.Fatalf("%s: charged %d of %d (found %v)", step, h.Charged(), f.cost(id), found)
+		}
+		f.reopen()
+	}
+}
