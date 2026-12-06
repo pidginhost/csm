@@ -194,7 +194,7 @@ Blocks come from four sources: scan findings, challenges that timed out, central
 
 A block that admission applied is never promoted to a permanent block while it stands. Its offense still counts toward a later block of the address.
 
-With `permblock` on, admission gives an address a 30-day block next when its admission blocks reached `permblock_count` within `permblock_interval` (counted over at most 168h), or when its last 30-day block ended within the past 30 days. These long blocks hold at most a quarter of the automatic temporary capacity. Past that, the block keeps its normal lifetime and still runs.
+With `permblock` on, admission gives an address a 30-day block next when its verified admission blocks reached `permblock_count` within `permblock_interval` (counted over at most 168h), or when its last 30-day block ended within the past 30 days. These long blocks hold at most a quarter of the automatic temporary capacity. Past that, the block keeps its normal lifetime and still runs.
 
 All four sources block only while `auto_response.enabled` and `block_ips` are on. With either off, an expired challenge just leaves the challenge list. A reload of these switches applies before the next block attempt, including later entries of a challenge-timeout batch. An incident whose block these switches refused stays visible, without a failed-block warning.
 

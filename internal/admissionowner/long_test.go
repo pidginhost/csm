@@ -1,6 +1,7 @@
 package admissionowner
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -102,5 +103,51 @@ func TestOwnerLongBlockFallsBackWhenTheReservationRefuses(t *testing.T) {
 	}
 	if long, normal, total := lifetimes(t, f, blocks); total != 2 || long != 0 || normal != 2 {
 		t.Fatalf("second round: %d long, %d normal of %d; want two normal blocks in the same turn", long, normal, total)
+	}
+}
+
+// A long reservation the history budget defers (the long mark widens the
+// record) runs in the same turn at its normal lifetime, so a repeat
+// offender is never left unblocked longer than a first one.
+func TestOwnerLongBlockFallsBackWhenTheLongReservationIsDeferred(t *testing.T) {
+	for _, reason := range []admission.Reason{admission.ReasonStorageShare, admission.ReasonPendingRecovery} {
+		t.Run(reason.String(), func(t *testing.T) {
+			orig := reserveLongLedger
+			var refused int
+			reserveLongLedger = func(*store.AdmissionLedger, admission.CandidateID, admission.Lane, time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
+				refused++
+				return admission.Candidate{}, admission.AttemptRecord{}, false, &admission.Error{Reason: reason, Detail: "no history budget for the long mark"}
+			}
+			t.Cleanup(func() { reserveLongLedger = orig })
+			blocks := newFakeBlocks()
+			blocks.limit = 4
+			policy := validPolicy(1)
+			policy.Long = admission.LongPolicy{Enabled: true, Count: 1, Interval: 48 * time.Hour}
+			f, _ := longRound(t, policy, blocks)
+			if refused != 1 {
+				t.Fatalf("long reservations refused = %d, want 1", refused)
+			}
+			if long, normal, total := lifetimes(t, f, blocks); total != 2 || long != 0 || normal != 2 {
+				t.Fatalf("second round: %d long, %d normal of %d; want two normal blocks in the same turn", long, normal, total)
+			}
+		})
+	}
+}
+
+// The long table is bookkeeping: a failure to read it runs every block at
+// its normal lifetime.
+func TestOwnerLongGrantsErrorKeepsBlocking(t *testing.T) {
+	orig := longGrantsLedger
+	longGrantsLedger = func(*store.AdmissionLedger, []admission.Candidate) ([]bool, error) {
+		return nil, errors.New("long table unreadable")
+	}
+	t.Cleanup(func() { longGrantsLedger = orig })
+	blocks := newFakeBlocks()
+	blocks.limit = 4
+	policy := validPolicy(1)
+	policy.Long = admission.LongPolicy{Enabled: true, Count: 1, Interval: 48 * time.Hour}
+	f, _ := longRound(t, policy, blocks)
+	if long, normal, total := lifetimes(t, f, blocks); total != 2 || long != 0 || normal != 2 {
+		t.Fatalf("second round: %d long, %d normal of %d; want two normal blocks", long, normal, total)
 	}
 }

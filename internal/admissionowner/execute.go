@@ -141,10 +141,14 @@ func (o *Owner) execute(picks []execPick) error {
 		members[i], cands[i] = m, p.c
 	}
 	// The engine checks the final expiries; normal keeps each member's own
-	// for a long reservation the ledger refuses.
+	// for a long reservation the ledger refuses. A granted pick whose
+	// address a shorter block holds now waits for that row (pending)
+	// instead of ending linked to it as an existing effect.
 	long, err := longGrantsLedger(o.ledger, cands)
 	if err != nil {
-		return fmt.Errorf("reading long blocks: %w", err)
+		// The long table is bookkeeping: blocks run at their normal lifetimes.
+		csmlog.Warn("admission long blocks unreadable; using normal lifetimes", "err", err)
+		long = make([]bool, len(picks))
 	}
 	normal := make([]time.Time, len(members))
 	for i, p := range picks {
@@ -190,10 +194,11 @@ func (o *Owner) execute(picks []execPick) error {
 			reserve = reserveLongLedger
 		}
 		_, a, granted, reserveErr := reserve(o.ledger, p.pick.ID, p.pick.Lane, members[i].ExpiresAt)
-		if long[i] && errors.Is(reserveErr, admission.ErrNotReady) {
+		if long[i] && longDeferred(reserveErr) {
 			// The long rule never defers a block: it runs at its normal
-			// expiry. No engine check refuses a shorter positive lifetime
-			// that it passed at the long one.
+			// expiry. The refused transaction wrote nothing, and no engine
+			// check refuses a shorter positive lifetime that it passed at
+			// the long one.
 			members[i].ExpiresAt = normal[i]
 			_, a, granted, reserveErr = reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, normal[i])
 		}
@@ -429,6 +434,17 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, err
 	}
 	addr, _ := p.c.Key.Target.Addr()
 	return firewall.BlockMember{Action: string(next.ID), IP: addr.String(), Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
+}
+
+// longDeferred reports whether a long reservation was refused without an
+// ending: not ready, or a deferral such as the history budget the long mark
+// needs. A deferral plain Reserve shares comes back from it unchanged.
+func longDeferred(err error) bool {
+	if errors.Is(err, admission.ErrNotReady) {
+		return true
+	}
+	reason, refused := admission.ReasonOf(err)
+	return refused && reason.Disposition() == admission.DispositionDeferred
 }
 
 // lengthen makes member m, of a pick the ledger granted the long lifetime,
