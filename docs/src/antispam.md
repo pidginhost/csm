@@ -96,7 +96,7 @@ CSM also refuses to install while any of these hold, and names the cause:
 - A file CSM manages is not safe to change, or holds malformed CSM markers.
 - An rspamd override defeats the settings CSM writes. See [What CSM writes](#what-csm-writes).
 
-CSM checks these again on the rebuilt configuration before it reloads Exim.
+CSM checks the spam score and cutthrough conditions again on the rebuilt configuration before it reloads Exim.
 
 CSM does not change WHM options, account toggles, Redis or rspamd worker settings to satisfy these conditions.
 
