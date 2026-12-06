@@ -93,14 +93,14 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 				}
 			}
 			check := checks[o.FindingID]
-			if o.FindingID != "" {
-				appendSummaries(check, "coalesced", "")
-			}
 			if block.flip != "" {
 				for _, reason := range slices.Sorted(maps.Keys(admissionRefusals)) {
 					appendSummaries(check, "refused", reason)
 				}
 			} else {
+				if o.FindingID != "" {
+					appendSummaries(check, "coalesced", "")
+				}
 				for _, reason := range designedRefusals {
 					if ruleCheck, listed := listedRule(o, check, reason, judged); listed {
 						appendSummaries(ruleCheck, "refused", reason)
@@ -146,11 +146,11 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 	// new run's window too. One the old run's own summaries explain is
 	// explained here as well, but adds no coverage to this run. A step is
 	// one decision per row, so a row a step matched is matched in every run.
-	// A flip's own refusal explains nothing, here or in another run.
+	// Only entry blocks can be explained by another run's summaries.
 	explained := map[int]bool{}
 	for _, run := range runs {
 		for i, block := range run.legacy {
-			if d := run.matches[i]; d == "step" || d == "coalesced" || (block.flip == "" && d != "" && d != otherRun) {
+			if block.flip == "" && run.matches[i] != "" {
 				explained[block.row] = true
 			}
 		}

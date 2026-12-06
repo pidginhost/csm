@@ -176,7 +176,7 @@ The `preview` field identifies which block was previewed. Incident and incident 
 In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
-- A preview label appears on a step, a dry-run forecast, or a summary for a different entry or action.
+- A preview label appears on a step other than an observed IP block, on a dry-run forecast, or on a summary for a different entry or action.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
 
@@ -285,15 +285,17 @@ A preview flip is a block shape that a live owner previews while the legacy path
 | `mail_login_spray` | Scan blocks of `smtp_bruteforce`, `mail_bruteforce` or `mail_account_compromised`. A live owner executes every other scan block, so legacy applies these only as a spray. |
 | `central_day` | Central blocks that asked for a day. |
 
-Any other block, including a `PERMBLOCK` lengthening, stays with its entry. So does a block whose flip the status does not list.
+Compare counts applied blocks, dry-run blocks and verified outcomes in the action log. Repeated delivery of a verified block counts once. Compare rejects conflicting block identities or preview labels on copies of the same decision.
+
+If an incident or central block lacks its requested lifetime, or a scan block lacks its finding's check, compare reports it as unclassified for each listed flip it could belong to. Each affected flip fails. A block with a known shape outside the listed flips, including a `PERMBLOCK` lengthening, stays with its entry.
 
 Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks. A flip is in one of three states:
 
 | State | When |
 |-------|------|
-| pass | Three blocks matched, the run spans at least 72 hours, nothing refused or unexplained. |
-| short | Nothing refused or unexplained, but fewer than three matches or less than 72 hours. |
-| FAIL | A block was refused or is unexplained. |
+| pass | Every block matched a step, at least three matched, and the run spans at least 72 hours. |
+| short | Every block matched a step, but fewer than three matched or the run spans less than 72 hours. |
+| FAIL | A block was refused, is unexplained or could not be classified. |
 
 A failed flip fails the run's gate. A short flip does not. The last line, `flips:`, names each listed flip's state in the judged run. A flip change cites a report whose verdict passes and whose `flips:` line names that flip pass.
 
@@ -515,7 +517,7 @@ Spray blocks match through their own entries:
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
-A live preview's step and a stamped preview's summary carry a flip label. Labeled evidence explains only a block judged under that flip, never a block of another flip or of an entry. A block judged under a flip takes only its flip's steps and coalesced decisions as matches. Its flip's refusals are matched only to be counted against the flip, and no designed refusal explains it.
+Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
 
 Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution and policy refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 
@@ -527,7 +529,7 @@ An unused step from before a restart may still explain a pending retry.
 
 The same legacy row in a shared boundary hour needs only one step, even when both run reports include it.
 
-A block the old process made in the hour of a restart also falls in the next run's window. When the earlier run's own summaries explain it, the next run reports it as explained by another run, and it adds no coverage there.
+A block the old process made in the hour of a restart also falls in the next run's window. For an executable entry, the next run can report that the earlier run's summaries explained the block. The block adds no coverage there. A judged flip still requires a matching step.
 
 When both runs can explain several boundary blocks, matching assigns distinct rows before spending spare counts on rows already explained by the other run. Each run still spends only its own counts and earns coverage only from its own matches.
 

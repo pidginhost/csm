@@ -370,7 +370,10 @@ func TestCompareCollectsPreviewSteps(t *testing.T) {
 	redelivery := step
 	redelivery.Timestamp = step.Timestamp.Add(time.Second)
 	attempt := admissionStep("fid-22222222222222222222222222222222", time.Minute)
-	steps := collectSteps([]anonAction{step, step, second, redelivery, attempt})
+	steps, _, err := comparisonEvidence([]anonAction{step, step, second, redelivery, attempt})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := map[compareStepKey][]compareStep{
 		{step.FindingID, step.Action, step.anonTarget}:          {{at: step.Timestamp, preview: "incident_7d"}, {at: second.Timestamp, preview: "incident_7d"}},
 		{attempt.FindingID, attempt.Action, attempt.anonTarget}: {{at: attempt.Timestamp}},
