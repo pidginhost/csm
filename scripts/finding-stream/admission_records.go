@@ -168,10 +168,14 @@ func validateSummary(r actionlog.Record) error {
 		return errSummary
 	case r.Cause != "" && (r.Error != admission.ReasonAttribution.String() || !admissionCauses[r.Cause]):
 		return errSummary
-	case r.Preview != "" && !admissionPreviewFlips[r.Preview]:
+	case !validSummaryPreview(r.Preview, r.Action, r.ActorDetail, string(r.Result)):
 		return errSummary
 	}
 	return nil
+}
+
+func validSummaryPreview(flip, kind, entry, decision string) bool {
+	return flip == "" || (kind == admission.KindBlockIP.String() && decision != dryRunDecision && admission.PreviewFlipMatchesEntry(flip, entry))
 }
 
 // checkName accepts only the registered vocabulary and the fixed fallback.
@@ -187,7 +191,7 @@ func (a *Anonymizer) verifySummary(o anonAction) bool {
 		((o.Result == string(actionlog.Refused) && admissionRefusals[o.Refusal]) || (o.Result != string(actionlog.Refused) && o.Refusal == "")) &&
 		((o.Result == dryRunDecision && admissionPredictions[o.Prediction]) || (o.Result != dryRunDecision && o.Prediction == "")) &&
 		(o.Cause == "" || (o.Refusal == admission.ReasonAttribution.String() && admissionCauses[o.Cause])) &&
-		(o.Preview == "" || admissionPreviewFlips[o.Preview]) &&
+		validSummaryPreview(o.Preview, o.Action, o.Entry, o.Result) &&
 		o.HasError == (o.Refusal != "") &&
 		o.Account == "" && o.ActorIP == "" && o.DurationNS == 0 && o.FindingID == "" && o.IncidentID == "" &&
 		o.ActionID == "" && o.ActionVersion == 0 && o.UndoOf == "" && o.BeforeExists == nil && o.AfterExists == nil

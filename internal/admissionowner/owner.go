@@ -1339,7 +1339,7 @@ func (o *Owner) countArrival(a admission.DrainedArrival) {
 
 func (o *Owner) countArrivalAt(a admission.DrainedArrival, at time.Time) {
 	k := compareKey{entry: entryOf(a.Submission.Evidence, a.Submission.Via), check: a.Submission.Evidence.Check(), kind: a.Submission.Kind}
-	k.preview = o.flip(a.Submission.Preview, k.entry, a.Submission.PreviewTTL)
+	k.preview = o.livePreview(a.Preview)
 	switch {
 	case a.Result.Err != nil:
 		k.decision, k.reason, k.cause = decisionRefused, reasonOf(a.Result.Err), admission.CauseOf(a.Result.Err)
@@ -1404,10 +1404,14 @@ type blockScope struct {
 func (o *Owner) ExecutesBlock(entry admission.Entry, lifetime time.Duration) (live, executes bool) {
 	s := o.scope.Load()
 	// A turn already in flight can publish its policy after Stop begins.
-	if s == nil || o.stopping.Load() || !s.live || o.opts.Blocks == nil || o.opts.Blocks() == nil {
+	if o.stopping.Load() || !o.scopeIsLive(s) {
 		return false, false
 	}
 	return true, slices.Contains(s.entries, entry) && !exceedsLease(lifetime, s.lease)
+}
+
+func (o *Owner) scopeIsLive(s *blockScope) bool {
+	return s != nil && s.live && o.opts.Blocks != nil && o.opts.Blocks() != nil
 }
 
 // exceedsLease reports that a block of lifetime outlasts lease, so a live
@@ -1420,43 +1424,24 @@ func exceedsLease(lifetime, lease time.Duration) bool {
 // PreviewFlip classifies the requested lifetime of a live block preview.
 // The scan funnel forces mail sprays to preview at any positive lifetime.
 func PreviewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
-	if entry == admission.EntryScan && lifetime > 0 {
-		return admission.FlipMailLoginSpray
-	}
-	if !exceedsLease(lifetime, lease) {
+	if entry != admission.EntryScan && !exceedsLease(lifetime, lease) {
 		return ""
 	}
-	switch entry {
-	case admission.EntryIncident, admission.EntryIncidentSpray:
-		switch lifetime {
-		case 7 * 24 * time.Hour:
-			return admission.FlipIncident7d
-		case admission.LongLifetime:
-			return admission.FlipLong
-		}
-	case admission.EntryCentral:
-		if lifetime == 24*time.Hour {
-			return admission.FlipCentralDay
-		}
+	return admission.StampedPreviewFlip(entry, lifetime)
+}
+
+func (o *Owner) livePreview(flip string) string {
+	if flip != "" && o.scopeIsLive(o.scope.Load()) {
+		return flip
 	}
 	return ""
 }
 
-// flip is the flip a stamped preview of a block of lifetime through entry
-// counts under, by the lease the owner last installed; an unstamped
-// response counts under none. It takes no owner lock: funnels and the
-// ledger call it on their own goroutines.
-func (o *Owner) flip(stamped bool, entry admission.Entry, lifetime time.Duration) string {
-	s := o.scope.Load()
-	if !stamped || s == nil {
+func (o *Owner) candidateFlip(c admission.Candidate) string {
+	if !c.Preview {
 		return ""
 	}
-	return PreviewFlip(entry, lifetime, s.lease)
-}
-
-// candidateFlip is flip for a queued candidate.
-func (o *Owner) candidateFlip(c admission.Candidate) string {
-	return o.flip(c.Preview, c.Entry, c.PreviewTTL)
+	return o.livePreview(admission.StampedPreviewFlip(c.Entry, c.PreviewTTL))
 }
 
 // Refuse counts a response of kind through via that could not be answered
@@ -1529,7 +1514,9 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 		selected = ttl[0]
 	}
 	refused := compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused}
-	refused.preview = o.flip(preview, refused.entry, selected)
+	if preview {
+		refused.preview = o.livePreview(admission.StampedPreviewFlip(refused.entry, selected))
+	}
 	var t admission.Target
 	if target != "" {
 		parsed, err := checks.AdmissionTarget(target, admission.Caps{IPv6: true})

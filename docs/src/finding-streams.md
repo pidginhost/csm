@@ -167,12 +167,16 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 - decision,
 - refusal reason and attribution cause,
 - dry-run prediction,
+- the preview label for a live block preview,
 - count,
 - `epoch`.
+
+The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
 In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
+- A preview label appears on a step, a dry-run forecast, or a summary for a different entry or action.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
 

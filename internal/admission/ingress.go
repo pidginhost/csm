@@ -22,6 +22,13 @@ type Submission struct {
 	Preview bool
 }
 
+func (s Submission) previewIndex() int {
+	if !s.Preview {
+		return 0
+	}
+	return previewIndex(s.entry(), s.PreviewTTL)
+}
+
 // held identifies one held response: an observation may ask for several
 // kinds, a derived entry answers the same root as its own response, and a
 // range entry may name several prefixes holding it.
@@ -32,12 +39,15 @@ type held struct {
 	target Target
 }
 
-func heldKeyOf(s Submission) held {
-	entry := s.Via
-	if entry == 0 {
-		entry = s.Evidence.Entry()
+func (s Submission) entry() Entry {
+	if s.Via != 0 {
+		return s.Via
 	}
-	return held{id: s.Evidence.ID(), kind: s.Kind, via: entry, target: s.Target}
+	return s.Evidence.Entry()
+}
+
+func heldKeyOf(s Submission) held {
+	return held{id: s.Evidence.ID(), kind: s.Kind, via: s.entry(), target: s.Target}
 }
 
 // IngressCheckpoint records the ingress decisions preceding a drain. Counters
@@ -69,8 +79,10 @@ type IngressItem struct {
 	Reports    []string
 	Dropped    uint32
 	// Selected is the unacknowledged count, including memory merges.
-	Selected        uint64
-	ReportsOnly     bool
+	Selected    uint64
+	ReportsOnly bool
+	// selections retains each original label across execution upgrades.
+	selections      [len(previewShapes)]uint64
 	primaryReported bool
 	key             string
 }
@@ -85,13 +97,12 @@ type IngressStats struct {
 }
 
 type pending struct {
-	item        IngressItem
-	pos         QueueItem
-	taken       bool
-	ackReports  int
-	ackDropped  uint32
-	ackSelected uint64
-	ackPreview  bool
+	item       IngressItem
+	pos        QueueItem
+	taken      bool
+	ackReports int
+	ackDropped uint32
+	ackPreview bool
 }
 
 // Ingress holds at most IngressPositions items per partition. Stored work
@@ -217,6 +228,7 @@ func (in *Ingress) Submit(s Submission) error {
 			h.item.Submission.PreviewTTL = s.PreviewTTL
 		}
 		h.item.Selected++
+		h.item.selections[s.previewIndex()]++
 		return nil
 	}
 	// An idle owner must not make fresh evidence look future-dated, and
@@ -235,6 +247,7 @@ func (in *Ingress) Submit(s Submission) error {
 		scope.Owner, eligible = HostOwner(), false
 	}
 	p := &pending{item: IngressItem{Submission: s, Selected: 1, key: fmt.Sprintf("in:%020d", in.seq)}}
+	p.item.selections[s.previewIndex()] = 1
 	p.pos = QueueItem{Key: p.item.key, Scope: scope.Key(), Tier: a.Tier, Eligible: eligible, Queued: in.snap.Now, Seq: in.seq}
 	placed, ok := in.view.Admit(p.pos)
 	in.cursors = in.view.Cursors()
@@ -246,11 +259,7 @@ func (in *Ingress) Submit(s Submission) error {
 		victim := in.byKey[placed.Victim.Key]
 		in.drop(victim)
 		in.lose(EventEnded, ReasonQueueOverflow, victim.pos.Tier, victim.item.Submission.Evidence.Severity())
-		if in.displaced != nil {
-			in.displaced(DrainedArrival{Submission: victim.item.Submission,
-				Result:   ArrivalResult{Err: refuse(ReasonQueueOverflow, "held submission displaced")},
-				Selected: victim.item.Selected - victim.ackSelected})
-		}
+		victim.item.report(in.displaced, ArrivalResult{Err: refuse(ReasonQueueOverflow, "held submission displaced")})
 	}
 	in.items = append(in.items, p)
 	in.byKey[p.item.key] = p
@@ -410,7 +419,7 @@ func (in *Ingress) rebuild() {
 		// Retain the transfer allocation through handoff, even when an
 		// inventory publication retires the owner of a taken item.
 		pos := p.pos
-		pos.Fixed = p.taken || p.ackSelected != 0
+		pos.Fixed = p.taken || p.item.primaryReported
 		_ = v.Add(pos)
 	}
 	in.view = v
@@ -433,11 +442,9 @@ func (in *Ingress) Take(n int) []IngressItem {
 		it := p.item
 		// If execution arrived after the preview was taken, the ledger
 		// still needs the upgraded request even with identical evidence.
-		it.primaryReported = p.ackSelected != 0
 		it.ReportsOnly = it.primaryReported && p.ackPreview == it.Submission.Preview
 		it.Reports = append([]string(nil), p.item.Reports[p.ackReports:]...)
 		it.Dropped = p.item.Dropped - p.ackDropped
-		it.Selected = p.item.Selected - p.ackSelected
 		out = append(out, it)
 	}
 	in.rebuild()
@@ -465,9 +472,13 @@ func (in *Ingress) Complete(items []IngressItem, revision int, snap *QueueSnapsh
 		if p := in.byKey[it.key]; p != nil && p.taken {
 			p.ackReports += len(it.Reports)
 			p.ackDropped += it.Dropped
-			p.ackSelected += it.Selected
+			p.item.primaryReported = true
+			p.item.Selected -= it.Selected
+			for i, n := range it.selections {
+				p.item.selections[i] -= n
+			}
 			p.ackPreview = it.Submission.Preview
-			if p.ackReports < len(p.item.Reports) || p.ackDropped < p.item.Dropped || p.ackSelected < p.item.Selected {
+			if p.ackReports < len(p.item.Reports) || p.ackDropped < p.item.Dropped || p.item.Selected != 0 {
 				p.taken = false
 			} else {
 				in.drop(p)
@@ -511,11 +522,28 @@ func (in *Ingress) Stats() IngressStats {
 // DrainReport counts durable decisions made by one drain.
 type DrainReport struct{ Queued, Coalesced, Refused, Failed int }
 
-// DrainedArrival is one submission and its committed, isolated or displaced decision.
+// DrainedArrival counts selections with the same preview label and ledger decision.
 type DrainedArrival struct {
 	Submission Submission
+	Preview    string
 	Result     ArrivalResult
 	Selected   uint64
+}
+
+func (it IngressItem) report(observer func(DrainedArrival), result ArrivalResult) {
+	if observer == nil {
+		return
+	}
+	// Only the effective request creates a candidate. Other selections
+	// merged into it keep their own labels on the coalesced count.
+	created := result.Created
+	primary := it.Submission.previewIndex()
+	for i, n := range it.selections {
+		if n != 0 {
+			result.Created = created && i == primary
+			observer(DrainedArrival{Submission: it.Submission, Preview: previewShapes[i].name, Result: result, Selected: n})
+		}
+	}
 }
 
 // ObserveArrivals hands fn each committed or isolated submission with the ledger's
@@ -584,11 +612,9 @@ func (in *Ingress) DrainTaken(l Ledger, items []IngressItem, request func(Submis
 			one, committed, oneErr := l.EnqueueGroup([]Arrival{a}, &checkpoint)
 			switch {
 			case errors.Is(oneErr, ErrCorruptRecord):
-				selected := in.discard(items[i])
+				lost := in.discard(items[i])
 				report.Failed++
-				if in.arrived != nil {
-					in.arrived(DrainedArrival{Submission: items[i].Submission, Result: ArrivalResult{Err: oneErr}, Selected: selected})
-				}
+				lost.report(in.arrived, ArrivalResult{Err: oneErr})
 				if damage == nil {
 					damage = oneErr
 				}
@@ -623,9 +649,7 @@ func (in *Ingress) DrainTaken(l Ledger, items []IngressItem, request func(Submis
 		default:
 			report.Coalesced++
 		}
-		if in.arrived != nil {
-			in.arrived(DrainedArrival{Submission: done[i].Submission, Result: r, Selected: done[i].Selected})
-		}
+		done[i].report(in.arrived, r)
 	}
 	snap, err := l.QueueSnapshot()
 	if err != nil {
@@ -655,18 +679,18 @@ func (in *Ingress) DrainTaken(l Ledger, items []IngressItem, request func(Submis
 	return report, first
 }
 
-func (in *Ingress) discard(it IngressItem) uint64 {
+func (in *Ingress) discard(it IngressItem) IngressItem {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	var selected uint64
+	var lost IngressItem
 	if p := in.byKey[it.key]; p != nil {
-		selected = p.item.Selected - p.ackSelected
+		lost = p.item
 		in.seq++
 		in.lose(EventEnded, ReasonInvalid, p.pos.Tier, p.item.Submission.Evidence.Severity())
 		in.drop(p)
 	}
 	in.rebuild()
-	return selected
+	return lost
 }
 
 // Validate rejects a stale generation, regressed decision sequence or counters.

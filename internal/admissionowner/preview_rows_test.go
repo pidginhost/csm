@@ -157,6 +157,24 @@ func TestStampedPreviewRefusalsNameTheirFlip(t *testing.T) {
 			t.Fatalf("rows = %q, want %q", got, want)
 		}
 	})
+	t.Run("dry-run policy refuses a former preview", func(t *testing.T) {
+		o, r, _, f := start(t)
+		root := mint(t, o, f, "offset=mode-change", "192.0.2.45")
+		if err := o.RespondPreview(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, 7*day); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.do(o.drain); err != nil {
+			t.Fatal(err)
+		}
+		dry := dryPolicy(2)
+		dry.Allows = func(admission.Candidate, func() []admission.Evidence) bool { return false }
+		r.publish(dry)
+		turn(t, o)
+		want := map[string]string{"incident queued ": admission.FlipIncident7d, "incident refused disabled": ""}
+		if got := previewRows(t, o, f.host.now()); !maps.Equal(got, want) {
+			t.Fatalf("rows = %q, want %q", got, want)
+		}
+	})
 	t.Run("live preview", func(t *testing.T) {
 		o, _, p, f := start(t)
 		id := queuedRequest(t, o, p, f.host, "192.0.2.44", "offset=live", func(req *admission.CandidateRequest) {
@@ -202,5 +220,92 @@ func TestDryRunRowsNameNoFlip(t *testing.T) {
 		if flip != "" {
 			t.Errorf("%s names flip %q", key, flip)
 		}
+	}
+}
+
+func TestMergedArrivalsKeepTheirPreviewLabels(t *testing.T) {
+	for _, when := range []string{"before drain", "during drain", "released for retry"} {
+		t.Run(when, func(t *testing.T) {
+			withTestRegistry(t)
+			f := newOwnerFixture(t)
+			comparisonClock(t, f.host.now)
+			o, _, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
+			turn(t, o)
+			root, err := o.Mint(sshFinding(f.host.now(), "offset=mixed", alert.High))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := o.RespondPreview(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, 7*day); err != nil {
+				t.Fatal(err)
+			}
+			var held []admission.IngressItem
+			if when != "before drain" {
+				held = o.ingress.Take(1)
+				if len(held) != 1 {
+					t.Fatalf("took %d items, want 1", len(held))
+				}
+			}
+			for _, ttl := range []time.Duration{admission.LongLifetime, time.Hour, 7 * day} {
+				respond := o.RespondPreview
+				if ttl == time.Hour {
+					respond = o.Respond
+				}
+				if err := respond(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, ttl); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The executable request creates the candidate unless the earlier
+			// frozen preview commits first. Only the creator counts as queued.
+			want := map[string]uint64{"queued ": 1, "coalesced incident_7d": 2, "coalesced long": 1}
+			switch when {
+			case "during drain":
+				if err := o.do(func() error {
+					_, err := o.ingress.DrainTaken(o.ledger, held, arrivalRequest)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				want = map[string]uint64{"queued incident_7d": 1, "coalesced ": 1, "coalesced incident_7d": 1, "coalesced long": 1}
+			case "released for retry":
+				o.ingress.Release(held)
+			}
+			if err := o.do(o.drain); err != nil {
+				t.Fatal(err)
+			}
+			rows, _ := o.compare.take(f.host.now(), true)
+			got := map[string]uint64{}
+			for _, row := range rows {
+				got[string(row.Result)+" "+row.Preview] += row.Count
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("arrivals = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestQueuedPreviewKeepsItsFlipAfterLeaseReload(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	o, policies, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
+	turn(t, o)
+	root, err := o.Mint(sshFinding(f.host.now(), "offset=reload", alert.High))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RespondPreview(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, 7*day); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	p := validPolicy(2)
+	p.BlockExpiry = 7 * day
+	policies.publish(p)
+	turn(t, o)
+	want := map[string]string{"incident queued ": admission.FlipIncident7d, "incident observe ": admission.FlipIncident7d}
+	if got := previewRows(t, o, f.host.now()); !maps.Equal(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
 	}
 }

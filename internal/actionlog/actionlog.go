@@ -637,6 +637,9 @@ func (r Record) Describe() string {
 	}
 	if r.Count != 0 {
 		line += fmt.Sprintf(" reason=%q via=%q count=%d", r.Reason, r.ActorDetail, r.Count)
+		if r.Preview != "" {
+			line += fmt.Sprintf(" preview=%q", r.Preview)
+		}
 	}
 	return line
 }
