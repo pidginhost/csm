@@ -32,3 +32,9 @@ Three more safeguards apply:
 - Firewall configuration supports confirmation-based rollback.
 
 Use [Configuration](configuration.md) as the source for current defaults and [Upgrading](upgrading.md) for state, config, and package migration rules.
+
+## Support and development
+
+CSM is developed and maintained by [PidginHost](https://pidginhost.com), which runs it on its own production hosting servers. PidginHost offers commercial support for CSM; write to `support@pidginhost.com`.
+
+Development happens in PidginHost's self-hosted GitLab, where CI builds, tests and signs every release. The [GitHub repository](https://github.com/pidginhost/csm) is a mirror of it. Issues and pull requests on GitHub are welcome; pull requests are reviewed there and applied upstream, as [CONTRIBUTING.md](https://github.com/pidginhost/csm/blob/main/CONTRIBUTING.md) explains. Report security issues as described in [SECURITY.md](https://github.com/pidginhost/csm/blob/main/SECURITY.md).
