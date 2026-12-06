@@ -131,8 +131,9 @@ func TestCompareFlipPassesWhileLiveEntriesAreShort(t *testing.T) {
 }
 
 // Any other failure in the run holds every flip at short, however clean
-// its own previews: an unexplained entry block, an invalid or queue
-// overflow refusal, or another flip that fails.
+// its own previews: an unexplained entry block, or an invalid or queue
+// overflow refusal. TestCompareMixesEntriesAndFlips shows another flip's
+// failure leaves it alone.
 func TestCompareRunFailureHoldsFlipsShort(t *testing.T) {
 	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
 	invalid := summary(time.Hour, "pam_bruteforce", "refused", "invalid", 1)
@@ -142,7 +143,6 @@ func TestCompareRunFailureHoldsFlipsShort(t *testing.T) {
 	fid := "fid-" + strings.Repeat("7", 32)
 	scan := legacyBlock(fid, 5*time.Minute, "scan")
 	scanFinding := alert.AuditEvent{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: "pam_bruteforce"}
-	fc, ac := flipBlocks("central_day", "none", 20, 1)
 	for name, c := range map[string]struct {
 		findings []alert.AuditEvent
 		rows     []anonAction
@@ -155,8 +155,6 @@ func TestCompareRunFailureHoldsFlipsShort(t *testing.T) {
 			[]string{"invalid refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
 		"queue overflow": {nil, []anonAction{overflow}, []string{"incident_7d"},
 			[]string{"queue overflow refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
-		"another flip fails": {fc, ac, []string{"central_day", "incident_7d"},
-			[]string{"  central_day: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n", "flips: central_day FAIL, incident_7d short\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rows := append(append(append([]anonAction{}, actions...), c.rows...), window(2, 72*time.Hour)...)
@@ -466,10 +464,9 @@ func TestComparePermblockRowsStayOutOfFlips(t *testing.T) {
 	}
 }
 
-// A run judges its entries and its flips together: a failing flip fails
-// the run and holds a clean flip beside it at short, and the flips line
-// names each. A flip's failure in an earlier run does not fail the status
-// run.
+// A run judges its entries and its flips together: a passing flip beside
+// a failing one fails the run, and the flips line names each. A flip's
+// failure in an earlier run does not fail the status run.
 func TestCompareMixesEntriesAndFlips(t *testing.T) {
 	findings, actions := gateRun(2, 3, 3, 72*time.Hour)
 	for i := range actions {
@@ -484,8 +481,8 @@ func TestCompareMixesEntriesAndFlips(t *testing.T) {
 	report := compareGate(t, findings, actions, flipStatusFile(t, 2, []string{"scan", "incident"}, []string{"incident_7d", "central_day"}))
 	for _, want := range []string{
 		"legacy automatic actions: 6\n", "  incident: 3 legacy, 3 matched: pass\n", "  scan pam_bruteforce: 3 legacy, 3 matched: pass\n",
-		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n", "  central_day: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n",
-		"gate: FAIL: preview flips FAIL: central_day\n", "verdict: FAIL: run 2 does not pass the gate\n", "flips: central_day FAIL, incident_7d short\n",
+		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: pass\n", "  central_day: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n",
+		"gate: FAIL: preview flips FAIL: central_day\n", "verdict: FAIL: run 2 does not pass the gate\n", "flips: central_day FAIL, incident_7d pass\n",
 	} {
 		if !strings.Contains(report, want) {
 			t.Fatalf("one run: missing %q:\n%s", want, report)

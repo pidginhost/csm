@@ -734,8 +734,8 @@ func (t *flipTally) add(o anonAction, decision string) {
 
 // reportFlips writes the judgment of each flip the status names, records
 // each one's state on r and returns those that failed. A flip passes only
-// in a run with no other failure: runFailed, or another flip failing,
-// holds every flip at short.
+// in a run with no other failure: runFailed holds every flip at short.
+// Flips are judged apart, so one flip's failure leaves the others alone.
 func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, status *compareStatus, flips map[string]*flipTally, span time.Duration, runFailed bool) []string {
 	r.flips = nil
 	if status == nil || len(status.flips) == 0 {
@@ -751,7 +751,7 @@ func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, s
 		t := flips[flip]
 		return t != nil && (len(t.refused) > 0 || len(t.unexplained) > 0) || len(r.unclassified[flip]) > 0
 	}
-	held := runFailed || slices.ContainsFunc(status.flips, fails)
+	held := runFailed
 	var failed []string
 	for _, flip := range status.flips {
 		t := flips[flip]
