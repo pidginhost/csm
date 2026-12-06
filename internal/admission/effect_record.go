@@ -67,6 +67,8 @@ type EffectRecord struct {
 	// (an operator unblock, undo or flush, or a lost element). A gone
 	// record holds no slot and stays until its expiry sweep.
 	Gone time.Time
+	// Long marks a long block's record, which the tally counts apart.
+	Long bool
 }
 
 // EffectRef names an effect record by its action and expiry, which make
@@ -107,6 +109,7 @@ type effectRecordRecord struct {
 	EvictedBy    ActionID  `json:"evicted_by,omitempty"`
 	Evicted      bool      `json:"evicted,omitempty"`
 	Gone         int64     `json:"gone,omitempty"`
+	Long         bool      `json:"long,omitempty"`
 }
 
 func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
@@ -149,7 +152,7 @@ func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
 		return bad("a claimed victim waits for its evictor's outcome")
 	}
 	rec := effectRecordRecord{V: effectRecordVersion, Target: e.Target.Key(), Partition: e.Partition, Lane: e.Lane, Class: e.Tier.Class,
-		Severity: e.Tier.Severity, Scope: e.Scope, Direct: e.Direct, Corroborated: e.Corroborated, Elapsed: int64(e.Elapsed)}
+		Severity: e.Tier.Severity, Scope: e.Scope, Direct: e.Direct, Corroborated: e.Corroborated, Elapsed: int64(e.Elapsed), Long: e.Long}
 	if e.Victim != (EffectRef{}) {
 		ends, inRange := unixNano(e.Victim.ExpiresAt)
 		if _, err := ParseVictimID(string(e.Victim.Action)); err != nil || !inRange || ends <= 0 {
@@ -229,7 +232,7 @@ func UnmarshalEffectRecord(key, data []byte) (EffectRecord, error) {
 	e := EffectRecord{Action: ActionID(key[8:]), Target: target, Partition: rec.Partition, Lane: rec.Lane,
 		Tier: Tier{Class: rec.Class, Severity: rec.Severity}, Scope: rec.Scope, Direct: rec.Direct, Corroborated: rec.Corroborated,
 		ExpiresAt: fromNano(int64(expires)), Applied: fromNano(rec.Applied), Elapsed: time.Duration(rec.Elapsed),
-		EvictedBy: rec.EvictedBy, Evicted: rec.Evicted, Gone: fromNano(rec.Gone)}
+		EvictedBy: rec.EvictedBy, Evicted: rec.Evicted, Gone: fromNano(rec.Gone), Long: rec.Long}
 	if rec.Victim != "" {
 		e.Victim = EffectRef{Action: rec.Victim, ExpiresAt: fromNano(rec.VictimEnds)}
 	}
@@ -242,41 +245,65 @@ func UnmarshalEffectRecord(key, data []byte) (EffectRecord, error) {
 
 const effectTallyVersion = 1
 
-// EffectTally counts the effect records of each partition. The ledger
-// changes it with every record it writes or removes, so occupancy never
-// walks the records.
+// EffectTally counts the effect records of each partition, and the long
+// blocks among them. The ledger changes it with every record it writes or
+// removes, so occupancy never walks the records.
 type EffectTally struct {
-	General, Reserved int
+	General, Reserved, Long int
 }
 
 type effectTallyRecord struct {
 	V        uint8 `json:"v"`
 	General  int   `json:"general"`
 	Reserved int   `json:"reserved"`
+	Long     int   `json:"long,omitempty"`
 }
 
-// Add counts delta more records in partition p. Invalid counts, underflow
+// valid reports whether the counts are non-negative and the long blocks
+// are among the counted records.
+func (t EffectTally) valid() bool {
+	return t.General >= 0 && t.Reserved >= 0 && t.Long >= 0 && t.Long-t.General <= t.Reserved
+}
+
+// Add counts delta more ordinary records in partition p. Invalid counts, underflow
 // and overflow return the original tally with an error.
 func (t EffectTally) Add(p Partition, delta int) (EffectTally, error) {
-	n := &t.General
-	switch p {
+	return t.AddRecord(EffectRecord{Partition: p}, delta)
+}
+
+// AddRecord counts delta more records like rec: in its partition, and as
+// long blocks when it is one. Invalid counts, underflow and overflow
+// return the original tally with an error.
+func (t EffectTally) AddRecord(rec EffectRecord, delta int) (EffectTally, error) {
+	next := t
+	n := &next.General
+	switch rec.Partition {
 	case PartitionGeneral:
 	case PartitionReserved:
-		n = &t.Reserved
+		n = &next.Reserved
 	default:
 		return t, refuse(ReasonInvalid, "effect tally names no partition")
 	}
-	if t.General < 0 || t.Reserved < 0 || delta < -*n || delta > math.MaxInt-*n {
+	if !t.valid() || delta < -*n || delta > math.MaxInt-*n {
 		return t, ErrCorruptRecord
 	}
 	*n += delta
-	return t, nil
+	if rec.Long {
+		if delta < -t.Long || delta > math.MaxInt-t.Long {
+			return t, ErrCorruptRecord
+		}
+		next.Long += delta
+	}
+	if !next.valid() {
+		return t, ErrCorruptRecord
+	}
+	return next, nil
 }
 
 // Occupy adds the counted records to the automatic entries of o. Invalid
 // counts or overflow return the original occupancy with an error.
 func (t EffectTally) Occupy(o SetOccupancy) (SetOccupancy, error) {
-	if t.General < 0 || t.Reserved < 0 || o.General < 0 || o.Reserved < 0 ||
+	if !t.valid() || o.General < 0 || o.Reserved < 0 ||
 		t.General > math.MaxInt-o.General || t.Reserved > math.MaxInt-o.Reserved {
 		return o, ErrCorruptRecord
 	}
@@ -286,17 +313,21 @@ func (t EffectTally) Occupy(o SetOccupancy) (SetOccupancy, error) {
 }
 
 func (t EffectTally) MarshalBinary() ([]byte, error) {
-	if t.General < 0 || t.Reserved < 0 {
-		return nil, refuse(ReasonInvalid, "effect tally is negative")
+	if !t.valid() {
+		return nil, refuse(ReasonInvalid, "effect tally is negative or counts more long blocks than records")
 	}
-	return sealRecord(effectTallyRecord{V: effectTallyVersion, General: t.General, Reserved: t.Reserved})
+	return sealRecord(effectTallyRecord{V: effectTallyVersion, General: t.General, Reserved: t.Reserved, Long: t.Long})
 }
 
 // UnmarshalEffectTally decodes a stored effect tally.
 func UnmarshalEffectTally(data []byte) (EffectTally, error) {
 	var rec effectTallyRecord
-	if openRecord(data, &rec) != nil || rec.V != effectTallyVersion || rec.General < 0 || rec.Reserved < 0 {
+	if openRecord(data, &rec) != nil || rec.V != effectTallyVersion {
 		return EffectTally{}, ErrCorruptRecord
 	}
-	return EffectTally{General: rec.General, Reserved: rec.Reserved}, nil
+	t := EffectTally{General: rec.General, Reserved: rec.Reserved, Long: rec.Long}
+	if !t.valid() {
+		return EffectTally{}, ErrCorruptRecord
+	}
+	return t, nil
 }

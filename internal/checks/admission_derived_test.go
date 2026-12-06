@@ -34,8 +34,8 @@ func TestApplyBlockAsksAdmissionThroughItsEntry(t *testing.T) {
 		{IP: "203.0.113.51", TTL: time.Hour, Source: BlockSourceIncident, Entry: admission.EntryIncident},
 		{IP: "203.0.113.50", TTL: 0, Source: BlockSourceIncident, Root: root, Entry: admission.EntryIncident},
 	} {
-		if _, err := ApplyBlock(cfg, req); err != nil {
-			t.Fatal(err)
+		if _, err := ApplyBlock(cfg, req); (err == nil) != (req.TTL > 0) {
+			t.Fatalf("lifetime %s: %v", req.TTL, err)
 		}
 	}
 	cfg.AutoResponse.BlockIPs = false
@@ -133,9 +133,9 @@ func TestDerivedEntriesWrapTheirPathsRoots(t *testing.T) {
 	}
 }
 
-// The permanent-promotion path is a separate selected response. It is
-// handed over without a root, while legacy promotion still runs normally.
-func TestPermanentPromotionAsksAdmissionWithoutARoot(t *testing.T) {
+// The repeat-offender path is a separate selected response. It is handed
+// over without a root, while legacy still lengthens the block to 30 days.
+func TestRepeatBlockLengtheningAsksAdmissionWithoutARoot(t *testing.T) {
 	a := withAdmission(t)
 	b := withBlocker(t)
 	cfg := pendingTestConfig(t)
@@ -154,7 +154,7 @@ func TestPermanentPromotionAsksAdmissionWithoutARoot(t *testing.T) {
 		}
 	}
 	want := []respondCall{{kind: admission.KindBlockIP, via: admission.EntryPermblock}}
-	if !sameResponses(got, want) || len(b.calls) != 2 || b.calls[0].timeout != time.Hour || b.calls[1].timeout != 0 {
+	if !sameResponses(got, want) || len(b.calls) != 2 || b.calls[0].timeout != time.Hour || b.calls[1].timeout != admission.LongLifetime {
 		t.Fatalf("promotion responses=%+v legacy calls=%+v", got, b.calls)
 	}
 }

@@ -173,6 +173,7 @@ func FuzzLedgerRecords(f *testing.F) {
 		ceiling, charge, history, EvidenceRefs{Refs: 2}, EvidenceRefs{Loose: 7},
 		StorageState{General: HistoryMeter{Credit: 5, Used: 9}, Recovery: 3, Ended: RingState{Count: 1, Last: 4}, AuditSlots: 3, NoticeRecords: FixedNotices},
 		auditRow, notice, outcomes, EffectTally{}, EffectTally{General: 1, Reserved: 2},
+		EffectTally{Reserved: 1, Long: 1}, LongRecord{WindowStart: t0, Strikes: 2, LongEnd: t0.Add(LongLifetime)},
 	} {
 		data, err := rec.MarshalBinary()
 		if err != nil {
@@ -263,6 +264,9 @@ func FuzzLedgerRecords(f *testing.F) {
 			}
 			if tally, err := UnmarshalEffectTally(data); err == nil {
 				roundTrip("effect tally", tally)
+			}
+			if r, err := UnmarshalLongRecord(data); err == nil {
+				roundTrip("long-block record", r)
 			}
 			if span, start, err := ParseSpanKey(data); err == nil {
 				if again := span.Key(start); !bytes.Equal(again, data) {

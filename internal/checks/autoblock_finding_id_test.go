@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -77,9 +78,12 @@ func (b *findingIDBlocker) BlockSubnetRequest(req firewall.ActionRequest, _ *fir
 	b.subnetIDs = append(b.subnetIDs, req.FindingID)
 	return nil
 }
-func (b *findingIDBlocker) PromoteToPermanentBlockWithFindingID(_, _ string, id string) error {
+func (b *findingIDBlocker) LengthenBlockWithFindingID(_, _ string, id string, timeout time.Duration) (firewall.BlockOutcome, error) {
+	if timeout != admission.LongLifetime {
+		return firewall.BlockOutcomeNoop, fmt.Errorf("lengthened to %v, want %v", timeout, admission.LongLifetime)
+	}
 	b.permanentIDs = append(b.permanentIDs, id)
-	return nil
+	return firewall.BlockOutcomeLive, nil
 }
 
 func TestAutoBlockRetainsOriginalFindingIDAcrossRetry(t *testing.T) {

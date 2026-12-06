@@ -368,7 +368,7 @@ Like a manifest, a report needs a build of a known commit without local changes.
 |--------------|---------------------|
 | A block from a challenge timeout, central intel, a credential spray or an incident | Applies it as recorded. It takes a firewall slot but not the hourly budget. |
 | A recorded block with a malformed target | Counts it as an unclassified row. Only a single IP address is accepted as the block target. |
-| A permanent block | Counts it, does not model it. |
+| A repeat-offender escalation, including a permanent promotion in an older recording | Counts the escalation and leaves its effect out of the replay. |
 | A row without a timestamp | Counts it and leaves it out. |
 
 A finding keeps the severity it was recorded with. A later change in how a check grades severity is not applied. An older recording can therefore replay as blockable a finding the current build would only challenge. Every report lists this among its assumptions.
@@ -394,13 +394,13 @@ The report lists:
 - queue delay and eviction residence distributions,
 - blocks per elapsed hour,
 - the assumptions,
-- the mechanisms the model leaves out: infrastructure and allowlist protection, verdict callbacks, subnet blocks, permanent escalation, retries and failures, and manual unblocks.
+- the mechanisms the model leaves out: infrastructure and allowlist protection, verdict callbacks, subnet blocks, repeat-offender escalation, retries and failures, and manual unblocks.
 
 It carries no address, id, name or text from the recording.
 
 Candidates the queue dropped (aged out or overflowed) are reported apart from work still queued when the recording ended. The end of the recording cut that work off, not the queue.
 
-The report counts the recorded subnet, ASN-crawl, netblock, permanent and dry-run block rows the model leaves out, and the findings that feed the subnet paths. ASN-crawl subnets spend the same hourly budget the model gives single addresses, so free scan slots in a replay are an upper bound.
+The report counts the recorded subnet, ASN-crawl, netblock, repeat-offender and dry-run block rows the model leaves out, and the findings that feed the subnet paths. ASN-crawl subnets spend the same hourly budget the model gives single addresses, so free scan slots in a replay are an upper bound.
 
 Hourly distributions include empty elapsed hours across the full recorded time span, without allocating a sample for each empty hour.
 
@@ -503,7 +503,7 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 | Refusal | Explains only |
 |---------|---------------|
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
-| Policy | Netblock, permanent-block escalation, challenge timeout, incident or incident spray paths without a retained root. |
+| Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 

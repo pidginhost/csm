@@ -187,7 +187,7 @@ func TestCustomerBlockAlertEveryBlockPath(t *testing.T) {
 	}{
 		{name: "scan block in dispatch", wantCheck: "smtp_bruteforce",
 			block: func(_ *testing.T, d *Daemon, _ *config.Config) { d.dispatchBatch([]alert.Finding{smtpBruteFrom(ip)}) }},
-		{name: "permanent promotion in the same batch", wantCheck: "smtp_bruteforce", wantText: "promoted to permanent block",
+		{name: "30-day lengthening in the same batch", wantCheck: "smtp_bruteforce", wantText: "lengthened to 30 days",
 			prepare: func(d *Daemon, cfg *config.Config, b *customerTestBlocker) {
 				cfg.AutoResponse.PermBlock = true
 				cfg.AutoResponse.PermBlockCount = config.MinBlockEscalationCount
@@ -378,9 +378,9 @@ func TestCustomerBlockAlertPromotionApart(t *testing.T) {
 	d, _, _, capture := customerBlockSetup(t)
 	customerLogin(d, ip)
 	d.recordAppliedBlocks([]alert.Finding{{Severity: alert.Critical, Check: "auto_block", SourceIP: ip, Timestamp: time.Now(),
-		Message: "AUTO-PERMBLOCK: " + ip + " promoted to permanent block (4 temp blocks)"}})
+		Message: "AUTO-PERMBLOCK: " + ip + " block lengthened to 30 days (4 temp blocks)"}})
 	mails := capture.customerEmails()
-	if len(mails) != 1 || !strings.Contains(mails[0].body, "Reason: AUTO-PERMBLOCK: "+ip+" promoted to permanent block") {
+	if len(mails) != 1 || !strings.Contains(mails[0].body, "Reason: AUTO-PERMBLOCK: "+ip+" block lengthened to 30 days") {
 		t.Fatalf("customer emails = %+v, want one naming the promotion", mails)
 	}
 }

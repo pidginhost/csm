@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/text/language"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -936,6 +937,13 @@ func validateWarnings(cfg *Config) []ValidationResult {
 	}
 	if d, err := time.ParseDuration(cfg.Alerts.BlockDigest.Interval); err == nil && d > 0 && d < minBlockDigestInterval {
 		results = append(results, ValidationResult{"warn", "alerts.block_digest.interval", fmt.Sprintf("%s is below the 1m minimum and runs as 1m; raise it in the config", cfg.Alerts.BlockDigest.Interval)})
+	}
+	if raw := cfg.AutoResponse.PermBlockInterval; cfg.AutoResponse.PermBlock {
+		// Mirrors the clamp in PermBlockIntervalDuration; a warning, never an error, so old configs start.
+		if d, err := time.ParseDuration(raw); err == nil && d > admission.HistoryRetention {
+			h := fmt.Sprintf("%dh", int(admission.HistoryRetention.Hours()))
+			results = append(results, ValidationResult{"warn", "auto_response.permblock_interval", fmt.Sprintf("%s is longer than the %s history admission keeps; admission counts repeat offenses over %s", raw, h, h)})
+		}
 	}
 
 	// GeoIP credentials set but auto_update explicitly false

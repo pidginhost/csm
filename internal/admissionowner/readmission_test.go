@@ -219,7 +219,12 @@ func TestOwnerReadmissionExpiryPaths(t *testing.T) {
 					case "execute":
 						return o.execute([]execPick{pick})
 					case "verdict":
-						_, err := o.gateVerdicts(blocks, []execPick{pick}, blocks.LeaseNow())
+						picks := []execPick{pick}
+						members, _, err := o.liveMembers(picks, blocks.LeaseNow())
+						if err != nil {
+							return err
+						}
+						_, _, err = o.gateVerdicts(blocks, picks, members)
 						return err
 					case "forecast":
 						if err := o.beginForecast(); err != nil {

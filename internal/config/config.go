@@ -57,7 +57,7 @@ const (
 	// counting live blocks never reaches the threshold.
 	DefaultNetBlockWindow = "168h"
 	// DefaultPermBlockCount is how many temporary blocks inside the interval
-	// promote an address to a permanent block when the key is unset.
+	// lengthen an address's block to 30 days when the key is unset.
 	DefaultPermBlockCount = 4
 	// DefaultPermBlockInterval is the window used to count temporary blocks
 	// when auto_response.permblock_interval is unset.
@@ -783,8 +783,8 @@ type Config struct {
 		// MaxBlocksPerHour caps per-IP auto-blocks per wall-clock hour.
 		// 0 uses DefaultMaxBlocksPerHour.
 		MaxBlocksPerHour  int    `yaml:"max_blocks_per_hour"`
-		PermBlock         bool   `yaml:"permblock"`          // auto-promote to permanent after N temp blocks
-		PermBlockCount    int    `yaml:"permblock_count"`    // temp blocks before permanent (default 4)
+		PermBlock         bool   `yaml:"permblock"`          // lengthen to 30 days after N temp blocks
+		PermBlockCount    int    `yaml:"permblock_count"`    // temp blocks before the 30-day block (default 4)
 		PermBlockInterval string `yaml:"permblock_interval"` // window for counting temp blocks (default "24h")
 		CleanDatabase     bool   `yaml:"clean_database"`     // auto-clean malicious DB injections, revoke sessions, block attacker IPs (default false)
 		CleanHtaccess     bool   `yaml:"clean_htaccess"`     // auto-clean .htaccess directives flagged by the hardened detectors (default false)

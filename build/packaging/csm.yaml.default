@@ -408,9 +408,9 @@ auto_response:
   netblock: false             # auto-block IPv4 /24 or IPv6 /64 at threshold
   netblock_threshold: 3       # IPs from same IPv4 /24 or IPv6 /64 before subnet auto-block
   netblock_window: "168h"    # how far back blocked IPs count, including expired blocks
-  permblock: false            # auto-promote to permanent after N temp blocks
-  permblock_count: 4          # temp blocks before permanent
-  permblock_interval: "24h"   # window for counting temp blocks
+  permblock: false            # lengthen to 30 days after N temp blocks
+  permblock_count: 4          # temp blocks before the 30-day block
+  permblock_interval: "24h"   # window for counting temp blocks; admission counts at most 168h
   # virtual_patch_exposed_files: write .htaccess "Require all denied" rules for
   # confirmed web-exposed files (DB dumps, backups, config/source leaks).
   #   off (default): detect and alert only.

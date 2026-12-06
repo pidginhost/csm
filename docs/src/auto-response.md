@@ -23,7 +23,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **PHP shield** | Blocks PHP execution from uploads and tmp directories. Inspects directly executed `wp-content` scripts for request-fed command sinks and packed eval loaders. |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
-| **Permblock escalation** | Makes a temporary block permanent after `permblock_count` repeated offenses within `permblock_interval`. |
+| **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. A new block in the 30 days after it expires qualifies for another 30 days. |
 | **Suspend mailbox** | After confirmed credential abuse, restricts logins and outgoing mail on cPanel or disables sign-in on Stalwart. See [Mailbox suspension](#mailbox-suspension). |
 | **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding. It has its own dry-run control and rate limit. See [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
 
@@ -43,9 +43,9 @@ auto_response:
   netblock: true              # enable subnet blocking
   netblock_threshold: 3       # IPs from same IPv4 /24 or IPv6 /64 before subnet block; minimum 2
   netblock_window: "168h"     # blocked IPs count this far back, expired blocks included; omitted defaults to 168h
-  permblock: true             # promote temp blocks to permanent
-  permblock_count: 4          # temp blocks before promotion; minimum 2
-  permblock_interval: "24h"   # positive counting window; omitted defaults to 24h
+  permblock: true             # lengthen repeat offenders' blocks to 30 days
+  permblock_count: 4          # temp blocks before the 30-day block; minimum 2
+  permblock_interval: "24h"   # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omitted defaults to 24h
 
   # Response to http_scanner_profile findings: "challenge" (default)
   # routes the IP to the PoW challenge when challenge.enabled is true,
@@ -131,7 +131,7 @@ When CSM goes live it purges the stored dry-run examples in the background. Stat
 
 ## IP blocks
 
-CSM has two ways to apply an automatic block. Admission is the current one: it decides whether a block goes ahead by checking where the address came from, the hourly ceiling and the free room in the temporary block set. In dry run it records a forecast and applies nothing. An older blocking path still applies permanent blocks, mail login spray blocks, derived blocks that last longer than `auto_response.block_expiry`, and a few fallbacks. Admission previews temporary spray and longer derived blocks while the older path applies them. Permanent requests count as refusals in the admission comparison. [How admission decides a block](#how-admission-decides-a-block) has the full rules.
+CSM has two ways to apply an automatic block. Admission is the current one: it decides whether a block goes ahead by checking where the address came from, the hourly ceiling and the free room in the temporary block set. In dry run it records a forecast and applies nothing. An older blocking path still applies 30-day repeat-offender blocks, mail login spray blocks, derived blocks that last longer than `auto_response.block_expiry`, and a few fallbacks. Admission previews temporary spray and longer derived blocks while the older path applies them. Repeat-offender lengthening counts as a refusal in the admission comparison. [How admission decides a block](#how-admission-decides-a-block) has the full rules.
 
 ### Findings that always trigger IP block
 
@@ -190,9 +190,13 @@ Blocks come from four sources: scan findings, challenges that timed out, central
 - a temporary row in the threat database
 - an entry in the blocked-IPs tracker
 - an `auto_block` finding, visible to the block digest and to alerts
-- one step toward a permanent block
+- one step toward a 30-day repeat-offender block
 
-A block that admission applied is never promoted to a permanent block while it stands. Its offense still counts toward a later block of the address.
+The older path never lengthens a block that admission applied while it stands. Its offense still counts toward a later block of the address.
+
+With `permblock` on, an address qualifies for a 30-day block when its verified admission blocks reach `permblock_count` within `permblock_interval` (up to 168h). It also qualifies for 30 days after its last long block expires.
+
+Admission can lengthen the next block if its ordinary lifetime is shorter and the episode permits the full 30 days. Up to a quarter of the automatic temporary capacity is available for these extensions. When no extension is available, the block keeps its ordinary expiry. Dry-run forecasts use ordinary lifetimes.
 
 All four sources block only while `auto_response.enabled` and `block_ips` are on. With either off, an expired challenge just leaves the challenge list. A reload of these switches applies before the next block attempt, including later entries of a challenge-timeout batch. An incident whose block these switches refused stays visible, without a failed-block warning.
 
@@ -245,7 +249,7 @@ Addresses that do not count:
 - An address you whitelisted or cleared, including by bulk whitelist. CSM forgets it.
 - IPv4 addresses blocked for a mail login spray. IPv6 spray blocks do count toward their /64, because one /64 is treated as one source.
 - A saved spray block that is missing from the kernel.
-- An address on `c2_blocklist`, whatever finding asked for the block. A listed command-and-control server is where local processes connect, not a source of attacks. Other blocked addresses in its subnet still count. Such an address never counts toward a permanent block either.
+- An address on `c2_blocklist`, whatever finding asked for the block. A listed command-and-control server is where local processes connect, not a source of attacks. Other blocked addresses in its subnet still count. Such an address never counts toward a 30-day repeat-offender block either.
 
 An operator block that goes away and returns starts fresh history once CSM has seen it gone.
 
@@ -301,14 +305,14 @@ An allow rule (`csm firewall allow <ip>`) trusts the address on every port. It d
 
 Which blocks alert:
 
-- Every applied block counts: scan blocks, permanent promotions, challenge timeouts, central intelligence and incident blocks.
+- Every applied block counts: scan blocks, 30-day repeat-offender blocks, challenge timeouts, central intelligence and incident blocks.
 - A customer whose own login caused the block is left out, also when the block comes later than its cause. A mail account compromise names that address and account in its own Critical alert. When earlier address blocks escalate to a range block, its count and examples include only the remaining customers.
 - A login with stolen credentials also makes an address known. The alert can therefore show the block of an attacker who holds a customer's password, which is worth seeing too.
 
 How it is delivered:
 
 - Each applied block sends at most one message. A later new block of the same address sends another.
-- A promotion to a permanent block is named in its block's message when both reach CSM together. A promotion that arrives apart from its block sends a message of its own.
+- A block already lasting at least 30 days keeps its deadline and produces a single block notice. A block lengthened to 30 days is named in its block's message when both reach CSM together. A lengthening that arrives apart from its block sends a message of its own.
 - The block's notice still goes to the daily summary, which lists the block with its customers. A failed alert still reaches you that way.
 - The alert replaces the live watched-country alert for the same block. The block still counts in the watched-country section of the daily summary.
 - It does not spend the hourly alert budget, goes out with `alerts.block_digest` off and ignores `alerts.block_digest.channel`.
@@ -696,17 +700,17 @@ Status, `csm doctor` and the findings history show the results. Forecast endings
 
 #### Blocks that stay on the older path
 
-- Permanent blocks, mail spray blocks, and derived blocks (challenge timeouts, central intelligence and incident blocks) that ask for longer than `auto_response.block_expiry`. The hourly comparison shows previews for temporary spray and longer derived blocks and refusals for permanent requests. If a separate request for the same address turns a queued preview into a live block, its response switches and lifetime govern that block. While admission enforces blocks, these blocks still need their response switched on: with it off, neither path blocks. When admission executes blocks, a derived block of any duration keeps a refusal for a forged address, a writable log, a final rewrite, a known CDN edge or a client behind a trusted proxy.
+- 30-day repeat-offender blocks, mail spray blocks, and derived blocks (challenge timeouts, central intelligence and incident blocks) that ask for longer than `auto_response.block_expiry`. The hourly comparison shows previews for temporary spray and longer derived blocks and refusals for repeat-offender lengthening. If a separate request for the same address turns a queued preview into a live block, its response switches and lifetime govern that block. While admission enforces blocks, these blocks still need their response switched on: with it off, neither path blocks. When admission executes blocks, a derived block of any duration keeps a refusal for a forged address, a writable log, a final rewrite, a known CDN edge or a client behind a trusted proxy.
 - A block refused only because admission could not take new work at all.
 - A block refused because the web server rewrote the client address from a proxy header, in one of two cases: Apache, while CSM has never trusted its current web peer-log reader; or nginx reading a proxy header, in a configuration CSM reads whole and without PROXY protocol.
 
-An incident keeps the address attribution decision even after its timeline is trimmed or the daemon restarts. A restored incident, including a credential spray, waits for a new finding that identifies the address as a threat before requesting another block. The same wait applies if trimming removes its only such finding. While admission is live, derived requests recheck the current CDN inventory before a fallback can block the address. An active incident records a refused permanent request once. Later findings do not repeat it.
+An incident keeps the address attribution decision even after its timeline is trimmed or the daemon restarts. A restored incident, including a credential spray, waits for a new finding that identifies the address as a threat before requesting another block. The same wait applies if trimming removes its only such finding. While admission is live, derived requests recheck the current CDN inventory before a fallback can block the address.
 
 A rewrite refusal is final, and nothing goes to the older path, in these cases:
 
 - On LiteSpeed. It also applies proxy headers to requests from the host itself, so any local user can choose the address it logs.
 - With a log format that writes request data where CSM reads the client, even when the same configuration also enables proxy-header rewriting.
-- With a detected nginx `proxy_protocol` source, for queued retries and permanent blocks too. Only sources covered by `web_server.trusted_proxies` can pass verification. The shipped CDN ranges alone never authorize a PROXY protocol address.
+- With a detected nginx `proxy_protocol` source, for queued retries and 30-day blocks too. Only sources covered by `web_server.trusted_proxies` can pass verification. The shipped CDN ranges alone never authorize a PROXY protocol address.
 
 `csm doctor` tells these final refusals from the Apache and nginx header-only exception.
 

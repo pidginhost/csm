@@ -55,6 +55,22 @@ func verdictServer(t *testing.T, answer string) (*httptest.Server, func() []verd
 	}
 }
 
+// The long-block rule follows permblock, with the window clamped to the
+// admission history; permblock off leaves it off.
+func TestExecutionPolicyCarriesTheLongRule(t *testing.T) {
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	d := &Daemon{}
+	publishTestConfig(t, "auto_response:\n  permblock: true\n  permblock_count: 3\n  permblock_interval: 720h\n")
+	if got, want := d.executionPolicy().Long, (admission.LongPolicy{Enabled: true, Count: 3, Interval: admission.HistoryRetention}); got != want {
+		t.Fatalf("long rule = %+v, want %+v", got, want)
+	}
+	publishTestConfig(t, "auto_response:\n  permblock: false\n")
+	if got := d.executionPolicy().Long; got.Enabled {
+		t.Fatalf("long rule with permblock off = %+v", got)
+	}
+}
+
 // D11: the daemon reads the execution policy from one publication: the
 // mode, the dry-run default when the key is omitted, the callback and its
 // timeout, the ceiling and the lifetimes, under the publication's epoch.

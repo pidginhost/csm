@@ -112,6 +112,9 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 	limit, source := cfg.AdmissionCeiling()
 	// The epoch-bound client preserves the configured signature policy.
 	client := newVerdictClient(cfg)
+	// The long rule's window is clamped to the admission history; the
+	// legacy tracker keeps the unclamped interval.
+	count, _ := checks.PermBlockLimits(cfg)
 	return admissionowner.ExecutionPolicy{
 		Epoch: epoch, Observe: cfg.ObserveMode(), DryRun: cfg.AutoResponseDryRunEnabled(),
 		VerdictEnabled: cfg.AutoResponse.VerdictCallback.Enabled,
@@ -119,6 +122,7 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 		CeilingLimit:   limit, CeilingSource: source,
 		Expiry:      func(c admission.Candidate) time.Duration { return previewExpiry(cfg, c) },
 		BlockExpiry: parseBlockExpiry(cfg.AutoResponse.BlockExpiry),
+		Long:        admission.LongPolicy{Enabled: cfg.AutoResponse.PermBlock, Count: count, Interval: cfg.PermBlockIntervalDuration()},
 		AskVerdict: func(ctx context.Context, ip, reason string) (verdict.Response, error) {
 			return client.Ask(ctx, verdict.Request{IP: ip, Reason: reason, Severity: "auto", Source: "auto_response"})
 		},

@@ -78,12 +78,12 @@ func TestApplyBlockLongerBlockUsesOneAdmissionSnapshot(t *testing.T) {
 	}
 }
 
-// A longer or permanent derived block whose root admission refused as a CDN
+// A longer derived block whose root admission refused as a CDN
 // edge or a proxied client is blocked by neither path, as one that fits is,
 // and the refusal is counted once. Incident escalation reaches both
-// lifetimes: a week on the second block, permanent from the third.
+// lifetimes: a week on the second block, 30 days from the third.
 func TestApplyBlockLongerBlockOfAnUncontainedRootIsNotBlocked(t *testing.T) {
-	for _, ttl := range []time.Duration{7 * 24 * time.Hour, 0} {
+	for _, ttl := range []time.Duration{7 * 24 * time.Hour, admission.LongLifetime} {
 		for _, cause := range []admission.Cause{admission.CauseProxyPeer, admission.CauseUnreachable} {
 			t.Run(ttl.String()+"/"+cause.String(), func(t *testing.T) {
 				cfg := pendingTestConfig(t)
@@ -171,7 +171,7 @@ func TestApplyBlockLeaseParsingBoundary(t *testing.T) {
 // A derived request can outlive the proxy inventory used to mint its root.
 func TestLegacyLifetimeRechecksProxyPeer(t *testing.T) {
 	withHTTPRewrite(t, HTTPRewrite{State: RewriteNone})
-	for _, ttl := range []time.Duration{time.Hour, 7 * 24 * time.Hour, 0} {
+	for _, ttl := range []time.Duration{time.Hour, 7 * 24 * time.Hour, admission.LongLifetime} {
 		for _, tc := range []struct {
 			name                 string
 			sessionPeer, preview bool
@@ -221,7 +221,7 @@ func TestIncidentBlockOfForwardedClient(t *testing.T) {
 	if admission.CauseOf(rootErr) != admission.CauseRewrittenLog || forgeableRewrite(rootErr) {
 		t.Fatalf("expected the Apache header rewrite exception, got %v", rootErr)
 	}
-	for _, ttl := range []time.Duration{time.Hour, 7 * 24 * time.Hour, 0} {
+	for _, ttl := range []time.Duration{time.Hour, 7 * 24 * time.Hour, admission.LongLifetime} {
 		t.Run(ttl.String(), func(t *testing.T) {
 			cfg := pendingTestConfig(t)
 			blocker := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}

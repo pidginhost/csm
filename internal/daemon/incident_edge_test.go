@@ -14,7 +14,7 @@ import (
 // Escalation can be triggered by a finding other than the one that supplied
 // the address. After a restore the restored attestation requests nothing; a
 // fresh one with the same shape gets the protection the case pins.
-func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
+func TestIncidentLongBlockAfterRestore(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		kind         admission.Attribution
@@ -113,7 +113,7 @@ func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
 				if got := admission.CauseOf(root.Err); got != tc.cause {
 					t.Fatalf("fresh refusal = %s, want %s", got, tc.cause)
 				}
-				if ttl != 0 || fid != alert.FindingID(fresh) {
+				if ttl != admission.LongLifetime || fid != alert.FindingID(fresh) {
 					t.Fatalf("request ttl=%v finding=%s", ttl, fid)
 				}
 				taken, err := d.applyIncidentBlock(ip, reason, ttl, fid, root, admission.EntryIncident)
@@ -144,12 +144,12 @@ func TestIncidentPermanentBlockAfterRestore(t *testing.T) {
 					actions++
 				}
 			}
-			if requests != 1 || actions != 1 || got.AutoBlock.Count != 3 || got.AutoBlock.LastAt.IsZero() || !got.AutoBlock.ExpiresAt.IsZero() || got.Status != incident.StatusOpen {
+			if requests != 1 || actions != 1 || got.AutoBlock.Count != 3 || got.AutoBlock.LastAt.IsZero() || !got.AutoBlock.ExpiresAt.Equal(got.AutoBlock.LastAt.Add(admission.LongLifetime)) || got.Status != incident.StatusOpen {
 				t.Fatalf("requests=%d actions=%d state=%+v status=%s", requests, actions, got.AutoBlock, got.Status)
 			}
 			if tc.block {
-				if len(blocker.calls) != 1 || blocker.calls[0].timeout != 0 {
-					t.Fatalf("permanent block calls: %+v", blocker.calls)
+				if len(blocker.calls) != 1 || blocker.calls[0].timeout != admission.LongLifetime {
+					t.Fatalf("30-day block calls: %+v", blocker.calls)
 				}
 			} else if len(blocker.calls) != 0 || len(a.refusals) != 1 || a.refusals[0].check != f.Check || len(a.got()) != 0 {
 				t.Fatalf("legacy calls=%+v refusals=%+v submissions=%d", blocker.calls, a.refusals, len(a.got()))

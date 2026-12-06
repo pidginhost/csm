@@ -60,10 +60,10 @@ func TestExecutingOwnerTakesOnlyRootedDerivedBlocks(t *testing.T) {
 		t.Fatalf("rootless incident block: err %v, legacy blocks %v; want it blocked by neither path", err, blocker.addresses)
 	}
 	if _, err = checks.ApplyBlock(cfg, checks.ApplyBlockRequest{
-		IP: targetOf(root), EngineReason: "CSM incident: permanent", Reason: "incident permanent",
-		TTL: 0, Source: checks.BlockSourceIncident, Root: root, Entry: admission.EntryIncident,
+		IP: targetOf(root), EngineReason: "CSM incident: 30-day", Reason: "incident 30-day",
+		TTL: admission.LongLifetime, Source: checks.BlockSourceIncident, Root: root, Entry: admission.EntryIncident,
 	}); err != nil || len(blocker.addresses) != 1 || blocker.addresses[0] != targetOf(root) {
-		t.Fatalf("permanent incident block: err %v, legacy blocks %v; want the legacy block", err, blocker.addresses)
+		t.Fatalf("30-day incident block: err %v, legacy blocks %v; want the legacy block", err, blocker.addresses)
 	}
 	if o.ingress.Len() != 1 {
 		t.Fatalf("owner holds %d submissions after legacy rungs, want 1", o.ingress.Len())

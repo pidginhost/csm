@@ -1,0 +1,183 @@
+package store
+
+import (
+	"bytes"
+	"time"
+
+	"github.com/pidginhost/csm/internal/admission"
+	bolt "go.etcd.io/bbolt"
+)
+
+// admissionLongBucket holds one long-block record per address, keyed by
+// its target key. Its first record sets featureLongBlocks.
+const admissionLongBucket = "adm:long"
+
+// longRecordLimit bounds the long-block records; tests lower it.
+var longRecordLimit = admission.LongRecordLimit
+
+// SetLongPolicy sets the rule verified blocks count strikes toward. The
+// zero policy records nothing.
+func (l *AdmissionLedger) SetLongPolicy(p admission.LongPolicy) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.long = p
+}
+
+// LongGrants reports, for each candidate in order, whether its next block
+// takes the long lifetime: a first block_ip attempt whose address the rule
+// makes due, while the long blocks leave room under the cap of the known
+// set. A ledger that is not live, a rule that is off or an unknown set
+// grants none.
+func (l *AdmissionLedger) LongGrants(cs []admission.Candidate) ([]bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now, err := l.clock()
+	if err != nil {
+		return nil, err
+	}
+	grants := make([]bool, len(cs))
+	if !l.live || !l.long.Enabled || l.set == nil {
+		return grants, nil
+	}
+	err = l.db.bolt.View(func(tx *bolt.Tx) error {
+		room, roomErr := longSlots(tx, l.set)
+		if roomErr != nil {
+			return roomErr
+		}
+		for i, c := range cs {
+			if room <= 0 {
+				break
+			}
+			if longDue(tx, c, now, l.long) {
+				grants[i], room = true, room-1
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return grants, nil
+}
+
+// longSlots is the room for long holds under the current set limit.
+func longSlots(tx *bolt.Tx, set *admission.SetOccupancy) (int, error) {
+	if set == nil {
+		return 0, nil
+	}
+	tally, err := loadEffectTally(tx)
+	if err != nil {
+		return 0, err
+	}
+	return admission.LongBlockCap(set.Limit) - tally.Long, nil
+}
+
+func longDue(tx *bolt.Tx, c admission.Candidate, now time.Time, policy admission.LongPolicy) bool {
+	if !policy.Enabled || c.State != admission.StateQueued || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview {
+		return false
+	}
+	r, found := loadLong(tx, c.Key.Target)
+	return found && r.Due(now, policy)
+}
+
+// loadLong is target's long-block record; false when it has none. A
+// record that fails to decode reads as none: the table is bookkeeping and
+// must never block an outcome or a reservation.
+func loadLong(tx *bolt.Tx, target admission.Target) (admission.LongRecord, bool) {
+	b := tx.Bucket([]byte(admissionLongBucket))
+	if b == nil {
+		return admission.LongRecord{}, false
+	}
+	raw := b.Get([]byte(target.Key()))
+	if raw == nil {
+		return admission.LongRecord{}, false
+	}
+	r, err := admission.UnmarshalLongRecord(raw)
+	return r, err == nil
+}
+
+// putLong stores target's record. A new address needs room in the table;
+// a full table first deletes every expired record.
+func (q *queueTx) putLong(target admission.Target, r admission.LongRecord) error {
+	data, err := r.MarshalBinary()
+	if err != nil {
+		return err
+	}
+	b := q.tx.Bucket([]byte(admissionLongBucket))
+	if b == nil {
+		if err = addFeature(q.tx, featureLongBlocks); err != nil {
+			return err
+		}
+		if b, err = q.tx.CreateBucket([]byte(admissionLongBucket)); err != nil {
+			return err
+		}
+	}
+	key := []byte(target.Key())
+	// A nested bucket at the address is a malformed row. Replacing it
+	// uses its existing slot, just like overwriting undecodable bytes.
+	if b.Bucket(key) != nil {
+		if err := b.DeleteBucket(key); err != nil {
+			return err
+		}
+	} else if b.Get(key) == nil {
+		room, roomErr := q.longRoom(b)
+		if roomErr != nil || !room {
+			// shortcut: a table full of live records drops a new address's strike, so it escalates later; move to oldest-first eviction if fleet data shows the table filling.
+			return roomErr
+		}
+	}
+	return b.Put(key, data)
+}
+
+// longRoom reports whether b can take a new record. It counts with a
+// cursor: Bucket.Stats reads committed pages and misses this
+// transaction's own writes and deletes.
+func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
+	n := 0
+	c := b.Cursor()
+	for k, _ := c.First(); k != nil; k, _ = c.Next() {
+		n++
+	}
+	if n < longRecordLimit {
+		return true, nil
+	}
+	// A record that fails to decode goes with the expired ones.
+	var expired [][]byte
+	if err := b.ForEach(func(k, v []byte) error {
+		if r, err := admission.UnmarshalLongRecord(v); err != nil || r.Expired(q.now, q.long) {
+			expired = append(expired, bytes.Clone(k))
+		}
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	for _, k := range expired {
+		var err error
+		if b.Bucket(k) != nil {
+			err = b.DeleteBucket(k)
+		} else {
+			err = b.Delete(k)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return n-len(expired) < longRecordLimit, nil
+}
+
+// strike counts a verified block toward its address's long block while
+// the rule is on. An expired or undecodable record starts over.
+func (q *queueTx) strike(target admission.Target, long bool, expires time.Time) error {
+	if !q.long.Enabled {
+		return nil
+	}
+	r, found := loadLong(q.tx, target)
+	if found && r.Expired(q.now, q.long) {
+		r = admission.LongRecord{}
+	}
+	var longEnd time.Time
+	if long {
+		longEnd = expires
+	}
+	return q.putLong(target, r.Strike(q.now, q.long, longEnd))
+}

@@ -273,9 +273,9 @@ auto_response:
   http_scanner_action: "challenge"
   netblock: false
   netblock_threshold: 3
-  permblock: false
-  permblock_count: 4
-  permblock_interval: "24h"
+  permblock: false            # lengthen to 30 days after N temp blocks
+  permblock_count: 4          # temp blocks before the 30-day block
+  permblock_interval: "24h"   # admission counts at most 168h; csm doctor warns past it
   mail_auth_recovery:
     restart_enabled: false
     down_grace: "10m"
