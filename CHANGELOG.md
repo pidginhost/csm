@@ -13,10 +13,15 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 
+### Changed
+
+- Spam learning now also runs on rspamd 4.3.
+
 ### Fixed
 
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
+- Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
 
 ## [4.18.0] - 2026-12-06
 

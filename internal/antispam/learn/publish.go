@@ -364,6 +364,9 @@ func (p *Publisher) anchorBody(ctx context.Context, t Target) ([]byte, error) {
 // yieldsAnchor inspects body and checks it hashes to exactly d.
 func (p *Publisher) yieldsAnchor(ctx context.Context, body []byte, d Digest) error {
 	insp, err := p.client.Inspect(ctx, body)
+	if errors.Is(err, errTooManyDigests) {
+		return fmt.Errorf("%w: more than %d distinct digests", errAnchorUnreproducible, MaxExplicitDigests)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrReadFailed, err)
 	}
