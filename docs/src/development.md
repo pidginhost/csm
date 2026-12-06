@@ -888,7 +888,7 @@ A long-block history record expires when both its strike window and its renewal 
 
 With the long-block policy enabled, a verified live block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
 
-A first reservation for a long block checks that the policy is still enabled and the address is still due. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry needs room under the current cap and keeps its original expiry.
+A first reservation for a long block checks that the policy is still enabled and the address is still due. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its long lifetime and original expiry, even when the cap filled meanwhile.
 
 The first strike sets the ledger feature bit for long blocks. A full table removes expired or unreadable records. If every record is live, existing addresses still accumulate strikes and the table drops strikes for new addresses.
 

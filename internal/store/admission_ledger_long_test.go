@@ -397,7 +397,11 @@ func TestAdmissionLedgerRefusesLongBeforeLiveStart(t *testing.T) {
 	}
 }
 
-func TestAdmissionLedgerLongRetryNeedsAFreeSlot(t *testing.T) {
+// A failed long block whose retry finds the cap full still runs, with
+// its long lifetime and original expiry. If the retry waited for room, a
+// long block holding the cap for 30 days would keep the repeat offender
+// unblocked until its candidate aged out.
+func TestAdmissionLedgerLongRetryKeepsItsLifetimeAtCap(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.dueBlocks("192.0.2.60", "192.0.2.61")
 	id := f.queuedAt("192.0.2.60")
@@ -406,22 +410,14 @@ func TestAdmissionLedgerLongRetryNeedsAFreeSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := f.reserveLong(f.queuedAt("192.0.2.61"))
+	f.reserveLong(f.queuedAt("192.0.2.61")) // the cap of one is full again
 	f.tickAt(c.NotBefore)
 	if _, _, _, retryErr := f.l.Reserve(id, admission.LaneGeneral, first.ExpiresAt.Add(time.Hour)); !errors.Is(retryErr, admission.ErrTransitionConflict) {
 		t.Fatalf("changed retry expiry at cap: %v", retryErr)
 	}
-	before := f.snapshot()
-	if _, _, granted, reserveErr := f.l.Reserve(id, admission.LaneGeneral, time.Time{}); !errors.Is(reserveErr, admission.ErrNotReady) || granted || !maps.Equal(before, f.snapshot()) {
-		t.Fatalf("retry at cap: granted=%t, err=%v", granted, reserveErr)
-	}
-	if _, _, err = f.l.Finish(other.Attempt.ID, admission.DispositionFailed); err != nil {
-		t.Fatal(err)
-	}
-	f.l.SetLongPolicy(admission.LongPolicy{})
 	c, retry, granted, err := f.l.Reserve(id, admission.LaneGeneral, time.Time{})
 	if err != nil || !granted || !c.Long || retry.Attempt.Prev != first.Attempt.ID || retry.ExpiresAt != first.ExpiresAt {
-		t.Fatalf("retry with room = %+v, %+v, %t, %v", c, retry, granted, err)
+		t.Fatalf("retry at cap = %+v, %+v, %t, %v; want the long block to run", c, retry, granted, err)
 	}
 }
 
