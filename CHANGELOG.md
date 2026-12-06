@@ -11,7 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Added
 
-- Status shows which automatic blocks admission can run and which it would leave to legacy blocking under the current policy.
+- Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
 
 ## [4.18.0] - 2026-12-06
 
