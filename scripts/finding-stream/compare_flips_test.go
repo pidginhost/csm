@@ -255,21 +255,117 @@ func TestComparePreviewStepsStayInTheirFlip(t *testing.T) {
 	}
 }
 
-// A coalesced admission of the same flip matches a block as it does for
-// an entry; an unlabeled one does not.
-func TestCompareMatchesCoalescedPreviewsOfTheFlip(t *testing.T) {
-	findings, bare := flipBlocks("central_day", "none", 0, 1)
-	coalesced := summary(time.Hour, "pam_bruteforce", "coalesced", "", 1)
-	coalesced.Entry, coalesced.Epoch = "central", 2
+// A summary has no finding or target. Even when it names the right flip
+// and another three blocks have steps, it cannot cover the remaining row.
+func TestCompareRequiresIndividualPreviewSteps(t *testing.T) {
+	findings, actions := flipBlocks("central_day", "central_day", 0, 3)
+	more, bare := flipBlocks("central_day", "none", 3, 1)
+	findings = append(findings, more...)
+	actions = append(actions, bare...)
 	status := flipStatusFile(t, 2, nil, []string{"central_day"})
-	report := compareGate(t, findings, append(append(append([]anonAction{}, bare...), coalesced), window(2, 72*time.Hour)...), status)
-	if !strings.Contains(report, "  central_day: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n") {
-		t.Fatalf("an unlabeled coalesced admission matched:\n%s", report)
+	for _, epoch := range []uint64{1, 2} {
+		for _, label := range []string{"", "central_day"} {
+			t.Run(fmt.Sprintf("epoch%d/label=%s", epoch, label), func(t *testing.T) {
+				s := summary(time.Hour, "pam_bruteforce", "coalesced", "", 4)
+				s.Entry, s.Epoch, s.Preview = "central", epoch, label
+				rows := append(window(2, 72*time.Hour), actions...)
+				report := compareGate(t, findings, append(rows, s), status)
+				_, judged, ok := strings.Cut(report, "\nrun 2\n")
+				if !ok || !strings.HasSuffix(judged, "verdict: FAIL: run 2 does not pass the gate\nflips: central_day FAIL\n") ||
+					!strings.Contains(judged, "central_day: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL\n") {
+					t.Fatal(report)
+				}
+			})
+		}
 	}
-	coalesced.Preview = "central_day"
-	report = compareGate(t, findings, append(append(append([]anonAction{}, bare...), coalesced), window(2, 72*time.Hour)...), status)
-	if !strings.Contains(report, "  central_day: 1 legacy, 1 matched, 0 refused, 0 unexplained: short\n") {
-		t.Fatalf("a coalesced preview of the flip did not match:\n%s", report)
+}
+
+// Durable firewall actions record their successful outcome as verified.
+// Re-delivery of that outcome still represents just one block.
+func TestCompareJudgesVerifiedFlipBlocks(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 4)
+	for i := 0; i < len(actions); i += 2 {
+		block := &actions[i]
+		block.Result, block.ActionVersion = "verified", 3
+		block.ActionID = fmt.Sprintf("aid-%032x", i+1)
+	}
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+	rows := append(window(2, 72*time.Hour), actions[0])
+	report := compareGate(t, findings, append(rows, actions...), status)
+	if !strings.Contains(report, "incident_7d: 4 legacy, 4 matched, 0 refused, 0 unexplained: pass") {
+		t.Fatal(report)
+	}
+	report = compareGate(t, findings, append(rows, actions[:len(actions)-1]...), status)
+	if !strings.Contains(report, "incident_7d: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL") ||
+		!strings.Contains(report, "verdict: FAIL: run 2") {
+		t.Fatal(report)
+	}
+}
+
+// Two copies of one decision cannot establish different block identities.
+// Input order must not decide whether the flip passes.
+func TestCompareRejectsConflictingFlipEvidence(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+	for _, kind := range []string{"step", "verified"} {
+		for _, conflictFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conflictFirst=%t", kind, conflictFirst), func(t *testing.T) {
+				rows := append([]anonAction{}, actions...)
+				if kind == "step" {
+					duplicate := actions[1]
+					duplicate.Preview = "long"
+					rows = append(rows, duplicate)
+					if conflictFirst {
+						rows[1], rows[len(rows)-1] = rows[len(rows)-1], rows[1]
+					}
+				} else {
+					// Distinct findings have steps, but the verified blocks
+					// claim the same durable action identity.
+					for _, i := range []int{0, 2} {
+						rows[i].Result, rows[i].ActionID, rows[i].ActionVersion = "verified", "aid-00000000000000000000000000000001", 3
+					}
+					if conflictFirst {
+						rows[0], rows[2] = rows[2], rows[0]
+					}
+				}
+				rows = append(rows, window(2, 72*time.Hour)...)
+				var out bytes.Buffer
+				if err := run(append(compareInputs(t, findings, rows), "--status", status), &out); err != errCompareConflict || out.Len() != 0 {
+					t.Fatalf("conflicting action identity: err %v, report %s", err, out.String())
+				}
+			})
+		}
+	}
+}
+
+func TestCompareMissingFlipDiscriminator(t *testing.T) {
+	for _, flip := range []string{"incident_7d", "long", "central_day", "mail_login_spray"} {
+		t.Run(flip, func(t *testing.T) {
+			findings, actions := flipBlocks(flip, flip, 0, 4)
+			lastBlock := &actions[len(actions)-2]
+			if flip == "mail_login_spray" {
+				findings = findings[:len(findings)-1] // check cannot be joined
+			} else {
+				lastBlock.DurationNS = 0 // recorded without a lease
+			}
+			actions[len(actions)-1].Preview = "" // ordinary observe step
+			report := compareGate(t, findings, append(actions, window(2, 7*24*time.Hour)...), flipStatusFile(t, 2, nil, []string{flip}))
+			if !strings.Contains(report, "verdict: FAIL: run 2") || !strings.Contains(report, "flips: "+flip+" FAIL\n") ||
+				!strings.Contains(report, lastBlock.FindingID) {
+				t.Fatal(report)
+			}
+		})
+	}
+}
+
+func TestCompareMailSprayUsesTheFindingCheckWithoutALease(t *testing.T) {
+	findings, actions := flipBlocks("mail_login_spray", "mail_login_spray", 0, 3)
+	for i := 0; i < len(actions); i += 2 {
+		actions[i].DurationNS = 0
+	}
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"mail_login_spray"}))
+	if !strings.Contains(report, "mail_login_spray: 3 legacy, 3 matched, 0 refused, 0 unexplained: pass") {
+		t.Fatal(report)
 	}
 }
 
@@ -294,6 +390,11 @@ func TestComparePermblockRowsStayOutOfFlips(t *testing.T) {
 // failure in an earlier run does not fail the status run.
 func TestCompareMixesEntriesAndFlips(t *testing.T) {
 	findings, actions := gateRun(2, 3, 3, 72*time.Hour)
+	for i := range actions {
+		if actions[i].ReasonKind == "incident" {
+			actions[i].DurationNS = int64(24 * time.Hour) // first rung
+		}
+	}
 	f7, a7 := flipBlocks("incident_7d", "incident_7d", 10, 3)
 	fc, ac := flipBlocks("central_day", "none", 20, 1)
 	findings = append(append(findings, f7...), fc...)
