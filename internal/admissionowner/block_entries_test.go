@@ -42,14 +42,15 @@ func TestOwnerStatusNamesItsBlockEntries(t *testing.T) {
 }
 
 // Status names the preview flips the configuration leaves to legacy, read
-// at each refresh like the block entries. An owner without the firewall
-// engine previews nothing live and names none.
+// at each refresh like the block entries, only while admission executes.
+// A dry run previews nothing live, nor does an owner without the firewall
+// engine, so neither names any.
 func TestOwnerStatusNamesItsPreviewFlips(t *testing.T) {
 	withTestRegistry(t)
 	f := newOwnerFixture(t)
 	var mu sync.Mutex
 	flips := []string{admission.FlipIncident7d, admission.FlipLong}
-	p := dryPolicy(1)
+	p := validPolicy(1)
 	p.BlockPaths = func() ([]admission.Entry, []string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -65,6 +66,13 @@ func TestOwnerStatusNamesItsPreviewFlips(t *testing.T) {
 	if got := o.status().Owner.PreviewFlips; !slices.Equal(got, []string{"mail_login_spray"}) {
 		t.Fatalf("preview flips after a config change = %q, want mail_login_spray", got)
 	}
+	o.Stop()
+	dry := dryPolicy(1)
+	dry.BlockPaths = p.BlockPaths
+	o, _, _ = policyOwner(t, f, newFakeBlocks(), dry)
+	if got := o.status().Owner.PreviewFlips; got != nil {
+		t.Fatalf("a dry run names preview flips %q", got)
+	}
 	preview := previewOptions(f)
 	preview.Policy = func() ExecutionPolicy { return p }
 	o.Stop()
@@ -76,7 +84,7 @@ func TestOwnerStatusNamesItsPreviewFlips(t *testing.T) {
 func TestPublishedOwnerStatusOwnsPreviewFlips(t *testing.T) {
 	f := newOwnerFixture(t)
 	flips := []string{admission.FlipLong}
-	p := dryPolicy(1)
+	p := validPolicy(1)
 	p.BlockPaths = func() ([]admission.Entry, []string) { return nil, flips }
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	if err := o.do(func() error {

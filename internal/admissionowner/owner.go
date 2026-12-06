@@ -1625,7 +1625,10 @@ func (o *Owner) refreshStatus() {
 			for _, e := range entries {
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
 			}
-			s.Owner.PreviewFlips = slices.Clone(flips)
+			// A dry run writes no live preview steps for the gate to match.
+			if o.executing() {
+				s.Owner.PreviewFlips = slices.Clone(flips)
+			}
 		}
 	}
 	s.Owner.PreviewReplacements, s.Owner.PreviewReplacementsLastHour = o.replacements, o.replacementsHour.total(monoNow())

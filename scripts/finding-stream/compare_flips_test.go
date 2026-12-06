@@ -91,6 +91,27 @@ func TestCompareJudgesIncident7dPreviews(t *testing.T) {
 	}
 }
 
+// A dry-run status names no flips: legacy blocks of every shape, 7-day
+// incidents and mail spray scans included, stay with their entries, where
+// the dry run's unlabeled steps match them and the run passes.
+func TestCompareDryRunWithoutFlipsJudgesEntries(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "", 0, 3)
+	fm, am := flipBlocks("mail_login_spray", "", 3, 3)
+	report := compareGate(t, append(findings, fm...), append(append(actions, am...), window(2, 48*time.Hour)...), statusFile(t, 2, "scan", "incident"))
+	for _, want := range []string{
+		"legacy automatic actions: 6\n", "  matched by an admission step: 6\n",
+		"  incident: 3 legacy, 3 matched: pass\n", "  scan mail_bruteforce: 3 legacy, 3 matched: pass\n",
+		"gate: pass\n", "verdict: pass (run 2)\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "flips") {
+		t.Fatalf("a dry run judged flips:\n%s", report)
+	}
+}
+
 // Each flip passes on its own legacy writer's blocks: incident spray
 // rungs count under the incident ladder's flips.
 func TestCompareJudgesEachPreviewFlip(t *testing.T) {
