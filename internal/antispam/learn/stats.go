@@ -26,7 +26,7 @@ type Stats struct {
 // safe from any goroutine.
 func (e *Engine) Stats() (Stats, error) {
 	e.mu.Lock()
-	s := Stats{OldestUnchecked: e.statOldest, AuditCompleted: e.statAudit, Reconstructed: e.statRepaired}
+	s := Stats{OldestUnchecked: e.oldest, AuditCompleted: e.statAudit, Reconstructed: e.statRepaired}
 	e.mu.Unlock()
 	err := e.cfg.Ledger.View(func(v LedgerView) error {
 		if err := v.tx.ForEach(store.LearnClustersBucket, func(_, raw []byte) error {
