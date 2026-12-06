@@ -1137,6 +1137,10 @@ func proveStorageLinks(tx *bolt.Tx) error {
 	if err := validateUnownedRows(tx); err != nil {
 		return err
 	}
+	features, err := loadFeatures(tx)
+	if err != nil {
+		return err
+	}
 	refs := map[admission.EvidenceID]uint32{}
 	history := map[string]bool{}
 	ended := map[string]bool{}
@@ -1162,6 +1166,19 @@ func proveStorageLinks(tx *bolt.Tx) error {
 		last, err := currentAttempt(tx, c)
 		if err != nil {
 			return err
+		}
+		if features&featureLongBlocks == 0 {
+			if c.Long {
+				return admission.ErrCorruptRecord
+			}
+		} else {
+			effect, _, found, effectErr := loadEffect(tx, last)
+			if effectErr != nil {
+				return effectErr
+			}
+			if found && effect.Long != c.Long {
+				return admission.ErrCorruptRecord
+			}
 		}
 		h, found, err := loadHistoryEntry(tx, admission.CandidateID(k))
 		if err != nil {
