@@ -1242,7 +1242,7 @@ CSM saves the history every minute, and after the log readers stop during a clea
 
 ## Web UI Exposure
 
-An admin token can change firewall rules, files under account homes and most settings, so treat the Web UI as privileged access. The shipped `listen: "0.0.0.0:9443"` answers on every interface, which the WHM addon needs.
+An admin token can change firewall rules, files under account homes and most settings, so treat the Web UI as privileged access. The shipped `listen: "0.0.0.0:9443"` answers on every interface, because the browser connects to the daemon directly, including after the WHM plugin redirects it.
 
 `csm validate` and `csm doctor` warn when all of these are true:
 

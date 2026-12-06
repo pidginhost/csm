@@ -12,6 +12,8 @@ CSM is a security monitor for Linux web servers. It detects attacks and compromi
 
 It runs on AlmaLinux, Rocky, RHEL, CloudLinux, Ubuntu and Debian, with or without a control panel. cPanel/WHM hosts get the deepest account and CMS integration.
 
+CSM is developed, maintained and commercially supported by [PidginHost](https://pidginhost.com). See [Support and development](#support-and-development).
+
 [Documentation](https://pidginhost.github.io/csm/) | [Installation](docs/src/installation.md) | [Configuration](docs/src/configuration.md) | [CLI](docs/src/cli.md) | [Web UI](docs/src/webui.md) | [Releases](https://github.com/pidginhost/csm/releases)
 
 ## What it does
@@ -153,6 +155,12 @@ make ci
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [development guide](docs/src/development.md).
 
 Public releases land on GitHub. Packaging and integration tests run through GitLab CI. Each release page leads with highlights and security fixes; the full record is in [CHANGELOG.md](CHANGELOG.md).
+
+## Support and development
+
+CSM is developed and maintained by [PidginHost](https://pidginhost.com), which runs it on its own production hosting servers. PidginHost offers commercial support for CSM; write to `support@pidginhost.com`.
+
+Development happens in PidginHost's self-hosted GitLab, where CI builds, tests and signs every release. The [GitHub repository](https://github.com/pidginhost/csm) is a mirror of it. Issues and pull requests on GitHub are welcome; pull requests are reviewed there and applied upstream, as [CONTRIBUTING.md](CONTRIBUTING.md) explains. Report security issues as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
