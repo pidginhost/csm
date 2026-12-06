@@ -163,6 +163,31 @@ func TestResolveLearningSafeBaseline(t *testing.T) {
 	}
 }
 
+// Learning is qualified per rspamd minor release, by its live test suites.
+func TestResolveLearningRspamdVersions(t *testing.T) {
+	for out, qualified := range map[string]bool{
+		"Rspamd daemon version 4.2.2\n":                     true,
+		"Rspamd daemon version 4.3.1-dev (git.73b8fe1d6)\n": true,
+		"Rspamd daemon version 4.3.2\n":                     true,
+		"Rspamd daemon version 4.1.4\n":                     false,
+		"Rspamd daemon version 4.4.0\n":                     false,
+		"Rspamd daemon version 5.3.0\n":                     false,
+	} {
+		t.Run(out, func(t *testing.T) {
+			f := safeLearningFacts()
+			f.RspamdVersion.Stdout = out
+			_, gate, problems := ResolveLearning(learningSettings(), f)
+			if !qualified {
+				onlyLearningReason(t, problems, ReasonUnsupported)
+				return
+			}
+			if !gate.Publish || len(problems) != 0 {
+				t.Fatalf("gate=%+v problems=%+v", gate, problems)
+			}
+		})
+	}
+}
+
 // postfixLearningFacts is a Postfix and Dovecot host where every learning
 // prerequisite holds: a dedicated Redis, no Roundcube, mail stored as vmail.
 func postfixLearningFacts() HostFacts {
@@ -348,7 +373,7 @@ func TestResolveLearningDefiniteFailures(t *testing.T) {
 		change func(*HostFacts)
 		reason string
 	}{
-		"UnsupportedRspamd": {func(f *HostFacts) { f.RspamdVersion.Stdout = "Rspamd daemon version 4.3.0\n" }, ReasonUnsupported},
+		"UnsupportedRspamd": {func(f *HostFacts) { f.RspamdVersion.Stdout = "Rspamd daemon version 4.4.0\n" }, ReasonUnsupported},
 		"UnsupportedRedis":  {func(f *HostFacts) { f.Redis.Version = "8.0.2" }, ReasonUnsupported},
 		"ControllerExposed": {func(f *HostFacts) { f.Controller.PasswordSet = false }, ReasonUnsafe},
 		"ControllerUnverifiable": {func(f *HostFacts) {
