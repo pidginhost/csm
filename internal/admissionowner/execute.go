@@ -810,7 +810,7 @@ func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.
 	switch reason.Disposition() {
 	case admission.DispositionRefused, admission.DispositionWithheld, admission.DispositionDropped:
 		c := p.c
-		o.compare.addLedgerRefusalAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause, preview: o.candidateFlip(c)}, o.now)
+		o.compare.addLedgerDecisionAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause, preview: o.candidateFlip(c)}, o.now)
 	}
 	return nil
 }

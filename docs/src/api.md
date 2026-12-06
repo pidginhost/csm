@@ -586,6 +586,8 @@ Real coverage replaces forecast occupancy:
 
 A restart alone does not set `comparison_incomplete`, because each run's hourly summaries carry its `epoch`.
 
+An owner without a firewall engine also reports `dry_run` if it loses buffered comparison rows. In that case `active` is false and `comparison_incomplete` is true.
+
 `forecast_error` is one of `engine_unavailable`, `clock_degraded`, `ledger_unavailable`, `snapshot_mismatch`, `session_id_unavailable`, `invalid_policy` or `model_error`. It stays until a turn succeeds. `last_error_at` keeps its time until the next session starts.
 
 #### The hourly ceiling

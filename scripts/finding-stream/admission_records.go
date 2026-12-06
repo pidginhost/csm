@@ -13,7 +13,7 @@ import (
 // audit row for each step of an admitted attempt, which names its target by
 // the ledger's typed key, and an hourly summary of its decisions, which sets
 // count and names no target. A live owner's preview of a block legacy still
-// applies writes a step row too, an observe step that names its flip.
+// applies writes an observe step too, naming its flip when it has one.
 // Their vocabularies are the ledger's own.
 
 var (
@@ -60,12 +60,9 @@ var admissionDecisions = map[string]bool{"queued": true, "coalesced": true, "obs
 // dryRunDecision is the summary decision that carries a prediction.
 const dryRunDecision = "dry_run"
 
-// previewStepResult is the only step result that may name a flip.
-const previewStepResult = "observe"
-
 const (
 	errSummary       recordError = "record: malformed admission summary"
-	errAdmissionStep recordError = "record: admission step without its lane"
+	errAdmissionStep recordError = "record: malformed admission step"
 )
 
 // ledgerNames collects the names of a ledger enumeration, which starts at 1
@@ -97,6 +94,10 @@ func isAdmissionKey(raw string) bool {
 	return strings.HasPrefix(raw, "ip:") || strings.HasPrefix(raw, "net:") || strings.HasPrefix(raw, "svc:")
 }
 
+func validStepPreview(action, result, preview string) bool {
+	return preview == "" || (action == admission.KindBlockIP.String() && result == "observe" && admissionPreviewFlips[preview])
+}
+
 func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
 	if !admissionKinds[r.Action] {
 		return parsedTarget{}, errUnknownAction
@@ -113,7 +114,7 @@ func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
 	if !strings.HasPrefix(reasonKind(r.Reason), "admission_") {
 		return parsedTarget{}, errAdmissionStep
 	}
-	if r.Preview != "" && (r.Result != previewStepResult || !admissionPreviewFlips[r.Preview]) {
+	if !validStepPreview(r.Action, string(r.Result), r.Preview) {
 		return parsedTarget{}, errAdmissionStep
 	}
 	return parseAdmissionTarget(r.Action, r.Target)

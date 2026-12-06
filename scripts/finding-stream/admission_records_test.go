@@ -664,3 +664,24 @@ func TestAdmissionPreviewStepRows(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewStepsRequireAnIPBlock(t *testing.T) {
+	for kind, target := range map[string]string{
+		"challenge": "ip:203.0.113.9", "promote": "ip:203.0.113.9",
+		"block_service": "svc:203.0.113.9/tcp/22", "block_subnet": "net:203.0.113.0/24",
+	} {
+		a := NewAnonymizer(testSalt())
+		raw := admissionRow(kind, target, "observe")
+		row, err := a.Action(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw.Preview, row.Preview = admission.FlipLong, admission.FlipLong
+		if _, err := a.Action(raw); !errors.Is(err, errAdmissionStep) {
+			t.Errorf("%s preview input: got %v, want malformed step", kind, err)
+		}
+		if a.VerifyAction(row) == nil {
+			t.Errorf("verified a %s preview step", kind)
+		}
+	}
+}
