@@ -29,7 +29,7 @@ func TestBuildOwnsAdmissionSnapshot(t *testing.T) {
 			Notices: admission.NoticesStatus{Records: []admission.NoticeStatusRow{{Count: 6}}},
 		},
 		Ingress: &admission.IngressHealth{Admitting: true},
-		Owner:   &AdmissionOwner{CeilingSource: "default", Import: &AdmissionImport{Units: 7}, BlockEntries: []string{"scan", "incident"}},
+		Owner:   &AdmissionOwner{CeilingSource: "default", Import: &AdmissionImport{Units: 7}, BlockEntries: []string{"scan", "incident"}, PreviewFlips: []string{"incident_7d", "long"}},
 	}
 	class, at := "timeout", time.Unix(50, 0).UTC()
 	status.Owner.Verdict = &AdmissionVerdict{Pending: 8, LastError: &class, LastErrorAt: &at}
@@ -50,6 +50,7 @@ func TestBuildOwnsAdmissionSnapshot(t *testing.T) {
 	status.Owner.CeilingSource = "configured"
 	status.Owner.Import.Units++
 	status.Owner.BlockEntries[0] = "central"
+	status.Owner.PreviewFlips[0] = "central_day"
 	status.Owner.Set.General.Used++
 	status.Owner.Verdict.Pending++
 	*status.Owner.Verdict.LastError = "transport"
@@ -128,5 +129,24 @@ func TestBuildOwnsTheDryRunObject(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("provider mutation changed a published snapshot: before=%s after=%s", before, after)
+	}
+}
+
+// The owner names its preview flips under preview_flips and leaves the key
+// out when it names none.
+func TestAdmissionOwnerPreviewFlipsJSON(t *testing.T) {
+	data, err := json.Marshal(AdmissionOwner{PreviewFlips: []string{"central_day", "mail_login_spray"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"preview_flips":["central_day","mail_login_spray"]`) {
+		t.Fatalf("owner JSON = %s", data)
+	}
+	var back AdmissionOwner
+	if err = json.Unmarshal(data, &back); err != nil || !reflect.DeepEqual(back.PreviewFlips, []string{"central_day", "mail_login_spray"}) {
+		t.Fatalf("round trip = %q, %v", back.PreviewFlips, err)
+	}
+	if data, err = json.Marshal(AdmissionOwner{}); err != nil || strings.Contains(string(data), "preview_flips") {
+		t.Fatalf("empty owner JSON = %s, %v", data, err)
 	}
 }

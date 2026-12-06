@@ -58,3 +58,63 @@ func TestExecutionPolicyExecutesSwitchedOffEntries(t *testing.T) {
 		t.Fatalf("block entries = %v, want only the scan entry", got)
 	}
 }
+
+// The preview flips are the block shapes the live config lets reach admission
+// that the block lease leaves to legacy: incident rungs longer than the
+// lease, a day-long central block under a shorter lease, and every
+// enforce mode mail spray block.
+func TestAdmissionPreviewFlipsFollowTheConfig(t *testing.T) {
+	const on = "auto_response:\n  enabled: true\n  block_ips: true\n"
+	const incidents = "incidents:\n  auto_block:\n    enabled: true\n    block_at_severity: high\n"
+	const spraySuppression = "incidents:\n  spray_suppression:\n    enabled: true\n    block_at_severity: critical\n"
+	const central = "reputation:\n  central:\n    enabled: true\n    action: block_if_local_corroborated\n"
+	const mailSpray = "thresholds:\n  mail_spray_mode: enforce\n"
+	lease := func(d string) string { return "  block_expiry: " + d + "\n" }
+	all := incidents + central + mailSpray
+	for _, tc := range []struct {
+		name, yaml string
+		want       []string
+	}{
+		{"auto response off", "auto_response:\n  enabled: false\n  block_ips: true\n" + all, nil},
+		{"default lease", on + all, []string{"incident_7d", "long", "mail_login_spray"}},
+		{"12h lease", on + lease("12h") + all, []string{"central_day", "incident_7d", "long", "mail_login_spray"}},
+		{"24h lease", on + lease("24h") + all, []string{"incident_7d", "long", "mail_login_spray"}},
+		{"7d lease", on + lease("168h") + all, []string{"long", "mail_login_spray"}},
+		{"30d lease", on + lease("720h") + all, []string{"mail_login_spray"}},
+		{"incident switch off", on + lease("12h") + central + mailSpray, []string{"central_day", "mail_login_spray"}},
+		{"incident spray ladder", on + spraySuppression, []string{"incident_7d", "long"}},
+		{"central off", on + lease("12h") + incidents, []string{"incident_7d", "long"}},
+		{"mail spray observe", on + lease("12h") + incidents + central, []string{"central_day", "incident_7d", "long"}},
+		{"mail spray off", on + incidents + "thresholds:\n  mail_spray_mode: off\n", []string{"incident_7d", "long"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.LoadBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := admissionPreviewFlips(cfg); !slices.Equal(got, tc.want) {
+				t.Fatalf("flips = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if got := admissionPreviewFlips(nil); got != nil {
+		t.Fatalf("no config names %v", got)
+	}
+}
+
+// The execution policy reports the preview flips of the config live at each
+// call.
+func TestExecutionPolicyNamesPreviewFlips(t *testing.T) {
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	d := &Daemon{}
+	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\nthresholds:\n  mail_spray_mode: enforce\n")
+	p := d.executionPolicy()
+	if got := p.PreviewFlips(); !slices.Equal(got, []string{"mail_login_spray"}) {
+		t.Fatalf("preview flips = %v, want mail_login_spray", got)
+	}
+	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n")
+	if got := p.PreviewFlips(); got != nil {
+		t.Fatalf("preview flips after a reload = %v, want none", got)
+	}
+}
