@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,6 +71,8 @@ var (
 	terminateExistingLedger = (*store.AdmissionLedger).TerminateExisting
 	// retireLedger retires an unknown attempt; tests make it fail.
 	retireLedger = (*store.AdmissionLedger).RetireUnproven
+	// drainLedger retires an unknown attempt that outlasts the lease.
+	drainLedger = (*store.AdmissionLedger).RetireDrained
 	// unresolvedIntents lists a retirement pass's intents; tests count it.
 	unresolvedIntents = (*store.AdmissionLedger).UnresolvedIntents
 	// previewLedger selects work for a dry-run forecast and endDryRunLedger
@@ -168,18 +171,19 @@ type request struct {
 type Owner struct {
 	opts     Options
 	stopping atomic.Bool
-	// executesBlocks publishes mayExecute() for the response funnels.
-	executesBlocks atomic.Bool
-	reg            *admission.Registry
-	producers      map[admission.ProducerID]*admission.Producer
-	ingress        *admission.Ingress
-	requests       chan request
-	quit           chan bool
-	done           chan struct{}
-	stopOnce       sync.Once
-	current        atomic.Pointer[health.AdmissionStatus]
-	audit          *queuehealth.Sampled
-	notices        *sender
+	// scope publishes which blocks the owner runs, for the response
+	// funnels; refreshPolicy stores it at the end of every turn's reading.
+	scope     atomic.Pointer[blockScope]
+	reg       *admission.Registry
+	producers map[admission.ProducerID]*admission.Producer
+	ingress   *admission.Ingress
+	requests  chan request
+	quit      chan bool
+	done      chan struct{}
+	stopOnce  sync.Once
+	current   atomic.Pointer[health.AdmissionStatus]
+	audit     *queuehealth.Sampled
+	notices   *sender
 	// verdictQueue samples the verdict jobs of an executing owner.
 	verdictQueue *queuehealth.Sampled
 	compare      comparison
@@ -299,6 +303,8 @@ type Owner struct {
 	replacementsHour minuteTotals
 	rotations        uint64
 	rotationsHour    minuteTotals
+	// retireHeld names unknown blocks found present during an early check.
+	retireHeld map[admission.ActionID]bool
 	// Per-action monotonic waits keep held entries from monopolizing a batch.
 	retireRetry map[admission.ActionID]time.Time
 	// retireDelay is each action's current wait while the ledger refuses
@@ -905,7 +911,8 @@ func (o *Owner) schedule() {
 	// A policy change can resume held work or probes without an arrival,
 	// reload or ledger deadline, including after an idle dry run.
 	policyDue := o.executable() && o.opts.Policy().Epoch > o.seenEpoch
-	if !o.scheduleDue && (o.wakeAt.IsZero() || monoNow().Before(o.wakeAt)) && !probeDue && !policyDue {
+	retirementDue := o.mayRetire() && !o.retireDue.IsZero() && !o.now.Before(o.retireDue) && !monoNow().Before(o.retireAt)
+	if !o.scheduleDue && !retirementDue && (o.wakeAt.IsZero() || monoNow().Before(o.wakeAt)) && !probeDue && !policyDue {
 		return
 	}
 	if !o.scheduleWait.due(monoNow()) {
@@ -1103,8 +1110,9 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 			return fmt.Errorf("reading gated candidate %s: %w", id, err)
 		}
 		// A deferral already names why the work waits; relabelling it costs a
-		// write the next served turn undoes.
-		if c.State != admission.StateQueued || c.Key.Kind != admission.KindBlockIP || c.Reason != 0 ||
+		// write the next served turn undoes. Legacy applies a preview, so no
+		// engine gates it.
+		if c.State != admission.StateQueued || c.Key.Kind != admission.KindBlockIP || c.Preview || c.Reason != 0 ||
 			o.now.Before(c.NotBefore) || answers[id] == admission.AnswerPending || answers[id] == admission.AnswerAllow {
 			continue
 		}
@@ -1117,9 +1125,9 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 
 // serve runs the schedule's picks. With an engine its block_ip picks run
 // as one batch, and a refused policy holds every firewall pick; any other
-// pick is previewed. The schedule has already deferred the work its
-// budgets and the set's free slots cannot serve and revalidated each pick
-// under the same state.
+// pick, and a block stamped as a preview, is previewed. The schedule has
+// already deferred the work its budgets and the set's free slots cannot
+// serve and revalidated each pick under the same state.
 func (o *Owner) serve() error {
 	if err := o.refuseDisabled(); err != nil {
 		return err
@@ -1145,7 +1153,9 @@ func (o *Owner) serve() error {
 		}
 		pick := execPick{pick: p, c: c}
 		switch {
-		case !o.executable() || c.Key.Kind == admission.KindChallenge:
+		// A preview-stamped block is legacy's to apply: it is previewed,
+		// never held, whatever the policy says now.
+		case !o.executable() || c.Key.Kind == admission.KindChallenge || c.Preview:
 			err = o.preview(pick)
 		case o.policyErr != nil:
 			err = o.holdForPolicy(pick)
@@ -1255,10 +1265,15 @@ func (o *Owner) previewLive(p execPick) error {
 }
 
 // expiryOf is the absolute expiry of a pick's next attempt: a retry keeps
-// its first attempt's; a first attempt lasts the selected legacy lifetime,
-// or the configured response's, from now, and never longer than the block
-// expiry: a longer request, such as an incident's second block or a
-// central block, is cut to it, and a shorter one stays short.
+// its first attempt's; a first attempt keeps its entry's lifetime, or the
+// configured response's, from now, at most the long lifetime or the block
+// expiry when that is longer. A nonpositive lease never comes from a valid
+// live policy and keeps its earlier meaning: nothing is cut. The preview
+// stamp keeps execution to lifetimes within the lease the funnel read: only
+// previews, forecasts and unstamped picks from before the upgrade see a
+// longer lifetime. A reload that lowers the lease does not cut a pick
+// already stamped executable; it stays bounded by the earlier lease, and an
+// unknown outcome drains once the current lease has passed.
 func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 	if c.Attempts > 0 {
 		return c.ExpiresAt
@@ -1268,7 +1283,7 @@ func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 		duration = o.expiry(c)
 	}
 	if lease := o.lease(); lease > 0 {
-		duration = min(duration, lease)
+		duration = min(duration, max(admission.LongLifetime, lease))
 	}
 	return now.Add(duration)
 }
@@ -1324,7 +1339,7 @@ func (o *Owner) countArrivalAt(a admission.DrainedArrival, at time.Time) {
 // assigns its episode and generation when it persists the arrival;
 // a caller never chooses them.
 func arrivalRequest(s admission.Submission) (admission.CandidateRequest, error) {
-	return admission.CandidateRequest{Kind: s.Kind, Target: s.Target, Primary: s.Evidence.ID(), Entry: s.Via, PreviewTTL: s.PreviewTTL}, nil
+	return admission.CandidateRequest{Kind: s.Kind, Target: s.Target, Primary: s.Evidence.ID(), Entry: s.Via, PreviewTTL: s.PreviewTTL, Preview: s.Preview}, nil
 }
 
 // Mint mints the evidence f's own observation supports, aimed at the
@@ -1349,13 +1364,30 @@ func (o *Owner) Mint(f alert.Finding) (admission.Evidence, error) {
 	return p.Mint(in)
 }
 
-// ExecutesBlocks reports whether legacy must leave new block picks to this
-// owner: a valid live policy is installed and an engine is present. It is
-// false once shutdown begins. It says nothing about one request: a request
-// accepted earlier stays the owner's through later holds or displacement.
-func (o *Owner) ExecutesBlocks() bool {
+// blockScope is one policy reading of which blocks the owner runs: live
+// when it may execute at all, entries whose blocks it runs, and the lease
+// that bounds their lifetime, zero for no bound.
+type blockScope struct {
+	live    bool
+	entries []admission.Entry
+	lease   time.Duration
+}
+
+// ExecutesBlock is the funnel's one reading of the owner for a block of
+// lifetime through entry; zero lifetime is the entry's own. live reports
+// that a valid live policy is installed and an engine is present, and is
+// false once shutdown begins. executes reports that the owner also runs
+// this block, so legacy must leave it to admission. A live answer without
+// executes means legacy applies the block while admission previews it.
+// It says nothing about earlier requests: one accepted earlier stays the
+// owner's through later holds, displacement or a lower lease.
+func (o *Owner) ExecutesBlock(entry admission.Entry, lifetime time.Duration) (live, executes bool) {
+	s := o.scope.Load()
 	// A turn already in flight can publish its policy after Stop begins.
-	return !o.stopping.Load() && o.executesBlocks.Load() && o.opts.Blocks != nil && o.opts.Blocks() != nil
+	if s == nil || o.stopping.Load() || !s.live || o.opts.Blocks == nil || o.opts.Blocks() == nil {
+		return false, false
+	}
+	return true, slices.Contains(s.entries, entry) && (lifetime == 0 || s.lease <= 0 || lifetime <= s.lease)
 }
 
 // Refuse counts a response of kind through via that could not be answered
@@ -1406,6 +1438,17 @@ func entryOf(e admission.Evidence, via admission.Entry) admission.Entry {
 // target e does not attribute. It acknowledges memory acceptance
 // only and never waits for the ledger.
 func (o *Owner) Respond(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	return o.respond(kind, target, e, via, false, ttl...)
+}
+
+// RespondPreview hands the ingress a block legacy applies itself. The
+// owner only previews it, even while it executes blocks; any other kind
+// is answered as Respond would.
+func (o *Owner) RespondPreview(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	return o.respond(kind, target, e, via, true, ttl...)
+}
+
+func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, preview bool, ttl ...time.Duration) error {
 	if o.ingress == nil {
 		return o.startErr
 	}
@@ -1439,7 +1482,7 @@ func (o *Owner) Respond(kind admission.Kind, target string, e admission.Evidence
 	if len(ttl) == 1 {
 		selected = ttl[0]
 	}
-	err := o.ingress.Submit(admission.Submission{Kind: kind, Target: t, Evidence: e, Via: via, PreviewTTL: selected})
+	err := o.ingress.Submit(admission.Submission{Kind: kind, Target: t, Evidence: e, Via: via, PreviewTTL: selected, Preview: preview && kind == admission.KindBlockIP})
 	if err != nil {
 		o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: reasonOf(err), cause: admission.CauseOf(err)})
 	}
@@ -1504,7 +1547,7 @@ func (o *Owner) refreshStatus() {
 	s.Owner.PreviewReplacements, s.Owner.PreviewReplacementsLastHour = o.replacements, o.replacementsHour.total(monoNow())
 	s.Owner.PreviewRotations, s.Owner.PreviewRotationsLastHour = o.rotations, o.rotationsHour.total(monoNow())
 	if o.ledger != nil {
-		ls := o.ledger.Status()
+		ls := o.ledger.StatusWithRetirement(o.retirementTime)
 		s.Ledger = &ls
 		if ls.Unresolved.Unknown > 0 {
 			s.Owner.RetirementHeldBy = o.retirementHeldBy()

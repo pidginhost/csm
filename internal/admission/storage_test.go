@@ -44,7 +44,7 @@ func TestHistoryCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	const cand, action, evidence, index = 37, 36, 35, 1 + 19 + 37
-	want := cand + maxBytes + cand + MaxHistoryEntryBytes + 3*index + MaxAttempts*(action+MaxAttemptBytes) + MaxEpisodeBytes
+	want := cand + maxBytes + cand + MaxHistoryEntryBytes + 3*index + MaxAttempts*action + 960 + MaxEpisodeBytes
 	want += 2*3*evidence + 400 + 700 + 2*(MaxReportLinksBytes+MaxEvidenceRefsBytes)
 	got, err := HistoryCost(c, []int{400, 700})
 	if err != nil || got != uint32(want) {

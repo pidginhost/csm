@@ -31,8 +31,8 @@ type EpisodeLine struct {
 	Kind       Kind
 	Generation uint32
 	Candidate  CandidateID
-	// Observed is the latest qualifying observation of this kind. A new
-	// generation needs later evidence; a repeated root cannot reset age.
+	// Observed is the latest qualifying observation of this kind. It
+	// never moves back, even when execution follows a newer preview.
 	Observed time.Time
 	// Answered retains, after the candidate is retired, that its verified
 	// effect or observe preview answers the kind for the rest of the
@@ -250,6 +250,9 @@ const (
 	// episode, and it holds the episode open until it is retired. The ledger
 	// separately holds other kinds on the same target before execution.
 	LineUnresolved
+	// LinePreviewEnded: a live preview ended and the executable arrival
+	// clears any earlier generation. The preview itself cannot stale it.
+	LinePreviewEnded
 )
 
 // LineStateOf is the state of a line whose candidate is c; retired says
@@ -397,7 +400,7 @@ func Place(cur *Episode, states []LineState, kind Kind, observed time.Time, cloc
 				live = true
 			case LineUnresolved:
 				unresolved = true
-			case LineAnswered, LineEnded:
+			case LineAnswered, LineEnded, LinePreviewEnded:
 			default:
 				return EpisodeChoice{}, refuse(ReasonInvalid, "unknown line state")
 			}
@@ -464,11 +467,11 @@ func join(e Episode, states []LineState, kind Kind, observed time.Time, clock Ep
 	switch states[i] {
 	case LineRetry, LineInFlight, LineAnswered:
 		p.Answered = true
-	case LineEnded:
+	case LineEnded, LinePreviewEnded:
 		if p.Generation == math.MaxUint32 {
 			return EpisodeChoice{}, refuse(ReasonInvalid, "episode has no generation left")
 		}
-		if !observed.After(e.Lines[i].Observed) {
+		if states[i] == LineEnded && !observed.After(e.Lines[i].Observed) {
 			return EpisodeChoice{}, refuse(ReasonStale, "an ended generation needs a later qualifying observation")
 		}
 		p.Generation++

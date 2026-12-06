@@ -37,6 +37,7 @@ type AttemptView struct {
 	Finished    time.Time `json:"finished,omitzero"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	Retired     bool      `json:"retired,omitempty"`
+	Drained     time.Time `json:"drained,omitzero"`
 }
 
 // NewActionView is the view of candidate c, named id, with its attempts
@@ -58,7 +59,7 @@ func NewActionView(id CandidateID, c Candidate, attempts []AttemptRecord) Action
 	for _, a := range attempts {
 		av := AttemptView{
 			Action: a.Attempt.ID, Seq: a.Attempt.Seq, State: a.State.String(),
-			Reserved: a.Reserved, Finished: a.Finished, ExpiresAt: a.ExpiresAt, Retired: a.Retired,
+			Reserved: a.Reserved, Finished: a.Finished, ExpiresAt: a.ExpiresAt, Retired: a.Retired, Drained: a.Drained,
 		}
 		if a.Disposition != 0 {
 			av.Disposition = a.Disposition.String()

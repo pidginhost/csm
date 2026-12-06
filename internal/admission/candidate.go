@@ -78,9 +78,12 @@ type Candidate struct {
 	// ExpiresAt is the absolute effect expiry fixed by the first
 	// reservation. Retries keep it.
 	ExpiresAt time.Time
-	// PreviewTTL is the legacy path's selected lifetime, fixed when the
-	// candidate is queued. Zero uses the configured lifetime at reservation.
+	// PreviewTTL is the selected lifetime. The first executable request
+	// replaces a preview's lifetime. Zero uses the configured lifetime.
 	PreviewTTL time.Duration
+	// Preview marks block work the legacy writer still applies: admission
+	// only previews it. An arrival admission must execute clears it.
+	Preview bool
 	// NotBefore is when a candidate returned by a proven failure may be
 	// reserved again.
 	NotBefore time.Time
@@ -139,6 +142,7 @@ type candidateRecord struct {
 	Attempts        uint32       `json:"attempts,omitempty"`
 	ExpiresAt       int64        `json:"expires_at,omitempty"`
 	PreviewTTL      int64        `json:"preview_ttl,omitempty"`
+	Preview         bool         `json:"preview,omitempty"`
 	NotBefore       int64        `json:"not_before,omitempty"`
 	Transitions     uint32       `json:"transitions"`
 	Link            *linkRecord  `json:"link,omitempty"`
@@ -184,6 +188,9 @@ func (c Candidate) record() (candidateRecord, error) {
 	}
 	if c.PreviewTTL < 0 {
 		return bad("candidate preview lifetime is negative")
+	}
+	if c.Preview && c.Key.Kind != KindBlockIP {
+		return bad("only a block can be preview-only")
 	}
 	if c.Disposition == DispositionNarrowed && c.Key.Kind != KindChallenge && c.Key.Kind != KindBlockService {
 		return bad("only a challenge or service block narrows")
@@ -246,7 +253,7 @@ func (c Candidate) record() (candidateRecord, error) {
 		Generation: c.Key.Generation, OwnerAccount: c.Scope.Owner.account, OwnerGeneration: c.Scope.Owner.generation,
 		Effect: c.Scope.Effect, Entry: c.Entry, Check: c.Check, FindingID: c.FindingID, Roots: c.Roots,
 		FirstQueued: first, AgeOut: ageOut, State: c.State, Reason: c.Reason, Disposition: c.Disposition,
-		Attempts: c.Attempts, ExpiresAt: expires, PreviewTTL: int64(c.PreviewTTL), NotBefore: notBefore, Transitions: c.Transitions,
+		Attempts: c.Attempts, ExpiresAt: expires, PreviewTTL: int64(c.PreviewTTL), Preview: c.Preview, NotBefore: notBefore, Transitions: c.Transitions,
 	}
 	if c.Link != (EffectLink{}) {
 		if c.State != StateRefused || c.Reason != ReasonExistingEffect {
@@ -319,7 +326,7 @@ func UnmarshalCandidate(data []byte) (Candidate, error) {
 		Entry: rec.Entry, Check: rec.Check, FindingID: rec.FindingID, Roots: rec.Roots,
 		FirstQueued: fromNano(rec.FirstQueued), AgeOut: fromNano(rec.AgeOut), State: rec.State, Reason: rec.Reason,
 		Disposition: rec.Disposition, Attempts: rec.Attempts, ExpiresAt: fromNano(rec.ExpiresAt), PreviewTTL: time.Duration(rec.PreviewTTL),
-		NotBefore: fromNano(rec.NotBefore), Transitions: rec.Transitions,
+		Preview: rec.Preview, NotBefore: fromNano(rec.NotBefore), Transitions: rec.Transitions,
 	}
 	if rec.Link != nil {
 		c.Link = EffectLink{Effect: rec.Link.Effect, ExpiresAt: fromNano(rec.Link.ExpiresAt)}
@@ -348,6 +355,9 @@ type AttemptRecord struct {
 	// Retired marks an unknown outcome whose uncertainty recovery retired
 	// after its effect expired; the outcome itself stays unknown.
 	Retired bool
+	// Drained is when a retirement before the expiry happened: the lease
+	// had passed and nothing of the attempt remained. Zero otherwise.
+	Drained time.Time
 }
 
 type attemptRecord struct {
@@ -363,6 +373,7 @@ type attemptRecord struct {
 	Finished    int64       `json:"finished,omitempty"`
 	Lane        Lane        `json:"lane,omitempty"`
 	Retired     bool        `json:"retired,omitempty"`
+	Drained     int64       `json:"drained,omitempty"`
 }
 
 func (a AttemptRecord) record() (attemptRecord, error) {
@@ -401,10 +412,19 @@ func (a AttemptRecord) record() (attemptRecord, error) {
 	if a.Retired && a.State != StateUnknown {
 		return bad("only an unknown outcome is retired")
 	}
+	// A drain retires an unknown outcome after it ended and before its
+	// expiry.
+	var drained int64
+	if !a.Drained.IsZero() {
+		var ok bool
+		if drained, ok = unixNano(a.Drained); !ok || !a.Retired || a.Drained.Before(a.Finished) || !a.Drained.Before(a.ExpiresAt) {
+			return bad("attempt drain time is inconsistent")
+		}
+	}
 	return attemptRecord{
 		V: attemptVersion, ID: a.Attempt.ID, Candidate: a.Attempt.Candidate, Seq: a.Attempt.Seq, Prev: a.Attempt.Prev,
 		State: a.State, Disposition: a.Disposition, ExpiresAt: expires, Reserved: reserved, Finished: finished, Lane: a.Lane,
-		Retired: a.Retired,
+		Retired: a.Retired, Drained: drained,
 	}, nil
 }
 
@@ -435,6 +455,7 @@ func UnmarshalAttempt(data []byte) (AttemptRecord, error) {
 		Attempt: Attempt{ID: rec.ID, Candidate: rec.Candidate, Seq: rec.Seq, Prev: rec.Prev},
 		State:   rec.State, Disposition: rec.Disposition, ExpiresAt: fromNano(rec.ExpiresAt),
 		Reserved: fromNano(rec.Reserved), Finished: fromNano(rec.Finished), Lane: rec.Lane, Retired: rec.Retired,
+		Drained: fromNano(rec.Drained),
 	}
 	if again, err := a.record(); err != nil || again != rec {
 		return AttemptRecord{}, ErrCorruptRecord

@@ -297,15 +297,17 @@ A permanent block is never re-requested. Concurrent findings still collapse into
 
 The lifetimes in the table are what the older blocking path applies. Admission follows its own rules:
 
-- It caps new temporary lifetimes at `auto_response.block_expiry`, live and in dry-run forecasts.
-- Shorter requests stay short.
+- Each path keeps its own lifetime, at most 30 days or `auto_response.block_expiry` when that is longer. Dry-run forecasts show these lifetimes.
+- Lifetimes longer than `auto_response.block_expiry` stay with the older path while admission previews them.
+- An unknown outcome that outlasts `auto_response.block_expiry` is checked once that time has passed since the block was reserved, and frees its slot when nothing of it remains. Shortening the lease brings this check forward. If the firewall still holds the block, recovery checks again at its original expiry.
+- When a block might have evicted another admission block, early retirement releases only the new block's slot. The earlier block stays claimed until its own expiry.
 - A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
 - It does not turn a non-positive lifetime into a permanent block.
 - A block that admission applied is never promoted to a permanent block while it stands.
 
 ### When the ladder resets
 
-The ladder survives restarts and quiet intervals while the incident remains active.
+The ladder survives restarts and quiet intervals while the incident remains active. After a restart, the next rung waits for a new finding that identifies the address as a threat. An advisory that only mentions the address cannot advance the ladder on its own.
 
 Closing the incident resets the ladder, whether an operator closes it or the stale-incident sweep does. A later recurrence starts at the bottom and does not inherit a months-old episode. A pending block callback cannot restore the old ladder after that close.
 
@@ -652,7 +654,7 @@ The admission ledger is the record admission keeps of each automatic response at
 |--------------------------------|------------------------------|
 | Still running | Marks the block unverified and holds it back from the kernel. |
 | Ended unknown | Marks the block unverified and holds it back from the kernel. |
-| Ended unknown and was later found expired and absent | Marks the block unverified, holds it back, then removes it from the saved state. |
+| Ended unknown and recovery confirmed it absent at its lease check or expiry | Marks the block unverified, holds it back, then removes it from the saved state. |
 | Failed | Marks the block unverified, holds it back, then removes it from the saved state. |
 
 Saving can fail at either step:

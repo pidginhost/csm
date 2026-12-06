@@ -18,6 +18,8 @@ type Submission struct {
 	Via      Entry
 	// PreviewTTL is a selected legacy lifetime; zero uses the owner fallback.
 	PreviewTTL time.Duration
+	// Preview marks a block the legacy writer still applies.
+	Preview bool
 }
 
 // held identifies one held response: an observation may ask for several
@@ -67,9 +69,10 @@ type IngressItem struct {
 	Reports    []string
 	Dropped    uint32
 	// Selected is the unacknowledged count, including memory merges.
-	Selected    uint64
-	ReportsOnly bool
-	key         string
+	Selected        uint64
+	ReportsOnly     bool
+	primaryReported bool
+	key             string
 }
 
 // IngressStats counts in-memory decisions. Its counters are checkpointed;
@@ -88,6 +91,7 @@ type pending struct {
 	ackReports  int
 	ackDropped  uint32
 	ackSelected uint64
+	ackPreview  bool
 }
 
 // Ingress holds at most IngressPositions items per partition. Stored work
@@ -182,6 +186,9 @@ func (in *Ingress) Submit(s Submission) error {
 	if s.PreviewTTL < 0 {
 		return refused(refuse(ReasonInvalid, "response lifetime is negative"), Tier{})
 	}
+	if s.Preview && s.Kind != KindBlockIP {
+		return refused(refuse(ReasonInvalid, "only a block can be preview-only"), Tier{})
+	}
 	if s.Via != 0 {
 		if err := in.reg.ValidateVia(s.Via, e); err != nil {
 			return refused(err, Tier{})
@@ -203,6 +210,11 @@ func (in *Ingress) Submit(s Submission) error {
 			h.addReport(e.FindingID())
 		default:
 			return refused(h.item.Submission.Evidence.Conflict(e), Tier{})
+		}
+		// Legacy skipped a block any duplicate does not preview.
+		if h.item.Submission.Preview && !s.Preview {
+			h.item.Submission.Preview = false
+			h.item.Submission.PreviewTTL = s.PreviewTTL
 		}
 		h.item.Selected++
 		return nil
@@ -398,7 +410,7 @@ func (in *Ingress) rebuild() {
 		// Retain the transfer allocation through handoff, even when an
 		// inventory publication retires the owner of a taken item.
 		pos := p.pos
-		pos.Fixed = p.taken || p.item.ReportsOnly
+		pos.Fixed = p.taken || p.ackSelected != 0
 		_ = v.Add(pos)
 	}
 	in.view = v
@@ -419,6 +431,10 @@ func (in *Ingress) Take(n int) []IngressItem {
 		}
 		p.taken = true
 		it := p.item
+		// If execution arrived after the preview was taken, the ledger
+		// still needs the upgraded request even with identical evidence.
+		it.primaryReported = p.ackSelected != 0
+		it.ReportsOnly = it.primaryReported && p.ackPreview == it.Submission.Preview
 		it.Reports = append([]string(nil), p.item.Reports[p.ackReports:]...)
 		it.Dropped = p.item.Dropped - p.ackDropped
 		it.Selected = p.item.Selected - p.ackSelected
@@ -439,8 +455,8 @@ func (in *Ingress) Release(items []IngressItem) {
 	in.rebuild()
 }
 
-// Complete acknowledges only the taken tail. Reports accepted during the
-// commit remain held for a report-only transaction and cannot create work.
+// Complete acknowledges only the taken tail. Later reports and any
+// upgrade from preview to execution remain held for the next drain.
 // revision is the last committed group revision, including checkpoints.
 func (in *Ingress) Complete(items []IngressItem, revision int, snap *QueueSnapshot) {
 	in.mu.Lock()
@@ -450,9 +466,9 @@ func (in *Ingress) Complete(items []IngressItem, revision int, snap *QueueSnapsh
 			p.ackReports += len(it.Reports)
 			p.ackDropped += it.Dropped
 			p.ackSelected += it.Selected
+			p.ackPreview = it.Submission.Preview
 			if p.ackReports < len(p.item.Reports) || p.ackDropped < p.item.Dropped || p.ackSelected < p.item.Selected {
 				p.taken = false
-				p.item.ReportsOnly = true
 			} else {
 				in.drop(p)
 			}
@@ -539,8 +555,12 @@ func (in *Ingress) DrainTaken(l Ledger, items []IngressItem, request func(Submis
 				in.Release(items)
 				return report, err
 			}
+			req.Preview = req.Preview || it.Submission.Preview
 		}
-		arrivals = append(arrivals, Arrival{Request: req, Evidence: it.Submission.Evidence, Reports: it.Reports, Dropped: it.Dropped, ReportsOnly: it.ReportsOnly})
+		arrivals = append(arrivals, Arrival{
+			Request: req, Evidence: it.Submission.Evidence, Reports: it.Reports, Dropped: it.Dropped,
+			ReportsOnly: it.ReportsOnly, PrimaryReported: it.primaryReported,
+		})
 	}
 	checkpoint := in.Checkpoint()
 	results, revision, err := l.EnqueueGroup(arrivals, &checkpoint)

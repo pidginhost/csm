@@ -40,3 +40,21 @@ func TestAdmissionBlockEntriesFollowTheConfig(t *testing.T) {
 		})
 	}
 }
+
+// The policy names every entry admission can execute even when its switch
+// is off, so admission takes and refuses that block rather than leaving it
+// to legacy. The status list still follows the switches.
+func TestExecutionPolicyExecutesSwitchedOffEntries(t *testing.T) {
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	d := &Daemon{}
+	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n")
+	p := d.executionPolicy()
+	all := []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral}
+	if !slices.Equal(p.ExecutableEntries, all) {
+		t.Fatalf("executable entries = %v, want %v", p.ExecutableEntries, all)
+	}
+	if got := p.BlockEntries(); !slices.Equal(got, []admission.Entry{admission.EntryScan}) {
+		t.Fatalf("block entries = %v, want only the scan entry", got)
+	}
+}

@@ -211,6 +211,11 @@ func TestAttemptRecordInvariants(t *testing.T) {
 		{"relinked", AttemptRecord{Attempt: Attempt{ID: first.ID, Candidate: cand, Seq: 2, Prev: first.ID}, State: StateReserved, ExpiresAt: t0.Add(time.Hour), Reserved: t0}, false},
 		{"charged lane", AttemptRecord{Attempt: first, State: StateReserved, ExpiresAt: t0.Add(time.Hour), Reserved: t0, Lane: LaneCorroborated}, true},
 		{"unknown lane", AttemptRecord{Attempt: first, State: StateReserved, ExpiresAt: t0.Add(time.Hour), Reserved: t0, Lane: laneEnd}, false},
+		{"drained", AttemptRecord{Attempt: first, State: StateUnknown, Disposition: DispositionUnknown, ExpiresAt: t0.Add(time.Hour), Reserved: t0, Finished: finished, Retired: true, Drained: finished}, true},
+		{"drained at its expiry", AttemptRecord{Attempt: first, State: StateUnknown, Disposition: DispositionUnknown, ExpiresAt: t0.Add(time.Hour), Reserved: t0, Finished: finished, Retired: true, Drained: t0.Add(time.Hour)}, false},
+		{"drained after its expiry", AttemptRecord{Attempt: first, State: StateUnknown, Disposition: DispositionUnknown, ExpiresAt: t0.Add(time.Hour), Reserved: t0, Finished: finished, Retired: true, Drained: t0.Add(2 * time.Hour)}, false},
+		{"drained before its outcome", AttemptRecord{Attempt: first, State: StateUnknown, Disposition: DispositionUnknown, ExpiresAt: t0.Add(time.Hour), Reserved: t0, Finished: finished, Retired: true, Drained: t0}, false},
+		{"drained but not retired", AttemptRecord{Attempt: first, State: StateUnknown, Disposition: DispositionUnknown, ExpiresAt: t0.Add(time.Hour), Reserved: t0, Finished: finished, Drained: finished}, false},
 	} {
 		err := c.rec.Validate()
 		if (err == nil) != c.ok {

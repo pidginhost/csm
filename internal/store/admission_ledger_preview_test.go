@@ -618,3 +618,65 @@ func TestAdmissionLedgerPreviewWake(t *testing.T) {
 		t.Fatalf("empty queue wake = %v %v", ok, err)
 	}
 }
+
+// previewRequest is a block of target from a root of its own, stamped
+// preview-only when preview is set.
+func (f *ledgerFixture) previewRequest(target, cursor string, preview bool) admission.CandidateRequest {
+	f.t.Helper()
+	req := f.request(target, f.published(evidenceSpec{target: target, cursor: cursor}))
+	req.Preview = preview
+	return req
+}
+
+// A preview stamp persists and marks the ledger. A preview arrival keeps
+// it; an arrival admission must execute clears it, because legacy skipped
+// that block.
+func TestAdmissionLedgerExecuteArrivalClearsPreview(t *testing.T) {
+	f := liveLedgerFixture(t)
+	c, id := f.enqueue(f.previewRequest("192.0.2.20", "preview-1", true))
+	if !c.Preview {
+		t.Fatalf("queued = %+v, want a preview stamp", c)
+	}
+	if bits, _ := f.metaFeatures(); bits&featurePreview == 0 {
+		t.Fatalf("features = %#x, want the preview bit", bits)
+	}
+	if _, _, err := f.l.Enqueue(f.previewRequest("192.0.2.20", "preview-2", true)); err != nil {
+		t.Fatal(err)
+	}
+	if !f.candidateOf(id).Preview {
+		t.Fatal("a preview arrival cleared the stamp")
+	}
+	if _, _, err := f.l.Enqueue(f.previewRequest("192.0.2.20", "preview-3", false)); err != nil {
+		t.Fatal(err)
+	}
+	if f.candidateOf(id).Preview {
+		t.Fatal("an execute-class arrival left the candidate a preview")
+	}
+	var err error
+	if f.l, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
+		t.Fatalf("reopening a ledger with the preview feature: %v", err)
+	}
+}
+
+// On a live ledger preview-only block work is uncharged: it needs no
+// ceiling credit or set slot, is never deferred for them, and is not
+// charged work a set read must budget.
+func TestAdmissionLedgerScheduleServesPreviewUncharged(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 1, Unclaimed: 1})
+	f.leaveCeilingCredit(0, 0)
+	_, id := f.enqueue(f.previewRequest("192.0.2.21", "preview-sched", true))
+	if charged, err := f.l.HasChargedWork(); err != nil || charged {
+		t.Fatalf("HasChargedWork = %v, %v; a preview charges nothing", charged, err)
+	}
+	picks, err := f.l.Schedule(admission.ScheduleLimits{General: 1, Reserved: 1, Members: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(picks) != 1 || picks[0].ID != id || picks[0].Cost != 0 {
+		t.Fatalf("picks = %+v; want the preview, uncharged", picks)
+	}
+	if c := f.candidateOf(id); c.Reason != 0 {
+		t.Fatalf("preview deferred: %+v", c)
+	}
+}

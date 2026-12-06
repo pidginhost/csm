@@ -175,6 +175,10 @@ func proveOutbox(tx *bolt.Tx, s admission.StorageState) error {
 	}
 	// Each attempt holds a slot for every row it wrote and every row it may
 	// still write, and has written no more rows than steps it took.
+	features, err := loadFeatures(tx)
+	if err != nil {
+		return err
+	}
 	future := uint64(0)
 	if err = tx.Bucket([]byte(admissionAttemptsBucket)).ForEach(func(_, v []byte) error {
 		a, decodeErr := admission.UnmarshalAttempt(v)
@@ -182,8 +186,17 @@ func proveOutbox(tx *bolt.Tx, s admission.StorageState) error {
 			return decodeErr
 		}
 		// Delivery removes the event row, but cannot remove the clock's
-		// proof that retirement followed the expiry and the outcome.
-		if a.Retired && (now.Before(a.ExpiresAt) || now.Before(a.Finished)) {
+		// proof that retirement followed the expiry, or a recorded drain,
+		// and the outcome.
+		if !a.Drained.IsZero() {
+			if features&featureDrain == 0 {
+				return admission.ErrCorruptRecord
+			}
+			if _, _, found, effectErr := loadEffect(tx, a); effectErr != nil || found {
+				return admission.ErrCorruptRecord
+			}
+		}
+		if a.Retired && !retirementProven(a, now) {
 			return admission.ErrCorruptRecord
 		}
 		future += heldAuditSlots(a)

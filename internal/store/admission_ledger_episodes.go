@@ -286,6 +286,12 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 			if !left.IsZero() {
 				gone = left
 			}
+			if q.started && !ignore && line.Kind == req.Kind && !req.Preview && c.Preview && !e.ObservedAt().After(line.Observed) {
+				state, err = previewBlockState(q.tx, state, c, e.ObservedAt())
+				if err != nil {
+					return "", false, err
+				}
+			}
 			states = append(states, state)
 		}
 	}

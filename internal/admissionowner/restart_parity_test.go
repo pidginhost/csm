@@ -68,13 +68,13 @@ func TestOwnerStartEndsIncidentBlocksQueuedBeforeIt(t *testing.T) {
 // last policy reading recorded.
 func TestOwnerWithoutAnEngineProviderExecutesNoBlocks(t *testing.T) {
 	o := &Owner{}
-	o.executesBlocks.Store(true)
+	o.scope.Store(&blockScope{live: true, entries: []admission.Entry{admission.EntryScan}})
 	defer func() {
 		if r := recover(); r != nil {
-			t.Fatalf("ExecutesBlocks without an engine provider panicked: %v", r)
+			t.Fatalf("ExecutesBlock without an engine provider panicked: %v", r)
 		}
 	}()
-	if o.ExecutesBlocks() {
+	if live, _ := o.ExecutesBlock(admission.EntryScan, 0); live {
 		t.Fatal("an owner without an engine provider executes blocks")
 	}
 }

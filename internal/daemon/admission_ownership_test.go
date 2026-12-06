@@ -97,6 +97,7 @@ func TestChallengeTimeoutAnswersTheRoutingRefusal(t *testing.T) {
 			checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteActive, Server: tc.server})
 			t.Cleanup(func() { checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteNone}) })
 			cfg, b := applyWiringSetup(t)
+			cfg.Challenge.Enabled = true
 			a := withRecordingAdmission(t)
 			a.executes = true
 			d := New(cfg, nil, nil, "")

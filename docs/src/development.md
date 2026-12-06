@@ -1220,7 +1220,7 @@ Detectors hand work to a nonblocking ingress. The ingress applies the same fair 
 
 - It judges freshness at that snapshot's admission time advanced by elapsed monotonic time, so an idle owner does not make new evidence look future-dated.
 - Durable victims remain counted until commit.
-- Reports arriving during a drain remain held for a later report-only commit, and overflow counts persist with their links.
+- Reports arriving during a drain remain held for the next commit. If a duplicate requests execution of a queued preview, that commit also clears the preview stamp. It counts only new reports.
 - Ingress cursor progress and loss counts are checkpointed even when only refusals occurred. Publication cannot overwrite later memory decisions.
 - The owner persists held items in groups.
 - An ingress generation that ends without a clean close is recorded as interrupted, since its unpersisted items cannot be counted.
@@ -1485,6 +1485,8 @@ What a later observation does depends on the state of the candidate of its kind:
 | Unknown outcome | Is refused the same way, but never extends the episode. The episode stays open until recovery retires the outcome. |
 | Final failure, or a retired unknown outcome | Can start the next generation. |
 
+A live address preview can yield to an executable block observed at the same time or earlier. The block upgrades a queued preview or starts a generation after a served preview. If an earlier generation executed or was refused, admission still needs evidence newer than that generation. When retained history cannot prove that order, admission refuses the block as stale. Another preview or a dry-run forecast still needs a newer observation after a served preview.
+
 #### Targets held by an unresolved attempt
 
 After an unknown outcome, other kinds may queue at that target. Scheduling and admission defer them as `pending_recovery` until the unknown is retired.
@@ -1544,7 +1546,7 @@ Startup reads the unresolved intents directly, without opening the ledger. A led
 
 Recovery retires the uncertainty of an unknown outcome once all three of these hold:
 
-1. Its absolute expiry has passed on a current, trusted clock.
+1. A trusted clock has reached its absolute expiry or the current block lease has elapsed since reservation.
 2. Its outcome rows are delivered.
 3. The engine finds nothing of it remaining.
 
@@ -1555,7 +1557,7 @@ Retirement does this:
 - The intent goes. The history and intent leave the recovery reserve.
 - An `expired_unproven` audit row records the event.
 
-Status counts the attempts that run and the unknown ones not yet retired, with the earliest expiry after which one can be retired. A missing or inconsistent intent marks only that section unreadable.
+Status counts the attempts that run and the unknown ones not yet retired, with the earliest deadline for checking an unknown attempt. A missing or inconsistent intent marks only that section unreadable.
 
 Opening the ledger checks retired attempts against the stored clock, even after their retirement events have been acknowledged.
 
@@ -1897,7 +1899,7 @@ What a restart does depends on the ledger:
 
 - An unreadable ledger restores unexpired unmarked rows with degraded coverage.
 - A readable ledger keeps a committed applied outcome and holds the rest.
-- Attempts without a committed outcome are unknown. Their rows are held back, and a new block of an address a held row names waits. Once the expiry passes, retirement removes the rows and the ledger retires the attempts.
+- Attempts without a committed outcome are unknown. Their rows are held back, and a new block of an address a held row names waits. Once the lease or expiry passes, recovery removes rows for blocks the firewall confirms are gone and retires their attempts.
 - A new boot retains the saved lease floor.
 
 The test kernel reads emitted transactions, including set families, timeouts and base chains. It does not assume a successful send installed the requested effects. It rejects incomplete batches and wrong set destinations before modeling loss. Mapped IPv6 keys never become IPv4 blocks.
@@ -1970,11 +1972,11 @@ When the failure is saved without a link, the ordinary bounded retry or the next
 
 #### Retiring unknown outcomes
 
-Each turn, before scheduling, the owner retires unknown outcomes whose expiry has passed.
+Before scheduling, the owner checks unknown outcomes at expiry or once the current block lease has elapsed since reservation, whichever comes first.
 
 1. It asks the engine, for up to 64 at a time, whether anything of them remains (`RetireBlockActions`). Running attempts are never sent.
 2. The engine removes each clear attempt's own row.
-3. The ledger then retires the attempt (`RetireUnproven`).
+3. The ledger records the retirement. An early drain records its time and frees the new block's slot. A claim on another admission block lasts until that victim expires.
 
 Each checked batch advances through action order, wrapping around, even when its retries are due by the next turn. A stop between the row removal and the ledger retirement leaves a row-less unknown that the next pass retires.
 
@@ -1982,7 +1984,7 @@ How long the owner waits before it asks again depends on what went wrong:
 
 | Case | Wait before the next try |
 |------|--------------------------|
-| An element is still present, as after a forward wall step | One minute, on that attempt's own wait. A held batch then cannot starve the intents behind it. |
+| An element is still present, as after a forward wall step | Until the original expiry if checked early, then one minute between checks. |
 | A degraded clock, a missing engine or an engine that cannot check | Nothing is retired. The next pass waits one second, doubling to a minute. |
 | The ledger refuses the retirement: undelivered outcomes, or a ledger clock that cannot yet prove the expiry | One second, doubling to a minute, for that attempt. |
 | A damaged record, or an attempt that ended another way | One minute. |
@@ -2006,7 +2008,7 @@ An owner without the firewall engine, or under a refused execution policy, retir
 - `admission.owner.retirement_held_by` names that cause (`engine` or `policy`) while unknown outcomes remain.
 - The doctor row `admission unresolved outcomes` names the cause with its fix, in place of a retire time.
 - Policy changes publish the retirement cause with the execution hold, preserving the cached ledger sample and its age.
-- Once the cause is gone, each unknown still retires only after its expiry and the engine's proof under a valid clock.
+- After recovery resumes, the lease or expiry must have passed and the engine must confirm the block is gone.
 
 A configured engine that has not started names no cause. Retirement retries on its waits and the firewall reports its own startup error.
 
@@ -2440,14 +2442,14 @@ A storage failure shows as `admission.owner.turn_error` and the doctor row `admi
 
 #### How long a first attempt lasts
 
-A first attempt lasts the legacy-selected lifetime, or the configured response's, never longer than `auto_response.block_expiry` (spec 5.6).
+A first attempt uses the selected lifetime or the configured response lifetime, capped at the longer of 30 days and `auto_response.block_expiry`. The funnel previews new requests for lifetimes above the lease.
 
 - An executable owner reads that limit from the policy of the epoch.
 - An owner without an engine reads it from the current configuration.
 - A policy whose `auto_response.block_expiry` is not positive is refused.
 - Retries keep that absolute expiry.
 
-The first selected temporary lifetime is durable and cannot be extended by a later report of the same candidate. Absent metadata retains the configuration-selected lifetime.
+A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Later reports keep the first executable lifetime. A request without a selected lifetime uses the configured expiry.
 
 #### Coalescing and entry bindings
 
@@ -2478,16 +2480,13 @@ Per-address funnels hand every selected block or challenge to admission before t
 
 #### When admission replaces the legacy block
 
-While admission executes blocks, the legacy block is skipped in two cases:
-
-- Admission accepts the block.
-- Admission refuses the block because the client is behind a trusted proxy or is a CDN edge.
+The funnel reads the owner's entry list, block lease and execution mode at handoff. For an eligible block, acceptance or a final refusal skips the legacy block. A closed ingress, an error outside admission, or a nonfinal rewritten-address refusal allows legacy to handle it if the entry is still enabled.
 
 A skipped legacy block makes no engine call, tracker row, queued retry or hourly charge.
 
 For a block admission accepts, the scan also drops every other legacy block of that address in the same pass: its queued retry, findings admission could not take, and mail spray findings.
 
-Every other mint or synchronous ingress refusal keeps the legacy block.
+While admission is live, the funnel marks requests that legacy will handle as previews at handoff. The legacy firewall decision comes later. A refused handoff records its refusal. Dry run queues forecasts without a preview stamp.
 
 Acceptance is not application. A later hold, dry-run change or queue displacement never returns that request to legacy.
 
@@ -2495,9 +2494,9 @@ When admission takes a derived block, the request ends before it reaches the fir
 
 #### Blocks that stay legacy
 
-Mail spray blocks stay legacy. So do derived blocks asked to last longer than `auto_response.block_expiry`. Admission would cut both to that expiry.
+Mail spray blocks stay legacy, whatever their lifetime, so they keep their own hourly budget. So do derived blocks asked to last longer than `auto_response.block_expiry`. While admission executes, the funnel hands both to it as previews with their roots and lifetimes, and legacy still applies them.
 
-The funnel reads `auto_response.block_expiry` the same way the scan loop does, with a 24-hour fallback for an empty, unparsable or nonpositive value. The daemon passes a nonpositive value to the policy unchanged, and the policy refuses it. The owner then executes nothing, so legacy keeps every block.
+The owner uses its installed block lease at handoff. An empty or unparsable expiry defaults to 24 hours. A nonpositive expiry holds execution and leaves new blocks to legacy. A shorter lease on reload advances the recovery check for an unknown block. A queued executable request keeps its handoff decision. When admission is live, a derived block that falls back to legacy still has to pass its entry's current switches, including for a permanent block. With a switch off, neither path blocks and the block is not previewed.
 
 #### Subnet funnels
 

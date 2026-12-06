@@ -192,13 +192,15 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, v admission.VictimOutco
 }
 
 // releaseSlot removes the record attempt a holds, if any, and gives back
-// the claim on its victim.
+// the claim on its victim after a definite failure.
 func (q *queueTx) releaseSlot(a admission.AttemptRecord) error {
 	rec, key, found, err := loadEffect(q.tx, a)
 	if err != nil || !found {
 		return err
 	}
-	if rec.Victim != (admission.EffectRef{}) {
+	// An unknown block may have removed its victim. Draining the block
+	// proves nothing about that removal, so keep the victim claimed.
+	if a.State != admission.StateUnknown && rec.Victim != (admission.EffectRef{}) {
 		if err = q.endClaim(rec.Victim, rec.Action, false); err != nil {
 			return err
 		}
@@ -436,7 +438,13 @@ func evictionsAgree(tx *bolt.Tx, records map[admission.ActionID]admission.Effect
 			}
 		} else if raw := tx.Bucket([]byte(admissionAttemptsBucket)).Get([]byte(rec.EvictedBy)); raw != nil {
 			a, decodeErr := admission.UnmarshalAttempt(raw)
-			if decodeErr != nil || clock.Now().Before(a.ExpiresAt) || (rec.Evicted && a.State != admission.StateVerified) || (!rec.Evicted && a.State != admission.StateExecuting && a.State != admission.StateUnknown) {
+			if decodeErr != nil || a.Attempt.ID != rec.EvictedBy {
+				return false
+			}
+			if clock.Now().Before(a.ExpiresAt) && (a.Drained.IsZero() || clock.Now().Before(a.Drained)) {
+				return false
+			}
+			if (rec.Evicted && a.State != admission.StateVerified) || (!rec.Evicted && a.State != admission.StateExecuting && a.State != admission.StateUnknown) {
 				return false
 			}
 		} else if clock.Now().Before(rec.Applied.Add(admission.HistoryRetention)) {

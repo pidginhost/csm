@@ -131,7 +131,7 @@ When CSM goes live it purges the stored dry-run examples in the background. Stat
 
 ## IP blocks
 
-CSM has two ways to apply an automatic block. Admission is the current one: it decides whether a block goes ahead by checking where the address came from, the hourly ceiling and the free room in the temporary block set. In dry run it records a forecast and applies nothing. An older blocking path still handles permanent blocks, mail spray blocks and a few fallbacks. [How admission decides a block](#how-admission-decides-a-block) has the full rules.
+CSM has two ways to apply an automatic block. Admission is the current one: it decides whether a block goes ahead by checking where the address came from, the hourly ceiling and the free room in the temporary block set. In dry run it records a forecast and applies nothing. An older blocking path still applies permanent blocks, mail login spray blocks, derived blocks that last longer than `auto_response.block_expiry`, and a few fallbacks. Admission previews temporary spray and longer derived blocks while the older path applies them. Permanent requests count as refusals in the admission comparison. [How admission decides a block](#how-admission-decides-a-block) has the full rules.
 
 ### Findings that always trigger IP block
 
@@ -696,11 +696,11 @@ Status, `csm doctor` and the findings history show the results. Forecast endings
 
 #### Blocks that stay on the older path
 
-- Permanent blocks, mail spray blocks, and derived blocks (challenge timeouts, central intelligence and incident blocks) that ask for longer than `auto_response.block_expiry`. When admission executes blocks, a derived block of any duration keeps a refusal for a forged address, a writable log, a final rewrite, a known CDN edge or a client behind a trusted proxy.
+- Permanent blocks, mail spray blocks, and derived blocks (challenge timeouts, central intelligence and incident blocks) that ask for longer than `auto_response.block_expiry`. The hourly comparison shows previews for temporary spray and longer derived blocks and refusals for permanent requests. If a separate request for the same address turns a queued preview into a live block, its response switches and lifetime govern that block. While admission enforces blocks, these blocks still need their response switched on: with it off, neither path blocks. When admission executes blocks, a derived block of any duration keeps a refusal for a forged address, a writable log, a final rewrite, a known CDN edge or a client behind a trusted proxy.
 - A block refused only because admission could not take new work at all.
 - A block refused because the web server rewrote the client address from a proxy header, in one of two cases: Apache, while CSM has never trusted its current web peer-log reader; or nginx reading a proxy header, in a configuration CSM reads whole and without PROXY protocol.
 
-An incident keeps the address attribution decision even after its timeline is trimmed or the daemon restarts. If an older incident has no recorded decision for the selected finding, admission refuses the escalation. Long and permanent requests recheck the current CDN inventory. An active incident records a refused permanent request once. Later findings do not repeat it.
+An incident keeps the address attribution decision even after its timeline is trimmed or the daemon restarts. A restored incident, including a credential spray, waits for a new finding that identifies the address as a threat before requesting another block. The same wait applies if trimming removes its only such finding. While admission is live, derived requests recheck the current CDN inventory before a fallback can block the address. An active incident records a refused permanent request once. Later findings do not repeat it.
 
 A rewrite refusal is final, and nothing goes to the older path, in these cases:
 
