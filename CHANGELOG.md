@@ -9,13 +9,22 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Highlights
+
+- Automatic permanent blocks now last 30 days and renew on repeat offenses. Daily summary webhooks report them under 30-day; update consumers that read permanent.
+- Email alerts can trust a private CA or a self-signed relay certificate, and relays on port 465 now use implicit TLS.
+- A failed alert email now raises a High finding naming the relay.
+- Scans and monitoring cover additional cPanel home partitions. For quarantine and restore there, install the drop-in that `csm doctor` flags.
+- Releasing a suspended mailbox now treats it as compromised unless you choose False alarm.
+- A Java application running as root that starts a shell, downloader or network tool is now reported.
+
 ### Security
 
 - A newly recognized proxy stays protected when admission cannot accept a derived block.
 - A restored incident now waits for a new finding that identifies the address as a threat before requesting its next automatic block.
 - A shared device's mail login advisory no longer hides a later suspicious login to the same mailbox.
 - With `auto_response.dry_run` off, hosts where sshd logs to the journal now block a threat-listed address seen in a recent SSH login.
-- When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from permanent blocks, even after a restart.
+- When admission enforces blocks, repeated incidents keep CDN edges and proxied visitors protected from long incident blocks, even after a restart.
 - Unexplained-root alerts stay Critical after the tracking table fills; only a thread CSM could not record is reported as High.
 - A Java application running as root that starts a shell, downloader or network tool is now reported like one running as an ordinary user.
 - Scans, real-time monitoring, brute-force detection and forensic snapshots cover additional cPanel home partitions. For quarantine and restore, install the `csm systemd-roots` drop-in flagged by `csm doctor`.
@@ -24,8 +33,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Added
 
-- Email alerts can trust a private CA or a relay's self-signed certificate listed in `alerts.email.smtp_ca_file`.
-- Email alerts through a relay on port 465 now use implicit TLS, with the same certificate checks as STARTTLS.
+- Email alerts can trust a private CA or a relay's self-signed certificate listed in `alerts.email.smtp_ca_file`, and relays on port 465 use implicit TLS.
 - `csm doctor` connects to the alert email relay with the same TLS checks as delivery and warns with the fix when it fails.
 - A failed alert email now raises a High finding naming the relay, so the Web UI, history and webhooks show that email is down.
 - The Email Queue tab can retry, return, delete or thaw several picked messages at once.
@@ -34,19 +42,30 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Malware scans now use YARA-X 1.25.0 and produce the same matches with the shipped rules.
 - Dry-run forecasts now show each automatic block with its own lifetime instead of cutting it to the default block lifetime.
-- With repeat-offender promotion enabled, `csm doctor` now warns when the counting window exceeds the available admission history.
+- With repeat-offender blocks enabled, `csm doctor` now warns when the counting window exceeds the available admission history.
 - Automatic permanent blocks now last 30 days and renew on repeat offenses; operator blocks can stay permanent. Daily summary webhooks report them under 30-day, not permanent.
 
 ### Fixed
 
+#### Automatic response
+
 - While admission enforces blocks, a disabled automatic response no longer blocks through the older path.
-- Findings name the account that owns the affected file, even when their message mentions another account's home.
 - A threat-listed address seen only in log records older than a day no longer triggers a reputation alert or block.
-- The AF_ALG write protection no longer reports or refuses host root, so its kernel crypto use stops raising false Critical alerts.
-- Alert email through a local relay is no longer sent twice when the relay drops the connection after accepting it.
 - A mail login after a few failed attempts now raises a High alert instead of blocking the address or counting as an attack.
 - A threat-listed IPv4 address that logged in to cPanel in the last day is no longer challenged or blocked for that listing.
+
+#### Mail
+
+- Alert email through a local relay is no longer sent twice when the relay drops the connection after accepting it.
 - A mailbox that sends once a month from the same country, such as a payroll run, is no longer suspended as compromised.
+
+#### Findings
+
+- Findings name the account that owns the affected file, even when their message mentions another account's home.
+
+#### Kernel protection
+
+- The AF_ALG write protection no longer reports or refuses host root, so its kernel crypto use stops raising false Critical alerts.
 
 ## [4.17.0] - 2026-12-03
 
