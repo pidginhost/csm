@@ -166,10 +166,6 @@ func admissionBlockEntries(cfg *config.Config) []admission.Entry {
 	return out
 }
 
-// mailSprayBlockChecks are the checks an enforce mode mail spray block
-// arrives under, through the scan entry.
-var mailSprayBlockChecks = []string{"smtp_bruteforce", "mail_bruteforce", "mail_account_compromised"}
-
 // admissionPreviewFlips lists, sorted, the preview flips whose blocks cfg
 // lets reach admission while its block lease leaves them to legacy:
 // incident ladder rungs of 7 and 30 days, a day-long central block, and
@@ -193,7 +189,7 @@ func admissionPreviewFlips(cfg *config.Config) []string {
 	}
 	add(admission.EntryCentral, served[admission.EntryCentral], centralBlockTTL)
 	if spray := sprayConfigFromThresholds(cfg); spray.Mode == sprayEnforce && spray.Window > 0 {
-		add(admission.EntryScan, mailSprayBlockChecks, spray.BlockTTL)
+		add(admission.EntryScan, checks.MailSprayBlockChecks, spray.BlockTTL)
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

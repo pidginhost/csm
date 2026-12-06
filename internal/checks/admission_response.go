@@ -75,6 +75,10 @@ func timeHandoff(start time.Time) {
 	handoffSeconds.Observe(time.Since(start).Seconds())
 }
 
+// MailSprayBlockChecks are the checks an enforce mode mail spray block
+// arrives under, through the scan entry.
+var MailSprayBlockChecks = []string{"smtp_bruteforce", "mail_bruteforce", "mail_account_compromised"}
+
 // respond asks admission for a response of kind to the address or prefix
 // f names, through via when it is set, and returns whether legacy must
 // leave the block to admission and whether admission accepted it to apply.
