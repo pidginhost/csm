@@ -52,7 +52,7 @@ type AdmissionOwner struct {
 	BlockEntries []string `json:"block_entries,omitempty"`
 	// PreviewFlips names the block shapes the live configuration lets
 	// reach admission that the owner previews while legacy applies them,
-	// under the same condition as BlockEntries.
+	// only while the owner executes: a dry run previews nothing live.
 	PreviewFlips []string `json:"preview_flips,omitempty"`
 	// RetirementHeldBy names what keeps unknown outcomes from retiring
 	// while the ledger holds some: "engine" for an owner without the

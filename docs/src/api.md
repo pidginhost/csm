@@ -431,7 +431,7 @@ When configured with the firewall engine, the owner reports the block paths allo
 
 `block_entries` names the entries through which admission can execute an automatic IP block. The possible entries are `scan`, `challenge_timeout`, `incident`, `incident_spray` and `central`. The comparison gate expects each named entry to be seen.
 
-`preview_flips` names the paths admission would preview while legacy handles the block during live execution. The owner also reports enabled preview paths in dry-run status.
+`preview_flips` names the paths admission would preview while legacy handles the block during live execution. It is present only while admission executes, not in a dry run.
 
 - `incident_7d`: the 7-day second block of an incident or credential spray incident, when it is longer than `auto_response.block_expiry`.
 - `long`: the 30-day third and subsequent blocks of the same incidents, when they are longer than `auto_response.block_expiry`.
