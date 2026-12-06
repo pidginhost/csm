@@ -45,7 +45,7 @@ auto_response:
   netblock_window: "168h"     # blocked IPs count this far back, expired blocks included; omitted defaults to 168h
   permblock: true             # promote temp blocks to permanent
   permblock_count: 4          # temp blocks before promotion; minimum 2
-  permblock_interval: "24h"   # positive counting window, capped at 168h; a longer value runs as 168h with a `csm doctor` warning; omitted defaults to 24h
+  permblock_interval: "24h"   # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omitted defaults to 24h
 
   # Response to http_scanner_profile findings: "challenge" (default)
   # routes the IP to the PoW challenge when challenge.enabled is true,

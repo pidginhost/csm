@@ -20,10 +20,10 @@ func (cfg *Config) BlockExpiryDuration() time.Duration {
 	return timeout
 }
 
-// PermBlockIntervalDuration is the window temporary blocks are counted in
-// for permanent-block escalation. Unset, unparseable or non-positive gives
-// the default. Admission keeps repeat-offense history only for
-// admission.HistoryRetention, so a longer window runs as that history.
+// PermBlockIntervalDuration is the window the admission long-block rule
+// counts repeat offenses in. Unset, unparseable or non-positive gives the
+// default. Admission keeps history only for admission.HistoryRetention, so
+// a longer window runs as that history.
 func (cfg *Config) PermBlockIntervalDuration() time.Duration {
 	d, _ := time.ParseDuration(DefaultPermBlockInterval)
 	if cfg != nil {

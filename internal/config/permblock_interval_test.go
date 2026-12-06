@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,12 @@ func TestPermBlockIntervalClampsToHistory(t *testing.T) {
 	cfg.AutoResponse.PermBlock, cfg.AutoResponse.PermBlockInterval = true, "720h"
 	var warned bool
 	for _, r := range validateWarnings(cfg) {
-		warned = warned || (r.Field == "auto_response.permblock_interval" && r.Level == "warn")
+		if r.Field == "auto_response.permblock_interval" && r.Level == "warn" {
+			warned = true
+			if want := "720h is longer than the 168h history admission keeps"; !strings.HasPrefix(r.Message, want) {
+				t.Errorf("warning %q, want prefix %q", r.Message, want)
+			}
+		}
 	}
 	if !warned {
 		t.Fatal("no warning for an interval longer than the history")

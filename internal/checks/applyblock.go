@@ -230,8 +230,9 @@ func permBlockStrike(cfg *config.Config, ip string, progress func()) bool {
 	return checkPermBlockEscalation(cfg.StatePath, ip, count, interval)
 }
 
-// PermBlockLimits is the configured permanent-block count and interval,
-// with the interval clamped to the admission history.
+// PermBlockLimits is the configured permanent-block count and interval.
+// The legacy tracker keeps its own history, so the interval is not clamped
+// to the admission history.
 func PermBlockLimits(cfg *config.Config) (int, time.Duration) {
 	// Load fills the default and validation rejects anything lower, so
 	// this only catches a Config assembled in code.
@@ -239,7 +240,7 @@ func PermBlockLimits(cfg *config.Config) (int, time.Duration) {
 	if count < config.MinBlockEscalationCount {
 		count = config.DefaultPermBlockCount
 	}
-	return count, cfg.PermBlockIntervalDuration()
+	return count, parseExpiryWithDefault(cfg.AutoResponse.PermBlockInterval, config.DefaultPermBlockInterval)
 }
 
 // requestBlocker takes a full firewall request.
