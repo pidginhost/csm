@@ -149,16 +149,20 @@ type eximLine struct {
 	number    int
 	text      string
 	continued bool
+	included  bool
 	physical  []string
 }
 
 // Exim joins continuations without adding spaces and ignores intervening
 // comments. Keep comments and physical line numbers for the ownership markers.
-// An .include makes the file unverifiable: CSM does not follow it.
-func eximLines(conf string) ([]eximLine, error) {
+// A followed include becomes its macro definitions, numbered as the include
+// line; any other .include makes the file unverifiable.
+func eximLines(conf string, inc EximIncludes) ([]eximLine, error) {
 	var out []eximLine
 	var text strings.Builder
 	current := -1
+	remaining := MaxEximConfigBytes
+	hasDefinitions := false
 	for i, raw := range strings.Split(conf, "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "#") {
@@ -166,7 +170,28 @@ func eximLines(conf string) ([]eximLine, error) {
 			continue
 		}
 		if strings.HasPrefix(line, ".include") {
-			return nil, fmt.Errorf("line %d: %w: .include is not followed", i+1, ErrUnverifiable)
+			p, ok := followableInclude(raw)
+			if !ok || current != -1 {
+				return nil, fmt.Errorf("line %d: %w: .include is not followed", i+1, ErrUnverifiable)
+			}
+			file, read := inc[p]
+			if !read {
+				return nil, fmt.Errorf("line %d: %w: included file was not read", i+1, ErrUnverifiable)
+			}
+			content := file.Reveal()
+			if len(content) > remaining {
+				return nil, fmt.Errorf("line %d: %w: included files exceed the configuration size limit", i+1, ErrUnverifiable)
+			}
+			remaining -= len(content)
+			defs, err := includedMacros(content)
+			if err != nil {
+				return nil, fmt.Errorf("line %d: %w", i+1, err)
+			}
+			hasDefinitions = hasDefinitions || len(defs) != 0
+			for _, def := range defs {
+				out = append(out, eximLine{number: i + 1, text: def, included: true, physical: []string{def}})
+			}
+			continue
 		}
 		if current == -1 {
 			if line == "" {
@@ -187,6 +212,11 @@ func eximLines(conf string) ([]eximLine, error) {
 	if current != -1 {
 		out[current].text = strings.TrimSpace(text.String())
 	}
+	if hasDefinitions {
+		if err := checkIncludeContext(out); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
@@ -194,10 +224,7 @@ func eximLines(conf string) ([]eximLine, error) {
 // continuations. Checking only the joined line can hide an included file.
 func checkEximIncludes(line eximLine, macros []eximMacro) error {
 	for i, physical := range line.physical {
-		if name, _, ok := strings.Cut(physical, "="); i == 0 && ok && macroNameRe.MatchString(strings.TrimSpace(name)) {
-			continue
-		}
-		lines, err := expandEximMacros(physical, macros)
+		lines, err := expandPhysicalLine(physical, i == 0, macros)
 		if err != nil {
 			return err
 		}
@@ -239,7 +266,7 @@ func splitACLVerb(line string) (string, string) {
 // cPanel's spam-score deny, ratelimit and forwarding options generate such
 // statements and routers; they would act on CSM's scan with their own
 // threshold and ignore an account's opt-out.
-func UngatedSpamUses(conf string) ([]int, error) {
+func UngatedSpamUses(conf string, inc EximIncludes) ([]int, error) {
 	var out []int
 	var macros []eximMacro
 	inACL, inCSM := false, false
@@ -251,7 +278,7 @@ func UngatedSpamUses(conf string) ([]int, error) {
 		}
 		stmt, unsafe, verb, gateDepth = 0, false, "", -1
 	}
-	parsed, err := eximLines(conf)
+	parsed, err := eximLines(conf, inc)
 	if err != nil {
 		return nil, err
 	}
@@ -367,10 +394,10 @@ func readsSpamVariable(s string) bool {
 
 // HasCutthrough reports whether a generated exim.conf enables cutthrough
 // delivery anywhere outside a comment.
-func HasCutthrough(conf string) (bool, error) {
+func HasCutthrough(conf string, inc EximIncludes) (bool, error) {
 	var macros []eximMacro
 	depth := 0
-	parsed, err := eximLines(conf)
+	parsed, err := eximLines(conf, inc)
 	if err != nil {
 		return false, err
 	}
@@ -456,6 +483,20 @@ func eximConditionalDepth(line string, depth int) int {
 	return depth
 }
 
+// Exim protects the name of a definition at the start of a logical line.
+// Only its right hand side undergoes substitution.
+func expandPhysicalLine(line string, first bool, macros []eximMacro) ([]string, error) {
+	name, rhs, definition := strings.Cut(line, "=")
+	if !first || !definition || !macroNameRe.MatchString(strings.TrimSpace(name)) {
+		return expandEximMacros(line, macros)
+	}
+	lines, err := expandEximMacros(rhs, macros)
+	for i, value := range lines {
+		lines[i] = name + "=" + value
+	}
+	return lines, err
+}
+
 func expandEximMacros(line string, macros []eximMacro) ([]string, error) {
 	lines := []string{line}
 	for _, macro := range macros {
@@ -487,7 +528,7 @@ func ForeignSpamdAddress(local string) (bool, error) {
 	inCSM := false
 	var macros []eximMacro
 	depth := 0
-	parsed, err := eximLines(local)
+	parsed, err := eximLines(local, nil)
 	if err != nil {
 		return false, err
 	}
@@ -536,15 +577,15 @@ type Placement struct {
 // LocateBlocks finds every CSM block and the ACL that holds it. Nested,
 // unpaired or boundary-crossing markers are an error: CSM never edits a file
 // whose blocks it cannot identify.
-func LocateBlocks(conf string) ([]Placement, error) {
-	return locateBlocks(conf, "", "", false)
+func LocateBlocks(conf string, inc EximIncludes) ([]Placement, error) {
+	return locateBlocks(conf, inc, "", "", false)
 }
 
 // locateBlocks starts in section and acl, so a hook file parses as the ACL
 // fragment cPanel inlines. Verification needs stronger evidence than
 // ownership: with verify set, it refuses blocks Exim could skip or rewrite,
 // since comments can still identify a block whose statements Exim skips.
-func locateBlocks(conf, section, acl string, verify bool) ([]Placement, error) {
+func locateBlocks(conf string, inc EximIncludes, section, acl string, verify bool) ([]Placement, error) {
 	var out []Placement
 	var macros []eximMacro
 	depth := 0
@@ -557,7 +598,7 @@ func locateBlocks(conf, section, acl string, verify bool) ([]Placement, error) {
 		entry, pending, hasElse bool
 	}
 	var branches []branch
-	parsed, err := eximLines(conf)
+	parsed, err := eximLines(conf, inc)
 	if err != nil {
 		return nil, err
 	}
@@ -571,8 +612,8 @@ func locateBlocks(conf, section, acl string, verify bool) ([]Placement, error) {
 		}
 		if verify {
 			// Exim handles directives before joining continuation lines.
-			for _, physical := range raw.physical {
-				lines, err := expandEximMacros(physical, macros)
+			for i, physical := range raw.physical {
+				lines, err := expandPhysicalLine(physical, i == 0, macros)
 				if err != nil {
 					return nil, fmt.Errorf("line %d: %w", number, err)
 				}
@@ -729,7 +770,7 @@ func CheckPlacement(blocks []Placement, rcptACL, dataACL string) error {
 		case dataACL:
 			data++
 		default:
-			return fmt.Errorf("CSM block at line %d is in unexpected ACL %q", b.Begin, b.ACL)
+			return fmt.Errorf("CSM block at line %d is in an unexpected ACL", b.Begin)
 		}
 	}
 	if main != 1 || rcpt != 1 || data != 2 {

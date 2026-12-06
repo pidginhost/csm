@@ -166,7 +166,7 @@ func installedBlockText(kind TargetKind, content string) (string, bool) {
 		section, acl = "acl", "csm_hook"
 	}
 	// Ownership markers alone cannot prove that Exim runs the rendered text.
-	blocks, err := locateBlocks(content, section, acl, true)
+	blocks, err := locateBlocks(content, nil, section, acl, true)
 	if err != nil || len(blocks) != 1 {
 		return "", false
 	}

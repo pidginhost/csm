@@ -9,8 +9,13 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Security
+
+- Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
+
 ### Fixed
 
+- Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 
 ## [4.18.0] - 2026-12-06

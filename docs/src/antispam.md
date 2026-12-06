@@ -89,11 +89,14 @@ CSM also refuses to install while any of these hold, and names the cause:
 - Exim settings, ACLs or filters already act on spam scores, such as `deny_spam_score_over_*`, `ratelimit_spam_score_over_*` or automatic spam deletion and forwarded-spam restrictions.
 - `/etc/exim.conf.local` holds another `spamd_address`.
 - Cutthrough delivery, PRDR or CHUNKING is enabled.
+- The Exim configuration includes a file CSM cannot check. CSM follows only an unconditional `.include_if_exists` of a lower case absolute path to a file of comments and one-line macro definitions, such as cPanel's SRS settings.
 - The Exim main log is not the one CSM reads (`log_file_path`).
 - An Exim or rspamd unit cannot reload.
 - Custom ACL hooks are disabled, or named lists used by the hooks are invalid.
 - A file CSM manages is not safe to change, or holds malformed CSM markers.
 - An rspamd override defeats the settings CSM writes. See [What CSM writes](#what-csm-writes).
+
+CSM checks the spam score and cutthrough conditions again on the rebuilt configuration before it reloads Exim.
 
 CSM does not change WHM options, account toggles, Redis or rspamd worker settings to satisfy these conditions.
 
