@@ -15,7 +15,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Spam learning continues when rspamd finds too many different text parts in a previously learned message to verify its score.
+- Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
 
 ## [4.18.0] - 2026-12-06
 
