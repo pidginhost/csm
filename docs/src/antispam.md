@@ -578,7 +578,7 @@ On a host without cPanel that runs Postfix, CSM manages rspamd only. Postfix alr
 
    CSM reads both settings from `main.cf` only. Per-service `-o smtpd_milters` overrides in `master.cf` are not read.
 2. rspamd must refuse the mail it rejects. Set `discard_on_reject` and `quarantine_on_reject` to false, once each, for example in `/etc/rspamd/local.d/worker-proxy.inc`. See [Reject options on the proxy worker](#reject-options-on-the-proxy-worker).
-3. Use rspamd 4.2 if you can. CSM accepts rspamd 3 or later, but its scope rule is tested with rspamd 4.2.3. The scope rule is the Lua rule CSM installs (`csm_scope.lua`). It decides which mail CSM's thresholds apply to and writes the scan records.
+3. Use rspamd 4.2 or 4.3 if you can. CSM accepts rspamd 3 or later, but its scope rule is tested with rspamd 4.2.3 and 4.3.2. The scope rule is the Lua rule CSM installs (`csm_scope.lua`). It decides which mail CSM's thresholds apply to and writes the scan records.
 4. `/etc/rspamd/lua.local.d` must exist, owned by root and not writable by group or others. CSM's scope rule goes there.
 5. Give CSM a scan socket. CSM uses it to check that rspamd answers. Add a Unix socket to rspamd's normal worker in `/etc/rspamd/local.d/worker-normal.inc`:
 
@@ -1025,7 +1025,7 @@ While learning is requested, CSM checks the conditions below during reconciliati
 
 #### Versions
 
-CSM needs rspamd 4.2.x and Redis 5.0.x, 6.2.x or 7.x. Other versions are refused.
+CSM needs rspamd 4.2.x or 4.3.x and Redis 5.0.x, 6.2.x or 7.x. Other versions are refused.
 
 #### Controller and control sockets
 
@@ -1249,11 +1249,11 @@ Retained messages consume their learning allowance until deletion succeeds. The 
 
 #### When a stored message stops matching its cluster
 
-rspamd can hash the same message differently from one check to the next, because the words it hashes depend on the language it detects.
+rspamd can hash the same message differently when it detects another language. Upgrading from 4.2 to 4.3 can also change the hashes of short multipart text without a Content-Type header.
 
 | Case | What CSM does |
 |---|---|
-| A stored message stops giving its cluster's value | Retires that cluster, removes its score and logs a warning. Other clusters and new reports are not affected. |
+| A stored message stops giving its cluster's value, or gives too many values to check | Retires that cluster, removes its score and logs a warning. Other clusters and new reports are not affected. |
 | An inspection fails | Leaves the cluster intact. |
 
 Before either outcome, CSM tries the message's text-only form. If that form reproduces the learned digest, CSM publishes it. After a failed inspection, publication otherwise waits for a later retry.

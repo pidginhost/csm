@@ -30,6 +30,11 @@ type Inspection struct {
 // still invalidates the inspection, but says nothing about backend health.
 var ErrMessageRejected = errors.New("inspection rejected the message")
 
+// The plugin counted the digests before refusing the body lookup.
+var errTooManyDigests = fmt.Errorf("%w: too many digests", ErrMessageRejected)
+
+var errIncompleteInspection = errors.New("inspection is incomplete")
+
 // ErrInspectionFailed marks a body inspection the controller answered with
 // an error status or an incomplete, failed or malformed reply. Storage or
 // the body can cause it, so blaming the message needs other evidence.
@@ -55,14 +60,13 @@ func ParseInspection(body []byte, explicit []Digest) (Inspection, error) {
 	if err != nil || len(fields) != 4 {
 		return Inspection{}, errors.New("inspection reply is malformed")
 	}
-	var complete bool
-	var distinct int
-	if json.Unmarshal(fields["complete"], &complete) != nil || !complete {
-		if bytes.Equal(fields["complete"], []byte("false")) && explicit == nil && rejectedMessage(fields) {
-			return Inspection{}, ErrMessageRejected
-		}
-		return Inspection{}, errors.New("inspection is incomplete")
+	if explicit == nil && bytes.Equal(fields["complete"], []byte("false")) {
+		return Inspection{}, bodyInspectionError(fields)
 	}
+	if !bytes.Equal(fields["complete"], []byte("true")) {
+		return Inspection{}, errIncompleteInspection
+	}
+	var distinct int
 	if json.Unmarshal(fields["distinct"], &distinct) != nil || distinct < 0 || distinct > MaxExplicitDigests {
 		return Inspection{}, errors.New("inspection has an invalid digest count")
 	}
@@ -111,26 +115,25 @@ func ParseInspection(body []byte, explicit []Digest) (Inspection, error) {
 
 // Only the plugin's pre-query body failures are local to one report.
 // Exact checks, storage errors and malformed replies still stop submissions.
-func rejectedMessage(fields map[string]json.RawMessage) bool {
+func bodyInspectionError(fields map[string]json.RawMessage) error {
 	var problems, results []json.RawMessage
 	var distinct int
 	if uclList(fields["errors"], &problems) != nil || len(problems) != 1 ||
 		uclList(fields["results"], &results) != nil || len(results) != 0 ||
 		json.Unmarshal(fields["distinct"], &distinct) != nil {
-		return false
+		return errIncompleteInspection
 	}
 	var reason string
 	if json.Unmarshal(problems[0], &reason) != nil {
-		return false
+		return errIncompleteInspection
 	}
-	switch reason {
-	case "cannot process message", "cannot hash message":
-		return distinct == 0
-	case "too many digests":
-		return distinct > MaxExplicitDigests
-	default:
-		return false
+	switch {
+	case distinct == 0 && (reason == "cannot process message" || reason == "cannot hash message"):
+		return ErrMessageRejected
+	case distinct > MaxExplicitDigests && reason == "too many digests":
+		return errTooManyDigests
 	}
+	return errIncompleteInspection
 }
 
 func parseResult(raw json.RawMessage) (Result, error) {
