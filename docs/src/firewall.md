@@ -304,7 +304,7 @@ The lifetimes in the table are what the older blocking path applies. Admission f
 - A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
 - It does not turn a non-positive lifetime into a permanent block.
 - The older path never lengthens a block that admission applied while it stands.
-- With `permblock` on, a repeat offender's next block lasts 30 days, within a quarter of the automatic temporary capacity; past that it keeps its normal lifetime.
+- With `permblock` on, admission can extend a repeat offender's next block to 30 days if the episode permits the full extension. When the long-block slots are full, the ordinary expiry applies.
 
 ### When the ladder resets
 
