@@ -252,17 +252,21 @@ func TestAdmissionAttributionSummaryRows(t *testing.T) {
 // owner's fixed list, as a typed field; beside it only a live preview's
 // observe step names a flip.
 func TestAdmissionPreviewSummaryRows(t *testing.T) {
-	if got, want := sortedKeys(admissionPreviewFlips), slices.Sorted(slices.Values(admission.PreviewFlips())); !slices.Equal(got, want) {
-		t.Fatalf("flips = %v, want %v", got, want)
-	}
+	covered := map[string]bool{}
 	a := NewAnonymizer(testSalt())
-	for _, flip := range admission.PreviewFlips() {
+	for _, tc := range []struct{ entry, flip string }{
+		{"incident", admission.FlipIncident7d}, {"incident_spray", admission.FlipIncident7d},
+		{"incident", admission.FlipLong}, {"incident_spray", admission.FlipLong},
+		{"scan", admission.FlipMailLoginSpray}, {"central", admission.FlipCentralDay},
+	} {
+		flip := tc.flip
+		covered[flip] = true
 		for _, decision := range []actionlog.Result{"queued", "coalesced", "observe", actionlog.Refused} {
 			r := summaryRow(decision, "")
 			if decision == actionlog.Refused {
 				r.Error = "policy"
 			}
-			r.ActorDetail, r.Preview = "incident", flip
+			r.ActorDetail, r.Preview = tc.entry, flip
 			out, err := a.Action(r)
 			if err != nil {
 				t.Fatalf("%s %s: %v", flip, decision, err)
@@ -275,6 +279,9 @@ func TestAdmissionPreviewSummaryRows(t *testing.T) {
 				t.Errorf("%s %s: verifier refused %+v: %v", flip, decision, out, err)
 			}
 		}
+	}
+	if got, want := sortedKeys(covered), slices.Sorted(slices.Values(admission.PreviewFlips())); !slices.Equal(got, want) {
+		t.Fatalf("tested flips = %v, want %v", got, want)
 	}
 	for name, flip := range map[string]string{"unknown flip": "forever", "free flip": "long for 203.0.113.9"} {
 		r := summaryRow("observe", "")
@@ -294,7 +301,7 @@ func TestAdmissionPreviewSummaryRows(t *testing.T) {
 		}
 	}
 	r := summaryRow("observe", "")
-	r.Preview = admission.FlipLong
+	r.ActorDetail, r.Preview = "incident", admission.FlipLong
 	good, err := a.Action(r)
 	if err != nil {
 		t.Fatal(err)
@@ -312,6 +319,32 @@ func TestAdmissionPreviewSummaryRows(t *testing.T) {
 		out.Preview = admission.FlipLong
 		if a.VerifyAction(out) == nil {
 			t.Errorf("verifier accepted a flip on a %s row: %+v", name, out)
+		}
+	}
+}
+
+func TestPreviewSummaryRequiresMatchingLiveBlock(t *testing.T) {
+	a := NewAnonymizer(testSalt())
+	for _, tc := range []struct{ entry, kind, result string }{
+		{"incident", "block_subnet", "queued"},
+		{"incident", "block_ip", "dry_run"},
+		{"scan", "block_ip", "observe"},
+	} {
+		r := summaryRow(actionlog.Result(tc.result), "")
+		r.Action, r.ActorDetail = tc.kind, tc.entry
+		if tc.result == dryRunDecision {
+			r.Prediction = "capacity_admit"
+		}
+		out, err := a.Action(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Preview, out.Preview = admission.FlipLong, admission.FlipLong
+		if _, err := a.Action(r); !errors.Is(err, errSummary) {
+			t.Errorf("%v: raw error = %v, want malformed summary", tc, err)
+		}
+		if a.VerifyAction(out) == nil || compareActionShape(out) {
+			t.Errorf("%v: accepted recorded preview", tc)
 		}
 	}
 }

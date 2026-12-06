@@ -209,6 +209,9 @@ func TestSummaryPreviewRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if line := r.Describe(); !strings.Contains(line, `preview="incident_7d"`) {
+		t.Errorf("summary hides its preview: %s", line)
+	}
 	if !strings.Contains(string(raw), `"preview":"incident_7d"`) {
 		t.Fatalf("encoded summary = %s", raw)
 	}
