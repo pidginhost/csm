@@ -34,6 +34,8 @@ const maxConfigBytes = 16 << 20
 // Layout holds the host files Collect reads.
 type Layout struct {
 	GeneratedConf string
+	// IncludeRoot prefixes the files GeneratedConf includes; "" on a host.
+	IncludeRoot   string
 	LocalConf     string
 	SpamdDisabled string
 	GlobalEnable  string
@@ -194,6 +196,7 @@ func (c collector) collect(ctx context.Context, socket string) antispam.HostFact
 
 	if exim {
 		f.GeneratedConf, f.GeneratedErr = readText(c.layout.GeneratedConf)
+		f.EximIncludes = c.eximIncludes(f.GeneratedConf)
 		if f.LocalConf, f.LocalErr = readText(c.layout.LocalConf); errors.Is(f.LocalErr, fs.ErrNotExist) {
 			f.LocalConf, f.LocalErr = "", nil
 		}
@@ -246,6 +249,7 @@ func CollectInstalled() antispam.HostFacts {
 func (c collector) installed() antispam.HostFacts {
 	f := antispam.HostFacts{Stack: c.stack()}
 	f.GeneratedConf, f.GeneratedErr = readText(c.layout.GeneratedConf)
+	f.EximIncludes = c.eximIncludes(f.GeneratedConf)
 	f.Targets = Targets(c.targets(f.Stack))
 	f.Record = c.record()
 	return f
@@ -408,6 +412,23 @@ func groupFiles(dir string) map[string]antispam.GroupFile {
 		out[group] = antispam.GroupFile{Content: content, Err: err}
 	}
 	return out
+}
+
+// eximIncludes reads the files conf includes in a way CSM can follow; a
+// missing file reads as empty. One that cannot be read is left out, so its
+// include stays unverifiable.
+func (c collector) eximIncludes(conf string) antispam.EximIncludes {
+	inc := antispam.EximIncludes{}
+	for _, p := range antispam.EximIncludePaths(conf) {
+		content, err := readText(c.layout.IncludeRoot + p)
+		if errors.Is(err, fs.ErrNotExist) {
+			content, err = "", nil
+		}
+		if err == nil {
+			inc[p] = content
+		}
+	}
+	return inc
 }
 
 func readText(p string) (string, error) {

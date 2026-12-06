@@ -300,7 +300,7 @@ func TestHasCutthroughAndForeignSpamdAddress(t *testing.T) {
 }
 
 func TestLocateBlocksAndPlacement(t *testing.T) {
-	blocks, err := LocateBlocks(generatedConf)
+	blocks, err := LocateBlocks(generatedConf, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestLocateBlocksAndPlacement(t *testing.T) {
 		"no begin": "# CSM-ANTISPAM END\n",
 		"crossing": "# CSM-ANTISPAM BEGIN\nbegin acl\n# CSM-ANTISPAM END\n",
 	} {
-		if _, err := LocateBlocks(conf); err == nil {
+		if _, err := LocateBlocks(conf, nil); err == nil {
 			t.Errorf("%s markers accepted", name)
 		}
 	}
@@ -345,7 +345,7 @@ func TestLocateBlocksRejectsWrongSections(t *testing.T) {
 		"macro ACL boundary":    "NEXT_ACL = check_data:\nbegin acl\ncheck_rcpt:\n" + MarkerBegin + "\nNEXT_ACL\n" + MarkerEnd + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := LocateBlocks(conf); err == nil {
+			if _, err := LocateBlocks(conf, nil); err == nil {
 				t.Fatal("invalid CSM block accepted")
 			}
 		})
@@ -355,7 +355,7 @@ func TestLocateBlocksRejectsWrongSections(t *testing.T) {
 func TestLocateBlocksEximSyntax(t *testing.T) {
 	for _, section := range []string{"begin   acl", "begin acls", "BEGIN acl"} {
 		conf := section + "\ncheck_data :\n" + MarkerBegin + "\n" + MarkerEnd + "\n"
-		got, err := LocateBlocks(conf)
+		got, err := LocateBlocks(conf, nil)
 		if err != nil {
 			t.Errorf("%q: %v", section, err)
 			continue
@@ -369,7 +369,7 @@ func TestLocateBlocksEximSyntax(t *testing.T) {
 
 func TestLocateBlocksMacroACL(t *testing.T) {
 	conf := "ACL_NAME = check_data:\nbegin acl\nACL_NAME\n" + MarkerBegin + "\n" + MarkerEnd + "\n"
-	got, err := LocateBlocks(conf)
+	got, err := LocateBlocks(conf, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,18 +378,18 @@ func TestLocateBlocksMacroACL(t *testing.T) {
 		t.Fatalf("blocks = %+v, want %+v", got, want)
 	}
 	ambiguous := strings.Replace(conf, "begin acl", ".ifdef OTHER_ACL\nACL_NAME == other_data:\n.endif\nbegin acl", 1)
-	if _, err := LocateBlocks(ambiguous); err == nil {
+	if _, err := LocateBlocks(ambiguous, nil); err == nil {
 		t.Fatal("ambiguous ACL ownership accepted")
 	}
 	mixed := "LINE = warn\n.ifdef OTHER_ACL\nLINE == check_data:\n.endif\nbegin acl\ncheck_rcpt:\nLINE\n" + MarkerBegin + "\n" + MarkerEnd + "\n"
-	if _, err := LocateBlocks(mixed); err == nil {
+	if _, err := LocateBlocks(mixed, nil); err == nil {
 		t.Fatal("optional macro ACL boundary accepted")
 	}
 }
 
 func ungated(t *testing.T, conf string) []int {
 	t.Helper()
-	lines, err := UngatedSpamUses(conf)
+	lines, err := UngatedSpamUses(conf, nil)
 	if err != nil {
 		t.Fatalf("UngatedSpamUses: %v", err)
 	}
@@ -398,7 +398,7 @@ func ungated(t *testing.T, conf string) []int {
 
 func cutthrough(t *testing.T, conf string) bool {
 	t.Helper()
-	found, err := HasCutthrough(conf)
+	found, err := HasCutthrough(conf, nil)
 	if err != nil {
 		t.Fatalf("HasCutthrough: %v", err)
 	}
@@ -416,10 +416,10 @@ func foreign(t *testing.T, local string) bool {
 
 // eximParsers runs every config parser on conf and returns their errors.
 func eximParsers(conf string) map[string]error {
-	_, errU := UngatedSpamUses(conf)
-	_, errC := HasCutthrough(conf)
+	_, errU := UngatedSpamUses(conf, nil)
+	_, errC := HasCutthrough(conf, nil)
 	_, errF := ForeignSpamdAddress(conf)
-	_, errL := LocateBlocks(conf)
+	_, errL := LocateBlocks(conf, nil)
 	return map[string]error{"UngatedSpamUses": errU, "HasCutthrough": errC, "ForeignSpamdAddress": errF, "LocateBlocks": errL}
 }
 
@@ -481,7 +481,7 @@ func TestUngatedSpamUsesElifBranches(t *testing.T) {
 // statement in Exim, so the block can no longer be identified.
 func TestLocateBlocksRejectsStatementContinuingAfterEnd(t *testing.T) {
 	block := "begin acl\nacl_smtp_data:\n" + MarkerBegin + "\nwarn\n  set acl_m_csm_score = 0\n" + MarkerEnd + "\n"
-	if _, err := LocateBlocks(block + "# comment\n  add_header = X-Spam-Score: $spam_score_int\n  accept\n"); err == nil || errors.Is(err, ErrUnverifiable) {
+	if _, err := LocateBlocks(block+"# comment\n  add_header = X-Spam-Score: $spam_score_int\n  accept\n", nil); err == nil || errors.Is(err, ErrUnverifiable) {
 		t.Errorf("continuation after END: err = %v, want a marker error", err)
 	}
 	for name, next := range map[string]string{
@@ -491,7 +491,7 @@ func TestLocateBlocksRejectsStatementContinuingAfterEnd(t *testing.T) {
 		"section":   "begin routers\n",
 		"eof":       "",
 	} {
-		if _, err := LocateBlocks(block + next); err != nil {
+		if _, err := LocateBlocks(block+next, nil); err != nil {
 			t.Errorf("%s after END rejected: %v", name, err)
 		}
 	}
@@ -572,13 +572,13 @@ func TestLocateBlocksChecksEveryFollowingBranch(t *testing.T) {
 		"nested":   ".ifdef OPTIONAL\n.ifdef OTHER\naccept\n.endif\n.else\naccept\n.endif\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := LocateBlocks(block + branch + "  add_header = X-Score: $spam_score_int\n"); !errors.Is(err, errContinuesBlock) {
+			if _, err := LocateBlocks(block+branch+"  add_header = X-Score: $spam_score_int\n", nil); !errors.Is(err, errContinuesBlock) {
 				t.Fatalf("got %v, want a continuation error", err)
 			}
 		})
 	}
 	allBranches := ".ifdef OPTIONAL\naccept\n.elifdef OTHER\ndeny\n.else\nwarn\n.endif\n"
-	if _, err := LocateBlocks(block + allBranches + "  add_header = X-Score: $spam_score_int\n"); err != nil {
+	if _, err := LocateBlocks(block+allBranches+"  add_header = X-Score: $spam_score_int\n", nil); err != nil {
 		t.Fatalf("every branch starts a statement: %v", err)
 	}
 }

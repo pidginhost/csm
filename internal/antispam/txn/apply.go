@@ -109,7 +109,7 @@ func (h *Host) Apply(s antispam.Settings) antispam.Result {
 	}
 	t.rememberEximBlocks(f.Targets, opts)
 	current, err := readFile(h.path(antispam.GeneratedEximConfPath))
-	generated := err == nil && antispam.CheckGenerated(current.content, hooks, opts["acl_smtp_rcpt"], opts["acl_smtp_data"]) == nil
+	generated := err == nil && antispam.CheckGenerated(current.content, h.eximIncludes(current.content), hooks, opts["acl_smtp_rcpt"], opts["acl_smtp_data"]) == nil
 	reloadRspamd := len(rspamdChanges) > 0 || !matches
 	rebuildExim := len(eximChanges) > 0 || !matches || !generated
 	if !reloadRspamd && !rebuildExim && len(roundcubeChanges) == 0 {
@@ -132,7 +132,7 @@ func (h *Host) Apply(s antispam.Settings) antispam.Result {
 	}
 	if rebuildExim {
 		verify := func(conf, rcptACL, dataACL string) error {
-			return antispam.CheckGenerated(conf, hooks, rcptACL, dataACL)
+			return antispam.CheckGenerated(conf, h.eximIncludes(conf), hooks, rcptACL, dataACL)
 		}
 		if step, err := t.exim(eximChanges, true, verify); err != nil {
 			return t.fail(step, err)

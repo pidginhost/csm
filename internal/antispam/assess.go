@@ -231,7 +231,7 @@ func current(s Settings, f HostFacts) bool {
 		return false
 	}
 	opts := ParseEximOptions(f.EximSettings.Stdout)
-	return CheckGenerated(f.GeneratedConf, hooks, opts["acl_smtp_rcpt"], opts["acl_smtp_data"]) == nil
+	return CheckGenerated(f.GeneratedConf, f.EximIncludes, hooks, opts["acl_smtp_rcpt"], opts["acl_smtp_data"]) == nil
 }
 
 // loadedConflicts compares the settings rspamd loaded with CSM's files,

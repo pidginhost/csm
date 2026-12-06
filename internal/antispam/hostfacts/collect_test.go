@@ -50,6 +50,7 @@ func testCollector(d string, run *fakeRun) collector {
 	return collector{
 		layout: Layout{
 			GeneratedConf:  filepath.Join(d, "exim.conf"),
+			IncludeRoot:    d,
 			LocalConf:      filepath.Join(d, "exim.conf.local"),
 			SpamdDisabled:  filepath.Join(d, "spamddisable"),
 			GlobalEnable:   filepath.Join(d, "global_spamassassin_enable"),
@@ -68,6 +69,23 @@ func testCollector(d string, run *fakeRun) collector {
 		readGroup:      func() ([]byte, error) { return nil, nil },
 		readPasswd:     func() ([]byte, error) { return nil, nil },
 		dovecot:        func(context.Context) (dovecot.Snapshot, error) { return dovecot.Snapshot{Complete: true}, nil },
+	}
+}
+
+// Only an include CSM can follow is read; a missing file reads as empty and
+// an unreadable one is left out, so its include stays unverifiable.
+func TestCollectReadsFollowableIncludes(t *testing.T) {
+	d := t.TempDir()
+	mkdir(t, filepath.Join(d, "etc"))
+	write(t, filepath.Join(d, "etc", "srs"), "SRS_SECRET = x\n")
+	write(t, filepath.Join(d, "etc", "plain"), "SRS_SECRET = x\n")
+	mkdir(t, filepath.Join(d, "etc", "dir"))
+	write(t, filepath.Join(d, "exim.conf"), ".include_if_exists /etc/srs\n.include_if_exists /etc/missing\n"+
+		".include_if_exists /etc/dir\n.include /etc/plain\n")
+	f := testCollector(d, &fakeRun{}).installed()
+	want := antispam.EximIncludes{"/etc/srs": "SRS_SECRET = x\n", "/etc/missing": ""}
+	if !maps.Equal(f.EximIncludes, want) {
+		t.Fatalf("includes %q, want %q", f.EximIncludes, want)
 	}
 }
 

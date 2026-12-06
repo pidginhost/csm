@@ -14,11 +14,11 @@ import (
 // from `exim -bP acl_smtp_rcpt acl_smtp_data`. Errors name blocks, never
 // configuration text. Conditional blocks or boundaries cannot prove that the
 // hooks are active; macro substitution must leave their statements unchanged.
-func CheckGenerated(conf string, h EximHooks, rcptACL, dataACL string) error {
+func CheckGenerated(conf string, inc EximIncludes, h EximHooks, rcptACL, dataACL string) error {
 	if rcptACL == "" || dataACL == "" || rcptACL == dataACL {
 		return errors.New("the RCPT and DATA ACL names must be two different names")
 	}
-	blocks, err := locateBlocks(conf, "", "", true)
+	blocks, err := locateBlocks(conf, inc, "", "", true)
 	if err != nil {
 		return err
 	}
@@ -65,8 +65,8 @@ func CheckGenerated(conf string, h EximHooks, rcptACL, dataACL string) error {
 // CheckGeneratedBlocks verifies prior blocks after a rollback, including
 // partial installations that cannot satisfy CheckGenerated's full layout.
 // Owned markers alone do not prove that Exim executes the restored text.
-func CheckGeneratedBlocks(conf string, want map[string][]string) error {
-	blocks, err := locateBlocks(conf, "", "", true)
+func CheckGeneratedBlocks(conf string, inc EximIncludes, want map[string][]string) error {
+	blocks, err := locateBlocks(conf, inc, "", "", true)
 	if err != nil {
 		return errors.New("cannot verify CSM blocks in the restored Exim configuration")
 	}

@@ -10,9 +10,9 @@ import (
 // as the ACL fragment cPanel inlines; exim.conf.local as main configuration.
 func fileBlocks(kind TargetKind, content string) ([]Placement, error) {
 	if kind == TargetEximHook {
-		return locateBlocks(content, "acl", "csm_hook", false)
+		return locateBlocks(content, nil, "acl", "csm_hook", false)
 	}
-	blocks, err := LocateBlocks(content)
+	blocks, err := LocateBlocks(content, nil)
 	if err != nil {
 		return nil, err
 	}
