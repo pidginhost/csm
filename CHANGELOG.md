@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Fixed
+
+- Developers running the Web UI tests see fewer false failures on busy machines.
+
 ## [4.18.0] - 2026-12-06
 
 ### Highlights

@@ -188,9 +188,7 @@ test('a late stats poll cannot undo the page refresh', async () => {
     const page = modsecPage();
     page.respond('/modsec/stats', 200, { total: 1 });
     page.window.CSM.refresh.manual();
-    await new Promise(r => setTimeout(r, 15));
-    const older = page.pending('/modsec/stats')[0];
-    assert.ok(older);
+    const older = await page.waitForRequest('/modsec/stats');
     older.settled = true;
     page.document.getElementById('modsec-refresh').click();
     page.respond('/modsec/stats', 200, { total: 2 });

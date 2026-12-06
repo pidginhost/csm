@@ -189,7 +189,7 @@ test('audit rows the server matched stay visible', async () => {
     const search = page.document.getElementById('fw-audit-search');
     search.value = 'deny_subnet';
     search.dispatchEvent(new page.window.Event('input'));
-    await new Promise(r => setTimeout(r, 350));
+    await page.waitForRequest('search=deny_subnet');
     page.respond('search=deny_subnet', 200, items([{ action: 'deny_subnet', ip: '203.0.113.0/24', source: 'web_ui', timestamp: '2026-09-22T10:00:00Z' }]));
     await new Promise(r => setTimeout(r, 350));
     const rows = Array.from(page.document.querySelectorAll('#firewall-audit-table tbody tr'))

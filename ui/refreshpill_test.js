@@ -40,29 +40,29 @@ test('an action or a lookup after load is not an update', async () => {
     assert.equal(p.window.CSM.refresh.lastFetchAt, 0);
 });
 
-test('a manual refresh and a refresh tick are updates', async () => {
+test('a manual refresh and a refresh tick are updates', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
     const p = page();
     finishLoading(p);
     p.window.CSM.refresh.onRefresh(() => { p.window.CSM.get('/api/v1/stats'); });
     p.window.CSM.refresh.manual();
     p.respond('/api/v1/stats', 200, {});
     await settle();
-    const first = p.window.CSM.refresh.lastFetchAt;
-    assert.ok(first > 0, 'manual refresh did not count');
-    let tick;
-    p.window.CSM.refresh.interval(() => { tick = p.window.CSM.get('/api/v1/history'); }, 5);
-    await new Promise(r => setTimeout(r, 30));
+    assert.equal(p.window.CSM.refresh.lastFetchAt, 1000, 'manual refresh did not count');
+    t.mock.timers.tick(1);
+    const timer = p.window.CSM.refresh.interval(() => p.window.CSM.get('/api/v1/history'), 5);
+    await p.waitForRequest('/api/v1/history');
+    timer.stop();
     p.respond('/api/v1/history', 200, {});
     await settle();
-    assert.ok(tick, 'the tick did not run');
-    assert.ok(p.window.CSM.refresh.lastFetchAt >= first);
+    assert.equal(p.window.CSM.refresh.lastFetchAt, 1001, 'the refresh tick did not count');
 });
 
 test('a poller response is an update', async () => {
     const p = page();
     finishLoading(p);
     const poller = p.window.CSM.poll('/api/v1/status', 5, () => {});
-    await new Promise(r => setTimeout(r, 30));
+    await p.waitForRequest('/api/v1/status');
     p.respond('/api/v1/status', 200, {});
     poller.stop();
     await settle();
