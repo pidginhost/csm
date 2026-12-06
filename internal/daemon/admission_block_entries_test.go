@@ -34,7 +34,7 @@ func TestAdmissionBlockEntriesFollowTheConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := admissionBlockEntries(cfg); !slices.Equal(got, tc.want) {
+			if got, _ := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry)); !slices.Equal(got, tc.want) {
 				t.Fatalf("entries = %v, want %v", got, tc.want)
 			}
 		})
@@ -54,7 +54,7 @@ func TestExecutionPolicyExecutesSwitchedOffEntries(t *testing.T) {
 	if !slices.Equal(p.ExecutableEntries, all) {
 		t.Fatalf("executable entries = %v, want %v", p.ExecutableEntries, all)
 	}
-	if got := p.BlockEntries(); !slices.Equal(got, []admission.Entry{admission.EntryScan}) {
+	if got, _ := p.BlockPaths(); !slices.Equal(got, []admission.Entry{admission.EntryScan}) {
 		t.Fatalf("block entries = %v, want only the scan entry", got)
 	}
 }
@@ -65,7 +65,8 @@ func TestExecutionPolicyExecutesSwitchedOffEntries(t *testing.T) {
 // enforce mode mail spray block.
 func TestAdmissionPreviewFlipsFollowTheConfig(t *testing.T) {
 	const on = "auto_response:\n  enabled: true\n  block_ips: true\n"
-	const incidents = "incidents:\n  auto_block:\n    enabled: true\n    block_at_severity: high\n"
+	const incidentBlock = "  auto_block:\n    enabled: true\n    block_at_severity: high\n"
+	const incidents = "incidents:\n" + incidentBlock
 	const spraySuppression = "incidents:\n  spray_suppression:\n    enabled: true\n    block_at_severity: critical\n"
 	const central = "reputation:\n  central:\n    enabled: true\n    action: block_if_local_corroborated\n"
 	const mailSpray = "thresholds:\n  mail_spray_mode: enforce\n"
@@ -83,6 +84,8 @@ func TestAdmissionPreviewFlipsFollowTheConfig(t *testing.T) {
 		{"30d lease", on + lease("720h") + all, []string{"mail_login_spray"}},
 		{"incident switch off", on + lease("12h") + central + mailSpray, []string{"central_day", "mail_login_spray"}},
 		{"incident spray ladder", on + spraySuppression, []string{"incident_7d", "long"}},
+		{"both incident ladders", on + spraySuppression + incidentBlock, []string{"incident_7d", "long"}},
+		{"mail spray shorter than lease", on + mailSpray + "  mail_spray_block_expiry: 1h\n", []string{"mail_login_spray"}},
 		{"central off", on + lease("12h") + incidents, []string{"incident_7d", "long"}},
 		{"mail spray observe", on + lease("12h") + incidents + central, []string{"central_day", "incident_7d", "long"}},
 		{"mail spray off", on + incidents + "thresholds:\n  mail_spray_mode: off\n", []string{"incident_7d", "long"}},
@@ -92,13 +95,13 @@ func TestAdmissionPreviewFlipsFollowTheConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := admissionPreviewFlips(cfg); !slices.Equal(got, tc.want) {
+			if _, got := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry)); !slices.Equal(got, tc.want) {
 				t.Fatalf("flips = %v, want %v", got, tc.want)
 			}
 		})
 	}
-	if got := admissionPreviewFlips(nil); got != nil {
-		t.Fatalf("no config names %v", got)
+	if entries, got := admissionBlockPaths(nil, 0); entries != nil || got != nil {
+		t.Fatalf("no config names entries %v, flips %v", entries, got)
 	}
 }
 
@@ -110,11 +113,33 @@ func TestExecutionPolicyNamesPreviewFlips(t *testing.T) {
 	d := &Daemon{}
 	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\nthresholds:\n  mail_spray_mode: enforce\n")
 	p := d.executionPolicy()
-	if got := p.PreviewFlips(); !slices.Equal(got, []string{"mail_login_spray"}) {
+	if _, got := p.BlockPaths(); !slices.Equal(got, []string{"mail_login_spray"}) {
 		t.Fatalf("preview flips = %v, want mail_login_spray", got)
 	}
 	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n")
-	if got := p.PreviewFlips(); got != nil {
+	if _, got := p.BlockPaths(); got != nil {
 		t.Fatalf("preview flips after a reload = %v, want none", got)
+	}
+}
+
+// A published lease can change before the owner installs its next policy.
+// Routing still uses the installed lease, while response switches are live.
+func TestStatusBlockPathsUseInstalledLease(t *testing.T) {
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	const on = "auto_response:\n  enabled: true\n  block_ips: true\n"
+	const central = "reputation:\n  central:\n    enabled: true\n    action: block_if_local_corroborated\n"
+	d := &Daemon{}
+	publishTestConfig(t, on+"  block_expiry: 24h\n")
+	p := d.executionPolicy()
+	publishTestConfig(t, on+"  block_expiry: 12h\n"+central)
+	entries, flips := p.BlockPaths()
+	if !slices.Contains(entries, admission.EntryCentral) || len(flips) != 0 {
+		t.Fatalf("installed day lease: entries %v, flips %v", entries, flips)
+	}
+	p = d.executionPolicy()
+	entries, flips = p.BlockPaths()
+	if slices.Contains(entries, admission.EntryCentral) || !slices.Equal(flips, []string{admission.FlipCentralDay}) {
+		t.Fatalf("new half-day lease: entries %v, flips %v", entries, flips)
 	}
 }
