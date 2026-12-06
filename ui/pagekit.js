@@ -170,6 +170,9 @@ function loadPage(bodyHTML, scripts, options = {}) {
             return requests[i];
         },
         pending(match) { return requests.filter(r => !r.settled && (!match || r.url.includes(match))); },
+        waitForRequest(match) {
+            return until(() => page.pending(match)[0], 'a request for ' + match);
+        },
         run(code) { return vm.runInContext(code, context); },
         // load runs one more script, for tests that prepare the page first.
         load(name) { vm.runInContext(source(name), context, { filename: name }); }
@@ -179,6 +182,18 @@ function loadPage(bodyHTML, scripts, options = {}) {
 
 function safeJSON(s) {
     try { return JSON.parse(s); } catch (e) { return s; }
+}
+
+// Page timers are unref'd. Keep the loop alive until the test observes the
+// expected result, with a deadline so a missing request fails the test.
+async function until(check, description) {
+    const deadline = performance.now() + 5000;
+    for (;;) {
+        const result = check();
+        if (result) return result;
+        if (performance.now() >= deadline) throw new Error('timed out waiting for ' + description);
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
 }
 
 // settle lets promise chains and zero-delay timers run.
@@ -201,4 +216,4 @@ function items(list, extra) {
     return Object.assign({ items: list, total: list.length }, extra || {});
 }
 
-module.exports = { loadPage, settle, jsonResponse, templateBody, items, byText, SHARED, RUNTIME, ALL_FEATURES };
+module.exports = { loadPage, settle, until, jsonResponse, templateBody, items, byText, SHARED, RUNTIME, ALL_FEATURES };
