@@ -34,6 +34,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Malware scans now use YARA-X 1.25.0 and produce the same matches with the shipped rules.
 - Dry-run forecasts now show each automatic block with its own lifetime instead of cutting it to the default block lifetime.
+- `csm doctor` now warns when the repeat-offender counting window exceeds the history CSM keeps, and a longer window is shortened to fit.
 
 ### Fixed
 

@@ -275,7 +275,7 @@ auto_response:
   netblock_threshold: 3
   permblock: false
   permblock_count: 4
-  permblock_interval: "24h"
+  permblock_interval: "24h"   # capped at 168h; longer runs as 168h with a csm doctor warning
   mail_auth_recovery:
     restart_enabled: false
     down_grace: "10m"
