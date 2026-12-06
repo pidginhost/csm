@@ -297,7 +297,7 @@ Each flip's report line gives its legacy blocks, the blocks matched, the refusal
 | short | Every block matched a step, but fewer than three matched, the run spans less than 72 hours, or the run has another failure. |
 | FAIL | A block was refused, is unexplained or could not be classified. |
 
-A failed flip fails the run's gate. A short flip does not. A flip passes only when the run shows no failure other than executable entries still short of their floor. Any unexplained block or invalid or queue overflow refusal holds every flip at short. Each flip is judged apart: one flip's failure leaves the others alone. On a live host, legacy applies no block of an executable entry, so the run's verdict fails until it spans seven days, while a flip can pass at 72 hours. The last line, `flips:`, names each listed flip's state in the judged run. A flip change cites a report whose `flips:` line names that flip pass.
+A failed flip fails the run's gate. A short flip does not. A flip passes only when the run shows no failure other than executable entries still short of their floor. Any unexplained entry block, or any invalid or queue overflow refusal, holds every flip at short. Each flip is judged apart: one flip's failure leaves the others alone. On a live host, legacy applies no block of an executable entry, so the run's verdict fails until it spans seven days, while a flip can pass at 72 hours. The last line, `flips:`, names each listed flip's state in the judged run. A flip change cites a report whose `flips:` line names that flip pass.
 
 ### What you must still verify
 
@@ -305,6 +305,7 @@ A passing gate is not the whole acceptance:
 
 - Verify the status and metric criteria the report names. Only `csm status` and the metrics show Critical deferrals, queue evictions and the handoff latency.
 - Prove collector coverage and an undamaged ledger through status and doctor before accepting the comparison as passed.
+- Check that status shows no `comparison_incomplete` for the run. `compare` cannot see rows the owner failed to write.
 - Keep the report private. It describes one host's responses.
 
 Give `compare` only the outputs of one joined `anonymize` run. That run already passed its leak check. `compare` checks the shape of every row, but a shape check cannot prove the rows came from that run.
