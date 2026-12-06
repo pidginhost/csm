@@ -1250,7 +1250,7 @@ rspamd can hash the same message differently when it detects another language. U
 
 | Case | What CSM does |
 |---|---|
-| A stored message no longer yields just its original digest, including when rspamd counts too many digests to look up | Retires that cluster, removes its score and logs a warning. Other clusters and new reports are not affected. |
+| A stored message stops giving its cluster's value, or gives too many values to check | Retires that cluster, removes its score and logs a warning. Other clusters and new reports are not affected. |
 | An inspection fails | Leaves the cluster intact. |
 
 Before either outcome, CSM tries the message's text-only form. If that form reproduces the learned digest, CSM publishes it. After a failed inspection, publication otherwise waits for a later retry.
