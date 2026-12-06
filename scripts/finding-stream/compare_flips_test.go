@@ -130,6 +130,21 @@ func TestCompareFlipPassesWhileLiveEntriesAreShort(t *testing.T) {
 	}
 }
 
+func TestCompareUnmarkedSummariesCannotPassAFlip(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	report := compareGate(t, findings, append(actions, window(0, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"run unmarked\n",
+		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n",
+		"gate: FAIL: summaries name no run\n",
+		"verdict: FAIL: no summaries of run 2\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
 // Any other failure in the run holds every flip at short, however clean
 // its own previews: an unexplained entry block, or an invalid or queue
 // overflow refusal. TestCompareMixesEntriesAndFlips shows another flip's

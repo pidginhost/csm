@@ -640,7 +640,7 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 	if len(unexplained) > 0 || r.invalid > 0 || r.overflow > 0 {
 		reasons = append(reasons, "unexplained, invalid or queue overflow decisions")
 	}
-	failedFlips := r.reportFlips(b, checks, status, flips, span, len(reasons) > 0)
+	failedFlips := r.reportFlips(b, checks, status, flips, span, epoch == 0 || len(reasons) > 0)
 	switch {
 	case epoch == 0:
 		b.WriteString("gate: FAIL: summaries name no run\n")
@@ -747,11 +747,6 @@ func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, s
 		windowState = "short"
 	}
 	fmt.Fprintf(b, "preview flips: window %s, needs %s: %s; floor %d matched blocks of each\n", span, compareFlipMinWindow, windowState, compareFloor)
-	fails := func(flip string) bool {
-		t := flips[flip]
-		return t != nil && (len(t.refused) > 0 || len(t.unexplained) > 0) || len(r.unclassified[flip]) > 0
-	}
-	held := runFailed
 	var failed []string
 	for _, flip := range status.flips {
 		t := flips[flip]
@@ -765,10 +760,10 @@ func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, s
 		}
 		state := "pass"
 		switch {
-		case fails(flip):
+		case refused > 0 || len(t.unexplained) > 0 || len(r.unclassified[flip]) > 0:
 			state = "FAIL"
 			failed = append(failed, flip)
-		case held || !long || t.matched < compareFloor:
+		case runFailed || !long || t.matched < compareFloor:
 			state = "short"
 		}
 		fmt.Fprintf(b, "  %s: %d legacy, %d matched, %d refused", flip, t.legacy, t.matched, refused)
