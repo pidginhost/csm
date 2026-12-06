@@ -191,6 +191,8 @@ type queueTx struct {
 	shared  bool
 	// executed is the handle's execute readings (AdmissionLedger.executed).
 	executed map[admission.ActionID]admission.EpisodeClock
+	// long is the handle's long-block rule (AdmissionLedger.long).
+	long admission.LongPolicy
 }
 
 func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error) {
@@ -199,7 +201,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 		return nil, err
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
-	q.executed, q.refused = l.executed, &l.refused
+	q.executed, q.refused, q.long = l.executed, &l.refused, l.long
 	return q, nil
 }
 

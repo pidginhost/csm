@@ -172,7 +172,7 @@ func loadEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord,
 // removal evicts the victim, whose record gives up its slot and stays,
 // evicted, until its expiry; a spared victim returns to the pool. An
 // attempt without a record (a preview, or one reserved by an earlier
-// build) holds no slot.
+// build) holds no slot. The block counts a long-block strike.
 func (q *queueTx) markApplied(a admission.AttemptRecord, v admission.VictimOutcome, elapsed time.Duration) error {
 	rec, key, found, err := loadEffect(q.tx, a)
 	if err != nil || !found {
@@ -188,7 +188,11 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, v admission.VictimOutco
 	if err != nil {
 		return err
 	}
-	return q.tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data)
+	if err = q.tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data); err != nil {
+		return err
+	}
+	// Only a live ledger has effect records, so strikes are live-only.
+	return q.strike(rec)
 }
 
 // releaseSlot removes the record attempt a holds, if any, and gives back
