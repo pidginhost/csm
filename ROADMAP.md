@@ -42,7 +42,7 @@ A tier with no open item has no heading below.
 These gates run in the internal CI pipeline, which requires signed
 multi-architecture builds, fixture privacy, the pinned clean corpus, the
 production-tag and real-kernel jobs, release preflight and cloud integration
-on fresh servers. Two gates are open:
+on fresh servers. Three gates are open:
 
 - [ ] A licensed cPanel environment on every tag; see
   [cPanel release tests](docs/src/cpanel-release-tests.md). The integration
@@ -53,10 +53,14 @@ on fresh servers. Two gates are open:
   [cPanel release test coverage](#cpanel-release-test-coverage).
 - [ ] Detection-quality evidence per release, as defined under
   [detection quality metrics](#detection-quality-metrics-per-release).
+- [ ] Kernel tests on the deployed kernel line. The real-kernel job runs on
+  a newer kernel than the EL8 and CloudLinux 8 kernel (4.18). Open until the
+  same job passes on every tag on a runner booted with that kernel, and a
+  failure there blocks the tag like the existing job.
 
-CI kernels are newer than the deployed EL8 and CloudLinux 8 kernel, so
-kernel capabilities are probed at runtime and reported by `csm doctor`; a
-new kernel dependency needs a runtime probe and a doctor check.
+Until then kernel capabilities are probed at runtime and reported by
+`csm doctor`; a new kernel dependency needs a runtime probe and a doctor
+check either way.
 
 ## Priority 2 -- detection precision and response safety
 
@@ -220,7 +224,10 @@ cPanel coverage, nothing about detection.
 false positives per site and day, actions exercised and rolled back,
 detector regressions against the previous tag and the performance impact
 under [resource budgets](#resource-and-performance-budgets); a tag is refused
-past defined thresholds.
+past defined thresholds. The report is published with every release: the
+self-test catch rate and known gaps, attack-corpus detection per detector and
+clean-corpus false positives per detector. Private attack samples appear only
+as counts, never as names, paths or hashes.
 
 **Depends on:** the clean corpus report. **Size:** M.
 
@@ -250,15 +257,54 @@ sitting.
 **Depends on:** [durable action lifecycle](#durable-action-lifecycle).
 **Size:** L.
 
-### Optional MFA for browser administrators
+### Unprivileged Web UI and API process
 
-**Problem:** administrator logins have no second factor. Add optional
-WebAuthn with an enrollment, recovery and credential-loss story on the
-existing session and named-token boundary.
+**Problem:** the HTTPS listener (TLS, login, sessions, request parsing, the
+event stream and the MCP endpoint) is the only part of CSM reachable from
+the network, and it runs inside the root daemon. A bug in it reads any file
+the daemon can read and reaches every action directly. The helper limits
+what the main process can do; it does not take the listener out of it.
 
-**Acceptance:** enrollment, authentication, lost-device recovery and removal
-have tested authorization and session-revocation behaviour; API token scopes
-are unchanged. See [browser sessions](docs/src/webui.md#browser-sessions).
+**Acceptance:** the listener runs as its own service with a dynamic user,
+no capabilities and no read access to account homes or CSM state; it holds
+only its TLS key and credential verifiers; every read and action goes to
+the main process over an authenticated local socket that re-checks scope,
+CSRF and safety admission; a compromised listener can do no more than a
+valid admin session, under the helper's budgets.
+
+**Depends on:** [Web UI module split](#web-ui-module-split).
+**Size:** L.
+
+### Remote content parsed outside the root process
+
+**Problem:** threat-intelligence and reputation replies, verified-bot range
+feeds, GeoIP databases and rule downloads are fetched and parsed in the root
+process, so a hostile or hijacked upstream reaches root parsers. YARA-X,
+PHP and archive parsing already run in unprivileged workers.
+
+**Acceptance:** every remote response body is parsed in a worker with no
+capabilities, no writable paths and no access to CSM state, which returns
+validated records; signatures are still verified before anything is applied;
+a malformed or oversized reply is refused with the previous data kept.
+
+**Size:** M.
+
+### MFA for browser administrators
+
+**Problem:** a browser login takes one admin credential, so a leaked token is
+a full admin session wherever the port is reachable. The default install
+serves the UI on an IP address with a self-signed certificate, where browsers
+refuse WebAuthn, so the first factor is TOTP from an authenticator app.
+
+**Acceptance:** an admin credential can require a TOTP code at browser login,
+and the operator can require it for every browser login; root enrolls,
+resets and removes it with a CLI command on the host, which is also the
+lost-device recovery; the secret is never returned by the API or logged; a
+code is accepted once within a narrow clock window, and failed codes count
+toward the login limit; enrollment, reset and removal revoke that
+credential's browser sessions; API bearer tokens are unchanged. WebAuthn
+follows as an option for hosts with a real hostname and certificate. See
+[browser sessions](docs/src/webui.md#browser-sessions).
 
 **Size:** M.
 
@@ -289,6 +335,20 @@ exceeds it; symlink chains and CageFS mount edge cases are tested;
 race-detector stress runs cover concurrent paths.
 
 **Size:** L.
+
+### Published test results per release
+
+**Problem:** test and gate results stay in internal CI; a release page shows
+coverage and nothing about which suites ran, on which kernels, or what was
+waived.
+
+**Acceptance:** every tag publishes a test summary as a release asset and one
+line on the release page: per suite and gate, pass or fail, test counts,
+kernels and platforms covered, and any waiver with its reason. It is
+generated from job reports, never written by hand, and the fixture privacy
+scan blocks the release if it carries a hostname, address or account name.
+
+**Size:** S.
 
 ### External security review
 
