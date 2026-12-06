@@ -882,7 +882,9 @@ An effect record is an automatic block's hold on a slot of the temporary block s
 - Only records still holding slots contribute to occupancy and expiry wakes.
 - Only a live ledger has effect records.
 
-The effect records' partition tally rejects negative counts, underflow and overflow. A failed addition returns the original tally. Combining a tally with set occupancy also returns an error and the original occupancy if either partition's total is invalid or overflows.
+The effect records' partition tally rejects negative counts, underflow and overflow. Long blocks count toward their partition and cannot outnumber the blocks in both partitions combined. A failed addition returns the original tally. An invalid tally or overflowing partition total leaves set occupancy unchanged and returns an error.
+
+A long-block history record expires when both its strike window and its renewal period have ended. Renewal starts at the recorded end of the previous long block and lasts 30 days. Within the strike window, an address can qualify independently through its strike count.
 
 Startup readers report an error if the effects bucket disagrees with the schema or an effect is a nested bucket. They do not treat damaged eviction storage as an absent record.
 

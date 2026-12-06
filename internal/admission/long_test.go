@@ -2,6 +2,7 @@ package admission
 
 import (
 	"bytes"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -27,6 +28,12 @@ func TestLongRecordRule(t *testing.T) {
 	r = r.Strike(t0.Add(3*time.Hour), p, end)
 	if !r.Due(end.Add(LongRenewal-time.Hour), p) || r.Due(end.Add(LongRenewal), p) {
 		t.Fatalf("record %+v: want renewal for the 30 days after the long block", r)
+	}
+	if r.Due(end.Add(-time.Nanosecond), p) || !r.Due(end, p) {
+		t.Fatal("renewal should start when the previous long block ends")
+	}
+	if r.Expired(end.Add(LongRenewal-time.Nanosecond), p) {
+		t.Fatal("record expired before the end of its renewal")
 	}
 	if !r.Expired(end.Add(LongRenewal), p) {
 		t.Fatal("record outlived its renewal")
@@ -58,6 +65,16 @@ func TestLongRecordRule(t *testing.T) {
 	}
 }
 
+func TestLongRecordStrikeAtMaximumCount(t *testing.T) {
+	p := LongPolicy{Enabled: true, Count: math.MaxInt, Interval: time.Hour}
+	r := LongRecord{WindowStart: t0, Strikes: math.MaxInt}
+	end := t0.Add(LongLifetime)
+	got := r.Strike(t0, p, end)
+	if got != (LongRecord{WindowStart: t0, Strikes: math.MaxInt, LongEnd: end}) {
+		t.Fatalf("strike at maximum count = %+v", got)
+	}
+}
+
 // A window that passed starts over; a strike after the window and its
 // renewal leaves the record expired only once both have passed.
 func TestLongRecordWindowRestartsAndExpires(t *testing.T) {
@@ -86,6 +103,13 @@ func TestEffectTallyCountsLongRecords(t *testing.T) {
 	if err != nil || tally != (EffectTally{General: 1, Long: 1}) {
 		t.Fatalf("tally = %+v, %v", tally, err)
 	}
+	data, err := tally.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, err := UnmarshalEffectTally(data); err != nil || back != tally {
+		t.Fatalf("long tally round trip = %+v, %v", back, err)
+	}
 	plain, _ := EffectTally{General: 1}.MarshalBinary()
 	if back, err := UnmarshalEffectTally(plain); err != nil || back.Long != 0 {
 		t.Fatalf("a tally without long blocks decoded as %+v, %v", back, err)
@@ -110,6 +134,31 @@ func TestEffectTallyCountsLongRecords(t *testing.T) {
 		if _, err := UnmarshalEffectTally(data); err != ErrCorruptRecord {
 			t.Errorf("tally %+v decoded: %v", bad, err)
 		}
+	}
+}
+
+func TestEffectTallyRejectsInconsistentLongCounts(t *testing.T) {
+	record := EffectRecord{Partition: PartitionGeneral}
+	occupancy := SetOccupancy{Limit: 10, General: 1}
+	for _, tally := range []EffectTally{{Long: -1}, {Reserved: 1, Long: 2}} {
+		if got, err := tally.Add(PartitionGeneral, 1); err != ErrCorruptRecord || got != tally {
+			t.Errorf("%+v.Add = %+v, %v", tally, got, err)
+		}
+		if got, err := tally.AddRecord(record, 1); err != ErrCorruptRecord || got != tally {
+			t.Errorf("%+v.AddRecord = %+v, %v", tally, got, err)
+		}
+		if got, err := tally.Occupy(occupancy); err != ErrCorruptRecord || got != occupancy {
+			t.Errorf("%+v.Occupy = %+v, %v", tally, got, err)
+		}
+	}
+	tally := EffectTally{General: 1, Long: 1}
+	if got, err := tally.Add(PartitionGeneral, -1); err != ErrCorruptRecord || got != tally {
+		t.Errorf("removing a plain block from %+v = %+v, %v", tally, got, err)
+	}
+	record.Long = true
+	tally = EffectTally{Reserved: math.MaxInt, Long: math.MaxInt}
+	if got, err := tally.AddRecord(record, 1); err != ErrCorruptRecord || got != tally {
+		t.Errorf("long count overflow = %+v, %v", got, err)
 	}
 }
 

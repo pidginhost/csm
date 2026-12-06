@@ -1,6 +1,9 @@
 package admission
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // LongLifetime is the longest an automatic block lasts under admission,
 // unless the configured block expiry is longer.
@@ -48,7 +51,7 @@ type LongRecord struct {
 func (r LongRecord) Strike(now time.Time, p LongPolicy, longEnd time.Time) LongRecord {
 	if r.WindowStart.IsZero() || !now.Before(r.WindowStart.Add(p.Interval)) {
 		r.WindowStart, r.Strikes = now, 1
-	} else {
+	} else if r.Strikes < math.MaxInt {
 		r.Strikes++
 	}
 	if !longEnd.IsZero() {
@@ -64,7 +67,7 @@ func (r LongRecord) Due(now time.Time, p LongPolicy) bool {
 		return false
 	}
 	return (now.Before(r.WindowStart.Add(p.Interval)) && r.Strikes >= p.Count) ||
-		(!r.LongEnd.IsZero() && now.Before(r.LongEnd.Add(LongRenewal)))
+		(!r.LongEnd.IsZero() && !now.Before(r.LongEnd) && now.Before(r.LongEnd.Add(LongRenewal)))
 }
 
 // Expired reports whether the record no longer affects any block: its
