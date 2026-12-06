@@ -501,6 +501,7 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 			continue
 		}
 		if o.ActionID != "" && (step || o.Result == "verified") {
+			// shortcut: assumes one verified row per action ID; revisit when firewall lifecycle rows (AttachLifecycle) are wired.
 			if prior, ok := seen[o.ActionID]; ok {
 				p := actions[prior]
 				if p.Result != o.Result || p.FindingID != o.FindingID || p.Action != o.Action || p.anonTarget != o.anonTarget ||
