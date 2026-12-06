@@ -297,8 +297,8 @@ func (l *AdmissionLedger) Reserve(id admission.CandidateID, lane admission.Lane,
 }
 
 // ReserveLong is Reserve for a block granted the long lifetime. It is not
-// ready unless the ledger is live, the candidate is a first block_ip
-// attempt and the long blocks leave room under the cap of the known set.
+// ready unless the live policy makes this first block_ip attempt due
+// and the known set has room under its long-block cap.
 // A readback is as with Reserve.
 func (l *AdmissionLedger) ReserveLong(id admission.CandidateID, lane admission.Lane, expiresAt time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
 	return l.reserve(id, lane, expiresAt, true)
@@ -370,14 +370,8 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	case c.Attempts >= admission.MaxAttempts:
 		return c, admission.AttemptRecord{}, false, admission.ErrCorruptRecord
 	}
-	if long {
-		tally, tallyErr := loadEffectTally(tx)
-		if tallyErr != nil {
-			return c, admission.AttemptRecord{}, false, tallyErr
-		}
-		if !hold || !q.started || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || l.set == nil || tally.Long >= admission.LongBlockCap(l.set.Limit) {
-			return c, admission.AttemptRecord{}, false, admission.ErrNotReady
-		}
+	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {
+		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
 	}
 	held, holdErr := q.heldTarget(c.Key.Target)
 	if holdErr != nil {
@@ -397,6 +391,17 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		}
 		if !now.Before(c.ExpiresAt) {
 			return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
+		}
+	}
+	// A failed long attempt released its slot. Its retry keeps the original
+	// expiry but must compete for room again.
+	if hold && (long || c.Long) {
+		room, roomErr := longSlots(tx, q.set)
+		if roomErr != nil {
+			return c, admission.AttemptRecord{}, false, roomErr
+		}
+		if room <= 0 {
+			return c, admission.AttemptRecord{}, false, admission.ErrNotReady
 		}
 	}
 	// A queued candidate holds a queue position; one without an entry is
@@ -446,8 +451,6 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	a := admission.AttemptRecord{Attempt: next, State: admission.StateReserved, ExpiresAt: c.ExpiresAt, Reserved: now, Lane: lane}
 	c.State, c.Attempts, c.Reason, c.NotBefore = admission.StateReserved, next.Seq, 0, time.Time{}
 	c.Transitions++
-	// shortcut: a retry of a long block keeps its lifetime even if the cap filled meanwhile; retries are engine failures, not attacker-driven.
-
 	// The mark widens the stored candidate, so it is set before the
 	// history charge pays for it.
 	if long {

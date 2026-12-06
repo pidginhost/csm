@@ -40,19 +40,15 @@ func (l *AdmissionLedger) LongGrants(cs []admission.Candidate) ([]bool, error) {
 		return grants, nil
 	}
 	err = l.db.bolt.View(func(tx *bolt.Tx) error {
-		tally, tallyErr := loadEffectTally(tx)
-		if tallyErr != nil {
-			return tallyErr
+		room, roomErr := longSlots(tx, l.set)
+		if roomErr != nil {
+			return roomErr
 		}
-		room := admission.LongBlockCap(l.set.Limit) - tally.Long
 		for i, c := range cs {
 			if room <= 0 {
 				break
 			}
-			if c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview {
-				continue
-			}
-			if r, found := loadLong(tx, c.Key.Target); found && r.Due(now, l.long) {
+			if longDue(tx, c, now, l.long) {
 				grants[i], room = true, room-1
 			}
 		}
@@ -62,6 +58,26 @@ func (l *AdmissionLedger) LongGrants(cs []admission.Candidate) ([]bool, error) {
 		return nil, err
 	}
 	return grants, nil
+}
+
+// longSlots is the room for long holds under the current set limit.
+func longSlots(tx *bolt.Tx, set *admission.SetOccupancy) (int, error) {
+	if set == nil {
+		return 0, nil
+	}
+	tally, err := loadEffectTally(tx)
+	if err != nil {
+		return 0, err
+	}
+	return admission.LongBlockCap(set.Limit) - tally.Long, nil
+}
+
+func longDue(tx *bolt.Tx, c admission.Candidate, now time.Time, policy admission.LongPolicy) bool {
+	if !policy.Enabled || c.State != admission.StateQueued || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview {
+		return false
+	}
+	r, found := loadLong(tx, c.Key.Target)
+	return found && r.Due(now, policy)
 }
 
 // loadLong is target's long-block record; false when it has none. A

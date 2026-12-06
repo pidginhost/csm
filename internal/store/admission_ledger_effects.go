@@ -376,12 +376,19 @@ func proveEffects(tx *bolt.Tx) error {
 	if present, err := effectLayout(tx, schema[0]); err != nil || !present {
 		return err
 	}
+	features, featureErr := loadFeatures(tx)
+	if featureErr != nil {
+		return featureErr
+	}
 	var counted admission.EffectTally
 	records := map[admission.ActionID]admission.EffectRecord{}
 	if err := b.ForEach(func(k, v []byte) error {
 		rec, err := admission.UnmarshalEffectRecord(k, v)
 		if err != nil {
 			return err
+		}
+		if rec.Long && features&featureLongBlocks == 0 {
+			return admission.ErrCorruptRecord
 		}
 		if _, seen := records[rec.Action]; seen {
 			return admission.ErrCorruptRecord

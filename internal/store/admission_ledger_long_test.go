@@ -1,7 +1,10 @@
 package store
 
 import (
+	"encoding/binary"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -239,37 +242,68 @@ func TestAdmissionLedgerLongStrikeAfterEffectExpiry(t *testing.T) {
 	}
 }
 
-// Review focus 5: grants follow the rule and stop at the cap. With room
-// for one long block, two due addresses get one grant, a long
-// reservation past the cap is not ready, and the tally counts the one
-// long block across a reopen.
+// dueBlocks gives each address a verified strike and lets the short holds expire.
+func (f *ledgerFixture) dueBlocks(addrs ...string) {
+	f.t.Helper()
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 1, Interval: 24 * time.Hour})
+	for _, addr := range addrs {
+		f.verifiedWith(addr, admission.SeverityHigh, time.Hour)
+	}
+	f.tickAt(f.wall.Add(2 * time.Hour))
+	f.nextGeneration()
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+}
+
+func (f *ledgerFixture) reserveLong(id admission.CandidateID) admission.AttemptRecord {
+	f.t.Helper()
+	c, a, granted, err := f.l.ReserveLong(id, admission.LaneGeneral, f.wall.Add(admission.LongLifetime))
+	if err != nil || !granted || !c.Long {
+		f.t.Fatalf("long reservation = %+v, %v, %v", c, granted, err)
+	}
+	return a
+}
+
+func (f *ledgerFixture) wantLongGrants(want []bool, ids ...admission.CandidateID) {
+	f.t.Helper()
+	var cs []admission.Candidate
+	for _, id := range ids {
+		cs = append(cs, f.candidateOf(id))
+	}
+	if got, err := f.l.LongGrants(cs); err != nil || !slices.Equal(got, want) {
+		f.t.Fatalf("grants = %v, %v; want %v", got, err, want)
+	}
+}
+
+func (f *ledgerFixture) refuseLong(id admission.CandidateID) {
+	f.t.Helper()
+	before := f.snapshot()
+	_, _, granted, err := f.l.ReserveLong(id, admission.LaneGeneral, f.wall.Add(admission.LongLifetime))
+	if granted || !errors.Is(err, admission.ErrNotReady) || !maps.Equal(before, f.snapshot()) {
+		f.t.Fatalf("expected an unchanged ledger and ErrNotReady, got granted=%t, err=%v", granted, err)
+	}
+}
+
 func TestAdmissionLedgerLongGrantsStopAtTheCap(t *testing.T) {
 	f := liveLedgerFixture(t)
-	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 1, Interval: 24 * time.Hour})
-	f.verifiedWith("192.0.2.60", admission.SeverityHigh, time.Hour)
-	f.verifiedWith("192.0.2.61", admission.SeverityHigh, time.Hour)
-	f.tickAt(f.wall.Add(2 * time.Hour))
-	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4}) // a cap of one long block
-	f.nextGeneration()
-	first, second := f.candidateOf(f.queuedAt("192.0.2.60")), f.candidateOf(f.queuedAt("192.0.2.61"))
-	grants, err := f.l.LongGrants([]admission.Candidate{first, second})
-	if err != nil || len(grants) != 2 || !grants[0] || grants[1] {
-		t.Fatalf("grants = %v, %v; want the first only", grants, err)
+	f.dueBlocks("192.0.2.60", "192.0.2.61")
+	first, second := f.queuedAt("192.0.2.60"), f.queuedAt("192.0.2.61")
+	f.wantLongGrants([]bool{true, false}, first, second)
+	f.wantLongGrants([]bool{true}, second)
+	a := f.reserveLong(first)
+	f.refuseLong(second)
+	f.reopen()
+	if _, tally, _ := f.effectRecords(); tally.Long != 1 {
+		t.Fatalf("reopened tally = %+v; want one long block", tally)
 	}
-	firstID, _ := first.ID()
-	if _, _, _, err = f.l.ReserveLong(firstID, admission.LaneGeneral, f.wall.Add(admission.LongLifetime)); err != nil {
+	if c, back, granted, err := f.l.ReserveLong(first, 0, time.Time{}); err != nil || granted || !c.Long || back != a {
+		t.Fatalf("readback = %+v, %+v, %v, %v", c, back, granted, err)
+	}
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 1, Interval: 24 * time.Hour})
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+	if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
 		t.Fatal(err)
 	}
-	secondID, _ := second.ID()
-	if _, _, _, err = f.l.ReserveLong(secondID, admission.LaneGeneral, f.wall.Add(admission.LongLifetime)); err != admission.ErrNotReady {
-		t.Fatalf("a long reservation past the cap: %v", err)
-	}
-	if _, tally, _ := f.effectRecords(); tally.Long != 1 {
-		t.Fatalf("tally = %+v; want one long block", tally)
-	}
-	if f.l, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
-		t.Fatalf("reopening with a long block: %v", err)
-	}
+	f.reserveLong(second)
 }
 
 // A long reservation charges the 12 bytes its long mark adds to the
@@ -277,7 +311,7 @@ func TestAdmissionLedgerLongGrantsStopAtTheCap(t *testing.T) {
 // cost the reopen recount computes from the stored record.
 func TestAdmissionLedgerLongReservationChargesItsMark(t *testing.T) {
 	f := liveLedgerFixture(t)
-	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+	f.dueBlocks("192.0.2.62")
 	id := f.queuedAt("192.0.2.62")
 	c, _, granted, err := f.l.ReserveLong(id, admission.LaneGeneral, f.wall.Add(admission.LongLifetime))
 	if err != nil || !granted || !c.Long {
@@ -303,4 +337,207 @@ func TestAdmissionLedgerLongReservationChargesItsMark(t *testing.T) {
 		}
 		f.reopen()
 	}
+}
+
+func TestAdmissionLedgerRechecksLongEligibility(t *testing.T) {
+	const addr = "192.0.2.66"
+	for _, reason := range []string{"disabled", "too few strikes", "expired window", "absent", "corrupt", "unknown set", "retry", "challenge"} {
+		t.Run(reason, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			f.dueBlocks(addr)
+			root := f.published(evidenceSpec{target: addr, cursor: "second-block"})
+			req := f.request(addr, root)
+			if reason == "challenge" {
+				req.Kind = admission.KindChallenge
+			}
+			_, id := f.enqueue(req)
+			if reason != "challenge" {
+				f.wantLongGrants([]bool{true}, id)
+			}
+			switch reason {
+			case "disabled":
+				f.l.SetLongPolicy(admission.LongPolicy{})
+			case "too few strikes":
+				f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour})
+			case "expired window":
+				f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 1, Interval: 2 * time.Hour})
+			case "absent":
+				id = f.queuedAt("192.0.2.67")
+			case "corrupt":
+				if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+					return tx.Bucket([]byte(admissionLongBucket)).Put([]byte(req.Target.Key()), []byte("damaged"))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "unknown set":
+				f.l.SetOccupants(nil)
+			case "retry":
+				a := f.reserveLong(id)
+				c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.tickAt(c.NotBefore)
+			}
+			f.wantLongGrants([]bool{false}, id)
+			f.refuseLong(id)
+		})
+	}
+}
+
+func TestAdmissionLedgerRefusesLongBeforeLiveStart(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 1, Interval: time.Hour})
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+	id := f.queuedAt("192.0.2.65")
+	f.wantLongGrants([]bool{false}, id)
+	f.refuseLong(id)
+	if _, found := f.rawFeatures(); found {
+		t.Fatal("a pre-live long reservation set feature bits")
+	}
+}
+
+func TestAdmissionLedgerLongRetryNeedsAFreeSlot(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.dueBlocks("192.0.2.60", "192.0.2.61")
+	id := f.queuedAt("192.0.2.60")
+	first := f.reserveLong(id)
+	c, _, err := f.l.Finish(first.Attempt.ID, admission.DispositionFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.reserveLong(f.queuedAt("192.0.2.61"))
+	f.tickAt(c.NotBefore)
+	if _, _, _, retryErr := f.l.Reserve(id, admission.LaneGeneral, first.ExpiresAt.Add(time.Hour)); !errors.Is(retryErr, admission.ErrTransitionConflict) {
+		t.Fatalf("changed retry expiry at cap: %v", retryErr)
+	}
+	before := f.snapshot()
+	if _, _, granted, reserveErr := f.l.Reserve(id, admission.LaneGeneral, time.Time{}); !errors.Is(reserveErr, admission.ErrNotReady) || granted || !maps.Equal(before, f.snapshot()) {
+		t.Fatalf("retry at cap: granted=%t, err=%v", granted, reserveErr)
+	}
+	if _, _, err = f.l.Finish(other.Attempt.ID, admission.DispositionFailed); err != nil {
+		t.Fatal(err)
+	}
+	f.l.SetLongPolicy(admission.LongPolicy{})
+	c, retry, granted, err := f.l.Reserve(id, admission.LaneGeneral, time.Time{})
+	if err != nil || !granted || !c.Long || retry.Attempt.Prev != first.Attempt.ID || retry.ExpiresAt != first.ExpiresAt {
+		t.Fatalf("retry with room = %+v, %+v, %t, %v", c, retry, granted, err)
+	}
+}
+
+func TestAdmissionLedgerLongSlotReleased(t *testing.T) {
+	for _, end := range []string{"gone", "evicted", "expired"} {
+		t.Run(end, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			const addr = "192.0.2.60"
+			const next = "192.0.2.61"
+			f.dueBlocks(addr, next)
+			a := f.reserveLong(f.queuedAt(addr))
+			if _, _, _, err := f.l.Execute(a.Attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil {
+				t.Fatal(err)
+			}
+			switch end {
+			case "gone":
+				asked := []HeldEffect{f.heldOf(a, addr)}
+				if f.observeHeld(asked, false) != 0 || f.observeHeld(asked, false) != 1 {
+					t.Fatal("two consecutive misses did not release the block")
+				}
+			case "evicted":
+				f.l.SetOccupants(&fullGeneral)
+				evictor := f.evicting("192.0.2.63", a)
+				if _, _, _, err := f.l.Execute(evictor.Attempt.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := f.l.Finish(evictor.Attempt.ID, admission.DispositionApplied); err != nil {
+					t.Fatal(err)
+				}
+				f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+			case "expired":
+				f.tickAt(a.ExpiresAt)
+			}
+			if _, tally, _ := f.effectRecords(); tally.Long != 0 {
+				t.Fatalf("after %s: tally = %+v", end, tally)
+			}
+			// At expiry the same address qualifies in its renewal window.
+			target := next
+			if end == "expired" {
+				target = addr
+				f.nextGeneration()
+			}
+			f.tickAt(f.wall.Add(time.Minute))
+			_, id := f.enqueue(f.request(target, f.published(evidenceSpec{target: target, cursor: "after-release"})))
+			f.wantLongGrants([]bool{true}, id)
+			f.reserveLong(id)
+			if end != "expired" {
+				// Sweep the old row while the new block is still holding.
+				f.tickAt(a.ExpiresAt)
+				if _, tally, _ := f.effectRecords(); tally.Long != 1 {
+					t.Fatalf("sweeping a released record changed the long tally: %+v", tally)
+				}
+			}
+		})
+	}
+}
+
+func TestAdmissionLedgerRefusesUnmarkedLongRecords(t *testing.T) {
+	for _, kind := range []string{"candidate", "effect"} {
+		t.Run(kind, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			f.dueBlocks("192.0.2.60")
+			a := f.reserveLong(f.queuedAt("192.0.2.60"))
+			if kind == "candidate" {
+				if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+				return tx.DeleteBucket([]byte(admissionLongBucket))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			bits, _ := f.metaFeatures()
+			f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits&^featureLongBlocks))
+			if kind == "effect" {
+				if err := f.db.bolt.View(proveEffects); !errors.Is(err, admission.ErrCorruptRecord) {
+					t.Fatalf("unmarked long effect passed its storage check: %v", err)
+				}
+			}
+			if _, err := OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+				t.Fatalf("opened an unmarked long %s: %v", kind, err)
+			}
+		})
+	}
+}
+
+func TestAdmissionLedgerRefusesMismatchedLongMarks(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.dueBlocks("192.0.2.60")
+	a := f.reserveLong(f.queuedAt("192.0.2.60"))
+	rec, found := f.effectOf(a)
+	if !found || !rec.Long {
+		t.Fatal("expected a long effect")
+	}
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		rec.Long = false
+		putEffectForTest(t, tx, rec)
+		return putEffectTally(tx, admission.EffectTally{General: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+		t.Fatalf("opened a short effect for a long candidate: %v", err)
+	}
+}
+
+func TestAdmissionLedgerEndedBlockLeavesLongGrantAvailable(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.dueBlocks("192.0.2.60", "192.0.2.61")
+	ended, next := f.queuedAt("192.0.2.60"), f.queuedAt("192.0.2.61")
+	if _, _, err := f.l.EndDryRun(ended); err != nil {
+		t.Fatal(err)
+	}
+	f.wantLongGrants([]bool{false, true}, ended, next)
 }
