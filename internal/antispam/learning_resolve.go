@@ -60,7 +60,7 @@ type LearningGate struct {
 const stockFuzzyRule = "rspamd.com"
 
 var (
-	learningRspamdVersion = regexp.MustCompile(`^4\.2\.\d+$`)
+	learningRspamdVersion = regexp.MustCompile(`^4\.[23]\.\d+$`)
 	learningRedisVersion  = regexp.MustCompile(`^(5\.0|6\.2|7\.\d+)\.\d+$`)
 )
 
@@ -268,7 +268,7 @@ func checkLearningVersions(c *learningCheck, f HostFacts) {
 	} else if v, _, err := ParseRspamdVersion(f.RspamdVersion.Stdout); err != nil {
 		c.add(ReasonBackendUnavailable, "rspamd's version is unknown")
 	} else if !learningRspamdVersion.MatchString(v) {
-		c.add(ReasonUnsupported, "learning is qualified on rspamd 4.2 only")
+		c.add(ReasonUnsupported, "learning is qualified on rspamd 4.2 and 4.3 only")
 	}
 	checkLearningRedisVersion(c, f.Redis)
 }
