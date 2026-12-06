@@ -179,12 +179,12 @@ func classifyBucket(reason string) Bucket {
 func categoryOf(reason string) string {
 	r := strings.ToLower(reason)
 	switch {
-	// Netblock and permanent-block notices have no reason; the daily summary
+	// Netblock and repeat-offender notices have no reason; the daily summary
 	// passes their message.
 	case strings.HasPrefix(r, "auto-netblock:"):
 		return "netblock"
 	case strings.HasPrefix(r, "auto-permblock:"):
-		return "permanent"
+		return "30-day"
 	case strings.Contains(r, "modsecurity escalation"),
 		strings.Contains(r, "rule escalation"),
 		strings.Contains(r, "waf blocking high-volume attacker"):

@@ -112,8 +112,8 @@ func IncidentCorrelator() *incident.Correlator {
 					if liveCfg == nil || !liveCfg.AutoResponse.Enabled || !liveCfg.AutoResponse.BlockIPs {
 						return false
 					}
-					// ttl comes from the correlator's escalation ladder; zero
-					// is a permanent block, which the engine understands.
+					// ttl comes from the correlator's escalation ladder, which
+					// never asks for a permanent block.
 					live, err := blocker(ip, sprayBlockReasonPrefix+reason, ttl, findingID, root, admission.EntryIncidentSpray)
 					if err != nil {
 						if live && errors.Is(err, firewall.ErrActionAuditPending) {

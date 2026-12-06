@@ -5,6 +5,7 @@ package firewall
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestNewEngineReturnsError(t *testing.T) {
@@ -29,6 +30,7 @@ func TestNonLinuxStubMutatorsReturnErrUnsupportedPlatform(t *testing.T) {
 		{"BlockIP", e.BlockIP("203.0.113.5", "r", 0)},
 		{"BlockIPForce", e.BlockIPForce("203.0.113.5", "r", 0)},
 		{"PromoteToPermanentBlock", e.PromoteToPermanentBlock("203.0.113.5", "r")},
+		{"LengthenBlockWithFindingID", e.LengthenBlockWithFindingID("203.0.113.5", "r", "f", time.Hour)},
 		{"UnblockIP", e.UnblockIP("203.0.113.5")},
 		{"UnbanIP", e.UnbanIP("203.0.113.5")},
 		{"AllowIP", e.AllowIP("203.0.113.5", "r")},

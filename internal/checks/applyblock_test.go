@@ -2,11 +2,13 @@ package checks
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -38,7 +40,10 @@ func (b *outcomeStubBlocker) IsBlocked(string) bool  { return false }
 
 func (b *outcomeStubBlocker) CloudflareCovers(string) bool { return b.cfCovers }
 
-func (b *outcomeStubBlocker) PromoteToPermanentBlock(ip, reason string) error {
+func (b *outcomeStubBlocker) LengthenBlockWithFindingID(ip, _, _ string, timeout time.Duration) error {
+	if timeout != admission.LongLifetime {
+		return fmt.Errorf("lengthened to %v, want %v", timeout, admission.LongLifetime)
+	}
 	b.promoted = append(b.promoted, ip)
 	return nil
 }
@@ -240,7 +245,7 @@ func TestApplyBlockCountsPermBlockEscalation(t *testing.T) {
 	}
 	var sawPromotion bool
 	for _, f := range res2.Findings {
-		if strings.Contains(f.Message, "AUTO-PERMBLOCK: 203.0.113.55") {
+		if f.Message == "AUTO-PERMBLOCK: 203.0.113.55 block lengthened to 30 days (2 temp blocks)" {
 			sawPromotion = true
 		}
 	}

@@ -50,7 +50,7 @@ CSM caches answers for one minute per destination, reason and severity. CSM emit
 ### Blocks that do not call the endpoint
 
 - Subnet blocks.
-- Promotion of an existing block to permanent.
+- Lengthening an existing block for a repeat offender.
 - Manual blocks from the CLI, web UI or API.
 
 ## Endpoint

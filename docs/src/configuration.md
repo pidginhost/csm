@@ -447,8 +447,8 @@ auto_response:
   netblock: false                       # auto-block IPv4 /24 or IPv6 /64 subnets
   netblock_threshold: 3                 # IPs from same IPv4 /24 or IPv6 /64 before subnet block; minimum 2, omit for the default
   netblock_window: "168h"              # blocked IPs count this far back, expired blocks included; omit for the 168h default
-  permblock: false                      # promote temp blocks to permanent
-  permblock_count: 4                    # temp blocks before promotion; minimum 2, omit for the default
+  permblock: false                      # lengthen repeat offenders' blocks to 30 days
+  permblock_count: 4                    # temp blocks before the 30-day block; minimum 2, omit for the default
   permblock_interval: "24h"             # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omit for the 24h default
   clean_database: false                 # auto-drop confirmed malicious DB objects after backup
   clean_htaccess: false                 # auto-clean .htaccess directives flagged by hardened detectors (backups under /opt/csm/quarantine/pre_clean/)
@@ -1123,7 +1123,7 @@ These findings are summary class:
 
 - An attack from an address CSM blocked, before or in the same batch. A subnet block or netblock counts.
 - An attack a challenge answers, while the address is on the challenge list or was routed there in the same batch.
-- Applied block and challenge notices. This includes permanent, subnet and netblock blocks, dry-run block verdicts, and the periodic count of applied automatic responses.
+- Applied block and challenge notices. This includes 30-day repeat-offender, subnet and netblock blocks, dry-run block verdicts, and the periodic count of applied automatic responses.
 - Mail login advisories that never block, such as spray observe mode.
 - PHP relay freeze dry runs and rate-limit deferrals that need no follow-up.
 
@@ -1185,7 +1185,7 @@ Each day at 08:00 server local time CSM sends one summary of the findings it han
 The summary covers the window since the previous summary:
 
 - Summary-class findings by check and severity, and how many of them come from checks muted by `alerts.email.disabled_checks`.
-- Blocks applied, by kind, including netblocks and promotions to a permanent block.
+- Blocks applied, by kind, including netblocks and blocks lengthened to 30 days.
 - Challenges, and mail login advisories that never block, such as spray observe mode.
 - The 10 addresses with the most summary findings, with their country when GeoIP knows it.
 - Automatic blocks that hit a known customer. CSM alerts you about each one at once, and the summary lists it again in case that alert failed to send. The summary lists up to 50 a day, then a count of further blocks.

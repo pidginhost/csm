@@ -118,13 +118,13 @@ type blockProtector interface {
 	BlockProtected(ip string) bool
 }
 
-// permanentPromoter is satisfied by engines that can upgrade an existing
-// temporary block to a permanent one. PermBlock escalation runs in the same
-// scan cycle as the temp block that triggered it, so the ordinary block path
-// (which skips an already-blocked IP and returns BlockOutcomeNoop) would never
-// clear the kernel timeout and the "permanent" block would silently expire.
-type permanentPromoter interface {
-	PromoteToPermanentBlock(ip, reason string) error
+// blockLengthener is satisfied by engines that can re-arm an existing
+// temporary block to a longer lifetime. Repeat-offender escalation runs in the
+// same scan cycle as the temp block that triggered it, so the ordinary block
+// path (which skips an already-blocked IP and returns BlockOutcomeNoop) would
+// never replace the kernel timeout and the longer block would silently expire.
+type blockLengthener interface {
+	LengthenBlockWithFindingID(ip, reason, findingID string, timeout time.Duration) error
 }
 
 type subnetBlockStatus interface {
@@ -1044,23 +1044,18 @@ func shouldSkipAutoBlockForChallenge(cfg *config.Config, f alert.Finding) bool {
 	return responseActionForFinding(cfg, f) == responseChallenge
 }
 
-// promoteToPermanentBlock upgrades an existing temp block to permanent. The
-// real engine implements permanentPromoter and clears the kernel timeout in
+// lengthenRepeatBlock lengthens an existing temp block to the long lifetime.
+// The real engine implements blockLengthener and re-arms the kernel timeout in
 // place. Legacy blockers that only implement BlockIP have not marked the IP
-// blocked in a way that trips skipExisting, so a fresh zero-timeout block on
-// them lands live; that fallback preserves pre-existing behaviour for tests
-// and third-party implementations.
-func promoteToPermanentBlock(b IPBlocker, ip, reason, findingID string) bool {
+// blocked in a way that trips skipExisting, so a fresh long block on them
+// lands live; that fallback preserves pre-existing behaviour for tests and
+// third-party implementations.
+func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string) bool {
 	_ = respondDerived(ApplyBlockRequest{Entry: admission.EntryPermblock}, nil)
-	if pp, ok := b.(interface {
-		PromoteToPermanentBlockWithFindingID(string, string, string) error
-	}); ok {
-		return autoFirewallActionApplied(ip, pp.PromoteToPermanentBlockWithFindingID(ip, reason, findingID))
+	if bl, ok := b.(blockLengthener); ok {
+		return autoFirewallActionApplied(ip, bl.LengthenBlockWithFindingID(ip, reason, findingID, admission.LongLifetime))
 	}
-	if pp, ok := b.(permanentPromoter); ok {
-		return autoFirewallActionApplied(ip, pp.PromoteToPermanentBlock(ip, reason))
-	}
-	outcome, err := callBlockIP(b, ip, reason, 0, findingID)
+	outcome, err := callBlockIP(b, ip, reason, admission.LongLifetime, findingID)
 	return outcome == firewall.BlockOutcomeLive && autoFirewallActionApplied(ip, err)
 }
 
