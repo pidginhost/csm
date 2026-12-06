@@ -57,7 +57,7 @@ func TestAdmissionLedgerReopensAfterADrain(t *testing.T) {
 	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits))
 	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
 		putEffectForTest(t, tx, effect)
-		return addEffectTally(tx, effect.Partition, 1)
+		return addEffectTally(tx, effect, 1)
 	}); err != nil {
 		t.Fatal(err)
 	}

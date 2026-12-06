@@ -23,6 +23,47 @@ func (l *AdmissionLedger) SetLongPolicy(p admission.LongPolicy) {
 	l.long = p
 }
 
+// LongGrants reports, for each candidate in order, whether its next block
+// takes the long lifetime: a first block_ip attempt whose address the rule
+// makes due, while the long blocks leave room under the cap of the known
+// set. A ledger that is not live, a rule that is off or an unknown set
+// grants none.
+func (l *AdmissionLedger) LongGrants(cs []admission.Candidate) ([]bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now, err := l.clock()
+	if err != nil {
+		return nil, err
+	}
+	grants := make([]bool, len(cs))
+	if !l.live || !l.long.Enabled || l.set == nil {
+		return grants, nil
+	}
+	err = l.db.bolt.View(func(tx *bolt.Tx) error {
+		tally, tallyErr := loadEffectTally(tx)
+		if tallyErr != nil {
+			return tallyErr
+		}
+		room := admission.LongBlockCap(l.set.Limit) - tally.Long
+		for i, c := range cs {
+			if room <= 0 {
+				break
+			}
+			if c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview {
+				continue
+			}
+			if r, found := loadLong(tx, c.Key.Target); found && r.Due(now, l.long) {
+				grants[i], room = true, room-1
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return grants, nil
+}
+
 // loadLong is target's long-block record; false when it has none. A
 // record that fails to decode reads as none: the table is bookkeeping and
 // must never block an outcome or a reservation.

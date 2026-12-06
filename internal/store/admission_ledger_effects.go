@@ -83,7 +83,7 @@ func effectKey(a admission.AttemptRecord) ([]byte, error) {
 func (q *queueTx) holdSlot(c admission.Candidate, a admission.AttemptRecord, e admission.QueueEntry, victim admission.EvictionVictim) error {
 	rec := admission.EffectRecord{
 		Action: a.Attempt.ID, Target: c.Key.Target, Partition: admission.PartitionOf(a.Lane), Lane: a.Lane,
-		Tier: e.Tier, Scope: c.Scope.Key(), Direct: e.Direct, Corroborated: e.Corroborated, ExpiresAt: a.ExpiresAt,
+		Tier: e.Tier, Scope: c.Scope.Key(), Direct: e.Direct, Corroborated: e.Corroborated, ExpiresAt: a.ExpiresAt, Long: c.Long,
 	}
 	if victim != (admission.EvictionVictim{}) {
 		rec.Partition, rec.Victim = victim.Partition, admission.EffectRef{Action: victim.Action, ExpiresAt: victim.ExpiresAt}
@@ -112,7 +112,7 @@ func (q *queueTx) holdSlot(c admission.Candidate, a admission.AttemptRecord, e a
 	if err = raiseSchema(q.tx, admissionSchemaEffects); err != nil {
 		return err
 	}
-	if err = addEffectTally(q.tx, rec.Partition, 1); err != nil {
+	if err = addEffectTally(q.tx, rec, 1); err != nil {
 		return err
 	}
 	return b.Put(key, data)
@@ -245,7 +245,7 @@ func (q *queueTx) endClaim(ref admission.EffectRef, block admission.ActionID, ev
 		return admission.ErrCorruptRecord
 	}
 	if evicted {
-		if err = addEffectTally(q.tx, rec.Partition, -1); err != nil {
+		if err = addEffectTally(q.tx, rec, -1); err != nil {
 			return err
 		}
 		if err = raiseSchema(q.tx, admissionSchemaEffectGone); err != nil {
@@ -262,12 +262,13 @@ func (q *queueTx) endClaim(ref admission.EffectRef, block admission.ActionID, ev
 	return b.Put(key, data)
 }
 
-func addEffectTally(tx *bolt.Tx, p admission.Partition, delta int) error {
+// addEffectTally counts delta more records like rec, long blocks included.
+func addEffectTally(tx *bolt.Tx, rec admission.EffectRecord, delta int) error {
 	tally, err := loadEffectTally(tx)
 	if err != nil {
 		return err
 	}
-	if tally, err = tally.Add(p, delta); err != nil {
+	if tally, err = tally.AddRecord(rec, delta); err != nil {
 		return err
 	}
 	return putEffectTally(tx, tally)
@@ -277,7 +278,7 @@ func addEffectTally(tx *bolt.Tx, p admission.Partition, delta int) error {
 // tally, an evicted one left it at its eviction.
 func deleteEffect(tx *bolt.Tx, key []byte, rec admission.EffectRecord) error {
 	if rec.Holds() {
-		if err := addEffectTally(tx, rec.Partition, -1); err != nil {
+		if err := addEffectTally(tx, rec, -1); err != nil {
 			return err
 		}
 	}
@@ -390,7 +391,7 @@ func proveEffects(tx *bolt.Tx) error {
 			return admission.ErrCorruptRecord
 		}
 		if rec.Holds() {
-			counted, err = counted.Add(rec.Partition, 1)
+			counted, err = counted.AddRecord(rec, 1)
 		}
 		return err
 	}); err != nil {
