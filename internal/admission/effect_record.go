@@ -265,34 +265,31 @@ func (t EffectTally) valid() bool {
 	return t.General >= 0 && t.Reserved >= 0 && t.Long >= 0 && t.Long-t.General <= t.Reserved
 }
 
-// Add counts delta more records in partition p. Invalid counts, underflow
+// Add counts delta more ordinary records in partition p. Invalid counts, underflow
 // and overflow return the original tally with an error.
 func (t EffectTally) Add(p Partition, delta int) (EffectTally, error) {
-	n := &t.General
-	switch p {
-	case PartitionGeneral:
-	case PartitionReserved:
-		n = &t.Reserved
-	default:
-		return t, refuse(ReasonInvalid, "effect tally names no partition")
-	}
-	if t.General < 0 || t.Reserved < 0 || delta < -*n || delta > math.MaxInt-*n {
-		return t, ErrCorruptRecord
-	}
-	*n += delta
-	return t, nil
+	return t.AddRecord(EffectRecord{Partition: p}, delta)
 }
 
 // AddRecord counts delta more records like rec: in its partition, and as
 // long blocks when it is one. Invalid counts, underflow and overflow
 // return the original tally with an error.
 func (t EffectTally) AddRecord(rec EffectRecord, delta int) (EffectTally, error) {
-	next, err := t.Add(rec.Partition, delta)
-	if err != nil {
-		return t, err
+	next := t
+	n := &next.General
+	switch rec.Partition {
+	case PartitionGeneral:
+	case PartitionReserved:
+		n = &next.Reserved
+	default:
+		return t, refuse(ReasonInvalid, "effect tally names no partition")
 	}
+	if !t.valid() || delta < -*n || delta > math.MaxInt-*n {
+		return t, ErrCorruptRecord
+	}
+	*n += delta
 	if rec.Long {
-		if t.Long < 0 || delta < -t.Long || delta > math.MaxInt-t.Long {
+		if delta < -t.Long || delta > math.MaxInt-t.Long {
 			return t, ErrCorruptRecord
 		}
 		next.Long += delta
@@ -306,7 +303,7 @@ func (t EffectTally) AddRecord(rec EffectRecord, delta int) (EffectTally, error)
 // Occupy adds the counted records to the automatic entries of o. Invalid
 // counts or overflow return the original occupancy with an error.
 func (t EffectTally) Occupy(o SetOccupancy) (SetOccupancy, error) {
-	if t.General < 0 || t.Reserved < 0 || o.General < 0 || o.Reserved < 0 ||
+	if !t.valid() || o.General < 0 || o.Reserved < 0 ||
 		t.General > math.MaxInt-o.General || t.Reserved > math.MaxInt-o.Reserved {
 		return o, ErrCorruptRecord
 	}
