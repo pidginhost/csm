@@ -8,6 +8,16 @@ const { loadPage, SHARED, settle } = require('./pagekit.js');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+// until waits for a condition, not a fixed time: a loaded machine stretches
+// the page's timers past any fixed wait.
+async function until(cond, what) {
+    const start = Date.now();
+    while (!cond()) {
+        if (Date.now() - start > 5000) throw new Error('timed out waiting for ' + what);
+        await wait(2);
+    }
+}
+
 test('urlState.bind restores inputs from the URL and writes changes back', async () => {
     const page = loadPage('<input id="q"><select id="sev"><option value="all">All</option><option value="2">Critical</option></select>',
         SHARED, { url: 'https://csm.example.test/findings?q=shell&keep=1' });
@@ -94,11 +104,10 @@ test('a throwing poll callback does not stop the poller', async () => {
     const page = loadPage('', SHARED);
     let calls = 0;
     const poller = page.window.CSM.poll('/api/v1/status', 5, () => { calls++; throw new Error('render failed'); });
-    await wait(20);
+    await until(() => page.pending('/api/v1/status').length === 1, 'the first poll');
     page.respond('/api/v1/status', 200, { ok: true });
-    await wait(30);
+    await until(() => page.pending('/api/v1/status').length === 1, 'a poll after the callback threw');
     assert.equal(calls, 1);
-    assert.equal(page.pending('/api/v1/status').length, 1, 'the poller stopped after its callback threw');
     poller.stop();
 });
 
@@ -111,11 +120,7 @@ test('a poller doubles its interval after a failure and resets after a success',
     page.window.setTimeout = (fn, ms, ...args) => { delays.push(ms); return pageTimeout(fn, ms, ...args); };
     const poller = page.window.CSM.poll('/api/v1/status', 10, () => {});
     async function nextDelay(answer) {
-        const start = Date.now();
-        while (page.pending('/api/v1/status').length === 0) {
-            if (Date.now() - start > 5000) throw new Error('no poll');
-            await wait(2);
-        }
+        await until(() => page.pending('/api/v1/status').length > 0, 'a poll');
         const seen = delays.length;
         answer();
         await settle();
