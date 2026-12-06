@@ -23,7 +23,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **PHP shield** | Blocks PHP execution from uploads and tmp directories. Inspects directly executed `wp-content` scripts for request-fed command sinks and packed eval loaders. |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
-| **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. Repeat offenses renew it. |
+| **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. A new block in the 30 days after it expires qualifies for another 30 days. |
 | **Suspend mailbox** | After confirmed credential abuse, restricts logins and outgoing mail on cPanel or disables sign-in on Stalwart. See [Mailbox suspension](#mailbox-suspension). |
 | **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding. It has its own dry-run control and rate limit. See [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
 
@@ -312,7 +312,7 @@ Which blocks alert:
 How it is delivered:
 
 - Each applied block sends at most one message. A later new block of the same address sends another.
-- A block lengthened to 30 days is named in its block's message when both reach CSM together. A lengthening that arrives apart from its block sends a message of its own.
+- A block already lasting at least 30 days keeps its deadline and produces a single block notice. A block lengthened to 30 days is named in its block's message when both reach CSM together. A lengthening that arrives apart from its block sends a message of its own.
 - The block's notice still goes to the daily summary, which lists the block with its customers. A failed alert still reaches you that way.
 - The alert replaces the live watched-country alert for the same block. The block still counts in the watched-country section of the daily summary.
 - It does not spend the hourly alert budget, goes out with `alerts.block_digest` off and ignores `alerts.block_digest.channel`.

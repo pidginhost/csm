@@ -22,6 +22,10 @@ func TestNewEngineReturnsError(t *testing.T) {
 // record a phantom block that never reached any kernel.
 func TestNonLinuxStubMutatorsReturnErrUnsupportedPlatform(t *testing.T) {
 	e := &Engine{}
+	outcome, lengthenErr := e.LengthenBlockWithFindingID("203.0.113.5", "r", "f", time.Hour)
+	if outcome != BlockOutcomeNoop {
+		t.Fatalf("lengthen outcome = %v", outcome)
+	}
 	calls := []struct {
 		name string
 		err  error
@@ -30,7 +34,7 @@ func TestNonLinuxStubMutatorsReturnErrUnsupportedPlatform(t *testing.T) {
 		{"BlockIP", e.BlockIP("203.0.113.5", "r", 0)},
 		{"BlockIPForce", e.BlockIPForce("203.0.113.5", "r", 0)},
 		{"PromoteToPermanentBlock", e.PromoteToPermanentBlock("203.0.113.5", "r")},
-		{"LengthenBlockWithFindingID", e.LengthenBlockWithFindingID("203.0.113.5", "r", "f", time.Hour)},
+		{"LengthenBlockWithFindingID", lengthenErr},
 		{"UnblockIP", e.UnblockIP("203.0.113.5")},
 		{"UnbanIP", e.UnbanIP("203.0.113.5")},
 		{"AllowIP", e.AllowIP("203.0.113.5", "r")},

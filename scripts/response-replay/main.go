@@ -295,7 +295,7 @@ var (
 	asnCrawlMessage  = regexp.MustCompile(`^AUTO-BLOCK-SUBNET: \S+ blocked \(asn-crawl\)$`)
 	subnetMessage    = regexp.MustCompile(`^AUTO-BLOCK-SUBNET: \S+ blocked$`)
 	netblockMessage  = regexp.MustCompile(`^AUTO-NETBLOCK: \S+ blocked \(\d+ IPs from same subnet\)$`)
-	permblockMessage = regexp.MustCompile(`^AUTO-PERMBLOCK: \S+ (promoted to permanent block|block lengthened to 30 days) \(\d+ temp blocks\)$`)
+	permblockMessage = regexp.MustCompile(`^AUTO-PERMBLOCK: \S+ (promoted to permanent block \(\d+ temp blocks\)|block lengthened to 30 days \((\d+ temp blocks|renewal)\))$`)
 	dryRunMessage    = regexp.MustCompile(`^AUTO-(BLOCK|BLOCK-SUBNET|NETBLOCK) \[dry-run\]: `)
 )
 

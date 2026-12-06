@@ -124,7 +124,7 @@ type blockProtector interface {
 // path (which skips an already-blocked IP and returns BlockOutcomeNoop) would
 // never replace the kernel timeout and the longer block would silently expire.
 type blockLengthener interface {
-	LengthenBlockWithFindingID(ip, reason, findingID string, timeout time.Duration) error
+	LengthenBlockWithFindingID(ip, reason, findingID string, timeout time.Duration) (firewall.BlockOutcome, error)
 }
 
 type subnetBlockStatus interface {
@@ -1053,7 +1053,8 @@ func shouldSkipAutoBlockForChallenge(cfg *config.Config, f alert.Finding) bool {
 func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string) bool {
 	_ = respondDerived(ApplyBlockRequest{Entry: admission.EntryPermblock}, nil)
 	if bl, ok := b.(blockLengthener); ok {
-		return autoFirewallActionApplied(ip, bl.LengthenBlockWithFindingID(ip, reason, findingID, admission.LongLifetime))
+		outcome, err := bl.LengthenBlockWithFindingID(ip, reason, findingID, admission.LongLifetime)
+		return autoFirewallActionApplied(ip, err) && outcome == firewall.BlockOutcomeLive
 	}
 	outcome, err := callBlockIP(b, ip, reason, admission.LongLifetime, findingID)
 	return outcome == firewall.BlockOutcomeLive && autoFirewallActionApplied(ip, err)
@@ -1203,14 +1204,15 @@ func subnetEscalationCIDR(ip string) string {
 // --- Repeat-offender escalation to 30-day blocks (LF_PERMBLOCK) ---
 
 type permBlockTracker struct {
-	IPs map[string][]time.Time `json:"ips"` // IP -> list of block timestamps
+	IPs      map[string][]time.Time `json:"ips"` // IP -> list of block timestamps
+	LongEnds map[string]time.Time   `json:"long_ends,omitempty"`
 }
 
-// checkPermBlockEscalation records a new block and returns true if the IP
-// has been temp-blocked count times within interval.
-func checkPermBlockEscalation(statePath, ip string, count int, interval time.Duration) bool {
+// checkPermBlockEscalation records a strike. It returns the tracker when
+// the address qualifies for a long block or renewal.
+func checkPermBlockEscalation(statePath, ip string, count int, interval time.Duration) *permBlockTracker {
 	tracker := loadPermBlockTracker(statePath)
-	now := time.Now()
+	now := autoBlockNow()
 	cutoff := now.Add(-interval)
 
 	// Add current block timestamp
@@ -1237,9 +1239,17 @@ func checkPermBlockEscalation(statePath, ip string, count int, interval time.Dur
 		}
 	}
 
+	for address, end := range tracker.LongEnds {
+		if !now.Before(end.Add(admission.LongRenewal)) {
+			delete(tracker.LongEnds, address)
+		}
+	}
 	savePermBlockTracker(statePath, tracker)
-
-	return len(recent) >= count
+	end, wasLong := tracker.LongEnds[ip]
+	if len(recent) >= count || (wasLong && !now.Before(end)) {
+		return tracker
+	}
+	return nil
 }
 
 func loadPermBlockTracker(statePath string) *permBlockTracker {
