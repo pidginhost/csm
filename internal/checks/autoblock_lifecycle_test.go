@@ -2,10 +2,12 @@ package checks
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
@@ -217,7 +219,10 @@ type promotionAuditBlocker struct {
 	promotionErr error
 }
 
-func (b *promotionAuditBlocker) PromoteToPermanentBlockWithFindingID(string, string, string) error {
+func (b *promotionAuditBlocker) LengthenBlockWithFindingID(_, _, _ string, timeout time.Duration) error {
+	if timeout != admission.LongLifetime {
+		return fmt.Errorf("lengthened to %v, want %v", timeout, admission.LongLifetime)
+	}
 	return b.promotionErr
 }
 

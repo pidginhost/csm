@@ -160,10 +160,11 @@ type Incident struct {
 }
 
 // AutoBlockState is the escalation ladder's memory for one incident. Count is
-// how many blocks the hand-off has requested, ExpiresAt when the most recent
-// one lapses, and a zero ExpiresAt with a nonzero Count means that block is
-// permanent and nothing re-requests it. Reset when the incident leaves an
-// active status, so a later recurrence starts from the bottom of the ladder.
+// how many blocks the hand-off has requested and ExpiresAt when the most
+// recent one lapses. A zero ExpiresAt with a nonzero Count is a permanent
+// block from an operator or an older build, and nothing re-requests it. Reset
+// when the incident leaves an active status, so a later recurrence starts
+// from the bottom of the ladder.
 type AutoBlockState struct {
 	Count     int       `json:"count,omitempty"`
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
@@ -183,10 +184,10 @@ func (s AutoBlockState) lapsed(now time.Time) bool {
 }
 
 // blockTTLForAttempt escalates the hand-off: the first block uses the
-// operator's configured expiry, the second a week, and any later one is
-// permanent (the firewall reads a zero timeout as permanent). An attacker who
-// outlasts one expiry pays more each time, while a single false positive
-// still ages out on its own.
+// operator's configured expiry, the second a week, and any later one the
+// long lifetime. Each lapsed block is re-requested while the incident stays
+// active, so repeat offenses renew it. An attacker who outlasts one expiry
+// pays more each time, while a single false positive still ages out.
 func blockTTLForAttempt(attempt int, configured time.Duration) time.Duration {
 	switch {
 	case attempt <= 1:
@@ -197,7 +198,7 @@ func blockTTLForAttempt(attempt int, configured time.Duration) time.Duration {
 	case attempt == 2:
 		return 7 * 24 * time.Hour
 	default:
-		return 0
+		return admission.LongLifetime
 	}
 }
 

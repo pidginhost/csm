@@ -1087,7 +1087,7 @@ func (c *Correlator) SetStatus(id string, status Status, details string) error {
 		inc.ClosedBy = "operator"
 		// Closing ends the episode. A later recurrence is new activity and
 		// starts at the bottom of the escalation ladder, rather than jumping
-		// to a permanent block off the back of a long-closed incident.
+		// to a 30-day block off the back of a long-closed incident.
 		c.resetAutoBlockLocked(inc)
 		c.unbindLocked(id)
 		if c.spray != nil {

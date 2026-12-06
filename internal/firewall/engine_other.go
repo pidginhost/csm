@@ -92,6 +92,9 @@ func (e *Engine) RestoreBlockIfUnchanged(_ string, _, _ *BlockedEntry) error {
 func (e *Engine) PromoteToPermanentBlock(_ string, _ string) error {
 	return ErrUnsupportedPlatform
 }
+func (e *Engine) LengthenBlockWithFindingID(_, _, _ string, _ time.Duration) error {
+	return ErrUnsupportedPlatform
+}
 func (e *Engine) SetDryRunRecorder(_ func(string, string, time.Duration)) {}
 func (e *Engine) SetDryRunEnabledFunc(_ func() bool)                      {}
 func (e *Engine) SetVerdictAsker(_ func(context.Context, string, string) (string, string, string, error)) {

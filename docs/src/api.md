@@ -1603,7 +1603,7 @@ Each event is one JSON object. `text` holds the email body, for chat tools, and 
 | `summary.due` | The window's scheduled send time, in RFC 3339. |
 | `summary.checks` | Summary findings counted per check, then per severity (`CRITICAL`, `HIGH`, `WARNING`). |
 | `summary.blocks` | The number of applied blocks. |
-| `summary.block_kinds` | Applied blocks counted by kind, such as `wp-bruteforce`, `mail-bruteforce`, `netblock`, `permanent` or `other`. |
+| `summary.block_kinds` | Applied blocks counted by kind, such as `wp-bruteforce`, `mail-bruteforce`, `netblock`, `30-day` or `other`. |
 | `summary.muted` | Summary findings of checks in `alerts.email.disabled_checks`. |
 | `summary.sources` | The 10 addresses with the most summary findings: `ip`, `count`, and `country` when GeoIP knows it. |
 | `summary.watched` | Watched-country blocks: `total`, `by_country` and `by_category`. It stays empty without `alerts.block_digest.enabled`. |

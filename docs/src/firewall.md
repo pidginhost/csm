@@ -23,7 +23,7 @@ Automatic IP blocks from [auto-response](auto-response.md) need the firewall on.
 | **Outbound SMTP restriction** | Restricts outbound SMTP by UID, to prevent spam from compromised accounts. |
 | **Local port locks** | Lets only listed users and root open new connections to a port on this host. See [Local port locks](#local-port-locks). |
 | **Subnet/CIDR blocking** | Blocks whole ranges, with automatic escalation from individual IPs and safety guards for infra, local and allowed addresses. |
-| **Permanent block escalation** | Makes a block permanent after repeated temp blocks. |
+| **Repeat-offender escalation** | Lengthens the block to 30 days after repeated temp blocks. |
 | **Dynamic DNS** | Resolves hostnames every 5 min, with a grace-period guard against transient resolver failures. |
 | **IPv6 dual-stack** | Filters IPv6 with separate sets. |
 | **Commit-confirmed safety** | Rolls a change back on a Juniper-style timer unless you confirm it. |
@@ -289,9 +289,9 @@ An incident can request a block more than once. CSM requests a new block wheneve
 |-------|----------|
 | first | `auto_response.block_expiry` (24h by default) |
 | second | 7 days |
-| third and later | permanent |
+| third and later | 30 days |
 
-A permanent block is never re-requested. Concurrent findings still collapse into one firewall call. A declined or dry-run request is not recorded, so it can retry.
+The 30-day block is re-requested each time it lapses while the incident stays active. A ladder from an older build that holds a permanent block keeps it. Concurrent findings still collapse into one firewall call. A declined or dry-run request is not recorded, so it can retry.
 
 ### Lifetimes under admission
 
@@ -303,7 +303,7 @@ The lifetimes in the table are what the older blocking path applies. Admission f
 - When a block might have evicted another admission block, early retirement releases only the new block's slot. The earlier block stays claimed until its own expiry.
 - A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
 - It does not turn a non-positive lifetime into a permanent block.
-- A block that admission applied is never promoted to a permanent block while it stands.
+- The older path never lengthens a block that admission applied while it stands.
 - With `permblock` on, a repeat offender's next block lasts 30 days, within a quarter of the automatic temporary capacity; past that it keeps its normal lifetime.
 
 ### When the ladder resets
@@ -633,7 +633,7 @@ This section is reference material: exact rules, edge cases and rare failure mod
 - Protected targets are refused before timed-block lifetime checks.
 - Subnet dry-runs validate the target before reporting a proposed block.
 - Manual requests also record safety refusals when durable action tracking is enabled.
-- Refusing a permanent promotion leaves the prior temporary block and its expiry unchanged.
+- Refusing to lengthen a block leaves the prior temporary block and its expiry unchanged.
 - Legacy entries for protected addresses survive reloads and can still be unblocked.
 - WAF attacker reports for link-local addresses stay visible. They advise investigating the traffic source, not a block that CSM would refuse.
 

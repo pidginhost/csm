@@ -91,7 +91,7 @@ var ErrBlockTakenByAdmission = errors.New("block left to admission")
 // outside the scan loop (challenge escalation, central intel, incident
 // spray). It performs the block and the same evidence bookkeeping a scan
 // auto-block gets: threat-DB row, blocked-IPs tracker entry, auto_block
-// finding with the Cloudflare coverage warning, and permanent-block
+// finding with the Cloudflare coverage warning, and repeat-offender
 // escalation counting. The scan loop shares the inner implementation and
 // keeps its own batch semantics (rate limit, pending queue) around it.
 //
@@ -163,10 +163,10 @@ type AdmissionBlock struct {
 
 // RecordAdmissionBlocks records blocks the admission owner applied where a
 // legacy block is recorded: a tracker row, which netblock escalation
-// counts, a permanent-block strike, and the Critical auto_block finding it
+// counts, a repeat-offender strike, and the Critical auto_block finding it
 // returns for the caller's alert pipeline. A block already tracked at its
-// expiry is skipped, so a repeated delivery changes nothing. It promotes
-// nothing: a permanent block is not an admission response.
+// expiry is skipped, so a repeated delivery changes nothing. It lengthens
+// nothing: admission applies its own long blocks.
 func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.Finding {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
@@ -218,7 +218,7 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	return findings
 }
 
-// permBlockStrike counts a temporary block of ip toward permanent-block
+// permBlockStrike counts a temporary block of ip toward repeat-offender
 // escalation and reports whether ip reached the configured count. A listed
 // C2 server is no offender.
 func permBlockStrike(cfg *config.Config, ip string, progress func()) bool {
@@ -230,7 +230,7 @@ func permBlockStrike(cfg *config.Config, ip string, progress func()) bool {
 	return checkPermBlockEscalation(cfg.StatePath, ip, count, interval)
 }
 
-// PermBlockLimits is the configured permanent-block count and interval.
+// PermBlockLimits is the configured repeat-offender count and interval.
 // The legacy tracker keeps its own history, so the interval is not clamped
 // to the admission history.
 func PermBlockLimits(cfg *config.Config) (int, time.Duration) {
@@ -355,18 +355,18 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		SourceIP:  req.IP,
 	})
 
-	// Permanent block escalation: promote after N temp blocks within the
-	// interval. Every source counts - a challenge-timeout or central-intel
-	// block is the same repeat-offender evidence as a scan block.
+	// Repeat-offender escalation: lengthen to 30 days after N temp blocks
+	// within the interval. Every source counts - a challenge-timeout or
+	// central-intel block is the same repeat-offender evidence as a scan block.
 	if permBlockStrike(cfg, req.IP, progress) {
 		count, interval := PermBlockLimits(cfg)
 		permReason := fmt.Sprintf("PERMBLOCK: %d temp blocks within %s", count, interval)
 		progress()
-		if promoteToPermanentBlock(blocker, req.IP, permReason, req.FindingID) {
+		if lengthenRepeatBlock(blocker, req.IP, permReason, req.FindingID) {
 			res.Findings = append(res.Findings, alert.Finding{
 				Severity:  alert.Critical,
 				Check:     "auto_block",
-				Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s promoted to permanent block (%d temp blocks)", req.IP, count),
+				Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s block lengthened to 30 days (%d temp blocks)", req.IP, count),
 				Timestamp: time.Now(),
 				SourceIP:  req.IP,
 			})

@@ -47,7 +47,7 @@ func TestObserveBlocksFeedsCollector(t *testing.T) {
 			Details:   "Reason: rule escalation: 5+ denies",
 			Timestamp: time.Unix(0, 0)},
 		{Check: "auto_block", Severity: alert.Critical, // PERMBLOCK: no Details -> skipped
-			SourceIP: "203.0.113.20", Message: "AUTO-PERMBLOCK: 203.0.113.20 promoted to permanent block (4 temp blocks)",
+			SourceIP: "203.0.113.20", Message: "AUTO-PERMBLOCK: 203.0.113.20 block lengthened to 30 days (4 temp blocks)",
 			Timestamp: time.Unix(0, 0)},
 		{Check: "wp_login_bruteforce", Severity: alert.Critical, // not auto_block -> skipped
 			Message: "noise", Timestamp: time.Unix(0, 0)},
@@ -411,7 +411,7 @@ func TestNoteSummaryMapsFindings(t *testing.T) {
 	d.noteSummary(cfg, []alert.Finding{
 		{Check: "auto_block", Severity: alert.Critical, SourceIP: "203.0.113.20", Message: "AUTO-BLOCK: 203.0.113.20 blocked (expires in 24h)",
 			Details: "Reason: ModSecurity escalation: 5+ denies (warning: " + firewall.CloudflareCoverageWarning + ")"},
-		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-PERMBLOCK: 203.0.113.20 promoted to permanent block (4 temp blocks)", SourceIP: "203.0.113.20"},
+		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-PERMBLOCK: 203.0.113.20 block lengthened to 30 days (4 temp blocks)", SourceIP: "203.0.113.20"},
 		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-NETBLOCK: 198.51.100.0/24 blocked (5 IPs from same subnet)"},
 		{Check: "auto_block", Severity: alert.Warning, Message: "AUTO-BLOCK-SUBNET [dry-run]: 198.51.100.0/24 would be blocked", Details: "Reason: mail auth brute force"},
 		{Check: "challenge_route", Severity: alert.Warning, SourceIP: "198.51.100.7", Message: "CHALLENGE: 198.51.100.7 sent to PoW challenge (expires in 30m0s)"},
@@ -435,9 +435,9 @@ func TestNoteSummaryMapsFindings(t *testing.T) {
 	if s.Checks["ftp_login"]["HIGH"] != 1 || s.Checks["ftp_login_realtime"] != nil {
 		t.Fatalf("checks = %v, want the legacy name counted under its current name", s.Checks)
 	}
-	// Netblock and permanent-block notices carry no reason; their message
+	// Netblock and repeat-offender notices carry no reason; their message
 	// names the kind. The dry-run verdict is not an applied block.
-	wantKinds := map[string]int{"modsec": 1, "permanent": 1, "netblock": 1}
+	wantKinds := map[string]int{"modsec": 1, "30-day": 1, "netblock": 1}
 	if s.Blocks != 3 || len(s.BlockKinds) != len(wantKinds) {
 		t.Fatalf("blocks = %d %v, want %v without the coverage annotation", s.Blocks, s.BlockKinds, wantKinds)
 	}

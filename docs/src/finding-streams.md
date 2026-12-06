@@ -394,7 +394,7 @@ The report lists:
 - queue delay and eviction residence distributions,
 - blocks per elapsed hour,
 - the assumptions,
-- the mechanisms the model leaves out: infrastructure and allowlist protection, verdict callbacks, subnet blocks, permanent escalation, retries and failures, and manual unblocks.
+- the mechanisms the model leaves out: infrastructure and allowlist protection, verdict callbacks, subnet blocks, repeat-offender escalation, retries and failures, and manual unblocks.
 
 It carries no address, id, name or text from the recording.
 
@@ -503,7 +503,7 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 | Refusal | Explains only |
 |---------|---------------|
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
-| Policy | Netblock, permanent-block escalation, challenge timeout, incident or incident spray paths without a retained root. |
+| Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 

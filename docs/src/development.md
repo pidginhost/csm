@@ -1096,7 +1096,7 @@ For a damaged record, status and `csm doctor` keep the damage cause until the da
 The daemon wires the owner into the response funnels (`checks.SetResponseAdmission`) while it runs.
 
 - Each automatic response the legacy funnels select is minted as evidence and submitted to the ingress.
-- Derived responses carry the root evidence that caused them. The derived responses are challenge timeout, central, incident, mail subnet, ASN crawl, netblock and permanent block.
+- Derived responses carry the root evidence that caused them. The derived responses are challenge timeout, central, incident, mail subnet, ASN crawl, netblock and repeat-offender block.
 - Legacy blocking never waits for admission, and admission's outcome never changes a legacy decision.
 
 The owner serves its queue as observe previews. A schedule reserves and charges each pick and ends it observed in one transaction, so a crash cannot leave a preview reserved.
@@ -1393,10 +1393,10 @@ Locking rules for the threat database:
 After the threat database write, a daemon goroutine records those standing blocks where a legacy block is recorded (`checks.RecordAdmissionBlocks`). It records three things:
 
 - a tracker row that netblock escalation counts;
-- a permanent-block strike;
+- a repeat-offender strike;
 - the Critical `auto_block` finding that reaches history, alerts and the block digest.
 
-The strike promotes nothing, since a permanent block is not an admission response.
+The strike lengthens nothing, since admission applies its own long blocks.
 
 - A block already tracked at its expiry is skipped, so a repeated delivery changes nothing.
 - The tracker batch is saved before strikes and notices. A crash can lose those best-effort side effects but cannot repeat them on replay.
@@ -1872,7 +1872,7 @@ Startup calls it after marking every unproven row, with the settled subset that 
 - Unverified rows cannot suppress alerts or reputation checks through stale legacy tracker entries.
 - They do not count as enforced blocks or select threat evidence for operator flush cleanup.
 - Live deny limits count their kernel elements using kernel timeouts, not the unresolved rows' requested lifetimes. This includes replacement accounting.
-- Permanent promotion requires a verified block row.
+- Repeat-offender lengthening requires a verified block row.
 
 #### Rows that belong to the owner
 
@@ -1880,7 +1880,7 @@ A row an admission action wrote belongs to the owner. For an automatic legacy bl
 
 - The legacy block ends as already blocked, even when the row is unproven or its element is gone.
 - The legacy block never evicts the row at the temporary cap.
-- Permanent promotion refuses it (`ErrAdmissionOwnsBlock`).
+- Repeat-offender lengthening refuses it (`ErrAdmissionOwnsBlock`).
 
 Operator blocks, unblocks, allows, flushes and undo keep their authority over the row. The guard also protects action rows already present in restored state.
 

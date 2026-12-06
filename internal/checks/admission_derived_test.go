@@ -133,8 +133,8 @@ func TestDerivedEntriesWrapTheirPathsRoots(t *testing.T) {
 	}
 }
 
-// The permanent-promotion path is a separate selected response. It is
-// handed over without a root, while legacy promotion still runs normally.
+// The repeat-offender path is a separate selected response. It is handed
+// over without a root, while legacy still lengthens the block to 30 days.
 func TestPermanentPromotionAsksAdmissionWithoutARoot(t *testing.T) {
 	a := withAdmission(t)
 	b := withBlocker(t)
@@ -154,7 +154,7 @@ func TestPermanentPromotionAsksAdmissionWithoutARoot(t *testing.T) {
 		}
 	}
 	want := []respondCall{{kind: admission.KindBlockIP, via: admission.EntryPermblock}}
-	if !sameResponses(got, want) || len(b.calls) != 2 || b.calls[0].timeout != time.Hour || b.calls[1].timeout != 0 {
+	if !sameResponses(got, want) || len(b.calls) != 2 || b.calls[0].timeout != time.Hour || b.calls[1].timeout != admission.LongLifetime {
 		t.Fatalf("promotion responses=%+v legacy calls=%+v", got, b.calls)
 	}
 }

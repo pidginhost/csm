@@ -2518,10 +2518,19 @@ func (e *Engine) PromoteToPermanentBlock(ip, reason string) (resultErr error) {
 // PromoteToPermanentBlockWithFindingID ties escalation to its triggering
 // observation while preserving the existing permanent-block transaction.
 func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID string) (resultErr error) {
+	return e.LengthenBlockWithFindingID(ip, reason, findingID, 0)
+}
+
+// LengthenBlockWithFindingID re-arms an existing block on ip to last timeout
+// from now, or makes it permanent when timeout is zero. A positive timeout
+// never shortens a block and never touches a permanent row. Neither form
+// rewrites a row admission owns.
+func (e *Engine) LengthenBlockWithFindingID(ip, reason, findingID string, timeout time.Duration) (resultErr error) {
 	source := InferProvenance("permblock", reason)
+	unchanged := false
 	defer func() {
-		if e.shouldLegacyOutcome(resultErr) {
-			recordFirewallFindingResult("permblock", ip, reason, source, 0, actionlog.Applied, resultErr, findingID)
+		if !unchanged && e.shouldLegacyOutcome(resultErr) {
+			recordFirewallFindingResult("permblock", ip, reason, source, timeout, actionlog.Applied, resultErr, findingID)
 		}
 	}()
 
@@ -2533,7 +2542,7 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 
 	// This path deliberately bypasses blockIPLocked, so it does not inherit
 	// that path's address guard. An entry that reached the set before the
-	// guard existed must not be made permanent here.
+	// guard existed must not be made permanent or longer here.
 	if isUnblockableAddress(ip) {
 		return ipProtectedErrorf("refusing to block non-routable address: %s", ip)
 	}
@@ -2548,15 +2557,15 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 
 	priorState := e.loadStateFile()
 	entry := BlockedEntry{IP: ip, Reason: reason, Source: SourceSystem, BlockedAt: time.Now()}
+	var existing BlockedEntry
 	found := false
-	wasTemporary := false
 	for _, b := range priorState.Blocked {
 		if sameIPString(b.IP, ip) && !b.Unverified {
 			if b.ActionID != "" {
 				return fmt.Errorf("cannot promote %s: %w", ip, ErrAdmissionOwnsBlock)
 			}
 			found = true
-			wasTemporary = !b.ExpiresAt.IsZero()
+			existing = b
 			entry.BlockedAt = b.BlockedAt
 			if b.Source != "" {
 				entry.Source = b.Source
@@ -2567,7 +2576,18 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 	if !found {
 		return fmt.Errorf("cannot promote %s: not currently blocked", ip)
 	}
-	if e.cfg != nil && wasTemporary && e.cfg.DenyIPLimit > 0 {
+	wasTemporary := !existing.ExpiresAt.IsZero()
+	if timeout > 0 {
+		// A permanent row stays permanent, and a longer block keeps its expiry.
+		expiresAt := e.leaseNowLocked().Add(timeout)
+		if !wasTemporary || !existing.ExpiresAt.Before(expiresAt) {
+			unchanged = true
+			return nil
+		}
+		entry.ExpiresAt = expiresAt
+		// The row stays temporary, so it keeps its automatic stamps.
+		entry.Automatic, entry.LoginSpray = existing.Automatic, existing.LoginSpray
+	} else if e.cfg != nil && wasTemporary && e.cfg.DenyIPLimit > 0 {
 		perm, _, _, ok := e.livePermTempCountsLocked(priorState)
 		if !ok {
 			perm = countPermanentBlockedEntries(priorState)
@@ -2576,7 +2596,6 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 			return fmt.Errorf("permanent deny limit reached (%d)", e.cfg.DenyIPLimit)
 		}
 	}
-	// ExpiresAt left zero: permanent.
 	nextState := copyFirewallState(priorState)
 	upsertBlockedEntryInState(&nextState, entry)
 	if e.lifecycle != nil {
@@ -2584,22 +2603,23 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 	}
 
 	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
-		return fmt.Errorf("persisting permanent promotion for %s: %w", ip, err)
+		return fmt.Errorf("persisting block promotion for %s: %w", ip, err)
 	}
 
-	// Delete the timed element and re-add it without a timeout in one
-	// transaction, so the address is never unblocked in between.
+	// Delete the timed element and re-add it with the new timeout (none when
+	// permanent) in one transaction, so the address is never unblocked in
+	// between. A plain add would keep the old timeout.
 	if err := e.conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
 		if restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip); restoreErr != nil {
 			return fmt.Errorf("promoting %s: delete timed element: %w (state restore failed: %v)", ip, err, restoreErr)
 		}
 		return fmt.Errorf("promoting %s: delete timed element: %w", ip, err)
 	}
-	if err := e.conn.SetAddElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
+	if err := e.conn.SetAddElements(targetSet, []nftables.SetElement{{Key: key, Timeout: timeout}}); err != nil {
 		if restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip); restoreErr != nil {
-			return fmt.Errorf("promoting %s: re-add permanent element: %w (state restore failed: %v)", ip, err, restoreErr)
+			return fmt.Errorf("promoting %s: re-add element: %w (state restore failed: %v)", ip, err, restoreErr)
 		}
-		return fmt.Errorf("promoting %s: re-add permanent element: %w", ip, err)
+		return fmt.Errorf("promoting %s: re-add element: %w", ip, err)
 	}
 	if err := e.conn.Flush(); err != nil {
 		if restoreErr := e.restoreBlockStateAfterFailureLocked(priorState, ip); restoreErr != nil {
@@ -2608,7 +2628,7 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 		return fmt.Errorf("promoting %s: flush: %w", ip, err)
 	}
 	source = entry.Source
-	e.legacyFileAuditLocked("permblock", ip, reason, entry.Source, 0)
+	e.legacyFileAuditLocked("permblock", ip, reason, entry.Source, timeout)
 	return nil
 }
 

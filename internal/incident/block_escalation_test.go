@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/admission"
 )
 
 // escalationCorrelator wires a spray correlator whose clock the test drives.
@@ -62,8 +64,9 @@ func TestSprayBlockReRequestedAfterTheBlockLapses(t *testing.T) {
 	}
 }
 
-// Each re-block lasts longer than the last, ending permanent.
-func TestSprayBlockEscalatesThenGoesPermanent(t *testing.T) {
+// Each re-block lasts longer than the last, ending at the long lifetime,
+// which renews while the attack outlasts it.
+func TestSprayBlockEscalatesThenRenewsTheLongBlock(t *testing.T) {
 	var cap blockCapture
 	c, setNow := escalationCorrelator(t, &cap)
 	start := time.Unix(1_700_000_000, 0)
@@ -78,20 +81,27 @@ func TestSprayBlockEscalatesThenGoesPermanent(t *testing.T) {
 	if got := cap.len(); got != 3 {
 		t.Fatalf("blocks requested = %d, want 3", got)
 	}
-	want := []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 0}
+	want := []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, admission.LongLifetime}
 	for i, w := range want {
 		if got := cap.calls[i].TTL; got != w {
 			t.Errorf("block %d TTL = %v, want %v", i+1, got, w)
 		}
 	}
 
-	// The third block is permanent, so nothing re-requests it however long
-	// the attack runs.
-	at = at.Add(365 * 24 * time.Hour)
+	// Inside the long block nothing re-requests it.
+	at = at.Add(admission.LongLifetime - time.Hour)
+	setNow(at)
+	sprayBurst(c, at, 900)
+	if got := cap.len(); got != 3 {
+		t.Fatalf("blocks requested inside the long block = %d, want 3", got)
+	}
+
+	// Once it lapses, a continuing attack renews it for the same lifetime.
+	at = at.Add(2 * time.Hour)
 	setNow(at)
 	sprayBurst(c, at, 999)
-	if got := cap.len(); got != 3 {
-		t.Fatalf("blocks requested after a permanent block = %d, want 3", got)
+	if got := cap.len(); got != 4 || cap.calls[3].TTL != admission.LongLifetime {
+		t.Fatalf("blocks requested after the long block lapsed = %d (%+v), want a 4th of %v", got, cap.calls, admission.LongLifetime)
 	}
 }
 

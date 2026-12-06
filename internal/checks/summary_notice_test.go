@@ -72,7 +72,7 @@ func TestSplitByClassSummaryNotices(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	summary := []alert.Finding{
 		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-BLOCK: 203.0.113.50 blocked (expires in 24h0m0s)", SourceIP: "203.0.113.50"},
-		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-PERMBLOCK: 203.0.113.50 promoted to permanent block (4 temp blocks)", SourceIP: "203.0.113.50"},
+		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-PERMBLOCK: 203.0.113.50 block lengthened to 30 days (4 temp blocks)", SourceIP: "203.0.113.50"},
 		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-BLOCK-SUBNET: 198.51.100.0/24 blocked"},
 		{Check: "auto_block", Severity: alert.Critical, Message: "AUTO-NETBLOCK: 192.0.2.0/24 blocked (5 IPs from same subnet)"},
 		{Check: "auto_block", Severity: alert.Warning, Message: "AUTO-BLOCK [dry-run]: 203.0.113.51 would be blocked (expires in 24h0m0s)", SourceIP: "203.0.113.51"},
