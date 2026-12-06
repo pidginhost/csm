@@ -44,7 +44,8 @@ func TestCheckHostRefusesUnfollowableIncludes(t *testing.T) {
 		{"statement", withSRS, EximIncludes{srsPath: srsInclude + "deny message = " + srsSecret + "\n"}},
 		{"nested include", withSRS, EximIncludes{srsPath: srsInclude + ".include_if_exists /etc/srs_more\n", "/etc/srs_more": ""}},
 		{"conditional", withSRS, EximIncludes{srsPath: ".ifdef CPANEL\n" + srsInclude + ".endif\n"}},
-		{"continued definition", withSRS, EximIncludes{srsPath: "SRS_SECRET = " + srsSecret + " \\\n  tail\n"}},
+		// The second line continues the first, so it defines nothing.
+		{"continued definition", withSRS, EximIncludes{srsPath: "SRSENABLED = 1 \\\nSRS_SECRET = " + srsSecret + "\n"}},
 		{"plain include", func(c string) string { return strings.Replace(withSRS(c), ".include_if_exists", ".include", 1) }, EximIncludes{srsPath: srsInclude}},
 		{"relative path", func(c string) string { return ".include_if_exists srs_config\n" + c }, EximIncludes{"srs_config": srsInclude}},
 		{"path a macro can rewrite", func(c string) string { return ".include_if_exists /etc/SRS\n" + c }, EximIncludes{"/etc/SRS": srsInclude}},
@@ -62,7 +63,7 @@ func TestCheckHostRefusesUnfollowableIncludes(t *testing.T) {
 			if len(got) != 1 || got[0].Code != CodeUnverifiable || got[0].Severity != Temporary {
 				t.Fatalf("got %+v, want one temporary %s", got, CodeUnverifiable)
 			}
-			if strings.Contains(got[0].Detail, srsSecret) || strings.Contains(got[0].Detail, "tail") {
+			if strings.Contains(got[0].Detail, srsSecret) {
 				t.Errorf("detail repeats included text: %s", got[0].Detail)
 			}
 		})
