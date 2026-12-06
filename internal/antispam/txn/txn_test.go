@@ -24,7 +24,9 @@ type fakeHost struct {
 	t     *testing.T
 	root  string
 	start time.Time
-	calls []call
+	// include is a file the built exim.conf includes, as cPanel's SRS option does.
+	include string
+	calls   []call
 	// fail lists, per command-line prefix, the 1-based calls that fail.
 	fail map[string][]int
 	seen map[string]int
@@ -303,6 +305,9 @@ func (f *fakeHost) build() {
 	rcpt, scan, post := read(antispam.HookRCPTPath), read(antispam.HookScanPath), read(antispam.HookPostPath)
 	if contains(f.dropHooks, f.builds) {
 		config, rcpt, scan, post = "", "", "", ""
+	}
+	if f.include != "" {
+		config = ".include_if_exists " + f.include + "\n" + config
 	}
 	conf := "primary_hostname = mail.example.test\n" + config +
 		"begin acl\nacl_smtp_rcpt:\n" + rcpt + "  accept\n\n" +

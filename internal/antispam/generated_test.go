@@ -34,7 +34,7 @@ func TestCheckGeneratedAcceptsRenderedHooks(t *testing.T) {
 		s.DryRun = dry
 		h := renderedHooks(t, s)
 		conf := rebuiltConf(h.Config, h.RCPT, h.Scan, h.Post)
-		if err := CheckGenerated(conf, h, "acl_smtp_rcpt", "acl_smtp_data"); err != nil {
+		if err := CheckGenerated(conf, nil, h, "acl_smtp_rcpt", "acl_smtp_data"); err != nil {
 			t.Errorf("dry run %t: %v", dry, err)
 		}
 	}
@@ -60,7 +60,7 @@ func TestCheckGeneratedRejectsDrift(t *testing.T) {
 		"dry-run hooks left":    rebuiltConf(h.Config, dryRun.RCPT, dryRun.Scan, dryRun.Post),
 		"unpaired marker":       rebuiltConf(h.Config, h.RCPT, h.Scan, MarkerBegin+"\n"),
 	} {
-		if err := CheckGenerated(conf, h, "acl_smtp_rcpt", "acl_smtp_data"); err == nil {
+		if err := CheckGenerated(conf, nil, h, "acl_smtp_rcpt", "acl_smtp_data"); err == nil {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "spamd_address =") || strings.Contains(err.Error(), "acl_m_csm") {
 			t.Errorf("%s: error repeats configuration text: %v", name, err)
@@ -72,7 +72,7 @@ func TestCheckGeneratedRejectsBadACLNames(t *testing.T) {
 	h := renderedHooks(t, enforceSettings())
 	conf := rebuiltConf(h.Config, h.RCPT, h.Scan, h.Post)
 	for _, names := range [][2]string{{"", "acl_smtp_data"}, {"acl_smtp_rcpt", ""}, {"acl_smtp_data", "acl_smtp_data"}} {
-		if err := CheckGenerated(conf, h, names[0], names[1]); err == nil {
+		if err := CheckGenerated(conf, nil, h, names[0], names[1]); err == nil {
 			t.Errorf("ACL names %q accepted", names)
 		}
 	}
@@ -103,14 +103,14 @@ func TestCheckGeneratedRejectsConditionalHooks(t *testing.T) {
 			rebuiltConf(h.Config, h.RCPT, h.Scan, h.Post) + "END_SKIP\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			blocks, err := LocateBlocks(conf)
+			blocks, err := LocateBlocks(conf, nil)
 			if err != nil {
 				t.Fatalf("cannot identify owned blocks for removal: %v", err)
 			}
 			if err := CheckPlacement(blocks, "acl_smtp_rcpt", "acl_smtp_data"); err != nil {
 				t.Fatalf("fixture has incorrect physical placement: %v", err)
 			}
-			if err := CheckGenerated(conf, h, "acl_smtp_rcpt", "acl_smtp_data"); !errors.Is(err, ErrUnverifiable) {
+			if err := CheckGenerated(conf, nil, h, "acl_smtp_rcpt", "acl_smtp_data"); !errors.Is(err, ErrUnverifiable) {
 				t.Fatalf("conditional hooks: got %v, want ErrUnverifiable", err)
 			}
 		})
@@ -129,7 +129,7 @@ func TestCheckGeneratedAcceptsUnrelatedPreprocessing(t *testing.T) {
 				"acl_smtp_rcpt:", "RCPT_NAME"), "acl_smtp_data:", "DATA_NAME"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := CheckGenerated(conf, h, "acl_smtp_rcpt", "acl_smtp_data"); err != nil {
+			if err := CheckGenerated(conf, nil, h, "acl_smtp_rcpt", "acl_smtp_data"); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -141,7 +141,7 @@ func TestCheckGeneratedRejectsMacroAlteredHooks(t *testing.T) {
 	for _, macro := range []string{"Yes = No\n", "N = x\n", "CSM = OTHER\n"} {
 		t.Run(strings.TrimSpace(macro), func(t *testing.T) {
 			conf := macro + rebuiltConf(h.Config, h.RCPT, h.Scan, h.Post)
-			if err := CheckGenerated(conf, h, "acl_smtp_rcpt", "acl_smtp_data"); err == nil {
+			if err := CheckGenerated(conf, nil, h, "acl_smtp_rcpt", "acl_smtp_data"); err == nil {
 				t.Fatal("accepted a macro that changes a rendered hook")
 			}
 		})
@@ -150,7 +150,7 @@ func TestCheckGeneratedRejectsMacroAlteredHooks(t *testing.T) {
 	s.Socket = "/run/rspamd/CSM.sock"
 	h = renderedHooks(t, s)
 	conf := "CSM = OTHER\n" + rebuiltConf(h.Config, h.RCPT, h.Scan, h.Post)
-	if err := CheckGenerated(conf, h, "acl_smtp_rcpt", "acl_smtp_data"); err == nil {
+	if err := CheckGenerated(conf, nil, h, "acl_smtp_rcpt", "acl_smtp_data"); err == nil {
 		t.Fatal("accepted a macro that changes the scanner address")
 	}
 }
@@ -160,7 +160,7 @@ func TestCheckGeneratedPlacementErrorOmitsConfiguration(t *testing.T) {
 	const canary = "UNEXPECTED_ACL_CANARY"
 	conf := strings.Replace(rebuiltConf(h.Config, h.RCPT, h.Scan, h.Post),
 		"acl_smtp_data:\n", canary+":\n", 1)
-	err := CheckGenerated(conf, h, "acl_smtp_rcpt", "acl_smtp_data")
+	err := CheckGenerated(conf, nil, h, "acl_smtp_rcpt", "acl_smtp_data")
 	if err == nil {
 		t.Fatal("accepted a hook in an unexpected ACL")
 	}
@@ -171,7 +171,7 @@ func TestCheckGeneratedPlacementErrorOmitsConfiguration(t *testing.T) {
 
 func TestCheckGeneratedNamesMissingBlock(t *testing.T) {
 	h := renderedHooks(t, enforceSettings())
-	err := CheckGenerated(rebuiltConf(h.Config, h.RCPT, h.Scan, ""), h, "acl_smtp_rcpt", "acl_smtp_data")
+	err := CheckGenerated(rebuiltConf(h.Config, h.RCPT, h.Scan, ""), nil, h, "acl_smtp_rcpt", "acl_smtp_data")
 	if err == nil || !strings.Contains(err.Error(), "found 1 scanner, 1 RCPT, 1 DATA and 0 misplaced") {
 		t.Errorf("error %v does not count the blocks found", err)
 	}
