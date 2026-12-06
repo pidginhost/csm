@@ -11,11 +11,11 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- Antispam keeps SRS values out of diagnostics and refuses to reload Exim when rebuilt settings would bypass account spam preferences.
+- Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 
 ### Fixed
 
-- Antispam can now be installed and updated on cPanel hosts where Exim loads its SRS settings unconditionally.
+- Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 
 ## [4.18.0] - 2026-12-06
 
