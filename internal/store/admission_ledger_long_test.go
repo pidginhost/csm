@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -30,13 +31,15 @@ func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	if _, found := f.longRecord("192.0.2.49"); found {
 		t.Fatal("a strike recorded with the rule off")
 	}
-	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour})
+	schema := f.schema()
+	policy := admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour}
+	f.l.SetLongPolicy(policy)
 	f.verifiedWith("192.0.2.50", admission.SeverityHigh, time.Hour)
 	if r, found := f.longRecord("192.0.2.50"); !found || r.Strikes != 1 {
 		t.Fatalf("record = %+v, %v; want one strike", r, found)
 	}
-	if bits, _ := f.metaFeatures(); bits&featureLongBlocks == 0 {
-		t.Fatalf("features = %#x, want the long bit", bits)
+	if bits, _ := f.metaFeatures(); bits != featureLive|1<<3 || f.schema() != schema {
+		t.Fatalf("features = %#x, schema = %d; want live and long bits at schema %d", bits, f.schema(), schema)
 	}
 	prev := longRecordLimit
 	longRecordLimit = 1
@@ -45,9 +48,29 @@ func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	if _, found := f.longRecord("192.0.2.51"); found {
 		t.Fatal("a full table took a new record")
 	}
-	var err error
-	if f.l, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
-		t.Fatalf("reopening a ledger with long records: %v", err)
+	start := f.wall
+	f.reopen()
+	want := admission.LongRecord{Strikes: 1, WindowStart: start}
+	if r, found := f.longRecord("192.0.2.50"); !found || r != want {
+		t.Fatalf("record after reopen = %+v, %v; want %+v", r, found, want)
+	}
+	f.l.SetLongPolicy(policy)
+	for _, step := range []struct {
+		at     time.Time
+		cursor string
+		want   admission.LongRecord
+	}{
+		{start.Add(time.Hour), "second-block", admission.LongRecord{Strikes: 2, WindowStart: start}},
+		{start.Add(policy.Interval), "next-window", admission.LongRecord{Strikes: 1, WindowStart: start.Add(policy.Interval)}},
+	} {
+		f.tickAt(step.at)
+		f.nextGeneration()
+		root := f.published(evidenceSpec{target: "192.0.2.50", cursor: step.cursor})
+		_, id := f.enqueue(f.request("192.0.2.50", root))
+		f.finishArrival(id, f.wall.Add(time.Hour), admission.DispositionApplied)
+		if r, found := f.longRecord("192.0.2.50"); !found || r != step.want {
+			t.Fatalf("%s at capacity = %+v, %v; want %+v", step.cursor, r, found, step.want)
+		}
 	}
 }
 
@@ -95,42 +118,123 @@ func TestAdmissionLedgerLongTableCountsItsOwnWrites(t *testing.T) {
 // verified outcome. Its own address starts over with one strike, and a
 // full table deletes it to make room for a new address.
 func TestAdmissionLedgerCorruptLongRecordKeepsVerifiedOutcomes(t *testing.T) {
-	f := liveLedgerFixture(t)
-	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour})
-	f.verifiedWith("192.0.2.70", admission.SeverityHigh, time.Hour)
-	garbage := func(addr string) {
-		t.Helper()
-		if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
-			return tx.Bucket([]byte(admissionLongBucket)).Put([]byte(f.target(addr).Key()), []byte("garbage"))
-		}); err != nil {
-			t.Fatal(err)
-		}
+	for _, kind := range []string{"invalid bytes", "nested bucket"} {
+		t.Run(kind, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour})
+			f.verifiedWith("192.0.2.70", admission.SeverityHigh, time.Hour)
+			damage := func(addr string) {
+				t.Helper()
+				if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+					b := tx.Bucket([]byte(admissionLongBucket))
+					key := []byte(f.target(addr).Key())
+					if kind == "nested bucket" {
+						_, err := b.CreateBucket(key)
+						return err
+					}
+					return b.Put(key, []byte("garbage"))
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if r, found := f.longRecord(addr); found {
+					t.Fatalf("corrupt record decoded as %+v", r)
+				}
+			}
+			checkBlock := func(addr string) {
+				t.Helper()
+				a := f.verifiedWith(addr, admission.SeverityHigh, time.Hour)
+				if rec, found := f.effectOf(a); !found || !rec.Verified() {
+					t.Fatalf("effect = %+v, %v; want a verified block", rec, found)
+				}
+				if r, found := f.longRecord(addr); !found || r != (admission.LongRecord{WindowStart: f.wall, Strikes: 1}) {
+					t.Fatalf("record for %s = %+v, %v; want a fresh strike", addr, r, found)
+				}
+			}
+			damage("192.0.2.71")
+			checkBlock("192.0.2.71")
+			damage("192.0.2.72")
+			prev := longRecordLimit
+			longRecordLimit = 3
+			t.Cleanup(func() { longRecordLimit = prev })
+			checkBlock("192.0.2.73")
+			for _, addr := range []string{"192.0.2.70", "192.0.2.71"} {
+				if r, found := f.longRecord(addr); !found || r != (admission.LongRecord{WindowStart: f.wall, Strikes: 1}) {
+					t.Fatalf("sweep changed live record for %s: %+v, %v", addr, r, found)
+				}
+			}
+			if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+				b := tx.Bucket([]byte(admissionLongBucket))
+				key := []byte(f.target("192.0.2.72").Key())
+				if b.Get(key) != nil || b.Bucket(key) != nil {
+					t.Error("the corrupt record survived the sweep")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	garbage("192.0.2.71")
-	a := f.verifiedWith("192.0.2.71", admission.SeverityHigh, time.Hour)
-	if rec, found := f.effectOf(a); !found || !rec.Verified() {
-		t.Fatalf("effect = %+v, %v; want a verified block", rec, found)
+}
+
+func TestAdmissionLedgerRefusesUnmarkedLongTable(t *testing.T) {
+	f := newLedgerFixture(t)
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		_, err := tx.CreateBucket([]byte(admissionLongBucket))
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if r, found := f.longRecord("192.0.2.71"); !found || r.Strikes != 1 {
-		t.Fatalf("record = %+v, %v; want a fresh strike over the corrupt one", r, found)
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+		t.Fatalf("opening a long table without its feature bit = %v; want corrupt record", err)
 	}
-	prev := longRecordLimit
-	longRecordLimit = 2
-	t.Cleanup(func() { longRecordLimit = prev })
-	garbage("192.0.2.71")
-	b := f.verifiedWith("192.0.2.72", admission.SeverityHigh, time.Hour)
-	if rec, found := f.effectOf(b); !found || !rec.Verified() {
-		t.Fatalf("effect = %+v, %v; want a verified block", rec, found)
+}
+
+func TestAdmissionLedgerDryRunLeavesLongTableAbsent(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: time.Hour})
+	id := f.criticalQueued()
+	if c, changed, err := f.l.EndDryRun(id); err != nil || !changed || c.State != admission.StateDryRun {
+		t.Fatalf("dry run = %+v, %v, %v", c, changed, err)
 	}
-	if _, found := f.longRecord("192.0.2.72"); !found {
-		t.Fatal("a corrupt record kept a new address's strike out of a full table")
+	if raw, found := f.rawFeatures(); found {
+		t.Errorf("dry run stored features %x", raw)
 	}
 	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
-		if tx.Bucket([]byte(admissionLongBucket)).Get([]byte(f.target("192.0.2.71").Key())) != nil {
-			t.Error("the corrupt record survived the sweep")
+		if tx.Bucket([]byte(admissionLongBucket)) != nil {
+			t.Error("dry run created the strike table")
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAdmissionLedgerLongStrikeAfterEffectExpiry(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		f := newLedgerFixture(t)
+		if live {
+			if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour})
+		const addr = "192.0.2.55"
+		a := f.reservedAt(addr, f.wall.Add(time.Minute))
+		if _, _, granted, err := f.l.Execute(a.Attempt.ID); err != nil || !granted {
+			t.Fatalf("execute = %v, %v", granted, err)
+		}
+		f.tickAt(a.ExpiresAt)
+		for range 2 {
+			if c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil || c.State != admission.StateVerified {
+				t.Fatalf("finish after expiry = %+v, %v", c, err)
+			}
+		}
+		if _, found := f.effectOf(a); found {
+			t.Fatal("late finish restored an expired slot")
+		}
+		r, found := f.longRecord(addr)
+		if found != live || live && r.Strikes != 1 {
+			t.Fatalf("after expiry and replay, live = %v: record %+v, found %v", live, r, found)
+		}
 	}
 }

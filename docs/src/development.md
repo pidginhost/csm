@@ -886,6 +886,10 @@ The effect records' partition tally rejects negative counts, underflow and overf
 
 A long-block history record expires when both its strike window and its renewal period have ended. Renewal starts at the recorded end of the previous long block and lasts 30 days. Within the strike window, an address can qualify independently through its strike count.
 
+With the long-block policy enabled, a verified live block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
+
+The first strike sets the ledger feature bit for long blocks. A full table removes expired or unreadable records. If every record is live, existing addresses still accumulate strikes and the table drops strikes for new addresses.
+
 Startup readers report an error if the effects bucket disagrees with the schema or an effect is a nested bucket. They do not treat damaged eviction storage as an absent record.
 
 ### The capacity notice

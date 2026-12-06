@@ -346,8 +346,12 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 		if err := validateStateKeys(tx); err != nil {
 			return err
 		}
-		if _, err := loadFeatures(tx); err != nil {
-			return err
+		bits, featureErr := loadFeatures(tx)
+		if featureErr != nil {
+			return featureErr
+		}
+		if tx.Bucket([]byte(admissionLongBucket)) != nil && bits&featureLongBlocks == 0 {
+			return admission.ErrCorruptRecord
 		}
 		_, live, liveErr := loadLiveStart(tx)
 		if liveErr != nil {
