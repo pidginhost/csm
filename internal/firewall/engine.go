@@ -2562,7 +2562,7 @@ func (e *Engine) LengthenBlockWithFindingID(ip, reason, findingID string, timeou
 		}
 		entry.ExpiresAt = expiresAt
 	} else {
-		if !entry.ExpiresAt.IsZero() && e.cfg.DenyIPLimit > 0 {
+		if !entry.ExpiresAt.IsZero() && e.cfg != nil && e.cfg.DenyIPLimit > 0 {
 			perm, _, _, ok := e.livePermTempCountsLocked(active)
 			if !ok {
 				perm = countPermanentBlockedEntries(active)
