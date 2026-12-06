@@ -331,3 +331,52 @@ func TestPreviewLossAfterRestartWithoutFirewall(t *testing.T) {
 		t.Fatalf("expected comparison loss on an owner without a firewall, got %+v", d)
 	}
 }
+
+// A failed read of the episode cap only loses the cap from the step's
+// reason: the preview still ends with its step, and the turn still runs
+// the blocks it owns.
+func TestLivePreviewSurvivesAFailedEpisodeRead(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	blocks, sink := newFakeBlocks(), &actionSink{}
+	o := stepOwner(t, f, sink, blocks, validPolicy(1))
+	mono := heldMono(t, o)
+	const addr = "192.0.2.41"
+	id := observe(t, o, p, f, addr, "first")
+	turn(t, o)
+	first := candidate(t, o, id)
+	blocks.set(func(b *fakeBlocks) { b.removed[addr] = true })
+	later(t, o, f, mono)
+	later(t, o, f, mono)
+	later(t, o, f, mono)
+	setOwnerHook(t, o, &verifiedEndLedger, func(*store.AdmissionLedger, admission.Candidate) (time.Time, bool, error) {
+		return time.Time{}, false, errors.New("damaged episode")
+	})
+	executed := mintAt(t, o, f, "execute", "192.0.2.47")
+	if err := o.Respond(admission.KindBlockIP, targetOf(executed), executed, admission.EntryScan, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	root := mintAt(t, o, f, "return", addr)
+	respondPreview(t, o, root, 7*24*time.Hour)
+	ended := recordPreviewEndings(t, o)
+	turn(t, o)
+	if len(*ended) != 1 || (*ended)[0].c.Key.Episode != first.Key.Episode || (*ended)[0].c.Key.Generation != 2 {
+		t.Fatalf("want one return in the original episode, got %+v", *ended)
+	}
+	applied := false
+	_, applies := blocks.calls()
+	for _, batch := range applies {
+		for _, b := range batch {
+			applied = applied || b.IP == "192.0.2.47"
+		}
+	}
+	if !applied {
+		t.Fatalf("applied = %+v, want the executed block", applies)
+	}
+	steps := previewSteps(t, o, sink)
+	if len(steps) != 1 {
+		t.Fatalf("want one preview step, got %+v", steps)
+	}
+	checkStep(t, steps[0], (*ended)[0], root.FindingID(), 7*24*time.Hour, admission.FlipIncident7d)
+}
