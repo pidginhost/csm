@@ -9,6 +9,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+## [4.18.0] - 2026-12-06
+
 ### Highlights
 
 - Automatic permanent blocks now last 30 days and renew on repeat offenses. Daily summary webhooks report them under 30-day; update consumers that read permanent.
