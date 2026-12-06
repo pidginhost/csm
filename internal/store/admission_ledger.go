@@ -110,6 +110,10 @@ type AdmissionLedger struct {
 	// live is set once the live start ran; guarded by mu.
 	live bool
 
+	// long is the rule verified blocks count strikes toward
+	// (SetLongPolicy); guarded by mu.
+	long admission.LongPolicy
+
 	// set is the temporary set outside the ledger's effect records, as
 	// the owner last read it (SetOccupants); nil leaves block work without
 	// a slot budget. Guarded by mu.
@@ -206,7 +210,7 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 			return n
 		}
 		if err := tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
-			if strings.HasPrefix(string(name), "adm:") && !slices.Contains(admissionBuckets, string(name)) && string(name) != admissionEffectsBucket {
+			if strings.HasPrefix(string(name), "adm:") && !slices.Contains(admissionBuckets, string(name)) && string(name) != admissionEffectsBucket && string(name) != admissionLongBucket {
 				return admission.ErrCorruptRecord
 			}
 			return nil
@@ -342,8 +346,12 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 		if err := validateStateKeys(tx); err != nil {
 			return err
 		}
-		if _, err := loadFeatures(tx); err != nil {
-			return err
+		bits, featureErr := loadFeatures(tx)
+		if featureErr != nil {
+			return featureErr
+		}
+		if tx.Bucket([]byte(admissionLongBucket)) != nil && bits&featureLongBlocks == 0 {
+			return admission.ErrCorruptRecord
 		}
 		_, live, liveErr := loadLiveStart(tx)
 		if liveErr != nil {
@@ -675,12 +683,14 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // build that predates execution must not open it. featurePreview marks a
 // stored preview stamp, which an older build would drop on re-encode.
 // featureDrain marks an attempt retired before its expiry, which an older
-// build would read as corrupt.
+// build would read as corrupt. featureLongBlocks marks the long-block
+// records' bucket, which an older build refuses as unknown.
 const (
-	featureLive    uint64 = 1 << 0
-	featurePreview uint64 = 1 << 1
-	featureDrain   uint64 = 1 << 2
-	knownFeatures         = featureLive | featurePreview | featureDrain
+	featureLive       uint64 = 1 << 0
+	featurePreview    uint64 = 1 << 1
+	featureDrain      uint64 = 1 << 2
+	featureLongBlocks uint64 = 1 << 3
+	knownFeatures            = featureLive | featurePreview | featureDrain | featureLongBlocks
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

@@ -34,6 +34,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Malware scans now use YARA-X 1.25.0 and produce the same matches with the shipped rules.
 - Dry-run forecasts now show each automatic block with its own lifetime instead of cutting it to the default block lifetime.
+- With repeat-offender promotion enabled, `csm doctor` now warns when the counting window exceeds the available admission history.
+- Automatic permanent blocks now last 30 days and renew on repeat offenses; operator blocks can stay permanent. Daily summary webhooks report them under 30-day, not permanent.
 
 ### Fixed
 

@@ -120,24 +120,22 @@ func (o *Owner) execute(picks []execPick) error {
 	// set on the admission clock would lose that lead from its lifetime.
 	lease := engine.LeaseNow()
 	lead := lease.Sub(o.now)
+	members, fallback, err := o.liveMembers(picks, lease)
+	if err != nil {
+		return err
+	}
 	if o.policy.VerdictEnabled {
-		var err error
-		if picks, err = o.gateVerdicts(engine, picks, lease); err != nil || len(picks) == 0 {
+		picks, members, err = o.gateVerdicts(engine, picks, members)
+		if err != nil || len(picks) == 0 {
 			return err
 		}
 	}
 	// An apply probe already runs one member, so an isolated retry cannot
 	// endanger its peers. Keep every pick for checks and refusal endings.
 	if o.applyHold == nil {
-		picks = o.isolate(picks)
-	}
-	members := make([]firewall.BlockMember, len(picks))
-	for i, p := range picks {
-		m, err := o.memberOf(p, lease)
-		if err != nil {
-			return err
+		if i := o.isolatedIndex(picks); i >= 0 {
+			picks, members = picks[i:i+1], members[i:i+1]
 		}
-		members[i] = m
 	}
 	answers, err := engine.CheckBlockBatchEffects(members)
 	if err == nil && len(answers) != len(members) {
@@ -169,7 +167,26 @@ func (o *Owner) execute(picks []execPick) error {
 		if o.applyHold != nil && len(run) > 0 {
 			continue
 		}
-		_, a, granted, reserveErr := reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, members[i].ExpiresAt)
+		reserve := reserveLedger
+		normal, long := fallback[p.pick.ID]
+		if long {
+			reserve = reserveLongLedger
+		}
+		_, a, granted, reserveErr := reserve(o.ledger, p.pick.ID, p.pick.Lane, members[i].ExpiresAt)
+		if long && longDeferred(reserveErr) {
+			// The engine checked the longer expiry. The ordinary timeout
+			// can already be too short to encode when the grant is lost.
+			members[i].ExpiresAt = normal
+			if normal.Sub(engine.LeaseNow()) < time.Millisecond {
+				_, err = o.endRefused(p, firewall.BlockCheck{Refusal: firewall.BlockRefusedExpired})
+				if err != nil {
+					stopped = err
+					break
+				}
+				continue
+			}
+			_, a, granted, reserveErr = reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, normal)
+		}
 		if reserveErr != nil {
 			if reason, refused := admission.ReasonOf(reserveErr); refused {
 				if err = o.endCounted(p, reason, admission.CauseOf(reserveErr)); err != nil {
@@ -404,6 +421,75 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, err
 	return firewall.BlockMember{Action: string(next.ID), IP: addr.String(), Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
 }
 
+// longDeferred reports whether a long reservation was refused without an
+// ending: not ready, or a deferral such as the history budget the long mark
+// needs. A deferral plain Reserve shares comes back from it unchanged.
+func longDeferred(err error) bool {
+	if errors.Is(err, admission.ErrNotReady) {
+		return true
+	}
+	reason, refused := admission.ReasonOf(err)
+	return refused && reason.Disposition() == admission.DispositionDeferred
+}
+
+// liveMembers plans the expiries the firewall must check. Only members
+// that can use the full extension compete for a long grant. The fallback
+// expiries belong to those grants alone.
+func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.BlockMember, map[admission.CandidateID]time.Time, error) {
+	members := make([]firewall.BlockMember, len(picks))
+	longAt := lease.Add(admission.LongLifetime)
+	var indices, waiting []int
+	for i, p := range picks {
+		m, err := o.memberOf(p, lease)
+		if err != nil {
+			return nil, nil, err
+		}
+		members[i] = m
+		if !o.policy.Long.Enabled || p.c.Attempts != 0 || m.ExpiresAt.Sub(lease) < time.Millisecond || !m.ExpiresAt.Before(longAt) {
+			continue
+		}
+		end, err := o.capExpiry(p.c, lease, longAt)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
+		}
+		if !end.Equal(longAt) {
+			continue
+		}
+		// A pick waiting for the panel cannot take a grant from one the
+		// panel already cleared to run this turn.
+		if o.policy.VerdictEnabled {
+			answer, ok := o.readyVerdict(p.pick.ID, p.c, m.IP, m.Reason)
+			if !ok || answer.Answer == answerAllow {
+				waiting = append(waiting, i)
+				continue
+			}
+		}
+		indices = append(indices, i)
+	}
+	indices = append(indices, waiting...)
+	if len(indices) == 0 {
+		return members, nil, nil
+	}
+	eligible := make([]admission.Candidate, len(indices))
+	for k, i := range indices {
+		eligible[k] = picks[i].c
+	}
+	grants, err := longGrantsLedger(o.ledger, eligible)
+	if err != nil {
+		csmlog.Warn("admission long blocks unreadable; using normal lifetimes", "err", err)
+		return members, nil, nil
+	}
+	fallback := make(map[admission.CandidateID]time.Time)
+	for k, grant := range grants {
+		if grant {
+			i := indices[k]
+			fallback[picks[i].pick.ID] = members[i].ExpiresAt
+			members[i].ExpiresAt = longAt
+		}
+	}
+	return members, fallback, nil
+}
+
 // endRefused ends or defers a pick the engine refused before anything was
 // reserved, without a charge, and reports whether it was refused. An
 // existing effect ends linked to its block. A link the ledger refuses (no
@@ -455,15 +541,7 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 // answer arrives. Room is the ledger's: it scheduled the pick on a free
 // slot or a victim it can claim, which a full set does not rule out. A
 // failed write stops the turn.
-func (o *Owner) gateVerdicts(engine BlockEngine, picks []execPick, lease time.Time) ([]execPick, error) {
-	members := make([]firewall.BlockMember, len(picks))
-	for i, p := range picks {
-		m, err := o.memberOf(p, lease)
-		if err != nil {
-			return nil, err
-		}
-		members[i] = m
-	}
+func (o *Owner) gateVerdicts(engine BlockEngine, picks []execPick, members []firewall.BlockMember) ([]execPick, []firewall.BlockMember, error) {
 	adm, err := engine.BlockAdmissionSnapshot(members, nil)
 	if err == nil && !answersMatch(adm.Answers, members) {
 		err = fmt.Errorf("%d answers for %d members", len(adm.Answers), len(members))
@@ -471,17 +549,18 @@ func (o *Owner) gateVerdicts(engine BlockEngine, picks []execPick, lease time.Ti
 	}
 	if err != nil {
 		o.hold(fmt.Errorf("checking a block batch: %w", err), false)
-		return nil, o.deferBlocks(picks, admission.ReasonEngineUnavailable)
+		return nil, nil, o.deferBlocks(picks, admission.ReasonEngineUnavailable)
 	}
 	o.probeCheck = false
 	if o.execHold != nil && o.applyHold == nil {
 		o.release()
 	}
 	var ready []execPick
+	var readyMembers []firewall.BlockMember
 	for i, p := range picks {
 		refused, err := o.endRefused(p, adm.Answers[i].BlockCheck)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if refused {
 			continue
@@ -492,17 +571,18 @@ func (o *Owner) gateVerdicts(engine BlockEngine, picks []execPick, lease time.Ti
 			err = o.endAllowed(p, r)
 		case ok:
 			ready = append(ready, p)
+			readyMembers = append(readyMembers, members[i])
 		default:
 			o.askVerdict(p.pick.ID, p.c, members[i].IP, members[i].Reason)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if len(ready) == 0 && o.execHold != nil && o.applyHold != nil {
 		o.hold(o.execHold, true)
 	}
-	return ready, nil
+	return ready, readyMembers, nil
 }
 
 // answersMatch reports whether a snapshot answered exactly members, in
@@ -635,18 +715,18 @@ func (o *Owner) publishExecutionHold() {
 	o.current.Store(&snapshot)
 }
 
-// isolate keeps a member the kernel rejected from failing healthy ones
+// isolatedIndex keeps a member the kernel rejected from failing healthy ones
 // again: while a pick's last batch was rejected, the turn
 // runs that pick alone and leaves the others queued for later turns.
 // Only queued retries remain isolated; terminal, displaced and aged-out
 // candidates leave the index at the next successful queue publication.
-func (o *Owner) isolate(picks []execPick) []execPick {
-	for _, p := range picks {
+func (o *Owner) isolatedIndex(picks []execPick) int {
+	for i, p := range picks {
 		if _, ok := o.isolated[p.pick.ID]; ok {
-			return []execPick{p}
+			return i
 		}
 	}
-	return picks
+	return -1
 }
 
 // A displaced, terminal or aged-out candidate cannot retry alone, nor wait

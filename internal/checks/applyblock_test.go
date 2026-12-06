@@ -2,11 +2,13 @@ package checks
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -38,9 +40,12 @@ func (b *outcomeStubBlocker) IsBlocked(string) bool  { return false }
 
 func (b *outcomeStubBlocker) CloudflareCovers(string) bool { return b.cfCovers }
 
-func (b *outcomeStubBlocker) PromoteToPermanentBlock(ip, reason string) error {
+func (b *outcomeStubBlocker) LengthenBlockWithFindingID(ip, _, _ string, timeout time.Duration) (firewall.BlockOutcome, error) {
+	if timeout != admission.LongLifetime {
+		return firewall.BlockOutcomeNoop, fmt.Errorf("lengthened to %v, want %v", timeout, admission.LongLifetime)
+	}
 	b.promoted = append(b.promoted, ip)
-	return nil
+	return firewall.BlockOutcomeLive, nil
 }
 
 func applyBlockTestSetup(t *testing.T, b IPBlocker) {
@@ -227,10 +232,10 @@ func TestApplyBlockCountsPermBlockEscalation(t *testing.T) {
 		TTL: time.Hour, Source: BlockSourceChallenge,
 	}
 	res1, err := ApplyBlock(cfg, req)
-	if err != nil || len(blocker.promoted) != 0 {
+	if err != nil || len(res1.Findings) != 1 || len(blocker.promoted) != 0 {
 		t.Fatalf("first block: err=%v promoted=%v, want no promotion yet", err, blocker.promoted)
 	}
-	_ = res1
+	earliest := time.Now().Add(admission.LongLifetime)
 	res2, err := ApplyBlock(cfg, req)
 	if err != nil {
 		t.Fatalf("second block: %v", err)
@@ -238,9 +243,16 @@ func TestApplyBlockCountsPermBlockEscalation(t *testing.T) {
 	if len(blocker.promoted) != 1 || blocker.promoted[0] != "203.0.113.55" {
 		t.Fatalf("promoted = %v, want the escalated IP", blocker.promoted)
 	}
+	match, ok := GetThreatDB().LookupMatch(req.IP)
+	rows := loadBlockState(cfg.StatePath).IPs
+	latest := time.Now().Add(admission.LongLifetime)
+	if !ok || match.ExpiresAt.Before(earliest) || match.ExpiresAt.After(latest) || len(rows) != 2 ||
+		rows[1].ExpiresAt.Before(earliest) || rows[1].ExpiresAt.After(latest) {
+		t.Fatalf("lengthened evidence: threat=%+v tracker=%+v", match, rows)
+	}
 	var sawPromotion bool
 	for _, f := range res2.Findings {
-		if strings.Contains(f.Message, "AUTO-PERMBLOCK: 203.0.113.55") {
+		if f.Message == "AUTO-PERMBLOCK: 203.0.113.55 block lengthened to 30 days (2 temp blocks)" {
 			sawPromotion = true
 		}
 	}
@@ -387,5 +399,76 @@ func TestApplyBlockRefusesWhileBlockingIsSwitchedOff(t *testing.T) {
 				t.Fatal("a refused block left a threat-DB row")
 			}
 		})
+	}
+}
+
+func TestAlreadyLongBlockOnlyRecordsStrike(t *testing.T) {
+	cfg := pendingTestConfig(t)
+	cfg.AutoResponse.PermBlock = true
+	cfg.AutoResponse.PermBlockCount = 2
+	b := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+	applyBlockTestSetup(t, b)
+	req := ApplyBlockRequest{IP: "2001:db8::44", TTL: admission.LongLifetime, Source: BlockSourceIncident}
+	for i := 0; i < 2; i++ {
+		res, err := ApplyBlock(cfg, req)
+		if err != nil || len(b.promoted) != 0 || len(res.Findings) != 1 {
+			t.Fatalf("already long: promotions=%v findings=%+v err=%v", b.promoted, res.Findings, err)
+		}
+	}
+	if got := len(loadPermBlockTracker(cfg.StatePath).IPs[req.IP]); got != 2 {
+		t.Fatalf("strikes=%d, want 2", got)
+	}
+}
+
+func TestRepeatBlockRenewsAfterStrikesLapse(t *testing.T) {
+	cfg := pendingTestConfig(t)
+	cfg.AutoResponse.PermBlock = true
+	cfg.AutoResponse.PermBlockCount = 2
+	b := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+	applyBlockTestSetup(t, b)
+	at := time.Now()
+	clock := autoBlockNow
+	t.Cleanup(func() { autoBlockNow = clock })
+	autoBlockNow = func() time.Time { return at }
+	req := ApplyBlockRequest{IP: "203.0.113.43", TTL: time.Hour, Source: BlockSourceScan}
+	for _, step := range []struct {
+		advance time.Duration
+		notice  string
+	}{
+		{0, ""},
+		{time.Minute, "(2 temp blocks)"},
+		{admission.LongLifetime + time.Hour, "(renewal)"},
+		{admission.LongLifetime, "(renewal)"},
+		{admission.LongLifetime + admission.LongRenewal, ""},
+	} {
+		at = at.Add(step.advance)
+		res, err := ApplyBlock(cfg, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if step.notice == "" {
+			if len(res.Findings) != 1 {
+				t.Fatalf("after %v: got %+v, want only the initial notice", step.advance, res.Findings)
+			}
+			continue
+		}
+		if len(res.Findings) != 2 || !strings.HasSuffix(res.Findings[1].Message, step.notice) {
+			t.Fatalf("after %v: got %+v, want escalation %s", step.advance, res.Findings, step.notice)
+		}
+		if end := loadPermBlockTracker(cfg.StatePath).LongEnds[req.IP]; !end.Equal(at.Add(admission.LongLifetime)) {
+			t.Fatalf("after %v: recorded long block end %v", step.advance, end)
+		}
+	}
+}
+
+func TestAutomaticBlockRefusesNonPositiveLifetime(t *testing.T) {
+	cfg := pendingTestConfig(t)
+	b := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
+	applyBlockTestSetup(t, b)
+	for _, ttl := range []time.Duration{0, -time.Hour} {
+		res, err := ApplyBlock(cfg, ApplyBlockRequest{IP: "192.0.2.72", Source: BlockSourceIncident, TTL: ttl})
+		if err == nil || res.Outcome != firewall.BlockOutcomeNoop || len(b.calls) != 0 || len(res.Findings) != 0 {
+			t.Fatalf("ttl=%v: calls=%+v result=%+v err=%v", ttl, b.calls, res, err)
+		}
 	}
 }

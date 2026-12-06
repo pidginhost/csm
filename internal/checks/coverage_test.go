@@ -677,8 +677,8 @@ func TestCheckPermBlockEscalationBelowThreshold(t *testing.T) {
 	// First two blocks within the interval — threshold is 3, so no
 	// escalation yet.
 	for i := 0; i < 2; i++ {
-		escalate := checkPermBlockEscalation(dir, "1.2.3.4", 3, time.Hour)
-		if escalate && i < 1 {
+		escalate := checkPermBlockEscalation(dir, "192.0.2.4", 3, time.Hour)
+		if escalate != nil {
 			t.Errorf("early call %d should not escalate", i)
 		}
 	}
@@ -688,7 +688,7 @@ func TestCheckPermBlockEscalationHitsThreshold(t *testing.T) {
 	dir := t.TempDir()
 	var escalated bool
 	for i := 0; i < 3; i++ {
-		escalated = checkPermBlockEscalation(dir, "5.6.7.8", 3, time.Hour)
+		escalated = checkPermBlockEscalation(dir, "192.0.2.8", 3, time.Hour) != nil
 	}
 	if !escalated {
 		t.Error("threshold should escalate on the 3rd block")
@@ -698,8 +698,8 @@ func TestCheckPermBlockEscalationHitsThreshold(t *testing.T) {
 func TestCheckPermBlockEscalationDifferentIPs(t *testing.T) {
 	dir := t.TempDir()
 	// Three different IPs each blocked once shouldn't escalate any of them.
-	for _, ip := range []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"} {
-		if checkPermBlockEscalation(dir, ip, 3, time.Hour) {
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
+		if checkPermBlockEscalation(dir, ip, 3, time.Hour) != nil {
 			t.Errorf("%s should not escalate on first block", ip)
 		}
 	}

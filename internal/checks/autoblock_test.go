@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -1095,7 +1096,7 @@ func TestAutoBlock_FTPBruteforceIPv6UsesStructuredSourceIP(t *testing.T) {
 	}
 }
 
-func TestAutoBlockIPs_PromotesRepeatOffenderToPermanentBlock(t *testing.T) {
+func TestAutoBlockIPs_LengthensRepeatOffenderBlock(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.StatePath = t.TempDir()
 	cfg.AutoResponse.Enabled = true
@@ -1139,8 +1140,8 @@ func TestAutoBlockIPs_PromotesRepeatOffenderToPermanentBlock(t *testing.T) {
 	if blocker.calls[0].ip != "198.51.100.43" || blocker.calls[0].timeout != time.Hour {
 		t.Fatalf("temporary block call = %+v, want IP 198.51.100.43 with 1h timeout", blocker.calls[0])
 	}
-	if blocker.calls[1].ip != "198.51.100.43" || blocker.calls[1].timeout != 0 {
-		t.Fatalf("permanent block call = %+v, want IP 198.51.100.43 with zero timeout", blocker.calls[1])
+	if blocker.calls[1].ip != "198.51.100.43" || blocker.calls[1].timeout != admission.LongLifetime {
+		t.Fatalf("30-day block call = %+v, want IP 198.51.100.43 with a 30-day timeout", blocker.calls[1])
 	}
 	if !strings.Contains(blocker.calls[1].reason, "PERMBLOCK") {
 		t.Fatalf("permanent block reason = %q, want PERMBLOCK marker", blocker.calls[1].reason)
@@ -1159,8 +1160,8 @@ func TestAutoBlockIPs_PromotesRepeatOffenderToPermanentBlock(t *testing.T) {
 // (skipExisting) returns BlockOutcomeNoop. PermBlock escalation runs in that
 // same cycle, right after the temp block landed, so routing the promotion
 // through the ordinary block path would no-op forever and the kernel timeout
-// would expire the "permanent" block. The engine satisfies permanentPromoter
-// so the escalation upgrades the existing element instead.
+// would expire the longer block. The engine satisfies blockLengthener
+// so the escalation re-arms the existing element instead.
 type engineLikeBlocker struct {
 	liveBlocked map[string]bool
 	tempCalls   []blockCall
@@ -1183,9 +1184,9 @@ func (b *engineLikeBlocker) BlockIPOutcome(ip, reason string, timeout time.Durat
 	return firewall.BlockOutcomeLive, nil
 }
 
-func (b *engineLikeBlocker) PromoteToPermanentBlock(ip, reason string) error {
-	b.promotions = append(b.promotions, blockCall{ip: ip, reason: reason, timeout: 0})
-	return nil
+func (b *engineLikeBlocker) LengthenBlockWithFindingID(ip, reason, _ string, timeout time.Duration) (firewall.BlockOutcome, error) {
+	b.promotions = append(b.promotions, blockCall{ip: ip, reason: reason, timeout: timeout})
+	return firewall.BlockOutcomeLive, nil
 }
 
 func TestAutoBlockIPs_PromotesViaUpgradeWhenAlreadyBlockedThisCycle(t *testing.T) {
@@ -1225,7 +1226,7 @@ func TestAutoBlockIPs_PromotesViaUpgradeWhenAlreadyBlockedThisCycle(t *testing.T
 	if len(blocker.tempCalls) != 1 {
 		t.Fatalf("temp block count = %d, want 1", len(blocker.tempCalls))
 	}
-	if len(blocker.promotions) != 1 || blocker.promotions[0].ip != "198.51.100.43" {
+	if len(blocker.promotions) != 1 || blocker.promotions[0].ip != "198.51.100.43" || blocker.promotions[0].timeout != admission.LongLifetime {
 		t.Fatalf("promotions = %+v, want one upgrade of 198.51.100.43", blocker.promotions)
 	}
 	if !strings.Contains(blocker.promotions[0].reason, "PERMBLOCK") {

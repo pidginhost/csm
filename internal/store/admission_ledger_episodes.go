@@ -497,7 +497,7 @@ func (q *queueTx) forgetLine(id admission.CandidateID, c admission.Candidate) er
 // a candidate of another episode than its target's row, change nothing. An
 // episode queues no new generation of a kind while one is in flight, so
 // the verified block is its kind's latest.
-func (q *queueTx) closeEpisode(c admission.Candidate, lead time.Duration, clock admission.EpisodeClock) error {
+func (q *queueTx) closeEpisode(c admission.Candidate, verifiedEnd time.Time, clock admission.EpisodeClock) error {
 	if c.Key.Kind != admission.KindBlockIP && c.Key.Kind != admission.KindBlockSubnet {
 		return nil
 	}
@@ -506,7 +506,7 @@ func (q *queueTx) closeEpisode(c admission.Candidate, lead time.Duration, clock 
 	if err != nil || !found || e.ID != c.Key.Episode {
 		return err
 	}
-	if e, err = e.Close(c.ExpiresAt.Add(-max(lead, 0)), clock); err != nil {
+	if e, err = e.Close(verifiedEnd, clock); err != nil {
 		return err
 	}
 	// The verified block is its kind's latest generation; the gate reads

@@ -254,7 +254,7 @@ Auditing a repeated or filtered observation does not change which notifications 
 Firewall actions caused by a finding carry the same `finding_id` in the [action log](action-log.md), including failed and refused attempts.
 
 - The identity is captured before reason text is shortened.
-- It survives queued retries, challenge timeouts, central-intelligence decisions, and permanent-block promotion.
+- It survives queued retries, challenge timeouts, central-intelligence decisions, and 30-day repeat-offender blocks.
 - Subnet and incident escalation link the latest known contributing finding.
 - Database session blocks link the original database finding, not a synthetic IP candidate.
 - Older stored evidence without an identity remains unlinked, and so do manual or maintenance operations. CSM does not reconstruct an identity from display text.

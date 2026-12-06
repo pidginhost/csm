@@ -176,7 +176,7 @@ func detailsReason(f alert.Finding) string {
 }
 
 // summaryBlockReason is what the daily summary groups an applied block by.
-// Netblock and permanent-block notices carry no reason; their message names
+// Netblock and repeat-offender notices carry no reason; their message names
 // the kind.
 func summaryBlockReason(f alert.Finding) string {
 	if reason := appliedBlockReason(f); reason != "" {
@@ -266,7 +266,7 @@ func (d *Daemon) customersAt(target string, omit func(blockdigest.CustomerHit) b
 }
 
 // customerBlock fills in the reason and check of a block notice that hit
-// known customers. Netblock and permanent-block notices carry no reason;
+// known customers. Netblock and repeat-offender notices carry no reason;
 // their message says what happened.
 func (d *Daemon) customerBlock(f alert.Finding, target string, omit func(blockdigest.CustomerHit) bool) (blockdigest.CustomerBlock, bool) {
 	b, ok := d.customersAt(target, omit)
@@ -322,7 +322,7 @@ func (c *blockCauses) lookup(id string, now time.Time) (alert.Finding, bool) {
 }
 
 // customerBlocks returns the applied automatic blocks in actions that hit
-// known customers. A permanent promotion joins the block of its address from
+// known customers. A 30-day lengthening joins the block of its address from
 // the same batch, which the chokepoint emits first. A customer whose login is
 // the block's own cause, from this batch or an earlier one, is left out
 // (ownLogin).
@@ -341,7 +341,7 @@ func (d *Daemon) customerBlocks(actions []alert.Finding) []blockdigest.CustomerB
 		}
 		kind, target, _ := blockTarget(f)
 		if i, ok := byTarget[target]; ok && kind == "AUTO-PERMBLOCK" {
-			blocks[i].Reason += " (promoted to permanent block)"
+			blocks[i].Reason += " (lengthened to 30 days)"
 			continue
 		}
 		var omit func(blockdigest.CustomerHit) bool

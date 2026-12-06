@@ -705,6 +705,8 @@ func TestReplayCountsSubnetPathRows(t *testing.T) {
 		event(fixtureT0, "auto_block", alert.Critical, "AUTO-BLOCK-SUBNET: 198.51.100.0/24 blocked", "Reason: spray"),
 		event(fixtureT0, "auto_block", alert.Critical, "AUTO-NETBLOCK: 192.0.2.0/24 blocked (5 IPs from same subnet)", ""),
 		event(fixtureT0, "auto_block", alert.Critical, "AUTO-PERMBLOCK: 203.0.113.7 promoted to permanent block (4 temp blocks)", ""),
+		event(fixtureT0, "auto_block", alert.Critical, "AUTO-PERMBLOCK: 203.0.113.9 block lengthened to 30 days (renewal)", ""),
+		event(fixtureT0, "auto_block", alert.Critical, "AUTO-PERMBLOCK: 203.0.113.8 block lengthened to 30 days (4 temp blocks)", ""),
 		event(fixtureT0, "auto_block", alert.Warning, "AUTO-NETBLOCK [dry-run]: 192.0.2.0/24 would be blocked (5 IPs from same subnet)", ""),
 		event(fixtureT0, "auto_block", alert.Warning, "AUTO-BLOCK-SUBNET [dry-run]: 192.0.2.0/24 would be blocked (asn-crawl)", ""),
 		event(fixtureT0, "auto_block", alert.Warning, "Auto-block rate limit reached (50/hour), 3 IPs queued for next cycle", ""),
@@ -719,7 +721,7 @@ func TestReplayCountsSubnetPathRows(t *testing.T) {
 	}
 	report, _ := readReport(t, out)
 	recorded := sub(report, "recorded")
-	for key, want := range map[string]float64{"asn_crawl_block_rows": 1, "subnet_block_rows": 1, "netblock_rows": 1, "permblock_rows": 1,
+	for key, want := range map[string]float64{"asn_crawl_block_rows": 1, "subnet_block_rows": 1, "netblock_rows": 1, "permblock_rows": 3,
 		"dry_run_rows": 2, "unclassified_auto_block_rows": 1, "block_rows": 0, "asn_crawl_demand_rows": 1, "subnet_spray_demand_rows": 2} {
 		if recorded[key] != want {
 			t.Errorf("recorded %s = %v, want %v", key, recorded[key], want)

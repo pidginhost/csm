@@ -83,7 +83,7 @@ func effectKey(a admission.AttemptRecord) ([]byte, error) {
 func (q *queueTx) holdSlot(c admission.Candidate, a admission.AttemptRecord, e admission.QueueEntry, victim admission.EvictionVictim) error {
 	rec := admission.EffectRecord{
 		Action: a.Attempt.ID, Target: c.Key.Target, Partition: admission.PartitionOf(a.Lane), Lane: a.Lane,
-		Tier: e.Tier, Scope: c.Scope.Key(), Direct: e.Direct, Corroborated: e.Corroborated, ExpiresAt: a.ExpiresAt,
+		Tier: e.Tier, Scope: c.Scope.Key(), Direct: e.Direct, Corroborated: e.Corroborated, ExpiresAt: a.ExpiresAt, Long: c.Long,
 	}
 	if victim != (admission.EvictionVictim{}) {
 		rec.Partition, rec.Victim = victim.Partition, admission.EffectRef{Action: victim.Action, ExpiresAt: victim.ExpiresAt}
@@ -112,7 +112,7 @@ func (q *queueTx) holdSlot(c admission.Candidate, a admission.AttemptRecord, e a
 	if err = raiseSchema(q.tx, admissionSchemaEffects); err != nil {
 		return err
 	}
-	if err = addEffectTally(q.tx, rec.Partition, 1); err != nil {
+	if err = addEffectTally(q.tx, rec, 1); err != nil {
 		return err
 	}
 	return b.Put(key, data)
@@ -172,11 +172,19 @@ func loadEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord,
 // removal evicts the victim, whose record gives up its slot and stays,
 // evicted, until its expiry; a spared victim returns to the pool. An
 // attempt without a record (a preview, or one reserved by an earlier
-// build) holds no slot.
-func (q *queueTx) markApplied(a admission.AttemptRecord, v admission.VictimOutcome, elapsed time.Duration) error {
+// build) holds no slot. The block counts a long-block strike.
+func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, v admission.VictimOutcome, elapsed time.Duration, verifiedEnd time.Time) error {
 	rec, key, found, err := loadEffect(q.tx, a)
-	if err != nil || !found {
+	if err != nil {
 		return err
+	}
+	if !found {
+		// Expiry can release a live block's slot before its outcome arrives.
+		// Its candidate still identifies the block that was applied.
+		if q.started && c.Key.Kind == admission.KindBlockIP && !q.now.Before(a.ExpiresAt) {
+			return q.strike(c.Key.Target, c.Long, verifiedEnd)
+		}
+		return nil
 	}
 	if rec.Victim != (admission.EffectRef{}) {
 		if err = q.endClaim(rec.Victim, rec.Action, v == admission.VictimRemoved); err != nil {
@@ -188,7 +196,11 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, v admission.VictimOutco
 	if err != nil {
 		return err
 	}
-	return q.tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data)
+	if err = q.tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data); err != nil {
+		return err
+	}
+	// Only a live ledger has effect records, so strikes are live-only.
+	return q.strike(rec.Target, rec.Long, verifiedEnd)
 }
 
 // releaseSlot removes the record attempt a holds, if any, and gives back
@@ -233,7 +245,7 @@ func (q *queueTx) endClaim(ref admission.EffectRef, block admission.ActionID, ev
 		return admission.ErrCorruptRecord
 	}
 	if evicted {
-		if err = addEffectTally(q.tx, rec.Partition, -1); err != nil {
+		if err = addEffectTally(q.tx, rec, -1); err != nil {
 			return err
 		}
 		if err = raiseSchema(q.tx, admissionSchemaEffectGone); err != nil {
@@ -250,12 +262,13 @@ func (q *queueTx) endClaim(ref admission.EffectRef, block admission.ActionID, ev
 	return b.Put(key, data)
 }
 
-func addEffectTally(tx *bolt.Tx, p admission.Partition, delta int) error {
+// addEffectTally counts delta more records like rec, long blocks included.
+func addEffectTally(tx *bolt.Tx, rec admission.EffectRecord, delta int) error {
 	tally, err := loadEffectTally(tx)
 	if err != nil {
 		return err
 	}
-	if tally, err = tally.Add(p, delta); err != nil {
+	if tally, err = tally.AddRecord(rec, delta); err != nil {
 		return err
 	}
 	return putEffectTally(tx, tally)
@@ -265,7 +278,7 @@ func addEffectTally(tx *bolt.Tx, p admission.Partition, delta int) error {
 // tally, an evicted one left it at its eviction.
 func deleteEffect(tx *bolt.Tx, key []byte, rec admission.EffectRecord) error {
 	if rec.Holds() {
-		if err := addEffectTally(tx, rec.Partition, -1); err != nil {
+		if err := addEffectTally(tx, rec, -1); err != nil {
 			return err
 		}
 	}
@@ -363,12 +376,19 @@ func proveEffects(tx *bolt.Tx) error {
 	if present, err := effectLayout(tx, schema[0]); err != nil || !present {
 		return err
 	}
+	features, featureErr := loadFeatures(tx)
+	if featureErr != nil {
+		return featureErr
+	}
 	var counted admission.EffectTally
 	records := map[admission.ActionID]admission.EffectRecord{}
 	if err := b.ForEach(func(k, v []byte) error {
 		rec, err := admission.UnmarshalEffectRecord(k, v)
 		if err != nil {
 			return err
+		}
+		if rec.Long && features&featureLongBlocks == 0 {
+			return admission.ErrCorruptRecord
 		}
 		if _, seen := records[rec.Action]; seen {
 			return admission.ErrCorruptRecord
@@ -378,7 +398,7 @@ func proveEffects(tx *bolt.Tx) error {
 			return admission.ErrCorruptRecord
 		}
 		if rec.Holds() {
-			counted, err = counted.Add(rec.Partition, 1)
+			counted, err = counted.AddRecord(rec, 1)
 		}
 		return err
 	}); err != nil {

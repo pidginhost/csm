@@ -146,7 +146,7 @@ func markGone(tx *bolt.Tx, h HeldEffect, since time.Time) (bool, error) {
 	if err != nil || !eligible {
 		return false, err
 	}
-	if err = addEffectTally(tx, rec.Partition, -1); err != nil {
+	if err = addEffectTally(tx, rec, -1); err != nil {
 		return false, err
 	}
 	rec.Gone = since

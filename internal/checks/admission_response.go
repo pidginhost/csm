@@ -208,8 +208,9 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	if a != nil {
 		live, executes = a.ExecutesBlock(scopeEntry(req.Entry), req.TTL)
 	}
-	// Zero is a permanent block here, which admission cannot apply.
-	if req.TTL == 0 {
+	// A lifetime-free handoff, including a repeat-offender notification,
+	// only records the policy refusal.
+	if req.TTL <= 0 {
 		executes = false
 	}
 	if live {
@@ -234,7 +235,7 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	if !allowed && !executes {
 		return ErrAutoBlockDisabled
 	}
-	if req.TTL == 0 {
+	if req.TTL <= 0 {
 		answerRoot(a, live, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
 		return nil
 	}

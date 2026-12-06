@@ -34,7 +34,7 @@ func TestCategoryOf(t *testing.T) {
 		{"known command-and-control server", "threat-intel"},
 		{"Connection to known C2 IP: 1.2.3.4:443", "threat-intel"},
 		{"AUTO-NETBLOCK: 203.0.113.0/24 blocked (5 IPs from same subnet)", "netblock"},
-		{"AUTO-PERMBLOCK: 203.0.113.20 promoted to permanent block (4 temp blocks)", "permanent"},
+		{"AUTO-PERMBLOCK: 203.0.113.20 block lengthened to 30 days (4 temp blocks)", "30-day"},
 		{"something totally unrecognized", "other"},
 	}
 	for _, tc := range cases {

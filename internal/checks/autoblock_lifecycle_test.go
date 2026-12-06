@@ -2,10 +2,12 @@ package checks
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
@@ -214,27 +216,33 @@ func TestAutoSubnetAuditPendingRetainsAppliedFindings(t *testing.T) {
 
 type promotionAuditBlocker struct {
 	scanAdmissionBlocker
-	promotionErr error
+	promotionErr     error
+	promotionOutcome firewall.BlockOutcome
 }
 
-func (b *promotionAuditBlocker) PromoteToPermanentBlockWithFindingID(string, string, string) error {
-	return b.promotionErr
+func (b *promotionAuditBlocker) LengthenBlockWithFindingID(_, _, _ string, timeout time.Duration) (firewall.BlockOutcome, error) {
+	if timeout != admission.LongLifetime {
+		return firewall.BlockOutcomeNoop, fmt.Errorf("lengthened to %v, want %v", timeout, admission.LongLifetime)
+	}
+	return b.promotionOutcome, b.promotionErr
 }
 
 func TestAutoPromotionAuditPendingRetainsAppliedFinding(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
+		name    string
+		outcome firewall.BlockOutcome
+		err     error
+		want    bool
 	}{
-		{name: "verified", err: firewall.ErrActionAuditPending, want: true},
-		{name: "unknown", err: firewall.ErrActionUnknown},
+		{name: "verified", outcome: firewall.BlockOutcomeLive, err: firewall.ErrActionAuditPending, want: true},
+		{name: "unknown", outcome: firewall.BlockOutcomeNoop, err: firewall.ErrActionUnknown},
+		{name: "unchanged", outcome: firewall.BlockOutcomeNoop},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pendingTestConfig(t)
 			cfg.AutoResponse.PermBlock = true
 			cfg.AutoResponse.PermBlockCount = 2
-			b := &promotionAuditBlocker{promotionErr: tc.err}
+			b := &promotionAuditBlocker{promotionErr: tc.err, promotionOutcome: tc.outcome}
 			applyBlockTestSetup(t, b)
 			req := ApplyBlockRequest{IP: "192.0.2.94", FindingID: "promotion-cause", Source: BlockSourceIncident, TTL: time.Hour}
 			if _, err := ApplyBlock(cfg, req); err != nil {
@@ -251,8 +259,10 @@ func TestAutoPromotionAuditPendingRetainsAppliedFinding(t *testing.T) {
 			if promoted != tc.want {
 				t.Fatalf("promotion finding=%t, want %t: %+v", promoted, tc.want, result.Findings)
 			}
-			if tracker := loadPermBlockTracker(cfg.StatePath); len(tracker.IPs[req.IP]) != 2 {
-				t.Fatalf("applied blocks lost escalation history: %+v", tracker)
+			tracker := loadPermBlockTracker(cfg.StatePath)
+			_, renewable := tracker.LongEnds[req.IP]
+			if len(tracker.IPs[req.IP]) != 2 || renewable != tc.want {
+				t.Fatalf("incorrect escalation history: %+v", tracker)
 			}
 		})
 	}

@@ -118,9 +118,9 @@ func TestLongDerivedBlockOfALiteSpeedRewriteIsRefused(t *testing.T) {
 	}
 }
 
-// Incident retries eventually request a permanent block. Its lifetime
+// Incident retries eventually request a 30-day block. Its lifetime
 // must not turn a refused LiteSpeed address into a firewall target.
-func TestPermanentDerivedBlockKeepsLiteSpeedRefusal(t *testing.T) {
+func TestLongDerivedBlockKeepsLiteSpeedRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		rewrite HTTPRewrite
@@ -140,21 +140,21 @@ func TestPermanentDerivedBlockKeepsLiteSpeedRefusal(t *testing.T) {
 			a := withAdmission(t)
 			a.executes = true
 			res, err := ApplyBlock(cfg, ApplyBlockRequest{
-				IP: "203.0.113.97", TTL: 0, Source: BlockSourceIncident, Entry: admission.EntryIncident,
+				IP: "203.0.113.97", TTL: admission.LongLifetime, Source: BlockSourceIncident, Entry: admission.EntryIncident,
 				RootFinding: alert.Finding{Check: "wp_login_bruteforce", SourceIP: "203.0.113.97"},
 				RootErr:     attributionRefusal(admission.CauseRewrittenLog),
 			})
 			if tc.refuse {
 				if !errors.Is(err, ErrBlockTakenByAdmission) || res.Outcome != firewall.BlockOutcomeNoop || len(blocker.calls) != 0 || len(res.Findings) != 0 || len(loadBlockState(cfg.StatePath).IPs) != 0 {
-					t.Fatalf("refused permanent block: result %+v, err %v, calls %+v", res, err, blocker.calls)
+					t.Fatalf("refused long block: result %+v, err %v, calls %+v", res, err, blocker.calls)
 				}
 				if len(a.refused) != 1 || len(a.responses()) != 0 {
 					t.Fatalf("refusals = %v, responses = %+v, want one preserved refusal", a.refused, a.responses())
 				}
 				return
 			}
-			if err != nil || res.Outcome != firewall.BlockOutcomeLive || len(blocker.calls) != 1 || blocker.calls[0].timeout != 0 || len(a.refused) != 0 {
-				t.Fatalf("legacy permanent block: result %+v, err %v, calls %+v, refusals %v", res, err, blocker.calls, a.refused)
+			if err != nil || res.Outcome != firewall.BlockOutcomeLive || len(blocker.calls) != 1 || blocker.calls[0].timeout != admission.LongLifetime || len(a.refused) != 1 {
+				t.Fatalf("legacy long block: result %+v, err %v, calls %+v, refusals %v", res, err, blocker.calls, a.refused)
 			}
 		})
 	}

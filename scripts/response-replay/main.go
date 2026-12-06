@@ -286,7 +286,7 @@ const (
 	observationASNCrawl                                // an ASN-crawl subnet block
 	observationSubnet                                  // a subnet spray block
 	observationNetblock                                // a netblock escalation
-	observationPermblock                               // a permanent promotion
+	observationPermblock                               // a repeat-offender block (old: permanent)
 	observationDryRun                                  // a dry-run notice
 )
 
@@ -295,7 +295,7 @@ var (
 	asnCrawlMessage  = regexp.MustCompile(`^AUTO-BLOCK-SUBNET: \S+ blocked \(asn-crawl\)$`)
 	subnetMessage    = regexp.MustCompile(`^AUTO-BLOCK-SUBNET: \S+ blocked$`)
 	netblockMessage  = regexp.MustCompile(`^AUTO-NETBLOCK: \S+ blocked \(\d+ IPs from same subnet\)$`)
-	permblockMessage = regexp.MustCompile(`^AUTO-PERMBLOCK: \S+ promoted to permanent block \(\d+ temp blocks\)$`)
+	permblockMessage = regexp.MustCompile(`^AUTO-PERMBLOCK: \S+ (promoted to permanent block \(\d+ temp blocks\)|block lengthened to 30 days \((\d+ temp blocks|renewal)\))$`)
 	dryRunMessage    = regexp.MustCompile(`^AUTO-(BLOCK|BLOCK-SUBNET|NETBLOCK) \[dry-run\]: `)
 )
 
@@ -393,7 +393,7 @@ type recordedInfo struct {
 	OtherBlocks      int `json:"other_blocks"`
 	// Paths the model leaves out. ASN-crawl subnets spend the hourly budget
 	// the model gives single addresses; subnet spray and netblock subnets do
-	// not, and permanent promotion keeps a block past its lease.
+	// not, and a repeat-offender block lasts past its lease.
 	ASNCrawlBlockRows         int `json:"asn_crawl_block_rows"`
 	SubnetBlockRows           int `json:"subnet_block_rows"`
 	NetblockRows              int `json:"netblock_rows"`
