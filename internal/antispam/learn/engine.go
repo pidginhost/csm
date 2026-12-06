@@ -140,6 +140,9 @@ type Engine struct {
 	mu        sync.Mutex
 	gate      antispam.LearningGate
 	gateEpoch uint64
+	// openedAt is when the gate last opened. Audits run only while it is
+	// open, so the overdue clock starts here.
+	openedAt time.Time
 	// paused: the daemon holds native work for a reconcile pass. Unlike a
 	// closed gate it owes no audit rotation; the next SetGate lifts it.
 	paused    bool
@@ -154,7 +157,6 @@ type Engine struct {
 	seenEpoch    uint64
 	started      bool
 	recovered    bool
-	startedAt    time.Time
 	bindErr      error
 	frozen       bool
 	stateErr     error
@@ -210,8 +212,12 @@ func (e *Engine) Run(ctx context.Context) {
 // fresh matching, as after a restart.
 func (e *Engine) SetGate(g antispam.LearningGate) {
 	e.mu.Lock()
-	if e.gate.Install && e.gate.Publish && (!g.Install || !g.Publish) {
+	wasOpen := e.gate.Install && e.gate.Publish
+	if wasOpen && (!g.Install || !g.Publish) {
 		e.gateEpoch++
+	}
+	if !wasOpen && g.Install && g.Publish {
+		e.openedAt = e.cfg.Now()
 	}
 	e.gate, e.paused = g, false
 	e.stopLocked(!g.Install || !g.Publish)
@@ -300,7 +306,7 @@ func (e *Engine) start() {
 		return
 	}
 	if !e.started {
-		e.started, e.startedAt = true, e.cfg.Now()
+		e.started = true
 	}
 	e.bindErr = e.cfg.Ledger.Bind(e.cfg.HashGeneration, e.cfg.Prefix)
 	if e.bindErr != nil && !errors.Is(e.bindErr, ErrStateMismatch) {
@@ -1623,11 +1629,13 @@ func (e *Engine) refresh() {
 	if e.pub.RebuildNeeded() {
 		add(antispam.ReasonBackendRebuilding, "anchors are missing from storage; they are being rebuilt and new clusters wait")
 	}
-	since := e.oldest
-	if since.IsZero() {
-		since = e.startedAt
+	e.mu.Lock()
+	open, since := e.gate.Install && e.gate.Publish, e.openedAt
+	e.mu.Unlock()
+	if e.oldest.After(since) {
+		since = e.oldest
 	}
-	if !since.IsZero() && e.cfg.Now().Sub(since) > AuditOverdueAfter {
+	if open && e.cfg.Now().Sub(since) > AuditOverdueAfter {
 		add(antispam.ReasonAuditOverdue, "the anchor audit has not completed a rotation within "+AuditOverdueAfter.String())
 	}
 	if len(e.capacity) > 0 {
