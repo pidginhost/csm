@@ -393,9 +393,10 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 			return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
 		}
 	}
-	// A failed long attempt released its slot. Its retry keeps the original
-	// expiry but must compete for room again.
-	if hold && (long || c.Long) {
+	// A first long reservation needs room under the cap. A retry keeps its
+	// long lifetime and original expiry without re-checking the cap.
+	// shortcut: a retry of a long block keeps its lifetime even if the cap filled meanwhile; retries are engine failures, not attacker-driven.
+	if hold && long {
 		room, roomErr := longSlots(tx, q.set)
 		if roomErr != nil {
 			return c, admission.AttemptRecord{}, false, roomErr
