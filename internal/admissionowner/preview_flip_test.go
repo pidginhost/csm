@@ -91,7 +91,7 @@ func TestExecutesBlockAgreesWithPreviewFlip(t *testing.T) {
 func TestExceedsLeasePreservesLifetimeBounds(t *testing.T) {
 	for _, lease := range []time.Duration{-day, 0, day} {
 		for _, lifetime := range []time.Duration{-day, 0, time.Hour, day, day + time.Nanosecond} {
-			want := !(lifetime == 0 || lease <= 0 || lifetime <= lease)
+			want := lifetime != 0 && lease > 0 && lifetime > lease
 			if got := exceedsLease(lifetime, lease); got != want {
 				t.Errorf("exceedsLease(%v, %v) = %v, want %v", lifetime, lease, got, want)
 			}
