@@ -2,6 +2,8 @@
 
 The Web UI is CSM's HTTPS dashboard. It updates live from the finding event stream (see [Live updates](#live-updates)) and has a dark and light theme toggle. Browser logins require administrator scope; see [Browser sessions](#browser-sessions).
 
+The CSM daemon serves the Web UI itself, on every supported host, with or without a control panel. Open `https://<server>:9443/login` in a browser. It does not depend on WHM or any other panel; on cPanel hosts the [WHM plugin](#whm-plugin) only adds a link to it.
+
 ## Navigation
 
 The sidebar groups pages by operator workflow. The groups change only where a page is listed. URLs are stable.
@@ -580,9 +582,9 @@ Shortcuts act on the focused finding and stay inactive while a dialog or detail 
 
 ## WHM Plugin
 
-CSM installs a WHM plugin (`addon_csm.cgi`) that redirects operators from WHM to the daemon Web UI. After the redirect, API calls are same-origin requests to the daemon.
+On cPanel hosts CSM also installs a WHM plugin (`addon_csm.cgi`). It is a shortcut: it redirects from WHM to the daemon's own Web UI address, and the browser talks to the daemon directly from then on. Hosts without cPanel use the same Web UI with no plugin.
 
-### Accepted browser origins
+## Accepted browser origins
 
 API requests that carry a browser `Origin` header are accepted from:
 
