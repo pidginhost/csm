@@ -51,6 +51,10 @@ type ExecutionPolicy struct {
 	// BlockEntries lists the entries whose automatic IP blocks the live
 	// configuration lets admission run; nil lists none. Status reports it.
 	BlockEntries func() []admission.Entry
+	// PreviewFlips lists the preview flips whose blocks the live
+	// configuration lets reach admission while the lease leaves them to
+	// legacy; nil lists none. Status reports it.
+	PreviewFlips func() []string
 	// ExecutableEntries is the rollout list of entries whose automatic IP
 	// blocks admission runs, whatever the configuration switches; the live
 	// flip extends it. Allows still refuses a block whose switch is off,

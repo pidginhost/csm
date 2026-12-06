@@ -1417,9 +1417,9 @@ func exceedsLease(lifetime, lease time.Duration) bool {
 	return lifetime > 0 && lease > 0 && lifetime > lease
 }
 
-// previewFlip classifies the requested lifetime of a live block preview.
+// PreviewFlip classifies the requested lifetime of a live block preview.
 // The scan funnel forces mail sprays to preview at any positive lifetime.
-func previewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
+func PreviewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
 	if entry == admission.EntryScan && lifetime > 0 {
 		return admission.FlipMailLoginSpray
 	}
@@ -1451,7 +1451,7 @@ func (o *Owner) flip(stamped bool, entry admission.Entry, lifetime time.Duration
 	if !stamped || s == nil {
 		return ""
 	}
-	return previewFlip(entry, lifetime, s.lease)
+	return PreviewFlip(entry, lifetime, s.lease)
 }
 
 // candidateFlip is flip for a queued candidate.
@@ -1620,6 +1620,9 @@ func (o *Owner) refreshStatus() {
 			for _, e := range entries() {
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
 			}
+		}
+		if flips := o.policy.PreviewFlips; flips != nil {
+			s.Owner.PreviewFlips = flips()
 		}
 	}
 	s.Owner.PreviewReplacements, s.Owner.PreviewReplacementsLastHour = o.replacements, o.replacementsHour.total(monoNow())

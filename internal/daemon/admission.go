@@ -135,6 +135,7 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 			return checks.AutomaticResponseAllowed(live, c.Key.Kind, c.Entry, c.Check) && !checks.BlocksAProxy(live, c, roots)
 		},
 		BlockEntries:      func() []admission.Entry { return admissionBlockEntries(config.Active()) },
+		PreviewFlips:      func() []string { return admissionPreviewFlips(config.Active()) },
 		ExecutableEntries: admissionExecutableEntries,
 	}
 }
@@ -152,6 +153,54 @@ func admissionBlockEntries(cfg *config.Config) []admission.Entry {
 	if cfg == nil {
 		return nil
 	}
+	served := admissionServedChecks()
+	var out []admission.Entry
+	for _, e := range admissionExecutableEntries {
+		if e == admission.EntryCentral && parseBlockExpiry(cfg.AutoResponse.BlockExpiry) < centralBlockTTL {
+			continue
+		}
+		if admissionAllowsBlock(cfg, e, served[e]) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// mailSprayBlockChecks are the checks an enforce mode mail spray block
+// arrives under, through the scan entry.
+var mailSprayBlockChecks = []string{"smtp_bruteforce", "mail_bruteforce", "mail_account_compromised"}
+
+// admissionPreviewFlips lists, sorted, the preview flips whose blocks cfg
+// lets reach admission while its block lease leaves them to legacy:
+// incident ladder rungs of 7 and 30 days, a day-long central block, and
+// enforce mode mail spray blocks. PreviewFlip decides each, as it labels
+// the previews themselves.
+func admissionPreviewFlips(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	served := admissionServedChecks()
+	lease := parseBlockExpiry(cfg.AutoResponse.BlockExpiry)
+	var out []string
+	add := func(e admission.Entry, names []string, lifetime time.Duration) {
+		if flip := admissionowner.PreviewFlip(e, lifetime, lease); flip != "" && admissionAllowsBlock(cfg, e, names) {
+			out = append(out, flip)
+		}
+	}
+	for _, e := range []admission.Entry{admission.EntryIncident, admission.EntryIncidentSpray} {
+		add(e, served[e], 7*24*time.Hour)
+		add(e, served[e], admission.LongLifetime)
+	}
+	add(admission.EntryCentral, served[admission.EntryCentral], centralBlockTTL)
+	if spray := sprayConfigFromThresholds(cfg); spray.Mode == sprayEnforce && spray.Window > 0 {
+		add(admission.EntryScan, mailSprayBlockChecks, spray.BlockTTL)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// admissionServedChecks maps each entry to the checks it serves.
+func admissionServedChecks() map[admission.Entry][]string {
 	served := map[admission.Entry][]string{}
 	for _, p := range checks.ProducerTable() {
 		served[p.Spec.Entry] = append(served[p.Spec.Entry], p.Spec.Checks...)
@@ -159,18 +208,15 @@ func admissionBlockEntries(cfg *config.Config) []admission.Entry {
 	for _, spec := range checks.DerivedEntries() {
 		served[spec.Entry] = append(served[spec.Entry], spec.Checks...)
 	}
-	var out []admission.Entry
-	for _, e := range admissionExecutableEntries {
-		if e == admission.EntryCentral && parseBlockExpiry(cfg.AutoResponse.BlockExpiry) < centralBlockTTL {
-			continue
-		}
-		if slices.ContainsFunc(served[e], func(check string) bool {
-			return checks.AutomaticResponseAllowed(cfg, admission.KindBlockIP, e, check)
-		}) {
-			out = append(out, e)
-		}
-	}
-	return out
+	return served
+}
+
+// admissionAllowsBlock reports whether cfg allows an automatic IP block on
+// entry for one of checks.
+func admissionAllowsBlock(cfg *config.Config, e admission.Entry, served []string) bool {
+	return slices.ContainsFunc(served, func(check string) bool {
+		return checks.AutomaticResponseAllowed(cfg, admission.KindBlockIP, e, check)
+	})
 }
 
 // newVerdictClient is the verdict callback client cfg configures.

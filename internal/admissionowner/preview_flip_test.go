@@ -53,8 +53,8 @@ var previewFlipCases = []struct {
 
 func TestPreviewFlipNamesEachPreviewedShape(t *testing.T) {
 	for _, tc := range previewFlipCases {
-		if got := previewFlip(tc.entry, tc.lifetime, tc.lease); got != tc.flip {
-			t.Errorf("previewFlip(%v, %v, %v) = %q, want %q", tc.entry, tc.lifetime, tc.lease, got, tc.flip)
+		if got := PreviewFlip(tc.entry, tc.lifetime, tc.lease); got != tc.flip {
+			t.Errorf("PreviewFlip(%v, %v, %v) = %q, want %q", tc.entry, tc.lifetime, tc.lease, got, tc.flip)
 		}
 	}
 }

@@ -410,6 +410,7 @@ The ledger owner is the daemon component that works through the ledger in turns.
 | `retirement_error` | The last fault met while retiring uncertain blocks. It is kept until none is left faulted. |
 | `retirement_held_by` | What keeps unknown outcomes from retiring while the ledger holds some. |
 | `block_entries` | The entries whose automatic IP blocks admission may run on this host. |
+| `preview_flips` | The automatic block paths admission previews on this host while the legacy path still applies them. |
 | `tick_error` | Why the last clock reading, or the live start, failed. |
 | `ceiling_source` | Where the ceiling came from: `default`, `configured` or `clamped`. |
 | `import` | The legacy hourly count imported at the first start. |
@@ -427,6 +428,15 @@ The first completed turn publishes `settled: true` and clears any earlier `turn_
 In both cases the addresses stay held. The field is omitted otherwise, including while a configured firewall engine has not started. Policy refusals and recovery update this cause together with the execution hold, without waiting for the next ledger sample. Once the cause is gone, each block still retires only after it has expired and the firewall shows nothing of it.
 
 `block_entries` is present while the owner has the firewall engine. It names the entries whose automatic IP blocks the live configuration lets admission run on this host. The possible entries are `scan`, `challenge_timeout`, `incident`, `incident_spray` and `central`. The comparison gate expects each named entry to be seen.
+
+`preview_flips` is present under the same condition as `block_entries`. It names the automatic block paths the live configuration lets reach admission that admission previews while the legacy path still applies the block. The possible values are:
+
+- `incident_7d`: the 7-day second block of an incident or credential spray incident, when it is longer than `auto_response.block_expiry`.
+- `long`: the 30-day third block of the same incidents, when it is longer than `auto_response.block_expiry`.
+- `central_day`: a locally corroborated central block, which lasts a day, when `auto_response.block_expiry` is shorter.
+- `mail_login_spray`: an enforce mode mail login spray block, at any length.
+
+The comparison gate judges each named path before it moves to admission.
 
 `import` counts at least until an hour after its `at`. When the count could not be read, at the first start or when execution began, `import` names why. A committed read error survives startup retries.
 
