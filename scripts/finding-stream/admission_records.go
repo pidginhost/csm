@@ -12,7 +12,9 @@ import (
 // The admission ledger writes two row forms under respond.block_ip: one
 // audit row for each step of an admitted attempt, which names its target by
 // the ledger's typed key, and an hourly summary of its decisions, which sets
-// count and names no target. Their vocabularies are the ledger's own.
+// count and names no target. A live owner's preview of a block legacy still
+// applies writes a step row too, an observe step that names its flip.
+// Their vocabularies are the ledger's own.
 
 var (
 	admissionKinds    = ledgerNames(func(i int) (string, bool) { k := admission.Kind(i); return k.String(), k.Valid() })
@@ -23,7 +25,8 @@ var (
 	admissionPredictions = ledgerNames(func(i int) (string, bool) { p := admission.Prediction(i); return p.String(), p.Valid() })
 	// admissionCauses narrow an attribution refusal.
 	admissionCauses = ledgerNames(func(i int) (string, bool) { c := admission.Cause(i); return c.String(), c.Valid() })
-	// admissionPreviewFlips name what a summary of stamped previews counts.
+	// admissionPreviewFlips name what a summary of stamped previews counts
+	// and what a live preview's step previews.
 	admissionPreviewFlips = func() map[string]bool {
 		names := map[string]bool{}
 		for _, flip := range admission.PreviewFlips() {
@@ -56,6 +59,9 @@ var admissionDecisions = map[string]bool{"queued": true, "coalesced": true, "obs
 
 // dryRunDecision is the summary decision that carries a prediction.
 const dryRunDecision = "dry_run"
+
+// previewStepResult is the only step result that may name a flip.
+const previewStepResult = "observe"
 
 const (
 	errSummary       recordError = "record: malformed admission summary"
@@ -105,6 +111,9 @@ func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
 		return parsedTarget{}, errAdmissionStep
 	}
 	if !strings.HasPrefix(reasonKind(r.Reason), "admission_") {
+		return parsedTarget{}, errAdmissionStep
+	}
+	if r.Preview != "" && (r.Result != previewStepResult || !admissionPreviewFlips[r.Preview]) {
 		return parsedTarget{}, errAdmissionStep
 	}
 	return parseAdmissionTarget(r.Action, r.Target)

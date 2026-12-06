@@ -195,6 +195,13 @@ type compareStepKey struct {
 	target  anonTarget
 }
 
+// compareStep is one observe step: when it was written and the flip a live
+// preview's step names.
+type compareStep struct {
+	at      time.Time
+	preview string
+}
+
 func compare(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -343,11 +350,8 @@ type compareBlock struct {
 // was taken in passes the gate; status is nil without a status file.
 func compareRuns(checks map[string]string, actions []anonAction, status *compareStatus) (string, error) {
 	runs := map[uint64]*compareRun{}
-	steps := map[compareStepKey][]time.Time{}
-	seenAttempts := map[string]bool{}
 	for _, o := range actions {
-		switch {
-		case o.Count != 0:
+		if o.Count != 0 {
 			r := runs[o.Epoch]
 			if r == nil {
 				r = &compareRun{summaries: map[summaryKey]uint64{}}
@@ -376,12 +380,9 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 				}
 				r.overflow += o.Count
 			}
-		case strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != "" && o.Result == "observe" && !seenAttempts[o.ActionID]:
-			seenAttempts[o.ActionID] = true
-			k := compareStepKey{o.FindingID, o.Action, o.anonTarget}
-			steps[k] = append(steps[k], o.Timestamp)
 		}
 	}
+	steps := collectSteps(actions)
 	var b strings.Builder
 	b.WriteString("admission comparison\n")
 	b.WriteString("coverage: the window starts at the first summary, whose hour may be partial; counts are lower bounds; verify collector coverage, idle or missing hours and clean-stop completion\n")
@@ -419,6 +420,22 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 		fmt.Fprintf(&b, "verdict: FAIL: run %d does not pass the gate\n", status.run)
 	}
 	return b.String(), nil
+}
+
+// collectSteps reads the observe steps a legacy block can match: each
+// attempt's, and each live preview's with its flip. A copy written again
+// under the same action ID is the same step.
+func collectSteps(actions []anonAction) map[compareStepKey][]compareStep {
+	steps := map[compareStepKey][]compareStep{}
+	seen := map[string]bool{}
+	for _, o := range actions {
+		if o.Count == 0 && strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != "" && o.Result == "observe" && !seen[o.ActionID] {
+			seen[o.ActionID] = true
+			k := compareStepKey{o.FindingID, o.Action, o.anonTarget}
+			steps[k] = append(steps[k], compareStep{at: o.Timestamp, preview: o.Preview})
+		}
+	}
+	return steps
 }
 
 func (r *compareRun) collectLegacy(actions []anonAction) {

@@ -28,16 +28,16 @@ type timedDecision struct {
 // Greedy consumption can leave a later block unexplained even when both
 // have evidence. Summary capacities stay counted rather than expanding
 // untrusted counts into one allocation per decision.
-func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]time.Time) {
+func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep) {
 	var decisions []compareDecision
 	add := func(kind string, n uint64) int {
 		decisions = append(decisions, compareDecision{kind: kind, capacity: n})
 		return len(decisions) - 1
 	}
 	stepIDs := map[compareStepKey][]timedDecision{}
-	for key, times := range steps {
-		for _, at := range times {
-			stepIDs[key] = append(stepIDs[key], timedDecision{at, add("step", 1)})
+	for key, keyed := range steps {
+		for _, step := range keyed {
+			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add("step", 1)})
 		}
 	}
 	var choices [][]int
