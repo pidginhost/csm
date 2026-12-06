@@ -1246,11 +1246,11 @@ Retained messages consume their learning allowance until deletion succeeds. The 
 
 #### When a stored message stops matching its cluster
 
-rspamd can hash the same message differently from one check to the next, because the words it hashes depend on the language it detects.
+rspamd can hash the same message differently when it detects another language. Upgrading from 4.2 to 4.3 can also change the hashes of short multipart text without a Content-Type header.
 
 | Case | What CSM does |
 |---|---|
-| A stored message stops giving its cluster's value | Retires that cluster, removes its score and logs a warning. Other clusters and new reports are not affected. |
+| A stored message no longer yields just its original digest, including when rspamd counts too many digests to look up | Retires that cluster, removes its score and logs a warning. Other clusters and new reports are not affected. |
 | An inspection fails | Leaves the cluster intact. |
 
 Before either outcome, CSM tries the message's text-only form. If that form reproduces the learned digest, CSM publishes it. After a failed inspection, publication otherwise waits for a later retry.
