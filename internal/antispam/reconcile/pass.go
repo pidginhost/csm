@@ -293,6 +293,12 @@ func (r Reconciler) Pass(ctx context.Context, d Desired) (out Outcome) {
 			return
 		}
 		out.LearningProblems = mergeByKey(append(learningProblems, learnerProblems...))
+		// The learner was sampled before this pass decided whether it can run.
+		if !out.LearningGate.Publish || out.Learner == (LearnerTarget{}) {
+			out.LearningProblems = slices.DeleteFunc(out.LearningProblems, func(p antispam.Problem) bool {
+				return p.Key == antispam.ReasonAuditOverdue
+			})
+		}
 		for _, p := range out.LearningProblems {
 			out.Findings = append(out.Findings, learningFinding(p, now))
 		}

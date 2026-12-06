@@ -149,9 +149,9 @@ type Engine struct {
 	runCtx    context.Context
 	cancel    context.CancelFunc
 	published []antispam.Problem
-	// Audit progress for Stats.
-	statOldest, statAudit time.Time
-	statRepaired          uint64
+	// Audit progress for Stats and Problems.
+	oldest, statAudit time.Time
+	statRepaired      uint64
 
 	// Owned by the engine goroutine.
 	seenEpoch    uint64
@@ -162,7 +162,6 @@ type Engine struct {
 	stateErr     error
 	bodyErr      bool
 	requestFails int
-	oldest       time.Time
 	capacity     map[int]bool
 }
 
@@ -279,7 +278,20 @@ func (e *Engine) turnCtx(caller context.Context) (context.Context, func(), bool)
 func (e *Engine) Problems() []antispam.Problem {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.Clone(e.published)
+	ps := slices.Clone(e.published)
+	if !e.gate.Install || !e.gate.Publish {
+		return ps
+	}
+	// A persisted rotation can predate the current period of learning.
+	since := e.openedAt
+	if e.oldest.After(since) {
+		since = e.oldest
+	}
+	if e.cfg.Now().Sub(since) > AuditOverdueAfter {
+		ps = append(ps, antispam.Problem{Code: antispam.CodeLearning, Severity: antispam.Warning, Key: antispam.ReasonAuditOverdue,
+			Detail: "the anchor audit has not completed a rotation within " + AuditOverdueAfter.String()})
+	}
+	return ps
 }
 
 func (e *Engine) do(ctx context.Context, fn func()) error {
@@ -476,7 +488,6 @@ func (e *Engine) background(ctx context.Context) {
 	e.statRepaired = e.pub.audit.reconstructed
 	if err == nil {
 		e.oldest = prog.OldestUnchecked
-		e.statOldest = prog.OldestUnchecked
 		if prog.RotationDone {
 			e.statAudit = now
 		}
@@ -1628,15 +1639,6 @@ func (e *Engine) refresh() {
 	}
 	if e.pub.RebuildNeeded() {
 		add(antispam.ReasonBackendRebuilding, "anchors are missing from storage; they are being rebuilt and new clusters wait")
-	}
-	e.mu.Lock()
-	open, since := e.gate.Install && e.gate.Publish, e.openedAt
-	e.mu.Unlock()
-	if e.oldest.After(since) {
-		since = e.oldest
-	}
-	if open && e.cfg.Now().Sub(since) > AuditOverdueAfter {
-		add(antispam.ReasonAuditOverdue, "the anchor audit has not completed a rotation within "+AuditOverdueAfter.String())
 	}
 	if len(e.capacity) > 0 {
 		add(antispam.ReasonAccountCapacity, strconv.Itoa(len(e.capacity))+" reporters reached their learning allowance; their new reports are skipped")
