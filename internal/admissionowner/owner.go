@@ -826,6 +826,8 @@ func (o *Owner) writeComparison(final bool) {
 	}
 	if err := o.opts.WriteAudit(rows); err == nil {
 		o.compare.written(through)
+	} else if final {
+		o.compare.discardUnwritten()
 	}
 }
 
@@ -1227,7 +1229,7 @@ func (o *Owner) preview(p execPick) error {
 				if _, endErr := o.ledger.Terminate(p.pick.ID, reason); endErr != nil {
 					return fmt.Errorf("ending pick %s: %w", p.pick.ID, endErr)
 				}
-				o.compare.addLedgerRefusalAt(refusalKey(c, err), o.now)
+				o.compare.addLedgerDecisionAt(refusalKey(c, err), o.now)
 				return nil
 			}
 		}
@@ -1250,10 +1252,23 @@ func (o *Owner) preview(p execPick) error {
 // the ceiling, the set, the history and the episodes there, so the pick
 // ends as a dry run ends one: nothing is reserved or charged, and its
 // episode stays open to the next observation. A refusal the ending meets
-// defers or ends p as a reservation would. A stamped preview under a flip
-// also records the step an attempt would have, so the comparison can
-// match the legacy block that applied it.
+// defers or ends p as a reservation would. A stamped preview records a
+// step so the comparison can match the block that legacy applied.
 func (o *Owner) previewLive(p execPick) error {
+	c := p.c
+	var expires time.Time
+	var flip string
+	if c.Preview {
+		// The stamp survives a reload or restart under a different lease.
+		flip = admission.StampedPreviewFlip(c.Entry, c.PreviewTTL)
+		// Read the episode cap before committing the terminal transition.
+		// A failed read can then retry the pick with its step still due.
+		var err error
+		expires, err = o.cappedExpiry(c, o.now)
+		if err != nil {
+			return fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
+		}
+	}
 	ended, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
 	if reason, refused := admission.ReasonOf(err); refused {
 		return o.endCounted(p, reason, admission.CauseOf(err))
@@ -1264,14 +1279,12 @@ func (o *Owner) previewLive(p execPick) error {
 	case err != nil:
 		return fmt.Errorf("previewing pick %s: %w", p.pick.ID, err)
 	case changed:
-		c := p.c
-		flip := o.candidateFlip(c)
-		o.compare.addAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve, preview: flip}, o.now)
-		if flip != "" {
+		o.compare.addLedgerDecisionAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve, preview: flip}, o.now)
+		if c.Preview {
 			o.compare.addStep(actionlog.Record{
 				Timestamp: o.now, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
 				FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
-				Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + o.expiryOf(c, o.now).UTC().Format(time.RFC3339),
+				Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
 				Result: decisionObserve, Preview: flip,
 			})
 		}
@@ -1464,7 +1477,7 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
 	k := refusalKey(c, err)
 	k.preview = o.candidateFlip(c)
-	o.compare.addLedgerRefusalAt(k, at)
+	o.compare.addLedgerDecisionAt(k, at)
 }
 
 // refusalKey is the hourly comparison key of candidate c refused with err.
@@ -1601,8 +1614,12 @@ func (o *Owner) refreshStatus() {
 	if cause := o.heldCause(); cause != nil {
 		s.Owner.ExecutionHeld, s.Owner.ExecutionHeldBy = cause.Error(), o.heldBy()
 	}
+	// A restart without the firewall can still finish queued previews.
+	if o.executable() || o.compare.droppedRows() != 0 {
+		s.Owner.DryRun = o.dryRunStatus()
+	}
 	if o.executable() {
-		s.Owner.Verdict, s.Owner.DryRun = o.verdictStatus(), o.dryRunStatus()
+		s.Owner.Verdict = o.verdictStatus()
 		if entries := o.policy.BlockEntries; entries != nil {
 			for _, e := range entries() {
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())

@@ -365,10 +365,14 @@ func TestCompareMatchesSummaryBeforeTheLegacyHour(t *testing.T) {
 func TestCompareCollectsPreviewSteps(t *testing.T) {
 	step := admissionStep("fid-11111111111111111111111111111111", time.Minute)
 	step.Preview = "incident_7d"
+	second := step
+	second.ActionID = "aid-33333333333333333333333333333333"
+	redelivery := step
+	redelivery.Timestamp = step.Timestamp.Add(time.Second)
 	attempt := admissionStep("fid-22222222222222222222222222222222", time.Minute)
-	steps := collectSteps([]anonAction{step, step, attempt})
+	steps := collectSteps([]anonAction{step, step, second, redelivery, attempt})
 	want := map[compareStepKey][]compareStep{
-		{step.FindingID, step.Action, step.anonTarget}:          {{at: step.Timestamp, preview: "incident_7d"}},
+		{step.FindingID, step.Action, step.anonTarget}:          {{at: step.Timestamp, preview: "incident_7d"}, {at: second.Timestamp, preview: "incident_7d"}},
 		{attempt.FindingID, attempt.Action, attempt.anonTarget}: {{at: attempt.Timestamp}},
 	}
 	if !reflect.DeepEqual(steps, want) {

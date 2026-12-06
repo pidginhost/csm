@@ -3,7 +3,6 @@ package admissionowner
 import (
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -125,28 +124,21 @@ func TestLivePreviewWritesOneStepPerEpisode(t *testing.T) {
 
 func checkStep(t *testing.T, r actionlog.Record, ended endedPreview, finding string, lifetime time.Duration, flip string) {
 	t.Helper()
-	lane, expires, ok := strings.Cut(r.Reason, " lane, expires ")
-	validLane := false
-	for l := admission.Lane(1); l.Valid(); l++ {
-		validLane = validLane || l.String() == lane
-	}
 	want := actionlog.Record{
-		Timestamp: ended.at, Op: "respond.block_ip", Action: admission.KindBlockIP.String(), Actor: actionlog.Daemon,
+		Timestamp: ended.at.UTC(), Op: "respond.block_ip", Action: admission.KindBlockIP.String(), Actor: actionlog.Daemon,
 		FindingID: finding, ActionID: string(admission.PreviewActionID(ended.id)), ActionVersion: uint64(ended.c.Transitions),
-		Target: ended.c.Key.Target.Key(), Reason: r.Reason, Result: decisionObserve, Preview: flip,
+		Target: ended.c.Key.Target.Key(), Reason: "general lane, expires " + ended.at.Add(lifetime).UTC().Format(time.RFC3339),
+		Result: decisionObserve, Preview: flip,
 	}
-	at := r.Timestamp
-	r.Timestamp, want.Timestamp = time.Time{}, time.Time{}
-	if !ok || !validLane || expires != ended.at.Add(lifetime).UTC().Format(time.RFC3339) || !at.Equal(ended.at) ||
-		!reflect.DeepEqual(r, want) || finding == "" || ended.c.Transitions == 0 {
-		t.Fatalf("step = %+v, want %+v expiring %s", r, want, ended.at.Add(lifetime).UTC().Format(time.RFC3339))
+	r.Timestamp = r.Timestamp.UTC()
+	if !reflect.DeepEqual(r, want) || finding == "" || ended.c.Transitions == 0 {
+		t.Fatalf("step = %+v, want %+v", r, want)
 	}
 }
 
-// Only a stamped live preview with a flip writes a step. An executed
-// block, an unstamped preview and a stamped one whose lifetime names no
-// flip write none, so the gate never matches a legacy block to them.
-func TestOnlyFlippedLivePreviewsWriteSteps(t *testing.T) {
+// A stamped live preview without a named flip still records its step.
+// An executed block and an unstamped preview contribute none.
+func TestOnlyStampedLivePreviewsWriteSteps(t *testing.T) {
 	p := withTestRegistry(t)
 	f := newOwnerFixture(t)
 	comparisonClock(t, f.host.now)
@@ -158,7 +150,8 @@ func TestOnlyFlippedLivePreviewsWriteSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Longer than the lease, but no flip names three days.
-	respondPreview(t, o, mintAt(t, o, f, "offset=unnamed", "192.0.2.43"), 3*24*time.Hour)
+	unnamed := mintAt(t, o, f, "offset=unnamed", "192.0.2.43")
+	respondPreview(t, o, unnamed, 3*24*time.Hour)
 	turn(t, o)
 	id := queuedRequest(t, o, p, f.host, "192.0.2.44", "offset=unstamped", nil)
 	pick := execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral, Tier: highTier}, c: candidate(t, o, id)}
@@ -171,9 +164,11 @@ func TestOnlyFlippedLivePreviewsWriteSteps(t *testing.T) {
 	if _, applies := blocks.calls(); len(applies) != 1 || len(applies[0]) != 1 || applies[0][0].IP != "192.0.2.42" {
 		t.Fatalf("applied = %+v, want the executed block", applies)
 	}
-	if steps := previewSteps(t, o, sink); len(steps) != 0 {
-		t.Fatalf("steps = %+v, want none", steps)
+	steps := previewSteps(t, o, sink)
+	if len(steps) != 1 {
+		t.Fatalf("steps = %+v, want only the stamped preview", steps)
 	}
+	checkStep(t, steps[0], (*ended)[0], unnamed.FindingID(), 3*24*time.Hour, "")
 }
 
 // A dry run forecasts a stamped block's lifetime as a prediction and
@@ -185,12 +180,7 @@ func TestDryRunWritesNoPreviewStep(t *testing.T) {
 	sink := &actionSink{}
 	o := stepOwner(t, f, sink, newFakeBlocks(), dryPolicy(1))
 	root := mintAt(t, o, f, "offset=forecast", "192.0.2.45")
-	if err := o.Respond(admission.KindBlockIP, targetOf(root), root, admission.EntryIncident, 7*24*time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if err := o.do(o.drain); err != nil {
-		t.Fatal(err)
-	}
+	respondPreview(t, o, root, 7*24*time.Hour)
 	turn(t, o)
 	if st := o.status(); st.Owner.DryRun == nil || st.Owner.DryRun.Picks[admission.PredictCapacityAdmit.String()] != 1 {
 		t.Fatalf("no forecast: %+v", st.Owner.DryRun)
@@ -230,5 +220,114 @@ func TestLostPreviewStepMarksComparisonIncomplete(t *testing.T) {
 		if r.Preview != "" {
 			t.Fatalf("the discarded step was written: %+v", r)
 		}
+	}
+}
+
+func TestLivePreviewStepKeepsEpisodeExpiry(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	blocks, sink := newFakeBlocks(), &actionSink{}
+	o := stepOwner(t, f, sink, blocks, validPolicy(1))
+	mono := heldMono(t, o)
+	const addr = "192.0.2.41"
+	id := observe(t, o, p, f, addr, "first")
+	turn(t, o)
+	first := candidate(t, o, id)
+	blocks.set(func(b *fakeBlocks) { b.removed[addr] = true })
+	later(t, o, f, mono)
+	later(t, o, f, mono)
+	later(t, o, f, mono)
+	root := mintAt(t, o, f, "return", addr)
+	respondPreview(t, o, root, 7*24*time.Hour)
+	ended := recordPreviewEndings(t, o)
+	turn(t, o)
+	if len(*ended) != 1 || (*ended)[0].c.Key.Episode != first.Key.Episode || (*ended)[0].c.Key.Generation != 2 {
+		t.Fatalf("want one return in the original episode, got %+v", *ended)
+	}
+	steps := previewSteps(t, o, sink)
+	if len(steps) != 1 {
+		t.Fatalf("want one preview step, got %+v", steps)
+	}
+	checkStep(t, steps[0], (*ended)[0], root.FindingID(), first.ExpiresAt.Sub((*ended)[0].at), admission.FlipIncident7d)
+}
+
+func TestLivePreviewSummaryKeepsStepHour(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	sink := &actionSink{}
+	o := stepOwner(t, f, sink, newFakeBlocks(), validPolicy(1))
+	respondPreview(t, o, mintAt(t, o, f, "late", "192.0.2.42"), 7*24*time.Hour)
+	// A funnel running on wall time can close the ledger's current hour.
+	hourEnd := f.host.now().UTC().Truncate(time.Hour).Add(time.Hour)
+	o.compare.addAt(compareKey{entry: admission.EntryScan, kind: admission.KindBlockIP, decision: decisionQueued}, hourEnd)
+	turn(t, o)
+	if err := o.do(func() error { o.writeComparison(true); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	var steps, summaries int
+	for _, row := range sink.recs {
+		if row.Result != decisionObserve || row.Preview != admission.FlipIncident7d {
+			continue
+		}
+		if row.Count == 0 {
+			steps++
+			if !row.Timestamp.Equal(f.host.now()) {
+				t.Errorf("preview time = %v, want %v", row.Timestamp, f.host.now())
+			}
+		} else {
+			summaries++
+			if row.Count != 1 || !row.Timestamp.Equal(hourEnd) {
+				t.Errorf("summary = %+v, want one preview at hour end %v", row, hourEnd)
+			}
+		}
+	}
+	if steps != 1 || summaries != 1 {
+		t.Errorf("got %d steps and %d summaries, want one each", steps, summaries)
+	}
+}
+
+func TestStoppedOwnerReportsUnacknowledgedPreview(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	sink := &actionSink{fail: actionlog.ErrDurableUnacknowledged}
+	o := stepOwner(t, f, sink, newFakeBlocks(), validPolicy(1))
+	respondPreview(t, o, mintAt(t, o, f, "shutdown", "192.0.2.43"), 7*24*time.Hour)
+	turn(t, o)
+	if steps := previewSteps(t, o, sink); len(steps) != 0 || o.status().Owner.DryRun.ComparisonIncomplete {
+		t.Fatal("an unacknowledged step should still be pending before shutdown")
+	}
+	o.Stop()
+	if !o.Status().Owner.DryRun.ComparisonIncomplete {
+		t.Fatal("final write failed but the stopped owner reports complete comparison data")
+	}
+}
+
+func TestPreviewLossAfterRestartWithoutFirewall(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	o := stepOwner(t, f, &actionSink{}, newFakeBlocks(), validPolicy(1))
+	root := mintAt(t, o, f, "restart", "192.0.2.44")
+	respondPreview(t, o, root, 7*24*time.Hour)
+	o.Stop()
+
+	opts := previewOptions(f)
+	sink := &actionSink{fail: actionlog.ErrDurableUnacknowledged}
+	opts.WriteAudit = sink.write
+	restarted := f.start(opts)
+	turn(t, restarted)
+	rows, _ := restarted.compare.take(f.host.now(), false)
+	if len(rows) != 1 || rows[0].Result != decisionObserve || rows[0].Count != 0 || rows[0].FindingID != root.FindingID() || rows[0].Preview != admission.FlipIncident7d {
+		t.Fatalf("queued preview after restart = %+v, want one incident_7d step", rows)
+	}
+	restarted.Stop()
+	d := restarted.Status().Owner.DryRun
+	if d == nil || d.Active || !d.ComparisonIncomplete {
+		t.Fatalf("expected comparison loss on an owner without a firewall, got %+v", d)
 	}
 }

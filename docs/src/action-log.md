@@ -113,7 +113,7 @@ Admission is the part of CSM that decides whether an automatic response, such as
 | `action_id` | Names the attempt. |
 | `action_version` | Names the step. |
 
-A record is written durably before the ledger lets it go, so after a crash it can appear twice. Drop a copy whose `action_id`, `action_version` and `ts` match another.
+An attempt record is written durably before the ledger lets it go, so after a crash it can appear twice. Drop a copy whose `action_id`, `action_version` and `ts` match another.
 
 ### Which steps appear
 
@@ -121,15 +121,19 @@ Which steps a response takes depends on the mode the ledger runs in.
 
 | Mode | What the ledger does |
 |---|---|
-| `auto_response.dry_run` false, the firewall on, outside observe mode | It executes. An admitted IP block takes the steps above. |
+| `auto_response.dry_run` false, the firewall on, outside observe mode | It executes blocks within its scope. A block marked for live preview takes the single step described below. |
 | Dry run, with the firewall on and outside observe mode | It forecasts block responses instead of previewing them. Their terminal outcomes are counted in the ledger without a new per-attempt action-log row. |
-| Any other case | It previews each response it is handed. An admitted response is `reserved` and then `observe`, and is never executed. |
+| Any other case | It previews each response it is handed. Before live execution first starts, an admitted preview takes the steps `reserved` and `observe`. |
+
+A block marked for live preview stays with the legacy firewall path. When admission completes the preview, it writes one `observe` step with the finding ID, target, lane and effective expiry. If the preview belongs to a named comparison group, the `preview` field keeps that name across reloads and restarts. A return in the same episode can have a shorter expiry than the requested lifetime.
+
+The live preview's `action_id` identifies that candidate's step across deliveries. Drop repeated copies by that ID. The step shares the hourly summaries' memory buffer. A crash can lose a pending step. If the buffer discards a row or the final write fails, the owner's comparison status reports `comparison_incomplete`.
 
 The bounded forecast examples and the summaries are separate from these records.
 
 ### Looking up one response
 
-`csm action show <id>` asks the daemon what the ledger holds on one response. The ID is the `action_id` of an admission record or the response's candidate ID. The command needs a running daemon and never changes admission or firewall state.
+`csm action show <id>` asks the daemon what the ledger holds on one response. Use an attempt's `action_id` or the response's candidate ID. A live preview's step ID is only for log correlation. The command needs a running daemon and never changes admission or firewall state.
 
 It prints JSON with three parts:
 

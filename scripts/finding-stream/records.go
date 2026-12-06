@@ -664,7 +664,7 @@ func (a *Anonymizer) VerifyAction(o anonAction) error {
 		valid = valid && o.Op == "respond.block_ip" && admissionKinds[o.Action] && o.Actor == string(actionlog.Daemon) &&
 			admissionAttemptResults[o.Result] && o.ActionID != "" && o.ActionVersion > 0 && o.FindingID != "" &&
 			o.TargetKind == admissionTargetKind(o.Action) && a.validTarget(o.anonTarget, addressTargetKinds) &&
-			(o.Preview == "" || (o.Result == previewStepResult && admissionPreviewFlips[o.Preview]))
+			validStepPreview(o.Action, o.Result, o.Preview)
 	default:
 		valid = valid && o.Preview == "" && o.ReasonKind != "check" && actionAllowed(shape, o.Op, o.Action) && actionActors[o.Actor] &&
 			actionResults[o.Result] && a.validTarget(o.anonTarget, actionTargetKinds(shape, o.Action))

@@ -44,7 +44,7 @@ type comparison struct {
 	counts    map[compareKey]uint64
 	next      uint64
 	unwritten []comparisonRow
-	// dropped counts the rows retention discarded unwritten.
+	// dropped counts rows discarded unwritten, including at shutdown.
 	dropped uint64
 	// discardedThrough keeps late rows from restoring partial hours after
 	// retention discarded them, even when acknowledgement makes room.
@@ -81,10 +81,9 @@ func (c *comparison) addCountAt(k compareKey, n uint64, now time.Time) {
 	c.addCountLocked(k, n, now)
 }
 
-// addLedgerRefusalAt counts a refusal in the hour of at, the ledger time it
-// ended. When a funnel already opened a newer hour, the refusal keeps its
-// own hour as a separate row; the open hour never moves back.
-func (c *comparison) addLedgerRefusalAt(k compareKey, at time.Time) {
+// addLedgerDecisionAt counts the decision in the ledger hour it belongs to.
+// A funnel may have already opened a newer hour on wall time.
+func (c *comparison) addLedgerDecisionAt(k compareKey, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	hour := at.UTC().Truncate(time.Hour)
@@ -198,6 +197,14 @@ func (c *comparison) droppedRows() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.dropped
+}
+
+// No tick can retry rows left unacknowledged by the final write.
+func (c *comparison) discardUnwritten() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	saturatingAdd(&c.dropped, uint64(len(c.unwritten)))
+	c.unwritten = nil
 }
 
 // take returns the rows still to write and the sequence they end at: those
