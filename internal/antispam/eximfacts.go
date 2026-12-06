@@ -3,7 +3,6 @@ package antispam
 import (
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -137,58 +136,6 @@ var (
 // conditional placement of generated hooks.
 var ErrUnverifiable = errors.New("exim configuration cannot be verified")
 
-// EximIncludes holds the files a configuration includes in a way CSM can
-// follow, by path, as read from the host; "" stands for a missing file.
-// EximIncludePaths lists the paths to read.
-type EximIncludes map[string]string
-
-// followableIncludeRe matches an include CSM can follow. A macro name starts
-// with an upper case letter, so no macro can rewrite a lower case path.
-var followableIncludeRe = regexp.MustCompile(`^\.include_if_exists\s+(/[a-z0-9_./-]+)$`)
-
-func followableInclude(line string) (string, bool) {
-	m := followableIncludeRe.FindStringSubmatch(line)
-	if m == nil || path.Clean(m[1]) != m[1] {
-		return "", false
-	}
-	return m[1], true
-}
-
-// EximIncludePaths lists the files conf includes in a way CSM can follow,
-// for the caller to read into EximIncludes.
-func EximIncludePaths(conf string) []string {
-	var out []string
-	for _, line := range strings.Split(conf, "\n") {
-		if p, ok := followableInclude(strings.TrimSpace(line)); ok {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// includedMacros returns the definitions in a followed include, which may
-// hold only comments and one-line macro definitions. Errors never repeat its
-// text: cPanel's SRS include holds a secret.
-func includedMacros(p string, inc EximIncludes) ([]string, error) {
-	content, ok := inc[p]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s was not read", ErrUnverifiable, p)
-	}
-	var defs []string
-	for _, raw := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		name, _, ok := strings.Cut(line, "=")
-		if !ok || !macroNameRe.MatchString(strings.TrimSpace(name)) || strings.HasSuffix(line, `\`) {
-			return nil, fmt.Errorf("%w: %s holds more than macro definitions", ErrUnverifiable, p)
-		}
-		defs = append(defs, line)
-	}
-	return defs, nil
-}
-
 const (
 	// maxMacroVariants bounds the lines one configuration line expands to.
 	// Each conditional redefinition adds a variant, so they multiply.
@@ -202,6 +149,7 @@ type eximLine struct {
 	number    int
 	text      string
 	continued bool
+	included  bool
 	physical  []string
 }
 
@@ -213,6 +161,8 @@ func eximLines(conf string, inc EximIncludes) ([]eximLine, error) {
 	var out []eximLine
 	var text strings.Builder
 	current := -1
+	remaining := MaxEximConfigBytes
+	hasDefinitions := false
 	for i, raw := range strings.Split(conf, "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "#") {
@@ -220,16 +170,26 @@ func eximLines(conf string, inc EximIncludes) ([]eximLine, error) {
 			continue
 		}
 		if strings.HasPrefix(line, ".include") {
-			p, ok := followableInclude(line)
+			p, ok := followableInclude(raw)
 			if !ok || current != -1 {
 				return nil, fmt.Errorf("line %d: %w: .include is not followed", i+1, ErrUnverifiable)
 			}
-			defs, err := includedMacros(p, inc)
+			file, read := inc[p]
+			if !read {
+				return nil, fmt.Errorf("line %d: %w: included file was not read", i+1, ErrUnverifiable)
+			}
+			content := file.Reveal()
+			if len(content) > remaining {
+				return nil, fmt.Errorf("line %d: %w: included files exceed the configuration size limit", i+1, ErrUnverifiable)
+			}
+			remaining -= len(content)
+			defs, err := includedMacros(content)
 			if err != nil {
 				return nil, fmt.Errorf("line %d: %w", i+1, err)
 			}
+			hasDefinitions = hasDefinitions || len(defs) != 0
 			for _, def := range defs {
-				out = append(out, eximLine{number: i + 1, text: def, physical: []string{def}})
+				out = append(out, eximLine{number: i + 1, text: def, included: true, physical: []string{def}})
 			}
 			continue
 		}
@@ -252,6 +212,11 @@ func eximLines(conf string, inc EximIncludes) ([]eximLine, error) {
 	if current != -1 {
 		out[current].text = strings.TrimSpace(text.String())
 	}
+	if hasDefinitions {
+		if err := checkIncludeContext(out); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
@@ -259,10 +224,7 @@ func eximLines(conf string, inc EximIncludes) ([]eximLine, error) {
 // continuations. Checking only the joined line can hide an included file.
 func checkEximIncludes(line eximLine, macros []eximMacro) error {
 	for i, physical := range line.physical {
-		if name, _, ok := strings.Cut(physical, "="); i == 0 && ok && macroNameRe.MatchString(strings.TrimSpace(name)) {
-			continue
-		}
-		lines, err := expandEximMacros(physical, macros)
+		lines, err := expandPhysicalLine(physical, i == 0, macros)
 		if err != nil {
 			return err
 		}
@@ -521,6 +483,20 @@ func eximConditionalDepth(line string, depth int) int {
 	return depth
 }
 
+// Exim protects the name of a definition at the start of a logical line.
+// Only its right hand side undergoes substitution.
+func expandPhysicalLine(line string, first bool, macros []eximMacro) ([]string, error) {
+	name, rhs, definition := strings.Cut(line, "=")
+	if !first || !definition || !macroNameRe.MatchString(strings.TrimSpace(name)) {
+		return expandEximMacros(line, macros)
+	}
+	lines, err := expandEximMacros(rhs, macros)
+	for i, value := range lines {
+		lines[i] = name + "=" + value
+	}
+	return lines, err
+}
+
 func expandEximMacros(line string, macros []eximMacro) ([]string, error) {
 	lines := []string{line}
 	for _, macro := range macros {
@@ -636,8 +612,8 @@ func locateBlocks(conf string, inc EximIncludes, section, acl string, verify boo
 		}
 		if verify {
 			// Exim handles directives before joining continuation lines.
-			for _, physical := range raw.physical {
-				lines, err := expandEximMacros(physical, macros)
+			for i, physical := range raw.physical {
+				lines, err := expandPhysicalLine(physical, i == 0, macros)
 				if err != nil {
 					return nil, fmt.Errorf("line %d: %w", number, err)
 				}
@@ -794,7 +770,7 @@ func CheckPlacement(blocks []Placement, rcptACL, dataACL string) error {
 		case dataACL:
 			data++
 		default:
-			return fmt.Errorf("CSM block at line %d is in unexpected ACL %q", b.Begin, b.ACL)
+			return fmt.Errorf("CSM block at line %d is in an unexpected ACL", b.Begin)
 		}
 	}
 	if main != 1 || rcpt != 1 || data != 2 {
