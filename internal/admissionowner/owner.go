@@ -1263,7 +1263,7 @@ func (o *Owner) previewLive(p execPick) error {
 		return fmt.Errorf("previewing pick %s: %w", p.pick.ID, err)
 	case changed:
 		c := p.c
-		o.compare.addAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve}, o.now)
+		o.compare.addAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve, preview: o.candidateFlip(c)}, o.now)
 	}
 	return nil
 }
@@ -1328,6 +1328,7 @@ func (o *Owner) countArrival(a admission.DrainedArrival) {
 
 func (o *Owner) countArrivalAt(a admission.DrainedArrival, at time.Time) {
 	k := compareKey{entry: entryOf(a.Submission.Evidence, a.Submission.Via), check: a.Submission.Evidence.Check(), kind: a.Submission.Kind}
+	k.preview = o.flip(a.Submission.Preview, k.entry, a.Submission.PreviewTTL)
 	switch {
 	case a.Result.Err != nil:
 		k.decision, k.reason, k.cause = decisionRefused, reasonOf(a.Result.Err), admission.CauseOf(a.Result.Err)
@@ -1427,6 +1428,23 @@ func previewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
 	return ""
 }
 
+// flip is the flip a stamped preview of a block of lifetime through entry
+// counts under, by the lease the owner last installed; an unstamped
+// response counts under none. It takes no owner lock: funnels and the
+// ledger call it on their own goroutines.
+func (o *Owner) flip(stamped bool, entry admission.Entry, lifetime time.Duration) string {
+	s := o.scope.Load()
+	if !stamped || s == nil {
+		return ""
+	}
+	return previewFlip(entry, lifetime, s.lease)
+}
+
+// candidateFlip is flip for a queued candidate.
+func (o *Owner) candidateFlip(c admission.Candidate) string {
+	return o.flip(c.Preview, c.Entry, c.PreviewTTL)
+}
+
 // Refuse counts a response of kind through via that could not be answered
 // because f could not be minted, as the ingress counts a response it
 // refuses itself.
@@ -1445,7 +1463,9 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 // the ledger time it ended at. The ledger calls it once the ending commits,
 // on whichever goroutine ended it.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
-	o.compare.addLedgerRefusalAt(refusalKey(c, err), at)
+	k := refusalKey(c, err)
+	k.preview = o.candidateFlip(c)
+	o.compare.addLedgerRefusalAt(k, at)
 }
 
 // refusalKey is the hourly comparison key of candidate c refused with err.
@@ -1489,12 +1509,20 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 	if o.ingress == nil {
 		return o.startErr
 	}
+	preview = preview && kind == admission.KindBlockIP
+	var selected time.Duration
+	if len(ttl) == 1 {
+		selected = ttl[0]
+	}
+	refused := compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused}
+	refused.preview = o.flip(preview, refused.entry, selected)
 	var t admission.Target
 	if target != "" {
 		parsed, err := checks.AdmissionTarget(target, admission.Caps{IPv6: true})
 		if err != nil {
 			o.ingress.Refuse(err, e.Severity())
-			o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: reasonOf(err)})
+			refused.reason = reasonOf(err)
+			o.compare.add(refused)
 			return err
 		}
 		t = parsed
@@ -1506,22 +1534,21 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 	if kind != admission.KindChallenge && !caps.IPv6 && t.Prefix().Addr().Is6() {
 		err := &admission.Error{Reason: admission.ReasonUnsupportedContainment, Detail: "firewall does not contain IPv6"}
 		o.ingress.Refuse(err, e.Severity())
-		o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: admission.ReasonUnsupportedContainment})
+		refused.reason = admission.ReasonUnsupportedContainment
+		o.compare.add(refused)
 		return err
 	}
-	var selected time.Duration
 	if len(ttl) > 1 {
 		err := &admission.Error{Reason: admission.ReasonInvalid, Detail: "response names several lifetimes"}
 		o.ingress.Refuse(err, e.Severity())
-		o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: admission.ReasonInvalid})
+		refused.reason = admission.ReasonInvalid
+		o.compare.add(refused)
 		return err
 	}
-	if len(ttl) == 1 {
-		selected = ttl[0]
-	}
-	err := o.ingress.Submit(admission.Submission{Kind: kind, Target: t, Evidence: e, Via: via, PreviewTTL: selected, Preview: preview && kind == admission.KindBlockIP})
+	err := o.ingress.Submit(admission.Submission{Kind: kind, Target: t, Evidence: e, Via: via, PreviewTTL: selected, Preview: preview})
 	if err != nil {
-		o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: reasonOf(err), cause: admission.CauseOf(err)})
+		refused.reason, refused.cause = reasonOf(err), admission.CauseOf(err)
+		o.compare.add(refused)
 	}
 	return err
 }

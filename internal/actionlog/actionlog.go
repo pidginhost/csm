@@ -125,6 +125,9 @@ type Record struct {
 	// ledger's ingress generation, which every start advances. Only a
 	// summary sets it.
 	Epoch uint64 `json:"epoch,omitempty"`
+	// Preview names the flip whose stamped previews a summary counts, from
+	// the admission owner's fixed list. Only a summary sets it.
+	Preview string `json:"preview,omitempty"`
 }
 
 // Sink writes records. The daemon installs a file sink at startup; tests

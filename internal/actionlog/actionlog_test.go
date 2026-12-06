@@ -200,6 +200,28 @@ func TestDescribeShowsASummary(t *testing.T) {
 	}
 }
 
+// A summary names the preview flip it counts as "preview", and a row
+// without one leaves the field out.
+func TestSummaryPreviewRoundTrips(t *testing.T) {
+	r := Record{Timestamp: time.Unix(0, 0).UTC(), Op: "respond.block_ip", Action: "block_ip", Actor: Daemon,
+		ActorDetail: "incident", Reason: "ssh_brute", Result: "observe", Count: 3, Preview: "incident_7d"}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"preview":"incident_7d"`) {
+		t.Fatalf("encoded summary = %s", raw)
+	}
+	var back Record
+	if err = json.Unmarshal(raw, &back); err != nil || back.Preview != "incident_7d" {
+		t.Fatalf("decoded preview %q, err %v", back.Preview, err)
+	}
+	r.Preview = ""
+	if raw, err = json.Marshal(r); err != nil || strings.Contains(string(raw), "preview") {
+		t.Fatalf("unlabeled summary = %s, err %v", raw, err)
+	}
+}
+
 func TestDescribeShowsTheExactCommand(t *testing.T) {
 	r := Record{
 		Timestamp: time.Unix(0, 0).UTC(),
