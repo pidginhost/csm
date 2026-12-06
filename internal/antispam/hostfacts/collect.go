@@ -29,7 +29,7 @@ const commandTimeout = 10 * time.Second
 
 // maxConfigBytes bounds each configuration file the collector reads; cPanel's
 // generated exim.conf is under 100 KiB.
-const maxConfigBytes = 16 << 20
+const maxConfigBytes = antispam.MaxEximConfigBytes
 
 // Layout holds the host files Collect reads.
 type Layout struct {
@@ -196,7 +196,7 @@ func (c collector) collect(ctx context.Context, socket string) antispam.HostFact
 
 	if exim {
 		f.GeneratedConf, f.GeneratedErr = readText(c.layout.GeneratedConf)
-		f.EximIncludes = c.eximIncludes(f.GeneratedConf)
+		f.EximIncludes = ReadEximIncludes(c.layout.IncludeRoot, f.GeneratedConf)
 		if f.LocalConf, f.LocalErr = readText(c.layout.LocalConf); errors.Is(f.LocalErr, fs.ErrNotExist) {
 			f.LocalConf, f.LocalErr = "", nil
 		}
@@ -249,7 +249,6 @@ func CollectInstalled() antispam.HostFacts {
 func (c collector) installed() antispam.HostFacts {
 	f := antispam.HostFacts{Stack: c.stack()}
 	f.GeneratedConf, f.GeneratedErr = readText(c.layout.GeneratedConf)
-	f.EximIncludes = c.eximIncludes(f.GeneratedConf)
 	f.Targets = Targets(c.targets(f.Stack))
 	f.Record = c.record()
 	return f
@@ -414,26 +413,48 @@ func groupFiles(dir string) map[string]antispam.GroupFile {
 	return out
 }
 
-// eximIncludes reads the files conf includes in a way CSM can follow; a
+// ReadEximIncludes reads the files conf includes in a way CSM can follow; a
 // missing file reads as empty. One that cannot be read is left out, so its
 // include stays unverifiable.
-func (c collector) eximIncludes(conf string) antispam.EximIncludes {
+func ReadEximIncludes(root, conf string) antispam.EximIncludes {
+	var dir *os.Root
+	if root != "" {
+		var err error
+		dir, err = os.OpenRoot(root)
+		if err != nil {
+			return nil
+		}
+		defer func() { _ = dir.Close() }()
+	}
 	inc := antispam.EximIncludes{}
+	remaining := int64(maxConfigBytes)
 	for _, p := range antispam.EximIncludePaths(conf) {
-		content, err := readText(c.layout.IncludeRoot + p)
+		content, err := readLimitedText(dir, p, remaining)
 		if errors.Is(err, fs.ErrNotExist) {
 			content, err = "", nil
 		}
-		if err == nil {
-			inc[p] = content
+		if err != nil {
+			// The first unread path already makes this configuration unverifiable.
+			break
 		}
+		inc[p] = antispam.NewSecret(content)
+		remaining -= int64(len(content))
 	}
 	return inc
 }
 
 func readText(p string) (string, error) {
+	return readLimitedText(nil, p, maxConfigBytes)
+}
+
+func readLimitedText(dir *os.Root, p string, limit int64) (string, error) {
 	// Opening a FIFO must not stall collection before its type is checked.
-	file, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- paths come from the fixed layout or trusted Exim settings
+	open := os.OpenFile
+	if dir != nil {
+		open = dir.OpenFile
+		p = strings.TrimPrefix(p, "/")
+	}
+	file, err := open(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
@@ -445,7 +466,7 @@ func readText(p string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", errors.New("configuration is not a regular file")
 	}
-	return readConfigContent(file, maxConfigBytes)
+	return readConfigContent(file, limit)
 }
 
 func readConfigContent(r io.Reader, maxBytes int64) (string, error) {

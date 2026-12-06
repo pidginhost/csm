@@ -82,10 +82,14 @@ func TestCollectReadsFollowableIncludes(t *testing.T) {
 	mkdir(t, filepath.Join(d, "etc", "dir"))
 	write(t, filepath.Join(d, "exim.conf"), ".include_if_exists /etc/srs\n.include_if_exists /etc/missing\n"+
 		".include_if_exists /etc/dir\n.include /etc/plain\n")
-	f := testCollector(d, &fakeRun{}).installed()
-	want := antispam.EximIncludes{"/etc/srs": "SRS_SECRET = x\n", "/etc/missing": ""}
-	if !maps.Equal(f.EximIncludes, want) {
-		t.Fatalf("includes %q, want %q", f.EximIncludes, want)
+	c := testCollector(d, &fakeRun{})
+	if f := c.installed(); len(f.EximIncludes) != 0 {
+		t.Error("disabled antispam read include contents")
+	}
+	f := c.collect(context.Background(), filepath.Join(d, "sock"))
+	want := map[string]string{"/etc/srs": "SRS_SECRET = x\n", "/etc/missing": ""}
+	if !maps.EqualFunc(f.EximIncludes, want, func(got antispam.Secret, want string) bool { return got.Reveal() == want }) {
+		t.Fatal("unexpected set of included files or contents")
 	}
 }
 
@@ -910,5 +914,35 @@ func TestCollectTargetsFollowStack(t *testing.T) {
 	if !slices.Equal(l.Targets, antispam.MutationTargets(antispam.StackExim)) ||
 		!slices.Equal(l.PostfixTargets, antispam.MutationTargets(antispam.StackPostfix)) {
 		t.Errorf("live targets %v / %v", l.Targets, l.PostfixTargets)
+	}
+}
+
+func TestCollectBoundsIncludeSet(t *testing.T) {
+	d := t.TempDir()
+	write(t, filepath.Join(d, "first"), "")
+	if err := os.Truncate(filepath.Join(d, "first"), maxConfigBytes); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(d, "second"), "FLAG = 1\n")
+	write(t, filepath.Join(d, "exim.conf"), ".include_if_exists /first\n.include_if_exists /second\n")
+	f := testCollector(d, &fakeRun{}).collect(context.Background(), filepath.Join(d, "sock"))
+	if len(f.EximIncludes["/first"].Reveal()) != maxConfigBytes {
+		t.Fatal("first include should fit the read bound")
+	}
+	if _, ok := f.EximIncludes["/second"]; ok {
+		t.Error("include set exceeded the configuration read bound")
+	}
+}
+
+func TestReadEximIncludesStaysInHostRoot(t *testing.T) {
+	d := t.TempDir()
+	root := filepath.Join(d, "host")
+	mkdir(t, root)
+	write(t, filepath.Join(d, "outside"), "FLAG = outside\n")
+	if err := os.Symlink("../outside", filepath.Join(root, "settings")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ReadEximIncludes(root, ".include_if_exists /settings\n")["/settings"]; ok {
+		t.Fatal("include resolved outside the selected host root")
 	}
 }

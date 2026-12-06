@@ -1124,3 +1124,31 @@ func FuzzQuietRejects(f *testing.F) {
 		}
 	})
 }
+
+// A macro-only include contributes definitions at its directive. Uses and
+// ownership markers must still refer to physical lines of the main file.
+func FuzzEximMacroInclude(f *testing.F) {
+	f.Add("MODE = skip\n", "option = MODE\n")
+	f.Add("FLAG = MODE\n", ".ifdef FLAG\n.endif\n")
+	f.Add("# comment\n", MarkerBegin+"\noption = value\n"+MarkerEnd)
+	f.Fuzz(func(t *testing.T, content, suffix string) {
+		conf := ".include_if_exists " + srsPath + "\n" + suffix
+		inc := testInclude(content)
+		n := strings.Count(conf, "\n") + 1
+		lines, err := UngatedSpamUses(conf, inc)
+		if err != nil && !errors.Is(err, ErrUnverifiable) {
+			t.Fatal("unexpected parser error")
+		}
+		for _, line := range lines {
+			if line < 2 || line > n {
+				t.Fatal("spam use outside the including configuration")
+			}
+		}
+		blocks, err := LocateBlocks(conf, inc)
+		for _, b := range blocks {
+			if err != nil || b.Begin < 2 || b.End <= b.Begin || b.End > n {
+				t.Fatal("misplaced block in including configuration")
+			}
+		}
+	})
+}

@@ -132,13 +132,7 @@ func (h *Host) path(p string) string { return h.root + p }
 // eximIncludes reads the files conf includes in a way CSM can follow. One
 // that cannot be read is left out, so its include stays unverifiable.
 func (h *Host) eximIncludes(conf string) antispam.EximIncludes {
-	inc := antispam.EximIncludes{}
-	for _, p := range antispam.EximIncludePaths(conf) {
-		if st, err := readFile(h.path(p)); err == nil {
-			inc[p] = st.content
-		}
-	}
-	return inc
+	return hostfacts.ReadEximIncludes(h.root, conf)
 }
 
 // change is one planned file edit.

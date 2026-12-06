@@ -108,8 +108,30 @@ func (h *Host) Apply(s antispam.Settings) antispam.Result {
 		return failed(StepPreconditions, err)
 	}
 	t.rememberEximBlocks(f.Targets, opts)
+	verify := func(conf, rcptACL, dataACL string) error {
+		inc := h.eximIncludes(conf)
+		if checkErr := antispam.CheckGenerated(conf, inc, hooks, rcptACL, dataACL); checkErr != nil {
+			return checkErr
+		}
+		// A rebuild can select different macros from those checked at preflight.
+		lines, checkErr := antispam.UngatedSpamUses(conf, inc)
+		if checkErr != nil {
+			return checkErr
+		}
+		if len(lines) != 0 {
+			return errors.New("rebuilt Exim configuration uses spam scores outside the SpamAssassin gate")
+		}
+		cut, checkErr := antispam.HasCutthrough(conf, inc)
+		if checkErr != nil {
+			return checkErr
+		}
+		if cut {
+			return errors.New("rebuilt Exim configuration enables cutthrough delivery")
+		}
+		return nil
+	}
 	current, err := readFile(h.path(antispam.GeneratedEximConfPath))
-	generated := err == nil && antispam.CheckGenerated(current.content, h.eximIncludes(current.content), hooks, opts["acl_smtp_rcpt"], opts["acl_smtp_data"]) == nil
+	generated := err == nil && verify(current.content, opts["acl_smtp_rcpt"], opts["acl_smtp_data"]) == nil
 	reloadRspamd := len(rspamdChanges) > 0 || !matches
 	rebuildExim := len(eximChanges) > 0 || !matches || !generated
 	if !reloadRspamd && !rebuildExim && len(roundcubeChanges) == 0 {
@@ -131,9 +153,6 @@ func (h *Host) Apply(s antispam.Settings) antispam.Result {
 		}
 	}
 	if rebuildExim {
-		verify := func(conf, rcptACL, dataACL string) error {
-			return antispam.CheckGenerated(conf, h.eximIncludes(conf), hooks, rcptACL, dataACL)
-		}
 		if step, err := t.exim(eximChanges, true, verify); err != nil {
 			return t.fail(step, err)
 		}

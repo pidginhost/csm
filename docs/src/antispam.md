@@ -89,7 +89,7 @@ CSM also refuses to install while any of these hold, and names the cause:
 - Exim settings, ACLs or filters already act on spam scores, such as `deny_spam_score_over_*`, `ratelimit_spam_score_over_*` or automatic spam deletion and forwarded-spam restrictions.
 - `/etc/exim.conf.local` holds another `spamd_address`.
 - Cutthrough delivery, PRDR or CHUNKING is enabled.
-- The Exim configuration includes a file CSM cannot check. CSM follows only `.include_if_exists` lines with a lower case absolute path to a file that holds just comments and one-line macro definitions, as cPanel's SRS file does.
+- The Exim configuration includes a file CSM cannot check. CSM follows `.include_if_exists` for unquoted, lower-case absolute paths to files containing only comments and one-line macro definitions, such as cPanel's SRS settings. A missing file is harmless. CSM reports the configuration as unverifiable if the definitions are conditional or if macro substitution changes how Exim reads a line. CSM checks the rebuilt configuration again before reloading Exim.
 - The Exim main log is not the one CSM reads (`log_file_path`).
 - An Exim or rspamd unit cannot reload.
 - Custom ACL hooks are disabled, or named lists used by the hooks are invalid.

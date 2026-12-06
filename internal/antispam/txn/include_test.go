@@ -3,6 +3,7 @@ package txn
 import (
 	"os"
 	"path"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/antispam"
@@ -54,5 +55,35 @@ func TestApplyRefusesIncludeWithStatements(t *testing.T) {
 	f := withInclude(t, "SRS_SECRET = x\ndeny message = x\n")
 	if r := f.host().Apply(enforce()); r.OK || r.FailedStep != StepEximBuild {
 		t.Fatalf("result %+v, want failure at %s", r, StepEximBuild)
+	}
+}
+
+func TestApplyFollowsLinkedMacroOnlyInclude(t *testing.T) {
+	f := withInclude(t, "SRSENABLED = 1\n")
+	p := f.root + srsInclude
+	if err := os.Rename(p, p+".local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path.Base(p)+".local", p); err != nil {
+		t.Fatal(err)
+	}
+	wantOK(t, f.host().Apply(enforce()))
+}
+
+func TestApplyChecksIncludedValuesAfterBuild(t *testing.T) {
+	for name, value := range map[string]string{"score": "log_message = $spam_score_int", "cutthrough": "control = cutthrough_delivery"} {
+		t.Run(name, func(t *testing.T) {
+			f := withInclude(t, "OPTION = log_message = before\n")
+			writeTest(t, f.root+antispam.HookPostPath, "warn OPTION\n", 0o644)
+			f.onCall = func(line string) {
+				if strings.HasPrefix(line, BuildEximConf) {
+					writeTest(t, f.root+srsInclude, "OPTION = "+value+"\n", 0o600)
+				}
+			}
+			r := f.host().Apply(enforce())
+			if r.OK || r.FailedStep != StepEximBuild || !strings.Contains(r.Error, name) || r.Rollback != antispam.RollbackVerified || f.count("systemctl reload exim") != 0 {
+				t.Fatal("unsafe included value was accepted after rebuild")
+			}
+		})
 	}
 }
