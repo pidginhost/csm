@@ -1220,6 +1220,9 @@ func TestDeployDefaultConfigDOSExemptFirewallDefaults(t *testing.T) {
 	if !cfg.Firewall.DropIPv4Options {
 		t.Error("installer default drop_ipv4_options = false, want true")
 	}
+	if !cfg.Firewall.BlockForwarded {
+		t.Error("installer default block_forwarded = false, want true")
+	}
 
 	// The toggle must be explicitly present so operators can discover and
 	// disable it; omitting it causes silent three-source drift.
@@ -1237,6 +1240,9 @@ func TestDeployDefaultConfigDOSExemptFirewallDefaults(t *testing.T) {
 	}
 	if _, ok := raw.Firewall["drop_ipv4_options"]; !ok {
 		t.Error("installer default must explicitly document firewall.drop_ipv4_options")
+	}
+	if _, ok := raw.Firewall["block_forwarded"]; !ok {
+		t.Error("installer default must explicitly document firewall.block_forwarded")
 	}
 }
 
