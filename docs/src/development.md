@@ -2154,6 +2154,7 @@ Every earlier build refuses that unknown key. A binary rolled back across the li
 After the live start a preview takes nothing from the budgets that live work needs: no slot, no ceiling charge and no history allowance. The owner previews what it does not run: every kind but `block_ip`, and every pick of an owner without an engine.
 
 - Such a preview ends as a dry run does, with no attempt, slot, ceiling charge or history.
+- A stamped preview also writes one observe step row, named by `admission.PreviewActionID` and carrying its flip. The row goes through the comparison row buffer.
 - It leaves its episode open, so the next observation is previewed again. The comparison still counts it as observed.
 - The schedule serves those kinds as uncharged picks, so they take no lane's ceiling budget or history allowance from the blocks that run.
 - A dry-run selection on a started ledger does not wait for history a challenge preview does not spend.
@@ -2536,6 +2537,7 @@ Hourly summaries count committed arrivals, memory-coalesced reports, mint refusa
 - Immutable write acknowledgments cannot consume newer rows.
 - Summaries continue during ledger or clock outages, and shutdown flushes completed decisions even when a final drain fails.
 - Failed writes retain a bounded chronological set of completed hours, so missing recordings remain explicit lower bounds.
+- Live preview steps share the same row buffer. A row the buffer discards, or one the final write leaves unacknowledged, counts as dropped and sets `comparison_incomplete`.
 
 #### Shutdown
 

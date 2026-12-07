@@ -410,6 +410,7 @@ The ledger owner is the daemon component that works through the ledger in turns.
 | `retirement_error` | The last fault met while retiring uncertain blocks. It is kept until none is left faulted. |
 | `retirement_held_by` | What keeps unknown outcomes from retiring while the ledger holds some. |
 | `block_entries` | The entries whose automatic IP blocks admission may run on this host. |
+| `preview_flips` | The automatic block paths admission would preview and leave to legacy blocking during live execution. |
 | `tick_error` | Why the last clock reading, or the live start, failed. |
 | `ceiling_source` | Where the ceiling came from: `default`, `configured` or `clamped`. |
 | `import` | The legacy hourly count imported at the first start. |
@@ -426,7 +427,16 @@ The first completed turn publishes `settled: true` and clears any earlier `turn_
 
 In both cases the addresses stay held. The field is omitted otherwise, including while a configured firewall engine has not started. Policy refusals and recovery update this cause together with the execution hold, without waiting for the next ledger sample. Once the cause is gone, each block still retires only after it has expired and the firewall shows nothing of it.
 
-`block_entries` is present while the owner has the firewall engine. It names the entries whose automatic IP blocks the live configuration lets admission run on this host. The possible entries are `scan`, `challenge_timeout`, `incident`, `incident_spray` and `central`. The comparison gate expects each named entry to be seen.
+When configured with the firewall engine, the owner reports the block paths allowed by the current response switches and its installed block lease. It omits each empty list.
+
+`block_entries` names the entries through which admission can execute an automatic IP block. The possible entries are `scan`, `challenge_timeout`, `incident`, `incident_spray` and `central`. The comparison gate expects each named entry to be seen.
+
+`preview_flips` names the paths admission would preview while legacy handles the block during live execution. It is present only while admission executes, not in a dry run.
+
+- `incident_7d`: the 7-day second block of an incident or credential spray incident, when it is longer than `auto_response.block_expiry`.
+- `long`: the 30-day third and subsequent blocks of the same incidents, when they are longer than `auto_response.block_expiry`.
+- `central_day`: a locally corroborated central block, which lasts a day, when `auto_response.block_expiry` is shorter.
+- `mail_login_spray`: an enforce mode mail login spray block, at any length.
 
 `import` counts at least until an hour after its `at`. When the count could not be read, at the first start or when execution began, `import` names why. A committed read error survives startup retries.
 
@@ -575,6 +585,8 @@ Real coverage replaces forecast occupancy:
 `picks` counts the session's predictions by name. `last_hour` counts them over the last sixty one-minute buckets of process monotonic time. That is an approximation, and a wall-clock change cannot age it. Every prediction name is present, and both are zero while no forecast runs.
 
 A restart alone does not set `comparison_incomplete`, because each run's hourly summaries carry its `epoch`.
+
+An owner without a firewall engine also reports `dry_run` if it loses buffered comparison rows. In that case `active` is false and `comparison_incomplete` is true.
 
 `forecast_error` is one of `engine_unavailable`, `clock_degraded`, `ledger_unavailable`, `snapshot_mismatch`, `session_id_unavailable`, `invalid_policy` or `model_error`. It stays until a turn succeeds. `last_error_at` keeps its time until the next session starts.
 

@@ -125,6 +125,10 @@ type Record struct {
 	// ledger's ingress generation, which every start advances. Only a
 	// summary sets it.
 	Epoch uint64 `json:"epoch,omitempty"`
+	// Preview names the flip whose stamped previews a summary counts, or
+	// that a live preview's observe step previews, from the admission
+	// owner's fixed list. No other record sets it.
+	Preview string `json:"preview,omitempty"`
 }
 
 // Sink writes records. The daemon installs a file sink at startup; tests
@@ -633,6 +637,9 @@ func (r Record) Describe() string {
 	}
 	if r.Count != 0 {
 		line += fmt.Sprintf(" reason=%q via=%q count=%d", r.Reason, r.ActorDetail, r.Count)
+		if r.Preview != "" {
+			line += fmt.Sprintf(" preview=%q", r.Preview)
+		}
 	}
 	return line
 }

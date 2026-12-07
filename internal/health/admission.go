@@ -50,6 +50,10 @@ type AdmissionOwner struct {
 	// configuration lets admission run on this host, while the owner has
 	// the firewall engine. The comparison gate expects each to be seen.
 	BlockEntries []string `json:"block_entries,omitempty"`
+	// PreviewFlips names the block shapes the live configuration lets
+	// reach admission that the owner previews while legacy applies them,
+	// only while the owner executes: a dry run previews nothing live.
+	PreviewFlips []string `json:"preview_flips,omitempty"`
 	// RetirementHeldBy names what keeps unknown outcomes from retiring
 	// while the ledger holds some: "engine" for an owner without the
 	// firewall engine, "policy" for a refused execution policy. Their
@@ -344,6 +348,7 @@ func (in *AdmissionStatus) Clone() *AdmissionStatus {
 		}
 		owner.DryRun = in.Owner.DryRun.clone()
 		owner.BlockEntries = slices.Clone(in.Owner.BlockEntries)
+		owner.PreviewFlips = slices.Clone(in.Owner.PreviewFlips)
 		out.Owner = &owner
 	}
 	return &out

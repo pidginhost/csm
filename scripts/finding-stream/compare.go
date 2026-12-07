@@ -33,14 +33,19 @@ import (
 // It passes the gate once it spans compareMinWindow with nothing
 // unexplained and every expected entry covered; an entry still short of
 // its floor holds the gate until the run spans compareMaxWindow, and is
-// then named unproven.
+// then named unproven. Each preview flip the status names is judged apart
+// on its legacy writer's blocks: it passes once compareFlipMinWindow and
+// its floor are met with nothing unexplained or refused, in a run whose
+// only shortfall is entry coverage. A flip that fails fails the run; one
+// still short does not.
 
 const errCompareUsage cliError = "usage: finding-stream compare --findings FILE --actions FILE [--status FILE]"
 
 const (
-	errCompareWrite  cliError = "comparison output failed"
-	errCompareCount  cliError = "comparison count overflow"
-	errCompareStatus cliError = "status file does not name the admission owner's run and block entries"
+	errCompareWrite    cliError = "comparison output failed"
+	errCompareCount    cliError = "comparison count overflow"
+	errCompareConflict cliError = "conflicting action identity in comparison evidence"
+	errCompareStatus   cliError = "status file does not name the admission owner's run, block entries and preview flips"
 )
 
 const (
@@ -49,9 +54,12 @@ const (
 	// compareMaxWindow is the longest a run waits for entries short of
 	// their floor before the gate names them unproven.
 	compareMaxWindow = 7 * 24 * time.Hour
-	// compareFloor is how many matched blocks cover an entry, or a scan
-	// check that blocked.
+	// compareFloor is how many matched blocks cover an entry, a scan
+	// check that blocked, or a preview flip.
 	compareFloor = 3
+	// compareFlipMinWindow is the shortest run that can pass a preview
+	// flip: single-address paths need three days of previews.
+	compareFlipMinWindow = 72 * time.Hour
 )
 
 // blockEntries are the entries whose automatic IP blocks admission runs,
@@ -78,6 +86,7 @@ type summaryKey struct {
 	refusal  string
 	entry    string
 	kind     string
+	preview  string
 }
 
 // Shape checks cannot prove a token was emitted by a particular run; the
@@ -160,10 +169,15 @@ func legacyKind(o anonAction) string {
 }
 
 // listedRule identifies the exact intentionally unsupported provenance
-// paths. Other policy or attribution refusals remain unexplained.
-func listedRule(o anonAction, check, reason string) (string, bool) {
+// paths. Other policy or attribution refusals remain unexplained. The
+// blocks of a judged flip's entries submit rooted work, so a policy
+// refusal there is no longer designed.
+func listedRule(o anonAction, check, reason string, judged []string) (string, bool) {
 	entry := legacyEntry(o)
 	if reason == "policy" && (entry == "netblock" || entry == "permblock" || entry == "challenge_timeout" || entry == "incident" || entry == "incident_spray") {
+		if slices.ContainsFunc(judged, func(flip string) bool { return admission.PreviewFlipMatchesEntry(flip, entry) }) {
+			return "", false
+		}
 		return "unknown", true
 	}
 	if check == "" || check == "local_threat_score" {
@@ -189,10 +203,40 @@ func listedRule(o anonAction, check, reason string) (string, bool) {
 	return "", false
 }
 
+// previewFlip identifies the legacy writer independently of the admission
+// evidence. known is false when the stream lacks the field that separates
+// this entry's preview blocks from its executable blocks.
+func previewFlip(o anonAction, check string) (flip string, known bool) {
+	if o.Action != "block" {
+		return "", true
+	}
+	lifetime := time.Duration(o.DurationNS)
+	switch legacyEntry(o) {
+	case "incident", "incident_spray":
+		return admission.StampedPreviewFlip(admission.EntryIncident, lifetime), lifetime > 0
+	case "central":
+		return admission.StampedPreviewFlip(admission.EntryCentral, lifetime), lifetime > 0
+	case "scan":
+		if slices.Contains(checks.MailSprayBlockChecks, check) {
+			return admission.FlipMailLoginSpray, true
+		}
+		return "", check != ""
+	default:
+		return "", true
+	}
+}
+
 type compareStepKey struct {
 	finding string
 	kind    string
 	target  anonTarget
+}
+
+// compareStep is one observe step: when it was written and the flip a live
+// preview's step names.
+type compareStep struct {
+	at      time.Time
+	preview string
 }
 
 func compare(args []string, stdout io.Writer) error {
@@ -260,11 +304,12 @@ func compare(args []string, stdout io.Writer) error {
 
 // compareStatus is what a csm status --json snapshot tells compare: the
 // run it was taken in, the ledger's ingress generation that the run's
-// summaries carry as their epoch, and the entries whose automatic IP
-// blocks the admission owner may run.
+// summaries carry as their epoch, the entries whose automatic IP blocks
+// the admission owner may run, and the preview flips it previews, sorted.
 type compareStatus struct {
 	run     uint64
 	entries []string
+	flips   []string
 }
 
 // readStatus reads one status snapshot of at most maxStatusBytes. It reads
@@ -289,6 +334,7 @@ func readStatus(path string) (*compareStatus, error) {
 				} `json:"ledger"`
 				Owner *struct {
 					BlockEntries []string `json:"block_entries"`
+					PreviewFlips []string `json:"preview_flips"`
 				} `json:"owner"`
 			} `json:"admission"`
 		} `json:"snapshot"`
@@ -313,6 +359,14 @@ func readStatus(path string) (*compareStatus, error) {
 			status.entries = append(status.entries, e)
 		}
 	}
+	for _, f := range a.Owner.PreviewFlips {
+		if !slices.Contains(admission.PreviewFlips(), f) {
+			return nil, errCompareStatus
+		}
+		status.flips = append(status.flips, f)
+	}
+	slices.Sort(status.flips)
+	status.flips = slices.Compact(status.flips)
 	return status, nil
 }
 
@@ -330,30 +384,33 @@ type compareRun struct {
 	summaries         map[summaryKey]uint64
 	first, last       time.Time
 	invalid, overflow uint64
+	unclassified      map[string][]anonAction
 	legacy            []compareBlock
 	matches           []string
+	// flips is each flip the status names with its state in this run.
+	flips []string
 }
 
+// compareBlock is one legacy block, with the judged flip it belongs to;
+// one without a flip is judged with its entry.
 type compareBlock struct {
 	anonAction
-	row int
+	row  int
+	flip string
 }
 
 // compareRuns reports each run apart and passes when the run the status
 // was taken in passes the gate; status is nil without a status file.
 func compareRuns(checks map[string]string, actions []anonAction, status *compareStatus) (string, error) {
 	runs := map[uint64]*compareRun{}
-	steps := map[compareStepKey][]time.Time{}
-	seenAttempts := map[string]bool{}
 	for _, o := range actions {
-		switch {
-		case o.Count != 0:
+		if o.Count != 0 {
 			r := runs[o.Epoch]
 			if r == nil {
 				r = &compareRun{summaries: map[summaryKey]uint64{}}
 				runs[o.Epoch] = r
 			}
-			key := summaryKey{o.Timestamp.UTC(), o.Check, o.Result, o.Refusal, o.Entry, o.Action}
+			key := summaryKey{o.Timestamp.UTC(), o.Check, o.Result, o.Refusal, o.Entry, o.Action, o.Preview}
 			if o.Count > math.MaxUint64-r.summaries[key] {
 				return "", errCompareCount
 			}
@@ -376,11 +433,11 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 				}
 				r.overflow += o.Count
 			}
-		case strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != "" && o.Result == "observe" && !seenAttempts[o.ActionID]:
-			seenAttempts[o.ActionID] = true
-			k := compareStepKey{o.FindingID, o.Action, o.anonTarget}
-			steps[k] = append(steps[k], o.Timestamp)
 		}
+	}
+	steps, legacyRows, err := comparisonEvidence(actions)
+	if err != nil {
+		return "", err
 	}
 	var b strings.Builder
 	b.WriteString("admission comparison\n")
@@ -389,14 +446,18 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 		b.WriteString("window: no admission summaries: FAIL\n")
 	}
 	passed := false
+	var judged []string
+	if status != nil {
+		judged = status.flips
+	}
 	epochs := slices.Sorted(maps.Keys(runs))
 	ordered := make([]*compareRun, 0, len(epochs))
 	for _, epoch := range epochs {
 		r := runs[epoch]
-		r.collectLegacy(actions)
+		r.collectLegacy(actions, legacyRows, checks, judged)
 		ordered = append(ordered, r)
 	}
-	matchComparisons(checks, ordered, steps)
+	matchComparisons(checks, ordered, steps, judged)
 	for _, epoch := range epochs {
 		label := "unmarked"
 		if epoch != 0 {
@@ -418,19 +479,78 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 	default:
 		fmt.Fprintf(&b, "verdict: FAIL: run %d does not pass the gate\n", status.run)
 	}
+	if status != nil && runs[status.run] != nil && len(status.flips) > 0 {
+		fmt.Fprintf(&b, "flips: %s\n", strings.Join(runs[status.run].flips, ", "))
+	}
 	return b.String(), nil
 }
 
-func (r *compareRun) collectLegacy(actions []anonAction) {
+// comparisonEvidence keeps individual observe steps and successful legacy
+// blocks. A durable action has one identity across deliveries and runs.
+func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep, []int, error) {
+	steps := map[compareStepKey][]compareStep{}
+	var legacyRows []int
+	seen := map[string]int{}
+	for i, o := range actions {
+		if o.Count != 0 || o.Op != "respond.block_ip" || o.Actor != "daemon" {
+			continue
+		}
+		step := o.Result == "observe" && strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != ""
+		if !step && (!legacyAutomatic[o.ReasonKind] || legacyKind(o) == "" ||
+			(o.Result != "verified" && o.Result != "applied" && o.Result != "dry_run")) {
+			continue
+		}
+		if o.ActionID != "" && (step || o.Result == "verified") {
+			// shortcut: assumes one verified row per action ID; revisit when firewall lifecycle rows (AttachLifecycle) are wired.
+			if prior, ok := seen[o.ActionID]; ok {
+				p := actions[prior]
+				if p.Result != o.Result || p.FindingID != o.FindingID || p.Action != o.Action || p.anonTarget != o.anonTarget ||
+					p.ReasonKind != o.ReasonKind || p.Preview != o.Preview || p.DurationNS != o.DurationNS ||
+					(!step && !p.Timestamp.Equal(o.Timestamp)) {
+					return nil, nil, errCompareConflict
+				}
+				continue
+			}
+			seen[o.ActionID] = i
+		}
+		if step {
+			k := compareStepKey{o.FindingID, o.Action, o.anonTarget}
+			steps[k] = append(steps[k], compareStep{at: o.Timestamp, preview: o.Preview})
+		} else {
+			legacyRows = append(legacyRows, i)
+		}
+	}
+	return steps, legacyRows, nil
+}
+
+func (r *compareRun) collectLegacy(actions []anonAction, rows []int, checks map[string]string, judged []string) {
 	// A summary is stamped with the end of the hour it counts, which may
 	// have begun before the run: blocks are judged from the start of that
 	// hour, but the window counts from the stamp.
 	start := r.first.Add(-time.Hour)
-	for i, o := range actions {
-		if o.Count == 0 && o.Op == "respond.block_ip" && o.Actor == "daemon" && legacyKind(o) != "" && legacyAutomatic[o.ReasonKind] &&
-			(o.Result == "applied" || o.Result == "dry_run") && !o.Timestamp.Before(start) && o.Timestamp.Before(r.last) {
-			r.legacy = append(r.legacy, compareBlock{o, i})
+	r.unclassified = make(map[string][]anonAction)
+	for _, i := range rows {
+		o := actions[i]
+		if o.Timestamp.Before(start) || !o.Timestamp.Before(r.last) {
+			continue
 		}
+		flip, known := previewFlip(o, checks[o.FindingID])
+		if !known {
+			ambiguous := false
+			for _, candidate := range judged {
+				if admission.PreviewFlipMatchesEntry(candidate, legacyEntry(o)) {
+					r.unclassified[candidate] = append(r.unclassified[candidate], o)
+					ambiguous = true
+				}
+			}
+			if ambiguous {
+				continue
+			}
+		}
+		if !slices.Contains(judged, flip) {
+			flip = ""
+		}
+		r.legacy = append(r.legacy, compareBlock{o, i, flip})
 	}
 	slices.SortStableFunc(r.legacy, func(a, b compareBlock) int { return a.Timestamp.Compare(b.Timestamp) })
 }
@@ -438,15 +558,24 @@ func (r *compareRun) collectLegacy(actions []anonAction) {
 // report writes one run's comparison and gate, and says whether it is the
 // status's run and passed.
 func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch uint64, status *compareStatus) bool {
-	legacy := r.legacy
-	var stepped, coalesced, other int
+	var stepped, coalesced, other, entryBlocks int
 	designed := map[string]int{}
 	var unexplained []anonAction
 	blocked, matched := map[string]int{}, map[string]int{}
+	flips := map[string]*flipTally{}
 	for i, decision := range r.matches {
-		target := legacyEntry(legacy[i].anonAction)
+		block := r.legacy[i]
+		if block.flip != "" {
+			if flips[block.flip] == nil {
+				flips[block.flip] = &flipTally{}
+			}
+			flips[block.flip].add(block.anonAction, decision)
+			continue
+		}
+		entryBlocks++
+		target := legacyEntry(block.anonAction)
 		if target == "scan" {
-			check := checks[legacy[i].FindingID]
+			check := checks[block.FindingID]
 			if check == "" {
 				check = "unknown"
 			}
@@ -461,7 +590,7 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 			coalesced++
 			matched[target]++
 		case "":
-			unexplained = append(unexplained, legacy[i].anonAction)
+			unexplained = append(unexplained, block.anonAction)
 		case otherRun:
 			other++
 		default:
@@ -480,7 +609,7 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 		fmt.Fprintf(b, " (needs %s)", compareMinWindow)
 	}
 	b.WriteString("\n")
-	fmt.Fprintf(b, "legacy automatic actions: %d\n", len(legacy))
+	fmt.Fprintf(b, "legacy automatic actions: %d\n", entryBlocks)
 	fmt.Fprintf(b, "  matched by an admission step: %d\n", stepped)
 	fmt.Fprintf(b, "  matched by a coalesced admission: %d\n", coalesced)
 	total, parts := 0, []string{}
@@ -499,16 +628,19 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 		fmt.Fprintf(b, "  explained by another run's summaries: %d\n", other)
 	}
 	fmt.Fprintf(b, "  unexplained: %d: %s\n", len(unexplained), verdict(len(unexplained) == 0))
-	for _, o := range unexplained[:min(len(unexplained), compareShown)] {
-		id, check := o.FindingID, checks[o.FindingID]
-		if id == "" {
-			id, check = "no finding id", ""
-		}
-		line := strings.Join(slices.DeleteFunc([]string{id, check, o.ReasonKind, o.Timestamp.UTC().Format(time.RFC3339)}, func(s string) bool { return s == "" }), " ")
-		fmt.Fprintf(b, "    %s\n", line)
-	}
+	writeUnexplained(b, checks, unexplained)
 	fmt.Fprintf(b, "invalid refusals: %d: %s\n", r.invalid, verdict(r.invalid == 0))
 	fmt.Fprintf(b, "queue overflow refusals: %d: %s\n", r.overflow, verdict(r.overflow == 0))
+	// Entry coverage is kept apart: a live host's entries stay short for
+	// days while its flips can already be judged.
+	var reasons []string
+	if span < compareMinWindow {
+		reasons = append(reasons, "needs "+compareMinWindow.String())
+	}
+	if len(unexplained) > 0 || r.invalid > 0 || r.overflow > 0 {
+		reasons = append(reasons, "unexplained, invalid or queue overflow decisions")
+	}
+	failedFlips := r.reportFlips(b, checks, status, flips, span, epoch == 0 || len(reasons) > 0)
 	switch {
 	case epoch == 0:
 		b.WriteString("gate: FAIL: summaries name no run\n")
@@ -548,12 +680,8 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 		}
 		fmt.Fprintf(b, "  %s: %d legacy, %d matched: %s\n", target, blocked[target], matched[target], state)
 	}
-	var reasons []string
-	if span < compareMinWindow {
-		reasons = append(reasons, "needs "+compareMinWindow.String())
-	}
-	if len(unexplained) > 0 || r.invalid > 0 || r.overflow > 0 {
-		reasons = append(reasons, "unexplained, invalid or queue overflow decisions")
+	if len(failedFlips) > 0 {
+		reasons = append(reasons, "preview flips FAIL: "+strings.Join(failedFlips, ", "))
 	}
 	if len(short) > 0 && span < compareMaxWindow {
 		reasons = append(reasons, "coverage short until "+compareMaxWindow.String())
@@ -568,4 +696,87 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 		b.WriteString("gate: pass\n")
 	}
 	return true
+}
+
+func writeUnexplained(b *strings.Builder, checks map[string]string, unexplained []anonAction) {
+	for _, o := range unexplained[:min(len(unexplained), compareShown)] {
+		id, check := o.FindingID, checks[o.FindingID]
+		if id == "" {
+			id, check = "no finding id", ""
+		}
+		line := strings.Join(slices.DeleteFunc([]string{id, check, o.ReasonKind, o.Timestamp.UTC().Format(time.RFC3339)}, func(s string) bool { return s == "" }), " ")
+		fmt.Fprintf(b, "    %s\n", line)
+	}
+}
+
+// flipTally is one preview flip's legacy blocks in a run and what
+// explained them.
+type flipTally struct {
+	legacy, matched int
+	refused         map[string]int
+	unexplained     []anonAction
+}
+
+func (t *flipTally) add(o anonAction, decision string) {
+	t.legacy++
+	switch decision {
+	case "step":
+		t.matched++
+	case "":
+		t.unexplained = append(t.unexplained, o)
+	default:
+		if t.refused == nil {
+			t.refused = map[string]int{}
+		}
+		t.refused[decision]++
+	}
+}
+
+// reportFlips writes the judgment of each flip the status names, records
+// each one's state on r and returns those that failed. A flip passes only
+// in a run with no other failure: runFailed holds every flip at short.
+// Flips are judged apart, so one flip's failure leaves the others alone.
+func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, status *compareStatus, flips map[string]*flipTally, span time.Duration, runFailed bool) []string {
+	r.flips = nil
+	if status == nil || len(status.flips) == 0 {
+		return nil
+	}
+	long := span >= compareFlipMinWindow
+	windowState := "pass"
+	if !long {
+		windowState = "short"
+	}
+	fmt.Fprintf(b, "preview flips: window %s, needs %s: %s; floor %d matched blocks of each\n", span, compareFlipMinWindow, windowState, compareFloor)
+	var failed []string
+	for _, flip := range status.flips {
+		t := flips[flip]
+		if t == nil {
+			t = &flipTally{}
+		}
+		refused, parts := 0, []string{}
+		for _, reason := range slices.Sorted(maps.Keys(t.refused)) {
+			refused += t.refused[reason]
+			parts = append(parts, fmt.Sprintf("%s %d", reason, t.refused[reason]))
+		}
+		state := "pass"
+		switch {
+		case refused > 0 || len(t.unexplained) > 0 || len(r.unclassified[flip]) > 0:
+			state = "FAIL"
+			failed = append(failed, flip)
+		case runFailed || !long || t.matched < compareFloor:
+			state = "short"
+		}
+		fmt.Fprintf(b, "  %s: %d legacy, %d matched, %d refused", flip, t.legacy, t.matched, refused)
+		if len(parts) > 0 {
+			fmt.Fprintf(b, " (%s)", strings.Join(parts, ", "))
+		}
+		if n := len(r.unclassified[flip]); n > 0 {
+			fmt.Fprintf(b, ", %d unclassified", n)
+		}
+		fmt.Fprintf(b, ", %d unexplained: %s\n", len(t.unexplained), state)
+		writeUnexplained(b, checks, t.unexplained)
+		writeUnexplained(b, checks, r.unclassified[flip])
+		r.flips = append(r.flips, flip+" "+state)
+	}
+	return failed
 }

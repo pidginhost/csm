@@ -167,12 +167,16 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 - decision,
 - refusal reason and attribution cause,
 - dry-run prediction,
+- the preview label for a live block preview,
 - count,
 - `epoch`.
+
+The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
 In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
+- A preview label appears on a step other than an observed IP block, on a dry-run forecast, or on a summary for a different entry or action.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
 
@@ -223,7 +227,7 @@ Ledger and review streams can only be stated absent or not recorded. Without an 
 
 `compare` sets the admission preview against the automatic blocks that the legacy path, the older blocking code, applied. Admission hands each automatic response to its ledger. While the ledger only previews or forecasts, the legacy path decides every automatic block and the ledger sees the same responses.
 
-Compare a dry-run window. Once admission executes, the legacy path does not apply the blocks that admission owns.
+Compare a dry-run window. Once admission executes, the legacy path does not apply the blocks that admission owns. It still applies the blocks a live owner only previews, so a live window is where the preview flips are judged.
 
 `compare` reads the outputs of one joined run. For each legacy automatic block in the preview window, it looks up what the preview did with the block's finding:
 
@@ -235,10 +239,13 @@ Older unstamped finding rows still supply their identifiers and checks for joins
 
 ### The status file
 
-`--status` takes the host's `csm status --json` output, taken at the end of the run being judged. Compare reads only two things from it:
+`--status` takes the host's `csm status --json` output, taken at the end of the run being judged. Compare reads only three things from it:
 
 - the ledger's ingress `generation`, which names that run,
-- the admission owner's `block_entries`.
+- the admission owner's `block_entries`,
+- the admission owner's `preview_flips`.
+
+An entry or flip name outside the known list refuses the file.
 
 ### Runs and windows
 
@@ -252,6 +259,7 @@ Each run's part of the report ends with a gate verdict. Only the run that the st
 
 - The run's window spans at least 48 hours.
 - Nothing is unexplained.
+- No preview flip the status lists fails. See [Preview flips](#preview-flips).
 - The totals of Invalid refusals and of queue overflow refusals are both zero.
 - Three blocks are matched for every entry the status lists.
 - Three blocks are matched for every scan check that blocked, even if a later configuration change removes scan blocking from the status.
@@ -266,12 +274,38 @@ The two three-block conditions have a time limit, and two cases never pass:
 
 The report ends with the verdict on the run that the status names. A pass by an earlier run does not make that run pass.
 
+### Preview flips
+
+A preview flip is a block shape that a live owner previews while the legacy path still applies it. Each flip moves to execution in its own change, which cites one report. Compare judges each flip that the status lists in `preview_flips`, apart from the entries. It sorts each legacy block into a listed flip by its legacy writer:
+
+| Flip | Legacy blocks judged under it |
+|------|-------------------------------|
+| `incident_7d` | Incident and incident spray blocks that asked for 7 days. |
+| `long` | Incident and incident spray blocks that asked for 30 days. |
+| `mail_login_spray` | Scan blocks of `smtp_bruteforce`, `mail_bruteforce` or `mail_account_compromised`. A live owner executes every other scan block, so legacy applies these only as a spray. |
+| `central_day` | Central blocks that asked for a day. |
+
+Compare counts applied blocks, dry-run blocks and verified outcomes in the action log. Repeated delivery of a verified block counts once. Compare rejects conflicting block identities or preview labels on copies of the same decision.
+
+If an incident or central block lacks its requested lifetime, or a scan block lacks its finding's check, compare reports it as unclassified for each listed flip it could belong to. Each affected flip fails. A block with a known shape outside the listed flips, including a `PERMBLOCK` lengthening, stays with its entry.
+
+Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks. A flip is in one of three states:
+
+| State | When |
+|-------|------|
+| pass | Every block of this flip matched a step, at least three matched, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals or queue overflow refusals. |
+| short | Every block of this flip matched a step, but one or more conditions for passing are still unmet. |
+| FAIL | A block of this flip was refused, is unexplained or could not be classified. |
+
+A failed flip fails the run's gate. The other flips keep their own results. A short flip alone does not fail the gate. On a live host, a flip can pass at 72 hours even when the gate is waiting for executable entries to reach their floor or for the run to span seven days. The last line, `flips:`, names each listed flip's state in the run identified by the status file. A flip change cites a report whose `flips:` line names that flip pass.
+
 ### What you must still verify
 
 A passing gate is not the whole acceptance:
 
 - Verify the status and metric criteria the report names. Only `csm status` and the metrics show Critical deferrals, queue evictions and the handoff latency.
 - Prove collector coverage and an undamaged ledger through status and doctor before accepting the comparison as passed.
+- Check that status shows no `comparison_incomplete` for the run. `compare` cannot see rows the owner failed to write.
 - Keep the report private. It describes one host's responses.
 
 Give `compare` only the outputs of one joined `anonymize` run. That run already passed its leak check. `compare` checks the shape of every row, but a shape check cannot prove the rows came from that run.
@@ -484,6 +518,8 @@ Spray blocks match through their own entries:
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
+Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
+
 Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution and policy refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 
 Coalesced decisions and designed refusals each spend one summary count from their own run for the same entry, kind and check in the same or an adjacent hour. Summary matches are aggregate lower bounds, not proof about one finding.
@@ -494,7 +530,7 @@ An unused step from before a restart may still explain a pending retry.
 
 The same legacy row in a shared boundary hour needs only one step, even when both run reports include it.
 
-A block the old process made in the hour of a restart also falls in the next run's window. When the earlier run's own summaries explain it, the next run reports it as explained by another run, and it adds no coverage there.
+A block the old process made in the hour of a restart also falls in the next run's window. For an executable entry, the next run can report that the earlier run's summaries explained the block. The block adds no coverage there. A judged flip still requires a matching step.
 
 When both runs can explain several boundary blocks, matching assigns distinct rows before spending spare counts on rows already explained by the other run. Each run still spends only its own counts and earns coverage only from its own matches.
 
@@ -508,6 +544,8 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
 Other policy and attribution refusals stay unexplained.
+
+While `incident_7d` or `long` is judged, the incident paths submit rooted work, so the policy rule no longer explains any incident or incident spray block. Netblock, repeat-offender escalation and challenge timeout blocks keep it.
 
 ### Summary rules and clock steps
 

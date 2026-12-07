@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -18,8 +19,9 @@ type compareDecision struct {
 }
 
 type timedDecision struct {
-	at time.Time
-	id int
+	at      time.Time
+	id      int
+	preview string
 }
 
 // Matching may reassign an earlier block to another compatible decision.
@@ -28,16 +30,19 @@ type timedDecision struct {
 // Greedy consumption can leave a later block unexplained even when both
 // have evidence. Summary capacities stay counted rather than expanding
 // untrusted counts into one allocation per decision.
-func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]time.Time) {
+// Evidence labeled with a flip explains only a block judged under that
+// flip, and a judged flip's block takes no other evidence: its own
+// refusals are matched only to be counted against it.
+func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string) {
 	var decisions []compareDecision
 	add := func(kind string, n uint64) int {
 		decisions = append(decisions, compareDecision{kind: kind, capacity: n})
 		return len(decisions) - 1
 	}
 	stepIDs := map[compareStepKey][]timedDecision{}
-	for key, times := range steps {
-		for _, at := range times {
-			stepIDs[key] = append(stepIDs[key], timedDecision{at, add("step", 1)})
+	for key, keyed := range steps {
+		for _, step := range keyed {
+			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add("step", 1), step.preview})
 		}
 	}
 	var choices [][]int
@@ -71,7 +76,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 					earliest -= pendingRetryAge
 				}
 				for _, step := range stepIDs[compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}] {
-					if d := step.at.Sub(o.Timestamp); d >= earliest && d <= time.Hour {
+					if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {
 						choices[i] = append(choices[i], step.id)
 					}
 				}
@@ -80,7 +85,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 			appendSummaries := func(check, decision, refusal string) {
 				end := o.Timestamp.UTC().Truncate(time.Hour).Add(time.Hour)
 				for _, at := range []time.Time{end, end.Add(-time.Hour), end.Add(time.Hour)} {
-					key := summaryKey{at, check, decision, refusal, legacyEntry(o), legacyKind(o)}
+					key := summaryKey{at, check, decision, refusal, legacyEntry(o), legacyKind(o), block.flip}
 					if id, ok := summaryIDs[key]; ok {
 						choices[i] = append(choices[i], id)
 						summaryChoices = append(summaryChoices, id)
@@ -88,12 +93,18 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 				}
 			}
 			check := checks[o.FindingID]
-			if o.FindingID != "" {
-				appendSummaries(check, "coalesced", "")
-			}
-			for _, reason := range designedRefusals {
-				if ruleCheck, listed := listedRule(o, check, reason); listed {
-					appendSummaries(ruleCheck, "refused", reason)
+			if block.flip != "" {
+				for _, reason := range slices.Sorted(maps.Keys(admissionRefusals)) {
+					appendSummaries(check, "refused", reason)
+				}
+			} else {
+				if o.FindingID != "" {
+					appendSummaries(check, "coalesced", "")
+				}
+				for _, reason := range designedRefusals {
+					if ruleCheck, listed := listedRule(o, check, reason, judged); listed {
+						appendSummaries(ruleCheck, "refused", reason)
+					}
 				}
 			}
 			runChoices[run] = append(runChoices[run], summaryChoices)
@@ -135,10 +146,11 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 	// new run's window too. One the old run's own summaries explain is
 	// explained here as well, but adds no coverage to this run. A step is
 	// one decision per row, so a row a step matched is matched in every run.
+	// Only entry blocks can be explained by another run's summaries.
 	explained := map[int]bool{}
 	for _, run := range runs {
 		for i, block := range run.legacy {
-			if d := run.matches[i]; d != "" && d != otherRun {
+			if block.flip == "" && run.matches[i] != "" {
 				explained[block.row] = true
 			}
 		}

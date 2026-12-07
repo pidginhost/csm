@@ -179,3 +179,28 @@ func TestParseIDs(t *testing.T) {
 		wantReason(t, "ParseEpisodeID("+s+")", err, ReasonInvalid)
 	}
 }
+
+// A live preview's step is named by its candidate alone, apart from every
+// attempt of that candidate and every other candidate's step.
+func TestPreviewActionIDsAreDistinct(t *testing.T) {
+	seen := map[ActionID]bool{}
+	for _, key := range []CandidateKey{
+		{Kind: KindBlockIP, Target: mustAddr(t, "192.0.2.1"), Episode: EpisodeID{1}, Generation: 1},
+		{Kind: KindBlockIP, Target: mustAddr(t, "192.0.2.1"), Episode: EpisodeID{1}, Generation: 2},
+		{Kind: KindBlockIP, Target: mustAddr(t, "192.0.2.1"), Episode: EpisodeID{2}, Generation: 1},
+	} {
+		cand, err := key.ID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := PreviewActionID(cand)
+		if _, err = ParseActionID(string(id)); err != nil || seen[id] || PreviewActionID(cand) != id {
+			t.Fatalf("preview ID %q of %s: %v", id, cand, err)
+		}
+		seen[id] = true
+		a, err := NewAttempt(cand, 1)
+		if err != nil || seen[a.ID] {
+			t.Fatalf("attempt %s collides with a preview step (%v)", a.ID, err)
+		}
+	}
+}

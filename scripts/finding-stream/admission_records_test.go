@@ -248,6 +248,107 @@ func TestAdmissionAttributionSummaryRows(t *testing.T) {
 	}
 }
 
+// A summary of stamped previews keeps the flip it counts, from the
+// owner's fixed list, as a typed field; beside it only a live preview's
+// observe step names a flip.
+func TestAdmissionPreviewSummaryRows(t *testing.T) {
+	covered := map[string]bool{}
+	a := NewAnonymizer(testSalt())
+	for _, tc := range []struct{ entry, flip string }{
+		{"incident", admission.FlipIncident7d}, {"incident_spray", admission.FlipIncident7d},
+		{"incident", admission.FlipLong}, {"incident_spray", admission.FlipLong},
+		{"scan", admission.FlipMailLoginSpray}, {"central", admission.FlipCentralDay},
+	} {
+		flip := tc.flip
+		covered[flip] = true
+		for _, decision := range []actionlog.Result{"queued", "coalesced", "observe", actionlog.Refused} {
+			r := summaryRow(decision, "")
+			if decision == actionlog.Refused {
+				r.Error = "policy"
+			}
+			r.ActorDetail, r.Preview = tc.entry, flip
+			out, err := a.Action(r)
+			if err != nil {
+				t.Fatalf("%s %s: %v", flip, decision, err)
+			}
+			got, _ := marshalMap(t, out)
+			if got["preview"] != flip || got["result"] != string(decision) || got["count"] != 3.0 {
+				t.Errorf("%s %s summary -> %v", flip, decision, got)
+			}
+			if err = a.VerifyAction(out); err != nil {
+				t.Errorf("%s %s: verifier refused %+v: %v", flip, decision, out, err)
+			}
+		}
+	}
+	if got, want := sortedKeys(covered), slices.Sorted(slices.Values(admission.PreviewFlips())); !slices.Equal(got, want) {
+		t.Fatalf("tested flips = %v, want %v", got, want)
+	}
+	for name, flip := range map[string]string{"unknown flip": "forever", "free flip": "long for 203.0.113.9"} {
+		r := summaryRow("observe", "")
+		r.Preview = flip
+		if _, err := NewAnonymizer(testSalt()).Action(r); !errors.Is(err, errSummary) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	show := actionlog.Record{V: 1, Timestamp: recordTS, Op: "respond.block_ip", Action: "show",
+		Actor: actionlog.CLI, ActorDetail: "csm action show", Target: "cand_11111111111111111111111111111111", Result: "read"}
+	for name, r := range map[string]actionlog.Record{
+		"action": fullRecord(), "admission step": admissionRow("block_ip", "ip:203.0.113.9", "applied"), "show": show,
+	} {
+		r.Preview = admission.FlipLong
+		if _, err := NewAnonymizer(testSalt()).Action(r); err == nil {
+			t.Errorf("a flip on a %s row was accepted: %+v", name, r)
+		}
+	}
+	r := summaryRow("observe", "")
+	r.ActorDetail, r.Preview = "incident", admission.FlipLong
+	good, err := a.Action(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.Preview = "forever"
+	if a.VerifyAction(bad) == nil {
+		t.Errorf("verifier accepted an unknown flip: %+v", bad)
+	}
+	for name, r := range map[string]actionlog.Record{"action": fullRecord(), "show": show} {
+		out, err := a.Action(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Preview = admission.FlipLong
+		if a.VerifyAction(out) == nil {
+			t.Errorf("verifier accepted a flip on a %s row: %+v", name, out)
+		}
+	}
+}
+
+func TestPreviewSummaryRequiresMatchingLiveBlock(t *testing.T) {
+	a := NewAnonymizer(testSalt())
+	for _, tc := range []struct{ entry, kind, result string }{
+		{"incident", "block_subnet", "queued"},
+		{"incident", "block_ip", "dry_run"},
+		{"scan", "block_ip", "observe"},
+	} {
+		r := summaryRow(actionlog.Result(tc.result), "")
+		r.Action, r.ActorDetail = tc.kind, tc.entry
+		if tc.result == dryRunDecision {
+			r.Prediction = "capacity_admit"
+		}
+		out, err := a.Action(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Preview, out.Preview = admission.FlipLong, admission.FlipLong
+		if _, err := a.Action(r); !errors.Is(err, errSummary) {
+			t.Errorf("%v: raw error = %v, want malformed summary", tc, err)
+		}
+		if a.VerifyAction(out) == nil || compareActionShape(out) {
+			t.Errorf("%v: accepted recorded preview", tc)
+		}
+	}
+}
+
 // A dry-run summary keeps its prediction, from the forecast's fixed
 // vocabulary, as a typed field beside the decision; it is not a refusal.
 func TestAdmissionDryRunSummaryRows(t *testing.T) {
@@ -518,5 +619,69 @@ func TestAdmissionSummaryKeepsItsRun(t *testing.T) {
 	legacy.Epoch = 7
 	if a.VerifyAction(legacy) == nil {
 		t.Fatal("verifier accepted a run on an action")
+	}
+}
+
+// A live preview's step is an observe step that names its flip, from the
+// owner's fixed list. Only an observe step may carry one.
+func TestAdmissionPreviewStepRows(t *testing.T) {
+	a := NewAnonymizer(testSalt())
+	for _, flip := range admission.PreviewFlips() {
+		r := admissionRow("block_ip", "ip:203.0.113.9", "observe")
+		r.Preview = flip
+		out, err := a.Action(r)
+		if err != nil {
+			t.Fatalf("%s: %v", flip, err)
+		}
+		got, _ := marshalMap(t, out)
+		if got["preview"] != flip || got["result"] != "observe" || got["reason_kind"] != "admission_general" || got["action_id"] == nil || got["count"] != nil {
+			t.Errorf("%s step -> %v", flip, got)
+		}
+		if err = a.VerifyAction(out); err != nil {
+			t.Errorf("%s: verifier refused %+v: %v", flip, out, err)
+		}
+		bad := out
+		bad.Preview = "forever"
+		if a.VerifyAction(bad) == nil {
+			t.Errorf("verifier accepted an unknown flip on a step: %+v", bad)
+		}
+		bad = out
+		bad.Result = "applied"
+		if a.VerifyAction(bad) == nil {
+			t.Errorf("verifier accepted a flip on an applied step: %+v", bad)
+		}
+	}
+	for name, edit := range map[string]func(*actionlog.Record){
+		"unknown flip":  func(r *actionlog.Record) { r.Preview = "forever" },
+		"free flip":     func(r *actionlog.Record) { r.Preview = "long for 203.0.113.9" },
+		"applied step":  func(r *actionlog.Record) { r.Preview, r.Result = admission.FlipLong, "applied" },
+		"reserved step": func(r *actionlog.Record) { r.Preview, r.Result = admission.FlipLong, "reserved" },
+	} {
+		r := admissionRow("block_ip", "ip:203.0.113.9", "observe")
+		edit(&r)
+		if _, err := NewAnonymizer(testSalt()).Action(r); !errors.Is(err, errAdmissionStep) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPreviewStepsRequireAnIPBlock(t *testing.T) {
+	for kind, target := range map[string]string{
+		"challenge": "ip:203.0.113.9", "promote": "ip:203.0.113.9",
+		"block_service": "svc:203.0.113.9/tcp/22", "block_subnet": "net:203.0.113.0/24",
+	} {
+		a := NewAnonymizer(testSalt())
+		raw := admissionRow(kind, target, "observe")
+		row, err := a.Action(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw.Preview, row.Preview = admission.FlipLong, admission.FlipLong
+		if _, err := a.Action(raw); !errors.Is(err, errAdmissionStep) {
+			t.Errorf("%s preview input: got %v, want malformed step", kind, err)
+		}
+		if a.VerifyAction(row) == nil {
+			t.Errorf("verified a %s preview step", kind)
+		}
 	}
 }

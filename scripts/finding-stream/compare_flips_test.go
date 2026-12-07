@@ -1,0 +1,540 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+)
+
+// flipStatusFile writes a status snapshot of run whose owner expects
+// entries and previews flips.
+func flipStatusFile(t *testing.T, run uint64, entries, flips []string) string {
+	t.Helper()
+	quote := func(names []string) string {
+		quoted := make([]string, len(names))
+		for i, n := range names {
+			quoted[i] = `"` + n + `"`
+		}
+		return strings.Join(quoted, ",")
+	}
+	p := filepath.Join(t.TempDir(), "status.json")
+	body := fmt.Sprintf(`{"snapshot":{"admission":{"ledger":{"ingress":{"generation":%d}},"owner":{"block_entries":[%s],"preview_flips":[%s]}}}}`+"\n", run, quote(entries), quote(flips))
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// flipShape is how a flip's legacy writer records a block: its reason
+// kind, the check of the finding behind it and the lifetime it asked for.
+var flipShape = map[string]struct {
+	reason, check string
+	lifetime      time.Duration
+}{
+	"incident_7d":      {"incident", "pam_bruteforce", 7 * 24 * time.Hour},
+	"long":             {"credential_spray", "pam_bruteforce", 30 * 24 * time.Hour},
+	"mail_login_spray": {"scan", "mail_bruteforce", 6 * time.Hour},
+	"central_day":      {"central_intel", "pam_bruteforce", 24 * time.Hour},
+}
+
+// flipBlocks builds n legacy blocks of flip's writer, starting at the
+// minute from, each previewed by a live preview step labeled stepFlip
+// unless stepFlip is "none".
+func flipBlocks(flip, stepFlip string, from, n int) ([]alert.AuditEvent, []anonAction) {
+	shape := flipShape[flip]
+	var findings []alert.AuditEvent
+	var actions []anonAction
+	for i := from; i < from+n; i++ {
+		fid := fmt.Sprintf("fid-%032x", 0xf00<<16|i)
+		findings = append(findings, alert.AuditEvent{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "CRITICAL", Check: shape.check})
+		at := time.Duration(i)*time.Minute + 5*time.Minute
+		block := legacyBlock(fid, at, shape.reason)
+		block.DurationNS = int64(shape.lifetime)
+		actions = append(actions, block)
+		if stepFlip != "none" {
+			step := admissionStep(fid, at+time.Second)
+			step.Preview = stepFlip
+			actions = append(actions, step)
+		}
+	}
+	return findings, actions
+}
+
+// window adds the run's first and last summaries, span apart.
+func window(epoch uint64, span time.Duration) []anonAction {
+	first, last := summary(0, "pam_bruteforce", "observe", "", 1), summary(span, "pam_bruteforce", "queued", "", 1)
+	first.Epoch, last.Epoch = epoch, epoch
+	return []anonAction{first, last}
+}
+
+// Three 7-day incident blocks that legacy applied while the live owner
+// previewed them are judged under incident_7d: each matches the preview's
+// step of that flip, and the flip passes once the run spans 72 hours.
+func TestCompareJudgesIncident7dPreviews(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"legacy automatic actions: 0\n",
+		"preview flips: window 72h0m0s, needs 72h0m0s: pass; floor 3 matched blocks of each\n",
+		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: pass\n",
+		"gate: pass\n", "verdict: pass (run 2)\n", "flips: incident_7d pass\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// A dry-run status names no flips: legacy blocks of every shape, 7-day
+// incidents and mail spray scans included, stay with their entries, where
+// the dry run's unlabeled steps match them and the run passes.
+func TestCompareDryRunWithoutFlipsJudgesEntries(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "", 0, 3)
+	fm, am := flipBlocks("mail_login_spray", "", 3, 3)
+	report := compareGate(t, append(findings, fm...), append(append(actions, am...), window(2, 48*time.Hour)...), statusFile(t, 2, "scan", "incident"))
+	for _, want := range []string{
+		"legacy automatic actions: 6\n", "  matched by an admission step: 6\n",
+		"  incident: 3 legacy, 3 matched: pass\n", "  scan mail_bruteforce: 3 legacy, 3 matched: pass\n",
+		"gate: pass\n", "verdict: pass (run 2)\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "flips") {
+		t.Fatalf("a dry run judged flips:\n%s", report)
+	}
+}
+
+// On a live host legacy writes no block of an executable entry, so the
+// run stays short of its entry floors until it spans seven days. A flip
+// with clean previews still passes at 72 hours: entry coverage is the only
+// thing the run lacks.
+func TestCompareFlipPassesWhileLiveEntriesAreShort(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, []string{"scan", "incident", "central"}, []string{"incident_7d"}))
+	for _, want := range []string{
+		"  scan: 0 legacy, 0 matched: short\n", "  incident: 0 legacy, 0 matched: short\n", "  central: 0 legacy, 0 matched: short\n",
+		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: pass\n",
+		"gate: FAIL: coverage short until 168h0m0s\n", "verdict: FAIL: run 2 does not pass the gate\n", "flips: incident_7d pass\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+func TestCompareUnmarkedSummariesCannotPassAFlip(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	report := compareGate(t, findings, append(actions, window(0, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"run unmarked\n",
+		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n",
+		"gate: FAIL: summaries name no run\n",
+		"verdict: FAIL: no summaries of run 2\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// Any other failure in the run holds every flip at short, however clean
+// its own previews: an unexplained entry block, or an invalid or queue
+// overflow refusal. TestCompareMixesEntriesAndFlips shows another flip's
+// failure leaves it alone.
+func TestCompareRunFailureHoldsFlipsShort(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	invalid := summary(time.Hour, "pam_bruteforce", "refused", "invalid", 1)
+	invalid.Epoch = 2
+	overflow := summary(time.Hour, "pam_bruteforce", "refused", "queue_overflow", 1)
+	overflow.Epoch = 2
+	fid := "fid-" + strings.Repeat("7", 32)
+	scan := legacyBlock(fid, 5*time.Minute, "scan")
+	scanFinding := alert.AuditEvent{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: "pam_bruteforce"}
+	for name, c := range map[string]struct {
+		findings []alert.AuditEvent
+		rows     []anonAction
+		flips    []string
+		want     []string
+	}{
+		"unexplained entry block": {[]alert.AuditEvent{scanFinding}, []anonAction{scan}, []string{"incident_7d"},
+			[]string{"  unexplained: 1: FAIL\n", "flips: incident_7d short\n"}},
+		"invalid refusal": {nil, []anonAction{invalid}, []string{"incident_7d"},
+			[]string{"invalid refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
+		"queue overflow": {nil, []anonAction{overflow}, []string{"incident_7d"},
+			[]string{"queue overflow refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := append(append(append([]anonAction{}, actions...), c.rows...), window(2, 72*time.Hour)...)
+			status := flipStatusFile(t, 2, []string{"scan", "incident", "central"}, c.flips)
+			report := compareGate(t, append(append([]alert.AuditEvent{}, findings...), c.findings...), rows, status)
+			want := append([]string{"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n", "verdict: FAIL: run 2 does not pass the gate\n"}, c.want...)
+			for _, w := range want {
+				if !strings.Contains(report, w) {
+					t.Fatalf("missing %q:\n%s", w, report)
+				}
+			}
+		})
+	}
+}
+
+// Each flip passes on its own legacy writer's blocks: incident spray
+// rungs count under the incident ladder's flips.
+func TestCompareJudgesEachPreviewFlip(t *testing.T) {
+	for _, flip := range []string{"incident_7d", "long", "mail_login_spray", "central_day"} {
+		t.Run(flip, func(t *testing.T) {
+			findings, actions := flipBlocks(flip, flip, 0, 3)
+			report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{flip}))
+			for _, want := range []string{
+				"legacy automatic actions: 0\n",
+				"  " + flip + ": 3 legacy, 3 matched, 0 refused, 0 unexplained: pass\n",
+				"verdict: pass (run 2)\n", "flips: " + flip + " pass\n",
+			} {
+				if !strings.Contains(report, want) {
+					t.Fatalf("missing %q:\n%s", want, report)
+				}
+			}
+		})
+	}
+}
+
+// A flip short of three matched blocks, or judged over less than 72
+// hours, is short: the executable-entry gate still passes at 48 hours,
+// and a short flip does not fail it.
+func TestCompareShortPreviewFlips(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 2)
+	report := compareGate(t, findings, append(actions, window(2, 7*24*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{"  incident_7d: 2 legacy, 2 matched, 0 refused, 0 unexplained: short\n", "verdict: pass (run 2)\n", "flips: incident_7d short\n"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("floor: missing %q:\n%s", want, report)
+		}
+	}
+	findings, actions = flipBlocks("incident_7d", "incident_7d", 0, 3)
+	report = compareGate(t, findings, append(actions, window(2, 71*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"preview flips: window 71h0m0s, needs 72h0m0s: short; floor 3 matched blocks of each\n",
+		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n", "gate: pass\n", "verdict: pass (run 2)\n", "flips: incident_7d short\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("window: missing %q:\n%s", want, report)
+		}
+	}
+	// A flip the status names that no legacy block exercised is short too.
+	report = compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"central_day", "incident_7d"}))
+	if !strings.Contains(report, "  central_day: 0 legacy, 0 matched, 0 refused, 0 unexplained: short\n") || !strings.Contains(report, "flips: central_day short, incident_7d pass\n") {
+		t.Fatalf("an idle flip:\n%s", report)
+	}
+}
+
+// A legacy block of a judged flip that nothing of its flip explains fails
+// the flip, and with it the run.
+func TestCompareFailsAnUnexplainedFlipBlock(t *testing.T) {
+	findings, actions := flipBlocks("long", "long", 0, 3)
+	more, bare := flipBlocks("long", "none", 3, 1)
+	report := compareGate(t, append(findings, more...), append(append(actions, bare...), window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"long"}))
+	for _, want := range []string{
+		"  long: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL\n",
+		"    " + bare[0].FindingID + " pam_bruteforce credential_spray 2026-09-08T10:08:00Z\n",
+		"gate: FAIL: preview flips FAIL: long\n", "verdict: FAIL: run 2 does not pass the gate\n", "flips: long FAIL\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// Refusals of a judged flip count against it by reason: neither its own
+// labeled refusal nor the rootless policy rule explains a block of the
+// incident ladder while one of its flips is judged. An unlabeled refusal,
+// as a failed mint records, explains nothing either.
+func TestCompareRefusalsOfAJudgedFlipFail(t *testing.T) {
+	findings, matched := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	more, bare := flipBlocks("incident_7d", "none", 3, 1)
+	findings = append(findings, more...)
+	labeled := summary(time.Hour, "pam_bruteforce", "refused", "policy", 1)
+	labeled.Entry, labeled.Preview, labeled.Epoch = "incident", "incident_7d", 2
+	rootless := summary(time.Hour, "unknown", "refused", "policy", 1)
+	rootless.Entry, rootless.Epoch = "incident", 2
+	unlabeled := summary(time.Hour, "pam_bruteforce", "refused", "attribution", 1)
+	unlabeled.Entry, unlabeled.Epoch = "incident", 2
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+	for name, c := range map[string]struct {
+		refusal anonAction
+		want    string
+	}{
+		"labeled policy":    {labeled, "  incident_7d: 4 legacy, 3 matched, 1 refused (policy 1), 0 unexplained: FAIL\n"},
+		"rootless policy":   {rootless, "  incident_7d: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL\n"},
+		"unlabeled refusal": {unlabeled, "  incident_7d: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			actions := append(append(append([]anonAction{}, matched...), bare...), c.refusal)
+			report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), status)
+			for _, want := range []string{c.want, "verdict: FAIL: run 2 does not pass the gate\n", "flips: incident_7d FAIL\n"} {
+				if !strings.Contains(report, want) {
+					t.Fatalf("missing %q:\n%s", want, report)
+				}
+			}
+		})
+	}
+}
+
+// While incident_7d is not judged, a 7-day incident block stays with its
+// entry and the rootless policy rule still explains it. Once either
+// incident ladder flip is judged, that rule no longer explains any block
+// of the incident entries. Other rootless entries keep it.
+func TestCompareUnjudgedFlipKeepsTheDesignedRefusal(t *testing.T) {
+	findings, bare := flipBlocks("incident_7d", "none", 0, 1)
+	rootless := summary(time.Hour, "unknown", "refused", "policy", 1)
+	rootless.Entry, rootless.Epoch = "incident", 2
+	netblock := legacyBlock("", 7*time.Minute, "netblock")
+	netblock.Action, netblock.TargetKind, netblock.TargetPrefix = "block_subnet", "cidr", 24
+	netRefusal := summary(time.Hour, "unknown", "refused", "policy", 1)
+	netRefusal.Entry, netRefusal.Action, netRefusal.Epoch = "netblock", "block_subnet", 2
+	actions := append(append([]anonAction{}, bare...), rootless, netblock, netRefusal)
+	actions = append(actions, window(2, 72*time.Hour)...)
+	report := compareGate(t, findings, actions, flipStatusFile(t, 2, nil, nil))
+	if !strings.Contains(report, "legacy automatic actions: 2\n") || !strings.Contains(report, "explained by a designed refusal: 2 (policy 2)\n") || !strings.Contains(report, "verdict: pass (run 2)\n") {
+		t.Fatalf("no flip judged:\n%s", report)
+	}
+	report = compareGate(t, findings, actions, flipStatusFile(t, 2, nil, []string{"long"}))
+	for _, want := range []string{"legacy automatic actions: 2\n", "explained by a designed refusal: 1 (policy 1)\n", "  unexplained: 1: FAIL\n", "verdict: FAIL: run 2 does not pass the gate\n", "flips: long short\n"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("long judged: missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// A preview step explains a legacy block only within its own flip: never
+// one of another flip, nor a block left with its entry, whether or not
+// its own flip is judged.
+func TestComparePreviewStepsStayInTheirFlip(t *testing.T) {
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d", "long"})
+	findings, actions := flipBlocks("incident_7d", "long", 0, 1)
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), status)
+	if !strings.Contains(report, "  incident_7d: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n") || !strings.Contains(report, "flips: incident_7d FAIL, long short\n") {
+		t.Fatalf("a long step explained a 7-day block:\n%s", report)
+	}
+	// Without a status that names its flip, a 7-day block stays with the
+	// incident entry, where a preview step explains nothing.
+	findings, actions = flipBlocks("incident_7d", "incident_7d", 0, 3)
+	report = compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, []string{"incident"}, nil))
+	for _, want := range []string{"legacy automatic actions: 3\n", "  matched by an admission step: 0\n", "  unexplained: 3: FAIL\n", "  incident: 3 legacy, 0 matched: short\n", "verdict: FAIL: run 2 does not pass the gate\n"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("flip not judged: missing %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "flips:") {
+		t.Fatalf("flips reported without a flip judged:\n%s", report)
+	}
+	// A scan block of a check that is not a mail spray is the scan entry's
+	// to judge, even while mail_login_spray is.
+	fid := "fid-" + strings.Repeat("9", 32)
+	scan := legacyBlock(fid, 5*time.Minute, "scan")
+	scan.DurationNS = int64(time.Hour)
+	step := admissionStep(fid, 5*time.Minute+time.Second)
+	step.Preview = "mail_login_spray"
+	findings = []alert.AuditEvent{{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: "pam_bruteforce"}}
+	report = compareGate(t, findings, append([]anonAction{scan, step}, window(2, 72*time.Hour)...), flipStatusFile(t, 2, []string{"scan"}, []string{"mail_login_spray"}))
+	for _, want := range []string{"legacy automatic actions: 1\n", "  unexplained: 1: FAIL\n", "  mail_login_spray: 0 legacy, 0 matched, 0 refused, 0 unexplained: short\n"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("scan block: missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// A summary has no finding or target. Even when it names the right flip
+// and another three blocks have steps, it cannot cover the remaining row.
+func TestCompareRequiresIndividualPreviewSteps(t *testing.T) {
+	findings, actions := flipBlocks("central_day", "central_day", 0, 3)
+	more, bare := flipBlocks("central_day", "none", 3, 1)
+	findings = append(findings, more...)
+	actions = append(actions, bare...)
+	status := flipStatusFile(t, 2, nil, []string{"central_day"})
+	for _, epoch := range []uint64{1, 2} {
+		for _, label := range []string{"", "central_day"} {
+			t.Run(fmt.Sprintf("epoch%d/label=%s", epoch, label), func(t *testing.T) {
+				s := summary(time.Hour, "pam_bruteforce", "coalesced", "", 4)
+				s.Entry, s.Epoch, s.Preview = "central", epoch, label
+				rows := append(window(2, 72*time.Hour), actions...)
+				report := compareGate(t, findings, append(rows, s), status)
+				_, judged, ok := strings.Cut(report, "\nrun 2\n")
+				if !ok || !strings.HasSuffix(judged, "verdict: FAIL: run 2 does not pass the gate\nflips: central_day FAIL\n") ||
+					!strings.Contains(judged, "central_day: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL\n") {
+					t.Fatal(report)
+				}
+			})
+		}
+	}
+}
+
+// Durable firewall actions record their successful outcome as verified.
+// Re-delivery of that outcome still represents just one block.
+func TestCompareJudgesVerifiedFlipBlocks(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 4)
+	for i := 0; i < len(actions); i += 2 {
+		block := &actions[i]
+		block.Result, block.ActionVersion = "verified", 3
+		block.ActionID = fmt.Sprintf("aid-%032x", i+1)
+	}
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+	rows := append(window(2, 72*time.Hour), actions[0])
+	report := compareGate(t, findings, append(rows, actions...), status)
+	if !strings.Contains(report, "incident_7d: 4 legacy, 4 matched, 0 refused, 0 unexplained: pass") {
+		t.Fatal(report)
+	}
+	report = compareGate(t, findings, append(rows, actions[:len(actions)-1]...), status)
+	if !strings.Contains(report, "incident_7d: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL") ||
+		!strings.Contains(report, "verdict: FAIL: run 2") {
+		t.Fatal(report)
+	}
+}
+
+// Two copies of one decision cannot establish different block identities.
+// Input order must not decide whether the flip passes.
+func TestCompareRejectsConflictingFlipEvidence(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+	for _, kind := range []string{"step", "verified"} {
+		for _, conflictFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conflictFirst=%t", kind, conflictFirst), func(t *testing.T) {
+				rows := append([]anonAction{}, actions...)
+				if kind == "step" {
+					duplicate := actions[1]
+					duplicate.Preview = "long"
+					rows = append(rows, duplicate)
+					if conflictFirst {
+						rows[1], rows[len(rows)-1] = rows[len(rows)-1], rows[1]
+					}
+				} else {
+					// Distinct findings have steps, but the verified blocks
+					// claim the same durable action identity.
+					for _, i := range []int{0, 2} {
+						rows[i].Result, rows[i].ActionID, rows[i].ActionVersion = "verified", "aid-00000000000000000000000000000001", 3
+					}
+					if conflictFirst {
+						rows[0], rows[2] = rows[2], rows[0]
+					}
+				}
+				rows = append(rows, window(2, 72*time.Hour)...)
+				var out bytes.Buffer
+				if err := run(append(compareInputs(t, findings, rows), "--status", status), &out); err != errCompareConflict || out.Len() != 0 {
+					t.Fatalf("conflicting action identity: err %v, report %s", err, out.String())
+				}
+			})
+		}
+	}
+}
+
+func TestCompareMissingFlipDiscriminator(t *testing.T) {
+	for _, flip := range []string{"incident_7d", "long", "central_day", "mail_login_spray"} {
+		t.Run(flip, func(t *testing.T) {
+			findings, actions := flipBlocks(flip, flip, 0, 4)
+			lastBlock := &actions[len(actions)-2]
+			if flip == "mail_login_spray" {
+				findings = findings[:len(findings)-1] // check cannot be joined
+			} else {
+				lastBlock.DurationNS = 0 // recorded without a lease
+			}
+			actions[len(actions)-1].Preview = "" // ordinary observe step
+			report := compareGate(t, findings, append(actions, window(2, 7*24*time.Hour)...), flipStatusFile(t, 2, nil, []string{flip}))
+			if !strings.Contains(report, "verdict: FAIL: run 2") || !strings.Contains(report, "flips: "+flip+" FAIL\n") ||
+				!strings.Contains(report, lastBlock.FindingID) {
+				t.Fatal(report)
+			}
+		})
+	}
+}
+
+func TestCompareMailSprayUsesTheFindingCheckWithoutALease(t *testing.T) {
+	findings, actions := flipBlocks("mail_login_spray", "mail_login_spray", 0, 3)
+	for i := 0; i < len(actions); i += 2 {
+		actions[i].DurationNS = 0
+	}
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"mail_login_spray"}))
+	if !strings.Contains(report, "mail_login_spray: 3 legacy, 3 matched, 0 refused, 0 unexplained: pass") {
+		t.Fatal(report)
+	}
+}
+
+// PERMBLOCK rows are reported with the run, never judged under a flip.
+func TestComparePermblockRowsStayOutOfFlips(t *testing.T) {
+	fid := "fid-" + strings.Repeat("8", 32)
+	row := legacyBlock(fid, 5*time.Minute, "permblock")
+	row.DurationNS = int64(30 * 24 * time.Hour)
+	refusal := summary(time.Hour, "unknown", "refused", "policy", 1)
+	refusal.Entry, refusal.Epoch = "permblock", 2
+	findings := []alert.AuditEvent{{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: "pam_bruteforce"}}
+	report := compareGate(t, findings, append([]anonAction{row, refusal}, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"long"}))
+	for _, want := range []string{"legacy automatic actions: 1\n", "explained by a designed refusal: 1 (policy 1)\n", "  long: 0 legacy, 0 matched, 0 refused, 0 unexplained: short\n", "verdict: pass (run 2)\n"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// A run judges its entries and its flips together: a passing flip beside
+// a failing one fails the run, and the flips line names each. A flip's
+// failure in an earlier run does not fail the status run.
+func TestCompareMixesEntriesAndFlips(t *testing.T) {
+	findings, actions := gateRun(2, 3, 3, 72*time.Hour)
+	for i := range actions {
+		if actions[i].ReasonKind == "incident" {
+			actions[i].DurationNS = int64(24 * time.Hour) // first rung
+		}
+	}
+	f7, a7 := flipBlocks("incident_7d", "incident_7d", 10, 3)
+	fc, ac := flipBlocks("central_day", "none", 20, 1)
+	findings = append(append(findings, f7...), fc...)
+	actions = append(append(actions, a7...), ac...)
+	report := compareGate(t, findings, actions, flipStatusFile(t, 2, []string{"scan", "incident"}, []string{"incident_7d", "central_day"}))
+	for _, want := range []string{
+		"legacy automatic actions: 6\n", "  incident: 3 legacy, 3 matched: pass\n", "  scan pam_bruteforce: 3 legacy, 3 matched: pass\n",
+		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: pass\n", "  central_day: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n",
+		"gate: FAIL: preview flips FAIL: central_day\n", "verdict: FAIL: run 2 does not pass the gate\n", "flips: central_day FAIL, incident_7d pass\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("one run: missing %q:\n%s", want, report)
+		}
+	}
+	f1, a1 := gateRun(1, 0, 0, 30*time.Hour)
+	f1 = append(f1, fc...)
+	a1 = append(a1, ac...)
+	f2, a2 := gateRun(2, 3, 0, 72*time.Hour)
+	f2 = append(f2, f7...)
+	a2 = append(a2, a7...)
+	for i := range a2 {
+		a2[i].Timestamp = a2[i].Timestamp.Add(31 * time.Hour)
+	}
+	report = compareGate(t, append(f1, f2...), append(a1, a2...), flipStatusFile(t, 2, []string{"scan"}, []string{"incident_7d", "central_day"}))
+	runs := strings.Split(report, "\nrun ")
+	if len(runs) != 3 || !strings.Contains(runs[1], "  central_day: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n") || !strings.Contains(runs[1], "gate: not judged") {
+		t.Fatalf("earlier run:\n%s", report)
+	}
+	if !strings.Contains(runs[2], "  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: pass\n") || !strings.Contains(report, "verdict: pass (run 2)\n") || !strings.Contains(report, "flips: central_day short, incident_7d pass\n") {
+		t.Fatalf("status run:\n%s", report)
+	}
+}
+
+// The status names flips from the closed list; any other name refuses
+// the file, and a repeated name counts once.
+func TestCompareStatusFlipsAreChecked(t *testing.T) {
+	findings, actions := gateRun(2, 3, 0, 72*time.Hour)
+	for _, flip := range []string{"incident_30d", "customer.example", ""} {
+		var out bytes.Buffer
+		err := run(append(compareInputs(t, findings, actions), "--status", flipStatusFile(t, 2, []string{"scan"}, []string{flip})), &out)
+		if err == nil || out.Len() != 0 || strings.Contains(err.Error(), "customer") {
+			t.Errorf("flip %q: err %v, output %q", flip, err, out.String())
+		}
+	}
+	report := compareGate(t, findings, actions, flipStatusFile(t, 2, []string{"scan"}, []string{"long", "long"}))
+	if strings.Count(report, "  long: ") != 1 || !strings.Contains(report, "flips: long short\n") {
+		t.Fatalf("a repeated flip:\n%s", report)
+	}
+}
