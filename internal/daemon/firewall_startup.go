@@ -136,7 +136,7 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	})
 	setFirewallGateResync(func() {
 		if err := engine.ResyncBlockGate(); err != nil {
-			csmlog.Warn("firewall chains unreadable after rollback; block batches require the block gate", "err", err)
+			csmlog.Warn("firewall block gate could not be verified after rollback", "err", err)
 		}
 	})
 

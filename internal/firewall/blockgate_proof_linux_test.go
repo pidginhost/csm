@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+	"github.com/mdlayher/netlink"
 )
 
 // gateProofFixture is a batch fixture whose last apply built the gate.
@@ -161,6 +162,32 @@ func TestBlockBatchAcceptsWholeGate(t *testing.T) {
 			}
 			if f.dumps[preblockChain] != 2 || f.dumps[blockgateChain] != 2 {
 				t.Fatalf("gate dumps = %v, want each chain read twice", f.dumps)
+			}
+		})
+	}
+}
+
+func TestBlockBatchRefusesPartiallyRestoredGate(t *testing.T) {
+	for _, missing := range []string{preblockChain, blockgateChain} {
+		t.Run(missing, func(t *testing.T) {
+			f := newGateProofFixture(t)
+			e, captured := gateTestEngine(t, gateTestConfig(true, true))
+			var restored []netlink.Message
+			for _, msg := range applyCaptured(t, e, captured) {
+				if msg.Header.Type == newChainMsg && msgChainName(t, msg) != missing {
+					restored = append(restored, msg)
+				}
+			}
+			batchConn := f.e.conn
+			f.e.conn = chainListing(t, restored, nil)
+			delete(f.rules, missing)
+			if err := f.e.ResyncBlockGate(); !errors.Is(err, ErrBlockRules) {
+				t.Errorf("resync without %s = %v, want ErrBlockRules", missing, err)
+			}
+			f.e.conn = batchConn
+			results, writes, err := applyOne(t, f.batchFixture)
+			if !errors.Is(err, ErrBlockRules) || results != nil || writes != 0 || f.sends != 0 {
+				t.Fatalf("batch after partial restore = %+v, %v, writes=%d sends=%d", results, err, writes, f.sends)
 			}
 		})
 	}

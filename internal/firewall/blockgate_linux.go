@@ -125,8 +125,13 @@ func (e *Engine) ResyncBlockGate() error {
 			e.chainGate = chain
 		}
 	}
-	if e.chainPre == nil {
-		e.chainGate = nil
+	if (e.chainPre == nil) != (e.chainGate == nil) {
+		return fmt.Errorf("%w: incomplete block gate after rollback", ErrBlockRules)
 	}
 	return nil
+}
+
+func (e *Engine) blockGateRequiredLocked() bool {
+	// Either surviving chain identifies a restored gate that batches must prove.
+	return e.chainPre != nil || e.chainGate != nil
 }

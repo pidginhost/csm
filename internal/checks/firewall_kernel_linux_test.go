@@ -79,4 +79,19 @@ func TestKernelCheckFirewallStandaloneUsesAppliedBaseline(t *testing.T) {
 			t.Fatalf("protection=%t with stale daemon config: %v", on, msgs)
 		}
 	}
+
+	// A restored opt-out ends the gate requirement while retaining the
+	// trusted hash for detecting changes to the rest of the table.
+	for _, name := range []string{"preblock", "blockgate"} {
+		if out, err := exec.Command("nft", "delete", "chain", "inet", "csm", name).CombinedOutput(); err != nil {
+			t.Fatalf("remove %s: %v: %s", name, err, out)
+		}
+	}
+	if err := e.ResyncBlockGate(); err != nil {
+		t.Fatal(err)
+	}
+	msgs := firewallCheckMessages(t, st, fc)
+	if !mentionsExternalEdit(msgs) || len(msgs) != 1 {
+		t.Fatalf("resynced gate should preserve the applied hash and retire both missing-chain findings: %v", msgs)
+	}
 }
