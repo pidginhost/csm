@@ -201,6 +201,9 @@ type Engine struct {
 	// blockRuleDump, when non-nil, replaces the netlink dump of the input
 	// chain's rules that block batches check.
 	blockRuleDump func() ([]*nftables.Rule, error)
+	// gateRuleDump, when non-nil, replaces the netlink dump of one block
+	// gate chain's rules.
+	gateRuleDump func(chain string) ([]*nftables.Rule, error)
 
 	// liveBlockCounts, when non-nil, returns the live (perm, temp)
 	// element counts across blocked v4 + v6 sets. Tests inject this

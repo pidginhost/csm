@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -593,5 +594,52 @@ func TestKernelGateIPv6OffPassesIPv6(t *testing.T) {
 	})
 	b.expect(t, "IPv6 with IPv6 filtering off", gateForwarded, func() {
 		b.sendTCP(t, "2001:db8:c::10", "2001:db8:5::2", 40401, 8080, tcpSYN)
+	})
+}
+
+// Without the gate's final drop a batch writes and sends nothing; a new
+// Apply restores the gate, the batch runs and the gate drops the source.
+func TestKernelBlockBatchRefusesABrokenGate(t *testing.T) {
+	b := newGateBed(t)
+	e := gateKernelEngine(t, gateKernelConfig())
+	if err := e.ProbeBlockState(); err != nil {
+		t.Fatalf("probe after Apply = %v", err)
+	}
+	rules, err := e.conn.GetRules(e.table, e.chainGate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) == 0 {
+		t.Fatal("blockgate holds no rules")
+	}
+	last := rules[len(rules)-1]
+	if verdict, ok := last.Exprs[0].(*expr.Verdict); len(last.Exprs) != 1 || !ok || verdict.Kind != expr.VerdictDrop {
+		t.Fatalf("blockgate's last rule = %+v, want the lone drop", last.Exprs)
+	}
+	if err = e.conn.DelRule(last); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	m := kernelBlockMember("act_gate", "203.0.113.72", time.Hour)
+	if results, err := e.ApplyBlockBatch([]BlockMember{m}); !errors.Is(err, ErrBlockRules) || results != nil {
+		t.Fatalf("batch without the gate drop = %+v, %v; want ErrBlockRules", results, err)
+	}
+	if v4 := kernelBlockElements(t, e, e.setBlocked); len(v4) != 0 {
+		t.Fatalf("refused batch reached the kernel: %v", v4)
+	}
+	if state, ok := e.loadStateFileRawLocked(); !ok || len(state.Blocked) != 0 {
+		t.Fatalf("refused batch wrote rows: %+v, readable=%v", state.Blocked, ok)
+	}
+	if err = e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	results, err := e.ApplyBlockBatch([]BlockMember{m})
+	if err != nil || len(results) != 1 || results[0].Effect != BlockApplied {
+		t.Fatalf("batch after Apply = %+v, %v", results, err)
+	}
+	b.expect(t, "routed from the blocked source", gateDropped, func() {
+		b.sendTCP(t, "203.0.113.72", "198.51.100.2", 40500, 8080, tcpSYN)
 	})
 }
