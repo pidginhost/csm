@@ -133,7 +133,9 @@ func (e *Engine) blockBatchSnapshotLocked() (blockSnapshot, error) {
 }
 
 // blockRuleHandlesLocked returns the handles of the input chain's rules in
-// order, up to and including the last drop of a filtered blocked set.
+// order, up to and including the last drop of a filtered blocked set, then,
+// when the last apply built the gate, the preblock handles up to the last
+// jump on such a set and every blockgate handle.
 // Set readback proves membership, not enforcement: a ruleset reloaded, a
 // drop removed or a rule inserted ahead of the drops outside CSM changes
 // these handles. CSM's own rule changes run under e.mu.
@@ -145,6 +147,36 @@ func (e *Engine) blockRuleHandlesLocked() ([]uint64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: listing the input rules: %v", ErrBlockRules, err)
 	}
+	handles, missing := e.blockRulePrefix(rules, blockDropSet)
+	if missing != "" {
+		return nil, fmt.Errorf("%w: no rule drops %s", ErrBlockRules, missing)
+	}
+	if e.chainPre == nil {
+		return handles, nil
+	}
+	if rules, err = e.gateRulesLocked(preblockChain); err != nil {
+		return nil, fmt.Errorf("%w: listing the %s rules: %v", ErrBlockRules, preblockChain, err)
+	}
+	pre, missing := e.blockRulePrefix(rules, blockJumpSet)
+	if missing != "" {
+		return nil, fmt.Errorf("%w: no %s rule jumps on %s", ErrBlockRules, preblockChain, missing)
+	}
+	handles = append(handles, pre...)
+	if rules, err = e.gateRulesLocked(blockgateChain); err != nil {
+		return nil, fmt.Errorf("%w: listing the %s rules: %v", ErrBlockRules, blockgateChain, err)
+	}
+	if len(rules) == 0 || !loneDrop(rules[len(rules)-1]) {
+		return nil, fmt.Errorf("%w: %s does not end in a drop", ErrBlockRules, blockgateChain)
+	}
+	for _, rule := range rules {
+		handles = append(handles, rule.Handle)
+	}
+	return handles, nil
+}
+
+// blockRulePrefix returns the handles of rules up to the last one match
+// finds for a filtered blocked set, and the sets it found no rule for.
+func (e *Engine) blockRulePrefix(rules []*nftables.Rule, match func(*nftables.Rule, byte) (string, bool)) ([]uint64, string) {
 	want := map[string]byte{e.setBlocked.Name: 2}
 	if e.setBlocked6 != nil && e.cfg.IPv6 {
 		want[e.setBlocked6.Name] = 10
@@ -154,32 +186,49 @@ func (e *Engine) blockRuleHandlesLocked() ([]uint64, error) {
 	for i, rule := range rules {
 		handles = append(handles, rule.Handle)
 		for name, family := range want {
-			if set, ok := blockDropSet(rule, family); ok && set == name {
+			if set, ok := match(rule, family); ok && set == name {
 				delete(want, name)
 				last = i
 			}
 		}
 	}
-	if len(want) > 0 {
-		return nil, fmt.Errorf("%w: no rule drops %s", ErrBlockRules, strings.Join(slices.Sorted(maps.Keys(want)), ", "))
-	}
-	return handles[:last+1], nil
+	return handles[:last+1], strings.Join(slices.Sorted(maps.Keys(want)), ", ")
 }
 
 // blockDropSet recognizes the source-address drop emitted by Apply.
+func blockDropSet(rule *nftables.Rule, family byte) (string, bool) {
+	set, verdict, ok := blockSetMatch(rule, family)
+	return set, ok && verdict.Kind == expr.VerdictDrop
+}
+
+// blockJumpSet recognizes the gate's jump on a blocked set emitted by Apply.
+func blockJumpSet(rule *nftables.Rule, family byte) (string, bool) {
+	set, verdict, ok := blockSetMatch(rule, family)
+	return set, ok && verdict.Kind == expr.VerdictJump && verdict.Chain == blockgateChain
+}
+
+func loneDrop(rule *nftables.Rule) bool {
+	if len(rule.Exprs) != 1 {
+		return false
+	}
+	verdict, ok := rule.Exprs[0].(*expr.Verdict)
+	return ok && verdict.Kind == expr.VerdictDrop
+}
+
+// blockSetMatch recognizes a source-address set match ending in a verdict.
 // Lookup transaction IDs are not stable dump fields. The register aliases
 // below name the same bytes; every other semantic field must match.
-func blockDropSet(rule *nftables.Rule, family byte) (string, bool) {
+func blockSetMatch(rule *nftables.Rule, family byte) (string, *expr.Verdict, bool) {
 	if len(rule.Exprs) != 5 {
-		return "", false
+		return "", nil, false
 	}
 	meta, ok := rule.Exprs[0].(*expr.Meta)
 	if !ok || meta.SourceRegister || meta.Key != expr.MetaKeyNFPROTO || !blockSourceRegister(meta.Register) {
-		return "", false
+		return "", nil, false
 	}
 	cmp, ok := rule.Exprs[1].(*expr.Cmp)
 	if !ok || cmp.Op != expr.CmpOpEq || !blockSourceRegister(cmp.Register) || !slices.Equal(cmp.Data, []byte{family}) {
-		return "", false
+		return "", nil, false
 	}
 	offset, length := uint32(12), uint32(4)
 	if family == 10 {
@@ -188,14 +237,14 @@ func blockDropSet(rule *nftables.Rule, family byte) (string, bool) {
 	payload, ok := rule.Exprs[2].(*expr.Payload)
 	if !ok || payload.OperationType != expr.PayloadLoad || !blockSourceRegister(payload.DestRegister) ||
 		payload.Base != expr.PayloadBaseNetworkHeader || payload.Offset != offset || payload.Len != length {
-		return "", false
+		return "", nil, false
 	}
 	lookup, ok := rule.Exprs[3].(*expr.Lookup)
 	if !ok || lookup.Invert || lookup.IsDestRegSet || !blockSourceRegister(lookup.SourceRegister) || lookup.SetName == "" {
-		return "", false
+		return "", nil, false
 	}
 	verdict, ok := rule.Exprs[4].(*expr.Verdict)
-	return lookup.SetName, ok && verdict.Kind == expr.VerdictDrop
+	return lookup.SetName, verdict, ok
 }
 
 func blockSourceRegister(register uint32) bool {
@@ -821,7 +870,7 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 		return nil, ruleErr
 	}
 	if !slices.Equal(rules, snap.rules) {
-		return nil, fmt.Errorf("%w: the input rules changed during the batch", ErrBlockRules)
+		return nil, fmt.Errorf("%w: the block rules changed during the batch", ErrBlockRules)
 	}
 	if persistErr := e.persistFirewallIntent(snap.prior, next); persistErr != nil {
 		e.suppressFailedBlockActionsLocked(blockActions(members, run))
