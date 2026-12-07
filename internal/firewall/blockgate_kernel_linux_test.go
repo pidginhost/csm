@@ -39,7 +39,7 @@ const (
 // packet received on csmc0.
 type gateBed struct {
 	conn                                 *nftables.Conn
-	client                               int
+	client, server                       int
 	arrived, gated, forwarded, delivered *nftables.Chain
 }
 
@@ -50,8 +50,7 @@ func newGateBed(t *testing.T) *gateBed {
 	isolatedFirewallNamespace(t)
 	kernelLoopbackUp(t)
 	b := &gateBed{client: gateTUN(t, "csmc0", "203.0.113.1/24", "2001:db8:c::1")}
-	// The server side only needs to exist: forwarded packets queue on it unread.
-	gateTUN(t, "csms0", "198.51.100.1/24", "2001:db8:5::1")
+	b.server = gateTUN(t, "csms0", "198.51.100.1/24", "2001:db8:5::1")
 
 	// /proc/sys is read-only in the container; a fresh proc mount is not.
 	procDir := t.TempDir()
@@ -178,16 +177,24 @@ func gateTUN(t *testing.T, name, cidr4, addr6 string) int {
 
 func (b *gateBed) sendTCP(t *testing.T, src, dst string, sport, dport uint16, flags byte) {
 	t.Helper()
+	sendGateTCP(t, b.client, src, dst, sport, dport, flags)
+}
+
+func sendGateTCP(t *testing.T, fd int, src, dst string, sport, dport uint16, flags byte) {
+	t.Helper()
 	segment := make([]byte, 20)
 	binary.BigEndian.PutUint16(segment[0:2], sport)
 	binary.BigEndian.PutUint16(segment[2:4], dport)
 	binary.BigEndian.PutUint32(segment[4:8], 1)
 	if flags&tcpACK != 0 {
-		binary.BigEndian.PutUint32(segment[8:12], 1)
+		binary.BigEndian.PutUint32(segment[8:12], 2)
+		if flags&tcpSYN == 0 {
+			binary.BigEndian.PutUint32(segment[4:8], 2)
+		}
 	}
 	segment[12], segment[13] = 0x50, flags
 	binary.BigEndian.PutUint16(segment[14:16], 64240)
-	b.write(t, gatePacket(t, src, dst, unix.IPPROTO_TCP, segment, 16))
+	writeGatePacket(t, fd, gatePacket(t, src, dst, unix.IPPROTO_TCP, segment, 16))
 }
 
 func (b *gateBed) sendUDP(t *testing.T, src, dst string, sport, dport uint16) {
@@ -196,19 +203,19 @@ func (b *gateBed) sendUDP(t *testing.T, src, dst string, sport, dport uint16) {
 	binary.BigEndian.PutUint16(datagram[0:2], sport)
 	binary.BigEndian.PutUint16(datagram[2:4], dport)
 	binary.BigEndian.PutUint16(datagram[4:6], uint16(len(datagram)))
-	b.write(t, gatePacket(t, src, dst, unix.IPPROTO_UDP, datagram, 6))
+	writeGatePacket(t, b.client, gatePacket(t, src, dst, unix.IPPROTO_UDP, datagram, 6))
 }
 
 // sendProto sends a portless protocol with a zero payload and no checksum.
 func (b *gateBed) sendProto(t *testing.T, src, dst string, proto byte) {
 	t.Helper()
-	b.write(t, gatePacket(t, src, dst, proto, make([]byte, 20), -1))
+	writeGatePacket(t, b.client, gatePacket(t, src, dst, proto, make([]byte, 20), -1))
 }
 
-func (b *gateBed) write(t *testing.T, packet []byte) {
+func writeGatePacket(t *testing.T, fd int, packet []byte) {
 	t.Helper()
-	if n, err := unix.Write(b.client, packet); err != nil || n != len(packet) {
-		t.Fatalf("write to csmc0: n=%d err=%v", n, err)
+	if n, err := unix.Write(fd, packet); err != nil || n != len(packet) {
+		t.Fatalf("write to TUN: n=%d err=%v", n, err)
 	}
 }
 
@@ -323,6 +330,9 @@ func gateKernelBlock(t *testing.T, e *Engine, ips ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(results) != len(ips) {
+		t.Fatalf("received %d block results for %d addresses", len(results), len(ips))
+	}
 	for i, result := range results {
 		if result.Effect != BlockApplied {
 			t.Fatalf("block %s: %+v", ips[i], result)
@@ -376,18 +386,37 @@ func TestKernelGateDropsBlockedSourcesOnEveryPath(t *testing.T) {
 			b.sendTCP(t, tc.src, tc.dst, sport, tc.dport, tcpSYN)
 		})
 	}
-	current, applied, err := e.RulesetSnapshot()
-	if err != nil || applied == "" || current != applied {
-		t.Errorf("ruleset snapshot after traffic: err=%v, applied empty=%t, current matches=%t", err, applied == "", current == applied)
+	snap, err := e.RulesetSnapshot()
+	if err != nil || snap.Applied == "" || snap.Current != snap.Applied {
+		t.Errorf("ruleset snapshot after traffic: err=%v, applied empty=%t, current matches=%t", err, snap.Applied == "", snap.Current == snap.Applied)
 	}
 }
 
 func TestKernelGateCutsLiveFlow(t *testing.T) {
 	b := newGateBed(t)
 	e := gateKernelEngine(t, gateKernelConfig())
+	established := b.conn.AddChain(&nftables.Chain{Table: b.forwarded.Table, Name: "established", Type: nftables.ChainTypeFilter,
+		Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter})
+	b.conn.AddRule(&nftables.Rule{Table: established.Table, Chain: established, Exprs: []expr.Any{
+		&expr.Ct{Key: expr.CtKeySTATE, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binary.NativeEndian.AppendUint32(nil, expr.CtStateBitESTABLISHED)},
+		&expr.Counter{},
+	}})
+	if err := b.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	b.expect(t, "SYN before the block", gateForwarded, func() {
 		b.sendTCP(t, "203.0.113.30", "198.51.100.2", 40100, 8080, tcpSYN)
 	})
+	b.expect(t, "SYN-ACK before the block", gateForwarded, func() {
+		sendGateTCP(t, b.server, "198.51.100.2", "203.0.113.30", 8080, 40100, tcpSYN|tcpACK)
+	})
+	b.expect(t, "ACK before the block", gateForwarded, func() {
+		b.sendTCP(t, "203.0.113.30", "198.51.100.2", 40100, 8080, tcpACK)
+	})
+	if got := optionsChainPackets(t, b.conn, established); got != 2 {
+		t.Fatalf("conntrack forwarded %d established packets before the block, want SYN-ACK and ACK", got)
+	}
 	gateKernelBlock(t, e, "203.0.113.30")
 	b.expect(t, "ACK after the block", gateDropped, func() {
 		b.sendTCP(t, "203.0.113.30", "198.51.100.2", 40100, 8080, tcpACK)
@@ -595,7 +624,7 @@ func TestKernelGateSparesLoopback(t *testing.T) {
 		t.Fatal("gate not built")
 	}
 	results, err := e.ApplyBlockBatch([]BlockMember{kernelBlockMember("act_loop", "127.0.0.2", time.Hour)})
-	if err != nil || results[0].Refusal != BlockRefusedProtected {
+	if err != nil || len(results) != 1 || results[0].Refusal != BlockRefusedProtected {
 		t.Fatalf("engine loopback block: %+v, %v", results, err)
 	}
 	// The engine refuses loopback, so put the address in the set directly.
@@ -672,7 +701,10 @@ func TestKernelBlockBatchRefusesABrokenGate(t *testing.T) {
 		t.Fatal("blockgate holds no rules")
 	}
 	last := rules[len(rules)-1]
-	if verdict, ok := last.Exprs[0].(*expr.Verdict); len(last.Exprs) != 1 || !ok || verdict.Kind != expr.VerdictDrop {
+	if len(last.Exprs) != 1 {
+		t.Fatalf("blockgate ends with %d expressions, want one", len(last.Exprs))
+	}
+	if verdict, ok := last.Exprs[0].(*expr.Verdict); !ok || verdict.Kind != expr.VerdictDrop {
 		t.Fatalf("blockgate's last rule = %+v, want the lone drop", last.Exprs)
 	}
 	if err = e.conn.DelRule(last); err != nil {

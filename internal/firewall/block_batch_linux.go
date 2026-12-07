@@ -151,7 +151,7 @@ func (e *Engine) blockRuleHandlesLocked() ([]uint64, error) {
 	if missing != "" {
 		return nil, fmt.Errorf("%w: no rule drops %s", ErrBlockRules, missing)
 	}
-	if e.chainPre == nil {
+	if !e.blockGateRequiredLocked() {
 		return handles, nil
 	}
 	if rules, err = e.gateRulesLocked(preblockChain); err != nil {

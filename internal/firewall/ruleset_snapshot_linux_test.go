@@ -30,22 +30,22 @@ func TestRulesetBaselineFollowsOnlySuccessfulApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	live = "rules B"
-	current, applied, err := e.RulesetSnapshot()
-	if err != nil || current != live || applied != "rules A" {
-		t.Fatalf("external edit: current=%q applied=%q err=%v", current, applied, err)
+	snap, err := e.RulesetSnapshot()
+	if err != nil || snap.Current != live || snap.Applied != "rules A" {
+		t.Fatalf("external edit: current=%q applied=%q err=%v", snap.Current, snap.Applied, err)
 	}
 	e.listTables = func() ([]*nftables.Table, error) { return nil, errors.New("list failed") }
 	if err := e.Apply(); err == nil {
 		t.Fatal("failed table listing accepted")
 	}
-	if _, applied, _ := e.RulesetSnapshot(); applied != "rules A" {
+	if snap, _ := e.RulesetSnapshot(); snap.Applied != "rules A" {
 		t.Fatal("failed Apply replaced the baseline")
 	}
 	e.listTables = func() ([]*nftables.Table, error) { return nil, nil }
 	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
-	if _, applied, _ := e.RulesetSnapshot(); applied != live {
+	if snap, _ := e.RulesetSnapshot(); snap.Applied != live {
 		t.Fatal("successful Apply did not replace the baseline")
 	}
 	captureErr = errors.New("nft unavailable")
@@ -54,7 +54,7 @@ func TestRulesetBaselineFollowsOnlySuccessfulApply(t *testing.T) {
 	}
 	captureErr = nil
 	live = "rules C"
-	if _, applied, err := e.RulesetSnapshot(); err != nil || applied != "" {
-		t.Fatalf("late read blessed unverified rules: applied=%q err=%v", applied, err)
+	if snap, err := e.RulesetSnapshot(); err != nil || snap.Applied != "" {
+		t.Fatalf("late read blessed unverified rules: applied=%q err=%v", snap.Applied, err)
 	}
 }

@@ -12,6 +12,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
+- After rollback, CSM reports incomplete forwarded traffic protection and refuses automatic block batches until it can verify enforcement.
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 
 ### Added

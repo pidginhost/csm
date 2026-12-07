@@ -56,7 +56,7 @@ func TestFirewallCheckRequiresBlockGate(t *testing.T) {
 			t.Cleanup(func() { _ = st.Close() })
 			live := gateListing(tc.livePre, tc.liveGate)
 			if tc.snapshot {
-				SetIPBlocker(&monitoredFirewall{current: live, applied: gateListing(tc.applied, tc.applied)})
+				SetIPBlocker(&monitoredFirewall{current: live, applied: gateListing(tc.applied, tc.applied), blockGateRequired: tc.applied})
 			} else {
 				SetIPBlocker(nil)
 				withMockCmd(t, &mockCmd{runAllowNonZero: func(string, ...string) ([]byte, error) { return []byte(live), nil }})
@@ -80,5 +80,25 @@ func TestFirewallCheckRequiresBlockGate(t *testing.T) {
 				t.Fatalf("missing-component findings = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestFirewallCheckMatchesGateDeclarations(t *testing.T) {
+	previous := getIPBlocker()
+	t.Cleanup(func() { SetIPBlocker(previous) })
+	SetIPBlocker(nil)
+	live := strings.NewReplacer("chain preblock {", "chain preblock_old {", "chain blockgate {", "chain blockgate_old {").Replace(gateListing(true, true))
+	live = strings.Replace(live, "policy accept;", "policy accept;\n\t\tcomment \"chain preblock { and chain blockgate {\"", 1)
+	withMockCmd(t, &mockCmd{runAllowNonZero: func(string, ...string) ([]byte, error) { return []byte(live), nil }})
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	got := firewallCheckMessages(t, st, &firewall.FirewallConfig{Enabled: true, IPv6: true, BlockForwarded: true})
+	for _, chain := range []string{"preblock", "blockgate"} {
+		if !slices.Contains(got, "Firewall missing expected component: chain "+chain) {
+			t.Errorf("missing chain %s went unreported: %v", chain, got)
+		}
 	}
 }

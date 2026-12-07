@@ -50,12 +50,13 @@ func firewallCfg(configHash string) *config.Config {
 
 type monitoredFirewall struct {
 	recordingIPBlocker
-	current, applied string
-	err              error
+	current, applied  string
+	blockGateRequired bool
+	err               error
 }
 
-func (m *monitoredFirewall) RulesetSnapshot() (string, string, error) {
-	return m.current, m.applied, m.err
+func (m *monitoredFirewall) RulesetSnapshot() (firewall.RulesetStatus, error) {
+	return firewall.RulesetStatus{Current: m.current, Applied: m.applied, BlockGateRequired: m.blockGateRequired}, m.err
 }
 
 func TestCheckFirewallUsesAppliedRulesInsteadOfConfigHash(t *testing.T) {

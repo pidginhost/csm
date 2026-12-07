@@ -63,6 +63,8 @@ The gate has limits:
 
 Set `block_forwarded: false` only where the host must carry other parties' traffic untouched. Hosts that support the key report the `firewall.block_forwarded.v1` capability. A config that names the key does not start on an older release, so upgrade before you add it.
 
+After rollback, the firewall check follows the restored gate. If only one of its two chains is present, CSM reports the missing chain and refuses automatic block batches. Reapply the intended firewall configuration to restore protection.
+
 ### Rate limits
 
 | Meter | Coverage |
