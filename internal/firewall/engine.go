@@ -100,6 +100,10 @@ type Engine struct {
 	table    *nftables.Table
 	chainIn  *nftables.Chain
 	chainOut *nftables.Chain
+	// chainPre and chainGate are the block gate's chains; both nil when the
+	// last successful apply did not build the gate.
+	chainPre  *nftables.Chain
+	chainGate *nftables.Chain
 
 	setBlocked    *nftables.Set
 	setBlockedNet *nftables.Set
@@ -684,6 +688,13 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 			resultErr = errors.Join(e.stateAsideErr, resultErr)
 		}
 	}()
+	// A failed apply leaves the kernel on the previous ruleset and its gate.
+	priorPre, priorGate := e.chainPre, e.chainGate
+	defer func() {
+		if resultErr != nil {
+			e.chainPre, e.chainGate = priorPre, priorGate
+		}
+	}()
 
 	// Check if existing CSM table needs replacing.
 	// If so, include the delete in the same atomic batch as the new table.
@@ -723,8 +734,10 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	}
 
 	// Create chains and rules
+	e.chainPre, e.chainGate = nil, nil
 	e.createPreroutingChain()
 	e.createInputChain()
+	e.createBlockGate()
 	e.createOutputChain()
 
 	// Queue initial set elements from persisted state into the same
