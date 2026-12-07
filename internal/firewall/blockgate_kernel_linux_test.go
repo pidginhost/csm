@@ -74,17 +74,8 @@ func newGateBed(t *testing.T) *gateBed {
 	nat := conn.AddChain(&nftables.Chain{Table: natTable, Name: "prerouting", Type: nftables.ChainTypeNAT,
 		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest})
 	for _, port := range []uint16{443, 8443, 9000} {
-		conn.AddRule(&nftables.Rule{Table: natTable, Chain: nat, Exprs: []expr.Any{
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{203, 0, 113, 1}},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binary.BigEndian.AppendUint16(nil, port)},
-			&expr.Immediate{Register: 1, Data: []byte{198, 51, 100, 2}},
-			&expr.Immediate{Register: 2, Data: binary.BigEndian.AppendUint16(nil, 8080)},
-			&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1, RegProtoMin: 2},
-		}})
+		conn.AddRule(&nftables.Rule{Table: natTable, Chain: nat,
+			Exprs: gateDNATExprs([]byte{203, 0, 113, 1}, port, []byte{198, 51, 100, 2}, 8080)})
 	}
 	probes := conn.AddTable(&nftables.Table{Name: "csmprobe", Family: nftables.TableFamilyINet})
 	probe := func(name string, hook *nftables.ChainHook, priority int32) *nftables.Chain {
@@ -101,6 +92,21 @@ func newGateBed(t *testing.T) *gateBed {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// gateDNATExprs translates IPv4 TCP to dst:dport into to:toPort.
+func gateDNATExprs(dst []byte, dport uint16, to []byte, toPort uint16) []expr.Any {
+	return []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: dst},
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binary.BigEndian.AppendUint16(nil, dport)},
+		&expr.Immediate{Register: 1, Data: to},
+		&expr.Immediate{Register: 2, Data: binary.BigEndian.AppendUint16(nil, toPort)},
+		&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1, RegProtoMin: 2},
+	}
 }
 
 // gateTUN creates an up TUN device with one address per family and returns
@@ -526,6 +532,58 @@ func TestKernelGateHostVerdictsMatchKeyOff(t *testing.T) {
 		if delivered[name] != want {
 			t.Errorf("key off, %s: delivered %d, want %d", name, delivered[name], want)
 		}
+	}
+}
+
+// The gate judges the port the client dialed. A blocked source exempt on one
+// port that dials another port the host redirects to the exempt one passes
+// the input chain with the key off and is dropped by the gate with it on.
+// The gate only drops an already blocked source, so this admits no one.
+func TestKernelGateJudgesTheDialedPortBeforeLocalRedirect(t *testing.T) {
+	b := newGateBed(t)
+	host := []byte{198, 51, 100, 1}
+	redirect := b.conn.AddTable(&nftables.Table{Name: "csmredirect", Family: nftables.TableFamilyIPv4})
+	nat := b.conn.AddChain(&nftables.Chain{Table: redirect, Name: "prerouting", Type: nftables.ChainTypeNAT,
+		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest})
+	for from, to := range map[uint16]uint16{9443: 8443, 9080: 443} {
+		b.conn.AddRule(&nftables.Rule{Table: redirect, Chain: nat, Exprs: gateDNATExprs(host, from, host, to)})
+	}
+	if err := b.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	e, cfg := gateExemptEngine(t, false)
+	cases := []struct {
+		name    string
+		src     string
+		dport   uint16
+		off, on gateOutcome
+	}{
+		{"tcp_in_allow source on its port", "203.0.113.90", 8443, gateDelivered, gateDelivered},
+		{"tcp_in_allow source redirected to its port", "203.0.113.90", 9443, gateDelivered, gateDropped},
+		{"Cloudflare source on 443", "203.0.113.80", 443, gateDelivered, gateDelivered},
+		{"Cloudflare source redirected to 443", "203.0.113.80", 9080, gateDelivered, gateDropped},
+	}
+	for i, tc := range cases {
+		b.expect(t, "key off, "+tc.name, tc.off, func() {
+			b.sendTCP(t, tc.src, "198.51.100.1", uint16(42000+i), tc.dport, tcpSYN)
+		})
+	}
+	keyOn := *cfg
+	keyOn.BlockForwarded = true
+	e.SetConfig(&keyOn)
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.UpdateCloudflareSet(gateCloudflare4, gateCloudflare6); err != nil {
+		t.Fatal(err)
+	}
+	if !gateKernelChains(t, e)[preblockChain] {
+		t.Fatal("gate not built with the key on")
+	}
+	for i, tc := range cases {
+		b.expect(t, "key on, "+tc.name, tc.on, func() {
+			b.sendTCP(t, tc.src, "198.51.100.1", uint16(42100+i), tc.dport, tcpSYN)
+		})
 	}
 }
 
