@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"encoding/binary"
+	"errors"
 	"reflect"
 	"syscall"
 	"testing"
@@ -424,4 +425,66 @@ func mustMarshal(t *testing.T, attrs []netlink.Attribute) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// chainListing answers a chain dump with the chains in msgs, or fails.
+func chainListing(t *testing.T, msgs []netlink.Message, fail error) *nftables.Conn {
+	t.Helper()
+	conn, err := nftables.New(nftables.WithTestDial(func(req []netlink.Message) ([]netlink.Message, error) {
+		if fail != nil {
+			return nil, fail
+		}
+		var reply []netlink.Message
+		for _, m := range msgs {
+			if m.Header.Type == newChainMsg {
+				reply = append(reply, netlink.Message{Header: netlink.Header{Type: m.Header.Type, Sequence: req[0].Header.Sequence, PID: req[0].Header.PID}, Data: m.Data})
+			}
+		}
+		return nltest.Multipart(append(reply, netlink.Message{Header: netlink.Header{Sequence: req[0].Header.Sequence, PID: req[0].Header.PID}}))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+// A rollback restores a ruleset dump without Apply. The engine's view of
+// the gate then follows what the kernel holds, whichever way the restore
+// moved it.
+func TestResyncBlockGateFollowsTheKernel(t *testing.T) {
+	for _, kernel := range []bool{true, false} {
+		t.Run(map[bool]string{true: "gate restored", false: "gate removed"}[kernel], func(t *testing.T) {
+			src, srcCaptured := gateTestEngine(t, gateTestConfig(kernel, true))
+			restored := applyCaptured(t, src, srcCaptured)
+			e, captured := gateTestEngine(t, gateTestConfig(!kernel, true))
+			applyCaptured(t, e, captured)
+			e.conn = chainListing(t, restored, nil)
+			if err := e.ResyncBlockGate(); err != nil {
+				t.Fatal(err)
+			}
+			if !kernel {
+				if e.chainPre != nil || e.chainGate != nil {
+					t.Fatalf("view after the gate was removed = %v, %v; want none", e.chainPre, e.chainGate)
+				}
+				return
+			}
+			if e.chainPre == nil || e.chainPre.Name != preblockChain || e.chainGate == nil || e.chainGate.Name != blockgateChain {
+				t.Fatalf("view after the gate was restored = %v, %v; want both chains", e.chainPre, e.chainGate)
+			}
+		})
+	}
+}
+
+// A listing that fails cannot show the gate is gone, so the proof keeps
+// demanding it.
+func TestResyncBlockGateListingFailureRequiresTheGate(t *testing.T) {
+	e, captured := gateTestEngine(t, gateTestConfig(false, true))
+	applyCaptured(t, e, captured)
+	e.conn = chainListing(t, nil, errors.New("listing unavailable"))
+	if err := e.ResyncBlockGate(); err == nil {
+		t.Fatal("a failed listing reported success")
+	}
+	if e.chainPre == nil || e.chainPre.Name != preblockChain || e.chainGate == nil || e.chainGate.Name != blockgateChain {
+		t.Fatalf("view after a failed listing = %v, %v; want the gate required", e.chainPre, e.chainGate)
+	}
 }
