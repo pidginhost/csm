@@ -26,6 +26,7 @@ const (
 	gateDropped gateOutcome = iota
 	gateForwarded
 	gateDelivered
+	gateInputDropped
 )
 
 const (
@@ -295,6 +296,8 @@ func (b *gateBed) expect(t *testing.T, name string, want gateOutcome, send func(
 		wantCounts.gated, wantCounts.forwarded = 1, 1
 	case gateDelivered:
 		wantCounts.gated, wantCounts.delivered = 1, 1
+	case gateInputDropped:
+		wantCounts.gated = 1
 	}
 	if got != wantCounts {
 		t.Errorf("%s: arrived/gated/forwarded/delivered = %d/%d/%d/%d, want %d/%d/%d/%d", name,
@@ -568,14 +571,14 @@ func TestKernelGateHostVerdictsMatchKeyOff(t *testing.T) {
 // The gate judges the port the client dialed. A blocked source exempt on one
 // port that dials another port the host redirects to the exempt one passes
 // the input chain with the key off and is dropped by the gate with it on.
-// The gate only drops an already blocked source, so this admits no one.
+// In the other direction the input chain still checks the translated port.
 func TestKernelGateJudgesTheDialedPortBeforeLocalRedirect(t *testing.T) {
 	b := newGateBed(t)
 	host := []byte{198, 51, 100, 1}
 	redirect := b.conn.AddTable(&nftables.Table{Name: "csmredirect", Family: nftables.TableFamilyIPv4})
 	nat := b.conn.AddChain(&nftables.Chain{Table: redirect, Name: "prerouting", Type: nftables.ChainTypeNAT,
 		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest})
-	for from, to := range map[uint16]uint16{9443: 8443, 9080: 443} {
+	for from, to := range map[uint16]uint16{9443: 8443, 9080: 443, 80: 8443} {
 		b.conn.AddRule(&nftables.Rule{Table: redirect, Chain: nat, Exprs: gateDNATExprs(host, from, host, to)})
 	}
 	if err := b.conn.Flush(); err != nil {
@@ -592,6 +595,7 @@ func TestKernelGateJudgesTheDialedPortBeforeLocalRedirect(t *testing.T) {
 		{"tcp_in_allow source redirected to its port", "203.0.113.90", 9443, gateDelivered, gateDropped},
 		{"Cloudflare source on 443", "203.0.113.80", 443, gateDelivered, gateDelivered},
 		{"Cloudflare source redirected to 443", "203.0.113.80", 9080, gateDelivered, gateDropped},
+		{"Cloudflare source redirected from 80 to a nonexempt port", "203.0.113.80", 80, gateInputDropped, gateInputDropped},
 	}
 	for i, tc := range cases {
 		b.expect(t, "key off, "+tc.name, tc.off, func() {
@@ -755,11 +759,19 @@ func TestKernelGateSurvivesRulesetReload(t *testing.T) {
 	if err = os.WriteFile(rollback, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Drop the table so only the reload can bring the gate back.
-	e.conn.DelTable(e.table)
-	if err = e.conn.Flush(); err != nil {
+	// Roll back a candidate with a working input chain and no gate.
+	candidate := gateKernelConfig()
+	candidate.BlockForwarded = false
+	e.SetConfig(candidate)
+	if err = e.Apply(); err != nil {
 		t.Fatal(err)
 	}
+	if err = e.ProbeBlockState(); err != nil {
+		t.Fatalf("probe on the gate-disabled candidate: %v", err)
+	}
+	b.expect(t, "blocked source on the gate-disabled candidate", gateForwarded, func() {
+		b.sendTCP(t, "203.0.113.10", "198.51.100.2", 40599, 8080, tcpSYN)
+	})
 	// #nosec G204 -- nft is literal; the path is the test's own temp file.
 	out, err := exec.Command("nft", "-f", rollback).CombinedOutput()
 	if err != nil {
@@ -781,4 +793,14 @@ func TestKernelGateSurvivesRulesetReload(t *testing.T) {
 	b.expect(t, "source blocked after the reload", gateDropped, func() {
 		b.sendTCP(t, "203.0.113.11", "198.51.100.2", 40602, 8080, tcpSYN)
 	})
+
+	// Input still drops blocked sources. Admission must also check the
+	// restored gate, even though the last Apply disabled it.
+	e.conn.FlushChain(&nftables.Chain{Table: e.table, Name: blockgateChain})
+	if err = e.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ProbeBlockState(); !errors.Is(err, ErrBlockRules) {
+		t.Fatalf("probe with an empty restored gate = %v, want ErrBlockRules", err)
+	}
 }
