@@ -39,7 +39,7 @@ func TestKernelCheckFirewallStandaloneUsesAppliedBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	fc := &firewall.FirewallConfig{Enabled: true, IPv6: true, DropIPv4Options: true}
+	fc := &firewall.FirewallConfig{Enabled: true, IPv6: true, DropIPv4Options: true, BlockForwarded: true}
 	e, err := firewall.NewEngine(fc, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
