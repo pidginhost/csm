@@ -200,12 +200,12 @@ func TestDecisionCountsRetainTheNewestBoundedRows(t *testing.T) {
 	c.addAt(key, at.Add(time.Duration(maxUnwrittenRows+3)*time.Hour))
 	refused := compareKey{entry: admission.EntryScan, check: "pam_bruteforce", kind: admission.KindBlockIP, decision: decisionRefused, reason: admission.ReasonStale}
 	dropped := c.droppedRows()
-	c.addLedgerRefusalAt(refused, at.Add(30*time.Minute))
+	c.addLedgerDecisionAt(refused, at.Add(30*time.Minute))
 	rows, _ = c.take(at.Add(time.Duration(maxUnwrittenRows+3)*time.Hour), false)
 	if c.droppedRows() != dropped+1 || len(rows) != maxUnwrittenRows || rows[0].Timestamp != at.Add(3*time.Hour) {
 		t.Fatalf("an older late row: dropped %d (was %d), %d rows from %v", c.droppedRows(), dropped, len(rows), rows[0].Timestamp)
 	}
-	c.addLedgerRefusalAt(refused, at.Add(5*time.Hour+30*time.Minute))
+	c.addLedgerDecisionAt(refused, at.Add(5*time.Hour+30*time.Minute))
 	rows, _ = c.take(at.Add(time.Duration(maxUnwrittenRows+3)*time.Hour), false)
 	late := 0
 	for _, r := range rows {
@@ -233,7 +233,7 @@ func TestComparisonLateLedgerRefusalSurvivesAck(t *testing.T) {
 	if len(batch) != 1 || !batch[0].Timestamp.Equal(h.Add(time.Hour)) || batch[0].Result != actionlog.Result(decisionQueued) {
 		t.Fatalf("first batch %+v, want hour h's queued row", batch)
 	}
-	c.addLedgerRefusalAt(refused, h.Add(20*time.Minute))
+	c.addLedgerDecisionAt(refused, h.Add(20*time.Minute))
 	c.written(through)
 	rows, through := c.take(h.Add(time.Hour+30*time.Minute), false)
 	if len(rows) != 1 || !rows[0].Timestamp.Equal(h.Add(time.Hour)) || rows[0].Result != actionlog.Refused || rows[0].Count != 1 ||

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +357,28 @@ func TestCompareMatchesSummaryBeforeTheLegacyHour(t *testing.T) {
 				t.Fatalf("a handoff two hours away matched:\n%s", report)
 			}
 		})
+	}
+}
+
+// A live preview's step joins a legacy block as an attempt's does and
+// keeps its flip; a copy delivered twice is one step.
+func TestCompareCollectsPreviewSteps(t *testing.T) {
+	step := admissionStep("fid-11111111111111111111111111111111", time.Minute)
+	step.Preview = "incident_7d"
+	second := step
+	second.ActionID = "aid-33333333333333333333333333333333"
+	redelivery := step
+	redelivery.Timestamp = step.Timestamp.Add(time.Second)
+	attempt := admissionStep("fid-22222222222222222222222222222222", time.Minute)
+	steps, _, err := comparisonEvidence([]anonAction{step, step, second, redelivery, attempt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[compareStepKey][]compareStep{
+		{step.FindingID, step.Action, step.anonTarget}:          {{at: step.Timestamp, preview: "incident_7d"}, {at: second.Timestamp, preview: "incident_7d"}},
+		{attempt.FindingID, attempt.Action, attempt.anonTarget}: {{at: attempt.Timestamp}},
+	}
+	if !reflect.DeepEqual(steps, want) {
+		t.Fatalf("steps = %+v, want %+v", steps, want)
 	}
 }

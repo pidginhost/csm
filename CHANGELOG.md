@@ -13,6 +13,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 
+### Added
+
+- Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
+
 ### Changed
 
 - Spam learning now also runs on rspamd 4.3.

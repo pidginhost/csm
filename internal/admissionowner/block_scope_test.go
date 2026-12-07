@@ -117,7 +117,7 @@ func TestOwnerExecutesStampedClassAfterLeaseDrop(t *testing.T) {
 func TestOwnerExecutesEntryOutsideBlockEntries(t *testing.T) {
 	f := newOwnerFixture(t)
 	p := validPolicy(1)
-	p.BlockEntries = func() []admission.Entry { return []admission.Entry{admission.EntryScan} }
+	p.BlockPaths = func() ([]admission.Entry, []string) { return []admission.Entry{admission.EntryScan}, nil }
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	turn(t, o)
 	if live, executes := o.ExecutesBlock(admission.EntryChallengeTimeout, time.Hour); !live || !executes {
@@ -136,14 +136,14 @@ func TestDisabledEntryBlockIsTakenAndRefused(t *testing.T) {
 	cfg.Incidents.AutoBlock.Enabled = false
 	p := validPolicy(1)
 	// Status and enablement read the real switches, as the daemon does.
-	p.BlockEntries = func() []admission.Entry {
+	p.BlockPaths = func() ([]admission.Entry, []string) {
 		var out []admission.Entry
 		for _, e := range []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral} {
 			if checks.AutomaticResponseAllowed(cfg, admission.KindBlockIP, e, "ssh_brute") {
 				out = append(out, e)
 			}
 		}
-		return out
+		return out, nil
 	}
 	p.Allows = func(c admission.Candidate, _ func() []admission.Evidence) bool {
 		return checks.AutomaticResponseAllowed(cfg, c.Key.Kind, c.Entry, c.Check)

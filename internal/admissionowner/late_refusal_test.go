@@ -36,7 +36,7 @@ func TestComparisonLateRefusalCannotRestoreDiscardedHour(t *testing.T) {
 			}
 			key.decision, key.reason = decisionRefused, admission.ReasonStale
 			for _, at := range []time.Time{h.Add(20 * time.Minute), h.Add(-time.Minute)} {
-				c.addLedgerRefusalAt(key, at)
+				c.addLedgerDecisionAt(key, at)
 			}
 			rows, _ = c.take(now, false)
 			if len(rows) != wantRows || c.droppedRows() != 4 {
@@ -44,7 +44,7 @@ func TestComparisonLateRefusalCannotRestoreDiscardedHour(t *testing.T) {
 			}
 			// A retained hour still accepts late refusals, including after
 			// its earlier rows were acknowledged.
-			c.addLedgerRefusalAt(key, h.Add(time.Hour+20*time.Minute))
+			c.addLedgerDecisionAt(key, h.Add(time.Hour+20*time.Minute))
 			rows, _ = c.take(now, false)
 			if len(rows) != wantRows+1 || c.droppedRows() != 4 {
 				t.Fatalf("late refusal in a retained hour was lost: %d rows, %d dropped", len(rows), c.droppedRows())

@@ -32,6 +32,8 @@ type compareKey struct {
 	reason     admission.Reason
 	cause      admission.Cause
 	prediction admission.Prediction
+	// preview is the flip a stamped preview counts under.
+	preview string
 }
 
 // Funnels count without waiting on the owner. The fixed check vocabulary
@@ -42,7 +44,7 @@ type comparison struct {
 	counts    map[compareKey]uint64
 	next      uint64
 	unwritten []comparisonRow
-	// dropped counts the rows retention discarded unwritten.
+	// dropped counts rows discarded unwritten, including at shutdown.
 	dropped uint64
 	// discardedThrough keeps late rows from restoring partial hours after
 	// retention discarded them, even when acknowledgement makes room.
@@ -79,10 +81,9 @@ func (c *comparison) addCountAt(k compareKey, n uint64, now time.Time) {
 	c.addCountLocked(k, n, now)
 }
 
-// addLedgerRefusalAt counts a refusal in the hour of at, the ledger time it
-// ended. When a funnel already opened a newer hour, the refusal keeps its
-// own hour as a separate row; the open hour never moves back.
-func (c *comparison) addLedgerRefusalAt(k compareKey, at time.Time) {
+// addLedgerDecisionAt counts the decision in the ledger hour it belongs to.
+// A funnel may have already opened a newer hour on wall time.
+func (c *comparison) addLedgerDecisionAt(k compareKey, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	hour := at.UTC().Truncate(time.Hour)
@@ -151,6 +152,7 @@ func (k compareKey) row(end time.Time, n uint64) actionlog.Record {
 	if k.prediction != 0 {
 		r.Prediction = k.prediction.String()
 	}
+	r.Preview = k.preview
 	return r
 }
 
@@ -174,6 +176,15 @@ func (c *comparison) retain() {
 	}
 }
 
+// addStep keeps one live preview step to write with the summaries.
+func (c *comparison) addStep(r actionlog.Record) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.next++
+	c.unwritten = append(c.unwritten, comparisonRow{Record: r, sequence: c.next})
+	c.retain()
+}
+
 // setEpoch names the run the rows written from now on belong to.
 func (c *comparison) setEpoch(epoch uint64) {
 	c.mu.Lock()
@@ -186,6 +197,14 @@ func (c *comparison) droppedRows() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.dropped
+}
+
+// No tick can retry rows left unacknowledged by the final write.
+func (c *comparison) discardUnwritten() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	saturatingAdd(&c.dropped, uint64(len(c.unwritten)))
+	c.unwritten = nil
 }
 
 // take returns the rows still to write and the sequence they end at: those
@@ -203,7 +222,10 @@ func (c *comparison) take(now time.Time, final bool) ([]actionlog.Record, uint64
 	rows := make([]actionlog.Record, len(c.unwritten))
 	for i, r := range c.unwritten {
 		rows[i] = r.Record
-		rows[i].Epoch = c.epoch
+		// Only a summary names its run; a step names its candidate.
+		if rows[i].Count != 0 {
+			rows[i].Epoch = c.epoch
+		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Timestamp.Before(rows[j].Timestamp) })
 	return rows, c.next

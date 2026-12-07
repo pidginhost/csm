@@ -263,6 +263,8 @@ The subnet history is pruned hourly. If its file cannot be read, CSM leaves it u
 
 In enforce mode a spray block lasts `thresholds.mail_spray_block_expiry` (30 days by default), not `block_expiry`. An address already blocked keeps its current expiry.
 
+Admission previews a mail login spray block even when its requested lifetime fits within `auto_response.block_expiry`. The older blocking path applies it.
+
 - A block that combines a spray finding with another finding for the address, such as a WAF or per-IP brute-force finding, is a normal block. It lasts `block_expiry` and uses the scan budget.
 - When the temporary block set is full, the spray block that ends soonest is evicted first. An operator's temporary block is never evicted for an automatic one.
 - CSM remembers a blocked address until one spray memory window after its block ends. One failed login from it in that time, on any mailbox, blocks it again for the spray length. That includes a failure logged just before an authentication outage is detected. An IPv6 address blocked on failures counted across its /64 stays subject to re-blocking until that address itself is released.

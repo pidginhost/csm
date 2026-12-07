@@ -12,7 +12,9 @@ import (
 // The admission ledger writes two row forms under respond.block_ip: one
 // audit row for each step of an admitted attempt, which names its target by
 // the ledger's typed key, and an hourly summary of its decisions, which sets
-// count and names no target. Their vocabularies are the ledger's own.
+// count and names no target. A live owner's preview of a block legacy still
+// applies writes an observe step too, naming its flip when it has one.
+// Their vocabularies are the ledger's own.
 
 var (
 	admissionKinds    = ledgerNames(func(i int) (string, bool) { k := admission.Kind(i); return k.String(), k.Valid() })
@@ -23,6 +25,15 @@ var (
 	admissionPredictions = ledgerNames(func(i int) (string, bool) { p := admission.Prediction(i); return p.String(), p.Valid() })
 	// admissionCauses narrow an attribution refusal.
 	admissionCauses = ledgerNames(func(i int) (string, bool) { c := admission.Cause(i); return c.String(), c.Valid() })
+	// admissionPreviewFlips name what a summary of stamped previews counts
+	// and what a live preview's step previews.
+	admissionPreviewFlips = func() map[string]bool {
+		names := map[string]bool{}
+		for _, flip := range admission.PreviewFlips() {
+			names[flip] = true
+		}
+		return names
+	}()
 )
 
 // unknown is the fixed summary value for absent or unregistered checks.
@@ -51,7 +62,7 @@ const dryRunDecision = "dry_run"
 
 const (
 	errSummary       recordError = "record: malformed admission summary"
-	errAdmissionStep recordError = "record: admission step without its lane"
+	errAdmissionStep recordError = "record: malformed admission step"
 )
 
 // ledgerNames collects the names of a ledger enumeration, which starts at 1
@@ -83,6 +94,10 @@ func isAdmissionKey(raw string) bool {
 	return strings.HasPrefix(raw, "ip:") || strings.HasPrefix(raw, "net:") || strings.HasPrefix(raw, "svc:")
 }
 
+func validStepPreview(action, result, preview string) bool {
+	return preview == "" || (action == admission.KindBlockIP.String() && result == "observe" && admissionPreviewFlips[preview])
+}
+
 func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
 	if !admissionKinds[r.Action] {
 		return parsedTarget{}, errUnknownAction
@@ -97,6 +112,9 @@ func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
 		return parsedTarget{}, errAdmissionStep
 	}
 	if !strings.HasPrefix(reasonKind(r.Reason), "admission_") {
+		return parsedTarget{}, errAdmissionStep
+	}
+	if !validStepPreview(r.Action, string(r.Result), r.Preview) {
 		return parsedTarget{}, errAdmissionStep
 	}
 	return parseAdmissionTarget(r.Action, r.Target)
@@ -125,9 +143,9 @@ func parseAdmissionTarget(kind, raw string) (parsedTarget, error) {
 }
 
 // validateSummary checks an hourly summary. It carries the check that asked
-// in reason, the entry in actor_detail, a refusal's reason in error and a
-// dry run's prediction, each from a closed form, and nothing that names a
-// target, finding or account.
+// in reason, the entry in actor_detail, a refusal's reason in error, a
+// dry run's prediction and a stamped preview's flip, each from a closed
+// form, and nothing that names a target, finding or account.
 func validateSummary(r actionlog.Record) error {
 	switch {
 	case r.Op != "respond.block_ip":
@@ -151,8 +169,14 @@ func validateSummary(r actionlog.Record) error {
 		return errSummary
 	case r.Cause != "" && (r.Error != admission.ReasonAttribution.String() || !admissionCauses[r.Cause]):
 		return errSummary
+	case !validSummaryPreview(r.Preview, r.Action, r.ActorDetail, string(r.Result)):
+		return errSummary
 	}
 	return nil
+}
+
+func validSummaryPreview(flip, kind, entry, decision string) bool {
+	return flip == "" || (kind == admission.KindBlockIP.String() && decision != dryRunDecision && admission.PreviewFlipMatchesEntry(flip, entry))
 }
 
 // checkName accepts only the registered vocabulary and the fixed fallback.
@@ -168,6 +192,7 @@ func (a *Anonymizer) verifySummary(o anonAction) bool {
 		((o.Result == string(actionlog.Refused) && admissionRefusals[o.Refusal]) || (o.Result != string(actionlog.Refused) && o.Refusal == "")) &&
 		((o.Result == dryRunDecision && admissionPredictions[o.Prediction]) || (o.Result != dryRunDecision && o.Prediction == "")) &&
 		(o.Cause == "" || (o.Refusal == admission.ReasonAttribution.String() && admissionCauses[o.Cause])) &&
+		validSummaryPreview(o.Preview, o.Action, o.Entry, o.Result) &&
 		o.HasError == (o.Refusal != "") &&
 		o.Account == "" && o.ActorIP == "" && o.DurationNS == 0 && o.FindingID == "" && o.IncidentID == "" &&
 		o.ActionID == "" && o.ActionVersion == 0 && o.UndoOf == "" && o.BeforeExists == nil && o.AfterExists == nil

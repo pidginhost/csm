@@ -89,6 +89,8 @@ var (
 	// freshLedger says whether a forecast pick's episode may rotate an
 	// equal-tier block; tests answer it.
 	freshLedger = (*store.AdmissionLedger).Fresh
+	// verifiedEndLedger reads a pick's episode cap; tests make it fail.
+	verifiedEndLedger = (*store.AdmissionLedger).VerifiedEnd
 )
 
 // previewLimits lets a schedule serve whatever the ledger's budgets allow,
@@ -826,6 +828,8 @@ func (o *Owner) writeComparison(final bool) {
 	}
 	if err := o.opts.WriteAudit(rows); err == nil {
 		o.compare.written(through)
+	} else if final {
+		o.compare.discardUnwritten()
 	}
 }
 
@@ -1227,7 +1231,7 @@ func (o *Owner) preview(p execPick) error {
 				if _, endErr := o.ledger.Terminate(p.pick.ID, reason); endErr != nil {
 					return fmt.Errorf("ending pick %s: %w", p.pick.ID, endErr)
 				}
-				o.compare.addLedgerRefusalAt(refusalKey(c, err), o.now)
+				o.compare.addLedgerDecisionAt(refusalKey(c, err), o.now)
 				return nil
 			}
 		}
@@ -1250,9 +1254,23 @@ func (o *Owner) preview(p execPick) error {
 // the ceiling, the set, the history and the episodes there, so the pick
 // ends as a dry run ends one: nothing is reserved or charged, and its
 // episode stays open to the next observation. A refusal the ending meets
-// defers or ends p as a reservation would.
+// defers or ends p as a reservation would. A stamped preview records a
+// step so the comparison can match the block that legacy applied.
 func (o *Owner) previewLive(p execPick) error {
-	_, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
+	c := p.c
+	var expires time.Time
+	var flip string
+	if c.Preview {
+		// The stamp survives a reload or restart under a different lease.
+		flip = admission.StampedPreviewFlip(c.Entry, c.PreviewTTL)
+		// The cap only names the step's expiry: a failed read keeps the
+		// uncapped one rather than hold the turn's execution.
+		var err error
+		if expires, err = o.cappedExpiry(c, o.now); err != nil {
+			expires = o.expiryOf(c, o.now)
+		}
+	}
+	ended, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
 	if reason, refused := admission.ReasonOf(err); refused {
 		return o.endCounted(p, reason, admission.CauseOf(err))
 	}
@@ -1262,8 +1280,15 @@ func (o *Owner) previewLive(p execPick) error {
 	case err != nil:
 		return fmt.Errorf("previewing pick %s: %w", p.pick.ID, err)
 	case changed:
-		c := p.c
-		o.compare.addAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve}, o.now)
+		o.compare.addLedgerDecisionAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve, preview: flip}, o.now)
+		if c.Preview {
+			o.compare.addStep(actionlog.Record{
+				Timestamp: o.now, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
+				FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
+				Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
+				Result: decisionObserve, Preview: flip,
+			})
+		}
 	}
 	return nil
 }
@@ -1308,7 +1333,7 @@ func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.T
 	if c.Attempts > 0 || c.Key.Kind != admission.KindBlockIP || c.Key.Generation < 2 {
 		return expires, nil
 	}
-	end, current, err := o.ledger.VerifiedEnd(c)
+	end, current, err := verifiedEndLedger(o.ledger, c)
 	if err != nil || !current {
 		return now, err
 	}
@@ -1328,6 +1353,7 @@ func (o *Owner) countArrival(a admission.DrainedArrival) {
 
 func (o *Owner) countArrivalAt(a admission.DrainedArrival, at time.Time) {
 	k := compareKey{entry: entryOf(a.Submission.Evidence, a.Submission.Via), check: a.Submission.Evidence.Check(), kind: a.Submission.Kind}
+	k.preview = o.livePreview(a.Preview)
 	switch {
 	case a.Result.Err != nil:
 		k.decision, k.reason, k.cause = decisionRefused, reasonOf(a.Result.Err), admission.CauseOf(a.Result.Err)
@@ -1392,10 +1418,44 @@ type blockScope struct {
 func (o *Owner) ExecutesBlock(entry admission.Entry, lifetime time.Duration) (live, executes bool) {
 	s := o.scope.Load()
 	// A turn already in flight can publish its policy after Stop begins.
-	if s == nil || o.stopping.Load() || !s.live || o.opts.Blocks == nil || o.opts.Blocks() == nil {
+	if o.stopping.Load() || !o.scopeIsLive(s) {
 		return false, false
 	}
-	return true, slices.Contains(s.entries, entry) && (lifetime == 0 || s.lease <= 0 || lifetime <= s.lease)
+	return true, slices.Contains(s.entries, entry) && !exceedsLease(lifetime, s.lease)
+}
+
+func (o *Owner) scopeIsLive(s *blockScope) bool {
+	return s != nil && s.live && o.opts.Blocks != nil && o.opts.Blocks() != nil
+}
+
+// exceedsLease reports that a block of lifetime outlasts lease, so a live
+// owner previews it. Zero lifetime is the entry's own and a lease of zero
+// or less is no bound.
+func exceedsLease(lifetime, lease time.Duration) bool {
+	return lifetime > 0 && lease > 0 && lifetime > lease
+}
+
+// PreviewFlip classifies the requested lifetime of a live block preview.
+// The scan funnel forces mail sprays to preview at any positive lifetime.
+func PreviewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
+	if entry != admission.EntryScan && !exceedsLease(lifetime, lease) {
+		return ""
+	}
+	return admission.StampedPreviewFlip(entry, lifetime)
+}
+
+func (o *Owner) livePreview(flip string) string {
+	if flip != "" && o.scopeIsLive(o.scope.Load()) {
+		return flip
+	}
+	return ""
+}
+
+func (o *Owner) candidateFlip(c admission.Candidate) string {
+	if !c.Preview {
+		return ""
+	}
+	return o.livePreview(admission.StampedPreviewFlip(c.Entry, c.PreviewTTL))
 }
 
 // Refuse counts a response of kind through via that could not be answered
@@ -1416,7 +1476,9 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 // the ledger time it ended at. The ledger calls it once the ending commits,
 // on whichever goroutine ended it.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
-	o.compare.addLedgerRefusalAt(refusalKey(c, err), at)
+	k := refusalKey(c, err)
+	k.preview = o.candidateFlip(c)
+	o.compare.addLedgerDecisionAt(k, at)
 }
 
 // refusalKey is the hourly comparison key of candidate c refused with err.
@@ -1460,12 +1522,22 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 	if o.ingress == nil {
 		return o.startErr
 	}
+	preview = preview && kind == admission.KindBlockIP
+	var selected time.Duration
+	if len(ttl) == 1 {
+		selected = ttl[0]
+	}
+	refused := compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused}
+	if preview {
+		refused.preview = o.livePreview(admission.StampedPreviewFlip(refused.entry, selected))
+	}
 	var t admission.Target
 	if target != "" {
 		parsed, err := checks.AdmissionTarget(target, admission.Caps{IPv6: true})
 		if err != nil {
 			o.ingress.Refuse(err, e.Severity())
-			o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: reasonOf(err)})
+			refused.reason = reasonOf(err)
+			o.compare.add(refused)
 			return err
 		}
 		t = parsed
@@ -1477,22 +1549,21 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 	if kind != admission.KindChallenge && !caps.IPv6 && t.Prefix().Addr().Is6() {
 		err := &admission.Error{Reason: admission.ReasonUnsupportedContainment, Detail: "firewall does not contain IPv6"}
 		o.ingress.Refuse(err, e.Severity())
-		o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: admission.ReasonUnsupportedContainment})
+		refused.reason = admission.ReasonUnsupportedContainment
+		o.compare.add(refused)
 		return err
 	}
-	var selected time.Duration
 	if len(ttl) > 1 {
 		err := &admission.Error{Reason: admission.ReasonInvalid, Detail: "response names several lifetimes"}
 		o.ingress.Refuse(err, e.Severity())
-		o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: admission.ReasonInvalid})
+		refused.reason = admission.ReasonInvalid
+		o.compare.add(refused)
 		return err
 	}
-	if len(ttl) == 1 {
-		selected = ttl[0]
-	}
-	err := o.ingress.Submit(admission.Submission{Kind: kind, Target: t, Evidence: e, Via: via, PreviewTTL: selected, Preview: preview && kind == admission.KindBlockIP})
+	err := o.ingress.Submit(admission.Submission{Kind: kind, Target: t, Evidence: e, Via: via, PreviewTTL: selected, Preview: preview})
 	if err != nil {
-		o.compare.add(compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused, reason: reasonOf(err), cause: admission.CauseOf(err)})
+		refused.reason, refused.cause = reasonOf(err), admission.CauseOf(err)
+		o.compare.add(refused)
 	}
 	return err
 }
@@ -1544,11 +1615,20 @@ func (o *Owner) refreshStatus() {
 	if cause := o.heldCause(); cause != nil {
 		s.Owner.ExecutionHeld, s.Owner.ExecutionHeldBy = cause.Error(), o.heldBy()
 	}
+	// A restart without the firewall can still finish queued previews.
+	if o.executable() || o.compare.droppedRows() != 0 {
+		s.Owner.DryRun = o.dryRunStatus()
+	}
 	if o.executable() {
-		s.Owner.Verdict, s.Owner.DryRun = o.verdictStatus(), o.dryRunStatus()
-		if entries := o.policy.BlockEntries; entries != nil {
-			for _, e := range entries() {
+		s.Owner.Verdict = o.verdictStatus()
+		if o.policy.BlockPaths != nil {
+			entries, flips := o.policy.BlockPaths()
+			for _, e := range entries {
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
+			}
+			// A dry run writes no live preview steps for the gate to match.
+			if o.executing() {
+				s.Owner.PreviewFlips = slices.Clone(flips)
 			}
 		}
 	}

@@ -261,6 +261,9 @@ type anonAction struct {
 	// Epoch is the daemon run a summary counts; zero on recordings made
 	// before summaries named their run.
 	Epoch uint64 `json:"epoch,omitempty"`
+	// Preview is the flip whose stamped previews a summary counts, or the
+	// flip a live preview's step previews.
+	Preview string `json:"preview,omitempty"`
 }
 
 // anonFirewallAudit is the only shape a firewall audit entry leaves in. The
@@ -351,6 +354,9 @@ func validateAction(r actionlog.Record) (parsedTarget, error) {
 	if r.Op == "respond.block_ip" && isAdmissionKey(r.Target) {
 		return validateAdmissionStep(r)
 	}
+	if r.Preview != "" {
+		return parsedTarget{}, errSummary
+	}
 	if !actionAllowed(shape, r.Op, r.Action) {
 		return parsedTarget{}, errUnknownAction
 	}
@@ -383,6 +389,7 @@ func (a *Anonymizer) Action(r actionlog.Record) (anonAction, error) {
 		out.Check, out.Entry, out.Refusal, out.Count, out.ReasonKind = r.Reason, r.ActorDetail, r.Error, r.Count, "check"
 		out.Prediction, out.Cause, out.Epoch = r.Prediction, r.Cause, r.Epoch
 	}
+	out.Preview = r.Preview
 	if r.Before != nil {
 		exists := r.Before.Exists
 		out.BeforeExists = &exists
@@ -656,9 +663,10 @@ func (a *Anonymizer) VerifyAction(o anonAction) error {
 	case strings.HasPrefix(o.ReasonKind, "admission_"):
 		valid = valid && o.Op == "respond.block_ip" && admissionKinds[o.Action] && o.Actor == string(actionlog.Daemon) &&
 			admissionAttemptResults[o.Result] && o.ActionID != "" && o.ActionVersion > 0 && o.FindingID != "" &&
-			o.TargetKind == admissionTargetKind(o.Action) && a.validTarget(o.anonTarget, addressTargetKinds)
+			o.TargetKind == admissionTargetKind(o.Action) && a.validTarget(o.anonTarget, addressTargetKinds) &&
+			validStepPreview(o.Action, o.Result, o.Preview)
 	default:
-		valid = valid && o.ReasonKind != "check" && actionAllowed(shape, o.Op, o.Action) && actionActors[o.Actor] &&
+		valid = valid && o.Preview == "" && o.ReasonKind != "check" && actionAllowed(shape, o.Op, o.Action) && actionActors[o.Actor] &&
 			actionResults[o.Result] && a.validTarget(o.anonTarget, actionTargetKinds(shape, o.Action))
 	}
 	if !valid {
