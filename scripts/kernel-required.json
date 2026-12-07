@@ -190,5 +190,9 @@
   {
     "Package": "github.com/pidginhost/csm/internal/firewall",
     "Name": "TestKernelBlockBatchRefusesABrokenGate"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelStartupGateResyncReachesTheStartedEngine"
   }
 ]
