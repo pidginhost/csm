@@ -224,8 +224,8 @@ Confirmation or rollback can report a leftover snapshot cleanup error after endi
 
 The firewall checks an inbound packet in this order:
 
-1. While `block_forwarded` is on, a source in `blocked_ips` or the blocked subnets is dropped in prerouting unless it is in `infra_ips`, a `protocol_allow` peer, a `tcp_in_allow` source on its port or a Cloudflare address on TCP 80 or 443. See [Forwarded traffic](#forwarded-traffic).
-2. While `drop_ipv4_options` is on, inbound IPv4 TCP packets with IP options are dropped in prerouting, before any of the rules below, infra included. Hosts that support the key report the `firewall.drop_ipv4_options.v1` capability.
+1. While `drop_ipv4_options` is on, inbound IPv4 TCP packets with IP options are dropped in prerouting, before any of the rules below, infra included. Hosts that support the key report the `firewall.drop_ipv4_options.v1` capability.
+2. While `block_forwarded` is on, a source in `blocked_ips` or the blocked subnets is dropped in prerouting unless it is in `infra_ips`, a `protocol_allow` peer, a `tcp_in_allow` source on its port or a Cloudflare address on TCP 80 or 443. See [Forwarded traffic](#forwarded-traffic).
 3. The nftables input chain accepts `infra_ips`.
 4. It accepts each `tcp_in_allow` source on its declared port. This accept sits ahead of the blocked address, blocked subnet and country rules.
 5. It drops sources matched by `blocked_ips` and the blocked subnets.
