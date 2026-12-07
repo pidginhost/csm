@@ -198,5 +198,9 @@
   {
     "Package": "github.com/pidginhost/csm/internal/firewall",
     "Name": "TestKernelGateJudgesTheDialedPortBeforeLocalRedirect"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateSurvivesRulesetReload"
   }
 ]
