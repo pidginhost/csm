@@ -623,8 +623,8 @@ func TestKernelBlockBatchRefusesABrokenGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := kernelBlockMember("act_gate", "203.0.113.72", time.Hour)
-	if results, err := e.ApplyBlockBatch([]BlockMember{m}); !errors.Is(err, ErrBlockRules) || results != nil {
-		t.Fatalf("batch without the gate drop = %+v, %v; want ErrBlockRules", results, err)
+	if results, refused := e.ApplyBlockBatch([]BlockMember{m}); !errors.Is(refused, ErrBlockRules) || results != nil {
+		t.Fatalf("batch without the gate drop = %+v, %v; want ErrBlockRules", results, refused)
 	}
 	if v4 := kernelBlockElements(t, e, e.setBlocked); len(v4) != 0 {
 		t.Fatalf("refused batch reached the kernel: %v", v4)
