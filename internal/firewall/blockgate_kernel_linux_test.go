@@ -386,29 +386,34 @@ func TestKernelGateCutsLiveFlow(t *testing.T) {
 	})
 }
 
-// gateExemptEngine blocks every exempt source: the infra source through a
-// range, the rest one by one as well, plus the plain 203.0.113.10. The
-// engine refuses a range over infra or over a host address, so the range
-// avoids 203.0.113.1 and infra arrives after the range, as when an operator
-// lists an already blocked address.
+var gateCloudflare4, gateCloudflare6 = []string{"203.0.113.80/32"}, []string{"2001:db8:c::80/128"}
+
+// gateExemptEngine blocks every exempt source in both families: the infra
+// source through a range, the rest one by one as well, plus the plain
+// 203.0.113.10. The engine refuses a range over infra or over a host address,
+// so the ranges avoid 203.0.113.1 and 2001:db8:c::1 and infra arrives after
+// the ranges, as when an operator lists an already blocked address.
 func gateExemptEngine(t *testing.T, blockForwarded bool) (*Engine, *FirewallConfig) {
 	t.Helper()
 	cfg := gateKernelConfig()
 	cfg.BlockForwarded = blockForwarded
-	cfg.TCPInAllow = []InAllowRule{{Port: 8443, Sources: []string{"203.0.113.90/32"}}}
-	cfg.ProtocolAllow = vrrpPeers("203.0.113.95")
+	cfg.TCPInAllow = []InAllowRule{{Port: 8443, Sources: []string{"203.0.113.90/32", "2001:db8:c::90/128"}}}
+	cfg.ProtocolAllow = vrrpPeers("203.0.113.95", "2001:db8:c::95")
 	e := gateKernelEngine(t, cfg)
-	if err := e.BlockSubnet("203.0.113.64/26", "via CLI", time.Hour); err != nil {
-		t.Fatal(err)
+	for _, cidr := range []string{"203.0.113.64/26", "2001:db8:c:0:1::/80"} {
+		if err := e.BlockSubnet(cidr, "via CLI", time.Hour); err != nil {
+			t.Fatal(err)
+		}
 	}
 	withInfra := *cfg
-	withInfra.InfraIPs = []string{"203.0.113.64/28"}
+	withInfra.InfraIPs = []string{"203.0.113.64/28", "2001:db8:c:0:1::/96"}
 	e.SetConfig(&withInfra)
 	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
-	gateKernelBlock(t, e, "203.0.113.10", "203.0.113.80", "203.0.113.90", "203.0.113.95")
-	if err := e.UpdateCloudflareSet([]string{"203.0.113.80/32"}, nil); err != nil {
+	gateKernelBlock(t, e, "203.0.113.10", "203.0.113.80", "203.0.113.90", "203.0.113.95",
+		"2001:db8:c::80", "2001:db8:c::90", "2001:db8:c::95")
+	if err := e.UpdateCloudflareSet(gateCloudflare4, gateCloudflare6); err != nil {
 		t.Fatal(err)
 	}
 	return e, &withInfra
@@ -430,12 +435,24 @@ func TestKernelGateKeepsExemptions(t *testing.T) {
 		{"tcp_in_allow source on its port", "203.0.113.90", "203.0.113.1", 8443, gateForwarded},
 		{"tcp_in_allow source on 443", "203.0.113.90", "203.0.113.1", 443, gateDropped},
 		{"protocol_allow peer over TCP", "203.0.113.95", "203.0.113.1", 22, gateDropped},
+		// No IPv6 DNAT in the bed, so the IPv6 cases are routed; the gate
+		// matches the port either way.
+		{"IPv6 infra source in a blocked range", "2001:db8:c:0:1::70", "2001:db8:5::2", 8080, gateForwarded},
+		{"IPv6 other source in the range", "2001:db8:c:0:1:1:0:10", "2001:db8:5::2", 8080, gateDropped},
+		{"IPv6 Cloudflare source on 443", "2001:db8:c::80", "2001:db8:5::2", 443, gateForwarded},
+		{"IPv6 Cloudflare source on 8080", "2001:db8:c::80", "2001:db8:5::2", 8080, gateDropped},
+		{"IPv6 tcp_in_allow source on its port", "2001:db8:c::90", "2001:db8:5::2", 8443, gateForwarded},
+		{"IPv6 tcp_in_allow source on 8080", "2001:db8:c::90", "2001:db8:5::2", 8080, gateDropped},
+		{"IPv6 protocol_allow peer over TCP", "2001:db8:c::95", "2001:db8:5::2", 8080, gateDropped},
 	} {
 		sport := uint16(40200 + i)
 		b.expect(t, tc.name, tc.want, func() { b.sendTCP(t, tc.src, tc.dst, sport, tc.dport, tcpSYN) })
 	}
 	b.expect(t, "protocol_allow peer on its protocol", gateDelivered, func() {
 		b.sendProto(t, "203.0.113.95", "203.0.113.1", 112)
+	})
+	b.expect(t, "IPv6 protocol_allow peer on its protocol", gateForwarded, func() {
+		b.sendProto(t, "2001:db8:c::95", "2001:db8:5::2", 112)
 	})
 }
 
@@ -476,12 +493,14 @@ func TestKernelGateHostVerdictsMatchKeyOff(t *testing.T) {
 	if gateKernelChains(t, e)[preblockChain] {
 		t.Fatal("gate built with the key off")
 	}
-	cfg.BlockForwarded = true
-	e.SetConfig(cfg)
+	// SetConfig keeps the pointer, so switch the key on a copy.
+	keyOn := *cfg
+	keyOn.BlockForwarded = true
+	e.SetConfig(&keyOn)
 	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.UpdateCloudflareSet([]string{"203.0.113.80/32"}, nil); err != nil {
+	if err := e.UpdateCloudflareSet(gateCloudflare4, gateCloudflare6); err != nil {
 		t.Fatal(err)
 	}
 	if !gateKernelChains(t, e)[preblockChain] {
@@ -510,8 +529,7 @@ func TestKernelGateHostVerdictsMatchKeyOff(t *testing.T) {
 }
 
 func TestKernelGateSparesLoopback(t *testing.T) {
-	isolatedFirewallNamespace(t)
-	kernelLoopbackUp(t)
+	b := newGateBed(t)
 	e := gateKernelEngine(t, gateKernelConfig())
 	if !gateKernelChains(t, e)[preblockChain] {
 		t.Fatal("gate not built")
@@ -530,6 +548,11 @@ func TestKernelGateSparesLoopback(t *testing.T) {
 	if _, ok := kernelBlockElements(t, e, e.setBlocked)["127.0.0.2"]; !ok {
 		t.Fatal("127.0.0.2 is not in blocked_ips")
 	}
+	// The same source off lo meets the gate: prerouting runs before the
+	// martian check.
+	b.expect(t, "127.0.0.2 on csmc0", gateDropped, func() {
+		b.sendTCP(t, "127.0.0.2", "203.0.113.1", 40500, 22, tcpSYN)
+	})
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
