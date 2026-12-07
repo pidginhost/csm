@@ -39,6 +39,32 @@ Automatic IP blocks from [auto-response](auto-response.md) need the firewall on.
 
 CSM drops inbound IPv4 TCP packets with IP options before conntrack, NAT to containers and every accept. This closes the CVE-2026-98432 trigger on unpatched kernels. Set `drop_ipv4_options: false` only for workloads that need IP options, such as CIPSO labels.
 
+### Forwarded traffic
+
+While `block_forwarded` is on, the default, a block also drops traffic this host forwards. The drop runs in prerouting, before conntrack and NAT, so it covers:
+
+- ports published from bridge networks, such as container ports;
+- port forwards;
+- routed and VPN traffic;
+- guests bridged through netfilter.
+
+A blocked source keeps its exemptions for `infra_ips`, `protocol_allow` peers, `tcp_in_allow` sources on their port, and Cloudflare addresses on TCP 80 and 443. The early check uses the port the client dialed. If the host redirects a new connection to a local service, the input chain also checks the translated port. A blocked source relying on a port exemption needs one on both ports.
+
+A new block cuts live connections too, forwarded ones included. Replies from a blocked address to connections opened from the host or from behind it are dropped as well.
+
+CSM never opens or closes a forwarded port. Which ports are published stays with whoever publishes them. The country block and the rate limits cover only ports the host serves itself.
+
+The gate has limits:
+
+- Datapaths that bypass netfilter are not covered.
+- Containers attached through macvlan or ipvlan are not covered.
+- Flows on a flowtable fast path skip it.
+- A blocked private or bridge address loses forwarded connectivity too.
+
+Set `block_forwarded: false` only where the host must carry other parties' traffic untouched. Hosts that support the key report the `firewall.block_forwarded.v1` capability. A config that names the key does not start on an older release, so upgrade before you add it.
+
+After rollback, the firewall check follows the restored gate. If only one of its two chains is present, CSM reports the missing chain and refuses automatic block batches. Reapply the intended firewall configuration to restore protection.
+
 ### Rate limits
 
 | Meter | Coverage |
@@ -62,6 +88,7 @@ firewall:
   syn_flood_protection: true   # per-source SYN flood meter (IPv6 per /64)
   conn_limit: 400              # max concurrent connections per IPv4 source (0 = disabled)
   drop_ipv4_options: true      # drop inbound IPv4 TCP carrying IP options (default: true)
+  block_forwarded: true        # blocks also drop forwarded traffic, such as container ports (default: true)
   smtp_block: false            # restrict outbound SMTP
   log_dropped: true
   dyndns_hosts:                # resolved every 5 min and whitelisted
@@ -200,13 +227,14 @@ Confirmation or rollback can report a leftover snapshot cleanup error after endi
 The firewall checks an inbound packet in this order:
 
 1. While `drop_ipv4_options` is on, inbound IPv4 TCP packets with IP options are dropped in prerouting, before any of the rules below, infra included. Hosts that support the key report the `firewall.drop_ipv4_options.v1` capability.
-2. The nftables input chain accepts `infra_ips`.
-3. It accepts each `tcp_in_allow` source on its declared port. This accept sits ahead of the blocked address, blocked subnet and country rules.
-4. It drops sources matched by `blocked_ips` and the blocked subnets.
-5. It accepts `allowed_ips` and port-specific allows.
-6. It drops sources matched by the country rules.
+2. While `block_forwarded` is on, a source in `blocked_ips` or the blocked subnets is dropped in prerouting unless it is in `infra_ips`, a `protocol_allow` peer, a `tcp_in_allow` source on its port or a Cloudflare address on TCP 80 or 443. See [Forwarded traffic](#forwarded-traffic).
+3. The nftables input chain accepts `infra_ips`.
+4. It accepts each `tcp_in_allow` source on its declared port. This accept sits ahead of the blocked address, blocked subnet and country rules.
+5. It drops sources matched by `blocked_ips` and the blocked subnets.
+6. It accepts `allowed_ips` and port-specific allows.
+7. It drops sources matched by the country rules.
 
-The drop in step 4 comes before the accept in step 5. An allowlisted address that lands in `blocked_ips` would still be dropped, and so would an address with a port-specific allow. To keep operator allows effective, the automatic block path refuses to add an address to `blocked_ips` when the address:
+The drop in step 5 comes before the accept in step 6. An allowlisted address that lands in `blocked_ips` would still be dropped, and so would an address with a port-specific allow. To keep operator allows effective, the automatic block path refuses to add an address to `blocked_ips` when the address:
 
 - is on `allowed_ips`, set by `csm firewall allow`;
 - has a port-specific allow, set by `csm firewall allow-port`;

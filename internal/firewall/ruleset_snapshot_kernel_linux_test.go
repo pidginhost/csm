@@ -19,14 +19,15 @@ func TestKernelRulesetSnapshotTracksApplyAndDetectsTamper(t *testing.T) {
 	if err = e.Apply(); err != nil {
 		t.Fatal(err)
 	}
-	current, applied, err := e.RulesetSnapshot()
-	if err != nil || applied == "" || current != applied {
-		t.Fatalf("initial snapshot current=%q applied=%q err=%v", current, applied, err)
+	snap, err := e.RulesetSnapshot()
+	if err != nil || snap.Applied == "" || snap.Current != snap.Applied {
+		t.Fatalf("initial snapshot current=%q applied=%q err=%v", snap.Current, snap.Applied, err)
 	}
 	if err = e.BlockIPForce("198.51.100.9", "test", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if current, _, err = e.RulesetSnapshot(); err != nil || current != applied {
+	applied := snap.Applied
+	if snap, err = e.RulesetSnapshot(); err != nil || snap.Current != applied {
 		t.Fatalf("dynamic set membership changed structural snapshot: err=%v", err)
 	}
 	e.conn.InsertRule(&nftables.Rule{Table: e.table, Chain: e.chainIn, Exprs: []expr.Any{
@@ -35,14 +36,14 @@ func TestKernelRulesetSnapshotTracksApplyAndDetectsTamper(t *testing.T) {
 	if err = e.conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	current, baseline, err := e.RulesetSnapshot()
-	if err != nil || current == applied || baseline != applied {
+	snap, err = e.RulesetSnapshot()
+	if err != nil || snap.Current == applied || snap.Applied != applied {
 		t.Fatalf("external accept was not distinguishable from applied rules: err=%v", err)
 	}
 	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
-	if current, applied, err := e.RulesetSnapshot(); err != nil || current != applied {
+	if snap, err := e.RulesetSnapshot(); err != nil || snap.Current != snap.Applied {
 		t.Fatalf("re-apply did not restore the snapshot: err=%v", err)
 	}
 }

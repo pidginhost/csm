@@ -467,6 +467,18 @@ func setFirewallRestoreHooks(gate, retime func()) {
 	firewallRetimeDue = false
 }
 
+// firewallGateResync reads the engine's view of the block gate back from
+// the kernel. A rollback restores a ruleset dump, not an Apply, so the view
+// can still describe the candidate the window applied. Guarded by
+// firewallDeadmanMu.
+var firewallGateResync func()
+
+func setFirewallGateResync(fn func()) {
+	firewallDeadmanMu.Lock()
+	defer firewallDeadmanMu.Unlock()
+	firewallGateResync = fn
+}
+
 // An unreadable configuration proof cannot release admission after
 // only the kernel snapshot was restored. Guarded by firewallDeadmanMu.
 var firewallDeadmanConfigErr error
@@ -731,6 +743,9 @@ func applyFirewallRollbackFile(rollbackFile string) (resultErr error) {
 		return fmt.Errorf("restoring rollback ruleset: %w", err)
 	}
 	rec.Result = actionlog.Applied
+	if firewallGateResync != nil {
+		firewallGateResync()
+	}
 	// Kernel is back on the snapshot; state.json must follow, or the UI
 	// keeps describing the window's mutations as live.
 	restored, err := restoreFirewallStateSnapshot(rollbackFile)

@@ -117,8 +117,8 @@ func TestKernelDropsIPv4TCPWithOptions(t *testing.T) {
 			t.Fatalf("drop_ipv4_options=%t: chain installed=%t drops=%d", on, installed, drops)
 		}
 		// Integrity monitoring compares structure; counted drops are traffic.
-		current, applied, snapErr := e.RulesetSnapshot()
-		if snapErr != nil || applied == "" || current != applied {
+		snap, snapErr := e.RulesetSnapshot()
+		if snapErr != nil || snap.Applied == "" || snap.Current != snap.Applied {
 			t.Fatalf("drop_ipv4_options=%t: drops changed the ruleset snapshot: err=%v", on, snapErr)
 		}
 	}

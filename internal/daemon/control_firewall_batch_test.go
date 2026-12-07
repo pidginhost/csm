@@ -168,6 +168,12 @@ func TestFirewallConfirmMarkerKeepsSameDeadlineWindowsDistinct(t *testing.T) {
 // marker paths plus a Daemon wired to it and the fake-nft "seen" path.
 func setupFirewallDeadmanState(t *testing.T) (d *Daemon, confirmFile, rollbackFile, legacyRollbackFile, seenFile string) {
 	t.Helper()
+	// A firewall started by an earlier test must not see this rollback.
+	firewallDeadmanMu.Lock()
+	previousResync := firewallGateResync
+	firewallDeadmanMu.Unlock()
+	setFirewallGateResync(nil)
+	t.Cleanup(func() { setFirewallGateResync(previousResync) })
 	installFakeNft(t)
 	statePath := t.TempDir()
 	confirmFile, rollbackFile, legacyRollbackFile = firewallRollbackFiles(statePath)

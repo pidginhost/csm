@@ -73,6 +73,12 @@ type FirewallConfig struct {
 	// such as CIPSO labels.
 	DropIPv4Options bool `yaml:"drop_ipv4_options"`
 
+	// BlockForwarded drops blocked addresses before conntrack and NAT, so a
+	// block also covers traffic this host forwards (ports published by
+	// containers, port forwards, routed and VPN traffic). Off only where the
+	// host must carry other parties' traffic untouched.
+	BlockForwarded bool `yaml:"block_forwarded"`
+
 	// Per-port flood protection - per-source rate limit per port and IP family.
 	PortFlood []PortFloodRule `yaml:"port_flood"`
 
@@ -335,6 +341,7 @@ func DefaultConfig() *FirewallConfig {
 		// raise it further.
 		ConnLimit:       400,
 		DropIPv4Options: true,
+		BlockForwarded:  true,
 		// 600 hits / 300 s = 120 new connections per minute per source IP.
 		// Sized to tolerate normal MUA bursts (Thunderbird/iPhone/Outlook each
 		// open 5-15 parallel sessions when sending one email or syncing IMAP

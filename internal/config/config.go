@@ -2784,6 +2784,9 @@ func applyFirewallFieldDefaults(fc *firewall.FirewallConfig, present map[string]
 	if !present["drop_ipv4_options"] {
 		fc.DropIPv4Options = def.DropIPv4Options
 	}
+	if !present["block_forwarded"] {
+		fc.BlockForwarded = def.BlockForwarded
+	}
 	if !present["port_flood"] {
 		fc.PortFlood = def.PortFlood
 	}
