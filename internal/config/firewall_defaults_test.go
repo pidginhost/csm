@@ -53,6 +53,7 @@ func TestPartialFirewallBlockKeepsExplicitValues(t *testing.T) {
   log_dropped: false
   log_rate: 0
   drop_ipv4_options: false
+  block_forwarded: false
 `
 	cfg, err := LoadBytes([]byte(yaml))
 	if err != nil {
@@ -189,7 +190,7 @@ func TestFirewallPresenceIncludesEveryDropInKey(t *testing.T) {
 	if err := os.WriteFile(main, []byte("hostname: host.example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fragment := `firewall: {enabled: true, tcp_in: [], tcp_out: [], udp_in: [], udp_out: [], restricted_tcp: [], passive_ftp_start: 0, passive_ftp_end: 0, conn_rate_limit: 0, syn_flood_protection: false, conn_limit: 0, port_flood: [], udp_flood: false, udp_flood_rate: 0, udp_flood_burst: 0, drop_nolog: [], deny_ip_limit: 0, deny_temp_ip_limit: 0, smtp_allow_users: [], smtp_ports: [], log_dropped: false, log_rate: 0, drop_ipv4_options: false}
+	fragment := `firewall: {enabled: true, tcp_in: [], tcp_out: [], udp_in: [], udp_out: [], restricted_tcp: [], passive_ftp_start: 0, passive_ftp_end: 0, conn_rate_limit: 0, syn_flood_protection: false, conn_limit: 0, port_flood: [], udp_flood: false, udp_flood_rate: 0, udp_flood_burst: 0, drop_nolog: [], deny_ip_limit: 0, deny_temp_ip_limit: 0, smtp_allow_users: [], smtp_ports: [], log_dropped: false, log_rate: 0, drop_ipv4_options: false, block_forwarded: false}
 `
 	if err := os.WriteFile(filepath.Join(confd, "10-firewall.yaml"), []byte(fragment), 0o600); err != nil {
 		t.Fatal(err)
@@ -262,6 +263,57 @@ func TestFirewallDropIPv4OptionsDropInPrecedence(t *testing.T) {
 			}
 			if cfg.Firewall.DropIPv4Options != tc.want {
 				t.Fatalf("drop_ipv4_options = %t, want %t", cfg.Firewall.DropIPv4Options, tc.want)
+			}
+		})
+	}
+}
+
+// Blocks cover forwarded traffic by default: an absent key, a partial
+// block and a missing block all keep it on.
+func TestFirewallBlockForwardedDefaultsOn(t *testing.T) {
+	for _, body := range []string{"hostname: x\n", "firewall:\n  enabled: true\n", "firewall:\n  block_forwarded: null\n"} {
+		cfg, err := LoadBytes([]byte(body))
+		if err != nil {
+			t.Fatalf("LoadBytes(%q): %v", body, err)
+		}
+		if !cfg.Firewall.BlockForwarded {
+			t.Errorf("LoadBytes(%q) block_forwarded = false, want true", body)
+		}
+	}
+}
+
+func TestFirewallBlockForwardedDropInPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, main, fragment string
+		want                 bool
+	}{
+		{"absent", "{}", "{}", true},
+		{"partial", "firewall: {enabled: true}", "firewall: {ipv6: true}", true},
+		{"null block", "{}", "firewall: null", true},
+		{"null key", "{}", "firewall: {block_forwarded: null}", true},
+		{"main false", "firewall: {block_forwarded: false}", "firewall: {enabled: true}", false},
+		{"fragment false", "firewall: {block_forwarded: true}", "firewall: {block_forwarded: false}", false},
+		{"fragment true", "firewall: {block_forwarded: false}", "firewall: {block_forwarded: true}", true},
+		{"null resets default", "firewall: {block_forwarded: false}", "firewall: {block_forwarded: null}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			main := filepath.Join(dir, "csm.yaml")
+			confd := filepath.Join(dir, "conf.d")
+			if err := os.Mkdir(confd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for path, body := range map[string]string{main: tc.main, filepath.Join(confd, "10-firewall.yaml"): tc.fragment} {
+				if err := os.WriteFile(path, []byte(body+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := LoadWithDir(main, confd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Firewall.BlockForwarded != tc.want {
+				t.Fatalf("block_forwarded = %t, want %t", cfg.Firewall.BlockForwarded, tc.want)
 			}
 		})
 	}

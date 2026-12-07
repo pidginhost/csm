@@ -608,6 +608,9 @@ func TestPackagedDefaultFirewallMatchesRuntimeDefaults(t *testing.T) {
 	if cfg.Firewall.DropIPv4Options != want.DropIPv4Options {
 		t.Errorf("packaged drop_ipv4_options = %v, want runtime default %v", cfg.Firewall.DropIPv4Options, want.DropIPv4Options)
 	}
+	if cfg.Firewall.BlockForwarded != want.BlockForwarded {
+		t.Errorf("packaged block_forwarded = %v, want runtime default %v", cfg.Firewall.BlockForwarded, want.BlockForwarded)
+	}
 
 	// The toggle must be explicitly documented in the packaged YAML so operators
 	// can discover and disable it; absence causes silent three-source drift.
@@ -625,6 +628,9 @@ func TestPackagedDefaultFirewallMatchesRuntimeDefaults(t *testing.T) {
 	}
 	if _, ok := rawFW.Firewall["drop_ipv4_options"]; !ok {
 		t.Error("packaged default must explicitly document firewall.drop_ipv4_options (three-source drift)")
+	}
+	if _, ok := rawFW.Firewall["block_forwarded"]; !ok {
+		t.Error("packaged default must explicitly document firewall.block_forwarded (three-source drift)")
 	}
 }
 
