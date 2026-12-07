@@ -48,7 +48,7 @@ While `block_forwarded` is on, the default, a block also drops traffic this host
 - routed and VPN traffic;
 - guests bridged through netfilter.
 
-A blocked source keeps the exemptions it has on the host: `infra_ips`, `protocol_allow` peers, `tcp_in_allow` sources on their port, and Cloudflare addresses on TCP 80 and 443. The port is the one the client dialed, before any port forward translates it. This holds for traffic to the host itself too: a blocked source that is exempt on one port is dropped when it dials another port the host redirects to the exempt one.
+A blocked source keeps its exemptions for `infra_ips`, `protocol_allow` peers, `tcp_in_allow` sources on their port, and Cloudflare addresses on TCP 80 and 443. The early check uses the port the client dialed. If the host redirects a new connection to a local service, the input chain also checks the translated port. A blocked source relying on a port exemption needs one on both ports.
 
 A new block cuts live connections too, forwarded ones included. Replies from a blocked address to connections opened from the host or from behind it are dropped as well.
 

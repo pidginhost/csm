@@ -11,7 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
+- Blocks now cover forwarded traffic, including published container ports, and port exemptions apply to the port the client dials.
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 
 ### Added
