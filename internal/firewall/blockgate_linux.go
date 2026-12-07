@@ -3,6 +3,8 @@
 package firewall
 
 import (
+	"fmt"
+
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 )
@@ -92,4 +94,39 @@ func blockJumpRuleExprs(set *nftables.Set, nfproto byte, sourceOffset, sourceLen
 	}
 	exprs[len(exprs)-1] = &expr.Verdict{Kind: expr.VerdictJump, Chain: blockgateChain}
 	return exprs
+}
+
+// ResyncBlockGate sets the engine's view of the gate from the kernel. A
+// rollback restores a ruleset dump without Apply, so the view can describe
+// the rolled-back candidate. A listing that fails keeps the gate required:
+// the batch proof then refuses until the gate or the next Apply is seen.
+func (e *Engine) ResyncBlockGate() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	conn, err := newLifecycleConn(e)
+	var chains []*nftables.Chain
+	if err == nil {
+		chains, err = conn.ListChainsOfTableFamily(nftables.TableFamilyINet)
+	}
+	if err != nil {
+		e.chainPre = &nftables.Chain{Name: preblockChain, Table: e.table}
+		e.chainGate = &nftables.Chain{Name: blockgateChain, Table: e.table}
+		return fmt.Errorf("listing the firewall chains: %w", err)
+	}
+	e.chainPre, e.chainGate = nil, nil
+	for _, chain := range chains {
+		if chain.Table.Name != "csm" {
+			continue
+		}
+		switch chain.Name {
+		case preblockChain:
+			e.chainPre = chain
+		case blockgateChain:
+			e.chainGate = chain
+		}
+	}
+	if e.chainPre == nil {
+		e.chainGate = nil
+	}
+	return nil
 }
