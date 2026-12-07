@@ -194,5 +194,9 @@
   {
     "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelStartupGateResyncReachesTheStartedEngine"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateJudgesTheDialedPortBeforeLocalRedirect"
   }
 ]
