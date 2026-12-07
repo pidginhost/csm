@@ -262,8 +262,8 @@ func TestLockedLocalPortsIgnoresSetElementCounts(t *testing.T) {
 	if got := e.LockedLocalPorts(); !reflect.DeepEqual(got, []int{8080}) {
 		t.Fatalf("a moving element count hid the lock: %v", got)
 	}
-	if current, applied, err := e.RulesetSnapshot(); err != nil || current != applied {
-		t.Fatalf("a moving element count reads as drift: %q vs %q (%v)", current, applied, err)
+	if snap, err := e.RulesetSnapshot(); err != nil || snap.Current != snap.Applied {
+		t.Fatalf("a moving element count reads as drift: %q vs %q (%v)", snap.Current, snap.Applied, err)
 	}
 	size = 100
 	if got := e.LockedLocalPorts(); len(got) != 0 {

@@ -18,6 +18,17 @@ func (e *Engine) blockRulesLocked() ([]*nftables.Rule, error) {
 	if e.blockRuleDump != nil {
 		return e.blockRuleDump()
 	}
+	return e.dumpChainRulesLocked("input")
+}
+
+func (e *Engine) gateRulesLocked(chain string) ([]*nftables.Rule, error) {
+	if e.gateRuleDump != nil {
+		return e.gateRuleDump(chain)
+	}
+	return e.dumpChainRulesLocked(chain)
+}
+
+func (e *Engine) dumpChainRulesLocked(chain string) ([]*nftables.Rule, error) {
 	if e.conn == nil {
 		return nil, errors.New("firewall lifecycle transport unavailable")
 	}
@@ -39,7 +50,7 @@ func (e *Engine) blockRulesLocked() ([]*nftables.Rule, error) {
 	table := e.setBlocked.Table
 	attrs, err := netlink.MarshalAttributes([]netlink.Attribute{
 		{Type: unix.NFTA_RULE_TABLE, Data: []byte(table.Name + "\x00")},
-		{Type: unix.NFTA_RULE_CHAIN, Data: []byte("input\x00")},
+		{Type: unix.NFTA_RULE_CHAIN, Data: []byte(chain + "\x00")},
 	})
 	if err != nil {
 		return nil, err
@@ -67,7 +78,7 @@ func (e *Engine) blockRulesLocked() ([]*nftables.Rule, error) {
 // writes its decoder cannot represent. Other rules still supply handles.
 func decodeBlockRule(message netlink.Message) (*nftables.Rule, error) {
 	if message.Header.Type != unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_NEWRULE || len(message.Data) < 4 {
-		return nil, errors.New("invalid input rule message")
+		return nil, errors.New("invalid rule message")
 	}
 	ad, err := netlink.NewAttributeDecoder(message.Data[4:])
 	if err != nil {
@@ -90,7 +101,7 @@ func decodeBlockRule(message netlink.Message) (*nftables.Rule, error) {
 		return nil, err
 	}
 	if rule.Handle == 0 {
-		return nil, errors.New("input rule has no handle")
+		return nil, errors.New("rule has no handle")
 	}
 	return rule, nil
 }
@@ -100,11 +111,15 @@ func decodeBlockExpressions(family byte, data []byte) ([]expr.Any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A set match ending in a verdict, or the gate's lone drop.
 	names := []string{"meta", "cmp", "payload", "lookup", "immediate"}
+	expressions := []expr.Any{&expr.Meta{}, &expr.Cmp{}, &expr.Payload{}, &expr.Lookup{}, &expr.Immediate{}}
+	if len(attrs) == 1 {
+		names, expressions = names[4:], expressions[4:]
+	}
 	if len(attrs) != len(names) {
 		return nil, nil
 	}
-	expressions := []expr.Any{&expr.Meta{}, &expr.Cmp{}, &expr.Payload{}, &expr.Lookup{}, &expr.Immediate{}}
 	for i, attr := range attrs {
 		ad, err := netlink.NewAttributeDecoder(attr.Data)
 		if err != nil {

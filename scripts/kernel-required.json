@@ -158,5 +158,49 @@
   {
     "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelUnexplainedRootRefusesPrivatePIDNamespace"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateDropsBlockedSourcesOnEveryPath"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateCutsLiveFlow"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateKeepsExemptions"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateHostVerdictsMatchKeyOff"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateSparesLoopback"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateOffLeavesForwardingAlone"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateIPv6OffPassesIPv6"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelBlockBatchRefusesABrokenGate"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelStartupGateResyncReachesTheStartedEngine"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateJudgesTheDialedPortBeforeLocalRedirect"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelGateSurvivesRulesetReload"
   }
 ]

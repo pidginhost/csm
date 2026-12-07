@@ -134,6 +134,11 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 			csmlog.Warn("firewall blocks keep the timers of the restored ruleset", "err", err)
 		}
 	})
+	setFirewallGateResync(func() {
+		if err := engine.ResyncBlockGate(); err != nil {
+			csmlog.Warn("firewall block gate could not be verified after rollback", "err", err)
+		}
+	})
 
 	// Set firewall engine for auto-blocking
 	checks.SetIPBlocker(engine)

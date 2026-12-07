@@ -93,14 +93,16 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 	// checks have no engine and inspect the existing table through cmdExec.
 	var out []byte
 	var applied string
+	blockForwarded := cfg.Firewall.BlockForwarded
 	var err error
 	monitor, managed := getIPBlocker().(interface {
-		RulesetSnapshot() (current, applied string, err error)
+		RulesetSnapshot() (firewall.RulesetStatus, error)
 	})
 	if managed {
-		var current string
-		current, applied, err = monitor.RulesetSnapshot()
-		out = []byte(current)
+		var snapshot firewall.RulesetStatus
+		snapshot, err = monitor.RulesetSnapshot()
+		out, applied = []byte(snapshot.Current), snapshot.Applied
+		blockForwarded = snapshot.BlockGateRequired
 	} else {
 		// The listing the engine baselines: counters are traffic, not structure.
 		out, err = cmdExec.RunAllowNonZero("nft", "-s", "-t", "list", "table", "inet", "csm")
@@ -122,13 +124,16 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 		// Restart and rollback can change the engine without replacing the
 		// daemon's startup config. Use the same applied snapshot as the hash
 		// check so a concurrent re-apply cannot split the expected policy.
-		dropIPv4Options = strings.Contains(applied, "chain prerouting")
+		dropIPv4Options = nftHasComponent(applied, "chain prerouting")
 	}
 	if dropIPv4Options {
 		required = append(required, "chain prerouting")
 	}
+	if blockForwarded {
+		required = append(required, "chain preblock", "chain blockgate")
+	}
 	for _, component := range required {
-		if !strings.Contains(output, component) {
+		if !nftHasComponent(output, component) {
 			findings = append(findings, alert.Finding{
 				Severity:  alert.High,
 				Check:     "firewall",
@@ -174,6 +179,18 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 	findings = append(findings, checkDangerousPorts(cfg)...)
 
 	return findings
+}
+
+// nft prints each chain or set declaration on its own line. A rule comment
+// or a component with a longer name does not establish that it exists.
+func nftHasComponent(listing, component string) bool {
+	for line := range strings.Lines(listing) {
+		rest, found := strings.CutPrefix(strings.TrimSpace(line), component)
+		if found && strings.HasPrefix(strings.TrimSpace(rest), "{") {
+			return true
+		}
+	}
+	return false
 }
 
 func nftRulesetStructureHash(out []byte) string {

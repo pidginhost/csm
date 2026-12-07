@@ -12,11 +12,11 @@ import (
 // after the last successful Apply. The engine lock keeps our own concurrent
 // reconfiguration from splitting the pair. An empty baseline means capture
 // failed or this engine attached to an existing table without applying it.
-func (e *Engine) RulesetSnapshot() (current, applied string, err error) {
+func (e *Engine) RulesetSnapshot() (RulesetStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	current, err = e.readRulesetLocked()
-	return current, e.appliedRuleset, err
+	current, err := e.readRulesetLocked()
+	return RulesetStatus{Current: current, Applied: e.appliedRuleset, BlockGateRequired: e.blockGateRequiredLocked()}, err
 }
 
 func (e *Engine) readRulesetLocked() (string, error) {
