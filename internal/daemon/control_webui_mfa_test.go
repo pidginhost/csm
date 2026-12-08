@@ -163,14 +163,14 @@ func (f *mfaFixture) auditEntries(action string) []webui.UIAuditEntry {
 	return out
 }
 
-func (f *mfaFixture) requireCLIAudit(action, target string) {
+func (f *mfaFixture) requireCLIAudit(action, target, details string) {
 	f.t.Helper()
 	entries := f.auditEntries(action)
 	if len(entries) != 1 {
 		f.t.Fatalf("%s audit entries = %+v, want one", action, entries)
 	}
 	e := entries[0]
-	if e.Target != target || e.Actor != "root" || e.Via != "cli" || e.SourceIP != "" {
+	if e.Target != target || e.Actor != "root" || e.Via != "cli" || e.SourceIP != "" || e.Details != details {
 		f.t.Fatalf("%s audit entry = %+v", action, e)
 	}
 }
@@ -205,7 +205,7 @@ func TestMFABeginRefusesUnknownAndReadScope(t *testing.T) {
 		t.Fatalf("enroll ops = %+v", res)
 	}
 	_, err = f.call(control.CmdWebUIMFABegin, control.WebUIMFABeginArgs{Name: "ops"})
-	if err == nil || !strings.Contains(err.Error(), "already enrolled") {
+	if err == nil || err.Error() != "already enrolled; enroll again with --replace to change device" {
 		t.Fatalf("begin on enrolled ops: err = %v", err)
 	}
 	if _, err := f.call(control.CmdWebUIMFABegin, control.WebUIMFABeginArgs{Name: "ops", Replace: true}); err != nil {
@@ -242,7 +242,7 @@ func TestMFAConfirmRevokesCredentialSessions(t *testing.T) {
 	if len(left) != 1 || left[0].Name != "other" {
 		t.Fatalf("sessions left = %+v, want only other", left)
 	}
-	f.requireCLIAudit("mfa_enroll", "ops")
+	f.requireCLIAudit("mfa_enroll", "ops", "sessions_revoked=2")
 	if strings.Contains(f.audit(), b.Secret) {
 		t.Fatal("audit log carries the secret")
 	}
@@ -268,7 +268,7 @@ func TestMFARemoveRevokesAndAudits(t *testing.T) {
 	if f.d.webMFA.Enrolled("ops") {
 		t.Fatal("ops still enrolled")
 	}
-	f.requireCLIAudit("mfa_remove", "ops")
+	f.requireCLIAudit("mfa_remove", "ops", "sessions_revoked=1")
 	if strings.Contains(f.audit(), secret) {
 		t.Fatal("audit log carries the secret")
 	}
@@ -285,7 +285,7 @@ func TestMFARemoveRevokesAndAudits(t *testing.T) {
 	if res.Removed || res.SessionsRevoked != 0 {
 		t.Fatalf("second remove = %+v", res)
 	}
-	f.requireCLIAudit("mfa_remove", "ops")
+	f.requireCLIAudit("mfa_remove", "ops", "sessions_revoked=1")
 	left, err := f.sessions.List(time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -319,7 +319,7 @@ func TestMFAControlWorksWithWebUIDisabled(t *testing.T) {
 	if res.Name != "ops" || res.SessionsRevoked != 0 {
 		t.Fatalf("confirm = %+v", res)
 	}
-	f.requireCLIAudit("mfa_enroll", "ops")
+	f.requireCLIAudit("mfa_enroll", "ops", "sessions_revoked=0")
 
 	raw, err := f.call(control.CmdWebUIMFAList, struct{}{})
 	if err != nil {
@@ -344,7 +344,7 @@ func TestMFAControlWorksWithWebUIDisabled(t *testing.T) {
 	if !rm.Removed || rm.SessionsRevoked != 0 {
 		t.Fatalf("remove = %+v", rm)
 	}
-	f.requireCLIAudit("mfa_remove", "ops")
+	f.requireCLIAudit("mfa_remove", "ops", "sessions_revoked=0")
 	if strings.Contains(f.audit(), secret) {
 		t.Fatal("audit log carries the secret")
 	}
@@ -396,5 +396,37 @@ func TestMFAWithoutStateDBFailsClosed(t *testing.T) {
 	}
 	if _, err := f.call(control.CmdWebUIMFABegin, control.WebUIMFABeginArgs{Name: "ops"}); err == nil {
 		t.Fatal("begin succeeded without a state db")
+	}
+}
+
+func TestMFAConfirmRacingEnrollmentGivesReplaceHint(t *testing.T) {
+	f := newMFAFixture(t, false)
+	first := f.begin("ops")
+	second := f.begin("ops")
+	if _, err := f.call(control.CmdWebUIMFAConfirm, control.WebUIMFAConfirmArgs{ID: first.ID, Code: f.currentCode(first.Secret)}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.call(control.CmdWebUIMFAConfirm, control.WebUIMFAConfirmArgs{ID: second.ID, Code: f.currentCode(second.Secret)})
+	if err == nil || err.Error() != "already enrolled; enroll again with --replace to change device" {
+		t.Fatalf("second confirm: err = %v", err)
+	}
+}
+
+func TestMFAHandlersWithoutManagerRefuse(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.WebUI.Tokens = []config.WebUIToken{{Name: "ops", Token: "ops-token-0123456789abcdef", Scope: "admin"}}
+	prevCfg := config.Active()
+	config.SetActive(cfg)
+	t.Cleanup(func() { config.SetActive(prevCfg) })
+	f := &mfaFixture{t: t, c: &ControlListener{d: &Daemon{cfg: cfg}}}
+	for cmd, args := range map[string]any{
+		control.CmdWebUIMFABegin:   control.WebUIMFABeginArgs{Name: "ops"},
+		control.CmdWebUIMFAConfirm: control.WebUIMFAConfirmArgs{ID: "x", Code: "123456"},
+		control.CmdWebUIMFARemove:  control.WebUIMFARemoveArgs{Name: "ops"},
+		control.CmdWebUIMFAList:    nil,
+	} {
+		if _, err := f.call(cmd, args); err == nil || err.Error() != "MFA is not available" {
+			t.Fatalf("%s: err = %v", cmd, err)
+		}
 	}
 }

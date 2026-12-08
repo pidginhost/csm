@@ -13,7 +13,11 @@ import (
 	"github.com/pidginhost/csm/internal/webui"
 )
 
-var errNoStateDB = errors.New("state database not open")
+var (
+	errNoStateDB       = errors.New("state database not open")
+	errNoMFA           = errors.New("MFA is not available")
+	errAlreadyEnrolled = errors.New("already enrolled; enroll again with --replace to change device")
+)
 
 // noStateDB stands in for a missing state db so the manager fails closed.
 type noStateDB struct{}
@@ -36,6 +40,14 @@ func (d *Daemon) initWebMFA() {
 	d.webMFA = m
 }
 
+// mfa returns the MFA manager, which a daemon that never ran has not built.
+func (c *ControlListener) mfa() (*webmfa.Manager, error) {
+	if c.d.webMFA == nil {
+		return nil, errNoMFA
+	}
+	return c.d.webMFA, nil
+}
+
 // revokeMFASessions logs out name's browser sessions after its enrollment
 // changed and audits the change. With no Web UI server running there are
 // no sessions to revoke: session.New clears them when the UI next starts.
@@ -47,9 +59,13 @@ func (d *Daemon) revokeMFASessions(name, action string) (int, error) {
 }
 
 func (c *ControlListener) handleWebUIMFABegin(argsRaw json.RawMessage) (any, error) {
+	m, err := c.mfa()
+	if err != nil {
+		return nil, err
+	}
 	var args control.WebUIMFABeginArgs
 	if len(argsRaw) > 0 {
-		if err := json.Unmarshal(argsRaw, &args); err != nil {
+		if err = json.Unmarshal(argsRaw, &args); err != nil {
 			return nil, fmt.Errorf("parsing args: %w", err)
 		}
 	}
@@ -67,9 +83,9 @@ func (c *ControlListener) handleWebUIMFABegin(argsRaw json.RawMessage) (any, err
 	if !found {
 		return nil, fmt.Errorf("no webui token named %q", args.Name)
 	}
-	p, err := c.d.webMFA.Begin(args.Name, args.Replace)
+	p, err := m.Begin(args.Name, args.Replace)
 	if errors.Is(err, webmfa.ErrEnrolled) {
-		return nil, fmt.Errorf("%q is already enrolled; enroll again with --replace to change device", args.Name)
+		return nil, errAlreadyEnrolled
 	}
 	if err != nil {
 		return nil, err
@@ -82,18 +98,25 @@ func (c *ControlListener) handleWebUIMFABegin(argsRaw json.RawMessage) (any, err
 }
 
 func (c *ControlListener) handleWebUIMFAConfirm(argsRaw json.RawMessage) (any, error) {
+	m, err := c.mfa()
+	if err != nil {
+		return nil, err
+	}
 	var args control.WebUIMFAConfirmArgs
 	if len(argsRaw) > 0 {
-		if err := json.Unmarshal(argsRaw, &args); err != nil {
+		if err = json.Unmarshal(argsRaw, &args); err != nil {
 			return nil, fmt.Errorf("parsing args: %w", err)
 		}
 	}
-	name, err := c.d.webMFA.Confirm(args.ID, args.Code)
+	name, err := m.Confirm(args.ID, args.Code)
 	switch {
 	case errors.Is(err, webmfa.ErrPendingUnknown):
 		return nil, errors.New("enrollment expired or unknown; run csm webui mfa enroll again")
 	case errors.Is(err, webmfa.ErrBadCode):
 		return nil, errors.New("code did not match; check the device clock and enter the current code")
+	case errors.Is(err, webmfa.ErrEnrolled):
+		// Another enrollment for the same token was confirmed first.
+		return nil, errAlreadyEnrolled
 	case err != nil:
 		return nil, err
 	}
@@ -105,16 +128,20 @@ func (c *ControlListener) handleWebUIMFAConfirm(argsRaw json.RawMessage) (any, e
 }
 
 func (c *ControlListener) handleWebUIMFARemove(argsRaw json.RawMessage) (any, error) {
+	m, err := c.mfa()
+	if err != nil {
+		return nil, err
+	}
 	var args control.WebUIMFARemoveArgs
 	if len(argsRaw) > 0 {
-		if err := json.Unmarshal(argsRaw, &args); err != nil {
+		if err = json.Unmarshal(argsRaw, &args); err != nil {
 			return nil, fmt.Errorf("parsing args: %w", err)
 		}
 	}
 	if args.Name == "" {
 		return nil, errors.New("token name required")
 	}
-	removed, err := c.d.webMFA.Remove(args.Name)
+	removed, err := m.Remove(args.Name)
 	if err != nil || !removed {
 		return control.WebUIMFARemoveResult{}, err
 	}
@@ -126,7 +153,10 @@ func (c *ControlListener) handleWebUIMFARemove(argsRaw json.RawMessage) (any, er
 }
 
 func (c *ControlListener) handleWebUIMFAList(json.RawMessage) (any, error) {
-	m := c.d.webMFA
+	m, err := c.mfa()
+	if err != nil {
+		return nil, err
+	}
 	res := control.WebUIMFAListResult{Enrolled: []control.WebUIMFAListed{}}
 	for _, e := range m.List() {
 		res.Enrolled = append(res.Enrolled, control.WebUIMFAListed{Name: e.Name, EnrolledAt: e.EnrolledAt})

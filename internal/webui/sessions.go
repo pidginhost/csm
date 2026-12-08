@@ -2,7 +2,6 @@ package webui
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -183,7 +182,7 @@ func (s *Server) auditSessionRevoke(r *http.Request, actor, via, id string) {
 // when a revocation fails, since the enrollment change it follows stands.
 func (s *Server) RevokeCredentialSessions(name, action string) (int, error) {
 	n, err := s.revokeNamedSessions(name)
-	auditErr := appendCLIAudit(s.cfg.StatePath, action, name, fmt.Sprintf("%d browser sessions revoked", n))
+	auditErr := appendCLIAudit(s.cfg.StatePath, action, name, n)
 	return n, errors.Join(err, auditErr)
 }
 
