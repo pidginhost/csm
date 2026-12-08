@@ -1,0 +1,111 @@
+package central
+
+import (
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/pidginhost/csm/internal/centralproto"
+)
+
+// Errors a fetch or pull returns besides the centralproto categories.
+var (
+	ErrUnauthorized = errors.New("central: node refused")
+	ErrBadStatus    = errors.New("central: unexpected status")
+	ErrTooLarge     = errors.New("central: response too large")
+)
+
+// response is a fetched answer with its body read up to a limit.
+type response struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// do reads at most limit+1 decoded bytes from a successful response.
+func (c *Client) do(req *http.Request, limit int64) (response, error) {
+	hc := *c.cfg.HTTP
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
+	if err != nil {
+		return response{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return response{status: resp.StatusCode, header: resp.Header}, nil
+	}
+	var reader io.Reader = resp.Body
+	// The default transport removes this header when it decodes gzip itself.
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		zr, gzipErr := gzip.NewReader(reader)
+		if gzipErr != nil {
+			return response{}, gzipErr
+		}
+		defer func() { _ = zr.Close() }()
+		reader = zr
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return response{}, err
+	}
+	return response{status: resp.StatusCode, header: resp.Header, body: body}, nil
+}
+
+// refreshDiscovery fetches the discovery document and applies it: root
+// revocations first, even from a refused document, then the document itself
+// when it is later than the one held.
+func (c *Client) refreshDiscovery(ctx context.Context) error {
+	err := c.fetchDiscovery(ctx)
+	return errors.Join(err, c.save())
+}
+
+func (c *Client) fetchDiscovery(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.DiscoveryURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(req, centralproto.MaxDiscoveryBytes)
+	if err != nil {
+		return fmt.Errorf("central: fetch discovery: %w", err)
+	}
+	if resp.status != http.StatusOK {
+		return fmt.Errorf("%w: discovery answered %d", ErrBadStatus, resp.status)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, revoked, openErr := centralproto.OpenDiscovery(resp.body, c.trust)
+	if c.revoke(revoked) {
+		c.reopenHeldDiscovery()
+		c.recheck()
+	}
+	if openErr != nil {
+		return fmt.Errorf("central: discovery refused: %w", openErr)
+	}
+	if c.discovery == nil || d.IssuedAt.After(c.discovery.IssuedAt) {
+		c.discovery, c.discoveryRaw = d, resp.body
+		c.dirty[keyDiscovery] = true
+		c.setRevokedKeys()
+		c.recheck()
+	}
+	return nil
+}
+
+// reopenHeldDiscovery reselects the verifying signature under current trust.
+// The caller holds c.mu.
+func (c *Client) reopenHeldDiscovery() {
+	if c.discoveryRaw == nil {
+		return
+	}
+	d, _, err := centralproto.OpenDiscovery(c.discoveryRaw, c.trust)
+	c.discovery = d
+	if err != nil {
+		c.discoveryRaw = nil
+		c.dirty[keyDiscovery] = true
+		c.setRevokedKeys()
+	}
+}

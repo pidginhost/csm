@@ -1,0 +1,74 @@
+{
+  "name": "two-signatures-one-valid",
+  "description": "The first signature is by sig-2, whose cert expired a day before t0; the second is by sig-1 with a valid cert. The file is accepted through the second.",
+  "reader_level": 1,
+  "now": "2026-01-01T01:00:00Z",
+  "roots": {
+    "primary": "2WJo4v_jWsepOeWpdKT6SqFIDIm1LMz9RGlw2QOuE3M",
+    "recovery": "x1r1nyj-uzYHNRMZp9it9pqPKfYarrmPFx2BdaHJyjE"
+  },
+  "discovery": null,
+  "base": null,
+  "input": {
+    "payload": "eyJmb3JtYXQiOjIsIm1pbl9yZWFkZXIiOjEsInZlcnNpb24iOjcsImlzc3VlZF9hdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDBaIiwiZXhwaXJlc19hdCI6IjIwMjYtMDEtMDNUMDA6MDA6MDBaIiwiZW50cmllcyI6W3sia2V5IjoiMjAwMTpkYjg6OjEiLCJzY29yZSI6NTUsImNsYXNzZXMiOlsicGhwX3JlbGF5Iiwic3BhbSJdLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIyOjAwOjAwWiJ9LHsia2V5IjoiMjAzLjAuMTEzLjUiLCJzY29yZSI6ODAsImNsYXNzZXMiOlsiYnJ1dGVmb3JjZSJdLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIzOjAwOjAwWiJ9XX0",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktNGQ0YWE3Njk0NjY5MmExZCIsInR5cCI6ImNzbS1saXN0LXNuYXBzaG90In0",
+        "header": {
+          "csm_cert": {
+            "payload": "eyJrZXlfaWQiOiJlZDI1NTE5LTRkNGFhNzY5NDY2OTJhMWQiLCJwdWJsaWNfa2V5IjoiVGQwUU51ZENPSUVTMjRtak5xVTU5aWhLUl9objdiNm9wQXNJWmUzY250NCIsIm5vdF9iZWZvcmUiOiIyMDI1LTExLTAxVDAwOjAwOjAwWiIsIm5vdF9hZnRlciI6IjIwMjUtMTItMzFUMDA6MDA6MDBaIn0",
+            "signatures": [
+              {
+                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1zaWduaW5nLWNlcnQifQ",
+                "signature": "gEpRD6zdF7hOkHKOTuzS3kr_JbNVaRgfDStH686LH8t_bivOUyoTgqzWYKYctvj-TXB8BLjZOjK-nuowlwCoBw"
+              }
+            ]
+          }
+        },
+        "signature": "Wv7v0wrLh_Ty6VWKSMM_miQ-_0EaD6_puCe0lNFKtFmPSzx7lpOJSg3r5jWt_E21b3E5WiIgEXD3WeVEA72GAQ"
+      },
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktZWIwYzIyZTFjYjI2ODNhZCIsInR5cCI6ImNzbS1saXN0LXNuYXBzaG90In0",
+        "header": {
+          "csm_cert": {
+            "payload": "eyJrZXlfaWQiOiJlZDI1NTE5LWViMGMyMmUxY2IyNjgzYWQiLCJwdWJsaWNfa2V5IjoiR0I4dzkxWFBHOVQ5SVFmLWxqSFpfaXpZTFY5VnpMZ3dBWHJxZ2pPRzVobyIsIm5vdF9iZWZvcmUiOiIyMDI1LTEyLTMxVDIzOjU1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjYtMDMtMDJUMDA6MDA6MDBaIn0",
+            "signatures": [
+              {
+                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1zaWduaW5nLWNlcnQifQ",
+                "signature": "wtXBvPQRzhPE5fedd6VQA-yZwJpxGAnzJTFba7qoi1hYgfRuoxeo7a9l2-8S2cvI9WtfxLhIJLxw8K-3kKp4Bg"
+              }
+            ]
+          }
+        },
+        "signature": "FMQsJ0G7umceAzcYNl27qRHN7mph6xGcPqt3HDQAgnTV5xhFxD_M3YtWMyrWlJe0tiPXcO4mclsHOPU9TL6GAA"
+      }
+    ]
+  },
+  "input_type": "csm-list-snapshot",
+  "expect": {
+    "result": "accept",
+    "error": null,
+    "acting": true,
+    "entries": [
+      {
+        "key": "2001:db8::1",
+        "acted": true,
+        "classes": [
+          "php_relay",
+          "spam"
+        ],
+        "score": 55,
+        "last_seen": "2025-12-31T22:00:00Z"
+      },
+      {
+        "key": "203.0.113.5",
+        "acted": true,
+        "classes": [
+          "bruteforce"
+        ],
+        "score": 80,
+        "last_seen": "2025-12-31T23:00:00Z"
+      }
+    ]
+  }
+}

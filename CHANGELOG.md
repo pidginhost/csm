@@ -17,6 +17,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Added
 
+- The docs now publish the format 2 central protocol and its test vectors, ahead of CSM support.
 - Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
 
 ### Changed

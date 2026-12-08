@@ -1,0 +1,58 @@
+{
+  "name": "diff-version-gap",
+  "description": "A valid diff from version 8 to 9 offered to a reader that holds version 7.",
+  "reader_level": 1,
+  "now": "2026-01-01T01:00:00Z",
+  "roots": {
+    "primary": "2WJo4v_jWsepOeWpdKT6SqFIDIm1LMz9RGlw2QOuE3M",
+    "recovery": "x1r1nyj-uzYHNRMZp9it9pqPKfYarrmPFx2BdaHJyjE"
+  },
+  "discovery": null,
+  "base": {
+    "payload": "eyJmb3JtYXQiOjIsIm1pbl9yZWFkZXIiOjEsInZlcnNpb24iOjcsImlzc3VlZF9hdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDBaIiwiZXhwaXJlc19hdCI6IjIwMjYtMDEtMDNUMDA6MDA6MDBaIiwiZW50cmllcyI6W3sia2V5IjoiMjAwMTpkYjg6OjEiLCJzY29yZSI6NTUsImNsYXNzZXMiOlsicGhwX3JlbGF5Iiwic3BhbSJdLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIyOjAwOjAwWiJ9LHsia2V5IjoiMjAzLjAuMTEzLjUiLCJzY29yZSI6ODAsImNsYXNzZXMiOlsiYnJ1dGVmb3JjZSJdLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIzOjAwOjAwWiJ9XX0",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktZWIwYzIyZTFjYjI2ODNhZCIsInR5cCI6ImNzbS1saXN0LXNuYXBzaG90In0",
+        "header": {
+          "csm_cert": {
+            "payload": "eyJrZXlfaWQiOiJlZDI1NTE5LWViMGMyMmUxY2IyNjgzYWQiLCJwdWJsaWNfa2V5IjoiR0I4dzkxWFBHOVQ5SVFmLWxqSFpfaXpZTFY5VnpMZ3dBWHJxZ2pPRzVobyIsIm5vdF9iZWZvcmUiOiIyMDI1LTEyLTMxVDIzOjU1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjYtMDMtMDJUMDA6MDA6MDBaIn0",
+            "signatures": [
+              {
+                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1zaWduaW5nLWNlcnQifQ",
+                "signature": "wtXBvPQRzhPE5fedd6VQA-yZwJpxGAnzJTFba7qoi1hYgfRuoxeo7a9l2-8S2cvI9WtfxLhIJLxw8K-3kKp4Bg"
+              }
+            ]
+          }
+        },
+        "signature": "FMQsJ0G7umceAzcYNl27qRHN7mph6xGcPqt3HDQAgnTV5xhFxD_M3YtWMyrWlJe0tiPXcO4mclsHOPU9TL6GAA"
+      }
+    ]
+  },
+  "input": {
+    "payload": "eyJmb3JtYXQiOjIsIm1pbl9yZWFkZXIiOjEsImZyb21fdmVyc2lvbiI6OCwidG9fdmVyc2lvbiI6OSwiaXNzdWVkX2F0IjoiMjAyNi0wMS0wMVQwMDowMDowMFoiLCJleHBpcmVzX2F0IjoiMjAyNi0wMS0wM1QwMDowMDowMFoiLCJhZGRlZCI6W3sia2V5IjoiMTk4LjUxLjEwMC43Iiwic2NvcmUiOjQwLCJjbGFzc2VzIjpbInNwYW0iXSwibGFzdF9zZWVuIjoiMjAyNi0wMS0wMVQwMDowMDowMFoifV0sImNoYW5nZWQiOltdLCJyZW1vdmVkIjpbXX0",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktZWIwYzIyZTFjYjI2ODNhZCIsInR5cCI6ImNzbS1saXN0LWRpZmYifQ",
+        "header": {
+          "csm_cert": {
+            "payload": "eyJrZXlfaWQiOiJlZDI1NTE5LWViMGMyMmUxY2IyNjgzYWQiLCJwdWJsaWNfa2V5IjoiR0I4dzkxWFBHOVQ5SVFmLWxqSFpfaXpZTFY5VnpMZ3dBWHJxZ2pPRzVobyIsIm5vdF9iZWZvcmUiOiIyMDI1LTEyLTMxVDIzOjU1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjYtMDMtMDJUMDA6MDA6MDBaIn0",
+            "signatures": [
+              {
+                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1zaWduaW5nLWNlcnQifQ",
+                "signature": "wtXBvPQRzhPE5fedd6VQA-yZwJpxGAnzJTFba7qoi1hYgfRuoxeo7a9l2-8S2cvI9WtfxLhIJLxw8K-3kKp4Bg"
+              }
+            ]
+          }
+        },
+        "signature": "yRH5vsWqd-VKysyDQGBoEhIN9cjc5c5ui8hQGhGSrg6nU3-kVpcKxgVXPiIBSyfURy7ghiMQvKhRGWVyvm9_Dw"
+      }
+    ]
+  },
+  "input_type": "csm-list-diff",
+  "expect": {
+    "result": "refuse",
+    "error": "version_gap",
+    "acting": false,
+    "entries": []
+  }
+}
