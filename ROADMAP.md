@@ -289,22 +289,19 @@ a malformed or oversized reply is refused with the previous data kept.
 
 **Size:** M.
 
-### MFA for browser administrators
+### WebAuthn for browser administrators
 
-**Problem:** a browser login takes one admin credential, so a leaked token is
-a full admin session wherever the port is reachable. The default install
-serves the UI on an IP address with a self-signed certificate, where browsers
-refuse WebAuthn, so the first factor is TOTP from an authenticator app.
+**Problem:** a browser login takes an admin token plus an optional TOTP code,
+which a phishing page can relay. Security keys and passkeys bind the login to
+the origin, but browsers refuse WebAuthn on IP addresses and self-signed
+certificates, which is the default install.
 
-**Acceptance:** an admin credential can require a TOTP code at browser login,
-and the operator can require it for every browser login; root enrolls,
-resets and removes it with a CLI command on the host, which is also the
-lost-device recovery; the secret is never returned by the API or logged; a
-code is accepted once within a narrow clock window, and failed codes count
-toward the login limit; enrollment, reset and removal revoke that
-credential's browser sessions; API bearer tokens are unchanged. WebAuthn
-follows as an option for hosts with a real hostname and certificate. See
-[browser sessions](docs/src/webui.md#browser-sessions).
+**Acceptance:** on a host with a real hostname and certificate, root can
+register a security key or passkey for an admin credential next to its TOTP
+enrollment, through the same CLI and with the same session revocation; a
+registered credential needs the key at browser login; hosts without a usable
+origin keep TOTP; the key material never leaves the host. See
+[two-factor login](docs/src/webui.md#two-factor-login).
 
 **Size:** M.
 

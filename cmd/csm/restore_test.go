@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"net"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/state"
 	csmstore "github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 // A live daemon holds state/csm.db open and mmap'd; bbolt's flock is
@@ -218,6 +221,7 @@ func TestRestoreArchiveSkipsTransientStateFromOlderBackup(t *testing.T) {
 	entries := []archiveTestEntry{
 		{name: "state/csm.db", size: int64(len(dbBytes)), body: dbBytes},
 		{name: "state/latest_findings.json", size: 2, body: []byte("[]")},
+		{name: "state/archives/.csm-backup-db-1234.snap", size: 3, body: []byte("raw")},
 		{name: "state/firewall/confirm_pending", size: 7, body: []byte("pending")},
 		{name: "state/exports/export-old/staged.csmbak", size: 7, body: []byte("partial")},
 	}
@@ -231,7 +235,7 @@ func TestRestoreArchiveSkipsTransientStateFromOlderBackup(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "latest_findings.json")); err != nil {
 		t.Fatalf("ordinary state file not restored: %v", err)
 	}
-	for _, rel := range []string{"firewall/confirm_pending", "exports/export-old/staged.csmbak"} {
+	for _, rel := range []string{"firewall/confirm_pending", "exports/export-old/staged.csmbak", "archives/.csm-backup-db-1234.snap"} {
 		if _, err := os.Stat(filepath.Join(dst, filepath.FromSlash(rel))); !os.IsNotExist(err) {
 			t.Fatalf("restore imported transient state %q: %v", rel, err)
 		}
@@ -743,5 +747,48 @@ func TestRestoreArchiveStripsLoginStanding(t *testing.T) {
 	t.Cleanup(func() { _ = restoredDB.Close() })
 	if got, err := restoredDB.LoadLoginStanding(); err != nil || len(got) != 0 {
 		t.Fatalf("restore kept login standing: %v, %v", got, err)
+	}
+}
+
+func TestRestoreArchiveStripsWebUIMFA(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "backup.tar.gz")
+	dbDir := filepath.Join(dir, "source-db")
+	db, openErr := csmstore.Open(dbDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	secret := []byte(rand.Text()[:20])
+	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dbBytes, readErr := os.ReadFile(filepath.Join(dbDir, "csm.db"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if err := writeArchiveEntries(archive, []archiveTestEntry{{name: "state/csm.db", size: int64(len(dbBytes)), body: dbBytes}}); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "restored-state")
+	if err := RestoreBackupArchive(archive, BackupSources{StateDir: dst}); err != nil {
+		t.Fatal(err)
+	}
+	restoredBytes, readErr := os.ReadFile(filepath.Join(dst, "csm.db"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if bytes.Contains(restoredBytes, secret) || bytes.Contains(restoredBytes, []byte(webmfa.EncodeSecret(secret))) || bytes.Contains(restoredBytes, []byte(base64.StdEncoding.EncodeToString(secret))) {
+		t.Fatal("restore brought back the MFA secret")
+	}
+	restoredDB, openErr := csmstore.Open(dst)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	t.Cleanup(func() { _ = restoredDB.Close() })
+	if got, err := restoredDB.LoadWebUIMFA(); err != nil || len(got) != 0 {
+		t.Fatalf("restore kept MFA enrollments: %d, %v", len(got), err)
 	}
 }

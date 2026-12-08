@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -42,7 +44,7 @@ func (s *Server) auditLog(r *http.Request, action, target, details string) {
 // has no session yet, and logout or revocation ends the session that made
 // the request, so those handlers name the actor themselves.
 func (s *Server) auditLogAs(r *http.Request, actor, via, action, target, details string) {
-	entry := UIAuditEntry{
+	if err := appendUIAudit(s.cfg.StatePath, UIAuditEntry{
 		Timestamp: time.Now(),
 		Action:    action,
 		Target:    target,
@@ -50,20 +52,44 @@ func (s *Server) auditLogAs(r *http.Request, actor, via, action, target, details
 		SourceIP:  extractClientIP(r),
 		Actor:     actor,
 		Via:       via,
+	}); err != nil {
+		log.Printf("webui: %v", err)
 	}
+}
 
-	path := filepath.Join(s.cfg.StatePath, uiAuditFile)
+// AppendCLIAudit records an action root took through the CLI, for when no
+// Web UI server is running to record it. With no server no browser session
+// exists, so the entry says none were revoked.
+func AppendCLIAudit(statePath, action, target string) error {
+	return appendCLIAudit(statePath, action, target, 0)
+}
+
+func appendCLIAudit(statePath, action, target string, sessionsRevoked int) error {
+	return appendUIAudit(statePath, UIAuditEntry{
+		Timestamp: time.Now(),
+		Action:    action,
+		Target:    target,
+		Details:   fmt.Sprintf("sessions_revoked=%d", sessionsRevoked),
+		Actor:     "root",
+		Via:       "cli",
+	})
+}
+
+// uiAuditMu makes rotation and append one step for every writer: two that
+// both saw an oversized log would otherwise rotate twice and rename the
+// fresh file over the archived history.
+var uiAuditMu sync.Mutex
+
+func appendUIAudit(statePath string, entry UIAuditEntry) error {
+	path := filepath.Join(statePath, uiAuditFile)
 	data, err := json.Marshal(entry)
 	if err != nil {
-		return
+		return err
 	}
 	data = append(data, '\n')
 
-	// Rotation and append are one step: two writers that both saw an
-	// oversized log would otherwise rotate twice and rename the fresh file
-	// over the archived history.
-	s.auditMu.Lock()
-	defer s.auditMu.Unlock()
+	uiAuditMu.Lock()
+	defer uiAuditMu.Unlock()
 	if info, statErr := os.Stat(path); statErr == nil && info.Size() > maxUIAuditSize {
 		if renameErr := os.Rename(path, path+".1"); renameErr != nil {
 			log.Printf("webui: audit rotation failed for %s: %v", path, renameErr)
@@ -73,17 +99,16 @@ func (s *Server) auditLogAs(r *http.Request, actor, via, action, target, details
 	// #nosec G304 -- filepath.Join under operator-configured StatePath.
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
-		log.Printf("webui: audit open failed for %s: %v", path, err)
-		return
+		return fmt.Errorf("audit open failed for %s: %w", path, err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		log.Printf("webui: audit write failed for %s: %v", path, err)
-		return
+		return fmt.Errorf("audit write failed for %s: %w", path, err)
 	}
 	if err := f.Close(); err != nil {
-		log.Printf("webui: audit close failed for %s: %v", path, err)
+		return fmt.Errorf("audit close failed for %s: %w", path, err)
 	}
+	return nil
 }
 
 type auditActorKey struct{}

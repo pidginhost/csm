@@ -14,10 +14,12 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
+- Backups, exports and support bundles omit extra copies of the state database even when renamed or stored in subdirectories.
 
 ### Added
 
 - The docs now publish the format 2 central protocol and its test vectors, ahead of CSM support.
+- Web UI logins can require a code from an authenticator app; enroll each admin token on the server with `csm webui mfa enroll`.
 - Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
 
 ### Changed

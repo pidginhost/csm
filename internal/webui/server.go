@@ -37,6 +37,7 @@ import (
 	"github.com/pidginhost/csm/internal/session"
 	"github.com/pidginhost/csm/internal/state"
 	persiststore "github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 // IPBlocker abstracts the firewall engine for block/unblock operations.
@@ -96,6 +97,7 @@ const (
 type Server struct {
 	sessions        *session.Manager
 	sessionNow      func() time.Time
+	mfa             *webmfa.Manager // nil means no second factor
 	cfg             *config.Config
 	store           *state.Store
 	httpSrv         *http.Server
@@ -145,11 +147,15 @@ type Server struct {
 	threatActionMu sync.Mutex // serialize operator block, clear and undo decisions
 	loginMu        sync.Mutex
 	loginAttempts  map[string][]time.Time
+	mfaRefusalMu   sync.Mutex
+	mfaRefusalLog  map[string]time.Time // last bearer refusal logged per enrolled token name
+	findingSink    func(alert.Finding)  // nil drops MFA findings
+	mfaFindingMu   sync.Mutex
+	mfaFindingLast map[[2]string]time.Time // last MFA finding raised per check and token name
 	apiMu          sync.Mutex
 	apiRequests    map[string][]time.Time // per-IP API rate limiting
 	scanMu         sync.Mutex
 	scanRunning    bool       // only one scan at a time
-	auditMu        sync.Mutex // serializes UI audit rotation and appends
 	modSecApplyMu  sync.Mutex // serializes modsec rules apply (write+reload+rollback)
 	sigCountMu     sync.RWMutex
 	// settingsSaveHook runs before reading or changing a settings save's
@@ -159,6 +165,9 @@ type Server struct {
 	// config, so the daemon can push safe-field values into the subsystems
 	// that cache them. nil in handler tests.
 	configAppliedHook func()
+	// loginSessionHook runs after a login's enrollment check and before
+	// its session is created; tests interleave an enrollment there.
+	loginSessionHook func()
 	// verifyFinding is per server so handler tests can inject a verdict without
 	// replacing process-wide behavior while another server is handling a request.
 	verifyFinding func(checks.VerifyInput) checks.VerifyResult
@@ -227,6 +236,7 @@ func New(cfg *config.Config, store *state.Store) (*Server, error) {
 		store:            store,
 		startTime:        time.Now(),
 		loginAttempts:    make(map[string][]time.Time),
+		mfaRefusalLog:    make(map[string]time.Time),
 		apiRequests:      make(map[string][]time.Time),
 		pruneDone:        make(chan struct{}),
 		forwarderSource:  selectForwarderSource(),
@@ -761,6 +771,16 @@ func (s *Server) signatureCount() int {
 // HasUI returns true if UI templates were loaded from disk.
 func (s *Server) HasUI() bool {
 	return s.hasUI
+}
+
+// SetMFA installs the second-factor manager. Call it before Start.
+func (s *Server) SetMFA(m *webmfa.Manager) {
+	s.mfa = m
+}
+
+// SetFindingSink installs where MFA misuse findings go. Call it before Start.
+func (s *Server) SetFindingSink(fn func(alert.Finding)) {
+	s.findingSink = fn
 }
 
 // SetIPBlocker sets the firewall engine for block/unblock operations.

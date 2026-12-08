@@ -54,6 +54,9 @@ func RestoreBackupArchive(archive string, dst BackupSources) (err error) {
 		if err := csmstore.DisarmLoginStandingSnapshot(stagedDB); err != nil {
 			return fmt.Errorf("disarming restored login standing: %w", err)
 		}
+		if err := csmstore.DisarmWebUIMFASnapshot(stagedDB); err != nil {
+			return fmt.Errorf("disarming restored MFA enrollments: %w", err)
+		}
 	} else if !os.IsNotExist(statErr) {
 		return fmt.Errorf("inspecting restored state database: %w", statErr)
 	}
@@ -224,7 +227,7 @@ func extractBackupArchive(archive, stageRoot string, maxBytes int64) (_ stagedBa
 			return staged, fmt.Errorf("rejecting duplicate archive entry: %q", hdr.Name)
 		}
 		seen[clean] = struct{}{}
-		if isTransientBackupStateEntry(clean) {
+		if csmstore.IsStateDBLeftover(clean) || isTransientBackupStateEntry(clean) {
 			continue
 		}
 		if hdr.Typeflag == tar.TypeDir {

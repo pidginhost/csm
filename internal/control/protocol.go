@@ -108,6 +108,13 @@ const (
 	CmdScanStatus  = "scan.status"
 	CmdScanReport  = "scan.report"
 	CmdScanCancel  = "scan.cancel"
+
+	// Web UI two-factor enrollment. The begin result is the only place a
+	// TOTP secret leaves the daemon, so nothing may log these payloads.
+	CmdWebUIMFABegin   = "webui.mfa.begin"
+	CmdWebUIMFAConfirm = "webui.mfa.confirm"
+	CmdWebUIMFARemove  = "webui.mfa.remove"
+	CmdWebUIMFAList    = "webui.mfa.list"
 )
 
 // Request is the single JSON object the client sends per connection.
@@ -275,6 +282,70 @@ type ThreatForgetResult struct {
 	Events  int    `json:"events"`
 	Network string `json:"network,omitempty"`
 	Message string `json:"message"`
+}
+
+// Web UI MFA error texts. The CLI asks for the code again only on
+// WebUIMFAErrBadCode, so the daemon and the CLI share these strings.
+const (
+	WebUIMFAErrExpired         = "enrollment expired or unknown; run csm webui mfa enroll again"
+	WebUIMFAErrBadCode         = "code did not match; check the device clock and enter the current code"
+	WebUIMFAErrAlreadyEnrolled = "already enrolled; enroll again with --replace to change device"
+)
+
+// WebUIMFABeginArgs starts enrolling the admin token Name. Replace keeps an
+// existing enrollment active until the new one is confirmed.
+type WebUIMFABeginArgs struct {
+	Name    string `json:"name"`
+	Replace bool   `json:"replace,omitempty"`
+}
+
+// WebUIMFABeginResult carries the new secret as unpadded base32 and its
+// otpauth URI. ID names the pending enrollment for confirm.
+type WebUIMFABeginResult struct {
+	ID     string `json:"id"`
+	Secret string `json:"secret"`
+	URI    string `json:"uri"`
+}
+
+// WebUIMFAConfirmArgs activates a pending enrollment with the app's code.
+type WebUIMFAConfirmArgs struct {
+	ID   string `json:"id"`
+	Code string `json:"code"`
+}
+
+// WebUIMFAConfirmResult names the enrolled token and how many of its
+// browser sessions were logged out.
+type WebUIMFAConfirmResult struct {
+	Name            string `json:"name"`
+	SessionsRevoked int    `json:"sessions_revoked"`
+}
+
+// WebUIMFARemoveArgs names the token whose enrollment to delete.
+type WebUIMFARemoveArgs struct {
+	Name string `json:"name"`
+}
+
+// WebUIMFARemoveResult reports whether an enrollment existed and how many
+// browser sessions were logged out with it.
+type WebUIMFARemoveResult struct {
+	Removed         bool `json:"removed"`
+	SessionsRevoked int  `json:"sessions_revoked"`
+}
+
+// WebUIMFAListed is one enrollment, without its secret. Unusable marks an
+// enrollment whose stored secret is unreadable, so its logins always fail.
+type WebUIMFAListed struct {
+	Name       string    `json:"name"`
+	EnrolledAt time.Time `json:"enrolled_at"`
+	Unusable   bool      `json:"unusable,omitempty"`
+}
+
+// WebUIMFAListResult lists enrollments. LoadError is set when the
+// enrollments could not be read and every admin login is refused.
+type WebUIMFAListResult struct {
+	Enrolled   []WebUIMFAListed `json:"enrolled"`
+	RequireMFA bool             `json:"require_mfa"`
+	LoadError  string           `json:"load_error,omitempty"`
 }
 
 // AntispamLearnArgs carries one file for CmdAntispamLearn. The snapshot

@@ -122,6 +122,11 @@ Exit status 3 means the scan did not cover everything:
 | `csm webserver-integration <install\|upgrade\|status\|validate\|remove>` | Install, upgrade, or remove the challenge reverse-proxy snippets for the detected web server. |
 | `csm pam <install\|uninstall\|status>` | Install or remove the `pam_csm.so` PAM hook (`csm pam --help`). |
 | `csm report enroll` | Generate an abuse-reporting node key pair. |
+| `csm webui mfa enroll <name> [--replace]` | Enroll an authenticator app for admin token `<name>`. The daemon must be running. See [Two-factor login](webui.md#two-factor-login). |
+| `csm webui mfa list` | List enrolled tokens and whether `webui.require_mfa` is on. |
+| `csm webui mfa remove <name>` | Remove an enrollment and log out that token's browser sessions. This is the recovery for a lost device. |
+
+For a token name beginning with a dash, place `--` before the name in the enroll or remove command. Put `--replace` before `--` when replacing the authenticator.
 
 ### Uninstall
 
@@ -295,6 +300,16 @@ Each started live monitor also gets a `backend: <feature>` check naming the back
 
 A monitor on `none` passes when its `detection.<feature>_backend` is `none`. Otherwise it warns, with a pointer to the startup log.
 
+#### `webui mfa`
+
+With the Web UI enabled, doctor asks the running daemon for its [two-factor login](webui.md#two-factor-login) enrollments. It warns when:
+
+- `webui.require_mfa` is on and no current admin token has a usable enrollment.
+- An enrollment is damaged or names a token that is missing or no longer has admin scope.
+- `webui.require_mfa` is on and a current unenrolled admin token has no `allowed_ips`. There is one line per token.
+
+It fails when the daemon could not read its MFA state, because admin logins are refused until that is fixed. A daemon that cannot answer the request skips these checks.
+
 ### Support bundles
 
 Support bundles use a new filename and mode 0600. Use a directory owned by root or the collecting account, with the same directory protections as `csm store export`.
@@ -326,6 +341,7 @@ Review logs and store data for older credentials, embedded backups, account name
 ### What backup does
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
+- It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
 - It verifies both the control socket and the state lock before reading data.
 
 ### What restore does
@@ -365,6 +381,10 @@ If a limit or space check fails, retain the original archive, provision enough s
 ### Login standing
 
 Login standing is left out of backups and exports, and removed during a restore or a full store import. Addresses earn it again from new logins.
+
+### Web UI MFA enrollments
+
+Web UI MFA enrollments are left out of backups, exports and support bundles, and removed during a restore or a full store import. Enroll admin tokens again afterwards. See [Two-factor login](webui.md#two-factor-login).
 
 ### Archives with an older admission ledger
 

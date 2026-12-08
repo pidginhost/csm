@@ -178,15 +178,34 @@ func (db *DB) ClearBrowserSessions() error {
 	})
 }
 
-// DisarmBrowserSessionsSnapshot strips session verifiers and the antispam
-// learning ledger from a private, stopped snapshot. The ledger cannot be
-// restored without its anchor bodies and hash keys, and an old one resumed
-// against live storage would steer audits back to stale targets. It must
-// never be called on the daemon's live database.
+// DisarmBrowserSessionsSnapshot strips session verifiers, Web UI MFA
+// enrollments and the antispam learning ledger from a private, stopped
+// snapshot, for store export and import. A TOTP secret must never leave the
+// host. The ledger cannot be restored without its anchor bodies and hash
+// keys, and an old one resumed against live storage would steer audits back
+// to stale targets. It must never be called on the daemon's live database.
 func DisarmBrowserSessionsSnapshot(path string) error {
 	if err := verifySnapshot(path); err != nil {
 		return err
 	}
+	// Compact even if the buckets were already absent: earlier revocations
+	// may have left metadata in free pages.
+	return clearAndCompactSnapshot(path, func(db *DB) error {
+		if err := db.ClearBrowserSessions(); err != nil {
+			return err
+		}
+		if err := db.clearWebUIMFA(); err != nil {
+			return err
+		}
+		return db.clearLearning()
+	})
+}
+
+// clearAndCompactSnapshot runs clear on a verified, private, stopped snapshot,
+// then compacts it into place. Only live records are copied, so cleared
+// values do not survive in free pages.
+func clearAndCompactSnapshot(path string, clear func(*DB) error) error {
+	// The daemon's export scratch sweep matches this prefix.
 	file, err := os.CreateTemp(filepath.Dir(path), ".session-free-*")
 	if err != nil {
 		return err
@@ -203,14 +222,9 @@ func DisarmBrowserSessionsSnapshot(path string) error {
 		}
 		defer func() { result = errors.Join(result, snapshot.Close()) }()
 		db := &DB{bolt: snapshot, path: path}
-		if clearErr := db.ClearBrowserSessions(); clearErr != nil {
+		if clearErr := clear(db); clearErr != nil {
 			return clearErr
 		}
-		if clearErr := db.clearLearning(); clearErr != nil {
-			return clearErr
-		}
-		// Compact even if the bucket was already absent: earlier revocations
-		// may have left metadata in free pages. Only live records are copied.
 		_, _, compactErr := db.CompactInto(cleanPath, 16*1024*1024)
 		return compactErr
 	}()

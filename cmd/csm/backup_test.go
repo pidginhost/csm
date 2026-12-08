@@ -2,7 +2,10 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -14,6 +17,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/state"
 	csmstore "github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/webmfa"
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestBackupArchive_IncludesConfigAndConfDir(t *testing.T) {
@@ -378,5 +383,188 @@ func TestBackupArchiveStripsLoginStanding(t *testing.T) {
 	t.Cleanup(func() { _ = snapshot.Close() })
 	if got, err := snapshot.LoadLoginStanding(); err != nil || len(got) != 0 {
 		t.Fatalf("backup kept login standing: %v, %v", got, err)
+	}
+}
+
+func TestBackupArchiveSkipsStateDBLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	db, openErr := csmstore.Open(stateDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	secret := []byte(rand.Text()[:20])
+	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The real preview path leaves its full copy beside the database.
+	preview, err := runStoreCompact(stateDir, StoreCompactOptions{Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(preview.DstPath) != stateDir {
+		t.Fatalf("preview copy is not in the state dir: %s", preview.DstPath)
+	}
+	raw, err := os.ReadFile(preview.DstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := []byte(webmfa.EncodeSecret(secret))
+	if !bytes.Contains(raw, encoded) {
+		t.Fatal("fixture copy does not carry the secret")
+	}
+	subdir := filepath.Join(stateDir, "archives")
+	if err = os.Mkdir(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"saved-copy", "csm-export-bbolt-1234.snap", ".csm-backup-db-1234.snap"} {
+		if err = os.WriteFile(filepath.Join(subdir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{".csm-restore-old-1234", ".csm-restore-new-1234", ".session-free-1234", ".csm-backup-db-1234.snap"} {
+		if err = os.WriteFile(filepath.Join(stateDir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDir := filepath.Join(stateDir, ".csm-restore-old-5678")
+	if err = os.Mkdir(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(oldDir, "csm.db"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(stateDir, "kept.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backup.tar.gz")
+	if err = WriteBackupArchive(out, BackupSources{StateDir: stateDir}); err != nil {
+		t.Fatal(err)
+	}
+	names := tarNames(t, out)
+	if !names["state/kept.json"] {
+		t.Fatalf("backup dropped ordinary state: %v", names)
+	}
+	for name := range names {
+		if strings.Contains(name, ".csm-restore-") || strings.Contains(name, "compact.tmp") || strings.Contains(name, ".session-free-") || strings.Contains(name, ".csm-backup-db-") {
+			t.Errorf("backup carries database leftover %s", name)
+		}
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := io.ReadAll(gr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(plain, secret) || bytes.Contains(plain, encoded) || bytes.Contains(plain, []byte(base64.StdEncoding.EncodeToString(secret))) {
+		t.Fatal("backup carries the MFA secret")
+	}
+}
+
+func TestBackupArchiveSkipsUninspectableInput(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	createBackupTestDB(t, stateDir)
+	torn := filepath.Join(stateDir, "phpanel-webhook.db")
+	db, err := bolt.Open(torn, 0o600, &bolt.Options{PageSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, createErr := tx.CreateBucket([]byte("spool"))
+		if createErr != nil {
+			return createErr
+		}
+		return b.Put([]byte("k"), []byte("v"))
+	})
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	raw, err := os.ReadFile(torn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the metadata pages and zero the tree, as a mid-write read can look.
+	clear(raw[2*4096:])
+	if err = os.WriteFile(torn, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(stateDir, "kept.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backup.tar.gz")
+	var backupErr error
+	stderr := captureStderr(t, func() {
+		backupErr = WriteBackupArchive(out, BackupSources{StateDir: stateDir})
+	})
+	if backupErr != nil {
+		t.Fatalf("an uninspectable input failed the backup: %v", backupErr)
+	}
+	names := tarNames(t, out)
+	if names["state/phpanel-webhook.db"] || !names["state/kept.json"] || !names["state/csm.db"] {
+		t.Fatalf("backup entries = %v", names)
+	}
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "state/phpanel-webhook.db") {
+		t.Fatalf("want one warning naming the skipped entry, got %q", stderr)
+	}
+}
+
+func TestBackupArchiveStripsWebUIMFA(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	db, openErr := csmstore.Open(stateDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	secret := []byte(rand.Text()[:20])
+	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backup.tar.gz")
+	if err := WriteBackupArchive(out, BackupSources{StateDir: stateDir}); err != nil {
+		t.Fatal(err)
+	}
+	archived := tarEntryBytes(t, out, "state/csm.db")
+	if bytes.Contains(archived, secret) || bytes.Contains(archived, []byte(webmfa.EncodeSecret(secret))) || bytes.Contains(archived, []byte(base64.StdEncoding.EncodeToString(secret))) {
+		t.Fatal("backup carries the MFA secret")
+	}
+	restoredDir := filepath.Join(dir, "snapshot")
+	if err := os.Mkdir(restoredDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(restoredDir, "csm.db"), archived, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, openErr := csmstore.Open(restoredDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	t.Cleanup(func() { _ = snapshot.Close() })
+	if got, err := snapshot.LoadWebUIMFA(); err != nil || len(got) != 0 {
+		t.Fatalf("backup kept MFA enrollments: %d, %v", len(got), err)
+	}
+	live, openErr := csmstore.Open(stateDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	defer func() { _ = live.Close() }()
+	if got, err := live.LoadWebUIMFA(); err != nil || len(got) != 1 {
+		t.Fatalf("backup changed the live enrollments: %d, %v", len(got), err)
 	}
 }
