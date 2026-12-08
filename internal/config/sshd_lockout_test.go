@@ -29,8 +29,7 @@ func useMissingSSHDConfig(t *testing.T) {
 	t.Cleanup(func() { sshdConfigPath = original })
 }
 
-// The shipped defaults leave 22 out of tcp_in, so a host whose sshd still
-// listens there loses SSH on the next firewall apply.
+// A tcp_in list without the sshd port cuts SSH on the next firewall apply.
 func TestValidateDeepSSHLockout(t *testing.T) {
 	t.Run("sshd port missing from tcp_in warns", func(t *testing.T) {
 		useSSHDConfig(t, "Port 22\n")

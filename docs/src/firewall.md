@@ -5,7 +5,7 @@ CSM includes a native nftables firewall that replaces LFD and fail2ban. It write
 ## Turning it on
 
 1. Set `firewall.enabled: true`, in `/etc/csm/csm.yaml` or in the Web UI. See [Configuration](#configuration).
-2. Check that `tcp_in` lists the ports you manage the host through, such as the sshd port. The shipped list leaves out SSH port 22. Run `csm doctor` to see the [lockout warnings](#lockout-warnings).
+2. Check that `tcp_in` lists the ports you manage the host through, such as the sshd port. The shipped list opens SSH port 22 only. Run `csm doctor` to see the [lockout warnings](#lockout-warnings).
 3. Apply the change. After a YAML edit, run `csm rehash` and `systemctl restart csm`. In the Web UI, **Apply with rollback timer** restarts the daemon and undoes the change unless you confirm it. See [Tentative apply](#tentative-apply-rollback-timer).
 4. Run `csm firewall status` to check the result.
 
@@ -376,7 +376,7 @@ A port with a usable `tcp_in_allow` source stays reachable from that source and 
 
 ### sshd port not open
 
-CSM warns when sshd listens on a port that `tcp_in`, or an explicit `tcp6_in`, does not allow. The shipped `tcp_in` leaves 22 out because many hosts move sshd. A host that never moved it loses SSH on the first apply.
+CSM warns when sshd listens on a port that `tcp_in`, or an explicit `tcp6_in`, does not allow. The shipped `tcp_in` opens 22, so a host that moved sshd to another port loses SSH on the first apply unless that port is added.
 
 This warning compares the policy against the host, not against the config. It therefore runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save, and not on every load.
 
