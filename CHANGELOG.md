@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- Firewall validation warns when the passive FTP range exposes a restricted port to the public.
 - The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
@@ -26,7 +27,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- The SSH lockout warning now also fires when the SSH port is listed as both public and restricted with no allowed source.
+- SSH lockout warnings identify restricted listeners that none of the configured sources can reach over a listening address family.
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 - Spam learning no longer stalls on a learned message whose score rspamd can no longer check.

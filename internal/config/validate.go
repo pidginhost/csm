@@ -846,11 +846,12 @@ func webUIFirewallRestricts(cfg *Config, ipv6 bool) bool {
 }
 
 func publicTCPPortOpen(fw *firewall.FirewallConfig, port int, ports []int) bool {
-	// The passive range is accepted independently of restricted_tcp.
-	if fw.PassiveFTPStart > 0 && port >= fw.PassiveFTPStart && port <= fw.PassiveFTPEnd {
-		return true
-	}
-	return containsPort(ports, port) && !containsPort(fw.RestrictedTCP, port)
+	return inPassiveFTPRange(fw, port) || (containsPort(ports, port) && !containsPort(fw.RestrictedTCP, port))
+}
+
+// The passive range has its own public accept, independent of restricted_tcp.
+func inPassiveFTPRange(fw *firewall.FirewallConfig, port int) bool {
+	return fw.PassiveFTPStart > 0 && port >= fw.PassiveFTPStart && port <= fw.PassiveFTPEnd
 }
 
 func webUIListenFamilies(listen string) (v4, v6 bool) {
@@ -1142,16 +1143,21 @@ func inAllowResults(fw *firewall.FirewallConfig) []ValidationResult {
 	return results
 }
 
-// inAllowScoped reports whether tcp_in_allow opens port to at least one
-// source the engine renders a rule for. Naming a port there is how an
-// operator states who reaches the listener, so the lockout checks treat it
-// as deliberate, like an infra-only port, and for both IP families: a
-// warning would tell the operator to add the port to tcp_in, which undoes
-// the scoping.
+// A scoped port can be deliberately private even when only one family may connect.
 func inAllowScoped(fw *firewall.FirewallConfig, port int) bool {
+	return inAllowScopedOn(fw, port, true, true)
+}
+
+func inAllowScopedOn(fw *firewall.FirewallConfig, port int, v4, v6 bool) bool {
 	for _, r := range fw.TCPInAllow {
-		if r.Port == port && len(r.Networks(fw.IPv6)) > 0 {
-			return true
+		if r.Port != port {
+			continue
+		}
+		for _, source := range r.Networks(fw.IPv6) {
+			isV4 := source.IP.To4() != nil
+			if (isV4 && v4) || (!isV4 && v6) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1412,42 +1418,40 @@ func firewallLockoutResults(cfg *Config) []ValidationResult {
 	// A port opened to chosen sources in tcp_in_allow is as deliberate.
 	infraOnly = infraOnly || (portKnown && inAllowScoped(fw, port))
 
-	if cfg.WebUI.Enabled && portKnown && !infraOnly && !containsPort(fw.TCPIn, port) {
+	checkWebUIPorts := cfg.WebUI.Enabled && portKnown && !infraOnly && !inPassiveFTPRange(fw, port)
+	if checkWebUIPorts && !containsPort(fw.TCPIn, port) {
 		results = append(results, ValidationResult{"warn", "firewall.tcp_in",
 			fmt.Sprintf("web UI listens on %d but tcp_in does not allow it; the next firewall apply drops new web UI connections", port)})
 	}
 	// A non-empty tcp6_in overrides tcp_in. When empty, IPv6 inherits tcp_in,
 	// so the IPv4 check above already covers the effective port policy.
-	if cfg.WebUI.Enabled && portKnown && !infraOnly && fw.IPv6 && len(fw.TCP6In) > 0 && !containsPort(fw.TCP6In, port) {
+	if checkWebUIPorts && fw.IPv6 && len(fw.TCP6In) > 0 && !containsPort(fw.TCP6In, port) {
 		results = append(results, ValidationResult{"warn", "firewall.tcp6_in",
 			fmt.Sprintf("IPv6 is managed and tcp6_in does not allow web UI port %d", port)})
 	}
 
-	// restricted_tcp filters matching ports out of the public allow lists; it
-	// does not add reachability. Without infra_ips, a port in an effective
-	// allow list goes from public to unreachable, unless a source-scoped
-	// accept still opens it: those run ahead of the port rules.
-	tcp6In := fw.TCP6In
-	if len(tcp6In) == 0 {
-		tcp6In = fw.TCPIn
+	// Only explicit IPv6 overrides can add an overlap absent from TCPIn.
+	var exposed, unreachable []int
+	for _, restricted := range fw.RestrictedTCP {
+		if inPassiveFTPRange(fw, restricted) {
+			exposed = append(exposed, restricted)
+		} else if !hasInfra && !inAllowScoped(fw, restricted) &&
+			(containsPort(fw.TCPIn, restricted) || (fw.IPv6 && containsPort(fw.TCP6In, restricted))) {
+			unreachable = append(unreachable, restricted)
+		}
 	}
-	if !hasInfra {
-		var unreachable []int
-		for _, restricted := range fw.RestrictedTCP {
-			if inAllowScoped(fw, restricted) {
-				continue
-			}
-			if containsPort(fw.TCPIn, restricted) || (fw.IPv6 && containsPort(tcp6In, restricted)) {
-				unreachable = append(unreachable, restricted)
-			}
+	if len(exposed) > 0 {
+		ports, _ := portPhrase(exposed)
+		results = append(results, ValidationResult{"warn", "firewall.restricted_tcp",
+			fmt.Sprintf("the passive FTP range opens restricted %s to the public", ports)})
+	}
+	if len(unreachable) > 0 {
+		ports, _ := portPhrase(unreachable)
+		msg := fmt.Sprintf("restricted_tcp filters %s out of the public allow list and no infra_ips are configured", ports)
+		if cfg.WebUI.Enabled && portKnown && containsPort(unreachable, port) {
+			msg = fmt.Sprintf("web UI port %d is in restricted_tcp but no infra_ips are configured, so the web UI is reachable from nowhere", port)
 		}
-		if len(unreachable) > 0 {
-			msg := "restricted_tcp filters ports out of the public allow list, but no infra_ips are configured, so those ports are reachable from nowhere"
-			if cfg.WebUI.Enabled && portKnown && containsPort(unreachable, port) {
-				msg = fmt.Sprintf("web UI port %d is in restricted_tcp but no infra_ips are configured, so the web UI is reachable from nowhere", port)
-			}
-			results = append(results, ValidationResult{"warn", "firewall.restricted_tcp", msg})
-		}
+		results = append(results, ValidationResult{"warn", "firewall.restricted_tcp", msg})
 	}
 
 	return results
@@ -1484,13 +1488,20 @@ func probeSSHLockout(cfg *Config) []ValidationResult {
 		return nil
 	}
 
-	hasInfra := hasEffectiveInfraIPs(cfg)
+	ipv4Ports, ipv6Ports := sshd.RemoteListenPorts()
+	infraV4, infraV6 := infraSourceFamilies(firewall.MergeInfraIPs(cfg.InfraIPs, fw.InfraIPs))
 	reachable := func(port int, public []int) bool {
-		return publicTCPPortOpen(fw, port, public) || inAllowScoped(fw, port) ||
-			(hasInfra && containsPort(fw.RestrictedTCP, port))
+		if publicTCPPortOpen(fw, port, public) {
+			return true
+		}
+		// One matching source suffices for a deliberately scoped dual-stack port.
+		_, v4 := slices.BinarySearch(ipv4Ports, port)
+		_, v6 := slices.BinarySearch(ipv6Ports, port)
+		v6 = v6 && fw.IPv6
+		return inAllowScopedOn(fw, port, v4, v6) ||
+			(containsPort(fw.RestrictedTCP, port) && ((v4 && infraV4) || (v6 && infraV6)))
 	}
 	var missingTCPIn, missingTCP6In []int
-	ipv4Ports, ipv6Ports := sshd.RemoteListenPorts()
 	for _, port := range ipv4Ports {
 		if !reachable(port, fw.TCPIn) {
 			missingTCPIn = append(missingTCPIn, port)
@@ -1512,14 +1523,33 @@ func probeSSHLockout(cfg *Config) []ValidationResult {
 	if len(missingTCPIn) > 0 {
 		subject, pronoun := portPhrase(missingTCPIn)
 		results = append(results, ValidationResult{"warn", "firewall.tcp_in",
-			fmt.Sprintf("sshd listens on %s but the inbound TCP policy does not allow %s; the next firewall apply drops new SSH connections", subject, pronoun)})
+			fmt.Sprintf("sshd listens on %s but the configured inbound TCP policy does not allow %s. Verify SSH access before applying the firewall.", subject, pronoun)})
 	}
 	if len(missingTCP6In) > 0 {
 		subject, _ := portPhrase(missingTCP6In)
 		results = append(results, ValidationResult{"warn", "firewall.tcp6_in",
-			fmt.Sprintf("IPv6 is managed and the IPv6 inbound TCP policy does not allow sshd %s", subject)})
+			fmt.Sprintf("the configured IPv6 inbound TCP policy does not allow sshd %s. Verify IPv6 SSH access before applying the firewall.", subject)})
 	}
 	return results
+}
+
+// A DNS-managed infra name can resolve to either family by the next apply.
+func infraSourceFamilies(entries []string) (v4, v6 bool) {
+	for _, entry := range entries {
+		network, err := firewall.ParseOutAllowDst(entry)
+		if err != nil {
+			if !strings.ContainsAny(entry, "/:") {
+				return true, true
+			}
+			continue
+		}
+		if network.IP.To4() != nil {
+			v4 = true
+		} else {
+			v6 = true
+		}
+	}
+	return v4, v6
 }
 
 // portPhrase renders a port list plus the pronoun that agrees with it.

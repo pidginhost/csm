@@ -1561,7 +1561,7 @@ firewall:
 
 Use it for a database, replication or monitoring port that a few known hosts need and nobody else should reach. The port does not need to be in `tcp_in`, and it may be in `restricted_tcp`. `infra_ips` is the wrong tool for this: it opens every port to the address.
 
-The shipped `tcp_in` lists 22. To limit SSH to trusted sources, remove 22 from `tcp_in` and `tcp6_in` and set the sources here.
+The shipped `tcp_in` opens SSH on port 22. For source-scoped SSH, set the sources in `tcp_in_allow` and remove the SSH port from both public TCP lists. In a drop-in, add the port to `restricted_tcp` to filter it from both lists. Keep it outside the passive FTP range and enable IPv6 filtering if sshd accepts IPv6 connections.
 
 Rules for an entry:
 
@@ -1580,7 +1580,7 @@ For a single address on one host without a config change, `csm firewall allow-po
 
 ### Lockout warnings and restricted ports
 
-The Web UI and sshd lockout warnings treat a port with at least one usable source here as deliberate and stay quiet for it, in both IP families. An entry whose sources render no rule does not count. IPv6 sources while `firewall.ipv6` is off are one example.
+The Web UI lockout warning accepts a port with at least one usable source here. For SSH, the source must match an address family that sshd listens on for that port. One matching source suffices for a dual-stack SSH listener. IPv6 sources count only when `firewall.ipv6` is on.
 
 A usable source also keeps a port in `restricted_tcp` reachable without `infra_ips`.
 
