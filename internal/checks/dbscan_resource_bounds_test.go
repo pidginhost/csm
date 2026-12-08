@@ -38,8 +38,14 @@ func TestCheckWPPostsBatchesPatternQueries(t *testing.T) {
 	if strings.Contains(queries[0], "'', ''") {
 		t.Error("malware query uses trailing empty columns that batch trimming discards")
 	}
-	if got := strings.Count(queries[0], "'_content_not_required'"); got != len(dbMalwarePatterns)-1 {
-		t.Errorf("malware query bounded projections = %d, want %d", got, len(dbMalwarePatterns)-1)
+	contentFree := 0
+	for _, p := range dbMalwarePatterns {
+		if !p.requiresExternalScript && p.confirm == nil {
+			contentFree++
+		}
+	}
+	if got := strings.Count(queries[0], "'_content_not_required'"); got != contentFree {
+		t.Errorf("malware query bounded projections = %d, want %d", got, contentFree)
 	}
 	if got := strings.Count(queries[1], " LIMIT 200)"); got != len(dbSpamPatterns) {
 		t.Errorf("spam query bounded selects = %d, want %d", got, len(dbSpamPatterns))

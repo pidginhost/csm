@@ -30,26 +30,46 @@ import (
 // widget embeds that site owners place in page content (Google Tag
 // Manager, Google merchant badge, HubSpot, Mailchimp, etc.) without
 // weakening detection of attacker-injected external loaders.
-var dbMalwarePatterns = []struct {
+//
+// confirm, when set, must also accept the content of a matching row.
+type dbMalwarePattern struct {
 	pattern                string
 	severity               alert.Severity
 	desc                   string
 	requiresExternalScript bool
-}{
+	confirm                func(content string) bool
+}
+
+// confirmed applies the pattern's post-filters to content that contains it.
+// inPost selects the looser external-script filter for author-written content.
+func (p dbMalwarePattern) confirmed(content string, inPost bool) bool {
+	if p.requiresExternalScript {
+		ok := hasMaliciousExternalScript(content)
+		if inPost {
+			ok = hasMaliciousExternalScriptInPost(content)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return p.confirm == nil || p.confirm(content)
+}
+
+var dbMalwarePatterns = []dbMalwarePattern{
 	// The script-tag entry catches BOTH inline <script> blocks and
 	// <script src=...> loaders as a fast LIKE pre-filter; the Go post-
 	// filter (hasMaliciousExternalScript) verifies the presence of a
 	// non-safe-domain external src before raising a finding. Inline
 	// obfuscation without an external src is caught by the subsequent
 	// code-pattern entries below.
-	{"<script", alert.High, "injected <script> tag with non-safe external src", true},
-	{"eval(", alert.High, "eval() in database content", false},
-	{"base64_decode", alert.High, "base64_decode in database content", false},
-	{"document.write(", alert.High, "document.write injection", false},
-	{"String.fromCharCode", alert.High, "JavaScript obfuscation (fromCharCode)", false},
-	{".workers.dev", alert.Critical, "Cloudflare Workers exfiltration URL", false},
-	{"gist.githubusercontent.com", alert.Critical, "GitHub Gist payload URL", false},
-	{"pastebin.com/raw", alert.Critical, "Pastebin payload URL", false},
+	{"<script", alert.High, "injected <script> tag with non-safe external src", true, nil},
+	{"eval(", alert.High, "eval() in database content", false, nil},
+	{"base64_decode", alert.High, "base64_decode in database content", false, nil},
+	{"document.write(", alert.High, "document.write injection", false, nil},
+	{"String.fromCharCode", alert.High, "JavaScript obfuscation (fromCharCode)", false, fromCharCodeHidesText},
+	{".workers.dev", alert.Critical, "Cloudflare Workers exfiltration URL", false, nil},
+	{"gist.githubusercontent.com", alert.Critical, "GitHub Gist payload URL", false, nil},
+	{"pastebin.com/raw", alert.Critical, "Pastebin payload URL", false, nil},
 }
 
 // nonDocRootDirs are common account-data directories that are never candidate
@@ -1018,7 +1038,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	for i, mp := range dbMalwarePatterns {
 		pattern := mysqlEscapeForLike(mp.pattern)
 		selectedContent := "'_content_not_required'"
-		if mp.requiresExternalScript {
+		if mp.requiresExternalScript || mp.confirm != nil {
 			selectedContent = "CONCAT_WS(CHAR(10), post_content, post_content_filtered)"
 		}
 		malwareSelects = append(malwareSelects, fmt.Sprintf(
@@ -1039,7 +1059,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 		}
 		mp := dbMalwarePatterns[patternIndex]
 		content := mysqlclient.BatchUnescape(parts[2])
-		if mp.requiresExternalScript && !hasMaliciousExternalScriptInPost(content) {
+		if !mp.confirmed(content, true) {
 			continue
 		}
 		if seenByPattern[patternIndex] == nil {
