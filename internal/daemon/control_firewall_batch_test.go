@@ -170,10 +170,10 @@ func setupFirewallDeadmanState(t *testing.T) (d *Daemon, confirmFile, rollbackFi
 	t.Helper()
 	// A firewall started by an earlier test must not see this rollback.
 	firewallDeadmanMu.Lock()
-	previousResync := firewallGateResync
+	previousResync := firewallRollbackMonitor
 	firewallDeadmanMu.Unlock()
-	setFirewallGateResync(nil)
-	t.Cleanup(func() { setFirewallGateResync(previousResync) })
+	setFirewallRollbackMonitor(nil)
+	t.Cleanup(func() { setFirewallRollbackMonitor(previousResync) })
 	installFakeNft(t)
 	statePath := t.TempDir()
 	confirmFile, rollbackFile, legacyRollbackFile = firewallRollbackFiles(statePath)
@@ -518,6 +518,10 @@ if [ "$1" = "list" ] && [ "$2" = "ruleset" ]; then
 	if [ -n "$NFT_LIST_TEXT" ]; then
 		printf '%s' "$NFT_LIST_TEXT"
 	fi
+	exit 0
+fi
+if [ -n "$NFT_TABLE_TEXT" ] && [ "$*" = "-s -t list table inet csm" ]; then
+	printf '%s' "$NFT_TABLE_TEXT"
 	exit 0
 fi
 if [ "$1" = "-f" ]; then

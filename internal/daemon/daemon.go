@@ -1416,7 +1416,7 @@ func (d *Daemon) Run() error {
 			}
 			d.publishGeoIP()
 			if d.fwEngine != nil {
-				if err := d.fwEngine.Apply(); err != nil {
+				if err := d.reloadFirewall(); err != nil {
 					fmt.Fprintf(os.Stderr, "[%s] Firewall reload error: %v\n", ts(), err)
 				} else {
 					fmt.Fprintf(os.Stderr, "[%s] Firewall rules reloaded\n", ts())
