@@ -161,12 +161,15 @@ func scanWPLoopbackLogsState(ctx context.Context, paths []string, now time.Time,
 				w.add(job, start)
 			}
 		}
-		if complete {
-			for key, w := range totals {
-				if slices.Min(w.counts[:]) > wpLoopbackMaxPerHour {
-					findings = append(findings, newWPLoopbackFinding(domain, key, w.job, w.counts, w.serverKO, now))
-				}
+		for key, w := range totals {
+			if slices.Min(w.counts[:]) <= wpLoopbackMaxPerHour {
+				continue
 			}
+			f := newWPLoopbackFinding(domain, key, w.job, w.counts, w.serverKO, now)
+			if !complete {
+				f.Details = "Counts cover readable site logs only. " + f.Details
+			}
+			findings = append(findings, f)
 		}
 	}
 	if ctx.Err() != nil {

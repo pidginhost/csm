@@ -202,6 +202,7 @@ Request timestamps record when requests started, but log lines are written when 
 - Memory for distinct jobs is bounded.
 - The scan stops at its deadline, including inside oversized lines.
 - A log that cannot be read, or exceeds the job budget, keeps its saved position and its prior findings until a later run succeeds.
+- When the check finds both cPanel site logs but can read only one, that log can still trigger a warning. The warning identifies its counts as partial.
 
 ### How MyISAM tables are matched to installs
 

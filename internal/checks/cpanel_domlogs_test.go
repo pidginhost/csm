@@ -86,6 +86,38 @@ func TestDomlogReadersSkipNonRegularFileAtOpen(t *testing.T) {
 	}
 }
 
+func TestWPLoopbackReportsReadableSiteLogDuringPartialScan(t *testing.T) {
+	withWPLoopbackHostAddress(t)
+	dir := t.TempDir()
+	plain := writeWPLoopbackLog(t, dir, "example.com", sustainedLoopbacks(wpLoopbackTestHostIP, 1, 2, 3))
+	secure := writeWPLoopbackLog(t, dir, "example.com-ssl_log", sustainedLoopbacks(wpLoopbackTestHostIP, 61, 62, 63))
+	_, previous := scanWPLoopbackLogsState(context.Background(), []string{plain}, wpLoopbackTestNow, nil)
+	canReadPlain := false
+	withMockOS(t, &mockOS{open: func(path string) (*os.File, error) {
+		if path == plain && !canReadPlain {
+			return nil, os.ErrPermission
+		}
+		return os.Open(path)
+	}})
+	paths := []string{plain, secure}
+	ctx, incomplete := withIncompleteCheckCollector(context.Background())
+	findings, next := scanWPLoopbackLogsState(ctx, paths, wpLoopbackTestNow, previous)
+	if len(findings) != 1 || !strings.Contains(findings[0].Details, "61, 62, 63 per hour") ||
+		!strings.Contains(findings[0].Details, "readable site logs only") {
+		t.Fatalf("partial scan findings = %+v, want the counts from HTTPS marked as partial", findings)
+	}
+	if !incomplete.contains("perf_wp_loopback") || next[plain] == nil || next[plain] != previous[plain] {
+		t.Fatal("partial scan must preserve the unreadable log's position and mark coverage incomplete")
+	}
+
+	canReadPlain = true
+	findings, _ = scanWPLoopbackLogsState(context.Background(), paths, wpLoopbackTestNow, next)
+	if len(findings) != 1 || !strings.Contains(findings[0].Details, "62, 64, 66 per hour") ||
+		strings.Contains(findings[0].Details, "readable site logs only") {
+		t.Fatalf("recovered scan findings = %+v, want complete counts from both protocols", findings)
+	}
+}
+
 func TestDomlogHardLinksCountEachLogOnce(t *testing.T) {
 	root := t.TempDir()
 	logs := filepath.Join(root, "logs")
