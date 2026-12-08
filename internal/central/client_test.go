@@ -131,10 +131,12 @@ func TestNewDropsUndecodableList(t *testing.T) {
 }
 
 func TestNewFailsOnCorruptRevocations(t *testing.T) {
-	st := seeded(t)
-	st.vals[keyRevokedRoots] = []byte(`[1`)
-	if _, err := New(testConfig(st, newClock(testNow), testDiscoveryURL)); err == nil {
-		t.Fatal("New accepted undecodable revoked_roots")
+	for _, bad := range []string{`[1`, `null`, `[null]`, `["incomplete"]`} {
+		st := seeded(t)
+		st.vals[keyRevokedRoots] = []byte(bad)
+		if _, err := New(testConfig(st, newClock(testNow), testDiscoveryURL)); err == nil {
+			t.Errorf("New accepted corrupt revoked_roots %s", bad)
+		}
 	}
 }
 
@@ -142,6 +144,8 @@ func TestNewValidatesConfig(t *testing.T) {
 	edits := map[string]func(c *Config){
 		"nil store":         func(c *Config) { c.Store = nil },
 		"zero roots":        func(c *Config) { c.Roots = centralproto.Roots{} },
+		"malformed node id": func(c *Config) { c.NodeID = c.KeyID },
+		"malformed key id":  func(c *Config) { c.KeyID = "k_00000000000000000000000G" },
 		"no node id":        func(c *Config) { c.NodeID = "" },
 		"no key id":         func(c *Config) { c.KeyID = "" },
 		"no discovery url":  func(c *Config) { c.DiscoveryURL = "" },
@@ -160,7 +164,7 @@ func TestNewValidatesConfig(t *testing.T) {
 	cfg.Now, cfg.HTTP = nil, nil
 	c := mustNew(t, cfg)
 	if c.cfg.HTTP == nil || c.cfg.HTTP.Timeout != 30*time.Second || c.cfg.Now == nil {
-		t.Fatalf("defaults not set: %+v", c.cfg)
+		t.Fatal("missing HTTP client timeout or clock default")
 	}
 }
 
@@ -222,5 +226,47 @@ func TestNewAppliesRevocationInHeldDiscovery(t *testing.T) {
 	}
 	if c.Status().Reason != ReasonNoList {
 		t.Fatalf("status %+v", c.Status())
+	}
+}
+
+func TestNewOwnsConfiguredTrustRoots(t *testing.T) {
+	cfg := testConfig(seeded(t), newClock(testNow), testDiscoveryURL)
+	c := mustNew(t, cfg)
+	copy(cfg.Roots.Primary, pub("root-x"))
+	if !c.trust.RootTrusted(id("root-a")) || c.trust.RootTrusted(id("root-x")) {
+		t.Fatal("changing the caller's key slice replaced the active trust root")
+	}
+}
+
+func TestNewRefusesInvalidCachedListData(t *testing.T) {
+	for name, damage := range map[string]func(l *centralproto.List){
+		"missing signer":         func(l *centralproto.List) { l.Files[0].SigningKeyID = "" },
+		"missing reader level":   func(l *centralproto.List) { l.MinReader = 0 },
+		"negative version":       func(l *centralproto.List) { l.Version = -1 },
+		"entry at wrong address": func(l *centralproto.List) { l.Entries["192.0.2.2"] = l.Entries["192.0.2.1"] },
+		"invalid score": func(l *centralproto.List) {
+			e := l.Entries["192.0.2.1"]
+			e.Score = 101
+			l.Entries[e.Key] = e
+		},
+		"unknown class": func(l *centralproto.List) { l.Entries["192.0.2.1"].Classes[0] = "unknown" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := seeded(t, entry("192.0.2.1", "spam"))
+			var l centralproto.List
+			if err := json.Unmarshal(st.get(keyList), &l); err != nil {
+				t.Fatal(err)
+			}
+			damage(&l)
+			raw, err := json.Marshal(l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.vals[keyList] = raw
+			c := mustNew(t, testConfig(st, newClock(testNow), testDiscoveryURL))
+			if c.Status().Reason != ReasonNoList || st.get(keyList) != nil {
+				t.Fatal("restored a list with invalid data")
+			}
+		})
 	}
 }

@@ -43,6 +43,8 @@ type Client struct {
 
 	// backoff is owned by the one loop that calls Cycle.
 	backoff time.Duration
+	// dirty keys stay pending until their entire transition reaches the store.
+	dirty map[string]bool
 }
 
 // New validates cfg and loads the held state. A held discovery document or
@@ -57,7 +59,14 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	c := &Client{cfg: cfg, trust: centralproto.Trust{Roots: cfg.Roots, RevokedRoots: map[string]bool{}}}
+	cfg.Roots.Primary = slices.Clone(cfg.Roots.Primary)
+	cfg.Roots.Recovery = slices.Clone(cfg.Roots.Recovery)
+	cfg.NodeKey = slices.Clone(cfg.NodeKey)
+	c := &Client{
+		cfg:   cfg,
+		dirty: make(map[string]bool),
+		trust: centralproto.Trust{Roots: cfg.Roots, RevokedRoots: map[string]bool{}},
+	}
 
 	raw, err := cfg.Store.CentralState(keyRevokedRoots)
 	if err != nil {
@@ -68,7 +77,13 @@ func New(cfg Config) (*Client, error) {
 		if jerr := json.Unmarshal(raw, &ids); jerr != nil {
 			return nil, fmt.Errorf("central: revoked roots are unreadable: %w", jerr)
 		}
+		if ids == nil {
+			return nil, errors.New("central: missing stored revocation array")
+		}
 		for _, id := range ids {
+			if !validID(id, "ed25519-", 16) {
+				return nil, errors.New("central: invalid stored root id")
+			}
 			c.trust.RevokedRoots[id] = true
 		}
 	}
@@ -84,9 +99,7 @@ func New(cfg Config) (*Client, error) {
 			c.discovery, c.discoveryRaw = d, raw
 			c.setRevokedKeys()
 		} else {
-			// Dropping again at the next start is harmless, so a failed save
-			// is not fatal.
-			_ = cfg.Store.PutCentralState(keyDiscovery, nil)
+			c.dirty[keyDiscovery] = true
 		}
 	}
 
@@ -95,15 +108,16 @@ func New(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("central: read list: %w", err)
 	}
 	if raw != nil {
-		var l centralproto.List
-		if json.Unmarshal(raw, &l) == nil && l.Entries != nil && len(l.Files) > 0 {
-			c.list = &l
-		} else {
-			_ = cfg.Store.PutCentralState(keyList, nil)
+		var ok bool
+		c.list, ok = centralproto.RestoreList(raw)
+		if !ok {
+			c.dirty[keyList] = true
 		}
 	}
-	_ = c.saveRevokedRoots()
-	_ = c.recheck()
+	c.recheck()
+	// Keep enforcing the loaded revocations if storage is unavailable. The
+	// next refresh retries all pending changes, including deletions.
+	_ = c.save()
 	return c, nil
 }
 
@@ -111,7 +125,7 @@ func validate(cfg Config) error {
 	switch {
 	case cfg.Store == nil:
 		return errors.New("central: no state store")
-	case cfg.NodeID == "" || cfg.KeyID == "":
+	case !validID(cfg.NodeID, "n_", 24) || !validID(cfg.KeyID, "k_", 24):
 		return errors.New("central: node is not enrolled")
 	case len(cfg.NodeKey) != ed25519.PrivateKeySize:
 		return errors.New("central: node key is not an Ed25519 private key")
@@ -125,34 +139,52 @@ func validate(cfg Config) error {
 	return reporting.ValidateTargetURL(cfg.DiscoveryURL)
 }
 
-// revoke applies revoked root ids in memory; the caller holds c.mu or owns c.
-func (c *Client) revoke(ids []string) {
-	for _, id := range ids {
-		c.trust.RevokedRoots[id] = true
-	}
+func validID(id, prefix string, digits int) bool {
+	suffix, ok := strings.CutPrefix(id, prefix)
+	return ok && len(suffix) == digits && strings.Trim(suffix, "0123456789abcdef") == ""
 }
 
-// saveRevokedRoots writes the revoked root ids when they differ from the
-// store, so a failed save is retried at the next call.
-func (c *Client) saveRevokedRoots() error {
-	ids := slices.Sorted(maps.Keys(c.trust.RevokedRoots))
-	if len(ids) == 0 {
+func (c *Client) revoke(ids []string) bool {
+	changed := false
+	for _, id := range ids {
+		if !c.trust.RevokedRoots[id] {
+			c.trust.RevokedRoots[id] = true
+			c.dirty[keyRevokedRoots] = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+// save is called by the sole writer after publishing a transition in memory.
+// Readers can keep using that state while the store commits or retries it.
+func (c *Client) save() error {
+	if len(c.dirty) == 0 {
 		return nil
 	}
-	want, err := json.Marshal(ids)
-	if err != nil {
-		return err
+	updates := make(map[string][]byte, len(c.dirty))
+	for key := range c.dirty {
+		var raw []byte
+		var err error
+		switch key {
+		case keyDiscovery:
+			raw = c.discoveryRaw
+		case keyList:
+			if c.list != nil {
+				raw, err = json.Marshal(c.list)
+			}
+		case keyRevokedRoots:
+			raw, err = json.Marshal(slices.Sorted(maps.Keys(c.trust.RevokedRoots)))
+		}
+		if err != nil {
+			return fmt.Errorf("central: encode %s: %w", key, err)
+		}
+		updates[key] = raw
 	}
-	have, err := c.cfg.Store.CentralState(keyRevokedRoots)
-	if err != nil {
-		return fmt.Errorf("central: read revoked roots: %w", err)
+	if err := c.cfg.Store.UpdateCentralState(updates); err != nil {
+		return fmt.Errorf("central: save state: %w", err)
 	}
-	if string(have) == string(want) {
-		return nil
-	}
-	if err := c.cfg.Store.PutCentralState(keyRevokedRoots, want); err != nil {
-		return fmt.Errorf("central: save revoked roots: %w", err)
-	}
+	clear(c.dirty)
 	return nil
 }
 
@@ -168,20 +200,17 @@ func (c *Client) setRevokedKeys() {
 // recheck drops the held list when a file in it was accepted through a root
 // that is no longer trusted or a signing key that is now revoked. The caller
 // holds c.mu or owns c.
-func (c *Client) recheck() error {
+func (c *Client) recheck() {
 	if c.list == nil {
-		return nil
+		return
 	}
 	for _, f := range c.list.Files {
-		if !c.trust.RootTrusted(f.RootKeyID) || c.trust.RevokedKeys[f.SigningKeyID] {
+		if !c.trust.RootTrusted(f.RootKeyID) || !validID(f.SigningKeyID, "ed25519-", 16) || c.trust.RevokedKeys[f.SigningKeyID] {
 			c.list = nil
-			if err := c.cfg.Store.PutCentralState(keyList, nil); err != nil {
-				return fmt.Errorf("central: drop list: %w", err)
-			}
-			return nil
+			c.dirty[keyList] = true
+			return
 		}
 	}
-	return nil
 }
 
 // Status reports whether the node acts on central data now.

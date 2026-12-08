@@ -23,17 +23,19 @@ func (m *memStore) CentralState(key string) ([]byte, error) {
 	return bytes.Clone(m.vals[key]), nil
 }
 
-func (m *memStore) PutCentralState(key string, val []byte) error {
+func (m *memStore) UpdateCentralState(updates map[string][]byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failPuts {
 		return errPutFailed
 	}
-	if val == nil {
-		delete(m.vals, key)
-		return nil
+	for key, val := range updates {
+		if val == nil {
+			delete(m.vals, key)
+		} else {
+			m.vals[key] = bytes.Clone(val)
+		}
 	}
-	m.vals[key] = bytes.Clone(val)
 	return nil
 }
 

@@ -2,6 +2,7 @@ package centralproto
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -44,6 +45,36 @@ type List struct {
 	Files []Provenance
 }
 
+// RestoreList reads the node's decoded list from its local store. The caller
+// must recheck the file provenance against its current trust before use.
+func RestoreList(raw []byte) (*List, bool) {
+	var l List
+	if err := json.Unmarshal(raw, &l); err != nil || len(l.Files) == 0 || l.Entries == nil ||
+		l.MinReader < 1 || l.MinReader > maxInteger || l.Version < 0 || l.Version > maxInteger {
+		return nil, false
+	}
+	for key, e := range l.Entries {
+		if key == "" || e.Key != key {
+			return nil, false
+		}
+		if e.Opaque {
+			if e.Score != 0 || len(e.Classes) != 0 || !e.LastSeen.IsZero() {
+				return nil, false
+			}
+			continue
+		}
+		if ip := net.ParseIP(key); ip == nil || ip.String() != key || e.Score < 0 || e.Score > 100 {
+			return nil, false
+		}
+		for _, class := range e.Classes {
+			if !knownClasses[class] {
+				return nil, false
+			}
+		}
+	}
+	return &l, true
+}
+
 // Acting reports whether a reader may act on the list at now.
 func (l *List) Acting(now time.Time) bool {
 	return now.Before(l.ExpiresAt) && l.MinReader <= ReaderLevel
@@ -57,6 +88,10 @@ type Diff struct {
 	Removed             []string
 	File                Provenance
 }
+
+// ErrMalformedDiff identifies a verified diff whose payload is malformed.
+// The node can request a snapshot without retrying unrelated bad responses.
+var ErrMalformedDiff = errors.New("invalid diff payload")
 
 // OpenList reads a list response as one of types, preferring a diff. On
 // success exactly one of the list and the diff is set. The signature is
@@ -81,7 +116,15 @@ func OpenList(raw []byte, types []string, t Trust, now time.Time) (*List, *Diff,
 	if err != nil {
 		return nil, nil, err
 	}
-	p, err := decodeObject(f.payload)
+	l, d, err := readListPayload(f.payload, typ, prov)
+	if err != nil && typ == TypeDiff {
+		err = fmt.Errorf("%w: %w", ErrMalformedDiff, err)
+	}
+	return l, d, err
+}
+
+func readListPayload(payload []byte, typ string, prov Provenance) (*List, *Diff, error) {
+	p, err := decodeObject(payload)
 	if err != nil {
 		return nil, nil, err
 	}
