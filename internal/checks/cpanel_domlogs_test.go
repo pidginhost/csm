@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
 )
 
@@ -58,6 +59,9 @@ func TestCPanelDomlogsSelectActiveSiteLogsBeforeCap(t *testing.T) {
 }
 
 func TestWPLoopbackCombinesSiteLogsWithoutRecounting(t *testing.T) {
+	platform.ResetForTest()
+	platform.SetOverrides(platform.Overrides{Panel: ptrPanel(platform.PanelCPanel)})
+	t.Cleanup(platform.ResetForTest)
 	withWPLoopbackHostAddress(t)
 	dir := t.TempDir()
 	plain := writeWPLoopbackLog(t, dir, "example.com", sustainedLoopbacks(wpLoopbackTestHostIP, 20, 72, 10))
@@ -75,6 +79,28 @@ func TestWPLoopbackCombinesSiteLogsWithoutRecounting(t *testing.T) {
 	}
 }
 
+func TestWPLoopbackCustomLogsDoNotDoubleCount(t *testing.T) {
+	withWPLoopbackHostAddress(t)
+	prevNow := wpLoopbackNow
+	wpLoopbackNow = func() time.Time { return wpLoopbackTestNow }
+	t.Cleanup(func() { wpLoopbackNow = prevNow })
+	dir := t.TempDir()
+	requests := sustainedLoopbacks(wpLoopbackTestHostIP, 40, 40, 40)
+	writeWPLoopbackLog(t, dir, "example.com", requests)
+	writeWPLoopbackLog(t, dir, "example.com-ssl_log", requests)
+	writeWPLoopbackLog(t, dir, "shop.example.com", sustainedLoopbacks(wpLoopbackTestHostIP, 65, 66, 67))
+	t.Cleanup(platform.ResetForTest)
+	for _, panel := range []platform.Panel{platform.PanelNone, platform.PanelCPanel} {
+		platform.ResetForTest()
+		platform.SetOverrides(platform.Overrides{Panel: &panel, DomlogGlobs: []string{filepath.Join(dir, "*")}})
+		got := CheckWPLoopbackRequests(context.Background(), &config.Config{}, nil)
+		if len(got) != 1 || !strings.HasPrefix(got[0].DedupKey, "shop.example.com ") ||
+			!strings.Contains(got[0].Details, "65, 66, 67 per hour") {
+			t.Errorf("panel %q: got %+v, want only the busy shop.example.com job", panel, got)
+		}
+	}
+}
+
 func TestDomlogReadersSkipNonRegularFileAtOpen(t *testing.T) {
 	// Discovery's stat can be stale by the time the reader opens the path.
 	dir := t.TempDir()
@@ -87,6 +113,9 @@ func TestDomlogReadersSkipNonRegularFileAtOpen(t *testing.T) {
 }
 
 func TestWPLoopbackReportsReadableSiteLogDuringPartialScan(t *testing.T) {
+	platform.ResetForTest()
+	platform.SetOverrides(platform.Overrides{Panel: ptrPanel(platform.PanelCPanel)})
+	t.Cleanup(platform.ResetForTest)
 	withWPLoopbackHostAddress(t)
 	dir := t.TempDir()
 	plain := writeWPLoopbackLog(t, dir, "example.com", sustainedLoopbacks(wpLoopbackTestHostIP, 1, 2, 3))

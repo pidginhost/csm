@@ -21,6 +21,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/netutil"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -123,11 +124,15 @@ func scanWPLoopbackLogsState(ctx context.Context, paths []string, now time.Time,
 	end := wpLoopbackWindowEnd(now)
 	start := end.Add(-wpLoopbackHours * time.Hour)
 	next := make(wpLoopbackState, len(paths))
-	// Only the matching HTTP and HTTPS files are disjoint streams for one
-	// site. Other layouts can log the same request at a proxy and its backend.
+	// Only the built-in cPanel layout identifies disjoint HTTP and HTTPS
+	// streams. A custom proxy and backend can both log the same request.
+	cpanelNames := platform.Detect().CPanelDomlogNames
 	groups := make(map[string][]string)
 	for _, path := range paths {
-		base := strings.TrimSuffix(path, "-ssl_log")
+		base := path
+		if cpanelNames {
+			base = strings.TrimSuffix(path, "-ssl_log")
+		}
 		groups[base] = append(groups[base], path)
 	}
 	var findings []alert.Finding
