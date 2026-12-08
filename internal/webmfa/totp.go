@@ -20,6 +20,15 @@ const (
 	secretBytes = 20
 )
 
+// codeModulus is 10^Digits, so Code and Digits cannot drift.
+var codeModulus = func() uint32 {
+	m := uint32(1)
+	for range Digits {
+		m *= 10
+	}
+	return m
+}()
+
 var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // Step returns the RFC 6238 time step for t.
@@ -27,7 +36,7 @@ func Step(t time.Time) int64 {
 	return t.Unix() / StepSeconds
 }
 
-// Code returns the 6-digit HOTP value (RFC 4226) for secret at step.
+// Code returns the Digits-digit HOTP value (RFC 4226) for secret at step.
 func Code(secret []byte, step int64) string {
 	var msg [8]byte
 	binary.BigEndian.PutUint64(msg[:], uint64(step)) // #nosec G115 -- steps before 1970 are never asked for
@@ -36,7 +45,7 @@ func Code(secret []byte, step int64) string {
 	sum := mac.Sum(nil)
 	off := sum[len(sum)-1] & 0x0f
 	v := binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff
-	return fmt.Sprintf("%06d", v%1000000)
+	return fmt.Sprintf("%0*d", Digits, v%codeModulus)
 }
 
 // ParseCode strips spaces and returns the code if it is exactly 6 ASCII digits.
@@ -57,7 +66,7 @@ func ParseCode(s string) (string, bool) {
 // All three candidates are compared in constant time.
 func MatchStep(secret []byte, code string, now time.Time) (int64, bool) {
 	code, ok := ParseCode(code)
-	if !ok {
+	if !ok || len(secret) == 0 { // an HMAC with an empty key is public
 		return 0, false
 	}
 	cur := Step(now)
@@ -92,6 +101,6 @@ func DecodeSecret(s string) ([]byte, error) {
 
 // URI returns the otpauth:// enrollment URI for account.
 func URI(secret []byte, account string) string {
-	return "otpauth://totp/CSM:" + url.PathEscape(account) +
+	return "otpauth://totp/CSM:" + strings.ReplaceAll(url.PathEscape(account), ":", "%3A") +
 		"?secret=" + EncodeSecret(secret) + "&issuer=CSM&algorithm=SHA1&digits=6&period=30"
 }
