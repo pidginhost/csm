@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -174,4 +175,41 @@ func (s *Server) auditSessionRevoke(r *http.Request, actor, via, id string) {
 		return
 	}
 	s.auditLogAs(r, actor, via, "session_revoke", id, "browser session revoked")
+}
+
+// RevokeCredentialSessions logs out sessions superseded by the enrollment change
+// and records action for root at the CLI. The audit entry is written even
+// when a revocation fails, since the enrollment change it follows stands.
+func (s *Server) RevokeCredentialSessions(name, action string) (int, error) {
+	n, err := s.revokeNamedSessions(name)
+	auditErr := appendCLIAudit(s.cfg.StatePath, action, name, n)
+	return n, errors.Join(err, auditErr)
+}
+
+func (s *Server) revokeNamedSessions(name string) (int, error) {
+	if s.sessions == nil {
+		return 0, nil
+	}
+	records, err := s.sessions.List(s.sessionNow())
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, rec := range records {
+		if rec.Name != name {
+			continue
+		}
+		// A login may have completed under the new enrollment before this
+		// cleanup reached the session store.
+		if s.mfa != nil {
+			if _, current := s.credentialForRecord(rec, "admin"); current {
+				continue
+			}
+		}
+		if err := s.sessions.Revoke(rec.ID); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }

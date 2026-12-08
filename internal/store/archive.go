@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -60,6 +61,21 @@ var transientStatePaths = []string{
 	"firewall/rollback.nft.state.json",
 	"firewall/rollback.nft.config.json",
 	"firewall/rollback.sh",
+}
+
+// Backup and export snapshots are created beside the output selected by the
+// operator. That directory can itself be part of a later archive.
+var dbScratchName = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap|\.csm-backup-db-[0-9]+\.snap|\.session-free-[0-9]+|\.csm-restore-(old|new)-[0-9]+)$`)
+
+// IsStateDBLeftover identifies a CSM database preview or temporary copy,
+// including files beneath a directory moved aside by restore.
+func IsStateDBLeftover(rel string) bool {
+	for part := range strings.SplitSeq(rel, "/") {
+		if part == "csm.db.compact.tmp" || dbScratchName.MatchString(part) {
+			return true
+		}
+	}
+	return false
 }
 
 // Sentinel errors so callers can branch on the failure mode instead of
@@ -386,7 +402,7 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			return nil, fmt.Errorf("%w: unsafe entry name %q", ErrCorruptArchive, nextHdr.Name)
 		}
-		if isTransientStateArchiveEntry(clean) {
+		if IsStateDBLeftover(clean) || isTransientStateArchiveEntry(clean) {
 			continue
 		}
 		// Only the snapshot may replace csm.db. Treating it as a state file
@@ -645,6 +661,9 @@ func streamFileToTar(tw *tar.Writer, name, srcPath string, modTime time.Time, in
 	if include != nil && !include(srcPath, info) {
 		return nil
 	}
+	if name != bboltSnapshotEntry && SkipArchiveInput(f, info.Size(), name) {
+		return nil
+	}
 	hdr := &tar.Header{
 		Name:    name,
 		Mode:    0600,
@@ -686,7 +705,7 @@ func walkDirIntoTar(tw *tar.Writer, srcDir, entryPrefix string, skip []string, m
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skipSet[rel] {
+		if skipSet[rel] || IsStateDBLeftover(rel) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

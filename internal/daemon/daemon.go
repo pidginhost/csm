@@ -63,6 +63,7 @@ import (
 	"github.com/pidginhost/csm/internal/threatintel"
 	"github.com/pidginhost/csm/internal/updatecheck"
 	"github.com/pidginhost/csm/internal/verdict"
+	"github.com/pidginhost/csm/internal/webmfa"
 	"github.com/pidginhost/csm/internal/webui"
 	"github.com/pidginhost/csm/internal/yara"
 	"github.com/pidginhost/csm/internal/yaraworker"
@@ -99,6 +100,11 @@ type Daemon struct {
 	// blockEngine is fwEngine published for the admission owner, which
 	// starts before the firewall and reads it on its own goroutine.
 	blockEngine atomic.Pointer[firewall.Engine]
+	// mfaWebServer is webServer published for the control listener, which
+	// starts before the Web UI and reads it on its own goroutines.
+	mfaWebServer atomic.Pointer[webui.Server]
+	// webMFA is set before the control listener and the Web UI start.
+	webMFA *webmfa.Manager
 	// firewallStarted is set once the firewall's first start has ended,
 	// with or without an engine.
 	firewallStarted atomic.Bool
@@ -1066,6 +1072,9 @@ func (d *Daemon) Run() error {
 			checks.SetAccountScanRequester(d.requestAccountScan)
 		}
 	}
+
+	// The Web UI and the control socket share one MFA manager.
+	d.initWebMFA()
 
 	// Start control socket listener for the thin-client CLI. The
 	// daemon is the sole bbolt owner; CLI commands that previously
@@ -3146,6 +3155,14 @@ func (d *Daemon) retryLogWatcherNamed(spec logWatchSpec) {
 	d.retryLogWatcherCandidates([]string{spec.path}, spec)
 }
 
+// enqueueWebUIFinding queues a Web UI finding without blocking the request
+// that raised it.
+func (d *Daemon) enqueueWebUIFinding(f alert.Finding) {
+	if !alert.TryEnqueue(d.alertCh, f) {
+		atomic.AddInt64(&d.droppedAlerts, 1)
+	}
+}
+
 func (d *Daemon) startWebUI() {
 	if !d.cfg.WebUI.Enabled {
 		if d.cfg.MCP.Enabled {
@@ -3166,6 +3183,8 @@ func (d *Daemon) startWebUI() {
 	}
 
 	d.webServer = srv
+	srv.SetMFA(d.webMFA)
+	srv.SetFindingSink(d.enqueueWebUIFinding)
 	srv.SetHealthProvider(d)
 	srv.SetMailStats(d.mailStats)
 	srv.SetRspamdSource(d.rspamdStatsStatus)
@@ -3190,6 +3209,7 @@ func (d *Daemon) startWebUI() {
 	if d.cfg.MCP.Enabled {
 		d.attachMCP(srv)
 	}
+	d.mfaWebServer.Store(srv)
 	d.wg.Add(1)
 	obs.Go("webui", func() {
 		defer d.wg.Done()

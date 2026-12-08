@@ -22,6 +22,10 @@
                             <label class="form-label" for="login-token">Authentication Token</label>
                             <input type="password" name="token" id="login-token" class="form-control" placeholder="Enter token" required>
                         </div>
+                        {{if .ShowCode}}<div class="mb-3">
+                            <label class="form-label" for="login-code">Authenticator Code</label>
+                            <input type="text" name="code" id="login-code" class="form-control" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="7">
+                        </div>{{end}}
                         <div class="form-footer">
                             <button type="submit" id="login-submit" class="btn btn-primary w-100">Sign In</button>
                         </div>

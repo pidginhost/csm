@@ -212,6 +212,9 @@ func disarmedStateDBSnapshot(srcPath, tempDir string, maxBytes int64) (_ string,
 	if err := csmstore.DisarmLoginStandingSnapshot(path); err != nil {
 		return "", err
 	}
+	if err := csmstore.DisarmWebUIMFASnapshot(path); err != nil {
+		return "", err
+	}
 	ok = true
 	return path, nil
 }
@@ -225,6 +228,9 @@ func addFile(tw *tar.Writer, path, name string) error {
 	st, err := f.Stat()
 	if err != nil {
 		return err
+	}
+	if name != "state/csm.db" && csmstore.SkipArchiveInput(f, st.Size(), name) {
+		return nil
 	}
 	if writeErr := tw.WriteHeader(&tar.Header{Name: name, Size: st.Size(), Mode: 0o600, ModTime: st.ModTime()}); writeErr != nil {
 		return writeErr
@@ -265,7 +271,7 @@ func addDir(tw *tar.Writer, dir, prefix string, excludeAbs []string, skipRelPath
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skip[rel] {
+		if skip[rel] || csmstore.IsStateDBLeftover(rel) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

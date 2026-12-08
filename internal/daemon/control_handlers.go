@@ -139,6 +139,14 @@ func (c *ControlListener) dispatch(line []byte) control.Response {
 		result, err = c.handleScanReport(req.Args)
 	case control.CmdScanCancel:
 		result, err = c.handleScanCancel(req.Args)
+	case control.CmdWebUIMFABegin:
+		result, err = c.handleWebUIMFABegin(req.Args)
+	case control.CmdWebUIMFAConfirm:
+		result, err = c.handleWebUIMFAConfirm(req.Args)
+	case control.CmdWebUIMFARemove:
+		result, err = c.handleWebUIMFARemove(req.Args)
+	case control.CmdWebUIMFAList:
+		result, err = c.handleWebUIMFAList(req.Args)
 	default:
 		return control.Response{OK: false, Error: fmt.Sprintf("unknown command: %q", req.Cmd)}
 	}

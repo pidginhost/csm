@@ -673,6 +673,7 @@ webui:
   auth_token_expires_at: ""             # optional UTC RFC3339 expiry; empty never expires
   session_lifetime: "24h"               # browser absolute expiry; maximum 720h; restart required
   session_idle_timeout: "30m"           # browser idle expiry; restart required
+  require_mfa: false                    # true: every admin browser login needs an authenticator code; enroll first; restart required
   tokens: []                            # scoped tokens: name/token/scope, optional issued_at, expires_at and allowed_ips (scope: admin, read or unban)
   metrics_token: ""                     # optional Bearer token for /metrics only
   metrics_token_issued_at: ""           # optional UTC RFC3339 issue time; rotate with metrics_token, then SIGHUP
@@ -1264,6 +1265,8 @@ Enabling the firewall alone does not clear the warning. Do one of these:
 Except for `localhost`, hostnames are checked against both families without resolving DNS.
 
 An external firewall may already restrict access, but configuration validation cannot verify it.
+
+[Two-factor login](webui.md#two-factor-login) adds a code to browser logins but does not clear this warning. `csm validate` cannot see enrollments, and an unenrolled admin token still works as an API token. With `require_mfa` on, `csm doctor` names each unenrolled admin token that has no `allowed_ips`.
 
 ## TLS Certificates
 

@@ -1113,6 +1113,9 @@ type Config struct {
 		// whose API requests are accepted besides https://<hostname>:<port>.
 		// Loopback origins (SSH tunnels) are always accepted. Hot-reloadable.
 		AllowedOrigins []string `yaml:"allowed_origins,omitempty" hotreload:"safe"`
+		// RequireMFA refuses browser logins by admin tokens with no TOTP
+		// enrollment. API bearer use of unenrolled tokens is unaffected.
+		RequireMFA bool `yaml:"require_mfa"`
 
 		// Tokens is the multi-credential model added in v2.12.0. Each entry has
 		// a stable name (for audit), an opaque secret, and a scope that gates
