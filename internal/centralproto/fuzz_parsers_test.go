@@ -76,6 +76,13 @@ func FuzzOpenList(f *testing.F) {
 			}
 		case l != nil && d == nil:
 			checkFuzzEntries(t, slices.Collect(maps.Values(l.Entries)))
+			held, merr := json.Marshal(l)
+			if merr != nil {
+				t.Fatal(merr)
+			}
+			if _, ok := RestoreList(held); !ok {
+				t.Fatal("an accepted list does not restore from the store")
+			}
 		case d != nil && l == nil:
 			checkFuzzEntries(t, slices.Concat(d.Added, d.Changed))
 		default:
