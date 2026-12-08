@@ -289,6 +289,22 @@ a malformed or oversized reply is refused with the previous data kept.
 
 **Size:** M.
 
+### WebAuthn for browser administrators
+
+**Problem:** a browser login takes an admin token plus an optional TOTP code,
+which a phishing page can relay. Security keys and passkeys bind the login to
+the origin, but browsers refuse WebAuthn on IP addresses and self-signed
+certificates, which is the default install.
+
+**Acceptance:** on a host with a real hostname and certificate, root can
+register a security key or passkey for an admin credential next to its TOTP
+enrollment, through the same CLI and with the same session revocation; a
+registered credential needs the key at browser login; hosts without a usable
+origin keep TOTP; the key material never leaves the host. See
+[two-factor login](docs/src/webui.md#two-factor-login).
+
+**Size:** M.
+
 ### Web UI module split
 
 **Problem:** HTTP handlers mix request handling with the logic that

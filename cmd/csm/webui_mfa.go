@@ -84,7 +84,7 @@ func webUIMFAEnroll(name string, replace bool, in io.Reader, out, errOut io.Writ
 	fmt.Fprintf(out, "Add this account to your authenticator app.\n\n")
 	fmt.Fprintf(out, "URI:    %s\n", begin.URI)
 	fmt.Fprintf(out, "Secret: %s\n\n", groupFours(begin.Secret))
-	fmt.Fprintf(out, "To show the URI as a QR code, pass it to: qrencode -t ansiutf8\n\n")
+	fmt.Fprintf(out, "To show the URI as a QR code, run qrencode -t ansiutf8, paste the URI and press Ctrl-D.\nDo not pass the URI as an argument: it would land in shell history and the process list.\n\n")
 
 	lines := bufio.NewScanner(in)
 	for try := 1; try <= webUIMFATries; try++ {
