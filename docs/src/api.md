@@ -79,6 +79,12 @@ Two other credentials exist outside `webui.tokens:`:
 - The legacy single token `webui.auth_token:`, with its optional `webui.auth_token_issued_at` and `webui.auth_token_expires_at`, is loaded as an admin entry named `legacy-auth-token`.
 - `metrics_token:` is a separate read-only credential for `/metrics` only.
 
+#### Tokens enrolled for two-factor login
+
+An admin token enrolled for [two-factor login](webui.md#two-factor-login) works only for browser login. As a bearer token it gets the same 401 as an unknown token, and CSM raises a High finding. Read and unban tokens cannot enroll and are never affected. `webui.require_mfa` does not change bearer use of unenrolled tokens.
+
+Check for the `webui.mfa.totp.v1` capability before writing `webui.require_mfa`.
+
 #### Expiry and issue time
 
 A credential expires at its `expires_at`. Without one it never expires. The optional `issued_at` records when the token was generated.

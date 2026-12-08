@@ -122,6 +122,9 @@ Exit status 3 means the scan did not cover everything:
 | `csm webserver-integration <install\|upgrade\|status\|validate\|remove>` | Install, upgrade, or remove the challenge reverse-proxy snippets for the detected web server. |
 | `csm pam <install\|uninstall\|status>` | Install or remove the `pam_csm.so` PAM hook (`csm pam --help`). |
 | `csm report enroll` | Generate an abuse-reporting node key pair. |
+| `csm webui mfa enroll <name> [--replace]` | Enroll an authenticator app for admin token `<name>`. The daemon must be running. See [Two-factor login](webui.md#two-factor-login). |
+| `csm webui mfa list` | List enrolled tokens and whether `webui.require_mfa` is on. |
+| `csm webui mfa remove <name>` | Remove an enrollment and log out that token's browser sessions. This is the recovery for a lost device. |
 
 ### Uninstall
 
@@ -295,6 +298,16 @@ Each started live monitor also gets a `backend: <feature>` check naming the back
 
 A monitor on `none` passes when its `detection.<feature>_backend` is `none`. Otherwise it warns, with a pointer to the startup log.
 
+#### `webui mfa`
+
+With the Web UI enabled, doctor asks the running daemon for its [two-factor login](webui.md#two-factor-login) enrollments. It warns when:
+
+- `webui.require_mfa` is on and no admin token is enrolled, so no one can log in to the browser.
+- An enrollment names a token that is no longer in `webui.tokens`.
+- `webui.require_mfa` is on and an unenrolled admin token has no `allowed_ips`. There is one line per token.
+
+It fails when the daemon could not read its MFA state, because admin logins are refused until that is fixed. A daemon that cannot answer the request skips these checks.
+
 ### Support bundles
 
 Support bundles use a new filename and mode 0600. Use a directory owned by root or the collecting account, with the same directory protections as `csm store export`.
@@ -365,6 +378,10 @@ If a limit or space check fails, retain the original archive, provision enough s
 ### Login standing
 
 Login standing is left out of backups and exports, and removed during a restore or a full store import. Addresses earn it again from new logins.
+
+### Web UI MFA enrollments
+
+Web UI MFA enrollments are left out of backups, exports and support bundles, and removed during a restore or a full store import. Enroll admin tokens again afterwards. See [Two-factor login](webui.md#two-factor-login).
 
 ### Archives with an older admission ledger
 

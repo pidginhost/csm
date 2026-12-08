@@ -16,6 +16,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Added
 
+- Web UI logins can require a code from an authenticator app; enroll each admin token on the server with `csm webui mfa enroll`.
 - Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
 
 ### Changed
