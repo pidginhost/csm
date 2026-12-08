@@ -75,6 +75,8 @@ func TestKernelBlockBatchRefusesAnAlteredDropRule(t *testing.T) {
 				t.Fatal(err)
 			}
 			changed := false
+			var handle uint64
+			var offset uint32
 			for _, r := range rules {
 				if len(r.Exprs) != 5 {
 					continue
@@ -89,13 +91,18 @@ func TestKernelBlockBatchRefusesAnAlteredDropRule(t *testing.T) {
 				}
 				payload.Offset += payload.Len
 				e.conn.ReplaceRule(r)
+				handle, offset = r.Handle, payload.Offset
 				changed = true
 			}
 			if !changed {
 				t.Fatal("no source drop to replace")
 			}
-			if err = e.conn.Flush(); err != nil {
-				t.Fatal(err)
+			// On EL8 kernels the library misreads the reply to a replace it
+			// asked to echo, though the kernel applied it. Prove the
+			// replacement from the kernel instead.
+			flushErr := e.conn.Flush()
+			if !kernelRuleHasPayloadOffset(t, e, handle, offset) {
+				t.Fatalf("source drop not replaced in place: %v", flushErr)
 			}
 			m := kernelBlockMember("act_altered", ip, time.Hour)
 			if results, err := e.ApplyBlockBatch([]BlockMember{m}); !errors.Is(err, ErrBlockRules) || results != nil {
@@ -109,4 +116,22 @@ func TestKernelBlockBatchRefusesAnAlteredDropRule(t *testing.T) {
 			}
 		})
 	}
+}
+
+// kernelRuleHasPayloadOffset reports whether the input rule with this handle
+// now loads the address from offset.
+func kernelRuleHasPayloadOffset(t *testing.T, e *Engine, handle uint64, offset uint32) bool {
+	t.Helper()
+	rules, err := e.conn.GetRules(e.table, e.chainIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		if r.Handle != handle || len(r.Exprs) != 5 {
+			continue
+		}
+		payload, ok := r.Exprs[2].(*expr.Payload)
+		return ok && payload.Offset == offset
+	}
+	return false
 }

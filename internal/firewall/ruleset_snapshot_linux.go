@@ -4,19 +4,49 @@ package firewall
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"time"
 )
 
-// RulesetSnapshot returns the live rules and the baseline captured immediately
-// after the last successful Apply. The engine lock keeps our own concurrent
-// reconfiguration from splitting the pair. An empty baseline means capture
-// failed or this engine attached to an existing table without applying it.
+// RulesetSnapshot pairs the live rules with the baseline established by Apply
+// or recovered from a confirmation window. An empty baseline means the
+// engine has no verified installation to compare against.
 func (e *Engine) RulesetSnapshot() (RulesetStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	current, err := e.readRulesetLocked()
 	return RulesetStatus{Current: current, Applied: e.appliedRuleset, BlockGateRequired: e.blockGateRequiredLocked()}, err
+}
+
+// AppliedRuleset returns the last installation proof, even if the table has
+// since changed. A confirmation window saves it beside its configuration.
+func (e *Engine) AppliedRuleset() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.appliedRuleset
+}
+
+// RestoreRuleset serializes the kernel replacement and its proofs with Apply
+// and lock readers. A monitoring failure must not undo a successful restore.
+func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreErr, monitorErr error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := restore(); err != nil {
+		return err, nil
+	}
+	e.lockedLocalPorts, e.lockedLocalUIDs = nil, nil
+	e.appliedRuleset = baseline
+	current, err := e.readRulesetLocked()
+	switch {
+	case err != nil:
+		e.appliedRuleset = ""
+	case baseline == "":
+		err = errors.New("no integrity baseline saved for this window")
+	case baseline != current:
+		err = errors.New("restored rules differ from the saved integrity baseline")
+	}
+	return nil, errors.Join(err, e.resyncBlockGateLocked())
 }
 
 func (e *Engine) readRulesetLocked() (string, error) {
