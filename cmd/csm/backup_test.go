@@ -384,6 +384,82 @@ func TestBackupArchiveStripsLoginStanding(t *testing.T) {
 	}
 }
 
+func TestBackupArchiveSkipsStateDBLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	db, openErr := csmstore.Open(stateDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	secret := []byte("mfa-leftover-secret-marker")
+	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The real preview path leaves its full copy beside the database.
+	preview, err := runStoreCompact(stateDir, StoreCompactOptions{Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(preview.DstPath) != stateDir {
+		t.Fatalf("preview copy is not in the state dir: %s", preview.DstPath)
+	}
+	raw, err := os.ReadFile(preview.DstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := []byte(base64.StdEncoding.EncodeToString(secret))
+	if !bytes.Contains(raw, encoded) {
+		t.Fatal("fixture copy does not carry the secret")
+	}
+	for _, name := range []string{".csm-restore-old-1234", ".csm-restore-new-1234", ".session-free-1234", ".csm-backup-db-1234.snap"} {
+		if err = os.WriteFile(filepath.Join(stateDir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDir := filepath.Join(stateDir, ".csm-restore-old-5678")
+	if err = os.Mkdir(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(oldDir, "csm.db"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(stateDir, "kept.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backup.tar.gz")
+	if err = WriteBackupArchive(out, BackupSources{StateDir: stateDir}); err != nil {
+		t.Fatal(err)
+	}
+	names := tarNames(t, out)
+	if !names["state/kept.json"] {
+		t.Fatalf("backup dropped ordinary state: %v", names)
+	}
+	for name := range names {
+		if strings.Contains(name, ".csm-restore-") || strings.Contains(name, "compact.tmp") || strings.Contains(name, ".session-free-") || strings.Contains(name, ".csm-backup-db-") {
+			t.Errorf("backup carries database leftover %s", name)
+		}
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := io.ReadAll(gr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(plain, secret) || bytes.Contains(plain, encoded) {
+		t.Fatal("backup carries the MFA secret")
+	}
+}
+
 func TestBackupArchiveStripsWebUIMFA(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")

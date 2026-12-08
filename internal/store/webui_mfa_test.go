@@ -6,13 +6,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/pidginhost/csm/internal/webmfa"
 	bolt "go.etcd.io/bbolt"
 )
@@ -180,6 +183,99 @@ func TestExportOmitsWebUIMFA(t *testing.T) {
 				t.Fatalf("export touched the live enrollments: %v, %v", got, loadErr)
 			}
 		})
+	}
+}
+
+// stateDBLeftovers names the preview and crash leftovers that can hold a raw
+// copy of the state database next to it.
+var stateDBLeftovers = []string{
+	"csm.db.compact.tmp",
+	".csm-restore-old-1234",
+	".csm-restore-new-1234",
+	".session-free-1234",
+	".csm-backup-db-1234.snap",
+}
+
+func TestExportSkipsStateDBLeftovers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		include func(string, os.FileInfo) bool
+	}{
+		{"backup", nil},
+		{"support bundle", func(string, os.FileInfo) bool { return true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if err = db.PutWebUIMFA("operator", testEnrollment()); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "csm.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded := []byte(base64.StdEncoding.EncodeToString(testEnrollment().Secret))
+			if !bytes.Contains(raw, encoded) {
+				t.Fatal("fixture copy does not carry the secret")
+			}
+			for _, name := range stateDBLeftovers {
+				if err = os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A restore can also move a whole state subdirectory aside.
+			oldDir := filepath.Join(dir, ".csm-restore-old-5678")
+			if err = os.Mkdir(oldDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(oldDir, "csm.db"), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(dir, "kept.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(t.TempDir(), "export.csmbak")
+			if _, err = db.Export(ExportOptions{StatePath: dir, DstPath: archive, IncludeFile: tc.include, Manifest: defaultManifest()}); err != nil {
+				t.Fatal(err)
+			}
+			names := archiveEntryNames(t, archive)
+			if !names[stateEntryPrefix+"kept.json"] {
+				t.Fatalf("export dropped ordinary state: %v", names)
+			}
+			for name := range names {
+				if strings.Contains(name, ".csm-restore-") || strings.Contains(name, "compact.tmp") || strings.Contains(name, ".session-free-") || strings.Contains(name, ".csm-backup-db-") {
+					t.Errorf("export carries database leftover %s", name)
+				}
+			}
+			assertArchiveHasNoMFASecret(t, archive)
+		})
+	}
+}
+
+// assertArchiveHasNoMFASecret scans the whole decompressed archive stream.
+func assertArchiveHasNoMFASecret(t *testing.T, archive string) {
+	t.Helper()
+	in, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	zr, err := zstd.NewReader(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	plain, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := []byte(base64.StdEncoding.EncodeToString(testEnrollment().Secret))
+	if bytes.Contains(plain, testEnrollment().Secret) || bytes.Contains(plain, encoded) {
+		t.Fatal("archive carries the MFA secret")
 	}
 }
 
