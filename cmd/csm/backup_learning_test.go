@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/antispam/learn"
 	csmstore "github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 func writeLearningTree(t *testing.T, dir, prefix string) {
@@ -253,5 +254,39 @@ func TestRestoreWithoutLearningLeavesNoMark(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "dst/learning")); !os.IsNotExist(err) {
 		t.Fatalf("restore created a learning directory: %v", err)
+	}
+}
+
+// A learning-only restore keeps the live database; the host's own MFA
+// enrollments must survive it.
+func TestRestoreLearningOnlyKeepsLiveWebUIMFA(t *testing.T) {
+	dir := t.TempDir()
+	srcLearning := filepath.Join(dir, "source-learning")
+	writeLearningTree(t, srcLearning, "csmfz_restored")
+	archive := filepath.Join(dir, "backup.tar.gz")
+	if err := WriteBackupArchive(archive, BackupSources{LearningDir: srcLearning}); err != nil {
+		t.Fatal(err)
+	}
+	dst := BackupSources{StateDir: filepath.Join(dir, "state"), LearningDir: filepath.Join(dir, "learning")}
+	live, err := csmstore.Open(dst.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.PutWebUIMFA("operator", webmfa.Enrollment{Secret: []byte("live-secret"), LastStep: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = RestoreBackupArchive(archive, dst); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := csmstore.Open(dst.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = restored.Close() }()
+	if got, loadErr := restored.LoadWebUIMFA(); loadErr != nil || len(got) != 1 {
+		t.Fatalf("learning-only restore dropped live enrollments: %d, %v", len(got), loadErr)
 	}
 }

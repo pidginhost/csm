@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"errors"
 	"net"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/state"
 	csmstore "github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 // A live daemon holds state/csm.db open and mmap'd; bbolt's flock is
@@ -743,5 +745,48 @@ func TestRestoreArchiveStripsLoginStanding(t *testing.T) {
 	t.Cleanup(func() { _ = restoredDB.Close() })
 	if got, err := restoredDB.LoadLoginStanding(); err != nil || len(got) != 0 {
 		t.Fatalf("restore kept login standing: %v, %v", got, err)
+	}
+}
+
+func TestRestoreArchiveStripsWebUIMFA(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "backup.tar.gz")
+	dbDir := filepath.Join(dir, "source-db")
+	db, openErr := csmstore.Open(dbDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	secret := []byte("mfa-restore-secret-marker")
+	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dbBytes, readErr := os.ReadFile(filepath.Join(dbDir, "csm.db"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if err := writeArchiveEntries(archive, []archiveTestEntry{{name: "state/csm.db", size: int64(len(dbBytes)), body: dbBytes}}); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "restored-state")
+	if err := RestoreBackupArchive(archive, BackupSources{StateDir: dst}); err != nil {
+		t.Fatal(err)
+	}
+	restoredBytes, readErr := os.ReadFile(filepath.Join(dst, "csm.db"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if bytes.Contains(restoredBytes, secret) || bytes.Contains(restoredBytes, []byte(base64.StdEncoding.EncodeToString(secret))) {
+		t.Fatal("restore brought back the MFA secret")
+	}
+	restoredDB, openErr := csmstore.Open(dst)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	t.Cleanup(func() { _ = restoredDB.Close() })
+	if got, err := restoredDB.LoadWebUIMFA(); err != nil || len(got) != 0 {
+		t.Fatalf("restore kept MFA enrollments: %d, %v", len(got), err)
 	}
 }
