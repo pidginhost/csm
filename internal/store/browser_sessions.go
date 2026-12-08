@@ -178,8 +178,9 @@ func (db *DB) ClearBrowserSessions() error {
 	})
 }
 
-// DisarmBrowserSessionsSnapshot strips session verifiers and the antispam
-// learning ledger from a private, stopped snapshot. The ledger cannot be
+// DisarmBrowserSessionsSnapshot strips session verifiers, Web UI MFA
+// enrollments and the antispam learning ledger from a private, stopped
+// snapshot. A TOTP secret must never leave the host. The ledger cannot be
 // restored without its anchor bodies and hash keys, and an old one resumed
 // against live storage would steer audits back to stale targets. It must
 // never be called on the daemon's live database.
@@ -204,6 +205,9 @@ func DisarmBrowserSessionsSnapshot(path string) error {
 		defer func() { result = errors.Join(result, snapshot.Close()) }()
 		db := &DB{bolt: snapshot, path: path}
 		if clearErr := db.ClearBrowserSessions(); clearErr != nil {
+			return clearErr
+		}
+		if clearErr := db.clearWebUIMFA(); clearErr != nil {
 			return clearErr
 		}
 		if clearErr := db.clearLearning(); clearErr != nil {

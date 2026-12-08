@@ -1,0 +1,243 @@
+package store
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/webmfa"
+	bolt "go.etcd.io/bbolt"
+)
+
+func testEnrollment() webmfa.Enrollment {
+	return webmfa.Enrollment{
+		Secret:     []byte("mfa-test-secret-marker"),
+		EnrolledAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		LastStep:   59000123,
+	}
+}
+
+func TestWebUIMFAPersistsAcrossReopen(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := testEnrollment()
+	if err = db.PutWebUIMFA("operator", want); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	got, err := db.LoadWebUIMFA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d enrollments, want 1", len(got))
+	}
+	e, ok := got["operator"]
+	if !ok {
+		t.Fatal("enrollment missing after reopen")
+	}
+	if !bytes.Equal(e.Secret, want.Secret) || !e.EnrolledAt.Equal(want.EnrolledAt) || e.LastStep != want.LastStep {
+		t.Fatalf("enrollment changed across reopen: got %+v, want %+v", e, want)
+	}
+}
+
+func TestWebUIMFALoadEmpty(t *testing.T) {
+	db := openTestDB(t)
+	got, err := db.LoadWebUIMFA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Fatalf("want an empty non-nil map, got %#v", got)
+	}
+}
+
+func TestWebUIMFADelete(t *testing.T) {
+	db := openTestDB(t)
+	if err := db.PutWebUIMFA("operator", testEnrollment()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutWebUIMFA("other", testEnrollment()); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := db.DeleteWebUIMFA("operator")
+	if err != nil || !deleted {
+		t.Fatalf("first delete = %v, %v; want true, nil", deleted, err)
+	}
+	deleted, err = db.DeleteWebUIMFA("operator")
+	if err != nil || deleted {
+		t.Fatalf("second delete = %v, %v; want false, nil", deleted, err)
+	}
+	got, err := db.LoadWebUIMFA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["operator"]; ok || len(got) != 1 {
+		t.Fatalf("delete removed the wrong enrollments: %v", slices.Collect(maps.Keys(got)))
+	}
+}
+
+func TestWebUIMFACorruptEntryKept(t *testing.T) {
+	db := openTestDB(t)
+	if err := db.PutWebUIMFA("good", testEnrollment()); err != nil {
+		t.Fatal(err)
+	}
+	err := db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(webUIMFABucket)).Put([]byte("broken"), []byte(`{"Secret":"not base64!","LastStep":7`))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoadWebUIMFA()
+	if err != nil {
+		t.Fatalf("an undecodable entry failed the whole load: %v", err)
+	}
+	broken, ok := got["broken"]
+	if !ok {
+		t.Fatal("undecodable entry dropped; its name would lose the second factor")
+	}
+	if len(broken.Secret) != 0 || !broken.EnrolledAt.IsZero() || broken.LastStep != 0 {
+		t.Fatalf("undecodable entry not zeroed: %+v", broken)
+	}
+	if good := got["good"]; !bytes.Equal(good.Secret, testEnrollment().Secret) {
+		t.Fatal("a corrupt entry disturbed a good one")
+	}
+}
+
+// assertSnapshotHasNoMFA fails when snapshot bytes carry the MFA bucket or the
+// encoded secret, live or in free pages.
+func assertSnapshotHasNoMFA(t *testing.T, snapshotBytes []byte) {
+	t.Helper()
+	encoded := base64.StdEncoding.EncodeToString(testEnrollment().Secret)
+	if bytes.Contains(snapshotBytes, []byte(encoded)) || bytes.Contains(snapshotBytes, testEnrollment().Secret) {
+		t.Fatal("snapshot carries the MFA secret")
+	}
+	path := filepath.Join(t.TempDir(), "snapshot.db")
+	if err := os.WriteFile(path, snapshotBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	buckets, err := listSnapshotBuckets(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(buckets, webUIMFABucket) {
+		t.Fatal("snapshot carries the MFA bucket")
+	}
+	if !slices.Contains(buckets, "history") {
+		t.Fatalf("snapshot lost unrelated buckets: %v", buckets)
+	}
+}
+
+func TestExportOmitsWebUIMFA(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		include func(string, os.FileInfo) bool
+	}{
+		{"backup", nil},
+		{"support bundle", func(string, os.FileInfo) bool { return true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if err = db.PutWebUIMFA("operator", testEnrollment()); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(t.TempDir(), "export.csmbak")
+			if _, err = db.Export(ExportOptions{StatePath: dir, DstPath: archive, IncludeFile: tc.include, Manifest: defaultManifest()}); err != nil {
+				t.Fatal(err)
+			}
+			assertSnapshotHasNoMFA(t, archiveEntryBytes(t, archive, bboltSnapshotEntry))
+			var man Manifest
+			if err = json.Unmarshal(archiveEntryBytes(t, archive, manifestEntry), &man); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(man.BboltBuckets, webUIMFABucket) {
+				t.Fatal("export manifest lists the MFA bucket")
+			}
+			if got, loadErr := db.LoadWebUIMFA(); loadErr != nil || len(got) != 1 {
+				t.Fatalf("export touched the live enrollments: %v, %v", got, loadErr)
+			}
+		})
+	}
+}
+
+func TestImportDropsWebUIMFA(t *testing.T) {
+	statePath, rulesPath, archivePath, db, _, _, _ := mustExportSetup(t)
+	if _, err := db.Export(ExportOptions{StatePath: statePath, RulesPath: rulesPath, DstPath: archivePath, Manifest: defaultManifest()}); err != nil {
+		t.Fatal(err)
+	}
+	// An archive from a host or build that did not strip the bucket.
+	carrierDir := t.TempDir()
+	carrier, err := Open(carrierDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = carrier.PutWebUIMFA("operator", testEnrollment()); err != nil {
+		t.Fatal(err)
+	}
+	if err = carrier.Close(); err != nil {
+		t.Fatal(err)
+	}
+	carrierBytes, err := os.ReadFile(filepath.Join(carrierDir, "csm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrierHash := sha256.Sum256(carrierBytes)
+	withMFA := filepath.Join(t.TempDir(), "with-mfa.csmbak")
+	rewriteArchive(t, archivePath, withMFA, func(name string, data []byte) ([]byte, bool) {
+		switch name {
+		case manifestEntry:
+			var man Manifest
+			if decodeErr := json.Unmarshal(data, &man); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+			man.BboltSHA256 = hex.EncodeToString(carrierHash[:])
+			man.BboltBuckets = append(man.BboltBuckets, webUIMFABucket)
+			encoded, marshalErr := json.Marshal(man)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			return encoded, true
+		case bboltSnapshotEntry:
+			return carrierBytes, true
+		default:
+			return data, true
+		}
+	})
+
+	restoredState := filepath.Join(t.TempDir(), "state")
+	result, err := Import(ImportOptions{SrcPath: withMFA, StatePath: restoredState, Only: "all", CurrentPlatform: defaultPlatform()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(result.BucketsRestored, webUIMFABucket) {
+		t.Error("import reported the MFA bucket as restored")
+	}
+	restoredBytes, err := os.ReadFile(filepath.Join(restoredState, "csm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshotHasNoMFA(t, restoredBytes)
+}
