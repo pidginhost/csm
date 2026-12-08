@@ -178,7 +178,7 @@ func pullURL(base string, version uint64) (string, error) {
 // sign adds the five node headers for a bodiless GET. The report target's
 // bearer token is not sent.
 func (p *Puller) sign(req *http.Request) error {
-	nonce, err := newNonce()
+	nonce, err := NewNonce()
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func (p *Puller) sign(req *http.Request) error {
 		NodeID:    p.node.NodeID,
 		KeyID:     p.node.KeyID,
 		Method:    http.MethodGet,
-		Path:      requestPath(req.URL),
+		Path:      RequestPath(req.URL),
 		BodyHash:  HashBody(nil),
 		Timestamp: p.now().UTC().Unix(),
 		Nonce:     nonce,

@@ -12,7 +12,7 @@ func FuzzRetryAfter(f *testing.F) {
 		f.Add(value)
 	}
 	f.Fuzz(func(t *testing.T, value string) {
-		got := retryAfter(http.Header{"Retry-After": {value}}, time.Unix(0, 0))
+		got := RetryAfter(http.Header{"Retry-After": {value}}, time.Unix(0, 0))
 		if got < 0 {
 			t.Fatalf("negative retry delay for %q: %v", value, got)
 		}
