@@ -838,18 +838,19 @@ func webUIFirewallRestricts(cfg *Config, ipv6 bool) bool {
 		return false
 	}
 
-	// The passive range is accepted independently of restricted_tcp.
-	if fw.PassiveFTPStart > 0 && port >= fw.PassiveFTPStart && port <= fw.PassiveFTPEnd {
-		return false
-	}
-	if containsPort(fw.RestrictedTCP, port) {
-		return true
-	}
 	ports := fw.TCPIn
 	if ipv6 && len(fw.TCP6In) > 0 {
 		ports = fw.TCP6In
 	}
-	return !containsPort(ports, port)
+	return !publicTCPPortOpen(fw, port, ports)
+}
+
+func publicTCPPortOpen(fw *firewall.FirewallConfig, port int, ports []int) bool {
+	// The passive range is accepted independently of restricted_tcp.
+	if fw.PassiveFTPStart > 0 && port >= fw.PassiveFTPStart && port <= fw.PassiveFTPEnd {
+		return true
+	}
+	return containsPort(ports, port) && !containsPort(fw.RestrictedTCP, port)
 }
 
 func webUIListenFamilies(listen string) (v4, v6 bool) {
@@ -1466,8 +1467,7 @@ func SetSSHDConfigPath(path string) func() {
 }
 
 // probeSSHLockout warns when an enabled firewall would not accept the ports
-// sshd actually listens on. The shipped tcp_in leaves 22 out, so a host that
-// never moved sshd loses SSH on the next apply.
+// sshd actually listens on.
 //
 // It reads the host, which is why it is a deep probe rather than part of
 // Validate: the same csm.yaml must validate identically on any machine.
@@ -1485,33 +1485,24 @@ func probeSSHLockout(cfg *Config) []ValidationResult {
 	}
 
 	hasInfra := hasEffectiveInfraIPs(cfg)
+	reachable := func(port int, public []int) bool {
+		return publicTCPPortOpen(fw, port, public) || inAllowScoped(fw, port) ||
+			(hasInfra && containsPort(fw.RestrictedTCP, port))
+	}
 	var missingTCPIn, missingTCP6In []int
 	ipv4Ports, ipv6Ports := sshd.RemoteListenPorts()
 	for _, port := range ipv4Ports {
-		// Naming the port in restricted_tcp is how an operator asks for an
-		// infra-only listener. The infra accept rule matches before any port
-		// rule, so such a port stays reachable without appearing in tcp_in.
-		if hasInfra && containsPort(fw.RestrictedTCP, port) {
-			continue
-		}
-		// A port opened to chosen sources in tcp_in_allow is as deliberate.
-		if inAllowScoped(fw, port) {
-			continue
-		}
-		if !containsPort(fw.TCPIn, port) {
+		if !reachable(port, fw.TCPIn) {
 			missingTCPIn = append(missingTCPIn, port)
 		}
 	}
 	if fw.IPv6 {
 		for _, port := range ipv6Ports {
-			if (hasInfra && containsPort(fw.RestrictedTCP, port)) || inAllowScoped(fw, port) {
-				continue
-			}
 			if len(fw.TCP6In) == 0 {
-				if !containsPort(fw.TCPIn, port) && !containsPort(missingTCPIn, port) {
+				if !reachable(port, fw.TCPIn) && !containsPort(missingTCPIn, port) {
 					missingTCPIn = append(missingTCPIn, port)
 				}
-			} else if !containsPort(fw.TCP6In, port) {
+			} else if !reachable(port, fw.TCP6In) {
 				missingTCP6In = append(missingTCP6In, port)
 			}
 		}
@@ -1521,12 +1512,12 @@ func probeSSHLockout(cfg *Config) []ValidationResult {
 	if len(missingTCPIn) > 0 {
 		subject, pronoun := portPhrase(missingTCPIn)
 		results = append(results, ValidationResult{"warn", "firewall.tcp_in",
-			fmt.Sprintf("sshd listens on %s but tcp_in does not allow %s; the next firewall apply drops new SSH connections", subject, pronoun)})
+			fmt.Sprintf("sshd listens on %s but the inbound TCP policy does not allow %s; the next firewall apply drops new SSH connections", subject, pronoun)})
 	}
 	if len(missingTCP6In) > 0 {
 		subject, _ := portPhrase(missingTCP6In)
 		results = append(results, ValidationResult{"warn", "firewall.tcp6_in",
-			fmt.Sprintf("IPv6 is managed and tcp6_in does not allow sshd %s", subject)})
+			fmt.Sprintf("IPv6 is managed and the IPv6 inbound TCP policy does not allow sshd %s", subject)})
 	}
 	return results
 }

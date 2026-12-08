@@ -305,9 +305,8 @@ type PortFloodRule struct {
 func DefaultConfig() *FirewallConfig {
 	return &FirewallConfig{
 		Enabled: false,
-		// 22 stays open so enabling the firewall never cuts SSH; hosts with
-		// sshd on another port add that port. TCP 853 enables DNS-over-TLS;
-		// UDP 853 enables DNS-over-QUIC.
+		// Port 22 allows inbound SSH on its standard port. TCP 853 enables
+		// DNS-over-TLS and UDP 853 enables DNS-over-QUIC.
 		TCPIn: []int{
 			20, 21, 22, 25, 26, 53, 80, 110, 143, 443, 465, 587,
 			853, 993, 995, 2077, 2078, 2079, 2080, 2082, 2083,
