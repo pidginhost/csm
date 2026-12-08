@@ -50,3 +50,15 @@ func (d *Daemon) refreshFirewallFromDisk() (previous *firewall.FirewallConfig, e
 	d.fwEngine.SetConfig(effective)
 	return previous, nil
 }
+
+// SIGHUP shares the restart command's window lock. In particular it cannot
+// reinstall the candidate between restoring the dump and its configuration.
+func (d *Daemon) reloadFirewall() error {
+	firewallDeadmanMu.Lock()
+	defer firewallDeadmanMu.Unlock()
+	confirmFile, _, _ := firewallRollbackFiles(d.currentCfg().StatePath)
+	if err := rejectPendingFirewallConfirmation(confirmFile); err != nil {
+		return err
+	}
+	return applyFirewallEngine(d)
+}

@@ -46,7 +46,7 @@ func gatedFirewall(t *testing.T, unproven *bool, edit ...func(*firewallStartupOp
 		setFirewallMetricsEngine(previousMetricsEngine)
 		setFirewallBatchHold(nil)
 		setFirewallRestoreHooks(nil, nil)
-		setFirewallGateResync(nil)
+		setFirewallRollbackMonitor(nil)
 		setFirewallDeadmanOnRollback(nil)
 	})
 	state = filepath.Join(cfg.StatePath, "firewall", "state.json")
