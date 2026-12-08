@@ -1,0 +1,28 @@
+{
+  "name": "discovery-signed-by-revoked-root",
+  "description": "A discovery document signed by root A carries root B's valid revocation of root A. The revocation applies before the document is verified, so the document is refused.",
+  "reader_level": 1,
+  "now": "2026-01-01T01:00:00Z",
+  "roots": {
+    "primary": "2WJo4v_jWsepOeWpdKT6SqFIDIm1LMz9RGlw2QOuE3M",
+    "recovery": "x1r1nyj-uzYHNRMZp9it9pqPKfYarrmPFx2BdaHJyjE"
+  },
+  "discovery": null,
+  "base": null,
+  "input": {
+    "payload": "eyJpc3N1ZWRfYXQiOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsImV4cGlyZXNfYXQiOiIyMDI2LTAxLTE1VDAwOjAwOjAwWiIsIm1pbl9yZWFkZXIiOjEsInB1bGxfaW50ZXJ2YWwiOjIxNjAwLCJmb3JtYXRzIjpbeyJmb3JtYXQiOjIsInN0YXR1cyI6ImN1cnJlbnQiLCJsaXN0X3VybCI6Imh0dHBzOi8vcmVwLnBpZGdpbmhvc3QubmV0L3YyL2xpc3QiLCJyZXBvcnRfdXJsIjoiaHR0cHM6Ly9yZXAucGlkZ2luaG9zdC5uZXQvdjIvcmVwb3J0In1dLCJzaWduaW5nX2NlcnRzIjpbeyJwYXlsb2FkIjoiZXlKclpYbGZhV1FpT2lKbFpESTFOVEU1TFdWaU1HTXlNbVV4WTJJeU5qZ3pZV1FpTENKd2RXSnNhV05mYTJWNUlqb2lSMEk0ZHpreFdGQkhPVlE1U1ZGbUxXeHFTRnBmYVhwWlRGWTVWbnBNWjNkQldISnhaMnBQUnpWb2J5SXNJbTV2ZEY5aVpXWnZjbVVpT2lJeU1ESTFMVEV5TFRNeFZESXpPalUxT2pBd1dpSXNJbTV2ZEY5aFpuUmxjaUk2SWpJd01qWXRNRE10TURKVU1EQTZNREE2TURCYUluMCIsInNpZ25hdHVyZXMiOlt7InByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW10cFpDSTZJbVZrTWpVMU1Ua3RZalk1TldFNU16UTROek0xT0RVd1pDSXNJblI1Y0NJNkltTnpiUzF6YVdkdWFXNW5MV05sY25RaWZRIiwic2lnbmF0dXJlIjoid3RYQnZQUVJ6aFBFNWZlZGQ2VlFBLXlad0pweEdBbnpKVEZiYTdxb2kxaFlnZlJ1b3hlbzdhOWwyLThTMmN2STlXdGZ4TGhJSkx4dzhLLTNrS3A0QmcifV19XSwicmV2b2tlZF9rZXlzIjpbXSwicm9vdF9yZXZvY2F0aW9ucyI6W3sicGF5bG9hZCI6ImV5SnliMjkwWDJsa0lqb2laV1F5TlRVeE9TMWlOamsxWVRrek5EZzNNelU0TlRCa0lpd2lhWE56ZFdWa1gyRjBJam9pTWpBeU5pMHdNUzB3TVZRd01Eb3dNRG93TUZvaWZRIiwic2lnbmF0dXJlcyI6W3sicHJvdGVjdGVkIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJbXRwWkNJNkltVmtNalUxTVRrdE5HVmhORE5qWVRVeE1EQTVObUl4WlNJc0luUjVjQ0k2SW1OemJTMXlaWFp2WTJGMGFXOXVJbjAiLCJzaWduYXR1cmUiOiItdmZJd3ljWEphSmlOLWVCOHZEc25KcGN5TDJFYUlfSnhXUHZseEV3N0hjaE5WYV9uZ2NZcFNVUndfWXdYVzJ3M2p0dTlqNnN5bTkwNFl3dFJLdm1BZyJ9XX1dfQ",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1kaXNjb3ZlcnkifQ",
+        "signature": "FXTISTbUpp1WMRBFA_lrCh7VF-ZdAWWrl8cbdKLRy2HvFctN3szlewF3fs7BzEj8PB_uCpskGmKAywwVJfl8BQ"
+      }
+    ]
+  },
+  "input_type": "csm-discovery",
+  "expect": {
+    "result": "refuse",
+    "error": "untrusted",
+    "acting": false,
+    "entries": []
+  }
+}
