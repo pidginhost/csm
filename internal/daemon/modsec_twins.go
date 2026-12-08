@@ -11,6 +11,9 @@ import (
 	"github.com/pidginhost/csm/internal/modsec"
 )
 
+// Measured twins sit well under a tenth of a second apart, even under load.
+const modsecTwinWindow = 250 * time.Millisecond
+
 // LiteSpeed writes the native notice first, but concurrent requests and
 // watcher poll boundaries can separate it from the Apache record. Only the
 // watcher goroutine owns these pending notices.
@@ -72,7 +75,7 @@ func (w *LogWatcher) holdModSecTwin(line string, start int64, now time.Time, cfg
 	// Compare server times, never the time at which a backlog was read.
 	for i, pending := range w.modsecPending {
 		if client == pending.client && rule.ID == pending.rule &&
-			obs.ObservedAt.Sub(pending.obs.ObservedAt).Abs() <= time.Millisecond {
+			obs.ObservedAt.Sub(pending.obs.ObservedAt).Abs() <= modsecTwinWindow {
 			w.modsecPending = slices.Delete(w.modsecPending, i, i+1)
 			break
 		}

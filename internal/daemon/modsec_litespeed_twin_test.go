@@ -103,6 +103,7 @@ func TestLiteSpeedPairsConsumeOneMatchingNotice(t *testing.T) {
 		{"interleaved", native + "\n" + native + "\n" + apache + "\n" + apache, 2},
 		{"one_unpaired", native + "\n" + native + "\n" + apache, 2},
 		{"later_request", native + "\n" + apacheMatch(1, ip, "Warning"), 2},
+		{"delayed_twin", native + "\n" + strings.Replace(apache, ".100010 ", ".150000 ", 1), 1},
 		{"different_rule", native + "\n" + strings.Replace(apache, "900008", "900009", 1), 2},
 		{"module_notice", native + "\n" + strings.Replace(apache, "Warning.", "Status.", 1), 2},
 	} {
