@@ -35,7 +35,7 @@ func TestRevokeCredentialSessionsRevokesOnlyThatName(t *testing.T) {
 	if e.Actor != "root" || e.Via != "cli" || e.SourceIP != "" {
 		t.Fatalf("audit entry = %+v, want actor root via cli and no source", e)
 	}
-	if e.Details != "2 browser sessions revoked" {
+	if e.Details != "sessions_revoked=2" {
 		t.Fatalf("audit details = %q", e.Details)
 	}
 }
@@ -50,7 +50,7 @@ func TestAppendCLIAuditWritesRootEntry(t *testing.T) {
 		t.Fatalf("entries = %+v, want one", entries)
 	}
 	e := entries[0]
-	if e.Action != "mfa_remove" || e.Target != "ops" || e.Actor != "root" || e.Via != "cli" || e.SourceIP != "" || e.Timestamp.IsZero() {
+	if e.Action != "mfa_remove" || e.Target != "ops" || e.Actor != "root" || e.Via != "cli" || e.SourceIP != "" || e.Details != "sessions_revoked=0" || e.Timestamp.IsZero() {
 		t.Fatalf("entry = %+v", e)
 	}
 }

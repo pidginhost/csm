@@ -58,17 +58,18 @@ func (s *Server) auditLogAs(r *http.Request, actor, via, action, target, details
 }
 
 // AppendCLIAudit records an action root took through the CLI, for when no
-// Web UI server is running to record it.
+// Web UI server is running to record it. With no server no browser session
+// exists, so the entry says none were revoked.
 func AppendCLIAudit(statePath, action, target string) error {
-	return appendCLIAudit(statePath, action, target, "")
+	return appendCLIAudit(statePath, action, target, 0)
 }
 
-func appendCLIAudit(statePath, action, target, details string) error {
+func appendCLIAudit(statePath, action, target string, sessionsRevoked int) error {
 	return appendUIAudit(statePath, UIAuditEntry{
 		Timestamp: time.Now(),
 		Action:    action,
 		Target:    target,
-		Details:   details,
+		Details:   fmt.Sprintf("sessions_revoked=%d", sessionsRevoked),
 		Actor:     "root",
 		Via:       "cli",
 	})
