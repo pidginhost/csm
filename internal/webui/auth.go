@@ -144,7 +144,9 @@ const bearerRefusedLogEvery = time.Minute
 // bearerRefused reports whether tok may not act as an API bearer. A token
 // enrolled for MFA is browser-only, or the code would be one header away.
 func (s *Server) bearerRefused(tok config.WebUIToken, addr string) bool {
-	if s.mfa == nil || !s.mfa.Enrolled(tok.Name) {
+	// Only admin tokens can be enrolled, so a fail-closed manager, which
+	// reports every name enrolled, never locks out read or unban tokens.
+	if tok.Scope != "admin" || s.mfa == nil || !s.mfa.Enrolled(tok.Name) {
 		return false
 	}
 	now := s.sessionNow()
@@ -159,13 +161,16 @@ func (s *Server) bearerRefused(tok config.WebUIToken, addr string) bool {
 	if !quiet {
 		log.Printf("webui: bearer refused: credential %q is browser-only (MFA)", tok.Name)
 	}
-	s.raiseMFAFinding(tok.Name, alert.Finding{
-		Severity:  alert.High,
-		Check:     "webui_mfa_failed",
-		Message:   fmt.Sprintf("Admin credential %q requires MFA but was sent as an API token", tok.Name),
-		Details:   mfaFindingDetails(tok.Name, addr),
-		Timestamp: time.Now(),
-	})
+	// Unreadable enrollments are a server fault, not misuse of the token.
+	if s.mfa.LoadError() == nil {
+		s.raiseMFAFinding(tok.Name, alert.Finding{
+			Severity:  alert.High,
+			Check:     "webui_mfa_failed",
+			Message:   fmt.Sprintf("Admin credential %q requires MFA but was sent as an API token", tok.Name),
+			Details:   mfaFindingDetails(tok.Name, addr),
+			Timestamp: now,
+		})
+	}
 	return true
 }
 
@@ -481,14 +486,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			// #nosec G706 -- RemoteAddr is the TCP peer address net/http sets; the name comes from config.
 			log.Printf("webui: failed browser login from %s: credential %q second factor %s", safeLogString(clientIPKey(r.RemoteAddr)), loginName, res.Outcome)
 			// Only a correct token reaches the code check, so a wrong code
-			// means whoever sent it holds the token.
+			// means whoever sent it holds the token. A replayed code was
+			// genuine, most often a double submit, so it raises nothing.
 			if res.Outcome == webmfa.Wrong {
 				s.raiseMFAFinding(loginName, alert.Finding{
 					Severity:  alert.High,
 					Check:     "webui_mfa_failed",
 					Message:   fmt.Sprintf("Admin credential %q was used with a wrong MFA code", loginName),
 					Details:   mfaFindingDetails(loginName, clientIPKey(r.RemoteAddr)),
-					Timestamp: time.Now(),
+					Timestamp: s.sessionNow(),
 				})
 			}
 			if res.LockedNow {
@@ -497,7 +503,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 					Check:     "webui_mfa_lockout",
 					Message:   fmt.Sprintf("Admin credential %q is locked out after repeated wrong MFA codes", loginName),
 					Details:   mfaFindingDetails(loginName, clientIPKey(r.RemoteAddr)),
-					Timestamp: time.Now(),
+					Timestamp: s.sessionNow(),
 				})
 			}
 			s.renderTemplate(w, r, "login.html", page)

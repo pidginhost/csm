@@ -43,6 +43,9 @@ const (
 	Missing
 	Wrong
 	Locked
+	// Replay is a code for a step already used. It counts toward the lock
+	// like Wrong, but the caller knows the code was genuine.
+	Replay
 )
 
 func (o Outcome) String() string {
@@ -55,6 +58,8 @@ func (o Outcome) String() string {
 		return "wrong"
 	case Locked:
 		return "locked"
+	case Replay:
+		return "replay"
 	case Failed:
 		return "failed"
 	}
@@ -268,8 +273,11 @@ func (m *Manager) Check(name, credential, code string) Result {
 		return Result{Outcome: Missing}
 	}
 	step, ok := MatchStep(e.Secret, code, now)
-	if !ok || step <= e.LastStep {
-		return m.wrong(key, now)
+	if !ok {
+		return m.wrong(key, now, Wrong)
+	}
+	if step <= e.LastStep {
+		return m.wrong(key, now, Replay)
 	}
 	e.LastStep = step
 	if err := m.st.PutWebUIMFA(name, e); err != nil {
@@ -279,7 +287,7 @@ func (m *Manager) Check(name, credential, code string) Result {
 	return Result{Outcome: OK}
 }
 
-func (m *Manager) wrong(key failKey, now time.Time) Result {
+func (m *Manager) wrong(key failKey, now time.Time, o Outcome) Result {
 	f := m.fails[key]
 	if f == nil {
 		f = &failures{}
@@ -287,11 +295,11 @@ func (m *Manager) wrong(key failKey, now time.Time) Result {
 	}
 	f.wrong = append(f.wrong, now)
 	if len(f.wrong) < maxWrong {
-		return Result{Outcome: Wrong}
+		return Result{Outcome: o}
 	}
 	f.wrong = nil
 	f.lockedUntil = now.Add(lockFor)
-	return Result{Outcome: Wrong, LockedNow: true}
+	return Result{Outcome: o, LockedNow: true}
 }
 
 func (m *Manager) prunePending(now time.Time) {

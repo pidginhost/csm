@@ -129,7 +129,7 @@ func TestBeginConfirmActivates(t *testing.T) {
 		t.Errorf("LastStep %d, want %d", e.LastStep, Step(clk.now()))
 	}
 	// The confirming code cannot then log in.
-	if r := m.Check("ops", "h1", code); r.Outcome != Wrong {
+	if r := m.Check("ops", "h1", code); r.Outcome != Replay {
 		t.Errorf("confirming code reused: %v", r.Outcome)
 	}
 	// The pending entry is gone.
@@ -246,11 +246,34 @@ func TestCheckReplayRefused(t *testing.T) {
 	if r := m.Check("ops", "h1", code); r.Outcome != OK {
 		t.Fatalf("first use: %v", r.Outcome)
 	}
-	if r := m.Check("ops", "h1", code); r.Outcome != Wrong {
+	if r := m.Check("ops", "h1", code); r.Outcome != Replay {
 		t.Fatalf("replay: %v", r.Outcome)
 	}
-	if r := m.Check("ops", "h1", Code(secret, cur-1)); r.Outcome != Wrong {
+	if r := m.Check("ops", "h1", Code(secret, cur-1)); r.Outcome != Replay {
 		t.Fatalf("earlier step after later: %v", r.Outcome)
+	}
+	if r := m.Check("ops", "h1", wrongCode(secret, clk.now())); r.Outcome != Wrong {
+		t.Fatalf("non-matching code after a login: %v", r.Outcome)
+	}
+}
+
+func TestReplayCountsTowardLockout(t *testing.T) {
+	m, clk := newTestManager(t, newMemStore())
+	secret := enroll(t, m, clk, "ops")
+	code := Code(secret, Step(clk.now()))
+	if r := m.Check("ops", "h1", code); r.Outcome != OK {
+		t.Fatalf("first use: %v", r.Outcome)
+	}
+	for i := 1; i < maxWrong; i++ {
+		if r := m.Check("ops", "h1", code); r.Outcome != Replay || r.LockedNow {
+			t.Fatalf("replay %d = %+v, want Replay without a lock", i, r)
+		}
+	}
+	if r := m.Check("ops", "h1", code); r.Outcome != Replay || !r.LockedNow {
+		t.Fatalf("replay %d = %+v, want Replay that locks", maxWrong, r)
+	}
+	if r := m.Check("ops", "h1", Code(secret, Step(clk.now())+1)); r.Outcome != Locked {
+		t.Fatalf("after replay lock: %v, want Locked", r.Outcome)
 	}
 }
 
@@ -266,7 +289,7 @@ func TestReplayStateSurvivesReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := m2.Check("ops", "h1", code); r.Outcome != Wrong {
+	if r := m2.Check("ops", "h1", code); r.Outcome != Replay {
 		t.Fatalf("replay after reload: %v", r.Outcome)
 	}
 }
@@ -397,7 +420,7 @@ func TestZeroResultIsNotOK(t *testing.T) {
 	if got := (Result{}).Outcome.String(); got != "failed" {
 		t.Errorf("zero Outcome String = %q", got)
 	}
-	for o, want := range map[Outcome]string{OK: "ok", Missing: "missing", Wrong: "wrong", Locked: "locked", Failed: "failed"} {
+	for o, want := range map[Outcome]string{OK: "ok", Missing: "missing", Wrong: "wrong", Locked: "locked", Failed: "failed", Replay: "replay"} {
 		if o.String() != want {
 			t.Errorf("%d String = %q, want %q", int(o), o.String(), want)
 		}
@@ -437,7 +460,7 @@ func TestCheckConcurrentSameCodeOneWins(t *testing.T) {
 		switch o {
 		case OK:
 			ok++
-		case Wrong:
+		case Replay:
 		default:
 			t.Errorf("unexpected outcome %v", o)
 		}
