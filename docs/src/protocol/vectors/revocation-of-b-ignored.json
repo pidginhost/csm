@@ -1,0 +1,67 @@
+{
+  "name": "revocation-of-b-ignored",
+  "description": "A discovery document from root A carries a revocation of root B signed by root A. It is ignored: a snapshot whose cert root B signed is still accepted.",
+  "reader_level": 1,
+  "now": "2026-01-01T01:00:00Z",
+  "roots": {
+    "primary": "2WJo4v_jWsepOeWpdKT6SqFIDIm1LMz9RGlw2QOuE3M",
+    "recovery": "x1r1nyj-uzYHNRMZp9it9pqPKfYarrmPFx2BdaHJyjE"
+  },
+  "discovery": {
+    "payload": "eyJpc3N1ZWRfYXQiOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsImV4cGlyZXNfYXQiOiIyMDI2LTAxLTE1VDAwOjAwOjAwWiIsIm1pbl9yZWFkZXIiOjEsInB1bGxfaW50ZXJ2YWwiOjIxNjAwLCJmb3JtYXRzIjpbeyJmb3JtYXQiOjIsInN0YXR1cyI6ImN1cnJlbnQiLCJsaXN0X3VybCI6Imh0dHBzOi8vcmVwLnBpZGdpbmhvc3QubmV0L3YyL2xpc3QiLCJyZXBvcnRfdXJsIjoiaHR0cHM6Ly9yZXAucGlkZ2luaG9zdC5uZXQvdjIvcmVwb3J0In1dLCJzaWduaW5nX2NlcnRzIjpbeyJwYXlsb2FkIjoiZXlKclpYbGZhV1FpT2lKbFpESTFOVEU1TFdWaU1HTXlNbVV4WTJJeU5qZ3pZV1FpTENKd2RXSnNhV05mYTJWNUlqb2lSMEk0ZHpreFdGQkhPVlE1U1ZGbUxXeHFTRnBmYVhwWlRGWTVWbnBNWjNkQldISnhaMnBQUnpWb2J5SXNJbTV2ZEY5aVpXWnZjbVVpT2lJeU1ESTFMVEV5TFRNeFZESXpPalUxT2pBd1dpSXNJbTV2ZEY5aFpuUmxjaUk2SWpJd01qWXRNRE10TURKVU1EQTZNREE2TURCYUluMCIsInNpZ25hdHVyZXMiOlt7InByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW10cFpDSTZJbVZrTWpVMU1Ua3RZalk1TldFNU16UTROek0xT0RVd1pDSXNJblI1Y0NJNkltTnpiUzF6YVdkdWFXNW5MV05sY25RaWZRIiwic2lnbmF0dXJlIjoid3RYQnZQUVJ6aFBFNWZlZGQ2VlFBLXlad0pweEdBbnpKVEZiYTdxb2kxaFlnZlJ1b3hlbzdhOWwyLThTMmN2STlXdGZ4TGhJSkx4dzhLLTNrS3A0QmcifV19XSwicmV2b2tlZF9rZXlzIjpbXSwicm9vdF9yZXZvY2F0aW9ucyI6W3sicGF5bG9hZCI6ImV5SnliMjkwWDJsa0lqb2laV1F5TlRVeE9TMDBaV0UwTTJOaE5URXdNRGsyWWpGbElpd2lhWE56ZFdWa1gyRjBJam9pTWpBeU5pMHdNUzB3TVZRd01Eb3dNRG93TUZvaWZRIiwic2lnbmF0dXJlcyI6W3sicHJvdGVjdGVkIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJbXRwWkNJNkltVmtNalUxTVRrdFlqWTVOV0U1TXpRNE56TTFPRFV3WkNJc0luUjVjQ0k2SW1OemJTMXlaWFp2WTJGMGFXOXVJbjAiLCJzaWduYXR1cmUiOiJOZEt1MERvYnNPSVFFVUxHaWFoblZjck9JMmcybGpjVTYwQUZVaTYwb3VkeEVuWllSbG02UHBZU2dGVGlPR3BMSVNwdUxjWDVybmZ6VGs3RnpycFlEZyJ9XX1dfQ",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1kaXNjb3ZlcnkifQ",
+        "signature": "hOuznTpFRuiITIqmxAaarjp8XBEvP-qNVwT4Dk7xbOqJdP-TnH4AsEY2XcNWLxS5aBloJSpwDC4DBfxHOQZEAw"
+      }
+    ]
+  },
+  "base": null,
+  "input": {
+    "payload": "eyJmb3JtYXQiOjIsIm1pbl9yZWFkZXIiOjEsInZlcnNpb24iOjcsImlzc3VlZF9hdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDBaIiwiZXhwaXJlc19hdCI6IjIwMjYtMDEtMDNUMDA6MDA6MDBaIiwiZW50cmllcyI6W3sia2V5IjoiMjAwMTpkYjg6OjEiLCJzY29yZSI6NTUsImNsYXNzZXMiOlsicGhwX3JlbGF5Iiwic3BhbSJdLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIyOjAwOjAwWiJ9LHsia2V5IjoiMjAzLjAuMTEzLjUiLCJzY29yZSI6ODAsImNsYXNzZXMiOlsiYnJ1dGVmb3JjZSJdLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIzOjAwOjAwWiJ9XX0",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktNGQ0YWE3Njk0NjY5MmExZCIsInR5cCI6ImNzbS1saXN0LXNuYXBzaG90In0",
+        "header": {
+          "csm_cert": {
+            "payload": "eyJrZXlfaWQiOiJlZDI1NTE5LTRkNGFhNzY5NDY2OTJhMWQiLCJwdWJsaWNfa2V5IjoiVGQwUU51ZENPSUVTMjRtak5xVTU5aWhLUl9objdiNm9wQXNJWmUzY250NCIsIm5vdF9iZWZvcmUiOiIyMDI1LTEyLTMxVDIzOjU1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjYtMDMtMDJUMDA6MDA6MDBaIn0",
+            "signatures": [
+              {
+                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktNGVhNDNjYTUxMDA5NmIxZSIsInR5cCI6ImNzbS1zaWduaW5nLWNlcnQifQ",
+                "signature": "F3Rf49x2qo12o3bKneqzOLkEe3JzH79z2w0jWTbQV6cGtrlNLMx9G8AT_w7UOOMxKyKRxAQoZFNCDiETIEbhBQ"
+              }
+            ]
+          }
+        },
+        "signature": "Wv7v0wrLh_Ty6VWKSMM_miQ-_0EaD6_puCe0lNFKtFmPSzx7lpOJSg3r5jWt_E21b3E5WiIgEXD3WeVEA72GAQ"
+      }
+    ]
+  },
+  "input_type": "csm-list-snapshot",
+  "expect": {
+    "result": "accept",
+    "error": null,
+    "acting": true,
+    "entries": [
+      {
+        "key": "2001:db8::1",
+        "acted": true,
+        "classes": [
+          "php_relay",
+          "spam"
+        ],
+        "score": 55,
+        "last_seen": "2025-12-31T22:00:00Z"
+      },
+      {
+        "key": "203.0.113.5",
+        "acted": true,
+        "classes": [
+          "bruteforce"
+        ],
+        "score": 80,
+        "last_seen": "2025-12-31T23:00:00Z"
+      }
+    ]
+  }
+}

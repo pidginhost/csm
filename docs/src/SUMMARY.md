@@ -57,6 +57,7 @@
 - [Verdict Callback Contract](verdict-callback-contract.md)
 - [Fleet Correlation Contract](fleet-correlation-contract.md)
 - [Abuse Report Contract](abuse-report-contract.md)
+- [Central Protocol, Format 2](protocol-v2.md)
 
 # Development
 

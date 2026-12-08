@@ -1,0 +1,28 @@
+{
+  "name": "discovery-basic",
+  "description": "A discovery document from root A, issued at t0 for 14 days, carrying the certs of sig-1 and sig-2. It is accepted.",
+  "reader_level": 1,
+  "now": "2026-01-01T01:00:00Z",
+  "roots": {
+    "primary": "2WJo4v_jWsepOeWpdKT6SqFIDIm1LMz9RGlw2QOuE3M",
+    "recovery": "x1r1nyj-uzYHNRMZp9it9pqPKfYarrmPFx2BdaHJyjE"
+  },
+  "discovery": null,
+  "base": null,
+  "input": {
+    "payload": "eyJpc3N1ZWRfYXQiOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsImV4cGlyZXNfYXQiOiIyMDI2LTAxLTE1VDAwOjAwOjAwWiIsIm1pbl9yZWFkZXIiOjEsInB1bGxfaW50ZXJ2YWwiOjIxNjAwLCJmb3JtYXRzIjpbeyJmb3JtYXQiOjIsInN0YXR1cyI6ImN1cnJlbnQiLCJsaXN0X3VybCI6Imh0dHBzOi8vcmVwLnBpZGdpbmhvc3QubmV0L3YyL2xpc3QiLCJyZXBvcnRfdXJsIjoiaHR0cHM6Ly9yZXAucGlkZ2luaG9zdC5uZXQvdjIvcmVwb3J0In1dLCJzaWduaW5nX2NlcnRzIjpbeyJwYXlsb2FkIjoiZXlKclpYbGZhV1FpT2lKbFpESTFOVEU1TFdWaU1HTXlNbVV4WTJJeU5qZ3pZV1FpTENKd2RXSnNhV05mYTJWNUlqb2lSMEk0ZHpreFdGQkhPVlE1U1ZGbUxXeHFTRnBmYVhwWlRGWTVWbnBNWjNkQldISnhaMnBQUnpWb2J5SXNJbTV2ZEY5aVpXWnZjbVVpT2lJeU1ESTFMVEV5TFRNeFZESXpPalUxT2pBd1dpSXNJbTV2ZEY5aFpuUmxjaUk2SWpJd01qWXRNRE10TURKVU1EQTZNREE2TURCYUluMCIsInNpZ25hdHVyZXMiOlt7InByb3RlY3RlZCI6ImV5SmhiR2NpT2lKRlpFUlRRU0lzSW10cFpDSTZJbVZrTWpVMU1Ua3RZalk1TldFNU16UTROek0xT0RVd1pDSXNJblI1Y0NJNkltTnpiUzF6YVdkdWFXNW5MV05sY25RaWZRIiwic2lnbmF0dXJlIjoid3RYQnZQUVJ6aFBFNWZlZGQ2VlFBLXlad0pweEdBbnpKVEZiYTdxb2kxaFlnZlJ1b3hlbzdhOWwyLThTMmN2STlXdGZ4TGhJSkx4dzhLLTNrS3A0QmcifV19LHsicGF5bG9hZCI6ImV5SnJaWGxmYVdRaU9pSmxaREkxTlRFNUxUUmtOR0ZoTnpZNU5EWTJPVEpoTVdRaUxDSndkV0pzYVdOZmEyVjVJam9pVkdRd1VVNTFaRU5QU1VWVE1qUnRhazV4VlRVNWFXaExVbDlvYmpkaU5tOXdRWE5KV21VelkyNTBOQ0lzSW01dmRGOWlaV1p2Y21VaU9pSXlNREkxTFRFeUxUTXhWREl6T2pVMU9qQXdXaUlzSW01dmRGOWhablJsY2lJNklqSXdNall0TURNdE1ESlVNREE2TURBNk1EQmFJbjAiLCJzaWduYXR1cmVzIjpbeyJwcm90ZWN0ZWQiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0ltdHBaQ0k2SW1Wa01qVTFNVGt0WWpZNU5XRTVNelE0TnpNMU9EVXdaQ0lzSW5SNWNDSTZJbU56YlMxemFXZHVhVzVuTFdObGNuUWlmUSIsInNpZ25hdHVyZSI6InhVYlRTZnVKUTM5d29aeWhLUHpfaS05RWhkNzI1NHlZLW9aZUNpZndzcXNHQ3pLTzNUM2g3cWZ3RGNaMkxxdUtfai1BeTM4cFhlSU55VVAwbk9BNUFnIn1dfV0sInJldm9rZWRfa2V5cyI6W10sInJvb3RfcmV2b2NhdGlvbnMiOltdfQ",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1kaXNjb3ZlcnkifQ",
+        "signature": "UdDO6yW214nK-jvI4tuZnJeHHIhaOM0fEXQjCnLuRtdYOEMPjUCtfJKOmjpaJMewEovVsP43rcT53YW93u1jDA"
+      }
+    ]
+  },
+  "input_type": "csm-discovery",
+  "expect": {
+    "result": "accept",
+    "error": null,
+    "acting": true,
+    "entries": []
+  }
+}
