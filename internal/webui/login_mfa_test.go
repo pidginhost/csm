@@ -1,9 +1,11 @@
 package webui
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"html/template"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -270,10 +272,20 @@ func TestLoginRequireMFANotEnrolled(t *testing.T) {
 	f := newMFAServer(t, true)
 	secret := f.enroll("ops")
 
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	w := f.login("192.0.2.40:1000", url.Values{"token": {mfaSpareToken}, "code": {"123456"}})
 	requireLoginRefused(t, w, "This credential requires MFA. Enroll it on the server: csm webui mfa enroll spare")
 	if n := f.sessionsOf("spare"); n != 0 {
 		t.Fatalf("%d sessions for the unenrolled credential", n)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "192.0.2.40") || !strings.Contains(logged, `credential "spare"`) {
+		t.Fatalf("require_mfa refusal not logged with client and credential: %q", logged)
+	}
+	if strings.Contains(logged, mfaSpareToken) || strings.Contains(logged, "123456") {
+		t.Fatalf("refusal log carries the token or code: %q", logged)
 	}
 
 	ok := f.login("192.0.2.40:1000", url.Values{"token": {mfaOpsToken}, "code": {f.code(secret)}})
@@ -380,5 +392,37 @@ func TestLoginEnrollRaceRevokesSession(t *testing.T) {
 		if e.Action == "login" {
 			t.Fatalf("refused login audited: %+v", e)
 		}
+	}
+}
+
+// A login that passed its code check must not keep a session when the
+// enrollment is removed, and its sessions revoked, before the login creates
+// its own: Check then said OK for a name it no longer knew, so the session
+// would rest on the token alone.
+func TestLoginRemoveRaceRevokesSession(t *testing.T) {
+	for _, requireMFA := range []bool{true, false} {
+		t.Run(fmt.Sprintf("require_mfa=%v", requireMFA), func(t *testing.T) {
+			f := newMFAServer(t, requireMFA)
+			secret := f.enroll("ops")
+			f.s.loginSessionHook = func() {
+				if _, err := f.m.Remove("ops"); err != nil {
+					t.Error(err)
+				}
+				if _, err := f.s.RevokeCredentialSessions("ops", "mfa_remove"); err != nil {
+					t.Error(err)
+				}
+			}
+
+			w := f.login("192.0.2.81:1000", url.Values{"token": {mfaOpsToken}, "code": {f.code(secret)}})
+			requireLoginRefused(t, w, "Invalid token or code")
+			if n := f.sessionsOf("ops"); n != 0 {
+				t.Fatalf("%d sessions left for the removed enrollment", n)
+			}
+			for _, e := range auditActions(t, f.s) {
+				if e.Action == "login" {
+					t.Fatalf("refused login audited: %+v", e)
+				}
+			}
+		})
 	}
 }
