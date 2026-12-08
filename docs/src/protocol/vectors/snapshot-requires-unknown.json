@@ -1,0 +1,54 @@
+{
+  "name": "snapshot-requires-unknown",
+  "description": "An entry that requires the feature range, which a level 1 reader lacks, is kept by its key and not acted on. Nothing else in it is read: its key is not an IP and its score is an object.",
+  "reader_level": 1,
+  "now": "2026-01-01T01:00:00Z",
+  "roots": {
+    "primary": "2WJo4v_jWsepOeWpdKT6SqFIDIm1LMz9RGlw2QOuE3M",
+    "recovery": "x1r1nyj-uzYHNRMZp9it9pqPKfYarrmPFx2BdaHJyjE"
+  },
+  "discovery": null,
+  "base": null,
+  "input": {
+    "payload": "eyJlbnRyaWVzIjpbeyJrZXkiOiIyMDMuMC4xMTMuMC8yNCIsInJlcXVpcmVzIjpbInJhbmdlIl0sInNjb3JlIjp7ImJ5X2NsYXNzIjp7fX19LHsiY2xhc3NlcyI6WyJicnV0ZWZvcmNlIl0sImtleSI6IjIwMy4wLjExMy41IiwibGFzdF9zZWVuIjoiMjAyNS0xMi0zMVQyMzowMDowMFoiLCJzY29yZSI6ODB9XSwiZXhwaXJlc19hdCI6IjIwMjYtMDEtMDNUMDA6MDA6MDBaIiwiZm9ybWF0IjoyLCJpc3N1ZWRfYXQiOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsIm1pbl9yZWFkZXIiOjEsInZlcnNpb24iOjd9",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktZWIwYzIyZTFjYjI2ODNhZCIsInR5cCI6ImNzbS1saXN0LXNuYXBzaG90In0",
+        "header": {
+          "csm_cert": {
+            "payload": "eyJrZXlfaWQiOiJlZDI1NTE5LWViMGMyMmUxY2IyNjgzYWQiLCJwdWJsaWNfa2V5IjoiR0I4dzkxWFBHOVQ5SVFmLWxqSFpfaXpZTFY5VnpMZ3dBWHJxZ2pPRzVobyIsIm5vdF9iZWZvcmUiOiIyMDI1LTEyLTMxVDIzOjU1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjYtMDMtMDJUMDA6MDA6MDBaIn0",
+            "signatures": [
+              {
+                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1zaWduaW5nLWNlcnQifQ",
+                "signature": "wtXBvPQRzhPE5fedd6VQA-yZwJpxGAnzJTFba7qoi1hYgfRuoxeo7a9l2-8S2cvI9WtfxLhIJLxw8K-3kKp4Bg"
+              }
+            ]
+          }
+        },
+        "signature": "EJLvqN6RdixTL5cNNSlSU4bRxsQZ4ri93kyTcHv7qCjxQEH6r5t9zXPy5t6lonjuia3XSzTqhtrjKga_65o0BA"
+      }
+    ]
+  },
+  "input_type": "csm-list-snapshot",
+  "expect": {
+    "result": "accept",
+    "error": null,
+    "acting": true,
+    "entries": [
+      {
+        "key": "203.0.113.0/24",
+        "acted": false,
+        "classes": []
+      },
+      {
+        "key": "203.0.113.5",
+        "acted": true,
+        "classes": [
+          "bruteforce"
+        ],
+        "score": 80,
+        "last_seen": "2025-12-31T23:00:00Z"
+      }
+    ]
+  }
+}

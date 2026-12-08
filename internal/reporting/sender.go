@@ -64,7 +64,9 @@ func (e *ThrottledError) Error() string {
 	return fmt.Sprintf("status %d", http.StatusTooManyRequests)
 }
 
-func retryAfter(h http.Header, now time.Time) time.Duration {
+// RetryAfter is the wait a Retry-After header asks for: delay seconds or an
+// HTTP date, zero when missing or invalid.
+func RetryAfter(h http.Header, now time.Time) time.Duration {
 	value := strings.TrimSpace(h.Get("Retry-After"))
 	n, err := strconv.ParseUint(value, 10, 64)
 	if errors.Is(err, strconv.ErrRange) {
@@ -129,7 +131,7 @@ func (s *Sender) Send(ctx context.Context, t Target, body []byte) error {
 		return ErrInsecureURL
 	}
 
-	nonce, err := newNonce()
+	nonce, err := NewNonce()
 	if err != nil {
 		return err
 	}
@@ -137,7 +139,7 @@ func (s *Sender) Send(ctx context.Context, t Target, body []byte) error {
 		NodeID:    t.NodeID,
 		KeyID:     t.KeyID,
 		Method:    http.MethodPost,
-		Path:      requestPath(u),
+		Path:      RequestPath(u),
 		BodyHash:  HashBody(body),
 		Timestamp: s.now().UTC().Unix(),
 		Nonce:     nonce,
@@ -174,7 +176,7 @@ func (s *Sender) Send(ctx context.Context, t Target, body []byte) error {
 	case resp.StatusCode == http.StatusUnprocessableEntity:
 		return fmt.Errorf("%w (%w): status %d", ErrRejected, ErrReportRefused, resp.StatusCode)
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: %w", ErrRejected, &ThrottledError{RetryAfter: retryAfter(resp.Header, s.now())})
+		return fmt.Errorf("%w: %w", ErrRejected, &ThrottledError{RetryAfter: RetryAfter(resp.Header, s.now())})
 	default:
 		return fmt.Errorf("%w: status %d", ErrRejected, resp.StatusCode)
 	}
@@ -224,14 +226,17 @@ func secureURL(u *url.URL) bool {
 	return false
 }
 
-func requestPath(u *url.URL) string {
+// RequestPath is the signed path of u: its path without the query, "/" when
+// empty.
+func RequestPath(u *url.URL) string {
 	if u.Path == "" {
 		return "/"
 	}
 	return u.Path
 }
 
-func newNonce() (string, error) {
+// NewNonce returns 16 random bytes as 32 lowercase hex digits.
+func NewNonce() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err

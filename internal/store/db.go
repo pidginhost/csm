@@ -57,6 +57,7 @@ var bucketNames = []string{
 	mailboxSuspensionsBucket,
 	"botverify",
 	challengePassBucket,
+	centralStateBucket,
 	botVerifyUnverifiableBucket,
 	prefsBucket,
 	"scan_jobs",

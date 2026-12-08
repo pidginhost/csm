@@ -1,0 +1,243 @@
+// Package central is the node client of the central protocol, format 2: it
+// fetches the discovery document, pulls signed lists and answers whether the
+// node acts on an address. docs/src/protocol-v2.md is the spec.
+package central
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pidginhost/csm/internal/centralproto"
+	"github.com/pidginhost/csm/internal/reporting"
+)
+
+// Config is what a Client needs. HTTP and Now are optional.
+type Config struct {
+	DiscoveryURL  string
+	Roots         centralproto.Roots
+	NodeID, KeyID string
+	NodeKey       ed25519.PrivateKey
+	HTTP          *http.Client
+	Store         Store
+	Now           func() time.Time
+}
+
+// Client holds the node's central trust, discovery document and list.
+type Client struct {
+	cfg Config
+
+	mu           sync.RWMutex
+	trust        centralproto.Trust
+	discovery    *centralproto.Discovery
+	discoveryRaw []byte
+	list         *centralproto.List
+
+	// cycleMu makes Cycle the only writer: the fields below, and writes to the
+	// ones above, happen under it, so the writer may read them without mu.
+	cycleMu sync.Mutex
+	backoff time.Duration
+	// dirty keys stay pending until their entire transition reaches the store.
+	dirty map[string]bool
+}
+
+// New validates cfg and loads the held state. A held discovery document or
+// list that no longer verifies under the configured roots is dropped.
+func New(cfg Config) (*Client, error) {
+	if err := validate(cfg); err != nil {
+		return nil, err
+	}
+	if cfg.HTTP == nil {
+		cfg.HTTP = &http.Client{Timeout: 30 * time.Second}
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	cfg.Roots.Primary = slices.Clone(cfg.Roots.Primary)
+	cfg.Roots.Recovery = slices.Clone(cfg.Roots.Recovery)
+	cfg.NodeKey = slices.Clone(cfg.NodeKey)
+	c := &Client{
+		cfg:   cfg,
+		dirty: make(map[string]bool),
+		trust: centralproto.Trust{Roots: cfg.Roots, RevokedRoots: map[string]bool{}},
+	}
+
+	raw, err := cfg.Store.CentralState(keyRevokedRoots)
+	if err != nil {
+		return nil, fmt.Errorf("central: read revoked roots: %w", err)
+	}
+	if raw != nil {
+		var ids []string
+		if jerr := json.Unmarshal(raw, &ids); jerr != nil {
+			return nil, fmt.Errorf("central: revoked roots are unreadable: %w", jerr)
+		}
+		if ids == nil {
+			return nil, errors.New("central: missing stored revocation array")
+		}
+		for _, id := range ids {
+			if !validID(id, "ed25519-", 16) {
+				return nil, errors.New("central: invalid stored root id")
+			}
+			c.trust.RevokedRoots[id] = true
+		}
+	}
+
+	raw, err = cfg.Store.CentralState(keyDiscovery)
+	if err != nil {
+		return nil, fmt.Errorf("central: read discovery: %w", err)
+	}
+	if raw != nil {
+		d, revoked, openErr := centralproto.OpenDiscovery(raw, c.trust)
+		c.revoke(revoked)
+		if openErr == nil {
+			c.discovery, c.discoveryRaw = d, raw
+			c.setRevokedKeys()
+		} else {
+			c.dirty[keyDiscovery] = true
+		}
+	}
+
+	raw, err = cfg.Store.CentralState(keyList)
+	if err != nil {
+		return nil, fmt.Errorf("central: read list: %w", err)
+	}
+	if raw != nil {
+		var ok bool
+		c.list, ok = centralproto.RestoreList(raw)
+		if !ok {
+			c.dirty[keyList] = true
+		}
+	}
+	c.recheck()
+	// Keep enforcing the loaded revocations if storage is unavailable. The
+	// next refresh retries all pending changes, including deletions.
+	_ = c.save()
+	return c, nil
+}
+
+func validate(cfg Config) error {
+	switch {
+	case cfg.Store == nil:
+		return errors.New("central: no state store")
+	case !validID(cfg.NodeID, "n_", 24) || !validID(cfg.KeyID, "k_", 24):
+		return errors.New("central: node is not enrolled")
+	case len(cfg.NodeKey) != ed25519.PrivateKeySize:
+		return errors.New("central: node key is not an Ed25519 private key")
+	case len(cfg.Roots.Primary) != ed25519.PublicKeySize || len(cfg.Roots.Recovery) != ed25519.PublicKeySize:
+		return errors.New("central: roots are not Ed25519 public keys")
+	case cfg.Roots.Primary.Equal(cfg.Roots.Recovery):
+		return errors.New("central: primary and recovery roots are the same key")
+	case cfg.DiscoveryURL == "":
+		return errors.New("central: no discovery URL")
+	}
+	return reporting.ValidateTargetURL(cfg.DiscoveryURL)
+}
+
+func validID(id, prefix string, digits int) bool {
+	suffix, ok := strings.CutPrefix(id, prefix)
+	return ok && len(suffix) == digits && strings.Trim(suffix, "0123456789abcdef") == ""
+}
+
+func (c *Client) revoke(ids []string) bool {
+	changed := false
+	for _, id := range ids {
+		if !c.trust.RevokedRoots[id] {
+			c.trust.RevokedRoots[id] = true
+			c.dirty[keyRevokedRoots] = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+// save is called by the sole writer after publishing a transition in memory.
+// Readers can keep using that state while the store commits or retries it.
+func (c *Client) save() error {
+	if len(c.dirty) == 0 {
+		return nil
+	}
+	updates := make(map[string][]byte, len(c.dirty))
+	for key := range c.dirty {
+		var raw []byte
+		var err error
+		switch key {
+		case keyDiscovery:
+			raw = c.discoveryRaw
+		case keyList:
+			if c.list != nil {
+				raw, err = json.Marshal(c.list)
+			}
+		case keyRevokedRoots:
+			raw, err = json.Marshal(slices.Sorted(maps.Keys(c.trust.RevokedRoots)))
+		}
+		if err != nil {
+			return fmt.Errorf("central: encode %s: %w", key, err)
+		}
+		updates[key] = raw
+	}
+	if err := c.cfg.Store.UpdateCentralState(updates); err != nil {
+		return fmt.Errorf("central: save state: %w", err)
+	}
+	clear(c.dirty)
+	return nil
+}
+
+func (c *Client) setRevokedKeys() {
+	c.trust.RevokedKeys = map[string]bool{}
+	if c.discovery != nil {
+		for _, id := range c.discovery.RevokedKeys {
+			c.trust.RevokedKeys[id] = true
+		}
+	}
+}
+
+// recheck drops the held list when a file in it was accepted through a root
+// that is no longer trusted or a signing key that is now revoked. The caller
+// holds c.mu or owns c.
+func (c *Client) recheck() {
+	if c.list == nil {
+		return
+	}
+	for _, f := range c.list.Files {
+		if !c.trust.RootTrusted(f.RootKeyID) || !validID(f.SigningKeyID, "ed25519-", 16) || c.trust.RevokedKeys[f.SigningKeyID] {
+			c.list = nil
+			c.dirty[keyList] = true
+			return
+		}
+	}
+}
+
+// Status reports whether the node acts on central data now.
+func (c *Client) Status() Status {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.statusLocked(c.cfg.Now())
+}
+
+// Lookup returns the held entry for ip while the node acts on central data,
+// and only an entry the node acts on.
+func (c *Client) Lookup(ip string) (centralproto.Entry, bool) {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	if parsed == nil {
+		return centralproto.Entry{}, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.statusLocked(c.cfg.Now()).Acting {
+		return centralproto.Entry{}, false
+	}
+	e, ok := c.list.Entries[parsed.String()]
+	if !ok || !e.Acted() {
+		return centralproto.Entry{}, false
+	}
+	e.Classes = slices.Clone(e.Classes)
+	return e, true
+}

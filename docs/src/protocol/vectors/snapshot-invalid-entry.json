@@ -1,0 +1,39 @@
+{
+  "name": "snapshot-invalid-entry",
+  "description": "A correctly signed snapshot whose second entry, with no requires, has score 101. The whole file is refused, the valid first entry included.",
+  "reader_level": 1,
+  "now": "2026-01-01T01:00:00Z",
+  "roots": {
+    "primary": "2WJo4v_jWsepOeWpdKT6SqFIDIm1LMz9RGlw2QOuE3M",
+    "recovery": "x1r1nyj-uzYHNRMZp9it9pqPKfYarrmPFx2BdaHJyjE"
+  },
+  "discovery": null,
+  "base": null,
+  "input": {
+    "payload": "eyJlbnRyaWVzIjpbeyJjbGFzc2VzIjpbInBocF9yZWxheSIsInNwYW0iXSwia2V5IjoiMjAwMTpkYjg6OjEiLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIyOjAwOjAwWiIsInNjb3JlIjo1NX0seyJjbGFzc2VzIjpbImJydXRlZm9yY2UiXSwia2V5IjoiMjAzLjAuMTEzLjUiLCJsYXN0X3NlZW4iOiIyMDI1LTEyLTMxVDIzOjAwOjAwWiIsInNjb3JlIjoxMDF9XSwiZXhwaXJlc19hdCI6IjIwMjYtMDEtMDNUMDA6MDA6MDBaIiwiZm9ybWF0IjoyLCJpc3N1ZWRfYXQiOiIyMDI2LTAxLTAxVDAwOjAwOjAwWiIsIm1pbl9yZWFkZXIiOjEsInZlcnNpb24iOjd9",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktZWIwYzIyZTFjYjI2ODNhZCIsInR5cCI6ImNzbS1saXN0LXNuYXBzaG90In0",
+        "header": {
+          "csm_cert": {
+            "payload": "eyJrZXlfaWQiOiJlZDI1NTE5LWViMGMyMmUxY2IyNjgzYWQiLCJwdWJsaWNfa2V5IjoiR0I4dzkxWFBHOVQ5SVFmLWxqSFpfaXpZTFY5VnpMZ3dBWHJxZ2pPRzVobyIsIm5vdF9iZWZvcmUiOiIyMDI1LTEyLTMxVDIzOjU1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjYtMDMtMDJUMDA6MDA6MDBaIn0",
+            "signatures": [
+              {
+                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkMjU1MTktYjY5NWE5MzQ4NzM1ODUwZCIsInR5cCI6ImNzbS1zaWduaW5nLWNlcnQifQ",
+                "signature": "wtXBvPQRzhPE5fedd6VQA-yZwJpxGAnzJTFba7qoi1hYgfRuoxeo7a9l2-8S2cvI9WtfxLhIJLxw8K-3kKp4Bg"
+              }
+            ]
+          }
+        },
+        "signature": "Rzm9NBt1vnlj14ceStwnCeTtD2DVfree6_lshyadtWP81c09EbveqPVbBvveyX9-MOyn91KlaxqEI6w3S9YODA"
+      }
+    ]
+  },
+  "input_type": "csm-list-snapshot",
+  "expect": {
+    "result": "refuse",
+    "error": "malformed",
+    "acting": false,
+    "entries": []
+  }
+}
