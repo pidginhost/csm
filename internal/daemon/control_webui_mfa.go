@@ -16,7 +16,7 @@ import (
 var (
 	errNoStateDB       = errors.New("state database not open")
 	errNoMFA           = errors.New("MFA is not available")
-	errAlreadyEnrolled = errors.New("already enrolled; enroll again with --replace to change device")
+	errAlreadyEnrolled = errors.New(control.WebUIMFAErrAlreadyEnrolled)
 )
 
 // noStateDB stands in for a missing state db so the manager fails closed.
@@ -111,9 +111,9 @@ func (c *ControlListener) handleWebUIMFAConfirm(argsRaw json.RawMessage) (any, e
 	name, err := m.Confirm(args.ID, args.Code)
 	switch {
 	case errors.Is(err, webmfa.ErrPendingUnknown):
-		return nil, errors.New("enrollment expired or unknown; run csm webui mfa enroll again")
+		return nil, errors.New(control.WebUIMFAErrExpired)
 	case errors.Is(err, webmfa.ErrBadCode):
-		return nil, errors.New("code did not match; check the device clock and enter the current code")
+		return nil, errors.New(control.WebUIMFAErrBadCode)
 	case errors.Is(err, webmfa.ErrEnrolled):
 		// Another enrollment for the same token was confirmed first.
 		return nil, errAlreadyEnrolled
