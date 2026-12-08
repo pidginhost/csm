@@ -25,16 +25,24 @@ func (db *DB) CentralState(key string) ([]byte, error) {
 	return out, err
 }
 
-// PutCentralState stores val under key; a nil val deletes the key.
-func (db *DB) PutCentralState(key string, val []byte) error {
+// UpdateCentralState writes one client transition in a single transaction.
+// A nil value deletes its key.
+func (db *DB) UpdateCentralState(updates map[string][]byte) error {
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists([]byte(centralStateBucket))
 		if err != nil {
 			return err
 		}
-		if val == nil {
-			return b.Delete([]byte(key))
+		for key, val := range updates {
+			if val == nil {
+				err = b.Delete([]byte(key))
+			} else {
+				err = b.Put([]byte(key), val)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		return b.Put([]byte(key), val)
+		return nil
 	})
 }

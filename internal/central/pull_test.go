@@ -91,8 +91,12 @@ func TestPullSignsEnvelopeV2(t *testing.T) {
 	if since(t, reqs[0]) != "" || since(t, reqs[1]) != "7" {
 		t.Fatalf("since %q then %q, want none then 7", since(t, reqs[0]), since(t, reqs[1]))
 	}
+	endpoint, err := url.Parse(fake.listURL())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, r := range reqs {
-		checkEnvelope(t, r, "127.0.0.1")
+		checkEnvelope(t, r, endpoint.Hostname())
 	}
 	if reqs[0].header.Get("X-CSM-Nonce") == reqs[1].header.Get("X-CSM-Nonce") {
 		t.Fatal("nonce reused")
@@ -105,10 +109,19 @@ func TestPullSignsEnvelopeV2(t *testing.T) {
 func TestPullSignsForListHost(t *testing.T) {
 	fake := newFakeCentral(t)
 	lists := newFakeCentral(t)
-	listURL := strings.Replace(lists.listURL(), "127.0.0.1", "localhost", 1)
+	const listURL = "https://rep.pidginhost.net/v2/list"
 	st := newMemStore()
 	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, listURL), "root-a")
-	c := mustNew(t, testConfig(st, newClock(testNow), fake.discoveryURL()))
+	cfg := testConfig(st, newClock(testNow), fake.discoveryURL())
+	cfg.HTTP = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != listURL {
+			return nil, errors.New("request sent to wrong list endpoint")
+		}
+		w := httptest.NewRecorder()
+		lists.serve(w, r)
+		return w.Result(), nil
+	})}
+	c := mustNew(t, cfg)
 	lists.setLists(snapshotReply(7, t0))
 
 	if _, err := c.pull(context.Background()); err != nil {
@@ -121,7 +134,7 @@ func TestPullSignsForListHost(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("list host got %d requests", len(reqs))
 	}
-	checkEnvelope(t, reqs[0], "localhost")
+	checkEnvelope(t, reqs[0], "rep.pidginhost.net")
 }
 
 func TestEnvelopeForURL(t *testing.T) {

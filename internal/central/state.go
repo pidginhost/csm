@@ -9,7 +9,8 @@ import (
 // Store keeps the client's state between restarts. *store.DB satisfies it.
 type Store interface {
 	CentralState(key string) ([]byte, error)
-	PutCentralState(key string, val []byte) error
+	// UpdateCentralState atomically applies the changes. A nil value deletes a key.
+	UpdateCentralState(updates map[string][]byte) error
 }
 
 // The keys the client keeps in its Store.

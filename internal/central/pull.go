@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,15 +27,12 @@ func (c *Client) pull(ctx context.Context) (retryAfter time.Duration, err error)
 	if repull {
 		retryAfter, _, err = c.pullOnce(ctx, false)
 	}
-	return retryAfter, err
+	return retryAfter, errors.Join(err, c.save())
 }
 
 func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, bool, error) {
-	c.mu.RLock()
 	d, held, now := c.discovery, c.list, c.cfg.Now()
 	trust := c.trust
-	trust.RevokedRoots, trust.RevokedKeys = maps.Clone(trust.RevokedRoots), maps.Clone(trust.RevokedKeys)
-	c.mu.RUnlock()
 	if d == nil {
 		return 0, false, errors.New("central: no discovery document to pull from")
 	}
@@ -48,17 +43,18 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 
 	u, err := url.Parse(f.ListURL)
 	if err != nil {
-		return 0, false, fmt.Errorf("central: bad list url: %w", err)
+		return 0, false, reporting.ErrInsecureURL
+	}
+	if err = reporting.ValidateTargetURL(f.ListURL); err != nil {
+		return 0, false, err
 	}
 	q := u.Query()
 	q.Del("since")
-	if withSince && held != nil && now.Before(held.ExpiresAt) {
+	conditional := withSince && held != nil && held.Version > 0 && now.Before(held.ExpiresAt)
+	if conditional {
 		q.Set("since", strconv.FormatInt(held.Version, 10))
 	}
 	u.RawQuery = q.Encode()
-	if err = reporting.ValidateTargetURL(u.String()); err != nil {
-		return 0, false, err
-	}
 	req, err := c.signedGet(ctx, u, now)
 	if err != nil {
 		return 0, false, err
@@ -70,9 +66,13 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 	if int64(len(resp.body)) > maxListBytes {
 		return 0, false, ErrTooLarge
 	}
+	now = c.cfg.Now()
 	switch resp.status {
 	case http.StatusOK:
 	case http.StatusNotModified:
+		if !conditional {
+			return 0, false, fmt.Errorf("%w: 304 on snapshot request", ErrBadStatus)
+		}
 		return 0, false, nil
 	case http.StatusUnauthorized:
 		return 0, false, ErrUnauthorized
@@ -84,37 +84,25 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 
 	list, diff, err := centralproto.OpenList(resp.body, []string{centralproto.TypeDiff, centralproto.TypeSnapshot}, trust, now)
 	if err != nil {
-		return 0, false, fmt.Errorf("central: list refused: %w", err)
+		return 0, withSince && errors.Is(err, centralproto.ErrMalformedDiff), fmt.Errorf("central: list refused: %w", err)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if diff != nil {
-		if c.list == nil {
-			return 0, withSince, fmt.Errorf("central: diff with no list held: %w", centralproto.ErrVersionGap)
+		if !conditional {
+			return 0, withSince, fmt.Errorf("central: diff on snapshot request: %w", centralproto.ErrVersionGap)
 		}
-		next, err := c.list.Apply(diff)
+		next, err := held.Apply(diff)
 		if err != nil {
 			return 0, withSince, fmt.Errorf("central: diff refused: %w", err)
 		}
-		return 0, false, c.keepList(next)
+		list = next
 	}
-	if c.list == nil || !now.Before(c.list.ExpiresAt) || list.Version >= c.list.Version {
-		return 0, false, c.keepList(list)
+	if held == nil || !c.cfg.Now().Before(held.ExpiresAt) || list.Version >= held.Version {
+		c.mu.Lock()
+		c.list = list
+		c.dirty[keyList] = true
+		c.mu.Unlock()
 	}
 	return 0, false, nil
-}
-
-// keepList holds and saves l. The caller holds c.mu.
-func (c *Client) keepList(l *centralproto.List) error {
-	c.list = l
-	raw, err := json.Marshal(l)
-	if err != nil {
-		return fmt.Errorf("central: encode list: %w", err)
-	}
-	if err := c.cfg.Store.PutCentralState(keyList, raw); err != nil {
-		return fmt.Errorf("central: save list: %w", err)
-	}
-	return nil
 }
 
 // envelopeFor builds the envelope v2 fields of a GET of u.
