@@ -1,6 +1,8 @@
 package webui
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -174,4 +176,34 @@ func (s *Server) auditSessionRevoke(r *http.Request, actor, via, id string) {
 		return
 	}
 	s.auditLogAs(r, actor, via, "session_revoke", id, "browser session revoked")
+}
+
+// RevokeCredentialSessions logs out every browser session of the token name
+// and records action for root at the CLI. The audit entry is written even
+// when a revocation fails, since the enrollment change it follows stands.
+func (s *Server) RevokeCredentialSessions(name, action string) (int, error) {
+	n, err := s.revokeNamedSessions(name)
+	auditErr := appendCLIAudit(s.cfg.StatePath, action, name, fmt.Sprintf("%d browser sessions revoked", n))
+	return n, errors.Join(err, auditErr)
+}
+
+func (s *Server) revokeNamedSessions(name string) (int, error) {
+	if s.sessions == nil {
+		return 0, nil
+	}
+	records, err := s.sessions.List(s.sessionNow())
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, rec := range records {
+		if rec.Name != name {
+			continue
+		}
+		if err := s.sessions.Revoke(rec.ID); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
