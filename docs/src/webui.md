@@ -425,6 +425,7 @@ Findings bulk suppress creates one path rule per selected file, up to 100 files,
 | Rate limiting | 5 credential attempts/min per IPv4 address or IPv6 /64, and 600 requests/min for API and `/metrics` traffic. See [Rate limiting](#rate-limiting). |
 | Token expiry | Dashboard, API and metrics credentials expire at their configured `expires_at` and never expire without one. Expired credentials, malformed dates and future issue times are refused. |
 | Token sources | A token with `allowed_ips` is accepted only from those addresses and CIDR ranges, matched against the TCP peer. |
+| Two-factor login | Admin tokens can require a code from an authenticator app at browser login. See [Two-factor login](#two-factor-login). |
 | Token length | Tokens shorter than 32 characters are reported as warnings at startup and by `csm validate` and `csm doctor`. They keep working. |
 
 ### TLS certificate
@@ -539,7 +540,82 @@ If the session store is unavailable, browser authentication fails closed. API be
 
 [Session storage](#session-storage) has the remaining rules.
 
-MFA is a separate planned feature. See the [session management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) for the security principles behind opaque identifiers, expiry and revocation.
+See the [session management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) for the security principles behind opaque identifiers, expiry and revocation.
+
+### Two-factor login
+
+An admin token can also require a 6-digit code from an authenticator app at browser login. A leaked token alone then cannot open a browser session. The codes are standard TOTP, so any authenticator app works.
+
+- Only admin tokens can enroll. Read and unban tokens are never affected.
+- The legacy `webui.auth_token` enrolls under the name `legacy-auth-token`.
+- Enrollments live in the daemon's state on this server, not in `csm.yaml`. Each server needs its own enrollment.
+- Rotating a token value under the same name keeps its enrollment.
+
+#### Enrolling a token
+
+Root enrolls a token on the server while the daemon runs:
+
+```bash
+csm webui mfa enroll <name>
+```
+
+1. The command prints an `otpauth://` URI and the secret in groups of four characters.
+2. Add the account to your app by scanning the URI as a QR code or typing the secret.
+3. Enter the code the app shows. The enrollment starts only after a correct code, so a mistyped secret locks no one out.
+
+To show the URI as a QR code, run `qrencode -t ansiutf8` in a second terminal, paste the URI and press Ctrl-D. Pasting keeps the secret out of shell history and the process list.
+
+- The command accepts three codes, then gives up. An unconfirmed enrollment expires after 10 minutes.
+- The code that confirms the enrollment cannot log in. Wait for the next one.
+- A token that is already enrolled needs `--replace`. The old enrollment keeps working until the new code is confirmed.
+- Enrolling logs out every browser session of that token, and writes an audit entry.
+
+#### Logging in with a code
+
+When any token is enrolled, or `require_mfa` is on, the login form has a code field. Enter the token and the current code.
+
+- A wrong token, a wrong code and a missing code get the same answer: "Invalid token or code".
+- Each code works once. A reused code is refused like a wrong one.
+- CSM accepts the code for the current 30-second step and one step either side. Keep the server clock synced.
+- Five wrong or reused codes within 15 minutes lock code checks for that token for 15 minutes, the correct code included. Only someone who holds the token can trigger this. Rotating the token value clears the lock.
+- A wrong code with a correct token raises a High finding, because whoever sent it holds the token. The lockout raises a Critical finding.
+
+The findings name the token and the client address, never the token value or the code. They never block the address, so a mistyped code cannot firewall an administrator.
+
+#### Enrolled tokens are browser-only
+
+An enrolled token no longer works as an API bearer token. CSM answers it with the same 401 as an unknown token and raises a High finding. Give automation its own token: a read or unban token, or an unenrolled admin token limited with `allowed_ips`.
+
+#### Requiring a code for every login
+
+```yaml
+webui:
+  require_mfa: true
+```
+
+With `require_mfa` on, an admin token that is not enrolled cannot log in to the browser. The login page names the enroll command.
+
+- It applies at restart.
+- It governs browser logins only. Unenrolled admin tokens keep working as API bearer tokens.
+- Enroll at least one admin token before you turn it on.
+
+`csm doctor` warns when no admin token is enrolled, and for each unenrolled admin token without `allowed_ips`.
+
+#### Listing, removing and a lost device
+
+`csm webui mfa list` prints the enrolled tokens, when each was enrolled and whether `require_mfa` is on. It never prints a secret.
+
+`csm webui mfa remove <name>` deletes an enrollment and logs out that token's browser sessions. This is also the recovery for a lost device: root removes the enrollment, then enrolls again. There are no recovery codes.
+
+Removing a token from `webui.tokens` does not remove its enrollment. A token added later under the same name would use it. `csm doctor` warns about such an enrollment; remove it with `csm webui mfa remove <name>`.
+
+#### Backup and restore
+
+Enrollments never leave the server. `csm backup`, `csm store export`, scheduled backups and support bundles leave them out. A restore or a full store import removes every enrollment, so enroll again afterwards. With `require_mfa` on, admins cannot log in to the browser until they do.
+
+#### When MFA state cannot be read
+
+If the daemon cannot read its enrollments at startup, it keeps running but refuses browser logins and API calls by every admin token until the problem is fixed. Read and unban tokens keep working. `csm webui mfa list` and `csm doctor` report the error. Check the daemon log, repair the state database, then restart CSM.
 
 ## Keyboard Shortcuts
 
