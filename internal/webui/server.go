@@ -37,6 +37,7 @@ import (
 	"github.com/pidginhost/csm/internal/session"
 	"github.com/pidginhost/csm/internal/state"
 	persiststore "github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 // IPBlocker abstracts the firewall engine for block/unblock operations.
@@ -96,6 +97,7 @@ const (
 type Server struct {
 	sessions        *session.Manager
 	sessionNow      func() time.Time
+	mfa             *webmfa.Manager // nil means no second factor
 	cfg             *config.Config
 	store           *state.Store
 	httpSrv         *http.Server
@@ -149,7 +151,6 @@ type Server struct {
 	apiRequests    map[string][]time.Time // per-IP API rate limiting
 	scanMu         sync.Mutex
 	scanRunning    bool       // only one scan at a time
-	auditMu        sync.Mutex // serializes UI audit rotation and appends
 	modSecApplyMu  sync.Mutex // serializes modsec rules apply (write+reload+rollback)
 	sigCountMu     sync.RWMutex
 	// settingsSaveHook runs before reading or changing a settings save's
@@ -761,6 +762,11 @@ func (s *Server) signatureCount() int {
 // HasUI returns true if UI templates were loaded from disk.
 func (s *Server) HasUI() bool {
 	return s.hasUI
+}
+
+// SetMFA installs the second-factor manager. Call it before Start.
+func (s *Server) SetMFA(m *webmfa.Manager) {
+	s.mfa = m
 }
 
 // SetIPBlocker sets the firewall engine for block/unblock operations.
