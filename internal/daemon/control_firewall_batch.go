@@ -467,16 +467,19 @@ func setFirewallRestoreHooks(gate, retime func()) {
 	firewallRetimeDue = false
 }
 
-// firewallGateResync reads the engine's view of the block gate back from
-// the kernel. A rollback restores a ruleset dump, not an Apply, so the view
-// can still describe the candidate the window applied. Guarded by
-// firewallDeadmanMu.
-var firewallGateResync func()
+// The monitor belongs to the started engine. Recovery can still restore the
+// kernel dump when startup failed and there is no engine.
+type rollbackMonitor interface {
+	AppliedRuleset() string
+	RestoreRuleset(string, func() error) (restoreErr, monitorErr error)
+}
 
-func setFirewallGateResync(fn func()) {
+var firewallRollbackMonitor rollbackMonitor // guarded by firewallDeadmanMu
+
+func setFirewallRollbackMonitor(m rollbackMonitor) {
 	firewallDeadmanMu.Lock()
 	defer firewallDeadmanMu.Unlock()
-	firewallGateResync = fn
+	firewallRollbackMonitor = m
 }
 
 // An unreadable configuration proof cannot release admission after
@@ -733,19 +736,10 @@ func applyFirewallRollbackFile(rollbackFile string) (resultErr error) {
 		return fmt.Errorf("checking rollback ruleset: %w", err)
 	}
 
-	// #nosec G204 -- nft is hardcoded; rollbackFile is a CSM-written path.
-	out, err := exec.Command("nft", "-f", rollbackFile).CombinedOutput()
-	if err != nil {
-		out = bytes.TrimSpace(out)
-		if len(out) > 0 {
-			return fmt.Errorf("restoring rollback ruleset: %w: %s", err, out)
-		}
-		return fmt.Errorf("restoring rollback ruleset: %w", err)
+	if err := restoreFirewallKernel(rollbackFile); err != nil {
+		return err
 	}
 	rec.Result = actionlog.Applied
-	if firewallGateResync != nil {
-		firewallGateResync()
-	}
 	// Kernel is back on the snapshot; state.json must follow, or the UI
 	// keeps describing the window's mutations as live.
 	restored, err := restoreFirewallStateSnapshot(rollbackFile)
@@ -760,6 +754,36 @@ func applyFirewallRollbackFile(rollbackFile string) (resultErr error) {
 	}
 	firewallRetimeDue = true
 	return nil
+}
+
+func restoreFirewallKernel(rollbackFile string) error {
+	restore := func() error {
+		// #nosec G204 -- nft is hardcoded; rollbackFile is a CSM-written path.
+		out, err := exec.Command("nft", "-f", rollbackFile).CombinedOutput()
+		if err != nil {
+			if detail := bytes.TrimSpace(out); len(detail) > 0 {
+				return fmt.Errorf("restoring rollback ruleset: %w: %s", err, detail)
+			}
+			return fmt.Errorf("restoring rollback ruleset: %w", err)
+		}
+		return nil
+	}
+	if firewallRollbackMonitor == nil {
+		return restore()
+	}
+	// A window without readable metadata must still restore operator access.
+	var baseline firewallRollbackBaseline
+	if err := readFirewallConfigSnapshot(rollbackFile, &baseline); err != nil {
+		baseline.AppliedRuleset = ""
+		if !os.IsNotExist(err) {
+			csmlog.Warn("firewall rollback baseline unreadable", "err", err)
+		}
+	}
+	restoreErr, monitorErr := firewallRollbackMonitor.RestoreRuleset(baseline.AppliedRuleset, restore)
+	if monitorErr != nil {
+		csmlog.Warn("firewall verification after rollback", "err", monitorErr)
+	}
+	return restoreErr
 }
 
 func removeFirewallRollbackFiles(paths ...string) error {
@@ -836,11 +860,23 @@ var applyFirewallEngine = func(d *Daemon) error {
 	return d.fwEngine.Apply()
 }
 
+type firewallRollbackBaseline struct {
+	AppliedRuleset string `json:"applied_ruleset,omitempty"`
+}
+
 func snapshotFirewallConfig(rollbackFile string, cfg *firewall.FirewallConfig) error {
 	if cfg == nil {
 		return nil
 	}
-	if err := atomicio.AtomicWriteJSON(firewallConfigSnapshotPath(rollbackFile), 0o600, cfg); err != nil {
+	// Older daemons read the configuration directly from the top-level object.
+	snapshot := struct {
+		*firewall.FirewallConfig
+		firewallRollbackBaseline
+	}{FirewallConfig: cfg}
+	if firewallRollbackMonitor != nil {
+		snapshot.AppliedRuleset = firewallRollbackMonitor.AppliedRuleset()
+	}
+	if err := atomicio.AtomicWriteJSON(firewallConfigSnapshotPath(rollbackFile), 0o600, &snapshot); err != nil {
 		return fmt.Errorf("snapshotting firewall configuration: %w", err)
 	}
 	return nil
@@ -856,18 +892,26 @@ var restoreFirewallEngineConfig = func(d *Daemon, cfg *firewall.FirewallConfig) 
 // kernel and state snapshots. The persisted copy matters only across daemon
 // restart; the original process keeps an equivalent in-memory hook.
 func installFirewallConfigRollbackHook(d *Daemon, rollbackFile string) error {
-	raw, err := os.ReadFile(firewallConfigSnapshotPath(rollbackFile)) // #nosec G304 -- CSM-owned snapshot under the state dir.
+	var cfg firewall.FirewallConfig
+	err := readFirewallConfigSnapshot(rollbackFile, &cfg)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
 	}
-	var cfg firewall.FirewallConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	firewallDeadmanOnRollback = func() { restoreFirewallEngineConfig(d, &cfg) }
+	return nil
+}
+
+func readFirewallConfigSnapshot(rollbackFile string, dst any) error {
+	raw, err := os.ReadFile(firewallConfigSnapshotPath(rollbackFile)) // #nosec G304 -- CSM-owned snapshot under the state dir.
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
 		return fmt.Errorf("decoding snapshot: %w", err)
 	}
-	firewallDeadmanOnRollback = func() { restoreFirewallEngineConfig(d, &cfg) }
 	return nil
 }
 

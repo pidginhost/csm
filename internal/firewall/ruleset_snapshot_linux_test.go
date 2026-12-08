@@ -59,19 +59,33 @@ func TestRulesetBaselineFollowsOnlySuccessfulApply(t *testing.T) {
 	}
 }
 
-// A rollback restores a dump CSM wrote, so the restored rules become the
-// baseline. The locks proven for the rolled-back candidate are dropped.
+// A successful rollback reinstates the saved baseline and invalidates the
+// candidate locks. A rejected restore preserves the candidate proofs.
 func TestRollbackRebaselinesAndDropsTheLockProof(t *testing.T) {
 	live := "restored rules"
 	var readErr error
+	source, captured := gateTestEngine(t, gateTestConfig(false, true))
 	e := &Engine{
+		conn:             chainListing(t, applyCaptured(t, source, captured), nil),
 		appliedRuleset:   "candidate rules",
 		lockedLocalPorts: []int{8080},
 		lockedLocalUIDs:  map[int][]uint32{8080: {0}},
 		readRuleset:      func() (string, error) { return live, readErr },
 	}
-	if err := e.RebaselineAfterRollback(); err != nil {
-		t.Fatal(err)
+	restore := func() error {
+		if e.mu.TryLock() {
+			e.mu.Unlock()
+			t.Error("kernel restore can interleave with Apply")
+		}
+		return nil
+	}
+	refused := errors.New("restore failed")
+	if err, _ := e.RestoreRuleset(live, func() error { return refused }); !errors.Is(err, refused) ||
+		e.appliedRuleset != "candidate rules" || len(e.lockedLocalPorts) != 1 || len(e.lockedLocalUIDs) != 1 {
+		t.Fatalf("failed restore changed the candidate proof: err=%v", err)
+	}
+	if err, monitorErr := e.RestoreRuleset(live, restore); err != nil || monitorErr != nil {
+		t.Fatalf("restore=%v monitor=%v", err, monitorErr)
 	}
 	if snap, _ := e.RulesetSnapshot(); snap.Applied != live {
 		t.Fatalf("applied = %q, want the restored rules", snap.Applied)
@@ -82,7 +96,7 @@ func TestRollbackRebaselinesAndDropsTheLockProof(t *testing.T) {
 
 	e.appliedRuleset = "candidate rules"
 	readErr = errors.New("nft unavailable")
-	if err := e.RebaselineAfterRollback(); err == nil {
+	if err, monitorErr := e.RestoreRuleset(live, restore); err != nil || !errors.Is(monitorErr, readErr) {
 		t.Fatal("failed read accepted")
 	}
 	readErr = nil

@@ -103,6 +103,10 @@ func blockJumpRuleExprs(set *nftables.Set, nfproto byte, sourceOffset, sourceLen
 func (e *Engine) ResyncBlockGate() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.resyncBlockGateLocked()
+}
+
+func (e *Engine) resyncBlockGateLocked() error {
 	conn, err := newLifecycleConn(e)
 	var chains []*nftables.Chain
 	if err == nil {
