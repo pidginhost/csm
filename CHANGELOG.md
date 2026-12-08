@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- On cPanel, web attack detection covers both HTTP and HTTPS site traffic. Busy hosts may need a higher site log limit in Settings.
 - Firewall validation warns when the passive FTP range exposes a restricted port to the public.
 - The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
@@ -30,7 +31,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- On cPanel, web attack detection now also reads plain-HTTP site traffic, which it previously missed. Busy hosts may need a higher site log limit in Settings.
+- WordPress loopback warnings on cPanel now show the combined HTTP and HTTPS request counts for each job.
 - The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.

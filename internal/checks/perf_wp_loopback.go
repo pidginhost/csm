@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,27 +123,49 @@ func scanWPLoopbackLogsState(ctx context.Context, paths []string, now time.Time,
 	end := wpLoopbackWindowEnd(now)
 	start := end.Add(-wpLoopbackHours * time.Hour)
 	next := make(wpLoopbackState, len(paths))
-	var findings []alert.Finding
+	// Only the matching HTTP and HTTPS files are disjoint streams for one
+	// site. Other layouts can log the same request at a proxy and its backend.
+	groups := make(map[string][]string)
 	for _, path := range paths {
+		base := strings.TrimSuffix(path, "-ssl_log")
+		groups[base] = append(groups[base], path)
+	}
+	var findings []alert.Finding
+	for _, group := range groups {
 		if ctx.Err() != nil {
 			break
 		}
-		domain := domainFromDomlogPath(path)
+		domain := domainFromDomlogPath(group[0])
 		if domain == "" {
 			continue
 		}
-		log, ok := followWPLoopbackLog(ctx, path, previous[path], start)
-		if !ok {
-			markCheckIncomplete(ctx, "perf_wp_loopback")
-			if old := previous[path]; old != nil {
-				next[path] = old
+		totals := make(map[string]*wpLoopbackWindow)
+		complete := true
+		for _, path := range group {
+			log, ok := followWPLoopbackLog(ctx, path, previous[path], start)
+			if !ok {
+				markCheckIncomplete(ctx, "perf_wp_loopback")
+				complete = false
+				if old := previous[path]; old != nil {
+					next[path] = old
+				}
+				continue
 			}
-			continue
+			next[path] = log
+			for key, job := range log.Jobs {
+				w := totals[key]
+				if w == nil {
+					w = &wpLoopbackWindow{job: job}
+					totals[key] = w
+				}
+				w.add(job, start)
+			}
 		}
-		next[path] = log
-		for key, job := range log.Jobs {
-			if counts, serverKO, sustained := wpLoopbackWindowCounts(job, start); sustained {
-				findings = append(findings, newWPLoopbackFinding(domain, key, job, counts, serverKO, now))
+		if complete {
+			for key, w := range totals {
+				if slices.Min(w.counts[:]) > wpLoopbackMaxPerHour {
+					findings = append(findings, newWPLoopbackFinding(domain, key, w.job, w.counts, w.serverKO, now))
+				}
 			}
 		}
 	}
@@ -166,18 +189,18 @@ func wpLoopbackWindowEnd(now time.Time) time.Time {
 		time.Duration(now.Second())*time.Second - time.Duration(now.Nanosecond()))
 }
 
-// wpLoopbackWindowCounts returns the job's requests in each window hour, its
-// 5xx answers across them, and whether every hour is over the rate.
-func wpLoopbackWindowCounts(job *wpLoopbackJob, start time.Time) (counts [wpLoopbackHours]int, serverKO int, sustained bool) {
-	sustained = true
-	for i := range counts {
+type wpLoopbackWindow struct {
+	job      *wpLoopbackJob
+	counts   [wpLoopbackHours]int
+	serverKO int
+}
+
+func (w *wpLoopbackWindow) add(job *wpLoopbackJob, start time.Time) {
+	for i := range w.counts {
 		hour := job.Hours[start.Add(time.Duration(i)*time.Hour).Unix()]
-		counts[i], serverKO = hour[0], serverKO+hour[1]
-		if counts[i] <= wpLoopbackMaxPerHour {
-			sustained = false
-		}
+		w.counts[i] += hour[0]
+		w.serverKO += hour[1]
 	}
-	return counts, serverKO, sustained
 }
 
 func newWPLoopbackFinding(domain, key string, job *wpLoopbackJob, counts [wpLoopbackHours]int, serverKO int, now time.Time) alert.Finding {
@@ -208,7 +231,7 @@ func newWPLoopbackFinding(domain, key string, job *wpLoopbackJob, counts [wpLoop
 // run catches up on at most the tail the shared follower allows. Hours before
 // start are dropped. old is never modified.
 func followWPLoopbackLog(ctx context.Context, path string, old *wpLoopbackLog, start time.Time) (*wpLoopbackLog, bool) {
-	f, err := osFS.Open(path)
+	f, err := openTenantRegularFile(path)
 	if err != nil {
 		return nil, false
 	}

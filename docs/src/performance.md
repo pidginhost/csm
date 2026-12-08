@@ -56,7 +56,7 @@ A WordPress site runs background work by sending a request to itself, a loopback
 `perf_wp_loopback` reports a job that runs more often than that. It counts the last three complete local clock hours in every active vhost log. The hour in progress is not counted.
 
 - It counts POST requests with WordPress's own User-Agent from the loopback interface or one of the server's addresses.
-- The count is kept per job. A job is the full logged path plus the admin-ajax `action`. Shortened display names do not merge jobs.
+- The count is kept per job. On cPanel it includes requests from both the HTTP and HTTPS logs for the same site. A job is the full logged path plus the admin-ajax `action`. Shortened display names do not merge jobs.
 - A job over 60 an hour in each of the three hours is reported as a Warning on the Performance page.
 - The finding shows the hourly counts, how many runs failed with a 5xx error, and the User-Agent.
 
