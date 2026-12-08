@@ -62,7 +62,7 @@ const (
 
 	// domlogMaxFiles caps the number of domlogs scanned per cycle
 	// to prevent unbounded I/O on servers with thousands of domains.
-	domlogMaxFiles = 500
+	domlogMaxFiles = 1000
 )
 
 // CheckWPBruteForce detects brute force attacks against wp-login.php and
@@ -241,8 +241,8 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 			return nil
 		}
 
-		// Resolve symlinks first -- cPanel symlinks SSL and non-SSL
-		// logs to the same backing file; dedupe on the real path.
+		// Resolve symlinks first -- several globs or a symlinked log
+		// directory can name the same file; dedupe on the real path.
 		real, err := filepath.EvalSymlinks(dl)
 		if err != nil {
 			if onError != nil {

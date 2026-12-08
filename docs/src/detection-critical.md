@@ -283,7 +283,7 @@ These are skipped on plain Ubuntu/AlmaLinux:
 | `webmail_logins` | cPanel Roundcube/Horde logs |
 | `mail_per_account` | `/var/log/exim_mainlog` |
 
-The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`.
+The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`. On cPanel it reads each site's plain-HTTP log as well as its HTTPS log, so an active site can use two of the `domlog_max_files` slots.
 
 ### Coverage on plain Linux
 

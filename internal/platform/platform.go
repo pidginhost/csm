@@ -694,10 +694,10 @@ func populatePaths(i *Info) {
 func populateDomlogGlobs(i *Info) {
 	switch i.Panel {
 	case PanelCPanel:
-		i.DomlogGlobs = []string{
-			"/home/*/access-logs/*-ssl_log",
-			"/home/*/access-logs/*_log",
-		}
+		// A site's plain-HTTP log is named after the bare domain, its HTTPS
+		// log adds -ssl_log. The directory holds only those, and only root
+		// writes it.
+		i.DomlogGlobs = []string{"/home/*/access-logs/*"}
 	case PanelPlesk:
 		i.DomlogGlobs = []string{
 			"/var/www/vhosts/*/logs/access_ssl_log",
