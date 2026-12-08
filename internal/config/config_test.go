@@ -42,8 +42,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Thresholds.ExposedFileScanDepth != 2 {
 		t.Errorf("exposed_file_scan_depth = %d, want 2", cfg.Thresholds.ExposedFileScanDepth)
 	}
-	if cfg.Thresholds.DomlogMaxFiles != 500 {
-		t.Errorf("domlog_max_files = %d, want 500", cfg.Thresholds.DomlogMaxFiles)
+	if cfg.Thresholds.DomlogMaxFiles != 1000 {
+		t.Errorf("domlog_max_files = %d, want 1000", cfg.Thresholds.DomlogMaxFiles)
 	}
 	if cfg.Thresholds.FTPFailWindowMin != 30 {
 		t.Errorf("ftp_fail_window_min = %d, want 30", cfg.Thresholds.FTPFailWindowMin)
