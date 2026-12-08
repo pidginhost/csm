@@ -19,7 +19,7 @@ import (
 
 // =========================================================================
 // fullBlocker implements IPBlocker + AllowIP/TempAllowIP/RemoveAllowIP
-// + BlockSubnet/UnblockSubnet/FlushBlocked for firewall_api.go coverage.
+// + BlockSubnetRequest/UnblockSubnet/FlushBlocked for firewall_api.go coverage.
 // =========================================================================
 
 type fullBlocker struct {
@@ -56,12 +56,12 @@ func (fb *fullBlocker) UnbanIP(ip string) error {
 	return nil
 }
 
-func (fb *fullBlocker) AllowIP(ip, reason string) error {
+func (fb *fullBlocker) AllowIP(ip, reason, _ string) error {
 	fb.allowed[ip] = reason
 	return nil
 }
 
-func (fb *fullBlocker) TempAllowIP(ip, reason string, _ time.Duration) error {
+func (fb *fullBlocker) TempAllowIP(ip, reason, _ string, _ time.Duration) error {
 	fb.allowed[ip] = reason
 	return nil
 }
@@ -71,8 +71,8 @@ func (fb *fullBlocker) RemoveAllowIP(ip string) error {
 	return nil
 }
 
-func (fb *fullBlocker) BlockSubnet(cidr, reason string, _ time.Duration) error {
-	fb.subnetsBlocked[cidr] = reason
+func (fb *fullBlocker) BlockSubnetRequest(req firewall.ActionRequest, _ *firewall.ScanAdmission) error {
+	fb.subnetsBlocked[req.Target] = req.Reason
 	return nil
 }
 

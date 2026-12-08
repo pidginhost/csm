@@ -9,7 +9,7 @@ import "time"
 func (e *Engine) BlockIPForUndo(ip, reason string, ttl time.Duration) (before, after *BlockedEntry, resultErr error) {
 	defer func() {
 		if e.shouldLegacyOutcome(resultErr) {
-			recordBlockOutcome(ip, reason, ttl, BlockOutcomeLive, resultErr, true, "")
+			recordBlockOutcome(ip, reason, "", ttl, BlockOutcomeLive, resultErr, true, "")
 		}
 	}()
 	canonical, err := canonicalFirewallIP(ip)
@@ -69,7 +69,7 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 		switch action {
 		case "block":
 			if e.shouldLegacyOutcome(resultErr) {
-				recordBlockOutcome(ip, reason, duration, BlockOutcomeLive, resultErr, true, "")
+				recordBlockOutcome(ip, reason, "", duration, BlockOutcomeLive, resultErr, true, "")
 			}
 		case "unblock":
 			e.legacyFirewallFailure("unblock", ip, "", "", 0, resultErr)

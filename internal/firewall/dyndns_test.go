@@ -13,7 +13,7 @@ type mockEngine struct {
 	removed []string
 }
 
-func (m *mockEngine) AllowIP(ip string, reason string) error {
+func (m *mockEngine) AllowIP(ip, reason, _ string) error {
 	m.allowed = append(m.allowed, ip)
 	return nil
 }
@@ -25,7 +25,7 @@ func (m *mockEngine) RemoveAllowIPBySource(ip string, source string) error {
 
 type rejectingAllowEngine struct{}
 
-func (r *rejectingAllowEngine) AllowIP(ip string, reason string) error {
+func (r *rejectingAllowEngine) AllowIP(ip, reason, _ string) error {
 	return errors.New("allow rejected")
 }
 

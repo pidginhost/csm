@@ -95,8 +95,8 @@ var releaseHookMethods = []struct {
 }{
 	{"unblock", func(e *Engine, ip string) error { return e.UnblockIP(ip) }},
 	{"undo-unblock", func(e *Engine, ip string) error { _, err := e.UnblockIPForUndo(ip); return err }},
-	{"allow", func(e *Engine, ip string) error { return e.AllowIP(ip, "operator") }},
-	{"temp allow", func(e *Engine, ip string) error { return e.TempAllowIP(ip, "operator", time.Hour) }},
+	{"allow", func(e *Engine, ip string) error { return e.AllowIP(ip, "operator", "") }},
+	{"temp allow", func(e *Engine, ip string) error { return e.TempAllowIP(ip, "operator", "", time.Hour) }},
 }
 
 // Each release reports the canonical address once, after the engine lock

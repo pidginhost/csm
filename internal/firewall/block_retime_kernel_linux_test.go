@@ -51,10 +51,10 @@ func TestKernelRetimeBlocksRestoresRowLifetimes(t *testing.T) {
 	if results, err := e.ApplyBlockBatch([]BlockMember{v4, v6}); err != nil || effects(results) != "applied/ applied/" {
 		t.Fatalf("batch = %+v, %v", results, err)
 	}
-	if err := e.BlockIPForce("203.0.113.71", "operator", 30*time.Minute); err != nil {
+	if err := e.BlockIPForce("203.0.113.71", "operator", "", 30*time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.BlockIPForce("203.0.113.72", "operator", 0); err != nil {
+	if err := e.BlockIPForce("203.0.113.72", "operator", "", 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, ip := range []string{v4.IP, v6.IP, "203.0.113.71"} {

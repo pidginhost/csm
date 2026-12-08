@@ -99,7 +99,7 @@ func TestClearIPAcceptsPrivateAddress(t *testing.T) {
 				ip: {IP: ip, ThreatScore: 55, EventCount: 3},
 			})
 			s, blocker := threatTestServer(t)
-			if err := blocker.BlockIPForce(ip, "historical block", time.Hour); err != nil {
+			if err := blocker.BlockIPForce(ip, "historical block", "", time.Hour); err != nil {
 				t.Fatal(err)
 			}
 			checks.GetThreatDB().AddPermanent(ip, "historical block")
@@ -242,7 +242,7 @@ func TestPrivateReleaseReportsOnlyCompletedSteps(t *testing.T) {
 		for _, failure := range []string{"firewall", "history", "cphulk", "missing-cphulk"} {
 			t.Run(ip+"/"+failure, func(t *testing.T) {
 				s, blocker := threatTestServer(t)
-				if err := blocker.BlockIPForce(ip, "historical block", time.Hour); err != nil {
+				if err := blocker.BlockIPForce(ip, "historical block", "", time.Hour); err != nil {
 					t.Fatal(err)
 				}
 				fakeWhmapi1(t, 0)

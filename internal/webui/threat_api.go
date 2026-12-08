@@ -438,7 +438,7 @@ func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
 			switch rel.allow {
 			case releaseAllow:
 				if allower, ok := s.blocker.(ipAllower); ok {
-					if err := allower.AllowIP(ip, rel.reason); err == nil {
+					if err := allower.AllowIP(ip, rel.reason, firewall.SourceWhitelist); err == nil {
 						actions = append(actions, "added to firewall allow list")
 					} else {
 						failures = append(failures, fmt.Errorf("allow in firewall: %w", err))
@@ -446,7 +446,7 @@ func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
 				}
 			case releaseTempAllow:
 				if allower, ok := s.blocker.(ipTempAllower); ok {
-					if err := allower.TempAllowIP(ip, rel.reason, rel.ttl); err == nil {
+					if err := allower.TempAllowIP(ip, rel.reason, firewall.SourceWhitelist, rel.ttl); err == nil {
 						actions = append(actions, fmt.Sprintf("temp allowed in firewall for %dh", hours))
 					} else {
 						failures = append(failures, fmt.Errorf("temporarily allow in firewall: %w", err))

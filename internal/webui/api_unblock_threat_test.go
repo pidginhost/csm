@@ -86,7 +86,7 @@ func TestAPIUnblockBulkUndoRestoresAutoBlockThreatRows(t *testing.T) {
 	ip := "203.0.113.32"
 	tdb := checks.GetThreatDB()
 	tdb.AddTemporary(ip, "web_attack", time.Hour)
-	if err := blocker.BlockIPForce(ip, "web_attack", time.Hour); err != nil {
+	if err := blocker.BlockIPForce(ip, "web_attack", "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 

@@ -51,7 +51,7 @@ func (c *ControlListener) handleFirewallDenySubnet(argsRaw json.RawMessage) (any
 	if reason == "" {
 		reason = "Blocked via CLI"
 	}
-	if err := c.d.fwEngine.BlockSubnet(args.CIDR, reason, 0); err != nil {
+	if err := c.d.fwEngine.BlockSubnetRequest(firewall.ActionRequest{Target: args.CIDR, Reason: reason, Source: firewall.SourceCLI}, nil); err != nil {
 		return nil, fmt.Errorf("block subnet %s: %w", args.CIDR, err)
 	}
 	return control.FirewallAckResult{
@@ -140,7 +140,7 @@ func (c *ControlListener) handleFirewallAllowFile(argsRaw json.RawMessage) (any,
 			skipped++
 			continue
 		}
-		if err := c.d.fwEngine.AllowIP(ip, reason); err != nil {
+		if err := c.d.fwEngine.AllowIP(ip, reason, firewall.SourceCLI); err != nil {
 			failed++
 			continue
 		}

@@ -18,9 +18,9 @@ import (
 // operatorForceBlock runs an operator-initiated force block and reports it
 // to the shared firewall outcome metric alongside auto-response blocks.
 func operatorForceBlock(e interface {
-	BlockIPForce(ip string, reason string, timeout time.Duration) error
+	BlockIPForce(ip, reason, source string, timeout time.Duration) error
 }, ip, reason string, timeout time.Duration) error {
-	err := e.BlockIPForce(ip, reason, timeout)
+	err := e.BlockIPForce(ip, reason, firewall.SourceCLI, timeout)
 	checks.ObserveOperatorBlock(err, checks.BlockSourceCLI)
 	return err
 }
@@ -104,7 +104,7 @@ func (c *ControlListener) handleFirewallAllow(argsRaw json.RawMessage) (any, err
 	if reason == "" {
 		reason = "Allowed via CLI"
 	}
-	if err := c.d.fwEngine.AllowIP(args.IP, reason); err != nil {
+	if err := c.d.fwEngine.AllowIP(args.IP, reason, firewall.SourceCLI); err != nil {
 		return nil, fmt.Errorf("allow %s: %w", args.IP, err)
 	}
 	msg := fmt.Sprintf("Allowed %s - %s", args.IP, reason)
@@ -160,7 +160,7 @@ func (c *ControlListener) handleFirewallAllowPort(argsRaw json.RawMessage) (any,
 	if reason == "" {
 		reason = "Port-allowed via CLI"
 	}
-	if err := c.d.fwEngine.AllowIPPort(args.IP, args.Port, proto, reason); err != nil {
+	if err := c.d.fwEngine.AllowIPPort(args.IP, args.Port, proto, reason, firewall.SourceCLI); err != nil {
 		return nil, fmt.Errorf("allow-port %s %s:%d: %w", args.IP, proto, args.Port, err)
 	}
 	return control.FirewallAckResult{
@@ -258,7 +258,7 @@ func (c *ControlListener) handleFirewallTempAllow(argsRaw json.RawMessage) (any,
 	if reason == "" {
 		reason = "Temp-allowed via CLI"
 	}
-	if err := c.d.fwEngine.TempAllowIP(args.IP, reason, timeout); err != nil {
+	if err := c.d.fwEngine.TempAllowIP(args.IP, reason, firewall.SourceCLI, timeout); err != nil {
 		return nil, fmt.Errorf("tempallow %s: %w", args.IP, err)
 	}
 	return control.FirewallAckResult{

@@ -358,7 +358,7 @@ func TestLeaseCheckpointNewBlockDuringForwardStepKeepsAuthorization(t *testing.T
 			}
 			return nil
 		}
-		if err := e.BlockIPForce("192.0.2.113", "operator", time.Hour); err != nil {
+		if err := e.BlockIPForce("192.0.2.113", "operator", "", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		writeFirewallStateJSON = write
@@ -374,7 +374,7 @@ func TestLeaseCheckpointFailureRefusesNewTimedIntent(t *testing.T) {
 	cause := errors.New("fixture boot clock unavailable")
 	e.SetBootClock(func() (string, time.Duration, error) { return "", 0, cause })
 	writeRawFirewallState(t, e, FirewallState{})
-	err := e.BlockIPForce("192.0.2.113", "operator", time.Hour)
+	err := e.BlockIPForce("192.0.2.113", "operator", "", time.Hour)
 	if !errors.Is(err, cause) || len(*captured) != 0 || len(readRawFirewallState(t, e).Blocked) != 0 {
 		t.Fatalf("failed checkpoint admitted a timed block: %v, messages=%d", err, len(*captured))
 	}

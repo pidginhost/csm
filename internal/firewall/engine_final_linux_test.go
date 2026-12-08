@@ -26,9 +26,9 @@ func TestEngineRemoveAllowIPPortEmptyState(t *testing.T) {
 
 func TestEngineRemoveAllowIPPortPreservesOthers(t *testing.T) {
 	e := &Engine{statePath: t.TempDir()}
-	_ = e.AllowIPPort("10.0.0.5", 22, "tcp", "ssh")
-	_ = e.AllowIPPort("10.0.0.5", 443, "tcp", "https")
-	_ = e.AllowIPPort("10.0.0.6", 22, "tcp", "ssh2")
+	_ = e.AllowIPPort("10.0.0.5", 22, "tcp", "ssh", "")
+	_ = e.AllowIPPort("10.0.0.5", 443, "tcp", "https", "")
+	_ = e.AllowIPPort("10.0.0.6", 22, "tcp", "ssh2", "")
 
 	if err := e.RemoveAllowIPPort("10.0.0.5", 22, "tcp"); err != nil {
 		t.Fatalf("RemoveAllowIPPort: %v", err)
@@ -49,7 +49,7 @@ func TestEngineRemoveAllowIPPortPreservesOthers(t *testing.T) {
 
 func TestEngineAllowIPPortInvalidProtocolCoercedToTCP(t *testing.T) {
 	e := &Engine{statePath: t.TempDir()}
-	if err := e.AllowIPPort("10.0.0.5", 22, "sctp", "weird"); err != nil {
+	if err := e.AllowIPPort("10.0.0.5", 22, "sctp", "weird", ""); err != nil {
 		t.Fatalf("AllowIPPort: %v", err)
 	}
 	st := e.loadStateFile()
@@ -95,8 +95,8 @@ func TestEngineLoadStateFilePreservesPortAllowedList(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	_ = e.AllowIPPort("10.0.0.1", 22, "tcp", "ssh")
-	_ = e.AllowIPPort("10.0.0.1", 53, "udp", "dns")
+	_ = e.AllowIPPort("10.0.0.1", 22, "tcp", "ssh", "")
+	_ = e.AllowIPPort("10.0.0.1", 53, "udp", "dns", "")
 
 	st := e.loadStateFile()
 	if len(st.PortAllowed) != 2 {

@@ -27,6 +27,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/emailav"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/incident"
@@ -53,7 +54,7 @@ type IPBlocker interface {
 func blockIPForOperator(b IPBlocker, ip, reason string, timeout time.Duration) error {
 	var err error
 	if fb, ok := b.(forceBlocker); ok {
-		err = fb.BlockIPForce(ip, reason, timeout)
+		err = fb.BlockIPForce(ip, reason, firewall.SourceWebUI, timeout)
 	} else {
 		err = b.BlockIP(ip, reason, timeout)
 	}
