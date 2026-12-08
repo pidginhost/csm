@@ -29,14 +29,14 @@ func runWebUI() {
 		fmt.Fprintln(os.Stderr, webUIMFAUsage)
 		os.Exit(2)
 	}
-	os.Exit(runWebUIMFA(os.Args[3:], os.Stdin, os.Stdout, sendControl))
+	os.Exit(runWebUIMFA(os.Args[3:], os.Stdin, os.Stdout, os.Stderr, sendControl))
 }
 
 // runWebUIMFA runs `csm webui mfa <args>`. It returns 0 on success, 1 when
 // the daemon refused or failed, and 2 on a usage error.
-func runWebUIMFA(args []string, in io.Reader, out io.Writer, send controlSender) int {
+func runWebUIMFA(args []string, in io.Reader, out, errOut io.Writer, send controlSender) int {
 	if len(args) == 0 {
-		fmt.Fprintln(out, webUIMFAUsage)
+		fmt.Fprintln(errOut, webUIMFAUsage)
 		return 2
 	}
 	rest := args[1:]
@@ -55,30 +55,30 @@ func runWebUIMFA(args []string, in io.Reader, out io.Writer, send controlSender)
 			}
 		}
 		if !bad && len(names) == 1 {
-			return webUIMFAEnroll(names[0], replace, in, out, send)
+			return webUIMFAEnroll(names[0], replace, in, out, errOut, send)
 		}
 	case "list":
 		if len(rest) == 0 {
-			return webUIMFAList(out, send)
+			return webUIMFAList(out, errOut, send)
 		}
 	case "remove":
-		if len(rest) == 1 {
-			return webUIMFARemove(rest[0], out, send)
+		if len(rest) == 1 && !strings.HasPrefix(rest[0], "-") {
+			return webUIMFARemove(rest[0], out, errOut, send)
 		}
 	}
-	fmt.Fprintln(out, webUIMFAUsage)
+	fmt.Fprintln(errOut, webUIMFAUsage)
 	return 2
 }
 
-func webUIMFAEnroll(name string, replace bool, in io.Reader, out io.Writer, send controlSender) int {
+func webUIMFAEnroll(name string, replace bool, in io.Reader, out, errOut io.Writer, send controlSender) int {
 	raw, err := send(control.CmdWebUIMFABegin, control.WebUIMFABeginArgs{Name: name, Replace: replace})
 	if err != nil {
-		fmt.Fprintf(out, "csm webui mfa enroll: %v\n", err)
+		fmt.Fprintf(errOut, "csm webui mfa enroll: %v\n", err)
 		return 1
 	}
 	var begin control.WebUIMFABeginResult
 	if err = json.Unmarshal(raw, &begin); err != nil {
-		fmt.Fprintf(out, "csm webui mfa enroll: unexpected daemon reply: %v\n", err)
+		fmt.Fprintf(errOut, "csm webui mfa enroll: unexpected daemon reply: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "Add this account to your authenticator app.\n\n")
@@ -90,7 +90,7 @@ func webUIMFAEnroll(name string, replace bool, in io.Reader, out io.Writer, send
 	for try := 1; try <= webUIMFATries; try++ {
 		fmt.Fprintf(out, "Code from the app: ")
 		if !lines.Scan() {
-			fmt.Fprintln(out, "\ncsm webui mfa enroll: no code entered; the pending enrollment expires on its own")
+			fmt.Fprintln(errOut, "\ncsm webui mfa enroll: no code entered; the pending enrollment expires on its own")
 			return 1
 		}
 		code := strings.Join(strings.Fields(lines.Text()), "")
@@ -98,38 +98,41 @@ func webUIMFAEnroll(name string, replace bool, in io.Reader, out io.Writer, send
 		if err == nil {
 			var res control.WebUIMFAConfirmResult
 			if err = json.Unmarshal(raw, &res); err != nil {
-				fmt.Fprintf(out, "csm webui mfa enroll: unexpected daemon reply: %v\n", err)
+				fmt.Fprintf(errOut, "csm webui mfa enroll: unexpected daemon reply: %v\n", err)
 				return 1
 			}
 			fmt.Fprintf(out, "Enrolled %q; logged out %d browser session(s).\n", res.Name, res.SessionsRevoked)
 			return 0
 		}
-		fmt.Fprintf(out, "csm webui mfa enroll: %v\n", err)
+		fmt.Fprintf(errOut, "csm webui mfa enroll: %v\n", err)
 		if !isDaemonError(err, control.WebUIMFAErrBadCode) {
 			return 1
 		}
 	}
-	fmt.Fprintf(out, "csm webui mfa enroll: %d wrong codes; the pending enrollment expires on its own\n", webUIMFATries)
+	fmt.Fprintf(errOut, "csm webui mfa enroll: %d wrong codes; the pending enrollment expires on its own\n", webUIMFATries)
 	return 1
 }
 
-func webUIMFAList(out io.Writer, send controlSender) int {
+func webUIMFAList(out, errOut io.Writer, send controlSender) int {
 	raw, err := send(control.CmdWebUIMFAList, nil)
 	if err != nil {
-		fmt.Fprintf(out, "csm webui mfa list: %v\n", err)
+		fmt.Fprintf(errOut, "csm webui mfa list: %v\n", err)
 		return 1
 	}
 	var res control.WebUIMFAListResult
 	if err = json.Unmarshal(raw, &res); err != nil {
-		fmt.Fprintf(out, "csm webui mfa list: unexpected daemon reply: %v\n", err)
+		fmt.Fprintf(errOut, "csm webui mfa list: unexpected daemon reply: %v\n", err)
 		return 1
 	}
 	if res.LoadError != "" {
-		fmt.Fprintf(out, "warning: MFA state could not be loaded (%s); admin logins are refused until it is fixed\n", res.LoadError)
+		fmt.Fprintf(errOut, "warning: MFA state could not be loaded (%s); admin logins are refused until it is fixed\n", res.LoadError)
 	}
-	if len(res.Enrolled) == 0 {
+	switch {
+	case res.LoadError != "":
+		// The enrollments are unknown, so there is no table to print.
+	case len(res.Enrolled) == 0:
 		fmt.Fprintln(out, "No tokens enrolled.")
-	} else {
+	default:
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tENROLLED")
 		for _, e := range res.Enrolled {
@@ -145,15 +148,15 @@ func webUIMFAList(out io.Writer, send controlSender) int {
 	return 0
 }
 
-func webUIMFARemove(name string, out io.Writer, send controlSender) int {
+func webUIMFARemove(name string, out, errOut io.Writer, send controlSender) int {
 	raw, err := send(control.CmdWebUIMFARemove, control.WebUIMFARemoveArgs{Name: name})
 	if err != nil {
-		fmt.Fprintf(out, "csm webui mfa remove: %v\n", err)
+		fmt.Fprintf(errOut, "csm webui mfa remove: %v\n", err)
 		return 1
 	}
 	var res control.WebUIMFARemoveResult
 	if err = json.Unmarshal(raw, &res); err != nil {
-		fmt.Fprintf(out, "csm webui mfa remove: unexpected daemon reply: %v\n", err)
+		fmt.Fprintf(errOut, "csm webui mfa remove: unexpected daemon reply: %v\n", err)
 		return 1
 	}
 	if !res.Removed {

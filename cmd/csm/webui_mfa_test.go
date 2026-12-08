@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,8 +74,8 @@ func (f *fakeMFASend) confirms() []control.WebUIMFAConfirmArgs {
 
 func TestEnrollPrintsSecretOnceAndConfirms(t *testing.T) {
 	f := &fakeMFASend{}
-	var out bytes.Buffer
-	code := runWebUIMFA([]string{"enroll", "ops", "--replace"}, strings.NewReader("123 456\n"), &out, f.send)
+	var out, errOut bytes.Buffer
+	code := runWebUIMFA([]string{"enroll", "ops", "--replace"}, strings.NewReader("123 456\n"), &out, &errOut, f.send)
 	got := out.String()
 	if code != 0 {
 		t.Fatalf("exit %d, want 0; output:\n%s", code, got)
@@ -102,8 +103,11 @@ func TestEnrollPrintsSecretOnceAndConfirms(t *testing.T) {
 	if n := strings.Count(got, "Code from the app:"); n != 1 {
 		t.Errorf("prompted %d times, want 1:\n%s", n, got)
 	}
-	if strings.Contains(got, "123") {
+	if strings.Contains(got+errOut.String(), "123") {
 		t.Errorf("typed code echoed:\n%s", got)
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", errOut.String())
 	}
 	cs := f.confirms()
 	if len(cs) != 1 || cs[0].ID != "pending-1" || cs[0].Code != "123456" {
@@ -117,8 +121,8 @@ func TestEnrollPrintsSecretOnceAndConfirms(t *testing.T) {
 func TestEnrollRetriesThenFails(t *testing.T) {
 	t.Run("three wrong codes", func(t *testing.T) {
 		f := &fakeMFASend{confirmErrs: []string{control.WebUIMFAErrBadCode, control.WebUIMFAErrBadCode, control.WebUIMFAErrBadCode, ""}}
-		var out bytes.Buffer
-		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n333333\n444444\n"), &out, f.send)
+		var out, errOut bytes.Buffer
+		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n333333\n444444\n"), &out, &errOut, f.send)
 		got := out.String()
 		if code == 0 {
 			t.Fatalf("exit 0 after three wrong codes:\n%s", got)
@@ -129,17 +133,17 @@ func TestEnrollRetriesThenFails(t *testing.T) {
 		if n := strings.Count(got, "Code from the app:"); n != 3 {
 			t.Errorf("prompted %d times, want 3:\n%s", n, got)
 		}
-		if n := strings.Count(got, control.WebUIMFAErrBadCode); n != 3 {
-			t.Errorf("bad-code message shown %d times, want 3:\n%s", n, got)
+		if n := strings.Count(errOut.String(), control.WebUIMFAErrBadCode); n != 3 {
+			t.Errorf("bad-code message on stderr %d times, want 3:\n%s", n, errOut.String())
 		}
-		if !strings.Contains(got, "expire") {
-			t.Errorf("final message does not say the pending enrollment expires:\n%s", got)
+		if !strings.Contains(errOut.String(), "expire") {
+			t.Errorf("final message does not say the pending enrollment expires:\n%s", errOut.String())
 		}
 	})
 	t.Run("wrong then right", func(t *testing.T) {
 		f := &fakeMFASend{confirmErrs: []string{control.WebUIMFAErrBadCode, ""}}
-		var out bytes.Buffer
-		if code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n"), &out, f.send); code != 0 {
+		var out, errOut bytes.Buffer
+		if code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n"), &out, &errOut, f.send); code != 0 {
 			t.Fatalf("exit %d, want 0:\n%s", code, out.String())
 		}
 		if cs := f.confirms(); len(cs) != 2 || cs[1].Code != "222222" {
@@ -148,22 +152,22 @@ func TestEnrollRetriesThenFails(t *testing.T) {
 	})
 	t.Run("expired stops at once", func(t *testing.T) {
 		f := &fakeMFASend{confirmErrs: []string{control.WebUIMFAErrExpired, ""}}
-		var out bytes.Buffer
-		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n"), &out, f.send)
+		var out, errOut bytes.Buffer
+		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n"), &out, &errOut, f.send)
 		if code == 0 {
 			t.Fatalf("exit 0 after an expired enrollment:\n%s", out.String())
 		}
 		if n := len(f.confirms()); n != 1 {
 			t.Errorf("confirm called %d times, want 1", n)
 		}
-		if !strings.Contains(out.String(), control.WebUIMFAErrExpired) {
-			t.Errorf("expired message not shown:\n%s", out.String())
+		if !strings.Contains(errOut.String(), control.WebUIMFAErrExpired) {
+			t.Errorf("expired message not on stderr:\n%s", errOut.String())
 		}
 	})
 	t.Run("other error stops at once", func(t *testing.T) {
 		f := &fakeMFASend{confirmErrs: []string{control.WebUIMFAErrAlreadyEnrolled, ""}}
-		var out bytes.Buffer
-		if code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n"), &out, f.send); code == 0 {
+		var out, errOut bytes.Buffer
+		if code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n"), &out, &errOut, f.send); code == 0 {
 			t.Fatalf("exit 0 after a confirm error:\n%s", out.String())
 		}
 		if n := len(f.confirms()); n != 1 {
@@ -172,27 +176,27 @@ func TestEnrollRetriesThenFails(t *testing.T) {
 	})
 	t.Run("end of input", func(t *testing.T) {
 		f := &fakeMFASend{}
-		var out bytes.Buffer
-		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader(""), &out, f.send)
+		var out, errOut bytes.Buffer
+		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader(""), &out, &errOut, f.send)
 		if code == 0 {
 			t.Fatalf("exit 0 with no code entered:\n%s", out.String())
 		}
 		if n := len(f.confirms()); n != 0 {
 			t.Errorf("confirm called %d times with no input, want 0", n)
 		}
-		if !strings.Contains(out.String(), "no code entered") {
-			t.Errorf("missing end-of-input message:\n%s", out.String())
+		if !strings.Contains(errOut.String(), "no code entered") {
+			t.Errorf("missing end-of-input message on stderr:\n%s", errOut.String())
 		}
 	})
 	t.Run("begin refused", func(t *testing.T) {
 		f := &fakeMFASend{beginErr: control.WebUIMFAErrAlreadyEnrolled}
-		var out bytes.Buffer
-		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n"), &out, f.send)
+		var out, errOut bytes.Buffer
+		code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n"), &out, &errOut, f.send)
 		if code == 0 {
 			t.Fatalf("exit 0 after begin failed:\n%s", out.String())
 		}
-		if !strings.Contains(out.String(), "--replace") {
-			t.Errorf("begin error not shown:\n%s", out.String())
+		if !strings.Contains(errOut.String(), "--replace") {
+			t.Errorf("begin error not on stderr:\n%s", errOut.String())
 		}
 		if strings.Contains(out.String(), "Code from the app:") {
 			t.Errorf("prompted for a code after begin failed:\n%s", out.String())
@@ -205,8 +209,8 @@ func TestListOutput(t *testing.T) {
 	f := &fakeMFASend{list: control.WebUIMFAListResult{
 		Enrolled: []control.WebUIMFAListed{{Name: "ops", EnrolledAt: at}, {Name: "backup-admin", EnrolledAt: at.Add(time.Hour)}},
 	}}
-	var out bytes.Buffer
-	if code := runWebUIMFA([]string{"list"}, strings.NewReader(""), &out, f.send); code != 0 {
+	var out, errOut bytes.Buffer
+	if code := runWebUIMFA([]string{"list"}, strings.NewReader(""), &out, &errOut, f.send); code != 0 {
 		t.Fatalf("exit %d, want 0:\n%s", code, out.String())
 	}
 	got := out.String()
@@ -215,27 +219,34 @@ func TestListOutput(t *testing.T) {
 			t.Errorf("list output missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "could not be loaded") {
+	if strings.Contains(got+errOut.String(), "could not be loaded") {
 		t.Errorf("load warning without a load error:\n%s", got)
 	}
 
 	f = &fakeMFASend{list: control.WebUIMFAListResult{RequireMFA: true, LoadError: "bolt read failed"}}
 	out.Reset()
-	if code := runWebUIMFA([]string{"list"}, strings.NewReader(""), &out, f.send); code != 0 {
+	errOut.Reset()
+	if code := runWebUIMFA([]string{"list"}, strings.NewReader(""), &out, &errOut, f.send); code != 0 {
 		t.Fatalf("exit %d, want 0:\n%s", code, out.String())
 	}
-	got = out.String()
-	for _, want := range []string{"require_mfa: on", "MFA state could not be loaded", "bolt read failed", "admin logins are refused until it is fixed"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("list output missing %q:\n%s", want, got)
+	if got = out.String(); !strings.Contains(got, "require_mfa: on") {
+		t.Errorf("list output missing require_mfa: on:\n%s", got)
+	}
+	// Unloaded state says nothing about who is enrolled.
+	if strings.Contains(got, "No tokens enrolled") {
+		t.Errorf("list claims no enrollments while state is unloaded:\n%s", got)
+	}
+	for _, want := range []string{"MFA state could not be loaded", "bolt read failed", "admin logins are refused until it is fixed"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("stderr missing %q:\n%s", want, errOut.String())
 		}
 	}
 }
 
 func TestRemoveOutput(t *testing.T) {
 	f := &fakeMFASend{remove: control.WebUIMFARemoveResult{Removed: true, SessionsRevoked: 3}}
-	var out bytes.Buffer
-	if code := runWebUIMFA([]string{"remove", "ops"}, strings.NewReader(""), &out, f.send); code != 0 {
+	var out, errOut bytes.Buffer
+	if code := runWebUIMFA([]string{"remove", "ops"}, strings.NewReader(""), &out, &errOut, f.send); code != 0 {
 		t.Fatalf("exit %d, want 0:\n%s", code, out.String())
 	}
 	if len(f.calls) != 1 || f.calls[0].args.(control.WebUIMFARemoveArgs).Name != "ops" {
@@ -247,7 +258,8 @@ func TestRemoveOutput(t *testing.T) {
 
 	f = &fakeMFASend{}
 	out.Reset()
-	if code := runWebUIMFA([]string{"remove", "ops"}, strings.NewReader(""), &out, f.send); code != 0 {
+	errOut.Reset()
+	if code := runWebUIMFA([]string{"remove", "ops"}, strings.NewReader(""), &out, &errOut, f.send); code != 0 {
 		t.Fatalf("exit %d, want 0:\n%s", code, out.String())
 	}
 	if got := out.String(); !strings.Contains(got, `"ops" has no MFA enrollment`) {
@@ -265,17 +277,52 @@ func TestUsage(t *testing.T) {
 		{"list", "extra"},
 		{"remove"},
 		{"remove", "ops", "extra"},
+		{"remove", "-x"},
+		{"remove", "--replace"},
 	} {
 		f := &fakeMFASend{}
-		var out bytes.Buffer
-		if code := runWebUIMFA(args, strings.NewReader(""), &out, f.send); code != 2 {
+		var out, errOut bytes.Buffer
+		if code := runWebUIMFA(args, strings.NewReader(""), &out, &errOut, f.send); code != 2 {
 			t.Errorf("args %q: exit %d, want 2", args, code)
 		}
-		if !strings.Contains(out.String(), "csm webui mfa enroll <name> [--replace]") {
-			t.Errorf("args %q: usage not printed:\n%s", args, out.String())
+		if !strings.Contains(errOut.String(), "csm webui mfa enroll <name> [--replace]") {
+			t.Errorf("args %q: usage not on stderr:\n%s", args, errOut.String())
+		}
+		if out.Len() != 0 {
+			t.Errorf("args %q: stdout = %q, want empty", args, out.String())
 		}
 		if len(f.calls) != 0 {
 			t.Errorf("args %q: sent %+v, want nothing", args, f.calls)
 		}
+	}
+}
+
+// Pins the error shape the real client produces: the CLI must recognise a
+// daemon OK:false reply with the bad-code text and ask again.
+func TestEnrollRetriesOverRealSocket(t *testing.T) {
+	var confirms atomic.Int32
+	t.Cleanup(fakeDaemon(t, func(req control.Request) control.Response {
+		switch req.Cmd {
+		case control.CmdWebUIMFABegin:
+			return control.Response{OK: true, Result: json.RawMessage(`{"id":"pending-1","secret":"` + testMFASecret + `","uri":"` + testMFAURI + `"}`)}
+		case control.CmdWebUIMFAConfirm:
+			if confirms.Add(1) == 1 {
+				return control.Response{OK: false, Error: control.WebUIMFAErrBadCode}
+			}
+			return control.Response{OK: true, Result: json.RawMessage(`{"name":"ops","sessions_revoked":0}`)}
+		}
+		t.Errorf("unexpected command %q", req.Cmd)
+		return control.Response{OK: false, Error: "unexpected"}
+	}))
+	var out, errOut bytes.Buffer
+	code := runWebUIMFA([]string{"enroll", "ops"}, strings.NewReader("111111\n222222\n"), &out, &errOut, sendControl)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	if n := strings.Count(out.String(), "Code from the app:"); n != 2 {
+		t.Errorf("prompted %d times, want 2:\n%s", n, out.String())
+	}
+	if n := confirms.Load(); n != 2 {
+		t.Errorf("daemon saw %d confirms, want 2", n)
 	}
 }
