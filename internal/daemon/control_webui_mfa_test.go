@@ -362,7 +362,7 @@ func TestMFAListShowsNoSecret(t *testing.T) {
 		t.Fatalf("list carries the secret: %s", raw)
 	}
 	var list control.WebUIMFAListResult
-	if err := json.Unmarshal(raw, &list); err != nil {
+	if err = json.Unmarshal(raw, &list); err != nil {
 		t.Fatal(err)
 	}
 	if len(list.Enrolled) != 1 || list.Enrolled[0].Name != "ops" || list.Enrolled[0].EnrolledAt.Before(before) {
@@ -370,6 +370,22 @@ func TestMFAListShowsNoSecret(t *testing.T) {
 	}
 	if list.LoadError != "" {
 		t.Fatalf("load error = %q", list.LoadError)
+	}
+	if list.RequireMFA {
+		t.Fatal("list reports require_mfa on while the config has it off")
+	}
+
+	f.d.currentCfg().WebUI.RequireMFA = true
+	raw, err = f.call(control.CmdWebUIMFAList, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = control.WebUIMFAListResult{}
+	if err = json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	if !list.RequireMFA {
+		t.Fatal("list reports require_mfa off while the config has it on")
 	}
 }
 

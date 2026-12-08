@@ -46,6 +46,9 @@ webui:
   auth_token_expires_at: ""  # optional UTC RFC3339 expiry; empty never expires
   session_lifetime: "24h"
   session_idle_timeout: "30m"
+  # Refuse browser logins by admin tokens with no TOTP enrollment
+  # (csm webui mfa enroll <name>). API bearer use is unaffected.
+  require_mfa: false
   # metrics_token gates GET /metrics (Prometheus). Set a long random
   # string here so a scraper does NOT need the admin auth_token. Leave
   # empty to fall back to admin-token/UI-session auth. See the Metrics docs.
