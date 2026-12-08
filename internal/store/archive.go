@@ -62,6 +62,29 @@ var transientStatePaths = []string{
 	"firewall/rollback.sh",
 }
 
+// stateDBLeftoverPrefixes match the top-level names that a store compact
+// preview, an interrupted restore or an interrupted disarm or backup snapshot
+// leave next to csm.db. Each can hold an unsanitized copy of the database.
+var stateDBLeftoverPrefixes = []string{
+	"csm.db.compact.tmp",
+	".csm-restore-old-",
+	".csm-restore-new-",
+	".session-free-",
+	".csm-backup-db-",
+}
+
+// IsStateDBLeftover reports whether rel, a slash-separated path relative to
+// the state directory, is or sits under such a leftover. Archives skip them.
+func IsStateDBLeftover(rel string) bool {
+	top, _, _ := strings.Cut(rel, "/")
+	for _, prefix := range stateDBLeftoverPrefixes {
+		if strings.HasPrefix(top, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // Sentinel errors so callers can branch on the failure mode instead of
 // matching strings.
 var (
@@ -686,7 +709,7 @@ func walkDirIntoTar(tw *tar.Writer, srcDir, entryPrefix string, skip []string, m
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skipSet[rel] {
+		if skipSet[rel] || (entryPrefix == stateEntryPrefix && IsStateDBLeftover(rel)) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

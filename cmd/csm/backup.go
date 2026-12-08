@@ -268,7 +268,7 @@ func addDir(tw *tar.Writer, dir, prefix string, excludeAbs []string, skipRelPath
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skip[rel] {
+		if skip[rel] || (prefix == "state" && csmstore.IsStateDBLeftover(rel)) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
