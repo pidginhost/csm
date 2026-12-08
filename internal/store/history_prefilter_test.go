@@ -87,7 +87,7 @@ func FuzzHistoryPrefilterConservative(f *testing.F) {
 			t.Fatal("prefilter rejected matching severity/check")
 		}
 		lower := strings.ToLower(search)
-		if containsLower(finding.Check, lower) || containsLower(finding.Message, lower) || containsLower(finding.Details, lower) {
+		if containsLower(finding.Check, lower) || containsLower(finding.TenantID, lower) || containsLower(finding.Message, lower) || containsLower(finding.Details, lower) {
 			if !historyPrefilter(-1, lower, nil)([]byte(raw)) {
 				t.Fatal("prefilter rejected matching search")
 			}

@@ -155,17 +155,35 @@ func ErrorLogClientIP(line string) string {
 	return ""
 }
 
-// liteSpeedClientIP accepts only the known IPv4 connection field. An unknown
-// connection format must not let a later field choose another address.
+// A request counter or stream ID can follow the port. When the session
+// client differs from the connection, LiteSpeed appends it after ">".
+var liteSpeedConnection = regexp.MustCompile(`^([0-9]+)(?:-[^>#]+|:HTTP2-[0-9]+)?(?:>([^>#]+))?$`)
+
+// LiteSpeedMatchClient reads the logged client solely to identify the
+// Apache copy. A rewritten session address cannot attest a network peer.
+func LiteSpeedMatchClient(line string) string {
+	at, _, native := errorLogMarker(line)
+	if !native || at < 0 {
+		return ""
+	}
+	_, client := liteSpeedClients(line[:at])
+	return client
+}
+
 func liteSpeedClientIP(prefix string) string {
+	peer, _ := liteSpeedClients(prefix)
+	return peer
+}
+
+func liteSpeedClients(prefix string) (peer, client string) {
 	for {
 		_, rest, ok := strings.Cut(prefix, "[")
 		if !ok {
-			return ""
+			return "", ""
 		}
 		field, tail, ok := strings.Cut(rest, "]")
 		if !ok {
-			return ""
+			return "", ""
 		}
 		prefix = tail
 		if !strings.ContainsAny(field, ":[#") {
@@ -173,23 +191,29 @@ func liteSpeedClientIP(prefix string) string {
 		}
 		host, connection, ok := strings.Cut(field, ":")
 		if !ok {
-			return ""
+			return "", ""
 		}
 		ip := net.ParseIP(host)
 		if ip == nil || ip.To4() == nil {
-			return ""
+			return "", ""
 		}
-		port, connection, ok := strings.Cut(connection, "-")
-		if !ok {
-			return ""
+		connection, vhost, ok := strings.Cut(connection, "#")
+		if !ok || vhost == "" {
+			return "", ""
 		}
-		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-			return ""
+		m := liteSpeedConnection.FindStringSubmatch(connection)
+		if m == nil {
+			return "", ""
 		}
-		id, vhost, ok := strings.Cut(connection, "#")
-		if !ok || id == "" || vhost == "" {
-			return ""
+		if _, err := strconv.ParseUint(m[1], 10, 16); err != nil {
+			return "", ""
 		}
-		return ip.String()
+		if m[2] != "" {
+			if logged := net.ParseIP(m[2]); logged != nil {
+				return "", logged.String()
+			}
+			return "", ""
+		}
+		return ip.String(), ip.String()
 	}
 }

@@ -26,3 +26,15 @@ func AttackerAddress(f Finding) string {
 	}
 	return SubnetSprayCIDR(f)
 }
+
+// IsModSecLogFinding reports whether the finding describes an inbound WAF
+// match. Its tenant is the owner of the requested name, for display only.
+func IsModSecLogFinding(check string) bool {
+	switch check {
+	case "modsec_warning_realtime", "modsec_block_realtime", "modsec_block_escalation",
+		"modsec_csm_block_escalation", "modsec_low_confidence_burst", "modsec_classifier_gap":
+		return true
+	default:
+		return false
+	}
+}

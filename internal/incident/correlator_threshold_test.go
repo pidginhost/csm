@@ -175,6 +175,7 @@ func TestCorrelatorThresholdDropsPendingPastMergeWindow(t *testing.T) {
 		Check:     "modsec_block_realtime",
 		Severity:  alert.Warning,
 		Domain:    "example.com",
+		SourceIP:  "192.0.2.1",
 		Timestamp: time.Unix(1_700_000_000, 0),
 	}
 	if _, created, _ := c.OnFinding(f); created {
@@ -274,6 +275,7 @@ func TestCorrelatorThresholdPrunesStalePending(t *testing.T) {
 	f := alert.Finding{
 		Check: "modsec_block_realtime", Severity: alert.Warning,
 		Domain:    "example.com",
+		SourceIP:  "192.0.2.1",
 		Timestamp: time.Unix(1_700_000_000, 0),
 	}
 	if _, _, err := c.OnFinding(f); err != nil {

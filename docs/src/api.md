@@ -302,7 +302,7 @@ In `metrics`, `mysql_mem_mb`, `mysql_conns`, `redis_mem_mb`, `redis_maxmem_mb` a
 
 ### Accounts at risk
 
-`accounts_at_risk` in `GET /api/v1/stats` lists accounts that have a current high or critical finding, whatever its age. Suppressed findings and internal records are left out.
+`accounts_at_risk` in `GET /api/v1/stats` lists accounts that have a current high or critical finding, whatever its age. Suppressed findings and internal records are left out. An inbound ModSecurity match does not put the requested site on this list.
 
 - `findings` counts all of the account's current findings, warnings included.
 - `severity` is the highest severity among them.

@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -62,10 +61,6 @@ type modsecWindowSummary struct {
 var (
 	modsecDedup      sync.Map // key: "IP:ruleID" → value: time.Time
 	modsecBlockCount sync.Map // key: IP → value: *modsecIPCounter
-	// LiteSpeed logs each match natively ("triggered!") and then again in the
-	// Apache format, which carries the action, message, host and client. Once
-	// the log has shown that format, the native twin would only count twice.
-	modsecApacheFormatSeen atomic.Bool
 )
 
 // Classifier gaps describe the confidence table, not a source, so they are
@@ -153,10 +148,7 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	rule, ruleKnown := modsec.ErrorLogRule(line)
 	ruleID, msg, hostname, uri := rule.ID, rule.Msg, rule.Hostname, rule.URI
 
-	// Skip infra and loopback IPs - consistent with other realtime handlers
-	// (handlers.go:22, autoblock.go:149). Prevents noisy findings and
-	// false escalation from proxied or locally forwarded Apache traffic.
-	if ip != "" && (isInfraIPDaemon(ip, cfg.InfraIPs) || ip == "127.0.0.1" || ip == "::1") {
+	if ignoreModSecClient(ip, cfg) {
 		return nil
 	}
 
@@ -238,16 +230,32 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	}}
 }
 
+// A proxy or locally forwarded request must never escalate against infrastructure.
+func ignoreModSecClient(ip string, cfg *config.Config) bool {
+	return ip != "" && (ip == "127.0.0.1" || ip == "::1" || isInfraIPDaemon(ip, cfg.InfraIPs))
+}
+
 // modsecSiteAccount names the hosting account that owns the requested site,
 // or "" when no account owns it.
 func modsecSiteAccount(domain string) string {
 	if domain == "" {
 		return ""
 	}
+	if strings.Contains(domain, ":") {
+		host, port, err := net.SplitHostPort(domain)
+		if err != nil || strings.HasPrefix(domain, "[") {
+			return ""
+		}
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return ""
+		}
+		domain = host
+	}
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
 	if owner, ok := checks.AccountOwnerForDomain(domain); ok {
 		return owner
 	}
-	if apex, ok := strings.CutPrefix(strings.ToLower(domain), "www."); ok {
+	if apex, ok := strings.CutPrefix(domain, "www."); ok {
 		owner, _ := checks.AccountOwnerForDomain(apex)
 		return owner
 	}
@@ -334,12 +342,6 @@ func modsecRuleFileBase(path string) string {
 //  3. Then check dedup - suppress the base finding if a duplicate, but still
 //     return any escalation finding from step 2.
 func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding {
-	switch logMessage, isLiteSpeed := modsec.ErrorLogMessage(line); {
-	case logMessage != "" && !isLiteSpeed:
-		modsecApacheFormatSeen.Store(true)
-	case isLiteSpeedTrigger(logMessage, isLiteSpeed) && modsecApacheFormatSeen.Load():
-		return nil
-	}
 	raw := parseModSecLogLine(line, cfg)
 	if len(raw) == 0 {
 		return nil
@@ -404,6 +406,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 				// modsec.ErrorLogClientIP: the server's own client field.
 				Attribution: admission.AttributionHTTPPeer,
 				Domain:      f.Domain,
+				TenantID:    f.TenantID,
 				Claims:      modsecRequestNameClaims(f.Domain),
 			})
 		case outcome.lowConfBurst:
@@ -415,6 +418,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 				Details:  f.Details,
 				SourceIP: ip,
 				Domain:   f.Domain,
+				TenantID: f.TenantID,
 			})
 		}
 		if outcome.classifierGap && ruleID != "" {
@@ -426,6 +430,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 				Details:  f.Details,
 				SourceIP: ip,
 				Domain:   f.Domain,
+				TenantID: f.TenantID,
 			})
 		}
 	}

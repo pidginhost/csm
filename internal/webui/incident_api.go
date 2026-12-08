@@ -69,11 +69,15 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 		return t.UTC().Format(time.RFC3339Nano) + "|" + summary
 	}
 	matchesHistoryQuery := func(f alert.Finding) bool {
-		matched := false
-		for _, term := range searchTerms {
-			if strings.Contains(f.Message, term) || strings.Contains(f.Details, term) {
-				matched = true
-				break
+		var matched bool
+		if alert.IsModSecLogFinding(f.Check) {
+			matched = (account != "" && f.TenantID == account) || (ip != "" && extractModSecIP(f) == ip)
+		} else {
+			for _, term := range searchTerms {
+				if strings.Contains(f.Message, term) || strings.Contains(f.Details, term) {
+					matched = true
+					break
+				}
 			}
 		}
 		if !matched {
