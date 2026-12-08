@@ -283,14 +283,8 @@ func classifyMalwareRow(body string, inPostContext bool) (alert.Severity, string
 		if !strings.Contains(lower, strings.ToLower(p.pattern)) {
 			continue
 		}
-		if p.requiresExternalScript {
-			ok := hasMaliciousExternalScript(body)
-			if inPostContext {
-				ok = hasMaliciousExternalScriptInPost(body)
-			}
-			if !ok {
-				continue
-			}
+		if !p.confirmed(body, inPostContext) {
+			continue
 		}
 		if !matched || p.severity > bestSev {
 			bestSev = p.severity

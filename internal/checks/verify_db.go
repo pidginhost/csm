@@ -330,7 +330,7 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	if pattern == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the injected pattern from the finding"}
 	}
-	requiresExternalScript, ok := lookupMalwarePattern(pattern)
+	mp, ok := lookupMalwarePattern(pattern)
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "finding pattern is not auto-verifiable"}
 	}
@@ -363,7 +363,7 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 				if len(parts) == 3 {
 					content += "\n" + parts[2]
 				}
-				if postContentMatchesPattern(pattern, requiresExternalScript, content) {
+				if postContentMatchesPattern(mp, content) {
 					return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
 				}
 			}
@@ -375,25 +375,18 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	return VerifyResult{Checked: true, Resolved: true, Detail: "no affected post still contains the injected pattern"}
 }
 
-func postContentMatchesPattern(pattern string, requiresExternalScript bool, content string) bool {
-	if !strings.Contains(strings.ToLower(content), strings.ToLower(pattern)) {
-		return false
-	}
-	if requiresExternalScript {
-		return hasMaliciousExternalScriptInPost(content)
-	}
-	return true
+func postContentMatchesPattern(mp dbMalwarePattern, content string) bool {
+	return strings.Contains(strings.ToLower(content), strings.ToLower(mp.pattern)) && mp.confirmed(content, true)
 }
 
-// lookupMalwarePattern reports whether pattern is a known dbMalwarePatterns
-// entry and, if so, whether it requires the external-script post-filter.
-func lookupMalwarePattern(pattern string) (requiresExternalScript bool, ok bool) {
+// lookupMalwarePattern returns the dbMalwarePatterns entry for pattern.
+func lookupMalwarePattern(pattern string) (dbMalwarePattern, bool) {
 	for _, mp := range dbMalwarePatterns {
 		if mp.pattern == pattern {
-			return mp.requiresExternalScript, true
+			return mp, true
 		}
 	}
-	return false, false
+	return dbMalwarePattern{}, false
 }
 
 // verifyDBSpamInjection re-runs the cloaked-spam scan for the finding's keyword
