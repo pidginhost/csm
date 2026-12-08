@@ -5,7 +5,7 @@ CSM includes a native nftables firewall that replaces LFD and fail2ban. It write
 ## Turning it on
 
 1. Set `firewall.enabled: true`, in `/etc/csm/csm.yaml` or in the Web UI. See [Configuration](#configuration).
-2. Check that `tcp_in` lists the ports you manage the host through. The shipped list opens SSH port 22; add your sshd port if it listens elsewhere. Run `csm doctor` to see the [lockout warnings](#lockout-warnings).
+2. Check access to each management port. The shipped list opens SSH port 22 to the public. For private SSH, configure [source-scoped access](configuration.md#firewalltcp_in_allow). Run `csm doctor` to see the [lockout warnings](#lockout-warnings).
 3. Apply the change. After a YAML edit, run `csm rehash` and `systemctl restart csm`. In the Web UI, **Apply with rollback timer** restarts the daemon and undoes the change unless you confirm it. See [Tentative apply](#tentative-apply-rollback-timer).
 4. Run `csm firewall status` to check the result.
 
@@ -364,29 +364,27 @@ Config validation warns when an enabled firewall would cut off the management pl
 
 CSM warns when the enabled Web UI port is missing from `tcp_in`. With IPv6 filtering enabled it also warns when the port is missing from an explicit `tcp6_in` override. An empty `tcp6_in` inherits `tcp_in`.
 
-A port opened to at least one usable source in `tcp_in_allow` does not warn.
+A port opened by the passive FTP range or to a usable source in `tcp_in_allow` does not trigger a lockout warning.
 
 ### Restricted port reachable from nowhere
 
 CSM warns when a `restricted_tcp` entry also appears in an effective public TCP allow list, but no `infra_ips` are configured.
 
-The restricted list only filters public accepts. It does not open ports itself. Matching ports are therefore reachable only through the port-agnostic infrastructure-IP accept rule, and with no infrastructure addresses they are reachable from nowhere.
-
-A port with a usable `tcp_in_allow` source stays reachable from that source and is left out of the warning.
+The restricted list filters ports from `tcp_in` and `tcp6_in`. Infrastructure addresses and usable `tcp_in_allow` sources can still connect. CSM warns separately if the passive FTP range opens a restricted port to the public.
 
 ### sshd port not open
 
 CSM warns when the inbound TCP policy would drop new connections to an SSH listener. A port in `restricted_tcp` can still be unreachable even if it appears in `tcp_in` or `tcp6_in`.
 
-The shipped `csm.yaml` lists 22 in `tcp_in`. A config that omits `tcp_in` falls back to a list without 22. A host that moved sshd needs that port in `tcp_in`, and in `tcp6_in` when that list is set.
+The shipped `csm.yaml` lists 22 in `tcp_in`. A config that omits `tcp_in` falls back to a list without 22. For public SSH on a custom port, include it in the public list for each listening address family.
 
-This warning compares the policy against the host, not against the config. It therefore runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save, and not on every load.
+This warning compares the configured port policy with the SSH listeners on the host. Check saved `allow-port` entries separately. The check runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save.
 
 The check reads the sshd configuration as follows:
 
 - Every `Port` directive counts, including ones in `Include`d drop-ins under `/etc/ssh/sshd_config.d/`.
-- A port named in `restricted_tcp` with `infra_ips` set is treated as a deliberate infra-only listener.
-- A port opened to listed sources in `tcp_in_allow` is treated as deliberate too, unless none of its sources renders a rule.
+- For an SSH port in `restricted_tcp`, an infrastructure address must match a listening address family. CSM treats infrastructure hostnames as potentially reachable over either family.
+- A usable `tcp_in_allow` source in either listening family is sufficient for that SSH port.
 - `AddressFamily` and `ListenAddress` limit the check to the IP families sshd exposes.
 - Loopback-only listeners do not count, because the inbound firewall always accepts loopback traffic.
 - Hosts with no sshd config get no warning.

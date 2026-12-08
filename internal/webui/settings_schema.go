@@ -543,7 +543,7 @@ var settingsSections = []SettingsSection{
 			{YAMLPath: "enabled", Type: "bool", Label: "Firewall enabled", Help: "Activates the nftables-based firewall on next daemon restart. Verify port lists below before enabling to avoid lockout.", FieldGroup: FieldGroupAccessPorts},
 			{YAMLPath: "ipv6", Type: "bool", Label: "IPv6 dual-stack", FieldGroup: FieldGroupIPv6},
 
-			{YAMLPath: "tcp_in", Type: "[]int", Label: "Inbound TCP ports", Help: "The shipped config lists SSH (22); add your sshd port if it listens elsewhere. WebUI port must be present or you will lose remote access on restart.", FieldGroup: FieldGroupAccessPorts},
+			{YAMLPath: "tcp_in", Type: "[]int", Label: "Inbound TCP ports", Help: "List ports that should accept public connections. The shipped list includes SSH (22). For private access, exclude the port from public lists and configure trusted sources.", FieldGroup: FieldGroupAccessPorts},
 			{YAMLPath: "tcp_out", Type: "[]int", Label: "Outbound TCP ports", FieldGroup: FieldGroupAccessPorts},
 			{YAMLPath: "udp_in", Type: "[]int", Label: "Inbound UDP ports", FieldGroup: FieldGroupAccessPorts},
 			{YAMLPath: "udp_out", Type: "[]int", Label: "Outbound UDP ports", Help: "Includes 6277/24441 by default for SpamAssassin DCC/Pyzor; do not remove unless rspamd-only.", FieldGroup: FieldGroupAccessPorts},
@@ -552,7 +552,7 @@ var settingsSections = []SettingsSection{
 			{YAMLPath: "udp6_in", Type: "[]int", Label: "Inbound UDP6 ports", Help: "Empty inherits udp_in.", FieldGroup: FieldGroupIPv6},
 			{YAMLPath: "udp6_out", Type: "[]int", Label: "Outbound UDP6 ports", Help: "Empty inherits udp_out.", FieldGroup: FieldGroupIPv6},
 
-			{YAMLPath: "restricted_tcp", Type: "[]int", Label: "Restricted TCP (infra-only)", Help: "Reachable only from infra_ips. Manage infra_ips in its own section.", FieldGroup: FieldGroupAccessPorts},
+			{YAMLPath: "restricted_tcp", Type: "[]int", Label: "Restricted TCP ports", Help: "Excludes ports from both public TCP lists. Trusted sources can still connect. Keep these ports outside the passive FTP range.", FieldGroup: FieldGroupAccessPorts},
 			{YAMLPath: "required_tcp_out", Type: "[]int", Label: "Required outbound TCP ports", Help: "Checked only, never added to the policy: validation warns when an effective outbound family omits one. Integrations declare the ports they dial in their own conf.d fragment.", FieldGroup: FieldGroupAccessPorts},
 			{YAMLPath: "passive_ftp_start", Type: "int", Label: "Passive FTP range start", Min: int64p(1024), Max: int64p(65535), FieldGroup: FieldGroupAccessPorts},
 			{YAMLPath: "passive_ftp_end", Type: "int", Label: "Passive FTP range end", Min: int64p(1024), Max: int64p(65535), FieldGroup: FieldGroupAccessPorts},
