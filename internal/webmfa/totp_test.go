@@ -47,6 +47,15 @@ func TestMatchStepSkew(t *testing.T) {
 	}
 }
 
+func TestMatchStepRefusesEmptySecret(t *testing.T) {
+	now := time.Unix(1234567890, 0)
+	for _, secret := range [][]byte{nil, {}} {
+		if step, ok := MatchStep(secret, Code(secret, Step(now)), now); ok {
+			t.Errorf("empty secret %#v matched step %d", secret, step)
+		}
+	}
+}
+
 func TestParseCode(t *testing.T) {
 	for _, in := range []string{"123456", " 123 456 "} {
 		if got, ok := ParseCode(in); !ok || got != "123456" {
@@ -107,5 +116,17 @@ func TestURIEscapesAccount(t *testing.T) {
 	}
 	if q.Get("secret") != EncodeSecret(secret) {
 		t.Errorf("secret = %q", q.Get("secret"))
+	}
+
+	raw = URI(secret, "evil:ops")
+	if !strings.HasPrefix(raw, "otpauth://totp/CSM:evil%3Aops?") {
+		t.Errorf("colon not escaped: %q", raw)
+	}
+	u, err = url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Path != "/CSM:evil:ops" {
+		t.Errorf("parsed path %q", u.Path)
 	}
 }
