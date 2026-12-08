@@ -1,0 +1,336 @@
+package central
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/centralproto"
+	"github.com/pidginhost/csm/internal/reporting"
+)
+
+func snapshotReply(version int, issued time.Time, entries ...any) reply {
+	return reply{body: listFile(snapshotPayload(version, issued, entries...), centralproto.TypeSnapshot, "root-a", "sig-1")}
+}
+
+func diffReply(from, to int, added []any, removed []string) reply {
+	return reply{body: listFile(diffPayload(from, to, t0.Add(time.Hour), added, removed), centralproto.TypeDiff, "root-a", "sig-1")}
+}
+
+func since(t *testing.T, r recorded) string {
+	t.Helper()
+	q, err := url.ParseQuery(r.query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q.Get("since")
+}
+
+// checkEnvelope rebuilds the envelope from a recorded request and verifies
+// it with the node key.
+func checkEnvelope(t *testing.T, r recorded, host string) {
+	t.Helper()
+	for _, h := range []string{"X-CSM-Node", "X-CSM-Key", "X-CSM-Timestamp", "X-CSM-Nonce", "X-CSM-Signature"} {
+		if vals := r.header.Values(h); len(vals) != 1 || vals[0] == "" {
+			t.Fatalf("header %s = %q, want one non-empty value", h, vals)
+		}
+	}
+	ts, err := strconv.ParseInt(r.header.Get("X-CSM-Timestamp"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(nil)
+	e := centralproto.Envelope{
+		Host: host, NodeID: r.header.Get("X-CSM-Node"), KeyID: r.header.Get("X-CSM-Key"),
+		Method: r.method, Path: r.path, BodyHash: sum[:], Nonce: r.header.Get("X-CSM-Nonce"), Timestamp: ts,
+	}
+	canon, err := e.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigHex, ok := strings.CutPrefix(r.header.Get("X-CSM-Signature"), "ed25519=")
+	sig, decErr := hex.DecodeString(sigHex)
+	if !ok || decErr != nil || len(sigHex) != 128 {
+		t.Fatalf("signature header %q", r.header.Get("X-CSM-Signature"))
+	}
+	if !ed25519.Verify(nodeKey.Public().(ed25519.PublicKey), canon, sig) {
+		t.Fatal("envelope signature does not verify")
+	}
+	if e.NodeID != "n_000000000000000000000001" || e.KeyID != "k_000000000000000000000001" || ts != testNow.Unix() || len(e.Nonce) != 32 {
+		t.Fatalf("envelope fields %+v", e)
+	}
+}
+
+func TestPullSignsEnvelopeV2(t *testing.T) {
+	fake := newFakeCentral(t)
+	st := newMemStore()
+	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, fake.listURL()), "root-a")
+	c := mustNew(t, testConfig(st, newClock(testNow), fake.discoveryURL()))
+	fake.setLists(snapshotReply(7, t0, entry("192.0.2.1", "spam")), reply{status: http.StatusNotModified})
+
+	for range 2 {
+		if _, err := c.pull(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs := fake.requests("/v2/list")
+	if len(reqs) != 2 {
+		t.Fatalf("%d list requests", len(reqs))
+	}
+	if since(t, reqs[0]) != "" || since(t, reqs[1]) != "7" {
+		t.Fatalf("since %q then %q, want none then 7", since(t, reqs[0]), since(t, reqs[1]))
+	}
+	for _, r := range reqs {
+		checkEnvelope(t, r, "127.0.0.1")
+	}
+	if reqs[0].header.Get("X-CSM-Nonce") == reqs[1].header.Get("X-CSM-Nonce") {
+		t.Fatal("nonce reused")
+	}
+	if s := c.Status(); !s.Acting || s.ListVersion != 7 {
+		t.Fatalf("status %+v", s)
+	}
+}
+
+func TestPullSignsForListHost(t *testing.T) {
+	fake := newFakeCentral(t)
+	lists := newFakeCentral(t)
+	listURL := strings.Replace(lists.listURL(), "127.0.0.1", "localhost", 1)
+	st := newMemStore()
+	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, listURL), "root-a")
+	c := mustNew(t, testConfig(st, newClock(testNow), fake.discoveryURL()))
+	lists.setLists(snapshotReply(7, t0))
+
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fake.requests("/v2/list")); n != 0 {
+		t.Fatalf("discovery host got %d list requests", n)
+	}
+	reqs := lists.requests("/v2/list")
+	if len(reqs) != 1 {
+		t.Fatalf("list host got %d requests", len(reqs))
+	}
+	checkEnvelope(t, reqs[0], "localhost")
+}
+
+func TestEnvelopeForURL(t *testing.T) {
+	u, _ := url.Parse("https://REP.PidginHost.net:8443/v2/list?since=7")
+	e, err := envelopeFor(u, "n_1", "k_1", testNow)
+	if err != nil || e.Host != "rep.pidginhost.net" || e.Path != "/v2/list" || e.Method != http.MethodGet ||
+		hex.EncodeToString(e.BodyHash) != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" || e.Timestamp != testNow.Unix() {
+		t.Fatalf("envelope %+v, %v", e, err)
+	}
+	u, _ = url.Parse("https://[2001:DB8::1]:8443/v2/list")
+	if e, _ := envelopeFor(u, "n_1", "k_1", testNow); e.Host != "2001:db8::1" {
+		t.Fatalf("IPv6 host %q", e.Host)
+	}
+}
+
+func TestPullAppliesDiff(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, st := heldClient(t, fake)
+	fake.setLists(diffReply(7, 8, []any{entry("192.0.2.9", "bruteforce")}, []string{"192.0.2.1"}))
+
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := c.Status(); s.ListVersion != 8 || len(c.list.Files) != 2 {
+		t.Fatalf("status %+v, files %d", s, len(c.list.Files))
+	}
+	if _, ok := c.Lookup("192.0.2.9"); !ok {
+		t.Fatal("added entry missing")
+	}
+	if _, ok := c.Lookup("192.0.2.1"); ok {
+		t.Fatal("removed entry still held")
+	}
+	if !strings.Contains(string(st.get(keyList)), `"Version":8`) {
+		t.Fatal("applied list not saved")
+	}
+}
+
+func TestPullVersionGapRepullsSnapshot(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	fake.setLists(diffReply(9, 10, nil, nil), snapshotReply(10, t0))
+
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fake.requests("/v2/list")
+	if len(reqs) != 2 || since(t, reqs[0]) != "7" || since(t, reqs[1]) != "" {
+		t.Fatalf("requests %+v", reqs)
+	}
+	if v := c.Status().ListVersion; v != 10 {
+		t.Fatalf("version %d", v)
+	}
+}
+
+func TestPullMalformedDiffRepullsSnapshot(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	fake.setLists(diffReply(7, 8, nil, []string{"198.51.100.1"}), snapshotReply(8, t0))
+
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v := c.Status().ListVersion; v != 8 || len(fake.requests("/v2/list")) != 2 {
+		t.Fatalf("version %d after %d requests", v, len(fake.requests("/v2/list")))
+	}
+}
+
+func TestPullKeepsHigherVersionWhileUnexpired(t *testing.T) {
+	fake := newFakeCentral(t)
+	clk := newClock(testNow)
+	c, _ := heldClientAt(t, fake, clk)
+	fake.setLists(snapshotReply(5, t0))
+
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v := c.Status().ListVersion; v != 7 {
+		t.Fatalf("version %d, want 7 kept", v)
+	}
+	clk.set(t0.Add(48 * time.Hour))
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fake.requests("/v2/list")
+	if since(t, reqs[len(reqs)-1]) != "" {
+		t.Fatal("since sent for an expired list")
+	}
+	if v := c.Status().ListVersion; v != 5 {
+		t.Fatalf("version %d, want 5 after expiry", v)
+	}
+}
+
+func TestCycleRefusesNonJWSBody(t *testing.T) {
+	for _, body := range []string{"<html>", ""} {
+		fake := newFakeCentral(t)
+		c, st := heldClient(t, fake)
+		held := string(st.get(keyList))
+		fake.setLists(reply{body: []byte(body)})
+		if _, err := c.pull(context.Background()); !errors.Is(err, centralproto.ErrMalformed) {
+			t.Fatalf("%q: err = %v, want malformed", body, err)
+		}
+		if c.Status().ListVersion != 7 || string(st.get(keyList)) != held {
+			t.Fatalf("%q: held list changed", body)
+		}
+	}
+}
+
+func TestPullGzip(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	var entries []any
+	for i := range 200 {
+		entries = append(entries, entry(fmt.Sprintf("192.0.2.%d", i), "spam"))
+	}
+	r := snapshotReply(8, t0, entries...)
+	r.gzip = true
+	fake.setLists(r)
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fake.requests("/v2/list")
+	if !strings.Contains(reqs[0].header.Get("Accept-Encoding"), "gzip") || c.Status().ListVersion != 8 {
+		t.Fatalf("gzip pull: accept %q, version %d", reqs[0].header.Get("Accept-Encoding"), c.Status().ListVersion)
+	}
+
+	old := maxListBytes
+	maxListBytes = 1024
+	t.Cleanup(func() { maxListBytes = old })
+	r = snapshotReply(9, t0, entries...)
+	r.gzip = true
+	fake.setLists(r)
+	if _, err := c.pull(context.Background()); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v, want too large", err)
+	}
+	if c.Status().ListVersion != 8 {
+		t.Fatal("held list changed by an oversize body")
+	}
+}
+
+func TestPullStatusCodes(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+
+	fake.setLists(reply{status: http.StatusNotModified})
+	if _, err := c.pull(context.Background()); err != nil || c.Status().ListVersion != 7 {
+		t.Fatalf("304: %v, version %d", err, c.Status().ListVersion)
+	}
+	fake.setLists(reply{status: http.StatusUnauthorized})
+	if _, err := c.pull(context.Background()); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("401: %v", err)
+	}
+	fake.setLists(reply{status: http.StatusServiceUnavailable, header: map[string]string{"Retry-After": "120"}})
+	if wait, err := c.pull(context.Background()); !errors.Is(err, ErrBadStatus) || wait != 120*time.Second {
+		t.Fatalf("503: %v, %v", wait, err)
+	}
+	fake.setLists(reply{status: http.StatusTooManyRequests, header: map[string]string{"Retry-After": "30"}})
+	if wait, err := c.pull(context.Background()); !errors.Is(err, ErrBadStatus) || wait != 30*time.Second {
+		t.Fatalf("429: %v, %v", wait, err)
+	}
+	fake.setLists(reply{status: http.StatusTeapot})
+	if _, err := c.pull(context.Background()); !errors.Is(err, ErrBadStatus) {
+		t.Fatalf("418: %v", err)
+	}
+
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	defer other.Close()
+	fake.setLists(reply{status: http.StatusFound, header: map[string]string{"Location": other.URL + "/v2/list"}})
+	if _, err := c.pull(context.Background()); !errors.Is(err, ErrBadStatus) || hits.Load() != 0 {
+		t.Fatalf("302: %v, %d hits", err, hits.Load())
+	}
+	if c.Status().ListVersion != 7 {
+		t.Fatal("held list changed by a refused answer")
+	}
+}
+
+type countingTransport struct{ calls atomic.Int32 }
+
+func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.calls.Add(1)
+	return nil, errors.New("no network in this test")
+}
+
+func TestPullRefusesInsecureListURL(t *testing.T) {
+	st := newMemStore()
+	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, "http://203.0.113.10/v2/list"), "root-a")
+	rt := &countingTransport{}
+	cfg := testConfig(st, newClock(testNow), testDiscoveryURL)
+	cfg.HTTP = &http.Client{Transport: rt}
+	c := mustNew(t, cfg)
+	if _, err := c.pull(context.Background()); !errors.Is(err, reporting.ErrInsecureURL) {
+		t.Fatalf("err = %v, want insecure URL", err)
+	}
+	if rt.calls.Load() != 0 {
+		t.Fatal("dialled an insecure list URL")
+	}
+}
+
+func TestPullKeepsOtherQueryParameters(t *testing.T) {
+	fake := newFakeCentral(t)
+	st := newMemStore()
+	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, fake.listURL()+"?tier=a&since=99"), "root-a")
+	c := mustNew(t, testConfig(st, newClock(testNow), fake.discoveryURL()))
+	fake.setLists(snapshotReply(7, t0))
+	if _, err := c.pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := url.ParseQuery(fake.requests("/v2/list")[0].query)
+	if q.Get("tier") != "a" || q.Has("since") {
+		t.Fatalf("query %v", q)
+	}
+}
