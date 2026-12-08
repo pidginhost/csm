@@ -229,13 +229,14 @@ func TestPullKeepsHigherVersionWhileUnexpired(t *testing.T) {
 
 func TestCycleRefusesNonJWSBody(t *testing.T) {
 	for _, body := range []string{"<html>", ""} {
-		fake := newFakeCentral(t)
-		c, st := heldClient(t, fake)
+		c, _ := servingClient(t, reply{body: []byte(body)})
+		st := c.cfg.Store.(*memStore)
 		held := string(st.get(keyList))
-		fake.setLists(reply{body: []byte(body)})
-		if _, err := c.pull(context.Background()); !errors.Is(err, centralproto.ErrMalformed) {
+		delay, err := c.Cycle(context.Background())
+		if !errors.Is(err, centralproto.ErrMalformed) {
 			t.Fatalf("%q: err = %v, want malformed", body, err)
 		}
+		within(t, delay, 30*time.Second, time.Minute)
 		if c.Status().ListVersion != 7 || string(st.get(keyList)) != held {
 			t.Fatalf("%q: held list changed", body)
 		}
