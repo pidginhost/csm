@@ -104,6 +104,9 @@ func TestWrongCodeDedupExpires(t *testing.T) {
 	f.s.sessionNow = func() time.Time { return now }
 
 	f.mfaLogin(0, mfaOpsToken, f.wrongCode(secret))
+	if got := rec.of("webui_mfa_failed"); len(got) != 1 || !got[0].Timestamp.Equal(now) {
+		t.Fatalf("finding timestamp is not the server clock %v: %+v", now, got)
+	}
 	now = now.Add(9 * time.Minute)
 	f.mfaLogin(1, mfaOpsToken, f.wrongCode(secret))
 	if n := len(rec.of("webui_mfa_failed")); n != 1 {
@@ -244,5 +247,68 @@ func TestNoFindingSinkDropsSilently(t *testing.T) {
 	f.mfaLogin(0, mfaOpsToken, f.wrongCode(secret))
 	if w := f.serve(http.MethodGet, "/api/v1/status", mfaOpsToken, "192.0.2.140:4000"); w.Code != http.StatusUnauthorized {
 		t.Fatalf("enrolled bearer without a sink = %d, want 401", w.Code)
+	}
+}
+
+func TestFailClosedManagerRaisesNoBearerFinding(t *testing.T) {
+	f := newMFAServer(t, false)
+	rec := recordFindings(f)
+	m, err := webmfa.New(failingMFAStore{}, f.clk.now)
+	if err == nil {
+		t.Fatal("load error not returned")
+	}
+	f.s.SetMFA(m)
+
+	if w := f.serve(http.MethodGet, "/api/v1/sessions", mfaOpsToken, "192.0.2.150:4000"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("admin bearer on a fail-closed manager = %d, want 401", w.Code)
+	}
+	if n := len(rec.all()); n != 0 {
+		t.Fatalf("a store fault raised %d bearer findings: %+v", n, rec.all())
+	}
+	if w := f.serve(http.MethodGet, "/api/v1/status", mfaReaderToken, "192.0.2.151:4000"); w.Code != http.StatusOK {
+		t.Fatalf("read bearer on a fail-closed manager = %d %s, want 200", w.Code, w.Body.String())
+	}
+	f.mfaLogin(0, mfaOpsToken, "123456")
+	if n := len(rec.all()); n != 0 {
+		t.Fatalf("a store fault raised %d findings: %+v", n, rec.all())
+	}
+}
+
+func TestDoubleSubmitRaisesNothing(t *testing.T) {
+	f := newMFAServer(t, false)
+	rec := recordFindings(f)
+	secret := f.enroll("ops")
+	form := url.Values{"token": {mfaOpsToken}, "code": {f.code(secret)}}
+
+	if w := f.login("192.0.2.160:4000", form); sessionCookie(w) == "" {
+		t.Fatalf("first submit started no session: %d", w.Code)
+	}
+	if w := f.login("192.0.2.160:4000", form); sessionCookie(w) != "" {
+		t.Fatal("second submit of the same code started a session")
+	}
+	if n := f.sessionsOf("ops"); n != 1 {
+		t.Fatalf("%d sessions, want 1", n)
+	}
+	if n := len(rec.all()); n != 0 {
+		t.Fatalf("a double submit raised %d findings: %+v", n, rec.all())
+	}
+}
+
+func TestReplayLockoutRaisesCriticalOnly(t *testing.T) {
+	f := newMFAServer(t, false)
+	rec := recordFindings(f)
+	secret := f.enroll("ops")
+	code := f.code(secret)
+	if w := f.login("192.0.2.170:4000", url.Values{"token": {mfaOpsToken}, "code": {code}}); sessionCookie(w) == "" {
+		t.Fatalf("first login started no session: %d", w.Code)
+	}
+	for i := 0; i < 5; i++ {
+		f.mfaLogin(20+i, mfaOpsToken, code)
+	}
+	if n := len(rec.of("webui_mfa_failed")); n != 0 {
+		t.Fatalf("replays raised %d webui_mfa_failed, want 0", n)
+	}
+	if n := len(rec.of("webui_mfa_lockout")); n != 1 {
+		t.Fatalf("a lock from replays raised %d webui_mfa_lockout, want 1: %+v", n, rec.all())
 	}
 }
