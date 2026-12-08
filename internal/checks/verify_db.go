@@ -338,13 +338,13 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
-	like := likeContains(pattern)
+	like := likeContains(mp.candidateToken())
 	for _, prefix := range prefixes {
 		var afterID uint64
 		for {
 			rows, err := runDBVerifyQueryRoot(dbName,
-				fmt.Sprintf("SELECT ID, post_content, post_content_filtered FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND (post_content LIKE ? OR post_content_filtered LIKE ?) ORDER BY ID LIMIT %d",
-					prefix, nonScannablePostTypesSQLList(), dbVerifyPostSearchLimit),
+				fmt.Sprintf("SELECT ID, post_content, post_content_filtered FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND (%s OR %s) ORDER BY ID LIMIT %d",
+					prefix, nonScannablePostTypesSQLList(), mp.likePredicate("post_content", "?"), mp.likePredicate("post_content_filtered", "?"), dbVerifyPostSearchLimit),
 				afterID, like, like)
 			if err != nil {
 				return dbVerifyQueryError()
@@ -359,12 +359,10 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 					return VerifyResult{Checked: false, Detail: "database returned an invalid post ID; finding was not resolved"}
 				}
 				afterID = id
-				content := parts[1]
-				if len(parts) == 3 {
-					content += "\n" + parts[2]
-				}
-				if postContentMatchesPattern(mp, content) {
-					return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
+				for _, field := range parts[1:] {
+					if postContentMatchesPattern(mp, mysqlclient.BatchUnescape(field)) {
+						return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
+					}
 				}
 			}
 			if len(rows) < dbVerifyPostSearchLimit {
@@ -376,7 +374,7 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 }
 
 func postContentMatchesPattern(mp dbMalwarePattern, content string) bool {
-	return strings.Contains(strings.ToLower(content), strings.ToLower(mp.pattern)) && mp.confirmed(content, true)
+	return strings.Contains(strings.ToLower(content), strings.ToLower(mp.candidateToken())) && mp.confirmed(content, true)
 }
 
 // lookupMalwarePattern returns the dbMalwarePatterns entry for pattern.
