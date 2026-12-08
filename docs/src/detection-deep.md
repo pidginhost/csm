@@ -412,6 +412,7 @@ The check is alert-only. CSM never auto-quarantines TimThumb, since deleting it 
 |---------|-----------------|
 | `db_options_new_external_script` | An external script loader in an option, on an ordinary HTTPS host that carries no attacker marker. Warning. |
 | `db_options_plugin_notice_injection` | Markup that executes inside a plugin status option that WordPress renders as a dashboard notice. Critical. |
+| `db_post_injection` | Injected scripts in published posts. A script that spells out only quotes, ampersands or line breaks with simple character codes does not trigger an obfuscation finding. |
 | `db_post_volume_burst` | A sudden publishing flood measured against the site's own history. Alert-only. |
 | `db_spam_taxonomy` | Spam categories, tags and other taxonomy terms left behind when spam posts are removed. |
 | `db_stored_code_execution` | PHP-capable snippets stored in the database by WPCode. |

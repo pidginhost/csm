@@ -280,7 +280,7 @@ func classifyMalwareRow(body string, inPostContext bool) (alert.Severity, string
 	var bestDesc string
 	matched := false
 	for _, p := range dbMalwarePatterns {
-		if !strings.Contains(lower, strings.ToLower(p.pattern)) {
+		if !strings.Contains(lower, strings.ToLower(p.candidateToken())) {
 			continue
 		}
 		if !p.confirmed(body, inPostContext) {
@@ -330,8 +330,8 @@ func paramsLikeClause(columns ...string) string {
 	var clauses []string
 	for _, col := range columns {
 		for _, p := range dbMalwarePatterns {
-			lit := mysqlEscapeForLike(p.pattern)
-			clauses = append(clauses, fmt.Sprintf("%s LIKE '%%%s%%'", col, lit))
+			lit := mysqlEscapeForLike(p.candidateToken())
+			clauses = append(clauses, p.likePredicate(col, "'%"+lit+"%'"))
 		}
 	}
 	return strings.Join(clauses, " OR ")

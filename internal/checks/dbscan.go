@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,16 +44,33 @@ type dbMalwarePattern struct {
 // confirmed applies the pattern's post-filters to content that contains it.
 // inPost selects the looser external-script filter for author-written content.
 func (p dbMalwarePattern) confirmed(content string, inPost bool) bool {
-	if p.requiresExternalScript {
-		ok := hasMaliciousExternalScript(content)
-		if inPost {
-			ok = hasMaliciousExternalScriptInPost(content)
-		}
-		if !ok {
-			return false
-		}
+	if p.confirm != nil && !p.confirm(content) {
+		return false
 	}
-	return p.confirm == nil || p.confirm(content)
+	if p.requiresExternalScript {
+		if inPost {
+			return hasMaliciousExternalScriptInPost(content)
+		}
+		return hasMaliciousExternalScript(content)
+	}
+	return true
+}
+
+// Keep the finding identity independent of the substring used to select rows.
+func (p dbMalwarePattern) candidateToken() string {
+	if p.pattern == fromCharCodePattern {
+		return fromCharCodeToken
+	}
+	return p.pattern
+}
+
+func (p dbMalwarePattern) likePredicate(column, operand string) string {
+	if p.pattern == fromCharCodePattern {
+		// Binary CMS fields need a text charset for LOWER. A single-byte
+		// charset preserves ASCII markers beside arbitrary serialized bytes.
+		column = "LOWER(CONVERT(" + column + " USING latin1))"
+	}
+	return column + " LIKE " + operand
 }
 
 var dbMalwarePatterns = []dbMalwarePattern{
@@ -66,7 +84,7 @@ var dbMalwarePatterns = []dbMalwarePattern{
 	{"eval(", alert.High, "eval() in database content", false, nil},
 	{"base64_decode", alert.High, "base64_decode in database content", false, nil},
 	{"document.write(", alert.High, "document.write injection", false, nil},
-	{"String.fromCharCode", alert.High, "JavaScript obfuscation (fromCharCode)", false, fromCharCodeHidesText},
+	{fromCharCodePattern, alert.High, "JavaScript obfuscation (fromCharCode)", false, fromCharCodeHidesText},
 	{".workers.dev", alert.Critical, "Cloudflare Workers exfiltration URL", false, nil},
 	{"gist.githubusercontent.com", alert.Critical, "GitHub Gist payload URL", false, nil},
 	{"pastebin.com/raw", alert.Critical, "Pastebin payload URL", false, nil},
@@ -1005,6 +1023,86 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	return findings
 }
 
+const wpMalwarePageSize = 20
+
+func wpPostMalwareSelect(index int, prefix, postTypeExcl string, afterID uint64) string {
+	mp := dbMalwarePatterns[index]
+	projection := "'_content_not_required', NULL"
+	if mp.requiresExternalScript || mp.confirm != nil {
+		projection = "post_content, post_content_filtered"
+	}
+	var cursor, order string
+	if mp.pattern == fromCharCodePattern {
+		order = " ORDER BY ID"
+		if afterID > 0 {
+			cursor = fmt.Sprintf(" AND ID > %d", afterID)
+		}
+	}
+	like := "'%" + mysqlEscapeForLike(mp.candidateToken()) + "%'"
+	return fmt.Sprintf("SELECT %d AS pattern_index, ID, %s FROM %sposts WHERE post_status='publish' AND post_type NOT IN (%s)%s AND (%s OR %s)%s LIMIT %d",
+		index, projection, prefix, postTypeExcl, cursor, mp.likePredicate("post_content", like),
+		mp.likePredicate("post_content_filtered", like), order, wpMalwarePageSize)
+}
+
+func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
+	// Keep each pattern's independent LIMIT, but send the bounded selects as
+	// one UNION. On a host with hundreds of installs this avoids one database
+	// connection and round trip per signature without letting a noisy pattern
+	// consume every candidate slot for the others.
+	malwareSelects := make([]string, 0, len(dbMalwarePatterns))
+	for i := range dbMalwarePatterns {
+		malwareSelects = append(malwareSelects, "("+wpPostMalwareSelect(i, prefix, postTypeExcl, 0)+")")
+	}
+	malwareRows := runMySQLQuery(creds, strings.Join(malwareSelects, " UNION ALL "))
+	confirmedByPattern := make([][]string, len(dbMalwarePatterns))
+	var afterID uint64
+	for len(malwareRows) > 0 {
+		var pageSize, pagePattern int
+		var largestID uint64
+		for _, row := range malwareRows {
+			parts := strings.SplitN(row, "\t", 4)
+			if len(parts) < 3 {
+				markCheckIncomplete(creds.queryCtx, "db_content")
+				continue
+			}
+			i, err := strconv.Atoi(parts[0])
+			if err != nil || i < 0 || i >= len(dbMalwarePatterns) {
+				markCheckIncomplete(creds.queryCtx, "db_content")
+				continue
+			}
+			mp := dbMalwarePatterns[i]
+			postID := strings.TrimSpace(parts[1])
+			if mp.pattern == fromCharCodePattern {
+				id, err := strconv.ParseUint(postID, 10, 64)
+				if err != nil || id <= afterID {
+					markCheckIncomplete(creds.queryCtx, "db_content")
+					continue
+				}
+				largestID = max(largestID, id)
+				pagePattern = i
+				pageSize++
+			}
+			ids := confirmedByPattern[i]
+			if postID == "" || len(ids) == 5 || slices.Contains(ids, postID) {
+				continue
+			}
+			for _, field := range parts[2:] {
+				if mp.confirmed(mysqlclient.BatchUnescape(field), true) {
+					confirmedByPattern[i] = append(ids, postID)
+					break
+				}
+			}
+		}
+		// A page of punctuation-only calls cannot clear the remaining posts.
+		if pageSize < wpMalwarePageSize || len(confirmedByPattern[pagePattern]) == 5 {
+			break
+		}
+		afterID = largestID
+		malwareRows = runMySQLQuery(creds, wpPostMalwareSelect(pagePattern, prefix, postTypeExcl, afterID))
+	}
+	return confirmedByPattern
+}
+
 // checkWPPosts checks post content for injected scripts and malware.
 //
 // Two classes of false positive are suppressed compared to a naive LIKE-
@@ -1030,53 +1128,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 
 	postTypeExcl := nonScannablePostTypesSQLList()
 
-	// Keep each pattern's independent LIMIT, but send the bounded selects as
-	// one UNION. On a host with hundreds of installs this avoids one database
-	// connection and round trip per signature without letting a noisy pattern
-	// consume every candidate slot for the others.
-	malwareSelects := make([]string, 0, len(dbMalwarePatterns))
-	for i, mp := range dbMalwarePatterns {
-		pattern := mysqlEscapeForLike(mp.pattern)
-		selectedContent := "'_content_not_required'"
-		if mp.requiresExternalScript || mp.confirm != nil {
-			selectedContent = "CONCAT_WS(CHAR(10), post_content, post_content_filtered)"
-		}
-		malwareSelects = append(malwareSelects, fmt.Sprintf(
-			"(SELECT %d AS pattern_index, ID, %s FROM %sposts WHERE post_status='publish' AND post_type NOT IN (%s) AND (post_content LIKE '%%%s%%' OR post_content_filtered LIKE '%%%s%%') LIMIT 20)",
-			i, selectedContent, prefix, postTypeExcl, pattern, pattern))
-	}
-	malwareRows := runMySQLQuery(creds, strings.Join(malwareSelects, " UNION ALL "))
-	confirmedByPattern := make([][]string, len(dbMalwarePatterns))
-	seenByPattern := make([]map[string]struct{}, len(dbMalwarePatterns))
-	for _, row := range malwareRows {
-		parts := strings.SplitN(row, "\t", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		patternIndex, err := strconv.Atoi(parts[0])
-		if err != nil || patternIndex < 0 || patternIndex >= len(dbMalwarePatterns) {
-			continue
-		}
-		mp := dbMalwarePatterns[patternIndex]
-		content := mysqlclient.BatchUnescape(parts[2])
-		if !mp.confirmed(content, true) {
-			continue
-		}
-		if seenByPattern[patternIndex] == nil {
-			seenByPattern[patternIndex] = make(map[string]struct{})
-		}
-		postID := strings.TrimSpace(parts[1])
-		if postID == "" {
-			continue
-		}
-		if _, duplicate := seenByPattern[patternIndex][postID]; duplicate {
-			continue
-		}
-		seenByPattern[patternIndex][postID] = struct{}{}
-		if len(confirmedByPattern[patternIndex]) < 5 {
-			confirmedByPattern[patternIndex] = append(confirmedByPattern[patternIndex], postID)
-		}
-	}
+	confirmedByPattern := wpPostMalwareIDs(creds, prefix, postTypeExcl)
 	for i, confirmedIDs := range confirmedByPattern {
 		if len(confirmedIDs) == 0 {
 			continue

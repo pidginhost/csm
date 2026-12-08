@@ -1,9 +1,31 @@
 package checks
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+const (
+	fromCharCodePattern = "String.fromCharCode" // Also the identity in stored findings.
+	fromCharCodeToken   = "fromcharcode"
+
+	jsLineComment  = `//[^\r\n\x{2028}\x{2029}]*[\r\n\x{2028}\x{2029}]`
+	jsBlockComment = `/\*[^*]*\*+(?:[^*/][^*]*\*+)*/`
+	jsTrivia       = `(?:[\s\v\p{Z}\x{feff}]|` + jsLineComment + `|` + jsBlockComment + `)*`
+
+	jsNameSeparator = `[^$\pL\pN\pM\p{Pc}\x{200c}\x{200d}]`
+	jsDotMember     = `\.` + jsTrivia + fromCharCodeToken
+	jsQuotedMember  = `(?:"fromcharcode"|'fromcharcode'|\x60fromcharcode\x60)`
+	jsIndexMember   = `\[` + jsTrivia + jsQuotedMember + jsTrivia + `\]`
+	jsBareName      = `(?:^|` + jsNameSeparator + `)` + fromCharCodeToken
+	jsNamedCall     = `(?:` + jsDotMember + `|` + jsIndexMember + `|` + jsBareName + `)` + jsTrivia + `\(`
+	jsMemberRef     = jsDotMember + `(?:$|` + jsNameSeparator + `)|` + jsIndexMember
+)
+
+// The receiver can be an alias. Match calls first, then property references
+// whose eventual arguments are unknown. A bare mention in prose is neither.
+var fromCharCodeUse = regexp.MustCompile(jsNamedCall + `|` + jsMemberRef)
 
 // fromCharCodeBenign holds the characters WordPress rewrites in post content
 // (quotes, ampersands, line breaks), which a site's own inline script may
@@ -14,25 +36,30 @@ var fromCharCodeBenign = map[int64]bool{'\n': true, '\r': true, '"': true, '&': 
 // can produce text other than those characters. Anything it cannot decode
 // statically counts as hidden text.
 func fromCharCodeHidesText(content string) bool {
-	const token = "string.fromcharcode"
-	lower := strings.ToLower(content)
-	for rest := lower; ; {
-		i := strings.Index(rest, token)
-		if i < 0 {
+	for rest := strings.ToLower(content); strings.Contains(rest, fromCharCodeToken); {
+		match := fromCharCodeUse.FindStringIndex(rest)
+		if match == nil {
 			return false
 		}
-		rest = strings.TrimLeft(rest[i+len(token):], " \t\r\n")
-		end := strings.IndexByte(rest, ')')
-		if !strings.HasPrefix(rest, "(") || end < 0 {
+		// Posts mix markup and scripts. Text resembling a comment in one
+		// match must not consume a second reference without checking it.
+		use := rest[match[0]:match[1]]
+		if !strings.HasSuffix(use, "(") || strings.Count(use, fromCharCodeToken) > 1 {
 			return true
 		}
-		for _, arg := range strings.Split(rest[1:end], ",") {
+		rest = rest[match[1]:]
+		end := strings.IndexByte(rest, ')')
+		if end < 0 {
+			return true
+		}
+		for arg := range strings.SplitSeq(rest[:end], ",") {
 			if code, ok := fromCharCodeLiteral(strings.TrimSpace(arg)); !ok || !fromCharCodeBenign[code] {
 				return true
 			}
 		}
 		rest = rest[end+1:]
 	}
+	return false
 }
 
 // fromCharCodeLiteral parses a decimal or 0x hex literal, the forms whose
