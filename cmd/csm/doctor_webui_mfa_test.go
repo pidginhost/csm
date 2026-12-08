@@ -44,10 +44,47 @@ func TestWebUIMFADoctorRequireNoneEnrolled(t *testing.T) {
 		t.Fatalf("fix must name the enroll command: %+v", checks[0])
 	}
 
-	// An enrolled read token does not count: only admin tokens log in.
+	// An enrolled read token does not count: only admin tokens log in. Its
+	// dormant enrollment is flagged on its own.
 	checks = webUIMFADoctorChecks(cfg, []string{"viewer"})
-	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "no admin token is enrolled") {
+	if len(checks) != 2 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "no admin token is enrolled") {
 		t.Fatalf("an enrolled read token must not satisfy require_mfa, got %+v", checks)
+	}
+	if checks[1].Name != "webui mfa: viewer" || checks[1].Status != "warn" {
+		t.Fatalf("want the dormant enrollment warning for viewer, got %+v", checks)
+	}
+}
+
+func TestWebUIMFADoctorDormantNonAdmin(t *testing.T) {
+	cfg := mfaDoctorConfig(false, mfaToken("ops", "admin"), mfaToken("viewer", "read"), mfaToken("unban", "unban"))
+	checks := webUIMFADoctorChecks(cfg, []string{"ops", "unban", "viewer"})
+	assertNoTokenValue(t, checks)
+	var named []string
+	for _, c := range checks {
+		if c.Status != "warn" {
+			t.Fatalf("unexpected non-warn check: %+v", c)
+		}
+		if !strings.Contains(c.Message, "not an admin token") || !strings.Contains(c.Fix, "csm webui mfa remove "+strings.TrimPrefix(c.Name, "webui mfa: ")) {
+			t.Fatalf("dormant warning must say why and name the remove command: %+v", c)
+		}
+		named = append(named, c.Name)
+	}
+	if want := "webui mfa: unban,webui mfa: viewer"; strings.Join(named, ",") != want {
+		t.Fatalf("want one warning per enrolled non-admin token %s, got %+v", want, checks)
+	}
+}
+
+func TestWebUIMFADoctorUnusableEnrollment(t *testing.T) {
+	cfg := mfaDoctorConfig(true, mfaToken("ops", "admin"), mfaToken("deploy", "admin", "192.0.2.10"))
+	checks := doctorWebUIMFA(cfg, mfaListReply(t, control.WebUIMFAListResult{
+		Enrolled: []control.WebUIMFAListed{{Name: "deploy"}, {Name: "ops", Unusable: true}},
+	}))
+	assertNoTokenValue(t, checks)
+	if len(checks) != 1 || checks[0].Name != "webui mfa: ops" || checks[0].Status != "warn" {
+		t.Fatalf("want one warning for the unusable enrollment, got %+v", checks)
+	}
+	if !strings.Contains(checks[0].Message, "unusable") || !strings.Contains(checks[0].Fix, "csm webui mfa remove ops") || !strings.Contains(checks[0].Fix, "enroll") {
+		t.Fatalf("unusable warning must say so and give remove then enroll: %+v", checks[0])
 	}
 }
 
