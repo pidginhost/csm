@@ -257,6 +257,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	report.Checks = append(report.Checks, deployScriptDoctorChecks()...)
 	report.Checks = append(report.Checks, smtpAuthLoggingDoctorChecks()...)
 	report.Checks = append(report.Checks, stalwartDoctorChecks(cfg, sr.Snapshot.Automation)...)
+	report.Checks = append(report.Checks, doctorWebUIMFA(cfg, doctorWebUIMFAList)...)
 
 	if cfg.PHPShield.Enabled {
 		report.Checks = append(report.Checks, phpShieldCageFSDoctorChecks()...)
