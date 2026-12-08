@@ -62,6 +62,13 @@ func (t Trust) rootKey(kid string) (ed25519.PublicKey, bool) {
 	return nil, false
 }
 
+// RootTrusted reports whether a root signature under kid would verify now:
+// a held list re-checks the roots of its files with it.
+func (t Trust) RootTrusted(kid string) bool {
+	_, ok := t.rootKey(kid)
+	return ok
+}
+
 func verifyRoot(s jwsSig, typ string, t Trust) (Provenance, bool) {
 	if !s.usable || s.typ != typ {
 		return Provenance{}, false

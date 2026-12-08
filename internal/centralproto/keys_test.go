@@ -187,6 +187,17 @@ func TestParseRoots(t *testing.T) {
 	}
 }
 
+func TestRootTrusted(t *testing.T) {
+	trust := testTrust()
+	if !trust.RootTrusted(idOf("root-a")) || !trust.RootTrusted(idOf("root-b")) || trust.RootTrusted(idOf("root-x")) || trust.RootTrusted("") {
+		t.Fatal("RootTrusted wrong for the unrevoked pair")
+	}
+	trust.RevokedRoots = map[string]bool{idOf("root-a"): true, idOf("root-b"): true}
+	if trust.RootTrusted(idOf("root-a")) || !trust.RootTrusted(idOf("root-b")) {
+		t.Fatal("RootTrusted wrong after revocations: root A revoked, root B never")
+	}
+}
+
 func TestCertValidityAtFractionalSecond(t *testing.T) {
 	raw := cpt.Cert(cpt.Key("root-a"), pubOf("sig-1"), certFrom, certTo)
 	for _, now := range []time.Time{certFrom.Add(-time.Nanosecond), certTo.Add(time.Nanosecond)} {
