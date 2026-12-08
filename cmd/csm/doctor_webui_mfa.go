@@ -38,22 +38,28 @@ func doctorWebUIMFA(cfg *config.Config, list func() (json.RawMessage, error)) []
 		}}
 	}
 	names := make([]string, 0, len(res.Enrolled))
+	var unusable []string
 	for _, e := range res.Enrolled {
 		names = append(names, e.Name)
+		if e.Unusable {
+			unusable = append(unusable, e.Name)
+		}
 	}
-	return webUIMFADoctorChecks(cfg, names)
+	return webUIMFADoctorChecks(cfg, names, unusable...)
 }
 
-func webUIMFADoctorChecks(cfg *config.Config, enrolled []string) []DoctorCheck {
+// webUIMFADoctorChecks checks the enrolled names against the configured
+// tokens. unusable lists enrollments whose stored secret is unreadable.
+func webUIMFADoctorChecks(cfg *config.Config, enrolled []string, unusable ...string) []DoctorCheck {
 	isEnrolled := make(map[string]bool, len(enrolled))
 	for _, name := range enrolled {
 		isEnrolled[name] = true
 	}
-	configured := make(map[string]bool, len(cfg.WebUI.Tokens))
+	configured := make(map[string]string, len(cfg.WebUI.Tokens))
 	adminEnrolled := false
 	var unrestricted []string
 	for _, tok := range cfg.WebUI.Tokens {
-		configured[tok.Name] = true
+		configured[tok.Name] = tok.Scope
 		if tok.Token == "" || tok.Scope != "admin" {
 			continue
 		}
@@ -75,14 +81,30 @@ func webUIMFADoctorChecks(cfg *config.Config, enrolled []string) []DoctorCheck {
 		})
 	}
 	for _, name := range enrolled {
-		if configured[name] {
-			continue
+		scope, ok := configured[name]
+		switch {
+		case !ok:
+			checks = append(checks, DoctorCheck{
+				Name:    "webui mfa: " + name,
+				Status:  "warn",
+				Message: fmt.Sprintf("an MFA enrollment names %q, which is not in webui.tokens; a token added later under that name would use it", name),
+				Fix:     "run `csm webui mfa remove " + name + "`",
+			})
+		case scope != "admin":
+			checks = append(checks, DoctorCheck{
+				Name:    "webui mfa: " + name,
+				Status:  "warn",
+				Message: fmt.Sprintf("an MFA enrollment names %q, which is not an admin token; it applies again if the token goes back to admin scope", name),
+				Fix:     "run `csm webui mfa remove " + name + "` unless the token goes back to admin scope",
+			})
 		}
+	}
+	for _, name := range unusable {
 		checks = append(checks, DoctorCheck{
 			Name:    "webui mfa: " + name,
 			Status:  "warn",
-			Message: fmt.Sprintf("an MFA enrollment names %q, which is not in webui.tokens; a token added later under that name would use it", name),
-			Fix:     "run `csm webui mfa remove " + name + "`",
+			Message: fmt.Sprintf("the MFA enrollment for %q is unusable: its stored secret could not be read, so its browser logins always fail", name),
+			Fix:     "run `csm webui mfa remove " + name + "`, then enroll again with `csm webui mfa enroll " + name + "`",
 		})
 	}
 	if cfg.WebUI.RequireMFA {
