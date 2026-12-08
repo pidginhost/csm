@@ -81,7 +81,7 @@ Two other credentials exist outside `webui.tokens:`:
 
 #### Tokens enrolled for two-factor login
 
-An admin token enrolled for [two-factor login](webui.md#two-factor-login) works only for browser login. As a bearer token it gets the same 401 as an unknown token, and CSM raises a High finding. Read and unban tokens cannot enroll and are never affected. `webui.require_mfa` does not change bearer use of unenrolled tokens.
+An admin token enrolled for [two-factor login](webui.md#two-factor-login) works only for browser login. As a bearer token it gets the same 401 as an unknown token, and CSM raises a High `webui_mfa_failed` finding. No finding is raised while MFA state is unreadable; every admin bearer is then refused. Read and unban tokens cannot enroll and are never affected. `webui.require_mfa` does not change bearer use of unenrolled tokens.
 
 Check for the `webui.mfa.totp.v1` capability before writing `webui.require_mfa`.
 

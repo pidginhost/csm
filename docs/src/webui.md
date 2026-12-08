@@ -577,14 +577,16 @@ When any token is enrolled, or `require_mfa` is on, the login form has a code fi
 - A wrong token, a wrong code and a missing code get the same answer: "Invalid token or code".
 - Each code works once. A reused code is refused like a wrong one.
 - CSM accepts the code for the current 30-second step and one step either side. Keep the server clock synced.
-- Five wrong or reused codes within 15 minutes lock code checks for that token for 15 minutes, the correct code included. Only someone who holds the token can trigger this. Rotating the token value clears the lock.
-- A wrong code with a correct token raises a High finding, because whoever sent it holds the token. The lockout raises a Critical finding.
+- Five wrong or reused codes within 15 minutes lock code checks for that token for 15 minutes, the correct code included. Only someone who holds the token can trigger this.
+- The lock is kept in memory. Rotating the token value or restarting the daemon clears it.
+- A wrong code with a correct token raises a High `webui_mfa_failed` finding, because whoever sent it holds the token. The lockout raises a Critical `webui_mfa_lockout` finding.
+- A reused code raises no finding, since it is most often a double submit, but it counts toward the lock.
 
-The findings name the token and the client address, never the token value or the code. They never block the address, so a mistyped code cannot firewall an administrator.
+Each finding is sent at most once per token and check every 10 minutes. Route alerts on the check names above. The findings name the token and the client address, never the token value or the code. They never block the address, so a mistyped code cannot firewall an administrator.
 
 #### Enrolled tokens are browser-only
 
-An enrolled token no longer works as an API bearer token. CSM answers it with the same 401 as an unknown token and raises a High finding. Give automation its own token: a read or unban token, or an unenrolled admin token limited with `allowed_ips`.
+An enrolled token no longer works as an API bearer token. CSM answers it with the same 401 as an unknown token and raises a High `webui_mfa_failed` finding. No finding is raised while MFA state is unreadable. Give automation its own token: a read or unban token, or an unenrolled admin token limited with `allowed_ips`.
 
 #### Requiring a code for every login
 
@@ -615,7 +617,7 @@ Enrollments never leave the server. `csm backup`, `csm store export`, scheduled 
 
 #### When MFA state cannot be read
 
-If the daemon cannot read its enrollments at startup, it keeps running but refuses browser logins and API calls by every admin token until the problem is fixed. Read and unban tokens keep working. `csm webui mfa list` and `csm doctor` report the error. Check the daemon log, repair the state database, then restart CSM.
+If the daemon cannot read its enrollments at startup, it keeps running but refuses browser logins and API calls by every admin token until the problem is fixed. Read and unban tokens keep working. These refusals raise no findings, because they come from the server fault, not from misuse of a token. `csm webui mfa list` and `csm doctor` report the error. Check the daemon log, repair the state database, then restart CSM.
 
 ## Keyboard Shortcuts
 

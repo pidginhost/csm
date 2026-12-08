@@ -97,8 +97,9 @@ func TestEnrollPrintsSecretOnceAndConfirms(t *testing.T) {
 	if n := strings.Count(got, testMFAURI); n != 1 {
 		t.Errorf("URI printed %d times, want 1:\n%s", n, got)
 	}
-	if !strings.Contains(got, "qrencode -t ansiutf8") {
-		t.Errorf("missing qrencode hint:\n%s", got)
+	// Pasting on stdin keeps the secret out of shell history and argv.
+	if !strings.Contains(got, "run qrencode -t ansiutf8, paste the URI and press Ctrl-D") || strings.Contains(got, "pass it to") {
+		t.Errorf("qrencode hint must say to paste the URI, never pass it as an argument:\n%s", got)
 	}
 	if n := strings.Count(got, "Code from the app:"); n != 1 {
 		t.Errorf("prompted %d times, want 1:\n%s", n, got)
