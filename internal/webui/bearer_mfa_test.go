@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 func (f *mfaServer) serve(method, path, bearer, remote string) *httptest.ResponseRecorder {
@@ -104,5 +106,31 @@ func TestBearerRefusalLoggedOncePerMinute(t *testing.T) {
 	f.serve(http.MethodGet, "/api/v1/status", mfaOpsToken, "192.0.2.110:4000")
 	if n := strings.Count(buf.String(), line); n != 2 {
 		t.Fatalf("refusal logged %d times after a minute, want 2:\n%s", n, buf.String())
+	}
+}
+
+func TestBearerRefusalLogNamesUnreadableState(t *testing.T) {
+	f := newMFAServer(t, false)
+	m, err := webmfa.New(failingMFAStore{}, f.clk.now)
+	if err == nil {
+		t.Fatal("load error not returned")
+	}
+	f.s.SetMFA(m)
+	now := time.Now()
+	f.s.sessionNow = func() time.Time { return now }
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	f.serve(http.MethodGet, "/api/v1/status", mfaOpsToken, "192.0.2.120:4000")
+	f.serve(http.MethodGet, "/api/v1/sessions", mfaOpsToken, "192.0.2.120:4000")
+	// ops was never enrolled, so calling it browser-only would be false.
+	if strings.Contains(buf.String(), "browser-only") {
+		t.Fatalf("refusal under unreadable MFA state claims an enrollment:\n%s", buf.String())
+	}
+	line := `webui: bearer refused: credential "ops": MFA state unreadable`
+	if n := strings.Count(buf.String(), line); n != 1 {
+		t.Fatalf("unreadable-state refusal logged %d times in a minute, want 1:\n%s", n, buf.String())
 	}
 }

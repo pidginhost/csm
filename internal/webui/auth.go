@@ -158,11 +158,16 @@ func (s *Server) bearerRefused(tok config.WebUIToken, addr string) bool {
 		s.mfaRefusalLog[tok.Name] = now
 	}
 	s.mfaRefusalMu.Unlock()
-	if !quiet {
-		log.Printf("webui: bearer refused: credential %q is browser-only (MFA)", tok.Name)
-	}
 	// Unreadable enrollments are a server fault, not misuse of the token.
-	if s.mfa.LoadError() == nil {
+	loadErr := s.mfa.LoadError()
+	if !quiet {
+		if loadErr != nil {
+			log.Printf("webui: bearer refused: credential %q: MFA state unreadable", tok.Name)
+		} else {
+			log.Printf("webui: bearer refused: credential %q is browser-only (MFA)", tok.Name)
+		}
+	}
+	if loadErr == nil {
 		s.raiseMFAFinding(tok.Name, alert.Finding{
 			Severity:  alert.High,
 			Check:     "webui_mfa_failed",
