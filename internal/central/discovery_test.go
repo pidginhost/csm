@@ -19,10 +19,15 @@ import (
 // and a version 7 list from a root-a cert, fetching from fake.
 func heldClient(t *testing.T, fake *fakeCentral) (*Client, *memStore) {
 	t.Helper()
+	return heldClientAt(t, fake, newClock(testNow))
+}
+
+func heldClientAt(t *testing.T, fake *fakeCentral, clk *clock) (*Client, *memStore) {
+	t.Helper()
 	st := newMemStore()
 	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, fake.listURL()), "root-a")
 	st.vals[keyList] = heldList(t, snapshotPayload(7, t0, entry("192.0.2.1", "spam")))
-	c := mustNew(t, testConfig(st, newClock(testNow), fake.discoveryURL()))
+	c := mustNew(t, testConfig(st, clk, fake.discoveryURL()))
 	if !c.Status().Acting {
 		t.Fatalf("held state not acting: %+v", c.Status())
 	}
