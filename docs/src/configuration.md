@@ -861,11 +861,10 @@ email_protection:
 firewall:
   enabled: false
 
-  # Open ports (IPv4). SSH (22) is intentionally absent; uncomment in
-  # the YAML lists if sshd listens on 22. TCP 853 is DNS-over-TLS;
-  # UDP 853 is DNS-over-QUIC.
+  # Open ports (IPv4). If sshd listens on a port other than 22, add
+  # that port. TCP 853 is DNS-over-TLS; UDP 853 is DNS-over-QUIC.
   # 6277/24441 are DCC/Pyzor network checks used by SpamAssassin.
-  tcp_in: [20,21,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]
+  tcp_in: [20,21,22,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]
   tcp_out: [20,21,25,26,37,43,53,80,110,113,443,465,587,853,873,993,995,2082,2083,2086,2087,2089,2195,2325,2703]
   udp_in: [53,443,853]
   udp_out: [53,113,123,443,853,873,6277,24441]
@@ -1565,6 +1564,8 @@ firewall:
 
 Use it for a database, replication or monitoring port that a few known hosts need and nobody else should reach. The port does not need to be in `tcp_in`, and it may be in `restricted_tcp`. `infra_ips` is the wrong tool for this: it opens every port to the address.
 
+The shipped `tcp_in` opens SSH on port 22. For source-scoped SSH, set the sources in `tcp_in_allow` and remove the SSH port from both public TCP lists. In a drop-in, add the port to `restricted_tcp` to filter it from both lists. Keep it outside the passive FTP range and enable IPv6 filtering if sshd accepts IPv6 connections.
+
 Rules for an entry:
 
 - `port` is a single TCP port.
@@ -1582,7 +1583,7 @@ For a single address on one host without a config change, `csm firewall allow-po
 
 ### Lockout warnings and restricted ports
 
-The Web UI and sshd lockout warnings treat a port with at least one usable source here as deliberate and stay quiet for it, in both IP families. An entry whose sources render no rule does not count. IPv6 sources while `firewall.ipv6` is off are one example.
+The Web UI lockout warning accepts a port with at least one usable source here. For SSH, the source must match an address family that sshd listens on for that port. One matching source suffices for a dual-stack SSH listener. IPv6 sources count only when `firewall.ipv6` is on.
 
 A usable source also keeps a port in `restricted_tcp` reachable without `infra_ips`.
 
