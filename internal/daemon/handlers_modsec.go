@@ -226,14 +226,32 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	details := fmt.Sprintf("Rule: %s\nMessage: %s\nHostname: %s\nURI: %s\nRaw: %s",
 		ruleID, msg, hostname, uri, truncateDaemon(line, 300))
 
+	domain := domainOrEmpty(hostname)
 	return []alert.Finding{{
 		Severity: severity,
 		Check:    check,
 		Message:  message,
 		Details:  details,
 		SourceIP: ip,
-		Domain:   domainOrEmpty(hostname),
+		Domain:   domain,
+		TenantID: modsecSiteAccount(domain),
 	}}
+}
+
+// modsecSiteAccount names the hosting account that owns the requested site,
+// or "" when no account owns it.
+func modsecSiteAccount(domain string) string {
+	if domain == "" {
+		return ""
+	}
+	if owner, ok := checks.AccountOwnerForDomain(domain); ok {
+		return owner
+	}
+	if apex, ok := strings.CutPrefix(strings.ToLower(domain), "www."); ok {
+		owner, _ := checks.AccountOwnerForDomain(apex)
+		return owner
+	}
+	return ""
 }
 
 // domainOrEmpty returns hostname unless it parses as a bare IP address
