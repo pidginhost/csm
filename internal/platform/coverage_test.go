@@ -261,9 +261,15 @@ func TestPopulatePaths_DomlogGlobs(t *testing.T) {
 func TestDomlogGlobs_OverrideReplaces(t *testing.T) {
 	base := Info{OS: OSCloudLinux, Panel: PanelCPanel, WebServer: WSApache}
 	populatePaths(&base)
+	if !base.CPanelDomlogNames {
+		t.Fatal("cPanel default glob must select cPanel access-log names")
+	}
 	got := applyOverrides(base, Overrides{
 		DomlogGlobs: []string{"/tmp/csm-test/*.log"},
 	})
+	if got.CPanelDomlogNames {
+		t.Fatal("cPanel filename rules still applied to an explicit glob")
+	}
 	want := []string{"/tmp/csm-test/*.log"}
 	if !equalStringSlices(got.DomlogGlobs, want) {
 		t.Errorf("DomlogGlobs = %v, want %v", got.DomlogGlobs, want)
@@ -290,7 +296,7 @@ func TestCPanelDomlogGlobsMatchPlainAndSSLLogs(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"example.com", "example.com-ssl_log", "shop.example.org", "shop.example.org-ssl_log"}
+	names := []string{"example.com", "example.com-ssl_log", "shop.example.com", "shop.example.com-ssl_log"}
 	for _, name := range names {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
 			t.Fatal(err)

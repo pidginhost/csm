@@ -70,6 +70,8 @@ type Info struct {
 	// DomlogGlobs is the list of glob patterns used to enumerate
 	// per-vhost access logs. Populated per panel + OS in populatePaths.
 	DomlogGlobs []string
+	// CPanelDomlogNames applies cPanel's filename convention to its default glob.
+	CPanelDomlogNames bool
 
 	// Binary paths useful for reload/control.
 	ApacheBinary    string
@@ -398,6 +400,7 @@ func applyOverrides(info Info, o Overrides) Info {
 		info.ModSecAuditLogPaths = append([]string(nil), o.ModSecAuditLogPaths...)
 	}
 	if len(o.DomlogGlobs) > 0 {
+		info.CPanelDomlogNames = false
 		info.DomlogGlobs = append([]string(nil), o.DomlogGlobs...)
 	}
 	if o.ApacheConfigDir != "" {
@@ -692,11 +695,11 @@ func populatePaths(i *Info) {
 // per-vhost logs to panel-owned directories regardless of what web
 // server is running underneath.
 func populateDomlogGlobs(i *Info) {
+	i.CPanelDomlogNames = i.IsCPanel()
 	switch i.Panel {
 	case PanelCPanel:
 		// A site's plain-HTTP log is named after the bare domain, its HTTPS
-		// log adds -ssl_log. The directory holds only those, and only root
-		// writes it.
+		// log adds -ssl_log.
 		i.DomlogGlobs = []string{"/home/*/access-logs/*"}
 	case PanelPlesk:
 		i.DomlogGlobs = []string{
