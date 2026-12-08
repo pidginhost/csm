@@ -592,3 +592,53 @@ func TestEmptySecretEnrollmentFailsClosed(t *testing.T) {
 		t.Fatalf("empty-secret checks counted toward lockout: %d entries", n)
 	}
 }
+
+func TestRemoveCancelsPendingReplacement(t *testing.T) {
+	m, clk := newTestManager(t, newMemStore())
+	enroll(t, m, clk, "ops")
+	p, err := m.Begin("ops", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := m.Remove("ops"); err != nil || !removed {
+		t.Fatalf("remove: %v, %v", removed, err)
+	}
+	if _, err := m.Confirm(p.ID, Code(p.Secret, Step(clk.now()))); !errors.Is(err, ErrPendingUnknown) {
+		t.Fatalf("confirmation after removal: %v", err)
+	}
+}
+
+func TestTruncatedEnrollmentFailsClosed(t *testing.T) {
+	st := newMemStore()
+	key, err := NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.m["broken"] = Enrollment{Secret: key[:1], EnrolledAt: time.Now(), LastStep: 7}
+	m, clk := newTestManager(t, st)
+	if !m.List()[0].Unusable {
+		t.Error("truncated secret reported as usable")
+	}
+	if r := m.Check("broken", "credential", Code(key[:1], Step(clk.now()))); r.Outcome != Failed {
+		t.Errorf("truncated secret: %v", r.Outcome)
+	}
+}
+
+func TestReplaceCannotConfirmAnOlderPendingReplacement(t *testing.T) {
+	m, clk := newTestManager(t, newMemStore())
+	enroll(t, m, clk, "ops")
+	old, err := m.Begin("ops", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := m.Begin("ops", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Confirm(next.ID, Code(next.Secret, Step(clk.now()))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Confirm(old.ID, Code(old.Secret, Step(clk.now()))); !errors.Is(err, ErrPendingUnknown) {
+		t.Fatalf("older replacement confirmation: %v", err)
+	}
+}

@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 // doctorWebUIMFAList asks the daemon for the enrollments, which live in its
@@ -51,22 +53,25 @@ func doctorWebUIMFA(cfg *config.Config, list func() (json.RawMessage, error)) []
 // webUIMFADoctorChecks checks the enrolled names against the configured
 // tokens. unusable lists enrollments whose stored secret is unreadable.
 func webUIMFADoctorChecks(cfg *config.Config, enrolled []string, unusable ...string) []DoctorCheck {
-	isEnrolled := make(map[string]bool, len(enrolled))
+	usableByName := make(map[string]bool, len(enrolled))
 	for _, name := range enrolled {
-		isEnrolled[name] = true
+		usableByName[name] = true
+	}
+	for _, name := range unusable {
+		usableByName[name] = false
 	}
 	configured := make(map[string]string, len(cfg.WebUI.Tokens))
 	adminEnrolled := false
 	var unrestricted []string
+	now := time.Now()
 	for _, tok := range cfg.WebUI.Tokens {
 		configured[tok.Name] = tok.Scope
-		if tok.Token == "" || tok.Scope != "admin" {
+		if tok.Token == "" || tok.Scope != "admin" || !config.WebUITokenCurrent(tok.IssuedAt, tok.ExpiresAt, now) {
 			continue
 		}
-		switch {
-		case isEnrolled[tok.Name]:
-			adminEnrolled = true
-		case len(tok.AllowedIPs) == 0:
+		if usable, enrolled := usableByName[tok.Name]; enrolled {
+			adminEnrolled = adminEnrolled || usable
+		} else if len(tok.AllowedIPs) == 0 {
 			unrestricted = append(unrestricted, tok.Name)
 		}
 	}
@@ -76,7 +81,7 @@ func webUIMFADoctorChecks(cfg *config.Config, enrolled []string, unusable ...str
 		checks = append(checks, DoctorCheck{
 			Name:    "webui mfa",
 			Status:  "warn",
-			Message: "webui.require_mfa is on but no admin token is enrolled, so no one can log in to the Web UI",
+			Message: "webui.require_mfa is on but no admin token is enrolled with a usable factor and current credentials, so no one can log in to the Web UI",
 			Fix:     "run `csm webui mfa enroll <name>` for an admin token, or set webui.require_mfa: false and restart",
 		})
 	}
@@ -88,14 +93,14 @@ func webUIMFADoctorChecks(cfg *config.Config, enrolled []string, unusable ...str
 				Name:    "webui mfa: " + name,
 				Status:  "warn",
 				Message: fmt.Sprintf("an MFA enrollment names %q, which is not in webui.tokens; a token added later under that name would use it", name),
-				Fix:     "run `csm webui mfa remove " + name + "`",
+				Fix:     "run `csm webui mfa remove " + webmfa.CLIName(name) + "`",
 			})
 		case scope != "admin":
 			checks = append(checks, DoctorCheck{
 				Name:    "webui mfa: " + name,
 				Status:  "warn",
 				Message: fmt.Sprintf("an MFA enrollment names %q, which is not an admin token; it applies again if the token goes back to admin scope", name),
-				Fix:     "run `csm webui mfa remove " + name + "` unless the token goes back to admin scope",
+				Fix:     "run `csm webui mfa remove " + webmfa.CLIName(name) + "` unless the token goes back to admin scope",
 			})
 		}
 	}
@@ -104,7 +109,7 @@ func webUIMFADoctorChecks(cfg *config.Config, enrolled []string, unusable ...str
 			Name:    "webui mfa: " + name,
 			Status:  "warn",
 			Message: fmt.Sprintf("the MFA enrollment for %q is unusable: its stored secret could not be read, so its browser logins always fail", name),
-			Fix:     "run `csm webui mfa remove " + name + "`, then enroll again with `csm webui mfa enroll " + name + "`",
+			Fix:     "run `csm webui mfa remove " + webmfa.CLIName(name) + "`, then enroll again with `csm webui mfa enroll " + webmfa.CLIName(name) + "`",
 		})
 	}
 	if cfg.WebUI.RequireMFA {
@@ -113,7 +118,7 @@ func webUIMFADoctorChecks(cfg *config.Config, enrolled []string, unusable ...str
 				Name:    "webui mfa: " + name,
 				Status:  "warn",
 				Message: fmt.Sprintf("admin token %q has no MFA enrollment and no allowed_ips; require_mfa stops its browser logins, but it still works as an API token from any address", name),
-				Fix:     "run `csm webui mfa enroll " + name + "`, or set allowed_ips on the token",
+				Fix:     "run `csm webui mfa enroll " + webmfa.CLIName(name) + "`, or set allowed_ips on the token",
 			})
 		}
 	}

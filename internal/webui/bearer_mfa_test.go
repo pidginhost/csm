@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/webmfa"
 )
 
@@ -132,5 +134,28 @@ func TestBearerRefusalLogNamesUnreadableState(t *testing.T) {
 	line := `webui: bearer refused: credential "ops": MFA state unreadable`
 	if n := strings.Count(buf.String(), line); n != 1 {
 		t.Fatalf("unreadable-state refusal logged %d times in a minute, want 1:\n%s", n, buf.String())
+	}
+}
+
+func TestDormantEnrollmentNeverRefusesUnbanBearer(t *testing.T) {
+	f := newMFAServer(t, true)
+	f.enroll("ops")
+	token := config.WebUIToken{Name: "ops", Scope: "unban", Token: rand.Text()}
+	f.s.cfg.WebUI.Tokens = []config.WebUIToken{token}
+	broken, err := webmfa.New(failingMFAStore{}, f.clk.now)
+	if err == nil {
+		t.Fatal("missing load error")
+	}
+	for _, manager := range []*webmfa.Manager{f.m, broken} {
+		f.s.SetMFA(manager)
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token.Token)
+		got, ok := f.s.bearerCredentialWithScope(req, "unban")
+		if !ok || got.Name != token.Name {
+			t.Error("unban credential refused")
+		}
+		if _, ok := f.s.bearerCredentialWithScope(req, "admin"); ok {
+			t.Error("unban credential granted admin access")
+		}
 	}
 }

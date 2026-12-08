@@ -229,6 +229,15 @@ func addFile(tw *tar.Writer, path, name string) error {
 	if err != nil {
 		return err
 	}
+	if name != "state/csm.db" {
+		copyDB, inspectErr := csmstore.IsStateDatabaseCopy(f, st.Size())
+		if inspectErr != nil {
+			return fmt.Errorf("checking archive input %s: %w", name, inspectErr)
+		}
+		if copyDB {
+			return nil
+		}
+	}
 	if writeErr := tw.WriteHeader(&tar.Header{Name: name, Size: st.Size(), Mode: 0o600, ModTime: st.ModTime()}); writeErr != nil {
 		return writeErr
 	}
@@ -268,7 +277,7 @@ func addDir(tw *tar.Writer, dir, prefix string, excludeAbs []string, skipRelPath
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skip[rel] || (prefix == "state" && csmstore.IsStateDBLeftover(rel)) {
+		if skip[rel] || csmstore.IsStateDBLeftover(rel) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

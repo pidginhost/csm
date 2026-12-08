@@ -206,3 +206,23 @@ func TestBuildDoctorReportIncludesWebUIMFA(t *testing.T) {
 	}
 	t.Fatalf("doctor omitted the MFA checks: %+v", report.Checks)
 }
+
+func TestDoctorMFARequiresUsableCurrentAdmin(t *testing.T) {
+	expired := mfaToken("expired", "admin")
+	expired.ExpiresAt = "2001-01-01T00:00:00Z"
+	cfg := mfaDoctorConfig(true, expired, mfaToken("broken", "admin"))
+	for _, names := range [][]string{{"expired", "broken"}, {"broken"}} {
+		checks := webUIMFADoctorChecks(cfg, names, "broken")
+		if len(checks) != 2 || checks[0].Name != "webui mfa" || checks[0].Status != "warn" || checks[1].Name != "webui mfa: broken" {
+			t.Fatalf("want login availability and damaged enrollment warnings, got %+v", checks)
+		}
+	}
+}
+
+func TestDoctorMFAQuotesTokenNameInCommand(t *testing.T) {
+	cfg := mfaDoctorConfig(false)
+	checks := webUIMFADoctorChecks(cfg, []string{"-ops team"})
+	if len(checks) != 1 || !strings.Contains(checks[0].Fix, "csm webui mfa remove -- '-ops team'") {
+		t.Fatal("removal hint does not preserve the token name")
+	}
+}

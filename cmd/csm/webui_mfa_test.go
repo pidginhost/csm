@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -348,5 +349,27 @@ func TestEnrollRetriesOverRealSocket(t *testing.T) {
 	}
 	if n := confirms.Load(); n != 2 {
 		t.Errorf("daemon saw %d confirms, want 2", n)
+	}
+}
+
+func TestMFACLIOptionLikeNames(t *testing.T) {
+	for _, cmd := range []string{"enroll", "remove"} {
+		sender := &fakeMFASend{}
+		args := []string{cmd, "--", "--replace"}
+		if rc := runWebUIMFA(args, strings.NewReader("123456\n"), io.Discard, io.Discard, sender.send); rc != 0 {
+			t.Fatalf("%s exit %d", cmd, rc)
+		}
+		switch a := sender.calls[0].args.(type) {
+		case control.WebUIMFABeginArgs:
+			if a.Name != "--replace" || a.Replace {
+				t.Fatal("wrong enrollment request")
+			}
+		case control.WebUIMFARemoveArgs:
+			if a.Name != "--replace" {
+				t.Fatal("wrong removal request")
+			}
+		default:
+			t.Fatal("wrong command")
+		}
 	}
 }

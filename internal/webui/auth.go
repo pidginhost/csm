@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -94,21 +95,29 @@ func requestAddr(r *http.Request) netip.Addr {
 }
 
 func (s *Server) sessionCredential(secret, want string, touch bool) (config.WebUIToken, bool) {
-	if s.sessions == nil {
+	if s.sessions == nil || (s.mfa != nil && s.mfa.LoadError() != nil) {
 		return config.WebUIToken{}, false
 	}
 	rec, err := s.sessions.Access(secret, s.sessionNow(), touch)
 	if err != nil {
 		return config.WebUIToken{}, false
 	}
-	for _, tok := range s.cfg.WebUI.Tokens {
-		if tok.Name == rec.Name && session.Hash(tok.Token) == rec.Credential && tok.Scope == "admin" && webUITokenAllows(tok, want, s.sessionNow()) {
-			return tok, true
-		}
+	if tok, ok := s.credentialForRecord(rec, want); ok {
+		return tok, true
 	}
 	// A removed, rotated or downgraded login credential cannot leave a
 	// browser session active, even if a caller changes config in place.
 	_ = s.sessions.Revoke(rec.ID)
+	return config.WebUIToken{}, false
+}
+
+func (s *Server) credentialForRecord(rec session.Record, want string) (config.WebUIToken, bool) {
+	_, revision := s.enrollmentState(rec.Name)
+	for _, tok := range s.cfg.WebUI.Tokens {
+		if tok.Name == rec.Name && sessionBinding(tok.Token, revision) == rec.Credential && tok.Scope == "admin" && webUITokenAllows(tok, want, s.sessionNow()) {
+			return tok, true
+		}
+	}
 	return config.WebUIToken{}, false
 }
 
@@ -484,7 +493,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// A second-factor refusal renders the wrong-token page, so the response
 	// never tells which factor failed.
-	withMFA := s.mfa != nil && s.mfa.Enrolled(loginName)
+	withMFA, revision := s.enrollmentState(loginName)
 	switch {
 	case withMFA:
 		if res := s.mfa.Check(loginName, session.Hash(token), r.PostFormValue("code")); res.Outcome != webmfa.OK {
@@ -517,7 +526,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	case s.cfg.WebUI.RequireMFA:
 		// #nosec G706 -- RemoteAddr is the TCP peer address net/http sets; the name comes from config.
 		log.Printf("webui: refused browser login from %s: credential %q is not enrolled for MFA", safeLogString(clientIPKey(r.RemoteAddr)), loginName)
-		page.Error = "This credential requires MFA. Enroll it on the server: csm webui mfa enroll " + loginName
+		page.Error = "This credential requires MFA. Enroll it on the server: csm webui mfa enroll " + webmfa.CLIName(loginName)
 		s.renderTemplate(w, r, "login.html", page)
 		return
 	}
@@ -543,7 +552,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			previous = c.Value
 		}
 	}
-	secret, record, err := s.sessions.Create(loginName, session.Hash(token), previous, clientIPKey(r.RemoteAddr), r.UserAgent(), s.sessionNow())
+	secret, record, err := s.sessions.Create(loginName, sessionBinding(token, revision), previous, clientIPKey(r.RemoteAddr), r.UserAgent(), s.sessionNow())
 	if errors.Is(err, session.ErrFull) {
 		// The Sessions page needs a login, so name the recovery paths here.
 		http.Error(w, "Browser session limit reached. Wait for idle sessions to expire, or revoke sessions with an admin API token.", http.StatusServiceUnavailable)
@@ -557,7 +566,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// this credential's sessions before this one existed, so the session
 	// rests on a factor decision that no longer holds. Its secret never
 	// left the server, so a failed revoke leaves nothing usable.
-	if s.mfa != nil && s.mfa.Enrolled(loginName) != withMFA {
+	if _, current := s.enrollmentState(loginName); current != revision {
 		_ = s.sessions.Revoke(record.ID)
 		page.ShowCode, page.Error = true, "Invalid token or code"
 		s.renderTemplate(w, r, "login.html", page)
@@ -579,6 +588,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditLogAs(r, loginName, "browser", "login", loginName, details)
 	http.Redirect(w, r, loginLanding(), http.StatusFound)
+}
+
+func (s *Server) enrollmentState(name string) (bool, uint64) {
+	if s.mfa == nil {
+		return false, 0
+	}
+	return s.mfa.State(name)
+}
+
+// The revision binds the session to the factor that authorized it. Checking
+// the binding also invalidates old cookies when their store cleanup fails.
+func sessionBinding(token string, revision uint64) string {
+	fingerprint := session.Hash(token)
+	if revision == 0 {
+		return fingerprint
+	}
+	return fingerprint + ":" + strconv.FormatUint(revision, 10)
 }
 
 // loginPage is the login template's data.

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -62,23 +63,15 @@ var transientStatePaths = []string{
 	"firewall/rollback.sh",
 }
 
-// stateDBLeftoverPrefixes match the top-level names that a store compact
-// preview, an interrupted restore or an interrupted disarm or backup snapshot
-// leave next to csm.db. Each can hold an unsanitized copy of the database.
-var stateDBLeftoverPrefixes = []string{
-	"csm.db.compact.tmp",
-	".csm-restore-old-",
-	".csm-restore-new-",
-	".session-free-",
-	".csm-backup-db-",
-}
+// Backup and export snapshots are created beside the output selected by the
+// operator. That directory can itself be part of a later archive.
+var dbScratchName = regexp.MustCompile(`^(csm-export-bbolt-[0-9]+\.snap|\.csm-backup-db-[0-9]+\.snap|\.session-free-[0-9]+|\.csm-restore-(old|new)-[0-9]+)$`)
 
-// IsStateDBLeftover reports whether rel, a slash-separated path relative to
-// the state directory, is or sits under such a leftover. Archives skip them.
+// IsStateDBLeftover identifies a CSM database preview or temporary copy,
+// including files beneath a directory moved aside by restore.
 func IsStateDBLeftover(rel string) bool {
-	top, _, _ := strings.Cut(rel, "/")
-	for _, prefix := range stateDBLeftoverPrefixes {
-		if strings.HasPrefix(top, prefix) {
+	for part := range strings.SplitSeq(rel, "/") {
+		if part == "csm.db.compact.tmp" || dbScratchName.MatchString(part) {
 			return true
 		}
 	}
@@ -409,7 +402,7 @@ func Import(opts ImportOptions) (*ImportResult, error) {
 		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			return nil, fmt.Errorf("%w: unsafe entry name %q", ErrCorruptArchive, nextHdr.Name)
 		}
-		if isTransientStateArchiveEntry(clean) {
+		if IsStateDBLeftover(clean) || isTransientStateArchiveEntry(clean) {
 			continue
 		}
 		// Only the snapshot may replace csm.db. Treating it as a state file
@@ -668,6 +661,15 @@ func streamFileToTar(tw *tar.Writer, name, srcPath string, modTime time.Time, in
 	if include != nil && !include(srcPath, info) {
 		return nil
 	}
+	if name != bboltSnapshotEntry {
+		copyDB, inspectErr := IsStateDatabaseCopy(f, info.Size())
+		if inspectErr != nil {
+			return fmt.Errorf("checking archive input %s: %w", name, inspectErr)
+		}
+		if copyDB {
+			return nil
+		}
+	}
 	hdr := &tar.Header{
 		Name:    name,
 		Mode:    0600,
@@ -709,7 +711,7 @@ func walkDirIntoTar(tw *tar.Writer, srcDir, entryPrefix string, skip []string, m
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if skipSet[rel] || (entryPrefix == stateEntryPrefix && IsStateDBLeftover(rel)) {
+		if skipSet[rel] || IsStateDBLeftover(rel) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}

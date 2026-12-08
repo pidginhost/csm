@@ -126,6 +126,8 @@ Exit status 3 means the scan did not cover everything:
 | `csm webui mfa list` | List enrolled tokens and whether `webui.require_mfa` is on. |
 | `csm webui mfa remove <name>` | Remove an enrollment and log out that token's browser sessions. This is the recovery for a lost device. |
 
+For a token name beginning with a dash, place `--` before the name in the enroll or remove command. Put `--replace` before `--` when replacing the authenticator.
+
 ### Uninstall
 
 `csm uninstall` removes the executable and the CSM-owned service, audit, logrotate, webserver and ModSecurity integrations.
@@ -302,9 +304,9 @@ A monitor on `none` passes when its `detection.<feature>_backend` is `none`. Oth
 
 With the Web UI enabled, doctor asks the running daemon for its [two-factor login](webui.md#two-factor-login) enrollments. It warns when:
 
-- `webui.require_mfa` is on and no admin token is enrolled, so no one can log in to the browser.
-- An enrollment names a token that is no longer in `webui.tokens`.
-- `webui.require_mfa` is on and an unenrolled admin token has no `allowed_ips`. There is one line per token.
+- `webui.require_mfa` is on and no current admin token has a usable enrollment.
+- An enrollment is damaged or names a token that is missing or no longer has admin scope.
+- `webui.require_mfa` is on and a current unenrolled admin token has no `allowed_ips`. There is one line per token.
 
 It fails when the daemon could not read its MFA state, because admin logins are refused until that is fixed. A daemon that cannot answer the request skips these checks.
 
@@ -339,7 +341,7 @@ Review logs and store data for older credentials, embedded backups, account name
 ### What backup does
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
-- It omits stray copies of the state database left by `csm store compact --preview` or an interrupted restore. `csm store export` and support bundles omit them too.
+- It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. `csm store export` and support bundles omit them too.
 - It verifies both the control socket and the state lock before reading data.
 
 ### What restore does
