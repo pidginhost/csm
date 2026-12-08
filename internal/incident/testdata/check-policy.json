@@ -278,6 +278,8 @@
       "web_exposed_repo_metadata",
       "web_exposed_sample_sql",
       "web_exposed_source_backup",
+      "webui_mfa_failed",
+      "webui_mfa_lockout",
       "whm_account_action",
       "whm_password_change",
       "whm_password_change_noninfra",

@@ -149,6 +149,9 @@ type Server struct {
 	loginAttempts  map[string][]time.Time
 	mfaRefusalMu   sync.Mutex
 	mfaRefusalLog  map[string]time.Time // last bearer refusal logged per enrolled token name
+	findingSink    func(alert.Finding)  // nil drops MFA findings
+	mfaFindingMu   sync.Mutex
+	mfaFindingLast map[[2]string]time.Time // last MFA finding raised per check and token name
 	apiMu          sync.Mutex
 	apiRequests    map[string][]time.Time // per-IP API rate limiting
 	scanMu         sync.Mutex
@@ -773,6 +776,11 @@ func (s *Server) HasUI() bool {
 // SetMFA installs the second-factor manager. Call it before Start.
 func (s *Server) SetMFA(m *webmfa.Manager) {
 	s.mfa = m
+}
+
+// SetFindingSink installs where MFA misuse findings go. Call it before Start.
+func (s *Server) SetFindingSink(fn func(alert.Finding)) {
+	s.findingSink = fn
 }
 
 // SetIPBlocker sets the firewall engine for block/unblock operations.
