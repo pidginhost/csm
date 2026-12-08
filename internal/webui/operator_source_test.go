@@ -13,6 +13,8 @@ import (
 type sourceBlocker struct {
 	*fullBlocker
 	sources map[string]string
+	subnet  firewall.ActionRequest
+	budget  *firewall.ScanAdmission
 }
 
 func (b *sourceBlocker) BlockIPForce(ip, _, source string, _ time.Duration) error {
@@ -35,7 +37,8 @@ func (b *sourceBlocker) TempAllowIP(ip, _, source string, _ time.Duration) error
 	return nil
 }
 
-func (b *sourceBlocker) BlockSubnetRequest(req firewall.ActionRequest, _ *firewall.ScanAdmission) error {
+func (b *sourceBlocker) BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error {
+	b.subnet, b.budget = req, budget
 	b.sources[req.Target] = req.Source
 	return nil
 }
@@ -57,7 +60,7 @@ func TestWebUIFirewallChangesNameTheirSource(t *testing.T) {
 			s.apiFirewallAllowIP(httptest.NewRecorder(), jsonPost("/api/v1/firewall/allow", `{"ip":"203.0.113.83","reason":"office","duration":"4h"}`))
 		},
 		func() {
-			s.apiFirewallDenySubnet(httptest.NewRecorder(), jsonPost("/api/v1/firewall/deny-subnet", `{"cidr":"198.51.100.0/24","reason":"scanner"}`))
+			s.apiFirewallDenySubnet(httptest.NewRecorder(), jsonPost("/api/v1/firewall/deny-subnet", `{"cidr":"198.51.100.0/24","reason":"scanner","duration":"2h"}`))
 		},
 		func() {
 			if err := s.blockIPPreservingLifetime("203.0.113.84", "spam reviews", 24*time.Hour); err != nil {
@@ -78,6 +81,9 @@ func TestWebUIFirewallChangesNameTheirSource(t *testing.T) {
 		"203.0.113.84":    firewall.SourceWebUI,
 		// The threat page's whitelist keeps its own label.
 		"203.0.113.85": firewall.SourceWhitelist,
+	}
+	if b.subnet.TTL != 2*time.Hour || b.subnet.Automatic || b.subnet.ID != "" || b.budget != nil {
+		t.Errorf("timed operator subnet request = %+v, budget = %+v", b.subnet, b.budget)
 	}
 	if !reflect.DeepEqual(b.sources, want) {
 		t.Fatalf("sources = %v, want %v", b.sources, want)

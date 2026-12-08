@@ -30,6 +30,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Restored blocks keep their original source, and the action log identifies threat-page allows as Web UI actions.
+- With durable action tracking, scan, incident and central intelligence blocks appear under Auto-response in the firewall block list.
 - Firewall blocks and allows made from the CLI or Web UI with a custom reason now show where they came from.
 - The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.

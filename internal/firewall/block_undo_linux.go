@@ -4,12 +4,12 @@ package firewall
 
 import "time"
 
-// BlockIPForUndo captures both sides of a forced operator block under the
+// BlockIPForUndo captures both sides of a Web UI bulk block under the
 // mutation lock. A later CLI decision must never become part of this undo.
 func (e *Engine) BlockIPForUndo(ip, reason string, ttl time.Duration) (before, after *BlockedEntry, resultErr error) {
 	defer func() {
 		if e.shouldLegacyOutcome(resultErr) {
-			recordBlockOutcome(ip, reason, "", ttl, BlockOutcomeLive, resultErr, true, "")
+			recordBlockOutcome(ip, reason, SourceWebUI, ttl, BlockOutcomeLive, resultErr, true, "")
 		}
 	}()
 	canonical, err := canonicalFirewallIP(ip)
@@ -27,7 +27,7 @@ func (e *Engine) BlockIPForUndo(ip, reason string, ttl time.Duration) (before, a
 		before = &entry
 	}
 	_, err = e.blockIPRequestLocked(ip, reason, ttl, false, false,
-		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: ttl}, nil, true, time.Time{})
+		ActionRequest{Operation: "block", Target: ip, Reason: reason, Source: SourceWebUI, TTL: ttl}, nil, true, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -69,7 +69,7 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 		switch action {
 		case "block":
 			if e.shouldLegacyOutcome(resultErr) {
-				recordBlockOutcome(ip, reason, "", duration, BlockOutcomeLive, resultErr, true, "")
+				recordBlockOutcome(ip, reason, SourceWebUI, duration, BlockOutcomeLive, resultErr, true, "")
 			}
 		case "unblock":
 			e.legacyFirewallFailure("unblock", ip, "", "", 0, resultErr)
@@ -115,8 +115,8 @@ func (e *Engine) RestoreBlockIfUnchanged(ip string, expected, prior *BlockedEntr
 			// continues to create an operator-owned row.
 			spray := prior.LoginSpray && prior.Automatic
 			_, err := e.blockIPRequestLocked(ip, prior.Reason, ttl, false, false,
-				ActionRequest{Operation: "block", Target: ip, Reason: prior.Reason, TTL: ttl,
-					Automatic: spray, LoginSpray: spray}, nil, false, prior.ExpiresAt)
+				ActionRequest{Operation: "block", Target: ip, Reason: prior.Reason, Source: SourceWebUI, TTL: ttl,
+					Automatic: spray, LoginSpray: spray}, nil, false, prior)
 			return err
 		}
 	}
