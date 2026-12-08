@@ -5,7 +5,7 @@ CSM includes a native nftables firewall that replaces LFD and fail2ban. It write
 ## Turning it on
 
 1. Set `firewall.enabled: true`, in `/etc/csm/csm.yaml` or in the Web UI. See [Configuration](#configuration).
-2. Check that `tcp_in` lists the ports you manage the host through, such as the sshd port. The shipped list opens SSH port 22 only. Run `csm doctor` to see the [lockout warnings](#lockout-warnings).
+2. The shipped list opens TCP port 22 to the public. Check who should reach each SSH listener, including any custom port. Run `csm doctor` to see the [lockout warnings](#lockout-warnings).
 3. Apply the change. After a YAML edit, run `csm rehash` and `systemctl restart csm`. In the Web UI, **Apply with rollback timer** restarts the daemon and undoes the change unless you confirm it. See [Tentative apply](#tentative-apply-rollback-timer).
 4. Run `csm firewall status` to check the result.
 
@@ -376,7 +376,11 @@ A port with a usable `tcp_in_allow` source stays reachable from that source and 
 
 ### sshd port not open
 
-CSM warns when sshd listens on a port that `tcp_in`, or an explicit `tcp6_in`, does not allow. The shipped `tcp_in` opens 22, so a host that moved sshd to another port loses SSH on the first apply unless that port is added.
+CSM warns when the inbound TCP policy would drop new connections to an SSH listener. A port in `restricted_tcp` can still be unreachable even if it appears in `tcp_in` or `tcp6_in`.
+
+The default public port list includes 22. Existing configurations that omit `tcp_in` inherit this change. If access should be limited to infrastructure addresses or saved `allow-port` entries, include 22 in `restricted_tcp` before applying the firewall. For sources configured with `tcp_in_allow`, see [source-scoped access](configuration.md#firewalltcp_in_allow).
+
+For a public listener on a custom port, include it in `tcp_in` and in any separate `tcp6_in` list. Check that `restricted_tcp` permits the intended access.
 
 This warning compares the policy against the host, not against the config. It therefore runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save, and not on every load.
 

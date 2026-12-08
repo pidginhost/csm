@@ -309,10 +309,6 @@ func TestLoadCountryCIDRsAllBlankLinesAndComments(t *testing.T) {
 func TestDefaultConfigTCPInIncludesCommonPorts(t *testing.T) {
 	cfg := DefaultConfig()
 	wanted := map[int]bool{22: false, 80: false, 443: false, 2083: false}
-	// NB: cfg.TCPIn from DefaultConfig doesn't include 22 explicitly? It actually
-	// includes 20/21/25/... — and 22 is traditionally added elsewhere. Check only
-	// common non-SSH ports that ARE in the default list.
-	delete(wanted, 22)
 	for _, p := range cfg.TCPIn {
 		if _, ok := wanted[p]; ok {
 			wanted[p] = true
