@@ -13,7 +13,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
-- Backups, exports and support bundles no longer include stray copies of the state database left by a compaction preview or an interrupted restore, which kept sessions and secrets.
+- Backups, exports and support bundles no longer include leftover copies of the state database, which could hold sessions and secrets.
 
 ### Added
 
