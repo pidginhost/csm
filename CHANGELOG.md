@@ -11,7 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- The firewall check recognizes confirmation-window rollbacks and still reports outside changes to the restored rules.
+- The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 
