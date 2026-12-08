@@ -95,11 +95,56 @@ func readSnapshotMeta(r io.ReaderAt, offset int64) (snapshotMeta, bool) {
 	}, true
 }
 
-func checkSnapshot(r io.ReaderAt, size int64) error {
+// IsStateDatabaseCopy recognizes an extra CSM database by its root buckets.
+// Inspect the open file so renaming it or linking it into another archive
+// source cannot bypass sanitization. Other services also keep bbolt files in
+// the state directory, and their data belongs in the backup.
+func IsStateDatabaseCopy(f *os.File, size int64) (bool, error) {
+	if size < 4096 {
+		return false, nil
+	}
+	// Complete databases occupy whole pages. For a partial last page,
+	// check the primary header before treating it as ordinary file data.
+	if size%1024 != 0 {
+		if _, ok := readSnapshotMeta(f, 0); !ok {
+			return false, nil
+		}
+	}
+	m, err := latestSnapshotMeta(f, size)
+	if errors.Is(err, errNoSnapshotMeta) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	v := snapshotVerifier{reader: f, meta: m, used: make(map[uint64]bool)}
+	work := []snapshotTree{{id: m.root, root: true}}
+	for len(work) > 0 {
+		tree := work[len(work)-1]
+		work = work[:len(work)-1]
+		children, err := v.treePage(tree)
+		if err != nil {
+			return false, err
+		}
+		for _, child := range children {
+			switch string(child.bucketName) {
+			case webUIMFABucket, "phprelay:meta":
+				return true, nil
+			case "":
+				work = append(work, child)
+			}
+		}
+	}
+	return false, nil
+}
+
+var errNoSnapshotMeta = errors.New("invalid snapshot metadata")
+
+func latestSnapshotMeta(r io.ReaderAt, size int64) (snapshotMeta, error) {
 	// bbolt probes the first 4 KiB for the page size. A shorter file can
 	// pass the metadata checksum while bbolt uses a different page size.
 	if size < 4096 {
-		return fmt.Errorf("database too short for bbolt metadata")
+		return snapshotMeta{}, fmt.Errorf("database too short for bbolt metadata")
 	}
 	m, valid := readSnapshotMeta(r, 0)
 	if !valid {
@@ -107,28 +152,39 @@ func checkSnapshot(r io.ReaderAt, size int64) error {
 		for offset := int64(1024); offset <= 1024<<14 && offset < size-1024; offset *= 2 {
 			if m, valid = readSnapshotMeta(r, offset); valid {
 				if m.pageSize != offset {
-					return fmt.Errorf("misplaced snapshot recovery metadata")
+					return snapshotMeta{}, fmt.Errorf("misplaced snapshot recovery metadata")
 				}
 				break
 			}
 		}
 	}
-	if !valid || m.pageSize < snapshotPageHeader+snapshotMetaSize || m.pageSize > size/2 {
-		return fmt.Errorf("invalid snapshot metadata")
+	if !valid {
+		return snapshotMeta{}, errNoSnapshotMeta
+	}
+	if m.pageSize < snapshotPageHeader+snapshotMetaSize || m.pageSize > size/2 {
+		return snapshotMeta{}, fmt.Errorf("invalid snapshot metadata")
 	}
 	other, otherValid := readSnapshotMeta(r, m.pageSize)
 	if otherValid && other.pageSize != m.pageSize {
-		return fmt.Errorf("inconsistent snapshot page sizes")
+		return snapshotMeta{}, fmt.Errorf("inconsistent snapshot page sizes")
 	}
 	if otherValid && other.txid > m.txid {
 		m = other
 	}
 	// The next write must supersede this transaction.
 	if m.txid == math.MaxUint64 {
-		return fmt.Errorf("snapshot transaction ID exhausted")
+		return snapshotMeta{}, fmt.Errorf("snapshot transaction ID exhausted")
 	}
 	if m.pages < 2 || m.pages > math.MaxInt64 || int64(m.pages) > size/m.pageSize {
-		return fmt.Errorf("snapshot pages exceed file bounds")
+		return snapshotMeta{}, fmt.Errorf("snapshot pages exceed file bounds")
+	}
+	return m, nil
+}
+
+func checkSnapshot(r io.ReaderAt, size int64) error {
+	m, err := latestSnapshotMeta(r, size)
+	if err != nil {
+		return err
 	}
 	v := snapshotVerifier{reader: r, meta: m, used: make(map[uint64]bool)}
 	if m.freelist != ^uint64(0) {
@@ -233,12 +289,13 @@ func (v *snapshotVerifier) freePages() error {
 }
 
 type snapshotTree struct {
-	id        uint64
-	inline    *io.SectionReader
-	min, max  []byte
-	depth     int
-	leafDepth *int // shared within a single branched bucket
-	root      bool // the top-level tree may contain only bucket entries
+	id         uint64
+	inline     *io.SectionReader
+	min, max   []byte
+	depth      int
+	leafDepth  *int   // shared within a single branched bucket
+	root       bool   // the top-level tree may contain only bucket entries
+	bucketName []byte // name of a bucket reached from the root tree
 }
 
 func (v *snapshotVerifier) treePage(tree snapshotTree) ([]snapshotTree, error) {
@@ -338,6 +395,9 @@ func (v *snapshotVerifier) treePage(tree snapshotTree) ([]snapshotTree, error) {
 			return nil, err
 		}
 		child := snapshotTree{id: order.Uint64(bucket[:])}
+		if tree.root {
+			child.bucketName = key
+		}
 		if child.id == 0 {
 			// bbolt may copy the entire bucket value to align its header.
 			// Its writer inlines at most a quarter page after the header.

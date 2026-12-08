@@ -14,6 +14,31 @@ import (
 // never leaves the host.
 const webUIMFABucket = "webui_mfa"
 
+// Legacy records encoded the byte slice as JSON base64. Keep that field
+// readable so an upgrade preserves both the factor and its replay state.
+type storedMFA struct {
+	Base32     string    `json:"secret_base32,omitempty"`
+	Legacy     []byte    `json:"secret,omitempty"`
+	EnrolledAt time.Time `json:"enrolled_at"`
+	LastStep   *int64    `json:"last_step"`
+}
+
+func decodeEnrollment(raw []byte) webmfa.Enrollment {
+	var record storedMFA
+	if json.Unmarshal(raw, &record) != nil || record.LastStep == nil || *record.LastStep < 0 || record.EnrolledAt.IsZero() {
+		return webmfa.Enrollment{}
+	}
+	secret := record.Legacy
+	if record.Base32 != "" {
+		var err error
+		secret, err = webmfa.DecodeSecret(record.Base32)
+		if err != nil {
+			return webmfa.Enrollment{}
+		}
+	}
+	return webmfa.Enrollment{Secret: secret, EnrolledAt: record.EnrolledAt, LastStep: *record.LastStep}
+}
+
 // LoadWebUIMFA returns every enrollment by credential name. A value that does
 // not decode is kept as a zero Enrollment, so its name stays enrolled and
 // fails closed instead of losing its second factor.
@@ -25,11 +50,7 @@ func (db *DB) LoadWebUIMFA() (map[string]webmfa.Enrollment, error) {
 			return nil
 		}
 		return b.ForEach(func(k, v []byte) error {
-			var e webmfa.Enrollment
-			if json.Unmarshal(v, &e) != nil {
-				e = webmfa.Enrollment{}
-			}
-			out[string(k)] = e
+			out[string(k)] = decodeEnrollment(v)
 			return nil
 		})
 	})
@@ -41,7 +62,8 @@ func (db *DB) LoadWebUIMFA() (map[string]webmfa.Enrollment, error) {
 
 // PutWebUIMFA stores name's enrollment, replacing any earlier one.
 func (db *DB) PutWebUIMFA(name string, e webmfa.Enrollment) error {
-	raw, err := json.Marshal(e) // #nosec G117 -- stored only in the local 0600 state db; store export and csm backup strip this bucket
+	record := storedMFA{Base32: webmfa.EncodeSecret(e.Secret), EnrolledAt: e.EnrolledAt, LastStep: &e.LastStep}
+	raw, err := json.Marshal(record) // #nosec G117 -- stored only in the local 0600 state db; store export and csm backup strip this bucket
 	if err != nil {
 		return err
 	}
@@ -59,6 +81,10 @@ func (db *DB) DeleteWebUIMFA(name string) (bool, error) {
 	deleted := false
 	err := boltUpdate(db.bolt, func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(webUIMFABucket))
+		if b != nil && b.Bucket([]byte(name)) != nil {
+			deleted = true
+			return b.DeleteBucket([]byte(name))
+		}
 		if b == nil || b.Get([]byte(name)) == nil {
 			return nil
 		}

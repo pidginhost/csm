@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,9 +21,11 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+var fixtureMFAKey = rand.Text()[:20]
+
 func testEnrollment() webmfa.Enrollment {
 	return webmfa.Enrollment{
-		Secret:     []byte("mfa-test-secret-marker"),
+		Secret:     []byte(fixtureMFAKey),
 		EnrolledAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		LastStep:   59000123,
 	}
@@ -58,7 +61,15 @@ func TestWebUIMFAPersistsAcrossReopen(t *testing.T) {
 		t.Fatal("enrollment missing after reopen")
 	}
 	if !bytes.Equal(e.Secret, want.Secret) || !e.EnrolledAt.Equal(want.EnrolledAt) || e.LastStep != want.LastStep {
-		t.Fatalf("enrollment changed across reopen: got %+v, want %+v", e, want)
+		t.Fatal("enrollment changed across reopen")
+	}
+	now := time.Unix(want.LastStep*webmfa.StepSeconds, 0)
+	manager, err := webmfa.New(db, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := manager.Check("operator", "credential", webmfa.Code(e.Secret, want.LastStep)); result.Outcome != webmfa.Replay {
+		t.Fatalf("reopened store returned %v for the last accepted step", result.Outcome)
 	}
 }
 
@@ -129,8 +140,8 @@ func TestWebUIMFACorruptEntryKept(t *testing.T) {
 // encoded secret, live or in free pages.
 func assertSnapshotHasNoMFA(t *testing.T, snapshotBytes []byte) {
 	t.Helper()
-	encoded := base64.StdEncoding.EncodeToString(testEnrollment().Secret)
-	if bytes.Contains(snapshotBytes, []byte(encoded)) || bytes.Contains(snapshotBytes, testEnrollment().Secret) {
+	encoded := webmfa.EncodeSecret(testEnrollment().Secret)
+	if bytes.Contains(snapshotBytes, []byte(base64.StdEncoding.EncodeToString(testEnrollment().Secret))) || bytes.Contains(snapshotBytes, []byte(encoded)) || bytes.Contains(snapshotBytes, testEnrollment().Secret) {
 		t.Fatal("snapshot carries the MFA secret")
 	}
 	path := filepath.Join(t.TempDir(), "snapshot.db")
@@ -218,9 +229,18 @@ func TestExportSkipsStateDBLeftovers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			encoded := []byte(base64.StdEncoding.EncodeToString(testEnrollment().Secret))
+			encoded := []byte(webmfa.EncodeSecret(testEnrollment().Secret))
 			if !bytes.Contains(raw, encoded) {
 				t.Fatal("fixture copy does not carry the secret")
+			}
+			subdir := filepath.Join(dir, "archives")
+			if err = os.Mkdir(subdir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"saved-copy", "csm-export-bbolt-1234.snap", ".csm-backup-db-1234.snap"} {
+				if err = os.WriteFile(filepath.Join(subdir, name), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, name := range stateDBLeftovers {
 				if err = os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
@@ -238,12 +258,19 @@ func TestExportSkipsStateDBLeftovers(t *testing.T) {
 			if err = os.WriteFile(filepath.Join(dir, "kept.json"), []byte("{}"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			other, openErr := bolt.Open(filepath.Join(dir, "other.db"), 0o600, nil)
+			if openErr != nil {
+				t.Fatal(openErr)
+			}
+			if closeErr := other.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
 			archive := filepath.Join(t.TempDir(), "export.csmbak")
 			if _, err = db.Export(ExportOptions{StatePath: dir, DstPath: archive, IncludeFile: tc.include, Manifest: defaultManifest()}); err != nil {
 				t.Fatal(err)
 			}
 			names := archiveEntryNames(t, archive)
-			if !names[stateEntryPrefix+"kept.json"] {
+			if !names[stateEntryPrefix+"kept.json"] || !names[stateEntryPrefix+"other.db"] {
 				t.Fatalf("export dropped ordinary state: %v", names)
 			}
 			for name := range names {
@@ -273,8 +300,8 @@ func assertArchiveHasNoMFASecret(t *testing.T, archive string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded := []byte(base64.StdEncoding.EncodeToString(testEnrollment().Secret))
-	if bytes.Contains(plain, testEnrollment().Secret) || bytes.Contains(plain, encoded) {
+	encoded := []byte(webmfa.EncodeSecret(testEnrollment().Secret))
+	if bytes.Contains(plain, testEnrollment().Secret) || bytes.Contains(plain, encoded) || bytes.Contains(plain, []byte(base64.StdEncoding.EncodeToString(testEnrollment().Secret))) {
 		t.Fatal("archive carries the MFA secret")
 	}
 }
@@ -324,9 +351,14 @@ func TestImportDropsWebUIMFA(t *testing.T) {
 	})
 
 	restoredState := filepath.Join(t.TempDir(), "state")
-	result, err := Import(ImportOptions{SrcPath: withMFA, StatePath: restoredState, Only: "all", CurrentPlatform: defaultPlatform()})
+	withScratch := filepath.Join(t.TempDir(), "with-scratch.csmbak")
+	rewriteArchiveAppendingFile(t, withMFA, withScratch, "state/archives/.csm-backup-db-1234.snap", carrierBytes)
+	result, err := Import(ImportOptions{SrcPath: withScratch, StatePath: restoredState, Only: "all", CurrentPlatform: defaultPlatform()})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(filepath.Join(restoredState, "archives/.csm-backup-db-1234.snap")); !os.IsNotExist(statErr) {
+		t.Error("restored a raw database snapshot")
 	}
 	if slices.Contains(result.BucketsRestored, webUIMFABucket) {
 		t.Error("import reported the MFA bucket as restored")
@@ -401,5 +433,69 @@ func TestDisarmWebUIMFASnapshotLeavesUnenrolledSnapshotUntouched(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("disarm rewrote a snapshot that never held an enrollment")
+	}
+}
+
+func TestEnrollmentStorageUsesBase32(t *testing.T) {
+	db := openTestDB(t)
+	key, err := webmfa.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := webmfa.Enrollment{Secret: key, EnrolledAt: time.Now(), LastStep: 7}
+	if err = db.PutWebUIMFA("ops", e); err != nil {
+		t.Fatal(err)
+	}
+	err = db.bolt.View(func(tx *bolt.Tx) error {
+		if !bytes.Contains(tx.Bucket([]byte(webUIMFABucket)).Get([]byte("ops")), []byte(webmfa.EncodeSecret(key))) {
+			t.Error("stored enrollment lacks base32 secret")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadWebUIMFALegacyAndIncompleteRecords(t *testing.T) {
+	db := openTestDB(t)
+	key, err := webmfa.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]any{"secret": key, "enrolled_at": time.Now(), "last_step": 7}
+	err = db.bolt.Update(func(tx *bolt.Tx) error {
+		b, createErr := tx.CreateBucketIfNotExists([]byte(webUIMFABucket))
+		if createErr != nil {
+			return createErr
+		}
+		for _, name := range []string{"legacy", "incomplete"} {
+			raw, encodeErr := json.Marshal(old)
+			if encodeErr != nil {
+				return encodeErr
+			}
+			if putErr := b.Put([]byte(name), raw); putErr != nil {
+				return putErr
+			}
+			delete(old, "last_step")
+		}
+		_, createErr = b.CreateBucket([]byte("nested"))
+		return createErr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoadWebUIMFA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got["legacy"].Secret, key) || got["legacy"].LastStep != 7 {
+		t.Error("lost legacy enrollment or replay state")
+	}
+	if broken, ok := got["incomplete"]; !ok || len(broken.Secret) != 0 {
+		t.Error("record missing its replay state did not fail closed")
+	}
+	if removed, err := db.DeleteWebUIMFA("nested"); err != nil || !removed {
+		t.Errorf("could not remove corrupt nested enrollment: %v, %v", removed, err)
 	}
 }

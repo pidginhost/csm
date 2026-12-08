@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -391,7 +392,7 @@ func TestBackupArchiveSkipsStateDBLeftovers(t *testing.T) {
 	if openErr != nil {
 		t.Fatal(openErr)
 	}
-	secret := []byte("mfa-leftover-secret-marker")
+	secret := []byte(rand.Text()[:20])
 	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
 		t.Fatal(err)
 	}
@@ -410,9 +411,18 @@ func TestBackupArchiveSkipsStateDBLeftovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded := []byte(base64.StdEncoding.EncodeToString(secret))
+	encoded := []byte(webmfa.EncodeSecret(secret))
 	if !bytes.Contains(raw, encoded) {
 		t.Fatal("fixture copy does not carry the secret")
+	}
+	subdir := filepath.Join(stateDir, "archives")
+	if err = os.Mkdir(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"saved-copy", "csm-export-bbolt-1234.snap", ".csm-backup-db-1234.snap"} {
+		if err = os.WriteFile(filepath.Join(subdir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, name := range []string{".csm-restore-old-1234", ".csm-restore-new-1234", ".session-free-1234", ".csm-backup-db-1234.snap"} {
 		if err = os.WriteFile(filepath.Join(stateDir, name), raw, 0o600); err != nil {
@@ -455,7 +465,7 @@ func TestBackupArchiveSkipsStateDBLeftovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(plain, secret) || bytes.Contains(plain, encoded) {
+	if bytes.Contains(plain, secret) || bytes.Contains(plain, encoded) || bytes.Contains(plain, []byte(base64.StdEncoding.EncodeToString(secret))) {
 		t.Fatal("backup carries the MFA secret")
 	}
 }
@@ -467,7 +477,7 @@ func TestBackupArchiveStripsWebUIMFA(t *testing.T) {
 	if openErr != nil {
 		t.Fatal(openErr)
 	}
-	secret := []byte("mfa-backup-secret-marker")
+	secret := []byte(rand.Text()[:20])
 	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +489,7 @@ func TestBackupArchiveStripsWebUIMFA(t *testing.T) {
 		t.Fatal(err)
 	}
 	archived := tarEntryBytes(t, out, "state/csm.db")
-	if bytes.Contains(archived, secret) || bytes.Contains(archived, []byte(base64.StdEncoding.EncodeToString(secret))) {
+	if bytes.Contains(archived, secret) || bytes.Contains(archived, []byte(webmfa.EncodeSecret(secret))) || bytes.Contains(archived, []byte(base64.StdEncoding.EncodeToString(secret))) {
 		t.Fatal("backup carries the MFA secret")
 	}
 	restoredDir := filepath.Join(dir, "snapshot")

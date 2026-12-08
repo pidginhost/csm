@@ -177,7 +177,7 @@ func (s *Server) auditSessionRevoke(r *http.Request, actor, via, id string) {
 	s.auditLogAs(r, actor, via, "session_revoke", id, "browser session revoked")
 }
 
-// RevokeCredentialSessions logs out every browser session of the token name
+// RevokeCredentialSessions logs out sessions superseded by the enrollment change
 // and records action for root at the CLI. The audit entry is written even
 // when a revocation fails, since the enrollment change it follows stands.
 func (s *Server) RevokeCredentialSessions(name, action string) (int, error) {
@@ -198,6 +198,13 @@ func (s *Server) revokeNamedSessions(name string) (int, error) {
 	for _, rec := range records {
 		if rec.Name != name {
 			continue
+		}
+		// A login may have completed under the new enrollment before this
+		// cleanup reached the session store.
+		if s.mfa != nil {
+			if _, current := s.credentialForRecord(rec, "admin"); current {
+				continue
+			}
 		}
 		if err := s.sessions.Revoke(rec.ID); err != nil {
 			return n, err

@@ -74,7 +74,7 @@ type Result struct {
 }
 
 // Listed is one enrollment without its secret. Unusable marks a stored
-// enrollment with no secret: its logins always fail.
+// enrollment that cannot verify a code.
 type Listed struct {
 	Name       string
 	EnrolledAt time.Time
@@ -88,10 +88,11 @@ type Pending struct {
 }
 
 type pendingEntry struct {
-	name    string
-	secret  []byte
-	replace bool
-	created time.Time
+	name     string
+	secret   []byte
+	replace  bool
+	revision uint64
+	created  time.Time
 }
 
 type failKey struct{ name, credential string }
@@ -116,24 +117,26 @@ func (f *failures) expire(now time.Time) bool {
 // One mutex covers the code check, the step compare, the persist and the
 // cache update, so a code is accepted at most once.
 type Manager struct {
-	mu      sync.Mutex
-	st      Store
-	now     func() time.Time
-	loadErr error
-	enr     map[string]Enrollment
-	pending map[string]pendingEntry
-	fails   map[failKey]*failures
+	mu       sync.Mutex
+	st       Store
+	now      func() time.Time
+	loadErr  error
+	enr      map[string]Enrollment
+	revision map[string]uint64 // session.New clears all sessions at daemon startup
+	pending  map[string]pendingEntry
+	fails    map[failKey]*failures
 }
 
 // New loads every enrollment. On a load error it returns the error and a
 // manager that fails closed: every name is enrolled and every check fails.
 func New(st Store, now func() time.Time) (*Manager, error) {
 	m := &Manager{
-		st:      st,
-		now:     now,
-		enr:     map[string]Enrollment{},
-		pending: map[string]pendingEntry{},
-		fails:   map[failKey]*failures{},
+		st:       st,
+		now:      now,
+		enr:      map[string]Enrollment{},
+		revision: map[string]uint64{},
+		pending:  map[string]pendingEntry{},
+		fails:    map[failKey]*failures{},
 	}
 	enr, err := st.LoadWebUIMFA()
 	if err != nil {
@@ -142,6 +145,7 @@ func New(st Store, now func() time.Time) (*Manager, error) {
 	}
 	for k, v := range enr {
 		m.enr[k] = v
+		m.revision[k] = 1
 	}
 	return m, nil
 }
@@ -154,13 +158,17 @@ func (m *Manager) LoadError() error {
 
 // Enrolled reports whether name has a confirmed enrollment.
 func (m *Manager) Enrolled(name string) bool {
+	enrolled, _ := m.State(name)
+	return enrolled
+}
+
+// State returns the policy and its revision together. Each confirmed change
+// invalidates sessions, even when replacing one enrollment with another.
+func (m *Manager) State(name string) (enrolled bool, revision uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loadErr != nil {
-		return true
-	}
 	_, ok := m.enr[name]
-	return ok
+	return ok || m.loadErr != nil, m.revision[name]
 }
 
 // List returns every enrollment sorted by name.
@@ -169,7 +177,7 @@ func (m *Manager) List() []Listed {
 	defer m.mu.Unlock()
 	out := make([]Listed, 0, len(m.enr))
 	for name, e := range m.enr {
-		out = append(out, Listed{Name: name, EnrolledAt: e.EnrolledAt, Unusable: len(e.Secret) == 0})
+		out = append(out, Listed{Name: name, EnrolledAt: e.EnrolledAt, Unusable: len(e.Secret) != secretBytes})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -200,7 +208,7 @@ func (m *Manager) Begin(name string, replace bool) (Pending, error) {
 		m.dropOldestPending()
 	}
 	p := Pending{ID: hex.EncodeToString(id[:]), Secret: secret}
-	m.pending[p.ID] = pendingEntry{name: name, secret: bytes.Clone(secret), replace: replace, created: now}
+	m.pending[p.ID] = pendingEntry{name: name, secret: bytes.Clone(secret), replace: replace, revision: m.revision[name], created: now}
 	return p, nil
 }
 
@@ -223,12 +231,17 @@ func (m *Manager) Confirm(id, code string) (string, error) {
 		delete(m.pending, id)
 		return "", ErrEnrolled
 	}
+	if p.revision != m.revision[p.name] {
+		delete(m.pending, id)
+		return "", ErrPendingUnknown
+	}
 	e := Enrollment{Secret: p.secret, EnrolledAt: now, LastStep: step}
 	if err := m.st.PutWebUIMFA(p.name, e); err != nil {
 		return "", fmt.Errorf("webmfa: save enrollment: %w", err)
 	}
 	delete(m.pending, id)
 	m.enr[p.name] = e
+	m.revision[p.name]++
 	return p.name, nil
 }
 
@@ -240,7 +253,15 @@ func (m *Manager) Remove(name string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("webmfa: delete enrollment: %w", err)
 	}
-	delete(m.enr, name)
+	for id, p := range m.pending {
+		if p.name == name {
+			delete(m.pending, id)
+		}
+	}
+	if ok {
+		delete(m.enr, name)
+		m.revision[name]++
+	}
 	return ok, nil
 }
 
@@ -263,7 +284,7 @@ func (m *Manager) Check(name, credential, code string) Result {
 	if !ok {
 		return Result{Outcome: OK}
 	}
-	if len(e.Secret) == 0 {
+	if len(e.Secret) != secretBytes {
 		return Result{Outcome: Failed}
 	}
 	key := failKey{name, credential}

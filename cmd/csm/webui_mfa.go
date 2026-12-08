@@ -41,29 +41,33 @@ func runWebUIMFA(args []string, in io.Reader, out, errOut io.Writer, send contro
 	}
 	rest := args[1:]
 	switch args[0] {
-	case "enroll":
+	case "enroll", "remove":
 		var names []string
-		replace, bad := false, false
+		replace, positional := false, false
 		for _, a := range rest {
 			switch {
-			case a == "--replace":
+			case positional:
+				names = append(names, a)
+			case a == "--":
+				positional = true
+			case a == "--replace" && args[0] == "enroll":
 				replace = true
 			case strings.HasPrefix(a, "-"):
-				bad = true
+				fmt.Fprintln(errOut, webUIMFAUsage)
+				return 2
 			default:
 				names = append(names, a)
 			}
 		}
-		if !bad && len(names) == 1 {
+		if len(names) == 1 {
+			if args[0] == "remove" {
+				return webUIMFARemove(names[0], out, errOut, send)
+			}
 			return webUIMFAEnroll(names[0], replace, in, out, errOut, send)
 		}
 	case "list":
 		if len(rest) == 0 {
 			return webUIMFAList(out, errOut, send)
-		}
-	case "remove":
-		if len(rest) == 1 && !strings.HasPrefix(rest[0], "-") {
-			return webUIMFARemove(rest[0], out, errOut, send)
 		}
 	}
 	fmt.Fprintln(errOut, webUIMFAUsage)

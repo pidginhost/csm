@@ -426,3 +426,70 @@ func TestLoginRemoveRaceRevokesSession(t *testing.T) {
 		})
 	}
 }
+
+func TestLoginReplaceRaceRefusesOldFactor(t *testing.T) {
+	f := newMFAServer(t, true)
+	secret := f.enroll("ops")
+	f.s.loginSessionHook = func() {
+		p, err := f.m.Begin("ops", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.m.Confirm(p.ID, f.code(p.Secret)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.s.RevokeCredentialSessions("ops", "mfa_enroll"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := f.login("192.0.2.81:1000", url.Values{"token": {mfaOpsToken}, "code": {f.code(secret)}})
+	if sessionCookie(w) != "" {
+		t.Fatal("login issued a cookie after the factor changed")
+	}
+	requireLoginRefused(t, w, "Invalid token or code")
+	if f.sessionsOf("ops") != 0 {
+		t.Fatal("stale login retained a session")
+	}
+}
+
+func TestSessionInvalidAsSoonAsMFAChanges(t *testing.T) {
+	f := newMFAServer(t, false)
+	requireCookie := func(token string) string {
+		t.Helper()
+		w := f.login("192.0.2.82:1000", url.Values{"token": {token}})
+		c := sessionCookie(w)
+		if c == "" {
+			t.Fatal("login did not issue a cookie")
+		}
+		return c
+	}
+	ops, spare := requireCookie(mfaOpsToken), requireCookie(mfaSpareToken)
+	f.enroll("ops") // The session store has not performed the revocations yet.
+	if _, ok := f.s.sessionCredential(ops, "admin", false); ok {
+		t.Error("old cookie remained valid")
+	}
+	if _, ok := f.s.sessionCredential(spare, "admin", false); !ok {
+		t.Error("unrelated credential lost its session")
+	}
+}
+
+func TestEnrollmentCleanupKeepsNewlyVerifiedLogin(t *testing.T) {
+	f := newMFAServer(t, false)
+	before := f.login("192.0.2.83:1000", url.Values{"token": {mfaOpsToken}})
+	if sessionCookie(before) == "" {
+		t.Fatal("initial login failed")
+	}
+	secret := f.enroll("ops")
+	after := f.login("192.0.2.83:1000", url.Values{"token": {mfaOpsToken}, "code": {f.code(secret)}})
+	cookie := sessionCookie(after)
+	if cookie == "" {
+		t.Fatal("MFA login failed")
+	}
+	n, err := f.s.RevokeCredentialSessions("ops", "mfa_enroll")
+	if err != nil || n != 1 {
+		t.Fatalf("cleanup revoked %d sessions, want one: %v", n, err)
+	}
+	if _, ok := f.s.sessionCredential(cookie, "admin", false); !ok {
+		t.Fatal("cleanup revoked the new login")
+	}
+}

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/antispam/learn"
 	csmstore "github.com/pidginhost/csm/internal/store"
@@ -272,7 +274,11 @@ func TestRestoreLearningOnlyKeepsLiveWebUIMFA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = live.PutWebUIMFA("operator", webmfa.Enrollment{Secret: []byte("live-secret"), LastStep: 7}); err != nil {
+	secret, err := webmfa.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
 		t.Fatal(err)
 	}
 	if err = live.Close(); err != nil {
@@ -286,7 +292,7 @@ func TestRestoreLearningOnlyKeepsLiveWebUIMFA(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = restored.Close() }()
-	if got, loadErr := restored.LoadWebUIMFA(); loadErr != nil || len(got) != 1 {
+	if got, loadErr := restored.LoadWebUIMFA(); loadErr != nil || len(got) != 1 || !bytes.Equal(got["operator"].Secret, secret) || got["operator"].LastStep != 7 {
 		t.Fatalf("learning-only restore dropped live enrollments: %d, %v", len(got), loadErr)
 	}
 }

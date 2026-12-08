@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"net"
@@ -220,6 +221,7 @@ func TestRestoreArchiveSkipsTransientStateFromOlderBackup(t *testing.T) {
 	entries := []archiveTestEntry{
 		{name: "state/csm.db", size: int64(len(dbBytes)), body: dbBytes},
 		{name: "state/latest_findings.json", size: 2, body: []byte("[]")},
+		{name: "state/archives/.csm-backup-db-1234.snap", size: 3, body: []byte("raw")},
 		{name: "state/firewall/confirm_pending", size: 7, body: []byte("pending")},
 		{name: "state/exports/export-old/staged.csmbak", size: 7, body: []byte("partial")},
 	}
@@ -233,7 +235,7 @@ func TestRestoreArchiveSkipsTransientStateFromOlderBackup(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "latest_findings.json")); err != nil {
 		t.Fatalf("ordinary state file not restored: %v", err)
 	}
-	for _, rel := range []string{"firewall/confirm_pending", "exports/export-old/staged.csmbak"} {
+	for _, rel := range []string{"firewall/confirm_pending", "exports/export-old/staged.csmbak", "archives/.csm-backup-db-1234.snap"} {
 		if _, err := os.Stat(filepath.Join(dst, filepath.FromSlash(rel))); !os.IsNotExist(err) {
 			t.Fatalf("restore imported transient state %q: %v", rel, err)
 		}
@@ -756,7 +758,7 @@ func TestRestoreArchiveStripsWebUIMFA(t *testing.T) {
 	if openErr != nil {
 		t.Fatal(openErr)
 	}
-	secret := []byte("mfa-restore-secret-marker")
+	secret := []byte(rand.Text()[:20])
 	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +780,7 @@ func TestRestoreArchiveStripsWebUIMFA(t *testing.T) {
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if bytes.Contains(restoredBytes, secret) || bytes.Contains(restoredBytes, []byte(base64.StdEncoding.EncodeToString(secret))) {
+	if bytes.Contains(restoredBytes, secret) || bytes.Contains(restoredBytes, []byte(webmfa.EncodeSecret(secret))) || bytes.Contains(restoredBytes, []byte(base64.StdEncoding.EncodeToString(secret))) {
 		t.Fatal("restore brought back the MFA secret")
 	}
 	restoredDB, openErr := csmstore.Open(dst)

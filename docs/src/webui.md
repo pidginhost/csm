@@ -568,7 +568,7 @@ To show the URI as a QR code, run `qrencode -t ansiutf8` in a second terminal, p
 - The command accepts three codes, then gives up. An unconfirmed enrollment expires after 10 minutes.
 - The code that confirms the enrollment cannot log in. Wait for the next one.
 - A token that is already enrolled needs `--replace`. The old enrollment keeps working until the new code is confirmed.
-- Enrolling logs out every browser session of that token, and writes an audit entry.
+- Enrolling or replacing an authenticator ends existing sessions for that token. A sign-in already in progress must start again. CSM records the change in the audit log.
 
 #### Logging in with a code
 
@@ -601,19 +601,19 @@ With `require_mfa` on, an admin token that is not enrolled cannot log in to the 
 - It governs browser logins only. Unenrolled admin tokens keep working as API bearer tokens.
 - Enroll at least one admin token before you turn it on.
 
-`csm doctor` warns when no admin token is enrolled, and for each unenrolled admin token without `allowed_ips`.
+`csm doctor` warns when no current admin token has a usable enrollment, and for each current unenrolled admin token without `allowed_ips`.
 
 #### Listing, removing and a lost device
 
 `csm webui mfa list` prints the enrolled tokens, when each was enrolled and whether `require_mfa` is on. It never prints a secret. An enrollment whose stored secret cannot be read is listed as unusable: its logins always fail. Remove it and enroll again. `csm doctor` warns about it too.
 
-`csm webui mfa remove <name>` deletes an enrollment and logs out that token's browser sessions. This is also the recovery for a lost device: root removes the enrollment, then enrolls again. There are no recovery codes.
+`csm webui mfa remove <name>` deletes the enrollment, cancels pending enrollments for that name and logs out its browser sessions. This is also the recovery for a lost device: root removes the enrollment, then enrolls again. There are no recovery codes.
 
 Removing a token from `webui.tokens` does not remove its enrollment. A token added later under the same name would use it. Changing a token from admin to another scope keeps its enrollment too, and it applies again if the token goes back to admin. `csm doctor` warns about both; remove such an enrollment with `csm webui mfa remove <name>`.
 
 #### Backup and restore
 
-Enrollments never leave the server. `csm backup`, `csm store export`, scheduled backups and support bundles leave them out. A restore or a full store import removes every enrollment, so enroll again afterwards. With `require_mfa` on, admins cannot log in to the browser until they do.
+Enrollments never leave the server. `csm backup`, `csm store export`, scheduled backups and support bundles leave them out. Restoring the state database or running a full store import removes every enrollment, so enroll again afterwards. With `require_mfa` on, admins cannot log in to the browser until they do.
 
 #### When MFA state cannot be read
 
