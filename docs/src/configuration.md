@@ -860,11 +860,10 @@ email_protection:
 firewall:
   enabled: false
 
-  # Open ports (IPv4). SSH (22) is intentionally absent; uncomment in
-  # the YAML lists if sshd listens on 22. TCP 853 is DNS-over-TLS;
-  # UDP 853 is DNS-over-QUIC.
+  # Open ports (IPv4). If sshd listens on a port other than 22, add
+  # that port. TCP 853 is DNS-over-TLS; UDP 853 is DNS-over-QUIC.
   # 6277/24441 are DCC/Pyzor network checks used by SpamAssassin.
-  tcp_in: [20,21,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]
+  tcp_in: [20,21,22,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]
   tcp_out: [20,21,25,26,37,43,53,80,110,113,443,465,587,853,873,993,995,2082,2083,2086,2087,2089,2195,2325,2703]
   udp_in: [53,443,853]
   udp_out: [53,113,123,443,853,873,6277,24441]

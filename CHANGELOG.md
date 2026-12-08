@@ -21,6 +21,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Changed
 
+- New installs open SSH port 22 in the default firewall port list, so turning the firewall on no longer cuts SSH.
 - Spam learning now also runs on rspamd 4.3.
 
 ### Fixed

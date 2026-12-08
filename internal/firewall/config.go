@@ -305,12 +305,11 @@ type PortFloodRule struct {
 func DefaultConfig() *FirewallConfig {
 	return &FirewallConfig{
 		Enabled: false,
-		// SSH (22) is intentionally absent. Many cPanel hosts move sshd to
-		// 2087 or other alt ports; operators who keep sshd on 22 must add
-		// it explicitly. TCP 853 enables DNS-over-TLS; UDP 853 enables
-		// DNS-over-QUIC.
+		// 22 stays open so enabling the firewall never cuts SSH; hosts with
+		// sshd on another port add that port. TCP 853 enables DNS-over-TLS;
+		// UDP 853 enables DNS-over-QUIC.
 		TCPIn: []int{
-			20, 21, 25, 26, 53, 80, 110, 143, 443, 465, 587,
+			20, 21, 22, 25, 26, 53, 80, 110, 143, 443, 465, 587,
 			853, 993, 995, 2077, 2078, 2079, 2080, 2082, 2083,
 			2091, 2095, 2096,
 		},
