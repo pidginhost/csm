@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -61,6 +62,10 @@ type modsecWindowSummary struct {
 var (
 	modsecDedup      sync.Map // key: "IP:ruleID" → value: time.Time
 	modsecBlockCount sync.Map // key: IP → value: *modsecIPCounter
+	// LiteSpeed logs each match natively ("triggered!") and then again in the
+	// Apache format, which carries the action, message, host and client. Once
+	// the log has shown that format, the native twin would only count twice.
+	modsecApacheFormatSeen atomic.Bool
 )
 
 // Classifier gaps describe the confidence table, not a source, so they are
@@ -173,7 +178,7 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	check := "modsec_warning_realtime"
 	if strings.HasPrefix(logMessage, "Access denied") {
 		check = "modsec_block_realtime"
-	} else if isLiteSpeed && strings.HasPrefix(logMessage, "mod_security rule ") && strings.Contains(logMessage, "triggered!") {
+	} else if isLiteSpeedTrigger(logMessage, isLiteSpeed) {
 		check = classifyLiteSpeedTrigger(ruleID)
 	}
 
@@ -248,6 +253,12 @@ func domainOrEmpty(hostname string) string {
 	return hostname
 }
 
+// isLiteSpeedTrigger reports LiteSpeed's own "triggered!" line, which names
+// only the rule.
+func isLiteSpeedTrigger(logMessage string, isLiteSpeed bool) bool {
+	return isLiteSpeed && strings.HasPrefix(logMessage, "mod_security rule ") && strings.Contains(logMessage, "triggered!")
+}
+
 // classifyLiteSpeedTrigger decides whether a LiteSpeed mod_security
 // "triggered!" line represents a real deny (block_realtime) or merely an
 // informational pass-action match (warning_realtime), based on the rule's
@@ -305,6 +316,12 @@ func modsecRuleFileBase(path string) string {
 //  3. Then check dedup - suppress the base finding if a duplicate, but still
 //     return any escalation finding from step 2.
 func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding {
+	switch logMessage, isLiteSpeed := modsec.ErrorLogMessage(line); {
+	case logMessage != "" && !isLiteSpeed:
+		modsecApacheFormatSeen.Store(true)
+	case isLiteSpeedTrigger(logMessage, isLiteSpeed) && modsecApacheFormatSeen.Load():
+		return nil
+	}
 	raw := parseModSecLogLine(line, cfg)
 	if len(raw) == 0 {
 		return nil

@@ -249,6 +249,8 @@ To scan error-log records, include the source in the `web_server.modsec_audit_lo
 
 LiteSpeed logs every rule match as `triggered!`, whether or not the rule denied the request. CSM therefore looks up each rule's action in the installed rule files. Apache logs say whether a request was denied and do not need the lookup.
 
+LiteSpeed on cPanel also writes each match a second time in the Apache format, right after its `triggered!` line. Once the log has shown that format, CSM reads only the Apache-format line, so a match counts once. The first `triggered!` line after a daemon restart still counts, because the format has not been seen yet.
+
 A rule whose action is `block` does what the `SecDefaultAction` for its phase says, and `pass` when there is none, as in ModSecurity. OWASP CRS in anomaly scoring mode sets `pass`, so its detection rules count as warnings, not denies.
 
 CSM does not follow `Include` order. A `SecDefaultAction` applies to the rules in its own directory and below, so a vendor pack's setup file governs that pack and no other.

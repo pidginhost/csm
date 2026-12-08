@@ -11,6 +11,7 @@ import (
 func resetModSecCounters() {
 	modsecBlockCount = sync.Map{}
 	modsecDedup = sync.Map{}
+	modsecApacheFormatSeen.Store(false)
 	modsecGapMu.Lock()
 	modsecGapReported = map[int]time.Time{}
 	modsecGapMu.Unlock()
