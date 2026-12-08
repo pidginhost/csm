@@ -138,7 +138,7 @@ func TestKernelAllowRetryWithAbsentBlock(t *testing.T) {
 	if err := e.Apply(); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.AllowIP("192.0.2.10", "via CLI"); err != nil {
+	if err := e.AllowIP("192.0.2.10", "via CLI", ""); err != nil {
 		t.Fatal(err)
 	}
 	assertKernelIntervalSet(t, e, e.setAllowed, map[string]bool{"192.0.2.10": false})

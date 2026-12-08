@@ -44,7 +44,7 @@ func TestLegacyAutomaticBlockStampsItsRow(t *testing.T) {
 			if tc.automatic {
 				_, err = e.BlockIPOutcome(tc.ip, tc.reason, tc.ttl)
 			} else {
-				err = e.BlockIPForce(tc.ip, tc.reason, tc.ttl)
+				err = e.BlockIPForce(tc.ip, tc.reason, "", tc.ttl)
 			}
 			if err != nil {
 				t.Fatalf("block: %v", err)
@@ -130,7 +130,7 @@ func TestOperatorBlockNeverEvictsAnAdmissionRow(t *testing.T) {
 				return elements, nil
 			}
 			writeRawFirewallState(t, e, FirewallState{Blocked: tc.rows})
-			if err := e.BlockIPForce(tc.target, "operator", time.Hour); err != nil {
+			if err := e.BlockIPForce(tc.target, "operator", "", time.Hour); err != nil {
 				t.Fatalf("operator block: %v", err)
 			}
 			state := readRawFirewallState(t, e)

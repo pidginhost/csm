@@ -173,7 +173,7 @@ func blockOutcomeValue(t *testing.T, outcome, source string) float64 {
 
 type stubForceBlocker struct{ err error }
 
-func (b stubForceBlocker) BlockIPForce(string, string, time.Duration) error { return b.err }
+func (b stubForceBlocker) BlockIPForce(string, string, string, time.Duration) error { return b.err }
 
 // Operator CLI blocks report into the shared outcome metric so dashboards
 // see every block source, not only auto-response.
@@ -192,6 +192,24 @@ func TestOperatorForceBlockCountsMetric(t *testing.T) {
 	}
 	if got := blockOutcomeValue(t, "error", checks.BlockSourceCLI); got != beforeErr+1 {
 		t.Fatalf("error/cli = %v, want %v", got, beforeErr+1)
+	}
+}
+
+type sourceForceBlocker struct{ source *string }
+
+func (b sourceForceBlocker) BlockIPForce(_, _, source string, _ time.Duration) error {
+	*b.source = source
+	return nil
+}
+
+// A CLI block keeps its source whatever reason the operator typed.
+func TestOperatorForceBlockNamesTheCLI(t *testing.T) {
+	var source string
+	if err := operatorForceBlock(sourceForceBlocker{&source}, "203.0.113.75", "auto-block copied by hand", 0); err != nil {
+		t.Fatal(err)
+	}
+	if source != firewall.SourceCLI {
+		t.Fatalf("source = %q, want %q", source, firewall.SourceCLI)
 	}
 }
 

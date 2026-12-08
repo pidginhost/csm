@@ -20,7 +20,7 @@ func TestEngineAllowIPPortAddsEntry(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	if err := e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql admin"); err != nil {
+	if err := e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql admin", ""); err != nil {
 		t.Fatalf("AllowIPPort: %v", err)
 	}
 	state := e.loadStateFile()
@@ -40,8 +40,8 @@ func TestEngineAllowIPPortDedupsSameTriplet(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "first")
-	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "second")
+	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "first", "")
+	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "second", "")
 
 	state := e.loadStateFile()
 	if len(state.PortAllowed) != 1 {
@@ -57,8 +57,8 @@ func TestEngineAllowIPPortDifferentPortCoexists(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql")
-	_ = e.AllowIPPort("10.0.0.5", 5432, "tcp", "postgres")
+	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql", "")
+	_ = e.AllowIPPort("10.0.0.5", 5432, "tcp", "postgres", "")
 
 	state := e.loadStateFile()
 	if len(state.PortAllowed) != 2 {
@@ -70,8 +70,8 @@ func TestEngineAllowIPPortDifferentProtoCoexists(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	_ = e.AllowIPPort("10.0.0.5", 53, "tcp", "dns tcp")
-	_ = e.AllowIPPort("10.0.0.5", 53, "udp", "dns udp")
+	_ = e.AllowIPPort("10.0.0.5", 53, "tcp", "dns tcp", "")
+	_ = e.AllowIPPort("10.0.0.5", 53, "udp", "dns udp", "")
 
 	state := e.loadStateFile()
 	if len(state.PortAllowed) != 2 {
@@ -81,21 +81,21 @@ func TestEngineAllowIPPortDifferentProtoCoexists(t *testing.T) {
 
 func TestEngineAllowIPPortInvalidIP(t *testing.T) {
 	e := &Engine{statePath: t.TempDir()}
-	if err := e.AllowIPPort("not-an-ip", 3306, "tcp", "x"); err == nil {
+	if err := e.AllowIPPort("not-an-ip", 3306, "tcp", "x", ""); err == nil {
 		t.Error("invalid IP should error")
 	}
 }
 
 func TestEngineAllowIPPortInvalidPortLow(t *testing.T) {
 	e := &Engine{statePath: t.TempDir()}
-	if err := e.AllowIPPort("10.0.0.1", 0, "tcp", "x"); err == nil {
+	if err := e.AllowIPPort("10.0.0.1", 0, "tcp", "x", ""); err == nil {
 		t.Error("port 0 should error")
 	}
 }
 
 func TestEngineAllowIPPortInvalidPortHigh(t *testing.T) {
 	e := &Engine{statePath: t.TempDir()}
-	if err := e.AllowIPPort("10.0.0.1", 70000, "tcp", "x"); err == nil {
+	if err := e.AllowIPPort("10.0.0.1", 70000, "tcp", "x", ""); err == nil {
 		t.Error("port > 65535 should error")
 	}
 }
@@ -104,7 +104,7 @@ func TestEngineAllowIPPortUnknownProtoDefaultsTCP(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	if err := e.AllowIPPort("10.0.0.5", 3306, "sctp", "weird"); err != nil {
+	if err := e.AllowIPPort("10.0.0.5", 3306, "sctp", "weird", ""); err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	state := e.loadStateFile()
@@ -120,8 +120,8 @@ func TestEngineRemoveAllowIPPortFound(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql")
-	_ = e.AllowIPPort("10.0.0.5", 5432, "tcp", "postgres")
+	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql", "")
+	_ = e.AllowIPPort("10.0.0.5", 5432, "tcp", "postgres", "")
 
 	if err := e.RemoveAllowIPPort("10.0.0.5", 3306, "tcp"); err != nil {
 		t.Fatalf("RemoveAllowIPPort: %v", err)
@@ -149,7 +149,7 @@ func TestEngineRemoveAllowIPPortProtoMismatch(t *testing.T) {
 	dir := t.TempDir()
 	e := &Engine{statePath: dir}
 
-	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql")
+	_ = e.AllowIPPort("10.0.0.5", 3306, "tcp", "mysql", "")
 
 	// proto differs -> should not match -> error
 	if err := e.RemoveAllowIPPort("10.0.0.5", 3306, "udp"); err == nil {

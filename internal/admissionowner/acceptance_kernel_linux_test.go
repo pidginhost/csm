@@ -328,7 +328,7 @@ func TestKernelDryRunLeavesTheFirewallUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	for ip, ttl := range map[string]time.Duration{"198.51.100.9": 0, "2001:db8::99": 48 * time.Hour, "198.51.100.11": time.Hour} {
-		if err = e.BlockIPForce(ip, "manual", ttl); err != nil {
+		if err = e.BlockIPForce(ip, "manual", "", ttl); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -84,7 +84,7 @@ func TestBlockIPReportsStateRestoreFailure(t *testing.T) {
 		},
 	}
 
-	err := e.BlockIPForce("203.0.113.4", "manual block", time.Hour)
+	err := e.BlockIPForce("203.0.113.4", "manual block", "", time.Hour)
 	if err == nil {
 		t.Fatal("expected nftables queue error")
 	}

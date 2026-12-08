@@ -29,7 +29,7 @@ type DynDNSResolver struct {
 	// rotates. Hosts not in this map only feed the allowed-IPs set.
 	infraHosts map[string]struct{}
 	engine     interface {
-		AllowIP(ip string, reason string) error
+		AllowIP(ip, reason, source string) error
 		RemoveAllowIPBySource(ip string, source string) error
 	}
 	// infraEngine receives infra-mode updates. Optional - separate
@@ -56,7 +56,7 @@ type DynDNSResolver struct {
 
 // NewDynDNSResolver creates a resolver for the given hostnames.
 func NewDynDNSResolver(hosts []string, engine interface {
-	AllowIP(ip string, reason string) error
+	AllowIP(ip, reason, source string) error
 	RemoveAllowIPBySource(ip string, source string) error
 }) *DynDNSResolver {
 	r := &DynDNSResolver{
@@ -264,7 +264,7 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 			successIPs = append(successIPs, ip) // already allowed
 			continue
 		}
-		if err := d.engine.AllowIP(ip, reason); err != nil {
+		if err := d.engine.AllowIP(ip, reason, SourceDynDNS); err != nil {
 			fmt.Fprintf(os.Stderr, "dyndns: error allowing %s (%s): %v\n", ip, host, err)
 			continue
 		}

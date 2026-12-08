@@ -66,7 +66,7 @@ func TestBlockActionsCoverLiveDryRunAndFailure(t *testing.T) {
 			}
 			var err error
 			if phase == "manual" {
-				err = e.BlockIPForce("192.0.2.10", "operator reason", time.Minute)
+				err = e.BlockIPForce("192.0.2.10", "operator reason", "", time.Minute)
 			} else {
 				_, err = e.BlockIPOutcome("192.0.2.10", "auto-block test", time.Minute)
 			}
@@ -105,11 +105,11 @@ func TestManualFirewallFailureRecords(t *testing.T) {
 			case "unblock":
 				err = e.UnblockIP("192.0.2.10")
 			case "allow":
-				err = e.AllowIP("192.0.2.10", "via CLI")
+				err = e.AllowIP("192.0.2.10", "via CLI", "")
 			case "remove-allow":
 				err = e.RemoveAllowIP("192.0.2.10")
 			case "allow-port":
-				err = e.AllowIPPort("192.0.2.10", 0, "tcp", "via CLI")
+				err = e.AllowIPPort("192.0.2.10", 0, "tcp", "via CLI", "")
 			case "remove-port":
 				err = e.RemoveAllowIPPort("192.0.2.10", 80, "tcp")
 			case "flush":

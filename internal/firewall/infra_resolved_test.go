@@ -138,7 +138,7 @@ type fakeAllowEngine struct {
 	removes []string
 }
 
-func (f *fakeAllowEngine) AllowIP(ip, reason string) error {
+func (f *fakeAllowEngine) AllowIP(ip, reason, _ string) error {
 	f.allows = append(f.allows, ip)
 	return nil
 }

@@ -219,13 +219,13 @@ func TestAllowMethodsRestoreStateOnAllowedAddQueueFailure(t *testing.T) {
 		{
 			name: "AllowIP",
 			call: func(e *Engine) error {
-				return e.AllowIP("10.0.0.45", "manual")
+				return e.AllowIP("10.0.0.45", "manual", "")
 			},
 		},
 		{
 			name: "TempAllowIP",
 			call: func(e *Engine) error {
-				return e.TempAllowIP("10.0.0.45", "manual", time.Minute)
+				return e.TempAllowIP("10.0.0.45", "manual", "", time.Minute)
 			},
 		},
 	}
@@ -269,13 +269,13 @@ func TestAllowMethodsRetryStaleBlockedKernelElement(t *testing.T) {
 		{
 			name: "AllowIP",
 			call: func(e *Engine) error {
-				return e.AllowIP("10.0.0.46", "manual")
+				return e.AllowIP("10.0.0.46", "manual", "")
 			},
 		},
 		{
 			name: "TempAllowIP",
 			call: func(e *Engine) error {
-				return e.TempAllowIP("10.0.0.46", "manual", time.Minute)
+				return e.TempAllowIP("10.0.0.46", "manual", "", time.Minute)
 			},
 		},
 	}

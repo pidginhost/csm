@@ -159,7 +159,7 @@ func TestReadAuditLogLimitLargerThanEntries(t *testing.T) {
 
 type failEngine struct{}
 
-func (f *failEngine) AllowIP(ip string, reason string) error {
+func (f *failEngine) AllowIP(ip, reason, _ string) error {
 	return fmt.Errorf("allow denied")
 }
 
