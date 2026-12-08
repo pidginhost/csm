@@ -438,6 +438,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case s.cfg.WebUI.RequireMFA:
+		// #nosec G706 -- RemoteAddr is the TCP peer address net/http sets; the name comes from config.
+		log.Printf("webui: refused browser login from %s: credential %q is not enrolled for MFA", safeLogString(clientIPKey(r.RemoteAddr)), loginName)
 		page.Error = "This credential requires MFA. Enroll it on the server: csm webui mfa enroll " + loginName
 		s.renderTemplate(w, r, "login.html", page)
 		return
@@ -474,10 +476,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cannot create browser session", http.StatusServiceUnavailable)
 		return
 	}
-	// An enrollment confirmed after the check above revoked this
-	// credential's sessions before this one existed. Its secret never left
-	// the server, so a failed revoke leaves nothing usable.
-	if !withMFA && s.mfa != nil && s.mfa.Enrolled(loginName) {
+	// An enrollment confirmed or removed after the check above revoked
+	// this credential's sessions before this one existed, so the session
+	// rests on a factor decision that no longer holds. Its secret never
+	// left the server, so a failed revoke leaves nothing usable.
+	if s.mfa != nil && s.mfa.Enrolled(loginName) != withMFA {
 		_ = s.sessions.Revoke(record.ID)
 		page.ShowCode, page.Error = true, "Invalid token or code"
 		s.renderTemplate(w, r, "login.html", page)
