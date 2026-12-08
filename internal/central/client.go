@@ -41,7 +41,9 @@ type Client struct {
 	discoveryRaw []byte
 	list         *centralproto.List
 
-	// backoff is owned by the one loop that calls Cycle.
+	// cycleMu makes Cycle the only writer: the fields below, and writes to the
+	// ones above, happen under it, so the writer may read them without mu.
+	cycleMu sync.Mutex
 	backoff time.Duration
 	// dirty keys stay pending until their entire transition reaches the store.
 	dirty map[string]bool

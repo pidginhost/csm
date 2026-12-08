@@ -16,9 +16,11 @@ const (
 )
 
 // Cycle refreshes the discovery document, pulls the list when the document
-// offers format 2, and returns the delay until the next cycle. One loop owns
-// the calls; they must not overlap.
+// offers format 2, and returns the delay until the next cycle. Calls are
+// serialised; Lookup and Status do not wait for one to finish.
 func (c *Client) Cycle(ctx context.Context) (time.Duration, error) {
+	c.cycleMu.Lock()
+	defer c.cycleMu.Unlock()
 	var errs []error
 	if err := c.refreshDiscovery(ctx); err != nil {
 		errs = append(errs, err)

@@ -4,9 +4,44 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestConcurrentCyclesDoNotOverlap(t *testing.T) {
+	c, _ := servingClient(t, reply{status: http.StatusNotModified})
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	c.cfg.HTTP = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+		}()
+		time.Sleep(2 * time.Millisecond)
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 5 {
+				if _, err := c.Cycle(t.Context()); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if most != 1 {
+		t.Fatalf("%d requests in flight at once; Cycle calls overlapped", most)
+	}
+}
 
 func TestClampInterval(t *testing.T) {
 	for in, want := range map[int64]time.Duration{
