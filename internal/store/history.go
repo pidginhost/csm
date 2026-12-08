@@ -150,7 +150,7 @@ func (db *DB) ReadHistory(limit, offset int) ([]alert.Finding, int) {
 // Parameters:
 //   - from, to: calendar dates or RFC 3339 instants (empty to skip)
 //   - severity: filter by severity level (-1 for no filter)
-//   - search: case-insensitive substring match on check/message/details (empty to skip)
+//   - search: case-insensitive substring match on check/tenant/message/details (empty to skip)
 func (db *DB) ReadHistoryFiltered(limit, offset int, from, to string, severity int, search string) ([]alert.Finding, int) {
 	return db.ReadHistoryFilteredWithChecks(limit, offset, from, to, severity, search, nil)
 }
@@ -299,6 +299,7 @@ func (db *DB) readHistoryFilteredIn(
 
 			// Search filter.
 			if search != "" && !containsLower(f.Check, searchLower) &&
+				!containsLower(f.TenantID, searchLower) &&
 				!containsLower(f.Message, searchLower) &&
 				!containsLower(f.Details, searchLower) {
 				continue

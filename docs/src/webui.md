@@ -110,7 +110,7 @@ The open finding is kept in the URL as `?key=<finding key>`, so the link reopens
 
 ### History tab
 
-The History tab is a paginated archive of all findings, newest first. It has date range and severity filters and a CSV export. A page holds 25 to 200 rows (`hperpage`). `window=24h` (1 to 720 hours) shows a rolling window instead of calendar days.
+The History tab is a paginated archive of all findings, newest first. Search also matches the recorded hosting account. Date range and severity filters apply to both the list and its CSV export. A page holds 25 to 200 rows (`hperpage`). `window=24h` (1 to 720 hours) shows a rolling window instead of calendar days.
 
 ### Actions on a finding
 

@@ -80,6 +80,13 @@ func FuzzModSecClientIPIgnoresTextAfterMarker(f *testing.F) {
 	f.Add(`[client 198.51.100.7]`, `[198.51.100.7:1-1#APVH_x]`)
 	f.Add(`ModSecurity: [client 198.51.100.7:80]`, `[MODSEC] [198.51.100.7:5-H3:A-1#v]`)
 	f.Fuzz(func(t *testing.T, apacheTail, liteSpeedTail string) {
+		const twin = "[203.0.113.1:5000:HTTP2-1>192.0.2.1#APVH_example.com] [MODSEC] "
+		if got := LiteSpeedMatchClient(twin + liteSpeedTail); got != "192.0.2.1" {
+			t.Fatalf("message changed the logged client to %q", got)
+		}
+		if got := ErrorLogClientIP(twin + liteSpeedTail); got != "" {
+			t.Fatalf("rewritten session supplied peer %q", got)
+		}
 		for _, tc := range []struct{ prefix, want, tail string }{
 			{`[client 203.0.113.50:5555] ModSecurity: `, "203.0.113.50", apacheTail},
 			{`[security2:error] [client 2001:db8::5:5555] ModSecurity: `, "2001:db8::5", apacheTail},
