@@ -18,6 +18,7 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 	csmstore "github.com/pidginhost/csm/internal/store"
 	"github.com/pidginhost/csm/internal/webmfa"
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestBackupArchive_IncludesConfigAndConfDir(t *testing.T) {
@@ -467,6 +468,57 @@ func TestBackupArchiveSkipsStateDBLeftovers(t *testing.T) {
 	}
 	if bytes.Contains(plain, secret) || bytes.Contains(plain, encoded) || bytes.Contains(plain, []byte(base64.StdEncoding.EncodeToString(secret))) {
 		t.Fatal("backup carries the MFA secret")
+	}
+}
+
+func TestBackupArchiveSkipsUninspectableInput(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	createBackupTestDB(t, stateDir)
+	torn := filepath.Join(stateDir, "phpanel-webhook.db")
+	db, err := bolt.Open(torn, 0o600, &bolt.Options{PageSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, createErr := tx.CreateBucket([]byte("spool"))
+		if createErr != nil {
+			return createErr
+		}
+		return b.Put([]byte("k"), []byte("v"))
+	})
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	raw, err := os.ReadFile(torn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the metadata pages and zero the tree, as a mid-write read can look.
+	clear(raw[2*4096:])
+	if err = os.WriteFile(torn, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(stateDir, "kept.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backup.tar.gz")
+	var backupErr error
+	stderr := captureStderr(t, func() {
+		backupErr = WriteBackupArchive(out, BackupSources{StateDir: stateDir})
+	})
+	if backupErr != nil {
+		t.Fatalf("an uninspectable input failed the backup: %v", backupErr)
+	}
+	names := tarNames(t, out)
+	if names["state/phpanel-webhook.db"] || !names["state/kept.json"] || !names["state/csm.db"] {
+		t.Fatalf("backup entries = %v", names)
+	}
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "state/phpanel-webhook.db") {
+		t.Fatalf("want one warning naming the skipped entry, got %q", stderr)
 	}
 }
 

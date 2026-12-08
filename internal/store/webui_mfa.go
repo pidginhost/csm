@@ -14,27 +14,20 @@ import (
 // never leaves the host.
 const webUIMFABucket = "webui_mfa"
 
-// Legacy records encoded the byte slice as JSON base64. Keep that field
-// readable so an upgrade preserves both the factor and its replay state.
 type storedMFA struct {
 	Base32     string    `json:"secret_base32,omitempty"`
-	Legacy     []byte    `json:"secret,omitempty"`
 	EnrolledAt time.Time `json:"enrolled_at"`
 	LastStep   *int64    `json:"last_step"`
 }
 
 func decodeEnrollment(raw []byte) webmfa.Enrollment {
 	var record storedMFA
-	if json.Unmarshal(raw, &record) != nil || record.LastStep == nil || *record.LastStep < 0 || record.EnrolledAt.IsZero() {
+	if json.Unmarshal(raw, &record) != nil || record.Base32 == "" || record.LastStep == nil || *record.LastStep < 0 || record.EnrolledAt.IsZero() {
 		return webmfa.Enrollment{}
 	}
-	secret := record.Legacy
-	if record.Base32 != "" {
-		var err error
-		secret, err = webmfa.DecodeSecret(record.Base32)
-		if err != nil {
-			return webmfa.Enrollment{}
-		}
+	secret, err := webmfa.DecodeSecret(record.Base32)
+	if err != nil {
+		return webmfa.Enrollment{}
 	}
 	return webmfa.Enrollment{Secret: secret, EnrolledAt: record.EnrolledAt, LastStep: *record.LastStep}
 }

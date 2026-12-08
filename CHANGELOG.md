@@ -11,7 +11,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- Changing a Web UI authenticator now invalidates existing sessions and sign-ins already in progress for that credential.
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 - Backups, exports and support bundles omit extra copies of the state database even when renamed or stored in subdirectories.

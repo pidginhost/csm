@@ -341,7 +341,7 @@ Review logs and store data for older credentials, embedded backups, account name
 ### What backup does
 
 - It omits runtime lock files, in-progress export staging, and unconfirmed firewall rollback artifacts.
-- It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. `csm store export` and support bundles omit them too.
+- It omits extra copies of the state database, including renamed copies and temporary snapshots in subdirectories. A database file it cannot read cleanly is also left out, with a warning on stderr. `csm store export` and support bundles omit them too.
 - It verifies both the control socket and the state lock before reading data.
 
 ### What restore does

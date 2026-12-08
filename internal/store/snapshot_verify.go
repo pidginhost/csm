@@ -95,11 +95,24 @@ func readSnapshotMeta(r io.ReaderAt, offset int64) (snapshotMeta, bool) {
 	}, true
 }
 
-// IsStateDatabaseCopy recognizes an extra CSM database by its root buckets.
+// SkipArchiveInput reports whether an archive leaves out f, stored as entry
+// name: an extra CSM database, or a file it cannot inspect. Live bbolt files
+// in the state directory can look torn when read mid-write; skipping them
+// keeps the archive working and fails closed for secrets.
+func SkipArchiveInput(f *os.File, size int64, name string) bool {
+	copyDB, err := isStateDatabaseCopy(f, size)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "store: skipping archive input %s: %v\n", name, err)
+		return true
+	}
+	return copyDB
+}
+
+// isStateDatabaseCopy recognizes an extra CSM database by its root buckets.
 // Inspect the open file so renaming it or linking it into another archive
 // source cannot bypass sanitization. Other services also keep bbolt files in
 // the state directory, and their data belongs in the backup.
-func IsStateDatabaseCopy(f *os.File, size int64) (bool, error) {
+func isStateDatabaseCopy(f *os.File, size int64) (bool, error) {
 	if size < 4096 {
 		return false, nil
 	}
