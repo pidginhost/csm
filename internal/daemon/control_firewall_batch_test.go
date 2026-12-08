@@ -520,6 +520,10 @@ if [ "$1" = "list" ] && [ "$2" = "ruleset" ]; then
 	fi
 	exit 0
 fi
+if [ -n "$NFT_TABLE_TEXT" ] && [ "$*" = "-s -t list table inet csm" ]; then
+	printf '%s' "$NFT_TABLE_TEXT"
+	exit 0
+fi
 if [ "$1" = "-f" ]; then
 	if [ -n "$NFT_RESTORE_SEEN" ]; then
 		printf '%s\n' "$2" > "$NFT_RESTORE_SEEN"

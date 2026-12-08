@@ -192,7 +192,7 @@ Backup and store export omit this transient state, so restoring an archive canno
 
 `csm firewall apply-confirmed <minutes>` applies the firewall settings from disk and starts a rollback timer. `csm firewall confirm` accepts the current ruleset and engine configuration and cancels that timer.
 
-If the timer runs out, CSM rolls back. A normal rollback restores the saved engine configuration first. It then restores the ruleset and the saved blocks of the moment the window opened.
+If the timer runs out, CSM rolls back. A normal rollback restores the saved engine configuration first. It then restores the ruleset and the saved blocks of the moment the window opened. The restored ruleset becomes the firewall check's baseline, so the check does not report the rollback as an outside change.
 
 While confirmation is pending, CSM refuses `csm firewall restart` and another `apply-confirmed`, and says what settles the window. Waiting helps only while the rollback is scheduled and can restore the saved configuration. `csm status` and `csm doctor` show a pending window, when it rolls back and why it cannot settle by itself.
 

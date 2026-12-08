@@ -138,6 +138,9 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 		if err := engine.ResyncBlockGate(); err != nil {
 			csmlog.Warn("firewall block gate could not be verified after rollback", "err", err)
 		}
+		if err := engine.RebaselineAfterRollback(); err != nil {
+			csmlog.Warn("firewall integrity baseline unavailable after rollback", "err", err)
+		}
 	})
 
 	// Set firewall engine for auto-blocking
