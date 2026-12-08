@@ -2660,11 +2660,11 @@ func (e *Engine) blockIPLockedRequestGuarded(ip string, reason string, timeout t
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return e.blockIPRequestLocked(ip, reason, timeout, skipExisting, enforceSoftAllow, req, budget, preserveLifetime, time.Time{})
+	return e.blockIPRequestLocked(ip, reason, timeout, skipExisting, enforceSoftAllow, req, budget, preserveLifetime, nil)
 }
 
 // blockIPRequestLocked runs with e.mu held, including snapshot-checked undo.
-func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission, preserveLifetime bool, expiresAt time.Time) (BlockOutcome, error) {
+func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission, preserveLifetime bool, restore *BlockedEntry) (BlockOutcome, error) {
 	req.Target = ip
 	req = normalizeActionRequest(req)
 	if found, replayErr := e.replayActionLocked(req); found || replayErr != nil {
@@ -2733,16 +2733,21 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	entry := BlockedEntry{
 		IP:        ip,
 		Reason:    reason,
-		Source:    req.Source,
+		Source:    req.blockEntrySource(),
 		BlockedAt: at,
 	}
 	if timeout > 0 {
 		entry.ExpiresAt = at.Add(timeout)
 	}
-	if !expiresAt.IsZero() {
-		entry.ExpiresAt = expiresAt
+	auditSource := entry.Source
+	if restore != nil {
+		entry.ExpiresAt = restore.ExpiresAt
+		entry.Source = restore.Source
+		if entry.Source == "" {
+			entry.Source = InferProvenance("block", restore.Reason)
+		}
 	}
-	expiresAt = entry.ExpiresAt
+	expiresAt := entry.ExpiresAt
 	entry.Automatic = req.Automatic && !expiresAt.IsZero()
 	entry.LoginSpray = req.LoginSpray && entry.Automatic
 
@@ -2855,7 +2860,7 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	if evictTempIP != "" {
 		e.legacyActionAuditLocked("evict_temp", evictTempIP, evictTempReason, SourceSystem, 0)
 	}
-	e.legacyFileAuditLocked("block", ip, reason, entry.Source, timeout)
+	e.legacyFileAuditLocked("block", ip, reason, auditSource, timeout)
 
 	return BlockOutcomeLive, nil
 }
@@ -3664,8 +3669,15 @@ func (e *Engine) TempAllowIP(ip, reason, source string, timeout time.Duration) e
 
 func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, action string) (resultErr error) {
 	req := normalizeActionRequest(ActionRequest{Operation: action, Target: ip, Reason: reason, TTL: timeout, Source: source})
+	// The threat page owns its whitelist entries independently of ordinary
+	// Web UI allows, but the operator still initiates both actions.
+	actorSource := req.Source
+	if source == SourceWhitelist {
+		actorSource = SourceWebUI
+		req.Actor = string(actionlog.WebUI)
+	}
 	defer func() {
-		e.legacyFirewallFailure(action, ip, reason, req.Source, timeout, resultErr)
+		e.legacyFirewallFailure(action, ip, reason, actorSource, timeout, resultErr)
 	}()
 
 	canonical, err := canonicalFirewallIP(ip)
@@ -3722,21 +3734,18 @@ func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, actio
 		return fmt.Errorf("adding to allowed set: %w", err)
 	}
 	if err := conn.Flush(); err != nil {
-		retryErr := e.retryAllowAfterBenignFlushError(allowedSet, allowedKey, err)
-		if retryErr == nil {
-			e.legacyActionAuditLocked(action, ip, reason, entry.Source, timeout)
-			return nil
+		if retryErr := e.retryAllowAfterBenignFlushError(allowedSet, allowedKey, err); retryErr != nil {
+			if restoreErr := e.saveState(&priorState); restoreErr != nil {
+				return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
+			}
+			if isNftNotFound(err) {
+				return fmt.Errorf("flushing: %w (retry failed: %w)", err, retryErr)
+			}
+			return fmt.Errorf("flushing: %w", err)
 		}
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
-			return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
-		}
-		if isNftNotFound(err) {
-			return fmt.Errorf("flushing: %w (retry failed: %w)", err, retryErr)
-		}
-		return fmt.Errorf("flushing: %w", err)
 	}
-
-	e.legacyActionAuditLocked(action, ip, reason, entry.Source, timeout)
+	recordFirewallAction(action, ip, reason, actorSource, timeout)
+	appendAudit(e.statePath, action, ip, reason, entry.Source, timeout)
 
 	return nil
 }

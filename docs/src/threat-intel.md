@@ -375,7 +375,7 @@ Existing permanent threat evidence remains until cleared. Feed updates do not re
 
 ### Bulk undo
 
-Bulk undo restores each prior firewall lifetime. For a timed block it uses the original deadline.
+Bulk undo restores the saved source of each block. Timed blocks keep their original deadline. The action log records the Web UI as the actor when it restores a block.
 
 - Expired blocks stay expired.
 - A later block, clear or whitelist decision invalidates the older undo action.
