@@ -29,8 +29,10 @@ in the protocol:
 | Node key | Each node's own key, registered at enrollment. It signs the node's requests. |
 
 A renewal job runs every week. When the current signing certificate has
-fewer than 30 days left, it generates a new signing key and has root A
+30 days or less left, it generates a new signing key and has root A
 certify it. On every run it has root A sign a fresh discovery document.
+Before publication, the job verifies the certificate as embedded in the
+document. It refuses configurations with multiple primary root revocations.
 
 A node is a CSM install. It holds the public keys of both roots, built in and
 replaceable in its configuration. It fetches the discovery document, pulls
