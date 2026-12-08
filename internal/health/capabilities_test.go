@@ -61,6 +61,14 @@ func TestScheduledBackupCapabilityAlwaysPresent(t *testing.T) {
 	}
 }
 
+// Orchestrators check this before they write webui.require_mfa, which an
+// older daemon rejects as an unknown key.
+func TestWebUIMFACapabilityAlwaysPresent(t *testing.T) {
+	if !contains(Capabilities(), "webui.mfa.totp.v1") {
+		t.Error("webui.mfa.totp.v1 capability missing")
+	}
+}
+
 func TestBPFEnforcementAvailableCapabilityAlwaysPresent(t *testing.T) {
 	if !contains(Capabilities(), "bpf_enforcement.available.v1") {
 		t.Error("bpf_enforcement.available.v1 capability missing")
