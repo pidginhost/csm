@@ -3155,6 +3155,14 @@ func (d *Daemon) retryLogWatcherNamed(spec logWatchSpec) {
 	d.retryLogWatcherCandidates([]string{spec.path}, spec)
 }
 
+// enqueueWebUIFinding queues a Web UI finding without blocking the request
+// that raised it.
+func (d *Daemon) enqueueWebUIFinding(f alert.Finding) {
+	if !alert.TryEnqueue(d.alertCh, f) {
+		atomic.AddInt64(&d.droppedAlerts, 1)
+	}
+}
+
 func (d *Daemon) startWebUI() {
 	if !d.cfg.WebUI.Enabled {
 		if d.cfg.MCP.Enabled {
@@ -3176,6 +3184,7 @@ func (d *Daemon) startWebUI() {
 
 	d.webServer = srv
 	srv.SetMFA(d.webMFA)
+	srv.SetFindingSink(d.enqueueWebUIFinding)
 	srv.SetHealthProvider(d)
 	srv.SetMailStats(d.mailStats)
 	srv.SetRspamdSource(d.rspamdStatsStatus)

@@ -115,6 +115,8 @@ var checkRegistry = []CheckInfo{
 	// their next request, unlike successful post-auth webmail audit events.
 	{Name: "webmail_bruteforce", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonAttackerSide, Response: ResponsePolicy{Block: BlockWithCpanelLogins, ChallengeFirst: true, Evidence: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: attributedByPeer}},
 	{Name: "webmail_login_realtime", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},
+	{Name: "webui_mfa_failed", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonHostScope},
+	{Name: "webui_mfa_lockout", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonHostScope},
 	{Name: "whm_account_action", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},
 	{Name: "whm_login_realtime", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},
 	{Name: "whm_password_change", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},

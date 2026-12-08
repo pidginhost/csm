@@ -3,6 +3,7 @@ package webui
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall/rollback"
 	"github.com/pidginhost/csm/internal/session"
@@ -126,7 +128,7 @@ func (s *Server) bearerCredentialWithScope(r *http.Request, want string) (config
 	}
 	for _, tok := range s.cfg.WebUI.Tokens {
 		if webUITokenMatches(supplied, tok) && webUITokenAllows(tok, want, s.sessionNow()) && tok.AcceptsFrom(requestAddr(r)) {
-			if s.bearerRefused(tok) {
+			if s.bearerRefused(tok, clientIPKey(r.RemoteAddr)) {
 				return config.WebUIToken{}, false
 			}
 			return tok, true
@@ -141,7 +143,7 @@ const bearerRefusedLogEvery = time.Minute
 
 // bearerRefused reports whether tok may not act as an API bearer. A token
 // enrolled for MFA is browser-only, or the code would be one header away.
-func (s *Server) bearerRefused(tok config.WebUIToken) bool {
+func (s *Server) bearerRefused(tok config.WebUIToken, addr string) bool {
 	if s.mfa == nil || !s.mfa.Enrolled(tok.Name) {
 		return false
 	}
@@ -157,7 +159,51 @@ func (s *Server) bearerRefused(tok config.WebUIToken) bool {
 	if !quiet {
 		log.Printf("webui: bearer refused: credential %q is browser-only (MFA)", tok.Name)
 	}
+	s.raiseMFAFinding(tok.Name, alert.Finding{
+		Severity:  alert.High,
+		Check:     "webui_mfa_failed",
+		Message:   fmt.Sprintf("Admin credential %q requires MFA but was sent as an API token", tok.Name),
+		Details:   mfaFindingDetails(tok.Name, addr),
+		Timestamp: time.Now(),
+	})
 	return true
+}
+
+// mfaFindingEvery bounds MFA findings to one per check and credential, so
+// a guessing loop or a script retrying its bearer raises one alert.
+const mfaFindingEvery = 10 * time.Minute
+
+// raiseMFAFinding sends f to the finding sink unless one with the same check
+// was sent for name inside mfaFindingEvery.
+func (s *Server) raiseMFAFinding(name string, f alert.Finding) {
+	if s.findingSink == nil {
+		return
+	}
+	now := s.sessionNow()
+	key := [2]string{f.Check, name}
+	s.mfaFindingMu.Lock()
+	for k, at := range s.mfaFindingLast {
+		if now.Sub(at) >= mfaFindingEvery {
+			delete(s.mfaFindingLast, k)
+		}
+	}
+	_, quiet := s.mfaFindingLast[key]
+	if !quiet {
+		if s.mfaFindingLast == nil {
+			s.mfaFindingLast = make(map[[2]string]time.Time)
+		}
+		s.mfaFindingLast[key] = now
+	}
+	s.mfaFindingMu.Unlock()
+	if !quiet {
+		s.findingSink(f)
+	}
+}
+
+// mfaFindingDetails names the credential and the TCP peer. The address stays
+// out of SourceIP so no automatic response acts on it.
+func mfaFindingDetails(name, addr string) string {
+	return fmt.Sprintf("Credential: %s\nClient address: %s", name, addr)
 }
 
 func webUITokenMatches(supplied string, tok config.WebUIToken) bool {
@@ -434,6 +480,26 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if res := s.mfa.Check(loginName, session.Hash(token), r.PostFormValue("code")); res.Outcome != webmfa.OK {
 			// #nosec G706 -- RemoteAddr is the TCP peer address net/http sets; the name comes from config.
 			log.Printf("webui: failed browser login from %s: credential %q second factor %s", safeLogString(clientIPKey(r.RemoteAddr)), loginName, res.Outcome)
+			// Only a correct token reaches the code check, so a wrong code
+			// means whoever sent it holds the token.
+			if res.Outcome == webmfa.Wrong {
+				s.raiseMFAFinding(loginName, alert.Finding{
+					Severity:  alert.High,
+					Check:     "webui_mfa_failed",
+					Message:   fmt.Sprintf("Admin credential %q was used with a wrong MFA code", loginName),
+					Details:   mfaFindingDetails(loginName, clientIPKey(r.RemoteAddr)),
+					Timestamp: time.Now(),
+				})
+			}
+			if res.LockedNow {
+				s.raiseMFAFinding(loginName, alert.Finding{
+					Severity:  alert.Critical,
+					Check:     "webui_mfa_lockout",
+					Message:   fmt.Sprintf("Admin credential %q is locked out after repeated wrong MFA codes", loginName),
+					Details:   mfaFindingDetails(loginName, clientIPKey(r.RemoteAddr)),
+					Timestamp: time.Now(),
+				})
+			}
 			s.renderTemplate(w, r, "login.html", page)
 			return
 		}

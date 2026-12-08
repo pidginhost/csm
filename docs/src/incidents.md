@@ -986,6 +986,8 @@ Attribution gaps:
 | `webshell_content_realtime` | security event |  |  |
 | `webshell_path_public` | ignored | informational |  |
 | `webshell_realtime` | security event |  |  |
+| `webui_mfa_failed` | ignored | host-scope |  |
+| `webui_mfa_lockout` | ignored | host-scope |  |
 | `whm_account_action` | ignored | informational |  |
 | `whm_login_realtime` | ignored | informational |  |
 | `whm_password_change` | ignored | informational |  |
