@@ -389,6 +389,26 @@ func TestMFAListShowsNoSecret(t *testing.T) {
 	}
 }
 
+func TestMFAListMarksUnusable(t *testing.T) {
+	f := newMFAFixture(t, false)
+	f.enroll("ops")
+	if err := store.Global().PutWebUIMFA("other", webmfa.Enrollment{}); err != nil {
+		t.Fatal(err)
+	}
+	f.d.initWebMFA()
+	raw, err := f.call(control.CmdWebUIMFAList, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list control.WebUIMFAListResult
+	if err = json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Enrolled) != 2 || list.Enrolled[0].Name != "ops" || list.Enrolled[0].Unusable || list.Enrolled[1].Name != "other" || !list.Enrolled[1].Unusable {
+		t.Fatalf("list = %+v", list)
+	}
+}
+
 func TestMFAWithoutStateDBFailsClosed(t *testing.T) {
 	f := newMFAFixture(t, false)
 	prev := store.Global()

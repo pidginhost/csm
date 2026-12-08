@@ -605,11 +605,11 @@ With `require_mfa` on, an admin token that is not enrolled cannot log in to the 
 
 #### Listing, removing and a lost device
 
-`csm webui mfa list` prints the enrolled tokens, when each was enrolled and whether `require_mfa` is on. It never prints a secret.
+`csm webui mfa list` prints the enrolled tokens, when each was enrolled and whether `require_mfa` is on. It never prints a secret. An enrollment whose stored secret cannot be read is listed as unusable: its logins always fail. Remove it and enroll again. `csm doctor` warns about it too.
 
 `csm webui mfa remove <name>` deletes an enrollment and logs out that token's browser sessions. This is also the recovery for a lost device: root removes the enrollment, then enrolls again. There are no recovery codes.
 
-Removing a token from `webui.tokens` does not remove its enrollment. A token added later under the same name would use it. `csm doctor` warns about such an enrollment; remove it with `csm webui mfa remove <name>`.
+Removing a token from `webui.tokens` does not remove its enrollment. A token added later under the same name would use it. Changing a token from admin to another scope keeps its enrollment too, and it applies again if the token goes back to admin. `csm doctor` warns about both; remove such an enrollment with `csm webui mfa remove <name>`.
 
 #### Backup and restore
 

@@ -73,10 +73,12 @@ type Result struct {
 	LockedNow bool
 }
 
-// Listed is one enrollment without its secret.
+// Listed is one enrollment without its secret. Unusable marks a stored
+// enrollment with no secret: its logins always fail.
 type Listed struct {
 	Name       string
 	EnrolledAt time.Time
+	Unusable   bool
 }
 
 // Pending is an enrollment waiting for its first code.
@@ -167,7 +169,7 @@ func (m *Manager) List() []Listed {
 	defer m.mu.Unlock()
 	out := make([]Listed, 0, len(m.enr))
 	for name, e := range m.enr {
-		out = append(out, Listed{Name: name, EnrolledAt: e.EnrolledAt})
+		out = append(out, Listed{Name: name, EnrolledAt: e.EnrolledAt, Unusable: len(e.Secret) == 0})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
