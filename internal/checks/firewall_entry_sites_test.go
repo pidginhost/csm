@@ -123,6 +123,7 @@ var firewallSites = map[string]string{
 var nonFirewallReferences = map[string]map[string]string{
 	"cmd/csm/stalwart.go:runStalwartSetup":                                                    {"plan.Apply": "Stalwart settings plan"},
 	"internal/antispam/worker/handle.go:handle":                                               {"t.Apply": "anti-spam settings transaction"},
+	"internal/central/pull.go:Client.pullOnce":                                                {"held.Apply": "central list diff"},
 	"internal/daemon/control_handlers_incidents.go:ControlListener.handleIncidentsBulkStatus": {"args.Apply": "boolean request field"},
 	"internal/daemon/daemon.go:Daemon.dispatchBatch":                                          {"d.autoFreezer.Apply": "mail queue freezer"},
 	"internal/mailfwd/adapter/service.go:eximMutation.applyTo":                                {"target.Apply": "Exim configuration adapter"},
