@@ -284,6 +284,14 @@ type ThreatForgetResult struct {
 	Message string `json:"message"`
 }
 
+// Web UI MFA error texts. The CLI asks for the code again only on
+// WebUIMFAErrBadCode, so the daemon and the CLI share these strings.
+const (
+	WebUIMFAErrExpired         = "enrollment expired or unknown; run csm webui mfa enroll again"
+	WebUIMFAErrBadCode         = "code did not match; check the device clock and enter the current code"
+	WebUIMFAErrAlreadyEnrolled = "already enrolled; enroll again with --replace to change device"
+)
+
 // WebUIMFABeginArgs starts enrolling the admin token Name. Replace keeps an
 // existing enrollment active until the new one is confirmed.
 type WebUIMFABeginArgs struct {
