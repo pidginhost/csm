@@ -58,3 +58,35 @@ func TestRulesetBaselineFollowsOnlySuccessfulApply(t *testing.T) {
 		t.Fatalf("late read blessed unverified rules: applied=%q err=%v", snap.Applied, err)
 	}
 }
+
+// A rollback restores a dump CSM wrote, so the restored rules become the
+// baseline. The locks proven for the rolled-back candidate are dropped.
+func TestRollbackRebaselinesAndDropsTheLockProof(t *testing.T) {
+	live := "restored rules"
+	var readErr error
+	e := &Engine{
+		appliedRuleset:   "candidate rules",
+		lockedLocalPorts: []int{8080},
+		lockedLocalUIDs:  map[int][]uint32{8080: {0}},
+		readRuleset:      func() (string, error) { return live, readErr },
+	}
+	if err := e.RebaselineAfterRollback(); err != nil {
+		t.Fatal(err)
+	}
+	if snap, _ := e.RulesetSnapshot(); snap.Applied != live {
+		t.Fatalf("applied = %q, want the restored rules", snap.Applied)
+	}
+	if ports, uids := e.LockedLocalPorts(), e.LockedLocalPortUIDs(); ports != nil || uids != nil {
+		t.Fatalf("locks of the rolled-back candidate still reported: %v %v", ports, uids)
+	}
+
+	e.appliedRuleset = "candidate rules"
+	readErr = errors.New("nft unavailable")
+	if err := e.RebaselineAfterRollback(); err == nil {
+		t.Fatal("failed read accepted")
+	}
+	readErr = nil
+	if snap, _ := e.RulesetSnapshot(); snap.Applied != "" {
+		t.Fatalf("failed read kept a baseline: %q", snap.Applied)
+	}
+}

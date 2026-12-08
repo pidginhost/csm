@@ -185,7 +185,8 @@ func (e *Engine) RefreshDOSExemptSets(_ []*net.IPNet) error {
 
 func (e *Engine) ProbeBlockState() error { return ErrUnsupportedPlatform }
 
-func (e *Engine) ResyncBlockGate() error { return nil }
+func (e *Engine) ResyncBlockGate() error         { return nil }
+func (e *Engine) RebaselineAfterRollback() error { return nil }
 
 func (e *Engine) SetLeaseFloor(_ time.Time) {}
 
