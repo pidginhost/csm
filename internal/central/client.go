@@ -40,6 +40,9 @@ type Client struct {
 	discovery    *centralproto.Discovery
 	discoveryRaw []byte
 	list         *centralproto.List
+
+	// backoff is owned by the one loop that calls Cycle.
+	backoff time.Duration
 }
 
 // New validates cfg and loads the held state. A held discovery document or
