@@ -194,7 +194,7 @@ func checkFuzzDiff(t *testing.T, base *List, baseJSON []byte, d *Diff) {
 		t.Fatal("Apply changed the list it was applied to")
 	}
 	if err != nil {
-		if next != nil || !(errors.Is(err, ErrVersionGap) || errors.Is(err, ErrMalformed)) {
+		if next != nil || (!errors.Is(err, ErrVersionGap) && !errors.Is(err, ErrMalformed)) {
 			t.Fatalf("Apply = %v, %v", next, err)
 		}
 		return
