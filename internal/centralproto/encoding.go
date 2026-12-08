@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -40,120 +42,38 @@ func KeyID(pub ed25519.PublicKey) string {
 	return "ed25519-" + hex.EncodeToString(sum[:8])
 }
 
-// decodeB64 decodes unpadded base64url. Re-encoding must give s back, which
-// refuses line breaks the decoder skips and non-zero trailing bits, so each
-// byte string has exactly one encoding.
+// The strict decoder checks trailing bits but skips CR and LF.
 func decodeB64(s string) ([]byte, error) {
+	if strings.ContainsAny(s, "\r\n") {
+		return nil, malformed("bad base64url")
+	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
-	if err != nil || base64.RawURLEncoding.EncodeToString(b) != s {
+	if err != nil {
 		return nil, malformed("bad base64url")
 	}
 	return b, nil
 }
 
-// checkIJSON refuses what encoding/json lets through silently: invalid
-// UTF-8, repeated member names (it keeps the last) and escaped unpaired
-// surrogates (it substitutes U+FFFD). The spec allows refusing these and
-// deep nesting anywhere, so one check covers files and payloads.
 func checkIJSON(raw []byte) error {
-	if !utf8.Valid(raw) {
-		return malformed("not UTF-8")
-	}
-	if !json.Valid(raw) {
-		return malformed("not one JSON value")
-	}
-	if err := checkSurrogates(raw); err != nil {
-		return err
-	}
-	type frame struct {
-		keys    map[string]bool
-		wantKey bool
-	}
-	var stack []*frame // nil keys marks an array
-	valueDone := func() {
-		if n := len(stack); n > 0 && stack[n-1].keys != nil {
-			stack[n-1].wantKey = true
-		}
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw))
 	for {
-		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
+		if _, err := dec.ReadToken(); err != nil {
+			return malformed("invalid I-JSON")
 		}
-		if err != nil {
-			return malformed("bad JSON")
-		}
-		if n := len(stack); n > 0 && stack[n-1].wantKey {
-			if key, ok := tok.(string); ok {
-				top := stack[n-1]
-				if top.keys[key] {
-					return malformed("repeated member " + strconv.Quote(key))
-				}
-				top.keys[key] = true
-				top.wantKey = false
-				continue
-			}
-		}
-		switch tok {
-		case json.Delim('{'):
-			stack = append(stack, &frame{keys: map[string]bool{}, wantKey: true})
-		case json.Delim('['):
-			stack = append(stack, &frame{})
-		case json.Delim('}'), json.Delim(']'):
-			stack = stack[:len(stack)-1]
-			valueDone()
-		default:
-			valueDone()
-		}
-		if len(stack) > maxNesting {
+		if dec.StackDepth() > maxNesting {
 			return malformed("nested too deep")
 		}
+		if dec.StackDepth() == 0 {
+			return checkEnd(raw, dec)
+		}
 	}
 }
 
-// checkSurrogates scans the string literals of valid JSON for \u escapes in
-// the surrogate range that do not form a high-low pair.
-func checkSurrogates(raw []byte) error {
-	inString := false
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if !inString {
-			inString = c == '"'
-			continue
-		}
-		switch c {
-		case '"':
-			inString = false
-		case '\\':
-			if raw[i+1] != 'u' {
-				i++
-				continue
-			}
-			r := hexRune(raw[i+2 : i+6])
-			i += 5
-			switch {
-			case r >= 0xDC00 && r <= 0xDFFF:
-				return malformed("unpaired surrogate")
-			case r >= 0xD800 && r <= 0xDBFF:
-				if i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
-					return malformed("unpaired surrogate")
-				}
-				if low := hexRune(raw[i+3 : i+7]); low < 0xDC00 || low > 0xDFFF {
-					return malformed("unpaired surrogate")
-				}
-				i += 6
-			}
-		}
+func checkEnd(raw []byte, dec *jsontext.Decoder) error {
+	if len(bytes.Trim(raw[dec.InputOffset():], " \t\n\r")) != 0 {
+		return malformed("data after JSON value")
 	}
 	return nil
-}
-
-// hexRune decodes four hex digits; json.Valid already checked them.
-func hexRune(h []byte) rune {
-	v, _ := strconv.ParseUint(string(h), 16, 32)
-	return rune(v) // #nosec G115 -- four hex digits fit in a rune
 }
 
 // object is a decoded JSON object whose members stay raw until read. Missing
@@ -172,6 +92,87 @@ func decodeObject(raw []byte) (object, error) {
 		return nil, malformed("not a JSON object")
 	}
 	return o, nil
+}
+
+// fileFields checks the members of one object. Embedded JWS files are
+// independent trust boundaries and are checked when opened. Retain their
+// original bytes, including any duplicate names or escapes.
+func fileFields(raw []byte, limitedArray string, limit int) (object, error) {
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
+		return nil, malformed("not a JSON object")
+	}
+	fields := object{}
+	for dec.PeekKind() != '}' {
+		name, err := dec.ReadValue()
+		var key string
+		if err != nil || jsonv2.Unmarshal(name, &key) != nil {
+			return nil, malformed("invalid member name")
+		}
+		if _, exists := fields[key]; exists {
+			return nil, malformed("repeated member")
+		}
+		if limitedArray != "" && key == limitedArray {
+			fields[key], err = limitedArrayValue(raw, dec, key, limit)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		fields[key], err = fieldValue(raw, dec)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil || !utf8.Valid(raw) {
+		return nil, malformed("invalid JSON object")
+	}
+	return fields, checkEnd(raw, dec)
+}
+
+// Keep slices of the input, since a decoder value expires at the next read.
+func fieldValue(raw []byte, dec *jsontext.Decoder) (json.RawMessage, error) {
+	if k := dec.PeekKind(); k != '{' && k != '[' {
+		value, err := dec.ReadValue()
+		if err != nil {
+			return nil, malformed("invalid member value")
+		}
+		end := dec.InputOffset()
+		return raw[end-int64(len(value)) : end], nil
+	}
+	depth := dec.StackDepth()
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, malformed("invalid member value")
+	}
+	start := dec.InputOffset() - 1
+	for dec.StackDepth() > depth {
+		if dec.StackDepth() > maxNesting {
+			return nil, malformed("nested too deep")
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, malformed("invalid member value")
+		}
+	}
+	return raw[start:dec.InputOffset()], nil
+}
+
+func limitedArrayValue(raw []byte, dec *jsontext.Decoder, name string, limit int) (json.RawMessage, error) {
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '[' {
+		return nil, malformed(name + " is not an array")
+	}
+	start := dec.InputOffset() - 1
+	for i := 0; dec.PeekKind() != ']'; i++ {
+		if i == limit {
+			return nil, malformed("too many " + name)
+		}
+		if _, err := fieldValue(raw, dec); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, malformed("invalid " + name)
+	}
+	return raw[start:dec.InputOffset()], nil
 }
 
 func (o object) get(name string) (json.RawMessage, bool) {
@@ -252,4 +253,36 @@ func (o object) array(name string) ([]json.RawMessage, error) {
 		return nil, malformed(name + " is not an array")
 	}
 	return a, nil
+}
+
+// eachItem visits an already syntax-checked array without buffering its elements.
+func (o object) eachItem(name string, visit func(json.RawMessage) error) error {
+	raw, ok := o.get(name)
+	if !ok || raw[0] != '[' {
+		return malformed(name + " is not an array")
+	}
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if _, err := dec.ReadToken(); err != nil {
+		return malformed("invalid " + name)
+	}
+	for dec.PeekKind() != ']' {
+		item, err := dec.ReadValue()
+		if err != nil {
+			return malformed("invalid " + name)
+		}
+		if err = visit(json.RawMessage(item)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o object) eachString(name string, visit func(string) error) error {
+	return o.eachItem(name, func(item json.RawMessage) error {
+		var s string
+		if item[0] != '"' || jsonv2.Unmarshal(item, &s) != nil {
+			return malformed(name + " item is not a string")
+		}
+		return visit(s)
+	})
 }

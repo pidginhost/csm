@@ -88,7 +88,7 @@ func OpenDiscovery(raw []byte, t Trust) (*Discovery, []string, error) {
 // readDiscovery applies the payload rules. It returns the root revocation
 // files unchecked.
 func readDiscovery(payload []byte) (*Discovery, []json.RawMessage, error) {
-	p, err := decodeObject(payload)
+	p, err := fileFields(payload, "root_revocations", maxRootRevocations)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -105,44 +105,37 @@ func readDiscovery(payload []byte) (*Discovery, []json.RawMessage, error) {
 	if d.PullInterval, err = p.integer("pull_interval", 1, maxInteger); err != nil {
 		return nil, nil, err
 	}
-	formats, err := p.array("formats")
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, item := range formats {
+	err = p.eachItem("formats", func(item json.RawMessage) error {
 		fm, ferr := readFormat(item)
-		if ferr != nil {
-			return nil, nil, ferr
+		if ferr == nil {
+			d.Formats = append(d.Formats, fm)
 		}
-		d.Formats = append(d.Formats, fm)
-	}
-	certs, err := p.array("signing_certs")
+		return ferr
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if !allObjects(certs) {
-		return nil, nil, malformed("signing_certs item is not an object")
-	}
-	keys, err := p.array("revoked_keys")
-	if err != nil {
+	if err = p.eachItem("signing_certs", requireObject); err != nil {
 		return nil, nil, err
 	}
-	for _, item := range keys {
-		var id string
-		if item[0] != '"' || json.Unmarshal(item, &id) != nil || id == "" {
-			return nil, nil, malformed("revoked_keys item is not a non-empty string")
+	err = p.eachString("revoked_keys", func(id string) error {
+		if id == "" {
+			return malformed("revoked key id is empty")
 		}
 		d.RevokedKeys = append(d.RevokedKeys, id)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	revocations, err := p.array("root_revocations")
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(revocations) > maxRootRevocations {
-		return nil, nil, malformed("more than 4 root_revocations")
-	}
-	if !allObjects(revocations) {
-		return nil, nil, malformed("root_revocations item is not an object")
+	for _, item := range revocations {
+		if err = requireObject(item); err != nil {
+			return nil, nil, err
+		}
 	}
 	return d, revocations, nil
 }
@@ -173,13 +166,9 @@ func readFormat(raw json.RawMessage) (Format, error) {
 	return fm, nil
 }
 
-// allObjects reports whether every item is a JSON object; the payload was
-// already checked as a whole.
-func allObjects(items []json.RawMessage) bool {
-	for _, item := range items {
-		if item[0] != '{' {
-			return false
-		}
+func requireObject(item json.RawMessage) error {
+	if item[0] != '{' {
+		return malformed("expected an embedded JWS object")
 	}
-	return true
+	return nil
 }

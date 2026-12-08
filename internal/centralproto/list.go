@@ -3,7 +3,6 @@ package centralproto
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net"
 	"slices"
 	"time"
@@ -59,7 +58,7 @@ type Diff struct {
 	File                Provenance
 }
 
-// OpenList reads a list response as one of types, in preference order. On
+// OpenList reads a list response as one of types, preferring a diff. On
 // success exactly one of the list and the diff is set. The signature is
 // checked before the payload is read.
 func OpenList(raw []byte, types []string, t Trust, now time.Time) (*List, *Diff, error) {
@@ -70,7 +69,13 @@ func OpenList(raw []byte, types []string, t Trust, now time.Time) (*List, *Diff,
 	if err != nil {
 		return nil, nil, err
 	}
-	typ, prov, err := f.selectType(types, func(s jwsSig, typ string) (Provenance, bool) {
+	var expected []string
+	for _, typ := range []string{TypeDiff, TypeSnapshot} {
+		if slices.Contains(types, typ) {
+			expected = append(expected, typ)
+		}
+	}
+	typ, prov, err := f.selectType(expected, func(s jwsSig, typ string) (Provenance, bool) {
 		return verifyListSig(s, typ, t, now)
 	})
 	if err != nil {
@@ -95,23 +100,20 @@ func OpenList(raw []byte, types []string, t Trust, now time.Time) (*List, *Diff,
 	if err != nil {
 		return nil, nil, err
 	}
-	switch typ {
-	case TypeSnapshot:
-		l, err := readSnapshot(p)
-		if err != nil {
-			return nil, nil, err
-		}
-		l.MinReader, l.IssuedAt, l.ExpiresAt, l.Files = minReader, issuedAt, expiresAt, []Provenance{prov}
-		return l, nil, nil
-	case TypeDiff:
-		d, err := readDiff(p)
-		if err != nil {
-			return nil, nil, err
+	if typ == TypeDiff {
+		d, diffErr := readDiff(p)
+		if diffErr != nil {
+			return nil, nil, diffErr
 		}
 		d.MinReader, d.IssuedAt, d.ExpiresAt, d.File = minReader, issuedAt, expiresAt, prov
 		return nil, d, nil
 	}
-	return nil, nil, fmt.Errorf("%w: %s is not a list type", ErrWrongType, typ)
+	l, err := readSnapshot(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	l.MinReader, l.IssuedAt, l.ExpiresAt, l.Files = minReader, issuedAt, expiresAt, []Provenance{prov}
+	return l, nil, nil
 }
 
 func readSnapshot(p object) (*List, error) {
@@ -119,16 +121,16 @@ func readSnapshot(p object) (*List, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := readEntries(p, "entries")
-	if err != nil {
-		return nil, err
-	}
-	l := &List{Version: version, Entries: make(map[string]Entry, len(entries))}
-	for _, e := range entries {
+	l := &List{Version: version, Entries: make(map[string]Entry)}
+	err = readEntries(p, "entries", func(e Entry) error {
 		if _, dup := l.Entries[e.Key]; dup {
-			return nil, malformed("key repeated: " + e.Key)
+			return malformed("key repeated in snapshot")
 		}
 		l.Entries[e.Key] = e
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return l, nil
 }
@@ -145,51 +147,53 @@ func readDiff(p object) (*Diff, error) {
 	if d.To <= d.From {
 		return nil, malformed("to_version is not above from_version")
 	}
-	if d.Added, err = readEntries(p, "added"); err != nil {
-		return nil, err
-	}
-	if d.Changed, err = readEntries(p, "changed"); err != nil {
-		return nil, err
-	}
-	removed, err := p.array("removed")
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range removed {
-		var key string
-		if item[0] != '"' || json.Unmarshal(item, &key) != nil || key == "" {
-			return nil, malformed("removed item is not a non-empty string")
-		}
-		d.Removed = append(d.Removed, key)
-	}
 	seen := map[string]bool{}
-	keys := slices.Clone(d.Removed)
-	for _, e := range slices.Concat(d.Added, d.Changed) {
-		keys = append(keys, e.Key)
-	}
-	for _, k := range keys {
+	addKey := func(k string) error {
 		if seen[k] {
-			return nil, malformed("key repeated: " + k)
+			return malformed("key repeated in diff")
 		}
 		seen[k] = true
+		return nil
+	}
+	group := func(name string, dst *[]Entry) error {
+		return readEntries(p, name, func(e Entry) error {
+			if keyErr := addKey(e.Key); keyErr != nil {
+				return keyErr
+			}
+			*dst = append(*dst, e)
+			return nil
+		})
+	}
+	if err = group("added", &d.Added); err != nil {
+		return nil, err
+	}
+	if err = group("changed", &d.Changed); err != nil {
+		return nil, err
+	}
+	err = p.eachString("removed", func(k string) error {
+		if k == "" {
+			return malformed("removed key is empty")
+		}
+		if keyErr := addKey(k); keyErr != nil {
+			return keyErr
+		}
+		d.Removed = append(d.Removed, k)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return d, nil
 }
 
-func readEntries(p object, name string) ([]Entry, error) {
-	items, err := p.array(name)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]Entry, 0, len(items))
-	for _, item := range items {
+func readEntries(p object, name string, visit func(Entry) error) error {
+	return p.eachItem(name, func(item json.RawMessage) error {
 		e, err := readEntry(item)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		entries = append(entries, e)
-	}
-	return entries, nil
+		return visit(e)
+	})
 }
 
 // readEntry applies the spec's entry rules 1 to 4.
@@ -205,17 +209,21 @@ func readEntry(raw json.RawMessage) (Entry, error) {
 	if err != nil || key == "" {
 		return Entry{}, malformed("entry key is not a non-empty string")
 	}
-	if req, present := o["requires"]; present {
-		features, ferr := stringArray(req)
-		if ferr != nil {
-			return Entry{}, malformed("requires is not an array of strings")
+	if _, present := o["requires"]; present {
+		opaque := false
+		err = o.eachString("requires", func(string) error {
+			opaque = true
+			return nil
+		})
+		if err != nil {
+			return Entry{}, err
 		}
-		if len(features) > 0 {
+		if opaque {
 			return Entry{Key: key, Opaque: true}, nil
 		}
 	}
 	if ip := net.ParseIP(key); ip == nil || ip.String() != key {
-		return Entry{}, malformed("key is not canonical IP text: " + key)
+		return Entry{}, malformed("key is not canonical IP text")
 	}
 	e := Entry{Key: key}
 	if e.Score, err = o.integer("score", 0, 100); err != nil {
@@ -225,34 +233,17 @@ func readEntry(raw json.RawMessage) (Entry, error) {
 		return Entry{}, err
 	}
 	if o.has("classes") {
-		classes, cerr := stringArray(o["classes"])
-		if cerr != nil {
-			return Entry{}, malformed("classes is not an array of strings")
-		}
-		for _, c := range classes {
+		err = o.eachString("classes", func(c string) error {
 			if knownClasses[c] {
 				e.Classes = append(e.Classes, c)
 			}
+			return nil
+		})
+		if err != nil {
+			return Entry{}, err
 		}
 	}
 	return e, nil
-}
-
-// stringArray reads a JSON array of strings; null is not an array.
-func stringArray(raw json.RawMessage) ([]string, error) {
-	var items []json.RawMessage
-	if raw[0] != '[' || json.Unmarshal(raw, &items) != nil {
-		return nil, malformed("not an array")
-	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		var s string
-		if item[0] != '"' || json.Unmarshal(item, &s) != nil {
-			return nil, malformed("array item is not a string")
-		}
-		out = append(out, s)
-	}
-	return out, nil
 }
 
 // Apply returns the list d gives when applied to l. l is never changed.
@@ -262,26 +253,32 @@ func (l *List) Apply(d *Diff) (*List, error) {
 	}
 	for _, k := range d.Removed {
 		if _, held := l.Entries[k]; !held {
-			return nil, malformed("removed key not held: " + k)
+			return nil, malformed("removed key not held")
 		}
 	}
 	for _, e := range d.Changed {
 		if _, held := l.Entries[e.Key]; !held {
-			return nil, malformed("changed key not held: " + e.Key)
+			return nil, malformed("changed key not held")
 		}
 	}
 	for _, e := range d.Added {
 		if _, held := l.Entries[e.Key]; held {
-			return nil, malformed("added key already held: " + e.Key)
+			return nil, malformed("added key already held")
 		}
 	}
 	entries := make(map[string]Entry, len(l.Entries)+len(d.Added))
-	maps.Copy(entries, l.Entries)
+	for k, e := range l.Entries {
+		e.Classes = slices.Clone(e.Classes)
+		entries[k] = e
+	}
 	for _, k := range d.Removed {
 		delete(entries, k)
 	}
-	for _, e := range slices.Concat(d.Changed, d.Added) {
-		entries[e.Key] = e
+	for _, group := range [][]Entry{d.Changed, d.Added} {
+		for _, e := range group {
+			e.Classes = slices.Clone(e.Classes)
+			entries[e.Key] = e
+		}
 	}
 	return &List{
 		Version: d.To, MinReader: d.MinReader, IssuedAt: d.IssuedAt, ExpiresAt: d.ExpiresAt,

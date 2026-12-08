@@ -187,3 +187,14 @@ func TestDiscoveryActing(t *testing.T) {
 		t.Error("acting with min_reader 2")
 	}
 }
+
+func TestDiscoveryIgnoresBrokenEmbeddedFile(t *testing.T) {
+	broken := json.RawMessage(`{"payload":"e30","payload":"e30"}`)
+	p := discoveryPayload()
+	p["signing_certs"] = []any{broken}
+	p["root_revocations"] = []any{broken, revocation("root-b", "", idOf("root-a"), true)}
+	d, revoked, err := OpenDiscovery(signedDiscovery(p, "root-b"), testTrust())
+	if err != nil || d == nil || d.Root.RootKeyID != idOf("root-b") || !slices.Equal(revoked, []string{idOf("root-a")}) {
+		t.Fatalf("discovery %v, revoked %v, err %v", d, revoked, err)
+	}
+}

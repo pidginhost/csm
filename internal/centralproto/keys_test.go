@@ -186,3 +186,12 @@ func TestParseRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestCertValidityAtFractionalSecond(t *testing.T) {
+	raw := cpt.Cert(cpt.Key("root-a"), pubOf("sig-1"), certFrom, certTo)
+	for _, now := range []time.Time{certFrom.Add(-time.Nanosecond), certTo.Add(time.Nanosecond)} {
+		if _, ok := openCert(raw, testTrust(), now); ok {
+			t.Errorf("accepted certificate outside its validity at %v", now)
+		}
+	}
+}
