@@ -33,15 +33,16 @@ type Store interface {
 	DeleteWebUIMFA(string) (bool, error)
 }
 
-// Outcome is the result of a second-factor check.
+// Outcome is the result of a second-factor check. The zero value is Failed,
+// so a Result nobody filled in never lets a login through.
 type Outcome int
 
 const (
-	OK Outcome = iota
+	Failed Outcome = iota
+	OK
 	Missing
 	Wrong
 	Locked
-	Failed
 )
 
 func (o Outcome) String() string {
@@ -136,6 +137,12 @@ func New(st Store, now func() time.Time) (*Manager, error) {
 		m.enr[k] = v
 	}
 	return m, nil
+}
+
+// LoadError returns the error New failed to load with, or nil. A manager
+// with a load error fails closed.
+func (m *Manager) LoadError() error {
+	return m.loadErr
 }
 
 // Enrolled reports whether name has a confirmed enrollment.
