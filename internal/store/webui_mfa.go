@@ -2,13 +2,16 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"time"
 
 	"github.com/pidginhost/csm/internal/webmfa"
 	bolt "go.etcd.io/bbolt"
 )
 
-// webUIMFABucket holds TOTP enrollments keyed by credential name. Every
-// export and import drops it, so a secret never leaves the host.
+// webUIMFABucket holds TOTP enrollments keyed by credential name. Store
+// export and import, csm backup and csm restore all drop it, so a secret
+// never leaves the host.
 const webUIMFABucket = "webui_mfa"
 
 // LoadWebUIMFA returns every enrollment by credential name. A value that does
@@ -36,8 +39,9 @@ func (db *DB) LoadWebUIMFA() (map[string]webmfa.Enrollment, error) {
 	return out, nil
 }
 
+// PutWebUIMFA stores name's enrollment, replacing any earlier one.
 func (db *DB) PutWebUIMFA(name string, e webmfa.Enrollment) error {
-	raw, err := json.Marshal(e) // #nosec G117 -- the secret is stored only in the local 0600 state db; every export strips this bucket
+	raw, err := json.Marshal(e) // #nosec G117 -- stored only in the local 0600 state db; store export and csm backup strip this bucket
 	if err != nil {
 		return err
 	}
@@ -75,4 +79,32 @@ func (db *DB) clearWebUIMFA() error {
 		}
 		return tx.DeleteBucket([]byte(webUIMFABucket))
 	})
+}
+
+// DisarmWebUIMFASnapshot drops Web UI MFA enrollments from a private, stopped
+// snapshot and compacts it, so no secret stays in free pages. A snapshot that
+// never held an enrollment is left byte for byte. It must never be called on
+// the daemon's live database.
+func DisarmWebUIMFASnapshot(path string) error {
+	if err := verifySnapshot(path); err != nil {
+		return err
+	}
+	snapshot, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		return fmt.Errorf("opening state snapshot: %w", err)
+	}
+	held := false
+	err = snapshot.View(func(tx *bolt.Tx) error {
+		held = tx.Bucket([]byte(webUIMFABucket)) != nil
+		return nil
+	})
+	if closeErr := snapshot.Close(); err == nil && closeErr != nil {
+		err = fmt.Errorf("closing state snapshot: %w", closeErr)
+	}
+	// A deleted enrollment leaves the bucket in place, so no bucket means no
+	// secret was ever written here, live or freed.
+	if err != nil || !held {
+		return err
+	}
+	return clearAndCompactSnapshot(path, (*DB).clearWebUIMFA)
 }

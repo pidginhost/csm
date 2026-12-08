@@ -2,7 +2,9 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/state"
 	csmstore "github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 func TestBackupArchive_IncludesConfigAndConfDir(t *testing.T) {
@@ -378,5 +381,52 @@ func TestBackupArchiveStripsLoginStanding(t *testing.T) {
 	t.Cleanup(func() { _ = snapshot.Close() })
 	if got, err := snapshot.LoadLoginStanding(); err != nil || len(got) != 0 {
 		t.Fatalf("backup kept login standing: %v, %v", got, err)
+	}
+}
+
+func TestBackupArchiveStripsWebUIMFA(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	db, openErr := csmstore.Open(stateDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	secret := []byte("mfa-backup-secret-marker")
+	if err := db.PutWebUIMFA("operator", webmfa.Enrollment{Secret: secret, EnrolledAt: time.Now(), LastStep: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backup.tar.gz")
+	if err := WriteBackupArchive(out, BackupSources{StateDir: stateDir}); err != nil {
+		t.Fatal(err)
+	}
+	archived := tarEntryBytes(t, out, "state/csm.db")
+	if bytes.Contains(archived, secret) || bytes.Contains(archived, []byte(base64.StdEncoding.EncodeToString(secret))) {
+		t.Fatal("backup carries the MFA secret")
+	}
+	restoredDir := filepath.Join(dir, "snapshot")
+	if err := os.Mkdir(restoredDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(restoredDir, "csm.db"), archived, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, openErr := csmstore.Open(restoredDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	t.Cleanup(func() { _ = snapshot.Close() })
+	if got, err := snapshot.LoadWebUIMFA(); err != nil || len(got) != 0 {
+		t.Fatalf("backup kept MFA enrollments: %d, %v", len(got), err)
+	}
+	live, openErr := csmstore.Open(stateDir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	defer func() { _ = live.Close() }()
+	if got, err := live.LoadWebUIMFA(); err != nil || len(got) != 1 {
+		t.Fatalf("backup changed the live enrollments: %d, %v", len(got), err)
 	}
 }

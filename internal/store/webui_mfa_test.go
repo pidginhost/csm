@@ -101,7 +101,7 @@ func TestWebUIMFACorruptEntryKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := db.bolt.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(webUIMFABucket)).Put([]byte("broken"), []byte(`{"Secret":"not base64!","LastStep":7`))
+		return tx.Bucket([]byte(webUIMFABucket)).Put([]byte("broken"), []byte(`{"last_step":7,"secret":"not base64!"}`))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -240,4 +240,70 @@ func TestImportDropsWebUIMFA(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSnapshotHasNoMFA(t, restoredBytes)
+}
+
+func TestDisarmWebUIMFASnapshotDropsOnlyEnrollments(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.PutWebUIMFA("operator", testEnrollment()); err != nil {
+		t.Fatal(err)
+	}
+	err = db.bolt.Update(func(tx *bolt.Tx) error {
+		b, createErr := tx.CreateBucketIfNotExists([]byte(browserSessionsBucket))
+		if createErr != nil {
+			return createErr
+		}
+		return b.Put([]byte("verifier"), []byte("kept"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "csm.db")
+	if err = DisarmWebUIMFASnapshot(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshotHasNoMFA(t, raw)
+	buckets, err := listSnapshotBuckets(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(buckets, browserSessionsBucket) {
+		t.Fatalf("disarm dropped more than the MFA bucket: %v", buckets)
+	}
+}
+
+func TestDisarmWebUIMFASnapshotLeavesUnenrolledSnapshotUntouched(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "csm.db")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = DisarmWebUIMFASnapshot(path); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("disarm rewrote a snapshot that never held an enrollment")
+	}
 }
