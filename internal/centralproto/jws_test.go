@@ -48,6 +48,7 @@ func TestParseFileRefuses(t *testing.T) {
 	sig := sigJSON(okProtected)
 	surrogate := `{"alg":"EdDSA","typ":"` + "\\" + `ud800"}`
 	cases := map[string]string{
+		"deep unknown member":     `{"signatures":[` + sig + `],"payload":"e30","extra":` + nested(maxNesting) + `}`,
 		"not an object":           `[]`,
 		"payload missing":         `{"signatures":[` + sig + `]}`,
 		"payload number":          `{"payload":1,"signatures":[` + sig + `]}`,
@@ -117,8 +118,8 @@ func TestUnusableSignatures(t *testing.T) {
 	if err != nil || !f.sigs[0].usable || f.sigs[0].kid != "k" || f.sigs[0].typ != TypeSnapshot {
 		t.Fatalf("ok signature: %+v, %v", f, err)
 	}
-	if string(f.payload) != "{}" || string(f.sigs[0].input) != b64(okProtected)+".e30" || len(f.sigs[0].sig) != 64 {
-		t.Fatalf("payload %q input %q", f.payload, f.sigs[0].input)
+	if string(f.payload) != "{}" || f.sigs[0].protected != b64(okProtected) || f.sigs[0].payload != "e30" || len(f.sigs[0].sig) != 64 {
+		t.Fatal("parsed signing input differs from wire values")
 	}
 }
 
@@ -143,7 +144,7 @@ func TestCertHeader(t *testing.T) {
 
 func sig1Verify(s jwsSig, _ string) (Provenance, bool) {
 	pub := centralprototest.Key("sig-1").Public().(ed25519.PublicKey)
-	return Provenance{SigningKeyID: s.kid}, ed25519.Verify(pub, s.input, s.sig)
+	return Provenance{SigningKeyID: s.kid}, s.verify(pub)
 }
 
 func TestShortSignatureDoesNotVerify(t *testing.T) {
@@ -191,5 +192,16 @@ func TestSelectTypeListRule(t *testing.T) {
 	f, _ := parseFile(centralprototest.File(payload, good(TypeDiscovery)))
 	if !f.hasUsable(TypeDiscovery) || f.hasUsable(TypeSnapshot) {
 		t.Error("hasUsable wrong")
+	}
+}
+
+func TestSignatureLimitStopsBeforeFifthValue(t *testing.T) {
+	sig := sigJSON(okProtected)
+	// Even an unfinished fifth value is past the limit. Its contents cannot
+	// change the reason for refusal.
+	_, limitErr := parseFile([]byte(fileJSON("e30", sig, sig, sig, sig, sig)))
+	_, err := parseFile([]byte(fileJSON("e30", sig, sig, sig, sig, "{")))
+	if !errors.Is(limitErr, ErrMalformed) || !errors.Is(err, ErrMalformed) || err.Error() != limitErr.Error() {
+		t.Fatalf("unfinished fifth signature: %v, want the same limit error as five complete signatures (%v)", err, limitErr)
 	}
 }

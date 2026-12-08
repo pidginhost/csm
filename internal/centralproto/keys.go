@@ -67,7 +67,7 @@ func verifyRoot(s jwsSig, typ string, t Trust) (Provenance, bool) {
 		return Provenance{}, false
 	}
 	key, ok := t.rootKey(s.kid)
-	if !ok || !ed25519.Verify(key, s.input, s.sig) {
+	if !ok || !s.verify(key) {
 		return Provenance{}, false
 	}
 	return Provenance{RootKeyID: s.kid}, true
@@ -103,17 +103,10 @@ func openCert(raw json.RawMessage, t Trust, now time.Time) (cert, bool) {
 		return cert{}, false
 	}
 	pub, err := parseKey(pubB64)
-	if err != nil || KeyID(pub) != keyID || !within(now, notBefore, notAfter) {
+	if err != nil || KeyID(pub) != keyID || now.Before(notBefore) || now.After(notAfter) {
 		return cert{}, false
 	}
 	return cert{pub: pub, keyID: keyID, rootID: prov.RootKeyID}, true
-}
-
-// within is from <= now <= to with both ends included, at whole seconds:
-// the protocol's times name whole seconds, so to is valid until it ends.
-func within(now, from, to time.Time) bool {
-	now = now.Truncate(time.Second)
-	return !now.Before(from) && !now.After(to)
 }
 
 // verifyListSig checks a list signature against the certificate in its
@@ -123,7 +116,7 @@ func verifyListSig(s jwsSig, typ string, t Trust, now time.Time) (Provenance, bo
 		return Provenance{}, false
 	}
 	c, ok := openCert(s.cert, t, now)
-	if !ok || s.kid != c.keyID || t.RevokedKeys[c.keyID] || !ed25519.Verify(c.pub, s.input, s.sig) {
+	if !ok || s.kid != c.keyID || t.RevokedKeys[c.keyID] || !s.verify(c.pub) {
 		return Provenance{}, false
 	}
 	return Provenance{SigningKeyID: c.keyID, RootKeyID: c.rootID}, true
@@ -142,7 +135,7 @@ func validRevocation(raw json.RawMessage, roots Roots) bool {
 	}
 	recoveryID := KeyID(roots.Recovery)
 	_, _, err = f.selectType([]string{TypeRevocation}, func(s jwsSig, _ string) (Provenance, bool) {
-		ok := s.kid == recoveryID && ed25519.Verify(roots.Recovery, s.input, s.sig)
+		ok := s.kid == recoveryID && s.verify(roots.Recovery)
 		return Provenance{RootKeyID: s.kid}, ok
 	})
 	if err != nil {

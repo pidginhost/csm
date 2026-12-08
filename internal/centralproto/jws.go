@@ -1,6 +1,7 @@
 package centralproto
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -32,9 +33,9 @@ type Provenance struct {
 type jwsSig struct {
 	usable   bool
 	kid, typ string
-	// input is the RFC 7515 signing input: protected, ".", payload.
-	input []byte
-	sig   []byte
+	// All signatures share the encoded payload until one needs verification.
+	protected, payload string
+	sig                []byte
 	// cert is the csm_cert of the unprotected header; nil when absent or null.
 	cert json.RawMessage
 }
@@ -49,7 +50,7 @@ type jwsFile struct {
 // payload's JSON is left to the type decoders, which read it before or after
 // the signature as the type requires.
 func parseFile(raw []byte) (*jwsFile, error) {
-	o, err := decodeObject(raw)
+	o, err := fileFields(raw, "signatures", maxSignatures)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +62,7 @@ func parseFile(raw []byte) (*jwsFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(sigsRaw) == 0 || len(sigsRaw) > maxSignatures {
+	if len(sigsRaw) == 0 {
 		return nil, malformed("signatures must hold 1 to 4 items")
 	}
 	payload, err := decodeB64(payloadB64)
@@ -83,7 +84,7 @@ func parseFile(raw []byte) (*jwsFile, error) {
 }
 
 func parseSig(raw json.RawMessage, payloadB64 string) (jwsSig, error) {
-	o, err := decodeObject(raw)
+	o, err := fileFields(raw, "", 0)
 	if err != nil {
 		return jwsSig{}, malformed("signature is not an object")
 	}
@@ -102,7 +103,7 @@ func parseSig(raw json.RawMessage, payloadB64 string) (jwsSig, error) {
 		if len(h) > maxHeaderBytes {
 			return jwsSig{}, malformed("header too large")
 		}
-		header, herr := decodeObject(h)
+		header, herr := fileFields(h, "", 0)
 		if herr != nil {
 			return jwsSig{}, herr
 		}
@@ -115,6 +116,10 @@ func parseSig(raw json.RawMessage, payloadB64 string) (jwsSig, error) {
 		return s, nil
 	}
 	var protectedB64 string
+	// A JSON escape takes at most six bytes per base64url character.
+	if len(protectedRaw) > 6*maxProtectedChars+2 {
+		return jwsSig{}, malformed("protected too long")
+	}
 	if protectedRaw[0] != '"' || json.Unmarshal(protectedRaw, &protectedB64) != nil {
 		return jwsSig{}, malformed("protected is not a string")
 	}
@@ -129,9 +134,13 @@ func parseSig(raw json.RawMessage, payloadB64 string) (jwsSig, error) {
 	if err != nil {
 		return jwsSig{}, err
 	}
-	s.input = []byte(protectedB64 + "." + payloadB64)
+	s.protected, s.payload = protectedB64, payloadB64
 	s.usable = usableHeader(protected, &s)
 	return s, nil
+}
+
+func (s jwsSig) verify(pub ed25519.PublicKey) bool {
+	return len(s.sig) == ed25519.SignatureSize && ed25519.Verify(pub, []byte(s.protected+"."+s.payload), s.sig)
 }
 
 // usableHeader applies the protected header rules that make one signature

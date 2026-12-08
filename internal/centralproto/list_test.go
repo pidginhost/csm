@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,5 +248,76 @@ func TestOpenListSignatureBeforePayload(t *testing.T) {
 	}
 	if _, _, err := OpenList(listSigned(snapshotPayload(1), TypeSnapshot), []string{TypeDiff}, testTrust(), testNow); !errors.Is(err, ErrWrongType) {
 		t.Errorf("snapshot where only a diff is expected: err = %v, want wrong_type", err)
+	}
+}
+
+func TestOpenListTypePreferenceAndBrokenCertificate(t *testing.T) {
+	cert := cpt.Cert(cpt.Key("root-a"), pubOf("sig-1"), certFrom, certTo)
+	sig := func(typ string, c json.RawMessage) cpt.Sig {
+		return cpt.Sig{Key: cpt.Key("sig-1"), Typ: typ, Header: map[string]any{"csm_cert": c}}
+	}
+	p := diffPayload(4, 5, nil, nil, nil)
+	p["entries"], p["version"] = []any{}, 5
+	raw := cpt.File(p, sig(TypeSnapshot, cert), sig(TypeDiff, cert))
+	l, d, err := OpenList(raw, []string{TypeSnapshot, TypeDiff}, testTrust(), testNow)
+	if err != nil || l != nil || d == nil || d.To != 5 {
+		t.Errorf("both types verified: got snapshot %t, diff %t, err %v", l != nil, d != nil, err)
+	}
+
+	bad := sig(TypeDiff, json.RawMessage(`{"payload":"","payload":""}`))
+	for _, pair := range [][]cpt.Sig{{bad, sig(TypeSnapshot, cert)}, {sig(TypeSnapshot, cert), bad}} {
+		l, d, err := OpenList(cpt.File(p, pair...), listTypes, testTrust(), testNow)
+		if err != nil || l == nil || l.Version != 5 || d != nil {
+			t.Errorf("broken certificate: got snapshot %t, diff %t, err %v", l != nil, d != nil, err)
+		}
+	}
+}
+
+func TestAppliedListOwnsClasses(t *testing.T) {
+	base := openSnapshot(t, snapshotPayload(1, entry("192.0.2.1", "spam"), entry("192.0.2.2", "spam")))
+	p := diffPayload(1, 2, []any{entry("192.0.2.3", "spam")}, []any{entry("192.0.2.2", "spam")}, nil)
+	_, d, err := OpenList(listSigned(p, TypeDiff), listTypes, testTrust(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := base.Apply(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
+		e := next.Entries[key]
+		if !slices.Equal(e.Classes, []string{"spam"}) {
+			t.Fatalf("applied classes for %s: %v", key, e.Classes)
+		}
+		e.Classes[0] = "bruteforce"
+	}
+	for _, e := range []Entry{base.Entries["192.0.2.1"], d.Added[0], d.Changed[0]} {
+		if !slices.Equal(e.Classes, []string{"spam"}) {
+			t.Errorf("result shares classes for %s", e.Key)
+		}
+	}
+}
+
+func TestInvalidEntryStopsArrayDecoding(t *testing.T) {
+	allocations := func(n int) float64 {
+		p := object{"version": json.RawMessage("1"), "entries": json.RawMessage("[null" + strings.Repeat(",null", n) + "]")}
+		return testing.AllocsPerRun(3, func() {
+			if _, err := readSnapshot(p); !errors.Is(err, ErrMalformed) {
+				t.Fatalf("invalid first entry: %v", err)
+			}
+		})
+	}
+	small, large := allocations(0), allocations(1024)
+	if large > small+10 {
+		t.Errorf("decoding the first invalid entry took %.0f extra allocations for the rest of the array", large-small)
+	}
+}
+
+func TestRefusalDoesNotEchoOpaqueKey(t *testing.T) {
+	key := "future\nentry"
+	opaque := map[string]any{"key": key, "requires": []string{"future"}}
+	_, _, err := OpenList(listSigned(snapshotPayload(1, opaque, opaque), TypeSnapshot), listTypes, testTrust(), testNow)
+	if !errors.Is(err, ErrMalformed) || strings.Contains(err.Error(), key) {
+		t.Fatalf("duplicate opaque key returned %q", err)
 	}
 }
