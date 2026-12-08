@@ -13,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall/rollback"
 	"github.com/pidginhost/csm/internal/session"
+	"github.com/pidginhost/csm/internal/webmfa"
 )
 
 // --- Authentication ---
@@ -125,10 +126,38 @@ func (s *Server) bearerCredentialWithScope(r *http.Request, want string) (config
 	}
 	for _, tok := range s.cfg.WebUI.Tokens {
 		if webUITokenMatches(supplied, tok) && webUITokenAllows(tok, want, s.sessionNow()) && tok.AcceptsFrom(requestAddr(r)) {
+			if s.bearerRefused(tok) {
+				return config.WebUIToken{}, false
+			}
 			return tok, true
 		}
 	}
 	return config.WebUIToken{}, false
+}
+
+// bearerRefusedLogEvery bounds the refusal log per credential: one request
+// resolves its bearer several times.
+const bearerRefusedLogEvery = time.Minute
+
+// bearerRefused reports whether tok may not act as an API bearer. A token
+// enrolled for MFA is browser-only, or the code would be one header away.
+func (s *Server) bearerRefused(tok config.WebUIToken) bool {
+	if s.mfa == nil || !s.mfa.Enrolled(tok.Name) {
+		return false
+	}
+	now := s.sessionNow()
+	s.mfaRefusalMu.Lock()
+	last, logged := s.mfaRefusalLog[tok.Name]
+	quiet := logged && now.Sub(last) < bearerRefusedLogEvery
+	if !quiet {
+		// Keys are configured token names, so the map stays small.
+		s.mfaRefusalLog[tok.Name] = now
+	}
+	s.mfaRefusalMu.Unlock()
+	if !quiet {
+		log.Printf("webui: bearer refused: credential %q is browser-only (MFA)", tok.Name)
+	}
+	return true
 }
 
 func webUITokenMatches(supplied string, tok config.WebUIToken) bool {
@@ -351,7 +380,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodGet {
-		s.renderTemplate(w, r, "login.html", nil)
+		s.renderTemplate(w, r, "login.html", loginPage{ShowCode: s.showCodeField()})
 		return
 	}
 
@@ -373,6 +402,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.PostForm.Get("token")
+	page := loginPage{ShowCode: s.showCodeField(), Error: "Invalid token"}
+	if page.ShowCode {
+		page.Error = "Invalid token or code"
+	}
 	// Only admin-scope tokens may log in via the browser form.
 	var loginName string
 	if token != "" {
@@ -389,8 +422,28 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// otherwise rotate operator history out of the audit file.
 		// #nosec G706 -- RemoteAddr is the TCP peer address net/http sets, not request content.
 		log.Printf("webui: failed browser login from %s", safeLogString(clientIPKey(r.RemoteAddr)))
-		s.renderTemplate(w, r, "login.html", map[string]string{"Error": "Invalid token"})
+		s.renderTemplate(w, r, "login.html", page)
 		return
+	}
+
+	// A second-factor refusal renders the wrong-token page, so the response
+	// never tells which factor failed.
+	withMFA := s.mfa != nil && s.mfa.Enrolled(loginName)
+	switch {
+	case withMFA:
+		if res := s.mfa.Check(loginName, session.Hash(token), r.PostFormValue("code")); res.Outcome != webmfa.OK {
+			// #nosec G706 -- RemoteAddr is the TCP peer address net/http sets; the name comes from config.
+			log.Printf("webui: failed browser login from %s: credential %q second factor %s", safeLogString(clientIPKey(r.RemoteAddr)), loginName, res.Outcome)
+			s.renderTemplate(w, r, "login.html", page)
+			return
+		}
+	case s.cfg.WebUI.RequireMFA:
+		page.Error = "This credential requires MFA. Enroll it on the server: csm webui mfa enroll " + loginName
+		s.renderTemplate(w, r, "login.html", page)
+		return
+	}
+	if s.loginSessionHook != nil {
+		s.loginSessionHook()
 	}
 
 	if s.sessions == nil {
@@ -421,6 +474,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cannot create browser session", http.StatusServiceUnavailable)
 		return
 	}
+	// An enrollment confirmed after the check above revoked this
+	// credential's sessions before this one existed. Its secret never left
+	// the server, so a failed revoke leaves nothing usable.
+	if !withMFA && s.mfa != nil && s.mfa.Enrolled(loginName) {
+		_ = s.sessions.Revoke(record.ID)
+		page.ShowCode, page.Error = true, "Invalid token or code"
+		s.renderTemplate(w, r, "login.html", page)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "csm_auth",
 		Value:    secret,
@@ -431,8 +493,27 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   int(record.Expires.Sub(record.Created).Seconds()),
 		Expires:  record.Expires,
 	})
-	s.auditLogAs(r, loginName, "browser", "login", loginName, "browser session started")
+	details := "browser session started"
+	if withMFA {
+		details += " with mfa"
+	}
+	s.auditLogAs(r, loginName, "browser", "login", loginName, details)
 	http.Redirect(w, r, loginLanding(), http.StatusFound)
+}
+
+// loginPage is the login template's data.
+type loginPage struct {
+	Error    string
+	ShowCode bool
+}
+
+// showCodeField reports whether the login form asks for a TOTP code. A
+// manager that failed to load treats every credential as enrolled.
+func (s *Server) showCodeField() bool {
+	if s.cfg.WebUI.RequireMFA {
+		return true
+	}
+	return s.mfa != nil && (s.mfa.LoadError() != nil || len(s.mfa.List()) > 0)
 }
 
 // loginLanding is the dashboard, or the firewall settings while a tentative

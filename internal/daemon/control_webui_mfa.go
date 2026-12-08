@@ -157,7 +157,10 @@ func (c *ControlListener) handleWebUIMFAList(json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := control.WebUIMFAListResult{Enrolled: []control.WebUIMFAListed{}}
+	res := control.WebUIMFAListResult{
+		Enrolled:   []control.WebUIMFAListed{},
+		RequireMFA: c.d.currentCfg().WebUI.RequireMFA,
+	}
 	for _, e := range m.List() {
 		res.Enrolled = append(res.Enrolled, control.WebUIMFAListed{Name: e.Name, EnrolledAt: e.EnrolledAt})
 	}

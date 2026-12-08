@@ -147,6 +147,8 @@ type Server struct {
 	threatActionMu sync.Mutex // serialize operator block, clear and undo decisions
 	loginMu        sync.Mutex
 	loginAttempts  map[string][]time.Time
+	mfaRefusalMu   sync.Mutex
+	mfaRefusalLog  map[string]time.Time // last bearer refusal logged per enrolled token name
 	apiMu          sync.Mutex
 	apiRequests    map[string][]time.Time // per-IP API rate limiting
 	scanMu         sync.Mutex
@@ -160,6 +162,9 @@ type Server struct {
 	// config, so the daemon can push safe-field values into the subsystems
 	// that cache them. nil in handler tests.
 	configAppliedHook func()
+	// loginSessionHook runs after a login's enrollment check and before
+	// its session is created; tests interleave an enrollment there.
+	loginSessionHook func()
 	// verifyFinding is per server so handler tests can inject a verdict without
 	// replacing process-wide behavior while another server is handling a request.
 	verifyFinding func(checks.VerifyInput) checks.VerifyResult
@@ -228,6 +233,7 @@ func New(cfg *config.Config, store *state.Store) (*Server, error) {
 		store:            store,
 		startTime:        time.Now(),
 		loginAttempts:    make(map[string][]time.Time),
+		mfaRefusalLog:    make(map[string]time.Time),
 		apiRequests:      make(map[string][]time.Time),
 		pruneDone:        make(chan struct{}),
 		forwarderSource:  selectForwarderSource(),
