@@ -256,7 +256,7 @@ Operator commands use a forced block (`BlockIPForce` in the code) that bypasses 
 
 ### Operator block lifetimes
 
-An operator block carries the lifetime the operator chose. The block list identifies the CLI or Web UI as its source. With durable action tracking, scan, incident and central intelligence blocks appear under Auto-response.
+An operator block carries the lifetime the operator chose. The block list identifies the CLI or Web UI as its source.
 
 | Action | Lifetime |
 |--------|----------|
