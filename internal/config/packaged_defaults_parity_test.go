@@ -40,6 +40,7 @@ var packagedDefaultDifferences = map[string]packagedDifference{
 	// Packaged policy: stricter or more cautious than the built-in fallback.
 	"alerts.max_per_hour":                              {"30", "10", "packaged alert limit", nil},
 	"firewall.ipv6":                                    {"false", "true", "IPv6 would bypass the firewall", nil},
+	"firewall.tcp_in":                                  {"[20,21,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]", "[20,21,22,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]", "new installs keep SSH; an omitted tcp_in never gains public SSH on upgrade", nil},
 	"thresholds.http_distributed_min_ips":              {"0", "10", "distributed HTTP detection is opt-in when omitted", nil},
 	"incidents.spray_suppression.dry_run":              {"false", "true", "credential-spray suppression runs as a dry run; omitted, it is off", nil},
 	"incidents.spray_suppression.distinct_mailboxes":   {"0", "10", "spray suppression is off when omitted; 10 is its fallback", nil},

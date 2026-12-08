@@ -305,10 +305,12 @@ type PortFloodRule struct {
 func DefaultConfig() *FirewallConfig {
 	return &FirewallConfig{
 		Enabled: false,
-		// Port 22 allows inbound SSH on its standard port. TCP 853 enables
-		// DNS-over-TLS and UDP 853 enables DNS-over-QUIC.
+		// SSH (22) is absent from this fallback so a config that omits
+		// tcp_in never gains public SSH on upgrade; the shipped csm.yaml
+		// lists 22 for new installs. TCP 853 enables DNS-over-TLS; UDP 853 enables
+		// DNS-over-QUIC.
 		TCPIn: []int{
-			20, 21, 22, 25, 26, 53, 80, 110, 143, 443, 465, 587,
+			20, 21, 25, 26, 53, 80, 110, 143, 443, 465, 587,
 			853, 993, 995, 2077, 2078, 2079, 2080, 2082, 2083,
 			2091, 2095, 2096,
 		},

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -2752,19 +2751,8 @@ func applyFirewallFieldDefaults(fc *firewall.FirewallConfig, present map[string]
 	if !present["passive_ftp_start"] && !present["passive_ftp_end"] && !ftpServerInstalled() {
 		def.PassiveFTPStart, def.PassiveFTPEnd = 0, 0
 	}
-	if !present["restricted_tcp"] {
-		fc.RestrictedTCP = def.RestrictedTCP
-	}
 	if !present["tcp_in"] {
 		fc.TCPIn = def.TCPIn
-		// Inheriting the new public SSH default must not widen an existing
-		// source-scoped SSH policy, even if its sources are unusable.
-		scopedSSH := slices.ContainsFunc(fc.TCPInAllow, func(rule firewall.InAllowRule) bool {
-			return rule.Port == 22
-		})
-		if scopedSSH || containsPort(fc.RestrictedTCP, 22) {
-			fc.TCPIn = removePort(fc.TCPIn, 22)
-		}
 	}
 	if !present["tcp_out"] {
 		fc.TCPOut = def.TCPOut
@@ -2774,6 +2762,9 @@ func applyFirewallFieldDefaults(fc *firewall.FirewallConfig, present map[string]
 	}
 	if !present["udp_out"] {
 		fc.UDPOut = def.UDPOut
+	}
+	if !present["restricted_tcp"] {
+		fc.RestrictedTCP = def.RestrictedTCP
 	}
 	if !present["passive_ftp_start"] {
 		fc.PassiveFTPStart = def.PassiveFTPStart

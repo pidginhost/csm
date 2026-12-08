@@ -1561,7 +1561,7 @@ firewall:
 
 Use it for a database, replication or monitoring port that a few known hosts need and nobody else should reach. The port does not need to be in `tcp_in`, and it may be in `restricted_tcp`. `infra_ips` is the wrong tool for this: it opens every port to the address.
 
-If you omit `tcp_in` and name port 22 in `tcp_in_allow` or `restricted_tcp`, the inherited public list leaves 22 out. The shipped configuration explicitly lists 22. To limit SSH to trusted sources there, remove 22 from the public TCP lists and set the sources in `tcp_in_allow`. From a drop-in, add 22 to `restricted_tcp` to filter it from both public lists. Keep it outside the passive FTP range.
+The shipped `tcp_in` lists 22. To limit SSH to trusted sources, remove 22 from `tcp_in` and `tcp6_in` and set the sources here.
 
 Rules for an entry:
 

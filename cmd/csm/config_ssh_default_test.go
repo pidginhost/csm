@@ -10,10 +10,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Turning the firewall on with the shipped port list must not cut SSH.
+// Turning the firewall on with the shipped port list must not cut SSH, while
+// a config that omits tcp_in must not gain public SSH on upgrade.
 func TestDefaultTCPInKeepsSSHOpen(t *testing.T) {
-	if !slices.Contains(firewall.DefaultConfig().TCPIn, 22) {
-		t.Error("built-in default tcp_in lacks 22")
+	if slices.Contains(firewall.DefaultConfig().TCPIn, 22) {
+		t.Error("built-in fallback tcp_in must not list 22")
 	}
 	installed := filepath.Join(t.TempDir(), "csm.yaml")
 	if err := deployDefaultConfig(installed); err != nil {
