@@ -379,8 +379,42 @@ func TestCheckPersistFailureFailsClosed(t *testing.T) {
 	m, clk := newTestManager(t, st)
 	secret := enroll(t, m, clk, "ops")
 	st.putErr = errors.New("disk full")
-	if r := m.Check("ops", "h1", Code(secret, Step(clk.now()))); r.Outcome != Failed {
+	code := Code(secret, Step(clk.now()))
+	if r := m.Check("ops", "h1", code); r.Outcome != Failed {
 		t.Fatalf("persist failure: %v", r.Outcome)
+	}
+	// The failed write did not advance the cached step.
+	st.putErr = nil
+	if r := m.Check("ops", "h1", code); r.Outcome != OK {
+		t.Fatalf("same code after store recovered: %v", r.Outcome)
+	}
+}
+
+func TestZeroResultIsNotOK(t *testing.T) {
+	if (Result{}).Outcome == OK {
+		t.Fatal("zero Result means OK")
+	}
+	if got := (Result{}).Outcome.String(); got != "failed" {
+		t.Errorf("zero Outcome String = %q", got)
+	}
+	for o, want := range map[Outcome]string{OK: "ok", Missing: "missing", Wrong: "wrong", Locked: "locked", Failed: "failed"} {
+		if o.String() != want {
+			t.Errorf("%d String = %q, want %q", int(o), o.String(), want)
+		}
+	}
+}
+
+func TestLoadError(t *testing.T) {
+	m, _ := newTestManager(t, newMemStore())
+	if err := m.LoadError(); err != nil {
+		t.Fatalf("healthy manager LoadError = %v", err)
+	}
+	st := newMemStore()
+	cause := errors.New("bolt read failed")
+	st.loadErr = cause
+	m, err := New(st, time.Now)
+	if got := m.LoadError(); got == nil || !errors.Is(got, cause) || got != err {
+		t.Fatalf("LoadError = %v, New err = %v", got, err)
 	}
 }
 
