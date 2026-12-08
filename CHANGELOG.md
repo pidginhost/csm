@@ -32,6 +32,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Fixed
 
 - WordPress loopback warnings on cPanel now show the combined HTTP and HTTPS request counts for each job.
+- WordPress loopback warnings still appear when one site log is unreadable and the other shows sustained traffic.
 - The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
