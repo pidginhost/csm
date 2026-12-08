@@ -283,6 +283,72 @@ func TestExportSkipsStateDBLeftovers(t *testing.T) {
 	}
 }
 
+// writeTornBoltFile writes a bbolt file whose metadata is intact and whose
+// tree pages are zeroed, as a live database read mid-write can look.
+func writeTornBoltFile(t *testing.T, path string) {
+	t.Helper()
+	db, err := bolt.Open(path, 0o600, &bolt.Options{PageSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, createErr := tx.CreateBucket([]byte("spool"))
+		if createErr != nil {
+			return createErr
+		}
+		return b.Put([]byte("k"), []byte("v"))
+	})
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(raw[2*4096:])
+	if err = os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExportSkipsUninspectableInput(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	torn := filepath.Join(dir, "phpanel-webhook.db")
+	writeTornBoltFile(t, torn)
+	f, err := os.Open(torn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, inspectErr := isStateDatabaseCopy(f, info.Size())
+	_ = f.Close()
+	if inspectErr == nil {
+		t.Fatal("fixture is not torn")
+	}
+	if err = os.WriteFile(filepath.Join(dir, "kept.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "export.csmbak")
+	if _, err = db.Export(ExportOptions{StatePath: dir, DstPath: archive, Manifest: defaultManifest()}); err != nil {
+		t.Fatalf("an uninspectable input failed the export: %v", err)
+	}
+	names := archiveEntryNames(t, archive)
+	if names[stateEntryPrefix+"phpanel-webhook.db"] {
+		t.Error("export carries an input it could not inspect")
+	}
+	if !names[stateEntryPrefix+"kept.json"] {
+		t.Errorf("export dropped ordinary state: %v", names)
+	}
+}
+
 // assertArchiveHasNoMFASecret scans the whole decompressed archive stream.
 func assertArchiveHasNoMFASecret(t *testing.T, archive string) {
 	t.Helper()
@@ -457,7 +523,7 @@ func TestEnrollmentStorageUsesBase32(t *testing.T) {
 	}
 }
 
-func TestLoadWebUIMFALegacyAndIncompleteRecords(t *testing.T) {
+func TestLoadWebUIMFAUndecodableRecords(t *testing.T) {
 	db := openTestDB(t)
 	key, err := webmfa.NewSecret()
 	if err != nil {
@@ -489,8 +555,8 @@ func TestLoadWebUIMFALegacyAndIncompleteRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got["legacy"].Secret, key) || got["legacy"].LastStep != 7 {
-		t.Error("lost legacy enrollment or replay state")
+	if old, ok := got["legacy"]; !ok || len(old.Secret) != 0 || !old.EnrolledAt.IsZero() || old.LastStep != 0 {
+		t.Error("record without a base32 secret did not load as a zero enrollment")
 	}
 	if broken, ok := got["incomplete"]; !ok || len(broken.Secret) != 0 {
 		t.Error("record missing its replay state did not fail closed")

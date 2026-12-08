@@ -661,14 +661,8 @@ func streamFileToTar(tw *tar.Writer, name, srcPath string, modTime time.Time, in
 	if include != nil && !include(srcPath, info) {
 		return nil
 	}
-	if name != bboltSnapshotEntry {
-		copyDB, inspectErr := IsStateDatabaseCopy(f, info.Size())
-		if inspectErr != nil {
-			return fmt.Errorf("checking archive input %s: %w", name, inspectErr)
-		}
-		if copyDB {
-			return nil
-		}
+	if name != bboltSnapshotEntry && SkipArchiveInput(f, info.Size(), name) {
+		return nil
 	}
 	hdr := &tar.Header{
 		Name:    name,
