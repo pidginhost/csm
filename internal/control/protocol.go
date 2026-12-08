@@ -332,10 +332,12 @@ type WebUIMFARemoveResult struct {
 	SessionsRevoked int  `json:"sessions_revoked"`
 }
 
-// WebUIMFAListed is one enrollment, without its secret.
+// WebUIMFAListed is one enrollment, without its secret. Unusable marks an
+// enrollment whose stored secret is unreadable, so its logins always fail.
 type WebUIMFAListed struct {
 	Name       string    `json:"name"`
 	EnrolledAt time.Time `json:"enrolled_at"`
+	Unusable   bool      `json:"unusable,omitempty"`
 }
 
 // WebUIMFAListResult lists enrollments. LoadError is set when the

@@ -244,6 +244,29 @@ func TestListOutput(t *testing.T) {
 	}
 }
 
+func TestListOutputMarksUnusable(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	f := &fakeMFASend{list: control.WebUIMFAListResult{
+		Enrolled: []control.WebUIMFAListed{{Name: "broken", Unusable: true}, {Name: "ops", EnrolledAt: at}},
+	}}
+	var out, errOut bytes.Buffer
+	if code := runWebUIMFA([]string{"list"}, strings.NewReader(""), &out, &errOut, f.send); code != 0 {
+		t.Fatalf("exit %d, want 0:\n%s", code, out.String())
+	}
+	got := out.String()
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "broken") && !strings.Contains(line, "unusable: remove and enroll again") {
+			t.Errorf("unusable enrollment not marked: %q", line)
+		}
+	}
+	if !strings.Contains(got, "2026-12-01T09:30:00Z") {
+		t.Errorf("usable enrollment lost its date:\n%s", got)
+	}
+	if strings.Contains(got, "0001-01-01") {
+		t.Errorf("list prints a zero enrollment date:\n%s", got)
+	}
+}
+
 func TestRemoveOutput(t *testing.T) {
 	f := &fakeMFASend{remove: control.WebUIMFARemoveResult{Removed: true, SessionsRevoked: 3}}
 	var out, errOut bytes.Buffer

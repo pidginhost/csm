@@ -136,7 +136,11 @@ func webUIMFAList(out, errOut io.Writer, send controlSender) int {
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tENROLLED")
 		for _, e := range res.Enrolled {
-			fmt.Fprintf(tw, "%s\t%s\n", e.Name, e.EnrolledAt.UTC().Format(time.RFC3339))
+			when := e.EnrolledAt.UTC().Format(time.RFC3339)
+			if e.Unusable {
+				when = "unusable: remove and enroll again"
+			}
+			fmt.Fprintf(tw, "%s\t%s\n", e.Name, when)
 		}
 		_ = tw.Flush()
 	}

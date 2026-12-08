@@ -513,6 +513,17 @@ func TestListSortedByName(t *testing.T) {
 	}
 }
 
+func TestListMarksUnusable(t *testing.T) {
+	st := newMemStore()
+	st.m["broken"] = Enrollment{}
+	m, clk := newTestManager(t, st)
+	enroll(t, m, clk, "ops")
+	got := m.List()
+	if len(got) != 2 || got[0].Name != "broken" || !got[0].Unusable || got[1].Name != "ops" || got[1].Unusable {
+		t.Fatalf("List = %+v", got)
+	}
+}
+
 func TestRemoveDeletes(t *testing.T) {
 	st := newMemStore()
 	m, clk := newTestManager(t, st)
