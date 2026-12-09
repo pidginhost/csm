@@ -80,6 +80,9 @@ type commentLogCopies struct {
 	// Site logs are scanned first. Each matching central record consumes one copy.
 	site map[commentRequest]int
 	// Origin copies minus proxy copies, scoped to a single site's HTTPS logs.
+	// The proxy stamps a request when it ends and the origin when it arrives,
+	// so these pair on client and target only: within the window each post
+	// counts once, as many times as the longer of the two logs holds it.
 	tls map[commentSiteRequest]int
 }
 
@@ -102,7 +105,7 @@ func (c *commentLogCopies) duplicate(rec accessLogRecord, ip, target string) boo
 		if c.tls == nil {
 			c.tls = make(map[commentSiteRequest]int)
 		}
-		sk := commentSiteRequest{key, rec.Domain}
+		sk := commentSiteRequest{commentRequest{ip: key.ip, target: key.target}, rec.Domain}
 		balance := c.tls[sk]
 		if rec.commentLog == commentSiteTLS {
 			c.tls[sk]++

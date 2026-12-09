@@ -1280,7 +1280,7 @@ A real-time inotify tailer would need to hold per-IP state across log rotations 
 | `wp_comment_flood` | One source IP repeatedly posts to the WordPress comment or review handler on one or more sites. Only recent posts after the last challenge pass count |
 | `http_distributed_flood` | Many distinct already-abusive source IPs hit one vhost in a single scan window |
 
-When site, proxy and central logs overlap, the scan pairs records with the same client, timestamp, request target and response status. Repeated posts in one log still count separately. The alert names a single site only when every counted post can be attributed to it. Sites contribute to a distributed flood only during its own window.
+For `wp_comment_flood`, a post that appears in more than one log counts once. A site log and the central log pair on client, time, request target and response status. A site's HTTPS proxy and origin logs pair on client and request target only, because they stamp a request at different moments. Repeated posts in one log still count separately. The alert names a single site only when every counted post can be attributed to it. A site counts toward a distributed flood only for posts inside the distributed flood window.
 
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).
 
