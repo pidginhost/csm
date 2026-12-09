@@ -23,6 +23,9 @@ type BlockEngine interface {
 	// HeldBlockActions reports which verified blocks the kernel may still
 	// hold, changing nothing.
 	HeldBlockActions(actions []firewall.BlockAction) ([]bool, error)
+	// LiftBlockActions removes named admission blocks before their expiry
+	// and reports which are gone.
+	LiftBlockActions(actions []firewall.BlockAction) ([]bool, error)
 	// BlockAdmissionSnapshot answers members' local checks and the
 	// temporary occupancy without changing anything or giving any member
 	// a slot.

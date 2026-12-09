@@ -92,6 +92,9 @@ func (e *Engine) RestoreBlockIfUnchanged(_ string, _, _ *BlockedEntry) error {
 func (e *Engine) LiftBlockIfUnchanged(_ BlockedEntry, _ string) error {
 	return ErrUnsupportedPlatform
 }
+func (e *Engine) LiftBlockActions(_ []BlockAction) ([]bool, error) {
+	return nil, ErrUnsupportedPlatform
+}
 func (e *Engine) PromoteToPermanentBlock(_ string, _ string) error {
 	return ErrUnsupportedPlatform
 }
