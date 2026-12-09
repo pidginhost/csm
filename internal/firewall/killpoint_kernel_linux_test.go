@@ -23,7 +23,7 @@ func TestKernelKilledBatchLeavesNothingAfterRestart(t *testing.T) {
 		completed := false
 		t.Run(addr, func(t *testing.T) {
 			e := newKernelBatchEngine(t)
-			if err := e.BlockIPForce("198.51.100.9", "manual", 0); err != nil {
+			if err := e.BlockIPForce("198.51.100.9", "manual", "", 0); err != nil {
 				t.Fatal(err)
 			}
 			member := kernelBlockMember("act_"+strings.Repeat("7", 32), addr, time.Hour)

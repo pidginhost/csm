@@ -2403,7 +2403,7 @@ func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission)
 	ip, reason, timeout, findingID := req.Target, req.Reason, req.TTL, req.FindingID
 	defer func() {
 		if e.shouldLegacyOutcome(resultErr) || (resultErr == nil && outcome != BlockOutcomeLive) {
-			recordBlockOutcome(ip, reason, timeout, outcome, resultErr, false, findingID)
+			recordBlockOutcome(ip, reason, req.Source, timeout, outcome, resultErr, false, findingID)
 		}
 	}()
 
@@ -2497,26 +2497,28 @@ func (e *Engine) autoResponseDryRunEnabled() bool {
 // BlockIPForce adds an IP to the blocked set unconditionally, bypassing the
 // auto_response.dry_run gate. Use this for operator-initiated commands (CLI,
 // Web UI manual block) where the operator has explicitly decided to block.
-func (e *Engine) BlockIPForce(ip string, reason string, timeout time.Duration) (resultErr error) {
+// source names the operator's channel; a free-text reason cannot.
+func (e *Engine) BlockIPForce(ip, reason, source string, timeout time.Duration) (resultErr error) {
 	defer func() {
 		if e.shouldLegacyOutcome(resultErr) {
-			recordBlockOutcome(ip, reason, timeout, BlockOutcomeLive, resultErr, true, "")
+			recordBlockOutcome(ip, reason, source, timeout, BlockOutcomeLive, resultErr, true, "")
 		}
 	}()
-
-	return e.blockIPLocked(ip, reason, timeout, false)
+	_, err := e.blockIPLockedRequest(ip, reason, timeout, false, false,
+		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, Source: source}, nil)
+	return err
 }
 
 // BlockIPForcePreserveLifetime is the Web UI timed-block path. The guard
 // and replacement share the engine lock, including concurrent CLI promotions.
-func (e *Engine) BlockIPForcePreserveLifetime(ip, reason string, timeout time.Duration) (resultErr error) {
+func (e *Engine) BlockIPForcePreserveLifetime(ip, reason, source string, timeout time.Duration) (resultErr error) {
 	defer func() {
 		if e.shouldLegacyOutcome(resultErr) {
-			recordBlockOutcome(ip, reason, timeout, BlockOutcomeLive, resultErr, true, "")
+			recordBlockOutcome(ip, reason, source, timeout, BlockOutcomeLive, resultErr, true, "")
 		}
 	}()
 	_, err := e.blockIPLockedRequestGuarded(ip, reason, timeout, false, false,
-		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout}, nil, true)
+		ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, Source: source}, nil, true)
 	return err
 }
 
@@ -2644,16 +2646,6 @@ func (e *Engine) recordDryRunBlock(ip, reason string, timeout time.Duration) {
 	}
 }
 
-// blockIPLocked is the real implementation called by both BlockIP and BlockIPForce.
-func (e *Engine) blockIPLocked(ip string, reason string, timeout time.Duration, skipExisting bool) error {
-	_, err := e.blockIPLockedMaybeSoftAllowed(ip, reason, timeout, skipExisting, false)
-	return err
-}
-
-func (e *Engine) blockIPLockedMaybeSoftAllowed(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool) (BlockOutcome, error) {
-	return e.blockIPLockedRequest(ip, reason, timeout, skipExisting, enforceSoftAllow, ActionRequest{Operation: "block", Target: ip, Reason: reason, TTL: timeout, Automatic: enforceSoftAllow}, nil)
-}
-
 func (e *Engine) blockIPLockedRequest(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission) (BlockOutcome, error) {
 	return e.blockIPLockedRequestGuarded(ip, reason, timeout, skipExisting, enforceSoftAllow, req, budget, false)
 }
@@ -2668,11 +2660,11 @@ func (e *Engine) blockIPLockedRequestGuarded(ip string, reason string, timeout t
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return e.blockIPRequestLocked(ip, reason, timeout, skipExisting, enforceSoftAllow, req, budget, preserveLifetime, time.Time{})
+	return e.blockIPRequestLocked(ip, reason, timeout, skipExisting, enforceSoftAllow, req, budget, preserveLifetime, nil)
 }
 
 // blockIPRequestLocked runs with e.mu held, including snapshot-checked undo.
-func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission, preserveLifetime bool, expiresAt time.Time) (BlockOutcome, error) {
+func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Duration, skipExisting bool, enforceSoftAllow bool, req ActionRequest, budget *ScanAdmission, preserveLifetime bool, restore *BlockedEntry) (BlockOutcome, error) {
 	req.Target = ip
 	req = normalizeActionRequest(req)
 	if found, replayErr := e.replayActionLocked(req); found || replayErr != nil {
@@ -2741,16 +2733,21 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	entry := BlockedEntry{
 		IP:        ip,
 		Reason:    reason,
-		Source:    InferProvenance("block", reason),
+		Source:    req.blockEntrySource(),
 		BlockedAt: at,
 	}
 	if timeout > 0 {
 		entry.ExpiresAt = at.Add(timeout)
 	}
-	if !expiresAt.IsZero() {
-		entry.ExpiresAt = expiresAt
+	auditSource := entry.Source
+	if restore != nil {
+		entry.ExpiresAt = restore.ExpiresAt
+		entry.Source = restore.Source
+		if entry.Source == "" {
+			entry.Source = InferProvenance("block", restore.Reason)
+		}
 	}
-	expiresAt = entry.ExpiresAt
+	expiresAt := entry.ExpiresAt
 	entry.Automatic = req.Automatic && !expiresAt.IsZero()
 	entry.LoginSpray = req.LoginSpray && entry.Automatic
 
@@ -2863,7 +2860,7 @@ func (e *Engine) blockIPRequestLocked(ip string, reason string, timeout time.Dur
 	if evictTempIP != "" {
 		e.legacyActionAuditLocked("evict_temp", evictTempIP, evictTempReason, SourceSystem, 0)
 	}
-	e.legacyFileAuditLocked("block", ip, reason, entry.Source, timeout)
+	e.legacyFileAuditLocked("block", ip, reason, auditSource, timeout)
 
 	return BlockOutcomeLive, nil
 }
@@ -3660,19 +3657,27 @@ func (e *Engine) dumpBlockedSetLocked(set *nftables.Set) ([]nftables.SetElement,
 
 // AllowIP adds an IP to the allowed set and persists it.
 // If the IP is currently blocked, the block is removed first.
-func (e *Engine) AllowIP(ip string, reason string) error {
-	return e.allowIP(ip, reason, 0, "allow")
+func (e *Engine) AllowIP(ip, reason, source string) error {
+	return e.allowIP(ip, reason, source, 0, "allow")
 }
 
 // TempAllowIP adds a temporary allow with expiry. Uses the same allowed set
 // but tracks expiry in state - CleanExpiredAllows removes them periodically.
-func (e *Engine) TempAllowIP(ip string, reason string, timeout time.Duration) error {
-	return e.allowIP(ip, reason, timeout, "temp_allow")
+func (e *Engine) TempAllowIP(ip, reason, source string, timeout time.Duration) error {
+	return e.allowIP(ip, reason, source, timeout, "temp_allow")
 }
 
-func (e *Engine) allowIP(ip string, reason string, timeout time.Duration, action string) (resultErr error) {
+func (e *Engine) allowIP(ip, reason, source string, timeout time.Duration, action string) (resultErr error) {
+	req := normalizeActionRequest(ActionRequest{Operation: action, Target: ip, Reason: reason, TTL: timeout, Source: source})
+	// The threat page owns its whitelist entries independently of ordinary
+	// Web UI allows, but the operator still initiates both actions.
+	actorSource := req.Source
+	if source == SourceWhitelist {
+		actorSource = SourceWebUI
+		req.Actor = string(actionlog.WebUI)
+	}
 	defer func() {
-		e.legacyFirewallFailure(action, ip, reason, InferProvenance(action, reason), timeout, resultErr)
+		e.legacyFirewallFailure(action, ip, reason, actorSource, timeout, resultErr)
 	}()
 
 	canonical, err := canonicalFirewallIP(ip)
@@ -3694,7 +3699,7 @@ func (e *Engine) allowIP(ip string, reason string, timeout time.Duration, action
 		return fmt.Errorf("allowed set unavailable for %s", ip)
 	}
 
-	entry := AllowedEntry{IP: ip, Reason: reason, Source: InferProvenance(action, reason)}
+	entry := AllowedEntry{IP: ip, Reason: reason, Source: req.Source}
 	if action == "temp_allow" && timeout > 0 {
 		entry.ExpiresAt = time.Now().Add(timeout)
 	}
@@ -3704,7 +3709,8 @@ func (e *Engine) allowIP(ip string, reason string, timeout time.Duration, action
 	removeBlockedIPFromState(&nextState, ip)
 	upsertAllowedEntryInState(&nextState, entry)
 	if e.lifecycle != nil {
-		return e.runDurableLocked(ActionRequest{Operation: action, Target: ip, Reason: reason, TTL: timeout}, nil, nextState)
+		req.Target = ip
+		return e.runDurableLocked(req, nil, nextState)
 	}
 
 	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
@@ -3728,21 +3734,18 @@ func (e *Engine) allowIP(ip string, reason string, timeout time.Duration, action
 		return fmt.Errorf("adding to allowed set: %w", err)
 	}
 	if err := conn.Flush(); err != nil {
-		retryErr := e.retryAllowAfterBenignFlushError(allowedSet, allowedKey, err)
-		if retryErr == nil {
-			e.legacyActionAuditLocked(action, ip, reason, entry.Source, timeout)
-			return nil
+		if retryErr := e.retryAllowAfterBenignFlushError(allowedSet, allowedKey, err); retryErr != nil {
+			if restoreErr := e.saveState(&priorState); restoreErr != nil {
+				return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
+			}
+			if isNftNotFound(err) {
+				return fmt.Errorf("flushing: %w (retry failed: %w)", err, retryErr)
+			}
+			return fmt.Errorf("flushing: %w", err)
 		}
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
-			return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
-		}
-		if isNftNotFound(err) {
-			return fmt.Errorf("flushing: %w (retry failed: %w)", err, retryErr)
-		}
-		return fmt.Errorf("flushing: %w", err)
 	}
-
-	e.legacyActionAuditLocked(action, ip, reason, entry.Source, timeout)
+	recordFirewallAction(action, ip, reason, actorSource, timeout)
+	appendAudit(e.statePath, action, ip, reason, entry.Source, timeout)
 
 	return nil
 }
@@ -3910,9 +3913,10 @@ func (e *Engine) RemoveAllowIPBySource(ip, source string) (resultErr error) {
 
 // AllowIPPort adds a port-specific IP allow. The rule is persisted to state
 // and applied on the next Apply(). For immediate effect, call Apply() after.
-func (e *Engine) AllowIPPort(ip string, port int, proto string, reason string) (resultErr error) {
+func (e *Engine) AllowIPPort(ip string, port int, proto, reason, source string) (resultErr error) {
+	source = normalizeActionRequest(ActionRequest{Operation: "allow_port", Reason: reason, Source: source}).Source
 	defer func() {
-		e.legacyFirewallFailure("allow_port", fmt.Sprintf("%s:%d/%s", ip, port, proto), reason, InferProvenance("allow_port", reason), 0, resultErr)
+		e.legacyFirewallFailure("allow_port", fmt.Sprintf("%s:%d/%s", ip, port, proto), reason, source, 0, resultErr)
 	}()
 
 	canonical, err := canonicalFirewallIP(ip)
@@ -3934,16 +3938,16 @@ func (e *Engine) AllowIPPort(ip string, port int, proto string, reason string) (
 	// Deduplicate
 	for _, existing := range st.PortAllowed {
 		if sameIPString(existing.IP, ip) && existing.Port == port && existing.Proto == proto {
-			return e.savePortPolicyLocked(&st, ActionRequest{Operation: "configure_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), Reason: reason}) // Confirm durability even after a prior uncertain write.
+			return e.savePortPolicyLocked(&st, ActionRequest{Operation: "configure_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), Reason: reason, Source: source}) // Confirm durability even after a prior uncertain write.
 		}
 	}
 	st.PortAllowed = append(st.PortAllowed, PortAllowEntry{
-		IP: ip, Port: port, Proto: proto, Reason: reason, Source: InferProvenance("allow_port", reason),
+		IP: ip, Port: port, Proto: proto, Reason: reason, Source: source,
 	})
-	if err := e.savePortPolicyLocked(&st, ActionRequest{Operation: "configure_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), Reason: reason}); err != nil {
+	if err := e.savePortPolicyLocked(&st, ActionRequest{Operation: "configure_port_allow", Target: fmt.Sprintf("%s:%d/%s", ip, port, proto), Reason: reason, Source: source}); err != nil {
 		return fmt.Errorf("persisting port allow change: %w", err)
 	}
-	e.legacyActionAuditLocked("allow_port", fmt.Sprintf("%s:%d/%s", ip, port, proto), reason, InferProvenance("allow_port", reason), 0)
+	e.legacyActionAuditLocked("allow_port", fmt.Sprintf("%s:%d/%s", ip, port, proto), reason, source, 0)
 	return nil
 }
 

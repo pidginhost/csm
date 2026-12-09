@@ -68,7 +68,7 @@ func TestOperatorBlockReplacesOperatorBlock(t *testing.T) {
 		automaticRow("198.51.100.113", "CSM auto-block: WAF attack", at, time.Hour),
 	}
 	e := sprayCapEngine(t, rows)
-	if err := e.BlockIPForce("203.0.113.113", "operator: abuse report", time.Hour); err != nil {
+	if err := e.BlockIPForce("203.0.113.113", "operator: abuse report", "", time.Hour); err != nil {
 		t.Fatalf("block: %v", err)
 	}
 	assertEvicted(t, e, rows, "192.0.2.113", "203.0.113.113")

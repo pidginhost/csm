@@ -43,7 +43,7 @@ func (rb *ttlBlocker) BlockIP(ip, _ string, timeout time.Duration) error {
 	return nil
 }
 
-func (rb *ttlBlocker) BlockIPForce(ip, reason string, timeout time.Duration) error {
+func (rb *ttlBlocker) BlockIPForce(ip, reason, _ string, timeout time.Duration) error {
 	if rb.failBlock {
 		return errors.New("block failed")
 	}
@@ -265,7 +265,7 @@ func TestUndoBulkBlockRestoresPriorEvidence(t *testing.T) {
 // row and not as a permanent one.
 func TestUndoBulkUnblockRestoresTimedOperatorEvidence(t *testing.T) {
 	s, rb := threatTestServer(t)
-	if err := rb.BlockIPForce("192.0.2.89", manualBlockReason, manualBlockTTL); err != nil {
+	if err := rb.BlockIPForce("192.0.2.89", manualBlockReason, "", manualBlockTTL); err != nil {
 		t.Fatal(err)
 	}
 	checks.GetThreatDB().AddOperatorTemporary("192.0.2.89", "Manually blocked via CSM Web UI", 24*time.Hour)
@@ -338,7 +338,7 @@ func TestTimedBlockRefusesPermanentFirewallDowngrade(t *testing.T) {
 			s, rb := threatTestServer(t)
 			const ip = "192.0.2.100"
 			// A CLI-created block has no local threat evidence.
-			if err := rb.BlockIPForce(ip, "operator deny", 0); err != nil {
+			if err := rb.BlockIPForce(ip, "operator deny", "", 0); err != nil {
 				t.Fatal(err)
 			}
 			rec := httptest.NewRecorder()
@@ -392,7 +392,7 @@ func TestBulkBlockUndoKeepsPriorFirewallLifetime(t *testing.T) {
 		t.Run(ttl.String(), func(t *testing.T) {
 			s, rb := threatTestServer(t)
 			const ip = "192.0.2.102"
-			if err := rb.BlockIPForce(ip, "prior block", ttl); err != nil {
+			if err := rb.BlockIPForce(ip, "prior block", "", ttl); err != nil {
 				t.Fatal(err)
 			}
 			prior := rb.entries[ip]
@@ -411,7 +411,7 @@ func TestBulkUnblockUndoKeepsFirewallLifetime(t *testing.T) {
 		t.Run(ttl.String(), func(t *testing.T) {
 			s, rb := threatTestServer(t)
 			const ip = "192.0.2.103"
-			if err := rb.BlockIPForce(ip, "prior block", ttl); err != nil {
+			if err := rb.BlockIPForce(ip, "prior block", "", ttl); err != nil {
 				t.Fatal(err)
 			}
 			prior := rb.entries[ip]
@@ -574,7 +574,7 @@ func TestUnblockUndoDoesNotExtendExpiredBlock(t *testing.T) {
 func TestTimedBlockDoesNotOutliveShortenedFirewallBlock(t *testing.T) {
 	s, rb := threatTestServer(t)
 	const ip = "192.0.2.129"
-	if err := rb.BlockIPForce(ip, "longer timed block", 72*time.Hour); err != nil {
+	if err := rb.BlockIPForce(ip, "longer timed block", "", 72*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	checks.GetThreatDB().AddOperatorTemporary(ip, "longer timed block", 72*time.Hour)

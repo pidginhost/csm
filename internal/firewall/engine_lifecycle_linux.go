@@ -599,7 +599,7 @@ func (k engineActionKernel) ObserveFirewallAction(a FirewallAction) (ActionObser
 func (e *Engine) BlockIPRequest(req ActionRequest, budget *ScanAdmission) (BlockOutcome, error) {
 	canonical, err := canonicalFirewallIP(req.Target)
 	if err != nil {
-		recordBlockOutcome(req.Target, req.Reason, req.TTL, BlockOutcomeNoop, err, !req.Automatic, req.FindingID)
+		recordBlockOutcome(req.Target, req.Reason, req.Source, req.TTL, BlockOutcomeNoop, err, !req.Automatic, req.FindingID)
 		return BlockOutcomeNoop, err
 	}
 	req.Target = canonical
@@ -620,7 +620,7 @@ func (e *Engine) BlockIPRequest(req ActionRequest, budget *ScanAdmission) (Block
 	}
 	outcome, err := e.blockIPLockedRequest(req.Target, req.Reason, req.TTL, false, false, req, budget)
 	if e.shouldLegacyOutcome(err) {
-		recordBlockOutcome(req.Target, req.Reason, req.TTL, outcome, err, true, req.FindingID)
+		recordBlockOutcome(req.Target, req.Reason, req.Source, req.TTL, outcome, err, true, req.FindingID)
 	}
 	return outcome, err
 }

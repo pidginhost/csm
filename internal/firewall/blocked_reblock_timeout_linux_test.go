@@ -54,7 +54,7 @@ func TestBlockIPForceReplacesExistingElementTimeout(t *testing.T) {
 		}},
 	})
 
-	if err := e.BlockIPForce("192.0.2.13", "operator deny", 0); err != nil {
+	if err := e.BlockIPForce("192.0.2.13", "operator deny", "", 0); err != nil {
 		t.Fatalf("BlockIPForce: %v", err)
 	}
 
@@ -85,7 +85,7 @@ func TestBlockIPForceTempBanOverPermanentReplacesElement(t *testing.T) {
 		}},
 	})
 
-	if err := e.BlockIPForce("192.0.2.14", "tempban", 24*time.Hour); err != nil {
+	if err := e.BlockIPForce("192.0.2.14", "tempban", "", 24*time.Hour); err != nil {
 		t.Fatalf("BlockIPForce: %v", err)
 	}
 
@@ -105,7 +105,7 @@ func TestBlockIPForceNewAddressDoesNotDelete(t *testing.T) {
 	e := newBlockedSetWireTestEngine(t, conn)
 	e.liveBlockLookup = func(*nftables.Set, []byte) (bool, error) { return false, nil }
 
-	if err := e.BlockIPForce("192.0.2.15", "operator deny", 0); err != nil {
+	if err := e.BlockIPForce("192.0.2.15", "operator deny", "", 0); err != nil {
 		t.Fatalf("BlockIPForce: %v", err)
 	}
 	if got := delSetElemCount(t, *captured, "blocked_ips"); got != 0 {
@@ -118,7 +118,7 @@ func TestBlockIPForceReplacesLiveElementMissingFromState(t *testing.T) {
 	e := newBlockedSetWireTestEngine(t, conn)
 	e.liveBlockLookup = func(*nftables.Set, []byte) (bool, error) { return true, nil }
 
-	if err := e.BlockIPForce("192.0.2.25", "operator deny", 0); err != nil {
+	if err := e.BlockIPForce("192.0.2.25", "operator deny", "", 0); err != nil {
 		t.Fatalf("BlockIPForce with drifted state: %v", err)
 	}
 	if got := delSetElemCount(t, *captured, "blocked_ips"); got != 1 {
@@ -162,7 +162,7 @@ func TestBlockIPForceReplacesUntrackedLiveElementAtLimit(t *testing.T) {
 				return []nftables.SetElement{{Key: net.ParseIP(tc.ip).To4(), Timeout: tc.timeout}}, nil
 			}
 
-			if err := e.BlockIPForce(tc.ip, "replacement", tc.timeout); err != nil {
+			if err := e.BlockIPForce(tc.ip, "replacement", "", tc.timeout); err != nil {
 				t.Fatalf("BlockIPForce for untracked live element at limit: %v", err)
 			}
 		})
@@ -203,7 +203,7 @@ func TestBlockIPForceReblockAtConfiguredLimit(t *testing.T) {
 			e.liveBlockLookup = func(*nftables.Set, []byte) (bool, error) { return true, nil }
 			writeRawFirewallState(t, e, FirewallState{Blocked: []BlockedEntry{tc.entry}})
 
-			if err := e.BlockIPForce(tc.entry.IP, "replacement", tc.timeout); err != nil {
+			if err := e.BlockIPForce(tc.entry.IP, "replacement", "", tc.timeout); err != nil {
 				t.Fatalf("BlockIPForce at the configured limit: %v", err)
 			}
 		})
@@ -222,7 +222,7 @@ func TestBlockIPForceRetriesExpiredReplacementElement(t *testing.T) {
 		ExpiresAt: time.Now().Add(time.Hour),
 	}}})
 
-	if err := e.BlockIPForce("192.0.2.22", "operator deny", 0); err != nil {
+	if err := e.BlockIPForce("192.0.2.22", "operator deny", "", 0); err != nil {
 		t.Fatalf("BlockIPForce after replacement expired: %v", err)
 	}
 	if sends() != 2 {
@@ -257,7 +257,7 @@ func TestBlockIPForceRetriesMissingEvictionElement(t *testing.T) {
 		{IP: "192.0.2.19", Reason: "expiring victim", BlockedAt: now, ExpiresAt: now.Add(time.Minute)},
 	}})
 
-	if err := e.BlockIPForce("192.0.2.18", "replace with temp", 2*time.Hour); err != nil {
+	if err := e.BlockIPForce("192.0.2.18", "replace with temp", "", 2*time.Hour); err != nil {
 		t.Fatalf("BlockIPForce after stale eviction delete: %v", err)
 	}
 	if sends() != 3 {
@@ -279,7 +279,7 @@ func TestBlockIPForceNewBlockRetriesMissingEvictionElement(t *testing.T) {
 		IP: "192.0.2.20", Reason: "expired victim", BlockedAt: now, ExpiresAt: now.Add(time.Minute),
 	}}})
 
-	if err := e.BlockIPForce("192.0.2.21", "new temp", 2*time.Hour); err != nil {
+	if err := e.BlockIPForce("192.0.2.21", "new temp", "", 2*time.Hour); err != nil {
 		t.Fatalf("BlockIPForce after stale eviction delete: %v", err)
 	}
 	if sends() != 2 {
@@ -303,7 +303,7 @@ func TestBlockIPForceRetriesWhenReplacementAndEvictionBothExpire(t *testing.T) {
 		{IP: "192.0.2.24", Reason: "expiring victim", BlockedAt: now, ExpiresAt: now.Add(time.Minute)},
 	}})
 
-	if err := e.BlockIPForce("192.0.2.23", "replace with temp", 2*time.Hour); err != nil {
+	if err := e.BlockIPForce("192.0.2.23", "replace with temp", "", 2*time.Hour); err != nil {
 		t.Fatalf("BlockIPForce after both deletes became stale: %v", err)
 	}
 	if sends() != 4 {
@@ -323,12 +323,12 @@ func TestGuardedOperatorBlockRefusesPermanentDowngrade(t *testing.T) {
 			prior := FirewallState{Blocked: []BlockedEntry{{IP: ip, Reason: "operator deny", BlockedAt: time.Now()}}}
 			writeRawFirewallState(t, e, prior)
 			guard, ok := interface{}(e).(interface {
-				BlockIPForcePreserveLifetime(string, string, time.Duration) error
+				BlockIPForcePreserveLifetime(string, string, string, time.Duration) error
 			})
 			if !ok {
 				t.Fatal("no atomic permanent-block guard for operator actions")
 			}
-			if err := guard.BlockIPForcePreserveLifetime(ip, "timed operator block", 24*time.Hour); err == nil {
+			if err := guard.BlockIPForcePreserveLifetime(ip, "timed operator block", "", 24*time.Hour); err == nil {
 				t.Fatal("permanent block downgraded")
 			}
 			state := readRawFirewallState(t, e)
@@ -387,7 +387,7 @@ func TestGuardedOperatorBlockChecksUntrackedKernelLifetime(t *testing.T) {
 				}
 			}
 			e.liveBlockLookup = func(*nftables.Set, []byte) (bool, error) { return kind != "absent", nil }
-			err := e.BlockIPForcePreserveLifetime(ip, "operator 24h", 24*time.Hour)
+			err := e.BlockIPForcePreserveLifetime(ip, "operator 24h", "", 24*time.Hour)
 			refuse := kind == "permanent" || kind == "unavailable"
 			if (err != nil) != refuse {
 				t.Fatalf("error=%v refuse=%v", err, refuse)
@@ -444,7 +444,7 @@ func TestBulkBlockSnapshotsComeFromTheMutation(t *testing.T) {
 	if before == nil || !SameBlockedEntry(*before, original) || after == nil || !after.ExpiresAt.IsZero() {
 		t.Fatalf("wrong snapshots: before=%+v after=%+v", before, after)
 	}
-	if err = e.BlockIPForce(original.IP, "later decision", 0); err != nil {
+	if err = e.BlockIPForce(original.IP, "later decision", "", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err = e.RestoreBlockIfUnchanged(original.IP, after, before); !errors.Is(err, ErrBlockChanged) {

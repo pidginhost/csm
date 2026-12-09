@@ -74,10 +74,10 @@ func (e *Engine) BlockProtected(_ string) bool                      { return fal
 func (e *Engine) BlockIPOutcome(_ string, _ string, _ time.Duration) (BlockOutcome, error) {
 	return BlockOutcomeNoop, ErrUnsupportedPlatform
 }
-func (e *Engine) BlockIPForce(_ string, _ string, _ time.Duration) error {
+func (e *Engine) BlockIPForce(_, _, _ string, _ time.Duration) error {
 	return ErrUnsupportedPlatform
 }
-func (e *Engine) BlockIPForcePreserveLifetime(_ string, _ string, _ time.Duration) error {
+func (e *Engine) BlockIPForcePreserveLifetime(_, _, _ string, _ time.Duration) error {
 	return ErrUnsupportedPlatform
 }
 func (e *Engine) BlockIPForUndo(_ string, _ string, _ time.Duration) (*BlockedEntry, *BlockedEntry, error) {
@@ -141,12 +141,15 @@ func (e *Engine) LiveBlockedSet() (LiveBlockedSnapshot, error) {
 func (e *Engine) BlockedEntries() ([]BlockedEntry, error) {
 	return nil, ErrUnsupportedPlatform
 }
-func (e *Engine) AllowIP(_ string, _ string) error { return ErrUnsupportedPlatform }
-func (e *Engine) RemoveAllowIP(_ string) error     { return ErrUnsupportedPlatform }
+func (e *Engine) AllowIP(_, _, _ string) error { return ErrUnsupportedPlatform }
+func (e *Engine) RemoveAllowIP(_ string) error { return ErrUnsupportedPlatform }
 func (e *Engine) RemoveAllowIPBySource(_ string, _ string) error {
 	return ErrUnsupportedPlatform
 }
 func (e *Engine) BlockSubnet(_ string, _ string, _ time.Duration) error {
+	return ErrUnsupportedPlatform
+}
+func (e *Engine) BlockSubnetRequest(_ ActionRequest, _ *ScanAdmission) error {
 	return ErrUnsupportedPlatform
 }
 func (e *Engine) ValidateSubnetBlock(_ string) error            { return ErrUnsupportedPlatform }
@@ -159,10 +162,10 @@ func (e *Engine) SetConfig(_ *FirewallConfig)                  {}
 func (e *Engine) Config() *FirewallConfig                      { return nil }
 func (e *Engine) UnblockSubnet(_ string) error                 { return ErrUnsupportedPlatform }
 func (e *Engine) UnblockSubnetIfUnchanged(_ SubnetEntry) error { return ErrUnsupportedPlatform }
-func (e *Engine) TempAllowIP(_ string, _ string, _ time.Duration) error {
+func (e *Engine) TempAllowIP(_, _, _ string, _ time.Duration) error {
 	return ErrUnsupportedPlatform
 }
-func (e *Engine) AllowIPPort(_ string, _ int, _ string, _ string) error {
+func (e *Engine) AllowIPPort(_ string, _ int, _, _, _ string) error {
 	return ErrUnsupportedPlatform
 }
 func (e *Engine) RemoveAllowIPPort(_ string, _ int, _ string) error {

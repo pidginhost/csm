@@ -14,6 +14,18 @@ const (
 	SourceConfig       = "config"
 )
 
+// A durable request keeps the pipeline name for admission and replay. The
+// block list and firewall audit group these pipelines under auto-response.
+func (req ActionRequest) blockEntrySource() string {
+	if req.Automatic {
+		switch req.Source {
+		case "scan", "central_intel", "incident":
+			return SourceAutoResponse
+		}
+	}
+	return req.Source
+}
+
 // InferProvenance classifies a firewall entry source from structured action/reason text.
 // This keeps provenance logic centralized instead of spreading fragile string checks
 // throughout the web UI and firewall call sites.

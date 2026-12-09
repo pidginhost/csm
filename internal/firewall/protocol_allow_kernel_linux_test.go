@@ -40,7 +40,7 @@ func TestKernelProtocolAllowBlockedPeerTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, peer := range []string{"192.0.2.11", "2001:db8::11"} {
-		if err = e.BlockIPForce(peer, "test", 0); err != nil {
+		if err = e.BlockIPForce(peer, "test", "", 0); err != nil {
 			t.Fatal(err)
 		}
 	}

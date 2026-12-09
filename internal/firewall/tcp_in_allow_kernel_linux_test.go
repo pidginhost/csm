@@ -25,7 +25,7 @@ func TestKernelInAllowBlockedSourceReachesOnlyItsPort(t *testing.T) {
 		t.Fatalf("kernel refused the tcp_in_allow rules: %v", err)
 	}
 	for _, source := range sources {
-		if err = e.BlockIPForce(source, "test", 0); err != nil {
+		if err = e.BlockIPForce(source, "test", "", 0); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -78,7 +78,7 @@ func TestFirewallFindingIDsStayLocalToEachOperation(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if err := e.BlockIPForce("192.0.2.12", "operator decision", time.Minute); err != nil {
+	if err := e.BlockIPForce("192.0.2.12", "operator decision", "", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	expected["192.0.2.12"] = ""

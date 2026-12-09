@@ -227,7 +227,7 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
 			return
 		}
-		if err := allower.TempAllowIP(req.IP, req.Reason, dur); err != nil {
+		if err := allower.TempAllowIP(req.IP, req.Reason, firewall.SourceWebUI, dur); err != nil {
 			writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
 			return
 		}
@@ -241,7 +241,7 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "Firewall allow rules are not available", http.StatusServiceUnavailable)
 		return
 	}
-	if err := allower.AllowIP(req.IP, req.Reason); err != nil {
+	if err := allower.AllowIP(req.IP, req.Reason, firewall.SourceWebUI); err != nil {
 		writeJSONError(w, fmt.Sprintf("Allow failed: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -452,7 +452,7 @@ func (s *Server) apiFirewallDenySubnet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := sb.BlockSubnet(req.CIDR, req.Reason, dur); err != nil {
+	if err := sb.BlockSubnetRequest(firewall.ActionRequest{Target: req.CIDR, Reason: req.Reason, TTL: dur, Source: firewall.SourceWebUI}, nil); err != nil {
 		writeJSONError(w, fmt.Sprintf("Block failed: %v", err), http.StatusInternalServerError)
 		return
 	}

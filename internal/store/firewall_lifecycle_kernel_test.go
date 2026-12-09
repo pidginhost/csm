@@ -159,7 +159,7 @@ func TestKernelDurableUnknownPreventsOtherMutations(t *testing.T) {
 	if _, _, err := db.AdmitFirewallAction(a); err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range []func() error{e.Apply, e.FlushBlocked, func() error { return e.UpdateCloudflareSet(nil, nil) }, func() error { return e.RefreshDOSExemptSets(nil) }, func() error { return e.AllowIP(req.Target, "operator") }, func() error { return e.UnblockIP(req.Target) }, func() error { return e.PromoteToPermanentBlock(req.Target, "promote") }} {
+	for _, call := range []func() error{e.Apply, e.FlushBlocked, func() error { return e.UpdateCloudflareSet(nil, nil) }, func() error { return e.RefreshDOSExemptSets(nil) }, func() error { return e.AllowIP(req.Target, "operator", "") }, func() error { return e.UnblockIP(req.Target) }, func() error { return e.PromoteToPermanentBlock(req.Target, "promote") }} {
 		if err := call(); err == nil {
 			t.Fatal("mutation bypassed pending recovery")
 		}
@@ -290,7 +290,7 @@ func TestKernelDurableAuditHasOneLinkedOutcome(t *testing.T) {
 	actionlog.SetSink(sink, "")
 	t.Cleanup(func() { actionlog.SetSink(nil, "") })
 	_, e, _ := durableKernelEngine(t, nil)
-	if err := e.BlockIPForce("192.0.2.91", "via CLI", time.Hour); err != nil {
+	if err := e.BlockIPForce("192.0.2.91", "via CLI", "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	sink.mu.Lock()
@@ -429,7 +429,7 @@ func TestKernelDurableUndoRejectsChangedTimeout(t *testing.T) {
 func TestKernelDurableMaintenanceMetadataAndExpiredUndo(t *testing.T) {
 	var actions []firewall.FirewallAction
 	db, e, d := durableKernelEngine(t, func(a firewall.FirewallAction) error { actions = append(actions, a); return nil })
-	if err := e.TempAllowIP("192.0.2.131", "temporary", 30*time.Millisecond); err != nil {
+	if err := e.TempAllowIP("192.0.2.131", "temporary", "", 30*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(40 * time.Millisecond)
@@ -457,7 +457,7 @@ func TestKernelDurableMaintenanceMetadataAndExpiredUndo(t *testing.T) {
 	if err != nil || len(state.Allowed) != 0 {
 		t.Fatalf("undo restored an expired allow: %#v,%v", state, err)
 	}
-	if err := e.AllowIPPort("192.0.2.132", 443, "tcp", "operator"); err != nil {
+	if err := e.AllowIPPort("192.0.2.132", 443, "tcp", "operator", ""); err != nil {
 		t.Fatal(err)
 	}
 	port := actions[len(actions)-1]
@@ -560,7 +560,7 @@ func TestKernelDurableProtectedRefusalIsAudited(t *testing.T) {
 	actionlog.SetSink(sink, "")
 	t.Cleanup(func() { actionlog.SetSink(nil, "") })
 	_, e, _ := durableKernelEngine(t, nil)
-	if err := e.BlockIPForce("127.0.0.1", "via CLI", time.Hour); !errors.Is(err, firewall.ErrIPProtected) {
+	if err := e.BlockIPForce("127.0.0.1", "via CLI", "", time.Hour); !errors.Is(err, firewall.ErrIPProtected) {
 		t.Fatalf("protected refusal=%v", err)
 	}
 	sink.mu.Lock()

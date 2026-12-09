@@ -48,11 +48,14 @@ func recordFirewallFailure(action, ip, reason, source string, duration time.Dura
 	}
 }
 
-func recordBlockOutcome(ip, reason string, duration time.Duration, outcome BlockOutcome, err error, manual bool, findingID string) {
+func recordBlockOutcome(ip, reason, source string, duration time.Duration, outcome BlockOutcome, err error, manual bool, findingID string) {
 	if !manual && outcome == BlockOutcomeNoop && err == nil {
 		return
 	}
-	rec := firewallRecord("block", ip, reason, InferProvenance("block", reason), duration)
+	if source == "" {
+		source = InferProvenance("block", reason)
+	}
+	rec := firewallRecord("block", ip, reason, source, duration)
 	rec.FindingID = findingID
 	rec.Op = "respond.block_ip"
 	if manual {

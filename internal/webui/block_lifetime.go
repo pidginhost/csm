@@ -14,7 +14,7 @@ import (
 func (s *Server) blockIPPreservingLifetime(ip, reason string, ttl time.Duration) error {
 	if ttl > 0 {
 		if guarded, ok := s.blocker.(lifetimeKeepingBlocker); ok {
-			err := guarded.BlockIPForcePreserveLifetime(ip, reason, ttl)
+			err := guarded.BlockIPForcePreserveLifetime(ip, reason, firewall.SourceWebUI, ttl)
 			checks.ObserveOperatorBlock(err, checks.BlockSourceWebUI)
 			return err
 		}

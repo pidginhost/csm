@@ -52,7 +52,7 @@ func TestKernelCheckFirewallStandaloneUsesAppliedBaseline(t *testing.T) {
 		t.Fatalf("managed check: %v", msgs)
 	}
 	SetIPBlocker(nil)
-	if err := e.BlockIPForce("198.51.100.9", "test", time.Hour); err != nil {
+	if err := e.BlockIPForce("198.51.100.9", "test", "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if msgs := firewallCheckMessages(t, st, fc); len(msgs) != 0 {

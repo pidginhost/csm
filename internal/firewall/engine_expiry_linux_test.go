@@ -221,13 +221,13 @@ func TestAllowMethodsReturnBlockedDeleteQueueError(t *testing.T) {
 		{
 			name: "AllowIP",
 			call: func(e *Engine) error {
-				return e.AllowIP("10.0.0.44", "manual")
+				return e.AllowIP("10.0.0.44", "manual", "")
 			},
 		},
 		{
 			name: "TempAllowIP",
 			call: func(e *Engine) error {
-				return e.TempAllowIP("10.0.0.44", "manual", time.Minute)
+				return e.TempAllowIP("10.0.0.44", "manual", "", time.Minute)
 			},
 		},
 	}
