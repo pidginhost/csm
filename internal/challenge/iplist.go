@@ -37,6 +37,8 @@ type challengeEntry struct {
 	ExpiresAt     time.Time
 	Reason        string
 	NonEscalating bool
+	// Central marks a challenge resting on central intelligence alone.
+	Central bool
 	// Root is the admission evidence the challenge answered; the zero
 	// value when it had none. RootErr is the refusal that left it none.
 	Root    admission.Evidence
@@ -182,17 +184,41 @@ func (l *IPList) AddWithRoot(ip, reason string, duration time.Duration, findingI
 	l.add(ip, reason, duration, false, findingID, check, root, rootErr)
 }
 
-func (l *IPList) add(ip string, reason string, duration time.Duration, nonEscalating bool, findingID, check string, root admission.Evidence, rootErr error) {
+// AddCentral challenges ip on central intelligence alone, without timeout
+// escalation. It never replaces a local challenge, expired or not: an
+// unswept local challenge still owes its timeout block. It reports whether
+// it wrote.
+func (l *IPList) AddCentral(ip, reason string, duration time.Duration) bool {
+	return l.put(ip, challengeEntry{Reason: reason, NonEscalating: true, Central: true}, duration)
+}
+
+// CentralOnly reports whether ip is challenged on central intelligence alone.
+func (l *IPList) CentralOnly(ip string) bool {
 	l.mu.Lock()
-	l.ips[ip] = challengeEntry{
-		ExpiresAt:     time.Now().Add(duration),
+	defer l.mu.Unlock()
+	e, ok := l.ips[ip]
+	return ok && e.Central
+}
+
+func (l *IPList) add(ip string, reason string, duration time.Duration, nonEscalating bool, findingID, check string, root admission.Evidence, rootErr error) {
+	l.put(ip, challengeEntry{
 		Reason:        reason,
 		NonEscalating: nonEscalating,
 		FindingID:     findingID,
 		Check:         check,
 		Root:          root,
 		RootErr:       rootErr,
+	}, duration)
+}
+
+func (l *IPList) put(ip string, e challengeEntry, duration time.Duration) bool {
+	l.mu.Lock()
+	if cur, listed := l.ips[ip]; e.Central && listed && !cur.Central {
+		l.mu.Unlock()
+		return false
 	}
+	e.ExpiresAt = time.Now().Add(duration)
+	l.ips[ip] = e
 	changed := l.flush()
 	gate := l.gate
 	reload := l.nginxReload
@@ -204,6 +230,7 @@ func (l *IPList) add(ip string, reason string, duration time.Duration, nonEscala
 		}
 	}
 	l.reloadNginx(changed, reload)
+	return true
 }
 
 // Remove stops challenging an IP without recording a pass.

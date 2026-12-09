@@ -37,6 +37,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - On LiteSpeed, each ModSecurity match now counts once toward automatic blocking and no longer adds a second finding without its client or site.
 - A ModSecurity finding without an identifiable client no longer implicates the requested site in an account compromise.
 - Pages whose own script spells out an ampersand, quote or line break no longer raise a database injection finding.
+- A central intelligence challenge no longer replaces a challenge that a local detection placed, so that challenge still ends in a block on timeout.
 - The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.

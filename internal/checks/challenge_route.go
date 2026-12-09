@@ -39,6 +39,9 @@ type ChallengeIPList interface {
 	AddNonEscalating(ip string, reason string, duration time.Duration)
 	Remove(ip string)
 	Contains(ip string) bool
+	// CentralOnly reports a challenge resting on central intelligence
+	// alone, which a local detection replaces with its own.
+	CentralOnly(ip string) bool
 }
 
 var challengeIPList ChallengeIPList
@@ -227,7 +230,7 @@ func ChallengeRouteIPs(cfg *config.Config, findings []alert.Finding) []alert.Fin
 		root, rootErr := PrepareAdmissionRoot(f)
 		AnswerPreparedRoot(admission.KindChallenge, ip, root, 0, f, rootErr, 0)
 
-		if routed[ip] || challengeIPList.Contains(ip) {
+		if routed[ip] || challengeIPList.Contains(ip) && !challengeIPList.CentralOnly(ip) {
 			continue
 		}
 
