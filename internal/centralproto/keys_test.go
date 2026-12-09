@@ -192,9 +192,29 @@ func TestRootTrusted(t *testing.T) {
 	if !trust.RootTrusted(idOf("root-a")) || !trust.RootTrusted(idOf("root-b")) || trust.RootTrusted(idOf("root-x")) || trust.RootTrusted("") {
 		t.Fatal("RootTrusted wrong for the unrevoked pair")
 	}
-	trust.RevokedRoots = map[string]bool{idOf("root-a"): true, idOf("root-b"): true}
+	trust.RevokedRoots = map[string]bool{idOf("root-a"): true}
 	if trust.RootTrusted(idOf("root-a")) || !trust.RootTrusted(idOf("root-b")) {
-		t.Fatal("RootTrusted wrong after revocations: root A revoked, root B never")
+		t.Fatal("RootTrusted wrong after root A's revocation")
+	}
+}
+
+// A revocation is permanent: an old primary a release later ships as the
+// recovery root stays untrusted in that slot.
+func TestRevokedRecoveryRootIsUntrusted(t *testing.T) {
+	trust := testTrust()
+	trust.RevokedRoots = map[string]bool{idOf("root-b"): true}
+	if trust.RootTrusted(idOf("root-b")) || !trust.RootTrusted(idOf("root-a")) {
+		t.Fatal("RootTrusted wrong with the recovery root revoked")
+	}
+	if _, _, err := OpenDiscovery(signedDiscovery(discoveryPayload(), "root-b"), trust); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("discovery signed only by the revoked recovery root: %v", err)
+	}
+	// Nor can the revoked root revoke the current primary.
+	p := discoveryPayload()
+	p["root_revocations"] = []any{revocation("root-b", "", idOf("root-a"), true)}
+	d, revoked, err := OpenDiscovery(signedDiscovery(p, "root-a"), trust)
+	if err != nil || len(revoked) != 0 || d.Root.RootKeyID != idOf("root-a") {
+		t.Fatalf("revocation by the revoked recovery root applied: %v, %v", revoked, err)
 	}
 }
 

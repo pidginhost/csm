@@ -89,6 +89,9 @@ func New(cfg Config) (*Client, error) {
 			c.trust.RevokedRoots[id] = true
 		}
 	}
+	if id := centralproto.KeyID(cfg.Roots.Recovery); c.trust.RevokedRoots[id] {
+		return nil, fmt.Errorf("central: the configured recovery root %s is revoked", id)
+	}
 
 	raw, err = cfg.Store.CentralState(keyDiscovery)
 	if err != nil {
