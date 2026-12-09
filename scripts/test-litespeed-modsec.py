@@ -175,6 +175,9 @@ COMMENT_PAYLOADS = (
     "<a href = ' javascript:alert(1)'>x</a>",
     "<button formaction=javascript:alert(1)>x</button>",
     "<img src=x\n onerror\n=alert(1)>",
+    'x" title=y onmouseover=alert(1) x="',
+    'x" style=animation-name:spin onanimationstart=alert(1) x="',
+    '<img alt=">" src=x onerror=alert(1)>',
 )
 ORDINARY_COMMENTS = (
     "Don't buy it. It's \"great\" until it breaks, and the seller's reply was 'meh'.",
@@ -231,15 +234,28 @@ def comment_payload_probes(port, error_log):
         ("double-encoded endpoint", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), True),
         ("lookalike name", "POST", "/my-wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
     ]
+    # Padding must not exhaust the PCRE match limits, which skips the rule.
+    breakout = 'x" onfocus=alert(1) autofocus x="'
+    for pad_name, pad in (("tag", "<a "), ("autofocus", "autofocus "), ("handler", " onabc=1"), ("angle", "a<b ")):
+        for size in (1500, 40000):
+            cases.append((f"padded {pad_name} {size}", "POST", "/wp-comments-post.php", form,
+                          post({"comment": pad * (size // len(pad)) + ">" + breakout}), True))
+    cases.append(("padded script", "POST", "/wp-comments-post.php", form,
+                  post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), True))
+    cases.append(("long ordinary comment", "POST", "/wp-comments-post.php", form,
+                  post({"comment": " ".join(ORDINARY_COMMENTS) * 60}), False))
     failures = []
     for name, method, uri, headers, body, denied in cases:
         offset = error_log.stat().st_size
         status, _ = request(port, method, uri, "", headers, body)
         with error_log.open() as log:
             log.seek(offset)
-            ids = re.findall(r'\[id "(\d+)"\]', log.read())
+            text = log.read()
+        ids = re.findall(r'\[id "(\d+)"\]', text)
         if status != (403 if denied else 200) or ids != (["900135"] if denied else []):
             failures.append(f"{name}: HTTP {status}, IDs {ids}, expected {'deny' if denied else 'pass'}")
+        if "limits exceeded" in text.lower():
+            failures.append(f"{name}: PCRE match limits exceeded")
     return len(cases), failures
 
 def run_group(conf, enabled, cases, probe_fn=None):
