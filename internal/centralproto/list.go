@@ -1,7 +1,9 @@
 package centralproto
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net"
@@ -12,15 +14,17 @@ import (
 // MaxListBytes is the largest list body a reader reads, after decompression.
 const MaxListBytes = 64 << 20
 
-// knownClasses are the classes a level 1 reader knows. It knows no requires
+// classNames are the classes a level 1 reader knows. It knows no requires
 // features, so any non-empty requires makes an entry opaque.
-var knownClasses = map[string]bool{
-	"bruteforce":          true,
-	"php_relay":           true,
-	"credential_stuffing": true,
-	"bad_asn_egress":      true,
-	"spam":                true,
-}
+var classNames = [...]string{"bruteforce", "php_relay", "credential_stuffing", "bad_asn_egress", "spam"}
+
+var knownClasses = func() map[string]bool {
+	m := make(map[string]bool, len(classNames))
+	for _, c := range classNames {
+		m[c] = true
+	}
+	return m
+}()
 
 // Entry is one list entry. An opaque entry carries Key only.
 type Entry struct {
@@ -164,7 +168,8 @@ func readSnapshot(p object) (*List, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &List{Version: version, Entries: make(map[string]Entry)}
+	entries, _ := p.get("entries")
+	l := &List{Version: version, Entries: make(map[string]Entry, entryCountHint(entries))}
 	err = readEntries(p, "entries", func(e Entry) error {
 		if _, dup := l.Entries[e.Key]; dup {
 			return malformed("key repeated in snapshot")
@@ -229,36 +234,118 @@ func readDiff(p object) (*Diff, error) {
 	return d, nil
 }
 
+// readEntries visits the entries of the array name. The payload already
+// passed checkIJSON, so one decoder walks every entry and each member stays
+// a slice of the payload: no entry costs a decoder or a map.
 func readEntries(p object, name string, visit func(Entry) error) error {
-	return p.eachItem(name, func(item json.RawMessage) error {
-		e, err := readEntry(item)
+	raw, ok := p.get(name)
+	if !ok || raw[0] != '[' {
+		return malformed(name + " is not an array")
+	}
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if _, err := dec.ReadToken(); err != nil {
+		return malformed("invalid " + name)
+	}
+	for dec.PeekKind() != ']' {
+		if dec.PeekKind() != '{' {
+			return malformed("entry is not an object")
+		}
+		m, err := readEntryMembers(raw, dec)
 		if err != nil {
 			return err
 		}
-		return visit(e)
-	})
+		e, err := m.entry()
+		if err != nil {
+			return err
+		}
+		if err = visit(e); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// readEntry applies the spec's entry rules 1 to 4.
-func readEntry(raw json.RawMessage) (Entry, error) {
-	if raw[0] != '{' {
-		return Entry{}, malformed("entry is not an object")
+// entryCountHint sizes a snapshot's map once, since growing it costs several
+// times the body. It counts the items, but never past what the shortest valid
+// entry allows, so junk items reserve no more than real entries would.
+func entryCountHint(raw json.RawMessage) int {
+	const shortestEntry = len(`{"key":"x","requires":["a"]}`)
+	if !present(raw) || raw[0] != '[' {
+		return 0
 	}
-	o, err := decodeObject(raw)
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if _, err := dec.ReadToken(); err != nil {
+		return 0
+	}
+	n := 0
+	for n < len(raw)/shortestEntry && dec.PeekKind() != ']' && dec.SkipValue() == nil {
+		n++
+	}
+	return n
+}
+
+// entryMembers are the raw values of the members a level 1 reader reads.
+type entryMembers struct {
+	key, requires, score, lastSeen, classes json.RawMessage
+	hasRequires                             bool
+}
+
+func readEntryMembers(raw []byte, dec *jsontext.Decoder) (entryMembers, error) {
+	var m entryMembers
+	if _, err := dec.ReadToken(); err != nil {
+		return m, malformed("invalid entry")
+	}
+	for dec.PeekKind() != '}' {
+		name, err := dec.ReadValue()
+		if err != nil {
+			return m, malformed("invalid entry")
+		}
+		dst := m.member(name)
+		v, err := fieldValue(raw, dec)
+		if err != nil {
+			return m, err
+		}
+		if dst != nil {
+			*dst = v
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return m, malformed("invalid entry")
+	}
+	return m, nil
+}
+
+// member returns where the value of the member called name goes, or nil.
+func (m *entryMembers) member(name jsontext.Value) *json.RawMessage {
+	text, err := strText("entry member name", json.RawMessage(name))
 	if err != nil {
-		return Entry{}, err
+		return nil
 	}
-	key, err := o.str("key")
+	switch string(text) {
+	case "key":
+		return &m.key
+	case "requires":
+		m.hasRequires = true
+		return &m.requires
+	case "score":
+		return &m.score
+	case "last_seen":
+		return &m.lastSeen
+	case "classes":
+		return &m.classes
+	}
+	return nil
+}
+
+// entry applies the spec's entry rules 1 to 4.
+func (m entryMembers) entry() (Entry, error) {
+	key, err := strValue("key", m.key)
 	if err != nil || key == "" {
 		return Entry{}, malformed("entry key is not a non-empty string")
 	}
-	if _, present := o["requires"]; present {
+	if m.hasRequires {
 		opaque := false
-		err = o.eachString("requires", func(string) error {
-			opaque = true
-			return nil
-		})
-		if err != nil {
+		if err = eachRawString("requires", m.requires, func(json.RawMessage) { opaque = true }); err != nil {
 			return Entry{}, err
 		}
 		if opaque {
@@ -269,24 +356,43 @@ func readEntry(raw json.RawMessage) (Entry, error) {
 		return Entry{}, malformed("key is not canonical IP text")
 	}
 	e := Entry{Key: key}
-	if e.Score, err = o.integer("score", 0, 100); err != nil {
+	if e.Score, err = integerValue("score", m.score, 0, 100); err != nil {
 		return Entry{}, err
 	}
-	if e.LastSeen, err = o.time("last_seen"); err != nil {
+	if e.LastSeen, err = timeValue("last_seen", m.lastSeen); err != nil {
 		return Entry{}, err
 	}
-	if o.has("classes") {
-		err = o.eachString("classes", func(c string) error {
-			if knownClasses[c] {
-				e.Classes = append(e.Classes, c)
+	if present(m.classes) {
+		var known [len(classNames)]string
+		classes := known[:0]
+		err = eachRawString("classes", m.classes, func(item json.RawMessage) {
+			if c, ok := knownClass(item); ok {
+				classes = append(classes, c)
 			}
-			return nil
 		})
 		if err != nil {
 			return Entry{}, err
 		}
+		if len(classes) > 0 {
+			e.Classes = slices.Clone(classes)
+		}
 	}
 	return e, nil
+}
+
+// knownClass returns the shared name of a known class given as a raw JSON
+// string, so entries do not each hold a copy.
+func knownClass(item json.RawMessage) (string, bool) {
+	text, err := strText("class", item)
+	if err != nil {
+		return "", false
+	}
+	for _, c := range classNames {
+		if string(text) == c {
+			return c, true
+		}
+	}
+	return "", false
 }
 
 // Apply returns the list d gives when applied to l. l is never changed.
