@@ -894,6 +894,8 @@ The first strike sets the ledger feature bit for long blocks. A full table remov
 
 The ledger refuses to open if a long candidate or effect lacks the long-block feature bit, or if the two records disagree about the lifetime.
 
+A new block candidate whose entry is central intelligence carries the central mark, previews included, and sets the central feature bit. A marked candidate is never long, and only a verified one can record that its block was lifted. The ledger refuses to open if a marked candidate lacks the bit.
+
 Startup readers report an error if the effects bucket disagrees with the schema or an effect is a nested bucket. They do not treat damaged eviction storage as an absent record.
 
 ### The capacity notice

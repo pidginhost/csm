@@ -1154,6 +1154,10 @@ func proveStorageLinks(tx *bolt.Tx) error {
 		for _, root := range c.Roots {
 			refs[root]++
 		}
+		// An older build would drop the mark on its next write.
+		if c.Central != 0 && features&featureCentral == 0 {
+			return admission.ErrCorruptRecord
+		}
 		if !c.State.Terminal() {
 			queued[string(k)] = true
 		}

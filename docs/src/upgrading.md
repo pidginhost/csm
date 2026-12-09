@@ -308,6 +308,7 @@ Never delete the state database or replace it with an older copy to get past the
 | Admission stored a block marked for preview only | Recognizes preview-only blocks. This requirement lasts even if a later request changes the queued block to execution. |
 | Admission retired a block with an unknown outcome before its expiry, after the lease passed and nothing of it remained | Recognizes that early retirement. An older build refuses the ledger. |
 | Admission verified a block with repeat-offender escalation on | Recognizes 30-day repeat-offender blocks. An older build refuses the ledger, and every automatic block goes through the legacy path. |
+| Admission queued a block that central intelligence alone asked for, including on hosts that only preview central blocks | Recognizes central-only blocks. An older build refuses the ledger, and every automatic block goes through the legacy path. |
 
 ### What preview and live admission record
 
