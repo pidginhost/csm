@@ -114,6 +114,7 @@ func (l *IPList) SetPassStore(ps PassStore) error {
 	defer l.mu.Unlock()
 	l.passStore = ps
 	for ip, at := range known {
+		ip = canonicalIP(ip)
 		if at.After(cutoff) && at.After(l.passes[ip]) {
 			l.passes[ip] = at
 		}
@@ -162,18 +163,18 @@ func (l *IPList) SetNginxMap(path string, reload func() error) {
 
 // Add marks an IP for challenge with the given reason.
 func (l *IPList) Add(ip string, reason string, duration time.Duration) {
-	l.add(ip, reason, duration, false, "", "", admission.Evidence{}, nil)
+	l.put(ip, challengeEntry{Reason: reason}, duration, true)
 }
 
 // AddNonEscalating marks an IP for challenge without timeout-to-block escalation.
 func (l *IPList) AddNonEscalating(ip string, reason string, duration time.Duration) {
-	l.add(ip, reason, duration, true, "", "", admission.Evidence{}, nil)
+	l.put(ip, challengeEntry{Reason: reason, NonEscalating: true}, duration, true)
 }
 
 // AddWithFindingID preserves the originating audit identity for timeout
 // escalation. It does not change challenge duration or escalation policy.
 func (l *IPList) AddWithFindingID(ip, reason string, duration time.Duration, findingID string) {
-	l.add(ip, reason, duration, false, findingID, "", admission.Evidence{}, nil)
+	l.put(ip, challengeEntry{Reason: reason, FindingID: findingID}, duration, true)
 }
 
 // AddWithRoot also keeps the check that routed the address and the
@@ -181,7 +182,16 @@ func (l *IPList) AddWithFindingID(ip, reason string, duration time.Duration, fin
 // the same observation again rather than a new one. root may be zero, with
 // rootErr the refusal that left it so.
 func (l *IPList) AddWithRoot(ip, reason string, duration time.Duration, findingID, check string, root admission.Evidence, rootErr error) {
-	l.add(ip, reason, duration, false, findingID, check, root, rootErr)
+	l.put(ip, challengeEntry{Reason: reason, FindingID: findingID, Check: check, Root: root, RootErr: rootErr}, duration, true)
+}
+
+// RouteLocal installs a local challenge unless another local route already
+// owns the address and its timeout.
+func (l *IPList) RouteLocal(ip, reason string, duration time.Duration, findingID, check string, root admission.Evidence, rootErr error, nonEscalating bool) bool {
+	return l.put(ip, challengeEntry{
+		Reason: reason, FindingID: findingID, Check: check, Root: root, RootErr: rootErr,
+		NonEscalating: nonEscalating,
+	}, duration, false)
 }
 
 // AddCentral challenges ip on central intelligence alone, without timeout
@@ -189,31 +199,28 @@ func (l *IPList) AddWithRoot(ip, reason string, duration time.Duration, findingI
 // unswept local challenge still owes its timeout block. It reports whether
 // it wrote.
 func (l *IPList) AddCentral(ip, reason string, duration time.Duration) bool {
-	return l.put(ip, challengeEntry{Reason: reason, NonEscalating: true, Central: true}, duration)
+	return l.put(ip, challengeEntry{Reason: reason, NonEscalating: true, Central: true}, duration, false)
 }
 
 // CentralOnly reports whether ip is challenged on central intelligence alone.
 func (l *IPList) CentralOnly(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	e, ok := l.ips[ip]
-	return ok && e.Central
+	return l.ips[canonicalIP(ip)].Central
 }
 
-func (l *IPList) add(ip string, reason string, duration time.Duration, nonEscalating bool, findingID, check string, root admission.Evidence, rootErr error) {
-	l.put(ip, challengeEntry{
-		Reason:        reason,
-		NonEscalating: nonEscalating,
-		FindingID:     findingID,
-		Check:         check,
-		Root:          root,
-		RootErr:       rootErr,
-	}, duration)
-}
-
-func (l *IPList) put(ip string, e challengeEntry, duration time.Duration) bool {
+// ContainsLocal reports whether a local challenge already answers this address.
+func (l *IPList) ContainsLocal(ip string) bool {
 	l.mu.Lock()
-	if cur, listed := l.ips[ip]; e.Central && listed && !cur.Central {
+	defer l.mu.Unlock()
+	e, listed := l.ips[canonicalIP(ip)]
+	return listed && !e.Central
+}
+
+func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replaceLocal bool) bool {
+	ip = canonicalIP(ip)
+	l.mu.Lock()
+	if cur, listed := l.ips[ip]; !replaceLocal && listed && !cur.Central {
 		l.mu.Unlock()
 		return false
 	}
@@ -242,6 +249,7 @@ func (l *IPList) Remove(ip string) { l.remove(ip, time.Time{}) }
 func (l *IPList) MarkPassed(ip string) bool { return l.remove(ip, time.Now()) }
 
 func (l *IPList) remove(ip string, passedAt time.Time) bool {
+	ip = canonicalIP(ip)
 	l.mu.Lock()
 	if _, listed := l.ips[ip]; !listed {
 		l.mu.Unlock()
@@ -280,7 +288,7 @@ func (l *IPList) remove(ip string, passedAt time.Time) bool {
 func (l *IPList) Contains(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, ok := l.ips[ip]
+	_, ok := l.ips[canonicalIP(ip)]
 	return ok
 }
 

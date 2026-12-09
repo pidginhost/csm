@@ -93,3 +93,48 @@ func TestIPListAddCentralRefreshesCentral(t *testing.T) {
 		t.Fatal("expired central challenge was not swept")
 	}
 }
+
+func TestConcurrentLocalRoutesKeepOneTimeout(t *testing.T) {
+	const ip = "192.0.2.46"
+	list := NewIPList(filepath.Join(t.TempDir(), "challenge.txt"))
+	list.AddCentral(ip, "central-intel", time.Hour)
+	type result struct {
+		id     string
+		routed bool
+	}
+	start := make(chan struct{})
+	done := make(chan result, 2)
+	for _, id := range []string{"first", "second"} {
+		go func() {
+			<-start
+			done <- result{id, list.RouteLocal(ip, "local", -time.Second, id, "wp_login_bruteforce", admission.Evidence{}, nil, false)}
+		}()
+	}
+	close(start)
+	a, b := <-done, <-done
+	if a.routed == b.routed {
+		t.Fatalf("local route results = %+v, %+v, want exactly one accepted", a, b)
+	}
+	if !a.routed {
+		a = b
+	}
+	if list.AddCentral(ip, "central refresh", time.Hour) {
+		t.Fatal("central refresh replaced the pending timeout")
+	}
+	if expired := list.ExpiredEntries(); len(expired) != 1 || expired[0].FindingID != a.id {
+		t.Fatalf("expired = %+v, want the accepted finding %s", expired, a.id)
+	}
+}
+
+func TestNonEscalatingLocalChallengeKeepsOwnership(t *testing.T) {
+	const ip = "198.51.100.45"
+	list := NewIPList(filepath.Join(t.TempDir(), "challenge.txt"))
+	list.AddCentral(ip, "central-intel", time.Hour)
+	list.AddNonEscalating(ip, "forwarded client", -time.Second)
+	if list.AddCentral(ip, "central refresh", time.Hour) || !list.ContainsLocal(ip) {
+		t.Fatal("an expired non-escalating local entry lost ownership")
+	}
+	if expired := list.ExpiredEntries(); len(expired) != 0 || list.Contains(ip) {
+		t.Fatalf("expired = %+v, want removal without a block", expired)
+	}
+}
