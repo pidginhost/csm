@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/pidginhost/csm/internal/centralproto"
 )
@@ -17,7 +18,34 @@ var (
 	ErrUnauthorized = errors.New("central: node refused")
 	ErrBadStatus    = errors.New("central: unexpected status")
 	ErrTooLarge     = errors.New("central: response too large")
+	// ErrClockSkew is a refusal whose Date shows the node's clock outside
+	// the window the service accepts envelope timestamps in.
+	ErrClockSkew = fmt.Errorf("%w: clock skew", ErrUnauthorized)
 )
+
+// The service refuses an envelope timestamp more than envelopeBehind behind
+// its clock or more than envelopeAhead ahead of it. Date has 1 s resolution.
+const (
+	envelopeBehind = 5 * time.Minute
+	envelopeAhead  = 30 * time.Second
+	dateResolution = time.Second
+)
+
+// refused is the error for a 401 the node saw at now. It names clock skew
+// only when the answer's Date proves it.
+func refused(h http.Header, now time.Time) error {
+	at, err := http.ParseTime(h.Get("Date"))
+	if err != nil {
+		return ErrUnauthorized
+	}
+	switch offset := now.Sub(at); {
+	case offset > envelopeAhead+dateResolution:
+		return fmt.Errorf("%w: node clock %s ahead of the service", ErrClockSkew, offset)
+	case -offset > envelopeBehind+dateResolution:
+		return fmt.Errorf("%w: node clock %s behind the service", ErrClockSkew, -offset)
+	}
+	return ErrUnauthorized
+}
 
 // response is a fetched answer with its body read up to a limit.
 type response struct {
