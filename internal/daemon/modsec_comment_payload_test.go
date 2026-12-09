@@ -62,6 +62,13 @@ func TestCommentPayloadRuleShape(t *testing.T) {
 	if strings.Contains(strings.ToLower(head), "logdata:") {
 		t.Fatal("900135 must keep submitted fields out of logdata")
 	}
+	// LiteSpeed's engine is proven only with hex escapes and $; an escape it
+	// cannot parse silently disables the rule there.
+	for _, esc := range []string{`\z`, `\t`, `\n`, `\f`, `\r`, `\s`} {
+		if strings.Contains(head, esc) {
+			t.Fatalf("900135 uses %s; spell it as a hex escape or $", esc)
+		}
+	}
 	if !strings.HasPrefix(head, `SecRule REQUEST_METHOD "@streq POST"`) {
 		t.Fatalf("900135 must start by matching POST only: %.80q", head)
 	}
@@ -126,6 +133,9 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		`<a href="javascript:alert(1)">x</a>`,
 		`<a href = ' javascript:alert(1)'>x</a>`,
 		`<button formaction=javascript:alert(1)>x</button>`,
+		`x" title=y onmouseover=alert(1) x="`,
+		`x" style=animation-name:spin onanimationstart=alert(1) x="`,
+		`<img alt=">" src=x onerror=alert(1)>`,
 		"<img src=x\n onerror\n=alert(1)>",
 	} {
 		if !matches(s) {
