@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/firewall"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -327,5 +328,58 @@ func TestAdmissionLedgerChargesCentralMarkOnce(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCentralAdmissionKeepsLocalStrikeHistory(t *testing.T) {
+	const ip = "192.0.2.83"
+	f := liveLedgerFixture(t)
+	f.dueBlocks(ip)
+	before, _ := f.longRecord(ip)
+	root := f.published(evidenceSpec{target: ip, producer: f.mail, check: "mail_takeover", severity: admission.SeverityCritical, cursor: "corroboration"})
+	req := f.request(ip, root)
+	req.Entry = admission.EntryCentral
+	c, id := f.enqueue(req)
+	grants, err := f.l.LongGrants([]admission.Candidate{c})
+	if err != nil || len(grants) != 1 || grants[0] {
+		t.Errorf("central request with a prior strike: grants %v, error %v", grants, err)
+	}
+	end := f.wall.Add(time.Hour)
+	_, attempt, granted, err := f.l.Reserve(id, admission.LaneGeneral, end)
+	if err != nil || !granted {
+		t.Fatalf("short reservation = %v, %v", granted, err)
+	}
+	action := attempt.Attempt.ID
+	rows := map[string]firewall.BlockedEntry{ip: {IP: ip, ActionID: string(action), ExpiresAt: end}}
+	checkPending := func(want bool) {
+		t.Helper()
+		pending := make(map[string]bool)
+		if err := f.db.PendingCentralBlocks(rows, pending); err != nil || pending[ip] != want {
+			t.Fatalf("pending = %v, %v, want %v", pending, err, want)
+		}
+	}
+	checkPending(false)
+	if _, _, granted, err := f.l.Execute(action); err != nil || !granted {
+		t.Fatalf("execute = %v, %v", granted, err)
+	}
+	checkPending(true)
+	if _, _, err := f.l.Finish(action, admission.DispositionApplied); err != nil {
+		t.Fatal(err)
+	}
+	checkPending(true)
+	var found bool
+	for _, row := range f.pendingAudit() {
+		if row.Attempt.Candidate == id && row.Disposition == admission.DispositionApplied {
+			found = row.CentralOnly
+		}
+	}
+	if !found {
+		t.Error("verified delivery lost the central entry")
+	}
+	f.ackAll()
+	checkPending(false)
+	after, _ := f.longRecord(ip)
+	if before != after {
+		t.Fatalf("central block changed prior strikes: before %+v, after %+v", before, after)
 	}
 }

@@ -143,6 +143,7 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	work.progress()
 	// Claims go first: a crash between the writes leaves a new claim
 	// without its row, which counts for nothing.
+	claims.prune(state, autoBlockNow())
 	claims.saveIfChanged(cfg.StatePath)
 	work.saveState(cfg.StatePath, state)
 	work.complete()
@@ -176,7 +177,7 @@ func (req ApplyBlockRequest) attribute(findings []alert.Finding) []alert.Finding
 func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Finding {
 	blocker := getIPBlocker()
 	// Most addresses hold no claim; skip the state lock for them.
-	if _, ok := loadCentralBlocks(cfg.StatePath).IPs[req.IP]; !ok || blocker == nil {
+	if _, ok := loadCentralBlocks(cfg.StatePath).IPs[normalizeBlockIP(req.IP)]; !ok || blocker == nil {
 		return nil
 	}
 	work := autoBlockQueues.acquire()
@@ -196,14 +197,12 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 type AdmissionBlock struct {
 	IP, Reason, Check, FindingID string
 	BlockedAt, ExpiresAt         time.Time
+	CentralOnly                  bool
 }
 
-// RecordAdmissionBlocks records blocks the admission owner applied where a
-// legacy block is recorded: a tracker row, which netblock escalation
-// counts, a repeat-offender strike, and the Critical auto_block finding it
-// returns for the caller's alert pipeline. A block already tracked at its
-// expiry is skipped, so a repeated delivery changes nothing. It lengthens
-// nothing: admission applies its own long blocks.
+// RecordAdmissionBlocks records each verified block once in the tracker and
+// emits its auto_block finding. Only local blocks earn repeat-offender
+// strikes. Admission decides the block lifetime before delivery.
 func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.Finding {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
@@ -212,14 +211,26 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 		fmt.Fprintf(os.Stderr, "autoblock: %v; skipping admission bookkeeping\n", err)
 		return nil
 	}
+	claims := loadCentralBlocks(cfg.StatePath)
 	var fresh []AdmissionBlock
 	for _, b := range blocks {
 		work.progress()
-		if slices.ContainsFunc(state.IPs, func(r blockedIP) bool { return r.IP == b.IP && r.ExpiresAt.Equal(b.ExpiresAt) }) {
+		if slices.ContainsFunc(state.IPs, func(r blockedIP) bool {
+			return r.IP == b.IP && r.BlockedAt.Equal(b.BlockedAt) && r.ExpiresAt.Equal(b.ExpiresAt)
+		}) {
 			continue
 		}
 		state.IPs = append(state.IPs, blockedIP{IP: b.IP, FindingID: b.FindingID, Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
 		fresh = append(fresh, b)
+		// Delivery can lag a newer block of the same address.
+		if claims.IPs[b.IP].BlockedAt.After(b.BlockedAt) {
+			continue
+		}
+		if b.CentralOnly {
+			claims.put(b.IP, centralBlock{Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt, Admission: true})
+		} else {
+			claims.drop(b.IP)
+		}
 	}
 	if len(fresh) == 0 {
 		work.complete()
@@ -228,6 +239,8 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	// Commit duplicate markers before any best-effort side effects. A crash
 	// may lose a strike or notice, but replay must never count it twice.
 	work.progress()
+	claims.prune(state, autoBlockNow())
+	claims.saveIfChanged(cfg.StatePath)
 	if err := work.writeState(cfg.StatePath, state); err != nil {
 		logBlockStateFailure(cfg.StatePath, err)
 		return nil
@@ -249,7 +262,9 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 			SourceIP:  b.IP,
 			Cause:     &alert.Cause{FindingID: b.FindingID, Check: b.Check},
 		})
-		permBlockStrike(cfg, b.IP, work.progress)
+		if !b.CentralOnly {
+			permBlockStrike(cfg, b.IP, work.progress)
+		}
 	}
 	work.complete()
 	return findings
@@ -405,9 +420,9 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		LoginSpray: req.LoginSpray,
 	})
 	if req.central() {
-		claims.put(req.IP, centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt})
+		claims.put(normalizeBlockIP(req.IP), centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt})
 	} else {
-		claims.drop(req.IP)
+		claims.drop(normalizeBlockIP(req.IP))
 	}
 
 	return res, err

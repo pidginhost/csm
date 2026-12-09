@@ -192,9 +192,9 @@ Blocks come from four sources: scan findings, challenges that timed out, central
 - an `auto_block` finding, visible to the block digest and to alerts
 - one step toward a 30-day repeat-offender block, unless central intelligence alone placed it
 
-A block central intelligence alone placed earns no step toward a 30-day block and never counts toward a subnet block. When a local detection later asks to block the same address, the block counts as local from then on and earns both.
+A block placed on central intelligence alone keeps its ordinary lifetime even if earlier local blocks qualified the address for 30 days. It adds no subnet evidence. Earlier local evidence still counts within its usual window. When a local detection later asks to block the same address, the block counts as local from then on: it earns its step toward a 30-day block, can be lengthened, and counts toward a subnet block.
 
-The older path never lengthens a block that admission applied while it stands. Its offense still counts toward a later block of the address.
+The older path never lengthens a block that admission applied while it stands. A local offense still counts toward a later block of the address.
 
 With `permblock` on, an address qualifies for a 30-day block when its verified admission blocks reach `permblock_count` within `permblock_interval` (up to 168h). It also qualifies for 30 days after its last long block expires.
 
@@ -251,7 +251,7 @@ Addresses that do not count:
 - An address you whitelisted or cleared, including by bulk whitelist. CSM forgets it.
 - IPv4 addresses blocked for a mail login spray. IPv6 spray blocks do count toward their /64, because one /64 is treated as one source.
 - A saved spray block that is missing from the kernel.
-- An address blocked on central intelligence alone. Once a local detection asks to block it, it counts.
+- A standing block recorded as central intelligence alone, until a local detection asks to block the address. If its ownership record is missing or damaged, CSM counts the address as local.
 - An address on `c2_blocklist`, whatever finding asked for the block. A listed command-and-control server is where local processes connect, not a source of attacks. Other blocked addresses in its subnet still count. Such an address never counts toward a 30-day repeat-offender block either.
 
 An operator block that goes away and returns starts fresh history once CSM has seen it gone.

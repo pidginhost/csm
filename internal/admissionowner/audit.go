@@ -5,6 +5,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
@@ -160,4 +161,18 @@ func (o *Owner) QueueStatuses(now time.Time) map[string]queuehealth.Status {
 		out["verdicts"] = o.verdictQueue.Snapshot(now)
 	}
 	return out
+}
+
+// PendingCentralBlocks reads the ledger before the consumer queue. Delivery
+// enqueues before it acknowledges the audit row, and cannot finish recording
+// the block while the calling scan holds the tracker lock.
+func (o *Owner) PendingCentralBlocks(rows map[string]firewall.BlockedEntry, pending map[string]bool) error {
+	var err error
+	if o.opts.DB != nil {
+		err = o.opts.DB.PendingCentralBlocks(rows, pending)
+	}
+	if o.opts.QueuedCentralBlocks != nil {
+		o.opts.QueuedCentralBlocks(rows, pending)
+	}
+	return err
 }

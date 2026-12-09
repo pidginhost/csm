@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/firewall"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -176,6 +177,13 @@ func (l *AdmissionLedger) PendingAudit(limit int) ([]admission.AuditRow, error) 
 			if !bytes.Equal(row.Key(), k) {
 				return admission.ErrCorruptRecord
 			}
+			if row.Kind == admission.KindBlockIP && row.Disposition == admission.DispositionApplied {
+				c, err := loadCandidate(tx, row.Attempt.Candidate)
+				if err != nil {
+					return err
+				}
+				row.CentralOnly = c.Central != 0
+			}
 			rows = append(rows, row)
 		}
 		return nil
@@ -260,5 +268,51 @@ func (l *AdmissionLedger) AckAudit(acks []admission.AuditAck) error {
 			}
 		}
 		return q.flush()
+	})
+}
+
+// PendingCentralBlocks identifies central actions that reached the firewall
+// but have yet to finish execution or deliver their verified audit row.
+func (db *DB) PendingCentralBlocks(rows map[string]firewall.BlockedEntry, pending map[string]bool) error {
+	return db.bolt.View(func(tx *bolt.Tx) error {
+		attempts := tx.Bucket([]byte(admissionAttemptsBucket))
+		if attempts == nil {
+			return nil
+		}
+		if tx.Bucket([]byte(admissionCandidatesBucket)) == nil {
+			return admission.ErrCorruptRecord
+		}
+		for ip, row := range rows {
+			if attempts.Get([]byte(row.ActionID)) == nil {
+				continue
+			}
+			a, err := loadAttempt(tx, admission.ActionID(row.ActionID))
+			if err != nil {
+				return err
+			}
+			if !row.ExpiresAt.Equal(a.ExpiresAt) || (a.State != admission.StateExecuting && a.Disposition != admission.DispositionApplied) {
+				continue
+			}
+			c, err := loadCandidate(tx, a.Attempt.Candidate)
+			if err != nil {
+				return err
+			}
+			addr, ok := c.Key.Target.Addr()
+			if !ok || addr.String() != ip || c.Key.Kind != admission.KindBlockIP || c.Central == 0 {
+				continue
+			}
+			if a.State == admission.StateExecuting {
+				pending[ip] = true
+				continue
+			}
+			outstanding, err := auditPending(tx, a.Attempt.Candidate)
+			if err != nil {
+				return err
+			}
+			if outstanding {
+				pending[ip] = true
+			}
+		}
+		return nil
 	})
 }

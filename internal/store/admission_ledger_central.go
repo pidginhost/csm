@@ -26,7 +26,7 @@ func (q *queueTx) claimLocal(c *admission.Candidate) (bool, error) {
 		return false, err
 	}
 	if c.State == admission.StateVerified && q.started {
-		return true, q.strike(c.Key.Target, c.Long, c.ExpiresAt)
+		return true, q.strike(*c, c.ExpiresAt)
 	}
 	return true, nil
 }
