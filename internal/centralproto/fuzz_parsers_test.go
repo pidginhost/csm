@@ -165,7 +165,7 @@ func checkRestores(t *testing.T, l *List) {
 	}
 	entries := make(map[string][]byte, len(l.Entries))
 	for k, e := range l.Entries {
-		if entries[k], err = StoredEntry(e); err != nil {
+		if entries[StoredEntryKey(k)], err = StoredEntry(e); err != nil {
 			t.Fatal(err)
 		}
 	}

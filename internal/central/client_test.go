@@ -120,9 +120,9 @@ func TestLookupCanonicalisesAddress(t *testing.T) {
 }
 
 func TestNewDropsUndecodableList(t *testing.T) {
-	for _, bad := range []string{`{"Version":`, `{"Version":7}`, `null`} {
-		st := seeded(t)
-		st.vals[keyList] = []byte(bad)
+	for _, bad := range [][]byte{nil, []byte(`{"Version":`), []byte(`{"Version":7}`), []byte(`null`)} {
+		st := seeded(t, entry("192.0.2.1", "spam"))
+		st.vals[keyList] = bad
 		c, err := New(testConfig(st, newClock(testNow), testDiscoveryURL))
 		if err != nil {
 			t.Fatalf("%s: %v", bad, err)
@@ -239,7 +239,7 @@ func TestNewDropsListOnRevokedKey(t *testing.T) {
 	if s := c.Status(); s.Reason != ReasonNoList {
 		t.Fatalf("status %+v", s)
 	}
-	if st.get(keyList) != nil {
+	if st.get(keyList) != nil || len(st.entryKeys()) != 0 {
 		t.Fatal("drop of the held list not saved")
 	}
 }
@@ -449,11 +449,28 @@ func TestRestoreListFromEntries(t *testing.T) {
 		t.Fatalf("restored %s\nwant %s", gotJSON, wantJSON)
 	}
 
-	if _, ok := centralproto.RestoreList(wantJSON, st.entries); ok {
+	inline, err := json.Marshal(struct {
+		*centralproto.List
+		EntryCount int
+	}{want, len(want.Entries)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := centralproto.RestoreList(inline, st.entries); ok {
 		t.Error("restored a list key that carries entries")
+	}
+	partial := maps.Clone(st.entries)
+	delete(partial, "192.0.2.1")
+	if _, ok := centralproto.RestoreList(st.vals[keyList], partial); ok {
+		t.Error("restored a list with a missing entry")
+	}
+	empty := seeded(t)
+	if l, ok := centralproto.RestoreList(empty.vals[keyList], nil); !ok || l.Entries == nil || len(l.Entries) != 0 {
+		t.Error("failed to restore a complete empty list")
 	}
 	moved := maps.Clone(st.entries)
 	moved["192.0.2.9"] = moved["192.0.2.1"]
+	delete(moved, "192.0.2.1")
 	if _, ok := centralproto.RestoreList(st.vals[keyList], moved); ok {
 		t.Error("restored an entry stored under another address")
 	}
@@ -461,5 +478,24 @@ func TestRestoreListFromEntries(t *testing.T) {
 	broken["192.0.2.1"] = []byte(`{"Key":`)
 	if _, ok := centralproto.RestoreList(st.vals[keyList], broken); ok {
 		t.Error("restored an undecodable entry")
+	}
+}
+
+func TestDiffAfterFailedSnapshotSave(t *testing.T) {
+	f := newFakeCentral(t)
+	c, st := heldClient(t, f)
+	f.setLists(snapshotReply(8, t0, entry("192.0.2.2", "spam"), entry("192.0.2.3", "spam")))
+	st.setFailPuts(true)
+	if _, err := c.pull(t.Context()); !errors.Is(err, errPutFailed) {
+		t.Fatalf("save error = %v", err)
+	}
+	st.setFailPuts(false)
+	f.setLists(diffReply(8, 9, []any{entry("192.0.2.4", "spam")}, []string{"192.0.2.3"}))
+	if _, err := c.pull(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after := mustNew(t, c.cfg)
+	if after.Status().ListVersion != 9 || !slices.Equal(slices.Sorted(maps.Keys(after.list.Entries)), []string{"192.0.2.2", "192.0.2.4"}) {
+		t.Fatal("restart lost the snapshot replacement or the subsequent diff")
 	}
 }

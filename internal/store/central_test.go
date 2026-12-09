@@ -2,16 +2,17 @@ package store
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 )
 
 func mustCentralState(t *testing.T, db *DB, key string) []byte {
 	t.Helper()
-	v, err := db.CentralState(key)
+	s, err := db.LoadCentralState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v
+	return s.Keys[key]
 }
 
 func mustPutCentralState(t *testing.T, db *DB, key string, val []byte) {
@@ -81,11 +82,11 @@ func TestCentralStateAtomicUpdate(t *testing.T) {
 
 func mustCentralEntries(t *testing.T, db *DB) map[string][]byte {
 	t.Helper()
-	got, err := db.CentralEntries()
+	s, err := db.LoadCentralState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return got
+	return s.Entries
 }
 
 func sameEntries(got map[string][]byte, want map[string]string) bool {
@@ -146,7 +147,7 @@ func TestUpdateCentralStateEntries(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted an empty entry key")
 	}
-	if string(mustCentralState(t, db, "list")) != "v8" || len(mustCentralEntries(t, db)) != 2 {
+	if string(mustCentralState(t, db, "list")) != "v8" || !sameEntries(mustCentralEntries(t, db), map[string]string{"192.0.2.2": "b2", "192.0.2.3": "c"}) {
 		t.Fatal("partial update committed")
 	}
 
@@ -180,5 +181,46 @@ func TestUpdateCentralStateEntries(t *testing.T) {
 	}
 	if mustCentralState(t, db, "list") != nil || len(mustCentralEntries(t, db)) != 0 {
 		t.Fatal("drop left state behind")
+	}
+}
+
+func TestCentralEntriesBucketNameIsReserved(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, populated := range []bool{false, true} {
+		if populated {
+			if err := db.UpdateCentralState(CentralUpdate{PutEntries: map[string][]byte{"192.0.2.1": []byte("entry")}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, v := range [][]byte{[]byte("scalar"), nil} {
+			err := db.UpdateCentralState(CentralUpdate{Keys: map[string][]byte{"entries": v, "list": []byte("bad")}})
+			if err == nil || mustCentralState(t, db, "list") != nil {
+				t.Fatal("accepted reserved scalar key or committed partial update")
+			}
+		}
+		if populated && !sameEntries(mustCentralEntries(t, db), map[string]string{"192.0.2.1": "entry"}) {
+			t.Fatal("reserved scalar key displaced entries")
+		}
+	}
+}
+
+func BenchmarkCentralSnapshotReplace(b *testing.B) {
+	db, err := Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	u := CentralUpdate{ReplaceEntries: true, PutEntries: make(map[string][]byte, 50000)}
+	for i := range 50000 {
+		u.PutEntries[strconv.Itoa(i)] = []byte("entry")
+	}
+	for b.Loop() {
+		if err := db.UpdateCentralState(u); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
