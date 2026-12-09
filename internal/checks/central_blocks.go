@@ -33,7 +33,10 @@ type centralBlock struct {
 	Admission bool             `json:"admission,omitempty"`
 	ActionID  string           `json:"action_id,omitempty"`
 	Local     *localBlockClaim `json:"local,omitempty"`
-	settled   bool
+	// Older legacy claims predate the threat writer's exact deadline.
+	ThreatExpiry *time.Time   `json:"threat_expiry,omitempty"`
+	Withdrawing  *liftCleanup `json:"withdrawing,omitempty"`
+	settled      bool
 }
 
 // A local request survives a restart between its strike and the tracker write.
@@ -75,46 +78,65 @@ func (c centralBlock) extendedRow(r firewall.BlockedEntry) bool {
 // centralBlocks is read and written only while the autoBlockQueues work is
 // held, the tracker's own lock.
 type centralBlocks struct {
-	IPs   map[string]centralBlock `json:"ips"`
-	dirty bool
+	IPs map[string]centralBlock `json:"ips"`
+	// Cleanup holds the tracker identity of a lifted block until its local
+	// records are gone. It cannot authorize a firewall operation.
+	Cleanup map[string]liftCleanup `json:"cleanup,omitempty"`
+	dirty   bool
 }
 
 // loadCentralBlocks never fails a caller: a missing or damaged file holds no
 // claims, so every block counts as local, as blocks placed before claims
 // existed do.
 func loadCentralBlocks(statePath string) *centralBlocks {
-	cb := &centralBlocks{IPs: make(map[string]centralBlock)}
-	path := filepath.Join(statePath, centralBlocksFile)
-	data, err := osFS.ReadFile(path)
+	cb, err := readCentralBlocks(statePath)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(os.Stderr, "autoblock: reading %s: %v; counting every block as local\n", path, err)
-		}
-		return cb
-	}
-	var disk centralBlocks
-	err = json.Unmarshal(data, &disk)
-	if err == nil {
-		for raw, c := range disk.IPs {
-			ip := net.ParseIP(raw)
-			if ip == nil || c.BlockedAt.IsZero() || !c.ExpiresAt.After(c.BlockedAt) || (c.Local != nil && c.Local.At.IsZero()) {
-				err = errors.New("invalid central block")
-				break
-			}
-			key := ip.String()
-			if _, duplicate := cb.IPs[key]; duplicate {
-				err = errors.New("duplicate central block address")
-				break
-			}
-			cb.IPs[key] = c
-			cb.dirty = cb.dirty || key != raw
-		}
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "autoblock: reading %s: %v; counting every block as local\n", path, err)
-		return &centralBlocks{IPs: make(map[string]centralBlock), dirty: true}
+		fmt.Fprintf(os.Stderr, "autoblock: reading %s: %v; counting every block as local\n", filepath.Join(statePath, centralBlocksFile), err)
 	}
 	return cb
+}
+
+// Inventory and withdrawal must distinguish an empty inventory from a
+// failed read so a temporary failure can be retried.
+func readCentralBlocks(statePath string) (*centralBlocks, error) {
+	empty := &centralBlocks{IPs: make(map[string]centralBlock)}
+	data, err := osFS.ReadFile(filepath.Join(statePath, centralBlocksFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, nil
+	}
+	if err != nil {
+		return empty, err
+	}
+	empty.dirty = true // A damaged ownership file is replaced on the next bookkeeping write.
+	var disk centralBlocks
+	if err := json.Unmarshal(data, &disk); err != nil {
+		return empty, err
+	}
+	if disk.IPs == nil {
+		return empty, errors.New("missing central block inventory")
+	}
+	cb := &centralBlocks{IPs: make(map[string]centralBlock), Cleanup: disk.Cleanup}
+	for raw, c := range disk.IPs {
+		ip := net.ParseIP(raw)
+		if ip == nil || c.BlockedAt.IsZero() || !c.ExpiresAt.After(c.BlockedAt) || (c.Local != nil && c.Local.At.IsZero()) {
+			return empty, errors.New("invalid central block")
+		}
+		key := ip.String()
+		if c.Withdrawing != nil && (!c.Withdrawing.valid(key) || !c.Withdrawing.Row.BlockedAt.Equal(c.BlockedAt)) {
+			return empty, errors.New("invalid central lift intent")
+		}
+		if _, duplicate := cb.IPs[key]; duplicate {
+			return empty, errors.New("duplicate central block address")
+		}
+		cb.IPs[key] = c
+		cb.dirty = cb.dirty || key != raw
+	}
+	for ip, cleanup := range cb.Cleanup {
+		if !cleanup.valid(ip) {
+			return empty, errors.New("invalid central lift cleanup")
+		}
+	}
+	return cb, nil
 }
 
 func saveCentralBlocks(statePath string, cb *centralBlocks) error {
@@ -189,14 +211,15 @@ func (cb *centralBlocks) dropReplacements(state *blockState, entries map[string]
 
 // prune keeps a claim only while the matching tracker row stands unexpired.
 // An interrupted local claim stands until its extension could have ended.
-func (cb *centralBlocks) prune(state *blockState, now time.Time) {
+func (cb *centralBlocks) prune(state *blockState, now time.Time) map[string]*blockedIP {
 	if len(cb.IPs) == 0 {
-		return
+		return nil
 	}
-	standing := make(map[string]bool, len(cb.IPs))
+	standing := make(map[string]*blockedIP, len(cb.IPs))
 	// Admission delivery can lag a replacement, so start times decide
 	// ownership independently of the order the rows reached the tracker.
-	for _, row := range state.IPs {
+	for i := range state.IPs {
+		row := &state.IPs[i]
 		ip := normalizeBlockIP(row.IP)
 		c, ok := cb.IPs[ip]
 		if !ok || c.settled {
@@ -204,16 +227,18 @@ func (cb *centralBlocks) prune(state *blockState, now time.Time) {
 		}
 		if row.BlockedAt.After(c.BlockedAt) {
 			cb.drop(ip)
+			delete(standing, ip)
 		} else if row.BlockedAt.Equal(c.BlockedAt) && !c.expired(now) && (c.Local != nil || now.Before(row.ExpiresAt)) {
-			standing[ip] = true
+			standing[ip] = row
 		}
 	}
 	for ip, c := range cb.IPs {
 		// Its replay record retires only after the tracker commit.
-		if !c.settled && !standing[ip] {
+		if !c.settled && standing[ip] == nil {
 			cb.drop(ip)
 		}
 	}
+	return standing
 }
 
 // saveClaimedState retires completed requests only after the tracker contains

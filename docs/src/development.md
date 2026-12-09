@@ -1413,14 +1413,15 @@ Admission applies its own long blocks. A central-only block earns no strike in e
 
 #### Lifting central-only blocks
 
-`checks.LiftCentral` withdraws what central intelligence alone placed on an address. Nothing calls it yet. It holds the tracker lock for the whole call, so a local request for the same address either claims the block first or blocks afresh after the lift.
+`checks.LiftCentral` withdraws a central-only block or challenge. Nothing calls it yet. The tracker lock orders the lift with local block requests. A local request either claims the existing block or places a new one after removal.
 
-- A central-only challenge leaves the challenge list and its port gate. It records no pass.
-- A block a local request claimed, including a claim still waiting for its replay, stays.
-- An older-path block is removed only while its firewall row is still the automatic row the claim records. A replaced row is left alone and the claim is dropped.
-- An admission block goes to the admission owner, which lifts it in the ledger and removes the firewall row. The owner keeps the block while a local request for the address waits in ingress, and retries a failed firewall lift on later turns and at its next start.
-- A lift is not an operator release. It runs no release hook, so the address keeps its failure history. A removal also drops the tracker row, the threat database row and the claim, and writes one action log record.
-- An error keeps every record, so the caller can retry.
+- An interrupted local claim keeps its block and its replay record.
+- A legacy lift compares the automatic firewall row again under the engine lock. An operator replacement or unblock stands. The lift skips the operator release hook and preserves failure history.
+- Admission decides ownership on its own goroutine. A waiting local request keeps the block. The owner retries firewall removal after a ledger lift, including after restart. A separate worker writes the tracker, so the owner can answer while the caller holds the tracker lock.
+- Observe mode refuses a lift. Dry run can retire a real block placed earlier.
+- A refused block lift leaves the challenge in place. A successful withdrawal removes only a central challenge and records no pass. One action log entry covers both removals.
+- The lift saves the evidence it intends to remove before asking the firewall or admission owner. After removal it saves the cleanup work before updating the tracker. A retry compares the original records and preserves replacement evidence.
+- `checks.CentralClaims` lists standing claims, central challenges and pending cleanup in address order. An unreadable ownership file or required tracker read returns an error.
 
 Blocks already queued when the daemon stops are not recorded there. A delivery after the consumer stops is refused and stays pending in the audit outbox, so the next start records it.
 

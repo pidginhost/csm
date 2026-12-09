@@ -42,6 +42,7 @@ type ChallengeIPList interface {
 	// LiftCentral stops a challenge resting on central intelligence alone
 	// and reports whether it did.
 	LiftCentral(ip string) bool
+	CentralIPs() []string
 }
 
 func localChallengeListed(list ChallengeIPList, ip string) bool {

@@ -3,6 +3,7 @@ package checks
 import (
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // liftEngine keeps firewall rows in memory. A block of a blocked address is
@@ -93,16 +95,21 @@ func (e *liftEngine) row(ip string) (firewall.BlockedEntry, bool) {
 }
 
 type stubLifter struct {
-	mu    sync.Mutex
-	asked []string
-	ok    bool
-	err   error
+	beforeReturn func()
+	mu           sync.Mutex
+	asked        []string
+	ok           bool
+	err          error
 }
 
-func (s *stubLifter) LiftCentral(target string) (bool, error) {
+func (s *stubLifter) LiftCentral(target admission.Target) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.asked = append(s.asked, target)
+	addr, _ := target.Addr()
+	s.asked = append(s.asked, addr.String())
+	if s.beforeReturn != nil {
+		s.beforeReturn()
+	}
 	return s.ok, s.err
 }
 
@@ -320,7 +327,9 @@ func TestLiftCentralSendsAdmissionClaimsToTheLifter(t *testing.T) {
 			const ip = "203.0.113.86"
 			at := time.Now().Truncate(time.Second)
 			RecordAdmissionBlocks(cfg, []AdmissionBlock{{ActionID: "act_" + strings.Repeat("a", 32), IP: ip, Reason: "CSM central: listed", CentralOnly: true, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}})
-			GetThreatDB().AddTemporary(ip, "CSM central: listed", time.Hour)
+			if err := GetThreatDB().AddTemporaryUntil(ip, "CSM central: listed", at.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
 			if !claimed(cfg, ip) || !trackerHas(t, cfg, ip) {
 				t.Fatal("no admission claim to lift")
 			}
@@ -401,5 +410,307 @@ func TestCentralClaimsListsCentralOnly(t *testing.T) {
 	got, err := CentralClaims(cfg)
 	if want := []string{"203.0.113.91", "203.0.113.94"}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("central claims = %v %v, want %v", got, err, want)
+	}
+}
+
+func TestCentralLiftFailureKeepsChallengeAndCountsLoss(t *testing.T) {
+	cfg, e, list := liftSetup(t)
+	const ip = "2001:db8::17"
+	centralBlockOf(t, cfg, ip)
+	list.AddCentral(ip, "central-intel", time.Hour)
+	sink := withActionSink(t)
+	e.liftErr = firewall.ErrConfirmPending
+	before := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal
+	res, err := LiftCentral(cfg, "2001:0db8:0:0:0:0:0:17", "withdrawn")
+	if !errors.Is(err, e.liftErr) || res != (CentralLiftResult{}) || !list.CentralOnly(ip) || len(sink.records) != 0 {
+		t.Errorf("refused lift = %+v, %v, challenge %v, records %v", res, err, list.CentralOnly(ip), sink.records)
+	}
+	if got := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal; got != before+1 {
+		t.Errorf("failed work lost = %d, want %d", got, before+1)
+	}
+	e.liftErr = nil
+	if got := liftOf(t, cfg, "2001:0db8:0:0:0:0:0:17"); got != (CentralLiftResult{Block: true, Challenge: true}) || len(sink.records) != 1 {
+		t.Errorf("retry = %+v, records %v", got, sink.records)
+	}
+}
+
+func TestCentralLiftPreservesOperatorThreat(t *testing.T) {
+	withTestThreatStore(t)
+	cfg, _, _ := liftSetup(t)
+	const ip = "192.0.2.86"
+	centralBlockOf(t, cfg, ip)
+	GetThreatDB().AddOperatorTemporary(ip, testCentralReason, 48*time.Hour)
+	before, ok := store.Global().GetPermanentBlock(ip)
+	if !ok || before.Source != store.ThreatSourceOperator {
+		t.Fatal("missing operator threat")
+	}
+	if res := liftOf(t, cfg, ip); !res.Block {
+		t.Fatal("central firewall row stayed")
+	}
+	after, ok := store.Global().GetPermanentBlock(ip)
+	match, live := GetThreatDB().LookupMatch(ip)
+	if !ok || before != after || !live || !match.ExpiresAt.Equal(before.ExpiresAt) {
+		t.Errorf("operator evidence changed: stored %+v, memory %+v", after, match)
+	}
+}
+
+func TestCentralClaimsSavesPrunedClaims(t *testing.T) {
+	cfg, _, list := liftSetup(t)
+	const ip = "192.0.2.87"
+	centralBlockOf(t, cfg, ip)
+	if err := writeBlockState(cfg.StatePath, &blockState{}); err != nil {
+		t.Fatal(err)
+	}
+	list.AddCentral("2001:db8::1", "central-intel", time.Hour)
+	got, err := CentralClaims(cfg)
+	if err != nil || !slices.Equal(got, []string{"2001:db8::1"}) || claimed(cfg, ip) {
+		t.Fatalf("listed %v, err %v, stale claim %v", got, err, claimed(cfg, ip))
+	}
+}
+
+func TestCentralLiftUnreadableTracker(t *testing.T) {
+	cfg, e, list := liftSetup(t)
+	const ip = "192.0.2.88"
+	centralBlockOf(t, cfg, ip)
+	list.AddCentral(ip, "central-intel", time.Hour)
+	if err := os.WriteFile(filepath.Join(cfg.StatePath, blockStateFile), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := CentralClaims(cfg); err == nil || len(got) != 0 {
+		t.Errorf("incomplete inventory = %v, %v", got, err)
+	}
+	if res, err := LiftCentral(cfg, ip, "withdrawn"); err == nil || res != (CentralLiftResult{}) || !list.CentralOnly(ip) || !e.IsBlocked(ip) || !claimed(cfg, ip) {
+		t.Errorf("unreadable tracker: lift = %+v %v", res, err)
+	}
+}
+
+func TestCentralLiftObserveMode(t *testing.T) {
+	cfg, e, list := liftSetup(t)
+	const ip = "192.0.2.89"
+	centralBlockOf(t, cfg, ip)
+	list.AddCentral(ip, "central-intel", time.Hour)
+	cfg.Mode = config.ModeObserve
+	res, err := LiftCentral(cfg, ip, "withdrawn")
+	if err == nil || res != (CentralLiftResult{}) || !list.CentralOnly(ip) || !e.IsBlocked(ip) || !claimed(cfg, ip) {
+		t.Fatalf("observe mode: lift = %+v %v", res, err)
+	}
+}
+
+func TestCentralLiftRetriesTrackerCleanup(t *testing.T) {
+	cfg, e, _ := liftSetup(t)
+	const ip = "192.0.2.90"
+	centralBlockOf(t, cfg, ip)
+	sink := withActionSink(t)
+	persist := persistAutoBlockState
+	t.Cleanup(func() { persistAutoBlockState = persist })
+	fail := errors.New("tracker write failed")
+	persistAutoBlockState = func(string, *blockState) error { return fail }
+	if res, err := LiftCentral(cfg, ip, "withdrawn"); !errors.Is(err, fail) || !res.Block || e.IsBlocked(ip) {
+		t.Fatalf("first lift = %+v, %v", res, err)
+	}
+	persistAutoBlockState = persist
+	if res := liftOf(t, cfg, ip); res.Block || trackerHas(t, cfg, ip) || len(sink.records) != 1 || len(e.lifts) != 1 {
+		t.Fatalf("retry = %+v, tracker %v, logs %d, firewall lifts %d", res, trackerHas(t, cfg, ip), len(sink.records), len(e.lifts))
+	}
+}
+
+func TestCentralLiftLeavesOlderTrackerEvidence(t *testing.T) {
+	cfg, _, _ := liftSetup(t)
+	const ip = "192.0.2.91"
+	centralBlockOf(t, cfg, ip)
+	state, err := readBlockState(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := blockedIP{IP: ip, Reason: "local", BlockedAt: time.Now().Add(-time.Hour), ExpiresAt: time.Now().Add(time.Hour)}
+	state.IPs = append(state.IPs, older)
+	if err = writeBlockState(cfg.StatePath, state); err != nil {
+		t.Fatal(err)
+	}
+	if res := liftOf(t, cfg, ip); !res.Block {
+		t.Fatal("central block stayed")
+	}
+	state, err = readBlockState(cfg.StatePath)
+	if err != nil || len(state.IPs) != 1 || state.IPs[0].Reason != older.Reason {
+		t.Fatalf("remaining tracker = %+v, %v", state, err)
+	}
+}
+
+func TestCentralLiftRefusesUnwritableClaimFile(t *testing.T) {
+	cfg, e, list := liftSetup(t)
+	const ip = "192.0.2.92"
+	centralBlockOf(t, cfg, ip)
+	list.AddCentral(ip, "central-intel", time.Hour)
+	// AtomicWriteJSON must retire a legacy temp file before starting a write.
+	tmp := filepath.Join(cfg.StatePath, centralBlocksFile+".tmp")
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "occupied"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := LiftCentral(cfg, ip, "withdrawn")
+	if err == nil || res != (CentralLiftResult{}) || !e.IsBlocked(ip) || !trackerHas(t, cfg, ip) || !claimed(cfg, ip) || !threatHas(ip) || !list.CentralOnly(ip) {
+		t.Fatalf("unwritable claim file: lift %+v, %v", res, err)
+	}
+}
+
+func TestCentralLiftRejectsUnreadableOwnership(t *testing.T) {
+	cfg, e, list := liftSetup(t)
+	const ip = "192.0.2.93"
+	centralBlockOf(t, cfg, ip)
+	list.AddCentral(ip, "central-intel", time.Hour)
+	for _, data := range []string{"{", "null", `{"ips":null}`} {
+		if err := os.WriteFile(filepath.Join(cfg.StatePath, centralBlocksFile), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := CentralClaims(cfg); err == nil || len(got) != 0 {
+			t.Errorf("incomplete inventory for %s = %v, %v", data, got, err)
+		}
+		if res, err := LiftCentral(cfg, ip, "withdrawn"); err == nil || res != (CentralLiftResult{}) || !e.IsBlocked(ip) || !list.CentralOnly(ip) {
+			t.Fatalf("invalid ownership %s: lift = %+v, %v", data, res, err)
+		}
+	}
+
+}
+
+func TestCentralLiftAfterOperatorUnblock(t *testing.T) {
+	cfg, e, _ := liftSetup(t)
+	const ip = "192.0.2.94"
+	centralBlockOf(t, cfg, ip)
+	if err := e.UnblockIP(ip); err != nil {
+		t.Fatal(err)
+	}
+	sink := withActionSink(t)
+	if got := liftOf(t, cfg, ip); got != (CentralLiftResult{}) || e.IsBlocked(ip) || len(e.lifts) != 0 || len(sink.records) != 0 || claimed(cfg, ip) {
+		t.Fatalf("lift after operator unblock = %+v, lifts %v, actions %d", got, e.lifts, len(sink.records))
+	}
+}
+
+func TestCentralLiftRetiresRealBlockDuringDryRun(t *testing.T) {
+	cfg, e, _ := liftSetup(t)
+	const ip = "192.0.2.95"
+	centralBlockOf(t, cfg, ip)
+	dry := true
+	cfg.AutoResponse.DryRun = &dry
+	if got := liftOf(t, cfg, ip); got != (CentralLiftResult{Block: true}) || e.IsBlocked(ip) || claimed(cfg, ip) {
+		t.Fatalf("lift of prior live block = %+v", got)
+	}
+}
+
+func TestCentralLiftKeepsLongerAutomaticEvidence(t *testing.T) {
+	for _, path := range []string{"legacy", "admission"} {
+		t.Run(path, func(t *testing.T) {
+			withTestThreatStore(t)
+			cfg, _, _ := liftSetup(t)
+			const ip = "192.0.2.96"
+			tdb := GetThreatDB()
+			tdb.AddTemporary(ip, testCentralReason, 48*time.Hour)
+			before, ok := tdb.LookupMatch(ip)
+			if !ok {
+				t.Fatal("missing longer evidence")
+			}
+			if path == "legacy" {
+				centralBlockOf(t, cfg, ip)
+			} else {
+				at := time.Now()
+				RecordAdmissionBlocks(cfg, []AdmissionBlock{{IP: ip, Reason: testCentralReason, ActionID: "act_" + strings.Repeat("a", 32), CentralOnly: true, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}})
+				if err := tdb.AddTemporaryUntil(ip, testCentralReason, at.Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				setCentralLifter(t, &stubLifter{ok: true})
+			}
+			if !liftOf(t, cfg, ip).Block {
+				t.Fatal("central block stayed")
+			}
+			got, ok := tdb.LookupMatch(ip)
+			stored, found := store.Global().GetPermanentBlock(ip)
+			if !ok || got != before || !found || !stored.ExpiresAt.Equal(before.ExpiresAt) {
+				t.Fatalf("longer evidence lost: memory %+v, disk %+v", got, stored)
+			}
+		})
+	}
+}
+
+func TestCentralLiftRetriesOnlyMatchingThreatAndTracker(t *testing.T) {
+	cfg, _, _ := liftSetup(t)
+	dir := t.TempDir()
+	db, openErr := store.Open(dir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	prev := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() { store.SetGlobal(prev); _ = db.Close() })
+	const ip = "2001:db8::97"
+	at := time.Now()
+	expiry := at.Add(time.Hour)
+	RecordAdmissionBlocks(cfg, []AdmissionBlock{{IP: ip, ActionID: "act_" + strings.Repeat("a", 32), Reason: testCentralReason, BlockedAt: at, ExpiresAt: expiry, CentralOnly: true}})
+	tdb := GetThreatDB()
+	if err := tdb.AddTemporaryUntil(ip, testCentralReason, expiry); err != nil {
+		t.Fatal(err)
+	}
+	lifter := &stubLifter{ok: true, beforeReturn: func() {
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	setCentralLifter(t, lifter)
+	sink := withActionSink(t)
+	if got, err := LiftCentral(cfg, ip, "withdrawn"); err == nil || !got.Block || !trackerHas(t, cfg, ip) || !threatHas(ip) {
+		t.Fatalf("store failure: lift = %+v, %v", got, err)
+	}
+	if got, err := CentralClaims(cfg); err != nil || !slices.Equal(got, []string{ip}) {
+		t.Fatalf("pending cleanup = %v, %v", got, err)
+	}
+	reopened, openErr := store.Open(dir)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	db = reopened
+	store.SetGlobal(db)
+	newAt := at.Add(time.Minute)
+	newExpiry := expiry.Add(time.Minute)
+	RecordAdmissionBlocks(cfg, []AdmissionBlock{{IP: ip, Reason: "local evidence", BlockedAt: newAt, ExpiresAt: newExpiry}})
+	if err := tdb.AddTemporaryUntil(ip, testCentralReason, newExpiry); err != nil {
+		t.Fatal(err)
+	}
+	if got := liftOf(t, cfg, ip); got != (CentralLiftResult{}) || len(lifter.asked) != 1 {
+		t.Fatalf("replayed lift = %+v, requests %v", got, lifter.asked)
+	}
+	if len(sink.records) != 1 {
+		t.Fatalf("actions = %v", sink.records)
+	}
+	rows, err := readBlockState(cfg.StatePath)
+	if err != nil || len(rows.IPs) != 1 || !rows.IPs[0].BlockedAt.Equal(newAt) {
+		t.Fatalf("tracker = %+v, %v", rows, err)
+	}
+	stored, found := db.GetPermanentBlock(ip)
+	match, live := tdb.LookupMatch(ip)
+	if !found || !live || !stored.ExpiresAt.Equal(newExpiry) || !match.ExpiresAt.Equal(newExpiry) {
+		t.Fatalf("replacement threat changed: %+v, %+v", stored, match)
+	}
+}
+
+func TestCentralLiftReadsOlderLegacyThreatDeadline(t *testing.T) {
+	withTestThreatStore(t)
+	cfg, _, _ := liftSetup(t)
+	const ip = "192.0.2.98"
+	centralBlockOf(t, cfg, ip)
+	claims := loadCentralBlocks(cfg.StatePath)
+	c := claims.IPs[ip]
+	c.ThreatExpiry = nil
+	claims.put(ip, c)
+	if err := saveCentralBlocks(cfg.StatePath, claims); err != nil {
+		t.Fatal(err)
+	}
+	// A restart publishes the durable threat under the blocklist label.
+	t.Cleanup(SetGlobalThreatDBForTest(t.TempDir()))
+	GetThreatDB().loadPermanentBlocklist()
+	if got := liftOf(t, cfg, ip); !got.Block || threatHas(ip) {
+		t.Fatalf("legacy lift = %+v, memory threat %v", got, threatHas(ip))
+	}
+	if _, found := store.Global().GetPermanentBlock(ip); found {
+		t.Fatal("old automatic evidence survived the lift")
 	}
 }
