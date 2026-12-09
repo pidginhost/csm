@@ -206,3 +206,23 @@ func TestAdmissionLedgerStartupSettlesLiftedBlocks(t *testing.T) {
 		}
 	}
 }
+
+// LiftedBlocks names each lifted block that has not expired, so an owner
+// start can lift a row that a startup without the ledger restored.
+func TestAdmissionLedgerListsLiftedBlocks(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	f.verifiedCentral("192.0.2.10", "central-1")
+	f.verifiedCentral("192.0.2.11", "central-2")
+	h, ok, err := f.l.LiftCentral(f.target("192.0.2.10"))
+	if err != nil || !ok {
+		t.Fatalf("lift = %v %v", ok, err)
+	}
+	if got, err := f.l.LiftedBlocks(); err != nil || !reflect.DeepEqual(got, []HeldEffect{h}) {
+		t.Fatalf("lifted = %+v %v, want %+v", got, err, h)
+	}
+	f.tickAt(h.ExpiresAt.Add(time.Second))
+	if got, err := f.l.LiftedBlocks(); err != nil || len(got) != 0 {
+		t.Fatalf("lifted after expiry = %+v %v, want none", got, err)
+	}
+}

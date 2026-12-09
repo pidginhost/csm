@@ -502,6 +502,21 @@ func (in *Ingress) Checkpoint() IngressCheckpoint {
 	return IngressCheckpoint{Generation: in.generation, Sequence: in.seq, Cursors: in.cursors, Counters: counts}
 }
 
+// HoldsLocal reports whether a held request to block target, taken or
+// not, came from anything but central intelligence. Such a request may
+// claim the address's central block, so the owner keeps that block.
+func (in *Ingress) HoldsLocal(target Target) bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	for _, p := range in.items {
+		s := p.item.Submission
+		if s.Kind == KindBlockIP && s.entry() != EntryCentral && s.Target == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (in *Ingress) Len() int {
 	in.mu.Lock()
 	defer in.mu.Unlock()
