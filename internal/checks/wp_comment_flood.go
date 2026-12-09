@@ -72,21 +72,70 @@ type commentRequest struct {
 }
 
 type commentSiteRequest struct {
-	commentRequest
+	ip     string
+	target uint64
 	domain string
 }
 
+type commentTLSLog struct {
+	// Proxy minus origin count for this client, target and domain. Central
+	// records can consume the excess only after all site logs have been read.
+	surplus int
+	// Exact central matches that could also belong to another domain.
+	shared map[commentRequest]int
+}
+
 type commentLogCopies struct {
-	// Site logs are scanned first. Each matching central record consumes one copy.
+	// Site logs are scanned first. The central Apache log shares the origin's
+	// timestamp, even when the proxy was the first copy counted.
 	site map[commentRequest]int
-	// Origin copies minus proxy copies, scoped to a single site's HTTPS logs.
-	// The proxy stamps a request when it ends and the origin when it arrives,
-	// so these pair on client and target only: within the window each post
-	// counts once, as many times as the longer of the two logs holds it.
-	tls map[commentSiteRequest]int
+	tls  map[commentSiteRequest]*commentTLSLog
+	// Proxy minus origin multiplicity of each exact signature at a site.
+	proxy map[commentRequest]map[*commentTLSLog]int
 }
 
 var commentTargetSeed = maphash.MakeSeed()
+
+// A short origin tail leaves surplus proxy posts available for exact central
+// matches. A central row has no site name. If an earlier match used the only
+// site that can supply this row, try moving that match to another eligible site.
+func (c *commentLogCopies) matchProxy(key commentRequest, visited map[*commentTLSLog]bool) bool {
+	candidates := c.proxy[key]
+	for site, copies := range candidates {
+		if copies <= 0 || visited[site] {
+			continue
+		}
+		visited[site] = true
+		if site.surplus > 0 {
+			site.surplus--
+		} else if !c.moveSharedMatch(site, visited) {
+			continue
+		}
+		candidates[site]--
+		if len(candidates) > 1 {
+			if site.shared == nil {
+				site.shared = make(map[commentRequest]int)
+			}
+			site.shared[key]++
+		}
+		return true
+	}
+	return false
+}
+
+func (c *commentLogCopies) moveSharedMatch(site *commentTLSLog, visited map[*commentTLSLog]bool) bool {
+	for earlier := range site.shared {
+		if c.matchProxy(earlier, visited) {
+			site.shared[earlier]--
+			if site.shared[earlier] == 0 {
+				delete(site.shared, earlier)
+			}
+			c.proxy[earlier][site]++
+			return true
+		}
+	}
+	return false
+}
 
 func (c *commentLogCopies) duplicate(rec accessLogRecord, ip, target string) bool {
 	if c.site == nil && rec.commentLog == commentSite {
@@ -94,35 +143,47 @@ func (c *commentLogCopies) duplicate(rec accessLogRecord, ip, target string) boo
 	}
 	// Keep a digest rather than retaining request strings and their backing log lines.
 	key := commentRequest{ip: ip, second: rec.Time.Unix(), target: maphash.String(commentTargetSeed, target), status: rec.Status}
-	switch rec.commentLog {
-	case commentCentral:
-		if c.site[key] == 0 {
-			return false
+	if rec.commentLog == commentCentral {
+		if c.site[key] > 0 {
+			c.site[key]--
+			return true
 		}
-		c.site[key]--
-		return true
-	case commentSiteTLS, commentProxyTLS:
-		if c.tls == nil {
-			c.tls = make(map[commentSiteRequest]int)
-		}
-		sk := commentSiteRequest{commentRequest{ip: key.ip, target: key.target}, rec.Domain}
-		balance := c.tls[sk]
-		if rec.commentLog == commentSiteTLS {
-			c.tls[sk]++
-			if balance < 0 {
-				return true
-			}
-		} else {
-			c.tls[sk]--
-			if balance > 0 {
-				return true
-			}
-		}
+		return c.matchProxy(key, make(map[*commentTLSLog]bool))
 	}
-	if c.site != nil {
+	if c.site != nil && rec.commentLog != commentProxyTLS {
 		c.site[key]++
 	}
-	return false
+	if rec.commentLog == commentSite {
+		return false
+	}
+
+	if c.tls == nil {
+		c.tls = make(map[commentSiteRequest]*commentTLSLog)
+	}
+	group := commentSiteRequest{ip, key.target, rec.Domain}
+	site := c.tls[group]
+	if site == nil {
+		site = &commentTLSLog{}
+		c.tls[group] = site
+	}
+	delta := -1
+	if rec.commentLog == commentProxyTLS {
+		delta = 1
+	}
+	if c.site != nil {
+		if c.proxy == nil {
+			c.proxy = make(map[commentRequest]map[*commentTLSLog]int)
+		}
+		if c.proxy[key] == nil {
+			c.proxy[key] = make(map[*commentTLSLog]int)
+		}
+		c.proxy[key][site] += delta
+	}
+	site.surplus += delta
+	if rec.commentLog == commentProxyTLS {
+		return site.surplus <= 0
+	}
+	return site.surplus >= 0
 }
 
 func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRecord, direct bool, cfg *config.Config) {
@@ -133,8 +194,11 @@ func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRec
 	if !isCommentPost(target) {
 		return
 	}
-	// Even a second view of a request can establish forwarded attribution.
+	// Either view can establish forwarded attribution or a recent site visit.
 	s.observe("wp_comment_flood", ip, r, direct)
+	if rec.Domain != "" && withinHTTPFloodWindow(rec.Time, cfg, s.scanTime) {
+		s.recordAbuseDomain("wp_comment_flood", ip, rec.Domain)
+	}
 	if s.commentCopies.duplicate(rec, ip, target) {
 		return
 	}
@@ -146,7 +210,4 @@ func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRec
 		s.commentSites[ip] = make(map[string]struct{})
 	}
 	s.commentSites[ip][rec.Domain] = struct{}{}
-	if rec.Domain != "" && withinHTTPFloodWindow(rec.Time, cfg, s.scanTime) {
-		s.recordAbuseDomain("wp_comment_flood", ip, rec.Domain)
-	}
 }
