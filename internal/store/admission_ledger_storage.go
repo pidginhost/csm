@@ -25,6 +25,19 @@ func ringKey(kind byte, pos uint64) []byte {
 	return binary.BigEndian.AppendUint64([]byte{kind}, pos)
 }
 
+// Bolt returns nil for both a missing key and a nested bucket. Only the
+// former is an absent ledger record.
+func admissionRow(b *bolt.Bucket, key []byte) ([]byte, error) {
+	if b == nil {
+		return nil, admission.ErrCorruptRecord
+	}
+	raw := b.Get(key)
+	if raw == nil && b.Bucket(key) != nil {
+		return nil, admission.ErrCorruptRecord
+	}
+	return raw, nil
+}
+
 func loadStorageState(tx *bolt.Tx) (admission.StorageState, error) {
 	raw := tx.Bucket([]byte(admissionQueueStateBucket)).Get(storageStateKey)
 	if raw == nil {
@@ -1175,12 +1188,11 @@ func proveStorageLinks(tx *bolt.Tx) error {
 		if err != nil {
 			return err
 		}
-		if features&featureLongBlocks == 0 {
-			if c.Long {
-				return admission.ErrCorruptRecord
-			}
-		} else {
-			effect, _, found, effectErr := loadEffect(tx, last)
+		if features&featureLongBlocks == 0 && c.Long {
+			return admission.ErrCorruptRecord
+		}
+		if features&featureLongBlocks != 0 || c.Central == admission.CentralLifted {
+			effect, found, effectErr := candidateEffect(tx, c, last)
 			if effectErr != nil {
 				return effectErr
 			}

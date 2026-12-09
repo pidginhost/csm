@@ -17,7 +17,10 @@ func loadCandidate(tx *bolt.Tx, id admission.CandidateID) (admission.Candidate, 
 	if _, err := admission.ParseCandidateID(string(id)); err != nil {
 		return admission.Candidate{}, err
 	}
-	raw := tx.Bucket([]byte(admissionCandidatesBucket)).Get([]byte(id))
+	raw, err := admissionRow(tx.Bucket([]byte(admissionCandidatesBucket)), []byte(id))
+	if err != nil {
+		return admission.Candidate{}, err
+	}
 	if raw == nil {
 		return admission.Candidate{}, errCandidateMissing
 	}
