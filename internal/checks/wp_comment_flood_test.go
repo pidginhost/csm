@@ -315,3 +315,57 @@ func TestWPCommentFloodOverlappingLogs(t *testing.T) {
 	}
 	wantChainRefused(t, found[sitesOnly])
 }
+
+// Plesk logs an HTTPS request at its nginx proxy when the response ends and
+// at its Apache origin when the request arrives, so the two copies of a slow
+// comment post carry different seconds. Each post still counts once, and a
+// shorter tail in one log never lowers the count below the other's.
+func TestWPCommentFloodPleskCopiesWithDifferentStamps(t *testing.T) {
+	const ip = "203.0.113.45"
+	feed := func(stats *domlogStats, kind commentLogKind, second, status int) {
+		t.Helper()
+		stamp := time.Date(2026, 5, 20, 18, 20, second, 0, commentFloodNow.Location()).Format("02/Jan/2006:15:04:05 -0700")
+		rec, ok := parseAccessLogRecord(ip + ` - - [` + stamp + `] "POST /wp-comments-post.php HTTP/1.1" ` + itoa(status) + ` 0 "-" "Mozilla/5.0"`)
+		if !ok {
+			t.Fatal("fixture line rejected")
+		}
+		rec.Domain = "example.com"
+		rec.commentLog = kind
+		stats.scan(rec, &config.Config{}, nopBotClassifier{})
+	}
+	for _, tc := range []struct {
+		name          string
+		origin, proxy int
+		proxyFirst    bool
+		want          int
+	}{
+		{"origin first", 6, 6, false, 6},
+		{"proxy first", 6, 6, true, 6},
+		{"shorter proxy tail", 6, 4, false, 6},
+		{"shorter origin tail", 4, 6, true, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := newDomlogStatsAt(commentFloodNow)
+			origin := func() {
+				for i := range tc.origin {
+					feed(stats, commentSiteTLS, i*2, 302)
+				}
+			}
+			proxy := func() {
+				for i := range tc.proxy {
+					feed(stats, commentProxyTLS, i*2+1, 302)
+				}
+			}
+			if tc.proxyFirst {
+				proxy()
+				origin()
+			} else {
+				origin()
+				proxy()
+			}
+			if got := stats.commentPosts[ip]; got != tc.want {
+				t.Fatalf("comment posts = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
