@@ -187,7 +187,7 @@ func TestAdmissionLedgerLocalArrivalClaimsInFlightCentralBlock(t *testing.T) {
 	}
 	local := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local-1"}))[0]
 	wantLedgerReason(t, "local arrival", local.Err, admission.ReasonExistingEffect)
-	if local.Claimed {
+	if local.Claimed != nil {
 		t.Fatal("an in-flight claim reported a verified one")
 	}
 	if c := f.candidateOf(res.Candidate); c.Central != 0 {
@@ -218,7 +218,8 @@ func TestAdmissionLedgerAnsweredLocalArrivalStrikesVerifiedCentralBlock(t *testi
 	f.wantStrikes(addr, 0)
 	first := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local-1"}))[0]
 	wantLedgerReason(t, "first local arrival", first.Err, admission.ReasonExistingEffect)
-	if !first.Claimed || f.candidateOf(res.Candidate).Central != 0 {
+	want := admission.BlockClaim{IP: addr, EffectRef: admission.EffectRef{Action: a.Attempt.ID, ExpiresAt: a.ExpiresAt}}
+	if first.Claimed == nil || *first.Claimed != want || f.candidateOf(res.Candidate).Central != 0 {
 		t.Fatalf("first local arrival = %+v, mark %v; want a verified claim", first, f.candidateOf(res.Candidate).Central)
 	}
 	f.wantStrikes(addr, 1)
@@ -229,7 +230,7 @@ func TestAdmissionLedgerAnsweredLocalArrivalStrikesVerifiedCentralBlock(t *testi
 		t.Fatalf("delivered claim = %v, pending = %v, error %v", local, pending, err)
 	}
 	second := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local-2"}))[0]
-	if second.Claimed {
+	if second.Claimed != nil {
 		t.Fatal("a second local arrival claimed again")
 	}
 	f.wantStrikes(addr, 1)
@@ -264,7 +265,7 @@ func TestAdmissionLedgerVerifiedRowCarriesCentral(t *testing.T) {
 	if r := applied(); !r.CentralOnly {
 		t.Fatalf("an unclaimed central block was delivered local: %+v", r)
 	}
-	if claim := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local-1"}))[0]; !claim.Claimed {
+	if claim := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local-1"}))[0]; claim.Claimed == nil {
 		t.Fatalf("local arrival = %+v, want a claim", claim)
 	}
 	if r := applied(); r.CentralOnly {
@@ -478,7 +479,7 @@ func TestAdmissionLedgerClaimFollowsVerifiedRemovalGate(t *testing.T) {
 			}
 			for i, r := range results {
 				wantLedgerReason(t, "answered", r.Err, admission.ReasonExistingEffect)
-				if r.Claimed != (verified && i == 0) {
+				if (r.Claimed != nil) != (verified && i == 0) {
 					t.Errorf("arrival %d reported claimed %v", i, r.Claimed)
 				}
 			}
@@ -515,13 +516,13 @@ func TestAdmissionLedgerClaimBeforeLiveClearsOnlyOwnership(t *testing.T) {
 		central := f.arrive(a)[0]
 		wantLedgerReason(t, "central", central.Err, admission.ReasonExistingEffect)
 		before := f.candidateOf(id)
-		if central.Claimed || before.Central != admission.CentralOnly {
+		if central.Claimed != nil || before.Central != admission.CentralOnly {
 			t.Fatalf("central arrival claimed a %v block", disposition)
 		}
 		local := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local"}))[0]
 		wantLedgerReason(t, "local", local.Err, admission.ReasonExistingEffect)
 		before.Central = 0
-		if local.Claimed || !reflect.DeepEqual(f.candidateOf(id), before) {
+		if local.Claimed != nil || !reflect.DeepEqual(f.candidateOf(id), before) {
 			t.Errorf("pre-live %v claim = %v, stored mark %v", disposition, local.Claimed, f.candidateOf(id).Central)
 		}
 		f.wantStrikes(addr, 0)

@@ -1413,7 +1413,9 @@ Admission applies its own long blocks. A central-only block earns no strike in e
 
 Blocks already queued when the daemon stops are not recorded there. A delivery after the consumer stops is refused and stays pending in the audit outbox, so the next start records it.
 
-Delivery reads each row's central ownership from its candidate, so a row delivered after a local claim arrives local. When a local arrival claims a verified central-only block, the owner hands its address to the same queue, behind the rows it already delivered (`checks.RecordAdmissionClaims`). The consumer drops the address's central ownership and records the legacy strike. An address without that ownership is skipped. A claim a scan already stamped replays that stamp, so the strike counts once. Claim notices have no outbox: the next scan finds a claim lost to a stop or a full queue in the ledger.
+Each delivery attempt reads the candidate's current ownership. A row delivered after a local claim therefore arrives local, even on retry. The owner queues a local claim behind the rows it has already delivered (`checks.RecordAdmissionClaims`). The consumer matches the address, action and expiry before dropping central ownership. It records one legacy strike if the matching tracker row was saved. A claim a scan already stamped replays that stamp, so the strike counts once. For older ownership records, the verified firewall row supplies the action ID when its timestamps and reason match. A replacement at the same address keeps its own ownership.
+
+Claim notices have no outbox. The next scan finds a claim lost to a stop or a full queue in the ledger.
 
 #### Status
 

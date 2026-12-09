@@ -114,11 +114,12 @@ type appliedBlockQueue struct {
 // appliedWork is one delivered batch of applied blocks or of claims.
 type appliedWork struct {
 	blocks []checks.AdmissionBlock
-	claims []string
+	claims []admission.BlockClaim
 }
 
-// push queues w of n items unless the queue is stopped or full.
-func (q *appliedBlockQueue) push(w appliedWork, n int) bool {
+// push copies adjacent deliveries of the same kind into one tracker batch.
+func (q *appliedBlockQueue) push(w appliedWork) bool {
+	n := len(w.blocks) + len(w.claims)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if n == 0 {
@@ -127,7 +128,12 @@ func (q *appliedBlockQueue) push(w appliedWork, n int) bool {
 	if q.stopped || n > int(admission.MaxAuditSlots)-q.queued {
 		return false
 	}
-	q.pending = append(q.pending, w)
+	if len(q.pending) == 0 || (q.pending[len(q.pending)-1].blocks == nil) != (w.blocks == nil) {
+		q.pending = append(q.pending, appliedWork{})
+	}
+	tail := &q.pending[len(q.pending)-1]
+	tail.blocks = append(tail.blocks, w.blocks...)
+	tail.claims = append(tail.claims, w.claims...)
 	q.queued += n
 	select {
 	case q.wake <- struct{}{}:
@@ -141,21 +147,21 @@ func (q *appliedBlockQueue) push(w appliedWork, n int) bool {
 // retries it and the next start redelivers what shutdown left. Shutdown
 // discards only work already queued.
 func (q *appliedBlockQueue) add(blocks []checks.AdmissionBlock) bool {
-	return q.push(appliedWork{blocks: blocks}, len(blocks))
+	return q.push(appliedWork{blocks: blocks})
 }
 
 // addClaims queues local claims behind the blocks already delivered. A
 // refused notice is lost: the ledger has counted the claim, and the legacy
 // tracker keeps the block central-only until it ends.
-func (q *appliedBlockQueue) addClaims(ips []string) bool {
-	return q.push(appliedWork{claims: ips}, len(ips))
+func (q *appliedBlockQueue) addClaims(claims []admission.BlockClaim) bool {
+	return q.push(appliedWork{claims: claims})
 }
 
 // serve records queued blocks until stop closes.
 func (q *appliedBlockQueue) serve(d *Daemon, stop <-chan struct{}) {
 	defer func() {
 		q.mu.Lock()
-		q.stopped, q.pending = true, nil
+		q.stopped, q.pending, q.recording, q.queued = true, nil, nil, 0
 		q.mu.Unlock()
 	}()
 	for {
@@ -176,9 +182,15 @@ func (q *appliedBlockQueue) serve(d *Daemon, stop <-chan struct{}) {
 				findings = checks.RecordAdmissionBlocks(d.currentCfg(), w.blocks)
 			}
 			q.mu.Lock()
+			q.recording[0] = appliedWork{}
 			q.recording = q.recording[1:]
 			q.mu.Unlock()
 			d.recordAppliedBlocks(findings)
+			select {
+			case <-stop:
+				return
+			default:
+			}
 		}
 		select {
 		case <-q.wake:

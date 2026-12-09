@@ -15,16 +15,21 @@ func centralArrival(req admission.CandidateRequest, e admission.Evidence) bool {
 // claimLocal makes c's central-only block local, as a local arrival does.
 // A verified block on a live ledger earns the strike its central origin
 // withheld. Only that claim is reported to the caller.
-func (q *queueTx) claimLocal(c *admission.Candidate) (bool, error) {
+func (q *queueTx) claimLocal(c *admission.Candidate) (*admission.BlockClaim, error) {
 	if c.Central != admission.CentralOnly {
-		return false, nil
+		return nil, nil
 	}
 	c.Central = 0
 	if err := putCandidate(q.tx, *c); err != nil {
-		return false, err
+		return nil, err
 	}
 	if c.State == admission.StateVerified && q.started {
-		return true, q.strike(*c, c.ExpiresAt)
+		a, err := currentAttempt(q.tx, *c)
+		if err != nil {
+			return nil, err
+		}
+		addr, _ := c.Key.Target.Addr()
+		return &admission.BlockClaim{IP: addr.String(), EffectRef: admission.EffectRef{Action: a.Attempt.ID, ExpiresAt: c.ExpiresAt}}, q.strike(*c, c.ExpiresAt)
 	}
-	return false, nil
+	return nil, nil
 }

@@ -541,7 +541,10 @@ func (it IngressItem) report(observer func(DrainedArrival), result ArrivalResult
 	for i, n := range it.selections {
 		if n != 0 {
 			result.Created = created && i == primary
-			result.Claimed = claimed && i == primary
+			result.Claimed = nil
+			if i == primary {
+				result.Claimed = claimed
+			}
 			observer(DrainedArrival{Submission: it.Submission, Preview: previewShapes[i].name, Result: result, Selected: n})
 		}
 	}

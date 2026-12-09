@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -299,26 +300,45 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	return findings
 }
 
-// RecordAdmissionClaims records that a local request claimed the central-only
-// blocks the admission owner applied at ips: each counts as local from now
-// on and earns the repeat-offender strike its central origin withheld. It
-// lengthens nothing: the ledger owns admission blocks. An address without
-// such a claim is skipped, so a repeated or early notice changes nothing.
-func RecordAdmissionClaims(cfg *config.Config, ips []string) {
+// RecordAdmissionClaims removes central ownership and counts the withheld
+// strike for each recorded admission block that a local request claimed.
+func RecordAdmissionClaims(cfg *config.Config, notices []admission.BlockClaim) {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	claims := loadCentralBlocks(cfg.StatePath)
-	var fresh []string
+	// Older ownership records lack the action ID. Resolve those from the
+	// same verified firewall rows that supplied their timestamps.
+	firewallRows := sync.OnceValue(func() map[string]firewall.BlockedEntry {
+		state, err := firewall.LoadState(cfg.StatePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "autoblock: reading firewall state for admission claims: %v\n", err)
+			return nil
+		}
+		rows := make(map[string]firewall.BlockedEntry, len(state.Blocked))
+		for _, row := range state.Blocked {
+			rows[row.ActionID] = row
+		}
+		return rows
+	})
+	matched := make(map[string]centralBlock)
 	dropped := false
-	for _, ip := range ips {
+	for _, notice := range notices {
 		work.progress()
-		ip = normalizeBlockIP(ip)
-		c, ok := claims.IPs[ip]
-		if !ok || !c.Admission {
+		ip := normalizeBlockIP(notice.IP)
+		c := claims.IPs[ip]
+		if !c.Admission || !notice.ExpiresAt.Equal(c.ExpiresAt) {
+			continue
+		}
+		if c.ActionID == "" {
+			row := firewallRows()[string(notice.Action)]
+			if normalizeBlockIP(row.IP) != ip || !c.matches(row) {
+				continue
+			}
+		} else if c.ActionID != string(notice.Action) {
 			continue
 		}
 		if c.Local == nil {
-			fresh = append(fresh, ip)
+			matched[ip] = c
 		} else if _, _, done := settleClaimStrike(cfg, nil, ip, c, true, nil, work.progress); !done {
 			// A scan stamped this claim; its replay owns the strike.
 			continue
@@ -330,6 +350,11 @@ func RecordAdmissionClaims(cfg *config.Config, ips []string) {
 		work.complete()
 		return
 	}
+	state, err := work.readState(cfg.StatePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: reading tracker for admission claims: %v\n", err)
+		return
+	}
 	// The claim goes before the strike: a crash may lose the strike but
 	// never counts it twice.
 	work.progress()
@@ -337,8 +362,13 @@ func RecordAdmissionClaims(cfg *config.Config, ips []string) {
 		fmt.Fprintf(os.Stderr, "autoblock: recording admission claims: %v\n", err)
 		return
 	}
-	for _, ip := range fresh {
-		permBlockStrike(cfg, ip, work.progress)
+	// Ownership can reach disk before its tracker row. A local replay
+	// still owes the strike if that row's write was interrupted.
+	for _, row := range state.IPs {
+		if c, ok := matched[row.IP]; ok && row.BlockedAt.Equal(c.BlockedAt) && row.ExpiresAt.Equal(c.ExpiresAt) {
+			permBlockStrike(cfg, row.IP, work.progress)
+			delete(matched, row.IP)
+		}
 	}
 	work.complete()
 }

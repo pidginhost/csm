@@ -219,6 +219,27 @@ func (fx *consumerFixture) pending() int {
 	return fx.d.appliedBlocks.queued
 }
 
+func (fx *consumerFixture) trackerIdle() bool {
+	q := &fx.d.appliedBlocks
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.queued == 0 && len(q.recording) == 0
+}
+
+func (fx *consumerFixture) hasCentralClaim(t *testing.T, ip string) bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(fx.dir, "central_blocks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct{ IPs map[string]json.RawMessage }
+	if err := json.Unmarshal(data, &claims); err != nil {
+		t.Fatal(err)
+	}
+	_, found := claims.IPs[ip]
+	return found
+}
+
 // recorded waits for the consumers to record want tracker rows and returns
 // the tracked addresses in order, the strikes per address and the notices.
 func (fx *consumerFixture) recorded(t *testing.T, want int) ([]string, map[string]int, int) {
@@ -237,7 +258,7 @@ func (fx *consumerFixture) recorded(t *testing.T, want int) ([]string, map[strin
 	}
 	for {
 		tracked, notices := count()
-		if (len(tracked) >= want && notices >= want) || time.Now().After(deadline) {
+		if (len(tracked) >= want && notices >= want && fx.trackerIdle()) || time.Now().After(deadline) {
 			// Let a wrongly repeated batch land before counting.
 			time.Sleep(100 * time.Millisecond)
 			tracked, notices = count()
@@ -474,30 +495,150 @@ func TestAdmissionClaimNoticeFollowsAppliedRow(t *testing.T) {
 	if err := fx.d.consumeAppliedBlocks(fx.rows); err != nil {
 		t.Fatal(err)
 	}
-	fx.d.admissionOptions(nil).Claimed([]string{ip})
+	fx.d.admissionOptions(nil).Claimed([]admission.BlockClaim{{IP: ip, EffectRef: admission.EffectRef{Action: fx.rows[0].Attempt.ID, ExpiresAt: fx.rows[0].ExpiresAt}}})
 	fx.serve(t)
-	fx.recorded(t, 1)
-	claimed := func() bool {
-		data, err := os.ReadFile(filepath.Join(fx.dir, "central_blocks.json"))
-		if err != nil {
-			return false
-		}
-		var claims struct {
-			IPs map[string]json.RawMessage `json:"ips"`
-		}
-		if err = json.Unmarshal(data, &claims); err != nil {
-			t.Fatal(err)
-		}
-		_, central := claims.IPs[ip]
-		return !central
+	tracked, strikes, notices := fx.recorded(t, 1)
+	if !slices.Equal(tracked, []string{ip}) || strikes[ip] != 1 || notices != 1 || fx.hasCentralClaim(t, ip) {
+		t.Fatalf("claimed block: tracker %v, strikes %v, notices %d", tracked, strikes, notices)
 	}
-	for deadline := time.Now().Add(5 * time.Second); !claimed(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the claim notice never made the block local")
+}
+
+func TestEarlyAdmissionClaimSkipsPreviousBlock(t *testing.T) {
+	_, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	const ip = "203.0.113.76"
+	fx := newConsumerFixture(t, ip)
+	blocks, err := fx.d.standingAppliedBlocks(fx.rows)
+	if err != nil || len(blocks) != 1 {
+		t.Fatalf("standing blocks = %v, %v", blocks, err)
+	}
+	old := blocks[0]
+	old.ActionID = "act_" + strings.Repeat("9", 32)
+	old.CentralOnly = true
+	old.BlockedAt = old.BlockedAt.Add(-time.Hour)
+	// A replacement in the same episode can keep the earlier expiry.
+	checks.RecordAdmissionBlocks(fx.d.cfg, []checks.AdmissionBlock{old})
+	fx.d.admissionOptions(nil).Claimed([]admission.BlockClaim{{IP: ip, EffectRef: admission.EffectRef{Action: fx.rows[0].Attempt.ID, ExpiresAt: fx.rows[0].ExpiresAt}}})
+	if err := fx.d.consumeAppliedBlocks(fx.rows); err != nil {
+		t.Fatal(err)
+	}
+	fx.serve(t)
+	tracked, strikes, notices := fx.recorded(t, 1)
+	if len(tracked) != 2 || notices != 1 || strikes[ip] != 1 || fx.hasCentralClaim(t, ip) {
+		t.Fatalf("replacement: tracker %v, strikes %v, notices %d", tracked, strikes, notices)
+	}
+}
+
+func TestStoppedAppliedQueueClearsItemCount(t *testing.T) {
+	var q appliedBlockQueue
+	if !q.addClaims([]admission.BlockClaim{{IP: "203.0.113.77"}}) {
+		t.Fatal("empty queue refused a claim")
+	}
+	stop := make(chan struct{})
+	close(stop)
+	q.serve(nil, stop)
+	if q.queued != 0 || len(q.pending) != 0 {
+		t.Fatalf("stopped queue retains %d items in %d batches", q.queued, len(q.pending))
+	}
+}
+
+// A scan holds the tracker lock. Even after the worker takes its batches,
+// the row counts as pending. Stopping finishes the active tracker write and
+// discards the following notice.
+func TestAppliedWorkerStopsBetweenBatches(t *testing.T) {
+	_, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	const ip = "203.0.113.78"
+	fx := newConsumerFixture(t, ip)
+	fx.rows[0].CentralOnly = true
+	blocks, err := fx.d.standingAppliedBlocks(fx.rows)
+	if err != nil || len(blocks) != 1 {
+		t.Fatalf("standing blocks = %v, %v", blocks, err)
+	}
+	b := blocks[0]
+	q := &fx.d.appliedBlocks
+	if !q.add(blocks) || !q.addClaims([]admission.BlockClaim{{IP: ip, EffectRef: admission.EffectRef{Action: admission.ActionID(b.ActionID), ExpiresAt: b.ExpiresAt}}}) {
+		t.Fatal("queue refused the block or its claim")
+	}
+	stop, served := make(chan struct{}), make(chan struct{})
+	_, err = checks.FlushAutoBlockState(fx.dir, func() error {
+		go func() { defer close(served); q.serve(fx.d, stop) }()
+		defer close(stop)
+		for deadline := time.Now().Add(5 * time.Second); fx.pending() != 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				return errors.New("worker never took the queued batches")
+			}
+		}
+		pending := make(map[string]bool)
+		q.centralPending(map[string]firewall.BlockedEntry{ip: {IP: ip, ActionID: b.ActionID, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt}}, pending)
+		if !pending[ip] {
+			return errors.New("in-flight central block absent from pending")
+		}
+		return nil
+	})
+	<-served
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked, strikes, notices := fx.recorded(t, 1)
+	if !slices.Equal(tracked, []string{ip}) || strikes[ip] != 0 || notices != 1 {
+		t.Fatalf("shutdown recorded %v, strikes %v, notices %d", tracked, strikes, notices)
+	}
+}
+
+// An ownership record written before action IDs were kept can still be
+// claimed when the verified firewall row proves which block it belongs to.
+func TestAdmissionClaimMatchesOlderOwnershipRecord(t *testing.T) {
+	_, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	const ip = "203.0.113.79"
+	fx := newConsumerFixture(t, ip)
+	blocks, err := fx.d.standingAppliedBlocks(fx.rows)
+	if err != nil || len(blocks) != 1 {
+		t.Fatalf("standing blocks = %v, %v", blocks, err)
+	}
+	action := admission.ActionID(blocks[0].ActionID)
+	blocks[0].CentralOnly, blocks[0].ActionID = true, ""
+	checks.RecordAdmissionBlocks(fx.d.cfg, blocks)
+	notice := admission.BlockClaim{IP: ip, EffectRef: admission.EffectRef{Action: action, ExpiresAt: blocks[0].ExpiresAt}}
+	wrong := notice
+	wrong.Action = admission.ActionID("act_" + strings.Repeat("9", 32))
+	checks.RecordAdmissionClaims(fx.d.cfg, []admission.BlockClaim{wrong})
+	if !fx.hasCentralClaim(t, ip) {
+		t.Fatal("a different action consumed the old ownership record")
+	}
+	checks.RecordAdmissionClaims(fx.d.cfg, []admission.BlockClaim{notice})
+	if fx.hasCentralClaim(t, ip) {
+		t.Fatal("matching action left the old ownership record in place")
+	}
+}
+
+// Bursts of the same kind share one tracker write. Claims and blocks
+// retain their relative order, and capacity still counts every item.
+func TestAppliedQueueBatchesAdjacentDeliveries(t *testing.T) {
+	var q appliedBlockQueue
+	blocks := []checks.AdmissionBlock{{IP: "192.0.2.1"}}
+	claim := []admission.BlockClaim{{IP: "192.0.2.1"}}
+	for range 2 {
+		if !q.add(blocks) {
+			t.Fatal("queue refused an applied block")
 		}
 	}
-	if _, strikes, _ := fx.recorded(t, 1); strikes[ip] != 1 {
-		t.Fatalf("strikes = %v, want one for %s", strikes, ip)
+	for range 2 {
+		if !q.addClaims(claim) {
+			t.Fatal("queue refused a claim")
+		}
+	}
+	if !q.add(blocks) {
+		t.Fatal("queue refused the block following the claims")
+	}
+	if q.queued != 5 || len(q.pending) != 3 || len(q.pending[0].blocks) != 2 || len(q.pending[1].claims) != 2 || len(q.pending[2].blocks) != 1 {
+		t.Fatalf("queued %d items in batches %+v", q.queued, q.pending)
+	}
+	// The queue owns accepted work until the worker records it.
+	blocks[0].IP, claim[0].IP = "192.0.2.2", "192.0.2.3"
+	if q.pending[2].blocks[0].IP != "192.0.2.1" || q.pending[1].claims[0].IP != "192.0.2.1" {
+		t.Fatal("caller changed queued work")
 	}
 }
 
