@@ -51,3 +51,15 @@ func escapeAccessLogField(value string) string {
 	}
 	return escaped.String()
 }
+
+func FuzzCommentPostQueryIsNotAHandler(f *testing.F) {
+	f.Add("/blog/wp-comments%2Dpost.php", "/review")
+	f.Add("/submit", "/wp-comments-post.php")
+	f.Add("", "")
+	f.Fuzz(func(t *testing.T, target, query string) {
+		rawPath, _, _ := strings.Cut(target, "?")
+		if isCommentPost(rawPath+"?next="+query) != isCommentPost(rawPath) {
+			t.Fatal("query data changed the matched handler")
+		}
+	})
+}

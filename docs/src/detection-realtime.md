@@ -1277,8 +1277,10 @@ A real-time inotify tailer would need to hold per-IP state across log rotations 
 | `http_request_flood` | One source IP makes too many requests inside the rate window |
 | `http_scanner_profile` | One source IP's in-window traffic is almost all probe-error responses spread across many distinct paths, the shape of URL enumeration hunting for backups, downloadable files, and dormant shells |
 | `http_ua_spoof` | One source IP sends non-browser User-Agents |
-| `wp_comment_flood` | One source IP posts many WordPress comments or product reviews in a short time, on one site or across several. Lines a challenge pass already answered do not count |
+| `wp_comment_flood` | One source IP repeatedly posts to the WordPress comment or review handler on one or more sites. Only recent posts after the last challenge pass count |
 | `http_distributed_flood` | Many distinct already-abusive source IPs hit one vhost in a single scan window |
+
+When site, proxy and central logs overlap, the scan pairs records with the same client, timestamp, request target and response status. Repeated posts in one log still count separately. The alert names a single site only when every counted post can be attributed to it. Sites contribute to a distributed flood only during its own window.
 
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).
 
