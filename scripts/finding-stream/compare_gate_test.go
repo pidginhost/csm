@@ -21,7 +21,7 @@ func statusFile(t *testing.T, run uint64, entries ...string) string {
 		quoted[i] = `"` + e + `"`
 	}
 	p := filepath.Join(t.TempDir(), "status.json")
-	body := fmt.Sprintf(`{"snapshot":{"started_at":"2026-09-08T09:00:00Z","admission":{"ledger":{"ingress":{"generation":%d,"open":true}},"owner":{"executing":false,"block_entries":[%s]}}}}`+"\n", run, strings.Join(quoted, ","))
+	body := fmt.Sprintf(`{"snapshot":{"started_at":"2026-09-08T09:00:00Z","admission":{"ledger":{"ingress":{"generation":%d,"open":true}},"owner":{"executing":false,"block_entries":[%s],"dry_run":{"comparison_incomplete":false}}}}}`+"\n", run, strings.Join(quoted, ","))
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestCompareGateRefusesUnmarkedRunsAndMissingStatus(t *testing.T) {
 func TestCompareStatusFileIsChecked(t *testing.T) {
 	findings, actions := gateRun(2, 3, 0, 48*time.Hour)
 	dir := t.TempDir()
-	const valid = `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["scan"]}}}}`
+	const valid = `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["scan"],"dry_run":{"comparison_incomplete":false}}}}}`
 	for name, body := range map[string]string{
 		"unknown entry":  `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["netblock"]}}}}`,
 		"free text":      `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["customer.example"]}}}}`,

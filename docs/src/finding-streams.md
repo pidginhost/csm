@@ -261,6 +261,7 @@ Each run's part of the report ends with a gate verdict. Only the run that the st
 - Nothing is unexplained.
 - No preview flip the status lists fails. See [Preview flips](#preview-flips).
 - The totals of Invalid refusals and of queue overflow refusals are both zero.
+- The status file shows `comparison_incomplete` false for the run. A status without it fails.
 - Three blocks are matched for every entry the status lists.
 - Three blocks are matched for every scan check that blocked, even if a later configuration change removes scan blocking from the status.
 
@@ -293,7 +294,7 @@ Each flip's report line gives its legacy blocks, the blocks matched, the refusal
 
 | State | When |
 |-------|------|
-| pass | Every block of this flip matched a step, at least three matched, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals or queue overflow refusals. |
+| pass | Every block of this flip matched a step, at least three matched, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals, queue overflow refusals or lost comparison rows. |
 | short | Every block of this flip matched a step, but one or more conditions for passing are still unmet. |
 | FAIL | A block of this flip was refused, is unexplained or could not be classified. |
 
@@ -305,7 +306,6 @@ A passing gate is not the whole acceptance:
 
 - Verify the status and metric criteria the report names. Only `csm status` and the metrics show Critical deferrals, queue evictions and the handoff latency.
 - Prove collector coverage and an undamaged ledger through status and doctor before accepting the comparison as passed.
-- Check that status shows no `comparison_incomplete` for the run. `compare` cannot see rows the owner failed to write.
 - Keep the report private. It describes one host's responses.
 
 Give `compare` only the outputs of one joined `anonymize` run. That run already passed its leak check. `compare` checks the shape of every row, but a shape check cannot prove the rows came from that run.
