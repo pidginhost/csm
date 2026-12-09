@@ -34,8 +34,9 @@ type jwsSig struct {
 	usable   bool
 	kid, typ string
 	// All signatures share the encoded payload until one needs verification.
-	protected, payload string
-	sig                []byte
+	protected string
+	payload   []byte
+	sig       []byte
 	// cert is the csm_cert of the unprotected header; nil when absent or null.
 	cert json.RawMessage
 }
@@ -54,7 +55,8 @@ func parseFile(raw []byte) (*jwsFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	payloadB64, err := o.str("payload")
+	// A list payload is most of the file: keep it as a slice of raw.
+	payloadB64, err := strText("payload", o["payload"])
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +67,7 @@ func parseFile(raw []byte) (*jwsFile, error) {
 	if len(sigsRaw) == 0 {
 		return nil, malformed("signatures must hold 1 to 4 items")
 	}
-	payload, err := decodeB64(payloadB64)
+	payload, err := decodeB64Bytes(payloadB64)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +85,7 @@ func parseFile(raw []byte) (*jwsFile, error) {
 	return f, nil
 }
 
-func parseSig(raw json.RawMessage, payloadB64 string) (jwsSig, error) {
+func parseSig(raw json.RawMessage, payloadB64 []byte) (jwsSig, error) {
 	o, err := fileFields(raw, "", 0)
 	if err != nil {
 		return jwsSig{}, malformed("signature is not an object")
@@ -140,7 +142,12 @@ func parseSig(raw json.RawMessage, payloadB64 string) (jwsSig, error) {
 }
 
 func (s jwsSig) verify(pub ed25519.PublicKey) bool {
-	return len(s.sig) == ed25519.SignatureSize && ed25519.Verify(pub, []byte(s.protected+"."+s.payload), s.sig)
+	if len(s.sig) != ed25519.SignatureSize {
+		return false
+	}
+	msg := make([]byte, 0, len(s.protected)+1+len(s.payload))
+	msg = append(append(append(msg, s.protected...), '.'), s.payload...)
+	return ed25519.Verify(pub, msg, s.sig)
 }
 
 // usableHeader applies the protected header rules that make one signature
