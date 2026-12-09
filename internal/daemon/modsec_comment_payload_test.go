@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"testing"
 
@@ -34,23 +35,17 @@ func commentPayloadChain(t *testing.T) string {
 // regexp, which also proves they stay RE2-compatible.
 func commentPayloadRule(t *testing.T) (pathRE, argsRE *regexp.Regexp) {
 	t.Helper()
-	operand := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)"`)
-	for _, m := range operand.FindAllStringSubmatch(commentPayloadChain(t), -1) {
-		re, err := regexp.Compile(m[2])
-		if err != nil {
-			t.Fatalf("%s operand does not compile in Go: %v", m[1], err)
-		}
-		switch m[1] {
-		case "REQUEST_FILENAME":
-			pathRE = re
-		case "ARGS":
-			argsRE = re
-		}
+	chain := commentPayloadChain(t)
+	if n := strings.Count(chain, "\nSecRule "); n != 2 {
+		t.Fatalf("got %d chained rules, want a path check followed by a field check", n)
 	}
-	if pathRE == nil || argsRE == nil {
-		t.Fatal("rule 900135 must chain a REQUEST_FILENAME and an ARGS @rx operand")
+	operand := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)" "([^"]+)"$`)
+	rules := operand.FindAllStringSubmatch(chain, -1)
+	if len(rules) != 2 || rules[0][1] != "REQUEST_FILENAME" || rules[0][3] != "t:none,t:urlDecodeUni,t:normalizePath,chain" ||
+		rules[1][1] != "ARGS" || rules[1][3] != "t:none,t:lowercase" {
+		t.Fatal("900135 must check the decoded, normalized path then the lowercased fields")
 	}
-	return pathRE, argsRE
+	return regexp.MustCompile(rules[0][2]), regexp.MustCompile(rules[1][2])
 }
 
 func TestCommentPayloadRuleShape(t *testing.T) {
@@ -95,6 +90,29 @@ func TestCommentPayloadRuleShape(t *testing.T) {
 	}
 }
 
+func TestCommentPayloadMatchSpansAreBounded(t *testing.T) {
+	_, args := commentPayloadRule(t)
+	expr, err := syntax.Parse(args.String(), syntax.Perl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var check func(*syntax.Regexp)
+	check = func(node *syntax.Regexp) {
+		switch node.Op {
+		case syntax.OpPlus, syntax.OpStar:
+			t.Fatalf("unbounded repetition in field operand: %s", node)
+		case syntax.OpRepeat:
+			if node.Max < 0 || node.Max > 256 {
+				t.Fatalf("field operand exceeds the match span: %s", node)
+			}
+		}
+		for _, sub := range node.Sub {
+			check(sub)
+		}
+	}
+	check(expr)
+}
+
 func TestCommentPayloadPathPattern(t *testing.T) {
 	pathRE, _ := commentPayloadRule(t)
 	for _, p := range []string{"/wp-comments-post.php", "/blog/wp-comments-post.php", "/wp-comments-post.php/x"} {
@@ -137,6 +155,9 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		`autofocus onfocus=alert(1)`,
 		` onfocus=rating/scale tabindex=0 autofocus`,
 		` onfocus="label" autofocus`,
+		`onfocus=label autofocus`,
+		` /onfocus=label autofocus`,
+		` onfocus=label autofocus=""`,
 		`x" title=y onmouseover=alert(1) x="`,
 		`x" title = label onfocus=label`,
 		`x" zz onmouseover=alert(1) x="`,

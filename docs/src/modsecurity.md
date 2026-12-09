@@ -160,7 +160,7 @@ The WordPress comment payload filter refuses comment and review submissions that
 - event-handler attributes such as `onerror` or `onfocus`;
 - `javascript:` links.
 
-It covers WordPress core comments and WooCommerce product reviews submitted to `wp-comments-post.php`, including subdirectory installs and URLs with path info. Comments can contain ordinary XML tags such as `<scripture>` and links with query parameters. Pasting markup with an event handler can still result in a 403.
+It covers WordPress core comments and WooCommerce product reviews submitted to `wp-comments-post.php`, including subdirectory installs and URLs with path info. Comments can contain ordinary XML tags such as `<scripture>` and links with query parameters. A handler assignment paired with autofocus can be refused in either order. Quoted prose that resembles a handler assignment can also return a 403.
 
 Only POST submissions are inspected, including forms submitted from another site. A GET carrying the same text passes. On a POST, the filter checks query parameters and, with `SecRequestBodyAccess On`, parsed form fields.
 
@@ -170,6 +170,7 @@ The filter has these limits:
 
 - Review and form plugins that post to their own endpoints are outside its scope.
 - Comments created through the WordPress REST API are not inspected.
+- The filter looks for nearby signs of script markup. It can miss unusually long or widely separated attributes.
 
 ## Web UI Pages
 
