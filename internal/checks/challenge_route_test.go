@@ -83,6 +83,7 @@ func (m *mockIPList) Contains(ip string) bool {
 
 // LiftCentral finds nothing to lift: the mock holds only local challenges.
 func (m *mockIPList) LiftCentral(string) bool { return false }
+func (m *mockIPList) CentralIPs() []string    { return nil }
 
 func TestChallengeRouteIPsDisabled(t *testing.T) {
 	cfg := &config.Config{}

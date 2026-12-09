@@ -29,6 +29,7 @@ type ThreatDB struct {
 	mu            sync.RWMutex
 	badIPs        map[string]string              // ip -> source/reason
 	badIPExpiry   map[string]time.Time           // ip -> temp-entry expiry; absent = permanent
+	operatorTemp  map[string]bool                // timed operator evidence, including when no store is open
 	badNets       []*net.IPNet                   // flat CIDR list for Lookup, rebuilt from feedNets
 	feedIPs       map[string]map[string]struct{} // feed name -> IPs, so overlapping feeds retain ownership
 	feedNets      map[string][]*net.IPNet        // feed name -> CIDRs, so a failed feed keeps coverage
@@ -222,7 +223,7 @@ func (db *ThreatDB) AddPermanent(ip, reason string) {
 	_, wasTemp := db.badIPExpiry[ip]
 	_, wasFeed := db.feedSourceLocked(ip)
 	db.badIPs[ip] = reason
-	delete(db.badIPExpiry, ip)
+	db.forgetTempLocked(ip)
 	db.mu.Unlock()
 
 	if sdb := store.Global(); sdb != nil {
@@ -251,9 +252,10 @@ func (db *ThreatDB) AddPermanent(ip, reason string) {
 // record turned every temporary auto-block into a forever "known malicious
 // IP" that re-flagged (and re-blocked) the address on each later access.
 // ttl <= 0 is ignored because auto-block evidence must never become a
-// never-expiring threat row.
-func (db *ThreatDB) AddTemporary(ip, reason string, ttl time.Duration) {
-	db.addExpiring(ip, reason, ttl, false, func(expiresAt time.Time) {
+// never-expiring threat row. The return value is the deadline written to
+// memory, or zero when existing evidence was kept.
+func (db *ThreatDB) AddTemporary(ip, reason string, ttl time.Duration) time.Time {
+	return db.addExpiring(ip, reason, ttl, false, func(expiresAt time.Time) {
 		if sdb := store.Global(); sdb != nil {
 			_ = sdb.AddTempBlock(ip, reason, expiresAt)
 		}
@@ -309,6 +311,7 @@ func (db *ThreatDB) AddTemporaryBatchFrom(choose func() []store.PermanentBlockEn
 		}
 		db.badIPs[ip] = reason
 		db.badIPExpiry[ip] = expiresAt
+		delete(db.operatorTemp, ip)
 	}
 	return nil
 }
@@ -325,11 +328,11 @@ func (db *ThreatDB) AddOperatorTemporary(ip, reason string, ttl time.Duration) {
 	})
 }
 
-func (db *ThreatDB) addExpiring(ip, reason string, ttl time.Duration, operator bool, persist func(time.Time)) {
+func (db *ThreatDB) addExpiring(ip, reason string, ttl time.Duration, operator bool, persist func(time.Time)) time.Time {
 	db.writeMu.Lock()
 	defer db.writeMu.Unlock()
 	if ttl <= 0 {
-		return
+		return time.Time{}
 	}
 	expiresAt := time.Now().Add(ttl)
 
@@ -340,16 +343,17 @@ func (db *ThreatDB) addExpiring(ip, reason string, ttl time.Duration, operator b
 			// Keep permanent local evidence. Operator decisions must also
 			// survive feed withdrawal; feedIPs retains independent coverage.
 			db.mu.Unlock()
-			return
+			return time.Time{}
 		}
 		if time.Now().Before(cur) && cur.After(expiresAt) {
 			// Keep the longer live window; re-blocks extend, never truncate.
 			db.mu.Unlock()
-			return
+			return time.Time{}
 		}
 	}
 	db.badIPs[ip] = reason
 	db.badIPExpiry[ip] = expiresAt
+	db.markOperatorTempLocked(ip, operator)
 	db.mu.Unlock()
 
 	persist(expiresAt)
@@ -357,6 +361,23 @@ func (db *ThreatDB) addExpiring(ip, reason string, ttl time.Duration, operator b
 	// permanent.txt has no expiry column, so a line there would recreate
 	// the forever-row this method exists to avoid. The firewall keeps the
 	// block itself across restarts.
+	return expiresAt
+}
+
+func (db *ThreatDB) markOperatorTempLocked(ip string, operator bool) {
+	if operator {
+		if db.operatorTemp == nil {
+			db.operatorTemp = make(map[string]bool)
+		}
+		db.operatorTemp[ip] = true
+	} else {
+		delete(db.operatorTemp, ip)
+	}
+}
+
+func (db *ThreatDB) forgetTempLocked(ip string) {
+	delete(db.badIPExpiry, ip)
+	delete(db.operatorTemp, ip)
 }
 
 // RemoveTemporary removes evidence that only lives as long as a firewall
@@ -367,15 +388,19 @@ func (db *ThreatDB) RemoveTemporary(ip string) {
 	db.writeMu.Lock()
 	defer db.writeMu.Unlock()
 	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.removeTemporaryLocked(ip)
+}
+
+func (db *ThreatDB) removeTemporaryLocked(ip string) {
 	if _, isTemp := db.badIPExpiry[ip]; isTemp {
-		delete(db.badIPExpiry, ip)
+		db.forgetTempLocked(ip)
 		if feed, ok := db.feedSourceLocked(ip); ok {
 			db.badIPs[ip] = feed
 		} else {
 			delete(db.badIPs, ip)
 		}
 	}
-	db.mu.Unlock()
 }
 
 // RemoveStoredTemporaryBlock removes ip's auto-block store row under the
@@ -414,7 +439,7 @@ func (db *ThreatDB) RemovePermanent(ip string) {
 	db.writeMu.Lock()
 	defer db.writeMu.Unlock()
 	db.mu.Lock()
-	delete(db.badIPExpiry, ip)
+	db.forgetTempLocked(ip)
 	if feed, ok := db.feedSourceLocked(ip); ok {
 		db.badIPs[ip] = feed
 	} else {
@@ -474,7 +499,7 @@ func (db *ThreatDB) addWhitelistEntry(ip string, expiresAt time.Time) {
 	}
 	db.whitelistMeta[ip] = &whitelistEntry{ExpiresAt: expiresAt}
 	delete(db.badIPs, ip)
-	delete(db.badIPExpiry, ip)
+	db.forgetTempLocked(ip)
 	db.mu.Unlock()
 
 	if sdb := store.Global(); sdb != nil {
@@ -545,7 +570,7 @@ func (db *ThreatDB) PruneExpiredThreats() int {
 		if now.Before(exp) {
 			continue
 		}
-		delete(db.badIPExpiry, ip)
+		db.forgetTempLocked(ip)
 		// A feed may list the IP independently; hand the entry back to
 		// the feed instead of dropping it until the next feed rebuild.
 		if feed, ok := db.feedSourceLocked(ip); ok {
@@ -1013,6 +1038,7 @@ func (db *ThreatDB) loadPermanentBlocklist() {
 			db.badIPs[b.IP] = "permanent-blocklist"
 			if !b.ExpiresAt.IsZero() {
 				db.badIPExpiry[b.IP] = b.ExpiresAt
+				db.markOperatorTempLocked(b.IP, b.Source == store.ThreatSourceOperator)
 			}
 			live++
 		}

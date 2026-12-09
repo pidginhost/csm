@@ -511,8 +511,9 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	}
 
 	progress()
+	var threatExpiry time.Time
 	if db := GetThreatDB(); db != nil {
-		db.AddTemporary(req.IP, req.Reason, expiresAt.Sub(autoBlockNow()))
+		threatExpiry = db.AddTemporary(req.IP, req.Reason, expiresAt.Sub(autoBlockNow()))
 	}
 	state.IPs = append(state.IPs, blockedIP{
 		IP:         req.IP,
@@ -523,7 +524,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		LoginSpray: req.LoginSpray,
 	})
 	if req.central() {
-		claims.put(req.IP, centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt})
+		claims.put(req.IP, centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt, ThreatExpiry: &threatExpiry})
 	} else {
 		claims.drop(req.IP)
 	}
