@@ -143,18 +143,58 @@ func TestCompareFlipPassesWhileLiveEntriesAreShort(t *testing.T) {
 	}
 }
 
-func TestCompareUnmarkedSummariesCannotPassAFlip(t *testing.T) {
+func TestCompareFlipNeedsStatusFromItsRun(t *testing.T) {
 	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
-	report := compareGate(t, findings, append(actions, window(0, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
-	for _, want := range []string{
-		"run unmarked\n",
-		"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n",
-		"gate: FAIL: summaries name no run\n",
-		"verdict: FAIL: no summaries of run 2\n",
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+	for _, tc := range []struct {
+		epoch       uint64
+		label, gate string
+	}{
+		{0, "unmarked", "FAIL: summaries name no run"},
+		{1, "1", "not judged: the status is of run 2"},
 	} {
-		if !strings.Contains(report, want) {
-			t.Fatalf("missing %q:\n%s", want, report)
-		}
+		t.Run(tc.label, func(t *testing.T) {
+			report := compareGate(t, findings, append(actions, window(tc.epoch, 72*time.Hour)...), status)
+			for _, want := range []string{
+				"run " + tc.label + "\n",
+				"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n",
+				"gate: " + tc.gate + "\n",
+				"verdict: FAIL: no summaries of run 2\n",
+			} {
+				if !strings.Contains(report, want) {
+					t.Fatalf("missing %q:\n%s", want, report)
+				}
+			}
+		})
+	}
+}
+
+func TestCompareRequiresExplicitLossState(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	actions = append(actions, window(2, 72*time.Hour)...)
+	const unknown = "status does not say whether comparison rows were lost"
+	for _, tc := range []struct{ name, field, reason string }{
+		{"reported loss", `,"dry_run":{"comparison_incomplete":true}`, "the run lost comparison rows"},
+		{"missing dry run", "", unknown},
+		{"null dry run", `,"dry_run":null`, unknown},
+		{"missing flag", `,"dry_run":{"active":false}`, unknown},
+		{"null flag", `,"dry_run":{"comparison_incomplete":null}`, unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+			rewriteStatus(t, status, `,"dry_run":{"comparison_incomplete":false}`, tc.field)
+			report := compareGate(t, findings, actions, status)
+			for _, want := range []string{
+				"comparison complete: FAIL\n",
+				"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n",
+				"gate: FAIL: " + tc.reason + "\n",
+				"verdict: FAIL: run 2 does not pass the gate\nflips: incident_7d short\n",
+			} {
+				if !strings.Contains(report, want) {
+					t.Fatalf("missing %q:\n%s", want, report)
+				}
+			}
+		})
 	}
 }
 
@@ -183,22 +223,10 @@ func TestCompareRunFailureHoldsFlipsShort(t *testing.T) {
 			[]string{"invalid refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
 		"queue overflow": {nil, []anonAction{overflow}, []string{"incident_7d"},
 			[]string{"queue overflow refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
-		"incomplete comparison": {nil, nil, []string{"incident_7d"},
-			[]string{"comparison complete: FAIL\n", "flips: incident_7d short\n"}},
-		"no loss report": {nil, nil, []string{"incident_7d"},
-			[]string{"comparison complete: FAIL\n", "flips: incident_7d short\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rows := append(append(append([]anonAction{}, actions...), c.rows...), window(2, 72*time.Hour)...)
 			status := flipStatusFile(t, 2, []string{"scan", "incident", "central"}, c.flips)
-			// A run whose status reports a lost comparison row, or reports
-			// no loss state at all, cannot prove a flip.
-			switch name {
-			case "incomplete comparison":
-				rewriteStatus(t, status, `"comparison_incomplete":false`, `"comparison_incomplete":true`)
-			case "no loss report":
-				rewriteStatus(t, status, `,"dry_run":{"comparison_incomplete":false}`, ``)
-			}
 			report := compareGate(t, append(append([]alert.AuditEvent{}, findings...), c.findings...), rows, status)
 			want := append([]string{"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n", "verdict: FAIL: run 2 does not pass the gate\n"}, c.want...)
 			for _, w := range want {
