@@ -217,16 +217,16 @@ func (q *queueTx) takeEpisode() (admission.EpisodeID, error) {
 //
 // claimed reports a local block arrival the episode answered that made a
 // verified central-only block local.
-func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e admission.Evidence, ids []admission.EvidenceID) (admission.CandidateID, bool, bool, error) {
+func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e admission.Evidence, ids []admission.EvidenceID) (admission.CandidateID, bool, *admission.BlockClaim, error) {
 	// Assessment tolerates clock skew, but storing it as a frontier would
 	// make genuine observations stale or cross a boundary before its time.
 	if e.ObservedAt().After(q.now) {
-		return "", false, false, refusal(admission.ReasonInvalid, "episode observation is dated in the future")
+		return "", false, nil, refusal(admission.ReasonInvalid, "episode observation is dated in the future")
 	}
 	rowKey := req.Target.Key()
 	cur, found, err := loadEpisode(q.tx, rowKey)
 	if err != nil {
-		return "", false, false, err
+		return "", false, nil, err
 	}
 	var at *admission.Episode
 	var states []admission.LineState
@@ -238,7 +238,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		if q.started && !cur.Verified.IsZero() && req.Kind == admission.KindBlockIP {
 			if line, ok := cur.Line(req.Kind); ok && line.VerifiedGeneration == 0 {
 				if line.VerifiedGeneration, err = retainedVerifiedGeneration(q.tx, cur.ID, line, req.Target); err != nil {
-					return "", false, false, err
+					return "", false, nil, err
 				}
 				cur = cur.WithLine(line)
 			}
@@ -250,18 +250,18 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 			ignore := l.previewsEnd.Load() && line.Kind != admission.KindChallenge
 			response, lineErr := q.lineResponse(cur, line, req.Target, ignore)
 			if lineErr != nil {
-				return "", false, false, lineErr
+				return "", false, nil, lineErr
 			}
 			if line.Kind == req.Kind {
 				response, lineErr = q.readmit(cur, line, req, e, response)
 				if lineErr != nil {
-					return "", false, false, lineErr
+					return "", false, nil, lineErr
 				}
 				answer, gone = response.candidate, response.gone
 				if q.started && !ignore && !req.Preview && response.candidate.Preview && !e.ObservedAt().After(line.Observed) {
 					response.state, lineErr = previewBlockState(q.tx, response.state, response.candidate, e.ObservedAt())
 					if lineErr != nil {
-						return "", false, false, lineErr
+						return "", false, nil, lineErr
 					}
 				}
 			}
@@ -270,47 +270,47 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 	}
 	clock, err := q.episodeClock()
 	if err != nil {
-		return "", false, false, err
+		return "", false, nil, err
 	}
 	clock.Degraded = l.degraded
 	choice, err := admission.Place(at, states, req.Kind, e.ObservedAt(), clock, q.takeEpisode)
 	if err != nil {
-		return "", false, false, err
+		return "", false, nil, err
 	}
 	for _, root := range ids {
 		proof, proofErr := loadEvidence(q.tx, l.reg, root)
 		if proofErr != nil {
-			return "", false, false, proofErr
+			return "", false, nil, proofErr
 		}
 		if proof.ObservedAt().Before(choice.Episode.Previous) || (!choice.Episode.PriorLast.IsZero() && !proof.ObservedAt().After(choice.Episode.PriorLast)) {
-			return "", false, false, refusal(admission.ReasonStale, "support belongs to an earlier episode")
+			return "", false, nil, refusal(admission.ReasonStale, "support belongs to an earlier episode")
 		}
 		if !gone.IsZero() && choice.Episode.ID == cur.ID && !proof.ObservedAt().After(gone) {
-			return "", false, false, refusal(admission.ReasonStale, "support predates the block's removal")
+			return "", false, nil, refusal(admission.ReasonStale, "support predates the block's removal")
 		}
 	}
 	key := admission.CandidateKey{Kind: req.Kind, Target: req.Target, Episode: choice.Episode.ID, Generation: choice.Generation}
 	id, err := key.ID()
 	if err != nil {
-		return "", false, false, err
+		return "", false, nil, err
 	}
 	if choice.Answered {
 		// A local block request makes the block answering it local.
-		claimed := false
+		var claimed *admission.BlockClaim
 		if req.Kind == admission.KindBlockIP && !centralArrival(req, e) {
 			if claimed, err = q.claimLocal(&answer); err != nil {
-				return "", false, false, err
+				return "", false, nil, err
 			}
 		}
 		if err = q.putEpisode(rowKey, choice.Episode); err != nil {
-			return "", false, false, err
+			return "", false, nil, err
 		}
 		return id, false, claimed, refusal(admission.ReasonExistingEffect, "the episode's response already has an attempt")
 	}
 	req.Episode, req.Generation = key.Episode, key.Generation
 	_, created, err := l.enqueueTx(q, req, key, id, ids)
 	if err != nil {
-		return id, false, false, err
+		return id, false, nil, err
 	}
 	next := admission.EpisodeLine{Kind: req.Kind, Generation: key.Generation, Candidate: id, Observed: e.ObservedAt()}
 	if line, ok := choice.Episode.Line(req.Kind); ok {
@@ -321,7 +321,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		next.VerifiedGeneration = line.VerifiedGeneration
 	}
 	row := choice.Episode.WithLine(next)
-	return id, created, false, q.putEpisode(rowKey, row)
+	return id, created, nil, q.putEpisode(rowKey, row)
 }
 
 // retainedVerifiedGeneration anchors an older line on its next write.

@@ -194,8 +194,8 @@ func TestIngressReportsOneClaimAcrossMergedPreviews(t *testing.T) {
 	}
 	got := map[string]bool{}
 	items[0].report(func(a DrainedArrival) {
-		got[a.Preview] = a.Result.Claimed
-	}, ArrivalResult{Claimed: true, Err: refuse(ReasonExistingEffect, "answered")})
+		got[a.Preview] = a.Result.Claimed != nil
+	}, ArrivalResult{Claimed: &BlockClaim{IP: "192.0.2.1"}, Err: refuse(ReasonExistingEffect, "answered")})
 	if !maps.Equal(got, map[string]bool{"": true, FlipMailLoginSpray: false}) {
 		t.Fatalf("reported claims by preview label = %v", got)
 	}
