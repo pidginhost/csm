@@ -3,6 +3,8 @@ package checks
 import (
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -207,6 +209,38 @@ func TestCentralBlocksUnreadableCountsAsLocal(t *testing.T) {
 	actions := AutoBlockIPs(cfg, []alert.Finding{{Check: "wp_login_bruteforce", Severity: alert.Critical, SourceIP: "203.0.113.68", Message: "brute force"}})
 	if len(blocker.calls) != 2 {
 		t.Fatalf("scan blocking stopped beside a damaged claims file: calls=%+v actions=%+v", blocker.calls, actions)
+	}
+}
+
+// failingClaimsOS fails reads of the claims file while failing is set.
+type failingClaimsOS struct {
+	OS
+	failing *atomic.Bool
+}
+
+func (f failingClaimsOS) ReadFile(name string) ([]byte, error) {
+	if f.failing.Load() && filepath.Base(name) == centralBlocksFile {
+		return nil, syscall.EIO
+	}
+	return f.OS.ReadFile(name)
+}
+
+func TestCentralClaimsSurviveFailedRead(t *testing.T) {
+	cfg := pendingTestConfig(t)
+	applyBlockTestSetup(t, &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive})
+	var failing atomic.Bool
+	withMockOS(t, failingClaimsOS{OS: osFS, failing: &failing})
+	const held, next = "203.0.113.73", "203.0.113.74"
+	if _, err := ApplyBlock(cfg, centralBlockRequest(held)); err != nil {
+		t.Fatal(err)
+	}
+	failing.Store(true)
+	if _, err := ApplyBlock(cfg, centralBlockRequest(next)); err == nil {
+		t.Fatal("a claim was saved over an unread claims file")
+	}
+	failing.Store(false)
+	if _, ok := loadCentralBlocks(cfg.StatePath).IPs[held]; !ok {
+		t.Fatal("a failed read erased an earlier central claim")
 	}
 }
 
