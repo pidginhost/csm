@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 // centralBlocksFile names the blocks central intelligence alone placed. It
@@ -113,6 +115,54 @@ func (cb *centralBlocks) only(state *blockState, now time.Time) map[string]bool 
 		out[ip] = true
 	}
 	return out
+}
+
+// claimed returns ip's central-only block when one stands now.
+func (cb *centralBlocks) claimed(state *blockState, ip string, now time.Time) (centralBlock, bool) {
+	c, ok := cb.IPs[ip]
+	if !ok || !now.Before(c.ExpiresAt) {
+		return centralBlock{}, false
+	}
+	for _, r := range state.IPs {
+		if r.IP == ip && r.BlockedAt.Equal(c.BlockedAt) {
+			return c, true
+		}
+	}
+	return centralBlock{}, false
+}
+
+// claimLocalBlock makes ip's central-only block local when a local detection
+// asks to block the address: the block earns the strike and lengthening
+// that request would have earned, and counts toward subnet blocks from now
+// on. A block admission applied is the ledger's to settle. The caller holds
+// the work and saves claims, then state.
+func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, ip, findingID string, progress func()) []alert.Finding {
+	// Dry run lengthens nothing.
+	if blocker == nil || !isAutoResponseActive(cfg) {
+		return nil
+	}
+	c, ok := claims.claimed(state, ip, autoBlockNow())
+	if !ok || c.Admission {
+		return nil
+	}
+	claims.drop(ip)
+	req := ApplyBlockRequest{IP: ip, FindingID: findingID, TTL: c.ExpiresAt.Sub(c.BlockedAt)}
+	expiresAt, escalation := repeatBlockDeadline(cfg, blocker, req, c.BlockedAt, progress)
+	if escalation == "" {
+		return nil
+	}
+	reason := c.Reason
+	for i := range state.IPs {
+		if state.IPs[i].IP == ip && state.IPs[i].BlockedAt.Equal(c.BlockedAt) {
+			state.IPs[i].ExpiresAt = expiresAt
+			reason = state.IPs[i].Reason
+		}
+	}
+	progress()
+	if db := GetThreatDB(); db != nil {
+		db.AddTemporary(ip, reason, expiresAt.Sub(autoBlockNow()))
+	}
+	return []alert.Finding{repeatBlockNotice(ip, escalation)}
 }
 
 // central reports a request central intelligence alone made.
