@@ -55,6 +55,9 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 		q.Set("since", strconv.FormatInt(held.Version, 10))
 	}
 	u.RawQuery = q.Encode()
+	// The deadline also bounds the body read inside do.
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
 	req, err := c.signedGet(ctx, u, now)
 	if err != nil {
 		return 0, false, err

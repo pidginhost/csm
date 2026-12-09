@@ -401,3 +401,66 @@ func TestPullKeepsOtherQueryParameters(t *testing.T) {
 		t.Fatalf("query %v", q)
 	}
 }
+
+// lowerTimeouts sets the request timeouts for one test.
+func lowerTimeouts(t *testing.T, header, discovery, list time.Duration) {
+	t.Helper()
+	oldH, oldD, oldL := headerTimeout, discoveryTimeout, listTimeout
+	headerTimeout, discoveryTimeout, listTimeout = header, discovery, list
+	t.Cleanup(func() { headerTimeout, discoveryTimeout, listTimeout = oldH, oldD, oldL })
+}
+
+func isTimeout(err error) bool {
+	var ne interface{ Timeout() bool }
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+}
+
+// A large list on a slow link takes as long as its own deadline allows; the
+// header timeout covers only the wait for headers.
+func TestPullAllowsSlowListBody(t *testing.T) {
+	lowerTimeouts(t, 100*time.Millisecond, 2*time.Second, 2*time.Second)
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	slow := diffReply(7, 8, nil, nil)
+	slow.trickle = 300 * time.Millisecond
+	fake.setLists(slow)
+	if _, err := c.pull(context.Background()); err != nil || c.Status().ListVersion != 8 {
+		t.Fatalf("slow body: %v, version %d", err, c.Status().ListVersion)
+	}
+}
+
+func TestPullStopsAtListDeadline(t *testing.T) {
+	lowerTimeouts(t, 100*time.Millisecond, 2*time.Second, 100*time.Millisecond)
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	c.cfg.HTTP = &http.Client{} // an injected client keeps the deadline
+	slow := diffReply(7, 8, nil, nil)
+	slow.trickle = 300 * time.Millisecond
+	fake.setLists(slow)
+	if _, err := c.pull(context.Background()); !isTimeout(err) || c.Status().ListVersion != 7 {
+		t.Fatalf("past the list deadline: %v, version %d", err, c.Status().ListVersion)
+	}
+}
+
+func TestDiscoveryStopsAtDeadline(t *testing.T) {
+	lowerTimeouts(t, 2*time.Second, 100*time.Millisecond, 2*time.Second)
+	fake := newFakeCentral(t)
+	c, st := heldClient(t, fake)
+	c.cfg.HTTP = &http.Client{}
+	fake.setDiscovery(reply{body: st.get(keyDiscovery), trickle: 300 * time.Millisecond})
+	if err := c.refreshDiscovery(context.Background()); !isTimeout(err) {
+		t.Fatalf("past the discovery deadline: %v", err)
+	}
+}
+
+func TestDefaultClientTimesOutStalledHeader(t *testing.T) {
+	lowerTimeouts(t, 100*time.Millisecond, 2*time.Second, 2*time.Second)
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	stalled := diffReply(7, 8, nil, nil)
+	stalled.wait = 300 * time.Millisecond
+	fake.setLists(stalled)
+	if _, err := c.pull(context.Background()); !isTimeout(err) {
+		t.Fatalf("stalled headers: %v", err)
+	}
+}
