@@ -85,7 +85,7 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 		ip := addr.String()
 		b, exists := standing[string(r.Attempt.ID)]
 		if exists && b.IP == ip && b.ExpiresAt.Equal(r.ExpiresAt) {
-			blocks = append(blocks, checks.AdmissionBlock{IP: ip, Reason: b.Reason, Check: r.Check, FindingID: r.FindingID, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
+			blocks = append(blocks, checks.AdmissionBlock{IP: ip, Reason: b.Reason, Check: r.Check, FindingID: r.FindingID, CentralOnly: r.CentralOnly, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
 		}
 	}
 	return blocks, nil
@@ -97,10 +97,11 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 // the admission owner must not wait for it. Delivery is best effort: blocks
 // still queued when the daemon stops are not recorded there.
 type appliedBlockQueue struct {
-	mu      sync.Mutex
-	pending []checks.AdmissionBlock
-	wake    chan struct{}
-	stopped bool
+	mu        sync.Mutex
+	pending   []checks.AdmissionBlock
+	recording []checks.AdmissionBlock
+	wake      chan struct{}
+	stopped   bool
 }
 
 // add never waits for consumers. A full or stopped queue refuses the batch,
@@ -143,14 +144,33 @@ func (q *appliedBlockQueue) serve(d *Daemon, stop <-chan struct{}) {
 		q.mu.Lock()
 		blocks := q.pending
 		q.pending = nil
+		q.recording = blocks
 		q.mu.Unlock()
 		if len(blocks) > 0 {
-			d.recordAppliedBlocks(checks.RecordAdmissionBlocks(d.currentCfg(), blocks))
+			findings := checks.RecordAdmissionBlocks(d.currentCfg(), blocks)
+			q.mu.Lock()
+			q.recording = nil
+			q.mu.Unlock()
+			d.recordAppliedBlocks(findings)
 		}
 		select {
 		case <-q.wake:
 		case <-stop:
 			return
+		}
+	}
+}
+
+// centralPending includes the batch the worker took off the queue before
+// it acquired the tracker lock. Both slices are stable under the queue lock.
+func (q *appliedBlockQueue) centralPending(rows map[string]firewall.BlockedEntry, pending map[string]bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, batch := range [][]checks.AdmissionBlock{q.pending, q.recording} {
+		for _, b := range batch {
+			if e, ok := rows[b.IP]; ok && b.CentralOnly && e.BlockedAt.Equal(b.BlockedAt) && e.ExpiresAt.Equal(b.ExpiresAt) {
+				pending[b.IP] = true
+			}
 		}
 	}
 }

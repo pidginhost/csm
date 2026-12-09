@@ -224,12 +224,23 @@ func (fx *consumerFixture) pending() int {
 func (fx *consumerFixture) recorded(t *testing.T, want int) ([]string, map[string]int, int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for {
+	count := func() ([]string, int) {
 		tracked := trackedAddresses(t, fx.dir)
-		if len(tracked) >= want || time.Now().After(deadline) {
+		history, _ := fx.st.ReadHistory(100, 0)
+		notices := 0
+		for _, f := range history {
+			if f.Check == "auto_block" && f.Severity == alert.Critical {
+				notices++
+			}
+		}
+		return tracked, notices
+	}
+	for {
+		tracked, notices := count()
+		if (len(tracked) >= want && notices >= want) || time.Now().After(deadline) {
 			// Let a wrongly repeated batch land before counting.
 			time.Sleep(100 * time.Millisecond)
-			tracked = trackedAddresses(t, fx.dir)
+			tracked, notices = count()
 			strikes := map[string]int{}
 			var tracker struct {
 				IPs map[string][]time.Time `json:"ips"`
@@ -241,13 +252,6 @@ func (fx *consumerFixture) recorded(t *testing.T, want int) ([]string, map[strin
 			}
 			for ip, times := range tracker.IPs {
 				strikes[ip] = len(times)
-			}
-			history, _ := fx.st.ReadHistory(100, 0)
-			notices := 0
-			for _, f := range history {
-				if f.Check == "auto_block" && f.Severity == alert.Critical {
-					notices++
-				}
 			}
 			return tracked, strikes, notices
 		}
@@ -402,5 +406,49 @@ func TestAdmissionAppliedConsumerBatchOrder(t *testing.T) {
 	tracked, strikes, notices := fx.recorded(t, 2)
 	if !slices.Equal(tracked, []string{"203.0.113.53", "203.0.113.54"}) || strikes["203.0.113.53"] != 1 || strikes["203.0.113.54"] != 1 || notices != 2 {
 		t.Fatalf("tracker %v, strikes %v, notices %d; want both once, in order", tracked, strikes, notices)
+	}
+}
+
+func TestAdmissionCentralDeliveryKeepsOwnership(t *testing.T) {
+	_, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	const ip, local = "203.0.113.73", "203.0.113.74"
+	fx := newConsumerFixture(t, ip, local)
+	fx.rows[0].CentralOnly = true
+	for range 2 {
+		if err := fx.d.consumeAppliedBlocks(fx.rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standing, err := fx.d.standingAppliedBlocks(fx.rows)
+	if err != nil || len(standing) != 2 {
+		t.Fatalf("standing = %+v, %v", standing, err)
+	}
+	entries := make(map[string]firewall.BlockedEntry)
+	for _, b := range standing {
+		entries[b.IP] = firewall.BlockedEntry{IP: b.IP, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt}
+	}
+	pending := make(map[string]bool)
+	fx.d.admissionOptions(nil).QueuedCentralBlocks(entries, pending)
+	if !pending[ip] || len(pending) != 1 {
+		t.Fatalf("queued central blocks = %v", pending)
+	}
+	fx.serve(t)
+	tracked, strikes, notices := fx.recorded(t, 2)
+	if !slices.Equal(tracked, []string{ip, local}) || strikes[ip] != 0 || strikes[local] != 1 || notices != 2 {
+		t.Fatalf("tracker %v, strikes %v, notices %d", tracked, strikes, notices)
+	}
+	data, err := os.ReadFile(filepath.Join(fx.dir, "central_blocks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct {
+		IPs map[string]struct {
+			Admission bool
+			ExpiresAt time.Time `json:"expires_at"`
+		}
+	}
+	if err := json.Unmarshal(data, &claims); err != nil || len(claims.IPs) != 1 || !claims.IPs[ip].Admission || !claims.IPs[ip].ExpiresAt.Equal(fx.rows[0].ExpiresAt) {
+		t.Fatalf("claims = %+v, error %v", claims, err)
 	}
 }

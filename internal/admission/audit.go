@@ -35,7 +35,10 @@ const auditRowVersion = 2
 // what was true at the transition: the intended effect, its expiry, the
 // original finding and the root evidence.
 type AuditRow struct {
-	Attempt Attempt
+	// CentralOnly is supplied at delivery from the candidate retained until
+	// acknowledgement. It is not part of the persisted outbox format.
+	CentralOnly bool `json:"-"`
+	Attempt     Attempt
 	// Transition is the candidate's transition count after this step.
 	Transition uint32
 	// State is the attempt's state after the step: reserved, executing or

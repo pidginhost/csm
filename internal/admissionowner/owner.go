@@ -123,6 +123,8 @@ type Options struct {
 	// the same identity: consumers must be idempotent by action and
 	// transition. Nil hands them to no one.
 	Applied func([]admission.AuditRow) error
+	// QueuedCentralBlocks identifies delivered blocks still awaiting the tracker.
+	QueuedCentralBlocks func(map[string]firewall.BlockedEntry, map[string]bool)
 	// Deliver sends notices through the daemon's independent health path,
 	// as protection_queue_degraded is sent: history and direct dispatch,
 	// never the finding channel, suppressions or the routine rate limit.

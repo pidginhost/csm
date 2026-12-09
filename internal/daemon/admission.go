@@ -79,6 +79,8 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		Deliver:        d.deliverAdmissionNotices,
 		Blocks:         blocks,
 		EngineStarting: func() bool { return !d.firewallStarted.Load() },
+
+		QueuedCentralBlocks: d.appliedBlocks.centralPending,
 		// A dry-run summary is a preview: history only.
 		DeliverSummary: func(ctx context.Context, f alert.Finding) error {
 			if err := ctx.Err(); err != nil {

@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 )
 
 // centralBlocksFile names the blocks central intelligence alone placed. It
@@ -27,6 +30,18 @@ type centralBlock struct {
 	BlockedAt time.Time `json:"blocked_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Admission bool      `json:"admission,omitempty"`
+}
+
+// Admission copies the firewall timestamps. Legacy records its start after
+// the kernel call returns, so its tracker and firewall timestamps can differ.
+func (c centralBlock) matches(entry firewall.BlockedEntry) bool {
+	if c.Reason != entry.Reason {
+		return false
+	}
+	if c.Admission {
+		return entry.ActionID != "" && entry.BlockedAt.Equal(c.BlockedAt) && entry.ExpiresAt.Equal(c.ExpiresAt)
+	}
+	return entry.Automatic
 }
 
 // centralBlocks is read and written only while the autoBlockQueues work is
@@ -49,12 +64,27 @@ func loadCentralBlocks(statePath string) *centralBlocks {
 		}
 		return cb
 	}
-	if err := json.Unmarshal(data, cb); err != nil {
+	var disk centralBlocks
+	err = json.Unmarshal(data, &disk)
+	if err == nil {
+		for raw, c := range disk.IPs {
+			ip := net.ParseIP(raw)
+			if ip == nil || c.BlockedAt.IsZero() || !c.ExpiresAt.After(c.BlockedAt) {
+				err = errors.New("invalid central block")
+				break
+			}
+			key := ip.String()
+			if _, duplicate := cb.IPs[key]; duplicate {
+				err = errors.New("duplicate central block address")
+				break
+			}
+			cb.IPs[key] = c
+			cb.dirty = cb.dirty || key != raw
+		}
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "autoblock: reading %s: %v; counting every block as local\n", path, err)
 		return &centralBlocks{IPs: make(map[string]centralBlock), dirty: true}
-	}
-	if cb.IPs == nil {
-		cb.IPs = make(map[string]centralBlock)
 	}
 	return cb
 }
@@ -78,53 +108,72 @@ func (cb *centralBlocks) saveIfChanged(statePath string) {
 	}
 }
 
+// Claims are keyed by the canonical spelling of their address.
 func (cb *centralBlocks) put(ip string, b centralBlock) {
-	cb.IPs[ip] = b
+	cb.IPs[normalizeBlockIP(ip)] = b
 	cb.dirty = true
 }
 
 func (cb *centralBlocks) drop(ip string) {
+	ip = normalizeBlockIP(ip)
 	if _, ok := cb.IPs[ip]; ok {
 		delete(cb.IPs, ip)
 		cb.dirty = true
 	}
 }
 
-// only returns the addresses held by a central-only block now. A claim
-// counts only while a tracker row of the same address and start stands
-// unexpired; any other claim is left behind by a removed or replaced block
-// and is dropped.
-func (cb *centralBlocks) only(state *blockState, now time.Time) map[string]bool {
-	rows := make(map[string][]time.Time, len(state.IPs))
-	for _, r := range state.IPs {
-		rows[r.IP] = append(rows[r.IP], r.BlockedAt)
-	}
-	out := make(map[string]bool, len(cb.IPs))
+// A live address can change owners between scans. Retire obsolete rows
+// so a later subnet block cannot cite the finding for the former block.
+func (cb *centralBlocks) dropReplacements(state *blockState, entries map[string]firewall.BlockedEntry) map[string]bool {
+	replaced := make(map[string]bool)
 	for ip, c := range cb.IPs {
-		matched := false
-		for _, at := range rows[ip] {
-			if at.Equal(c.BlockedAt) {
-				matched = true
-				break
-			}
-		}
-		if !matched || !now.Before(c.ExpiresAt) {
+		if e, ok := entries[ip]; ok && !c.matches(e) {
+			replaced[ip] = true
 			cb.drop(ip)
+		}
+	}
+	if len(replaced) != 0 {
+		state.IPs = slices.DeleteFunc(state.IPs, func(row blockedIP) bool { return replaced[normalizeBlockIP(row.IP)] })
+	}
+	return replaced
+}
+
+// prune keeps a claim only while the matching tracker row stands unexpired.
+func (cb *centralBlocks) prune(state *blockState, now time.Time) {
+	if len(cb.IPs) == 0 {
+		return
+	}
+	standing := make(map[string]bool, len(cb.IPs))
+	// Admission delivery can lag a replacement, so start times decide
+	// ownership independently of the order the rows reached the tracker.
+	for _, row := range state.IPs {
+		ip := normalizeBlockIP(row.IP)
+		c, ok := cb.IPs[ip]
+		if !ok {
 			continue
 		}
-		out[ip] = true
+		if row.BlockedAt.After(c.BlockedAt) {
+			cb.drop(ip)
+		} else if row.BlockedAt.Equal(c.BlockedAt) && now.Before(row.ExpiresAt) && now.Before(c.ExpiresAt) {
+			standing[ip] = true
+		}
 	}
-	return out
+	for ip := range cb.IPs {
+		if !standing[ip] {
+			cb.drop(ip)
+		}
+	}
 }
 
 // claimed returns ip's central-only block when one stands now.
 func (cb *centralBlocks) claimed(state *blockState, ip string, now time.Time) (centralBlock, bool) {
+	ip = normalizeBlockIP(ip)
 	c, ok := cb.IPs[ip]
 	if !ok || !now.Before(c.ExpiresAt) {
 		return centralBlock{}, false
 	}
 	for _, r := range state.IPs {
-		if r.IP == ip && r.BlockedAt.Equal(c.BlockedAt) {
+		if normalizeBlockIP(r.IP) == ip && r.BlockedAt.Equal(c.BlockedAt) {
 			return c, true
 		}
 	}
@@ -141,6 +190,7 @@ func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, c
 	if blocker == nil || !isAutoResponseActive(cfg) {
 		return nil
 	}
+	ip = normalizeBlockIP(ip)
 	c, ok := claims.claimed(state, ip, autoBlockNow())
 	if !ok || c.Admission {
 		return nil
@@ -153,7 +203,7 @@ func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, c
 	}
 	reason := c.Reason
 	for i := range state.IPs {
-		if state.IPs[i].IP == ip && state.IPs[i].BlockedAt.Equal(c.BlockedAt) {
+		if normalizeBlockIP(state.IPs[i].IP) == ip && state.IPs[i].BlockedAt.Equal(c.BlockedAt) {
 			state.IPs[i].ExpiresAt = expiresAt
 			reason = state.IPs[i].Reason
 		}

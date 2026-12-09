@@ -1398,13 +1398,14 @@ Locking rules for the threat database:
 
 After the threat database write, a daemon goroutine records those standing blocks where a legacy block is recorded (`checks.RecordAdmissionBlocks`). It records three things:
 
-- a tracker row that netblock escalation counts;
-- a repeat-offender strike;
+- a tracker row for the applied address
+- a repeat-offender strike for a local block
 - the Critical `auto_block` finding that reaches history, alerts and the block digest.
 
-The strike lengthens nothing, since admission applies its own long blocks.
+Admission applies its own long blocks. A central-only block earns no strike in either history until a local request claims it. Its ownership is saved beside the tracker before the tracker row, so subnet escalation can distinguish it from a local block.
 
-- A block already tracked at its expiry is skipped, so a repeated delivery changes nothing.
+- A block already tracked at its start and expiry is skipped, so a repeated delivery changes nothing.
+- A scan that sees a central block before its tracker row waits for delivery before counting that address. Other addresses still count.
 - The tracker batch is saved before strikes and notices. A crash can lose those best-effort side effects but cannot repeat them on replay.
 - An unreadable tracker is left untouched. A failed tracker save emits no strike or notice.
 - That goroutine waits for the tracker lock a scan holds. The owner never does.

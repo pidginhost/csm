@@ -864,16 +864,17 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	}
 
 	// Every cycle drops the claims of blocks that ended, netblock on or off.
-	centralOnly := claims.only(state, autoBlockNow())
+	claims.prune(state, autoBlockNow())
 
 	// Subnet auto-blocking: detect per-family subnet patterns. Runs in
 	// dry-run too so escalations that would fire (from live blocks recorded
 	// before dry-run was enabled) surface as notices.
+	excludedCentral := make(map[string]bool)
 	var netblockRows []blockedIP
 	var netblockRowsErr error
 	if cfg.AutoResponse.NetBlock && blocker != nil {
 		work.progress()
-		netblockRows, netblockRowsErr = netblockTrackedRows(blocker, state.IPs, liveBlocked, useLiveBlocked)
+		netblockRows, netblockRowsErr = netblockTrackedRows(blocker, state, claims, liveBlocked, useLiveBlocked, excludedCentral)
 		if netblockRowsErr != nil {
 			work.observe(netblockRowsErr)
 			fmt.Fprintf(os.Stderr, "autoblock: block provenance unavailable, deferring netblock escalation: %v\n", netblockRowsErr)
@@ -902,7 +903,10 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable, counting current blocks only: %v\n", historyErr)
 			history = &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{}}
 		}
-		current := currentlyBlocked(netblockRows, liveBlocked, useLiveBlocked, history, blocker, centralOnly)
+		for ip := range claims.IPs {
+			excludedCentral[ip] = true
+		}
+		current := currentlyBlocked(netblockRows, liveBlocked, useLiveBlocked, history, blocker, excludedCentral)
 		historyChanged := recordNetblockHistory(history, netblockRows, current, blocker, now, window)
 		// Direct mail-spray blocks answer the same prior offenders as a
 		// threshold-based block, even when the IP blocks have already ended.
@@ -918,7 +922,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		for _, b := range netblockRows {
 			cidr := subnetEscalationCIDR(b.IP)
 			prior := subnetCauses[cidr]
-			if cidr != "" && b.FindingID != "" && countsTowardNetblock(b) && !centralOnly[b.IP] && !c2Listed(cfg, b.IP) && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
+			if cidr != "" && b.FindingID != "" && countsTowardNetblock(b) && !excludedCentral[normalizeBlockIP(b.IP)] && !c2Listed(cfg, b.IP) && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
 				subnetCauses[cidr] = b
 			}
 		}
@@ -1400,6 +1404,9 @@ func FlushAutoBlockState(statePath string, flush func() error) (AutoBlockFlushRe
 	}
 	if state != nil {
 		state.IPs = nil
+		claims := loadCentralBlocks(statePath)
+		claims.prune(state, autoBlockNow())
+		claims.saveIfChanged(statePath)
 		// A failed bbolt cleanup must survive in the tracker after the
 		// firewall state is empty, or a retry has no way to identify the
 		// stale row that can recreate the block after restart.

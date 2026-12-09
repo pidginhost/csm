@@ -108,7 +108,7 @@ func TestNetblockSprayMetadataRequiresMembership(t *testing.T) {
 			if tc.cached {
 				b.live[ip] = struct{}{}
 			}
-			rows, err := netblockTrackedRows(b, nil, firewall.LiveBlockedSnapshot{HasV6: tc.covered}, tc.listed)
+			rows, err := netblockTrackedRows(b, &blockState{}, &centralBlocks{}, firewall.LiveBlockedSnapshot{HasV6: tc.covered}, tc.listed, nil)
 			if err != nil || len(rows) != tc.want {
 				t.Fatalf("rows=%v err=%v, want %d rows", rows, err, tc.want)
 			}

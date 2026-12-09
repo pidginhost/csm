@@ -94,12 +94,12 @@ func netblockWindow(cfg *config.Config) time.Duration {
 // netblockTrackedRows uses committed firewall tags even if the scan tracker
 // was lost or an operator replaced a block between scans. It does not rebuild
 // the tracker or its counters: these rows are only escalation evidence.
-func netblockTrackedRows(blocker IPBlocker, tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool) ([]blockedIP, error) {
+func netblockTrackedRows(blocker IPBlocker, state *blockState, claims *centralBlocks, live firewall.LiveBlockedSnapshot, useLive bool, pending map[string]bool) ([]blockedIP, error) {
 	lister, ok := blocker.(interface {
 		BlockedEntries() ([]firewall.BlockedEntry, error)
 	})
 	if !ok {
-		return tracked, nil
+		return state.IPs, nil
 	}
 	entries, err := lister.BlockedEntries()
 	if err != nil {
@@ -107,13 +107,28 @@ func netblockTrackedRows(blocker IPBlocker, tracked []blockedIP, live firewall.L
 	}
 	byIP := make(map[string]firewall.BlockedEntry, len(entries))
 	for _, entry := range entries {
+		entry.IP = normalizeBlockIP(entry.IP)
 		byIP[entry.IP] = entry
 	}
+	replaced := claims.dropReplacements(state, byIP)
+	// An admission block can reach the kernel before its verified delivery
+	// acquires the tracker lock. Defer that address only while its central
+	// action is in flight. Once recorded, the claims file alone decides.
+	unrecorded := make(map[string]firewall.BlockedEntry)
+	for ip, e := range byIP {
+		if e.ActionID != "" && !e.Automatic {
+			unrecorded[ip] = e
+		}
+	}
+	tracked := state.IPs
 	rows := make([]blockedIP, 0, len(tracked)+len(entries))
 	seen := make(map[string]bool, len(tracked))
 	for _, row := range tracked {
 		row.IP = normalizeBlockIP(row.IP)
 		if entry, found := byIP[row.IP]; found {
+			if row.BlockedAt.Equal(entry.BlockedAt) && row.ExpiresAt.Equal(entry.ExpiresAt) {
+				delete(unrecorded, row.IP)
+			}
 			if row.LoginSpray != entry.LoginSpray {
 				// A replacement block cannot inherit the old spray finding.
 				row.FindingID = ""
@@ -124,10 +139,18 @@ func netblockTrackedRows(blocker IPBlocker, tracked []blockedIP, live firewall.L
 		rows = append(rows, row)
 		seen[row.IP] = true
 	}
+	if reader, ok := getResponseAdmission().(interface {
+		PendingCentralBlocks(map[string]firewall.BlockedEntry, map[string]bool) error
+	}); ok && len(unrecorded) != 0 {
+		if err := reader.PendingCentralBlocks(unrecorded, pending); err != nil {
+			fmt.Fprintf(os.Stderr, "autoblock: reading pending central blocks: %v; counting unknown addresses as local\n", err)
+		}
+	}
 	for _, entry := range entries {
-		// Untagged, untracked blocks retain their first-observed history.
+		entry.IP = normalizeBlockIP(entry.IP)
+		// A replacement has its own block time and no inherited finding.
 		// Saved metadata cannot revive a block absent from the kernel.
-		if entry.LoginSpray && !seen[entry.IP] && blockedLiveOrCached(blocker, live, useLive, entry.IP) {
+		if (entry.LoginSpray || replaced[entry.IP]) && !seen[entry.IP] && blockedLiveOrCached(blocker, live, useLive, entry.IP) {
 			rows = append(rows, blockedIP{IP: entry.IP, BlockedAt: entry.BlockedAt, ExpiresAt: entry.ExpiresAt, LoginSpray: entry.LoginSpray})
 		}
 	}
@@ -226,15 +249,13 @@ func countsTowardNetblock(b blockedIP) bool {
 // earned before still counts.
 func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool, h *netblockHistory, blocker IPBlocker, centralOnly map[string]bool) map[string]bool {
 	current := make(map[string]bool, len(tracked)+len(live.V4)+len(live.V6))
-	excluded := make(map[string]bool, len(centralOnly))
-	for ip := range centralOnly {
-		excluded[ip] = true
-	}
+	sprayed := make(map[string]bool)
 	for _, b := range tracked {
 		switch {
-		case centralOnly[b.IP]:
+		case centralOnly[normalizeBlockIP(b.IP)]:
+			continue
 		case !countsTowardNetblock(b):
-			excluded[b.IP] = true
+			sprayed[b.IP] = true
 		default:
 			current[b.IP] = true
 		}
@@ -242,7 +263,7 @@ func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, us
 	if useLive {
 		for _, set := range []map[string]struct{}{live.V4, live.V6} {
 			for ip := range set {
-				if !excluded[ip] {
+				if !sprayed[ip] && !centralOnly[normalizeBlockIP(ip)] {
 					current[ip] = true
 				}
 			}
@@ -251,7 +272,7 @@ func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, us
 	// A missing family snapshot is unknown, not evidence that an operator's
 	// permanent block ended. Use the same cached fallback as tracker reconciliation.
 	for ip := range h.IPs {
-		if current[ip] || excluded[ip] {
+		if current[ip] || sprayed[ip] || centralOnly[normalizeBlockIP(ip)] {
 			continue
 		}
 		if _, known := live.Contains(ip); useLive && known {
