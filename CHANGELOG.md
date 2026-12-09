@@ -34,7 +34,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 - Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
-- Repeat sightings keep their original reputation evidence when a feed changes or a cached score is refreshed.
+- IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
 
 ## [4.18.0] - 2026-12-06
 
