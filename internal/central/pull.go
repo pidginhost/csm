@@ -96,12 +96,13 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 		}
 		list = next
 	}
-	if held == nil || !c.cfg.Now().Before(held.ExpiresAt) || list.Version >= held.Version {
-		c.mu.Lock()
-		c.list = list
-		c.dirty[keyList] = true
-		c.mu.Unlock()
+	if held != nil && c.cfg.Now().Before(held.ExpiresAt) && list.Version < held.Version {
+		return 0, false, fmt.Errorf("%w: version %d, held %d", ErrOlderSnapshot, list.Version, held.Version)
 	}
+	c.mu.Lock()
+	c.list = list
+	c.dirty[keyList] = true
+	c.mu.Unlock()
 	return 0, false, nil
 }
 

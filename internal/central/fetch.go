@@ -18,6 +18,9 @@ var (
 	ErrUnauthorized = errors.New("central: node refused")
 	ErrBadStatus    = errors.New("central: unexpected status")
 	ErrTooLarge     = errors.New("central: response too large")
+	// ErrOlderSnapshot is a snapshot below the version of the unexpired held
+	// list, which stays.
+	ErrOlderSnapshot = errors.New("central: snapshot older than the held list")
 	// ErrClockSkew is a refusal whose Date shows the node's clock outside
 	// the window the service accepts envelope timestamps in.
 	ErrClockSkew = fmt.Errorf("%w: clock skew", ErrUnauthorized)

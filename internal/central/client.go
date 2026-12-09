@@ -45,6 +45,8 @@ type Client struct {
 	// ones above, happen under it, so the writer may read them without mu.
 	cycleMu sync.Mutex
 	backoff time.Duration
+	// nextPull is when the list is next due, set by a successful pull.
+	nextPull time.Time
 	// dirty keys stay pending until their entire transition reaches the store.
 	dirty map[string]bool
 }
