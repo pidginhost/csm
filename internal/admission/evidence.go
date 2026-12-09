@@ -160,14 +160,24 @@ func (e Evidence) Conflict(o Evidence) error {
 
 // ID derives the evidence ID from producer, check, observation and target.
 func (e Evidence) ID() EvidenceID {
+	return e.Observation().evidenceID(e.rec.Producer, e.rec.Check, e.rec.Target)
+}
+
+// EvidenceID identifies this observation before its producer pins the intel
+// that will accompany it. The check and target must already be canonical.
+func (o ObservationRef) EvidenceID(producer ProducerID, check string, target Target) EvidenceID {
+	return o.evidenceID(producer, check, target.Key())
+}
+
+func (o ObservationRef) evidenceID(producer ProducerID, check, target string) EvidenceID {
 	h := sha256.New()
 	writeField(h, []byte{identityVersion})
-	writeField(h, []byte(e.rec.Producer))
-	writeField(h, []byte(e.rec.Check))
-	writeField(h, []byte(e.rec.Stream))
-	writeField(h, []byte(e.rec.Cursor))
-	writeField(h, binary.BigEndian.AppendUint32(nil, e.rec.Version))
-	writeField(h, []byte(e.rec.Target))
+	writeField(h, []byte(producer))
+	writeField(h, []byte(check))
+	writeField(h, []byte(o.Stream))
+	writeField(h, []byte(o.Cursor))
+	writeField(h, binary.BigEndian.AppendUint32(nil, o.Version))
+	writeField(h, []byte(target))
 	return EvidenceID("ev_" + hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
