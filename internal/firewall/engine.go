@@ -478,12 +478,10 @@ func (e *Engine) released(ip string, kind ReleaseKind, err error) {
 	}
 }
 
-// autoBlockSoftAllowed reports whether an automatic block of ip must be
+// AutoBlockSoftAllowed reports whether an automatic block of ip must be
 // skipped because ip is on a soft-allow list: an operator full-IP allow,
-// an operator port-specific allow, or a verified-bot range. Only the
-// auto-block path (BlockIPOutcome) consults this; BlockIPForce bypasses it so
-// an explicit operator deny still wins.
-func (e *Engine) autoBlockSoftAllowed(ip string) bool {
+// an operator port-specific allow, or a verified-bot range.
+func (e *Engine) AutoBlockSoftAllowed(ip string) bool {
 	if e.operatorSoftAllowed(ip) {
 		return true
 	}
@@ -2421,7 +2419,7 @@ func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission)
 	// when the deny limit is full. Operator `firewall deny` uses BlockIPForce,
 	// which never reaches this path, so an explicit deny still overrides a
 	// soft-allow.
-	if e.autoBlockSoftAllowed(ip) {
+	if e.AutoBlockSoftAllowed(ip) {
 		e.logAutoBlockSoftAllowed(ip)
 		return BlockOutcomeAllowlisted, nil
 	}
@@ -2458,7 +2456,7 @@ func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission)
 		// "block" / empty / error -> proceed with default flow.
 	}
 
-	if e.autoBlockSoftAllowed(ip) {
+	if e.AutoBlockSoftAllowed(ip) {
 		e.logAutoBlockSoftAllowed(ip)
 		return BlockOutcomeAllowlisted, nil
 	}
@@ -2536,6 +2534,19 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 // request leaves longer and permanent rows alone. Non-positive lifetimes
 // retain the permanent promotion used by the compatibility methods.
 func (e *Engine) LengthenBlockWithFindingID(ip, reason, findingID string, timeout time.Duration) (outcome BlockOutcome, resultErr error) {
+	return e.lengthenBlock(ip, reason, findingID, timeout, nil)
+}
+
+// LengthenBlockIfUnchanged extends a verified automatic row only while it
+// still belongs to the same decision and the current block policy allows it.
+func (e *Engine) LengthenBlockIfUnchanged(row BlockedEntry, reason, findingID string, timeout time.Duration) (BlockOutcome, error) {
+	if timeout <= 0 || e.autoResponseDryRunEnabled() || e.AutoBlockSoftAllowed(row.IP) {
+		return BlockOutcomeNoop, nil
+	}
+	return e.lengthenBlock(row.IP, reason, findingID, timeout, &row)
+}
+
+func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Duration, expected *BlockedEntry) (outcome BlockOutcome, resultErr error) {
 	timeout = max(timeout, 0)
 	source := InferProvenance("permblock", reason)
 	defer func() {
@@ -2566,6 +2577,9 @@ func (e *Engine) LengthenBlockWithFindingID(ip, reason, findingID string, timeou
 	entry, found := blockedStateEntry(active, ip)
 	if !found || entry.Unverified {
 		return BlockOutcomeNoop, fmt.Errorf("cannot promote %s: not currently blocked", ip)
+	}
+	if expected != nil && (!SameBlockedEntry(entry, *expected) || e.operatorSoftAllowedLocked(ip)) {
+		return BlockOutcomeNoop, ErrBlockChanged
 	}
 	if entry.ActionID != "" {
 		return BlockOutcomeNoop, fmt.Errorf("cannot promote %s: %w", ip, ErrAdmissionOwnsBlock)

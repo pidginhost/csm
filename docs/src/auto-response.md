@@ -192,7 +192,7 @@ Blocks come from four sources: scan findings, challenges that timed out, central
 - an `auto_block` finding, visible to the block digest and to alerts
 - one step toward a 30-day repeat-offender block, unless central intelligence alone placed it
 
-A block placed on central intelligence alone keeps its ordinary lifetime even if earlier local blocks qualified the address for 30 days. It adds no subnet evidence. Earlier local evidence still counts within its usual window. When a local detection later asks to block the same address, the block counts as local from then on: it earns its step toward a 30-day block, can be lengthened, and counts toward a subnet block.
+A block placed on central intelligence alone keeps its ordinary lifetime even if earlier local blocks qualified the address for 30 days. It adds no subnet evidence. Earlier local evidence still counts within its usual window. When a local detection later asks to block the same address, the block counts as local from then on: it earns its step toward a 30-day block, can be lengthened, and counts toward a subnet block. The local request earns one strike, including when a queued retry and a fresh finding name the same block. A challenge, a refused request or a dry run leaves the block central-only.
 
 The older path never lengthens a block that admission applied while it stands. A local offense still counts toward a later block of the address.
 
