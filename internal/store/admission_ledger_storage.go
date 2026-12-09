@@ -127,6 +127,11 @@ func upgradeLedgerToSchemaFour(tx *bolt.Tx) error {
 		if walkErr != nil {
 			return walkErr
 		}
+		// Schema 3 predates central marks. Check before pruning can
+		// discard an ending that the open-time proof would reject.
+		if c.Central != 0 {
+			return admission.ErrCorruptRecord
+		}
 		id, _ := c.ID()
 		if string(id) != string(k) {
 			return admission.ErrCorruptRecord
@@ -1154,7 +1159,6 @@ func proveStorageLinks(tx *bolt.Tx) error {
 		for _, root := range c.Roots {
 			refs[root]++
 		}
-		// An older build would drop the mark on its next write.
 		if c.Central != 0 && features&featureCentral == 0 {
 			return admission.ErrCorruptRecord
 		}

@@ -898,6 +898,8 @@ A new block candidate whose entry is central intelligence carries the central ma
 
 A marked block earns no long-block strike and never takes the long lifetime. A local request for the address clears the mark, previews included, even when it adds no root or the block is already in flight or verified. Clearing a verified block's mark records the strike it was denied, and the arrival result reports that claim.
 
+The first reservation pays for the mark. Recording a lift takes the same space, and clearing the mark fits within the original charge. When upgrading an old ledger, admission checks for unsupported marks before it discards old endings.
+
 Startup readers report an error if the effects bucket disagrees with the schema or an effect is a nested bucket. They do not treat damaged eviction storage as an absent record.
 
 ### The capacity notice
