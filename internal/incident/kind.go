@@ -158,6 +158,7 @@ func isInboundWebAttackCheck(check string) bool {
 	case "admin_panel_bruteforce",
 		"email_php_form_relay",
 		"email_php_form_relay_observed",
+		"wp_comment_flood",
 		"wp_login_bruteforce",
 		"wp_user_enumeration",
 		"xmlrpc_abuse",

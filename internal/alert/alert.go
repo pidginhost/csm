@@ -293,7 +293,7 @@ func (f Finding) Fingerprint() string {
 func (f Finding) sourceIPKey() string {
 	severityScoped := false
 	switch f.Check {
-	case "admin_panel_bruteforce", "wp_login_bruteforce", "wp_user_enumeration", "xmlrpc_abuse",
+	case "admin_panel_bruteforce", "wp_login_bruteforce", "wp_user_enumeration", "wp_comment_flood", "xmlrpc_abuse",
 		"http_request_flood", "http_scanner_profile", "http_claimed_bot_unverified", "http_ua_spoof",
 		"ftp_bruteforce":
 	case "php_shield_webshell", "php_shield_block", "php_shield_eval":

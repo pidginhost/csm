@@ -148,6 +148,7 @@ func TestClassifyKindWebAttackForRemoteIPOnly(t *testing.T) {
 		"modsec_warning_realtime",
 		"modsec_csm_block_escalation",
 		"wp_login_bruteforce",
+		"wp_comment_flood",
 		"http_ua_spoof",
 		"waf_attack_blocked",
 		"api_auth_failure",

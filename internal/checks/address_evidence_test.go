@@ -18,6 +18,7 @@ func TestAddressEvidence(t *testing.T) {
 	}{
 		{"xmlrpc_abuse", alert.High, true},
 		{"wp_login_bruteforce", alert.Critical, true},
+		{"wp_comment_flood", alert.Critical, true},
 		// An outside reputation match is no local sighting of an attack:
 		// central intel and incidents would count one opinion twice.
 		{"ip_reputation", alert.High, false},

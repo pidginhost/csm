@@ -1266,7 +1266,7 @@ Caveats:
 
 ## HTTP Flood, Scanner Profile, UA Spoof, and Distributed Flood
 
-`http_request_flood`, `http_scanner_profile`, `http_claimed_bot_unverified`, `http_ua_spoof`, and `http_distributed_flood` are **periodic**, not real-time. They run inside the same `wp_bruteforce` scheduled check that scans per-vhost access logs every 10 minutes.
+`http_request_flood`, `http_scanner_profile`, `http_claimed_bot_unverified`, `http_ua_spoof`, `wp_comment_flood`, and `http_distributed_flood` are **periodic**, not real-time. They run inside the same `wp_bruteforce` scheduled check that scans per-vhost access logs every 10 minutes.
 
 A real-time inotify tailer would need to hold per-IP state across log rotations and is out of scope. For attack types where sub-minute response matters, the access-log inotify watcher already covers wp_login_bruteforce and xmlrpc_abuse. The periodic scan adds volume-based rate enforcement, pending claimed-bot handling, scanner-profile detection, and per-vhost distributed attack rollups on top.
 
@@ -1277,6 +1277,7 @@ A real-time inotify tailer would need to hold per-IP state across log rotations 
 | `http_request_flood` | One source IP makes too many requests inside the rate window |
 | `http_scanner_profile` | One source IP's in-window traffic is almost all probe-error responses spread across many distinct paths, the shape of URL enumeration hunting for backups, downloadable files, and dormant shells |
 | `http_ua_spoof` | One source IP sends non-browser User-Agents |
+| `wp_comment_flood` | One source IP posts many WordPress comments or product reviews in a short time, on one site or across several. Lines a challenge pass already answered do not count |
 | `http_distributed_flood` | Many distinct already-abusive source IPs hit one vhost in a single scan window |
 
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).

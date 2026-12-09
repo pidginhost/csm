@@ -22,7 +22,7 @@ var (
 		"mail_account_compromised", "mail_bruteforce", "modsec_block_escalation",
 		"modsec_csm_block_escalation", "pam_bruteforce", "smtp_bruteforce",
 		"smtp_probe_abuse", "ssh_login_unknown_ip", "stalwart_ban", "waf_attack_blocked",
-		"wp_login_bruteforce", "xmlrpc_abuse",
+		"wp_comment_flood", "wp_login_bruteforce", "xmlrpc_abuse",
 	)
 	goldenCpanelFailure = setOf(
 		"api_auth_failure", "api_auth_failure_realtime", "cpanel_multi_ip_login",
@@ -30,7 +30,7 @@ var (
 	)
 	goldenChallengeable = setOf(
 		"email_php_form_relay", "http_claimed_bot_unverified", "http_scanner_profile", "ip_reputation",
-		"webmail_bruteforce", "wp_login_bruteforce",
+		"webmail_bruteforce", "wp_comment_flood", "wp_login_bruteforce",
 		"wp_user_enumeration", "xmlrpc_abuse",
 	)
 	goldenNeverChallenge = setOf(
