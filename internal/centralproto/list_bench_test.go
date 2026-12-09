@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -43,15 +45,58 @@ func BenchmarkOpenListSnapshot64MiB(b *testing.B) {
 // Reading a list costs a small multiple of its body, so a full list stays
 // within a node's memory budget.
 func TestOpenListAllocationBudget(t *testing.T) {
-	raw := bigSnapshot(t, 8<<20)
+	l := openWithinAllocationBudget(t, bigSnapshot(t, 8<<20))
+	if len(l.Entries) == 0 {
+		t.Fatal("snapshot has no entries")
+	}
+}
+
+func openWithinAllocationBudget(t *testing.T, raw []byte) *List {
+	t.Helper()
+	trust := testTrust()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	l, _, err := OpenList(raw, listTypes, testTrust(), testNow)
+	l, _, err := OpenList(raw, listTypes, trust, testNow)
 	runtime.ReadMemStats(&after)
-	if err != nil || len(l.Entries) == 0 {
+	if err != nil || l == nil {
 		t.Fatalf("OpenList: %v", err)
 	}
 	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4*uint64(len(raw)) {
 		t.Fatalf("OpenList allocated %d bytes for a %d byte body (%.1fx), budget 4x", grew, len(raw), float64(grew)/float64(len(raw)))
+	}
+	return l
+}
+
+func TestEntryCountHintStopsAtImpossibleEntry(t *testing.T) {
+	const entry = `{"key":"x","requires":[""]}`
+	for _, junk := range []string{"0", "null", "[]", "{}"} {
+		raw := []byte("[" + entry + strings.Repeat(","+junk, 128) + "]")
+		if got := entryCountHint(raw); got != 1 {
+			t.Errorf("map hint for one entry followed by %s items = %d, want 1", junk, got)
+		}
+	}
+}
+
+func TestOpenListRepeatedClassAllocationBudget(t *testing.T) {
+	const count = 1 << 16
+	classes := slices.Repeat([]string{"spam", "bruteforce"}, count/2)
+	raw := listSigned(snapshotPayload(7, entry("192.0.2.1", classes...)), TypeSnapshot)
+	l := openWithinAllocationBudget(t, raw)
+	if !slices.Equal(l.Entries["192.0.2.1"].Classes, classes) {
+		t.Fatal("repeated classes changed")
+	}
+}
+
+func TestOpenListEscapedPayloadAllocationBudget(t *testing.T) {
+	p := snapshotPayload(7)
+	p["extra"] = strings.Repeat("x", 1<<20)
+	raw := listSigned(p, TypeSnapshot)
+	// A JSON object payload starts with 'e' in base64url.
+	escaped := bytes.Replace(raw, []byte(`"payload":"e`), []byte(`"payload":"\u0065`), 1)
+	if len(escaped) == len(raw) {
+		t.Fatal("fixture has no escaped payload")
+	}
+	if l := openWithinAllocationBudget(t, escaped); l.Version != 7 {
+		t.Fatalf("escaped payload version = %d, want 7", l.Version)
 	}
 }

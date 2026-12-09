@@ -208,11 +208,11 @@ func strText(name string, v json.RawMessage) ([]byte, error) {
 	if bytes.IndexByte(v, '\\') < 0 {
 		return v[1 : len(v)-1], nil
 	}
-	var s string
-	if err := json.Unmarshal(v, &s); err != nil {
+	text, err := jsontext.AppendUnquote(nil, v)
+	if err != nil {
 		return nil, malformed(name + " is not a string")
 	}
-	return []byte(s), nil
+	return text, nil
 }
 
 func (o object) integer(name string, min, max int64) (int64, error) {

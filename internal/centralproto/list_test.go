@@ -150,6 +150,22 @@ func TestOpenListEntries(t *testing.T) {
 	}
 }
 
+func TestOpenListEscapedMembers(t *testing.T) {
+	const prefix = `{"format":2,"min_reader":1,"version":7,"issued_at":"2026-01-01T00:00:00Z","expires_at":"2026-01-03T00:00:00Z","\u0065ntries":[`
+	const item = `{"\u006bey":"192.0.2.1","score":0,"last_seen":"2026-01-01T00:00:00Z","cl\u0061sses":`
+	payload := func(classes string) []byte { return []byte(prefix + item + classes + `}]}`) }
+	l := openSnapshot(t, payload(`[ "unknown\"name", "sp\u0061m", "backslash\\", "bruteforce" ]`))
+	if got := l.Entries["192.0.2.1"].Classes; !slices.Equal(got, []string{"spam", "bruteforce"}) {
+		t.Errorf("decoded classes = %q", got)
+	}
+	for _, invalid := range []string{`["spam",["bruteforce"]]`, `null,"classes":[]`} {
+		_, _, err := OpenList(listSigned(payload(invalid), TypeSnapshot), listTypes, testTrust(), testNow)
+		if !errors.Is(err, ErrMalformed) {
+			t.Errorf("classes %s: got %v, want malformed", invalid, err)
+		}
+	}
+}
+
 func TestOpenListDiffRules(t *testing.T) {
 	ok := diffPayload(7, 8, []any{entry("192.0.2.5", "spam")}, []any{entry("192.0.2.1")}, []string{"192.0.2.2"})
 	l, d, err := OpenList(listSigned(ok, TypeDiff), listTypes, testTrust(), testNow)
