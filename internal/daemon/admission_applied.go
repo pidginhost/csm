@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -94,14 +95,43 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 // appliedBlockQueue hands applied admission blocks to the legacy consumers
 // (tracker row, permanent-block strike, the auto_block finding) in order, on
 // a daemon goroutine: the tracker's lock can be held for a whole scan, and
-// the admission owner must not wait for it. Delivery is best effort: blocks
-// still queued when the daemon stops are not recorded there.
+// the admission owner must not wait for it. Local claims of central-only
+// blocks share the queue, so each follows the rows delivered before it.
+// Delivery is best effort: work still queued when the daemon stops is not
+// recorded there.
 type appliedBlockQueue struct {
-	mu        sync.Mutex
-	pending   []checks.AdmissionBlock
-	recording []checks.AdmissionBlock
+	mu      sync.Mutex
+	pending []appliedWork
+	// recording is the work the worker took and has not yet recorded.
+	recording []appliedWork
+	queued    int
 	wake      chan struct{}
 	stopped   bool
+}
+
+// appliedWork is one delivered batch of applied blocks or of claims.
+type appliedWork struct {
+	blocks []checks.AdmissionBlock
+	claims []string
+}
+
+// push queues w of n items unless the queue is stopped or full.
+func (q *appliedBlockQueue) push(w appliedWork, n int) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if n == 0 {
+		return true
+	}
+	if q.stopped || n > int(admission.MaxAuditSlots)-q.queued {
+		return false
+	}
+	q.pending = append(q.pending, w)
+	q.queued += n
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 // add never waits for consumers. A full or stopped queue refuses the batch,
@@ -109,23 +139,14 @@ type appliedBlockQueue struct {
 // retries it and the next start redelivers what shutdown left. Shutdown
 // discards only work already queued.
 func (q *appliedBlockQueue) add(blocks []checks.AdmissionBlock) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(blocks) == 0 {
-		return true
-	}
-	if q.stopped {
-		return false
-	}
-	if len(blocks) > int(admission.MaxAuditSlots)-len(q.pending) {
-		return false
-	}
-	q.pending = append(q.pending, blocks...)
-	select {
-	case q.wake <- struct{}{}:
-	default:
-	}
-	return true
+	return q.push(appliedWork{blocks: blocks}, len(blocks))
+}
+
+// addClaims queues local claims behind the blocks already delivered. A
+// refused notice is lost: the ledger has counted the claim, and the legacy
+// tracker keeps the block central-only until it ends.
+func (q *appliedBlockQueue) addClaims(ips []string) bool {
+	return q.push(appliedWork{claims: ips}, len(ips))
 }
 
 // serve records queued blocks until stop closes.
@@ -142,14 +163,18 @@ func (q *appliedBlockQueue) serve(d *Daemon, stop <-chan struct{}) {
 		default:
 		}
 		q.mu.Lock()
-		blocks := q.pending
-		q.pending = nil
-		q.recording = blocks
+		work := q.pending
+		q.pending, q.queued, q.recording = nil, 0, work
 		q.mu.Unlock()
-		if len(blocks) > 0 {
-			findings := checks.RecordAdmissionBlocks(d.currentCfg(), blocks)
+		for _, w := range work {
+			var findings []alert.Finding
+			if len(w.claims) > 0 {
+				checks.RecordAdmissionClaims(d.currentCfg(), w.claims)
+			} else {
+				findings = checks.RecordAdmissionBlocks(d.currentCfg(), w.blocks)
+			}
 			q.mu.Lock()
-			q.recording = nil
+			q.recording = q.recording[1:]
 			q.mu.Unlock()
 			d.recordAppliedBlocks(findings)
 		}
@@ -166,10 +191,12 @@ func (q *appliedBlockQueue) serve(d *Daemon, stop <-chan struct{}) {
 func (q *appliedBlockQueue) centralPending(rows map[string]firewall.BlockedEntry, pending map[string]bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, batch := range [][]checks.AdmissionBlock{q.pending, q.recording} {
-		for _, b := range batch {
-			if e, ok := rows[b.IP]; ok && b.CentralOnly && e.BlockedAt.Equal(b.BlockedAt) && e.ExpiresAt.Equal(b.ExpiresAt) {
-				pending[b.IP] = true
+	for _, work := range [][]appliedWork{q.pending, q.recording} {
+		for _, w := range work {
+			for _, b := range w.blocks {
+				if e, ok := rows[b.IP]; ok && b.CentralOnly && e.BlockedAt.Equal(b.BlockedAt) && e.ExpiresAt.Equal(b.ExpiresAt) {
+					pending[b.IP] = true
+				}
 			}
 		}
 	}

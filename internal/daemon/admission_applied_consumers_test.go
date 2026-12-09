@@ -216,7 +216,7 @@ func (fx *consumerFixture) serve(t *testing.T) {
 func (fx *consumerFixture) pending() int {
 	fx.d.appliedBlocks.mu.Lock()
 	defer fx.d.appliedBlocks.mu.Unlock()
-	return len(fx.d.appliedBlocks.pending)
+	return fx.d.appliedBlocks.queued
 }
 
 // recorded waits for the consumers to record want tracker rows and returns
@@ -370,7 +370,7 @@ func TestAppliedConsumersFollowDurableThreatWrite(t *testing.T) {
 	}
 	full := make([]checks.AdmissionBlock, int(admission.MaxAuditSlots))
 	fx.d.appliedBlocks.mu.Lock()
-	fx.d.appliedBlocks.pending = full
+	fx.d.appliedBlocks.pending, fx.d.appliedBlocks.queued = []appliedWork{{blocks: full}}, len(full)
 	fx.d.appliedBlocks.mu.Unlock()
 	if err := fx.d.consumeAppliedBlocks(fx.rows); err == nil {
 		t.Fatal("a full consumer accepted the delivery")
@@ -379,7 +379,7 @@ func TestAppliedConsumersFollowDurableThreatWrite(t *testing.T) {
 		t.Fatalf("a refused delivery changed the backlog to %d", fx.pending())
 	}
 	fx.d.appliedBlocks.mu.Lock()
-	fx.d.appliedBlocks.pending = nil
+	fx.d.appliedBlocks.pending, fx.d.appliedBlocks.queued = nil, 0
 	fx.d.appliedBlocks.mu.Unlock()
 	if err := fx.d.consumeAppliedBlocks(fx.rows); err != nil {
 		t.Fatal(err)
@@ -450,5 +450,43 @@ func TestAdmissionCentralDeliveryKeepsOwnership(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &claims); err != nil || len(claims.IPs) != 1 || !claims.IPs[ip].Admission || !claims.IPs[ip].ExpiresAt.Equal(fx.rows[0].ExpiresAt) {
 		t.Fatalf("claims = %+v, error %v", claims, err)
+	}
+}
+
+// A claim notice the owner sends after a central row's delivery reaches the
+// tracker after that row: the block ends local, with one strike.
+func TestAdmissionClaimNoticeFollowsAppliedRow(t *testing.T) {
+	_, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	const ip = "203.0.113.75"
+	fx := newConsumerFixture(t, ip)
+	fx.rows[0].CentralOnly = true
+	if err := fx.d.consumeAppliedBlocks(fx.rows); err != nil {
+		t.Fatal(err)
+	}
+	fx.d.admissionOptions(nil).Claimed([]string{ip})
+	fx.serve(t)
+	fx.recorded(t, 1)
+	claimed := func() bool {
+		data, err := os.ReadFile(filepath.Join(fx.dir, "central_blocks.json"))
+		if err != nil {
+			return false
+		}
+		var claims struct {
+			IPs map[string]json.RawMessage `json:"ips"`
+		}
+		if err = json.Unmarshal(data, &claims); err != nil {
+			t.Fatal(err)
+		}
+		_, central := claims.IPs[ip]
+		return !central
+	}
+	for deadline := time.Now().Add(5 * time.Second); !claimed(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the claim notice never made the block local")
+		}
+	}
+	if _, strikes, _ := fx.recorded(t, 1); strikes[ip] != 1 {
+		t.Fatalf("strikes = %v, want one for %s", strikes, ip)
 	}
 }
