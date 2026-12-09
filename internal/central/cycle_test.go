@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/centralproto"
 )
 
 func TestConcurrentCyclesDoNotOverlap(t *testing.T) {
@@ -144,6 +146,63 @@ func TestCycleReportsOlderSnapshot(t *testing.T) {
 	}
 }
 
+func TestCycleRetriesFailedPullAfterIntervalShortens(t *testing.T) {
+	clk := newClock(testNow)
+	c, fake := servingClientAt(t, clk, reply{status: http.StatusNotModified})
+	delay, err := c.Cycle(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The old deadline is just outside the new interval now, but will
+	// be inside it when the retry wakes up.
+	clk.set(testNow.Add(delay - minPullInterval - time.Second))
+	p := discoveryPayload(t0.Add(time.Minute), fake.listURL())
+	p["pull_interval"] = 900
+	fake.setDiscovery(reply{body: discoveryFile(p, "root-a")})
+	fake.setLists(diffReply(5, 6, nil, nil), snapshotReply(3, t0), snapshotReply(8, t0))
+	retry, err := c.Cycle(t.Context())
+	if !errors.Is(err, ErrOlderSnapshot) || c.Status().ListVersion != 7 {
+		t.Fatalf("refused pull = %v, held version %d", err, c.Status().ListVersion)
+	}
+	within(t, retry, 30*time.Second, time.Minute)
+
+	clk.set(clk.Now().Add(retry))
+	delay, err = c.Cycle(t.Context())
+	if err != nil || c.Status().ListVersion != 8 || delay != minPullInterval {
+		t.Fatalf("retry = %v, %v, held version %d", delay, err, c.Status().ListVersion)
+	}
+}
+
+func TestCycleSchedulesFromPullCompletion(t *testing.T) {
+	for _, step := range []time.Duration{-time.Minute, time.Minute} {
+		t.Run(step.String(), func(t *testing.T) {
+			clk := newClock(testNow)
+			c, fake := servingClientAt(t, clk, reply{status: http.StatusNotModified})
+			c.cfg.HTTP = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v2/list" {
+					clk.set(clk.Now().Add(step))
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})}
+			delay, err := c.Cycle(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			due := clk.Now().Add(delay)
+			clk.set(due.Add(-time.Second))
+			wait, err := c.Cycle(t.Context())
+			if err != nil || wait != time.Second || len(fake.requests("/v2/list")) != 1 {
+				t.Fatalf("one second before due: delay %v, err %v, pulls %d", wait, err, len(fake.requests("/v2/list")))
+			}
+			clk.set(due)
+			if _, err := c.Cycle(t.Context()); err != nil || len(fake.requests("/v2/list")) != 2 {
+				t.Fatalf("at deadline: err %v, pulls %d", err, len(fake.requests("/v2/list")))
+			}
+		})
+	}
+}
+
 // A discovery outage retries discovery on the backoff but keeps list pulls
 // on the pull interval.
 func TestCycleDiscoveryOutageKeepsListCadence(t *testing.T) {
@@ -194,6 +253,43 @@ func TestCyclePullsEarlyWhenDue(t *testing.T) {
 	fake.setLists(snapshotReply(7, t0))
 	if _, err := c.Cycle(context.Background()); err != nil || c.Status().ListVersion != 7 {
 		t.Fatalf("dropped list not pulled at once: %v, %+v", err, c.Status())
+	}
+}
+
+func TestCyclePullsAtHeldListExpiry(t *testing.T) {
+	expiry := t0.Add(48 * time.Hour)
+	clk := newClock(expiry.Add(-time.Minute))
+	c, fake := servingClientAt(t, clk, reply{status: http.StatusNotModified}, snapshotReply(5, expiry))
+	if _, err := c.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clk.set(expiry)
+	delay, err := c.Cycle(t.Context())
+	requests := fake.requests("/v2/list")
+	if err != nil || len(requests) != 2 || since(t, requests[1]) != "" || c.Status().ListVersion != 5 {
+		t.Fatalf("at expiry: %v, %d pulls, version %d", err, len(requests), c.Status().ListVersion)
+	}
+	within(t, delay, 54*time.Minute, time.Hour)
+}
+
+func TestCycleBacksOffAfterDiscoveryIsDropped(t *testing.T) {
+	clk := newClock(testNow)
+	c, fake := servingClientAt(t, clk, reply{status: http.StatusNotModified})
+	delay, err := c.Cycle(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.set(testNow.Add(delay - time.Second))
+	p := discoveryPayload(testNow, fake.listURL())
+	p["root_revocations"] = []any{revocationOfRootA()}
+	fake.setDiscovery(reply{body: discoveryFile(p, "root-a")})
+	for _, backoff := range []time.Duration{time.Minute, 2 * time.Minute} {
+		delay, err = c.Cycle(t.Context())
+		if !errors.Is(err, centralproto.ErrUntrusted) || c.Status().Reason != ReasonNoDiscovery || len(fake.requests("/v2/list")) != 1 {
+			t.Fatalf("revoked discovery: %v, status %+v, pulls %d", err, c.Status(), len(fake.requests("/v2/list")))
+		}
+		within(t, delay, backoff/2, backoff)
+		clk.set(clk.Now().Add(delay))
 	}
 }
 

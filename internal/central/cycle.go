@@ -39,12 +39,14 @@ func (c *Client) Cycle(ctx context.Context) (time.Duration, error) {
 		if wait := c.nextPull.Sub(now); held && wait > 0 && wait <= interval {
 			untilPull = wait
 		} else if wait, err := c.pull(ctx); err != nil {
-			// The pull stays due: whatever made it due still holds.
+			// A shortened interval or a clock step can make the old
+			// deadline look valid again by the time the retry wakes.
+			c.nextPull = time.Time{}
 			errs = append(errs, err)
 			retryAfter = wait
 		} else {
 			untilPull = jitterInterval(interval)
-			c.nextPull = now.Add(untilPull)
+			c.nextPull = c.cfg.Now().Add(untilPull)
 		}
 	}
 	if len(errs) == 0 && d != nil {
