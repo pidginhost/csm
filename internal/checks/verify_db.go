@@ -330,7 +330,7 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	if pattern == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the injected pattern from the finding"}
 	}
-	requiresExternalScript, ok := lookupMalwarePattern(pattern)
+	mp, ok := lookupMalwarePattern(pattern)
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "finding pattern is not auto-verifiable"}
 	}
@@ -338,13 +338,13 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
-	like := likeContains(pattern)
+	like := likeContains(mp.candidateToken())
 	for _, prefix := range prefixes {
 		var afterID uint64
 		for {
 			rows, err := runDBVerifyQueryRoot(dbName,
-				fmt.Sprintf("SELECT ID, post_content, post_content_filtered FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND (post_content LIKE ? OR post_content_filtered LIKE ?) ORDER BY ID LIMIT %d",
-					prefix, nonScannablePostTypesSQLList(), dbVerifyPostSearchLimit),
+				fmt.Sprintf("SELECT ID, post_content, post_content_filtered FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND (%s OR %s) ORDER BY ID LIMIT %d",
+					prefix, nonScannablePostTypesSQLList(), mp.likePredicate("post_content", "?"), mp.likePredicate("post_content_filtered", "?"), dbVerifyPostSearchLimit),
 				afterID, like, like)
 			if err != nil {
 				return dbVerifyQueryError()
@@ -359,12 +359,10 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 					return VerifyResult{Checked: false, Detail: "database returned an invalid post ID; finding was not resolved"}
 				}
 				afterID = id
-				content := parts[1]
-				if len(parts) == 3 {
-					content += "\n" + parts[2]
-				}
-				if postContentMatchesPattern(pattern, requiresExternalScript, content) {
-					return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
+				for _, field := range parts[1:] {
+					if postContentMatchesPattern(mp, mysqlclient.BatchUnescape(field)) {
+						return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
+					}
 				}
 			}
 			if len(rows) < dbVerifyPostSearchLimit {
@@ -375,25 +373,18 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	return VerifyResult{Checked: true, Resolved: true, Detail: "no affected post still contains the injected pattern"}
 }
 
-func postContentMatchesPattern(pattern string, requiresExternalScript bool, content string) bool {
-	if !strings.Contains(strings.ToLower(content), strings.ToLower(pattern)) {
-		return false
-	}
-	if requiresExternalScript {
-		return hasMaliciousExternalScriptInPost(content)
-	}
-	return true
+func postContentMatchesPattern(mp dbMalwarePattern, content string) bool {
+	return strings.Contains(strings.ToLower(content), strings.ToLower(mp.candidateToken())) && mp.confirmed(content, true)
 }
 
-// lookupMalwarePattern reports whether pattern is a known dbMalwarePatterns
-// entry and, if so, whether it requires the external-script post-filter.
-func lookupMalwarePattern(pattern string) (requiresExternalScript bool, ok bool) {
+// lookupMalwarePattern returns the dbMalwarePatterns entry for pattern.
+func lookupMalwarePattern(pattern string) (dbMalwarePattern, bool) {
 	for _, mp := range dbMalwarePatterns {
 		if mp.pattern == pattern {
-			return mp.requiresExternalScript, true
+			return mp, true
 		}
 	}
-	return false, false
+	return dbMalwarePattern{}, false
 }
 
 // verifyDBSpamInjection re-runs the cloaked-spam scan for the finding's keyword
