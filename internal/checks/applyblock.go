@@ -126,8 +126,9 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	state := work.loadState(cfg.StatePath)
+	claims := loadCentralBlocks(cfg.StatePath)
 	attemptAt := autoBlockNow()
-	res, err := applyBlockLocked(cfg, blocker, state, req, work.progress, func(err error) { work.directOutcome(req.IP, attemptAt, err) })
+	res, err := applyBlockLocked(cfg, blocker, state, claims, req, work.progress, func(err error) { work.directOutcome(req.IP, attemptAt, err) })
 	// Derived paths retain the admitted root, the source finding or at least
 	// its check. Keep that attribution on their notices as the scan path does.
 	cause := alert.Cause{FindingID: req.Root.FindingID(), Check: req.Root.Check()}
@@ -149,6 +150,9 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 		work.observe(err)
 	}
 	work.progress()
+	// Claims go first: a crash between the writes leaves a new claim
+	// without its row, which counts for nothing.
+	claims.saveIfChanged(cfg.StatePath)
 	work.saveState(cfg.StatePath, state)
 	work.complete()
 	return res, err
@@ -257,10 +261,10 @@ type durableActionBlocker interface {
 
 // applyBlockLocked performs one block attempt plus the evidence bookkeeping
 // a live outcome requires. The caller holds blockStateMu and owns loading
-// and saving state. It writes no stderr lines for live blocks - callers
-// keep their own operational logging - and emits findings instead of
+// and saving state and claims. It writes no stderr lines for live blocks -
+// callers keep their own operational logging - and emits findings instead of
 // dispatching them.
-func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, req ApplyBlockRequest, progress func(), observe func(error)) (ApplyBlockResult, error) {
+func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, req ApplyBlockRequest, progress func(), observe func(error)) (ApplyBlockResult, error) {
 	progress()
 	var outcome firewall.BlockOutcome
 	var err error
@@ -341,7 +345,12 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		SourceIP:  req.IP,
 	})
 
-	expiresAt, escalation := repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
+	// Central intelligence alone earns no strike: a node must not escalate
+	// on what other nodes saw.
+	expiresAt, escalation := blockedAt.Add(req.TTL), ""
+	if !req.central() {
+		expiresAt, escalation = repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
+	}
 	if escalation != "" {
 		res.Findings = append(res.Findings, alert.Finding{
 			Severity:  alert.Critical,
@@ -364,6 +373,11 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		ExpiresAt:  expiresAt,
 		LoginSpray: req.LoginSpray,
 	})
+	if req.central() {
+		claims.put(req.IP, centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt})
+	} else {
+		claims.drop(req.IP)
+	}
 
 	return res, err
 }

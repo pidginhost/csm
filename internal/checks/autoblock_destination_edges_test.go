@@ -41,7 +41,7 @@ func TestNetblockC2AddressValues(t *testing.T) {
 					}
 					h := &netblockHistory{IPs: map[string]time.Time{tc.ip: at}}
 					cached := c2CachedView{b}
-					current := currentlyBlocked(nil, firewall.LiveBlockedSnapshot{}, false, h, cached)
+					current := currentlyBlocked(nil, firewall.LiveBlockedSnapshot{}, false, h, cached, nil)
 					if current[tc.ip] != (mode == "operator permanent fallback") {
 						t.Fatal("fixture did not exercise the cached membership fallback")
 					}
@@ -84,7 +84,7 @@ func TestPermBlockC2AddressValues(t *testing.T) {
 				savePermBlockTracker(cfg.StatePath, &permBlockTracker{IPs: map[string][]time.Time{tc.ip: {earlier}}})
 				b := &outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}
 				applyBlockTestSetup(t, b)
-				res, err := applyBlockLocked(cfg, b, &blockState{}, ApplyBlockRequest{
+				res, err := applyBlockLocked(cfg, b, &blockState{}, &centralBlocks{IPs: map[string]centralBlock{}}, ApplyBlockRequest{
 					IP: tc.ip, TTL: time.Hour, Source: BlockSourceCentral,
 					Reason: "confirmed local attacker", EngineReason: "CSM central-intel: local attacker",
 				}, func() {}, func(error) {})
