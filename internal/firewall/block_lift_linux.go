@@ -3,6 +3,7 @@
 package firewall
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/google/nftables"
@@ -24,22 +25,49 @@ func (e *Engine) LiftBlockIfUnchanged(expected BlockedEntry, reason string) erro
 	if e.blockBatchesHeld {
 		return ErrConfirmPending
 	}
-	state := e.loadStateFile()
-	if e.stateReadErr != nil {
-		return e.stateReadErr
+	// The cache can merge address aliases and serve the last readable state.
+	// Neither view proves that this is still the only row for the address.
+	state, readable := e.loadStateFileRawLocked()
+	if !readable {
+		return errors.Join(errors.New("firewall state unreadable"), e.stateReadErr, e.stateAsideErr)
 	}
-	if expected.ActionID != "" {
-		return ErrAdmissionOwnsBlock
-	}
-	current, ok := blockedStateEntry(state, ip)
-	if !ok || current.Unverified || !SameBlockedEntry(current, expected) {
-		return ErrBlockChanged
+	state = copyFirewallState(state)
+	e.overlayUnverifiedBlockActionsLocked(&state)
+	if err := e.checkLiftRowLocked(state, expected); err != nil {
+		return err
 	}
 	req := ActionRequest{Operation: "lift", Target: ip, Reason: reason, Source: SourceAutoResponse, Automatic: true}
-	if err := e.removeBlockedIPLocked(req); err != nil {
+	if err := e.removeBlockedIPLocked(req, &state); err != nil {
 		return err
 	}
 	e.legacyFileAuditLocked("lift", ip, reason, SourceAutoResponse, 0)
+	return nil
+}
+
+func (e *Engine) checkLiftRowLocked(state FirewallState, expected BlockedEntry) error {
+	found := false
+	at := e.leaseNowLocked()
+	for _, row := range state.Blocked {
+		if retirementIPKey(row.IP) != expected.IP {
+			continue
+		}
+		if row.Unverified || (!row.ExpiresAt.IsZero() && !row.ExpiresAt.After(at)) {
+			return ErrBlockChanged
+		}
+		if row.ActionID != "" {
+			return ErrAdmissionOwnsBlock
+		}
+		// The engine's public snapshots use canonical addresses. A zoned
+		// alias shares the kernel key but is not a removable address row.
+		row.IP = stateIPKey(row.IP)
+		if found || !SameBlockedEntry(row, expected) {
+			return ErrBlockChanged
+		}
+		found = true
+	}
+	if !found {
+		return ErrBlockChanged
+	}
 	return nil
 }
 
