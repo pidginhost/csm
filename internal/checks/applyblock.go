@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -157,7 +156,11 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	claims.prune(state, autoBlockNow())
 	if req.central() {
 		// Publish new central ownership before its row can count as local.
-		if saveErr := claims.saveIfChanged(cfg.StatePath); saveErr != nil {
+		if claims.deferred.dirty {
+			work.observe(claims.unread)
+			err = errors.Join(err, fmt.Errorf("deferring central ownership: %w", claims.unread))
+		}
+		if saveErr := claims.saveChanges(cfg.StatePath); saveErr != nil {
 			work.observe(saveErr)
 			err = errors.Join(err, saveErr)
 		} else {
@@ -200,7 +203,7 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	claims := loadCentralBlocks(cfg.StatePath)
-	if !claims.hasLegacy(req.IP) || !isBlockedLiveOrCached(blocker, req.IP) {
+	if (claims.unread == nil && !claims.hasLegacy(req.IP)) || !isBlockedLiveOrCached(blocker, req.IP) {
 		work.complete()
 		return nil
 	}
@@ -210,7 +213,9 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 		return nil
 	}
 	findings := claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), work.progress)
-	if claims.IPs[normalizeBlockIP(req.IP)].settled {
+	if claims.deferred.dirty {
+		work.observe(claims.saveChanges(cfg.StatePath))
+	} else if claims.IPs[normalizeBlockIP(req.IP)].settled {
 		work.saveClaimedState(cfg.StatePath, state, claims)
 	}
 	work.complete()
@@ -253,11 +258,8 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 		if claims.IPs[b.IP].BlockedAt.After(b.BlockedAt) {
 			continue
 		}
-		if b.CentralOnly {
-			claims.put(b.IP, centralBlock{Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt, ActionID: b.ActionID, Admission: true})
-		} else {
-			claims.drop(b.IP)
-		}
+		owner := centralBlock{Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt, ActionID: b.ActionID, Admission: true}
+		claims.recordOwner(b.IP, owner, b.CentralOnly)
 	}
 	if len(fresh) == 0 {
 		work.complete()
@@ -267,9 +269,13 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	// may lose a strike or notice, but replay must never count it twice.
 	work.progress()
 	claims.prune(state, autoBlockNow())
-	if err := claims.saveIfChanged(cfg.StatePath); err != nil {
+	if err := claims.saveChanges(cfg.StatePath); err != nil {
 		work.observe(err)
-		return nil
+		// Local deliveries need no ownership grant. Their tracker timestamps
+		// still retire older claims when the inventory can next be pruned.
+		if claims.unread == nil || slices.ContainsFunc(fresh, func(b AdmissionBlock) bool { return b.CentralOnly }) {
+			return nil
+		}
 	}
 	if err := work.writeState(cfg.StatePath, state); err != nil {
 		logBlockStateFailure(cfg.StatePath, err)
@@ -306,35 +312,26 @@ func RecordAdmissionClaims(cfg *config.Config, notices []admission.BlockClaim) {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	claims := loadCentralBlocks(cfg.StatePath)
-	// Older ownership records lack the action ID. Resolve those from the
-	// same verified firewall rows that supplied their timestamps.
-	firewallRows := sync.OnceValue(func() map[string]firewall.BlockedEntry {
-		state, err := firewall.LoadState(cfg.StatePath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "autoblock: reading firewall state for admission claims: %v\n", err)
-			return nil
+	if claims.unread != nil {
+		for _, n := range notices {
+			claims.deferred.request(deferredRequest{IP: normalizeBlockIP(n.IP), ActionID: string(n.Action), ExpiresAt: n.ExpiresAt, Claim: localBlockClaim{At: autoBlockNow()}})
 		}
-		rows := make(map[string]firewall.BlockedEntry, len(state.Blocked))
-		for _, row := range state.Blocked {
-			rows[row.ActionID] = row
-		}
-		return rows
-	})
+		work.observe(claims.saveChanges(cfg.StatePath))
+		work.complete()
+		return
+	}
+	firewallRows := admissionClaimRows(cfg.StatePath)
 	matched := make(map[string]centralBlock)
 	dropped := false
 	for _, notice := range notices {
 		work.progress()
 		ip := normalizeBlockIP(notice.IP)
 		c := claims.IPs[ip]
-		if !c.Admission || !notice.ExpiresAt.Equal(c.ExpiresAt) {
-			continue
+		matches, err := c.matchesAdmissionClaim(ip, string(notice.Action), notice.ExpiresAt, firewallRows)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "autoblock: reading firewall state for admission claims: %v\n", err)
 		}
-		if c.ActionID == "" {
-			row := firewallRows()[string(notice.Action)]
-			if normalizeBlockIP(row.IP) != ip || !c.matches(row) {
-				continue
-			}
-		} else if c.ActionID != string(notice.Action) {
+		if !matches {
 			continue
 		}
 		if c.Local == nil {
@@ -476,7 +473,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		// operator allow or verified bot. Noop: already blocked or guard
 		// rejected. Nothing to record for any of them, except that a local
 		// request makes a central-only block standing there local.
-		if outcome == firewall.BlockOutcomeNoop && !req.central() && claims.hasLegacy(req.IP) && isBlockedLiveOrCached(blocker, req.IP) {
+		if outcome == firewall.BlockOutcomeNoop && !req.central() && (claims.unread != nil || claims.hasLegacy(req.IP)) && isBlockedLiveOrCached(blocker, req.IP) {
 			res.Findings = append(res.Findings, claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), progress)...)
 		}
 		return res, nil
@@ -523,11 +520,8 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		ExpiresAt:  expiresAt,
 		LoginSpray: req.LoginSpray,
 	})
-	if req.central() {
-		claims.put(req.IP, centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt, ThreatExpiry: &threatExpiry})
-	} else {
-		claims.drop(req.IP)
-	}
+	owner := centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt, ThreatExpiry: &threatExpiry}
+	claims.recordOwner(req.IP, owner, req.central())
 
 	return res, err
 }

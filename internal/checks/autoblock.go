@@ -312,7 +312,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 
 	// Finish interrupted local claims even if their finding is never delivered again.
 	for ip, c := range claims.IPs {
-		if c.Local != nil {
+		if c.Local != nil && !c.Admission {
 			actions = append(actions, claimLocalBlock(cfg, blocker, state, claims, ip, c.Local.Cause, work.progress)...)
 		}
 	}
@@ -385,7 +385,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			p.queueCandidate = work.candidate(p, ipsToBlock[p.IP].queueCandidate)
 			ipsToBlock[p.IP] = p
 		} else {
-			if _, ok := claims.IPs[ip]; ok {
+			if _, ok := claims.IPs[ip]; ok || claims.unread != nil {
 				pendingClaims[evaluatedBlock{p.FindingID, ip}] = p
 			}
 			work.completePending(p)
