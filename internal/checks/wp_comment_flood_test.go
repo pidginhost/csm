@@ -353,7 +353,7 @@ func TestWPCommentFloodPleskCopiesWithDifferentStamps(t *testing.T) {
 			}
 			proxy := func() {
 				for i := range tc.proxy {
-					feed(stats, commentProxyTLS, i*2+1, 302)
+					feed(stats, commentProxyTLS, i*2+1, 409)
 				}
 			}
 			if tc.proxyFirst {
@@ -367,5 +367,124 @@ func TestWPCommentFloodPleskCopiesWithDifferentStamps(t *testing.T) {
 				t.Fatalf("comment posts = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWPCommentFloodPleskCentralCopies(t *testing.T) {
+	const ip = "192.0.2.1"
+	const domain = "example.com"
+	const shop = "shop.example.com"
+	type post struct {
+		domain string
+		age    int // seconds before this scan
+		status int
+	}
+	type centralPost struct {
+		age, status, wantTotal int
+	}
+	for _, tc := range []struct {
+		name          string
+		origin, proxy []post
+		wantSiteTotal int
+		central       []centralPost
+	}{
+		{
+			"shifted stamps and statuses",
+			[]post{{domain, 10, 302}},
+			[]post{{domain, 9, 409}, {domain, 5, 200}}, 2,
+			[]centralPost{{10, 302, 2}, {5, 200, 2}, {9, 409, 3}, {10, 302, 4}},
+		},
+		{
+			"shorter origin tail",
+			[]post{{domain, 1, 302}},
+			[]post{{domain, 2, 302}, {domain, 1, 302}}, 2,
+			[]centralPost{{2, 302, 2}, {1, 302, 2}},
+		},
+		{
+			"separate sites",
+			[]post{{domain, 2, 302}},
+			[]post{{shop, 1, 302}}, 2,
+			[]centralPost{{2, 302, 2}, {1, 302, 2}},
+		},
+		{
+			// Either site can supply the first central row. Only example.com
+			// can supply the second. Both sites then have an origin copy left.
+			"central signature shared by sites",
+			[]post{{domain, 5, 302}, {shop, 5, 302}},
+			[]post{{domain, 3, 302}, {domain, 2, 302}, {shop, 3, 302}, {shop, 1, 302}}, 4,
+			[]centralPost{{3, 302, 4}, {2, 302, 4}, {1, 302, 5}, {5, 302, 5}, {5, 302, 5}, {5, 302, 6}},
+		},
+	} {
+		for _, order := range []struct {
+			name  string
+			kinds []commentLogKind
+		}{
+			{"origin first", []commentLogKind{commentSiteTLS, commentProxyTLS}},
+			{"proxy first", []commentLogKind{commentProxyTLS, commentSiteTLS}},
+		} {
+			t.Run(tc.name+"/"+order.name, func(t *testing.T) {
+				stats := newDomlogStatsAt(commentFloodNow)
+				stats.commentCopies.site = make(map[commentRequest]int)
+				scan := func(kind commentLogKind, p post) {
+					stats.scan(accessLogRecord{
+						RemoteIP: ip, Time: commentFloodNow.Add(-time.Duration(p.age) * time.Second),
+						Method: "POST", URI: "/wp-comments-post.php", Status: p.status,
+						Domain: p.domain, commentLog: kind,
+					}, &config.Config{}, nopBotClassifier{})
+				}
+				for _, kind := range order.kinds {
+					rows := tc.origin
+					if kind == commentProxyTLS {
+						rows = tc.proxy
+					}
+					for _, row := range rows {
+						scan(kind, row)
+					}
+				}
+				if got := stats.commentPosts[ip]; got != tc.wantSiteTotal {
+					t.Fatalf("site logs counted %d posts, want %d", got, tc.wantSiteTotal)
+				}
+				for i, row := range tc.central {
+					scan(commentCentral, post{"", row.age, row.status})
+					if got := stats.commentPosts[ip]; got != row.wantTotal {
+						t.Fatalf("central row %d: counted %d posts, want %d", i, got, row.wantTotal)
+					}
+					if _, unknown := stats.commentSites[ip][""]; unknown != (row.wantTotal > tc.wantSiteTotal) {
+						t.Fatalf("central row %d: incorrect site attribution %v", i, stats.commentSites[ip])
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestWPCommentFloodPleskCopiesAcrossRollupBoundary(t *testing.T) {
+	const ip = "192.0.2.1"
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPFloodWindowMin = 5
+	for _, first := range []commentLogKind{commentSiteTLS, commentProxyTLS} {
+		stats := newDomlogStatsAt(commentFloodNow)
+		scan := func(kind commentLogKind) {
+			at := commentFloodNow.Add(-5 * time.Minute)
+			if kind == commentSiteTLS {
+				at = at.Add(-time.Second)
+			}
+			stats.scan(accessLogRecord{
+				RemoteIP: ip, Domain: "example.com", Time: at, Method: "POST",
+				URI: "/wp-comments-post.php", Status: 302, commentLog: kind,
+			}, cfg, nopBotClassifier{})
+		}
+		scan(first)
+		if first == commentSiteTLS {
+			scan(commentProxyTLS)
+		} else {
+			scan(commentSiteTLS)
+		}
+		if got := stats.commentPosts[ip]; got != 1 {
+			t.Errorf("first log %d: counted %d posts, want 1", first, got)
+		}
+		if _, ok := stats.abuseDomains["wp_comment_flood"][ip]["example.com"]; !ok {
+			t.Errorf("first log %d: recent site missing from distributed rollup", first)
+		}
 	}
 }
