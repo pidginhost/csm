@@ -88,20 +88,33 @@ func (l *AdmissionLedger) LiftCentral(target admission.Target) (HeldEffect, bool
 func (l *AdmissionLedger) LiftedBlocks() ([]HeldEffect, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now, err := l.recordedClock()
-	if err != nil {
-		return nil, err
+	now, clockErr := l.recordedClock()
+	if clockErr != nil {
+		return nil, clockErr
 	}
 	var out []HeldEffect
-	err = l.db.bolt.View(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(admissionCandidatesBucket)).ForEach(func(_, v []byte) error {
+	err := l.db.bolt.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionCandidatesBucket)).ForEach(func(k, v []byte) error {
 			c, err := admission.UnmarshalCandidate(v)
 			if err != nil || c.State != admission.StateVerified || c.Central != admission.CentralLifted {
 				return err
 			}
+			if id, _ := c.ID(); string(id) != string(k) {
+				return admission.ErrCorruptRecord
+			}
+			if !c.ExpiresAt.After(now) {
+				return nil
+			}
 			a, err := currentAttempt(tx, c)
-			if err != nil || !a.ExpiresAt.After(now) {
+			if err != nil {
 				return err
+			}
+			rec, _, found, err := loadEffect(tx, a)
+			if err != nil {
+				return err
+			}
+			if !found || rec.Target != c.Key.Target || rec.Gone.IsZero() || rec.EvictedBy != "" {
+				return admission.ErrCorruptRecord
 			}
 			out = append(out, HeldEffect{Action: a.Attempt.ID, Target: c.Key.Target, ExpiresAt: a.ExpiresAt})
 			return nil

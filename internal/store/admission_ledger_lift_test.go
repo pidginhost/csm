@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -227,5 +228,25 @@ func TestAdmissionLedgerListsLiftedBlocks(t *testing.T) {
 	f.tickAt(h.ExpiresAt.Add(time.Second))
 	if got, err := f.l.LiftedBlocks(); err != nil || len(got) != 0 {
 		t.Fatalf("lifted after expiry = %+v %v, want none", got, err)
+	}
+}
+
+// Startup must not remove a row when the candidate and the effect disagree.
+func TestAdmissionLedgerLiftedBlocksRequiresGoneEffect(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	a := f.verifiedCentral("192.0.2.12", "central-1")
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		c, err := loadCandidate(tx, a.Attempt.Candidate)
+		if err != nil {
+			return err
+		}
+		c.Central = admission.CentralLifted
+		return putCandidate(tx, c)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.l.LiftedBlocks(); !errors.Is(err, admission.ErrCorruptRecord) || len(got) != 0 {
+		t.Fatalf("lifted = %+v, error = %v, want ledger damage", got, err)
 	}
 }

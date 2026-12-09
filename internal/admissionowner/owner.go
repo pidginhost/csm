@@ -482,9 +482,10 @@ func (o *Owner) do(fn func() error) error {
 // openLedger opens the ledger and buildRegistry builds its registry; tests
 // count the handles and register their own producer.
 var (
-	openLedger    = store.OpenAdmissionLedger
-	buildRegistry = Registry
-	settleLedger  = (*store.AdmissionLedger).Settle
+	openLedger       = store.OpenAdmissionLedger
+	buildRegistry    = Registry
+	settleLedger     = (*store.AdmissionLedger).Settle
+	readLiftedBlocks = (*store.AdmissionLedger).LiftedBlocks
 )
 
 // start runs the startup sequence. A retry
@@ -533,6 +534,12 @@ func (o *Owner) start() error {
 	if err = o.endEarlierIncidents(); err != nil {
 		return err
 	}
+	// Ingress binds to the first published generation. Complete the lift
+	// read before opening it, so a failed start can retry on this owner.
+	lifted, err := readLiftedBlocks(o.ledger)
+	if err != nil {
+		return fmt.Errorf("reading lifted central blocks: %w", err)
+	}
 	o.refreshInventory()
 	generation, err := o.ledger.BeginIngress()
 	if err != nil {
@@ -546,15 +553,9 @@ func (o *Owner) start() error {
 	if err = o.publish(); err != nil {
 		return err
 	}
-	// A startup that could not read the ledger restored the rows of
-	// lifted blocks. Read them last, so a retried start reads them once.
-	lifted, err := o.ledger.LiftedBlocks()
-	if err != nil {
-		return fmt.Errorf("reading lifted central blocks: %w", err)
-	}
-	o.lifted = o.lifted[:0]
-	for _, h := range lifted {
-		o.queueLifted(h)
+	o.lifted = make([]firewall.BlockAction, len(lifted))
+	for i, h := range lifted {
+		o.lifted[i] = liftedRow(h)
 	}
 	o.started, o.scheduleDue = true, true
 	return nil
@@ -1001,7 +1002,7 @@ func (o *Owner) runTurn(selecting bool) error {
 	// Its faults are reported apart and never fail the turn.
 	o.reportRetirement(o.retire())
 	_ = o.retireEvicted()
-	_ = o.retireLifted()
+	liftWake := o.retireLifted()
 	if o.executable() {
 		o.sweepVerdicts()
 	}
@@ -1050,15 +1051,12 @@ func (o *Owner) runTurn(selecting bool) error {
 			o.scheduleDue = true
 		}
 	}
-	if at := o.retirementWake(retireSample); !at.IsZero() {
-		if o.wakeAt.IsZero() || at.Before(o.wakeAt) {
-			o.wakeAt = at
+	if o.mayRetire() {
+		for _, at := range [...]time.Time{o.retirementWake(retireSample), liftWake, o.heldAt} {
+			if !at.IsZero() && (o.wakeAt.IsZero() || at.Before(o.wakeAt)) {
+				o.wakeAt = at
+			}
 		}
-	}
-	// Retirement may clear its retries or delay them after a fault. The
-	// held check owns a separate monotonic deadline across those turns.
-	if o.mayRetire() && !o.heldAt.IsZero() && (o.wakeAt.IsZero() || o.heldAt.Before(o.wakeAt)) {
-		o.wakeAt = o.heldAt
 	}
 	if !o.settled {
 		// Publish recovery with settlement so doctor cannot observe the
