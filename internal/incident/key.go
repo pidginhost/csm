@@ -58,6 +58,11 @@ func (k Key) IsEmpty() bool {
 // same mailbox split into two incidents whenever the emitters use
 // different conventions.
 func KeyFor(f alert.Finding) Key {
+	// A WAF request names its target site. Without the source address it
+	// cannot join an attack or establish a compromise of that site's owner.
+	if alert.IsModSecLogFinding(f.Check) && strings.TrimSpace(f.SourceIP) == "" {
+		return Key{}
+	}
 	if excludedFromIncidents(f.Check) {
 		return Key{}
 	}

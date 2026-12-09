@@ -158,7 +158,7 @@ func (s *Server) accountsAtRisk() []atRiskAccount {
 	byAccount := make(map[string]*risk)
 	suppressions := s.store.LoadSuppressions()
 	for _, f := range s.store.LatestFindings() {
-		if !operatorFacingCheck(f.Check) || s.store.IsSuppressed(f, suppressions) {
+		if !operatorFacingCheck(f.Check) || alert.IsModSecLogFinding(f.Check) || s.store.IsSuppressed(f, suppressions) {
 			continue
 		}
 		acct := extractAccountFromFinding(f)

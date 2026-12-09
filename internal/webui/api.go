@@ -572,6 +572,9 @@ func parseSeverity(text string) (alert.Severity, bool) {
 // preferring structured fields over legacy text extraction so the value
 // survives message wording changes.
 func findingAccount(f alert.Finding) string {
+	if alert.IsModSecLogFinding(f.Check) {
+		return f.TenantID
+	}
 	for _, account := range []string{f.Mailbox, f.TenantID, f.CPUser} {
 		if account = strings.TrimSpace(account); account != "" {
 			return account
@@ -2061,7 +2064,7 @@ func (s *Server) apiFindingDetail(w http.ResponseWriter, r *http.Request) {
 // or details (/home, /home2 and so on), else "Account: "
 // / "user: " in the details field (used by login checks).
 func extractAccountFromFinding(f alert.Finding) string {
-	if f.Check == checks.JavaSpawnedShellCheck {
+	if f.Check == checks.JavaSpawnedShellCheck || alert.IsModSecLogFinding(f.Check) {
 		return f.TenantID
 	}
 	for _, owner := range []string{f.TenantID, f.CPUser} {

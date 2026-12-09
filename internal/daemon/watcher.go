@@ -65,6 +65,7 @@ type logWatchSpec struct {
 
 // LogWatcher tails a log file using inotify and processes new lines.
 type LogWatcher struct {
+	modsecPending []modsecNativeNotice
 	// drainCh asks Run for an immediate read to the end; done closes when
 	// Run returns or Stop closes a watcher that never ran.
 	drainCh   chan chan struct{}
@@ -346,6 +347,7 @@ func (w *LogWatcher) Run(stopCh <-chan struct{}) {
 			w.readNewLines()
 		case reply := <-w.drainCh:
 			w.readNewLines()
+			w.flushModSecNotices(time.Time{})
 			close(reply)
 		}
 	}
@@ -382,6 +384,10 @@ func (w *LogWatcher) Stop() {
 
 func (w *LogWatcher) closeFile() {
 	w.closeOnce.Do(func() {
+		if len(w.modsecPending) > 0 {
+			w.readNewLines()
+			w.flushModSecNotices(time.Time{})
+		}
 		if w.file != nil {
 			_ = w.file.Close()
 		}
@@ -392,6 +398,9 @@ func (w *LogWatcher) closeFile() {
 }
 
 func (w *LogWatcher) readNewLines() {
+	if len(w.modsecPending) > 0 {
+		defer w.flushModSecNotices(time.Now())
+	}
 	if w.beforeRead != nil {
 		w.beforeRead()
 	}
@@ -430,6 +439,7 @@ func (w *LogWatcher) readNewLines() {
 	}
 
 	if !w.offsetMarkerMatches(w.file) {
+		w.flushModSecNotices(time.Time{})
 		w.offset = 0
 		w.marker = nil
 		w.unframed = false
@@ -449,7 +459,12 @@ func (w *LogWatcher) readNewLines() {
 		return
 	}
 
-	reader := bufio.NewReaderSize(w.file, 64*1024)
+	var source io.Reader = w.file
+	if w.producer == checks.ProducerModSecLog {
+		// Finishing pending notices on shutdown must not chase new writes.
+		source = io.LimitReader(w.file, info.Size()-w.offset)
+	}
+	reader := bufio.NewReaderSize(source, 64*1024)
 	committedOffset := w.offset
 	markerUnknown := false
 	for {
@@ -495,27 +510,19 @@ func (w *LogWatcher) readNewLines() {
 			}
 
 			now := time.Now()
+			cfg := w.currentCfg()
+			if framed && w.producer == checks.ProducerModSecLog && w.holdModSecTwin(line, lineStart, now, cfg) {
+				continue
+			}
 			var findings []alert.Finding
 			var obs alert.Observation
 			if w.observed != nil {
 				obs = w.lineObservation(framed, lineStart, line, now)
-				findings = w.observed(line, obs, w.currentCfg())
-			} else if findings = w.handler(line, w.currentCfg()); len(findings) > 0 {
+				findings = w.observed(line, obs, cfg)
+			} else if findings = w.handler(line, cfg); len(findings) > 0 {
 				obs = w.lineObservation(framed, lineStart, line, now)
 			}
-			for _, f := range findings {
-				if f.Timestamp.IsZero() {
-					f.Timestamp = now
-				}
-				f.Observation = obs
-				if !alert.TryEnqueue(w.alertCh, f) {
-					if f.Check == "exim_frozen_realtime" {
-						releaseEximFrozenDedup(line)
-					}
-					// Channel full - drop (backpressure)
-					fmt.Fprintf(os.Stderr, "[%s] Warning: alert channel full, dropping finding from %s\n", ts(), w.path)
-				}
-			}
+			w.emitLineFindings(findings, line, obs, now)
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
@@ -538,6 +545,22 @@ func (w *LogWatcher) readNewLines() {
 		w.reset()
 	}
 	w.truncateIfFull()
+}
+
+func (w *LogWatcher) emitLineFindings(findings []alert.Finding, line string, obs alert.Observation, now time.Time) {
+	for _, f := range findings {
+		if f.Timestamp.IsZero() {
+			f.Timestamp = now
+		}
+		f.Observation = obs
+		if !alert.TryEnqueue(w.alertCh, f) {
+			if f.Check == "exim_frozen_realtime" {
+				releaseEximFrozenDedup(line)
+			}
+			// Channel full - drop (backpressure)
+			fmt.Fprintf(os.Stderr, "[%s] Warning: alert channel full, dropping finding from %s\n", ts(), w.path)
+		}
+	}
 }
 
 func appendWatcherMarker(marker []byte, line string) []byte {
@@ -620,6 +643,7 @@ func (w *LogWatcher) reopen() {
 		w.marker = nil
 		w.unframed = false
 		if prevOffset != 0 || (prevID.known && id.known && !prevID.same(id)) {
+			w.flushModSecNotices(time.Time{})
 			w.reset()
 		}
 	}

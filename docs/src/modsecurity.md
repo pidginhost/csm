@@ -249,6 +249,10 @@ To scan error-log records, include the source in the `web_server.modsec_audit_lo
 
 LiteSpeed logs every rule match as `triggered!`, whether or not the rule denied the request. CSM therefore looks up each rule's action in the installed rule files. Apache logs say whether a request was denied and do not need the lookup.
 
+On cPanel, LiteSpeed can also write an Apache-format record for the same match. CSM uses the Apache action and site when the two records have the same logged client and rule and closely matching server timestamps. It keeps unpaired notices, including on mixed-format logs. If a pair cannot be identified, both records go through normal processing.
+
+On cPanel, a finding shows the account associated with the requested hostname when CSM can resolve it. History and timeline searches use the recorded site account. An unknown hostname leaves the account empty. Web attack incidents and escalation use the source address. A request without an identifiable source stays in finding history.
+
 A rule whose action is `block` does what the `SecDefaultAction` for its phase says, and `pass` when there is none, as in ModSecurity. OWASP CRS in anomaly scoring mode sets `pass`, so its detection rules count as warnings, not denies.
 
 CSM does not follow `Include` order. A `SecDefaultAction` applies to the rules in its own directory and below, so a vendor pack's setup file governs that pack and no other.
