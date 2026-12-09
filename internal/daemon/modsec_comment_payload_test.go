@@ -9,23 +9,33 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/store"
 )
 
 const commentPayloadMsg = "CSM: Script payload in comment submission"
 
-var commentPayloadOperand = regexp.MustCompile(`SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)"`)
+func commentPayloadChain(t *testing.T) string {
+	t.Helper()
+	rules, err := modsec.ParseRulesFile("configs/csm_modsec_custom.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range rules {
+		if rule.ID == 900135 {
+			return rule.Raw
+		}
+	}
+	t.Fatal("rule 900135 missing from the shipped rules")
+	return ""
+}
 
 // commentPayloadRule compiles both @rx operands of the 900135 chain with Go
 // regexp, which also proves they stay RE2-compatible.
 func commentPayloadRule(t *testing.T) (pathRE, argsRE *regexp.Regexp) {
 	t.Helper()
-	conf := string(embeddedModSec)
-	start := strings.Index(conf, "id:900135,")
-	if start < 0 {
-		t.Fatal("rule 900135 missing from the shipped rules")
-	}
-	for _, m := range commentPayloadOperand.FindAllStringSubmatch(conf[start:], 2) {
+	operand := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)"`)
+	for _, m := range operand.FindAllStringSubmatch(commentPayloadChain(t), -1) {
 		re, err := regexp.Compile(m[2])
 		if err != nil {
 			t.Fatalf("%s operand does not compile in Go: %v", m[1], err)
@@ -48,7 +58,10 @@ func TestCommentPayloadRuleShape(t *testing.T) {
 	if n := strings.Count(conf, "id:900135,"); n != 1 {
 		t.Fatalf("rule 900135 defined %d times, want 1", n)
 	}
-	head := conf[strings.LastIndex(conf[:strings.Index(conf, "id:900135,")], "SecRule"):]
+	head := commentPayloadChain(t)
+	if strings.Contains(strings.ToLower(head), "logdata:") {
+		t.Fatal("900135 must keep submitted fields out of logdata")
+	}
 	if !strings.HasPrefix(head, `SecRule REQUEST_METHOD "@streq POST"`) {
 		t.Fatalf("900135 must start by matching POST only: %.80q", head)
 	}
@@ -91,6 +104,16 @@ func TestCommentPayloadPathPattern(t *testing.T) {
 
 func TestCommentPayloadArgsPattern(t *testing.T) {
 	_, argsRE := commentPayloadRule(t)
+	// ModSecurity lowercases ASCII bytes, including in otherwise UTF-8 input.
+	matches := func(value string) bool {
+		b := []byte(value)
+		for i, c := range b {
+			if 'A' <= c && c <= 'Z' {
+				b[i] = c + ('a' - 'A')
+			}
+		}
+		return argsRE.Match(b)
+	}
 	for _, s := range []string{
 		`<SCRIPT>alert(1)</script>`,
 		`nice<script src=https://example.com/x.js></script>`,
@@ -105,7 +128,7 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		`<button formaction=javascript:alert(1)>x</button>`,
 		"<img src=x\n onerror\n=alert(1)>",
 	} {
-		if !argsRE.MatchString(strings.ToLower(s)) {
+		if !matches(s) {
 			t.Errorf("payload %q must match", s)
 		}
 	}
@@ -120,8 +143,12 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		`5 < 6 and online = always`,
 		`O'Neil wrote: one=1`,
 		`<strong>On sale</strong> <em>onto</em>`,
+		`The XML uses <scripture> and <script-name> elements.`,
+		`The example link is https://example.com/?transaction=javascript:book`,
+		"<span\vonclick=label>text</span>",
+		"The XML element is <SCR\u0130PT>.",
 	} {
-		if argsRE.MatchString(strings.ToLower(s)) {
+		if matches(s) {
 			t.Errorf("ordinary comment %q must not match", s)
 		}
 	}
