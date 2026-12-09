@@ -49,18 +49,33 @@ type List struct {
 	Files []Provenance
 }
 
-// RestoreList reads the node's decoded list from its local store. The caller
-// must recheck the file provenance against its current trust before use.
-func RestoreList(raw []byte) (*List, bool) {
+// StoredMeta encodes l without its entries, which a node stores one by one
+// with StoredEntry so that a diff rewrites only what it changed.
+func (l *List) StoredMeta() ([]byte, error) {
+	meta := *l
+	meta.Entries = nil
+	return json.Marshal(&meta)
+}
+
+// StoredEntry encodes one entry as RestoreList reads it.
+func StoredEntry(e Entry) ([]byte, error) { return json.Marshal(e) }
+
+// RestoreList reads the node's decoded list from its local store: meta from
+// StoredMeta and the entries by key from StoredEntry. The caller must
+// recheck the file provenance against its current trust before use.
+func RestoreList(meta []byte, entries map[string][]byte) (*List, bool) {
 	var l List
-	if err := json.Unmarshal(raw, &l); err != nil || len(l.Files) == 0 || l.Entries == nil ||
+	if err := json.Unmarshal(meta, &l); err != nil || len(l.Files) == 0 || l.Entries != nil ||
 		l.MinReader < 1 || l.MinReader > maxInteger || l.Version < 0 || l.Version > maxInteger {
 		return nil, false
 	}
-	for key, e := range l.Entries {
-		if key == "" || e.Key != key {
+	l.Entries = make(map[string]Entry, len(entries))
+	for key, raw := range entries {
+		var e Entry
+		if key == "" || json.Unmarshal(raw, &e) != nil || e.Key != key {
 			return nil, false
 		}
+		l.Entries[key] = e
 		if e.Opaque {
 			if e.Score != 0 || len(e.Classes) != 0 || !e.LastSeen.IsZero() {
 				return nil, false
