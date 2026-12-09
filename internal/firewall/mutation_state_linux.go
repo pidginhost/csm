@@ -19,7 +19,11 @@ func (e *stateDurabilityError) Unwrap() error { return e.cause }
 // prior intent before returning so background cleanup retains its retry rows.
 // Both failures must be exposed if storage also refuses the rollback.
 func (e *Engine) persistFirewallIntent(prior, next FirewallState) error {
-	err := e.saveState(&next)
+	return persistStateIntent(&prior, &next, e.saveState)
+}
+
+func persistStateIntent(prior, next *FirewallState, save func(*FirewallState) error) error {
+	err := save(next)
 	if err == nil {
 		return nil
 	}
@@ -27,7 +31,7 @@ func (e *Engine) persistFirewallIntent(prior, next FirewallState) error {
 	if !errors.As(err, &uncertain) {
 		return err
 	}
-	if restoreErr := e.saveState(&prior); restoreErr != nil {
+	if restoreErr := save(prior); restoreErr != nil {
 		return fmt.Errorf("partial failure: %w (state restore failed: %w)", err, restoreErr)
 	}
 	return fmt.Errorf("intent write failed; previous state restored: %w", err)

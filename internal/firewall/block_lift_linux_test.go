@@ -25,7 +25,7 @@ const liftReason = "central lift: delisted"
 
 // liftRow is a verified automatic legacy block.
 func liftRow() BlockedEntry {
-	at := time.Now().Round(0)
+	at := time.Now().UTC()
 	return BlockedEntry{IP: "203.0.113.90", Reason: "CSM central: listed", Source: SourceAutoResponse, BlockedAt: at, ExpiresAt: at.Add(time.Hour), Automatic: true}
 }
 
@@ -48,6 +48,9 @@ func liftAudit(t *testing.T, e *Engine) [][3]string {
 			t.Fatal(err)
 		}
 		out = append(out, [3]string{row.Action, row.Source, row.Reason})
+	}
+	if err := scan.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }
@@ -160,6 +163,7 @@ func TestLiftBlockIfUnchangedRefusesDuringConfirm(t *testing.T) {
 }
 
 func TestLiftBlockIfUnchangedAuditsLift(t *testing.T) {
+	sink := withActionSink(t)
 	row := liftRow()
 	conn, _ := nftConnCapturingRules(t)
 	e := newBlockedSetWireTestEngine(t, conn)
@@ -167,6 +171,9 @@ func TestLiftBlockIfUnchangedAuditsLift(t *testing.T) {
 	writeRawFirewallState(t, e, FirewallState{Blocked: []BlockedEntry{row}})
 	if err := e.LiftBlockIfUnchanged(row, liftReason); err != nil {
 		t.Fatal(err)
+	}
+	if len(sink.records) != 0 {
+		t.Fatalf("lift wrote caller-owned action records: %+v", sink.records)
 	}
 	got := liftAudit(t, e)
 	want := [3]string{"lift", SourceAutoResponse, liftReason}

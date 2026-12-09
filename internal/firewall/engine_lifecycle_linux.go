@@ -708,7 +708,7 @@ func requiredActionSets(a FirewallAction) []string {
 	}
 	// A removal must prove the target set even when committed state already
 	// omits it. Otherwise an untracked live element is reported as removed.
-	blocked := a.Request.Operation == "unblock" || a.Request.Operation == "flush"
+	blocked := a.Request.Operation == "unblock" || a.Request.Operation == "lift" || a.Request.Operation == "flush"
 	allowed := a.Request.Operation == "remove_allow"
 	subnets := a.Request.Operation == "unblock_subnet"
 	var names []string

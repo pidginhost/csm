@@ -3333,7 +3333,7 @@ func (e *Engine) unblockIP(ip string, kind ReleaseKind) (resultErr error) {
 }
 
 func (e *Engine) unblockIPLocked(ip string) error {
-	if err := e.removeBlockedIPLocked(ActionRequest{Operation: "unblock", Target: ip}); err != nil {
+	if err := e.removeBlockedIPLocked(ActionRequest{Operation: "unblock", Target: ip}, nil); err != nil {
 		return err
 	}
 	e.legacyActionAuditLocked("unblock", ip, "", "", 0)
@@ -3343,30 +3343,43 @@ func (e *Engine) unblockIPLocked(ip string) error {
 // removeBlockedIPLocked removes the block at req.Target from state and the
 // kernel. The caller writes the legacy audit; a durable request delivers its
 // own journal event.
-func (e *Engine) removeBlockedIPLocked(req ActionRequest) error {
+func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState) error {
 	ip := req.Target
 	targetSet, key, err := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
 	if err != nil {
 		return err
 	}
 
+	if targetSet == nil {
+		return errors.New("blocked set unavailable")
+	}
+
 	// Remove from state BEFORE the kernel delete: a crash between the two
 	// must converge to the operator's intent (unblocked) on the next Apply,
 	// not silently re-block the IP from a stale state row. On kernel failure
 	// the prior state is restored so the entry stays visible for a retry.
-	priorState := e.loadStateFile()
+	var priorState FirewallState
+	save := e.saveState
+	if checked == nil {
+		priorState = e.loadStateFile()
+	} else {
+		// Keep the checked revision for admission and the full set of rows
+		// for commit or rollback, including unrelated recovery records.
+		priorState = *checked
+		save = func(state *FirewallState) error { return e.writeStateLocked(*state) }
+	}
 	nextState := copyFirewallState(priorState)
 	removeBlockedIPFromState(&nextState, ip)
 	if e.lifecycle != nil {
 		return e.runDurableLocked(req, nil, nextState)
 	}
 
-	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
+	if err := persistStateIntent(&priorState, &nextState, save); err != nil {
 		return fmt.Errorf("persisting unblock for %s: %w", ip, err)
 	}
 
 	if err := e.conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
+		if restoreErr := save(&priorState); restoreErr != nil {
 			return fmt.Errorf("removing from blocked set: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("removing from blocked set: %w", err)
@@ -3377,7 +3390,7 @@ func (e *Engine) removeBlockedIPLocked(req ActionRequest) error {
 			// persisted removal is the only remaining state to keep.
 			return nil
 		}
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
+		if restoreErr := save(&priorState); restoreErr != nil {
 			return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("flushing: %w", err)
