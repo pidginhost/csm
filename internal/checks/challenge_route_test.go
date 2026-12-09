@@ -81,6 +81,8 @@ func (m *mockIPList) Contains(ip string) bool {
 	return m.ips[ip]
 }
 
+func (m *mockIPList) CentralOnly(string) bool { return false }
+
 func TestChallengeRouteIPsDisabled(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Challenge.Enabled = false
