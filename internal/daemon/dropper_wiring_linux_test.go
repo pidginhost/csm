@@ -609,7 +609,9 @@ func TestDropperProbeMatchesInlineQuarantine(t *testing.T) {
 			cfg := &config.Config{StatePath: root}
 			cfg.AutoResponse.Enabled = true
 			cfg.AutoResponse.QuarantineFiles = true
-			docroot := dropperWebrootFixture(t)
+			// Confirmed quarantine takes a file lease. The checkout can be a
+			// host bind mount that does not support Linux leases.
+			docroot := t.TempDir()
 			path := filepath.Join(docroot, "payload.php")
 			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
 				t.Fatal(err)

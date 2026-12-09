@@ -175,7 +175,11 @@ COMMENT_PAYLOADS = (
     "<a href = ' javascript:alert(1)'>x</a>",
     "<button formaction=javascript:alert(1)>x</button>",
     "<img src=x\n onerror\n=alert(1)>",
+    " autofocus tabindex=0 required onfocus=label",
+    " onfocus=rating/scale tabindex=0 autofocus",
+    ' onfocus="label" autofocus',
     'x" title=y onmouseover=alert(1) x="',
+    'x" title = label onfocus=label',
     'x" style=animation-name:spin onanimationstart=alert(1) x="',
     '<img alt=">" src=x onerror=alert(1)>',
 )
@@ -188,6 +192,11 @@ ORDINARY_COMMENTS = (
     'She said "only=1" and "one = two".',
     '<a href="https://example.com/" title="once">link</a>',
     "5 < 6 and online = always",
+    "I'm setting online = yes in the preferences.",
+    'The guide says "set online = yes" here.',
+    "The camera manual is at https://example.com/oncall=team/autofocus",
+    "Set online=yes autofocusable in the preferences.",
+    "Set mode=compact online=yes in the preferences.",
     "O'Neil wrote: one=1",
     "<strong>On sale</strong> <em>onto</em>",
     "The XML uses <scripture> and <script-name> elements.",
@@ -214,6 +223,10 @@ def comment_payload_probes(port, error_log):
     cases += [(f"payload in {f}", "POST", "/wp-comments-post.php", form, post({"comment": "ok", f: COMMENT_PAYLOADS[7]}), True)
               for f in ("author", "url", "review_title")]
     cases += [
+        ("ordinary candidate in earlier field", "POST", "/wp-comments-post.php", form,
+         post({"author": "<scripture>", "comment": COMMENT_PAYLOADS[0]}), True),
+        ("markup and settings in separate fields", "POST", "/wp-comments-post.php", form,
+         post({"author": "<scripture>", "comment": "mode=compact online=yes"}), False),
         ("multipart review", "POST", "/wp-comments-post.php",
          {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, True),
         ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), True),
@@ -240,6 +253,18 @@ def comment_payload_probes(port, error_log):
         for size in (1500, 40000):
             cases.append((f"padded {pad_name} {size}", "POST", "/wp-comments-post.php", form,
                           post({"comment": pad * (size // len(pad)) + ">" + breakout}), True))
+    for size in (1500, 40000):
+        value = " onfocus=rating" + "/" * size
+        cases.append((f"slash run {size}", "POST", "/wp-comments-post.php", form,
+                      post({"comment": value}), False))
+        cases.append((f"slash run before markup {size}", "POST", "/wp-comments-post.php", form,
+                      post({"comment": value + ">" + breakout}), True))
+    for name, value in (("attribute list", 'x" ' + "title=x " * 5000),
+                        ("tag whitespace", "<span" + " " * 40000)):
+        cases.append((name, "POST", "/wp-comments-post.php", form,
+                      post({"comment": value}), False))
+        cases.append((name + " before markup", "POST", "/wp-comments-post.php", form,
+                      post({"comment": value + ">" + breakout}), True))
     cases.append(("padded script", "POST", "/wp-comments-post.php", form,
                   post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), True))
     cases.append(("long ordinary comment", "POST", "/wp-comments-post.php", form,
