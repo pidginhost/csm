@@ -885,22 +885,14 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 	}
 
-	// Every cycle drops the claims of blocks that ended, netblock on or off.
-	claims.prune(state, autoBlockNow())
-
 	// Subnet auto-blocking: detect per-family subnet patterns. Runs in
 	// dry-run too so escalations that would fire (from live blocks recorded
 	// before dry-run was enabled) surface as notices.
 	excludedCentral := make(map[string]bool)
-	var netblockRows []blockedIP
-	var netblockRowsErr error
-	if cfg.AutoResponse.NetBlock && blocker != nil {
-		work.progress()
-		netblockRows, netblockRowsErr = netblockTrackedRows(blocker, state, claims, liveBlocked, useLiveBlocked, excludedCentral)
-		if netblockRowsErr != nil {
-			work.observe(netblockRowsErr)
-			fmt.Fprintf(os.Stderr, "autoblock: block provenance unavailable, deferring netblock escalation: %v\n", netblockRowsErr)
-		}
+	netblockRows, netblockRowsErr := reconcileBlockRows(cfg, blocker, state, claims, liveBlocked, useLiveBlocked, excludedCentral, work.progress)
+	if netblockRowsErr != nil {
+		work.observe(netblockRowsErr)
+		fmt.Fprintf(os.Stderr, "autoblock: block provenance unavailable, deferring netblock escalation: %v\n", netblockRowsErr)
 	}
 	if cfg.AutoResponse.NetBlock && blocker != nil && netblockRowsErr == nil {
 		// Load fills the default and validation rejects anything lower, so
@@ -1485,9 +1477,6 @@ func FlushAutoBlockState(statePath string, flush func() error) (AutoBlockFlushRe
 	}
 	if state != nil {
 		state.IPs = nil
-		claims := loadCentralBlocks(statePath)
-		claims.prune(state, autoBlockNow())
-		claims.saveIfChanged(statePath)
 		// A failed bbolt cleanup must survive in the tracker after the
 		// firewall state is empty, or a retry has no way to identify the
 		// stale row that can recreate the block after restart.
@@ -1497,6 +1486,13 @@ func FlushAutoBlockState(statePath string, flush func() error) (AutoBlockFlushRe
 			work.observe(err)
 			logBlockStateFailure(statePath, err)
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("clearing auto-block state: %w", err))
+		} else {
+			claims := loadCentralBlocks(statePath)
+			claims.prune(state, autoBlockNow())
+			if err := claims.saveIfChanged(statePath); err != nil {
+				work.observe(err)
+				cleanupErr = errors.Join(cleanupErr, err)
+			}
 		}
 	}
 	work.complete()

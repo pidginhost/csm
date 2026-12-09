@@ -407,7 +407,7 @@ type centralDeliveryReader struct {
 	err     error
 }
 
-func (r centralDeliveryReader) PendingCentralBlocks(rows map[string]firewall.BlockedEntry, excluded map[string]bool) error {
+func (r centralDeliveryReader) AdmissionBlockOwnership(rows map[string]firewall.BlockedEntry, excluded, local map[string]bool) error {
 	if _, ok := rows[r.pending]; ok {
 		excluded[r.pending] = true
 	}

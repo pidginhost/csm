@@ -271,9 +271,9 @@ func (l *AdmissionLedger) AckAudit(acks []admission.AuditAck) error {
 	})
 }
 
-// PendingCentralBlocks identifies central actions that reached the firewall
-// but have yet to finish execution or deliver their verified audit row.
-func (db *DB) PendingCentralBlocks(rows map[string]firewall.BlockedEntry, pending map[string]bool) error {
+// AdmissionBlockOwnership reports pending central deliveries and verified
+// local blocks. The latter include blocks claimed after their audit delivery.
+func (db *DB) AdmissionBlockOwnership(rows map[string]firewall.BlockedEntry, pending, local map[string]bool) error {
 	return db.bolt.View(func(tx *bolt.Tx) error {
 		attempts := tx.Bucket([]byte(admissionAttemptsBucket))
 		if attempts == nil {
@@ -298,7 +298,13 @@ func (db *DB) PendingCentralBlocks(rows map[string]firewall.BlockedEntry, pendin
 				return err
 			}
 			addr, ok := c.Key.Target.Addr()
-			if !ok || addr.String() != ip || c.Key.Kind != admission.KindBlockIP || c.Central == 0 {
+			if !ok || addr.String() != ip || c.Key.Kind != admission.KindBlockIP {
+				continue
+			}
+			if c.Central == 0 {
+				if a.Disposition == admission.DispositionApplied {
+					local[ip] = true
+				}
 				continue
 			}
 			if a.State == admission.StateExecuting {

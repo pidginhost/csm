@@ -222,6 +222,12 @@ func TestAdmissionLedgerAnsweredLocalArrivalStrikesVerifiedCentralBlock(t *testi
 		t.Fatalf("first local arrival = %+v, mark %v; want a verified claim", first, f.candidateOf(res.Candidate).Central)
 	}
 	f.wantStrikes(addr, 1)
+	f.ackAll()
+	row := firewall.BlockedEntry{IP: addr, ActionID: string(a.Attempt.ID), ExpiresAt: a.ExpiresAt}
+	pending, local := make(map[string]bool), make(map[string]bool)
+	if err := f.db.AdmissionBlockOwnership(map[string]firewall.BlockedEntry{addr: row}, pending, local); err != nil || !local[addr] || pending[addr] {
+		t.Fatalf("delivered claim = %v, pending = %v, error %v", local, pending, err)
+	}
 	second := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local-2"}))[0]
 	if second.Claimed {
 		t.Fatal("a second local arrival claimed again")
@@ -392,7 +398,7 @@ func TestCentralAdmissionKeepsLocalStrikeHistory(t *testing.T) {
 	checkPending := func(want bool) {
 		t.Helper()
 		pending := make(map[string]bool)
-		if err := f.db.PendingCentralBlocks(rows, pending); err != nil || pending[ip] != want {
+		if err := f.db.AdmissionBlockOwnership(rows, pending, make(map[string]bool)); err != nil || pending[ip] != want {
 			t.Fatalf("pending = %v, %v, want %v", pending, err, want)
 		}
 	}

@@ -43,6 +43,34 @@ func TestAppliedCentralBlockFollowsLaterLocalClaim(t *testing.T) {
 	}
 }
 
+// A scan that settled a claim from the ledger leaves its stamp behind when
+// its tracker write fails. A later notice replays that stamp and never
+// counts the strike twice.
+func TestAdmissionClaimNoticeReplaysAScanStrike(t *testing.T) {
+	cfg := pendingTestConfig(t)
+	cfg.AutoResponse.PermBlock = true
+	applyBlockTestSetup(t, &outcomeStubBlocker{})
+	const ip = "198.51.100.63"
+	at := time.Now().UTC()
+	stamp := at.Add(time.Minute)
+	claims := loadCentralBlocks(cfg.StatePath)
+	claims.put(ip, centralBlock{Reason: "CSM central: listed", BlockedAt: at, ExpiresAt: at.Add(time.Hour), Admission: true, Local: &localBlockClaim{At: stamp}})
+	if err := saveCentralBlocks(cfg.StatePath, claims); err != nil {
+		t.Fatal(err)
+	}
+	count, interval := PermBlockLimits(cfg)
+	if _, _, err := recordPermBlockStrike(cfg.StatePath, ip, count, interval, stamp, true); err != nil {
+		t.Fatal(err)
+	}
+	RecordAdmissionClaims(cfg, []string{ip})
+	if _, ok := loadCentralBlocks(cfg.StatePath).IPs[ip]; ok {
+		t.Fatal("a replayed claim still counts as central")
+	}
+	if n := len(loadPermBlockTracker(cfg.StatePath).IPs[ip]); n != 1 {
+		t.Fatalf("strikes = %d, want 1", n)
+	}
+}
+
 // A claim notice leaves a legacy central block to the legacy claim path.
 func TestAdmissionClaimLeavesLegacyCentralBlock(t *testing.T) {
 	cfg := pendingTestConfig(t)

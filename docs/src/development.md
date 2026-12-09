@@ -1402,7 +1402,7 @@ After the threat database write, a daemon goroutine records those standing block
 - a repeat-offender strike for a local block
 - the Critical `auto_block` finding that reaches history, alerts and the block digest.
 
-Admission applies its own long blocks. A central-only block earns no strike in either history until a local request claims it. Its ownership is saved beside the tracker before the tracker row, so subnet escalation can distinguish it from a local block.
+Admission applies its own long blocks. A central-only block earns no strike in either history until a local request claims it. CSM saves central ownership before the tracker row. A scan checks the ledger for later claims against the verified firewall action, even with subnet escalation off. It records a local strike once and leaves the admission deadline intact.
 
 - A block already tracked at its start and expiry is skipped, so a repeated delivery changes nothing.
 - A scan that sees a central block before its tracker row waits for delivery before counting that address. Other addresses still count.
@@ -1413,7 +1413,7 @@ Admission applies its own long blocks. A central-only block earns no strike in e
 
 Blocks already queued when the daemon stops are not recorded there. A delivery after the consumer stops is refused and stays pending in the audit outbox, so the next start records it.
 
-Delivery reads each row's central ownership from its candidate, so a row delivered after a local claim arrives local. When a local arrival claims a verified central-only block, the owner hands its address to the same queue, behind the rows it already delivered (`checks.RecordAdmissionClaims`). The consumer drops the address's central ownership and records the legacy strike. An address without that ownership is skipped. Claim notices have no outbox: one lost to a stop or a full queue leaves the block central-only in the legacy tracker until it ends, while the ledger has already counted it.
+Delivery reads each row's central ownership from its candidate, so a row delivered after a local claim arrives local. When a local arrival claims a verified central-only block, the owner hands its address to the same queue, behind the rows it already delivered (`checks.RecordAdmissionClaims`). The consumer drops the address's central ownership and records the legacy strike. An address without that ownership is skipped. A claim a scan already stamped replays that stamp, so the strike counts once. Claim notices have no outbox: the next scan finds a claim lost to a stop or a full queue in the ledger.
 
 #### Status
 
