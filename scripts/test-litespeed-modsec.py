@@ -225,7 +225,10 @@ def comment_payload_probes(port, error_log):
          form, post({"comment": "ok"}), True),
         ("other script", "POST", "/index.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
         ("encoded endpoint", "POST", "/wp-comments%2Dpost.php", form, post({"comment": "<script></script>"}), True),
-        ("literal percent in filename", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), False),
+        # The rule decodes the path once more, because LiteSpeed's decoding is
+        # unproven. On Apache that also denies a double-encoded handler name
+        # carrying a payload, which no genuine commenter sends.
+        ("double-encoded endpoint", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), True),
         ("lookalike name", "POST", "/my-wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
     ]
     failures = []
