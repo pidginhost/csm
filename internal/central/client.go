@@ -60,9 +60,15 @@ func New(cfg Config) (*Client, error) {
 	if cfg.HTTP == nil {
 		// No overall timeout: each request carries its own deadline, and a
 		// full list on a slow link takes minutes.
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.ResponseHeaderTimeout = headerTimeout
-		cfg.HTTP = &http.Client{Transport: tr}
+		transport := http.DefaultTransport
+		if tr, ok := transport.(*http.Transport); ok {
+			clone := tr.Clone()
+			if clone.ResponseHeaderTimeout <= 0 || clone.ResponseHeaderTimeout > headerTimeout {
+				clone.ResponseHeaderTimeout = headerTimeout
+			}
+			transport = clone
+		}
+		cfg.HTTP = &http.Client{Transport: transport}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

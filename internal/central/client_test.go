@@ -1,7 +1,9 @@
 package central
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -170,6 +172,43 @@ func TestNewValidatesConfig(t *testing.T) {
 	tr, ok := c.cfg.HTTP.Transport.(*http.Transport)
 	if c.cfg.HTTP.Timeout != 0 || !ok || tr.ResponseHeaderTimeout != headerTimeout || c.cfg.Now == nil {
 		t.Fatal("default client is not header-bounded, or no clock default")
+	}
+}
+
+func TestNewUsesCustomDefaultTransport(t *testing.T) {
+	offline := errors.New("offline transport")
+	var requestCtx context.Context
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		requestCtx = r.Context()
+		return nil, offline
+	})
+	c := mustNew(t, testConfig(newMemStore(), newClock(testNow), testDiscoveryURL))
+	if err := c.refreshDiscovery(t.Context()); !errors.Is(err, offline) {
+		t.Fatalf("discovery error = %v, want custom transport error", err)
+	}
+	if _, ok := requestCtx.Deadline(); !ok || requestCtx.Err() != context.Canceled {
+		t.Fatal("discovery did not release its request deadline on error")
+	}
+}
+
+func TestNewKeepsStricterTransportTimeouts(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	tr := original.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = time.Second
+	tr.TLSHandshakeTimeout = 2 * time.Second
+	tr.IdleConnTimeout = 3 * time.Second
+	http.DefaultTransport = tr
+
+	c := mustNew(t, testConfig(newMemStore(), newClock(testNow), testDiscoveryURL))
+	got := c.cfg.HTTP.Transport.(*http.Transport)
+	if got == tr || got.ResponseHeaderTimeout != time.Second || tr.ResponseHeaderTimeout != time.Second {
+		t.Fatal("client must clone the transport and keep its shorter header timeout")
+	}
+	if got.DialContext == nil || got.TLSHandshakeTimeout != tr.TLSHandshakeTimeout || got.IdleConnTimeout != tr.IdleConnTimeout {
+		t.Fatal("client lost default transport settings")
 	}
 }
 
