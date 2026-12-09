@@ -146,7 +146,7 @@ func revocation(signer string, kid, rootID string, withIssued bool) json.RawMess
 }
 
 func TestValidRevocation(t *testing.T) {
-	roots := testTrust().Roots
+	trust := testTrust()
 	cases := []struct {
 		name string
 		raw  json.RawMessage
@@ -162,9 +162,13 @@ func TestValidRevocation(t *testing.T) {
 		{"cert typ", cpt.File(map[string]any{"root_id": idOf("root-a"), "issued_at": testNow.Format(cpt.TimeLayout)}, cpt.Sig{Key: cpt.Key("root-b"), Typ: TypeCert}), false},
 	}
 	for _, c := range cases {
-		if got := validRevocation(c.raw, roots); got != c.want {
+		if got := validRevocation(c.raw, trust); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+	trust.RevokedRoots = map[string]bool{idOf("root-b"): true}
+	if validRevocation(revocation("root-b", "", idOf("root-a"), true), trust) {
+		t.Error("accepted a revocation signed by the revoked recovery root")
 	}
 }
 
@@ -205,6 +209,10 @@ func TestRevokedRecoveryRootIsUntrusted(t *testing.T) {
 	trust.RevokedRoots = map[string]bool{idOf("root-b"): true}
 	if trust.RootTrusted(idOf("root-b")) || !trust.RootTrusted(idOf("root-a")) {
 		t.Fatal("RootTrusted wrong with the recovery root revoked")
+	}
+	cert := cpt.Cert(cpt.Key("root-b"), pubOf("sig-1"), certFrom, certTo)
+	if _, ok := openCert(cert, trust, testNow); ok {
+		t.Error("accepted a certificate signed by the revoked recovery root")
 	}
 	if _, _, err := OpenDiscovery(signedDiscovery(discoveryPayload(), "root-b"), trust); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("discovery signed only by the revoked recovery root: %v", err)

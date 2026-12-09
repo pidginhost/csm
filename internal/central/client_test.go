@@ -210,16 +210,30 @@ func TestNewKeepsRevokedPrimaryRevoked(t *testing.T) {
 	if c.trust.RootTrusted(id("root-a")) {
 		t.Fatal("root-a trusted again after a restart")
 	}
+	if c.list != nil || st.get(keyList) != nil {
+		t.Fatal("kept the list certified by the revoked primary")
+	}
 }
 
 // A release that ships a revoked old primary as the recovery root would
 // leave the node with no recovery path; refuse to start instead.
 func TestNewRefusesRevokedRecoveryRoot(t *testing.T) {
 	st := newMemStore()
-	raw, _ := json.Marshal([]string{id("root-b")})
-	st.vals[keyRevokedRoots] = raw
-	_, err := New(testConfig(st, newClock(testNow), testDiscoveryURL))
-	if err == nil || !strings.Contains(err.Error(), "recovery root") || !strings.Contains(err.Error(), id("root-b")) {
+	cfg := testConfig(st, newClock(testNow), testDiscoveryURL)
+	p := discoveryPayload(t0, "https://rep.pidginhost.net/v2/list")
+	p["root_revocations"] = []any{revocationOfRootA()}
+	st.vals[keyDiscovery] = discoveryFile(p, "root-b")
+	mustNew(t, cfg)
+
+	cfg.Roots = roots("root-x", "root-b")
+	c := mustNew(t, cfg)
+	if c.discovery == nil || c.discovery.Root.RootKeyID != id("root-b") || !c.trust.RootTrusted(id("root-x")) {
+		t.Fatal("the old primary's revocation interfered with the replacement roots")
+	}
+
+	cfg.Roots = roots("root-x", "root-a")
+	c, err := New(cfg)
+	if c != nil || err == nil || !strings.Contains(err.Error(), "recovery root") || !strings.Contains(err.Error(), id("root-a")) {
 		t.Fatalf("New with the recovery root revoked: %v", err)
 	}
 }
