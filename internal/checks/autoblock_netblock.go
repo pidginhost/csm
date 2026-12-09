@@ -221,22 +221,28 @@ func countsTowardNetblock(b blockedIP) bool {
 
 // currentlyBlocked is every address blocked right now, from the tracker and
 // from the live kernel set when the engine can list it. An address only an
-// IPv4 mail spray block holds is left out: such blocks neither enter the
-// history nor count, while history the address earned before still counts.
-func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool, h *netblockHistory, blocker IPBlocker) map[string]bool {
+// IPv4 mail spray block or central intelligence alone holds is left out: such
+// blocks neither enter the history nor count, while history the address
+// earned before still counts.
+func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool, h *netblockHistory, blocker IPBlocker, centralOnly map[string]bool) map[string]bool {
 	current := make(map[string]bool, len(tracked)+len(live.V4)+len(live.V6))
-	sprayed := make(map[string]bool)
+	excluded := make(map[string]bool, len(centralOnly))
+	for ip := range centralOnly {
+		excluded[ip] = true
+	}
 	for _, b := range tracked {
-		if !countsTowardNetblock(b) {
-			sprayed[b.IP] = true
-		} else {
+		switch {
+		case centralOnly[b.IP]:
+		case !countsTowardNetblock(b):
+			excluded[b.IP] = true
+		default:
 			current[b.IP] = true
 		}
 	}
 	if useLive {
 		for _, set := range []map[string]struct{}{live.V4, live.V6} {
 			for ip := range set {
-				if !sprayed[ip] {
+				if !excluded[ip] {
 					current[ip] = true
 				}
 			}
@@ -245,7 +251,7 @@ func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, us
 	// A missing family snapshot is unknown, not evidence that an operator's
 	// permanent block ended. Use the same cached fallback as tracker reconciliation.
 	for ip := range h.IPs {
-		if current[ip] || sprayed[ip] {
+		if current[ip] || excluded[ip] {
 			continue
 		}
 		if _, known := live.Contains(ip); useLive && known {

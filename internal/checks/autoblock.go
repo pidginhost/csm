@@ -278,6 +278,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// Load block state
 	work.progress()
 	state := work.loadState(cfg.StatePath)
+	claims := loadCentralBlocks(cfg.StatePath)
 	// Reservations retain the on-disk backlog until the cycle finishes.
 	// Saving the drained queue here would lose unprocessed retries on a crash.
 	sprayReservation := *state
@@ -728,7 +729,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			}
 			*used++
 		}
-		res, err := applyBlockLocked(cfg, blocker, state, ApplyBlockRequest{
+		res, err := applyBlockLocked(cfg, blocker, state, claims, ApplyBlockRequest{
 			ActionID:     cand.ActionID,
 			IP:           ip,
 			EngineReason: blockReason,
@@ -848,6 +849,9 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 	}
 
+	// Every cycle drops the claims of blocks that ended, netblock on or off.
+	centralOnly := claims.only(state, autoBlockNow())
+
 	// Subnet auto-blocking: detect per-family subnet patterns. Runs in
 	// dry-run too so escalations that would fire (from live blocks recorded
 	// before dry-run was enabled) surface as notices.
@@ -884,7 +888,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable, counting current blocks only: %v\n", historyErr)
 			history = &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{}}
 		}
-		current := currentlyBlocked(netblockRows, liveBlocked, useLiveBlocked, history, blocker)
+		current := currentlyBlocked(netblockRows, liveBlocked, useLiveBlocked, history, blocker, centralOnly)
 		historyChanged := recordNetblockHistory(history, netblockRows, current, blocker, now, window)
 		// Direct mail-spray blocks answer the same prior offenders as a
 		// threshold-based block, even when the IP blocks have already ended.
@@ -900,7 +904,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		for _, b := range netblockRows {
 			cidr := subnetEscalationCIDR(b.IP)
 			prior := subnetCauses[cidr]
-			if cidr != "" && b.FindingID != "" && countsTowardNetblock(b) && !c2Listed(cfg, b.IP) && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
+			if cidr != "" && b.FindingID != "" && countsTowardNetblock(b) && !centralOnly[b.IP] && !c2Listed(cfg, b.IP) && (prior.FindingID == "" || b.BlockedAt.After(prior.BlockedAt) || (b.BlockedAt.Equal(prior.BlockedAt) && b.FindingID > prior.FindingID)) {
 				subnetCauses[cidr] = b
 			}
 		}
@@ -958,8 +962,10 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 	}
 
-	// Save state (expired IPs were already pruned at the top of this function)
+	// Save state (expired IPs were already pruned at the top of this function).
+	// Claims first, as ApplyBlock writes them.
 	work.progress()
+	claims.saveIfChanged(cfg.StatePath)
 	work.saveState(cfg.StatePath, state)
 	work.complete()
 

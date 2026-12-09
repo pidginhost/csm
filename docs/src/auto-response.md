@@ -190,7 +190,9 @@ Blocks come from four sources: scan findings, challenges that timed out, central
 - a temporary row in the threat database
 - an entry in the blocked-IPs tracker
 - an `auto_block` finding, visible to the block digest and to alerts
-- one step toward a 30-day repeat-offender block
+- one step toward a 30-day repeat-offender block, unless central intelligence alone placed it
+
+A block central intelligence alone placed earns no step toward a 30-day block and never counts toward a subnet block. When a local detection later asks to block the same address, the block counts as local from then on and earns both.
 
 The older path never lengthens a block that admission applied while it stands. Its offense still counts toward a later block of the address.
 
@@ -249,6 +251,7 @@ Addresses that do not count:
 - An address you whitelisted or cleared, including by bulk whitelist. CSM forgets it.
 - IPv4 addresses blocked for a mail login spray. IPv6 spray blocks do count toward their /64, because one /64 is treated as one source.
 - A saved spray block that is missing from the kernel.
+- An address blocked on central intelligence alone. Once a local detection asks to block it, it counts.
 - An address on `c2_blocklist`, whatever finding asked for the block. A listed command-and-control server is where local processes connect, not a source of attacks. Other blocked addresses in its subnet still count. Such an address never counts toward a 30-day repeat-offender block either.
 
 An operator block that goes away and returns starts fresh history once CSM has seen it gone.
