@@ -312,6 +312,59 @@ func TestPullStatusCodes(t *testing.T) {
 	}
 }
 
+// refusedAt answers the next pull with a 401 dated at, or without Date.
+func refusedAt(fake *fakeCentral, date string) {
+	fake.setLists(reply{status: http.StatusUnauthorized, header: map[string]string{"Date": date}})
+}
+
+func TestPull401WithSkewedDateReportsSkew(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	for name, at := range map[string]time.Time{
+		"node 10 minutes behind": testNow.Add(10 * time.Minute),
+		"node 1 minute ahead":    testNow.Add(-time.Minute),
+	} {
+		refusedAt(fake, at.Format(http.TimeFormat))
+		_, err := c.pull(context.Background())
+		if !errors.Is(err, ErrClockSkew) || !errors.Is(err, ErrUnauthorized) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPull401InsideWindowIsUnauthorized(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	for name, at := range map[string]time.Time{
+		"same second":           testNow,
+		"node 5 minutes behind": testNow.Add(5 * time.Minute),
+		"node 30 seconds ahead": testNow.Add(-30 * time.Second),
+		"node 4 minutes behind": testNow.Add(4 * time.Minute),
+		"node 20 seconds ahead": testNow.Add(-20 * time.Second),
+		// Date has 1 s resolution: one more second is not proof.
+		"node 5m1s behind": testNow.Add(5*time.Minute + time.Second),
+		"node 31s ahead":   testNow.Add(-31 * time.Second),
+	} {
+		refusedAt(fake, at.Format(http.TimeFormat))
+		_, err := c.pull(context.Background())
+		if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrClockSkew) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPull401WithoutDateIsUnauthorized(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	for name, date := range map[string]string{"missing": "", "garbage": "yesterday"} {
+		refusedAt(fake, date)
+		_, err := c.pull(context.Background())
+		if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrClockSkew) {
+			t.Errorf("%s Date: %v", name, err)
+		}
+	}
+}
+
 type countingTransport struct{ calls atomic.Int32 }
 
 func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {

@@ -75,7 +75,7 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 		}
 		return 0, false, nil
 	case http.StatusUnauthorized:
-		return 0, false, ErrUnauthorized
+		return 0, false, refused(resp.header, now)
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		return reporting.RetryAfter(resp.header, now), false, fmt.Errorf("%w: list answered %d", ErrBadStatus, resp.status)
 	default:

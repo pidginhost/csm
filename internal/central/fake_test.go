@@ -90,6 +90,11 @@ func (f *fakeCentral) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Unlock()
 	for k, v := range rep.header {
+		if v == "" {
+			// A nil value suppresses a header the server adds, such as Date.
+			w.Header()[http.CanonicalHeaderKey(k)] = nil
+			continue
+		}
 		w.Header().Set(k, v)
 	}
 	body := rep.body
