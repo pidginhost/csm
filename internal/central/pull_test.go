@@ -176,6 +176,15 @@ func TestPullVersionGapRepullsSnapshot(t *testing.T) {
 	fake := newFakeCentral(t)
 	c, _ := heldClient(t, fake)
 	fake.setLists(diffReply(9, 10, nil, nil), snapshotReply(10, t0))
+	var contexts []context.Context
+	tr := c.cfg.HTTP.Transport
+	c.cfg.HTTP.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if len(contexts) > 0 && contexts[0].Err() != context.Canceled {
+			t.Error("diff request context still active at snapshot retry")
+		}
+		contexts = append(contexts, r.Context())
+		return tr.RoundTrip(r)
+	})
 
 	if _, err := c.pull(context.Background()); err != nil {
 		t.Fatal(err)
@@ -183,6 +192,11 @@ func TestPullVersionGapRepullsSnapshot(t *testing.T) {
 	reqs := fake.requests("/v2/list")
 	if len(reqs) != 2 || since(t, reqs[0]) != "7" || since(t, reqs[1]) != "" {
 		t.Fatalf("requests %+v", reqs)
+	}
+	diffDeadline, diffOK := contexts[0].Deadline()
+	snapshotDeadline, snapshotOK := contexts[1].Deadline()
+	if !diffOK || !snapshotOK || !snapshotDeadline.After(diffDeadline) || contexts[1].Err() != context.Canceled {
+		t.Fatal("snapshot retry did not get and release a fresh deadline")
 	}
 	if v := c.Status().ListVersion; v != 10 {
 		t.Fatalf("version %d", v)
@@ -456,12 +470,23 @@ func TestPullStopsAtListDeadline(t *testing.T) {
 	lowerTimeouts(t, 100*time.Millisecond, 2*time.Second, 100*time.Millisecond)
 	fake := newFakeCentral(t)
 	c, _ := heldClient(t, fake)
-	c.cfg.HTTP = &http.Client{} // an injected client keeps the deadline
+	var receivedGzip bool
+	c.cfg.HTTP = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		// Request gzip explicitly so do reads the compressed stream itself.
+		wire := r.Clone(r.Context())
+		wire.Header.Set("Accept-Encoding", "gzip")
+		resp, err := http.DefaultTransport.RoundTrip(wire)
+		if err == nil {
+			receivedGzip = resp.Header.Get("Content-Encoding") == "gzip"
+		}
+		return resp, err
+	})}
 	slow := diffReply(7, 8, nil, nil)
+	slow.gzip = true
 	slow.trickle = 300 * time.Millisecond
 	fake.setLists(slow)
-	if _, err := c.pull(context.Background()); !isTimeout(err) || c.Status().ListVersion != 7 {
-		t.Fatalf("past the list deadline: %v, version %d", err, c.Status().ListVersion)
+	if _, err := c.pull(context.Background()); !isTimeout(err) || !receivedGzip || c.Status().ListVersion != 7 {
+		t.Fatalf("past the list deadline: %v, gzip headers received %t, version %d", err, receivedGzip, c.Status().ListVersion)
 	}
 }
 
