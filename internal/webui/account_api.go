@@ -91,7 +91,7 @@ func containsAny(s string, subs []string) bool {
 }
 
 func accountFindingMatches(f alert.Finding, name string, prefixes []string) bool {
-	if f.Check == checks.JavaSpawnedShellCheck {
+	if f.Check == checks.JavaSpawnedShellCheck || alert.IsModSecLogFinding(f.Check) {
 		return f.TenantID == name
 	}
 	for _, owner := range []string{f.TenantID, f.CPUser} {

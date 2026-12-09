@@ -148,10 +148,7 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	rule, ruleKnown := modsec.ErrorLogRule(line)
 	ruleID, msg, hostname, uri := rule.ID, rule.Msg, rule.Hostname, rule.URI
 
-	// Skip infra and loopback IPs - consistent with other realtime handlers
-	// (handlers.go:22, autoblock.go:149). Prevents noisy findings and
-	// false escalation from proxied or locally forwarded Apache traffic.
-	if ip != "" && (isInfraIPDaemon(ip, cfg.InfraIPs) || ip == "127.0.0.1" || ip == "::1") {
+	if ignoreModSecClient(ip, cfg) {
 		return nil
 	}
 
@@ -173,7 +170,7 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	check := "modsec_warning_realtime"
 	if strings.HasPrefix(logMessage, "Access denied") {
 		check = "modsec_block_realtime"
-	} else if isLiteSpeed && strings.HasPrefix(logMessage, "mod_security rule ") && strings.Contains(logMessage, "triggered!") {
+	} else if isLiteSpeedTrigger(logMessage, isLiteSpeed) {
 		check = classifyLiteSpeedTrigger(ruleID)
 	}
 
@@ -221,14 +218,48 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 	details := fmt.Sprintf("Rule: %s\nMessage: %s\nHostname: %s\nURI: %s\nRaw: %s",
 		ruleID, msg, hostname, uri, truncateDaemon(line, 300))
 
+	domain := domainOrEmpty(hostname)
 	return []alert.Finding{{
 		Severity: severity,
 		Check:    check,
 		Message:  message,
 		Details:  details,
 		SourceIP: ip,
-		Domain:   domainOrEmpty(hostname),
+		Domain:   domain,
+		TenantID: modsecSiteAccount(domain),
 	}}
+}
+
+// A proxy or locally forwarded request must never escalate against infrastructure.
+func ignoreModSecClient(ip string, cfg *config.Config) bool {
+	return ip != "" && (ip == "127.0.0.1" || ip == "::1" || isInfraIPDaemon(ip, cfg.InfraIPs))
+}
+
+// modsecSiteAccount names the hosting account that owns the requested site,
+// or "" when no account owns it.
+func modsecSiteAccount(domain string) string {
+	if domain == "" {
+		return ""
+	}
+	if strings.Contains(domain, ":") {
+		host, port, err := net.SplitHostPort(domain)
+		if err != nil || strings.HasPrefix(domain, "[") {
+			return ""
+		}
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return ""
+		}
+		domain = host
+	}
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	if owner, ok := checks.AccountOwnerForDomain(domain); ok {
+		return owner
+	}
+	if apex, ok := strings.CutPrefix(domain, "www."); ok {
+		owner, _ := checks.AccountOwnerForDomain(apex)
+		return owner
+	}
+	return ""
 }
 
 // domainOrEmpty returns hostname unless it parses as a bare IP address
@@ -246,6 +277,12 @@ func domainOrEmpty(hostname string) string {
 		return ""
 	}
 	return hostname
+}
+
+// isLiteSpeedTrigger reports LiteSpeed's own "triggered!" line, which names
+// only the rule.
+func isLiteSpeedTrigger(logMessage string, isLiteSpeed bool) bool {
+	return isLiteSpeed && strings.HasPrefix(logMessage, "mod_security rule ") && strings.Contains(logMessage, "triggered!")
 }
 
 // classifyLiteSpeedTrigger decides whether a LiteSpeed mod_security
@@ -369,6 +406,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 				// modsec.ErrorLogClientIP: the server's own client field.
 				Attribution: admission.AttributionHTTPPeer,
 				Domain:      f.Domain,
+				TenantID:    f.TenantID,
 				Claims:      modsecRequestNameClaims(f.Domain),
 			})
 		case outcome.lowConfBurst:
@@ -380,6 +418,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 				Details:  f.Details,
 				SourceIP: ip,
 				Domain:   f.Domain,
+				TenantID: f.TenantID,
 			})
 		}
 		if outcome.classifierGap && ruleID != "" {
@@ -391,6 +430,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 				Details:  f.Details,
 				SourceIP: ip,
 				Domain:   f.Domain,
+				TenantID: f.TenantID,
 			})
 		}
 	}
