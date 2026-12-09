@@ -417,6 +417,15 @@ func (q *queueTx) readmit(cur admission.Episode, line admission.EpisodeLine, req
 	if err != nil {
 		return r, err
 	}
+	// No local request asked for a lifted block, so a local arrival before
+	// the episode's end is new whenever it was observed. Central arrivals
+	// keep the removal gate.
+	if found && block.Central == admission.CentralLifted && !centralArrival(req, e) && q.now.Before(cur.Verified) {
+		if verified {
+			r.state = admission.LineLifted
+		}
+		return r, nil
+	}
 	var left time.Time
 	if found {
 		if left, err = q.blockGone(block); err != nil {
