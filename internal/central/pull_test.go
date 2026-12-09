@@ -320,14 +320,37 @@ func refusedAt(fake *fakeCentral, date string) {
 func TestPull401WithSkewedDateReportsSkew(t *testing.T) {
 	fake := newFakeCentral(t)
 	c, _ := heldClient(t, fake)
-	for name, at := range map[string]time.Time{
-		"node 10 minutes behind": testNow.Add(10 * time.Minute),
-		"node 1 minute ahead":    testNow.Add(-time.Minute),
+	future, past := testNow.AddDate(500, 0, 0), testNow.AddDate(-500, 0, 0)
+	for _, tc := range []struct {
+		date, want string
+	}{
+		{testNow.Add(10 * time.Minute).Format(http.TimeFormat), "10m0s behind the response Date"},
+		{testNow.Add(-time.Minute).In(time.FixedZone("GMT", 0)).Format(time.RFC850), "1m0s ahead of the response Date"},
+		{testNow.Add(302 * time.Second).Format(time.ANSIC), "5m2s behind the response Date"},
+		{future.Format(http.TimeFormat), "behind the response Date " + future.Format(time.RFC3339)},
+		{past.Format(http.TimeFormat), "ahead of the response Date " + past.Format(time.RFC3339)},
 	} {
-		refusedAt(fake, at.Format(http.TimeFormat))
+		refusedAt(fake, tc.date)
 		_, err := c.pull(context.Background())
-		if !errors.Is(err, ErrClockSkew) || !errors.Is(err, ErrUnauthorized) {
-			t.Errorf("%s: %v", name, err)
+		if !errors.Is(err, ErrClockSkew) || !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Date %q: got %v, want a refusal reporting %q", tc.date, err, tc.want)
+		}
+	}
+}
+
+func TestPull401UsesReceiptClockAndUnambiguousDate(t *testing.T) {
+	date := testNow.Add(6 * time.Minute).Format(http.TimeFormat)
+	for _, dates := range [][]string{{date}, {testNow.Format(http.TimeFormat), date}} {
+		clk := newClock(testNow)
+		cfg := testConfig(seeded(t), clk, testDiscoveryURL)
+		cfg.HTTP = &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+			clk.set(testNow.Add(6 * time.Minute))
+			return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Date": dates}, Body: http.NoBody}, nil
+		})}
+		c := mustNew(t, cfg)
+		_, err := c.pull(t.Context())
+		if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrClockSkew) {
+			t.Errorf("Date %q: got %v, want a plain refusal", dates, err)
 		}
 	}
 }

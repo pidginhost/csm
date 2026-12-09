@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -44,17 +45,31 @@ const (
 // refused is the error for a 401 the node saw at now. It names clock skew
 // only when the answer's Date proves it.
 func refused(h http.Header, now time.Time) error {
-	at, err := http.ParseTime(h.Get("Date"))
+	dates := h.Values("Date")
+	if len(dates) != 1 {
+		return ErrUnauthorized
+	}
+	at, err := http.ParseTime(dates[0])
 	if err != nil {
 		return ErrUnauthorized
 	}
-	switch offset := now.Sub(at); {
+	offset := now.Sub(at)
+	var direction string
+	switch {
 	case offset > envelopeAhead+dateResolution:
-		return fmt.Errorf("%w: node clock %s ahead of the service", ErrClockSkew, offset)
-	case -offset > envelopeBehind+dateResolution:
-		return fmt.Errorf("%w: node clock %s behind the service", ErrClockSkew, -offset)
+		direction = "ahead of"
+	case offset < -(envelopeBehind + dateResolution):
+		direction = "behind"
+	default:
+		return ErrUnauthorized
 	}
-	return ErrUnauthorized
+	// Sub saturates for dates centuries apart. Report the readings themselves
+	// when the duration cannot distinguish the true offset from its limit.
+	if offset.Abs() == math.MaxInt64 {
+		return fmt.Errorf("%w: node clock %s %s the response Date %s", ErrClockSkew,
+			now.UTC().Format(time.RFC3339), direction, at.UTC().Format(time.RFC3339))
+	}
+	return fmt.Errorf("%w: node clock %s %s the response Date", ErrClockSkew, offset.Abs(), direction)
 }
 
 // response is a fetched answer with its body read up to a limit.
