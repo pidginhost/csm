@@ -141,6 +141,7 @@ With auto-response, `block_ips` and the firewall enabled, these findings can req
 |---------|-------------|
 | `wp_login_bruteforce` | WordPress login flood via wp-login.php. Eligible for a challenge first. |
 | `xmlrpc_abuse` | XML-RPC endpoint flood. Eligible for a challenge first. |
+| `wp_comment_flood` | One address posting many WordPress comments or reviews. Eligible for a challenge first. |
 | `email_php_form_relay` | A client that made hosted sites mail many outside addresses through their forms. Responses, retries included, need `email_protection.php_relay.ip_recipient_mode: enforce`. Goes to the PoW challenge first when challenge is enabled. |
 | `http_request_flood` | Per-IP HTTP request volume reaches the threshold. Off by default; set `thresholds.http_flood_threshold` above 0 to enable. |
 | `http_scanner_profile` | Random-URL probe pattern from one source IP. Off by default; set `thresholds.http_scanner_min_requests` above 0 to enable. Goes to the PoW challenge first unless `auto_response.http_scanner_action: "block"`. |

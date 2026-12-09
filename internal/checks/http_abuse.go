@@ -115,6 +115,8 @@ type domlogStats struct {
 	httpReqs map[string]int
 	uaCat    map[string]map[uaKind]int
 	samples  map[string]httpSample
+	// commentPosts counts in-window WordPress comment and review posts per IP.
+	commentPosts map[string]int
 	// domains tracks the set of distinct vhosts each IP touched, so the
 	// per-IP aggregate findings can report cross-site spread (one IP
 	// scanning many vhosts on a shared host). Empty-domain records (the
@@ -197,6 +199,7 @@ func newDomlogStats() *domlogStats {
 func newDomlogStatsAt(t time.Time) *domlogStats {
 	return &domlogStats{
 		wpLogin:           make(map[string]int),
+		commentPosts:      make(map[string]int),
 		xmlrpc:            make(map[string]int),
 		userEnum:          make(map[string]int),
 		httpReqs:          make(map[string]int),
@@ -364,6 +367,15 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	}
 	if userEnumHit {
 		s.observe("wp_user_enumeration", ip, r, direct)
+	}
+	// Unlike the login counter, only dated in-window lines count: a quiet
+	// site's old comments must not add up again on every pass.
+	if rec.Method == "POST" && !answered && isCommentPost(rec.URI) && withinCommentFloodWindow(rec.Time, s.scanTime) {
+		s.commentPosts[ip]++
+		s.observe("wp_comment_flood", ip, r, direct)
+		if rec.Domain != "" {
+			s.recordAbuseDomain("wp_comment_flood", ip, rec.Domain)
+		}
 	}
 
 	// Rate and UA counters only fire for requests that fall inside the
@@ -574,9 +586,11 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 
 // emit produces all finding kinds from a single populated domlogStats.
 // Legacy three kinds come first (so existing callers still get them when
-// running through emit), then http_request_flood, then http_ua_spoof.
+// running through emit), then wp_comment_flood, http_request_flood and
+// http_ua_spoof.
 func (s *domlogStats) emit(cfg *config.Config) []alert.Finding {
 	out := s.emitLegacy(cfg)
+	out = append(out, s.emitCommentFlood()...)
 	out = append(out, s.callers.emit()...)
 
 	if cfg != nil && cfg.Thresholds.HTTPFloodThreshold > 0 {
@@ -987,6 +1001,7 @@ func hasEmbeddedScannerProbeExt(pathPrefix string) bool {
 // abusive for the distributed-attack rollup.
 var httpAbuseChecks = map[string]struct{}{
 	"wp_login_bruteforce":         {},
+	"wp_comment_flood":            {},
 	"xmlrpc_abuse":                {},
 	"wp_user_enumeration":         {},
 	"http_request_flood":          {},
@@ -1096,6 +1111,59 @@ func withinHTTPFloodWindow(ts time.Time, cfg *config.Config, now time.Time) bool
 	}
 	cutoff := now.Add(-time.Duration(windowMin) * time.Minute)
 	return !ts.Before(cutoff) && !ts.After(now.Add(time.Minute))
+}
+
+// emitCommentFlood flags each address that posted wpCommentFloodThreshold
+// or more comments or reviews within the window, across all sites.
+func (s *domlogStats) emitCommentFlood() []alert.Finding {
+	var out []alert.Finding
+	for ip, count := range s.commentPosts {
+		if count < wpCommentFloodThreshold {
+			continue
+		}
+		sites := sortedKeys(s.abuseDomains["wp_comment_flood"][ip])
+		f := alert.Finding{
+			Severity: alert.Critical,
+			Check:    "wp_comment_flood",
+			SourceIP: ip,
+			Message:  formatLegacyMessage("WordPress comment flood", ip, count, "posts"),
+		}
+		switch {
+		case len(sites) == 1:
+			f.Domain = sites[0]
+		case len(sites) > 1:
+			f.Message += " across " + itoa(len(sites)) + " sites"
+		}
+		if len(sites) > 0 {
+			shown := sites
+			if len(shown) > 10 {
+				shown = shown[:10]
+			}
+			f.Details = "Sites: " + strings.Join(shown, ", ")
+			if extra := len(sites) - len(shown); extra > 0 {
+				f.Details += " (+" + itoa(extra) + " more)"
+			}
+		}
+		s.stamp(&f, f.Check)
+		out = append(out, f)
+	}
+	return out
+}
+
+// isCommentPost reports whether uri is the WordPress comment handler, also
+// in a subdirectory install or with path info appended.
+func isCommentPost(uri string) bool {
+	path, _, _ := strings.Cut(uri, "?")
+	return strings.HasSuffix(path, "/wp-comments-post.php") || strings.Contains(path, "/wp-comments-post.php/")
+}
+
+// withinCommentFloodWindow reports whether ts falls inside the comment flood
+// window, allowing one minute of clock skew. Undated lines never count.
+func withinCommentFloodWindow(ts, now time.Time) bool {
+	if ts.IsZero() {
+		return false
+	}
+	return !ts.Before(now.Add(-wpCommentFloodWindow)) && !ts.After(now.Add(time.Minute))
 }
 
 func formatLegacyMessage(kind, ip string, n int, unit string) string {

@@ -52,6 +52,11 @@ const (
 	webmailThreshold = 10
 	apiFailThreshold = 10
 
+	// One address posting this many comments or reviews within the window,
+	// across all sites, is flooding them.
+	wpCommentFloodThreshold = 10
+	wpCommentFloodWindow    = 30 * time.Minute
+
 	// domlogTailLines is the built-in default for how many trailing lines
 	// to read from each domlog. Operators can override via
 	// cfg.Thresholds.DomlogTailLines. 500 covers ~10 minutes of traffic

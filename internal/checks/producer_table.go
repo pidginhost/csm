@@ -105,7 +105,7 @@ var producerTable = []ProducerEntry{
 		Checks: []string{"wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce"}, Attribution: mintsHTTPPeer},
 		admission.ParserRef{Name: "access_log", Version: 1}},
 	{admission.ProducerSpec{ID: ProducerDomlogScan, Entry: admission.EntryScan, Observation: admission.ObservationScanPass,
-		Checks: []string{"wp_login_bruteforce", "xmlrpc_abuse", "wp_user_enumeration", "http_request_flood", "http_ua_spoof",
+		Checks: []string{"wp_login_bruteforce", "xmlrpc_abuse", "wp_user_enumeration", "wp_comment_flood", "http_request_flood", "http_ua_spoof",
 			"http_scanner_profile", "http_claimed_bot_unverified", "http_asn_crawl"},
 		Claims: []admission.ClaimKind{admission.ClaimDomain}, Attribution: mintsHTTPClient},
 		admission.ParserRef{Name: "access_log", Version: 1}},

@@ -95,8 +95,8 @@ var checkToAttack = map[string]AttackType{
 
 	// Recon
 	"wp_user_enumeration": AttackRecon,
-	// HTTP-layer abuse from a single source IP: URL enumeration, request
-	// floods, and scanner UA spoofing. Recorded so repeat offenders build
+	// HTTP-layer abuse from a single source IP: URL enumeration, request and
+	// comment floods, and scanner UA spoofing. Recorded so repeat offenders build
 	// local reputation; recon-classed (volume-scored, no brute-force bonus).
 	// "http_distributed_flood" is intentionally excluded: it is an aggregate
 	// per-vhost finding with no single source IP, so RecordFinding has nothing
@@ -105,6 +105,7 @@ var checkToAttack = map[string]AttackType{
 	"http_request_flood":          AttackRecon,
 	"http_claimed_bot_unverified": AttackRecon,
 	"http_ua_spoof":               AttackRecon,
+	"wp_comment_flood":            AttackRecon,
 
 	// WAF: no emitted check maps here today. The two names this table once
 	// listed were never emitted by any release, so WAF blocks have never

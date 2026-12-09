@@ -107,7 +107,7 @@ func TestRunnerFindingNamesMatchesRegisteredRunnersAndChecks(t *testing.T) {
 
 func TestLatestPurgeCheckNamesForTierCriticalIncludesEmittedNames(t *testing.T) {
 	names := LatestPurgeCheckNamesForTier(TierCritical)
-	for _, want := range []string{"wp_bruteforce", "wp_login_bruteforce", "wp_user_enumeration", "xmlrpc_abuse"} {
+	for _, want := range []string{"wp_bruteforce", "wp_comment_flood", "wp_login_bruteforce", "wp_user_enumeration", "xmlrpc_abuse"} {
 		if !slices.Contains(names, want) {
 			t.Fatalf("critical purge names missing %q in %v", want, names)
 		}

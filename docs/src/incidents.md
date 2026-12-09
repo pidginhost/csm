@@ -994,6 +994,7 @@ Attribution gaps:
 | `whm_password_change_noninfra` | security event |  |  |
 | `whm_unauth_scripts_realtime` | ignored | attacker-side |  |
 | `world_writable_php` | ignored | posture |  |
+| `wp_comment_flood` | ignored | attacker-side |  |
 | `wp_core_integrity` | security event |  |  |
 | `wp_core_unverified` | ignored | self-health |  |
 | `wp_login_bruteforce` | ignored | attacker-side |  |

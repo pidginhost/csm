@@ -55,6 +55,7 @@ var (
 		"stalwart_ban":                attackdb.AttackBruteForce,
 		"webmail_bruteforce":          attackdb.AttackBruteForce,
 		"webmail_login_realtime":      attackdb.AttackAuthSuccess,
+		"wp_comment_flood":            attackdb.AttackRecon,
 		"wp_login_bruteforce":         attackdb.AttackBruteForce,
 		"wp_user_enumeration":         attackdb.AttackRecon,
 		"xmlrpc_abuse":                attackdb.AttackBruteForce,
