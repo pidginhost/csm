@@ -685,7 +685,7 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // featureDrain marks an attempt retired before its expiry, which an older
 // build would read as corrupt. featureLongBlocks marks the long-block
 // records' bucket, which an older build refuses as unknown. featureCentral
-// marks a stored central mark, which an older build would drop on re-encode.
+// tells older builds the ledger has stored a central-only block.
 const (
 	featureLive       uint64 = 1 << 0
 	featurePreview    uint64 = 1 << 1

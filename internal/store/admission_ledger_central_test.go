@@ -3,10 +3,12 @@ package store
 import (
 	"encoding/binary"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	bolt "go.etcd.io/bbolt"
 )
 
 // mailRoot is a mail root of target, the check the test central producer
@@ -51,11 +53,61 @@ func TestAdmissionLedgerCentralArrivalSetsTheCentralFeature(t *testing.T) {
 }
 
 func TestAdmissionLedgerCentralPreviewIsMarked(t *testing.T) {
-	f := liveLedgerFixture(t)
-	req := f.centralRequest("192.0.2.32", "central-2")
-	req.Preview = true
-	if c, _ := f.enqueue(req); c.Central != admission.CentralOnly || !c.Preview {
+	f := newLedgerFixture(t)
+	f.begin()
+	spec := mailRoot("192.0.2.32", "central-2")
+	spec.producer = f.mail
+	a := f.arrival(spec)
+	a.Request.Entry, a.Request.Preview = admission.EntryCentral, true
+	before := f.snapshot()
+	f.failNext("group")
+	if _, _, err := f.l.EnqueueGroup([]admission.Arrival{a}, nil); err == nil || !maps.Equal(before, f.snapshot()) {
+		t.Fatal("aborted central preview changed the ledger or reported success")
+	}
+	r := f.arrive(a)[0]
+	if r.Err != nil || !r.Created {
+		t.Fatalf("preview arrival = %+v", r)
+	}
+	if bits, ok := f.metaFeatures(); !ok || bits != featurePreview|featureCentral {
+		t.Fatalf("preview features = %#x, present %t", bits, ok)
+	}
+	f.reopen()
+	if c := f.candidateOf(r.Candidate); c.Central != admission.CentralOnly || !c.Preview {
 		t.Fatalf("central preview = %+v, want a marked preview", c)
+	}
+}
+
+func TestAdmissionLedgerUpgradeChecksCentralMarkBeforePruning(t *testing.T) {
+	f := newLedgerFixture(t)
+	_, id := f.enqueue(f.centralRequest("192.0.2.34", "oldest"))
+	ended, err := f.l.Terminate(id, admission.ReasonProtected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.schemaThree()
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, 0))
+	// Only the oldest ending carries the unsupported mark. The upgrade
+	// would discard it to make room for the newer endings.
+	if err = f.db.bolt.Update(func(tx *bolt.Tx) error {
+		c := ended
+		c.Central, c.Entry = 0, admission.EntryScan
+		c.FirstQueued = c.FirstQueued.Add(time.Nanosecond)
+		for range admission.MaxEndedCandidates {
+			c.Key.Generation++
+			if putErr := putCandidate(tx, c); putErr != nil {
+				return putErr
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.snapshot()
+	if _, err = OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
+		t.Fatalf("upgrade with a central mark missing its bit = %v", err)
+	}
+	if !maps.Equal(before, f.snapshot()) {
+		t.Fatal("refused upgrade changed the ledger")
 	}
 }
 
@@ -229,5 +281,51 @@ func TestAdmissionLedgerLocalPreviewClaims(t *testing.T) {
 	}
 	if c := f.candidateOf(id); c.Central != 0 || !c.Preview {
 		t.Fatalf("after a local preview: mark %v, preview %v", c.Central, c.Preview)
+	}
+}
+
+func TestAdmissionLedgerChargesCentralMarkOnce(t *testing.T) {
+	f := liveLedgerFixture(t)
+	c, id := f.enqueue(f.centralRequest("192.0.2.35", "charged"))
+	bound, err := c.MaxBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, a, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil || !granted {
+		t.Fatalf("reserve = %t, %v", granted, err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil {
+		t.Fatal(err)
+	}
+	f.reopen()
+	h, found := f.historyEntry(id)
+	if !found || f.candidateOf(id).Central != admission.CentralOnly || h.Charged() != f.cost(id) {
+		t.Fatal("verified central block lost its mark or history charge")
+	}
+	// Both marks occupy one digit. Clearing the mark frees the whole
+	// field, so neither change can outgrow the first reservation.
+	if err = f.db.bolt.View(func(tx *bolt.Tx) error {
+		for _, mark := range []admission.CentralMark{admission.CentralOnly, admission.CentralLifted, 0} {
+			c.Central = mark
+			saved := 0
+			if mark == 0 {
+				saved = len(`,"central":1`)
+			}
+			size, sizeErr := c.MaxBytes()
+			if sizeErr != nil || size != bound-saved {
+				t.Errorf("mark %d: bound %d, %v, want %d", mark, size, sizeErr, bound-saved)
+			}
+			cost, costErr := historyCostOf(tx, c)
+			if costErr != nil || int(cost) != int(h.Charged())-saved {
+				t.Errorf("mark %d: cost %d, %v, want %d", mark, cost, costErr, int(h.Charged())-saved)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
