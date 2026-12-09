@@ -322,7 +322,7 @@ type Config struct {
 
 		// DomlogMaxFiles caps how many per-domain access logs the WP brute
 		// force check scans per cycle. Sites are ranked by recent mtime so
-		// the cap chops least-active domains. Default 500. Bump on hosts
+		// the cap chops least-active domains. Default 1000. Bump on hosts
 		// with many active domains so late-alphabet sites are not skipped.
 		DomlogMaxFiles int `yaml:"domlog_max_files"`
 
@@ -1927,7 +1927,7 @@ func applyDefaults(cfg *Config, presence defaultPresence) {
 		cfg.Thresholds.PHPConfigWalkMaxEntries = 500000
 	}
 	if cfg.Thresholds.DomlogMaxFiles == 0 {
-		cfg.Thresholds.DomlogMaxFiles = 500
+		cfg.Thresholds.DomlogMaxFiles = 1000
 	}
 	if cfg.Thresholds.AccountScanMaxFiles == 0 {
 		cfg.Thresholds.AccountScanMaxFiles = 10000

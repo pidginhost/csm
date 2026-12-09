@@ -12,6 +12,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - Database scans now catch more disguised forms of character-code script obfuscation.
+- On cPanel, web attack detection and WordPress loopback warnings now also read plain-HTTP site traffic. Busy hosts may need a higher site log limit in Settings.
 - Firewall validation warns when the passive FTP range exposes a restricted port to the public.
 - The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.

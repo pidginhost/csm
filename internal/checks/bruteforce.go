@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -62,7 +63,7 @@ const (
 
 	// domlogMaxFiles caps the number of domlogs scanned per cycle
 	// to prevent unbounded I/O on servers with thousands of domains.
-	domlogMaxFiles = 500
+	domlogMaxFiles = 1000
 )
 
 // CheckWPBruteForce detects brute force attacks against wp-login.php and
@@ -216,6 +217,24 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 	// Only the selected candidate is scanned centrally. Exclude its aliases,
 	// while keeping unselected candidates eligible for per-vhost discovery.
 	addCentralAccessLog(centralLogs, centralPath)
+	// The two protocol names can be hard links, including to a central log.
+	// An append changes ctime, so identify a stream by device and inode alone.
+	seenFiles := make(map[[2]uint64]bool)
+	alreadyCounted := func(info os.FileInfo) bool {
+		id, ok := selfWriteIdentityFromFileInfo(info)
+		if !ok {
+			return false
+		}
+		key := [2]uint64{id.Device, id.Inode}
+		seen := seenFiles[key]
+		seenFiles[key] = true
+		return seen
+	}
+	for path := range centralLogs {
+		if info, err := osFS.Stat(path); err == nil {
+			alreadyCounted(info)
+		}
+	}
 	var domlogs []string
 	for _, pattern := range globs {
 		if err := ctx.Err(); err != nil {
@@ -241,8 +260,12 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 			return nil
 		}
 
-		// Resolve symlinks first -- cPanel symlinks SSL and non-SSL
-		// logs to the same backing file; dedupe on the real path.
+		if platformInfo.CPanelDomlogNames && !cPanelAccessLogName(filepath.Base(dl)) {
+			continue
+		}
+
+		// Several globs or a symlinked log
+		// directory can name the same file; dedupe on the real path.
 		real, err := filepath.EvalSymlinks(dl)
 		if err != nil {
 			if onError != nil {
@@ -266,7 +289,7 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 			observeDomlogDrop("stat_error")
 			continue
 		}
-		if info.ModTime().Before(cutoff) {
+		if !info.Mode().IsRegular() || info.ModTime().Before(cutoff) || alreadyCounted(info) {
 			continue
 		}
 
@@ -292,6 +315,28 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 		out[i] = e.path
 	}
 	return out
+}
+
+// cPanel keeps separate HTTP and HTTPS files. Older layouts can use _log.
+func cPanelAccessLogName(name string) bool {
+	if strings.TrimSpace(name) != name || strings.HasSuffix(name, "-bytes_log") {
+		return false
+	}
+	for _, suffix := range []string{"-ssl_log", "_log"} {
+		if domain, ok := strings.CutSuffix(name, suffix); ok {
+			return cleanDomlogDomain(domain) != ""
+		}
+	}
+	if cleanDomlogDomain(name) == "" {
+		return false
+	}
+	// A recently rotated or compressed log can be newer than the active one.
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".gz", ".bz2", ".xz", ".zst":
+		return false
+	}
+	return strings.Trim(ext, ".0123456789") != ""
 }
 
 func centralAccessLogSet(configured []string) map[string]bool {
@@ -356,9 +401,15 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 				break
 			}
 		}
+		f, err := openTenantRegularFile(p)
+		if err != nil {
+			continue
+		}
+		records := tailOpenFileRecords(f, tailLines)
+		_ = f.Close()
 		domain := domainFromDomlogPath(p)
 		account := domainAccountOwner(domain)
-		for _, r := range tailFileRecords(p, tailLines) {
+		for _, r := range records {
 			rec, ok := parse(r.text)
 			if !ok {
 				continue

@@ -56,7 +56,7 @@ A WordPress site runs background work by sending a request to itself, a loopback
 `perf_wp_loopback` reports a job that runs more often than that. It counts the last three complete local clock hours in every active vhost log. The hour in progress is not counted.
 
 - It counts POST requests with WordPress's own User-Agent from the loopback interface or one of the server's addresses.
-- The count is kept per job. A job is the full logged path plus the admin-ajax `action`. Shortened display names do not merge jobs.
+- The count is kept per job. With the default cPanel log layout it includes both HTTP and HTTPS requests for the site. Custom `web_server.domlog_globs` are evaluated per file because a proxy and its backend can log the same request. A job is the full logged path plus the admin-ajax `action`. Shortened display names do not merge jobs.
 - A job over 60 an hour in each of the three hours is reported as a Warning on the Performance page.
 - The finding shows the hourly counts, how many runs failed with a 5xx error, and the User-Agent.
 
@@ -202,6 +202,7 @@ Request timestamps record when requests started, but log lines are written when 
 - Memory for distinct jobs is bounded.
 - The scan stops at its deadline, including inside oversized lines.
 - A log that cannot be read, or exceeds the job budget, keeps its saved position and its prior findings until a later run succeeds.
+- When the check finds both cPanel site logs but can read only one, that log can still trigger a warning. The warning identifies its counts as partial.
 
 ### How MyISAM tables are matched to installs
 

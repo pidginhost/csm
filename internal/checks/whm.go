@@ -236,13 +236,16 @@ func tailFileRecords(path string, maxLines int) []syslogRecord {
 	if maxLines <= 0 {
 		return nil
 	}
-
 	f, err := osFS.Open(path)
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = f.Close() }()
 
+	return tailOpenFileRecords(f, maxLines)
+}
+
+func tailOpenFileRecords(f *os.File, maxLines int) []syslogRecord {
 	// Seek to end and read backwards to find last N lines
 	info, err := f.Stat()
 	if err != nil {
