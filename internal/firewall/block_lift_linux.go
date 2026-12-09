@@ -5,6 +5,9 @@ package firewall
 import (
 	"errors"
 	"fmt"
+	"net"
+	"slices"
+	"time"
 
 	"github.com/google/nftables"
 )
@@ -110,73 +113,52 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 	if err = e.checkpointBlockRemovalLocked(); err != nil {
 		return nil, err
 	}
-	snap, err := e.blockSnapshotLocked()
+	snap, err := e.readBlockSnapshotLocked(e.readBlockOwnershipLocked)
 	if err != nil {
 		return nil, err
 	}
-	lifted := func(row BlockedEntry) bool {
-		return named[BlockAction{Action: row.ActionID, IP: retirementIPKey(row.IP)}]
-	}
-	claimed := make(map[string]bool)
-	next := copyFirewallState(snap.prior)
-	kept := next.Blocked[:0]
-	gone := make(map[BlockAction]bool)
-	for _, row := range next.Blocked {
-		ip := retirementIPKey(row.IP)
-		if lifted(row) {
-			gone[BlockAction{Action: row.ActionID, IP: ip}] = true
-			continue
-		}
-		if row.ExpiresAt.IsZero() || row.ExpiresAt.After(snap.at) {
-			claimed[ip] = true
-		}
-		kept = append(kept, row)
-	}
-	if len(gone) > 0 || e.blockRemovalPending {
-		next.Blocked = kept
-		if err = e.saveBlockRemovalLocked(next); err != nil {
-			return nil, err
-		}
-		ids := make(map[string]bool, len(gone))
-		for m := range gone {
-			ids[m.Action] = true
-		}
-		e.forgetBlockActionsLocked(ids)
-		for _, m := range canonical {
-			if gone[m] {
-				e.legacyFileAuditLocked("lift", m.IP, "", SourceAutoResponse, 0)
-				delete(gone, m)
-			}
-		}
+	if err = e.removeLiftRowsLocked(&snap.prior, named, canonical); err != nil {
+		return nil, err
 	}
 
-	out := make([]bool, len(canonical))
-	e.leaseNowLocked()
-	sendAt := e.lease.at
-	deletes := make(map[*nftables.Set][]nftables.SetElement)
-	queued := make(map[string]bool)
-	for i, m := range canonical {
-		observed, live := snap.live[m.IP]
-		el := observed.el
-		switch {
-		case unread[i]:
-			continue
-		case !live || claimed[m.IP] || queued[m.IP]:
-			// Nothing to delete, or another row keeps the element.
-		case (el.Timeout != 0 || el.Expires != 0) && el.Expires-sendAt.Sub(observed.before) <= blockBatchMinLifetime:
-			// A transaction deleting an element that expired first fails
-			// whole: leave this one to expire.
-			continue
-		default:
-			set, key, err := e.resolveIPSet(m.IP, e.setBlocked, e.setBlocked6)
-			if err != nil {
-				return nil, err
-			}
-			deletes[set] = append(deletes[set], nftables.SetElement{Key: key})
-			queued[m.IP] = true
+	// A permanent claim outlasts every timed claim at the same address.
+	claims := make(map[string]time.Time)
+	for _, row := range snap.prior.Blocked {
+		ip := retirementIPKey(row.IP)
+		until, found := claims[ip]
+		if !found || (!until.IsZero() && (row.ExpiresAt.IsZero() || row.ExpiresAt.After(until))) {
+			claims[ip] = row.ExpiresAt
 		}
-		out[i] = true
 	}
+	plan := func() ([]bool, map[*nftables.Set][]nftables.SetElement) {
+		at := e.leaseNowLocked()
+		out := make([]bool, len(canonical))
+		deletes := make(map[*nftables.Set][]nftables.SetElement)
+		queued := make(map[string]bool)
+		for i, m := range canonical {
+			if unread[i] {
+				continue
+			}
+			observed, live := snap.live[m.IP]
+			until, claimed := claims[m.IP]
+			switch {
+			case !live || (claimed && (until.IsZero() || until.After(at))) || queued[m.IP]:
+			case (observed.el.Timeout != 0 || observed.el.Expires != 0) &&
+				observed.el.Expires-e.lease.at.Sub(observed.before) <= blockBatchMinLifetime:
+				continue
+			default:
+				set := e.setBlocked
+				if len(observed.el.Key) == net.IPv6len {
+					set = e.setBlocked6
+				}
+				deletes[set] = append(deletes[set], nftables.SetElement{Key: observed.el.Key})
+				queued[m.IP] = true
+			}
+			out[i] = true
+		}
+		return out, deletes
+	}
+	out, deletes := plan()
 	if len(deletes) == 0 {
 		return out, nil
 	}
@@ -185,6 +167,11 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 		return nil, err
 	}
 	defer func() { _ = conn.CloseLasting() }()
+	// Dialing can consume the expiry margin or the last competing claim.
+	out, deletes = plan()
+	if len(deletes) == 0 {
+		return out, nil
+	}
 	for set, elements := range deletes {
 		if err = conn.SetDeleteElements(set, elements); err != nil {
 			return nil, fmt.Errorf("lifting blocks: %w", err)
@@ -194,4 +181,33 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 		return nil, fmt.Errorf("lifting blocks: %w", err)
 	}
 	return out, nil
+}
+
+func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockAction]bool, actions []BlockAction) error {
+	removed := make(map[BlockAction]bool)
+	state.Blocked = slices.DeleteFunc(state.Blocked, func(row BlockedEntry) bool {
+		m := BlockAction{Action: row.ActionID, IP: retirementIPKey(row.IP)}
+		if !named[m] {
+			return false
+		}
+		removed[m] = true
+		return true
+	})
+	if len(removed) == 0 && !e.blockRemovalPending {
+		return nil
+	}
+	err := e.saveBlockRemovalLocked(*state)
+	// Once the rename is visible, a retry cannot identify the removed rows
+	// to audit them. The kernel still waits for confirmed durability.
+	var visible *stateDurabilityError
+	if err != nil && !errors.As(err, &visible) {
+		return err
+	}
+	for _, m := range actions {
+		if removed[m] {
+			e.legacyFileAuditLocked("lift", m.IP, "", SourceAutoResponse, 0)
+			delete(removed, m)
+		}
+	}
+	return err
 }
