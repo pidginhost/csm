@@ -489,7 +489,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 
 		// Skip IPs that are already being challenged, but do not let a
 		// prior challenge suppress a later hard-block-only finding.
-		if cl := GetChallengeIPList(); cl != nil && cl.Contains(ip) && shouldSkipAutoBlockForChallenge(cfg, f) {
+		if cl := GetChallengeIPList(); cl != nil && shouldSkipAutoBlockForChallenge(cfg, f) && localChallengeListed(cl, ip) {
 			continue
 		}
 

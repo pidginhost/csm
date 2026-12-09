@@ -144,20 +144,21 @@ func TestSetPassStoreRestoresRememberedPasses(t *testing.T) {
 	l := NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
 	now := time.Now()
 	err := l.SetPassStore(&fakePassStore{known: map[string]time.Time{
-		"203.0.113.73": now.Add(-time.Hour),
-		"203.0.113.74": now.Add(-PassMemory - time.Hour),
+		"2001:db8::73":          now.Add(-2 * time.Hour),
+		"2001:db8:0:0:0:0:0:73": now.Add(-time.Hour),
+		"203.0.113.74":          now.Add(-PassMemory - time.Hour),
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	passes, _ := l.Passes()
-	if _, ok := passes["203.0.113.73"]; !ok {
-		t.Fatal("a recent pass was not restored")
+	if len(passes) != 1 || !passes["2001:db8::73"].Equal(now.Add(-time.Hour)) {
+		t.Fatalf("restored passes = %v, want the latest pass for the address", passes)
 	}
 	if _, ok := passes["203.0.113.74"]; ok {
 		t.Fatal("a pass older than the pass memory was restored")
 	}
-	l.Add("203.0.113.73", "routed again", -time.Second)
+	l.Add("2001:db8::73", "routed again", -time.Second)
 	if got := l.ExpiredEntries(); len(got) != 0 {
 		t.Fatalf("timeout after a restored pass escalated: %+v", got)
 	}
