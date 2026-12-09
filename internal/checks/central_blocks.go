@@ -83,6 +83,9 @@ type centralBlocks struct {
 	// records are gone. It cannot authorize a firewall operation.
 	Cleanup map[string]liftCleanup `json:"cleanup,omitempty"`
 	dirty   bool
+	// unread keeps a file that could not be read from being replaced: it
+	// may still hold every earlier claim.
+	unread error
 }
 
 // loadCentralBlocks never fails a caller: a missing or damaged file holds no
@@ -105,6 +108,7 @@ func readCentralBlocks(statePath string) (*centralBlocks, error) {
 		return empty, nil
 	}
 	if err != nil {
+		empty.unread = err
 		return empty, err
 	}
 	empty.dirty = true // A damaged ownership file is replaced on the next bookkeeping write.
@@ -140,6 +144,9 @@ func readCentralBlocks(statePath string) (*centralBlocks, error) {
 }
 
 func saveCentralBlocks(statePath string, cb *centralBlocks) error {
+	if cb.unread != nil {
+		return fmt.Errorf("not replacing unread claims: %w", cb.unread)
+	}
 	if err := atomicio.AtomicWriteJSON(filepath.Join(statePath, centralBlocksFile), 0o600, cb); err != nil {
 		return err
 	}
