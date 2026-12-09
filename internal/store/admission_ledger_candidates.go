@@ -52,6 +52,9 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	if err == nil && c.Preview {
 		err = addFeature(tx, featurePreview)
 	}
+	if err == nil && c.Central != 0 {
+		err = addFeature(tx, featureCentral)
+	}
 	if err != nil {
 		return err
 	}
@@ -206,6 +209,7 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 		Entry:       req.Entry,
 		PreviewTTL:  req.PreviewTTL,
 		Preview:     req.Preview,
+		Central:     centralMark(key.Kind, req.Entry),
 		Check:       primary.Check(),
 		FindingID:   primary.FindingID(),
 		Roots:       ids,
@@ -223,6 +227,14 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 		}
 	}
 	return c, true, putCandidate(tx, c)
+}
+
+// centralMark marks a block central intelligence alone asked for.
+func centralMark(kind admission.Kind, entry admission.Entry) admission.CentralMark {
+	if kind == admission.KindBlockIP && entry == admission.EntryCentral {
+		return admission.CentralOnly
+	}
+	return 0
 }
 
 // coalesceTx revalidates a repeated request against current policy and

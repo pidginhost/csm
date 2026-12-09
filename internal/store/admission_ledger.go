@@ -684,13 +684,15 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // stored preview stamp, which an older build would drop on re-encode.
 // featureDrain marks an attempt retired before its expiry, which an older
 // build would read as corrupt. featureLongBlocks marks the long-block
-// records' bucket, which an older build refuses as unknown.
+// records' bucket, which an older build refuses as unknown. featureCentral
+// marks a stored central mark, which an older build would drop on re-encode.
 const (
 	featureLive       uint64 = 1 << 0
 	featurePreview    uint64 = 1 << 1
 	featureDrain      uint64 = 1 << 2
 	featureLongBlocks uint64 = 1 << 3
-	knownFeatures            = featureLive | featurePreview | featureDrain | featureLongBlocks
+	featureCentral    uint64 = 1 << 4
+	knownFeatures            = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit
