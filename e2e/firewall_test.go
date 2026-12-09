@@ -55,7 +55,7 @@ func TestNFTablesEngineLifecycle(t *testing.T) {
 	})
 
 	t.Run("AllowRemove", func(t *testing.T) {
-		err := engine.AllowIP("10.99.99.1", "integration-test")
+		err := engine.AllowIP("10.99.99.1", "integration-test", firewall.SourceCLI)
 		if err != nil {
 			t.Fatalf("AllowIP: %v", err)
 		}
@@ -66,7 +66,7 @@ func TestNFTablesEngineLifecycle(t *testing.T) {
 	})
 
 	t.Run("TempAllow", func(t *testing.T) {
-		err := engine.TempAllowIP("10.99.99.2", "temp-test", 5*time.Minute)
+		err := engine.TempAllowIP("10.99.99.2", "temp-test", firewall.SourceCLI, 5*time.Minute)
 		if err != nil {
 			t.Fatalf("TempAllowIP: %v", err)
 		}
@@ -88,7 +88,7 @@ func TestNFTablesEngineLifecycle(t *testing.T) {
 	})
 
 	t.Run("AllowIPPort", func(t *testing.T) {
-		err := engine.AllowIPPort("10.99.99.3", 3306, "tcp", "mysql-test")
+		err := engine.AllowIPPort("10.99.99.3", 3306, "tcp", "mysql-test", firewall.SourceCLI)
 		if err != nil {
 			t.Fatalf("AllowIPPort: %v", err)
 		}
@@ -130,7 +130,7 @@ func TestNFTablesEngineRestart(t *testing.T) {
 		t.Fatalf("Apply: %v", err)
 	}
 	const ip = "192.0.2.50"
-	if err = engine1.BlockIPForce(ip, "restart-test", 0); err != nil {
+	if err = engine1.BlockIPForce(ip, "restart-test", firewall.SourceCLI, 0); err != nil {
 		t.Fatalf("BlockIPForce: %v", err)
 	}
 	if blocked, liveErr := engine1.IsBlockedLive(ip); liveErr != nil || !blocked {
