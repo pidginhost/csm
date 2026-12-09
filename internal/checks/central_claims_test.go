@@ -115,8 +115,9 @@ func TestLocalClaimEarnsLengthening(t *testing.T) {
 
 func TestDryRunClaimLengthensNothing(t *testing.T) {
 	cfg, b := claimSetup(t)
-	cfg.AutoResponse.PermBlockCount = 1
+	cfg.AutoResponse.PermBlockCount = 2
 	const ip = "203.0.113.77"
+	savePermBlockTracker(cfg.StatePath, &permBlockTracker{IPs: map[string][]time.Time{ip: {time.Now().Add(-time.Hour)}}})
 	centralBlockOf(t, cfg, ip)
 	dryRun := true
 	cfg.AutoResponse.DryRun = &dryRun
@@ -126,6 +127,9 @@ func TestDryRunClaimLengthensNothing(t *testing.T) {
 	}
 	if _, ok := loadCentralBlocks(cfg.StatePath).IPs[ip]; !ok {
 		t.Fatal("dry run claimed the central block")
+	}
+	if n := len(loadPermBlockTracker(cfg.StatePath).IPs[ip]); n != 1 {
+		t.Fatalf("dry run left %d strikes, want the original strike", n)
 	}
 }
 

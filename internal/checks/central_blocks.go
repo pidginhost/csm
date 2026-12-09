@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -26,22 +27,43 @@ const centralBlocksFile = "central_blocks.json"
 // Reason is the engine reason it was applied with. Admission marks a block
 // the admission owner applied, whose claims the ledger settles.
 type centralBlock struct {
-	Reason    string    `json:"reason"`
-	BlockedAt time.Time `json:"blocked_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Admission bool      `json:"admission,omitempty"`
+	Reason    string           `json:"reason"`
+	BlockedAt time.Time        `json:"blocked_at"`
+	ExpiresAt time.Time        `json:"expires_at"`
+	Admission bool             `json:"admission,omitempty"`
+	Local     *localBlockClaim `json:"local,omitempty"`
+	settled   bool
+}
+
+// A local request survives a restart between its strike and the tracker write.
+// Its timestamp identifies that strike and fixes the deadline on replay.
+type localBlockClaim struct {
+	EngineStart time.Time    `json:"engine_start,omitzero"`
+	At          time.Time    `json:"at"`
+	Cause       *alert.Cause `json:"cause,omitempty"`
 }
 
 // Admission copies the firewall timestamps. Legacy records its start after
 // the kernel call returns, so its tracker and firewall timestamps can differ.
 func (c centralBlock) matches(entry firewall.BlockedEntry) bool {
-	if c.Reason != entry.Reason {
+	if c.Admission {
+		return c.Reason == entry.Reason && entry.ActionID != "" && entry.BlockedAt.Equal(c.BlockedAt) && entry.ExpiresAt.Equal(c.ExpiresAt)
+	}
+	return c.legacyRow(entry)
+}
+
+// legacyRow reports whether r is still the automatic legacy block c records,
+// including the extension an interrupted local claim already applied.
+func (c centralBlock) legacyRow(r firewall.BlockedEntry) bool {
+	if !r.Automatic || r.ActionID != "" || r.Unverified {
 		return false
 	}
-	if c.Admission {
-		return entry.ActionID != "" && entry.BlockedAt.Equal(c.BlockedAt) && entry.ExpiresAt.Equal(c.ExpiresAt)
+	// The engine uses its lease clock. Compare only stamps from that clock.
+	if c.Local != nil && !c.Local.EngineStart.IsZero() && !r.BlockedAt.Equal(c.Local.EngineStart) {
+		return false
 	}
-	return entry.Automatic
+	recovering := c.Local != nil && r.BlockedAt.Equal(c.Local.EngineStart) && strings.HasPrefix(r.Reason, "PERMBLOCK: ")
+	return r.Reason == c.Reason || recovering
 }
 
 // centralBlocks is read and written only while the autoBlockQueues work is
@@ -122,6 +144,16 @@ func (cb *centralBlocks) drop(ip string) {
 	}
 }
 
+func (cb *centralBlocks) hasLegacy(ip string) bool {
+	c, ok := cb.IPs[normalizeBlockIP(ip)]
+	return ok && !c.Admission
+}
+
+// Keep an interrupted claim while its verified extension could still be live.
+func (c centralBlock) expired(now time.Time) bool {
+	return !now.Before(c.ExpiresAt) && (c.Local == nil || !now.Before(c.Local.At.Add(admission.LongLifetime)))
+}
+
 // A live address can change owners between scans. Retire obsolete rows
 // so a later subnet block cannot cite the finding for the former block.
 func (cb *centralBlocks) dropReplacements(state *blockState, entries map[string]firewall.BlockedEntry) map[string]bool {
@@ -139,6 +171,7 @@ func (cb *centralBlocks) dropReplacements(state *blockState, entries map[string]
 }
 
 // prune keeps a claim only while the matching tracker row stands unexpired.
+// An interrupted local claim stands until its extension could have ended.
 func (cb *centralBlocks) prune(state *blockState, now time.Time) {
 	if len(cb.IPs) == 0 {
 		return
@@ -154,7 +187,7 @@ func (cb *centralBlocks) prune(state *blockState, now time.Time) {
 		}
 		if row.BlockedAt.After(c.BlockedAt) {
 			cb.drop(ip)
-		} else if row.BlockedAt.Equal(c.BlockedAt) && now.Before(row.ExpiresAt) && now.Before(c.ExpiresAt) {
+		} else if row.BlockedAt.Equal(c.BlockedAt) && !c.expired(now) && (c.Local != nil || now.Before(row.ExpiresAt)) {
 			standing[ip] = true
 		}
 	}
@@ -165,54 +198,157 @@ func (cb *centralBlocks) prune(state *blockState, now time.Time) {
 	}
 }
 
-// claimed returns ip's central-only block when one stands now.
-func (cb *centralBlocks) claimed(state *blockState, ip string, now time.Time) (centralBlock, bool) {
-	ip = normalizeBlockIP(ip)
-	c, ok := cb.IPs[ip]
-	if !ok || !now.Before(c.ExpiresAt) {
-		return centralBlock{}, false
+// saveClaimedState retires completed requests only after the tracker contains
+// their local evidence and final deadline. A failed write leaves them replayable.
+func (w *autoBlockStateWork) saveClaimedState(path string, state *blockState, claims *centralBlocks) {
+	w.progress()
+	if err := w.writeState(path, state); err != nil {
+		logBlockStateFailure(path, err)
+		return
 	}
-	for _, r := range state.IPs {
-		if normalizeBlockIP(r.IP) == ip && r.BlockedAt.Equal(c.BlockedAt) {
-			return c, true
+	for ip, c := range claims.IPs {
+		if c.settled {
+			claims.drop(ip)
 		}
 	}
-	return centralBlock{}, false
+	claims.saveIfChanged(path)
 }
 
-// claimLocalBlock makes ip's central-only block local when a local detection
-// asks to block the address: the block earns the strike and lengthening
-// that request would have earned, and counts toward subnet blocks from now
-// on. A block admission applied is the ledger's to settle. The caller holds
-// the work and saves claims, then state.
-func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, ip, findingID string, progress func()) []alert.Finding {
-	// Dry run lengthens nothing.
-	if blocker == nil || !isAutoResponseActive(cfg) {
-		return nil
-	}
+// claimLocalBlock runs with the block state lock held. Admission-owned blocks
+// are settled in the admission ledger.
+func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, ip string, cause *alert.Cause, progress func()) []alert.Finding {
 	ip = normalizeBlockIP(ip)
-	c, ok := claims.claimed(state, ip, autoBlockNow())
-	if !ok || c.Admission {
+	c, ok := claims.IPs[ip]
+	now := autoBlockNow()
+	if !ok || c.Admission || c.settled || blocker == nil || !isAutoResponseActive(cfg) || c.expired(now) {
 		return nil
 	}
-	claims.drop(ip)
-	req := ApplyBlockRequest{IP: ip, FindingID: findingID, TTL: c.ExpiresAt.Sub(c.BlockedAt)}
-	expiresAt, escalation := repeatBlockDeadline(cfg, blocker, req, c.BlockedAt, progress)
-	if escalation == "" {
+	if isInfraIP(ip, config.EffectiveFirewallConfig(cfg).InfraIPs) || IsTrustedProxy(ip, cfg) {
 		return nil
 	}
-	reason := c.Reason
-	for i := range state.IPs {
-		if normalizeBlockIP(state.IPs[i].IP) == ip && state.IPs[i].BlockedAt.Equal(c.BlockedAt) {
-			state.IPs[i].ExpiresAt = expiresAt
-			reason = state.IPs[i].Reason
+	if p, ok := blocker.(blockProtector); ok && p.BlockProtected(ip) {
+		return nil
+	}
+	if a, ok := blocker.(allowChecker); ok && a.IsAllowed(ip) {
+		return nil
+	}
+	if a, ok := blocker.(interface{ AutoBlockSoftAllowed(string) bool }); ok && a.AutoBlockSoftAllowed(ip) {
+		return nil
+	}
+	rowIndex := slices.IndexFunc(state.IPs, func(row blockedIP) bool {
+		return normalizeBlockIP(row.IP) == ip && row.BlockedAt.Equal(c.BlockedAt)
+	})
+	if rowIndex < 0 {
+		return nil
+	}
+	row := &state.IPs[rowIndex]
+	expected, current := c.firewallRow(blocker, ip)
+	if !current {
+		return nil
+	}
+
+	replay := c.Local != nil
+	if !replay {
+		c.Local = &localBlockClaim{At: now, Cause: cause}
+		if expected != nil {
+			c.Local.EngineStart = expected.BlockedAt
+		}
+		claims.put(ip, c)
+		if err := saveCentralBlocks(cfg.StatePath, claims); err != nil {
+			fmt.Fprintf(os.Stderr, "autoblock: deferring local claim: %v\n", err)
+			c.Local = nil
+			claims.put(ip, c)
+			return nil
 		}
 	}
-	progress()
-	if db := GetThreatDB(); db != nil {
-		db.AddTemporary(ip, reason, expiresAt.Sub(autoBlockNow()))
+	expiry, notice, done := settleClaimStrike(cfg, blocker, ip, c, replay, expected, progress)
+	if !done {
+		return nil
 	}
-	return []alert.Finding{repeatBlockNotice(ip, escalation)}
+	if expiry.After(c.ExpiresAt) {
+		if db := GetThreatDB(); db != nil {
+			if err := db.AddTemporaryUntil(ip, row.Reason, expiry); err != nil {
+				fmt.Fprintf(os.Stderr, "autoblock: recording claim expiry: %v\n", err)
+				return nil
+			}
+		}
+	}
+	row.BlockedAt, row.ExpiresAt = c.Local.At, expiry
+	row.FindingID = ""
+	if c.Local.Cause != nil {
+		row.FindingID = c.Local.Cause.FindingID
+	}
+	c.settled = true
+	claims.put(ip, c)
+	if notice != "" {
+		f := repeatBlockNotice(ip, notice)
+		f.Cause = c.Local.Cause
+		return []alert.Finding{f}
+	}
+	return nil
+}
+
+// A tracker row can outlive an operator replacement. Keep the proven firewall
+// row for the comparison under the engine lock when extending its lifetime.
+func (c centralBlock) firewallRow(b IPBlocker, ip string) (*firewall.BlockedEntry, bool) {
+	lister, ok := b.(interface {
+		BlockedEntries() ([]firewall.BlockedEntry, error)
+	})
+	if !ok {
+		return nil, true
+	}
+	rows, err := lister.BlockedEntries()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: checking local claim: %v\n", err)
+		return nil, false
+	}
+	for i := range rows {
+		r := &rows[i]
+		if normalizeBlockIP(r.IP) != ip {
+			continue
+		}
+		return r, c.legacyRow(*r)
+	}
+	return nil, false
+}
+
+func settleClaimStrike(cfg *config.Config, blocker IPBlocker, ip string, c centralBlock, replay bool, expected *firewall.BlockedEntry, progress func()) (time.Time, string, bool) {
+	if !cfg.AutoResponse.PermBlock || c2Listed(cfg, ip) {
+		return c.ExpiresAt, "", true
+	}
+	count, interval := PermBlockLimits(cfg)
+	progress()
+	tracker, due, err := recordPermBlockStrike(cfg.StatePath, ip, count, interval, c.Local.At, replay)
+	if err != nil {
+		return c.ExpiresAt, "", false
+	}
+	end := c.Local.At.Add(admission.LongLifetime)
+	if replay && tracker.LongEnds[ip].Equal(end) {
+		return end, "", true
+	}
+	if !due {
+		return c.ExpiresAt, "", true
+	}
+	expiry := c.ExpiresAt
+	var notice string
+	if expiry.Before(end) {
+		var findingID string
+		if c.Local.Cause != nil {
+			findingID = c.Local.Cause.FindingID
+		}
+		reason, detail := repeatBlockReason(cfg, ip, tracker)
+		if replay && expected != nil && expected.Reason == reason && !expected.ExpiresAt.Before(end) {
+			expiry = expected.ExpiresAt
+		} else {
+			progress()
+			now := autoBlockNow()
+			if !now.Before(c.ExpiresAt) || !lengthenRepeatBlock(blocker, ip, reason, findingID, end.Sub(now), expected) {
+				return expiry, "", false
+			}
+			expiry, notice = end, detail
+		}
+	}
+	return expiry, notice, tracker.saveLongEnd(cfg.StatePath, ip, expiry) == nil
 }
 
 // central reports a request central intelligence alone made.

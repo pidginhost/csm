@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A corrupt on-disk state file must not be discarded silently. Each loader
@@ -42,6 +43,31 @@ func TestLoadPermBlockTrackerWarnsOnCorruptJSON(t *testing.T) {
 	out := captureStderr(t, func() { loadPermBlockTracker(dir) })
 	if !strings.Contains(out, "permblock_tracker.json") {
 		t.Errorf("expected a warning naming permblock_tracker.json on corrupt state; got %q", out)
+	}
+}
+
+// A corrupt repeat-offender history is reported and started over, so
+// escalation keeps working. Only a failed read keeps the file for a retry.
+func TestPermBlockStrikeStartsOverOnCorruptTracker(t *testing.T) {
+	old := osFS
+	osFS = realOS{}
+	t.Cleanup(func() { osFS = old })
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "permblock_tracker.json"), []byte("{ not valid json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const ip = "203.0.113.90"
+	var tracker *permBlockTracker
+	out := captureStderr(t, func() { tracker = checkPermBlockEscalation(dir, ip, 1, time.Hour) })
+	if tracker == nil {
+		t.Fatal("a corrupt history stopped repeat-offender escalation")
+	}
+	if !strings.Contains(out, "permblock_tracker.json") {
+		t.Errorf("expected a warning naming permblock_tracker.json; got %q", out)
+	}
+	if got := loadPermBlockTracker(dir).IPs[ip]; len(got) != 1 {
+		t.Fatalf("history after starting over = %v, want one strike", got)
 	}
 }
 

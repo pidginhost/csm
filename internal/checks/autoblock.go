@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,10 +283,8 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// A local request for an address central intelligence alone blocked
 	// makes that block local; notices carry the request as the scan's do.
 	claim := func(ip, findingID, check string) {
-		for _, n := range claimLocalBlock(cfg, blocker, state, claims, ip, findingID, work.progress) {
-			n.Cause = &alert.Cause{FindingID: findingID, Check: check}
-			actions = append(actions, n)
-		}
+		cause := &alert.Cause{FindingID: findingID, Check: check}
+		actions = append(actions, claimLocalBlock(cfg, blocker, state, claims, ip, cause, work.progress)...)
 	}
 	// Reservations retain the on-disk backlog until the cycle finishes.
 	// Saving the drained queue here would lose unprocessed retries on a crash.
@@ -310,6 +309,13 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		stillBlocked = append(stillBlocked, b)
 	}
 	state.IPs = stillBlocked
+
+	// Finish interrupted local claims even if their finding is never delivered again.
+	for ip, c := range claims.IPs {
+		if c.Local != nil {
+			actions = append(actions, claimLocalBlock(cfg, blocker, state, claims, ip, c.Local.Cause, work.progress)...)
+		}
+	}
 
 	// Prune auto-response subnet blocks that now intersect the DoS-exempt set
 	// before making new subnet decisions this cycle.
@@ -342,6 +348,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// cycles). Stale entries are dropped by name so the audit trail shows
 	// exactly which attackers aged out instead of being blocked.
 	var deferredPending []pendingIP
+	pendingClaims := make(map[evaluatedBlock]pendingIP)
 	for _, p := range state.Pending {
 		work.beginPending(p)
 		ip := normalizeBlockIP(p.IP)
@@ -378,7 +385,9 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			p.queueCandidate = work.candidate(p, ipsToBlock[p.IP].queueCandidate)
 			ipsToBlock[p.IP] = p
 		} else {
-			claim(p.IP, p.FindingID, p.Check)
+			if _, ok := claims.IPs[ip]; ok {
+				pendingClaims[evaluatedBlock{p.FindingID, ip}] = p
+			}
 			work.completePending(p)
 		}
 	}
@@ -474,11 +483,19 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// a block admission takes leaves them alone. Mail spray keeps its
 		// legacy block, whose lifetime and budget admission does not model,
 		// so an executing admission only previews it.
-		if !challengeSelected(cfg, f) {
+		challenge := challengeSelected(cfg, f)
+		if challenge {
+			delete(pendingClaims, evaluatedBlock{alert.FindingID(f), ip})
+		} else {
 			if taken, accepted := respond(admission.KindBlockIP, f, ip, 0); taken {
 				if accepted {
 					takenIPs[ip] = true
 					claim(ip, alert.FindingID(f), f.Check)
+				} else {
+					key := evaluatedBlock{alert.FindingID(f), ip}
+					if !pendingClaims[key].LoginSpray {
+						delete(pendingClaims, key)
+					}
 				}
 				if p, ok := ipsToBlock[ip]; ok && (accepted || !p.LoginSpray && p.FindingID == alert.FindingID(f)) {
 					work.candidateOutcome(p.queueCandidate, nil)
@@ -495,7 +512,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// Don't re-block already blocked IPs. A local block request still
 		// makes a central-only block local.
 		if isAlreadyBlocked(state, ip) || (blocker != nil && blockedLiveOrCached(blocker, liveBlocked, useLiveBlocked, ip)) {
-			if !challengeSelected(cfg, f) {
+			if !challenge {
 				claim(ip, alert.FindingID(f), f.Check)
 			}
 			continue
@@ -530,6 +547,11 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			p.queueCandidate = work.candidate(p, nil)
 			ipsToBlock[ip] = p
 		}
+	}
+
+	// Admission may have refused the same queued observation above.
+	for _, p := range pendingClaims {
+		claim(p.IP, p.FindingID, p.Check)
 	}
 
 	// Block IPs and queue candidates that cannot be attempted or completed.
@@ -903,8 +925,11 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable, counting current blocks only: %v\n", historyErr)
 			history = &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{}}
 		}
-		for ip := range claims.IPs {
-			excludedCentral[ip] = true
+		for ip, c := range claims.IPs {
+			// A claim settled this cycle is local now.
+			if !c.settled {
+				excludedCentral[ip] = true
+			}
 		}
 		current := currentlyBlocked(netblockRows, liveBlocked, useLiveBlocked, history, blocker, excludedCentral)
 		historyChanged := recordNetblockHistory(history, netblockRows, current, blocker, now, window)
@@ -981,10 +1006,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	}
 
 	// Save state (expired IPs were already pruned at the top of this function).
-	// Claims first, as ApplyBlock writes them.
-	work.progress()
-	claims.saveIfChanged(cfg.StatePath)
-	work.saveState(cfg.StatePath, state)
+	work.saveClaimedState(cfg.StatePath, state, claims)
 	work.complete()
 
 	return actions
@@ -1074,13 +1096,22 @@ func shouldSkipAutoBlockForChallenge(cfg *config.Config, f alert.Finding) bool {
 // blocked in a way that trips skipExisting, so a fresh long block on them
 // lands live; that fallback preserves pre-existing behaviour for tests and
 // third-party implementations.
-func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string) bool {
+func lengthenRepeatBlock(b IPBlocker, ip, reason, findingID string, ttl time.Duration, expected *firewall.BlockedEntry) bool {
+	if ttl <= 0 {
+		return false
+	}
 	_ = respondDerived(ApplyBlockRequest{Entry: admission.EntryPermblock}, nil)
-	if bl, ok := b.(blockLengthener); ok {
-		outcome, err := bl.LengthenBlockWithFindingID(ip, reason, findingID, admission.LongLifetime)
+	if guarded, ok := b.(interface {
+		LengthenBlockIfUnchanged(firewall.BlockedEntry, string, string, time.Duration) (firewall.BlockOutcome, error)
+	}); ok && expected != nil {
+		outcome, err := guarded.LengthenBlockIfUnchanged(*expected, reason, findingID, ttl)
 		return autoFirewallActionApplied(ip, err) && outcome == firewall.BlockOutcomeLive
 	}
-	outcome, err := callBlockIP(b, ip, reason, admission.LongLifetime, findingID)
+	if bl, ok := b.(blockLengthener); ok {
+		outcome, err := bl.LengthenBlockWithFindingID(ip, reason, findingID, ttl)
+		return autoFirewallActionApplied(ip, err) && outcome == firewall.BlockOutcomeLive
+	}
+	outcome, err := callBlockIP(b, ip, reason, ttl, findingID)
 	return outcome == firewall.BlockOutcomeLive && autoFirewallActionApplied(ip, err)
 }
 
@@ -1121,6 +1152,14 @@ func ManualBlockIP(f alert.Finding) string {
 // is never read for one: it can carry log-injected content.
 func extractIPFromFinding(f alert.Finding) string {
 	return normalizeBlockIP(f.SourceIP)
+}
+
+// canonicalBlockIP preserves invalid literals for the normal firewall refusal.
+func canonicalBlockIP(raw string) string {
+	if ip := net.ParseIP(raw); ip != nil {
+		return ip.String()
+	}
+	return raw
 }
 
 func normalizeBlockIP(raw string) string {
@@ -1184,6 +1223,9 @@ func readBlockState(statePath string) (*blockState, error) {
 	if err := json.Unmarshal(data, state); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
+	for i := range state.IPs {
+		state.IPs[i].IP = canonicalBlockIP(state.IPs[i].IP)
+	}
 	return state, nil
 }
 
@@ -1235,12 +1277,40 @@ type permBlockTracker struct {
 // checkPermBlockEscalation records a strike. It returns the tracker when
 // the address qualifies for a long block or renewal.
 func checkPermBlockEscalation(statePath, ip string, count int, interval time.Duration) *permBlockTracker {
-	tracker := loadPermBlockTracker(statePath)
-	now := autoBlockNow()
-	cutoff := now.Add(-interval)
+	tracker, due, _ := recordPermBlockStrike(statePath, ip, count, interval, autoBlockNow(), false)
+	if due {
+		return tracker
+	}
+	return nil
+}
 
-	// Add current block timestamp
-	tracker.IPs[ip] = append(tracker.IPs[ip], now)
+// A replay uses the timestamp durably assigned to the local observation.
+// Rewriting the tracker with the same strike is safe after an uncertain write.
+func recordPermBlockStrike(statePath, ip string, count int, interval time.Duration, at time.Time, replay bool) (*permBlockTracker, bool, error) {
+	tracker, err := readPermBlockTracker(statePath)
+	if err != nil {
+		return nil, false, err
+	}
+	// Older derived requests stored the address exactly as their caller supplied it.
+	canonical := canonicalBlockIP(ip)
+	for raw, times := range tracker.IPs {
+		if raw != ip && canonicalBlockIP(raw) == canonical {
+			tracker.IPs[ip] = append(tracker.IPs[ip], times...)
+			delete(tracker.IPs, raw)
+		}
+	}
+	for raw, end := range tracker.LongEnds {
+		if raw != ip && canonicalBlockIP(raw) == canonical {
+			if end.After(tracker.LongEnds[ip]) {
+				tracker.LongEnds[ip] = end
+			}
+			delete(tracker.LongEnds, raw)
+		}
+	}
+	cutoff := at.Add(-interval)
+	if !replay || !slices.ContainsFunc(tracker.IPs[ip], at.Equal) {
+		tracker.IPs[ip] = append(tracker.IPs[ip], at)
+	}
 
 	// Clean old entries for this IP
 	var recent []time.Time
@@ -1249,6 +1319,7 @@ func checkPermBlockEscalation(statePath, ip string, count int, interval time.Dur
 			recent = append(recent, t)
 		}
 	}
+	slices.SortFunc(recent, time.Time.Compare)
 	tracker.IPs[ip] = recent
 
 	// Clean old IPs entirely (haven't been seen in 2x the interval)
@@ -1258,44 +1329,54 @@ func checkPermBlockEscalation(statePath, ip string, count int, interval time.Dur
 			continue
 		}
 		latest := times[len(times)-1]
-		if now.Sub(latest) > interval*2 {
+		if at.Sub(latest) > interval*2 {
 			delete(tracker.IPs, k)
 		}
 	}
 
 	for address, end := range tracker.LongEnds {
-		if !now.Before(end.Add(admission.LongRenewal)) {
+		if !at.Before(end.Add(admission.LongRenewal)) {
 			delete(tracker.LongEnds, address)
 		}
 	}
-	savePermBlockTracker(statePath, tracker)
-	end, wasLong := tracker.LongEnds[ip]
-	if len(recent) >= count || (wasLong && !now.Before(end)) {
-		return tracker
+	if err := writePermBlockTracker(statePath, tracker); err != nil {
+		return nil, false, err
 	}
-	return nil
+	end, wasLong := tracker.LongEnds[ip]
+	due := len(recent) >= count || (wasLong && !at.Before(end))
+	return tracker, due, nil
 }
 
-func loadPermBlockTracker(statePath string) *permBlockTracker {
+func readPermBlockTracker(statePath string) (*permBlockTracker, error) {
 	tracker := &permBlockTracker{IPs: make(map[string][]time.Time)}
 	path := filepath.Join(statePath, "permblock_tracker.json")
 	data, err := osFS.ReadFile(path)
-	if err == nil {
-		if uerr := json.Unmarshal(data, tracker); uerr != nil {
-			fmt.Fprintf(os.Stderr, "autoblock: %s is corrupt, ignoring escalation history: %v\n", path, uerr)
-		}
-		if tracker.IPs == nil {
-			tracker.IPs = make(map[string][]time.Time)
-		}
+	if errors.Is(err, os.ErrNotExist) {
+		return tracker, nil
 	}
-	return tracker
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: reading %s: %v\n", path, err)
+		return tracker, err
+	}
+	// A failed read keeps the file for a retry; a corrupt one starts over,
+	// so escalation keeps working.
+	if err = json.Unmarshal(data, tracker); err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: %s is corrupt, ignoring escalation history: %v\n", path, err)
+		return &permBlockTracker{IPs: make(map[string][]time.Time)}, nil
+	}
+	if tracker.IPs == nil {
+		tracker.IPs = make(map[string][]time.Time)
+	}
+	return tracker, nil
 }
 
-func savePermBlockTracker(statePath string, tracker *permBlockTracker) {
+func writePermBlockTracker(statePath string, tracker *permBlockTracker) error {
 	path := filepath.Join(statePath, "permblock_tracker.json")
 	if err := atomicio.AtomicWriteJSON(path, 0o600, tracker); err != nil {
 		fmt.Fprintf(os.Stderr, "autoblock: persist %s failed: %v\n", path, err)
+		return err
 	}
+	return nil
 }
 
 // AutoBlockFlushResult reports which phases of a coordinated firewall flush
