@@ -941,6 +941,11 @@ func stampReputationSightings(findings []alert.Finding, records map[string]scanR
 		if r, ok := records[findings[i].SourceIP]; ok {
 			r.kind = admission.AttributionDerived
 			r.stamp(&findings[i], ProducerReputationScan)
+			// The claim lasts one cache period past the sighting, not past
+			// this scan: a rescan of the record must mint the same evidence.
+			if intel := findings[i].Intel; intel != nil && !r.at.IsZero() && intel.Expires.After(r.at.Add(cacheExpiry)) {
+				intel.Expires = r.at.Add(cacheExpiry)
+			}
 		} else if rewritten[findings[i].SourceIP] {
 			findings[i].Attribution = admission.AttributionHTTPPeer
 		}
