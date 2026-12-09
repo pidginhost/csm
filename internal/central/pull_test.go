@@ -208,8 +208,8 @@ func TestPullKeepsHigherVersionWhileUnexpired(t *testing.T) {
 	c, _ := heldClientAt(t, fake, clk)
 	fake.setLists(snapshotReply(5, t0))
 
-	if _, err := c.pull(context.Background()); err != nil {
-		t.Fatal(err)
+	if _, err := c.pull(context.Background()); !errors.Is(err, ErrOlderSnapshot) {
+		t.Fatalf("older snapshot: %v", err)
 	}
 	if v := c.Status().ListVersion; v != 7 {
 		t.Fatalf("version %d, want 7 kept", v)

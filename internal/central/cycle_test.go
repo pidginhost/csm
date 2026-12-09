@@ -91,8 +91,13 @@ func within(t *testing.T, d, lo, hi time.Duration) {
 // document again and the given list replies.
 func servingClient(t *testing.T, lists ...reply) (*Client, *fakeCentral) {
 	t.Helper()
+	return servingClientAt(t, newClock(testNow), lists...)
+}
+
+func servingClientAt(t *testing.T, clk *clock, lists ...reply) (*Client, *fakeCentral) {
+	t.Helper()
 	fake := newFakeCentral(t)
-	c, st := heldClient(t, fake)
+	c, st := heldClientAt(t, fake, clk)
 	fake.setDiscovery(reply{body: st.get(keyDiscovery)})
 	fake.setLists(lists...)
 	return c, fake
@@ -101,16 +106,100 @@ func servingClient(t *testing.T, lists ...reply) (*Client, *fakeCentral) {
 func TestCycleSuccessUsesPullInterval(t *testing.T) {
 	c, _ := servingClient(t, diffReply(7, 8, nil, nil))
 	d, err := c.Cycle(context.Background())
-	if err != nil || d != time.Hour {
-		t.Fatalf("Cycle = %v, %v", d, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	within(t, d, 54*time.Minute, time.Hour)
 	if c.Status().ListVersion != 8 {
 		t.Fatal("list not pulled")
 	}
 }
 
+func TestJitterIntervalBounds(t *testing.T) {
+	spread := false
+	for range 1000 {
+		d := jitterInterval(time.Hour)
+		within(t, d, 54*time.Minute, time.Hour)
+		spread = spread || d < 59*time.Minute
+	}
+	if !spread {
+		t.Fatal("1000 draws for 1h never fell below 59m")
+	}
+	if d := jitterInterval(minPullInterval); d != minPullInterval {
+		t.Fatalf("jitterInterval(15m) = %v", d)
+	}
+}
+
+// A refused older snapshot keeps the held list and says so.
+func TestCycleReportsOlderSnapshot(t *testing.T) {
+	// The diff does not apply to the held version 7; the forced snapshot is 3.
+	c, _ := servingClient(t, diffReply(5, 6, nil, nil), snapshotReply(3, t0))
+	d, err := c.Cycle(context.Background())
+	if !errors.Is(err, ErrOlderSnapshot) {
+		t.Fatalf("err = %v", err)
+	}
+	within(t, d, 30*time.Second, time.Minute)
+	if c.Status().ListVersion != 7 {
+		t.Fatalf("held version %d, want 7", c.Status().ListVersion)
+	}
+}
+
+// A discovery outage retries discovery on the backoff but keeps list pulls
+// on the pull interval.
+func TestCycleDiscoveryOutageKeepsListCadence(t *testing.T) {
+	clk := newClock(testNow)
+	c, fake := servingClientAt(t, clk, snapshotReply(7, t0))
+	fake.setDiscovery(reply{status: http.StatusInternalServerError})
+	var pulls []time.Time
+	for clk.Now().Before(testNow.Add(3 * time.Hour)) {
+		before := len(fake.requests("/v2/list"))
+		at := clk.Now()
+		d, err := c.Cycle(context.Background())
+		if !errors.Is(err, ErrBadStatus) || d <= 0 {
+			t.Fatalf("Cycle = %v, %v", d, err)
+		}
+		if len(fake.requests("/v2/list")) > before {
+			pulls = append(pulls, at)
+		}
+		clk.set(at.Add(d))
+	}
+	if len(pulls) < 3 || len(pulls) > 4 {
+		t.Fatalf("%d list requests in 3h at a 1h interval", len(pulls))
+	}
+	for i := 1; i < len(pulls); i++ {
+		within(t, pulls[i].Sub(pulls[i-1]), 54*time.Minute, time.Hour)
+	}
+}
+
+// A list dropped mid-interval, or a shorter interval, is pulled at once.
+func TestCyclePullsEarlyWhenDue(t *testing.T) {
+	clk := newClock(testNow)
+	c, fake := servingClientAt(t, clk, reply{status: http.StatusNotModified})
+	if _, err := c.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := discoveryPayload(t0.Add(time.Minute), fake.listURL())
+	p["pull_interval"] = 900
+	fake.setDiscovery(reply{body: discoveryFile(p, "root-a")})
+	clk.set(testNow.Add(20 * time.Minute))
+	d, err := c.Cycle(context.Background())
+	if err != nil || len(fake.requests("/v2/list")) != 2 {
+		t.Fatalf("shorter interval: %d list requests, %v", len(fake.requests("/v2/list")), err)
+	}
+	within(t, d, 15*time.Minute, 15*time.Minute)
+
+	c.mu.Lock()
+	c.list = nil
+	c.mu.Unlock()
+	fake.setLists(snapshotReply(7, t0))
+	if _, err := c.Cycle(context.Background()); err != nil || c.Status().ListVersion != 7 {
+		t.Fatalf("dropped list not pulled at once: %v, %+v", err, c.Status())
+	}
+}
+
 func TestCycleFailureBacksOff(t *testing.T) {
-	c, fake := servingClient(t, reply{status: http.StatusInternalServerError})
+	clk := newClock(testNow)
+	c, fake := servingClientAt(t, clk, reply{status: http.StatusInternalServerError})
 	held := fake.discovery
 	fake.setDiscovery(reply{status: http.StatusInternalServerError})
 	bounds := [][2]time.Duration{{30 * time.Second, time.Minute}, {time.Minute, 2 * time.Minute}, {2 * time.Minute, 4 * time.Minute}}
@@ -123,11 +212,15 @@ func TestCycleFailureBacksOff(t *testing.T) {
 	}
 	fake.setDiscovery(held)
 	fake.setLists(reply{status: http.StatusNotModified})
-	if d, err := c.Cycle(context.Background()); err != nil || d != time.Hour {
-		t.Fatalf("after recovery: %v, %v", d, err)
-	}
-	fake.setLists(reply{status: http.StatusInternalServerError})
 	d, err := c.Cycle(context.Background())
+	if err != nil {
+		t.Fatalf("after recovery: %v", err)
+	}
+	within(t, d, 54*time.Minute, time.Hour)
+	// The next pull is due once the returned delay has passed.
+	clk.set(clk.Now().Add(d))
+	fake.setLists(reply{status: http.StatusInternalServerError})
+	d, err = c.Cycle(context.Background())
 	if err == nil {
 		t.Fatal("failure not reported")
 	}
@@ -153,9 +246,10 @@ func TestCycleNoFormat2SkipsPull(t *testing.T) {
 	c := mustNew(t, testConfig(newMemStore(), newClock(testNow), fake.discoveryURL()))
 
 	d, err := c.Cycle(context.Background())
-	if err != nil || d != time.Hour {
-		t.Fatalf("Cycle = %v, %v", d, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	within(t, d, 54*time.Minute, time.Hour)
 	if n := len(fake.requests("/v2/list")) + len(fake.requests("/v3/list")); n != 0 {
 		t.Fatalf("%d list requests", n)
 	}

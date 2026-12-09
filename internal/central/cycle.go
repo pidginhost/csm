@@ -16,8 +16,10 @@ const (
 )
 
 // Cycle refreshes the discovery document, pulls the list when the document
-// offers format 2, and returns the delay until the next cycle. Calls are
-// serialised; Lookup and Status do not wait for one to finish.
+// offers format 2 and the pull is due, and returns the delay until the next
+// cycle. A failed discovery fetch retries on the backoff without pulling
+// the list early. Calls are serialised; Lookup and Status do not wait for
+// one to finish.
 func (c *Client) Cycle(ctx context.Context) (time.Duration, error) {
 	c.cycleMu.Lock()
 	defer c.cycleMu.Unlock()
@@ -28,20 +30,36 @@ func (c *Client) Cycle(ctx context.Context) (time.Duration, error) {
 	c.mu.RLock()
 	d := c.discovery
 	c.mu.RUnlock()
-	var retryAfter time.Duration
+	now := c.cfg.Now()
+	var retryAfter, untilPull time.Duration
 	if d != nil && hasFormat(d) {
-		wait, err := c.pull(ctx)
-		if err != nil {
+		interval := clampInterval(d.PullInterval)
+		// cycleMu makes Cycle the only writer of c.list, so no lock to read it.
+		held := c.list != nil && now.Before(c.list.ExpiresAt)
+		if wait := c.nextPull.Sub(now); held && wait > 0 && wait <= interval {
+			untilPull = wait
+		} else if wait, err := c.pull(ctx); err != nil {
+			// The pull stays due: whatever made it due still holds.
 			errs = append(errs, err)
 			retryAfter = wait
+		} else {
+			untilPull = jitterInterval(interval)
+			c.nextPull = now.Add(untilPull)
 		}
 	}
 	if len(errs) == 0 && d != nil {
 		c.backoff = 0
-		return clampInterval(d.PullInterval), nil
+		if untilPull > 0 {
+			return untilPull, nil
+		}
+		return jitterInterval(clampInterval(d.PullInterval)), nil
 	}
 	c.backoff = nextBackoff(c.backoff)
-	return max(jitter(c.backoff), min(retryAfter, maxRetryAfter)), errors.Join(errs...)
+	delay := max(jitter(c.backoff), min(retryAfter, maxRetryAfter))
+	if untilPull > 0 {
+		delay = min(delay, untilPull)
+	}
+	return delay, errors.Join(errs...)
 }
 
 // clampInterval converts a pull_interval in seconds to a delay within the
@@ -57,6 +75,16 @@ func nextBackoff(prev time.Duration) time.Duration {
 		return firstBackoff
 	}
 	return min(prev*2, maxBackoff)
+}
+
+// jitterInterval spreads a pull interval uniformly over its last tenth, never
+// below the minimum interval, so nodes do not pull in step.
+func jitterInterval(d time.Duration) time.Duration {
+	lo := max(minPullInterval, d*9/10)
+	if d <= lo {
+		return d
+	}
+	return lo + rand.N(d-lo+1) // #nosec G404 -- schedule spread, not a secret
 }
 
 // jitter spreads d uniformly over [d/2, d].
