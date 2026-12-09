@@ -176,7 +176,8 @@ func (c *Client) save() error {
 				raw, err = json.Marshal(c.list)
 			}
 		case keyRevokedRoots:
-			raw, err = json.Marshal(slices.Sorted(maps.Keys(c.trust.RevokedRoots)))
+			// New refuses a null: store an empty set as an empty array.
+			raw, err = json.Marshal(append([]string{}, slices.Sorted(maps.Keys(c.trust.RevokedRoots))...))
 		}
 		if err != nil {
 			return fmt.Errorf("central: encode %s: %w", key, err)
