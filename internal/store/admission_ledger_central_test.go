@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"maps"
+	"reflect"
 	"testing"
 	"time"
 
@@ -381,5 +382,105 @@ func TestCentralAdmissionKeepsLocalStrikeHistory(t *testing.T) {
 	after, _ := f.longRecord(ip)
 	if before != after {
 		t.Fatalf("central block changed prior strikes: before %+v, after %+v", before, after)
+	}
+}
+
+func TestAdmissionLedgerClaimFollowsVerifiedRemovalGate(t *testing.T) {
+	for _, state := range []string{"queued", "unresolved", "retired"} {
+		t.Run(state, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			f.longPolicyOn()
+			f.begin()
+			const addr = "192.0.2.46"
+			original := f.arrive(f.centralArrivalOf(addr, "original"))[0]
+			f.finishArrival(original.Candidate, f.wall.Add(time.Hour), admission.DispositionApplied)
+			asked, err := f.l.HeldEffects(1)
+			if err != nil || len(asked) != 1 {
+				t.Fatalf("held effects = %+v, %v", asked, err)
+			}
+			f.observeHeld(asked, false)
+			gone := f.wall
+			if n := f.observeHeld(asked, false); n != 1 {
+				t.Fatalf("marked %d blocks gone", n)
+			}
+			next := f.arrive(f.centralArrivalOf(addr, "return"))[0]
+			if !next.Created || next.Err != nil || next.Candidate == original.Candidate {
+				t.Fatalf("return = %+v", next)
+			}
+			if state != "queued" {
+				expiry := f.wall.Add(time.Minute)
+				f.finishArrival(next.Candidate, expiry, admission.DispositionUnknown)
+				if state == "retired" {
+					f.ackAll()
+					f.tickAt(expiry)
+					attempt, err := admission.NewAttempt(next.Candidate, 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, retired, err := f.l.RetireUnproven(attempt.ID); err != nil || !retired {
+						t.Fatalf("retirement = %v, %v", retired, err)
+					}
+				}
+			}
+			// Until recovery retires it, an unknown return answers for itself.
+			// Otherwise the verified block answers observations from before removal.
+			verified := state != "unresolved"
+			first := f.arrival(evidenceSpec{target: addr, cursor: "local", age: f.wall.Sub(gone)})
+			first.Request.Preview = true
+			wantOriginal := f.candidateOf(original.Candidate)
+			wantReturn := f.candidateOf(next.Candidate)
+			results := f.arrive(first, first)
+			if len(results) != 2 {
+				t.Fatalf("got %d results for two arrivals", len(results))
+			}
+			for i, r := range results {
+				wantLedgerReason(t, "answered", r.Err, admission.ReasonExistingEffect)
+				if r.Claimed != (verified && i == 0) {
+					t.Errorf("arrival %d reported claimed %v", i, r.Claimed)
+				}
+			}
+			if verified {
+				wantOriginal.Central = 0
+				f.wantStrikes(addr, 1)
+			} else {
+				wantReturn.Central = 0
+				f.wantStrikes(addr, 0)
+			}
+			if !reflect.DeepEqual(f.candidateOf(original.Candidate), wantOriginal) ||
+				!reflect.DeepEqual(f.candidateOf(next.Candidate), wantReturn) {
+				t.Fatal("claim changed the wrong block or changed more than ownership")
+			}
+		})
+	}
+}
+
+func TestAdmissionLedgerClaimBeforeLiveClearsOnlyOwnership(t *testing.T) {
+	for _, disposition := range []admission.Disposition{admission.DispositionApplied, admission.DispositionObserve} {
+		f := newLedgerFixture(t)
+		f.begin()
+		f.longPolicyOn()
+		const addr = "192.0.2.47"
+		a := f.centralArrivalOf(addr, "central")
+		id := f.arrive(a)[0].Candidate
+		if disposition == admission.DispositionObserve {
+			if _, _, granted, err := f.l.Observe(id, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+				t.Fatalf("observe = %v, %v", granted, err)
+			}
+		} else {
+			f.finishArrival(id, f.wall.Add(time.Hour), disposition)
+		}
+		central := f.arrive(a)[0]
+		wantLedgerReason(t, "central", central.Err, admission.ReasonExistingEffect)
+		before := f.candidateOf(id)
+		if central.Claimed || before.Central != admission.CentralOnly {
+			t.Fatalf("central arrival claimed a %v block", disposition)
+		}
+		local := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local"}))[0]
+		wantLedgerReason(t, "local", local.Err, admission.ReasonExistingEffect)
+		before.Central = 0
+		if local.Claimed || !reflect.DeepEqual(f.candidateOf(id), before) {
+			t.Errorf("pre-live %v claim = %v, stored mark %v", disposition, local.Claimed, f.candidateOf(id).Central)
+		}
+		f.wantStrikes(addr, 0)
 	}
 }

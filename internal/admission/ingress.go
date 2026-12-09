@@ -534,13 +534,14 @@ func (it IngressItem) report(observer func(DrainedArrival), result ArrivalResult
 	if observer == nil {
 		return
 	}
-	// Only the effective request creates a candidate. Other selections
+	// Only the effective request creates or claims a candidate. Other selections
 	// merged into it keep their own labels on the coalesced count.
-	created := result.Created
+	created, claimed := result.Created, result.Claimed
 	primary := it.Submission.previewIndex()
 	for i, n := range it.selections {
 		if n != 0 {
 			result.Created = created && i == primary
+			result.Claimed = claimed && i == primary
 			observer(DrainedArrival{Submission: it.Submission, Preview: previewShapes[i].name, Result: result, Selected: n})
 		}
 	}
