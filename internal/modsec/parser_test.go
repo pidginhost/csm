@@ -134,7 +134,7 @@ func TestParseRealConfig(t *testing.T) {
 	}
 
 	// Verify a few specific known rules exist
-	for _, expectedID := range []int{900001, 900005, 900100, 900112, 900116} {
+	for _, expectedID := range []int{900001, 900005, 900100, 900112, 900116, 900135} {
 		if findRule(rules, expectedID) == nil {
 			t.Errorf("expected rule %d not found", expectedID)
 		}
