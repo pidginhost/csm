@@ -425,13 +425,22 @@ func TestAdmissionCentralDeliveryKeepsOwnership(t *testing.T) {
 		t.Fatalf("standing = %+v, %v", standing, err)
 	}
 	entries := make(map[string]firewall.BlockedEntry)
-	for _, b := range standing {
-		entries[b.IP] = firewall.BlockedEntry{IP: b.IP, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt}
+	for i, b := range standing {
+		entries[b.IP] = firewall.BlockedEntry{IP: b.IP, ActionID: string(fx.rows[i].Attempt.ID), BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt}
 	}
 	pending := make(map[string]bool)
 	fx.d.admissionOptions(nil).QueuedCentralBlocks(entries, pending)
 	if !pending[ip] || len(pending) != 1 {
 		t.Fatalf("queued central blocks = %v", pending)
+	}
+	// Another admission action can use the same lease timestamps.
+	entry := entries[ip]
+	entry.ActionID = "replacement"
+	entries[ip] = entry
+	pending = make(map[string]bool)
+	fx.d.admissionOptions(nil).QueuedCentralBlocks(entries, pending)
+	if pending[ip] {
+		t.Fatal("a replacement inherited a queued central delivery")
 	}
 	fx.serve(t)
 	tracked, strikes, notices := fx.recorded(t, 2)
@@ -445,10 +454,11 @@ func TestAdmissionCentralDeliveryKeepsOwnership(t *testing.T) {
 	var claims struct {
 		IPs map[string]struct {
 			Admission bool
+			ActionID  string    `json:"action_id"`
 			ExpiresAt time.Time `json:"expires_at"`
 		}
 	}
-	if err := json.Unmarshal(data, &claims); err != nil || len(claims.IPs) != 1 || !claims.IPs[ip].Admission || !claims.IPs[ip].ExpiresAt.Equal(fx.rows[0].ExpiresAt) {
+	if err := json.Unmarshal(data, &claims); err != nil || len(claims.IPs) != 1 || !claims.IPs[ip].Admission || claims.IPs[ip].ActionID != string(fx.rows[0].Attempt.ID) || !claims.IPs[ip].ExpiresAt.Equal(fx.rows[0].ExpiresAt) {
 		t.Fatalf("claims = %+v, error %v", claims, err)
 	}
 }
@@ -488,5 +498,13 @@ func TestAdmissionClaimNoticeFollowsAppliedRow(t *testing.T) {
 	}
 	if _, strikes, _ := fx.recorded(t, 1); strikes[ip] != 1 {
 		t.Fatalf("strikes = %v, want one for %s", strikes, ip)
+	}
+}
+
+func TestAppliedConsumerMatchesIPv6Aliases(t *testing.T) {
+	fx := newConsumerFixture(t, "2001:db8:0:0:0:0:0:9")
+	blocks, err := fx.d.standingAppliedBlocks(fx.rows)
+	if err != nil || len(blocks) != 1 || blocks[0].IP != "2001:db8::9" {
+		t.Fatalf("standing blocks = %+v, %v", blocks, err)
 	}
 }

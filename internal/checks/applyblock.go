@@ -156,8 +156,12 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	claims.prune(state, autoBlockNow())
 	if req.central() {
 		// Publish new central ownership before its row can count as local.
-		claims.saveIfChanged(cfg.StatePath)
-		work.saveState(cfg.StatePath, state)
+		if saveErr := claims.saveIfChanged(cfg.StatePath); saveErr != nil {
+			work.observe(saveErr)
+			err = errors.Join(err, saveErr)
+		} else {
+			work.saveState(cfg.StatePath, state)
+		}
 	} else {
 		work.saveClaimedState(cfg.StatePath, state, claims)
 	}
@@ -205,7 +209,7 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 		return nil
 	}
 	findings := claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), work.progress)
-	if claims.IPs[req.IP].settled {
+	if claims.IPs[normalizeBlockIP(req.IP)].settled {
 		work.saveClaimedState(cfg.StatePath, state, claims)
 	}
 	work.complete()
@@ -215,6 +219,7 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 // AdmissionBlock is a block the admission owner applied, as its verified
 // firewall row records it.
 type AdmissionBlock struct {
+	ActionID                     string
 	IP, Reason, Check, FindingID string
 	BlockedAt, ExpiresAt         time.Time
 	CentralOnly                  bool
@@ -235,6 +240,7 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	var fresh []AdmissionBlock
 	for _, b := range blocks {
 		work.progress()
+		b.IP = canonicalBlockIP(b.IP)
 		if slices.ContainsFunc(state.IPs, func(r blockedIP) bool {
 			return r.IP == b.IP && r.BlockedAt.Equal(b.BlockedAt) && r.ExpiresAt.Equal(b.ExpiresAt)
 		}) {
@@ -247,7 +253,7 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 			continue
 		}
 		if b.CentralOnly {
-			claims.put(b.IP, centralBlock{Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt, Admission: true})
+			claims.put(b.IP, centralBlock{Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt, ActionID: b.ActionID, Admission: true})
 		} else {
 			claims.drop(b.IP)
 		}
@@ -260,7 +266,10 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	// may lose a strike or notice, but replay must never count it twice.
 	work.progress()
 	claims.prune(state, autoBlockNow())
-	claims.saveIfChanged(cfg.StatePath)
+	if err := claims.saveIfChanged(cfg.StatePath); err != nil {
+		work.observe(err)
+		return nil
+	}
 	if err := work.writeState(cfg.StatePath, state); err != nil {
 		logBlockStateFailure(cfg.StatePath, err)
 		return nil
@@ -299,16 +308,25 @@ func RecordAdmissionClaims(cfg *config.Config, ips []string) {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	claims := loadCentralBlocks(cfg.StatePath)
-	var claimed []string
+	var fresh []string
+	dropped := false
 	for _, ip := range ips {
 		work.progress()
 		ip = normalizeBlockIP(ip)
-		if c, ok := claims.IPs[ip]; ok && c.Admission {
-			claims.drop(ip)
-			claimed = append(claimed, ip)
+		c, ok := claims.IPs[ip]
+		if !ok || !c.Admission {
+			continue
 		}
+		if c.Local == nil {
+			fresh = append(fresh, ip)
+		} else if _, _, done := settleClaimStrike(cfg, nil, ip, c, true, nil, work.progress); !done {
+			// A scan stamped this claim; its replay owns the strike.
+			continue
+		}
+		claims.drop(ip)
+		dropped = true
 	}
-	if len(claimed) == 0 {
+	if !dropped {
 		work.complete()
 		return
 	}
@@ -319,7 +337,7 @@ func RecordAdmissionClaims(cfg *config.Config, ips []string) {
 		fmt.Fprintf(os.Stderr, "autoblock: recording admission claims: %v\n", err)
 		return
 	}
-	for _, ip := range claimed {
+	for _, ip := range fresh {
 		permBlockStrike(cfg, ip, work.progress)
 	}
 	work.complete()
@@ -475,9 +493,9 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		LoginSpray: req.LoginSpray,
 	})
 	if req.central() {
-		claims.put(normalizeBlockIP(req.IP), centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt})
+		claims.put(req.IP, centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt})
 	} else {
-		claims.drop(normalizeBlockIP(req.IP))
+		claims.drop(req.IP)
 	}
 
 	return res, err

@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -85,8 +86,9 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 		}
 		ip := addr.String()
 		b, exists := standing[string(r.Attempt.ID)]
-		if exists && b.IP == ip && b.ExpiresAt.Equal(r.ExpiresAt) {
-			blocks = append(blocks, checks.AdmissionBlock{IP: ip, Reason: b.Reason, Check: r.Check, FindingID: r.FindingID, CentralOnly: r.CentralOnly, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
+		standingAddr, parseErr := netip.ParseAddr(b.IP)
+		if exists && parseErr == nil && standingAddr.Unmap() == addr && b.ExpiresAt.Equal(r.ExpiresAt) {
+			blocks = append(blocks, checks.AdmissionBlock{IP: ip, ActionID: b.ActionID, Reason: b.Reason, Check: r.Check, FindingID: r.FindingID, CentralOnly: r.CentralOnly, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
 		}
 	}
 	return blocks, nil
@@ -194,7 +196,7 @@ func (q *appliedBlockQueue) centralPending(rows map[string]firewall.BlockedEntry
 	for _, work := range [][]appliedWork{q.pending, q.recording} {
 		for _, w := range work {
 			for _, b := range w.blocks {
-				if e, ok := rows[b.IP]; ok && b.CentralOnly && e.BlockedAt.Equal(b.BlockedAt) && e.ExpiresAt.Equal(b.ExpiresAt) {
+				if e, ok := rows[b.IP]; ok && b.CentralOnly && e.ActionID == b.ActionID && e.BlockedAt.Equal(b.BlockedAt) && e.ExpiresAt.Equal(b.ExpiresAt) {
 					pending[b.IP] = true
 				}
 			}

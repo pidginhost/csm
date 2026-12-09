@@ -2540,7 +2540,7 @@ func (e *Engine) LengthenBlockWithFindingID(ip, reason, findingID string, timeou
 // LengthenBlockIfUnchanged extends a verified automatic row only while it
 // still belongs to the same decision and the current block policy allows it.
 func (e *Engine) LengthenBlockIfUnchanged(row BlockedEntry, reason, findingID string, timeout time.Duration) (BlockOutcome, error) {
-	if timeout <= 0 || e.autoResponseDryRunEnabled() || e.AutoBlockSoftAllowed(row.IP) {
+	if !row.Automatic || timeout <= 0 || e.autoResponseDryRunEnabled() || e.AutoBlockSoftAllowed(row.IP) {
 		return BlockOutcomeNoop, nil
 	}
 	return e.lengthenBlock(row.IP, reason, findingID, timeout, &row)

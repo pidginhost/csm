@@ -201,22 +201,26 @@ func TestLengthenRefusesProtectedStandingBlock(t *testing.T) {
 func TestLengthenBlockIfUnchangedHonorsCurrentPolicy(t *testing.T) {
 	at := time.Now().Round(0)
 	row := BlockedEntry{IP: "203.0.113.88", Reason: "central", Automatic: true, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
-	for _, mode := range []string{"unchanged", "replaced", "allowed", "dry run"} {
+	for _, mode := range []string{"unchanged", "replaced", "allowed", "dry run", "operator"} {
 		t.Run(mode, func(t *testing.T) {
 			conn, messages := nftConnCapturingRules(t)
 			e := newBlockedSetWireTestEngine(t, conn)
 			e.expiryClock = func() time.Time { return at }
+			expected := row
 			current := row
 			switch mode {
 			case "replaced":
 				current.Reason = "operator"
+			case "operator":
+				current.Automatic = false
+				expected = current
 			case "allowed":
 				e.SetSoftAllowChecker(func(string) bool { return true })
 			case "dry run":
 				e.SetDryRunEnabledFunc(func() bool { return true })
 			}
 			writeRawFirewallState(t, e, FirewallState{Blocked: []BlockedEntry{current}})
-			outcome, err := e.LengthenBlockIfUnchanged(row, "PERMBLOCK: repeat", "finding", lengthenLifetime)
+			outcome, err := e.LengthenBlockIfUnchanged(expected, "PERMBLOCK: repeat", "finding", lengthenLifetime)
 			got, _ := blockedStateEntry(readRawFirewallState(t, e), row.IP)
 			if mode == "unchanged" {
 				if err != nil || outcome != BlockOutcomeLive || !got.ExpiresAt.Equal(at.Add(lengthenLifetime)) {
