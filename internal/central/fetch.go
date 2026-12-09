@@ -26,6 +26,13 @@ var (
 	ErrClockSkew = fmt.Errorf("%w: clock skew", ErrUnauthorized)
 )
 
+// Request timeouts; tests lower them.
+var (
+	headerTimeout    = 30 * time.Second
+	discoveryTimeout = 30 * time.Second
+	listTimeout      = 10 * time.Minute
+)
+
 // The service refuses an envelope timestamp more than envelopeBehind behind
 // its clock or more than envelopeAhead ahead of it. Date has 1 s resolution.
 const (
@@ -95,6 +102,8 @@ func (c *Client) refreshDiscovery(ctx context.Context) error {
 }
 
 func (c *Client) fetchDiscovery(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.DiscoveryURL, nil)
 	if err != nil {
 		return err

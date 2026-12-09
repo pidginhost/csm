@@ -2,6 +2,7 @@ package central
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -164,8 +165,11 @@ func TestNewValidatesConfig(t *testing.T) {
 	cfg := testConfig(newMemStore(), newClock(testNow), testDiscoveryURL)
 	cfg.Now, cfg.HTTP = nil, nil
 	c := mustNew(t, cfg)
-	if c.cfg.HTTP == nil || c.cfg.HTTP.Timeout != 30*time.Second || c.cfg.Now == nil {
-		t.Fatal("missing HTTP client timeout or clock default")
+	// Each request has its own deadline; the default client only bounds
+	// the wait for headers, so a slow list body is not cut at 30 s.
+	tr, ok := c.cfg.HTTP.Transport.(*http.Transport)
+	if c.cfg.HTTP.Timeout != 0 || !ok || tr.ResponseHeaderTimeout != headerTimeout || c.cfg.Now == nil {
+		t.Fatal("default client is not header-bounded, or no clock default")
 	}
 }
 

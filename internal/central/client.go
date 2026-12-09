@@ -58,7 +58,11 @@ func New(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: 30 * time.Second}
+		// No overall timeout: each request carries its own deadline, and a
+		// full list on a slow link takes minutes.
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.ResponseHeaderTimeout = headerTimeout
+		cfg.HTTP = &http.Client{Transport: tr}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
