@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- Database scans now catch more disguised forms of character-code script obfuscation.
 - Firewall validation warns when the passive FTP range exposes a restricted port to the public.
 - The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
 - Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
@@ -34,6 +35,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - On cPanel, ModSecurity findings now show the hosting account that owns the site, so account history search finds them.
 - On LiteSpeed, each ModSecurity match now counts once toward automatic blocking and no longer adds a second finding without its client or site.
 - A ModSecurity finding without an identifiable client no longer implicates the requested site in an account compromise.
+- Pages whose own script spells out an ampersand, quote or line break no longer raise a database injection finding.
 - The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
