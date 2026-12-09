@@ -229,6 +229,43 @@ func TestAdmissionLedgerAnsweredLocalArrivalStrikesVerifiedCentralBlock(t *testi
 	f.wantStrikes(addr, 1)
 }
 
+// A pending applied row reads its candidate's central ownership when it is
+// delivered, so a row delivered after a local claim arrives local.
+func TestAdmissionLedgerVerifiedRowCarriesCentral(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	const addr = "192.0.2.45"
+	res := f.arrive(f.centralArrivalOf(addr, "central-1"))[0]
+	_, a, _, err := f.l.Reserve(res.Candidate, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil {
+		t.Fatal(err)
+	}
+	applied := func() admission.AuditRow {
+		for _, r := range f.pendingAudit() {
+			if r.Disposition == admission.DispositionApplied {
+				return r
+			}
+		}
+		t.Fatal("no applied row pending")
+		return admission.AuditRow{}
+	}
+	if r := applied(); !r.CentralOnly {
+		t.Fatalf("an unclaimed central block was delivered local: %+v", r)
+	}
+	if claim := f.arrive(f.arrival(evidenceSpec{target: addr, cursor: "local-1"}))[0]; !claim.Claimed {
+		t.Fatalf("local arrival = %+v, want a claim", claim)
+	}
+	if r := applied(); r.CentralOnly {
+		t.Fatalf("a claimed block was delivered central-only: %+v", r)
+	}
+}
+
 func TestAdmissionLedgerCentralOnlyBlocksEarnNoStrike(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		f := liveLedgerFixture(t)
