@@ -256,7 +256,7 @@ Operator commands use a forced block (`BlockIPForce` in the code) that bypasses 
 
 ### Operator block lifetimes
 
-An operator block carries the lifetime the operator chose.
+An operator block carries the lifetime the operator chose. The block list identifies the CLI or Web UI as its source.
 
 | Action | Lifetime |
 |--------|----------|
@@ -266,7 +266,7 @@ An operator block carries the lifetime the operator chose.
 
 The Web UI 24 hour action refuses to shorten a permanent or longer block. Unblock explicitly before changing its lifetime.
 
-Undo of a bulk block or unblock restores each original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
+Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
 
 ### Targets CSM refuses to block
 
@@ -667,7 +667,7 @@ This section is reference material: exact rules, edge cases and rare failure mod
 
 ### Allow sources
 
-Removing one allow source preserves any other active source for that address.
+Removing one allow source preserves any other active source for that address. Threat-page allows keep the Whitelist label. The action log records the Web UI as the actor.
 
 ### How ranges are merged
 

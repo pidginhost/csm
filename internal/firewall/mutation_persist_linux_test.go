@@ -22,7 +22,7 @@ func TestFirewallMutationsReportPersistenceFailures(t *testing.T) {
 		seed FirewallState
 		call func(*Engine) error
 	}{
-		{"allow port", FirewallState{}, func(e *Engine) error { return e.AllowIPPort("192.0.2.10", 443, "tcp", "via CLI") }},
+		{"allow port", FirewallState{}, func(e *Engine) error { return e.AllowIPPort("192.0.2.10", 443, "tcp", "via CLI", "") }},
 		{"remove port", FirewallState{PortAllowed: []PortAllowEntry{{IP: "192.0.2.10", Port: 443, Proto: "tcp"}}}, func(e *Engine) error { return e.RemoveAllowIPPort("192.0.2.10", 443, "tcp") }},
 		{"remove allow", FirewallState{Allowed: []AllowedEntry{{IP: "192.0.2.10", Source: SourceCLI}}}, func(e *Engine) error { return e.RemoveAllowIP("192.0.2.10") }},
 		{"remove source", FirewallState{Allowed: []AllowedEntry{{IP: "192.0.2.10", Source: SourceDynDNS}}}, func(e *Engine) error { return e.RemoveAllowIPBySource("192.0.2.10", SourceDynDNS) }},
@@ -84,7 +84,7 @@ func TestFirewallSyncFailureReportsUncertainCommit(t *testing.T) {
 		}
 		return fmt.Errorf("fsync dir: %w", syscall.EIO)
 	}
-	err := e.AllowIPPort("192.0.2.10", 443, "tcp", "via CLI")
+	err := e.AllowIPPort("192.0.2.10", 443, "tcp", "via CLI", "")
 	if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "durability") {
 		t.Errorf("post-rename failure = %v, want explicit durability uncertainty", err)
 	}
@@ -160,7 +160,7 @@ func TestAllowRemovalRollsBackKernelFailures(t *testing.T) {
 func TestAllowQueueFailureDiscardsEarlierDeletes(t *testing.T) {
 	conn, sends := nftConnReturningErrsThenOK(t)
 	e := &Engine{conn: conn, statePath: t.TempDir(), cfg: &FirewallConfig{}, setBlocked: namedIPv4Set("blocked_ips"), setAllowed: anonymousIPv4Set("allowed_ips")}
-	if err := e.AllowIP("192.0.2.10", "via CLI"); err == nil {
+	if err := e.AllowIP("192.0.2.10", "via CLI", ""); err == nil {
 		t.Fatal("expected allowed-set queue failure")
 	}
 	if err := e.conn.Flush(); err != nil {

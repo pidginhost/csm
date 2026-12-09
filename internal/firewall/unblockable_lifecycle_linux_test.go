@@ -60,7 +60,7 @@ func TestProtectedAddressBlockAndPromotionRefused(t *testing.T) {
 						t.Errorf("outcome = %v, want no-op", outcome)
 					}
 				case "force":
-					err = e.BlockIPForce(ip, "new block", 0)
+					err = e.BlockIPForce(ip, "new block", "", 0)
 				case "promote":
 					err = e.PromoteToPermanentBlock(ip, "escalated")
 				}

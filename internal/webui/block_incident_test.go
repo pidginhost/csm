@@ -105,7 +105,7 @@ type incidentOperatorBlocker struct {
 	err error
 }
 
-func (b *incidentOperatorBlocker) BlockIPForce(ip, reason string, ttl time.Duration) error {
+func (b *incidentOperatorBlocker) BlockIPForce(ip, reason, _ string, ttl time.Duration) error {
 	b.ttl = ttl
 	b.blocked = append(b.blocked, ip)
 	return b.err

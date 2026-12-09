@@ -76,7 +76,7 @@ func TestFirewallLifecyclePlanningRejectsStaleState(t *testing.T) {
 				}
 				return tc.readErr
 			}
-			err = engine.AllowIPPort("192.0.2.103", 9443, "tcp", "new policy")
+			err = engine.AllowIPPort("192.0.2.103", 9443, "tcp", "new policy", "")
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("stale planning result = %v, want %v", err, tc.wantErr)
 			}

@@ -16,9 +16,9 @@ type failedReleaseBlocker struct {
 	*fullBlocker
 }
 
-func (*failedReleaseBlocker) UnblockIP(string) error       { return errors.New("unblock failed") }
-func (*failedReleaseBlocker) AllowIP(string, string) error { return errors.New("allow failed") }
-func (*failedReleaseBlocker) TempAllowIP(string, string, time.Duration) error {
+func (*failedReleaseBlocker) UnblockIP(string) error               { return errors.New("unblock failed") }
+func (*failedReleaseBlocker) AllowIP(string, string, string) error { return errors.New("allow failed") }
+func (*failedReleaseBlocker) TempAllowIP(string, string, string, time.Duration) error {
 	return errors.New("temporary allow failed")
 }
 func (*failedReleaseBlocker) RemoveAllowIP(string) error { return errors.New("remove allow failed") }
@@ -55,11 +55,11 @@ func TestThreatBulkReportsEveryInvalidAddress(t *testing.T) {
 
 type partialReleaseBlocker struct{ *fullBlocker }
 
-func (b *partialReleaseBlocker) AllowIP(ip, reason string) error {
+func (b *partialReleaseBlocker) AllowIP(ip, reason, source string) error {
 	if ip == "203.0.113.9" {
 		return errors.New("allow failed")
 	}
-	return b.fullBlocker.AllowIP(ip, reason)
+	return b.fullBlocker.AllowIP(ip, reason, source)
 }
 
 func TestThreatBulkWhitelistUndoIncludesOnlyCompletedAddresses(t *testing.T) {

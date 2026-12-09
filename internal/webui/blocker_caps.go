@@ -13,10 +13,10 @@ import (
 // a Web UI action into a 503 or a skipped step.
 type (
 	forceBlocker interface {
-		BlockIPForce(ip string, reason string, timeout time.Duration) error
+		BlockIPForce(ip, reason, source string, timeout time.Duration) error
 	}
 	lifetimeKeepingBlocker interface {
-		BlockIPForcePreserveLifetime(ip, reason string, timeout time.Duration) error
+		BlockIPForcePreserveLifetime(ip, reason, source string, timeout time.Duration) error
 	}
 	undoableBlocker interface {
 		BlockIPForUndo(ip, reason string, timeout time.Duration) (before, after *firewall.BlockedEntry, err error)
@@ -31,16 +31,16 @@ type (
 		RestoreBlockIfUnchanged(ip string, expected, prior *firewall.BlockedEntry) error
 	}
 	ipAllower interface {
-		AllowIP(ip string, reason string) error
+		AllowIP(ip, reason, source string) error
 	}
 	ipTempAllower interface {
-		TempAllowIP(ip string, reason string, timeout time.Duration) error
+		TempAllowIP(ip, reason, source string, timeout time.Duration) error
 	}
 	allowRemover interface {
 		RemoveAllowIP(ip string) error
 	}
 	subnetBlocker interface {
-		BlockSubnet(cidr string, reason string, timeout time.Duration) error
+		BlockSubnetRequest(req firewall.ActionRequest, budget *firewall.ScanAdmission) error
 	}
 	subnetUnblocker interface {
 		UnblockSubnet(cidr string) error

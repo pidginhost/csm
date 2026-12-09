@@ -40,7 +40,7 @@ func TestProtectedAddressTimedBlockRefusal(t *testing.T) {
 					prior = readRawFirewallState(t, e)
 					var err error
 					if operation == "preserve-lifetime" {
-						err = e.BlockIPForcePreserveLifetime(ip, "timed block", time.Hour)
+						err = e.BlockIPForcePreserveLifetime(ip, "timed block", "", time.Hour)
 					} else {
 						var before, after *BlockedEntry
 						before, after, err = e.BlockIPForUndo(ip, "timed block", time.Hour)
@@ -77,7 +77,7 @@ func TestTimedBlockLifetimeRefusalPrecedesCapacity(t *testing.T) {
 		}
 		writeRawFirewallState(t, e, FirewallState{Blocked: []BlockedEntry{entry}})
 		prior := readRawFirewallState(t, e)
-		if err := e.BlockIPForcePreserveLifetime(entry.IP, "timed block", time.Hour); !errors.Is(err, want) {
+		if err := e.BlockIPForcePreserveLifetime(entry.IP, "timed block", "", time.Hour); !errors.Is(err, want) {
 			t.Errorf("permanent=%t: error=%v, want %v", permanent, err, want)
 		}
 		if len(*captured) != 0 || !reflect.DeepEqual(readRawFirewallState(t, e), prior) {
@@ -148,7 +148,7 @@ func TestProtectedLifecycleRequestsRefused(t *testing.T) {
 				var err error
 				switch operation {
 				case "preserve-lifetime":
-					err = e.BlockIPForcePreserveLifetime(ip, "timed block", time.Hour)
+					err = e.BlockIPForcePreserveLifetime(ip, "timed block", "", time.Hour)
 				case "promote":
 					err = e.PromoteToPermanentBlock(ip, "permanent block")
 				case "subnet-dry-run":

@@ -80,7 +80,7 @@ func TestBlockIPForce_IgnoresDryRun(t *testing.T) {
 		},
 	}
 
-	err := e.BlockIPForce("not-an-ip", "operator-block", 0)
+	err := e.BlockIPForce("not-an-ip", "operator-block", "", 0)
 	if err == nil || !strings.Contains(err.Error(), "invalid IP") {
 		t.Fatalf("expected invalid IP error from forced live path, got %v", err)
 	}

@@ -30,6 +30,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Firewall changes made from the CLI or Web UI now show where they came from, even with a custom reason or after an undo.
 - The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.

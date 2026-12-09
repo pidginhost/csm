@@ -23,7 +23,7 @@ func TestKernelRulesetSnapshotTracksApplyAndDetectsTamper(t *testing.T) {
 	if err != nil || snap.Applied == "" || snap.Current != snap.Applied {
 		t.Fatalf("initial snapshot current=%q applied=%q err=%v", snap.Current, snap.Applied, err)
 	}
-	if err = e.BlockIPForce("198.51.100.9", "test", time.Hour); err != nil {
+	if err = e.BlockIPForce("198.51.100.9", "test", "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	applied := snap.Applied

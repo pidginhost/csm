@@ -136,7 +136,7 @@ func TestLegacyStampRecoveryPaths(t *testing.T) {
 		e := newBlockedSetWireTestEngine(t, conn)
 		row := BlockedEntry{IP: "203.0.113.90", Automatic: true, ExpiresAt: time.Now().Add(time.Hour)}
 		writeRawFirewallState(t, e, FirewallState{Blocked: []BlockedEntry{row}})
-		if err := e.BlockIPForce(row.IP, "operator", 2*time.Hour); err == nil {
+		if err := e.BlockIPForce(row.IP, "operator", "", 2*time.Hour); err == nil {
 			t.Fatal("kernel rejection accepted")
 		}
 		got, ok := blockedStateEntry(readRawFirewallState(t, e), row.IP)

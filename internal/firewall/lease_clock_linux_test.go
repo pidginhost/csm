@@ -266,7 +266,7 @@ func TestLeaseClockNewLegacyBlockUsesLeaseTime(t *testing.T) {
 	clock.step(-time.Hour)
 	at = at.Add(time.Hour)
 	e.SetLeaseFloor(at)
-	if err := e.BlockIPForce("192.0.2.113", "operator", time.Hour); err != nil {
+	if err := e.BlockIPForce("192.0.2.113", "operator", "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	rows := readRawFirewallState(t, e).Blocked
@@ -338,7 +338,7 @@ func TestLeaseClockLegacySendRefreshesAfterPersistence(t *testing.T) {
 		if expired {
 			ttl = time.Second
 		}
-		err := e.BlockIPForce("192.0.2.113", "operator", ttl)
+		err := e.BlockIPForce("192.0.2.113", "operator", "", ttl)
 		writeFirewallStateJSON = write
 		timeouts := newSetElemTimeouts(t, *captured, "blocked_ips")
 		rows := readRawFirewallState(t, e).Blocked

@@ -50,7 +50,7 @@ func TestKernelRolledBackWindowRetimesTheStartedEngine(t *testing.T) {
 	if d.fwEngine == nil {
 		t.Fatal("the firewall did not start")
 	}
-	if err := d.fwEngine.BlockIPForce(ip, "operator", 30*time.Minute); err != nil {
+	if err := d.fwEngine.BlockIPForce(ip, "operator", "", 30*time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	confirmFile, rollbackFile, legacyRollbackFile := firewallRollbackFiles(d.cfg.StatePath)

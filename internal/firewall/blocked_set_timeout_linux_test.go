@@ -134,7 +134,7 @@ func TestTemporaryBlockCarriesElementTimeout(t *testing.T) {
 	conn, captured := nftConnCapturingRules(t)
 	e := newBlockedSetWireTestEngine(t, conn)
 
-	if err := e.BlockIPForce("192.0.2.10", "temp block", time.Hour); err != nil {
+	if err := e.BlockIPForce("192.0.2.10", "temp block", "", time.Hour); err != nil {
 		t.Fatalf("BlockIPForce: %v", err)
 	}
 
@@ -154,7 +154,7 @@ func TestPermanentBlockCarriesNoElementTimeout(t *testing.T) {
 	conn, captured := nftConnCapturingRules(t)
 	e := newBlockedSetWireTestEngine(t, conn)
 
-	if err := e.BlockIPForce("192.0.2.11", "operator deny", 0); err != nil {
+	if err := e.BlockIPForce("192.0.2.11", "operator deny", "", 0); err != nil {
 		t.Fatalf("BlockIPForce: %v", err)
 	}
 

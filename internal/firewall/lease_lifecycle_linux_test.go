@@ -175,7 +175,7 @@ func TestLeaseDurableBlockRefusesFailedCheckpoint(t *testing.T) {
 	}}}); err != nil {
 		t.Fatal(err)
 	}
-	err := e.BlockIPForce("192.0.2.152", "operator", time.Hour)
+	err := e.BlockIPForce("192.0.2.152", "operator", "", time.Hour)
 	if !errors.Is(err, cause) || admitted {
 		t.Fatalf("checkpoint failure did not stop durable intent: admitted=%t, err=%v", admitted, err)
 	}
