@@ -158,9 +158,9 @@ func loadEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord,
 	if err != nil {
 		return admission.EffectRecord{}, nil, false, err
 	}
-	raw := b.Get(key)
-	if raw == nil {
-		return admission.EffectRecord{}, key, false, nil
+	raw, err := admissionRow(b, key)
+	if err != nil || raw == nil {
+		return admission.EffectRecord{}, key, false, err
 	}
 	rec, err := admission.UnmarshalEffectRecord(key, raw)
 	return rec, key, err == nil, err

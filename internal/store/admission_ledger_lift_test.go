@@ -151,8 +151,11 @@ func TestAdmissionLedgerRefusesToLiftAClaimedBlock(t *testing.T) {
 			}
 		})
 	}
-	if _, ok, err := newLedgerFixture(t).l.LiftCentral(admission.Target{}); err == nil || ok {
-		t.Fatalf("a ledger that never started live lifted: %v %v", ok, err)
+	f := newLedgerFixture(t)
+	h, ok, err := f.l.LiftCentral(f.target("192.0.2.58"))
+	wantLedgerReason(t, "before live start", err, admission.ReasonEngineUnavailable)
+	if ok || h != (HeldEffect{}) {
+		t.Fatalf("a ledger that never started live returned %+v, %v", h, ok)
 	}
 }
 

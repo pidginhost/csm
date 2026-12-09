@@ -115,11 +115,14 @@ func (l *AdmissionLedger) ObserveHeld(asked []HeldEffect, held []bool) ([]HeldEf
 		err = l.update("gone", func(tx *bolt.Tx) error {
 			marked = nil
 			for i, h := range gone {
-				ok, txErr := markGone(tx, h, since[i])
+				rec, key, eligible, txErr := heldRecord(tx, h)
 				if txErr != nil {
 					return txErr
 				}
-				if ok {
+				if eligible {
+					if txErr = markGone(tx, rec, key, since[i]); txErr != nil {
+						return txErr
+					}
 					marked = append(marked, h)
 				}
 			}
@@ -139,29 +142,24 @@ func (l *AdmissionLedger) ObserveHeld(asked []HeldEffect, held []bool) ([]HeldEf
 	return marked, nil
 }
 
-// markGone marks the record h names gone at since, if it is still a
-// verified, held and unclaimed record of h's target.
-func markGone(tx *bolt.Tx, h HeldEffect, since time.Time) (bool, error) {
-	rec, key, eligible, err := heldRecord(tx, h)
-	if err != nil || !eligible {
-		return false, err
-	}
-	if err = addEffectTally(tx, rec, -1); err != nil {
-		return false, err
+// markGone releases a record heldRecord found eligible in this transaction.
+func markGone(tx *bolt.Tx, rec admission.EffectRecord, key []byte, since time.Time) error {
+	if err := addEffectTally(tx, rec, -1); err != nil {
+		return err
 	}
 	rec.Gone = since
 	data, err := rec.MarshalBinary()
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err = raiseSchema(tx, admissionSchemaEffectGone); err != nil {
-		return false, err
+		return err
 	}
-	return true, tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data)
+	return tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data)
 }
 
 // heldRecord checks the identity before the answer counts as a miss.
-// A pending, claimed, swept or already gone record contributes nothing.
+// It returns the record when present, including when it is ineligible.
 func heldRecord(tx *bolt.Tx, h HeldEffect) (admission.EffectRecord, []byte, bool, error) {
 	key, err := admission.EffectRecordKey(h.Action, h.ExpiresAt)
 	if err != nil {
@@ -171,7 +169,10 @@ func heldRecord(tx *bolt.Tx, h HeldEffect) (admission.EffectRecord, []byte, bool
 	if b == nil {
 		return admission.EffectRecord{}, nil, false, nil
 	}
-	raw := b.Get(key)
+	raw, err := admissionRow(b, key)
+	if err != nil {
+		return admission.EffectRecord{}, nil, false, err
+	}
 	if raw == nil {
 		return admission.EffectRecord{}, nil, false, nil
 	}
@@ -182,8 +183,6 @@ func heldRecord(tx *bolt.Tx, h HeldEffect) (admission.EffectRecord, []byte, bool
 	if rec.Target != h.Target {
 		return admission.EffectRecord{}, nil, false, refusal(admission.ReasonInvalid, "held answer names another target")
 	}
-	if !rec.Verified() || !rec.Holds() || rec.EvictedBy != "" {
-		return admission.EffectRecord{}, nil, false, nil
-	}
-	return rec, key, true, nil
+	eligible := rec.Verified() && rec.Holds() && rec.EvictedBy == ""
+	return rec, key, eligible, nil
 }

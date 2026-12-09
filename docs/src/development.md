@@ -1525,6 +1525,10 @@ On a live ledger, a verified block whose record is gone stops answering its kind
 - Past the original end, as when a reboot keeps the episode open on elapsed time, the block keeps answering until the episode ends on both clocks.
 - Forgetting a refused return keeps the verified boundary until both ends pass.
 
+When central intelligence withdraws an address, the ledger can lift its verified central-only block if it still holds an unclaimed slot and has no later generation. The lift releases the slot and returns the action to remove from the firewall. Startup treats that action as settled.
+
+Before the verified end, a local request can follow a lifted block even when its observation or support predates the lift. Queued and served previews preserve that eligibility. A later refused generation still requires a newer observation, even after its candidate is forgotten. Central requests still need observations and support from after the lift.
+
 On a live ledger the block line records the generation of its latest verified block, whose history outlives later generations. Queued, ended and forgotten returns then keep that evidence gate against the latest removal. Such lines also need schema 15.
 
 - Older lines recover that generation from an unbroken chain of retained predecessors on their next arrival, and persist it with the next episode write. A gap leaves the line answered.

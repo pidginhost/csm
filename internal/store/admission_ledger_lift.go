@@ -18,14 +18,13 @@ func (l *AdmissionLedger) LiftCentral(target admission.Target) (HeldEffect, bool
 	if !l.live {
 		return HeldEffect{}, false, refusal(admission.ReasonEngineUnavailable, "a lift needs a live ledger")
 	}
-	now, err := l.clock()
-	if err != nil {
-		return HeldEffect{}, false, err
+	now, clockErr := l.clock()
+	if clockErr != nil {
+		return HeldEffect{}, false, clockErr
 	}
 	var lifted HeldEffect
 	var ok bool
-	err = l.update("lift", func(tx *bolt.Tx) error {
-		lifted, ok = HeldEffect{}, false
+	if err := l.update("lift", func(tx *bolt.Tx) error {
 		ep, found, err := loadEpisode(tx, target.Key())
 		if err != nil || !found {
 			return err
@@ -35,16 +34,40 @@ func (l *AdmissionLedger) LiftCentral(target admission.Target) (HeldEffect, bool
 			return nil
 		}
 		c, found, err := loadVerifiedBlock(tx, ep.ID, line, target)
-		if err != nil || !found || c.Central != admission.CentralOnly {
+		if err != nil || !found || c.Central == 0 {
 			return err
 		}
 		a, err := currentAttempt(tx, c)
 		if err != nil {
 			return err
 		}
+		if c.Central == admission.CentralLifted {
+			_, _, err = candidateEffect(tx, c, a)
+			return err
+		}
+		if err = checkLiftLayout(tx); err != nil {
+			return err
+		}
 		h := HeldEffect{Action: a.Attempt.ID, Target: target, ExpiresAt: a.ExpiresAt}
-		gone, err := markGone(tx, h, now)
-		if err != nil || !gone {
+		rec, key, eligible, err := heldRecord(tx, h)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			if rec.Action == "" && now.Before(a.ExpiresAt) {
+				// Reservations before the live start held no slot. A live
+				// verified block cannot have been swept before its expiry.
+				start, _, startErr := loadLiveStart(tx)
+				if startErr != nil {
+					return startErr
+				}
+				if !a.Reserved.Before(start.At) {
+					return admission.ErrCorruptRecord
+				}
+			}
+			return nil
+		}
+		if err = markGone(tx, rec, key, now); err != nil {
 			return err
 		}
 		c.Central = admission.CentralLifted
@@ -53,8 +76,7 @@ func (l *AdmissionLedger) LiftCentral(target admission.Target) (HeldEffect, bool
 		}
 		lifted, ok = h, true
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return HeldEffect{}, false, err
 	}
 	return lifted, ok, nil
@@ -89,4 +111,47 @@ func (l *AdmissionLedger) LiftedBlocks() ([]HeldEffect, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// Only a live ledger with retained generations and the central feature
+// can have recorded a lift.
+func checkLiftLayout(tx *bolt.Tx) error {
+	schema, err := admissionRow(tx.Bucket([]byte(admissionMetaBucket)), admissionSchemaKey)
+	if err != nil || len(schema) != 1 || schema[0] < admissionSchemaEpisodeRetained {
+		return admission.ErrCorruptRecord
+	}
+	if schema[0] > admissionSchemaNewest {
+		return ErrAdmissionSchema
+	}
+	if _, err = effectLayout(tx, schema[0]); err != nil {
+		return err
+	}
+	bits, err := loadFeatures(tx)
+	if err == nil && bits&featureCentral == 0 {
+		return admission.ErrCorruptRecord
+	}
+	return err
+}
+
+// A lift and its gone mark commit together. Only expiry can sweep the
+// effect while the verified candidate still records the lift.
+func candidateEffect(tx *bolt.Tx, c admission.Candidate, a admission.AttemptRecord) (admission.EffectRecord, bool, error) {
+	rec, _, found, err := loadEffect(tx, a)
+	if err != nil || c.Central != admission.CentralLifted {
+		return rec, found, err
+	}
+	if err = checkLiftLayout(tx); err != nil {
+		return rec, false, err
+	}
+	if found {
+		if rec.Target != c.Key.Target || rec.Gone.IsZero() || rec.Evicted {
+			return rec, false, admission.ErrCorruptRecord
+		}
+		return rec, true, nil
+	}
+	clock, err := loadLedgerClock(tx.Bucket([]byte(admissionMetaBucket)))
+	if err == nil && clock.Now().Before(a.ExpiresAt) {
+		err = admission.ErrCorruptRecord
+	}
+	return rec, false, err
 }

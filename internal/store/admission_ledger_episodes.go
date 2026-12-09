@@ -68,7 +68,10 @@ func upgradeLedgerToSchemaSix(tx *bolt.Tx) error {
 }
 
 func loadEpisode(tx *bolt.Tx, key string) (admission.Episode, bool, error) {
-	raw := tx.Bucket([]byte(admissionEpisodesBucket)).Get([]byte(key))
+	raw, err := admissionRow(tx.Bucket([]byte(admissionEpisodesBucket)), []byte(key))
+	if err != nil {
+		return admission.Episode{}, false, err
+	}
 	if raw == nil {
 		return admission.Episode{}, false, nil
 	}
@@ -417,20 +420,24 @@ func (q *queueTx) readmit(cur admission.Episode, line admission.EpisodeLine, req
 	if err != nil {
 		return r, err
 	}
-	// No local request asked for a lifted block, so a local arrival before
-	// the episode's end is new whenever it was observed. Central arrivals
-	// keep the removal gate.
-	if found && block.Central == admission.CentralLifted && !centralArrival(req, e) && q.now.Before(cur.Verified) {
-		if verified {
-			r.state = admission.LineLifted
-		}
-		return r, nil
-	}
 	var left time.Time
 	if found {
 		if left, err = q.blockGone(block); err != nil {
 			return r, err
 		}
+	}
+	// No local request asked for a lifted block, so a local arrival before
+	// the episode's end is new whenever it was observed. Central arrivals
+	// keep the removal gate.
+	if found && block.Central == admission.CentralLifted && !centralArrival(req, e) && q.now.Before(cur.Verified) {
+		if verified {
+			r.state = admission.LineEnded
+			// A forgotten later return still owns its observation frontier.
+			if line.Generation == line.VerifiedGeneration {
+				r.state = admission.LineLifted
+			}
+		}
+		return r, nil
 	}
 	if !q.now.Before(cur.Verified) || left.IsZero() || !e.ObservedAt().After(left) {
 		return episodeResponse{state: admission.LineAnswered, candidate: block}, nil
@@ -447,7 +454,7 @@ func (q *queueTx) blockGone(block admission.Candidate) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	rec, _, found, err := loadEffect(q.tx, a)
+	rec, found, err := candidateEffect(q.tx, block, a)
 	if err != nil || !found {
 		return time.Time{}, err
 	}
@@ -464,8 +471,15 @@ func loadVerifiedBlock(tx *bolt.Tx, episode admission.EpisodeID, line admission.
 	if err != nil {
 		return admission.Candidate{}, false, err
 	}
+	current := line.Generation == line.VerifiedGeneration && line.Candidate != ""
+	if current && line.Candidate != id {
+		return admission.Candidate{}, false, admission.ErrCorruptRecord
+	}
 	c, err := loadCandidate(tx, id)
 	if err == errCandidateMissing {
+		if current {
+			return admission.Candidate{}, false, admission.ErrCorruptRecord
+		}
 		return admission.Candidate{}, false, nil
 	}
 	if err != nil {

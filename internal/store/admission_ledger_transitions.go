@@ -13,7 +13,10 @@ func loadAttempt(tx *bolt.Tx, id admission.ActionID) (admission.AttemptRecord, e
 	if _, err := admission.ParseActionID(string(id)); err != nil {
 		return admission.AttemptRecord{}, err
 	}
-	raw := tx.Bucket([]byte(admissionAttemptsBucket)).Get([]byte(id))
+	raw, err := admissionRow(tx.Bucket([]byte(admissionAttemptsBucket)), []byte(id))
+	if err != nil {
+		return admission.AttemptRecord{}, err
+	}
 	if raw == nil {
 		return admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "attempt is not recorded")
 	}

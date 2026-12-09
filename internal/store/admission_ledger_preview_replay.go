@@ -81,6 +81,11 @@ func afterEndedBlock(tx *bolt.Tx, id admission.CandidateID, c admission.Candidat
 	if !c.State.Terminal() {
 		return false, admission.ErrCorruptRecord
 	}
+	// Placement has already checked the removal gate for this arrival.
+	// A preview following a lifted block adds no executable frontier.
+	if c.Central == admission.CentralLifted {
+		return true, nil
+	}
 	// Answered lines can advance even after the recorded attempt ends.
 	if c.State == admission.StateVerified || c.State == admission.StateObserved {
 		return false, nil
