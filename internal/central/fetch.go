@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/pidginhost/csm/internal/centralproto"
 )
@@ -17,7 +19,58 @@ var (
 	ErrUnauthorized = errors.New("central: node refused")
 	ErrBadStatus    = errors.New("central: unexpected status")
 	ErrTooLarge     = errors.New("central: response too large")
+	// ErrOlderSnapshot is a snapshot below the version of the unexpired held
+	// list, which stays.
+	ErrOlderSnapshot = errors.New("central: snapshot older than the held list")
+	// ErrClockSkew is a refusal whose Date shows the node's clock outside
+	// the window the service accepts envelope timestamps in.
+	ErrClockSkew = fmt.Errorf("%w: clock skew", ErrUnauthorized)
 )
+
+// Request timeouts; tests lower them.
+var (
+	headerTimeout    = 30 * time.Second
+	discoveryTimeout = 30 * time.Second
+	listTimeout      = 10 * time.Minute
+)
+
+// The service refuses an envelope timestamp more than envelopeBehind behind
+// its clock or more than envelopeAhead ahead of it. Date has 1 s resolution.
+const (
+	envelopeBehind = 5 * time.Minute
+	envelopeAhead  = 30 * time.Second
+	dateResolution = time.Second
+)
+
+// refused is the error for a 401 the node saw at now. It names clock skew
+// only when the answer's Date proves it.
+func refused(h http.Header, now time.Time) error {
+	dates := h.Values("Date")
+	if len(dates) != 1 {
+		return ErrUnauthorized
+	}
+	at, err := http.ParseTime(dates[0])
+	if err != nil {
+		return ErrUnauthorized
+	}
+	offset := now.Sub(at)
+	var direction string
+	switch {
+	case offset > envelopeAhead+dateResolution:
+		direction = "ahead of"
+	case offset < -(envelopeBehind + dateResolution):
+		direction = "behind"
+	default:
+		return ErrUnauthorized
+	}
+	// Sub saturates for dates centuries apart. Report the readings themselves
+	// when the duration cannot distinguish the true offset from its limit.
+	if offset.Abs() == math.MaxInt64 {
+		return fmt.Errorf("%w: node clock %s %s the response Date %s", ErrClockSkew,
+			now.UTC().Format(time.RFC3339), direction, at.UTC().Format(time.RFC3339))
+	}
+	return fmt.Errorf("%w: node clock %s %s the response Date", ErrClockSkew, offset.Abs(), direction)
+}
 
 // response is a fetched answer with its body read up to a limit.
 type response struct {
@@ -64,6 +117,8 @@ func (c *Client) refreshDiscovery(ctx context.Context) error {
 }
 
 func (c *Client) fetchDiscovery(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.DiscoveryURL, nil)
 	if err != nil {
 		return err

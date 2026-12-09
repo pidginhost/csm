@@ -65,6 +65,7 @@ func TestAdmissionLedgerFeatureReaderCompatibility(t *testing.T) {
 		{"absent", nil, nil},
 		{"zero", binary.BigEndian.AppendUint64(nil, 0), nil},
 		{"live", binary.BigEndian.AppendUint64(nil, 1), nil},
+		{"central", binary.BigEndian.AppendUint64(nil, 1|featureCentral), nil},
 		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<5), ErrAdmissionSchema},
 		{"high bit", binary.BigEndian.AppendUint64(nil, 1<<63), ErrAdmissionSchema},
 		{"empty", []byte{}, admission.ErrCorruptRecord},

@@ -456,6 +456,30 @@ func TestPerformCentralActionRechecksTrustedProxy(t *testing.T) {
 	}
 }
 
+func TestCentralChallengeKeepsLocalChallenge(t *testing.T) {
+	cfg := &config.Config{}
+	previous := config.Active()
+	config.SetActive(cfg)
+	t.Cleanup(func() { config.SetActive(previous) })
+	d := New(cfg, nil, nil, "")
+	d.ipList = challenge.NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+	const ip = "198.51.100.21"
+	// Already timed out and not yet swept: its block is still owed.
+	d.ipList.AddWithFindingID(ip, "local brute force", -time.Second, "finding-local")
+	a := centralQueuedAction{
+		decision:    reporting.DecisionChallenge,
+		ip:          ip,
+		rootFinding: alert.Finding{Check: "webmail_bruteforce", Severity: alert.Critical, SourceIP: ip},
+	}
+	if err := d.performCentralAction(a); err != nil {
+		t.Fatal(err)
+	}
+	expired := d.ipList.ExpiredEntries()
+	if len(expired) != 1 || expired[0].IP != ip || expired[0].FindingID != "finding-local" {
+		t.Fatalf("central intelligence replaced a local challenge and its timeout block: %+v", expired)
+	}
+}
+
 func TestLogCentralBlockFailureSuppressesProtectedIPError(t *testing.T) {
 	prevWriter := log.Writer()
 	prevFlags := log.Flags()

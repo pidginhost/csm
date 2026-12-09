@@ -26,6 +26,7 @@ type batchFixture struct {
 	expires map[string]time.Duration // address -> time left, when not its timeout
 	err     error                    // dump failure
 	sends   int                      // kernel batches sent
+	sent    []netlink.Message        // every message of those batches
 	reply   func([]netlink.Message) ([]netlink.Message, error)
 	onFlush func() // what an acknowledged batch leaves in the kernel
 	// rules is the input chain the rule dump returns; onRuleDump, when set,
@@ -85,6 +86,7 @@ func newBatchFixture(t testing.TB, state FirewallState) *batchFixture {
 			return nil, io.EOF
 		}
 		f.sends++
+		f.sent = append(f.sent, req...)
 		if f.reply != nil {
 			return f.reply(req)
 		}

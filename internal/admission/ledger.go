@@ -74,6 +74,15 @@ type ArrivalResult struct {
 	// Err is the arrival's refusal. It does not affect the rest of its
 	// group.
 	Err error
+	// Claimed identifies the verified central-only block made local on a live
+	// ledger. An existing-effect refusal can carry the claim.
+	Claimed *BlockClaim
+}
+
+// BlockClaim identifies one claimed block even when its address is reused.
+type BlockClaim struct {
+	IP string
+	EffectRef
 }
 
 var (

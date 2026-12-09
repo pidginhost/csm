@@ -86,6 +86,9 @@ type Candidate struct {
 	Preview bool
 	// Long marks a block reserved with the long lifetime; retries keep it.
 	Long bool
+	// Central marks a block central intelligence alone asked for, and
+	// whether its effect was lifted.
+	Central CentralMark
 	// NotBefore is when a candidate returned by a proven failure may be
 	// reserved again.
 	NotBefore time.Time
@@ -96,6 +99,17 @@ type Candidate struct {
 	// refused as an existing effect; zero otherwise.
 	Link EffectLink
 }
+
+// CentralMark records who owns a block. Zero is local, or a candidate
+// written before the mark existed.
+type CentralMark uint8
+
+const (
+	// CentralOnly is a block central intelligence alone asked for.
+	CentralOnly CentralMark = 1
+	// CentralLifted is a central-only block whose effect was lifted.
+	CentralLifted CentralMark = 2
+)
 
 // EffectLink names the block that already enforces a refused candidate's
 // effect (an existing exact effect with its verified action link): the
@@ -146,6 +160,7 @@ type candidateRecord struct {
 	PreviewTTL      int64        `json:"preview_ttl,omitempty"`
 	Preview         bool         `json:"preview,omitempty"`
 	Long            bool         `json:"long,omitempty"`
+	Central         CentralMark  `json:"central,omitempty"`
 	NotBefore       int64        `json:"not_before,omitempty"`
 	Transitions     uint32       `json:"transitions"`
 	Link            *linkRecord  `json:"link,omitempty"`
@@ -197,6 +212,14 @@ func (c Candidate) record() (candidateRecord, error) {
 	}
 	if c.Long && (c.Key.Kind != KindBlockIP || c.Attempts == 0) {
 		return bad("only a reserved block can be long")
+	}
+	switch {
+	case c.Central != 0 && (c.Key.Kind != KindBlockIP || c.Long):
+		return bad("only a short block can be central")
+	case c.Central > CentralLifted:
+		return bad("candidate central mark is unknown")
+	case c.Central == CentralLifted && c.State != StateVerified:
+		return bad("only a verified block can be lifted")
 	}
 	if c.Disposition == DispositionNarrowed && c.Key.Kind != KindChallenge && c.Key.Kind != KindBlockService {
 		return bad("only a challenge or service block narrows")
@@ -259,7 +282,7 @@ func (c Candidate) record() (candidateRecord, error) {
 		Generation: c.Key.Generation, OwnerAccount: c.Scope.Owner.account, OwnerGeneration: c.Scope.Owner.generation,
 		Effect: c.Scope.Effect, Entry: c.Entry, Check: c.Check, FindingID: c.FindingID, Roots: c.Roots,
 		FirstQueued: first, AgeOut: ageOut, State: c.State, Reason: c.Reason, Disposition: c.Disposition,
-		Attempts: c.Attempts, ExpiresAt: expires, PreviewTTL: int64(c.PreviewTTL), Preview: c.Preview, Long: c.Long, NotBefore: notBefore, Transitions: c.Transitions,
+		Attempts: c.Attempts, ExpiresAt: expires, PreviewTTL: int64(c.PreviewTTL), Preview: c.Preview, Long: c.Long, Central: c.Central, NotBefore: notBefore, Transitions: c.Transitions,
 	}
 	if c.Link != (EffectLink{}) {
 		if c.State != StateRefused || c.Reason != ReasonExistingEffect {
@@ -333,7 +356,7 @@ func UnmarshalCandidate(data []byte) (Candidate, error) {
 		Entry: rec.Entry, Check: rec.Check, FindingID: rec.FindingID, Roots: rec.Roots,
 		FirstQueued: fromNano(rec.FirstQueued), AgeOut: fromNano(rec.AgeOut), State: rec.State, Reason: rec.Reason,
 		Disposition: rec.Disposition, Attempts: rec.Attempts, ExpiresAt: fromNano(rec.ExpiresAt), PreviewTTL: time.Duration(rec.PreviewTTL),
-		Preview: rec.Preview, Long: rec.Long, NotBefore: fromNano(rec.NotBefore), Transitions: rec.Transitions,
+		Preview: rec.Preview, Long: rec.Long, Central: rec.Central, NotBefore: fromNano(rec.NotBefore), Transitions: rec.Transitions,
 	}
 	if rec.Link != nil {
 		c.Link = EffectLink{Effect: rec.Link.Effect, ExpiresAt: fromNano(rec.Link.ExpiresAt)}

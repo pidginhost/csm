@@ -1,8 +1,14 @@
 package central
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +25,7 @@ func seeded(t *testing.T, entries ...any) *memStore {
 	t.Helper()
 	st := newMemStore()
 	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, "https://rep.pidginhost.net/v2/list"), "root-a")
-	st.vals[keyList] = heldList(t, snapshotPayload(7, t0, entries...))
+	st.holdList(t, heldList(t, snapshotPayload(7, t0, entries...)))
 	return st
 }
 
@@ -31,7 +37,7 @@ func TestStatusReasons(t *testing.T) {
 		}
 		return discoveryFile(p, "root-a")
 	}
-	list := func(edit func(p map[string]any)) []byte {
+	list := func(edit func(p map[string]any)) *centralproto.List {
 		p := snapshotPayload(7, t0)
 		if edit != nil {
 			edit(p)
@@ -41,7 +47,7 @@ func TestStatusReasons(t *testing.T) {
 	rows := []struct {
 		name      string
 		discovery []byte
-		list      []byte
+		list      *centralproto.List
 		now       time.Time
 		want      Reason
 	}{
@@ -61,7 +67,7 @@ func TestStatusReasons(t *testing.T) {
 			st.vals[keyDiscovery] = r.discovery
 		}
 		if r.list != nil {
-			st.vals[keyList] = r.list
+			st.holdList(t, r.list)
 		}
 		c := mustNew(t, testConfig(st, newClock(r.now), testDiscoveryURL))
 		if s := c.Status(); s.Acting || s.Reason != r.want {
@@ -114,9 +120,9 @@ func TestLookupCanonicalisesAddress(t *testing.T) {
 }
 
 func TestNewDropsUndecodableList(t *testing.T) {
-	for _, bad := range []string{`{"Version":`, `{"Version":7}`, `null`} {
-		st := seeded(t)
-		st.vals[keyList] = []byte(bad)
+	for _, bad := range [][]byte{nil, []byte(`{"Version":`), []byte(`{"Version":7}`), []byte(`null`)} {
+		st := seeded(t, entry("192.0.2.1", "spam"))
+		st.vals[keyList] = bad
 		c, err := New(testConfig(st, newClock(testNow), testDiscoveryURL))
 		if err != nil {
 			t.Fatalf("%s: %v", bad, err)
@@ -124,7 +130,7 @@ func TestNewDropsUndecodableList(t *testing.T) {
 		if s := c.Status(); s.Reason != ReasonNoList || s.ListVersion != 0 {
 			t.Errorf("%s: status %+v", bad, s)
 		}
-		if st.get(keyList) != nil {
+		if st.get(keyList) != nil || len(st.entryKeys()) != 0 {
 			t.Errorf("%s: drop not saved", bad)
 		}
 	}
@@ -163,8 +169,48 @@ func TestNewValidatesConfig(t *testing.T) {
 	cfg := testConfig(newMemStore(), newClock(testNow), testDiscoveryURL)
 	cfg.Now, cfg.HTTP = nil, nil
 	c := mustNew(t, cfg)
-	if c.cfg.HTTP == nil || c.cfg.HTTP.Timeout != 30*time.Second || c.cfg.Now == nil {
-		t.Fatal("missing HTTP client timeout or clock default")
+	// Each request has its own deadline; the default client only bounds
+	// the wait for headers, so a slow list body is not cut at 30 s.
+	tr, ok := c.cfg.HTTP.Transport.(*http.Transport)
+	if c.cfg.HTTP.Timeout != 0 || !ok || tr.ResponseHeaderTimeout != headerTimeout || c.cfg.Now == nil {
+		t.Fatal("default client is not header-bounded, or no clock default")
+	}
+}
+
+func TestNewUsesCustomDefaultTransport(t *testing.T) {
+	offline := errors.New("offline transport")
+	var requestCtx context.Context
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		requestCtx = r.Context()
+		return nil, offline
+	})
+	c := mustNew(t, testConfig(newMemStore(), newClock(testNow), testDiscoveryURL))
+	if err := c.refreshDiscovery(t.Context()); !errors.Is(err, offline) {
+		t.Fatalf("discovery error = %v, want custom transport error", err)
+	}
+	if _, ok := requestCtx.Deadline(); !ok || requestCtx.Err() != context.Canceled {
+		t.Fatal("discovery did not release its request deadline on error")
+	}
+}
+
+func TestNewKeepsStricterTransportTimeouts(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	tr := original.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = time.Second
+	tr.TLSHandshakeTimeout = 2 * time.Second
+	tr.IdleConnTimeout = 3 * time.Second
+	http.DefaultTransport = tr
+
+	c := mustNew(t, testConfig(newMemStore(), newClock(testNow), testDiscoveryURL))
+	got := c.cfg.HTTP.Transport.(*http.Transport)
+	if got == tr || got.ResponseHeaderTimeout != time.Second || tr.ResponseHeaderTimeout != time.Second {
+		t.Fatal("client must clone the transport and keep its shorter header timeout")
+	}
+	if got.DialContext == nil || got.TLSHandshakeTimeout != tr.TLSHandshakeTimeout || got.IdleConnTimeout != tr.IdleConnTimeout {
+		t.Fatal("client lost default transport settings")
 	}
 }
 
@@ -193,7 +239,7 @@ func TestNewDropsListOnRevokedKey(t *testing.T) {
 	if s := c.Status(); s.Reason != ReasonNoList {
 		t.Fatalf("status %+v", s)
 	}
-	if st.get(keyList) != nil {
+	if st.get(keyList) != nil || len(st.entryKeys()) != 0 {
 		t.Fatal("drop of the held list not saved")
 	}
 }
@@ -208,6 +254,32 @@ func TestNewKeepsRevokedPrimaryRevoked(t *testing.T) {
 	}
 	if c.trust.RootTrusted(id("root-a")) {
 		t.Fatal("root-a trusted again after a restart")
+	}
+	if c.list != nil || st.get(keyList) != nil {
+		t.Fatal("kept the list certified by the revoked primary")
+	}
+}
+
+// A release that ships a revoked old primary as the recovery root would
+// leave the node with no recovery path; refuse to start instead.
+func TestNewRefusesRevokedRecoveryRoot(t *testing.T) {
+	st := newMemStore()
+	cfg := testConfig(st, newClock(testNow), testDiscoveryURL)
+	p := discoveryPayload(t0, "https://rep.pidginhost.net/v2/list")
+	p["root_revocations"] = []any{revocationOfRootA()}
+	st.vals[keyDiscovery] = discoveryFile(p, "root-b")
+	mustNew(t, cfg)
+
+	cfg.Roots = roots("root-x", "root-b")
+	c := mustNew(t, cfg)
+	if c.discovery == nil || c.discovery.Root.RootKeyID != id("root-b") || !c.trust.RootTrusted(id("root-x")) {
+		t.Fatal("the old primary's revocation interfered with the replacement roots")
+	}
+
+	cfg.Roots = roots("root-x", "root-a")
+	c, err := New(cfg)
+	if c != nil || err == nil || !strings.Contains(err.Error(), "recovery root") || !strings.Contains(err.Error(), id("root-a")) {
+		t.Fatalf("New with the recovery root revoked: %v", err)
 	}
 }
 
@@ -252,21 +324,178 @@ func TestNewRefusesInvalidCachedListData(t *testing.T) {
 		"unknown class": func(l *centralproto.List) { l.Entries["192.0.2.1"].Classes[0] = "unknown" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			st := seeded(t, entry("192.0.2.1", "spam"))
-			var l centralproto.List
-			if err := json.Unmarshal(st.get(keyList), &l); err != nil {
-				t.Fatal(err)
-			}
-			damage(&l)
-			raw, err := json.Marshal(l)
-			if err != nil {
-				t.Fatal(err)
-			}
-			st.vals[keyList] = raw
+			st := seeded(t)
+			l := heldList(t, snapshotPayload(7, t0, entry("192.0.2.1", "spam")))
+			damage(l)
+			st.holdList(t, l)
 			c := mustNew(t, testConfig(st, newClock(testNow), testDiscoveryURL))
-			if c.Status().Reason != ReasonNoList || st.get(keyList) != nil {
+			if c.Status().Reason != ReasonNoList || st.get(keyList) != nil || len(st.entryKeys()) != 0 {
 				t.Fatal("restored a list with invalid data")
 			}
 		})
+	}
+}
+
+// An empty revocation set is stored as an empty array, which New reads
+// back; a null would refuse every later start.
+func TestSaveEncodesEmptyRevocationsAsArray(t *testing.T) {
+	st := newMemStore()
+	cfg := testConfig(st, newClock(testNow), testDiscoveryURL)
+	c := mustNew(t, cfg)
+	c.dirty[keyRevokedRoots] = true
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(st.get(keyRevokedRoots)); got != "[]" {
+		t.Fatalf("stored revocations = %q, want []", got)
+	}
+	mustNew(t, cfg)
+}
+
+// docAddr is the i-th address in the 2001:db8::/32 documentation prefix.
+func docAddr(i int) string {
+	a := [16]byte{0x20, 0x01, 0x0d, 0xb8}
+	a[14], a[15] = byte(i>>8), byte(i)
+	return netip.AddrFrom16(a).String()
+}
+
+func TestDiffWritesOnlyChangedEntries(t *testing.T) {
+	fake := newFakeCentral(t)
+	entries := make([]any, 10000)
+	for i := range entries {
+		entries[i] = entry(docAddr(i), "spam")
+	}
+	st := newMemStore()
+	st.vals[keyDiscovery] = discoveryFile(discoveryPayload(t0, fake.listURL()), "root-a")
+	st.holdList(t, heldList(t, snapshotPayload(7, t0, entries...)))
+	c := mustNew(t, testConfig(st, newClock(testNow), fake.discoveryURL()))
+	p := diffPayload(7, 8, t0.Add(time.Hour), nil, []string{docAddr(1)})
+	p["changed"] = []any{entry(docAddr(0), "bruteforce")}
+	fake.setLists(reply{body: listFile(p, centralproto.TypeDiff, "root-a", "sig-1")})
+
+	if _, err := c.pull(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	u := st.lastUpdate(t)
+	if u.ReplaceEntries || len(u.PutEntries) != 1 || u.PutEntries[docAddr(0)] == nil || !slices.Equal(u.DelEntries, []string{docAddr(1)}) {
+		t.Fatalf("diff wrote replace %v, %d puts, deletes %v", u.ReplaceEntries, len(u.PutEntries), u.DelEntries)
+	}
+	if n := len(st.entryKeys()); n != 9999 {
+		t.Fatalf("store holds %d entries", n)
+	}
+	if !strings.Contains(string(st.entries[docAddr(0)]), "bruteforce") {
+		t.Fatal("changed entry not stored")
+	}
+}
+
+func TestSnapshotReplacesEntries(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, st := heldClient(t, fake)
+	fake.setLists(snapshotReply(9, t0, entry("192.0.2.2", "spam"), opaqueEntry("203.0.113.0/24")))
+
+	if _, err := c.pull(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !st.lastUpdate(t).ReplaceEntries {
+		t.Fatal("snapshot saved without replacing the entries")
+	}
+	if got := st.entryKeys(); !slices.Equal(got, []string{"192.0.2.2", "203.0.113.0/24"}) {
+		t.Fatalf("stored entries %v", got)
+	}
+}
+
+func TestSaveRetryKeepsPendingEntryChanges(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, st := heldClient(t, fake)
+	st.setFailPuts(true)
+	fake.setLists(diffReply(7, 8, []any{entry("192.0.2.2", "spam")}, nil))
+	if _, err := c.pull(t.Context()); !errors.Is(err, errPutFailed) {
+		t.Fatalf("failed save: %v", err)
+	}
+	st.setFailPuts(false)
+	fake.setLists(diffReply(8, 9, []any{entry("192.0.2.3", "spam")}, []string{"192.0.2.1"}))
+	if _, err := c.pull(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.entryKeys(); !slices.Equal(got, []string{"192.0.2.2", "192.0.2.3"}) {
+		t.Fatalf("stored entries %v", got)
+	}
+
+	again := mustNew(t, testConfig(st, newClock(testNow), fake.discoveryURL()))
+	if again.Status().ListVersion != 9 {
+		t.Fatalf("restarted at version %d", again.Status().ListVersion)
+	}
+	for _, ip := range []string{"192.0.2.2", "192.0.2.3"} {
+		if _, ok := again.Lookup(ip); !ok {
+			t.Errorf("restarted client lost %s", ip)
+		}
+	}
+}
+
+func TestRestoreListFromEntries(t *testing.T) {
+	want := heldList(t, snapshotPayload(7, t0, entry("192.0.2.1", "spam", "bruteforce"), entry("2001:db8::1"), opaqueEntry("203.0.113.0/24")))
+	st := newMemStore()
+	st.holdList(t, want)
+	if strings.Contains(string(st.vals[keyList]), "192.0.2.1") {
+		t.Fatal("the list key holds entries")
+	}
+	got, ok := centralproto.RestoreList(st.vals[keyList], st.entries)
+	if !ok {
+		t.Fatal("refused a saved list")
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("restored %s\nwant %s", gotJSON, wantJSON)
+	}
+
+	inline, err := json.Marshal(struct {
+		*centralproto.List
+		EntryCount int
+	}{want, len(want.Entries)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := centralproto.RestoreList(inline, st.entries); ok {
+		t.Error("restored a list key that carries entries")
+	}
+	partial := maps.Clone(st.entries)
+	delete(partial, "192.0.2.1")
+	if _, ok := centralproto.RestoreList(st.vals[keyList], partial); ok {
+		t.Error("restored a list with a missing entry")
+	}
+	empty := seeded(t)
+	if l, ok := centralproto.RestoreList(empty.vals[keyList], nil); !ok || l.Entries == nil || len(l.Entries) != 0 {
+		t.Error("failed to restore a complete empty list")
+	}
+	moved := maps.Clone(st.entries)
+	moved["192.0.2.9"] = moved["192.0.2.1"]
+	delete(moved, "192.0.2.1")
+	if _, ok := centralproto.RestoreList(st.vals[keyList], moved); ok {
+		t.Error("restored an entry stored under another address")
+	}
+	broken := maps.Clone(st.entries)
+	broken["192.0.2.1"] = []byte(`{"Key":`)
+	if _, ok := centralproto.RestoreList(st.vals[keyList], broken); ok {
+		t.Error("restored an undecodable entry")
+	}
+}
+
+func TestDiffAfterFailedSnapshotSave(t *testing.T) {
+	f := newFakeCentral(t)
+	c, st := heldClient(t, f)
+	f.setLists(snapshotReply(8, t0, entry("192.0.2.2", "spam"), entry("192.0.2.3", "spam")))
+	st.setFailPuts(true)
+	if _, err := c.pull(t.Context()); !errors.Is(err, errPutFailed) {
+		t.Fatalf("save error = %v", err)
+	}
+	st.setFailPuts(false)
+	f.setLists(diffReply(8, 9, []any{entry("192.0.2.4", "spam")}, []string{"192.0.2.3"}))
+	if _, err := c.pull(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after := mustNew(t, c.cfg)
+	if after.Status().ListVersion != 9 || !slices.Equal(slices.Sorted(maps.Keys(after.list.Entries)), []string{"192.0.2.2", "192.0.2.4"}) {
+		t.Fatal("restart lost the snapshot replacement or the subsequent diff")
 	}
 }

@@ -139,6 +139,75 @@ func TestOwnerHandsAppliedBlocksToTheirConsumer(t *testing.T) {
 	}
 }
 
+// A refused delivery retries from the candidate's current ownership. The
+// ingress forwards exactly one notice, including for an existing-effect refusal.
+func TestOwnerForwardsClaimedArrivals(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry=%t", retry), func(t *testing.T) {
+			p := blockMetricsRegistry(t)
+			f := newOwnerFixture(t)
+			opts := executeOptions(f, newFakeBlocks())
+			var claims []admission.BlockClaim
+			var deliveries []admission.AuditRow
+			full := errors.New("consumer full")
+			opts.Claimed = func(batch []admission.BlockClaim) { claims = append(claims, batch...) }
+			opts.Applied = func(rows []admission.AuditRow) error {
+				deliveries = append(deliveries, rows...)
+				if retry && len(deliveries) == 1 {
+					return full
+				}
+				return nil
+			}
+			o := f.start(opts)
+			const addr = "192.0.2.71"
+			target, err := admission.CanonicalAddress(addr, admission.Caps{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err := p.Mint(admission.EvidenceInput{
+				Check: "ssh_brute", Attribution: admission.AttributionPeer, FindingID: "0123456789abcdef", Severity: admission.SeverityHigh,
+				Observation: admission.ObservationRef{Stream: "log:sshd_log", Cursor: cursorFor(addr), Version: 1},
+				ObservedAt:  f.host.now(), Parser: admission.ParserRef{Name: "sshd", Version: 1}, Target: target,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = o.ingress.Submit(admission.Submission{Kind: admission.KindBlockIP, Target: target, Evidence: e, Via: admission.EntryCentral}); err != nil {
+				t.Fatal(err)
+			}
+			if err = o.do(o.drain); err != nil {
+				t.Fatal(err)
+			}
+			turn(t, o)
+			err = o.do(o.deliverAudit)
+			if (retry && !errors.Is(err, full)) || (!retry && err != nil) || len(deliveries) != 1 || !deliveries[0].CentralOnly {
+				t.Fatalf("initial delivery = %+v, %v", deliveries, err)
+			}
+			for _, cursor := range []string{"offset=2", "offset=3"} {
+				submitObservation(t, o, p, addr, cursor, f.host.now())
+				if err = o.do(o.drain); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := deliveries[0]
+			want := admission.BlockClaim{IP: addr, EffectRef: admission.EffectRef{Action: row.Attempt.ID, ExpiresAt: row.ExpiresAt}}
+			if !reflect.DeepEqual(claims, []admission.BlockClaim{want}) {
+				t.Fatalf("notices = %+v, want one for %+v", claims, want)
+			}
+			if err = o.do(o.deliverAudit); err != nil {
+				t.Fatal(err)
+			}
+			if retry {
+				if len(deliveries) != 2 || deliveries[1].CentralOnly || deliveries[1].Ack() != row.Ack() {
+					t.Fatalf("retry failed to deliver the claimed row as local: %+v", deliveries)
+				}
+			} else if len(deliveries) != 1 {
+				t.Fatalf("acknowledged row was delivered again: %+v", deliveries)
+			}
+		})
+	}
+}
+
 // Without a consumer, applied rows are delivered and acknowledged as
 // before.
 func TestOwnerWithoutAnAppliedConsumerAcknowledges(t *testing.T) {

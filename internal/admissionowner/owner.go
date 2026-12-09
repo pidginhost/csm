@@ -123,6 +123,13 @@ type Options struct {
 	// the same identity: consumers must be idempotent by action and
 	// transition. Nil hands them to no one.
 	Applied func([]admission.AuditRow) error
+	// Claimed receives the verified central-only blocks a
+	// local arrival made local, on the owner goroutine, so it keeps its
+	// order with Applied. The ledger has already counted the claim; the
+	// consumer records it best effort. Nil hands them to no one.
+	Claimed func([]admission.BlockClaim)
+	// QueuedCentralBlocks identifies delivered blocks still awaiting the tracker.
+	QueuedCentralBlocks func(map[string]firewall.BlockedEntry, map[string]bool)
 	// Deliver sends notices through the daemon's independent health path,
 	// as protection_queue_degraded is sent: history and direct dispatch,
 	// never the finding channel, suppressions or the routine rate limit.
@@ -299,6 +306,11 @@ type Owner struct {
 	evicted     []firewall.BlockAction
 	evictedErr  error
 	evictedWait retryBackoff
+	// lifted names the central blocks the ledger lifted whose rows the
+	// engine has yet to remove; liftedWait spaces passes that clear none.
+	lifted     []firewall.BlockAction
+	liftedErr  error
+	liftedWait retryBackoff
 	// heldAt is the monotonic time of the next held check (observeHeld).
 	heldAt time.Time
 	// replacements counts this process's previews that took the slot of a
@@ -470,9 +482,10 @@ func (o *Owner) do(fn func() error) error {
 // openLedger opens the ledger and buildRegistry builds its registry; tests
 // count the handles and register their own producer.
 var (
-	openLedger    = store.OpenAdmissionLedger
-	buildRegistry = Registry
-	settleLedger  = (*store.AdmissionLedger).Settle
+	openLedger       = store.OpenAdmissionLedger
+	buildRegistry    = Registry
+	settleLedger     = (*store.AdmissionLedger).Settle
+	readLiftedBlocks = (*store.AdmissionLedger).LiftedBlocks
 )
 
 // start runs the startup sequence. A retry
@@ -521,6 +534,12 @@ func (o *Owner) start() error {
 	if err = o.endEarlierIncidents(); err != nil {
 		return err
 	}
+	// Ingress binds to the first published generation. Complete the lift
+	// read before opening it, so a failed start can retry on this owner.
+	lifted, err := readLiftedBlocks(o.ledger)
+	if err != nil {
+		return fmt.Errorf("reading lifted central blocks: %w", err)
+	}
 	o.refreshInventory()
 	generation, err := o.ledger.BeginIngress()
 	if err != nil {
@@ -533,6 +552,10 @@ func (o *Owner) start() error {
 	}
 	if err = o.publish(); err != nil {
 		return err
+	}
+	o.lifted = make([]firewall.BlockAction, len(lifted))
+	for i, h := range lifted {
+		o.lifted[i] = liftedRow(h)
 	}
 	o.started, o.scheduleDue = true, true
 	return nil
@@ -979,6 +1002,7 @@ func (o *Owner) runTurn(selecting bool) error {
 	// Its faults are reported apart and never fail the turn.
 	o.reportRetirement(o.retire())
 	_ = o.retireEvicted()
+	liftWake := o.retireLifted()
 	if o.executable() {
 		o.sweepVerdicts()
 	}
@@ -1027,15 +1051,12 @@ func (o *Owner) runTurn(selecting bool) error {
 			o.scheduleDue = true
 		}
 	}
-	if at := o.retirementWake(retireSample); !at.IsZero() {
-		if o.wakeAt.IsZero() || at.Before(o.wakeAt) {
-			o.wakeAt = at
+	if o.mayRetire() {
+		for _, at := range [...]time.Time{o.retirementWake(retireSample), liftWake, o.heldAt} {
+			if !at.IsZero() && (o.wakeAt.IsZero() || at.Before(o.wakeAt)) {
+				o.wakeAt = at
+			}
 		}
-	}
-	// Retirement may clear its retries or delay them after a fault. The
-	// held check owns a separate monotonic deadline across those turns.
-	if o.mayRetire() && !o.heldAt.IsZero() && (o.wakeAt.IsZero() || o.heldAt.Before(o.wakeAt)) {
-		o.wakeAt = o.heldAt
 	}
 	if !o.settled {
 		// Publish recovery with settlement so doctor cannot observe the
@@ -1349,6 +1370,9 @@ func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.T
 // countArrival counts the ledger's decision on one drained arrival.
 func (o *Owner) countArrival(a admission.DrainedArrival) {
 	o.countArrivalAt(a, o.now)
+	if a.Result.Claimed != nil && o.opts.Claimed != nil {
+		o.opts.Claimed([]admission.BlockClaim{*a.Result.Claimed})
+	}
 }
 
 func (o *Owner) countArrivalAt(a admission.DrainedArrival, at time.Time) {
@@ -1597,7 +1621,7 @@ func (o *Owner) refreshStatus() {
 	if o.scheduleErr != nil {
 		s.Owner.TurnError = o.scheduleErr.Error()
 	}
-	if err := errors.Join(o.retireErr, o.evictedErr); err != nil {
+	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr); err != nil {
 		s.Owner.RetirementError = err.Error()
 	}
 	if o.auditErr != nil {

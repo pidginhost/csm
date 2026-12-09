@@ -55,6 +55,9 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 		q.Set("since", strconv.FormatInt(held.Version, 10))
 	}
 	u.RawQuery = q.Encode()
+	// The deadline also bounds the body read inside do.
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
 	req, err := c.signedGet(ctx, u, now)
 	if err != nil {
 		return 0, false, err
@@ -75,7 +78,7 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 		}
 		return 0, false, nil
 	case http.StatusUnauthorized:
-		return 0, false, ErrUnauthorized
+		return 0, false, refused(resp.header, now)
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		return reporting.RetryAfter(resp.header, now), false, fmt.Errorf("%w: list answered %d", ErrBadStatus, resp.status)
 	default:
@@ -96,12 +99,17 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 		}
 		list = next
 	}
-	if held == nil || !c.cfg.Now().Before(held.ExpiresAt) || list.Version >= held.Version {
-		c.mu.Lock()
-		c.list = list
-		c.dirty[keyList] = true
-		c.mu.Unlock()
+	if held != nil && c.cfg.Now().Before(held.ExpiresAt) && list.Version < held.Version {
+		return 0, false, fmt.Errorf("%w: version %d, held %d", ErrOlderSnapshot, list.Version, held.Version)
 	}
+	c.mu.Lock()
+	c.list = list
+	if diff != nil {
+		c.diffApplied(diff)
+	} else {
+		c.listReplaced()
+	}
+	c.mu.Unlock()
 	return 0, false, nil
 }
 

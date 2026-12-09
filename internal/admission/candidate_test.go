@@ -549,3 +549,47 @@ func TestCandidateMaxBytesCoversEveryValue(t *testing.T) {
 		t.Fatalf("widest encoding %d, reservation %d: the bound is not tight", widest, bound)
 	}
 }
+
+func TestCandidateCentralMarkRoundTrips(t *testing.T) {
+	later := t0.Add(time.Hour)
+	verified := func(c *Candidate) {
+		c.State, c.Disposition, c.Attempts, c.ExpiresAt, c.Transitions = StateVerified, DispositionApplied, 1, later, 4
+	}
+	for _, c := range []struct {
+		name   string
+		mutate func(*Candidate)
+		ok     bool
+	}{
+		{"central queued", func(c *Candidate) { c.Central = CentralOnly }, true},
+		{"central verified", func(c *Candidate) { verified(c); c.Central = CentralOnly }, true},
+		{"lifted verified", func(c *Candidate) { verified(c); c.Central = CentralLifted }, true},
+		{"lifted unverified", func(c *Candidate) { c.Central = CentralLifted }, false},
+		{"unknown mark", func(c *Candidate) { verified(c); c.Central = CentralLifted + 1 }, false},
+		{"central challenge", func(c *Candidate) {
+			c.Key.Kind, c.Scope.Effect, c.Central = KindChallenge, EffectChallenge, CentralOnly
+		}, false},
+		{"central long", func(c *Candidate) { verified(c); c.Long, c.Central = true, CentralOnly }, false},
+	} {
+		cand := queuedCandidate(t)
+		c.mutate(&cand)
+		data, err := cand.MarshalBinary()
+		if (err == nil) != c.ok {
+			t.Errorf("%s: MarshalBinary() = %v, want ok %v", c.name, err, c.ok)
+			continue
+		}
+		if !c.ok {
+			wantReason(t, c.name, err, ReasonInvalid)
+			continue
+		}
+		if back, err := UnmarshalCandidate(data); err != nil || !reflect.DeepEqual(back, cand) {
+			t.Errorf("%s: round trip = %+v, %v", c.name, back, err)
+		}
+	}
+	data, err := queuedCandidate(t).MarshalBinary()
+	if err != nil || bytes.Contains(data, []byte(`"central"`)) {
+		t.Fatalf("a local candidate encodes %q, %v; want no central mark", data, err)
+	}
+	if back, err := UnmarshalCandidate(data); err != nil || back.Central != 0 {
+		t.Fatalf("a record without the mark decodes as %v, %v; want local", back.Central, err)
+	}
+}

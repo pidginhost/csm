@@ -3,6 +3,7 @@ package challenge
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -333,5 +334,69 @@ func TestIPListWritesNginxMapAndReloadsOnChanges(t *testing.T) {
 	}
 	if strings.Contains(string(data), "203.0.113.5 1;") {
 		t.Fatalf("nginx map kept removed IP: %s", data)
+	}
+}
+
+// A central lift takes a central-only challenge off the list and closes
+// its port gate; nothing is left to lift a second time.
+func TestIPListLiftCentralRemovesCentralOnly(t *testing.T) {
+	l := NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+	gate := &fakeGate{}
+	l.SetPortGate(gate)
+	if !l.AddCentral("203.0.113.40", "central-intel", time.Hour) {
+		t.Fatal("central challenge not written")
+	}
+	if !l.LiftCentral("203.0.113.40") || l.Contains("203.0.113.40") {
+		t.Fatal("central-only challenge not lifted")
+	}
+	if len(gate.revokes) != 1 || gate.revokes[0] != "203.0.113.40" {
+		t.Fatalf("gate revokes = %v, want the lifted address", gate.revokes)
+	}
+	if l.LiftCentral("203.0.113.40") {
+		t.Fatal("an unlisted address was lifted")
+	}
+}
+
+// A local challenge owes its own outcome, so a central lift leaves it and
+// its port gate alone.
+func TestIPListLiftCentralKeepsLocal(t *testing.T) {
+	l := NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+	gate := &fakeGate{}
+	l.SetPortGate(gate)
+	l.Add("203.0.113.41", "local", time.Hour)
+	l.AddNonEscalating("203.0.113.42", "local", time.Hour)
+	for _, ip := range []string{"203.0.113.41", "203.0.113.42"} {
+		if l.LiftCentral(ip) || !l.Contains(ip) {
+			t.Fatalf("local challenge of %s lifted", ip)
+		}
+	}
+	if len(gate.revokes) != 0 {
+		t.Fatalf("gate revokes = %v, want none", gate.revokes)
+	}
+}
+
+// CentralIPs names the central-only challenges, unexpired or not.
+func TestIPListCentralIPs(t *testing.T) {
+	l := NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+	l.AddCentral("203.0.113.44", "central-intel", time.Hour)
+	l.AddCentral("2001:db8::0:44", "central-intel", time.Hour)
+	l.Add("203.0.113.45", "local", time.Hour)
+	got := l.CentralIPs()
+	slices.Sort(got)
+	if want := []string{"2001:db8::44", "203.0.113.44"}; !slices.Equal(got, want) {
+		t.Fatalf("central = %v, want %v", got, want)
+	}
+}
+
+// A lifted challenge was never answered: it records no pass, so a later
+// local challenge still escalates.
+func TestIPListLiftCentralRecordsNoPass(t *testing.T) {
+	l, store := newPassList(t)
+	l.AddCentral("203.0.113.43", "central-intel", time.Hour)
+	if !l.LiftCentral("203.0.113.43") {
+		t.Fatal("central-only challenge not lifted")
+	}
+	if passes, _ := l.Passes(); len(passes) != 0 || len(store.puts) != 0 {
+		t.Fatalf("passes = %v, stored = %v, want none", passes, store.puts)
 	}
 }

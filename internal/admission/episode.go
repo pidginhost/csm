@@ -253,6 +253,10 @@ const (
 	// LinePreviewEnded: a live preview ended and the executable arrival
 	// clears any earlier generation. The preview itself cannot stale it.
 	LinePreviewEnded
+	// LineLifted: central intelligence withdrew the verified block that no
+	// local request asked for. A local arrival takes the next generation
+	// whatever its observation time.
+	LineLifted
 )
 
 // LineStateOf is the state of a line whose candidate is c; retired says
@@ -400,7 +404,7 @@ func Place(cur *Episode, states []LineState, kind Kind, observed time.Time, cloc
 				live = true
 			case LineUnresolved:
 				unresolved = true
-			case LineAnswered, LineEnded, LinePreviewEnded:
+			case LineAnswered, LineEnded, LinePreviewEnded, LineLifted:
 			default:
 				return EpisodeChoice{}, refuse(ReasonInvalid, "unknown line state")
 			}
@@ -467,7 +471,7 @@ func join(e Episode, states []LineState, kind Kind, observed time.Time, clock Ep
 	switch states[i] {
 	case LineRetry, LineInFlight, LineAnswered:
 		p.Answered = true
-	case LineEnded, LinePreviewEnded:
+	case LineEnded, LinePreviewEnded, LineLifted:
 		if p.Generation == math.MaxUint32 {
 			return EpisodeChoice{}, refuse(ReasonInvalid, "episode has no generation left")
 		}

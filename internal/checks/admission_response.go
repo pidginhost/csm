@@ -243,8 +243,19 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 		answerRoot(a, live, executes, admission.KindBlockIP, req.IP, admission.Evidence{}, req.Entry)
 		return nil
 	}
-	if answerPreparedRoot(a, live, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.RootFinding, req.RootErr, req.TTL) {
-		return ErrBlockTakenByAdmission
+	if req.RootErr != nil {
+		a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
+		if taken(executes, admission.KindBlockIP, req.RootErr, nil) {
+			return ErrBlockTakenByAdmission
+		}
+	} else {
+		err := submit(a, live, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.TTL)
+		switch {
+		case err == nil && executes:
+			return errBlockAdmitted
+		case taken(executes, admission.KindBlockIP, nil, err):
+			return ErrBlockTakenByAdmission
+		}
 	}
 	// An executing owner that could not take the block leaves it to legacy.
 	if !allowed {

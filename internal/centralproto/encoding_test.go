@@ -111,6 +111,22 @@ func TestObjectTime(t *testing.T) {
 	}
 }
 
+// The reader checks field ranges itself; it must accept and refuse exactly
+// what time.Parse does for the fixed shape.
+func TestTimeValueMatchesParse(t *testing.T) {
+	for _, s := range []string{
+		"0000-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "2024-02-29T00:00:00Z", "2025-02-29T00:00:00Z",
+		"2026-00-10T00:00:00Z", "2026-04-31T00:00:00Z", "2026-04-00T00:00:00Z", "2026-01-01T23:60:00Z",
+		"2026-01-01T00:00:60Z", "2026-01-01T99:99:99Z", "2026-12-32T00:00:00Z", "2100-02-29T00:00:00Z",
+	} {
+		want, wantErr := time.Parse(timeLayout, s)
+		got, err := timeValue("t", []byte(`"`+s+`"`))
+		if (err == nil) != (wantErr == nil) || got != want {
+			t.Errorf("%s: got %v, %v; time.Parse %v, %v", s, got, err, want, wantErr)
+		}
+	}
+}
+
 func TestObjectStrArrayHas(t *testing.T) {
 	o, err := decodeObject([]byte(`{"s":"x","n":null,"a":[1,"b"],"num":1}`))
 	if err != nil {

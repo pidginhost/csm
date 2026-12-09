@@ -255,6 +255,8 @@ Central data alone never blocks. An `ip_reputation` match also comes from outsid
 
 The challenge path requires `challenge.enabled: true`, an active firewall and a working [challenge setup](challenge.md).
 
+A central challenge expires without blocking. A local detection that qualifies for challenge routing takes precedence, even if the central challenge arrived first. The local timeout policy applies. A central update cannot cancel a pending local timeout block.
+
 A live block also requires all of these, and it remains subject to the normal block protections:
 
 - An active firewall.

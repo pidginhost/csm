@@ -87,6 +87,9 @@ var ErrAutoBlockDisabled = errors.New("automatic IP blocking is disabled")
 // It does not promise that admission applied or will apply it.
 var ErrBlockTakenByAdmission = errors.New("block left to admission")
 
+// errBlockAdmitted is the taken block admission accepted to apply.
+var errBlockAdmitted = fmt.Errorf("%w: accepted", ErrBlockTakenByAdmission)
+
 // ApplyBlock is the single chokepoint for auto-response IP blocks issued
 // outside the scan loop (challenge escalation, central intel, incident
 // spray). It performs the block and the same evidence bookkeeping a scan
@@ -103,13 +106,25 @@ var ErrBlockTakenByAdmission = errors.New("block left to admission")
 // are already gated upstream, and letting them starve or be starved by the
 // scan budget would change containment behavior.
 func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, error) {
+	// The engine keys both address families by their canonical literal.
+	req.IP = canonicalBlockIP(req.IP)
+	if req.Entry == 0 && req.Source == BlockSourceCentral {
+		req.Entry = admission.EntryCentral
+	}
 	// The switches gate every automatic block, not only scan blocks. The
 	// engine's dry-run gate still applies below them.
 	if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.BlockIPs || !CheckResponseEnabled(cfg, req.originatingCheck()) {
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, ErrAutoBlockDisabled
 	}
 	if err := respondDerived(req, cfg); err != nil {
-		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, err
+		res := ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}
+		if errors.Is(err, errBlockAdmitted) {
+			if !req.central() {
+				res.Findings = claimAdmittedBlock(cfg, req)
+			}
+			return res, ErrBlockTakenByAdmission
+		}
+		return res, err
 	}
 	// Admission refuses such a root while it applies blocks; this holds when
 	// it does not, during an engine outage or a held policy.
@@ -126,10 +141,42 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	work := autoBlockQueues.acquire()
 	defer work.finish()
 	state := work.loadState(cfg.StatePath)
+	claims := loadCentralBlocks(cfg.StatePath)
 	attemptAt := autoBlockNow()
-	res, err := applyBlockLocked(cfg, blocker, state, req, work.progress, func(err error) { work.directOutcome(req.IP, attemptAt, err) })
-	// Derived paths retain the admitted root, the source finding or at least
-	// its check. Keep that attribution on their notices as the scan path does.
+	res, err := applyBlockLocked(cfg, blocker, state, claims, req, work.progress, func(err error) { work.directOutcome(req.IP, attemptAt, err) })
+	for i := range res.Findings {
+		if res.Findings[i].Cause == nil {
+			res.Findings[i].Cause = req.cause()
+		}
+	}
+	if !errors.Is(err, firewall.ErrIPProtected) {
+		work.observe(err)
+	}
+	work.progress()
+	claims.prune(state, autoBlockNow())
+	if req.central() {
+		// Publish new central ownership before its row can count as local.
+		if claims.deferred.dirty {
+			work.observe(claims.unread)
+			err = errors.Join(err, fmt.Errorf("deferring central ownership: %w", claims.unread))
+		}
+		if saveErr := claims.saveChanges(cfg.StatePath); saveErr != nil {
+			work.observe(saveErr)
+			err = errors.Join(err, saveErr)
+		} else {
+			work.saveState(cfg.StatePath, state)
+		}
+	} else {
+		work.saveClaimedState(cfg.StatePath, state, claims)
+	}
+	work.complete()
+	return res, err
+}
+
+// cause identifies the local evidence behind a request. Derived paths retain the
+// admitted root, the source finding or at least its check; keep that
+// attribution on their notices as the scan path does.
+func (req ApplyBlockRequest) cause() *alert.Cause {
 	cause := alert.Cause{FindingID: req.Root.FindingID(), Check: req.Root.Check()}
 	if cause.Check == "" && req.RootFinding.Check != "" {
 		cause = alert.CauseOf(req.RootFinding)
@@ -141,32 +188,52 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 		cause.FindingID = req.FindingID
 	}
 	if cause != (alert.Cause{}) {
-		for i := range res.Findings {
-			res.Findings[i].Cause = &cause
-		}
+		return &cause
 	}
-	if !errors.Is(err, firewall.ErrIPProtected) {
-		work.observe(err)
+	return nil
+}
+
+// claimAdmittedBlock lets a local block admission accepted claim a
+// central-only legacy block of the same address.
+func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Finding {
+	blocker := getIPBlocker()
+	if blocker == nil || !isAutoResponseActive(cfg) {
+		return nil
 	}
-	work.progress()
-	work.saveState(cfg.StatePath, state)
+	work := autoBlockQueues.acquire()
+	defer work.finish()
+	claims := loadCentralBlocks(cfg.StatePath)
+	if (claims.unread == nil && !claims.hasLegacy(req.IP)) || !isBlockedLiveOrCached(blocker, req.IP) {
+		work.complete()
+		return nil
+	}
+	state, err := work.readState(cfg.StatePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: %v; deferring local claim\n", err)
+		return nil
+	}
+	findings := claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), work.progress)
+	if claims.deferred.dirty {
+		work.observe(claims.saveChanges(cfg.StatePath))
+	} else if claims.IPs[normalizeBlockIP(req.IP)].settled {
+		work.saveClaimedState(cfg.StatePath, state, claims)
+	}
 	work.complete()
-	return res, err
+	return findings
 }
 
 // AdmissionBlock is a block the admission owner applied, as its verified
 // firewall row records it.
 type AdmissionBlock struct {
+	ActionID                     string
 	IP, Reason, Check, FindingID string
 	BlockedAt, ExpiresAt         time.Time
+	CentralOnly                  bool
 }
 
-// RecordAdmissionBlocks records blocks the admission owner applied where a
-// legacy block is recorded: a tracker row, which netblock escalation
-// counts, a repeat-offender strike, and the Critical auto_block finding it
-// returns for the caller's alert pipeline. A block already tracked at its
-// expiry is skipped, so a repeated delivery changes nothing. It lengthens
-// nothing: admission applies its own long blocks.
+// RecordAdmissionBlocks records each verified block once in the tracker and
+// emits its auto_block finding. Only local blocks earn repeat-offender
+// strikes. Admission decides the block lifetime before delivery.
 func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.Finding {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
@@ -175,14 +242,24 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 		fmt.Fprintf(os.Stderr, "autoblock: %v; skipping admission bookkeeping\n", err)
 		return nil
 	}
+	claims := loadCentralBlocks(cfg.StatePath)
 	var fresh []AdmissionBlock
 	for _, b := range blocks {
 		work.progress()
-		if slices.ContainsFunc(state.IPs, func(r blockedIP) bool { return r.IP == b.IP && r.ExpiresAt.Equal(b.ExpiresAt) }) {
+		b.IP = canonicalBlockIP(b.IP)
+		if slices.ContainsFunc(state.IPs, func(r blockedIP) bool {
+			return r.IP == b.IP && r.BlockedAt.Equal(b.BlockedAt) && r.ExpiresAt.Equal(b.ExpiresAt)
+		}) {
 			continue
 		}
 		state.IPs = append(state.IPs, blockedIP{IP: b.IP, FindingID: b.FindingID, Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
 		fresh = append(fresh, b)
+		// Delivery can lag a newer block of the same address.
+		if claims.IPs[b.IP].BlockedAt.After(b.BlockedAt) {
+			continue
+		}
+		owner := centralBlock{Reason: b.Reason, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt, ActionID: b.ActionID, Admission: true}
+		claims.recordOwner(b.IP, owner, b.CentralOnly)
 	}
 	if len(fresh) == 0 {
 		work.complete()
@@ -191,6 +268,15 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	// Commit duplicate markers before any best-effort side effects. A crash
 	// may lose a strike or notice, but replay must never count it twice.
 	work.progress()
+	claims.prune(state, autoBlockNow())
+	if err := claims.saveChanges(cfg.StatePath); err != nil {
+		work.observe(err)
+		// Local deliveries need no ownership grant. Their tracker timestamps
+		// still retire older claims when the inventory can next be pruned.
+		if claims.unread == nil || slices.ContainsFunc(fresh, func(b AdmissionBlock) bool { return b.CentralOnly }) {
+			return nil
+		}
+	}
 	if err := work.writeState(cfg.StatePath, state); err != nil {
 		logBlockStateFailure(cfg.StatePath, err)
 		return nil
@@ -212,10 +298,76 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 			SourceIP:  b.IP,
 			Cause:     &alert.Cause{FindingID: b.FindingID, Check: b.Check},
 		})
-		permBlockStrike(cfg, b.IP, work.progress)
+		if !b.CentralOnly {
+			permBlockStrike(cfg, b.IP, work.progress)
+		}
 	}
 	work.complete()
 	return findings
+}
+
+// RecordAdmissionClaims removes central ownership and counts the withheld
+// strike for each recorded admission block that a local request claimed.
+func RecordAdmissionClaims(cfg *config.Config, notices []admission.BlockClaim) {
+	work := autoBlockQueues.acquire()
+	defer work.finish()
+	claims := loadCentralBlocks(cfg.StatePath)
+	if claims.unread != nil {
+		for _, n := range notices {
+			claims.deferred.request(deferredRequest{IP: normalizeBlockIP(n.IP), ActionID: string(n.Action), ExpiresAt: n.ExpiresAt, Claim: localBlockClaim{At: autoBlockNow()}})
+		}
+		work.observe(claims.saveChanges(cfg.StatePath))
+		work.complete()
+		return
+	}
+	firewallRows := admissionClaimRows(cfg.StatePath)
+	matched := make(map[string]centralBlock)
+	dropped := false
+	for _, notice := range notices {
+		work.progress()
+		ip := normalizeBlockIP(notice.IP)
+		c := claims.IPs[ip]
+		matches, err := c.matchesAdmissionClaim(ip, string(notice.Action), notice.ExpiresAt, firewallRows)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "autoblock: reading firewall state for admission claims: %v\n", err)
+		}
+		if !matches {
+			continue
+		}
+		if c.Local == nil {
+			matched[ip] = c
+		} else if _, _, done := settleClaimStrike(cfg, nil, ip, c, true, nil, work.progress); !done {
+			// A scan stamped this claim; its replay owns the strike.
+			continue
+		}
+		claims.drop(ip)
+		dropped = true
+	}
+	if !dropped {
+		work.complete()
+		return
+	}
+	state, err := work.readState(cfg.StatePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: reading tracker for admission claims: %v\n", err)
+		return
+	}
+	// The claim goes before the strike: a crash may lose the strike but
+	// never counts it twice.
+	work.progress()
+	if err := saveCentralBlocks(cfg.StatePath, claims); err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: recording admission claims: %v\n", err)
+		return
+	}
+	// Ownership can reach disk before its tracker row. A local replay
+	// still owes the strike if that row's write was interrupted.
+	for _, row := range state.IPs {
+		if c, ok := matched[row.IP]; ok && row.BlockedAt.Equal(c.BlockedAt) && row.ExpiresAt.Equal(c.ExpiresAt) {
+			permBlockStrike(cfg, row.IP, work.progress)
+			delete(matched, row.IP)
+		}
+	}
+	work.complete()
 }
 
 // permBlockStrike counts a temporary block of ip toward repeat-offender
@@ -257,10 +409,10 @@ type durableActionBlocker interface {
 
 // applyBlockLocked performs one block attempt plus the evidence bookkeeping
 // a live outcome requires. The caller holds blockStateMu and owns loading
-// and saving state. It writes no stderr lines for live blocks - callers
-// keep their own operational logging - and emits findings instead of
+// and saving state and claims. It writes no stderr lines for live blocks -
+// callers keep their own operational logging - and emits findings instead of
 // dispatching them.
-func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, req ApplyBlockRequest, progress func(), observe func(error)) (ApplyBlockResult, error) {
+func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, req ApplyBlockRequest, progress func(), observe func(error)) (ApplyBlockResult, error) {
 	progress()
 	var outcome firewall.BlockOutcome
 	var err error
@@ -319,7 +471,11 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	case firewall.BlockOutcomeAllowed, firewall.BlockOutcomeAllowlisted, firewall.BlockOutcomeNoop:
 		// Allowed: the verdict callback deliberately declined. Allowlisted:
 		// operator allow or verified bot. Noop: already blocked or guard
-		// rejected. Nothing to record for any of them.
+		// rejected. Nothing to record for any of them, except that a local
+		// request makes a central-only block standing there local.
+		if outcome == firewall.BlockOutcomeNoop && !req.central() && (claims.unread != nil || claims.hasLegacy(req.IP)) && isBlockedLiveOrCached(blocker, req.IP) {
+			res.Findings = append(res.Findings, claimLocalBlock(cfg, blocker, state, claims, req.IP, req.cause(), progress)...)
+		}
 		return res, nil
 	default:
 		fmt.Fprintf(os.Stderr, "auto-block: unknown block outcome %q for %s, skipping local state\n", outcome, req.IP)
@@ -341,20 +497,20 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		SourceIP:  req.IP,
 	})
 
-	expiresAt, escalation := repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
+	// Central intelligence alone earns no strike: a node must not escalate
+	// on what other nodes saw.
+	expiresAt, escalation := blockedAt.Add(req.TTL), ""
+	if !req.central() {
+		expiresAt, escalation = repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
+	}
 	if escalation != "" {
-		res.Findings = append(res.Findings, alert.Finding{
-			Severity:  alert.Critical,
-			Check:     "auto_block",
-			Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s block lengthened to 30 days (%s)", req.IP, escalation),
-			Timestamp: time.Now(),
-			SourceIP:  req.IP,
-		})
+		res.Findings = append(res.Findings, repeatBlockNotice(req.IP, escalation))
 	}
 
 	progress()
+	var threatExpiry time.Time
 	if db := GetThreatDB(); db != nil {
-		db.AddTemporary(req.IP, req.Reason, expiresAt.Sub(autoBlockNow()))
+		threatExpiry = db.AddTemporary(req.IP, req.Reason, expiresAt.Sub(autoBlockNow()))
 	}
 	state.IPs = append(state.IPs, blockedIP{
 		IP:         req.IP,
@@ -364,8 +520,21 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		ExpiresAt:  expiresAt,
 		LoginSpray: req.LoginSpray,
 	})
+	owner := centralBlock{Reason: req.EngineReason, BlockedAt: blockedAt, ExpiresAt: expiresAt, ThreatExpiry: &threatExpiry}
+	claims.recordOwner(req.IP, owner, req.central())
 
 	return res, err
+}
+
+// repeatBlockNotice reports a block lengthened to the long lifetime.
+func repeatBlockNotice(ip, escalation string) alert.Finding {
+	return alert.Finding{
+		Severity:  alert.Critical,
+		Check:     "auto_block",
+		Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s block lengthened to 30 days (%s)", ip, escalation),
+		Timestamp: time.Now(),
+		SourceIP:  ip,
+	}
 }
 
 // repeatBlockDeadline records the strike for a live block. Only an applied
@@ -378,24 +547,31 @@ func repeatBlockDeadline(cfg *config.Config, blocker IPBlocker, req ApplyBlockRe
 	}
 	var notice string
 	if req.TTL < admission.LongLifetime {
-		count, interval := PermBlockLimits(cfg)
-		reason := "repeat offense after a long block"
-		notice = "renewal"
-		if len(tracker.IPs[req.IP]) >= count {
-			notice = fmt.Sprintf("%d temp blocks", count)
-			reason = fmt.Sprintf("%s within %s", notice, interval)
-		}
+		reason, detail := repeatBlockReason(cfg, req.IP, tracker)
 		progress()
 		start := autoBlockNow()
-		if !lengthenRepeatBlock(blocker, req.IP, "PERMBLOCK: "+reason, req.FindingID) {
+		if !lengthenRepeatBlock(blocker, req.IP, reason, req.FindingID, admission.LongLifetime, nil) {
 			return expiresAt, ""
 		}
-		expiresAt = start.Add(admission.LongLifetime)
+		expiresAt, notice = start.Add(admission.LongLifetime), detail
 	}
+	_ = tracker.saveLongEnd(cfg.StatePath, req.IP, expiresAt)
+	return expiresAt, notice
+}
+
+func repeatBlockReason(cfg *config.Config, ip string, tracker *permBlockTracker) (reason, notice string) {
+	count, interval := PermBlockLimits(cfg)
+	if len(tracker.IPs[ip]) >= count {
+		notice = fmt.Sprintf("%d temp blocks", count)
+		return fmt.Sprintf("PERMBLOCK: %s within %s", notice, interval), notice
+	}
+	return "PERMBLOCK: repeat offense after a long block", "renewal"
+}
+
+func (tracker *permBlockTracker) saveLongEnd(path, ip string, end time.Time) error {
 	if tracker.LongEnds == nil {
 		tracker.LongEnds = make(map[string]time.Time)
 	}
-	tracker.LongEnds[req.IP] = expiresAt
-	savePermBlockTracker(cfg.StatePath, tracker)
-	return expiresAt, notice
+	tracker.LongEnds[ip] = end
+	return writePermBlockTracker(path, tracker)
 }

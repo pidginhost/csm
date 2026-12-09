@@ -23,6 +23,9 @@ type BlockEngine interface {
 	// HeldBlockActions reports which verified blocks the kernel may still
 	// hold, changing nothing.
 	HeldBlockActions(actions []firewall.BlockAction) ([]bool, error)
+	// LiftBlockActions removes named admission blocks before their expiry
+	// and reports which are gone.
+	LiftBlockActions(actions []firewall.BlockAction) ([]bool, error)
 	// BlockAdmissionSnapshot answers members' local checks and the
 	// temporary occupancy without changing anything or giving any member
 	// a slot.
@@ -498,6 +501,7 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 // owner does not know (a repeated address) leaves the pick queued. Only a
 // failed write is an error.
 func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) {
+	check = o.checkLifted(check)
 	switch {
 	case check.Refusal == firewall.BlockRefusedExisting:
 		if err := o.endExisting(p, linkOf(check.Existing)); err != nil {
@@ -938,5 +942,5 @@ func (o *Owner) proveExisting(member firewall.BlockMember) (admission.EffectLink
 	if len(answers) != 1 {
 		return admission.EffectLink{}, fmt.Errorf("%d answers for one existing effect", len(answers))
 	}
-	return linkOf(answers[0].Existing), nil
+	return linkOf(o.checkLifted(answers[0]).Existing), nil
 }

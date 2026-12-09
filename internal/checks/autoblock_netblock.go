@@ -50,6 +50,21 @@ func loadNetblockHistory(statePath string) (*netblockHistory, error) {
 	if h.Subnets == nil {
 		h.Subnets = make(map[string]time.Time)
 	}
+	// Older trackers could contribute several spellings of the same address.
+	for raw, at := range h.IPs {
+		if ip := canonicalBlockIP(raw); ip != raw {
+			if prev, found := h.IPs[ip]; !found || at.After(prev) {
+				h.IPs[ip] = at
+			}
+			delete(h.IPs, raw)
+		}
+	}
+	for raw, active := range h.Active {
+		if ip := canonicalBlockIP(raw); ip != raw {
+			h.Active[ip] = h.Active[ip] || active
+			delete(h.Active, raw)
+		}
+	}
 	return h, nil
 }
 
@@ -73,6 +88,7 @@ func ForgetNetblockHistory(statePath, ip string, clear func()) error {
 	}
 	h, err := loadNetblockHistory(statePath)
 	if err == nil {
+		ip = canonicalBlockIP(ip)
 		if _, ok := h.IPs[ip]; ok {
 			delete(h.IPs, ip)
 			delete(h.Active, ip)
@@ -91,24 +107,42 @@ func netblockWindow(cfg *config.Config) time.Duration {
 	return parseExpiryWithDefault(cfg.AutoResponse.NetBlockWindow, config.DefaultNetBlockWindow)
 }
 
-// netblockTrackedRows uses committed firewall tags even if the scan tracker
-// was lost or an operator replaced a block between scans. It does not rebuild
-// the tracker or its counters: these rows are only escalation evidence.
-func netblockTrackedRows(blocker IPBlocker, tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool) ([]blockedIP, error) {
-	lister, ok := blocker.(interface {
+// reconcileBlockRows checks ownership against the current firewall rows.
+// The returned rows include untracked blocks for subnet escalation only.
+func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, live firewall.LiveBlockedSnapshot, useLive bool, pending map[string]bool, progress func()) ([]blockedIP, error) {
+	var entries []firewall.BlockedEntry
+	var err error
+	if lister, ok := blocker.(interface {
 		BlockedEntries() ([]firewall.BlockedEntry, error)
-	})
-	if !ok {
-		return tracked, nil
+	}); ok && (cfg.AutoResponse.NetBlock || len(claims.IPs) != 0) {
+		progress()
+		entries, err = lister.BlockedEntries()
 	}
-	entries, err := lister.BlockedEntries()
 	if err != nil {
-		return nil, err
+		claims.prune(state, autoBlockNow())
+		return state.IPs, err
 	}
 	byIP := make(map[string]firewall.BlockedEntry, len(entries))
 	for _, entry := range entries {
+		entry.IP = normalizeBlockIP(entry.IP)
 		byIP[entry.IP] = entry
 	}
+	replaced := claims.dropReplacements(state, byIP)
+	// Check replacements before pruning, even when the central lease expired.
+	for ip, row := range claims.prune(state, autoBlockNow()) {
+		c := claims.IPs[ip]
+		if c.Admission && c.Local != nil {
+			claims.settleLocalBlock(cfg, blocker, row, c, c.Local.Cause, nil, progress)
+		}
+	}
+	if len(entries) == 0 {
+		return state.IPs, nil
+	}
+	claims.reconcileAdmission(cfg, blocker, state.IPs, byIP, pending, progress)
+	if !cfg.AutoResponse.NetBlock {
+		return nil, nil
+	}
+	tracked := state.IPs
 	rows := make([]blockedIP, 0, len(tracked)+len(entries))
 	seen := make(map[string]bool, len(tracked))
 	for _, row := range tracked {
@@ -121,17 +155,59 @@ func netblockTrackedRows(blocker IPBlocker, tracked []blockedIP, live firewall.L
 			}
 			row.LoginSpray = entry.LoginSpray
 		}
+		// The tracker keeps admission's delivery identity, but the subnet
+		// window starts with the local claim.
+		if c := claims.IPs[row.IP]; c.Admission && c.settled && row.BlockedAt.Equal(c.BlockedAt) {
+			row.BlockedAt = c.Local.At
+		}
 		rows = append(rows, row)
 		seen[row.IP] = true
 	}
-	for _, entry := range entries {
-		// Untagged, untracked blocks retain their first-observed history.
+	for _, entry := range byIP {
+		// A replacement has its own block time and no inherited finding.
 		// Saved metadata cannot revive a block absent from the kernel.
-		if entry.LoginSpray && !seen[entry.IP] && blockedLiveOrCached(blocker, live, useLive, entry.IP) {
+		if (entry.LoginSpray || replaced[entry.IP]) && !seen[entry.IP] && blockedLiveOrCached(blocker, live, useLive, entry.IP) {
 			rows = append(rows, blockedIP{IP: entry.IP, BlockedAt: entry.BlockedAt, ExpiresAt: entry.ExpiresAt, LoginSpray: entry.LoginSpray})
 		}
 	}
 	return rows, nil
+}
+
+func (claims *centralBlocks) reconcileAdmission(cfg *config.Config, blocker IPBlocker, tracked []blockedIP, byIP map[string]firewall.BlockedEntry, pending map[string]bool, progress func()) {
+	reader, ok := getResponseAdmission().(interface {
+		AdmissionBlockOwnership(map[string]firewall.BlockedEntry, map[string]bool, map[string]bool) error
+	})
+	if !ok {
+		return
+	}
+	// Read ownership for actions awaiting delivery and for recorded central
+	// actions whose candidate a later local arrival may have claimed.
+	actions := make(map[string]firewall.BlockedEntry)
+	for ip, e := range byIP {
+		if e.ActionID != "" && !e.Automatic {
+			actions[ip] = e
+		}
+	}
+	for _, row := range tracked {
+		ip := normalizeBlockIP(row.IP)
+		if e, ok := actions[ip]; ok && !claims.IPs[ip].Admission && row.BlockedAt.Equal(e.BlockedAt) && row.ExpiresAt.Equal(e.ExpiresAt) {
+			delete(actions, ip)
+		}
+	}
+	if len(actions) == 0 {
+		return
+	}
+	local := make(map[string]bool)
+	if err := reader.AdmissionBlockOwnership(actions, pending, local); err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: reading admission block ownership: %v\n", err)
+	}
+	for i := range tracked {
+		row := tracked[i]
+		ip := normalizeBlockIP(row.IP)
+		if c := claims.IPs[ip]; local[ip] && c.Admission && !c.settled && row.BlockedAt.Equal(c.BlockedAt) && row.ExpiresAt.Equal(c.ExpiresAt) {
+			claims.settleLocalBlock(cfg, blocker, &tracked[i], c, nil, nil, progress)
+		}
+	}
 }
 
 // recordNetblockHistory notes every address blocked right now: tracker
@@ -221,22 +297,26 @@ func countsTowardNetblock(b blockedIP) bool {
 
 // currentlyBlocked is every address blocked right now, from the tracker and
 // from the live kernel set when the engine can list it. An address only an
-// IPv4 mail spray block holds is left out: such blocks neither enter the
-// history nor count, while history the address earned before still counts.
-func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool, h *netblockHistory, blocker IPBlocker) map[string]bool {
+// IPv4 mail spray block or central intelligence alone holds is left out: such
+// blocks neither enter the history nor count, while history the address
+// earned before still counts.
+func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, useLive bool, h *netblockHistory, blocker IPBlocker, centralOnly map[string]bool) map[string]bool {
 	current := make(map[string]bool, len(tracked)+len(live.V4)+len(live.V6))
 	sprayed := make(map[string]bool)
 	for _, b := range tracked {
-		if !countsTowardNetblock(b) {
+		switch {
+		case centralOnly[normalizeBlockIP(b.IP)]:
+			continue
+		case !countsTowardNetblock(b):
 			sprayed[b.IP] = true
-		} else {
+		default:
 			current[b.IP] = true
 		}
 	}
 	if useLive {
 		for _, set := range []map[string]struct{}{live.V4, live.V6} {
 			for ip := range set {
-				if !sprayed[ip] {
+				if !sprayed[ip] && !centralOnly[normalizeBlockIP(ip)] {
 					current[ip] = true
 				}
 			}
@@ -245,7 +325,7 @@ func currentlyBlocked(tracked []blockedIP, live firewall.LiveBlockedSnapshot, us
 	// A missing family snapshot is unknown, not evidence that an operator's
 	// permanent block ended. Use the same cached fallback as tracker reconciliation.
 	for ip := range h.IPs {
-		if current[ip] || sprayed[ip] {
+		if current[ip] || sprayed[ip] || centralOnly[normalizeBlockIP(ip)] {
 			continue
 		}
 		if _, known := live.Contains(ip); useLive && known {

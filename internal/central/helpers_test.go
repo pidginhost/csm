@@ -117,9 +117,9 @@ func diffPayload(from, to int, issued time.Time, added []any, removed []string) 
 	}
 }
 
-// heldList opens a snapshot signed by sig-1 under root-a and returns the
-// JSON the client keeps under "list".
-func heldList(t *testing.T, payload map[string]any) []byte {
+// heldList opens a snapshot signed by sig-1 under root-a, as the client
+// would hold it.
+func heldList(t *testing.T, payload map[string]any) *centralproto.List {
 	t.Helper()
 	trust := centralproto.Trust{Roots: roots("root-a", "root-b")}
 	l, _, err := centralproto.OpenList(listFile(payload, centralproto.TypeSnapshot, "root-a", "sig-1"),
@@ -127,11 +127,7 @@ func heldList(t *testing.T, payload map[string]any) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(l)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	return l
 }
 
 var nodeKey = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))

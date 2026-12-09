@@ -17,7 +17,10 @@ func loadCandidate(tx *bolt.Tx, id admission.CandidateID) (admission.Candidate, 
 	if _, err := admission.ParseCandidateID(string(id)); err != nil {
 		return admission.Candidate{}, err
 	}
-	raw := tx.Bucket([]byte(admissionCandidatesBucket)).Get([]byte(id))
+	raw, err := admissionRow(tx.Bucket([]byte(admissionCandidatesBucket)), []byte(id))
+	if err != nil {
+		return admission.Candidate{}, err
+	}
 	if raw == nil {
 		return admission.Candidate{}, errCandidateMissing
 	}
@@ -51,6 +54,9 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	}
 	if err == nil && c.Preview {
 		err = addFeature(tx, featurePreview)
+	}
+	if err == nil && c.Central != 0 {
+		err = addFeature(tx, featureCentral)
 	}
 	if err != nil {
 		return err
@@ -206,6 +212,7 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 		Entry:       req.Entry,
 		PreviewTTL:  req.PreviewTTL,
 		Preview:     req.Preview,
+		Central:     centralMark(key.Kind, req.Entry),
 		Check:       primary.Check(),
 		FindingID:   primary.FindingID(),
 		Roots:       ids,
@@ -223,6 +230,14 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 		}
 	}
 	return c, true, putCandidate(tx, c)
+}
+
+// centralMark marks a block central intelligence alone asked for.
+func centralMark(kind admission.Kind, entry admission.Entry) admission.CentralMark {
+	if kind == admission.KindBlockIP && entry == admission.EntryCentral {
+		return admission.CentralOnly
+	}
+	return 0
 }
 
 // coalesceTx revalidates a repeated request against current policy and
@@ -285,11 +300,24 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if err != nil {
 		return admission.Candidate{}, false, err
 	}
+	// A local request makes a central-only block local, even when it adds
+	// nothing else.
+	local := !centralArrival(req, primary)
 	if cur.State != admission.StateQueued {
+		if local {
+			if _, err = q.claimLocal(&cur); err != nil {
+				return admission.Candidate{}, false, err
+			}
+		}
 		return cur, false, nil
 	}
 	if !now.Before(cur.AgeOut) {
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
+	}
+	if local {
+		if _, err = q.claimLocal(&cur); err != nil {
+			return admission.Candidate{}, false, err
+		}
 	}
 	if !upgrade && slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner {
 		return cur, false, nil

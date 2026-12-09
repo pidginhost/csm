@@ -88,6 +88,11 @@ func ledgerRegistry(t testing.TB) (*admission.Registry, *admission.Producer, *ad
 	if _, regErr := reg.Register(admission.ProducerSpec{ID: "challenge_timeout", Entry: admission.EntryChallengeTimeout, Observation: admission.ObservationEventSeq, Checks: []string{"ssh_brute"}}); regErr != nil {
 		t.Fatal(regErr)
 	}
+	// Central intelligence names a block a local root corroborates. It
+	// wraps only mail roots, so other tests keep it as an unbound entry.
+	if _, regErr := reg.Register(admission.ProducerSpec{ID: "central", Entry: admission.EntryCentral, Observation: admission.ObservationEventSeq, Checks: []string{"mail_takeover"}}); regErr != nil {
+		t.Fatal(regErr)
+	}
 	// A range entry wraps the fixture check so a subnet arrival can name
 	// a prefix holding its root's address.
 	for id, entry := range map[admission.ProducerID]admission.Entry{"mail_subnet": admission.EntryMailSubnet, "asn_crawl": admission.EntryASNCrawl} {
