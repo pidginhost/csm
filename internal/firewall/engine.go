@@ -3333,6 +3333,18 @@ func (e *Engine) unblockIP(ip string, kind ReleaseKind) (resultErr error) {
 }
 
 func (e *Engine) unblockIPLocked(ip string) error {
+	if err := e.removeBlockedIPLocked(ActionRequest{Operation: "unblock", Target: ip}); err != nil {
+		return err
+	}
+	e.legacyActionAuditLocked("unblock", ip, "", "", 0)
+	return nil
+}
+
+// removeBlockedIPLocked removes the block at req.Target from state and the
+// kernel. The caller writes the legacy audit; a durable request delivers its
+// own journal event.
+func (e *Engine) removeBlockedIPLocked(req ActionRequest) error {
+	ip := req.Target
 	targetSet, key, err := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
 	if err != nil {
 		return err
@@ -3346,7 +3358,7 @@ func (e *Engine) unblockIPLocked(ip string) error {
 	nextState := copyFirewallState(priorState)
 	removeBlockedIPFromState(&nextState, ip)
 	if e.lifecycle != nil {
-		return e.runDurableLocked(ActionRequest{Operation: "unblock", Target: ip}, nil, nextState)
+		return e.runDurableLocked(req, nil, nextState)
 	}
 
 	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
@@ -3362,8 +3374,7 @@ func (e *Engine) unblockIPLocked(ip string) error {
 	if err := e.conn.Flush(); err != nil {
 		if isNftNotFound(err) {
 			// The delete target already disappeared from nft, so the
-			// persisted unblock is the only remaining state to keep.
-			e.legacyActionAuditLocked("unblock", ip, "", "", 0)
+			// persisted removal is the only remaining state to keep.
 			return nil
 		}
 		if restoreErr := e.saveState(&priorState); restoreErr != nil {
@@ -3371,9 +3382,6 @@ func (e *Engine) unblockIPLocked(ip string) error {
 		}
 		return fmt.Errorf("flushing: %w", err)
 	}
-
-	e.legacyActionAuditLocked("unblock", ip, "", "", 0)
-
 	return nil
 }
 

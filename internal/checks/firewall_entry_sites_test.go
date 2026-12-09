@@ -25,7 +25,7 @@ var firewallMutations = []string{
 	"AllowIP", "AllowIPPort", "Apply", "ApplyBlockBatch", "BlockBatchRequest", "BlockIP", "BlockIPForUndo", "BlockIPForce",
 	"BlockIPForcePreserveLifetime", "BlockIPOutcome", "BlockIPOutcomeWithFindingID", "BlockIPRequest",
 	"BlockSubnet", "BlockSubnetRequest", "BlockSubnetWithFindingID", "CleanExpiredAllows",
-	"CleanExpiredSubnets", "FlushBlocked", "LengthenBlockWithFindingID", "MarkBlockActionsUnverified", "PromoteToPermanentBlock", "PromoteToPermanentBlockWithFindingID",
+	"CleanExpiredSubnets", "FlushBlocked", "LengthenBlockWithFindingID", "LiftBlockIfUnchanged", "MarkBlockActionsUnverified", "PromoteToPermanentBlock", "PromoteToPermanentBlockWithFindingID",
 	"RecoverActions", "RefreshDOSExemptSets", "ResolveAction",
 	"RemoveAllowIP", "RemoveAllowIPBySource", "RemoveAllowIPPort", "RemoveBlockActionRows",
 	"RestoreBlockIfUnchanged", "RetireBlockActions", "TempAllowIP", "UnbanIP", "UnblockIP",
