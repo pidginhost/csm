@@ -3,6 +3,8 @@ package admissionowner
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -21,8 +23,26 @@ var ErrLiftUnavailable = errors.New("the admission owner cannot lift blocks now"
 func (o *Owner) LiftCentral(target admission.Target) (bool, error) {
 	var lifted bool
 	err := o.do(func() error {
-		if !o.started || !o.mayRetire() {
+		if !o.started || !o.executable() {
 			return ErrLiftUnavailable
+		}
+		// This request can arrive before the scheduler sees a reload.
+		epoch := o.seenEpoch
+		policyErr := o.refreshPolicy()
+		if o.seenEpoch != epoch {
+			o.scheduleDue = true
+		}
+		if policyErr != nil {
+			return errors.Join(ErrLiftUnavailable, policyErr)
+		}
+		// An applied central block may still be waiting for its ledger write.
+		if err := o.finishPending(); err != nil {
+			return errors.Join(ErrLiftUnavailable, err)
+		}
+		// The recorded removal time separates old central observations from
+		// new ones. The previous timer tick can predate the withdrawal.
+		if err := o.tick(); err != nil {
+			return errors.Join(ErrLiftUnavailable, err)
 		}
 		if o.ingress.HoldsLocal(target) {
 			return nil
@@ -34,9 +54,10 @@ func (o *Owner) LiftCentral(target admission.Target) (bool, error) {
 		lifted = true
 		// The freed slot may let queued work run now.
 		o.scheduleDue = true
-		o.queueLifted(h)
+		o.lifted = slices.Insert(o.lifted, 0, liftedRow(h))
+		o.liftedWait = retryBackoff{}
 		// A failed pass keeps the row queued and schedules its retry.
-		_ = o.retireLifted()
+		o.retireLifted()
 		return nil
 	})
 	if errors.Is(err, errStopped) {
@@ -45,70 +66,90 @@ func (o *Owner) LiftCentral(target admission.Target) (bool, error) {
 	return lifted, err
 }
 
-// queueLifted adds h's row for removal ahead of the rows already waiting.
-func (o *Owner) queueLifted(h store.HeldEffect) {
+func liftedRow(h store.HeldEffect) firewall.BlockAction {
 	addr, _ := h.Target.Addr()
-	o.lifted = append([]firewall.BlockAction{{Action: string(h.Action), IP: addr.String()}}, o.lifted...)
-	o.liftedWait = retryBackoff{}
+	return firewall.BlockAction{Action: string(h.Action), IP: addr.String()}
 }
 
-// retireLifted removes the rows of lifted central blocks, with
-// retireEvicted's batching and backoff. The ledger already counts them
-// gone, so a row left by a fault stays queued, and startup removes it.
-func (o *Owner) retireLifted() (err error) {
+// A verified firewall row can still cover another generation after the ledger
+// has lifted it. Only a different block can answer new work at that address.
+func (o *Owner) checkLifted(check firewall.BlockCheck) firewall.BlockCheck {
+	if check.Refusal == firewall.BlockRefusedExisting {
+		for _, row := range o.lifted {
+			if row.Action == check.Existing.ID {
+				return firewall.BlockCheck{Refusal: firewall.BlockRefusedPending}
+			}
+		}
+	}
+	return check
+}
+
+// retireLifted removes one batch and returns its next monotonic wake.
+// Other retirement work has independent faults and retry deadlines.
+func (o *Owner) retireLifted() time.Time {
 	if len(o.lifted) == 0 || !o.mayRetire() {
-		return nil
+		return time.Time{}
 	}
-	if errors.Is(o.execHold, firewall.ErrBlockBatchState) && monoNow().Before(o.probeAt) {
-		o.noteRetirementRetry(o.probeAt)
-		return nil
+	now := monoNow()
+	stateHeld := errors.Is(o.execHold, firewall.ErrBlockBatchState)
+	if stateHeld && now.Before(o.probeAt) {
+		return o.probeAt
 	}
-	if !o.liftedWait.due(monoNow()) {
-		o.noteRetirementRetry(o.liftedWait.at)
-		return nil
+	if !o.liftedWait.due(now) {
+		return o.liftedWait.at
 	}
 	engine := o.opts.Blocks()
 	if engine == nil {
-		o.noteRetirementRetry(monoNow().Add(defaultScheduleEvery))
-		return nil
+		return now.Add(defaultScheduleEvery)
 	}
 	batch := o.lifted[:min(len(o.lifted), firewall.MaxBlockBatchMembers)]
 	var gone []bool
-	defer func() {
-		// An error (including a short answer) proves no row clear.
-		rest := o.lifted[len(batch):]
-		for i, a := range batch {
-			if err != nil || !gone[i] {
-				rest = append(rest, a)
-			}
+	var err error
+	if stateHeld {
+		// The engine rejects the lift until its pending safe state is durable.
+		// No lifted row needs marking.
+		_, err = engine.MarkBlockActionsUnverified(nil)
+	}
+	if err == nil {
+		gone, err = engine.LiftBlockActions(batch)
+		if err == nil && len(gone) != len(batch) {
+			err = fmt.Errorf("%d lift answers for %d lifted blocks", len(gone), len(batch))
 		}
-		if len(rest) < len(o.lifted) {
-			o.liftedWait = retryBackoff{}
-		} else {
-			o.liftedWait.fail(monoNow(), defaultScheduleEvery, maxProbeWait)
-		}
-		o.lifted = rest
+	}
+	if err != nil {
+		err = fmt.Errorf("lifting central blocks: %w", err)
 		if errors.Is(err, firewall.ErrBlockBatchState) {
 			o.hold(err, false)
 		}
-		if o.liftedErr != err {
-			o.liftedErr = err
-			o.refreshStatus()
-		}
-		if len(o.lifted) > 0 {
-			at := monoNow().Add(defaultScheduleEvery)
-			if at.Before(o.liftedWait.at) {
-				at = o.liftedWait.at
-			}
-			o.noteRetirementRetry(at)
-		}
-	}()
-	gone, err = engine.LiftBlockActions(batch)
-	if err == nil && len(gone) != len(batch) {
-		err = fmt.Errorf("%d lift answers for %d lifted blocks", len(gone), len(batch))
 	}
-	if err != nil {
-		return fmt.Errorf("lifting central blocks: %w", err)
+	if o.liftedErr != err {
+		o.liftedErr = err
+		o.refreshStatus()
 	}
-	return nil
+	// A failed or short answer proves no row clear. Put unresolved rows
+	// behind the untried tail so one address cannot starve the next batch.
+	rest := o.lifted[len(batch):]
+	for i, row := range batch {
+		if err != nil || !gone[i] {
+			rest = append(rest, row)
+		}
+	}
+	if len(rest) < len(o.lifted) {
+		o.liftedWait = retryBackoff{}
+	} else {
+		o.liftedWait.fail(monoNow(), defaultScheduleEvery, maxProbeWait)
+	}
+	o.lifted = rest
+	if len(rest) == 0 {
+		o.lifted = nil
+		return time.Time{}
+	}
+	at := monoNow().Add(defaultScheduleEvery)
+	if errors.Is(o.execHold, firewall.ErrBlockBatchState) && o.probeAt.After(at) {
+		at = o.probeAt
+	}
+	if o.liftedWait.at.After(at) {
+		at = o.liftedWait.at
+	}
+	return at
 }
