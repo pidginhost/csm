@@ -281,10 +281,10 @@ func readEntries(p object, name string, visit func(Entry) error) error {
 }
 
 // entryCountHint sizes a snapshot's map once, since growing it costs several
-// times the body. It counts the items, but never past what the shortest valid
-// entry allows, so junk items reserve no more than real entries would.
+// times the body. Stop at the first item too small to be an entry, so the
+// rest of an invalid array cannot inflate the map.
 func entryCountHint(raw json.RawMessage) int {
-	const shortestEntry = len(`{"key":"x","requires":["a"]}`)
+	const shortestEntry = len(`{"key":"x","requires":[""]}`)
 	if !present(raw) || raw[0] != '[' {
 		return 0
 	}
@@ -293,7 +293,11 @@ func entryCountHint(raw json.RawMessage) int {
 		return 0
 	}
 	n := 0
-	for n < len(raw)/shortestEntry && dec.PeekKind() != ']' && dec.SkipValue() == nil {
+	for dec.PeekKind() == '{' {
+		item, err := dec.ReadValue()
+		if err != nil || len(item) < shortestEntry {
+			break
+		}
 		n++
 	}
 	return n
@@ -378,21 +382,40 @@ func (m entryMembers) entry() (Entry, error) {
 		return Entry{}, err
 	}
 	if present(m.classes) {
-		var known [len(classNames)]string
-		classes := known[:0]
-		err = eachRawString("classes", m.classes, func(item json.RawMessage) {
-			if c, ok := knownClass(item); ok {
-				classes = append(classes, c)
-			}
-		})
+		e.Classes, err = readClasses(m.classes)
 		if err != nil {
 			return Entry{}, err
 		}
-		if len(classes) > 0 {
-			e.Classes = slices.Clone(classes)
-		}
 	}
 	return e, nil
+}
+
+func readClasses(raw json.RawMessage) ([]string, error) {
+	// Producers normally send each known class at most once. Readers must
+	// also retain repeats, in order, even when they fill a much larger array.
+	fill := func(dst []string) (int, error) {
+		n := 0
+		err := eachRawString("classes", raw, func(item json.RawMessage) {
+			if c, ok := knownClass(item); ok {
+				if n < len(dst) {
+					dst[n] = c
+				}
+				n++
+			}
+		})
+		return n, err
+	}
+	var first [len(classNames)]string
+	n, err := fill(first[:])
+	if err != nil || n == 0 {
+		return nil, err
+	}
+	if n <= len(first) {
+		return slices.Clone(first[:n]), nil
+	}
+	classes := make([]string, n)
+	_, err = fill(classes)
+	return classes, err
 }
 
 // knownClass returns the shared name of a known class given as a raw JSON
