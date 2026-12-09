@@ -160,11 +160,11 @@ The WordPress comment payload filter refuses comment and review submissions that
 - event-handler attributes such as `onerror` or `onfocus`;
 - `javascript:` links.
 
-It covers WordPress core comments and WooCommerce product reviews, which post to `wp-comments-post.php`, also in a subdirectory install. Ordinary text, quotes, links and simple formatting pass.
+It covers WordPress core comments and WooCommerce product reviews submitted to `wp-comments-post.php`, including subdirectory installs and URLs with path info. Comments can contain ordinary XML tags such as `<scripture>` and links with query parameters. Pasting markup with an event handler can still result in a 403.
 
-Only POST submissions are inspected. A GET carrying the same text passes, so a link or image on another page cannot steer a visitor's browser into denies. The filter reads form fields only when ModSecurity request body inspection is on (`SecRequestBodyAccess On`).
+Only POST submissions are inspected, including forms submitted from another site. A GET carrying the same text passes. On a POST, the filter checks query parameters and, with `SecRequestBodyAccess On`, parsed form fields.
 
-A lone deny does not block the sender. Repeated denies from one address follow [Deny escalation](#deny-escalation).
+Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender.
 
 The filter has these limits:
 

@@ -187,6 +187,10 @@ ORDINARY_COMMENTS = (
     "5 < 6 and online = always",
     "O'Neil wrote: one=1",
     "<strong>On sale</strong> <em>onto</em>",
+    "The XML uses <scripture> and <script-name> elements.",
+    "The example link is https://example.com/?transaction=javascript:book",
+    "<span\vonclick=label>text</span>",
+    "The XML element is <SCR\u0130PT>.",
 )
 
 
@@ -216,7 +220,12 @@ def comment_payload_probes(port, error_log):
               for i, c in enumerate(ORDINARY_COMMENTS)]
     cases += [
         ("GET with payload", "GET", "/wp-comments-post.php?comment=" + quote(COMMENT_PAYLOADS[0]), {}, None, False),
+        ("GET with body", "GET", "/wp-comments-post.php", form, post({"comment": "<script></script>"}), False),
+        ("POST with query field", "POST", "/wp-comments-post.php?" + urlencode({"sample": "<script></script>"}),
+         form, post({"comment": "ok"}), True),
         ("other script", "POST", "/index.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
+        ("encoded endpoint", "POST", "/wp-comments%2Dpost.php", form, post({"comment": "<script></script>"}), True),
+        ("literal percent in filename", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), False),
         ("lookalike name", "POST", "/my-wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
     ]
     failures = []
