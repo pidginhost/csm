@@ -230,6 +230,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 	}
 	var at *admission.Episode
 	var states []admission.LineState
+	var answer admission.Candidate
 	// gone is when the ledger learned the arriving kind's verified block
 	// left early; zero unless this arrival may re-admit it.
 	var gone time.Time
@@ -247,55 +248,24 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 			// Without previews answering, a remembered answer of a block
 			// line counts only for a verified block, which closes the episode.
 			ignore := l.previewsEnd.Load() && line.Kind != admission.KindChallenge
-			if line.Candidate == "" {
-				state := admission.LineEnded
-				if line.Answered && (!ignore || !cur.Verified.IsZero()) {
-					state = admission.LineAnswered
+			response, lineErr := q.lineResponse(cur, line, req.Target, ignore)
+			if lineErr != nil {
+				return "", false, false, lineErr
+			}
+			if line.Kind == req.Kind {
+				response, lineErr = q.readmit(cur, line, req, e, response)
+				if lineErr != nil {
+					return "", false, false, lineErr
 				}
-				// A forgotten return still owes the verified block's gate.
-				var left time.Time
-				if state, left, err = q.readmit(cur, line, req, e, state, state == admission.LineAnswered); err != nil {
-					return "", false, false, err
-				}
-				if !left.IsZero() {
-					gone = left
-				}
-				states = append(states, state)
-				continue
-			}
-			c, loadErr := loadCandidate(q.tx, line.Candidate)
-			if loadErr != nil {
-				return "", false, false, corruptRecord(loadErr)
-			}
-			if c.Key != (admission.CandidateKey{Kind: line.Kind, Target: req.Target, Episode: cur.ID, Generation: line.Generation}) {
-				return "", false, false, admission.ErrCorruptRecord
-			}
-			retired := false
-			if c.State == admission.StateUnknown {
-				a, attemptErr := currentAttempt(q.tx, c)
-				if attemptErr != nil {
-					return "", false, false, attemptErr
-				}
-				retired = a.Retired
-			}
-			state := admission.LineStateOf(c, retired)
-			if ignore && c.State == admission.StateObserved {
-				state = admission.LineEnded
-			}
-			var left time.Time
-			if state, left, err = q.readmit(cur, line, req, e, state, c.State == admission.StateVerified); err != nil {
-				return "", false, false, err
-			}
-			if !left.IsZero() {
-				gone = left
-			}
-			if q.started && !ignore && line.Kind == req.Kind && !req.Preview && c.Preview && !e.ObservedAt().After(line.Observed) {
-				state, err = previewBlockState(q.tx, state, c, e.ObservedAt())
-				if err != nil {
-					return "", false, false, err
+				answer, gone = response.candidate, response.gone
+				if q.started && !ignore && !req.Preview && response.candidate.Preview && !e.ObservedAt().After(line.Observed) {
+					response.state, lineErr = previewBlockState(q.tx, response.state, response.candidate, e.ObservedAt())
+					if lineErr != nil {
+						return "", false, false, lineErr
+					}
 				}
 			}
-			states = append(states, state)
+			states = append(states, response.state)
 		}
 	}
 	clock, err := q.episodeClock()
@@ -328,7 +298,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		// A local block request makes the block answering it local.
 		claimed := false
 		if req.Kind == admission.KindBlockIP && !centralArrival(req, e) {
-			if claimed, err = q.claimLine(choice.Episode, req.Target); err != nil {
+			if claimed, err = q.claimLocal(&answer); err != nil {
 				return "", false, false, err
 			}
 		}
@@ -395,43 +365,76 @@ func (l *AdmissionLedger) VerifiedEnd(c admission.Candidate) (end time.Time, cur
 	return end, current, err
 }
 
-// readmit applies the evidence gate to the line of the arriving kind. A
-// verified block that left before its episode's original end no longer
-// answers a later attack of its kind: the attack is a charged re-admission
-// of the same episode, never past that end and only
-// on evidence observed after the latest removal, which gone
-// returns. verified says the line answers through a verified block, its
-// own or a forgotten return's. Queued and ended returns keep the gate; a
-// line without proof keeps answering. Only a live ledger has effect
-// records, so nothing changes on a host that previews or forecasts.
-func (q *queueTx) readmit(cur admission.Episode, line admission.EpisodeLine, req admission.CandidateRequest, e admission.Evidence, state admission.LineState, verified bool) (admission.LineState, time.Time, error) {
-	if !q.started || cur.Verified.IsZero() || line.Kind != req.Kind || req.Kind != admission.KindBlockIP ||
-		(state != admission.LineQueued && state != admission.LineEnded && !verified) {
-		return state, time.Time{}, nil
-	}
-	left, err := q.verifiedGone(cur, line, req.Target)
-	if err != nil {
-		return state, time.Time{}, err
-	}
-	if !q.now.Before(cur.Verified) || left.IsZero() || !e.ObservedAt().After(left) {
-		return admission.LineAnswered, time.Time{}, nil
-	}
-	if verified {
-		state = admission.LineEnded
-	}
-	return state, left, nil
+// A line can answer through its current candidate or an earlier verified
+// block. Keep that candidate with the placement decision so a local claim
+// applies to the same generation that answered the observation.
+type episodeResponse struct {
+	state     admission.LineState
+	candidate admission.Candidate
+	gone      time.Time
 }
 
-// verifiedGone is when the ledger learned the latest verified block of
-// line's kind in episode cur left the kernel before its expiry, from that
-// block's effect record; zero while it holds, or when no retained record
-// says. History keeps that block until both episode ends pass.
-func (q *queueTx) verifiedGone(cur admission.Episode, line admission.EpisodeLine, target admission.Target) (time.Time, error) {
-	c, found, err := loadVerifiedBlock(q.tx, cur.ID, line, target)
-	if err != nil || !found {
-		return time.Time{}, err
+func (q *queueTx) lineResponse(cur admission.Episode, line admission.EpisodeLine, target admission.Target, ignorePreviews bool) (episodeResponse, error) {
+	if line.Candidate == "" {
+		state := admission.LineEnded
+		if line.Answered && (!ignorePreviews || !cur.Verified.IsZero()) {
+			state = admission.LineAnswered
+		}
+		return episodeResponse{state: state}, nil
 	}
-	a, err := currentAttempt(q.tx, c)
+	c, err := loadCandidate(q.tx, line.Candidate)
+	if err != nil {
+		return episodeResponse{}, corruptRecord(err)
+	}
+	if c.Key != (admission.CandidateKey{Kind: line.Kind, Target: target, Episode: cur.ID, Generation: line.Generation}) {
+		return episodeResponse{}, admission.ErrCorruptRecord
+	}
+	retired := false
+	if c.State == admission.StateUnknown {
+		a, err := currentAttempt(q.tx, c)
+		if err != nil {
+			return episodeResponse{}, err
+		}
+		retired = a.Retired
+	}
+	state := admission.LineStateOf(c, retired)
+	if ignorePreviews && c.State == admission.StateObserved {
+		state = admission.LineEnded
+	}
+	return episodeResponse{state: state, candidate: c}, nil
+}
+
+// readmit applies the verified block's removal gate to an arrival of this
+// line's kind. Queued and ended returns still owe their predecessor's gate.
+// Only observations after removal can re-admit, up to the original expiry.
+func (q *queueTx) readmit(cur admission.Episode, line admission.EpisodeLine, req admission.CandidateRequest, e admission.Evidence, r episodeResponse) (episodeResponse, error) {
+	verified := r.candidate.State == admission.StateVerified || (line.Candidate == "" && r.state == admission.LineAnswered)
+	if !q.started || cur.Verified.IsZero() || req.Kind != admission.KindBlockIP ||
+		(r.state != admission.LineQueued && r.state != admission.LineEnded && !verified) {
+		return r, nil
+	}
+	block, found, err := loadVerifiedBlock(q.tx, cur.ID, line, req.Target)
+	if err != nil {
+		return r, err
+	}
+	var left time.Time
+	if found {
+		if left, err = q.blockGone(block); err != nil {
+			return r, err
+		}
+	}
+	if !q.now.Before(cur.Verified) || left.IsZero() || !e.ObservedAt().After(left) {
+		return episodeResponse{state: admission.LineAnswered, candidate: block}, nil
+	}
+	if verified {
+		r.state = admission.LineEnded
+	}
+	r.gone = left
+	return r, nil
+}
+
+func (q *queueTx) blockGone(block admission.Candidate) (time.Time, error) {
+	a, err := currentAttempt(q.tx, block)
 	if err != nil {
 		return time.Time{}, err
 	}
