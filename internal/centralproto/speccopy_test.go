@@ -10,9 +10,9 @@ import (
 )
 
 // serverSpecDigest pins the spec and vectors to the copy the central service
-// published at csm-abuse-db d96c17c. The wire format is fixed there; a
+// published at csm-abuse-db 3f26308. The wire format is fixed there; a
 // change here is a change to the protocol, not to CSM.
-const serverSpecDigest = "1fbe2ca1ff4b05d65f5f886e93e1ab3bc87ecbb05faebf81500b1c356f5a76b0"
+const serverSpecDigest = "7fc43b6b4556e781c9e3466060c5ffa04ae8d29d2deecb27cbe698ba6a6bbb77"
 
 var docsSrc = filepath.Join("..", "..", "docs", "src")
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/centralproto"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 func TestCycleRetriesStateDuringDiscoveryOutage(t *testing.T) {
@@ -166,10 +167,10 @@ type stalledStore struct {
 	release chan struct{}
 }
 
-func (s *stalledStore) UpdateCentralState(updates map[string][]byte) error {
+func (s *stalledStore) UpdateCentralState(u store.CentralUpdate) error {
 	close(s.saving)
 	<-s.release
-	return s.Store.UpdateCentralState(updates)
+	return s.Store.UpdateCentralState(u)
 }
 
 func TestReadersSeeRevocationWhileStoreIsBlocked(t *testing.T) {

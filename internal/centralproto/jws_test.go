@@ -118,7 +118,7 @@ func TestUnusableSignatures(t *testing.T) {
 	if err != nil || !f.sigs[0].usable || f.sigs[0].kid != "k" || f.sigs[0].typ != TypeSnapshot {
 		t.Fatalf("ok signature: %+v, %v", f, err)
 	}
-	if string(f.payload) != "{}" || f.sigs[0].protected != b64(okProtected) || f.sigs[0].payload != "e30" || len(f.sigs[0].sig) != 64 {
+	if string(f.payload) != "{}" || f.sigs[0].protected != b64(okProtected) || string(f.sigs[0].payload) != "e30" || len(f.sigs[0].sig) != 64 {
 		t.Fatal("parsed signing input differs from wire values")
 	}
 }

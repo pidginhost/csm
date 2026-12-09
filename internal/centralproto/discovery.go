@@ -63,7 +63,7 @@ func OpenDiscovery(raw []byte, t Trust) (*Discovery, []string, error) {
 	trust := t
 	trust.RevokedRoots = maps.Clone(t.RevokedRoots)
 	for _, r := range revocations {
-		if !validRevocation(r, t.Roots) {
+		if !validRevocation(r, trust) {
 			continue
 		}
 		id := KeyID(t.Roots.Primary)

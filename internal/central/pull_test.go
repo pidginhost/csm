@@ -176,6 +176,15 @@ func TestPullVersionGapRepullsSnapshot(t *testing.T) {
 	fake := newFakeCentral(t)
 	c, _ := heldClient(t, fake)
 	fake.setLists(diffReply(9, 10, nil, nil), snapshotReply(10, t0))
+	var contexts []context.Context
+	tr := c.cfg.HTTP.Transport
+	c.cfg.HTTP.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if len(contexts) > 0 && contexts[0].Err() != context.Canceled {
+			t.Error("diff request context still active at snapshot retry")
+		}
+		contexts = append(contexts, r.Context())
+		return tr.RoundTrip(r)
+	})
 
 	if _, err := c.pull(context.Background()); err != nil {
 		t.Fatal(err)
@@ -183,6 +192,11 @@ func TestPullVersionGapRepullsSnapshot(t *testing.T) {
 	reqs := fake.requests("/v2/list")
 	if len(reqs) != 2 || since(t, reqs[0]) != "7" || since(t, reqs[1]) != "" {
 		t.Fatalf("requests %+v", reqs)
+	}
+	diffDeadline, diffOK := contexts[0].Deadline()
+	snapshotDeadline, snapshotOK := contexts[1].Deadline()
+	if !diffOK || !snapshotOK || !snapshotDeadline.After(diffDeadline) || contexts[1].Err() != context.Canceled {
+		t.Fatal("snapshot retry did not get and release a fresh deadline")
 	}
 	if v := c.Status().ListVersion; v != 10 {
 		t.Fatalf("version %d", v)
@@ -208,8 +222,8 @@ func TestPullKeepsHigherVersionWhileUnexpired(t *testing.T) {
 	c, _ := heldClientAt(t, fake, clk)
 	fake.setLists(snapshotReply(5, t0))
 
-	if _, err := c.pull(context.Background()); err != nil {
-		t.Fatal(err)
+	if _, err := c.pull(context.Background()); !errors.Is(err, ErrOlderSnapshot) {
+		t.Fatalf("older snapshot: %v", err)
 	}
 	if v := c.Status().ListVersion; v != 7 {
 		t.Fatalf("version %d, want 7 kept", v)
@@ -312,6 +326,82 @@ func TestPullStatusCodes(t *testing.T) {
 	}
 }
 
+// refusedAt answers the next pull with a 401 dated at, or without Date.
+func refusedAt(fake *fakeCentral, date string) {
+	fake.setLists(reply{status: http.StatusUnauthorized, header: map[string]string{"Date": date}})
+}
+
+func TestPull401WithSkewedDateReportsSkew(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	future, past := testNow.AddDate(500, 0, 0), testNow.AddDate(-500, 0, 0)
+	for _, tc := range []struct {
+		date, want string
+	}{
+		{testNow.Add(10 * time.Minute).Format(http.TimeFormat), "10m0s behind the response Date"},
+		{testNow.Add(-time.Minute).In(time.FixedZone("GMT", 0)).Format(time.RFC850), "1m0s ahead of the response Date"},
+		{testNow.Add(302 * time.Second).Format(time.ANSIC), "5m2s behind the response Date"},
+		{future.Format(http.TimeFormat), "behind the response Date " + future.Format(time.RFC3339)},
+		{past.Format(http.TimeFormat), "ahead of the response Date " + past.Format(time.RFC3339)},
+	} {
+		refusedAt(fake, tc.date)
+		_, err := c.pull(context.Background())
+		if !errors.Is(err, ErrClockSkew) || !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Date %q: got %v, want a refusal reporting %q", tc.date, err, tc.want)
+		}
+	}
+}
+
+func TestPull401UsesReceiptClockAndUnambiguousDate(t *testing.T) {
+	date := testNow.Add(6 * time.Minute).Format(http.TimeFormat)
+	for _, dates := range [][]string{{date}, {testNow.Format(http.TimeFormat), date}} {
+		clk := newClock(testNow)
+		cfg := testConfig(seeded(t), clk, testDiscoveryURL)
+		cfg.HTTP = &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+			clk.set(testNow.Add(6 * time.Minute))
+			return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Date": dates}, Body: http.NoBody}, nil
+		})}
+		c := mustNew(t, cfg)
+		_, err := c.pull(t.Context())
+		if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrClockSkew) {
+			t.Errorf("Date %q: got %v, want a plain refusal", dates, err)
+		}
+	}
+}
+
+func TestPull401InsideWindowIsUnauthorized(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	for name, at := range map[string]time.Time{
+		"same second":           testNow,
+		"node 5 minutes behind": testNow.Add(5 * time.Minute),
+		"node 30 seconds ahead": testNow.Add(-30 * time.Second),
+		"node 4 minutes behind": testNow.Add(4 * time.Minute),
+		"node 20 seconds ahead": testNow.Add(-20 * time.Second),
+		// Date has 1 s resolution: one more second is not proof.
+		"node 5m1s behind": testNow.Add(5*time.Minute + time.Second),
+		"node 31s ahead":   testNow.Add(-31 * time.Second),
+	} {
+		refusedAt(fake, at.Format(http.TimeFormat))
+		_, err := c.pull(context.Background())
+		if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrClockSkew) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPull401WithoutDateIsUnauthorized(t *testing.T) {
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	for name, date := range map[string]string{"missing": "", "garbage": "yesterday"} {
+		refusedAt(fake, date)
+		_, err := c.pull(context.Background())
+		if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrClockSkew) {
+			t.Errorf("%s Date: %v", name, err)
+		}
+	}
+}
+
 type countingTransport struct{ calls atomic.Int32 }
 
 func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
@@ -346,5 +436,79 @@ func TestPullKeepsOtherQueryParameters(t *testing.T) {
 	q, _ := url.ParseQuery(fake.requests("/v2/list")[0].query)
 	if q.Get("tier") != "a" || q.Has("since") {
 		t.Fatalf("query %v", q)
+	}
+}
+
+// lowerTimeouts sets the request timeouts for one test.
+func lowerTimeouts(t *testing.T, header, discovery, list time.Duration) {
+	t.Helper()
+	oldH, oldD, oldL := headerTimeout, discoveryTimeout, listTimeout
+	headerTimeout, discoveryTimeout, listTimeout = header, discovery, list
+	t.Cleanup(func() { headerTimeout, discoveryTimeout, listTimeout = oldH, oldD, oldL })
+}
+
+func isTimeout(err error) bool {
+	var ne interface{ Timeout() bool }
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+}
+
+// A large list on a slow link takes as long as its own deadline allows; the
+// header timeout covers only the wait for headers.
+func TestPullAllowsSlowListBody(t *testing.T) {
+	lowerTimeouts(t, 100*time.Millisecond, 2*time.Second, 2*time.Second)
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	slow := diffReply(7, 8, nil, nil)
+	slow.trickle = 300 * time.Millisecond
+	fake.setLists(slow)
+	if _, err := c.pull(context.Background()); err != nil || c.Status().ListVersion != 8 {
+		t.Fatalf("slow body: %v, version %d", err, c.Status().ListVersion)
+	}
+}
+
+func TestPullStopsAtListDeadline(t *testing.T) {
+	lowerTimeouts(t, 100*time.Millisecond, 2*time.Second, 100*time.Millisecond)
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	var receivedGzip bool
+	c.cfg.HTTP = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		// Request gzip explicitly so do reads the compressed stream itself.
+		wire := r.Clone(r.Context())
+		wire.Header.Set("Accept-Encoding", "gzip")
+		resp, err := http.DefaultTransport.RoundTrip(wire)
+		if err == nil {
+			receivedGzip = resp.Header.Get("Content-Encoding") == "gzip"
+		}
+		return resp, err
+	})}
+	slow := diffReply(7, 8, nil, nil)
+	slow.gzip = true
+	slow.trickle = 300 * time.Millisecond
+	fake.setLists(slow)
+	if _, err := c.pull(context.Background()); !isTimeout(err) || !receivedGzip || c.Status().ListVersion != 7 {
+		t.Fatalf("past the list deadline: %v, gzip headers received %t, version %d", err, receivedGzip, c.Status().ListVersion)
+	}
+}
+
+func TestDiscoveryStopsAtDeadline(t *testing.T) {
+	lowerTimeouts(t, 2*time.Second, 100*time.Millisecond, 2*time.Second)
+	fake := newFakeCentral(t)
+	c, st := heldClient(t, fake)
+	c.cfg.HTTP = &http.Client{}
+	fake.setDiscovery(reply{body: st.get(keyDiscovery), trickle: 300 * time.Millisecond})
+	if err := c.refreshDiscovery(context.Background()); !isTimeout(err) {
+		t.Fatalf("past the discovery deadline: %v", err)
+	}
+}
+
+func TestDefaultClientTimesOutStalledHeader(t *testing.T) {
+	lowerTimeouts(t, 100*time.Millisecond, 2*time.Second, 2*time.Second)
+	fake := newFakeCentral(t)
+	c, _ := heldClient(t, fake)
+	stalled := diffReply(7, 8, nil, nil)
+	stalled.wait = 300 * time.Millisecond
+	fake.setLists(stalled)
+	if _, err := c.pull(context.Background()); !isTimeout(err) {
+		t.Fatalf("stalled headers: %v", err)
 	}
 }

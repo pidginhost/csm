@@ -79,6 +79,13 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		Deliver:        d.deliverAdmissionNotices,
 		Blocks:         blocks,
 		EngineStarting: func() bool { return !d.firewallStarted.Load() },
+
+		QueuedCentralBlocks: d.appliedBlocks.centralPending,
+		Claimed: func(claims []admission.BlockClaim) {
+			if !d.appliedBlocks.addClaims(claims) {
+				csmlog.Warn("admission local claims not recorded; applied-block queue full or stopped", "claims", len(claims))
+			}
+		},
 		// A dry-run summary is a preview: history only.
 		DeliverSummary: func(ctx context.Context, f alert.Finding) error {
 			if err := ctx.Err(); err != nil {

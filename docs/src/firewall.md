@@ -773,6 +773,8 @@ The durable firewall action service is implemented and tested through engine inj
 - Audit delivery retries use the same action ID.
 - Typed undo checks that the affected targets still match the recorded result.
 
+A conditional lift removes a verified legacy block only while its saved row still matches the decision. An ambiguous address, an admission-owned block or an open confirmation window prevents removal. A lift keeps the address's failure history. Under durable tracking, it records a lift and verifies the blocked address sets for both families.
+
 #### Mail login spray blocks
 
 Mail login spray blocks keep their eviction priority through restart, durable batches and undo. Undo restores the original expiry. An operator replacement does not inherit the spray classification. Undoing an unblock restores the block, not the spray history the unblock cleared.

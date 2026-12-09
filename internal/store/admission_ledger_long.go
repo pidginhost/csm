@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -48,7 +49,19 @@ func (l *AdmissionLedger) LongGrants(cs []admission.Candidate) ([]bool, error) {
 			if room <= 0 {
 				break
 			}
-			if longDue(tx, c, now, l.long) {
+			// The caller's copy may predate a local claim.
+			id, idErr := c.ID()
+			if idErr != nil {
+				return idErr
+			}
+			stored, loadErr := loadCandidate(tx, id)
+			if errors.Is(loadErr, errCandidateMissing) {
+				continue
+			}
+			if loadErr != nil {
+				return corruptRecord(loadErr)
+			}
+			if longDue(tx, stored, now, l.long) {
 				grants[i], room = true, room-1
 			}
 		}
@@ -73,7 +86,7 @@ func longSlots(tx *bolt.Tx, set *admission.SetOccupancy) (int, error) {
 }
 
 func longDue(tx *bolt.Tx, c admission.Candidate, now time.Time, policy admission.LongPolicy) bool {
-	if !policy.Enabled || c.State != admission.StateQueued || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview {
+	if !policy.Enabled || c.State != admission.StateQueued || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview || c.Central != 0 {
 		return false
 	}
 	r, found := loadLong(tx, c.Key.Target)
@@ -166,18 +179,19 @@ func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
 }
 
 // strike counts a verified block toward its address's long block while
-// the rule is on. An expired or undecodable record starts over.
-func (q *queueTx) strike(target admission.Target, long bool, expires time.Time) error {
-	if !q.long.Enabled {
+// the rule is on. An expired or undecodable record starts over. A block
+// central intelligence alone placed earns none; a local claim strikes later.
+func (q *queueTx) strike(c admission.Candidate, expires time.Time) error {
+	if !q.long.Enabled || c.Central != 0 {
 		return nil
 	}
-	r, found := loadLong(q.tx, target)
+	r, found := loadLong(q.tx, c.Key.Target)
 	if found && r.Expired(q.now, q.long) {
 		r = admission.LongRecord{}
 	}
 	var longEnd time.Time
-	if long {
+	if c.Long {
 		longEnd = expires
 	}
-	return q.putLong(target, r.Strike(q.now, q.long, longEnd))
+	return q.putLong(c.Key.Target, r.Strike(q.now, q.long, longEnd))
 }

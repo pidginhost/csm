@@ -330,26 +330,56 @@ func (db *DB) RemoveTemporaryBlock(ip string) (bool, error) {
 	return removed, err
 }
 
-// GetPermanentBlock looks up a permanent block entry by IP.
-// Returns the entry and true if found, or a zero value and false if not.
-func (db *DB) GetPermanentBlock(ip string) (PermanentBlockEntry, bool) {
-	var entry PermanentBlockEntry
-	var found bool
-
-	_ = db.bolt.View(func(tx *bolt.Tx) error {
+// RemoveAutoBlockIfUnchanged removes only the automatic evidence observed
+// before a central lift. A later write retains its counter and undo history.
+func (db *DB) RemoveAutoBlockIfUnchanged(expected PermanentBlockEntry) error {
+	return db.bolt.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("threats"))
-		v := b.Get([]byte(ip))
+		v := b.Get([]byte(expected.IP))
 		if v == nil {
 			return nil
 		}
-		if json.Unmarshal(v, &entry) != nil {
-			return nil //nolint:nilerr // skip corrupt entry
+		var row PermanentBlockEntry
+		if err := json.Unmarshal(v, &row); err != nil {
+			return err
+		}
+		if row.Source != ThreatSourceAutoBlock || row.Reason != expected.Reason ||
+			!row.BlockedAt.Equal(expected.BlockedAt) || !row.ExpiresAt.Equal(expected.ExpiresAt) {
+			return nil
+		}
+		if err := invalidateUndoTargets(tx, []string{expected.IP}); err != nil {
+			return err
+		}
+		if err := b.Delete([]byte(expected.IP)); err != nil {
+			return err
+		}
+		return incrCounter(tx, "threats:count", -1)
+	})
+}
+
+// GetPermanentBlock looks up a permanent block entry by IP.
+// Returns the entry and true if found, or a zero value and false if not.
+func (db *DB) GetPermanentBlock(ip string) (PermanentBlockEntry, bool) {
+	entry, found, _ := db.ReadPermanentBlock(ip)
+	return entry, found
+}
+
+// ReadPermanentBlock distinguishes missing evidence from a failed read.
+func (db *DB) ReadPermanentBlock(ip string) (PermanentBlockEntry, bool, error) {
+	var entry PermanentBlockEntry
+	var found bool
+	err := db.bolt.View(func(tx *bolt.Tx) error {
+		v := tx.Bucket([]byte("threats")).Get([]byte(ip))
+		if v == nil {
+			return nil
+		}
+		if err := json.Unmarshal(v, &entry); err != nil {
+			return err
 		}
 		found = true
 		return nil
 	})
-
-	return entry, found
+	return entry, found, err
 }
 
 // AllPermanentBlocks returns all entries in the permanent block list

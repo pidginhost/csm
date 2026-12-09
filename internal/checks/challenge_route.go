@@ -39,6 +39,20 @@ type ChallengeIPList interface {
 	AddNonEscalating(ip string, reason string, duration time.Duration)
 	Remove(ip string)
 	Contains(ip string) bool
+	// LiftCentral stops a challenge resting on central intelligence alone
+	// and reports whether it did.
+	LiftCentral(ip string) bool
+	CentralIPs() []string
+}
+
+func localChallengeListed(list ChallengeIPList, ip string) bool {
+	if local, ok := list.(interface{ ContainsLocal(string) bool }); ok {
+		return local.ContainsLocal(ip)
+	}
+	if origin, ok := list.(interface{ CentralOnly(string) bool }); ok && origin.CentralOnly(ip) {
+		return false
+	}
+	return list.Contains(ip)
 }
 
 var challengeIPList ChallengeIPList
@@ -159,9 +173,21 @@ func ChallengeThenBlock(cfg *config.Config, findings []alert.Finding) (challenge
 	return challengeActions, blockActions
 }
 
+// A challenge timeout can block, so local routing must honor the same
+// authentication opt-in as direct blocking.
+func eligibleLocalChallenge(cfg *config.Config, f alert.Finding) bool {
+	return !f.AutoIPResponseEvaluated && CheckResponseEnabled(cfg, f.Check) &&
+		(ResponsePolicyFor(f.Check).Block != BlockWithCpanelLogins || cfg.AutoResponse.BlockCpanelLogins) &&
+		!isHardBlockCheck(f.Check) && challengeRoutesFinding(cfg, f)
+}
+
+func nonEscalatingChallenge(f alert.Finding) bool {
+	return f.ProxiedClient || f.Check == "http_claimed_bot_unverified"
+}
+
 // ChallengeRouteIPs processes findings and routes eligible IPs to the challenge
 // list instead of hard-blocking them. Must be called BEFORE AutoBlockIPs so
-// that challenged IPs are on the list when AutoBlockIPs checks Contains().
+// that AutoBlockIPs can see which local challenges already cover a finding.
 func ChallengeRouteIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding {
 	if !cfg.Challenge.Enabled || challengeIPList == nil {
 		return nil
@@ -178,7 +204,7 @@ func ChallengeRouteIPs(cfg *config.Config, findings []alert.Finding) []alert.Fin
 	// whichever of its findings is listed first.
 	escalates := make(map[string]bool)
 	for _, f := range findings {
-		if !f.ProxiedClient && isChallengeableCheck(f.Check) && f.Check != "http_claimed_bot_unverified" {
+		if !nonEscalatingChallenge(f) && eligibleLocalChallenge(cfg, f) {
 			if ip := extractIPFromFinding(f); ip != "" {
 				escalates[ip] = true
 			}
@@ -186,30 +212,7 @@ func ChallengeRouteIPs(cfg *config.Config, findings []alert.Finding) []alert.Fin
 	}
 
 	for _, f := range findings {
-		if f.AutoIPResponseEvaluated || !CheckResponseEnabled(cfg, f.Check) {
-			continue
-		}
-		// Challenge timeouts can hard-block too, so gated authentication
-		// checks must honor the same opt-in as direct firewall responses.
-		if ResponsePolicyFor(f.Check).Block == BlockWithCpanelLogins && !cfg.AutoResponse.BlockCpanelLogins {
-			continue
-		}
-		if isHardBlockCheck(f.Check) {
-			continue
-		}
-
-		// Only route checks that are known to contain attacker IPs.
-		// This is an allowlist: a new IP-bearing check must be given a
-		// ChallengeFirst Response in the check registry. Defaulting to skip
-		// prevents version numbers, sizes, and other numeric finding fields
-		// from being blocked as IPs.
-		if !isChallengeableCheck(f.Check) {
-			continue
-		}
-
-		// The scanner-profile response is operator-selectable: "block"
-		// skips routing here so AutoBlockIPs hard-blocks the IP instead.
-		if responseActionForFinding(cfg, f) == responseBlock {
+		if !eligibleLocalChallenge(cfg, f) {
 			continue
 		}
 
@@ -227,15 +230,15 @@ func ChallengeRouteIPs(cfg *config.Config, findings []alert.Finding) []alert.Fin
 		root, rootErr := PrepareAdmissionRoot(f)
 		AnswerPreparedRoot(admission.KindChallenge, ip, root, 0, f, rootErr, 0)
 
-		if routed[ip] || challengeIPList.Contains(ip) {
+		// When a direct finding also qualifies, its own evidence must
+		// accompany the timeout block regardless of batch order.
+		nonEscalating := nonEscalatingChallenge(f)
+		if routed[ip] || nonEscalating && escalates[ip] {
 			continue
 		}
-
-		// A client only a trusted proxy forwarded sends no packets here and
-		// the challenge map matches the connecting address, so its challenge
-		// can only time out: that timeout is no reason to block it.
-		nonEscalating := f.Check == "http_claimed_bot_unverified" || f.ProxiedClient && !escalates[ip]
-		addChallengeIP(f.Check, ip, f.Message, ChallengeDuration, alert.FindingID(f), root, rootErr, nonEscalating)
+		if !routeChallengeIP(f.Check, ip, f.Message, ChallengeDuration, alert.FindingID(f), root, rootErr, nonEscalating) {
+			continue
+		}
 		routed[ip] = true
 		observeChallengeRouted(f.Check)
 		recordChallengeRouteStat(ip, f.Check, time.Now())
@@ -256,24 +259,33 @@ func ChallengeRouteIPs(cfg *config.Config, findings []alert.Finding) []alert.Fin
 	return actions
 }
 
-func addChallengeIP(check, ip, reason string, duration time.Duration, findingID string, root admission.Evidence, rootErr error, nonEscalating bool) {
+func routeChallengeIP(check, ip, reason string, duration time.Duration, findingID string, root admission.Evidence, rootErr error, nonEscalating bool) bool {
+	if list, ok := challengeIPList.(interface {
+		RouteLocal(string, string, time.Duration, string, string, admission.Evidence, error, bool) bool
+	}); ok {
+		return list.RouteLocal(ip, reason, duration, findingID, check, root, rootErr, nonEscalating)
+	}
+	if localChallengeListed(challengeIPList, ip) {
+		return false
+	}
 	if nonEscalating {
 		challengeIPList.AddNonEscalating(ip, reason, duration)
-		return
+		return true
 	}
 	if list, ok := challengeIPList.(interface {
 		AddWithRoot(string, string, time.Duration, string, string, admission.Evidence, error)
 	}); ok {
 		list.AddWithRoot(ip, reason, duration, findingID, check, root, rootErr)
-		return
+		return true
 	}
 	if list, ok := challengeIPList.(interface {
 		AddWithFindingID(string, string, time.Duration, string)
 	}); ok {
 		list.AddWithFindingID(ip, reason, duration, findingID)
-		return
+		return true
 	}
 	challengeIPList.Add(ip, reason, duration)
+	return true
 }
 
 func removeChallengeIP(ip string) {

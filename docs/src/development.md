@@ -894,6 +894,12 @@ The first strike sets the ledger feature bit for long blocks. A full table remov
 
 The ledger refuses to open if a long candidate or effect lacks the long-block feature bit, or if the two records disagree about the lifetime.
 
+A new block candidate whose entry is central intelligence carries the central mark, previews included, and sets the central feature bit. A marked candidate is never long, and only a verified one can record that its block was lifted. The ledger refuses to open if a marked candidate lacks the bit.
+
+A marked block earns no long-block strike and never takes the long lifetime. A local request for the address clears the mark, previews included, even when it adds no root or the block is already in flight or verified. When an earlier verified block answers an observation from before its removal, the claim belongs to that block even if a later generation is queued. On a live ledger, a verified claim counts toward the long-block policy and ingress reports it once across merged previews and executable requests.
+
+The first reservation pays for the mark. Recording a lift takes the same space, and clearing the mark fits within the original charge. When upgrading an old ledger, admission checks for unsupported marks before it discards old endings.
+
 Startup readers report an error if the effects bucket disagrees with the schema or an effect is a nested bucket. They do not treat damaged eviction storage as an absent record.
 
 ### The capacity notice
@@ -1392,19 +1398,36 @@ Locking rules for the threat database:
 
 After the threat database write, a daemon goroutine records those standing blocks where a legacy block is recorded (`checks.RecordAdmissionBlocks`). It records three things:
 
-- a tracker row that netblock escalation counts;
-- a repeat-offender strike;
+- a tracker row for the applied address
+- a repeat-offender strike for a local block
 - the Critical `auto_block` finding that reaches history, alerts and the block digest.
 
-The strike lengthens nothing, since admission applies its own long blocks.
+Admission applies its own long blocks. A central-only block earns no strike in either history until a local request claims it. CSM saves central ownership before the tracker row. A scan checks the ledger for later claims against the verified firewall action, even with subnet escalation off. It records a local strike once and leaves the admission deadline intact.
 
-- A block already tracked at its expiry is skipped, so a repeated delivery changes nothing.
+- A block already tracked at its start and expiry is skipped, so a repeated delivery changes nothing.
+- A scan that sees a central block before its tracker row waits for delivery before counting that address. Other addresses still count.
 - The tracker batch is saved before strikes and notices. A crash can lose those best-effort side effects but cannot repeat them on replay.
 - An unreadable tracker is left untouched. A failed tracker save emits no strike or notice.
 - That goroutine waits for the tracker lock a scan holds. The owner never does.
 - The in-memory backlog uses the existing audit delivery bound. A full consumer leaves the durable audit delivery pending for retry.
 
+#### Lifting central-only blocks
+
+`checks.LiftCentral` withdraws a central-only block or challenge. Nothing calls it yet. The tracker lock orders the lift with local block requests. A local request either claims the existing block or places a new one after removal.
+
+- An interrupted local claim keeps its block and its replay record.
+- A legacy lift compares the automatic firewall row again under the engine lock. An operator replacement or unblock stands. The lift skips the operator release hook and preserves failure history.
+- Admission decides ownership on its own goroutine. A waiting local request keeps the block. The owner retries firewall removal after a ledger lift, including after restart. A separate worker writes the tracker, so the owner can answer while the caller holds the tracker lock.
+- Observe mode refuses a lift. Dry run can retire a real block placed earlier.
+- A refused block lift leaves the challenge in place. A successful withdrawal removes only a central challenge and records no pass. One action log entry covers both removals.
+- The lift saves the evidence it intends to remove before asking the firewall or admission owner. After removal it saves the cleanup work before updating the tracker. A retry compares the original records and preserves replacement evidence.
+- `checks.CentralClaims` lists standing claims, central challenges and pending cleanup in address order. An unreadable ownership file or required tracker read returns an error.
+
 Blocks already queued when the daemon stops are not recorded there. A delivery after the consumer stops is refused and stays pending in the audit outbox, so the next start records it.
+
+Each delivery attempt reads the candidate's current ownership. A row delivered after a local claim therefore arrives local, even on retry. The owner queues a local claim behind the rows it has already delivered (`checks.RecordAdmissionClaims`). The consumer matches the address, action and expiry before dropping central ownership. It records one legacy strike if the matching tracker row was saved. A claim a scan already stamped replays that stamp, so the strike counts once. For older ownership records, the verified firewall row supplies the action ID when its timestamps and reason match. A replacement at the same address keeps its own ownership.
+
+Claim notices have no outbox. The next scan finds a claim lost to a stop or a full queue in the ledger.
 
 #### Status
 
@@ -1513,6 +1536,10 @@ On a live ledger, a verified block whose record is gone stops answering its kind
 - The episode earns no equal-tier rotation.
 - Past the original end, as when a reboot keeps the episode open on elapsed time, the block keeps answering until the episode ends on both clocks.
 - Forgetting a refused return keeps the verified boundary until both ends pass.
+
+When central intelligence withdraws an address, the ledger can lift its verified central-only block if it still holds an unclaimed slot and has no later generation. The lift releases the slot and returns the action to remove from the firewall. Startup treats that action as settled.
+
+Before the verified end, a local request can follow a lifted block even when its observation or support predates the lift. Queued and served previews preserve that eligibility. A later refused generation still requires a newer observation, even after its candidate is forgotten. Central requests still need observations and support from after the lift.
 
 On a live ledger the block line records the generation of its latest verified block, whose history outlives later generations. Queued, ended and forgotten returns then keep that evidence gate against the latest removal. Such lines also need schema 15.
 

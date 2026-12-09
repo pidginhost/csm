@@ -48,16 +48,17 @@ type Trust struct {
 	RevokedKeys  map[string]bool
 }
 
-// rootKey returns the root a kid names: root A unless revoked, root B always.
+// rootKey returns the root a kid names unless it is revoked. Only root A can
+// be revoked, but a revocation is permanent: an old primary a release later
+// ships as root B stays untrusted.
 func (t Trust) rootKey(kid string) (ed25519.PublicKey, bool) {
+	if t.RevokedRoots[kid] {
+		return nil, false
+	}
 	for _, k := range []ed25519.PublicKey{t.Roots.Primary, t.Roots.Recovery} {
-		if len(k) != ed25519.PublicKeySize || KeyID(k) != kid {
-			continue
+		if len(k) == ed25519.PublicKeySize && KeyID(k) == kid {
+			return k, true
 		}
-		if k.Equal(t.Roots.Primary) && t.RevokedRoots[kid] {
-			return nil, false
-		}
-		return k, true
 	}
 	return nil, false
 }
@@ -129,18 +130,20 @@ func verifyListSig(s jwsSig, typ string, t Trust, now time.Time) (Provenance, bo
 	return Provenance{SigningKeyID: c.keyID, RootKeyID: c.rootID}, true
 }
 
-// validRevocation reports whether raw is root B revoking root A. Every other
-// revocation is ignored without error. It does not consult RevokedRoots:
-// root B is never revoked.
-func validRevocation(raw json.RawMessage, roots Roots) bool {
+// validRevocation reports whether a trusted recovery root revoked the primary.
+func validRevocation(raw json.RawMessage, t Trust) bool {
+	roots := t.Roots
 	if len(roots.Primary) != ed25519.PublicKeySize || len(roots.Recovery) != ed25519.PublicKeySize {
+		return false
+	}
+	recoveryID := KeyID(roots.Recovery)
+	if !t.RootTrusted(recoveryID) {
 		return false
 	}
 	f, err := parseFile(raw)
 	if err != nil {
 		return false
 	}
-	recoveryID := KeyID(roots.Recovery)
 	_, _, err = f.selectType([]string{TypeRevocation}, func(s jwsSig, _ string) (Provenance, bool) {
 		ok := s.kid == recoveryID && s.verify(roots.Recovery)
 		return Provenance{RootKeyID: s.kid}, ok

@@ -158,9 +158,9 @@ func loadEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord,
 	if err != nil {
 		return admission.EffectRecord{}, nil, false, err
 	}
-	raw := b.Get(key)
-	if raw == nil {
-		return admission.EffectRecord{}, key, false, nil
+	raw, err := admissionRow(b, key)
+	if err != nil || raw == nil {
+		return admission.EffectRecord{}, key, false, err
 	}
 	rec, err := admission.UnmarshalEffectRecord(key, raw)
 	return rec, key, err == nil, err
@@ -182,7 +182,7 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 		// Expiry can release a live block's slot before its outcome arrives.
 		// Its candidate still identifies the block that was applied.
 		if q.started && c.Key.Kind == admission.KindBlockIP && !q.now.Before(a.ExpiresAt) {
-			return q.strike(c.Key.Target, c.Long, verifiedEnd)
+			return q.strike(c, verifiedEnd)
 		}
 		return nil
 	}
@@ -200,7 +200,7 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 		return err
 	}
 	// Only a live ledger has effect records, so strikes are live-only.
-	return q.strike(rec.Target, rec.Long, verifiedEnd)
+	return q.strike(c, verifiedEnd)
 }
 
 // releaseSlot removes the record attempt a holds, if any, and gives back

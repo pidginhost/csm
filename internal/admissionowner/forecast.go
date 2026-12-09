@@ -194,7 +194,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	o.shadow.adm = &occupancy
 	o.shadow.share(adm, o.now, waitingOf(picks))
 	for i, p := range picks {
-		m, check := members[i], adm.Answers[i].BlockCheck
+		m, check := members[i], o.checkLifted(adm.Answers[i].BlockCheck)
 		if check.Refusal != "" && check.Refusal != firewall.BlockRefusedExisting {
 			if _, err = o.endRefused(p, check); err != nil {
 				return err

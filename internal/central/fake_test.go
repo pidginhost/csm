@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // reply is one canned answer of the fake central service.
@@ -17,6 +18,8 @@ type reply struct {
 	body   []byte
 	// gzip compresses the body when the request accepts gzip.
 	gzip bool
+	// wait delays the headers; trickle spreads the body over that long.
+	wait, trickle time.Duration
 }
 
 // recorded is one request the fake received.
@@ -90,6 +93,11 @@ func (f *fakeCentral) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Unlock()
 	for k, v := range rep.header {
+		if v == "" {
+			// A nil value suppresses a header the server adds, such as Date.
+			w.Header()[http.CanonicalHeaderKey(k)] = nil
+			continue
+		}
 		w.Header().Set(k, v)
 	}
 	body := rep.body
@@ -105,6 +113,19 @@ func (f *fakeCentral) serve(w http.ResponseWriter, r *http.Request) {
 	if status == 0 {
 		status = http.StatusOK
 	}
+	time.Sleep(rep.wait)
 	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	if rep.trickle <= 0 {
+		_, _ = w.Write(body)
+		return
+	}
+	const chunks = 10
+	step := max(1, (len(body)+chunks-1)/chunks)
+	for i := 0; i < len(body); i += step {
+		if _, err := w.Write(body[i:min(i+step, len(body))]); err != nil {
+			return
+		}
+		w.(http.Flusher).Flush()
+		time.Sleep(rep.trickle / chunks)
+	}
 }

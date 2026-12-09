@@ -207,7 +207,7 @@ func (d *Daemon) performCentralAction(a centralQueuedAction) error {
 	case reporting.DecisionChallenge:
 		if d.ipList != nil {
 			checks.AnswerPreparedRoot(admission.KindChallenge, a.ip, a.root, admission.EntryCentral, a.rootFinding, a.rootErr, centralChallengeTTL)
-			d.ipList.AddNonEscalating(a.ip, "central-intel", centralChallengeTTL)
+			d.ipList.AddCentral(a.ip, "central-intel", centralChallengeTTL)
 		}
 	case reporting.DecisionBlock:
 		res, err := checks.ApplyBlock(d.currentCfg(), checks.ApplyBlockRequest{

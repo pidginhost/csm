@@ -502,6 +502,21 @@ func (in *Ingress) Checkpoint() IngressCheckpoint {
 	return IngressCheckpoint{Generation: in.generation, Sequence: in.seq, Cursors: in.cursors, Counters: counts}
 }
 
+// HoldsLocal reports whether a held request to block target, taken or
+// not, came from anything but central intelligence. Such a request may
+// claim the address's central block, so the owner keeps that block.
+func (in *Ingress) HoldsLocal(target Target) bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	for _, p := range in.items {
+		s := p.item.Submission
+		if s.Kind == KindBlockIP && s.entry() != EntryCentral && s.Target == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (in *Ingress) Len() int {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -534,13 +549,17 @@ func (it IngressItem) report(observer func(DrainedArrival), result ArrivalResult
 	if observer == nil {
 		return
 	}
-	// Only the effective request creates a candidate. Other selections
+	// Only the effective request creates or claims a candidate. Other selections
 	// merged into it keep their own labels on the coalesced count.
-	created := result.Created
+	created, claimed := result.Created, result.Claimed
 	primary := it.Submission.previewIndex()
 	for i, n := range it.selections {
 		if n != 0 {
 			result.Created = created && i == primary
+			result.Claimed = nil
+			if i == primary {
+				result.Claimed = claimed
+			}
 			observer(DrainedArrival{Submission: it.Submission, Preview: previewShapes[i].name, Result: result, Selected: n})
 		}
 	}

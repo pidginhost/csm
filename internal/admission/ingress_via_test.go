@@ -2,6 +2,7 @@ package admission
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 )
@@ -173,5 +174,29 @@ func TestIngressStaysClosedOnceClosed(t *testing.T) {
 	f.in.Complete(taken, f.rev+1, f.in.snap)
 	if f.in.Len() != 0 || f.in.Health().Admitting {
 		t.Fatalf("after completion: %d held, admitting %v", f.in.Len(), f.in.Health().Admitting)
+	}
+}
+
+func TestIngressReportsOneClaimAcrossMergedPreviews(t *testing.T) {
+	f := newIngressFixture(t)
+	f.publish()
+	execute := f.sub(subSpec{})
+	preview := execute
+	preview.Preview, preview.PreviewTTL = true, time.Hour
+	for _, s := range []Submission{preview, execute} {
+		if err := f.in.Submit(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := f.in.Take(2)
+	if len(items) != 1 {
+		t.Fatalf("took %d items", len(items))
+	}
+	got := map[string]bool{}
+	items[0].report(func(a DrainedArrival) {
+		got[a.Preview] = a.Result.Claimed != nil
+	}, ArrivalResult{Claimed: &BlockClaim{IP: "192.0.2.1"}, Err: refuse(ReasonExistingEffect, "answered")})
+	if !maps.Equal(got, map[string]bool{"": true, FlipMailLoginSpray: false}) {
+		t.Fatalf("reported claims by preview label = %v", got)
 	}
 }

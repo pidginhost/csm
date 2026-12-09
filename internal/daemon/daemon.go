@@ -3540,7 +3540,7 @@ func (d *Daemon) startChallengeServer() {
 		return
 	}
 	checks.SetChallengeIPList(d.ipList)
-	alert.ChallengedIPFunc = d.ipList.Contains
+	alert.ChallengedIPFunc = d.ipList.ContainsLocal
 	d.challengeServer = srv
 	d.wg.Add(1)
 	obs.Go("challenge-server", func() {

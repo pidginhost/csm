@@ -478,12 +478,10 @@ func (e *Engine) released(ip string, kind ReleaseKind, err error) {
 	}
 }
 
-// autoBlockSoftAllowed reports whether an automatic block of ip must be
+// AutoBlockSoftAllowed reports whether an automatic block of ip must be
 // skipped because ip is on a soft-allow list: an operator full-IP allow,
-// an operator port-specific allow, or a verified-bot range. Only the
-// auto-block path (BlockIPOutcome) consults this; BlockIPForce bypasses it so
-// an explicit operator deny still wins.
-func (e *Engine) autoBlockSoftAllowed(ip string) bool {
+// an operator port-specific allow, or a verified-bot range.
+func (e *Engine) AutoBlockSoftAllowed(ip string) bool {
 	if e.operatorSoftAllowed(ip) {
 		return true
 	}
@@ -2421,7 +2419,7 @@ func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission)
 	// when the deny limit is full. Operator `firewall deny` uses BlockIPForce,
 	// which never reaches this path, so an explicit deny still overrides a
 	// soft-allow.
-	if e.autoBlockSoftAllowed(ip) {
+	if e.AutoBlockSoftAllowed(ip) {
 		e.logAutoBlockSoftAllowed(ip)
 		return BlockOutcomeAllowlisted, nil
 	}
@@ -2458,7 +2456,7 @@ func (e *Engine) blockIPOutcomeRequest(req ActionRequest, budget *ScanAdmission)
 		// "block" / empty / error -> proceed with default flow.
 	}
 
-	if e.autoBlockSoftAllowed(ip) {
+	if e.AutoBlockSoftAllowed(ip) {
 		e.logAutoBlockSoftAllowed(ip)
 		return BlockOutcomeAllowlisted, nil
 	}
@@ -2536,6 +2534,19 @@ func (e *Engine) PromoteToPermanentBlockWithFindingID(ip, reason, findingID stri
 // request leaves longer and permanent rows alone. Non-positive lifetimes
 // retain the permanent promotion used by the compatibility methods.
 func (e *Engine) LengthenBlockWithFindingID(ip, reason, findingID string, timeout time.Duration) (outcome BlockOutcome, resultErr error) {
+	return e.lengthenBlock(ip, reason, findingID, timeout, nil)
+}
+
+// LengthenBlockIfUnchanged extends a verified automatic row only while it
+// still belongs to the same decision and the current block policy allows it.
+func (e *Engine) LengthenBlockIfUnchanged(row BlockedEntry, reason, findingID string, timeout time.Duration) (BlockOutcome, error) {
+	if !row.Automatic || timeout <= 0 || e.autoResponseDryRunEnabled() || e.AutoBlockSoftAllowed(row.IP) {
+		return BlockOutcomeNoop, nil
+	}
+	return e.lengthenBlock(row.IP, reason, findingID, timeout, &row)
+}
+
+func (e *Engine) lengthenBlock(ip, reason, findingID string, timeout time.Duration, expected *BlockedEntry) (outcome BlockOutcome, resultErr error) {
 	timeout = max(timeout, 0)
 	source := InferProvenance("permblock", reason)
 	defer func() {
@@ -2566,6 +2577,9 @@ func (e *Engine) LengthenBlockWithFindingID(ip, reason, findingID string, timeou
 	entry, found := blockedStateEntry(active, ip)
 	if !found || entry.Unverified {
 		return BlockOutcomeNoop, fmt.Errorf("cannot promote %s: not currently blocked", ip)
+	}
+	if expected != nil && (!SameBlockedEntry(entry, *expected) || e.operatorSoftAllowedLocked(ip)) {
+		return BlockOutcomeNoop, ErrBlockChanged
 	}
 	if entry.ActionID != "" {
 		return BlockOutcomeNoop, fmt.Errorf("cannot promote %s: %w", ip, ErrAdmissionOwnsBlock)
@@ -3319,28 +3333,53 @@ func (e *Engine) unblockIP(ip string, kind ReleaseKind) (resultErr error) {
 }
 
 func (e *Engine) unblockIPLocked(ip string) error {
+	if err := e.removeBlockedIPLocked(ActionRequest{Operation: "unblock", Target: ip}, nil); err != nil {
+		return err
+	}
+	e.legacyActionAuditLocked("unblock", ip, "", "", 0)
+	return nil
+}
+
+// removeBlockedIPLocked removes the block at req.Target from state and the
+// kernel. The caller writes the legacy audit; a durable request delivers its
+// own journal event.
+func (e *Engine) removeBlockedIPLocked(req ActionRequest, checked *FirewallState) error {
+	ip := req.Target
 	targetSet, key, err := e.resolveIPSet(ip, e.setBlocked, e.setBlocked6)
 	if err != nil {
 		return err
+	}
+
+	if targetSet == nil {
+		return errors.New("blocked set unavailable")
 	}
 
 	// Remove from state BEFORE the kernel delete: a crash between the two
 	// must converge to the operator's intent (unblocked) on the next Apply,
 	// not silently re-block the IP from a stale state row. On kernel failure
 	// the prior state is restored so the entry stays visible for a retry.
-	priorState := e.loadStateFile()
+	var priorState FirewallState
+	save := e.saveState
+	if checked == nil {
+		priorState = e.loadStateFile()
+	} else {
+		// Keep the checked revision for admission and the full set of rows
+		// for commit or rollback, including unrelated recovery records.
+		priorState = *checked
+		save = func(state *FirewallState) error { return e.writeStateLocked(*state) }
+	}
 	nextState := copyFirewallState(priorState)
 	removeBlockedIPFromState(&nextState, ip)
 	if e.lifecycle != nil {
-		return e.runDurableLocked(ActionRequest{Operation: "unblock", Target: ip}, nil, nextState)
+		return e.runDurableLocked(req, nil, nextState)
 	}
 
-	if err := e.persistFirewallIntent(priorState, nextState); err != nil {
+	if err := persistStateIntent(&priorState, &nextState, save); err != nil {
 		return fmt.Errorf("persisting unblock for %s: %w", ip, err)
 	}
 
 	if err := e.conn.SetDeleteElements(targetSet, []nftables.SetElement{{Key: key}}); err != nil {
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
+		if restoreErr := save(&priorState); restoreErr != nil {
 			return fmt.Errorf("removing from blocked set: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("removing from blocked set: %w", err)
@@ -3348,18 +3387,14 @@ func (e *Engine) unblockIPLocked(ip string) error {
 	if err := e.conn.Flush(); err != nil {
 		if isNftNotFound(err) {
 			// The delete target already disappeared from nft, so the
-			// persisted unblock is the only remaining state to keep.
-			e.legacyActionAuditLocked("unblock", ip, "", "", 0)
+			// persisted removal is the only remaining state to keep.
 			return nil
 		}
-		if restoreErr := e.saveState(&priorState); restoreErr != nil {
+		if restoreErr := save(&priorState); restoreErr != nil {
 			return fmt.Errorf("flushing: %w (state restore failed: %v)", err, restoreErr)
 		}
 		return fmt.Errorf("flushing: %w", err)
 	}
-
-	e.legacyActionAuditLocked("unblock", ip, "", "", 0)
-
 	return nil
 }
 

@@ -3,9 +3,11 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -84,8 +86,9 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 		}
 		ip := addr.String()
 		b, exists := standing[string(r.Attempt.ID)]
-		if exists && b.IP == ip && b.ExpiresAt.Equal(r.ExpiresAt) {
-			blocks = append(blocks, checks.AdmissionBlock{IP: ip, Reason: b.Reason, Check: r.Check, FindingID: r.FindingID, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
+		standingAddr, parseErr := netip.ParseAddr(b.IP)
+		if exists && parseErr == nil && standingAddr.Unmap() == addr && b.ExpiresAt.Equal(r.ExpiresAt) {
+			blocks = append(blocks, checks.AdmissionBlock{IP: ip, ActionID: b.ActionID, Reason: b.Reason, Check: r.Check, FindingID: r.FindingID, CentralOnly: r.CentralOnly, BlockedAt: b.BlockedAt, ExpiresAt: b.ExpiresAt})
 		}
 	}
 	return blocks, nil
@@ -94,32 +97,44 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 // appliedBlockQueue hands applied admission blocks to the legacy consumers
 // (tracker row, permanent-block strike, the auto_block finding) in order, on
 // a daemon goroutine: the tracker's lock can be held for a whole scan, and
-// the admission owner must not wait for it. Delivery is best effort: blocks
-// still queued when the daemon stops are not recorded there.
+// the admission owner must not wait for it. Local claims of central-only
+// blocks share the queue, so each follows the rows delivered before it.
+// Delivery is best effort: work still queued when the daemon stops is not
+// recorded there.
 type appliedBlockQueue struct {
 	mu      sync.Mutex
-	pending []checks.AdmissionBlock
-	wake    chan struct{}
-	stopped bool
+	pending []appliedWork
+	// recording is the work the worker took and has not yet recorded.
+	recording []appliedWork
+	queued    int
+	wake      chan struct{}
+	stopped   bool
 }
 
-// add never waits for consumers. A full or stopped queue refuses the batch,
-// which leaves the durable audit delivery unacknowledged, so the owner
-// retries it and the next start redelivers what shutdown left. Shutdown
-// discards only work already queued.
-func (q *appliedBlockQueue) add(blocks []checks.AdmissionBlock) bool {
+// appliedWork is one delivered batch of applied blocks or of claims.
+type appliedWork struct {
+	blocks []checks.AdmissionBlock
+	claims []admission.BlockClaim
+}
+
+// push copies adjacent deliveries of the same kind into one tracker batch.
+func (q *appliedBlockQueue) push(w appliedWork) bool {
+	n := len(w.blocks) + len(w.claims)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(blocks) == 0 {
+	if n == 0 {
 		return true
 	}
-	if q.stopped {
+	if q.stopped || n > int(admission.MaxAuditSlots)-q.queued {
 		return false
 	}
-	if len(blocks) > int(admission.MaxAuditSlots)-len(q.pending) {
-		return false
+	if len(q.pending) == 0 || (q.pending[len(q.pending)-1].blocks == nil) != (w.blocks == nil) {
+		q.pending = append(q.pending, appliedWork{})
 	}
-	q.pending = append(q.pending, blocks...)
+	tail := &q.pending[len(q.pending)-1]
+	tail.blocks = append(tail.blocks, w.blocks...)
+	tail.claims = append(tail.claims, w.claims...)
+	q.queued += n
 	select {
 	case q.wake <- struct{}{}:
 	default:
@@ -127,11 +142,26 @@ func (q *appliedBlockQueue) add(blocks []checks.AdmissionBlock) bool {
 	return true
 }
 
+// add never waits for consumers. A full or stopped queue refuses the batch,
+// which leaves the durable audit delivery unacknowledged, so the owner
+// retries it and the next start redelivers what shutdown left. Shutdown
+// discards only work already queued.
+func (q *appliedBlockQueue) add(blocks []checks.AdmissionBlock) bool {
+	return q.push(appliedWork{blocks: blocks})
+}
+
+// addClaims queues local claims behind the blocks already delivered. A
+// refused notice is lost: the ledger has counted the claim, and the legacy
+// tracker keeps the block central-only until it ends.
+func (q *appliedBlockQueue) addClaims(claims []admission.BlockClaim) bool {
+	return q.push(appliedWork{claims: claims})
+}
+
 // serve records queued blocks until stop closes.
 func (q *appliedBlockQueue) serve(d *Daemon, stop <-chan struct{}) {
 	defer func() {
 		q.mu.Lock()
-		q.stopped, q.pending = true, nil
+		q.stopped, q.pending, q.recording, q.queued = true, nil, nil, 0
 		q.mu.Unlock()
 	}()
 	for {
@@ -141,16 +171,47 @@ func (q *appliedBlockQueue) serve(d *Daemon, stop <-chan struct{}) {
 		default:
 		}
 		q.mu.Lock()
-		blocks := q.pending
-		q.pending = nil
+		work := q.pending
+		q.pending, q.queued, q.recording = nil, 0, work
 		q.mu.Unlock()
-		if len(blocks) > 0 {
-			d.recordAppliedBlocks(checks.RecordAdmissionBlocks(d.currentCfg(), blocks))
+		for _, w := range work {
+			var findings []alert.Finding
+			if len(w.claims) > 0 {
+				checks.RecordAdmissionClaims(d.currentCfg(), w.claims)
+			} else {
+				findings = checks.RecordAdmissionBlocks(d.currentCfg(), w.blocks)
+			}
+			q.mu.Lock()
+			q.recording[0] = appliedWork{}
+			q.recording = q.recording[1:]
+			q.mu.Unlock()
+			d.recordAppliedBlocks(findings)
+			select {
+			case <-stop:
+				return
+			default:
+			}
 		}
 		select {
 		case <-q.wake:
 		case <-stop:
 			return
+		}
+	}
+}
+
+// centralPending includes the batch the worker took off the queue before
+// it acquired the tracker lock. Both slices are stable under the queue lock.
+func (q *appliedBlockQueue) centralPending(rows map[string]firewall.BlockedEntry, pending map[string]bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, work := range [][]appliedWork{q.pending, q.recording} {
+		for _, w := range work {
+			for _, b := range w.blocks {
+				if e, ok := rows[b.IP]; ok && b.CentralOnly && e.ActionID == b.ActionID && e.BlockedAt.Equal(b.BlockedAt) && e.ExpiresAt.Equal(b.ExpiresAt) {
+					pending[b.IP] = true
+				}
+			}
 		}
 	}
 }

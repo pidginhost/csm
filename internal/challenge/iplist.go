@@ -37,6 +37,8 @@ type challengeEntry struct {
 	ExpiresAt     time.Time
 	Reason        string
 	NonEscalating bool
+	// Central marks a challenge resting on central intelligence alone.
+	Central bool
 	// Root is the admission evidence the challenge answered; the zero
 	// value when it had none. RootErr is the refusal that left it none.
 	Root    admission.Evidence
@@ -88,6 +90,9 @@ type IPList struct {
 	lastPassPrune time.Time
 	mu            sync.Mutex
 	gate          PortGate
+	// Take gateMu before mu so Allow and Revoke follow membership changes
+	// in order without holding the list lock during netlink calls.
+	gateMu sync.Mutex
 }
 
 // NewIPList creates an IP list writer for the webserver-facing map at
@@ -112,6 +117,7 @@ func (l *IPList) SetPassStore(ps PassStore) error {
 	defer l.mu.Unlock()
 	l.passStore = ps
 	for ip, at := range known {
+		ip = canonicalIP(ip)
 		if at.After(cutoff) && at.After(l.passes[ip]) {
 			l.passes[ip] = at
 		}
@@ -160,18 +166,18 @@ func (l *IPList) SetNginxMap(path string, reload func() error) {
 
 // Add marks an IP for challenge with the given reason.
 func (l *IPList) Add(ip string, reason string, duration time.Duration) {
-	l.add(ip, reason, duration, false, "", "", admission.Evidence{}, nil)
+	l.put(ip, challengeEntry{Reason: reason}, duration, true)
 }
 
 // AddNonEscalating marks an IP for challenge without timeout-to-block escalation.
 func (l *IPList) AddNonEscalating(ip string, reason string, duration time.Duration) {
-	l.add(ip, reason, duration, true, "", "", admission.Evidence{}, nil)
+	l.put(ip, challengeEntry{Reason: reason, NonEscalating: true}, duration, true)
 }
 
 // AddWithFindingID preserves the originating audit identity for timeout
 // escalation. It does not change challenge duration or escalation policy.
 func (l *IPList) AddWithFindingID(ip, reason string, duration time.Duration, findingID string) {
-	l.add(ip, reason, duration, false, findingID, "", admission.Evidence{}, nil)
+	l.put(ip, challengeEntry{Reason: reason, FindingID: findingID}, duration, true)
 }
 
 // AddWithRoot also keeps the check that routed the address and the
@@ -179,20 +185,65 @@ func (l *IPList) AddWithFindingID(ip, reason string, duration time.Duration, fin
 // the same observation again rather than a new one. root may be zero, with
 // rootErr the refusal that left it so.
 func (l *IPList) AddWithRoot(ip, reason string, duration time.Duration, findingID, check string, root admission.Evidence, rootErr error) {
-	l.add(ip, reason, duration, false, findingID, check, root, rootErr)
+	l.put(ip, challengeEntry{Reason: reason, FindingID: findingID, Check: check, Root: root, RootErr: rootErr}, duration, true)
 }
 
-func (l *IPList) add(ip string, reason string, duration time.Duration, nonEscalating bool, findingID, check string, root admission.Evidence, rootErr error) {
-	l.mu.Lock()
-	l.ips[ip] = challengeEntry{
-		ExpiresAt:     time.Now().Add(duration),
-		Reason:        reason,
+// RouteLocal installs a local challenge unless another local route already
+// owns the address and its timeout.
+func (l *IPList) RouteLocal(ip, reason string, duration time.Duration, findingID, check string, root admission.Evidence, rootErr error, nonEscalating bool) bool {
+	return l.put(ip, challengeEntry{
+		Reason: reason, FindingID: findingID, Check: check, Root: root, RootErr: rootErr,
 		NonEscalating: nonEscalating,
-		FindingID:     findingID,
-		Check:         check,
-		Root:          root,
-		RootErr:       rootErr,
+	}, duration, false)
+}
+
+// AddCentral challenges ip on central intelligence alone, without timeout
+// escalation. It never replaces a local challenge, expired or not: an
+// unswept local challenge still owes its timeout block. It reports whether
+// it wrote.
+func (l *IPList) AddCentral(ip, reason string, duration time.Duration) bool {
+	return l.put(ip, challengeEntry{Reason: reason, NonEscalating: true, Central: true}, duration, false)
+}
+
+// CentralOnly reports whether ip is challenged on central intelligence alone.
+func (l *IPList) CentralOnly(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ips[canonicalIP(ip)].Central
+}
+
+// CentralIPs lists the addresses challenged on central intelligence alone.
+func (l *IPList) CentralIPs() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for ip, e := range l.ips {
+		if e.Central {
+			out = append(out, ip)
+		}
 	}
+	return out
+}
+
+// ContainsLocal reports whether a local challenge already answers this address.
+func (l *IPList) ContainsLocal(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, listed := l.ips[canonicalIP(ip)]
+	return listed && !e.Central
+}
+
+func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replaceLocal bool) bool {
+	ip = canonicalIP(ip)
+	l.gateMu.Lock()
+	l.mu.Lock()
+	if cur, listed := l.ips[ip]; !replaceLocal && listed && !cur.Central {
+		l.mu.Unlock()
+		l.gateMu.Unlock()
+		return false
+	}
+	e.ExpiresAt = time.Now().Add(duration)
+	l.ips[ip] = e
 	changed := l.flush()
 	gate := l.gate
 	reload := l.nginxReload
@@ -203,21 +254,31 @@ func (l *IPList) add(ip string, reason string, duration time.Duration, nonEscala
 			fmt.Fprintf(os.Stderr, "challenge: port-gate allow %s: %v\n", ip, err)
 		}
 	}
+	l.gateMu.Unlock()
 	l.reloadNginx(changed, reload)
+	return true
 }
 
 // Remove stops challenging an IP without recording a pass.
-func (l *IPList) Remove(ip string) { l.remove(ip, time.Time{}) }
+func (l *IPList) Remove(ip string) { l.remove(ip, time.Time{}, false) }
 
 // MarkPassed takes a challenged address off the list and remembers the pass.
 // It reports false when the address was not listed, so concurrent completions
 // of one challenge count once.
-func (l *IPList) MarkPassed(ip string) bool { return l.remove(ip, time.Now()) }
+func (l *IPList) MarkPassed(ip string) bool { return l.remove(ip, time.Now(), false) }
 
-func (l *IPList) remove(ip string, passedAt time.Time) bool {
+// LiftCentral stops a challenge resting on central intelligence alone,
+// without recording a pass. It reports false, changing nothing, when ip
+// is not listed or a local challenge answers it.
+func (l *IPList) LiftCentral(ip string) bool { return l.remove(ip, time.Time{}, true) }
+
+func (l *IPList) remove(ip string, passedAt time.Time, centralOnly bool) bool {
+	ip = canonicalIP(ip)
+	l.gateMu.Lock()
 	l.mu.Lock()
-	if _, listed := l.ips[ip]; !listed {
+	if e, listed := l.ips[ip]; !listed || (centralOnly && !e.Central) {
 		l.mu.Unlock()
+		l.gateMu.Unlock()
 		return false
 	}
 	delete(l.ips, ip)
@@ -240,6 +301,7 @@ func (l *IPList) remove(ip string, passedAt time.Time) bool {
 			fmt.Fprintf(os.Stderr, "challenge: port-gate revoke %s: %v\n", ip, err)
 		}
 	}
+	l.gateMu.Unlock()
 	l.reloadNginx(changed, reload)
 	if !passedAt.IsZero() && store != nil {
 		if err := store.PutChallengePass(ip, passedAt); err != nil {
@@ -253,7 +315,7 @@ func (l *IPList) remove(ip string, passedAt time.Time) bool {
 func (l *IPList) Contains(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, ok := l.ips[ip]
+	_, ok := l.ips[canonicalIP(ip)]
 	return ok
 }
 

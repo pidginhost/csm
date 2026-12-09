@@ -53,6 +53,11 @@ type fakeBlocks struct {
 	heldErr   error
 	heldShort bool
 	helds     [][]firewall.BlockAction
+	// lifts records each lift; liftErr fails it, and liftHeld names
+	// addresses whose lift answers not yet gone.
+	lifts    [][]firewall.BlockAction
+	liftErr  error
+	liftHeld map[string]bool
 	// temp and limit are the temporary occupancy an admission snapshot
 	// reports, every timed element unclaimed, and imported the legacy
 	// automatic blocks among them. admitted counts the admission-owned
@@ -199,6 +204,20 @@ func (f *fakeBlocks) RetireBlockActions(actions []firewall.BlockAction) ([]bool,
 	}
 	if f.retireShort {
 		return out[:len(out)-1], nil
+	}
+	return out, nil
+}
+
+func (f *fakeBlocks) LiftBlockActions(actions []firewall.BlockAction) ([]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lifts = append(f.lifts, append([]firewall.BlockAction(nil), actions...))
+	if f.liftErr != nil {
+		return nil, f.liftErr
+	}
+	out := make([]bool, len(actions))
+	for i, a := range actions {
+		out[i] = !f.liftHeld[a.IP]
 	}
 	return out, nil
 }

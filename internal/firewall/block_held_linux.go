@@ -29,7 +29,7 @@ func (e *Engine) HeldBlockActions(actions []BlockAction) ([]bool, error) {
 	if e.blockBatchesHeld {
 		return nil, ErrConfirmPending
 	}
-	snap, err := e.readBlockSnapshotLocked(e.readHeldStateLocked)
+	snap, err := e.readBlockSnapshotLocked(e.readBlockOwnershipLocked)
 	if err != nil {
 		return nil, err
 	}
@@ -40,16 +40,16 @@ func (e *Engine) HeldBlockActions(actions []BlockAction) ([]bool, error) {
 	return held, nil
 }
 
-// The ordinary raw loader may rename unreadable state for recovery. A
-// held check must leave it untouched and keep refusing subsequent reads.
-func (e *Engine) readHeldStateLocked() (FirewallState, bool) {
+// Ownership checks need the original rows. Moving an unreadable file aside
+// would let a retry mistake missing evidence for an unclaimed address.
+func (e *Engine) readBlockOwnershipLocked() (FirewallState, bool) {
 	if e.stateAsideErr != nil {
 		return FirewallState{}, false
 	}
 	// #nosec G304 -- filepath.Join under operator-configured statePath.
 	data, err := os.ReadFile(filepath.Join(e.statePath, "state.json"))
 	if err != nil {
-		return FirewallState{}, os.IsNotExist(err)
+		return FirewallState{}, os.IsNotExist(err) && e.stateSetAside == ""
 	}
 	var state FirewallState
 	err = json.Unmarshal(data, &state)

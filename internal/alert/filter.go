@@ -318,10 +318,9 @@ func loadBlockedIPSource(statePath string, now time.Time, ips map[string]bool) {
 // When nil, loadBlockedIPs falls back to reading flat files.
 var BlockedIPsFunc func() map[string]bool
 
-// ChallengedIPFunc reports whether an IP is currently on the challenge
-// list. Set by the daemon from the live challenge IP list, mirroring
-// BlockedIPsFunc; nil means challenge membership is unknown and no listed
-// challenge makes a finding summary class (fail open to alerting).
+// ChallengedIPFunc reports whether a local challenge currently covers an IP.
+// A central challenge alone does not answer a local detection. With no
+// callback, only a challenge notice in the batch can answer it.
 var ChallengedIPFunc func(ip string) bool
 
 // loadBlockedIPs reads blocked IPs from both the firewall engine state

@@ -79,13 +79,7 @@ func FuzzOpenList(f *testing.F) {
 			}
 		case l != nil && d == nil:
 			checkFuzzEntries(t, slices.Collect(maps.Values(l.Entries)))
-			held, merr := json.Marshal(l)
-			if merr != nil {
-				t.Fatal(merr)
-			}
-			if _, ok := RestoreList(held); !ok {
-				t.Fatal("an accepted list does not restore from the store")
-			}
+			checkRestores(t, l)
 		case d != nil && l == nil:
 			checkFuzzEntries(t, slices.Concat(d.Added, d.Changed))
 		default:
@@ -165,11 +159,17 @@ func fuzzSignedList(f *testing.F, typ string) {
 
 func checkRestores(t *testing.T, l *List) {
 	t.Helper()
-	held, err := json.Marshal(l)
+	meta, err := l.StoredMeta()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := RestoreList(held); !ok {
+	entries := make(map[string][]byte, len(l.Entries))
+	for k, e := range l.Entries {
+		if entries[StoredEntryKey(k)], err = StoredEntry(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := RestoreList(meta, entries); !ok {
 		t.Fatal("an accepted list does not restore from the store")
 	}
 }

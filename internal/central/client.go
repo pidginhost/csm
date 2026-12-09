@@ -18,6 +18,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/centralproto"
 	"github.com/pidginhost/csm/internal/reporting"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // Config is what a Client needs. HTTP and Now are optional.
@@ -45,8 +46,14 @@ type Client struct {
 	// ones above, happen under it, so the writer may read them without mu.
 	cycleMu sync.Mutex
 	backoff time.Duration
+	// nextPull is when the list is next due, set by a successful pull.
+	nextPull time.Time
 	// dirty keys stay pending until their entire transition reaches the store.
 	dirty map[string]bool
+	// Entry changes pending with the list key: replaceEntries rewrites every
+	// held entry, otherwise changedEntries names the keys to rewrite.
+	replaceEntries bool
+	changedEntries map[string]bool
 }
 
 // New validates cfg and loads the held state. A held discovery document or
@@ -56,7 +63,17 @@ func New(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: 30 * time.Second}
+		// No overall timeout: each request carries its own deadline, and a
+		// full list on a slow link takes minutes.
+		transport := http.DefaultTransport
+		if tr, ok := transport.(*http.Transport); ok {
+			clone := tr.Clone()
+			if clone.ResponseHeaderTimeout <= 0 || clone.ResponseHeaderTimeout > headerTimeout {
+				clone.ResponseHeaderTimeout = headerTimeout
+			}
+			transport = clone
+		}
+		cfg.HTTP = &http.Client{Transport: transport}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -65,16 +82,17 @@ func New(cfg Config) (*Client, error) {
 	cfg.Roots.Recovery = slices.Clone(cfg.Roots.Recovery)
 	cfg.NodeKey = slices.Clone(cfg.NodeKey)
 	c := &Client{
-		cfg:   cfg,
-		dirty: make(map[string]bool),
-		trust: centralproto.Trust{Roots: cfg.Roots, RevokedRoots: map[string]bool{}},
+		cfg:            cfg,
+		dirty:          make(map[string]bool),
+		changedEntries: make(map[string]bool),
+		trust:          centralproto.Trust{Roots: cfg.Roots, RevokedRoots: map[string]bool{}},
 	}
 
-	raw, err := cfg.Store.CentralState(keyRevokedRoots)
+	snapshot, err := cfg.Store.LoadCentralState()
 	if err != nil {
-		return nil, fmt.Errorf("central: read revoked roots: %w", err)
+		return nil, fmt.Errorf("central: read state: %w", err)
 	}
-	if raw != nil {
+	if raw := snapshot.Keys[keyRevokedRoots]; raw != nil {
 		var ids []string
 		if jerr := json.Unmarshal(raw, &ids); jerr != nil {
 			return nil, fmt.Errorf("central: revoked roots are unreadable: %w", jerr)
@@ -89,12 +107,11 @@ func New(cfg Config) (*Client, error) {
 			c.trust.RevokedRoots[id] = true
 		}
 	}
-
-	raw, err = cfg.Store.CentralState(keyDiscovery)
-	if err != nil {
-		return nil, fmt.Errorf("central: read discovery: %w", err)
+	if id := centralproto.KeyID(cfg.Roots.Recovery); c.trust.RevokedRoots[id] {
+		return nil, fmt.Errorf("central: the configured recovery root %s is revoked", id)
 	}
-	if raw != nil {
+
+	if raw := snapshot.Keys[keyDiscovery]; raw != nil {
 		d, revoked, openErr := centralproto.OpenDiscovery(raw, c.trust)
 		c.revoke(revoked)
 		if openErr == nil {
@@ -105,15 +122,10 @@ func New(cfg Config) (*Client, error) {
 		}
 	}
 
-	raw, err = cfg.Store.CentralState(keyList)
-	if err != nil {
-		return nil, fmt.Errorf("central: read list: %w", err)
-	}
-	if raw != nil {
+	if raw := snapshot.Keys[keyList]; raw != nil || len(snapshot.Entries) > 0 {
 		var ok bool
-		c.list, ok = centralproto.RestoreList(raw)
-		if !ok {
-			c.dirty[keyList] = true
+		if c.list, ok = centralproto.RestoreList(raw, snapshot.Entries); !ok {
+			c.listReplaced()
 		}
 	}
 	c.recheck()
@@ -164,7 +176,7 @@ func (c *Client) save() error {
 	if len(c.dirty) == 0 {
 		return nil
 	}
-	updates := make(map[string][]byte, len(c.dirty))
+	u := store.CentralUpdate{Keys: make(map[string][]byte, len(c.dirty))}
 	for key := range c.dirty {
 		var raw []byte
 		var err error
@@ -173,20 +185,76 @@ func (c *Client) save() error {
 			raw = c.discoveryRaw
 		case keyList:
 			if c.list != nil {
-				raw, err = json.Marshal(c.list)
+				raw, err = c.list.StoredMeta()
+			}
+			if err == nil {
+				err = c.entryUpdate(&u)
 			}
 		case keyRevokedRoots:
-			raw, err = json.Marshal(slices.Sorted(maps.Keys(c.trust.RevokedRoots)))
+			// New refuses a null: store an empty set as an empty array.
+			raw, err = json.Marshal(append([]string{}, slices.Sorted(maps.Keys(c.trust.RevokedRoots))...))
 		}
 		if err != nil {
 			return fmt.Errorf("central: encode %s: %w", key, err)
 		}
-		updates[key] = raw
+		u.Keys[key] = raw
 	}
-	if err := c.cfg.Store.UpdateCentralState(updates); err != nil {
+	if err := c.cfg.Store.UpdateCentralState(u); err != nil {
 		return fmt.Errorf("central: save state: %w", err)
 	}
 	clear(c.dirty)
+	c.replaceEntries = false
+	clear(c.changedEntries)
+	return nil
+}
+
+// listReplaced marks the held list and all its entries for the next save.
+func (c *Client) listReplaced() {
+	c.dirty[keyList] = true
+	c.replaceEntries = true
+	clear(c.changedEntries)
+}
+
+// diffApplied marks the held list and the entries d touched for the next save.
+func (c *Client) diffApplied(d *centralproto.Diff) {
+	c.dirty[keyList] = true
+	if c.replaceEntries {
+		return
+	}
+	for _, k := range d.Removed {
+		c.changedEntries[k] = true
+	}
+	for _, group := range [][]centralproto.Entry{d.Changed, d.Added} {
+		for _, e := range group {
+			c.changedEntries[e.Key] = true
+		}
+	}
+}
+
+// entryUpdate adds the pending entry changes to u, each as it is held now.
+func (c *Client) entryUpdate(u *store.CentralUpdate) error {
+	var held map[string]centralproto.Entry
+	if c.list != nil {
+		held = c.list.Entries
+	}
+	keys := maps.Keys(c.changedEntries)
+	if c.replaceEntries {
+		u.ReplaceEntries = true
+		keys = maps.Keys(held)
+	}
+	u.PutEntries = map[string][]byte{}
+	for k := range keys {
+		e, ok := held[k]
+		if !ok {
+			u.DelEntries = append(u.DelEntries, centralproto.StoredEntryKey(k))
+			continue
+		}
+		raw, err := centralproto.StoredEntry(e)
+		if err != nil {
+			return err
+		}
+		u.PutEntries[centralproto.StoredEntryKey(k)] = raw
+	}
 	return nil
 }
 
@@ -209,7 +277,7 @@ func (c *Client) recheck() {
 	for _, f := range c.list.Files {
 		if !c.trust.RootTrusted(f.RootKeyID) || !validID(f.SigningKeyID, "ed25519-", 16) || c.trust.RevokedKeys[f.SigningKeyID] {
 			c.list = nil
-			c.dirty[keyList] = true
+			c.listReplaced()
 			return
 		}
 	}
