@@ -3,6 +3,7 @@ package central
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +209,18 @@ func TestNewKeepsRevokedPrimaryRevoked(t *testing.T) {
 	}
 	if c.trust.RootTrusted(id("root-a")) {
 		t.Fatal("root-a trusted again after a restart")
+	}
+}
+
+// A release that ships a revoked old primary as the recovery root would
+// leave the node with no recovery path; refuse to start instead.
+func TestNewRefusesRevokedRecoveryRoot(t *testing.T) {
+	st := newMemStore()
+	raw, _ := json.Marshal([]string{id("root-b")})
+	st.vals[keyRevokedRoots] = raw
+	_, err := New(testConfig(st, newClock(testNow), testDiscoveryURL))
+	if err == nil || !strings.Contains(err.Error(), "recovery root") || !strings.Contains(err.Error(), id("root-b")) {
+		t.Fatalf("New with the recovery root revoked: %v", err)
 	}
 }
 
