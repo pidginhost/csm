@@ -306,6 +306,11 @@ type Owner struct {
 	evicted     []firewall.BlockAction
 	evictedErr  error
 	evictedWait retryBackoff
+	// lifted names the central blocks the ledger lifted whose rows the
+	// engine has yet to remove; liftedWait spaces passes that clear none.
+	lifted     []firewall.BlockAction
+	liftedErr  error
+	liftedWait retryBackoff
 	// heldAt is the monotonic time of the next held check (observeHeld).
 	heldAt time.Time
 	// replacements counts this process's previews that took the slot of a
@@ -540,6 +545,16 @@ func (o *Owner) start() error {
 	}
 	if err = o.publish(); err != nil {
 		return err
+	}
+	// A startup that could not read the ledger restored the rows of
+	// lifted blocks. Read them last, so a retried start reads them once.
+	lifted, err := o.ledger.LiftedBlocks()
+	if err != nil {
+		return fmt.Errorf("reading lifted central blocks: %w", err)
+	}
+	o.lifted = o.lifted[:0]
+	for _, h := range lifted {
+		o.queueLifted(h)
 	}
 	o.started, o.scheduleDue = true, true
 	return nil
@@ -986,6 +1001,7 @@ func (o *Owner) runTurn(selecting bool) error {
 	// Its faults are reported apart and never fail the turn.
 	o.reportRetirement(o.retire())
 	_ = o.retireEvicted()
+	_ = o.retireLifted()
 	if o.executable() {
 		o.sweepVerdicts()
 	}
@@ -1607,7 +1623,7 @@ func (o *Owner) refreshStatus() {
 	if o.scheduleErr != nil {
 		s.Owner.TurnError = o.scheduleErr.Error()
 	}
-	if err := errors.Join(o.retireErr, o.evictedErr); err != nil {
+	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr); err != nil {
 		s.Owner.RetirementError = err.Error()
 	}
 	if o.auditErr != nil {

@@ -742,3 +742,53 @@ func TestIngressMergeClearsPreview(t *testing.T) {
 	challenge.Kind, challenge.Preview = KindChallenge, true
 	wantReason(t, "preview challenge", f.in.Submit(challenge), ReasonInvalid)
 }
+
+// A central lift waits while local work asks to block the same address:
+// HoldsLocal sees a held local block request, taken or not, and ignores
+// central requests, other kinds and other addresses.
+func TestIngressHoldsLocalSeesWaitingLocalBlocks(t *testing.T) {
+	tp := newTestProducers(t)
+	if _, err := tp.reg.Register(ProducerSpec{ID: "central", Entry: EntryCentral, Observation: ObservationEventSeq, Checks: []string{"ssh_brute"}}); err != nil {
+		t.Fatal(err)
+	}
+	tp.reg.Seal()
+	in, err := NewIngress(tp.reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &ingressFixture{t: t, tp: tp, in: in}
+	f.publish()
+	const addr = "2001:db8::51"
+	target := mustAddr(t, addr)
+	submit := func(s Submission) {
+		t.Helper()
+		if err := f.in.Submit(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.in.HoldsLocal(target) {
+		t.Fatal("an empty ingress holds a local block")
+	}
+	central := f.sub(subSpec{target: addr, cursor: "c-central"})
+	central.Via = EntryCentral
+	submit(central)
+	challenge := f.sub(subSpec{target: addr, cursor: "c-challenge"})
+	challenge.Kind = KindChallenge
+	submit(challenge)
+	submit(f.sub(subSpec{target: "2001:db8::52"}))
+	if f.in.HoldsLocal(target) {
+		t.Fatal("a central block, a challenge or another address counts as a local block")
+	}
+	submit(f.sub(subSpec{target: addr, cursor: "c-local"}))
+	if !f.in.HoldsLocal(target) {
+		t.Fatal("a waiting local block was missed")
+	}
+	taken := f.in.Take(5)
+	if len(taken) != 4 || !f.in.HoldsLocal(target) {
+		t.Fatalf("taken %d, holds %v: a taken local block was missed", len(taken), f.in.HoldsLocal(target))
+	}
+	f.in.Complete(taken, f.rev+1, nil)
+	if f.in.HoldsLocal(target) {
+		t.Fatal("a completed request still holds the address")
+	}
+}

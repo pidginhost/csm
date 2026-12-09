@@ -59,3 +59,34 @@ func (l *AdmissionLedger) LiftCentral(target admission.Target) (HeldEffect, bool
 	}
 	return lifted, ok, nil
 }
+
+// LiftedBlocks lists each lifted block that has not expired by the
+// recorded clock. A startup that could not read the ledger restores their
+// firewall rows, so the owner lifts them again when it starts.
+func (l *AdmissionLedger) LiftedBlocks() ([]HeldEffect, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now, err := l.recordedClock()
+	if err != nil {
+		return nil, err
+	}
+	var out []HeldEffect
+	err = l.db.bolt.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionCandidatesBucket)).ForEach(func(_, v []byte) error {
+			c, err := admission.UnmarshalCandidate(v)
+			if err != nil || c.State != admission.StateVerified || c.Central != admission.CentralLifted {
+				return err
+			}
+			a, err := currentAttempt(tx, c)
+			if err != nil || !a.ExpiresAt.After(now) {
+				return err
+			}
+			out = append(out, HeldEffect{Action: a.Attempt.ID, Target: c.Key.Target, ExpiresAt: a.ExpiresAt})
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
