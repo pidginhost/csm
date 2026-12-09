@@ -1411,6 +1411,17 @@ Admission applies its own long blocks. A central-only block earns no strike in e
 - That goroutine waits for the tracker lock a scan holds. The owner never does.
 - The in-memory backlog uses the existing audit delivery bound. A full consumer leaves the durable audit delivery pending for retry.
 
+#### Lifting central-only blocks
+
+`checks.LiftCentral` withdraws what central intelligence alone placed on an address. Nothing calls it yet. It holds the tracker lock for the whole call, so a local request for the same address either claims the block first or blocks afresh after the lift.
+
+- A central-only challenge leaves the challenge list and its port gate. It records no pass.
+- A block a local request claimed, including a claim still waiting for its replay, stays.
+- An older-path block is removed only while its firewall row is still the automatic row the claim records. A replaced row is left alone and the claim is dropped.
+- An admission block goes to the admission owner, which lifts it in the ledger and removes the firewall row. The owner keeps the block while a local request for the address waits in ingress, and retries a failed firewall lift on later turns and at its next start.
+- A lift is not an operator release. It runs no release hook, so the address keeps its failure history. A removal also drops the tracker row, the threat database row and the claim, and writes one action log record.
+- An error keeps every record, so the caller can retry.
+
 Blocks already queued when the daemon stops are not recorded there. A delivery after the consumer stops is refused and stays pending in the audit outbox, so the next start records it.
 
 Each delivery attempt reads the candidate's current ownership. A row delivered after a local claim therefore arrives local, even on retry. The owner queues a local claim behind the rows it has already delivered (`checks.RecordAdmissionClaims`). The consumer matches the address, action and expiry before dropping central ownership. It records one legacy strike if the matching tracker row was saved. A claim a scan already stamped replays that stamp, so the strike counts once. For older ownership records, the verified firewall row supplies the action ID when its timestamps and reason match. A replacement at the same address keeps its own ownership.

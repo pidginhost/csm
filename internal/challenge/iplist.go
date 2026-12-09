@@ -209,6 +209,19 @@ func (l *IPList) CentralOnly(ip string) bool {
 	return l.ips[canonicalIP(ip)].Central
 }
 
+// CentralIPs lists the addresses challenged on central intelligence alone.
+func (l *IPList) CentralIPs() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for ip, e := range l.ips {
+		if e.Central {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
 // ContainsLocal reports whether a local challenge already answers this address.
 func (l *IPList) ContainsLocal(ip string) bool {
 	l.mu.Lock()
