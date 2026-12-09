@@ -1280,7 +1280,7 @@ A real-time inotify tailer would need to hold per-IP state across log rotations 
 | `wp_comment_flood` | One source IP repeatedly posts to the WordPress comment or review handler on one or more sites. Only recent posts after the last challenge pass count |
 | `http_distributed_flood` | Many distinct already-abusive source IPs hit one vhost in a single scan window |
 
-For `wp_comment_flood`, CSM uses the higher of the HTTPS proxy and origin counts for each client and request target on a Plesk site. The proxy records when the response ends, while the origin records when the request arrives. The central log matches site records by client, time, request target and response status. An origin record can match even when CSM reads the proxy log first. Each counted post can match one central record.
+For `wp_comment_flood`, CSM uses the higher of the HTTPS proxy and origin counts for each client and request target on a Plesk site. The proxy records when the response ends, while the origin records when the request arrives. The central log matches site records by client, time, request target and response status. An origin record can match even when CSM reads the proxy log first. Each counted post can match one central record. Repeated posts in one log still count separately.
 
 The alert names a single site only when every counted post can be attributed to it. Either site log can show that a post was recent enough to count toward a distributed flood.
 
