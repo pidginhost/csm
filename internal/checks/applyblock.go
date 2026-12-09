@@ -87,6 +87,9 @@ var ErrAutoBlockDisabled = errors.New("automatic IP blocking is disabled")
 // It does not promise that admission applied or will apply it.
 var ErrBlockTakenByAdmission = errors.New("block left to admission")
 
+// errBlockAdmitted is the taken block admission accepted to apply.
+var errBlockAdmitted = fmt.Errorf("%w: accepted", ErrBlockTakenByAdmission)
+
 // ApplyBlock is the single chokepoint for auto-response IP blocks issued
 // outside the scan loop (challenge escalation, central intel, incident
 // spray). It performs the block and the same evidence bookkeeping a scan
@@ -109,7 +112,11 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, ErrAutoBlockDisabled
 	}
 	if err := respondDerived(req, cfg); err != nil {
-		return ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}, err
+		res := ApplyBlockResult{Outcome: firewall.BlockOutcomeNoop}
+		if errors.Is(err, errBlockAdmitted) && !req.central() {
+			res.Findings = req.attribute(claimAdmittedBlock(cfg, req))
+		}
+		return res, err
 	}
 	// Admission refuses such a root while it applies blocks; this holds when
 	// it does not, during an engine outage or a held policy.
@@ -129,8 +136,23 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 	claims := loadCentralBlocks(cfg.StatePath)
 	attemptAt := autoBlockNow()
 	res, err := applyBlockLocked(cfg, blocker, state, claims, req, work.progress, func(err error) { work.directOutcome(req.IP, attemptAt, err) })
-	// Derived paths retain the admitted root, the source finding or at least
-	// its check. Keep that attribution on their notices as the scan path does.
+	res.Findings = req.attribute(res.Findings)
+	if !errors.Is(err, firewall.ErrIPProtected) {
+		work.observe(err)
+	}
+	work.progress()
+	// Claims go first: a crash between the writes leaves a new claim
+	// without its row, which counts for nothing.
+	claims.saveIfChanged(cfg.StatePath)
+	work.saveState(cfg.StatePath, state)
+	work.complete()
+	return res, err
+}
+
+// attribute gives notices the request's cause. Derived paths retain the
+// admitted root, the source finding or at least its check; keep that
+// attribution on their notices as the scan path does.
+func (req ApplyBlockRequest) attribute(findings []alert.Finding) []alert.Finding {
 	cause := alert.Cause{FindingID: req.Root.FindingID(), Check: req.Root.Check()}
 	if cause.Check == "" && req.RootFinding.Check != "" {
 		cause = alert.CauseOf(req.RootFinding)
@@ -142,20 +164,31 @@ func ApplyBlock(cfg *config.Config, req ApplyBlockRequest) (ApplyBlockResult, er
 		cause.FindingID = req.FindingID
 	}
 	if cause != (alert.Cause{}) {
-		for i := range res.Findings {
-			res.Findings[i].Cause = &cause
+		for i := range findings {
+			findings[i].Cause = &cause
 		}
 	}
-	if !errors.Is(err, firewall.ErrIPProtected) {
-		work.observe(err)
+	return findings
+}
+
+// claimAdmittedBlock lets a local block admission accepted claim a
+// central-only legacy block of the same address.
+func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Finding {
+	blocker := getIPBlocker()
+	// Most addresses hold no claim; skip the state lock for them.
+	if _, ok := loadCentralBlocks(cfg.StatePath).IPs[req.IP]; !ok || blocker == nil {
+		return nil
 	}
+	work := autoBlockQueues.acquire()
+	defer work.finish()
+	state := work.loadState(cfg.StatePath)
+	claims := loadCentralBlocks(cfg.StatePath)
+	findings := claimLocalBlock(cfg, blocker, state, claims, req.IP, req.FindingID, work.progress)
 	work.progress()
-	// Claims go first: a crash between the writes leaves a new claim
-	// without its row, which counts for nothing.
 	claims.saveIfChanged(cfg.StatePath)
 	work.saveState(cfg.StatePath, state)
 	work.complete()
-	return res, err
+	return findings
 }
 
 // AdmissionBlock is a block the admission owner applied, as its verified
@@ -323,7 +356,11 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	case firewall.BlockOutcomeAllowed, firewall.BlockOutcomeAllowlisted, firewall.BlockOutcomeNoop:
 		// Allowed: the verdict callback deliberately declined. Allowlisted:
 		// operator allow or verified bot. Noop: already blocked or guard
-		// rejected. Nothing to record for any of them.
+		// rejected. Nothing to record for any of them, except that a local
+		// request makes a central-only block standing there local.
+		if outcome == firewall.BlockOutcomeNoop && !req.central() {
+			res.Findings = append(res.Findings, claimLocalBlock(cfg, blocker, state, claims, req.IP, req.FindingID, progress)...)
+		}
 		return res, nil
 	default:
 		fmt.Fprintf(os.Stderr, "auto-block: unknown block outcome %q for %s, skipping local state\n", outcome, req.IP)
@@ -352,13 +389,7 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 		expiresAt, escalation = repeatBlockDeadline(cfg, blocker, req, blockedAt, progress)
 	}
 	if escalation != "" {
-		res.Findings = append(res.Findings, alert.Finding{
-			Severity:  alert.Critical,
-			Check:     "auto_block",
-			Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s block lengthened to 30 days (%s)", req.IP, escalation),
-			Timestamp: time.Now(),
-			SourceIP:  req.IP,
-		})
+		res.Findings = append(res.Findings, repeatBlockNotice(req.IP, escalation))
 	}
 
 	progress()
@@ -380,6 +411,17 @@ func applyBlockLocked(cfg *config.Config, blocker IPBlocker, state *blockState, 
 	}
 
 	return res, err
+}
+
+// repeatBlockNotice reports a block lengthened to the long lifetime.
+func repeatBlockNotice(ip, escalation string) alert.Finding {
+	return alert.Finding{
+		Severity:  alert.Critical,
+		Check:     "auto_block",
+		Message:   fmt.Sprintf("AUTO-PERMBLOCK: %s block lengthened to 30 days (%s)", ip, escalation),
+		Timestamp: time.Now(),
+		SourceIP:  ip,
+	}
 }
 
 // repeatBlockDeadline records the strike for a live block. Only an applied

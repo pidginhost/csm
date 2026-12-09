@@ -279,6 +279,14 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	work.progress()
 	state := work.loadState(cfg.StatePath)
 	claims := loadCentralBlocks(cfg.StatePath)
+	// A local request for an address central intelligence alone blocked
+	// makes that block local; notices carry the request as the scan's do.
+	claim := func(ip, findingID, check string) {
+		for _, n := range claimLocalBlock(cfg, blocker, state, claims, ip, findingID, work.progress) {
+			n.Cause = &alert.Cause{FindingID: findingID, Check: check}
+			actions = append(actions, n)
+		}
+	}
 	// Reservations retain the on-disk backlog until the cycle finishes.
 	// Saving the drained queue here would lose unprocessed retries on a crash.
 	sprayReservation := *state
@@ -370,6 +378,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			p.queueCandidate = work.candidate(p, ipsToBlock[p.IP].queueCandidate)
 			ipsToBlock[p.IP] = p
 		} else {
+			claim(p.IP, p.FindingID, p.Check)
 			work.completePending(p)
 		}
 	}
@@ -469,6 +478,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			if taken, accepted := respond(admission.KindBlockIP, f, ip, 0); taken {
 				if accepted {
 					takenIPs[ip] = true
+					claim(ip, alert.FindingID(f), f.Check)
 				}
 				if p, ok := ipsToBlock[ip]; ok && (accepted || !p.LoginSpray && p.FindingID == alert.FindingID(f)) {
 					work.candidateOutcome(p.queueCandidate, nil)
@@ -482,8 +492,12 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			continue
 		}
 
-		// Don't re-block already blocked IPs.
+		// Don't re-block already blocked IPs. A local block request still
+		// makes a central-only block local.
 		if isAlreadyBlocked(state, ip) || (blocker != nil && blockedLiveOrCached(blocker, liveBlocked, useLiveBlocked, ip)) {
+			if !challengeSelected(cfg, f) {
+				claim(ip, alert.FindingID(f), f.Check)
+			}
 			continue
 		}
 
