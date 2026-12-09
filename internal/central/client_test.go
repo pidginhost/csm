@@ -270,3 +270,19 @@ func TestNewRefusesInvalidCachedListData(t *testing.T) {
 		})
 	}
 }
+
+// An empty revocation set is stored as an empty array, which New reads
+// back; a null would refuse every later start.
+func TestSaveEncodesEmptyRevocationsAsArray(t *testing.T) {
+	st := newMemStore()
+	cfg := testConfig(st, newClock(testNow), testDiscoveryURL)
+	c := mustNew(t, cfg)
+	c.dirty[keyRevokedRoots] = true
+	if err := c.save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(st.get(keyRevokedRoots)); got != "[]" {
+		t.Fatalf("stored revocations = %q, want []", got)
+	}
+	mustNew(t, cfg)
+}
