@@ -85,7 +85,9 @@ type centralBlocks struct {
 	dirty   bool
 	// unread keeps a file that could not be read from being replaced: it
 	// may still hold every earlier claim.
-	unread error
+	unread      error
+	deferred    deferredClaims
+	deferredErr error
 }
 
 // loadCentralBlocks never fails a caller: a missing or damaged file holds no
@@ -94,21 +96,31 @@ type centralBlocks struct {
 func loadCentralBlocks(statePath string) *centralBlocks {
 	cb, err := readCentralBlocks(statePath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "autoblock: reading %s: %v; counting every block as local\n", filepath.Join(statePath, centralBlocksFile), err)
+		fallback := "counting every block as local"
+		if cb.unread != nil {
+			fallback = "deferring ownership writes and counting every block as local"
+		}
+		fmt.Fprintf(os.Stderr, "autoblock: reading %s: %v; %s\n", filepath.Join(statePath, centralBlocksFile), err, fallback)
 	}
 	return cb
 }
 
 // Inventory and withdrawal must distinguish an empty inventory from a
 // failed read so a temporary failure can be retried.
-func readCentralBlocks(statePath string) (*centralBlocks, error) {
+func readCentralInventory(statePath string) (*centralBlocks, error) {
 	empty := &centralBlocks{IPs: make(map[string]centralBlock)}
-	data, err := osFS.ReadFile(filepath.Join(statePath, centralBlocksFile))
+	path := filepath.Join(statePath, centralBlocksFile)
+	data, err := osFS.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return empty, nil
 	}
 	if err != nil {
 		empty.unread = err
+		// Deferred ownership can be committed only to a claims file. A
+		// directory at that path requires the operator to repair the state.
+		if info, statErr := osFS.Stat(path); statErr == nil && !info.Mode().IsRegular() {
+			empty.deferredErr = fmt.Errorf("%s: %w", centralBlocksFile, errNonRegularFile)
+		}
 		return empty, err
 	}
 	empty.dirty = true // A damaged ownership file is replaced on the next bookkeeping write.
@@ -252,6 +264,11 @@ func (cb *centralBlocks) prune(state *blockState, now time.Time) map[string]*blo
 // their local evidence and final deadline. A failed write leaves them replayable.
 func (w *autoBlockStateWork) saveClaimedState(path string, state *blockState, claims *centralBlocks) {
 	w.progress()
+	// A refused inventory write and a failed tracker write can overlap.
+	// Keep the request against the original row before attempting either.
+	if claims.deferred.dirty {
+		w.observe(claims.saveChanges(path))
+	}
 	if err := w.writeState(path, state); err != nil {
 		logBlockStateFailure(path, err)
 		return
@@ -270,7 +287,7 @@ func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, c
 	ip = normalizeBlockIP(ip)
 	c, ok := claims.IPs[ip]
 	now := autoBlockNow()
-	if !ok || c.Admission || c.settled || blocker == nil || !isAutoResponseActive(cfg) || c.expired(now) {
+	if blocker == nil || !isAutoResponseActive(cfg) || (claims.unread == nil && (!ok || c.Admission || c.settled || c.expired(now))) {
 		return nil
 	}
 	if isInfraIP(ip, config.EffectiveFirewallConfig(cfg).InfraIPs) || IsTrustedProxy(ip, cfg) {
@@ -283,6 +300,10 @@ func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, c
 		return nil
 	}
 	if a, ok := blocker.(interface{ AutoBlockSoftAllowed(string) bool }); ok && a.AutoBlockSoftAllowed(ip) {
+		return nil
+	}
+	if claims.unread != nil {
+		claims.deferred.claimLegacy(state, blocker, ip, now, cause)
 		return nil
 	}
 	var row *blockedIP
@@ -301,8 +322,8 @@ func claimLocalBlock(cfg *config.Config, blocker IPBlocker, state *blockState, c
 	if row == nil {
 		return nil
 	}
-	expected, current := c.firewallRow(blocker, ip)
-	if !current {
+	expected, current := legacyFirewallRow(blocker, ip)
+	if !current || (expected != nil && !c.legacyRow(*expected)) {
 		return nil
 	}
 
@@ -357,7 +378,7 @@ func (claims *centralBlocks) settleLocalBlock(cfg *config.Config, blocker IPBloc
 
 // A tracker row can outlive an operator replacement. Keep the proven firewall
 // row for the comparison under the engine lock when extending its lifetime.
-func (c centralBlock) firewallRow(b IPBlocker, ip string) (*firewall.BlockedEntry, bool) {
+func legacyFirewallRow(b IPBlocker, ip string) (*firewall.BlockedEntry, bool) {
 	lister, ok := b.(interface {
 		BlockedEntries() ([]firewall.BlockedEntry, error)
 	})
@@ -374,7 +395,7 @@ func (c centralBlock) firewallRow(b IPBlocker, ip string) (*firewall.BlockedEntr
 		if normalizeBlockIP(r.IP) != ip {
 			continue
 		}
-		return r, c.legacyRow(*r)
+		return r, r.Automatic && r.ActionID == "" && !r.Unverified
 	}
 	return nil, false
 }

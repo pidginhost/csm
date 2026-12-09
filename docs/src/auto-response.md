@@ -251,7 +251,7 @@ Addresses that do not count:
 - An address you whitelisted or cleared, including by bulk whitelist. CSM forgets it.
 - IPv4 addresses blocked for a mail login spray. IPv6 spray blocks do count toward their /64, because one /64 is treated as one source.
 - A saved spray block that is missing from the kernel.
-- A standing block recorded as central intelligence alone, until a local detection asks to block the address. If its ownership record is missing or damaged, CSM counts the address as local. A record that cannot be read is left untouched until it can.
+- A standing block recorded as central intelligence alone, until a local detection asks to block the address. If its ownership record is missing, damaged or unreadable, CSM counts the address as local. During a read failure, blocking continues. CSM saves ownership changes separately and applies them when it can read the original record again.
 - An address on `c2_blocklist`, whatever finding asked for the block. A listed command-and-control server is where local processes connect, not a source of attacks. Other blocked addresses in its subnet still count. Such an address never counts toward a 30-day repeat-offender block either.
 
 An operator block that goes away and returns starts fresh history once CSM has seen it gone.

@@ -118,7 +118,7 @@ func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState
 		progress()
 		entries, err = lister.BlockedEntries()
 	}
-	if err != nil || len(entries) == 0 {
+	if err != nil {
 		claims.prune(state, autoBlockNow())
 		return state.IPs, err
 	}
@@ -129,7 +129,15 @@ func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState
 	}
 	replaced := claims.dropReplacements(state, byIP)
 	// Check replacements before pruning, even when the central lease expired.
-	claims.prune(state, autoBlockNow())
+	for ip, row := range claims.prune(state, autoBlockNow()) {
+		c := claims.IPs[ip]
+		if c.Admission && c.Local != nil {
+			claims.settleLocalBlock(cfg, blocker, row, c, c.Local.Cause, nil, progress)
+		}
+	}
+	if len(entries) == 0 {
+		return state.IPs, nil
+	}
 	claims.reconcileAdmission(cfg, blocker, state.IPs, byIP, pending, progress)
 	if !cfg.AutoResponse.NetBlock {
 		return nil, nil
