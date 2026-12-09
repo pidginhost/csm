@@ -3,6 +3,7 @@ package challenge
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -371,6 +372,19 @@ func TestIPListLiftCentralKeepsLocal(t *testing.T) {
 	}
 	if len(gate.revokes) != 0 {
 		t.Fatalf("gate revokes = %v, want none", gate.revokes)
+	}
+}
+
+// CentralIPs names the central-only challenges, unexpired or not.
+func TestIPListCentralIPs(t *testing.T) {
+	l := NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+	l.AddCentral("203.0.113.44", "central-intel", time.Hour)
+	l.AddCentral("2001:db8::0:44", "central-intel", time.Hour)
+	l.Add("203.0.113.45", "local", time.Hour)
+	got := l.CentralIPs()
+	slices.Sort(got)
+	if want := []string{"2001:db8::44", "203.0.113.44"}; !slices.Equal(got, want) {
+		t.Fatalf("central = %v, want %v", got, want)
 	}
 }
 

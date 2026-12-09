@@ -57,6 +57,7 @@ var firewallSites = map[string]string{
 	"internal/checks/autoblock.go:callBlockSubnet":                                            "funnel",
 	"internal/checks/autoblock.go:lengthenRepeatBlock":                                        "permblock",
 	"internal/checks/autoblock.go:pruneExemptAutoSubnets":                                     "cleanup",
+	"internal/checks/central_lift.go:liftLegacyRow":                                           "cleanup",
 	"internal/daemon/central_consume.go:Daemon.performCentralAction":                          "central",
 	"internal/daemon/control_firewall_batch.go:ControlListener.handleFirewallAllowFile":       "manual",
 	"internal/daemon/control_firewall_batch.go:ControlListener.handleFirewallApplyConfirmed":  "manual",
