@@ -88,11 +88,11 @@ func New(cfg Config) (*Client, error) {
 		trust:          centralproto.Trust{Roots: cfg.Roots, RevokedRoots: map[string]bool{}},
 	}
 
-	raw, err := cfg.Store.CentralState(keyRevokedRoots)
+	snapshot, err := cfg.Store.LoadCentralState()
 	if err != nil {
-		return nil, fmt.Errorf("central: read revoked roots: %w", err)
+		return nil, fmt.Errorf("central: read state: %w", err)
 	}
-	if raw != nil {
+	if raw := snapshot.Keys[keyRevokedRoots]; raw != nil {
 		var ids []string
 		if jerr := json.Unmarshal(raw, &ids); jerr != nil {
 			return nil, fmt.Errorf("central: revoked roots are unreadable: %w", jerr)
@@ -111,11 +111,7 @@ func New(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("central: the configured recovery root %s is revoked", id)
 	}
 
-	raw, err = cfg.Store.CentralState(keyDiscovery)
-	if err != nil {
-		return nil, fmt.Errorf("central: read discovery: %w", err)
-	}
-	if raw != nil {
+	if raw := snapshot.Keys[keyDiscovery]; raw != nil {
 		d, revoked, openErr := centralproto.OpenDiscovery(raw, c.trust)
 		c.revoke(revoked)
 		if openErr == nil {
@@ -126,17 +122,9 @@ func New(cfg Config) (*Client, error) {
 		}
 	}
 
-	raw, err = cfg.Store.CentralState(keyList)
-	if err != nil {
-		return nil, fmt.Errorf("central: read list: %w", err)
-	}
-	if raw != nil {
-		entries, err := cfg.Store.CentralEntries()
-		if err != nil {
-			return nil, fmt.Errorf("central: read list entries: %w", err)
-		}
+	if raw := snapshot.Keys[keyList]; raw != nil || len(snapshot.Entries) > 0 {
 		var ok bool
-		if c.list, ok = centralproto.RestoreList(raw, entries); !ok {
+		if c.list, ok = centralproto.RestoreList(raw, snapshot.Entries); !ok {
 			c.listReplaced()
 		}
 	}
@@ -258,14 +246,14 @@ func (c *Client) entryUpdate(u *store.CentralUpdate) error {
 	for k := range keys {
 		e, ok := held[k]
 		if !ok {
-			u.DelEntries = append(u.DelEntries, k)
+			u.DelEntries = append(u.DelEntries, centralproto.StoredEntryKey(k))
 			continue
 		}
 		raw, err := centralproto.StoredEntry(e)
 		if err != nil {
 			return err
 		}
-		u.PutEntries[k] = raw
+		u.PutEntries[centralproto.StoredEntryKey(k)] = raw
 	}
 	return nil
 }

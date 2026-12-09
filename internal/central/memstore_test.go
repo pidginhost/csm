@@ -28,20 +28,17 @@ func newMemStore() *memStore {
 	return &memStore{vals: map[string][]byte{}, entries: map[string][]byte{}}
 }
 
-func (m *memStore) CentralState(key string) ([]byte, error) {
+func (m *memStore) LoadCentralState() (store.CentralSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return bytes.Clone(m.vals[key]), nil
-}
-
-func (m *memStore) CentralEntries() (map[string][]byte, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make(map[string][]byte, len(m.entries))
-	for k, v := range m.entries {
-		out[k] = bytes.Clone(v)
+	clone := func(src map[string][]byte) map[string][]byte {
+		out := make(map[string][]byte, len(src))
+		for k, v := range src {
+			out[k] = bytes.Clone(v)
+		}
+		return out
 	}
-	return out, nil
+	return store.CentralSnapshot{Keys: clone(m.vals), Entries: clone(m.entries)}, nil
 }
 
 func (m *memStore) UpdateCentralState(u store.CentralUpdate) error {
@@ -77,8 +74,9 @@ func (m *memStore) setFailPuts(fail bool) {
 }
 
 func (m *memStore) get(key string) []byte {
-	v, _ := m.CentralState(key)
-	return v
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return bytes.Clone(m.vals[key])
 }
 
 // lastUpdate is the last update applied.
@@ -110,7 +108,7 @@ func (m *memStore) holdList(t *testing.T, l *centralproto.List) {
 	m.vals[keyList] = meta
 	clear(m.entries)
 	for k, e := range l.Entries {
-		if m.entries[k], err = centralproto.StoredEntry(e); err != nil {
+		if m.entries[centralproto.StoredEntryKey(k)], err = centralproto.StoredEntry(e); err != nil {
 			t.Fatal(err)
 		}
 	}

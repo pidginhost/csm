@@ -2,6 +2,8 @@ package centralproto
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -49,10 +51,26 @@ type List struct {
 	Files []Provenance
 }
 
+type storedListMeta struct {
+	List
+	EntryCount int
+}
+
+// StoredEntryKey keeps IP addresses literal. Opaque keys can exceed a
+// database key's size limit. Their digest is longer than any literal key,
+// and the stored entry retains the full key for later diffs.
+func StoredEntryKey(key string) string {
+	if len(key) < sha256.Size*2 {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
 // StoredMeta encodes l without its entries, which a node stores one by one
 // with StoredEntry so that a diff rewrites only what it changed.
 func (l *List) StoredMeta() ([]byte, error) {
-	meta := *l
+	meta := storedListMeta{List: *l, EntryCount: len(l.Entries)}
 	meta.Entries = nil
 	return json.Marshal(&meta)
 }
@@ -61,28 +79,30 @@ func (l *List) StoredMeta() ([]byte, error) {
 func StoredEntry(e Entry) ([]byte, error) { return json.Marshal(e) }
 
 // RestoreList reads the node's decoded list from its local store: meta from
-// StoredMeta and the entries by key from StoredEntry. The caller must
+// StoredMeta and the StoredEntry values indexed by StoredEntryKey. The caller must
 // recheck the file provenance against its current trust before use.
 func RestoreList(meta []byte, entries map[string][]byte) (*List, bool) {
-	var l List
-	if err := json.Unmarshal(meta, &l); err != nil || len(l.Files) == 0 || l.Entries != nil ||
+	stored := storedListMeta{EntryCount: -1}
+	l := &stored.List
+	if err := json.Unmarshal(meta, &stored); err != nil || stored.EntryCount != len(entries) ||
+		len(l.Files) == 0 || l.Entries != nil ||
 		l.MinReader < 1 || l.MinReader > maxInteger || l.Version < 0 || l.Version > maxInteger {
 		return nil, false
 	}
 	l.Entries = make(map[string]Entry, len(entries))
-	for key, raw := range entries {
+	for storedKey, raw := range entries {
 		var e Entry
-		if key == "" || json.Unmarshal(raw, &e) != nil || e.Key != key {
+		if json.Unmarshal(raw, &e) != nil || e.Key == "" || StoredEntryKey(e.Key) != storedKey {
 			return nil, false
 		}
-		l.Entries[key] = e
+		l.Entries[e.Key] = e
 		if e.Opaque {
 			if e.Score != 0 || len(e.Classes) != 0 || !e.LastSeen.IsZero() {
 				return nil, false
 			}
 			continue
 		}
-		if ip := net.ParseIP(key); ip == nil || ip.String() != key || e.Score < 0 || e.Score > 100 {
+		if ip := net.ParseIP(e.Key); ip == nil || ip.String() != e.Key || e.Score < 0 || e.Score > 100 {
 			return nil, false
 		}
 		for _, class := range e.Classes {
@@ -91,7 +111,7 @@ func RestoreList(meta []byte, entries map[string][]byte) (*List, bool) {
 			}
 		}
 	}
-	return &l, true
+	return l, true
 }
 
 // Acting reports whether a reader may act on the list at now.

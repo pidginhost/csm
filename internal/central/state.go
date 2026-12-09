@@ -9,8 +9,7 @@ import (
 
 // Store keeps the client's state between restarts. *store.DB satisfies it.
 type Store interface {
-	CentralState(key string) ([]byte, error)
-	CentralEntries() (map[string][]byte, error)
+	LoadCentralState() (store.CentralSnapshot, error)
 	// UpdateCentralState atomically applies the update.
 	UpdateCentralState(u store.CentralUpdate) error
 }
