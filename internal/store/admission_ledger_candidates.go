@@ -297,11 +297,24 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if err != nil {
 		return admission.Candidate{}, false, err
 	}
+	// A local request makes a central-only block local, even when it adds
+	// nothing else.
+	local := !centralArrival(req, primary)
 	if cur.State != admission.StateQueued {
+		if local {
+			if _, err = q.claimLocal(&cur); err != nil {
+				return admission.Candidate{}, false, err
+			}
+		}
 		return cur, false, nil
 	}
 	if !now.Before(cur.AgeOut) {
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
+	}
+	if local {
+		if _, err = q.claimLocal(&cur); err != nil {
+			return admission.Candidate{}, false, err
+		}
 	}
 	if !upgrade && slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner {
 		return cur, false, nil

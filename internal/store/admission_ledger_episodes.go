@@ -214,16 +214,19 @@ func (q *queueTx) takeEpisode() (admission.EpisodeID, error) {
 // when the arrival is queued or coalesced, or when it is refused because
 // its kind's line already had an attempt: that observation still extends
 // the episode. The engine, never the caller, chooses the episode.
-func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e admission.Evidence, ids []admission.EvidenceID) (admission.CandidateID, bool, error) {
+//
+// claimed reports a local block arrival the episode answered that made a
+// verified central-only block local.
+func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e admission.Evidence, ids []admission.EvidenceID) (admission.CandidateID, bool, bool, error) {
 	// Assessment tolerates clock skew, but storing it as a frontier would
 	// make genuine observations stale or cross a boundary before its time.
 	if e.ObservedAt().After(q.now) {
-		return "", false, refusal(admission.ReasonInvalid, "episode observation is dated in the future")
+		return "", false, false, refusal(admission.ReasonInvalid, "episode observation is dated in the future")
 	}
 	rowKey := req.Target.Key()
 	cur, found, err := loadEpisode(q.tx, rowKey)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	var at *admission.Episode
 	var states []admission.LineState
@@ -234,7 +237,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		if q.started && !cur.Verified.IsZero() && req.Kind == admission.KindBlockIP {
 			if line, ok := cur.Line(req.Kind); ok && line.VerifiedGeneration == 0 {
 				if line.VerifiedGeneration, err = retainedVerifiedGeneration(q.tx, cur.ID, line, req.Target); err != nil {
-					return "", false, err
+					return "", false, false, err
 				}
 				cur = cur.WithLine(line)
 			}
@@ -252,7 +255,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 				// A forgotten return still owes the verified block's gate.
 				var left time.Time
 				if state, left, err = q.readmit(cur, line, req, e, state, state == admission.LineAnswered); err != nil {
-					return "", false, err
+					return "", false, false, err
 				}
 				if !left.IsZero() {
 					gone = left
@@ -262,16 +265,16 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 			}
 			c, loadErr := loadCandidate(q.tx, line.Candidate)
 			if loadErr != nil {
-				return "", false, corruptRecord(loadErr)
+				return "", false, false, corruptRecord(loadErr)
 			}
 			if c.Key != (admission.CandidateKey{Kind: line.Kind, Target: req.Target, Episode: cur.ID, Generation: line.Generation}) {
-				return "", false, admission.ErrCorruptRecord
+				return "", false, false, admission.ErrCorruptRecord
 			}
 			retired := false
 			if c.State == admission.StateUnknown {
 				a, attemptErr := currentAttempt(q.tx, c)
 				if attemptErr != nil {
-					return "", false, attemptErr
+					return "", false, false, attemptErr
 				}
 				retired = a.Retired
 			}
@@ -281,7 +284,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 			}
 			var left time.Time
 			if state, left, err = q.readmit(cur, line, req, e, state, c.State == admission.StateVerified); err != nil {
-				return "", false, err
+				return "", false, false, err
 			}
 			if !left.IsZero() {
 				gone = left
@@ -289,7 +292,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 			if q.started && !ignore && line.Kind == req.Kind && !req.Preview && c.Preview && !e.ObservedAt().After(line.Observed) {
 				state, err = previewBlockState(q.tx, state, c, e.ObservedAt())
 				if err != nil {
-					return "", false, err
+					return "", false, false, err
 				}
 			}
 			states = append(states, state)
@@ -297,40 +300,47 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 	}
 	clock, err := q.episodeClock()
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	clock.Degraded = l.degraded
 	choice, err := admission.Place(at, states, req.Kind, e.ObservedAt(), clock, q.takeEpisode)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	for _, root := range ids {
 		proof, proofErr := loadEvidence(q.tx, l.reg, root)
 		if proofErr != nil {
-			return "", false, proofErr
+			return "", false, false, proofErr
 		}
 		if proof.ObservedAt().Before(choice.Episode.Previous) || (!choice.Episode.PriorLast.IsZero() && !proof.ObservedAt().After(choice.Episode.PriorLast)) {
-			return "", false, refusal(admission.ReasonStale, "support belongs to an earlier episode")
+			return "", false, false, refusal(admission.ReasonStale, "support belongs to an earlier episode")
 		}
 		if !gone.IsZero() && choice.Episode.ID == cur.ID && !proof.ObservedAt().After(gone) {
-			return "", false, refusal(admission.ReasonStale, "support predates the block's removal")
+			return "", false, false, refusal(admission.ReasonStale, "support predates the block's removal")
 		}
 	}
 	key := admission.CandidateKey{Kind: req.Kind, Target: req.Target, Episode: choice.Episode.ID, Generation: choice.Generation}
 	id, err := key.ID()
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if choice.Answered {
-		if err = q.putEpisode(rowKey, choice.Episode); err != nil {
-			return "", false, err
+		// A local block request makes the block answering it local.
+		claimed := false
+		if req.Kind == admission.KindBlockIP && !centralArrival(req, e) {
+			if claimed, err = q.claimLine(choice.Episode, req.Target); err != nil {
+				return "", false, false, err
+			}
 		}
-		return id, false, refusal(admission.ReasonExistingEffect, "the episode's response already has an attempt")
+		if err = q.putEpisode(rowKey, choice.Episode); err != nil {
+			return "", false, false, err
+		}
+		return id, false, claimed, refusal(admission.ReasonExistingEffect, "the episode's response already has an attempt")
 	}
 	req.Episode, req.Generation = key.Episode, key.Generation
 	_, created, err := l.enqueueTx(q, req, key, id, ids)
 	if err != nil {
-		return id, false, err
+		return id, false, false, err
 	}
 	next := admission.EpisodeLine{Kind: req.Kind, Generation: key.Generation, Candidate: id, Observed: e.ObservedAt()}
 	if line, ok := choice.Episode.Line(req.Kind); ok {
@@ -341,7 +351,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		next.VerifiedGeneration = line.VerifiedGeneration
 	}
 	row := choice.Episode.WithLine(next)
-	return id, created, q.putEpisode(rowKey, row)
+	return id, created, false, q.putEpisode(rowKey, row)
 }
 
 // retainedVerifiedGeneration anchors an older line on its next write.

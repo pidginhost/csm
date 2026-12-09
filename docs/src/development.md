@@ -896,6 +896,8 @@ The ledger refuses to open if a long candidate or effect lacks the long-block fe
 
 A new block candidate whose entry is central intelligence carries the central mark, previews included, and sets the central feature bit. A marked candidate is never long, and only a verified one can record that its block was lifted. The ledger refuses to open if a marked candidate lacks the bit.
 
+A marked block earns no long-block strike and never takes the long lifetime. A local request for the address clears the mark, previews included, even when it adds no root or the block is already in flight or verified. Clearing a verified block's mark records the strike it was denied, and the arrival result reports that claim.
+
 Startup readers report an error if the effects bucket disagrees with the schema or an effect is a nested bucket. They do not treat damaged eviction storage as an absent record.
 
 ### The capacity notice

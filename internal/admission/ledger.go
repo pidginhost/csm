@@ -74,6 +74,9 @@ type ArrivalResult struct {
 	// Err is the arrival's refusal. It does not affect the rest of its
 	// group.
 	Err error
+	// Claimed is true when this local arrival made a verified central-only
+	// block local, which earns that block its strike.
+	Claimed bool
 }
 
 var (
