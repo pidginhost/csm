@@ -311,7 +311,7 @@ type compareStatus struct {
 	run        uint64
 	entries    []string
 	flips      []string
-	incomplete bool
+	incomplete *bool
 }
 
 // readStatus reads one status snapshot of at most maxStatusBytes. It reads
@@ -337,8 +337,8 @@ func readStatus(path string) (*compareStatus, error) {
 				Owner *struct {
 					BlockEntries []string `json:"block_entries"`
 					PreviewFlips []string `json:"preview_flips"`
-					DryRun       *struct {
-						ComparisonIncomplete bool `json:"comparison_incomplete"`
+					DryRun       struct {
+						ComparisonIncomplete *bool `json:"comparison_incomplete"`
 					} `json:"dry_run"`
 				} `json:"owner"`
 			} `json:"admission"`
@@ -355,7 +355,11 @@ func readStatus(path string) (*compareStatus, error) {
 	if a == nil || a.Ledger == nil || a.Ledger.Ingress.Generation == 0 || a.Owner == nil {
 		return nil, errCompareStatus
 	}
-	status := &compareStatus{run: a.Ledger.Ingress.Generation, entries: []string{}, incomplete: a.Owner.DryRun == nil || a.Owner.DryRun.ComparisonIncomplete}
+	status := &compareStatus{
+		run:        a.Ledger.Ingress.Generation,
+		entries:    []string{},
+		incomplete: a.Owner.DryRun.ComparisonIncomplete,
+	}
 	for _, e := range a.Owner.BlockEntries {
 		if !blockEntries[e] {
 			return nil, errCompareStatus
@@ -646,13 +650,18 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 		reasons = append(reasons, "unexplained, invalid or queue overflow decisions")
 	}
 	// A lost row may have been the one that explained a block.
-	if status != nil && epoch == status.run {
-		fmt.Fprintf(b, "comparison complete: %s\n", verdict(!status.incomplete))
-		if status.incomplete {
+	namedRun := status != nil && epoch == status.run
+	if namedRun {
+		complete := status.incomplete != nil && !*status.incomplete
+		fmt.Fprintf(b, "comparison complete: %s\n", verdict(complete))
+		switch {
+		case status.incomplete == nil:
+			reasons = append(reasons, "status does not say whether comparison rows were lost")
+		case *status.incomplete:
 			reasons = append(reasons, "the run lost comparison rows")
 		}
 	}
-	failedFlips := r.reportFlips(b, checks, status, flips, span, epoch == 0 || len(reasons) > 0)
+	failedFlips := r.reportFlips(b, checks, status, flips, span, !namedRun || len(reasons) > 0)
 	switch {
 	case epoch == 0:
 		b.WriteString("gate: FAIL: summaries name no run\n")
