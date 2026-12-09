@@ -4,7 +4,10 @@
 // hardcoding multiple lookup paths in the reputation check.
 package threatintel
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Source is a single scoring provider. Score returns 0..100 (higher is
 // worse). A source that has no opinion on the IP must return 0, nil -
@@ -33,6 +36,8 @@ func (a *Aggregator) Register(s Source) { a.sources = append(a.sources, s) }
 type Result struct {
 	AggregatedScore int            `json:"aggregated_score"`
 	Sources         map[string]int `json:"sources"`
+	// Expires bounds the aggregate by the earliest expiring contribution.
+	Expires time.Time `json:"-"`
 }
 
 // Score queries every registered source. Per-source errors are swallowed
@@ -43,12 +48,24 @@ func (a *Aggregator) Score(ctx context.Context, ip string) (Result, error) {
 	out := Result{Sources: map[string]int{}}
 	sum, n := 0, 0
 	for _, s := range a.sources {
-		score, err := s.Score(ctx, ip)
+		var score int
+		var expires time.Time
+		var err error
+		if bounded, ok := s.(interface {
+			scoreWithExpiry(context.Context, string) (int, time.Time, error)
+		}); ok {
+			score, expires, err = bounded.scoreWithExpiry(ctx, ip)
+		} else {
+			score, err = s.Score(ctx, ip)
+		}
 		if err != nil {
 			continue
 		}
 		out.Sources[s.Name()] = score
 		if score > 0 {
+			if !expires.IsZero() && (out.Expires.IsZero() || expires.Before(out.Expires)) {
+				out.Expires = expires
+			}
 			sum += score
 			n++
 		}

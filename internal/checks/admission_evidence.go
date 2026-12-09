@@ -59,9 +59,13 @@ func AdmissionEvidence(f alert.Finding) (admission.ProducerID, admission.Evidenc
 	}
 	return producer, admission.EvidenceInput{
 		Check: f.Check, FindingID: alert.FindingID(f), Severity: admissionSeverity(f.Severity),
-		Observation: admission.ObservationRef{Stream: f.Observation.Stream, Cursor: f.Observation.Cursor, Version: 1},
+		Observation: observationRef(f.Observation),
 		ObservedAt:  f.Observation.ObservedAt, Parser: parser, Target: target, Attribution: f.Attribution, Claims: f.Claims, Intel: f.Intel,
 	}, nil
+}
+
+func observationRef(o alert.Observation) admission.ObservationRef {
+	return admission.ObservationRef{Stream: o.Stream, Cursor: o.Cursor, Version: 1}
 }
 
 // rewrittenPeerRefusal refuses an HTTP finding whose logged address the web

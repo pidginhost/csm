@@ -135,6 +135,7 @@ func TestReputationIntelAcrossQueryPaths(t *testing.T) {
 				}})
 			}
 			cfg.Reputation.Upstream.Enabled = tc.upstream
+			cfg.Reputation.Upstream.CacheTTLMin = 24 * 60 // The sighting expires first.
 			cfg.Reputation.Upstream.URL = "https://intel.example.test"
 			withDefaultHTTPTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"ip":%q,"score":80}`, r.URL.Query().Get("ip"))
@@ -196,6 +197,7 @@ func TestReputationIntelIgnoresLapsedEvidence(t *testing.T) {
 			}
 			cfg.Reputation.AbuseIPDBKey = ""
 			cfg.Reputation.Upstream.Enabled = true
+			cfg.Reputation.Upstream.CacheTTLMin = 24 * 60 // The sighting expires first.
 			cfg.Reputation.Upstream.URL = "https://intel.example.test"
 			withDefaultHTTPTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"ip":%q,"score":80}`, r.URL.Query().Get("ip"))
