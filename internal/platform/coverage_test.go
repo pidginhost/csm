@@ -1,6 +1,8 @@
 package platform
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -204,10 +206,7 @@ func TestPopulatePaths_DomlogGlobs(t *testing.T) {
 		{
 			name: "cpanel",
 			info: Info{OS: OSCloudLinux, Panel: PanelCPanel, WebServer: WSApache},
-			want: []string{
-				"/home/*/access-logs/*-ssl_log",
-				"/home/*/access-logs/*_log",
-			},
+			want: []string{"/home/*/access-logs/*"},
 		},
 		{
 			name: "plesk",
@@ -262,9 +261,15 @@ func TestPopulatePaths_DomlogGlobs(t *testing.T) {
 func TestDomlogGlobs_OverrideReplaces(t *testing.T) {
 	base := Info{OS: OSCloudLinux, Panel: PanelCPanel, WebServer: WSApache}
 	populatePaths(&base)
+	if !base.CPanelDomlogNames {
+		t.Fatal("cPanel default glob must select cPanel access-log names")
+	}
 	got := applyOverrides(base, Overrides{
 		DomlogGlobs: []string{"/tmp/csm-test/*.log"},
 	})
+	if got.CPanelDomlogNames {
+		t.Fatal("cPanel filename rules still applied to an explicit glob")
+	}
 	want := []string{"/tmp/csm-test/*.log"}
 	if !equalStringSlices(got.DomlogGlobs, want) {
 		t.Errorf("DomlogGlobs = %v, want %v", got.DomlogGlobs, want)
@@ -281,4 +286,37 @@ func equalStringSlices(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// cPanel names a site's plain-HTTP log after the bare domain and its HTTPS log
+// with an -ssl_log suffix. Attacks arrive over both.
+func TestCPanelDomlogGlobsMatchPlainAndSSLLogs(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "home", "alice", "access-logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"example.com", "example.com-ssl_log", "shop.example.com", "shop.example.com-ssl_log"}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	i := Info{OS: OSCloudLinux, Panel: PanelCPanel, WebServer: WSApache}
+	populatePaths(&i)
+	seen := map[string]bool{}
+	for _, glob := range i.DomlogGlobs {
+		matches, err := filepath.Glob(root + glob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range matches {
+			seen[filepath.Base(m)] = true
+		}
+	}
+	for _, name := range names {
+		if !seen[name] {
+			t.Errorf("cPanel globs %v miss %s", i.DomlogGlobs, name)
+		}
+	}
 }

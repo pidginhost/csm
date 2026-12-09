@@ -149,7 +149,7 @@ thresholds:
   pam_bruteforce_threshold: 5
   pam_bruteforce_window_min: 10
   brute_force_window: 5000
-  domlog_max_files: 500
+  domlog_max_files: 1000
   # Directories walked below one document root when scanning for PHP
   # configuration files. Reaching it leaves the rest of that root
   # unexamined and reports the scan as incomplete.
