@@ -4,13 +4,15 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/centralproto"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // Store keeps the client's state between restarts. *store.DB satisfies it.
 type Store interface {
 	CentralState(key string) ([]byte, error)
-	// UpdateCentralState atomically applies the changes. A nil value deletes a key.
-	UpdateCentralState(updates map[string][]byte) error
+	CentralEntries() (map[string][]byte, error)
+	// UpdateCentralState atomically applies the update.
+	UpdateCentralState(u store.CentralUpdate) error
 }
 
 // The keys the client keeps in its Store.

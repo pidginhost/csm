@@ -104,7 +104,11 @@ func (c *Client) pullOnce(ctx context.Context, withSince bool) (time.Duration, b
 	}
 	c.mu.Lock()
 	c.list = list
-	c.dirty[keyList] = true
+	if diff != nil {
+		c.diffApplied(diff)
+	} else {
+		c.listReplaced()
+	}
 	c.mu.Unlock()
 	return 0, false, nil
 }
