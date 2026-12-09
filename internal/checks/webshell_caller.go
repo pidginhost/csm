@@ -86,17 +86,6 @@ func loadWebshellCallers(store *state.Store) *webshellCallers {
 	return &webshellCallers{docroots: docroots, flagged: flagged}
 }
 
-// File attribution needs the whole target. Other domlog consumers keep their
-// existing retention limit even when this collector shares their scan.
-func parseWebshellCallerRecord(line string) (accessLogRecord, bool) {
-	rec, ok := parseAccessLogRecordWithURILimit(line, len(line))
-	if len(rec.URI) > accessLogURILimit {
-		rec.fullURI = rec.URI
-		rec.URI = rec.URI[:accessLogURILimit]
-	}
-	return rec, ok
-}
-
 // record counts rec for client when it requests a flagged file.
 func (w *webshellCallers) record(rec accessLogRecord, client string, now time.Time, reportable bool) {
 	if w == nil || rec.Domain == "" || rec.Time.IsZero() || now.Sub(rec.Time) > webshellCallerLookback {

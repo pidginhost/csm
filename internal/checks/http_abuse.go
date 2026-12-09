@@ -36,11 +36,12 @@ type accessLogRecord struct {
 	Time     time.Time
 	Method   string
 	URI      string
-	// fullURI preserves the request target for file attribution before display truncation.
-	fullURI   string
-	Status    int
-	UserAgent string
-	XFF       string // optional; only trusted when RemoteIP is a trusted proxy
+	// fullURI preserves long request targets during the scheduled domlog scan.
+	fullURI    string
+	commentLog commentLogKind
+	Status     int
+	UserAgent  string
+	XFF        string // optional; only trusted when RemoteIP is a trusted proxy
 	// XFFPartial reports that the log kept only the right end of XFF.
 	XFFPartial bool
 	Domain     string // vhost the line came from (per-domain domlog); empty for the central log
@@ -116,7 +117,9 @@ type domlogStats struct {
 	uaCat    map[string]map[uaKind]int
 	samples  map[string]httpSample
 	// commentPosts counts in-window WordPress comment and review posts per IP.
-	commentPosts map[string]int
+	commentPosts  map[string]int
+	commentSites  map[string]map[string]struct{}
+	commentCopies commentLogCopies
 	// domains tracks the set of distinct vhosts each IP touched, so the
 	// per-IP aggregate findings can report cross-site spread (one IP
 	// scanning many vhosts on a shared host). Empty-domain records (the
@@ -368,14 +371,8 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	if userEnumHit {
 		s.observe("wp_user_enumeration", ip, r, direct)
 	}
-	// Unlike the login counter, only dated in-window lines count: a quiet
-	// site's old comments must not add up again on every pass.
-	if rec.Method == "POST" && !answered && isCommentPost(rec.URI) && withinCommentFloodWindow(rec.Time, s.scanTime) {
-		s.commentPosts[ip]++
-		s.observe("wp_comment_flood", ip, r, direct)
-		if rec.Domain != "" {
-			s.recordAbuseDomain("wp_comment_flood", ip, rec.Domain)
-		}
+	if rec.Method == "POST" && !answered && withinCommentFloodWindow(rec.Time, s.scanTime) {
+		s.countCommentPost(rec, ip, r, direct, cfg)
 	}
 
 	// Rate and UA counters only fire for requests that fall inside the
@@ -1121,7 +1118,11 @@ func (s *domlogStats) emitCommentFlood() []alert.Finding {
 		if count < wpCommentFloodThreshold {
 			continue
 		}
-		sites := sortedKeys(s.abuseDomains["wp_comment_flood"][ip])
+		sites := sortedKeys(s.commentSites[ip])
+		_, unknown := s.commentSites[ip][""]
+		if unknown {
+			sites = sites[1:] // The empty name sorts first.
+		}
 		f := alert.Finding{
 			Severity: alert.Critical,
 			Check:    "wp_comment_flood",
@@ -1129,8 +1130,10 @@ func (s *domlogStats) emitCommentFlood() []alert.Finding {
 			Message:  formatLegacyMessage("WordPress comment flood", ip, count, "posts"),
 		}
 		switch {
-		case len(sites) == 1:
+		case len(sites) == 1 && !unknown:
 			f.Domain = sites[0]
+		case len(sites) > 1 && unknown:
+			f.Message += " across at least " + itoa(len(sites)) + " sites"
 		case len(sites) > 1:
 			f.Message += " across " + itoa(len(sites)) + " sites"
 		}
@@ -1148,22 +1151,6 @@ func (s *domlogStats) emitCommentFlood() []alert.Finding {
 		out = append(out, f)
 	}
 	return out
-}
-
-// isCommentPost reports whether uri is the WordPress comment handler, also
-// in a subdirectory install or with path info appended.
-func isCommentPost(uri string) bool {
-	path, _, _ := strings.Cut(uri, "?")
-	return strings.HasSuffix(path, "/wp-comments-post.php") || strings.Contains(path, "/wp-comments-post.php/")
-}
-
-// withinCommentFloodWindow reports whether ts falls inside the comment flood
-// window, allowing one minute of clock skew. Undated lines never count.
-func withinCommentFloodWindow(ts, now time.Time) bool {
-	if ts.IsZero() {
-		return false
-	}
-	return !ts.Before(now.Add(-wpCommentFloodWindow)) && !ts.After(now.Add(time.Minute))
 }
 
 func formatLegacyMessage(kind, ip string, n int, unit string) string {
@@ -1205,6 +1192,16 @@ const accessLogURILimit = 4096
 // Returns ok=false for any line that cannot be parsed. Never panics.
 func parseAccessLogRecord(line string) (accessLogRecord, bool) {
 	return parseAccessLogRecordWithURILimit(line, accessLogURILimit)
+}
+
+// The scheduled scan classifies the full target but keeps display samples bounded.
+func parseDomlogScanRecord(line string) (accessLogRecord, bool) {
+	rec, ok := parseAccessLogRecordWithURILimit(line, len(line))
+	if len(rec.URI) > accessLogURILimit {
+		rec.fullURI = rec.URI
+		rec.URI = rec.URI[:accessLogURILimit]
+	}
+	return rec, ok
 }
 
 // Callers grouping by request target must retain its full identity rather than

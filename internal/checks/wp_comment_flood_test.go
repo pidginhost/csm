@@ -1,6 +1,9 @@
 package checks
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/reporting"
 )
 
@@ -169,4 +173,145 @@ func TestWPCommentFloodResponsePolicy(t *testing.T) {
 	if got, ok := attackdb.AttackTypeFor("wp_comment_flood"); !ok || got != attackdb.AttackRecon {
 		t.Fatalf("attack type = %q (mapped %v), want recon", got, ok)
 	}
+}
+
+func TestWPCommentFloodWindowEdges(t *testing.T) {
+	for _, tc := range []struct {
+		offset time.Duration
+		want   int
+	}{
+		{-wpCommentFloodWindow - time.Second, 0}, {-wpCommentFloodWindow, 1},
+		{0, 1}, {time.Second, 0},
+	} {
+		stats := newDomlogStatsAt(commentFloodNow)
+		at := commentFloodNow.Add(tc.offset).Format("02/Jan/2006:15:04:05 -0700")
+		feedCommentLine(t, stats, "192.0.2.1", at, "POST /wp-comments-post.php", "example.com", 302)
+		if got := stats.commentPosts["192.0.2.1"]; got != tc.want {
+			t.Errorf("offset %v counted %d, want %d", tc.offset, got, tc.want)
+		}
+	}
+}
+
+func TestWPCommentFloodDistributedSitesUseRollupWindow(t *testing.T) {
+	stats := newDomlogStatsAt(commentFloodNow)
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2"} {
+		for range wpCommentFloodThreshold {
+			feedCommentLine(t, stats, ip, "20/May/2026:18:10:00 +0300", "POST /wp-comments-post.php", "old.example.com", 302)
+		}
+		feedCommentLine(t, stats, ip, "20/May/2026:18:29:00 +0300", "POST /wp-comments-post.php", "new.example.com", 302)
+	}
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPDistributedMinIPs = 2
+	var domains []string
+	for _, f := range stats.emit(cfg) {
+		switch f.Check {
+		case "http_distributed_flood":
+			domains = append(domains, f.Domain)
+		case "wp_comment_flood":
+			if f.Domain != "" || !strings.Contains(f.Details, "new.example.com, old.example.com") {
+				t.Fatalf("comment finding lost its own site window: %+v", f)
+			}
+		}
+	}
+	if len(domains) != 1 || domains[0] != "new.example.com" {
+		t.Errorf("distributed flood domains = %v, want only new.example.com", domains)
+	}
+}
+
+func TestWPCommentFloodRequestTarget(t *testing.T) {
+	const handler = "/wp-comments-post.php"
+	long := "/" + strings.Repeat("./", accessLogURILimit/2)
+	boundary := "/" + strings.Repeat("a", accessLogURILimit-1-len(handler)) + handler
+	for _, tc := range []struct {
+		name, target string
+		want         int
+	}{
+		{"escaped filename", "/blog/wp-comments%2Dpost.php", 1},
+		{"absolute target", "https://example.com" + handler, 1},
+		{"dot segments", handler + "/../submit.php", 0},
+		{"missing authority", "https://" + handler, 0},
+		{"fragment", "https://example.com/submit#" + handler, 0},
+		{"query", "/submit?next=" + handler, 0},
+		{"invalid encoding", "/%zz" + handler, 0},
+		{"long directory", long + handler, 1},
+		{"truncated suffix", boundary + ".bak", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := domlogTestLine("192.0.2.1", 1, "POST", tc.target, 302, "Mozilla")
+			rec, ok := parseDomlogScanRecord(line)
+			if !ok {
+				t.Fatal("access log record rejected")
+			}
+			stats := newDomlogStatsAt(domlogScanTime)
+			stats.scan(rec, &config.Config{}, nopBotClassifier{})
+			if got := stats.commentPosts["192.0.2.1"]; got != tc.want {
+				t.Errorf("posts counted = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWPCommentFloodOverlappingLogs(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "example.com", "logs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	line := func(ip, query string, status int) string {
+		return ip + " - - [" + now.Format("02/Jan/2006:15:04:05 -0700") + `] "POST /wp-comments-post.php` + query + ` HTTP/1.1" ` + itoa(status) + ` 0 "-" "Mozilla"`
+	}
+	const repeated = "192.0.2.1"
+	const mixed = "192.0.2.2"
+	const centralOnly = "192.0.2.3"
+	const sitesOnly = "192.0.2.4"
+	const distinctResponses = "192.0.2.5"
+	var site, central []string
+	for range wpCommentFloodThreshold - 1 {
+		site = append(site, line(repeated, "", 302), line(mixed, "", 302))
+		central = append(central, line(repeated, "", 302), line(mixed, "", 302))
+	}
+	for range wpCommentFloodThreshold {
+		central = append(central, line(centralOnly, "", 302))
+		site = append(site, line(sitesOnly, "", 302))
+	}
+	for range wpCommentFloodThreshold / 2 {
+		site = append(site, line(distinctResponses, "", 302))
+		central = append(central, line(distinctResponses, "", 409))
+	}
+	central = append(central, line(mixed, "?review=1", 302), forwardedVia(line(sitesOnly, "", 302), sitesOnly))
+	for _, name := range []string{"access_ssl_log", "proxy_access_ssl_log"} {
+		writeAccessLogLines(t, filepath.Join(dir, name), now, site...)
+	}
+	centralPath := filepath.Join(root, "central.log")
+	writeAccessLogLines(t, centralPath, now, central...)
+	platform.ResetForTest()
+	panel := platform.PanelPlesk
+	platform.SetOverrides(platform.Overrides{Panel: &panel, AccessLogPaths: []string{centralPath}, DomlogGlobs: []string{filepath.Join(dir, "*_log")}})
+	t.Cleanup(platform.ResetForTest)
+	withMockOS(t, &mockOS{glob: filepath.Glob, stat: os.Stat, open: os.Open})
+	found := map[string]alert.Finding{}
+	cfg := &config.Config{}
+	cfg.WebServer.TrustedProxies = []string{domlogProxy}
+	for _, f := range CheckWPBruteForce(context.Background(), cfg, nil) {
+		if f.Check == "wp_comment_flood" {
+			if _, exists := found[f.SourceIP]; exists {
+				t.Fatalf("duplicate finding for %s", f.SourceIP)
+			}
+			found[f.SourceIP] = f
+		}
+	}
+	if len(found) != 4 {
+		t.Errorf("got %d comment flood sources, want 4", len(found))
+	}
+	if _, ok := found[repeated]; ok {
+		t.Error("log copies triggered a comment flood")
+	}
+	for ip, domain := range map[string]string{mixed: "", centralOnly: "", sitesOnly: "example.com", distinctResponses: ""} {
+		f := found[ip]
+		if f.Domain != domain || f.Message != formatLegacyMessage("WordPress comment flood", ip, wpCommentFloodThreshold, "posts") {
+			t.Errorf("unexpected count or domain for %s: %+v", ip, f)
+		}
+	}
+	wantChainRefused(t, found[sitesOnly])
 }
