@@ -181,7 +181,7 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 	if !found {
 		// Expiry can release a live block's slot before its outcome arrives.
 		// Its candidate still identifies the block that was applied.
-		if q.started && c.Key.Kind == admission.KindBlockIP && !q.now.Before(a.ExpiresAt) {
+		if q.started && c.Key.Kind == admission.KindBlockIP && c.Central == 0 && !q.now.Before(a.ExpiresAt) {
 			return q.strike(c.Key.Target, c.Long, verifiedEnd)
 		}
 		return nil
@@ -200,6 +200,10 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 		return err
 	}
 	// Only a live ledger has effect records, so strikes are live-only.
+	// Central intelligence alone earns none; a local claim strikes later.
+	if c.Central != 0 {
+		return nil
+	}
 	return q.strike(rec.Target, rec.Long, verifiedEnd)
 }
 

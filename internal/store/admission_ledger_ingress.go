@@ -116,8 +116,8 @@ func (l *AdmissionLedger) EnqueueGroup(arrivals []admission.Arrival, checkpoint 
 		}
 		out = make([]admission.ArrivalResult, len(arrivals))
 		for i, a := range arrivals {
-			id, created, arriveErr := l.arriveTx(q, a)
-			out[i].Candidate, out[i].Created, out[i].Err = id, created, arriveErr
+			id, created, claimed, arriveErr := l.arriveTx(q, a)
+			out[i].Candidate, out[i].Created, out[i].Claimed, out[i].Err = id, created, claimed, arriveErr
 			reason, refused := admission.ReasonOf(arriveErr)
 			if errors.Is(arriveErr, admission.ErrCandidateTerminal) || errors.Is(arriveErr, admission.ErrTransitionConflict) {
 				// Placement never lands on an ended or in-flight
@@ -212,87 +212,87 @@ func arrivalTier(a admission.Arrival, now time.Time) admission.Tier {
 	return assessed.Tier
 }
 
-func (l *AdmissionLedger) arriveTx(q *queueTx, a admission.Arrival) (admission.CandidateID, bool, error) {
+func (l *AdmissionLedger) arriveTx(q *queueTx, a admission.Arrival) (admission.CandidateID, bool, bool, error) {
 	e := a.Evidence
 	if _, err := publishTx(q, l.reg, e); errors.Is(err, admission.ErrEvidenceConflict) {
 		stored, loadErr := loadEvidence(q.tx, l.reg, e.ID())
 		if loadErr != nil {
-			return "", false, loadErr
+			return "", false, false, loadErr
 		}
 		if !stored.SameExceptFinding(e) {
-			return "", false, err
+			return "", false, false, err
 		}
 		if !a.ReportsOnly && !a.PrimaryReported {
 			if err = linkTx(q.tx, e.ID(), e.FindingID()); err != nil {
-				return "", false, err
+				return "", false, false, err
 			}
 		}
 		// Report invariants refer to the immutable original finding, not
 		// the remint we just linked as a later report.
 		e = stored
 	} else if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	for _, finding := range a.Reports {
 		if err := linkTx(q.tx, e.ID(), finding); err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 	}
 	if a.Dropped != 0 {
 		links, err := loadReports(q.tx, e)
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 		links.Dropped += min(a.Dropped, math.MaxUint32-links.Dropped)
 		data, err := links.MarshalBinary()
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 		if err = q.tx.Bucket([]byte(admissionReportsBucket)).Put([]byte(e.ID()), data); err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 	}
 	if a.ReportsOnly {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	// The evidence and its acknowledged reports are stored before the
 	// request is judged, so a refused request cannot leave a later
 	// report-only tail an overflow count its links do not support.
 	if a.Request.Primary != a.Evidence.ID() {
-		return "", false, refusal(admission.ReasonInvalid, "arrival request does not name its evidence")
+		return "", false, false, refusal(admission.ReasonInvalid, "arrival request does not name its evidence")
 	}
 	if !a.Request.Episode.IsZero() || a.Request.Generation != 0 {
-		return "", false, refusal(admission.ReasonInvalid, "an arrival names no episode: the ledger assigns it")
+		return "", false, false, refusal(admission.ReasonInvalid, "an arrival names no episode: the ledger assigns it")
 	}
 	if err := admission.BindTarget(a.Request.Target, a.Request.Entry, e); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if a.Request.Entry != 0 {
 		if err := l.reg.ValidateVia(a.Request.Entry, e); err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 	}
 	ids, err := rootSet(a.Request)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if err = admission.ValidateKindTarget(a.Request.Kind, a.Request.Target); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	roots, err := loadRoots(q.tx, l.reg, ids)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if _, err = scopeOwner(l.Inventory(), roots); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	// Evidence that cannot support its target now is no qualifying
 	// observation: it changes no episode.
 	if _, err = admission.Assess(a.Request.Target, []admission.Evidence{e}, q.now); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if _, err = admission.Assess(a.Request.Target, roots, q.now); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	return l.placeTx(q, a.Request, e, ids)
 }
