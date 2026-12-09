@@ -24,11 +24,24 @@ func flipStatusFile(t *testing.T, run uint64, entries, flips []string) string {
 		return strings.Join(quoted, ",")
 	}
 	p := filepath.Join(t.TempDir(), "status.json")
-	body := fmt.Sprintf(`{"snapshot":{"admission":{"ledger":{"ingress":{"generation":%d}},"owner":{"block_entries":[%s],"preview_flips":[%s]}}}}`+"\n", run, quote(entries), quote(flips))
+	body := fmt.Sprintf(`{"snapshot":{"admission":{"ledger":{"ingress":{"generation":%d}},"owner":{"block_entries":[%s],"preview_flips":[%s],"dry_run":{"comparison_incomplete":false}}}}}`+"\n", run, quote(entries), quote(flips))
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// rewriteStatus replaces old, which must occur once, with new in the
+// status file at path.
+func rewriteStatus(t *testing.T, path, old, new string) {
+	t.Helper()
+	data, err := os.ReadFile(path) // #nosec G304 -- test temp file
+	if err != nil || strings.Count(string(data), old) != 1 {
+		t.Fatalf("status %s: %v", path, err)
+	}
+	if err = os.WriteFile(path, []byte(strings.Replace(string(data), old, new, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // flipShape is how a flip's legacy writer records a block: its reason
@@ -170,10 +183,22 @@ func TestCompareRunFailureHoldsFlipsShort(t *testing.T) {
 			[]string{"invalid refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
 		"queue overflow": {nil, []anonAction{overflow}, []string{"incident_7d"},
 			[]string{"queue overflow refusals: 1: FAIL\n", "flips: incident_7d short\n"}},
+		"incomplete comparison": {nil, nil, []string{"incident_7d"},
+			[]string{"comparison complete: FAIL\n", "flips: incident_7d short\n"}},
+		"no loss report": {nil, nil, []string{"incident_7d"},
+			[]string{"comparison complete: FAIL\n", "flips: incident_7d short\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rows := append(append(append([]anonAction{}, actions...), c.rows...), window(2, 72*time.Hour)...)
 			status := flipStatusFile(t, 2, []string{"scan", "incident", "central"}, c.flips)
+			// A run whose status reports a lost comparison row, or reports
+			// no loss state at all, cannot prove a flip.
+			switch name {
+			case "incomplete comparison":
+				rewriteStatus(t, status, `"comparison_incomplete":false`, `"comparison_incomplete":true`)
+			case "no loss report":
+				rewriteStatus(t, status, `,"dry_run":{"comparison_incomplete":false}`, ``)
+			}
 			report := compareGate(t, append(append([]alert.AuditEvent{}, findings...), c.findings...), rows, status)
 			want := append([]string{"  incident_7d: 3 legacy, 3 matched, 0 refused, 0 unexplained: short\n", "verdict: FAIL: run 2 does not pass the gate\n"}, c.want...)
 			for _, w := range want {
