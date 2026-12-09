@@ -113,6 +113,9 @@ func (l *staticChallengeIPList) Contains(ip string) bool {
 	return l.ips[ip]
 }
 
+// LiftCentral finds nothing to lift: the fake holds only local challenges.
+func (l *staticChallengeIPList) LiftCentral(string) bool { return false }
+
 // TestAutoBlockIPs_ThreatEntryExpiresWithBlock is the structural regression
 // test for the production permablock loop: the local threat DB record for a
 // temporary auto-block must lapse with the firewall block instead of marking

@@ -39,6 +39,9 @@ type ChallengeIPList interface {
 	AddNonEscalating(ip string, reason string, duration time.Duration)
 	Remove(ip string)
 	Contains(ip string) bool
+	// LiftCentral stops a challenge resting on central intelligence alone
+	// and reports whether it did.
+	LiftCentral(ip string) bool
 }
 
 func localChallengeListed(list ChallengeIPList, ip string) bool {

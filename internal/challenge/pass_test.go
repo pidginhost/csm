@@ -221,9 +221,9 @@ func TestPassMemoryKeepsNewestCompletion(t *testing.T) {
 	const ip = "203.0.113.70"
 	now := time.Now()
 	l.Add(ip, "first", time.Hour)
-	l.remove(ip, now)
+	l.remove(ip, now, false)
 	l.Add(ip, "second", time.Hour)
-	l.remove(ip, now.Add(-time.Minute))
+	l.remove(ip, now.Add(-time.Minute), false)
 	passes, _ := l.Passes()
 	if got := passes[ip]; !got.Equal(now) {
 		t.Fatalf("pass regressed to %v", got)

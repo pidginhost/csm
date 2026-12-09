@@ -241,17 +241,22 @@ func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replac
 }
 
 // Remove stops challenging an IP without recording a pass.
-func (l *IPList) Remove(ip string) { l.remove(ip, time.Time{}) }
+func (l *IPList) Remove(ip string) { l.remove(ip, time.Time{}, false) }
 
 // MarkPassed takes a challenged address off the list and remembers the pass.
 // It reports false when the address was not listed, so concurrent completions
 // of one challenge count once.
-func (l *IPList) MarkPassed(ip string) bool { return l.remove(ip, time.Now()) }
+func (l *IPList) MarkPassed(ip string) bool { return l.remove(ip, time.Now(), false) }
 
-func (l *IPList) remove(ip string, passedAt time.Time) bool {
+// LiftCentral stops a challenge resting on central intelligence alone,
+// without recording a pass. It reports false, changing nothing, when ip
+// is not listed or a local challenge answers it.
+func (l *IPList) LiftCentral(ip string) bool { return l.remove(ip, time.Time{}, true) }
+
+func (l *IPList) remove(ip string, passedAt time.Time, centralOnly bool) bool {
 	ip = canonicalIP(ip)
 	l.mu.Lock()
-	if _, listed := l.ips[ip]; !listed {
+	if e, listed := l.ips[ip]; !listed || (centralOnly && !e.Central) {
 		l.mu.Unlock()
 		return false
 	}
