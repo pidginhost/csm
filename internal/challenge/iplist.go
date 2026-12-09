@@ -90,6 +90,9 @@ type IPList struct {
 	lastPassPrune time.Time
 	mu            sync.Mutex
 	gate          PortGate
+	// Take gateMu before mu so Allow and Revoke follow membership changes
+	// in order without holding the list lock during netlink calls.
+	gateMu sync.Mutex
 }
 
 // NewIPList creates an IP list writer for the webserver-facing map at
@@ -232,9 +235,11 @@ func (l *IPList) ContainsLocal(ip string) bool {
 
 func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replaceLocal bool) bool {
 	ip = canonicalIP(ip)
+	l.gateMu.Lock()
 	l.mu.Lock()
 	if cur, listed := l.ips[ip]; !replaceLocal && listed && !cur.Central {
 		l.mu.Unlock()
+		l.gateMu.Unlock()
 		return false
 	}
 	e.ExpiresAt = time.Now().Add(duration)
@@ -249,6 +254,7 @@ func (l *IPList) put(ip string, e challengeEntry, duration time.Duration, replac
 			fmt.Fprintf(os.Stderr, "challenge: port-gate allow %s: %v\n", ip, err)
 		}
 	}
+	l.gateMu.Unlock()
 	l.reloadNginx(changed, reload)
 	return true
 }
@@ -268,9 +274,11 @@ func (l *IPList) LiftCentral(ip string) bool { return l.remove(ip, time.Time{}, 
 
 func (l *IPList) remove(ip string, passedAt time.Time, centralOnly bool) bool {
 	ip = canonicalIP(ip)
+	l.gateMu.Lock()
 	l.mu.Lock()
 	if e, listed := l.ips[ip]; !listed || (centralOnly && !e.Central) {
 		l.mu.Unlock()
+		l.gateMu.Unlock()
 		return false
 	}
 	delete(l.ips, ip)
@@ -293,6 +301,7 @@ func (l *IPList) remove(ip string, passedAt time.Time, centralOnly bool) bool {
 			fmt.Fprintf(os.Stderr, "challenge: port-gate revoke %s: %v\n", ip, err)
 		}
 	}
+	l.gateMu.Unlock()
 	l.reloadNginx(changed, reload)
 	if !passedAt.IsZero() && store != nil {
 		if err := store.PutChallengePass(ip, passedAt); err != nil {
