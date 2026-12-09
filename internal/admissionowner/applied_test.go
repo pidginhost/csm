@@ -139,6 +139,48 @@ func TestOwnerHandsAppliedBlocksToTheirConsumer(t *testing.T) {
 	}
 }
 
+// A local arrival that claimed a verified central-only block reaches the
+// claim consumer as its address, on the owner goroutine; other arrivals do
+// not.
+func TestOwnerForwardsClaimedArrivals(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	var got [][]string
+	opts := f.options()
+	opts.Claimed = func(ips []string) { got = append(got, ips) }
+	o := f.start(opts)
+	const addr = "192.0.2.71"
+	f.host.mu.Lock()
+	now := f.host.wall
+	f.host.mu.Unlock()
+	if err := o.do(func() error {
+		target, err := admission.CanonicalAddress(addr, admission.Caps{IPv6: true})
+		if err != nil {
+			return err
+		}
+		e, err := p.Mint(admission.EvidenceInput{
+			Check: "ssh_brute", Attribution: admission.AttributionPeer, FindingID: "0123456789abcdef", Severity: admission.SeverityHigh,
+			Observation: admission.ObservationRef{Stream: "log:sshd_log", Cursor: cursorFor(addr), Version: 1},
+			ObservedAt:  now, Parser: admission.ParserRef{Name: "sshd", Version: 1}, Target: target,
+		})
+		if err != nil {
+			return err
+		}
+		for _, claimed := range []bool{false, true} {
+			o.countArrival(admission.DrainedArrival{
+				Submission: admission.Submission{Kind: admission.KindBlockIP, Target: target, Evidence: e},
+				Result:     admission.ArrivalResult{Claimed: claimed}, Selected: 1,
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, [][]string{{addr}}) {
+		t.Fatalf("claim notices = %v, want one for %s", got, addr)
+	}
+}
+
 // Without a consumer, applied rows are delivered and acknowledged as
 // before.
 func TestOwnerWithoutAnAppliedConsumerAcknowledges(t *testing.T) {

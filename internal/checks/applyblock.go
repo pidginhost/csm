@@ -290,6 +290,41 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	return findings
 }
 
+// RecordAdmissionClaims records that a local request claimed the central-only
+// blocks the admission owner applied at ips: each counts as local from now
+// on and earns the repeat-offender strike its central origin withheld. It
+// lengthens nothing: the ledger owns admission blocks. An address without
+// such a claim is skipped, so a repeated or early notice changes nothing.
+func RecordAdmissionClaims(cfg *config.Config, ips []string) {
+	work := autoBlockQueues.acquire()
+	defer work.finish()
+	claims := loadCentralBlocks(cfg.StatePath)
+	var claimed []string
+	for _, ip := range ips {
+		work.progress()
+		ip = normalizeBlockIP(ip)
+		if c, ok := claims.IPs[ip]; ok && c.Admission {
+			claims.drop(ip)
+			claimed = append(claimed, ip)
+		}
+	}
+	if len(claimed) == 0 {
+		work.complete()
+		return
+	}
+	// The claim goes before the strike: a crash may lose the strike but
+	// never counts it twice.
+	work.progress()
+	if err := saveCentralBlocks(cfg.StatePath, claims); err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: recording admission claims: %v\n", err)
+		return
+	}
+	for _, ip := range claimed {
+		permBlockStrike(cfg, ip, work.progress)
+	}
+	work.complete()
+}
+
 // permBlockStrike counts a temporary block of ip toward repeat-offender
 // escalation and returns its tracker when a long block is due. A listed
 // C2 server is no offender.

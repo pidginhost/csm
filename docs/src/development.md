@@ -1413,6 +1413,8 @@ Admission applies its own long blocks. A central-only block earns no strike in e
 
 Blocks already queued when the daemon stops are not recorded there. A delivery after the consumer stops is refused and stays pending in the audit outbox, so the next start records it.
 
+Delivery reads each row's central ownership from its candidate, so a row delivered after a local claim arrives local. When a local arrival claims a verified central-only block, the owner hands its address to the same queue, behind the rows it already delivered (`checks.RecordAdmissionClaims`). The consumer drops the address's central ownership and records the legacy strike. An address without that ownership is skipped. Claim notices have no outbox: one lost to a stop or a full queue leaves the block central-only in the legacy tracker until it ends, while the ledger has already counted it.
+
 #### Status
 
 `Status` reads every section in one read transaction, without the ledger's lock or a current clock. Each section has its own error. The doctor rules read nothing else: they turn the status and the ingress's own health into a fixed set of rows.

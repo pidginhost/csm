@@ -123,6 +123,11 @@ type Options struct {
 	// the same identity: consumers must be idempotent by action and
 	// transition. Nil hands them to no one.
 	Applied func([]admission.AuditRow) error
+	// Claimed receives the addresses whose verified central-only block a
+	// local arrival made local, on the owner goroutine, so it keeps its
+	// order with Applied. The ledger has already counted the claim; the
+	// consumer records it best effort. Nil hands them to no one.
+	Claimed func([]string)
 	// QueuedCentralBlocks identifies delivered blocks still awaiting the tracker.
 	QueuedCentralBlocks func(map[string]firewall.BlockedEntry, map[string]bool)
 	// Deliver sends notices through the daemon's independent health path,
@@ -1351,6 +1356,11 @@ func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.T
 // countArrival counts the ledger's decision on one drained arrival.
 func (o *Owner) countArrival(a admission.DrainedArrival) {
 	o.countArrivalAt(a, o.now)
+	if a.Result.Claimed && o.opts.Claimed != nil {
+		if addr, ok := a.Submission.Target.Addr(); ok {
+			o.opts.Claimed([]string{addr.String()})
+		}
+	}
 }
 
 func (o *Owner) countArrivalAt(a admission.DrainedArrival, at time.Time) {
