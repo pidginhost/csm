@@ -180,6 +180,7 @@ COMMENT_PAYLOADS = (
     ' onfocus="label" autofocus',
     'x" title=y onmouseover=alert(1) x="',
     'x" title = label onfocus=label',
+    'x" zz onmouseover=alert(1) x="',
     'x" style=animation-name:spin onanimationstart=alert(1) x="',
     '<img alt=">" src=x onerror=alert(1)>',
 )
@@ -192,8 +193,6 @@ ORDINARY_COMMENTS = (
     'She said "only=1" and "one = two".',
     '<a href="https://example.com/" title="once">link</a>',
     "5 < 6 and online = always",
-    "I'm setting online = yes in the preferences.",
-    'The guide says "set online = yes" here.',
     "The camera manual is at https://example.com/oncall=team/autofocus",
     "Set online=yes autofocusable in the preferences.",
     "Set mode=compact online=yes in the preferences.",

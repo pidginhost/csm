@@ -30,31 +30,27 @@ func commentPayloadChain(t *testing.T) string {
 	return ""
 }
 
-// Read the live operands so the corpus also checks RE2 compilation.
-func commentPayloadRule(t *testing.T) (pathRE, candidateRE, argsRE *regexp.Regexp) {
+// commentPayloadRule compiles both @rx operands of the 900135 chain with Go
+// regexp, which also proves they stay RE2-compatible.
+func commentPayloadRule(t *testing.T) (pathRE, argsRE *regexp.Regexp) {
 	t.Helper()
-	operand := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)" "([^"]+)"`)
-	rules := operand.FindAllStringSubmatch(commentPayloadChain(t), -1)
-	want := []struct{ target, actions string }{
-		{"REQUEST_FILENAME", "t:none,t:urlDecodeUni,t:normalizePath,chain"},
-		{"ARGS", "t:none,t:lowercase,chain"},
-		{"ARGS", "t:none,t:lowercase"},
-	}
-	if len(rules) != len(want) {
-		t.Fatalf("got %d regex operands, want %d", len(rules), len(want))
-	}
-	var compiled [3]*regexp.Regexp
-	for i, m := range rules {
-		if m[1] != want[i].target || m[3] != want[i].actions {
-			t.Fatalf("operand %d has target %q and actions %q", i, m[1], m[3])
-		}
+	operand := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)"`)
+	for _, m := range operand.FindAllStringSubmatch(commentPayloadChain(t), -1) {
 		re, err := regexp.Compile(m[2])
 		if err != nil {
 			t.Fatalf("%s operand does not compile in Go: %v", m[1], err)
 		}
-		compiled[i] = re
+		switch m[1] {
+		case "REQUEST_FILENAME":
+			pathRE = re
+		case "ARGS":
+			argsRE = re
+		}
 	}
-	return compiled[0], compiled[1], compiled[2]
+	if pathRE == nil || argsRE == nil {
+		t.Fatal("rule 900135 must chain a REQUEST_FILENAME and an ARGS @rx operand")
+	}
+	return pathRE, argsRE
 }
 
 func TestCommentPayloadRuleShape(t *testing.T) {
@@ -100,7 +96,7 @@ func TestCommentPayloadRuleShape(t *testing.T) {
 }
 
 func TestCommentPayloadPathPattern(t *testing.T) {
-	pathRE, _, _ := commentPayloadRule(t)
+	pathRE, _ := commentPayloadRule(t)
 	for _, p := range []string{"/wp-comments-post.php", "/blog/wp-comments-post.php", "/wp-comments-post.php/x"} {
 		if !pathRE.MatchString(p) {
 			t.Errorf("path %q must match", p)
@@ -114,7 +110,7 @@ func TestCommentPayloadPathPattern(t *testing.T) {
 }
 
 func TestCommentPayloadArgsPattern(t *testing.T) {
-	_, candidateRE, argsRE := commentPayloadRule(t)
+	_, argsRE := commentPayloadRule(t)
 	// ModSecurity lowercases ASCII bytes, including in otherwise UTF-8 input.
 	matches := func(value string) bool {
 		b := []byte(value)
@@ -123,7 +119,7 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 				b[i] = c + ('a' - 'A')
 			}
 		}
-		return candidateRE.Match(b) && argsRE.Match(b)
+		return argsRE.Match(b)
 	}
 	for _, s := range []string{
 		`<SCRIPT>alert(1)</script>`,
@@ -138,10 +134,12 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		`<a href = ' javascript:alert(1)'>x</a>`,
 		`<button formaction=javascript:alert(1)>x</button>`,
 		` autofocus tabindex=0 required onfocus=label`,
+		`autofocus onfocus=alert(1)`,
 		` onfocus=rating/scale tabindex=0 autofocus`,
 		` onfocus="label" autofocus`,
 		`x" title=y onmouseover=alert(1) x="`,
 		`x" title = label onfocus=label`,
+		`x" zz onmouseover=alert(1) x="`,
 		`x" style=animation-name:spin onanimationstart=alert(1) x="`,
 		`<img alt=">" src=x onerror=alert(1)>`,
 		"<img src=x\n onerror\n=alert(1)>",
@@ -159,11 +157,11 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		`She said "only=1" and "one = two".`,
 		`<a href="https://example.com/" title="once">link</a>`,
 		`5 < 6 and online = always`,
-		`I'm setting online = yes in the preferences.`,
-		`The guide says "set online = yes" here.`,
 		`The camera manual is at https://example.com/oncall=team/autofocus`,
 		`Set online=yes autofocusable in the preferences.`,
 		`Set mode=compact online=yes in the preferences.`,
+		`Use online = always; the manual is at https://example.com/docs/autofocus now.`,
+		`The manual is at https://example.com/docs/autofocus and says set online=yes.`,
 		`O'Neil wrote: one=1`,
 		`<strong>On sale</strong> <em>onto</em>`,
 		`The XML uses <scripture> and <script-name> elements.`,

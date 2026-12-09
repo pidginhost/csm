@@ -11,7 +11,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- WordPress comments with quoted text or settings examples trigger fewer false blocks, and long runs of slashes no longer hide script markup.
 - WordPress comments and reviews carrying script payloads are now refused, and repeated submissions count toward automatic blocking.
 - Database scans now catch more disguised forms of character-code script obfuscation.
 - On cPanel, web attack detection and WordPress loopback warnings now also read plain-HTTP site traffic. Busy hosts may need a higher site log limit in Settings.
