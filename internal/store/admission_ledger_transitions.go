@@ -409,13 +409,11 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	case c.Attempts >= admission.MaxAttempts:
 		return c, admission.AttemptRecord{}, false, admission.ErrCorruptRecord
+	case c.Attempts > 0 && !now.Before(c.ExpiresAt):
+		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
-	// A retry past its absolute expiry ends stale below: its block could
-	// never run, so it is not withheld.
-	if c.Attempts == 0 || now.Before(c.ExpiresAt) {
-		if err = q.customerWithheld(c); err != nil {
-			return c, admission.AttemptRecord{}, false, err
-		}
+	if err = q.customerWithheld(c); err != nil {
+		return c, admission.AttemptRecord{}, false, err
 	}
 	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
@@ -432,13 +430,8 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 			return c, admission.AttemptRecord{}, false, refusal(admission.ReasonInvalid, "absolute expiry must be in the future")
 		}
 		c.ExpiresAt = expiresAt
-	} else {
-		if !expiresAt.IsZero() && !expiresAt.Equal(c.ExpiresAt) {
-			return c, admission.AttemptRecord{}, false, admission.ErrTransitionConflict
-		}
-		if !now.Before(c.ExpiresAt) {
-			return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
-		}
+	} else if !expiresAt.IsZero() && !expiresAt.Equal(c.ExpiresAt) {
+		return c, admission.AttemptRecord{}, false, admission.ErrTransitionConflict
 	}
 	// A first long reservation needs room under the cap. A retry keeps its
 	// long lifetime and original expiry without re-checking the cap.

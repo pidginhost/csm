@@ -1637,6 +1637,8 @@ Queued work whose response the configuration has stopped allowing ends refused a
 
 #### Customer standing
 
+Once retry backoff ends, reserving an expired retry returns `stale` even if its target has customer standing or another attempt holds it for recovery.
+
 A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
 
 A full outcome bucket, with every key at its largest count, is 34396 bytes against a bound of 34 KiB.
