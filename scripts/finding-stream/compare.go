@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -74,9 +75,10 @@ var legacyAutomatic = map[string]bool{
 	"incident": true, "netblock": true, "permblock": true, "central_intel": true,
 }
 
-// designedRefusals explain only the listed scan provenance gaps and derived
-// responses without a retained root. Other refusals remain unexplained.
-var designedRefusals = []string{"attribution", "policy"}
+// designedRefusals explain only the listed scan provenance gaps, derived
+// responses without a retained root and blocks of a target with customer
+// standing. Other refusals remain unexplained.
+var designedRefusals = []string{"attribution", "policy", stepRefusal}
 
 // compareShown bounds the unexplained blocks a report lists.
 const compareShown = 20
@@ -173,8 +175,13 @@ func legacyKind(o anonAction) string {
 // listedRule identifies the exact intentionally unsupported provenance
 // paths. Other policy or attribution refusals remain unexplained. The
 // blocks of a judged flip's entries submit rooted work, so a policy
-// refusal there is no longer designed.
+// refusal there is no longer designed. Customer standing withholds a
+// block of any entry; a block with no finding spends the unknown check's
+// count.
 func listedRule(o anonAction, check, reason string, judged []string) (string, bool) {
+	if reason == stepRefusal {
+		return cmp.Or(check, "unknown"), true
+	}
 	entry := legacyEntry(o)
 	if reason == "policy" && (entry == "netblock" || entry == "permblock" || entry == "challenge_timeout" || entry == "incident" || entry == "incident_spray") {
 		if slices.ContainsFunc(judged, func(flip string) bool { return admission.PreviewFlipMatchesEntry(flip, entry) }) {
