@@ -296,7 +296,7 @@ If an incident or central block lacks its requested lifetime, or a scan block la
 
 Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks.
 
-A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block with only that count is refused and fails the flip. A withheld step with no legacy block is not reported: legacy did not block either.
+A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block of a flip with only that count is refused and fails the flip. A block judged with its entry has no preview step, and that count explains it as a designed refusal. A withheld step with no legacy block is not reported: legacy did not block either.
 
 A flip is in one of three states:
 
@@ -528,7 +528,7 @@ Matching can reassign compatible decisions when their windows overlap. Each step
 
 Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. An observe step matches it and counts toward the flip's three blocks. A step the owner withheld for customer standing explains it within the same time bounds but adds no coverage. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
 
-Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution and policy refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
+Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution, policy and customer standing refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 
 Coalesced decisions and designed refusals each spend one summary count from their own run for the same entry, kind and check in the same or an adjacent hour. Summary matches are aggregate lower bounds, not proof about one finding.
 
@@ -548,12 +548,15 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 |---------|---------------|
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
+| Customer standing | A block of any entry whose target a customer recently logged in from, counted under the block's check. A block with no finding spends the unknown check's count. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
 Other policy and attribution refusals stay unexplained.
 
 While `incident_7d` or `long` is judged, the incident paths submit rooted work, so the policy rule no longer explains any incident or incident spray block. Netblock, repeat-offender escalation and challenge timeout blocks keep it.
+
+Designed refusals explain only blocks judged with their entry. A block of a judged flip needs its step, so a customer standing count alone fails it. See [Preview flips](#preview-flips).
 
 ### Summary rules and clock steps
 

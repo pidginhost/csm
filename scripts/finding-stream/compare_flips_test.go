@@ -438,6 +438,50 @@ func TestCompareFlipCustomerSummaryAloneFails(t *testing.T) {
 	}
 }
 
+// A block judged with its entry has no preview step. The owner's
+// customer_standing refusal count for the block's check explains it as a
+// designed refusal, for any entry, but adds no coverage. A block with no
+// finding spends the unknown check's count. The unlabeled count still
+// explains nothing of a judged flip.
+func TestCompareCustomerRefusalExplainsEntryBlocks(t *testing.T) {
+	scanFid, crawlFid := "fid-"+strings.Repeat("a", 32), "fid-"+strings.Repeat("b", 32)
+	findings := []alert.AuditEvent{
+		{V: 1, Timestamp: compareTS, FindingID: scanFid, Severity: "HIGH", Check: "pam_bruteforce"},
+		{V: 1, Timestamp: compareTS, FindingID: crawlFid, Severity: "HIGH", Check: "http_asn_crawl"},
+	}
+	netblock := legacyBlock("", 7*time.Minute, "netblock")
+	netblock.Action, netblock.TargetKind, netblock.TargetPrefix = "block_subnet", "cidr", 24
+	scanRefusal := summary(time.Hour, "pam_bruteforce", "refused", "customer_standing", 1)
+	crawlRefusal := summary(time.Hour, "http_asn_crawl", "refused", "customer_standing", 1)
+	netRefusal := summary(time.Hour, "unknown", "refused", "customer_standing", 1)
+	netRefusal.Entry, netRefusal.Action = "netblock", "block_subnet"
+	scanRefusal.Epoch, crawlRefusal.Epoch, netRefusal.Epoch = 2, 2, 2
+	actions := []anonAction{
+		legacyBlock(scanFid, 5*time.Minute, "scan"), legacyBlock(crawlFid, 6*time.Minute, "asn_crawl"), netblock,
+		scanRefusal, crawlRefusal, netRefusal,
+	}
+	report := compareGate(t, findings, append(actions, window(2, 7*24*time.Hour)...), statusFile(t, 2))
+	for _, want := range []string{
+		"legacy automatic actions: 3\n", "  matched by an admission step: 0\n",
+		"  explained by a designed refusal: 3 (customer_standing 3)\n", "  unexplained: 0: pass\n",
+		"  scan pam_bruteforce: 1 legacy, 0 matched: short\n",
+		"gate: pass; unproven: scan pam_bruteforce\n", "verdict: pass (run 2)\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+	findings, bare := flipBlocks("incident_7d", "none", 0, 1)
+	unlabeled := summary(time.Hour, "pam_bruteforce", "refused", "customer_standing", 1)
+	unlabeled.Entry, unlabeled.Epoch = "incident", 2
+	report = compareGate(t, findings, append(append(bare, unlabeled), window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{"  explained by a designed refusal: 0\n", "  incident_7d: 1 legacy, 0 matched, 0 refused, 1 unexplained: FAIL\n", "flips: incident_7d FAIL\n"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("judged flip: missing %q:\n%s", want, report)
+		}
+	}
+}
+
 // While incident_7d is not judged, a 7-day incident block stays with its
 // entry and the rootless policy rule still explains it. Once either
 // incident ladder flip is judged, that rule no longer explains any block
