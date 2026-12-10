@@ -239,6 +239,36 @@ func TestAdmissionLedgerStandingBeforeRecoveryHold(t *testing.T) {
 	wantWithheld(t, "EndDryRun", err, "carol")
 }
 
+// A retry with standing is withheld until its absolute expiry passes;
+// after that it ends stale, as a retry without standing does, since its
+// block could never run.
+func TestAdmissionLedgerStandingLeavesExpiredRetryStale(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.intelQueued("192.0.2.30")
+	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
+		t.Fatal(err)
+	}
+	retry := f.candidateOf(id)
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	f.tickAt(retry.NotBefore)
+	_, _, _, err = f.l.Reserve(id, admission.LaneGeneral, time.Time{})
+	wantWithheld(t, "retry before its expiry", err, "carol")
+	f.tickAt(retry.ExpiresAt)
+	if !f.wall.Before(retry.AgeOut) {
+		t.Fatal("fixture: the retry aged out before its expiry")
+	}
+	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, time.Time{})
+	if reason, _ := admission.ReasonOf(err); granted || reason != admission.ReasonStale {
+		t.Fatalf("Reserve of an expired retry: granted %v, %v; want stale", granted, err)
+	}
+	_, _, err = f.l.EndDryRun(id)
+	wantLedgerReason(t, "EndDryRun of an expired retry", err, admission.ReasonStale)
+}
+
 // newIntelRangeFixture is a ledger fixture whose range entry wraps the
 // intel check, so a prefix can rest on outside intel alone.
 func newIntelRangeFixture(t *testing.T) *ledgerFixture {
@@ -256,21 +286,7 @@ func newIntelRangeFixture(t *testing.T) *ledgerFixture {
 		t.Fatal(err)
 	}
 	reg.Seal()
-	db, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	f := &ledgerFixture{t: t, db: db, reg: reg, rep: rep, since: time.Hour}
-	if f.l, err = OpenAdmissionLedger(db, reg); err != nil {
-		t.Fatal(err)
-	}
-	if err = f.l.SetCeiling(fixtureCeiling); err != nil {
-		t.Fatal(err)
-	}
-	f.tickAt(ledgerT0)
-	f.refresh([]string{"alice", "bob"}, nil)
-	return f
+	return newLedgerFixtureWith(t, reg, rep)
 }
 
 // A prefix asks the lookup about the whole prefix once, and standing
