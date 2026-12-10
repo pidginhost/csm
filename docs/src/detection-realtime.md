@@ -1284,6 +1284,8 @@ For `wp_comment_flood`, CSM uses the higher of the HTTPS proxy and origin counts
 
 The alert names a single site only when every counted post can be attributed to it. Either site log can show that a post was recent enough to count toward a distributed flood.
 
+Each scan reads only the latest lines of each site log. On a very busy site, posts from early in the window may not count.
+
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).
 
 ### Gates and defaults
