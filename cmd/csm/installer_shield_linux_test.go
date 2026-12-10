@@ -51,8 +51,10 @@ func TestUninstallStillRemovesShieldConfig(t *testing.T) {
 	if err := inst.Uninstall(false); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(events, "remove "+phpShieldConfPath) {
-		t.Fatal("uninstall kept the Shield config")
+	for _, path := range []string{phpShieldConfPath, phpShieldExemptListPath} {
+		if !slices.Contains(events, "remove "+path) {
+			t.Errorf("uninstall kept %s", path)
+		}
 	}
 }
 

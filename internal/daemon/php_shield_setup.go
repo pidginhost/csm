@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/pidginhost/csm/internal/checks"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -40,6 +42,7 @@ func phpShieldWatchDecision(enabled, scriptExists bool) (watch, warnNotInstalled
 }
 
 var (
+	phpShieldListOwner      = 0 // installed policy belongs to root
 	phpShieldExemptListPath = phpshield.ExemptListPath
 	resolveShieldExemptHome = checks.ResolveAccountHomeDir
 )
@@ -60,5 +63,17 @@ func syncPHPShieldExemptList(names []string) {
 // never the Shield's own claim. The list can change while the daemon runs
 // when an upgrade moves old opt-outs into it.
 func phpShieldExemptScript(script string) bool {
-	return phpshield.ExemptScript(phpshield.ReadExemptList(phpShieldExemptListPath), script)
+	return phpShieldPathProven(func() bool {
+		homes := phpshield.ReadExemptList(phpShieldExemptListPath, phpShieldListOwner)
+		home := phpshield.ExemptHome(homes, script)
+		if home == "" {
+			return false
+		}
+		resolved, err := filepath.EvalSymlinks(script)
+		if err != nil || !strings.HasPrefix(resolved, home+"/") {
+			return false
+		}
+		info, err := os.Stat(resolved)
+		return err == nil && info.Mode().IsRegular()
+	})
 }

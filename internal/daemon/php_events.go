@@ -319,6 +319,18 @@ func parsePHPShieldEventLine(line string, exempt func(script string) bool) (*ale
 				details = kv[1]
 			}
 		}
+		if strings.HasPrefix(eventType, "EXEMPT_") {
+			// Only the leading producer fields identify a client and script.
+			// Field names in the URI, user agent or details are request data.
+			ip, script = "", ""
+			first, tail, _ := strings.Cut(kvPart, " ")
+			if client, ok := strings.CutPrefix(first, "ip="); ok {
+				ip = client
+				if value, ok := strings.CutPrefix(tail, "script="); ok {
+					script, _, _ = strings.Cut(value, " uri=")
+				}
+			}
+		}
 	}
 	context := phpShieldDetails(ip, uri, ua, details)
 

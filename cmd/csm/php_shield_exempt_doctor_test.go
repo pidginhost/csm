@@ -26,11 +26,14 @@ func setupShieldExemptDoctor(t *testing.T, shield string, accounts []string, lis
 			t.Fatal(err)
 		}
 	}
-	prevScript, prevList, prevResolve := phpShieldDoctorScriptPath, phpShieldExemptListPath, resolvePHPShieldExemptHome
+	prevOwner := phpShieldListOwner
+	phpShieldListOwner = os.Geteuid()
+	t.Cleanup(func() { phpShieldListOwner = prevOwner })
+	prevScript, prevList, prevResolve := phpShieldPath, phpShieldExemptListPath, resolvePHPShieldExemptHome
 	t.Cleanup(func() {
-		phpShieldDoctorScriptPath, phpShieldExemptListPath, resolvePHPShieldExemptHome = prevScript, prevList, prevResolve
+		phpShieldPath, phpShieldExemptListPath, resolvePHPShieldExemptHome = prevScript, prevList, prevResolve
 	})
-	phpShieldDoctorScriptPath, phpShieldExemptListPath = script, list
+	phpShieldPath, phpShieldExemptListPath = script, list
 	resolvePHPShieldExemptHome = func(name string) (string, error) {
 		if name == "ghost" {
 			return "", errors.New("no such account")
@@ -53,6 +56,7 @@ func TestPHPShieldExemptDoctor(t *testing.T) {
 		{"none exempt", shieldContent, nil, []string{}, "ok", "no account"},
 		{"exempt listed", shieldContent, []string{"alice", "bob"}, []string{"/home/alice", "/home/bob"}, "ok", "alice, bob"},
 		{"unknown account", shieldContent, []string{"alice", "ghost"}, []string{"/home/alice"}, "warn", "ghost"},
+		{"unresolved with stale list", shieldContent, []string{"ghost"}, []string{"/home/ghost"}, "warn", "/home/ghost"},
 		{"list not applied", shieldContent, []string{"alice"}, []string{}, "warn", "restart"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

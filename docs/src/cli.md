@@ -555,9 +555,9 @@ Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when i
 
 A PHP pool with `open_basedir` must allow `/opt/csm/`, not just the shield script. Otherwise the shield ignores `/opt/csm/shield.conf.php` and uses its defaults.
 
-Only root can exempt an account from PHP Shield blocking: list it in `php_shield.exempt_accounts` (Settings, PHP Shield) and restart CSM. The Shield then lets that account's scripts run and reports each one it would have blocked as a Warning finding, without blocking the visitor's address. An unreadable list exempts no one.
+To exempt an account from PHP Shield blocking, list it as root in `php_shield.exempt_accounts` (Settings, PHP Shield) and restart CSM. The Shield then lets that account's scripts run and reports each one it would have blocked as a Warning finding, without blocking the visitor's address. An unreadable or tenant-writable list exempts no one. A script reached through a symlink must also resolve inside the same exempt home. If CSM cannot verify a reported exemption, it rates the event Critical.
 
-Shields before 2.2.0 let any account switch the Shield off with a `.csm-shield-disable` file in its home. Installing, enabling or updating the Shield moves each such account into `php_shield.exempt_accounts`, prints the names for review, and deletes the files. Newer Shields ignore the file. Package upgrades do not update the Shield: run `csm install --php-shield-only` once, and `csm doctor` warns until you do.
+Shields before 2.2.0 let any account switch the Shield off with a `.csm-shield-disable` file in its home. Replacing a Shield that honored these files moves each such account into `php_shield.exempt_accounts`, prints the names for review, and deletes the files. Fresh installs and later updates ignore these files. After a package upgrade, or if an older deploy script deferred the migration until after rehash, run `csm install --php-shield-only`. `csm doctor` warns while the old Shield is installed.
 
 ## State database
 

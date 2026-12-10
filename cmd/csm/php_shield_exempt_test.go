@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,8 @@ $_SERVER['REQUEST_URI'] = '/shield-test';
 $_SERVER['HTTP_USER_AGENT'] = 'shield-test';
 $param = getenv('CSM_SHIELD_TEST_PARAM');
 if ($param !== false && $param !== '') { $_GET[$param] = 'id'; $_REQUEST[$param] = 'id'; }
+$alias = getenv('CSM_SHIELD_TEST_ALIAS');
+if ($alias !== false && $alias !== '') $_SERVER['SCRIPT_FILENAME'] = $alias;
 require getenv('CSM_SHIELD_TEST_FILE');
 `), 0o644); err != nil {
 		t.Fatal(err)
@@ -60,6 +63,10 @@ require getenv('CSM_SHIELD_TEST_FILE');
 		{"sibling_prefix_upload", "alice2", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
 		{"other_account_webshell", "bob", plugin, shell, "", true, true, "] BLOCK_WEBSHELL"},
 		{"missing_list_upload", "alice", upload, "<?php echo 'SAFE';", "", false, true, "] BLOCK_PATH"},
+		{"alias_outside_home", "bob", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
+		{"unclean_path", "alice", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
+		{"writable_list", "alice", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
+		{"shared_home_root", "bob", upload, "<?php echo 'SAFE';", "", true, true, "] BLOCK_PATH"},
 	}
 	shields := map[string]string{"deployed": shieldContent, "reference": string(reference)}
 	for shieldName, shieldBody := range shields {
@@ -82,6 +89,8 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				logPath := filepath.Join(dir, "events.log")
 				content := phpShieldWithFileTransport(t, shieldBody, logPath)
 				content = strings.ReplaceAll(content, "'"+phpshield.ExemptListPath+"'", "'"+list+"'")
+				// The production list belongs to root. This fixture belongs to the test process.
+				content = strings.ReplaceAll(content, "$owner = 0;", "$owner = "+strconv.Itoa(os.Geteuid())+";")
 				shield := filepath.Join(dir, "php_shield.php")
 				script := filepath.Join(home, tc.rel)
 				if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
@@ -95,6 +104,27 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				}
 				cmd := exec.Command(php, "-d", "auto_prepend_file="+bootstrap, script)
 				cmd.Env = append(os.Environ(), "CSM_SHIELD_TEST_FILE="+shield, "CSM_SHIELD_TEST_PARAM="+tc.param)
+				switch tc.name {
+				case "alias_outside_home":
+					alias := filepath.Join(dir, "home", "alice", "link")
+					if err := os.MkdirAll(filepath.Dir(alias), 0755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(home, alias); err != nil {
+						t.Fatal(err)
+					}
+					cmd.Env = append(cmd.Env, "CSM_SHIELD_TEST_ALIAS="+filepath.Join(alias, tc.rel))
+				case "unclean_path":
+					cmd.Env = append(cmd.Env, "CSM_SHIELD_TEST_ALIAS="+home+"/./"+tc.rel)
+				case "writable_list":
+					if err := os.Chmod(list, 0664); err != nil {
+						t.Fatal(err)
+					}
+				case "shared_home_root":
+					if err := os.WriteFile(list, []byte("/"+strings.SplitN(script[1:], "/", 2)[0]+"\n"), 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
 				out, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("php failed: %v (output: %q)", err, out)

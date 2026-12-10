@@ -120,7 +120,7 @@ func TestPHPShieldEvalSiteQueueRetainsUndeliveredResult(t *testing.T) {
 		}
 		defer work.release()
 		result := make(chan bool, 1)
-		work.run(toolkitEvalCommand, result)
+		work.run(func() bool { return rootOwnedUnwritableChain(toolkitEvalCommand) }, result)
 		time.Sleep(time.Second)
 		got := evalSiteQueueStatus(t)
 		if got.Depth != 0 || got.InFlight != 1 || got.ProcessingSeconds != 1 || got.Reason != "processing_lag" || len(phpShieldEvalSiteProbe) != 0 {
