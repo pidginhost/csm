@@ -26,6 +26,16 @@ func reputationFindingFor(t *testing.T, findings []alert.Finding, ip string) ale
 	return alert.Finding{}
 }
 
+// sightedFor is when a claim about f lapses without an earlier bound: one
+// cache period past its sighting, so every rescan of it agrees.
+func sightedFor(t *testing.T, f alert.Finding) time.Time {
+	t.Helper()
+	if f.Observation.ObservedAt.IsZero() {
+		t.Fatalf("finding %+v names no sighting", f)
+	}
+	return f.Observation.ObservedAt.Add(cacheExpiry)
+}
+
 // A reputation finding names the intel it rests on and when that claim
 // lapses, as data the admission adapter reads; the public JSON is unchanged.
 func TestReputationFindingsCarryTheirIntel(t *testing.T) {
@@ -49,22 +59,18 @@ func TestReputationFindingsCarryTheirIntel(t *testing.T) {
 		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.47 port 22 ssh2",
 		recentStamp(time.Stamp) + " host sshd[1]: Accepted publickey for root from 203.0.113.48 port 22 ssh2",
 	}, "\n")+"\n"))
-	before := time.Now()
 	findings := CheckIPReputation(context.Background(), &config.Config{StatePath: statePath}, nil)
-	after := time.Now()
 
 	lapsing := reputationFindingFor(t, findings, "203.0.113.45")
 	if lapsing.Intel == nil || lapsing.Intel.Source != "threatdb:operator_list" || !lapsing.Intel.Expires.Equal(lapse) {
 		t.Fatalf("lapsing entry intel %+v, want threatdb:operator_list until %v", lapsing.Intel, lapse)
 	}
 	feed := reputationFindingFor(t, findings, "203.0.113.46")
-	if feed.Intel == nil || feed.Intel.Source != "threatdb:test-feed" ||
-		feed.Intel.Expires.Before(before.Add(cacheExpiry)) || feed.Intel.Expires.After(after.Add(cacheExpiry)) {
-		t.Fatalf("feed intel %+v, want threatdb:test-feed for one cache period", feed.Intel)
+	if feed.Intel == nil || feed.Intel.Source != "threatdb:test-feed" || !feed.Intel.Expires.Equal(sightedFor(t, feed)) {
+		t.Fatalf("feed intel %+v, want threatdb:test-feed for one cache period past the sighting", feed.Intel)
 	}
 	longLived := reputationFindingFor(t, findings, "203.0.113.48")
-	if longLived.Intel == nil || longLived.Intel.Source != "threatdb:test-feed" ||
-		longLived.Intel.Expires.Before(before.Add(cacheExpiry)) || longLived.Intel.Expires.After(after.Add(cacheExpiry)) {
+	if longLived.Intel == nil || longLived.Intel.Source != "threatdb:test-feed" || !longLived.Intel.Expires.Equal(sightedFor(t, longLived)) {
 		t.Fatalf("long-lived feed intel %+v exceeds one cache period", longLived.Intel)
 	}
 	cached := reputationFindingFor(t, findings, "203.0.113.47")
@@ -129,6 +135,7 @@ func TestReputationIntelAcrossQueryPaths(t *testing.T) {
 				}})
 			}
 			cfg.Reputation.Upstream.Enabled = tc.upstream
+			cfg.Reputation.Upstream.CacheTTLMin = 24 * 60 // The sighting expires first.
 			cfg.Reputation.Upstream.URL = "https://intel.example.test"
 			withDefaultHTTPTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"ip":%q,"score":80}`, r.URL.Query().Get("ip"))
@@ -136,23 +143,25 @@ func TestReputationIntelAcrossQueryPaths(t *testing.T) {
 			withReputationQueueTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				return reputationQueueResponse(r, tc.status, io.NopCloser(strings.NewReader(fmt.Sprintf(`{"data":{"abuseConfidenceScore":%d}}`, tc.score)))), nil
 			}))
-			before := time.Now()
 			findings := CheckIPReputation(context.Background(), cfg, nil)
-			after := time.Now()
 			var count int
 			for _, f := range findings {
 				if f.Check != "ip_reputation" {
 					continue
 				}
 				count++
-				if f.Intel == nil || f.Intel.Source != tc.wantSource || f.Intel.Expires.Before(before.Add(cacheExpiry)) || f.Intel.Expires.After(after.Add(cacheExpiry)) {
-					t.Fatalf("intel %+v, want %s expiring within the query interval", f.Intel, tc.wantSource)
-				}
+				want := sightedFor(t, f)
 				if tc.wantSource == "abuseipdb" {
 					entry, ok := db.AllReputation()[f.SourceIP]
-					if !ok || !f.Intel.Expires.Equal(entry.CheckedAt.Add(cacheExpiry)) {
-						t.Fatalf("fresh intel %+v differs from its cache expiry %+v", f.Intel, entry)
+					if !ok {
+						t.Fatalf("fresh intel %+v has no cache entry", f.Intel)
 					}
+					if lapse := entry.CheckedAt.Add(cacheExpiry); lapse.Before(want) {
+						want = lapse
+					}
+				}
+				if f.Intel == nil || f.Intel.Source != tc.wantSource || !f.Intel.Expires.Equal(want) {
+					t.Fatalf("intel %+v, want %s until %v", f.Intel, tc.wantSource, want)
 				}
 			}
 			if count != tc.count {
@@ -188,13 +197,12 @@ func TestReputationIntelIgnoresLapsedEvidence(t *testing.T) {
 			}
 			cfg.Reputation.AbuseIPDBKey = ""
 			cfg.Reputation.Upstream.Enabled = true
+			cfg.Reputation.Upstream.CacheTTLMin = 24 * 60 // The sighting expires first.
 			cfg.Reputation.Upstream.URL = "https://intel.example.test"
 			withDefaultHTTPTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"ip":%q,"score":80}`, r.URL.Query().Get("ip"))
 			}))
-			before := time.Now()
 			findings := CheckIPReputation(context.Background(), cfg, nil)
-			after := time.Now()
 			f := reputationFindingFor(t, findings, "198.51.100.1")
 			if f.Intel == nil || f.Intel.Source != tc.wantSource {
 				t.Fatalf("intel %+v, want %s instead of lapsed evidence", f.Intel, tc.wantSource)
@@ -203,7 +211,7 @@ func TestReputationIntelIgnoresLapsedEvidence(t *testing.T) {
 				if !f.Intel.Expires.Equal(checked.Add(6 * time.Hour)) {
 					t.Fatalf("cached expiry %v does not match its original lifetime", f.Intel.Expires)
 				}
-			} else if f.Intel.Expires.Before(before.Add(6*time.Hour)) || f.Intel.Expires.After(after.Add(6*time.Hour)) {
+			} else if !f.Intel.Expires.Equal(sightedFor(t, f)) {
 				t.Fatalf("supplemental expiry %v does not match its new lifetime", f.Intel.Expires)
 			}
 		})
