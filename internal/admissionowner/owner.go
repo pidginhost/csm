@@ -1269,11 +1269,7 @@ func (o *Owner) preview(p execPick) error {
 		if reason, refused := admission.ReasonOf(err); refused {
 			switch reason.Disposition() {
 			case admission.DispositionRefused, admission.DispositionWithheld, admission.DispositionDropped:
-				if _, endErr := o.ledger.Terminate(p.pick.ID, reason); endErr != nil {
-					return fmt.Errorf("ending pick %s: %w", p.pick.ID, endErr)
-				}
-				o.compare.addLedgerDecisionAt(refusalKey(c, err), o.now)
-				return nil
+				return o.endCounted(p, reason, admission.CauseOf(err))
 			}
 		}
 		return fmt.Errorf("previewing pick %s: %w", p.pick.ID, err)
@@ -1300,23 +1296,8 @@ func (o *Owner) preview(p execPick) error {
 // when it is withheld for customer standing.
 func (o *Owner) previewLive(p execPick) error {
 	c := p.c
-	var expires time.Time
-	var flip string
-	if c.Preview {
-		// The stamp survives a reload or restart under a different lease.
-		flip = admission.StampedPreviewFlip(c.Entry, c.PreviewTTL)
-		// The cap only names the step's expiry: a failed read keeps the
-		// uncapped one rather than hold the turn's execution.
-		var err error
-		if expires, err = o.cappedExpiry(c, o.now); err != nil {
-			expires = o.expiryOf(c, o.now)
-		}
-	}
 	ended, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
 	if reason, refused := admission.ReasonOf(err); refused {
-		if reason == admission.ReasonCustomerStanding && c.Preview {
-			return o.withholdStamped(p, err, expires, flip)
-		}
 		return o.endCounted(p, reason, admission.CauseOf(err))
 	}
 	switch {
@@ -1325,38 +1306,32 @@ func (o *Owner) previewLive(p execPick) error {
 	case err != nil:
 		return fmt.Errorf("previewing pick %s: %w", p.pick.ID, err)
 	case changed:
-		o.compare.addLedgerDecisionAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve, preview: flip}, o.now)
+		k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve}
 		if c.Preview {
-			o.compare.addStep(o.previewStep(p, ended, expires, flip))
+			step := o.previewStep(p, ended)
+			k.preview = step.Preview
+			o.compare.addStep(step)
 		}
+		o.compare.addLedgerDecisionAt(k, o.now)
 	}
 	return nil
 }
 
-// withholdStamped ends stamped preview p withheld for customer standing,
-// as refusal says, counts it as endCounted does, and records its step
-// refused for that reason.
-func (o *Owner) withholdStamped(p execPick, refusal error, expires time.Time, flip string) error {
-	ended, err := terminateLedger(o.ledger, p.pick.ID, admission.ReasonCustomerStanding)
-	if err != nil {
-		return fmt.Errorf("ending pick %s: %w", p.pick.ID, err)
-	}
-	o.countLaterRefusal(p.c, refusal, o.now)
-	step := o.previewStep(p, ended, expires, flip)
-	step.Result, step.Error = decisionRefused, admission.ReasonCustomerStanding.String()
-	o.compare.addStep(step)
-	return nil
-}
-
-// previewStep is the observe step of stamped preview p once its ending as
-// ended commits, named by its candidate.
-func (o *Owner) previewStep(p execPick, ended admission.Candidate, expires time.Time, flip string) actionlog.Record {
+// previewStep describes the stamped pick using its original lifetime even
+// after a reload or restart under a different policy.
+func (o *Owner) previewStep(p execPick, ended admission.Candidate) actionlog.Record {
 	c := p.c
+	// The cap only names the expiry in the log. A failed read must not
+	// prevent reporting the committed ending.
+	expires, err := o.cappedExpiry(c, o.now)
+	if err != nil {
+		expires = o.expiryOf(c, o.now)
+	}
 	return actionlog.Record{
 		Timestamp: o.now, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
 		FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
 		Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
-		Result: decisionObserve, Preview: flip,
+		Result: decisionObserve, Preview: admission.StampedPreviewFlip(c.Entry, c.PreviewTTL),
 	}
 }
 

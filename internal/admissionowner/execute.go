@@ -820,14 +820,26 @@ func (o *Owner) endPick(p execPick, reason admission.Reason) error {
 // follows the write, so a failed ending counts nothing, and a deferral is
 // not a refusal.
 func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.Cause) error {
-	if err := o.endPick(p, reason); err != nil {
-		return err
-	}
 	switch reason.Disposition() {
 	case admission.DispositionRefused, admission.DispositionWithheld, admission.DispositionDropped:
-		c := p.c
-		o.compare.addLedgerDecisionAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause, preview: o.candidateFlip(c)}, o.now)
+	default:
+		return o.endPick(p, reason)
 	}
+	ended, err := terminateLedger(o.ledger, p.pick.ID, reason)
+	if err != nil {
+		return fmt.Errorf("ending pick %s: %w", p.pick.ID, err)
+	}
+	c := p.c
+	k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause}
+	if c.Preview && reason == admission.ReasonCustomerStanding {
+		step := o.previewStep(p, ended)
+		step.Result, step.Error = decisionRefused, reason.String()
+		k.preview = step.Preview
+		o.compare.addStep(step)
+	} else {
+		k.preview = o.candidateFlip(c)
+	}
+	o.compare.addLedgerDecisionAt(k, o.now)
 	return nil
 }
 
