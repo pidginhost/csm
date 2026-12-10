@@ -193,6 +193,8 @@ type queueTx struct {
 	executed map[admission.ActionID]admission.EpisodeClock
 	// long is the handle's long-block rule (AdmissionLedger.long).
 	long admission.LongPolicy
+	// standing is the handle's standing lookup (AdmissionLedger.standing).
+	standing admission.StandingLookup
 }
 
 func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error) {
@@ -201,7 +203,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 		return nil, err
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
-	q.executed, q.refused, q.long = l.executed, &l.refused, l.long
+	q.executed, q.refused, q.long, q.standing = l.executed, &l.refused, l.long, l.standing
 	return q, nil
 }
 

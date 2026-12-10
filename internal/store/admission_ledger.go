@@ -114,6 +114,10 @@ type AdmissionLedger struct {
 	// (SetLongPolicy); guarded by mu.
 	long admission.LongPolicy
 
+	// standing finds customer standing at a block's target (SetStanding);
+	// nil withholds nothing. Guarded by mu.
+	standing admission.StandingLookup
+
 	// set is the temporary set outside the ledger's effect records, as
 	// the owner last read it (SetOccupants); nil leaves block work without
 	// a slot budget. Guarded by mu.
