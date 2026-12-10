@@ -1,12 +1,14 @@
 package admissionowner
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // withIntelRegistry makes the owner register one producer whose check is
@@ -237,5 +239,106 @@ func TestOwnerComparisonPreviewWithholdsForCustomer(t *testing.T) {
 	}
 	if n := standingRefusals(o, admission.EntryScan, ""); n != 1 {
 		t.Fatalf("comparison counted %d customer standing refusals, want 1", n)
+	}
+}
+
+func TestOwnerWithholdDeliveryAfterEndingFailure(t *testing.T) {
+	p := withIntelRegistry(t)
+	f := newOwnerFixture(t)
+	opts := executeOptions(f, newFakeBlocks())
+	opts.Standing = standingOf(map[string]string{"192.0.2.10": "alice", "192.0.2.12": "bob"})
+	var calls [][]Withhold
+	opts.Withheld = func(w []Withhold) { calls = append(calls, w) }
+	o := f.start(opts)
+	ids := map[string]admission.CandidateID{}
+	for _, addr := range []string{"192.0.2.10", "192.0.2.12"} {
+		ids[addr] = queuedIntel(t, o, p, f.host, addr, nil)
+	}
+	fault := errors.New("ending failed")
+	writes := 0
+	setOwnerHook(t, o, &terminateLedger, func(l *store.AdmissionLedger, id admission.CandidateID, reason admission.Reason) (admission.Candidate, error) {
+		writes++
+		if writes == 2 {
+			return admission.Candidate{}, fault
+		}
+		return l.Terminate(id, reason)
+	})
+	if err := o.do(o.turn); !errors.Is(err, fault) {
+		t.Fatalf("turn error = %v, want the second ending to fail", err)
+	}
+	if len(calls) != 1 || len(calls[0]) != 1 {
+		t.Fatalf("first turn delivered %+v, want one committed ending", calls)
+	}
+	for addr, id := range ids {
+		c := candidate(t, o, id)
+		if calls[0][0].Target == c.Key.Target {
+			if c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding {
+				t.Fatalf("delivered %s before the ending committed: %+v", addr, c)
+			}
+		} else if c.State != admission.StateQueued {
+			t.Fatalf("failed ending for %s left state %s", addr, c.State)
+		}
+	}
+	turn(t, o)
+	turn(t, o)
+	if len(calls) != 2 || len(calls[1]) != 1 || calls[1][0].Target == calls[0][0].Target {
+		t.Fatalf("deliveries after retry = %+v, want one for each target", calls)
+	}
+	for _, call := range calls {
+		addr, _ := call[0].Target.Addr()
+		c := candidate(t, o, ids[addr.String()])
+		if c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding {
+			t.Fatalf("delivered %s with state %s and reason %s", addr, c.State, c.Reason)
+		}
+	}
+}
+
+func TestOwnerWithholdDeliveryAfterApplyFailure(t *testing.T) {
+	for _, failure := range []string{"error", "panic"} {
+		t.Run(failure, func(t *testing.T) {
+			p := withIntelRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			fault := errors.New("apply failed")
+			if failure == "error" {
+				blocks.applyErr = fault
+			} else {
+				blocks.afterApply = func(*fakeBlocks) { panic(fault) }
+			}
+			opts := executeOptions(f, blocks)
+			opts.Standing = standingOf(map[string]string{"192.0.2.10": "alice"})
+			var calls [][]Withhold
+			opts.Withheld = func(w []Withhold) { calls = append(calls, w) }
+			o := f.start(opts)
+			id := queuedIntel(t, o, p, f.host, "192.0.2.10", nil)
+			queuedIntel(t, o, p, f.host, "192.0.2.11", nil)
+			err := o.do(func() (err error) {
+				defer func() {
+					if v := recover(); v != nil {
+						if v != fault {
+							panic(v)
+						}
+						err = fault
+					}
+				}()
+				return o.turn()
+			})
+			switch failure {
+			case "panic":
+				if err != fault {
+					t.Fatalf("recovered %v, want the apply panic", err)
+				}
+			case "error":
+				if err != nil || o.status().Owner.ExecutionHeld == "" {
+					t.Fatalf("turn error %v, want a completed turn with execution held", err)
+				}
+			}
+			turn(t, o)
+			c := candidate(t, o, id)
+			if c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding ||
+				len(calls) != 1 || len(calls[0]) != 1 || calls[0][0].Target != c.Key.Target {
+				t.Fatalf("ending = %+v, deliveries = %+v, want one committed withhold", c, calls)
+			}
+		})
 	}
 }

@@ -2188,8 +2188,8 @@ Every earlier build refuses that unknown key. A binary rolled back across the li
 After the live start a preview takes nothing from the budgets that live work needs: no slot, no ceiling charge and no history allowance. The owner previews what it does not run: every kind but `block_ip`, and every pick of an owner without an engine.
 
 - Such a preview ends as a dry run does, with no attempt, slot, ceiling charge or history.
-- A stamped preview also writes one observe step row, named by `admission.PreviewActionID` and carrying its flip. The row goes through the comparison row buffer.
-- It leaves its episode open, so the next observation is previewed again. The comparison still counts it as observed.
+- A stamped preview writes one step to the comparison row buffer, named by `admission.PreviewActionID`. A step refused for customer standing keeps the same flip as its hourly refusal count, even after a mode change or restart.
+- An observed preview leaves its episode open, so the next observation is previewed again. The comparison counts it as observed.
 - The schedule serves those kinds as uncharged picks, so they take no lane's ceiling budget or history allowance from the blocks that run.
 - A dry-run selection on a started ledger does not wait for history a challenge preview does not spend.
 - An owner without an engine selects its previews as a dry run does, outside the lanes, and wakes for them at once.
@@ -2200,7 +2200,8 @@ The hourly comparison counts refusals this way:
 - Deferrals and failed endings add no refusal count.
 - A live pick the engine's check or its reservation refuses is counted the same way.
 - A pick an existing block answers is not a refusal.
-- A forecast's picks keep the rows a dry run already writes.
+- A forecast counts a customer standing refusal without occupying a forecast slot. A withheld pick with a preview stamp also records its comparison step.
+- Only live execution reports withheld blocks to the daemon, once per turn after their endings commit.
 
 ### The execution policy
 
