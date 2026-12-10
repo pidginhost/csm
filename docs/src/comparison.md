@@ -13,15 +13,15 @@ How to read it:
 
 | | CSM | Imunify360 | BitNinja | CSF/LFD | Fail2ban + ClamAV/LMD | CrowdSec |
 |---|---|---|---|---|---|---|
-| Open source | Yes, AGPL-3.0 | No | No | Yes, GPLv3 | Yes, GPL | Engine yes (MIT), console no |
+| Open source | Yes, AGPL-3.0-or-later | No | No | Yes, GPLv3 | Yes, GPL | Engine yes (MIT), console no |
 | Cost | Free. Paid support is optional | Paid per server, from $12 a month | Paid per server. Free tier for a small VPS | Free | Free | Engine free. Console plans and larger blocklists are paid |
 | Real-time malware scanning | Yes | Yes | Yes | No | Yes | No |
 | CMS database scanning | Yes, 6 CMSs | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
 | Web application firewall | No. Works with ModSecurity | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
 | Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
 | Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
-| Inbound spam filter | Yes, through rspamd | Add-on, cPanel only | No | No | No | No |
-| PHP run-time protection | Partial | Yes | No | No | No | No |
+| Inbound spam filter | Optional rspamd integration on cPanel/Exim and Postfix | Add-on, cPanel only | No | No | No | No |
+| PHP run-time protection | Limited, through PHP Shield | Yes | No | No | No | No |
 | Live kernel patching | No | Yes, through KernelCare | No | No | No | No |
 | Shared attacker reputation | Opt-in, in active development | Yes, built in | Yes, built in | Public blocklists | No | Yes, built in |
 | Runs without a vendor account or cloud | Yes | No | No | Yes | Yes | Yes, with fewer features |
@@ -31,7 +31,7 @@ How to read it:
 
 ## The tools in one paragraph each
 
-**CSM** is one open source Go daemon. It watches files, logins, web traffic, mail and processes, scans CMS files and databases, and responds through nftables, quarantine and mail controls. Its state, Web UI and API live on the host. It is the youngest project on this page.
+**CSM** is one open source Go daemon. It watches files, logins, web traffic, mail and processes, scans CMS files and databases, and responds through nftables, quarantine and mail controls. Its state, Web UI and API live on the host.
 
 **Imunify360** is CloudLinux's commercial security suite for hosting servers. It combines a malware scanner with automatic cleanup, a ModSecurity ruleset, a firewall, run-time PHP protection and a reputation network. It is the most complete paid suite here and the usual default on cPanel.
 
@@ -47,18 +47,20 @@ How to read it:
 
 | | Real-time file scanning | Automatic cleanup | Database scanning |
 |---|---|---|---|
-| CSM | fanotify, with YAML and YARA-X signatures and PHP and JavaScript data-flow analysis | Quarantine with restore. Cleans injected PHP and `.htaccess` and keeps a backup | WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. Supported cleanup is reversible |
+| CSM | CSM scans files reported by fanotify with YAML and YARA-X signatures | Restorable quarantine. Optional cleanup backs up PHP and `.htaccess` files before removing supported injections | WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. Supported cleanup is reversible |
 | Imunify360 | fanotify, with an inotify fallback. Part of the analysis runs in the vendor's cloud | On by default. Removes the injected code and keeps the file, with an option to restore from backup | WordPress, Joomla and Magento 2 |
 | BitNinja | auditd or inotify | Quarantine. Cleaning injected files needs an extra setting | WordPress and Joomla on MySQL. Off by default |
 | CSF/LFD | None | None | None |
 | ClamAV and LMD | LMD watches with inotify and scans in batches. ClamAV has fanotify on-access scanning | LMD quarantines and has cleaner rules for some injections | None |
 | CrowdSec | None | None | None |
 
+CSM also analyzes PHP and JavaScript data flow during [scheduled deep scans](detection-deep.md).
+
 CSM, Imunify360 and BitNinja all ship their own signatures. This page does not rank them, for the reason given at the top. Imunify360 has a dedicated malware research team and years of data from a very large install base, and that matters for signature quality.
 
 ## Web application firewall and patching
 
-- **CSM** is not a WAF. It reads ModSecurity events on every supported web server, blocks addresses that keep hitting deny rules, and reports sites where the engine is switched off. On cPanel it also adds its own ModSecurity rules for exploited CVEs. You still need ModSecurity and a general ruleset such as OWASP CRS. Separately, CSM lists known-vulnerable plugins and can apply reversible virtual patches that deny access to exposed files.
+- **CSM** is not a WAF. It reads ModSecurity events on Apache, Nginx and LiteSpeed. Repeated denies can trigger an IP block when automatic blocking is enabled. On cPanel, CSM also reports sites with ModSecurity disabled and can deploy rules for specific CVEs. You supply ModSecurity and a general ruleset such as OWASP CRS. CSM also flags known-vulnerable WordPress plugins. Separately, it can deny web access to exposed files on servers that honor its reversible `.htaccess` rules.
 - **Imunify360** ships its own ModSecurity ruleset for Apache, LiteSpeed and Nginx, plus WebShield, a proxy that challenges suspicious visitors. A WordPress plugin adds virtual patches for vulnerable plugins.
 - **BitNinja** runs WAF Pro, its own proxy in front of the web server, so it does not depend on Apache, Nginx or LiteSpeed. A separate module can patch vulnerable CMS files on disk.
 - **CrowdSec** has an AppSec component with virtual patching rules and support for ModSecurity rules, including OWASP CRS. It works through its Nginx, Apache, HAProxy and Traefik components. LiteSpeed is not on that list.
@@ -68,7 +70,7 @@ CSM, Imunify360 and BitNinja all ship their own signatures. This page does not r
 
 | | Firewall | Brute-force sources | Challenge instead of a block |
 |---|---|---|---|
-| CSM | Manages nftables directly: ports, GeoIP, subnets, timed blocks, and changes that roll back unless confirmed | SSH and PAM, FTP, SMTP, IMAP and POP, cPanel and WHM, WordPress and other web logins | Proof-of-work page, with an optional CAPTCHA fallback |
+| CSM | Manages nftables ports, GeoIP rules, subnets and timed blocks. Settings can be applied with a rollback timer | SSH via PAM, FTP, SMTP, IMAP and POP, cPanel/WHM API authentication, WordPress, Joomla and phpMyAdmin logins | Proof-of-work page, with an optional CAPTCHA fallback |
 | Imunify360 | iptables. Ports, countries, allow and block lists | SSH and FTP through PAM, IMAP and POP, panel and WordPress logins | JavaScript challenge for greylisted addresses |
 | BitNinja | iptables and ipset, with nftables support added in 2026. Countries, port honeypots | SSH, FTP, mail, MySQL, cPanel and CMS logins | CAPTCHA that lets a visitor delist their own address |
 | CSF/LFD | iptables front end. Ports, countries, connection limits, port scan tracking, blocklists | SSH, FTP, mail, cPanel and WHM, and custom log patterns | Messenger page that explains the block |
@@ -79,7 +81,7 @@ Imunify360 can run next to CSF, and turns off its own port blocking, DoS protect
 
 ## Mail
 
-- **CSM** covers both directions. Outbound: it detects mailbox brute force and password sprays, PHP scripts and website forms that relay spam, and suspicious forwarders, then blocks the source, suspends the mailbox or holds the account's mail. Inbound: it configures rspamd for spam filtering and scans attachments with ClamAV and YARA-X. cPanel with Exim gets the full set. Postfix with Dovecot gets login protection and optional rspamd filtering.
+- **CSM** detects mail login attacks. On cPanel with Exim, it also detects abusive PHP mail relays and suspicious forwarders. With response enabled, CSM can suspend a compromised mailbox or hold a cPanel account's outgoing mail. Optional attachment scanning uses ClamAV and YARA-X on the Exim spool. CSM configures inbound spam filtering through rspamd on cPanel/Exim and on Postfix hosts already wired to rspamd. Postfix with Dovecot gets login protection. CSM can also detect login abuse and suspend compromised mailboxes on Stalwart.
 - **Imunify360** protects mail logins and controls who may use the SMTP ports. Spam filtering is Imunify Email, a separate add-on that needs cPanel.
 - **BitNinja** detects outbound spam from mail logs and reports it. It does not suspend or limit the account. It has no inbound spam filter.
 - **CSF/LFD** blocks mail login attacks, can restrict outgoing SMTP, and alerts on scripts and accounts that send a lot of mail.
@@ -89,33 +91,33 @@ Imunify360 can run next to CSF, and turns off its own port blocking, DoS protect
 
 Imunify360, BitNinja and CrowdSec each run a network where one server's attacker becomes every server's blocked address. This is where they are strongest, because the value grows with the number of servers.
 
-CSM's answer is the central abuse database. It is running, and it is still under active development, so this section will change. The current details are in [Abuse reporting](threat-intel.md#abuse-reporting) and in the [protocol specification](protocol-v2.md).
+CSM's answer is the central abuse database. It is running, and it is still under active development, so this section will change. See [Abuse reporting](threat-intel.md#abuse-reporting) for node setup.
 
 How it works today:
 
 - It is opt-in and off by default. A node enrolls with its own key, and the database operator approves it.
-- A report carries only the attacker's address, an abuse class, a count and the times. It never carries hostnames, accounts, mailboxes or file paths.
+- The report body contains only the source IP, abuse class, count, and first and last observation times. Signed request headers carry the node ID and key ID.
 - The classes are brute force, credential stuffing, PHP mail relays, outbound connections to bad networks, and spam sources.
 - The database scores addresses and publishes a signed list. An address is listed only when independent, trusted nodes report it. Reports from one node are not enough, however many it sends, unless that node is a honeypot run by the database operator.
-- Nodes verify the signature before they use a list. Format 2 of the protocol adds short-lived signing keys certified by a root key, with a second, offline root for recovery. It is published, and CSM support for it is being added in stages.
-- The database never orders a block. A node acts on a listed address only after it has seen an attack from that address itself, and then it challenges or blocks, as configured. Central data alone never blocks.
+- The daemon verifies the list with the public key supplied at enrollment. The published [format 2 specification](protocol-v2.md) describes short-lived signing keys certified by a root key and an offline recovery root. The daemon still uses format 1.
+- An enrolled node can pull the list without sending reports or taking action. A challenge or block requires a qualifying local finding against the same address. Under the block policy, lower scores take the challenge path. A live block also requires automatic IP blocking with dry run off. See [Acting on the central list](threat-intel.md#acting-on-the-central-list).
 - The database operator can delist an address, and it leaves the next published list.
-- The protocol is published with test vectors, so anyone can review or reimplement a node. The service itself is not open source.
+- The format 2 specification includes test vectors, so anyone can review or reimplement a node. The service itself is not open source.
 
 | | CSM central abuse database | CrowdSec | Imunify360 | BitNinja |
 |---|---|---|---|---|
 | Joining | Opt-in. The operator approves each node | On by default. Sharing can be turned off, which shrinks the blocklist you receive | Part of the product | Part of the product |
-| What leaves the server | Attacker address, abuse class, count, times | Attacker address, scenario name and version, time, machine ID | Security events and server data, including domains, URIs and request data. Suspicious files are uploaded by default | Incident logs and server statistics. See the vendor's data policy |
-| What a listing does | Challenge or block, only after a local attack from the same address | Ban or CAPTCHA through the remediation components | Block across the network | Block list or challenge list |
+| What leaves the server | Source IP, abuse class, count and times. Signed requests include the node ID and key ID | Attacker address, scenario name and version, time, machine ID | Security events and server data, including domains, URIs and request data. Suspicious files are uploaded by default | Incident logs and server statistics. See the vendor's data policy |
+| What a listing does | No action, or a challenge or block with local attack evidence | Ban or CAPTCHA through the remediation components | Block across the network | Block list or challenge list |
 | Free list size | One list, no tiers | 3,000 addresses, or 15,000 for servers that share. Up to 60,000 on paid plans | Paid product | Paid product |
 | Network size | Small and new | More than 300,000 engines (vendor figure) | More than 57 million domains (vendor figure) | More than 100 million listed addresses (vendor figure) |
 | Service code | Closed. Protocol published | Closed | Closed | Closed |
 
-What this means in practice: today the CSM database sees far fewer attackers than the three commercial networks. It is built so that a small or hostile group of reporters cannot turn it against legitimate addresses, and so that a node never trusts it blindly. Until it grows, CSM also reads the free public feeds (Spamhaus DROP, blocklist.de, CINS Army) and, with a key, AbuseIPDB.
+CSM can use other reputation sources alongside the central list. It reads the free Spamhaus DROP, blocklist.de and CINS Army feeds. Operators can also enable AbuseIPDB lookups with an API key.
 
 ## Where your data goes
 
-- **CSM** keeps its state on the host. Nothing depends on a cloud service. Outbound connections are optional and listed in the configuration: rule and GeoIP updates, public threat feeds, AbuseIPDB lookups, alerts, and abuse reports if you turn them on.
+- **CSM** keeps its state on the host. Local monitoring runs without a vendor account or cloud connection. CSM refreshes public threat feeds and, by default, crawler IP ranges. Other connections include rule and GeoIP updates, AbuseIPDB lookups, remote alerts and opt-in abuse reporting.
 - **CSF/LFD**, **Fail2ban**, **ClamAV** and **LMD** run locally and download signatures or blocklists.
 - **CrowdSec** analyzes logs locally and sends attack metadata to its central API. It keeps detecting and banning with the central API turned off, without the community blocklist and console.
 - **Imunify360** needs a license registered with the vendor, and its cloud features need the connection. Its license agreement lists the server data it may collect.
@@ -125,7 +127,7 @@ What this means in practice: today the CSM database sees far fewer attackers tha
 
 | | Operating systems | Control panels | CPU |
 |---|---|---|---|
-| CSM | AlmaLinux, Rocky, RHEL, CloudLinux, CentOS Stream 8+, Ubuntu 20.04+, Debian 11+ | Deepest on cPanel/WHM. Plesk and DirectAdmin paths are detected. No panel is a supported target | x86_64 and ARM64 |
+| CSM | Version 8 or later of AlmaLinux, Rocky, RHEL, CloudLinux or CentOS Stream. Ubuntu 20.04+ and Debian 11+ | Deepest on cPanel/WHM. Plesk and DirectAdmin paths are detected. No panel is a supported target | x86_64 and ARM64 |
 | Imunify360 | CentOS and RHEL 7 to 9, CloudLinux 7 to 10, AlmaLinux and Rocky 8 to 10, Ubuntu, Debian | cPanel, Plesk, DirectAdmin and others, each with a plugin. Stand-alone mode needs manual integration | x86_64 only |
 | BitNinja | CentOS, CloudLinux and RHEL 7+, AlmaLinux and Rocky 8+, Debian 8+, Ubuntu 16.04+ | Panel independent. Plugins for cPanel/WHM, Plesk and others | x86_64 only |
 | CSF/LFD | cPanel fork: cPanel servers only. Community forks: most Linux distributions | cPanel, DirectAdmin, Webmin and others, depending on the fork | Any |
@@ -146,22 +148,22 @@ What this means in practice: today the CSM database sees far fewer attackers tha
 ## Where the others are stronger
 
 - **Reputation network size.** Imunify360, BitNinja and CrowdSec see attacks across a very large number of servers. CSM's central database is new and small.
-- **Imunify360 run-time PHP protection.** Proactive Defense analyzes what a PHP script does while it runs and can stop it. CSM's PHP Shield is narrower: it blocks PHP execution from upload and temporary directories and inspects directly executed scripts for known dangerous patterns.
+- **Imunify360 run-time PHP protection.** Proactive Defense analyzes what a PHP script does while it runs and can stop it. CSM's PHP Shield can block web requests that execute PHP from configured locations, including WordPress uploads and temporary directories. It checks directly requested scripts under `wp-content` for webshell patterns.
 - **Imunify360 kernel patching.** It offers KernelCare live kernel patching. CSM does not patch kernels. It audits the kernel, recognizes KernelCare patches and applies mitigations for specific CVEs.
-- **A WAF with its own ruleset.** Imunify360, BitNinja and CrowdSec each ship one. CSM relies on ModSecurity and the ruleset you install.
+- **A WAF with its own ruleset.** Imunify360, BitNinja and CrowdSec each ship one. CSM monitors ModSecurity and supplements the installed ruleset on cPanel.
 - **A view for hosting customers.** Imunify360 shows each customer their own findings inside the panel. CSM's Web UI is for the server admin.
 - **One console for a fleet.** BitNinja and CrowdSec manage many servers from one place. CSM exposes an API, metrics and logs per host and leaves the fleet view to your own tooling.
-- **Track record and support.** Imunify360 and BitNinja have years of production use on many servers, research teams and support desks. CSM is the youngest project here and comes from one company.
+- **Track record and support.** Imunify360 and BitNinja have years of production use on many servers, research teams and support desks. PidginHost develops and supports CSM.
 - **Reach beyond Linux hosting.** CrowdSec runs on FreeBSD, Windows and Kubernetes and has a hub with hundreds of community detection scenarios. Its MIT license is also more permissive than AGPL.
 - **Simplicity.** Fail2ban and CSF are small, well understood and available everywhere. If all you need is to ban addresses after failed logins, they are enough.
 
 ## Where CSM is different
 
-- **One daemon for the whole hosting server.** Files, CMS databases, logins, web traffic, mail in both directions, processes and the firewall are correlated in one place. A hacked mailbox, the script that abused it and the address behind it land in one incident.
-- **Open source and self-hosted.** The code is public under AGPL-3.0, releases and rule updates are signed, and nothing needs a vendor account. There is no license tier by number of hosting accounts.
-- **Mail is part of the product.** Outbound abuse detection with account-level response and inbound spam filtering are included, not an add-on.
-- **Careful by default.** Auto-response starts off, blocking starts in dry run, and observe mode detects without changing the host. Quarantine, database cleanup, virtual patches and firewall changes can be undone.
-- **A reputation network that the node does not have to trust.** Reports are minimal, lists are signed, and central data alone never blocks.
+- **One daemon for the whole hosting server.** CSM monitors files, CMS databases, logins, web traffic, mail, processes and the firewall. It groups related findings by [incident kind and correlation key](incidents.md). Failed mailbox logins group by attacker IP. Evidence of abuse after login can open a mailbox takeover incident.
+- **Open source and self-hosted.** The daemon is public under AGPL-3.0-or-later. Releases and remote signature rule updates are signed. Local monitoring needs no vendor account. There is no license tier by number of hosting accounts.
+- **Mail is part of the product.** CSM can respond to outbound abuse at the account level on cPanel. It integrates with a separately installed rspamd for inbound filtering on cPanel/Exim and Postfix.
+- **Careful by default.** Auto-response is off by default. Automatic IP blocks start in dry run. [Observe mode](observe-mode.md) records findings and sends alerts while disabling automatic remediation. Operators can restore quarantined files, reverse supported database cleanups and exposed-file patches, and apply firewall settings with a rollback timer.
+- **Local control over shared reputation.** Reports are minimal, lists are signed, and central data alone never blocks.
 - **Modern platform support.** Native nftables, ARM64, BPF telemetry where the kernel supports it, and hosts without a control panel.
 
 ## Which one to pick
