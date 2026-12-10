@@ -85,20 +85,29 @@ Web UI and `csm doctor` list accounts whose PHP runs without the Shield.
 
 None of these should be closed by raising a threshold or excluding a path.
 
-### Range and permanent blocks outside admission
+### Range and long blocks outside admission
 
-**Problem:** admission executes scan, challenge-timeout, incident, spray and
-central blocks. Netblock, ASN crawl, mail subnet and permanent blocks only
-preview there and are still applied by the older per-path code, as are
-central blocks when `block_expiry` is shorter than a day and an incident's
-permanent rung once its root is lost on restart. When many addresses from one
-range pile up, admission should block the range as one entry after collateral
-checks instead of spending its ceiling per address.
+**Problem:** admission executes scan, challenge-timeout, incident, incident
+spray and central blocks that fit within `block_expiry`. Longer blocks are
+previewed there and still applied by the older per-path code: an incident's
+7-day and 30-day rungs, mail login spray blocks, and central day blocks
+where `block_expiry` is shorter than a day. Status lists each as a preview
+flip, and each moves to execution in its own change that cites a passing
+live comparison run. Netblock, ASN crawl and mail subnet range blocks are
+applied only by the older code: the admission executor runs single
+addresses, and netblock escalation is refused for lack of range evidence.
+The older repeat-offender rule still lengthens blocks to 30 days beside
+admission's own, each counting its own window, and the older path still
+applies a block admission could not answer. When many addresses from one
+range pile up, admission should block the range as one entry after
+collateral checks instead of spending its ceiling per address.
 
 **Acceptance:** every automatic IP block, single address or range, is
 admitted, executed and recorded by the ledger, with the ceiling, fair shares
-and refusals applied; a range entry passes the collateral checks before it
-replaces its member blocks; no older path still writes a block.
+and refusals applied; each preview flip moves to execution on a passing live
+comparison run; a range entry passes the collateral checks before it
+replaces its member blocks; one repeat-offender rule remains and no older
+path still writes a block.
 
 **Size:** L.
 
