@@ -213,7 +213,8 @@ func (k *knownCustomers) putLocked(addr netip.Addr, c store.KnownCustomer, now t
 		// it with the account it named. The preferred summary may be non-mail
 		// or from a different source. Neither replacing nor retaining it may
 		// erase, renew or relabel the pair.
-		if c.MailAt.After(old.MailAt) {
+		expiredMail := !old.MailAt.IsZero() && knownCustomerExpired(old.MailAt, now)
+		if c.MailAt.After(old.MailAt) || expiredMail {
 			k.unlinkMailLocked(addr, old)
 			old.MailAt, old.MailAccount = c.MailAt, c.MailAccount
 			k.entries[addr] = old
@@ -312,10 +313,14 @@ func (k *knownCustomers) trimMailGroupLocked(account string) {
 			oldest = e
 		}
 	}
-	k.unlinkMailLocked(oldest.addr, oldest.c)
-	oldest.c.MailAt, oldest.c.MailAccount = time.Time{}, ""
-	k.entries[oldest.addr] = oldest.c
-	k.dirty[oldest.addr] = struct{}{}
+	k.clearMailLocked(oldest.addr, oldest.c)
+}
+
+func (k *knownCustomers) clearMailLocked(addr netip.Addr, c store.KnownCustomer) {
+	k.unlinkMailLocked(addr, c)
+	c.MailAt, c.MailAccount = time.Time{}, ""
+	k.entries[addr] = c
+	k.dirty[addr] = struct{}{}
 }
 
 // trimGroupLocked drops the oldest entry of a group over its cap, which may
@@ -519,6 +524,12 @@ func (k *knownCustomers) StandingWithin(p netip.Prefix) (account string, ok bool
 	if k == nil || !p.IsValid() {
 		return "", false
 	}
+	if p.Addr().Is4In6() {
+		if p.Bits() < 96 {
+			return "", false
+		}
+		p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
 	p = p.Masked()
 	now := k.now()
 	var best customerEntry
@@ -551,8 +562,13 @@ func (k *knownCustomers) Purge() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for addr, c := range k.entries {
-		if knownCustomerExpired(c.At, now) && knownCustomerExpired(c.MailAt, now) {
+		if !knownCustomerExpired(c.MailAt, now) {
+			continue
+		}
+		if knownCustomerExpired(c.At, now) {
 			k.removeLocked(addr)
+		} else if !c.MailAt.IsZero() {
+			k.clearMailLocked(addr, c)
 		}
 	}
 }
@@ -571,8 +587,7 @@ func (k *knownCustomers) Load(saved map[string]store.KnownCustomer) {
 	valid := make([]entry, 0, len(saved))
 	var dropped []string
 	for raw, c := range saved {
-		// A future saved timestamp cannot prove an observed mail login.
-		if c.MailAt.After(now) {
+		if c.MailAt.After(now) || knownCustomerExpired(c.MailAt, now) {
 			c.MailAt = time.Time{}
 		}
 		if c.MailAt.IsZero() {
