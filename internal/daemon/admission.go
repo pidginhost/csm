@@ -97,7 +97,34 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		BlockExpiry: func() time.Duration { return parseBlockExpiry(d.currentCfg().AutoResponse.BlockExpiry) },
 		Caps:        func() admission.Caps { return admission.Caps{IPv6: ipv6} },
 		Policy:      d.executionPolicy,
+		Standing:    d.knownCustomers.TargetStanding,
+		// The owner goroutine runs this: a full alert queue drops and
+		// counts the alerts at once rather than stall admission.
+		Withheld: func(ws []admissionowner.Withhold) {
+			d.enqueueScanAlertsWithin(withheldCustomerFindings(ws, time.Now()), "customer standing", 0)
+		},
 	}
+}
+
+// withheldCustomerFindings are the alerts for blocks withheld because a
+// customer logged in from their target: one per block, named by the target
+// and the account so the alert state repeats each at most once a day.
+func withheldCustomerFindings(ws []admissionowner.Withhold, now time.Time) []alert.Finding {
+	findings := make([]alert.Finding, 0, len(ws))
+	for _, w := range ws {
+		target, source := w.Target.Prefix().String(), ""
+		if addr, ok := w.Target.Addr(); ok {
+			target, source = addr.String(), addr.String()
+		}
+		findings = append(findings, alert.Finding{
+			Check: "auto_block_withheld_customer", Severity: alert.High, SourceIP: source,
+			Message:   "Automatic block withheld: customer login from " + target,
+			Details:   "Account: " + w.Account + "\nEntry: " + w.Entry.String() + "\nCheck: " + w.Check + "\nReason: blocked only on outside intel",
+			DedupKey:  target + "|" + w.Account,
+			Timestamp: now,
+		})
+	}
+	return findings
 }
 
 // admissionBlocks is the engine the admission owner runs on: none, as an
