@@ -20,10 +20,10 @@ How to read it:
 | Web application firewall | No. Works with ModSecurity | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
 | Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
 | Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
-| Inbound spam filter | Optional rspamd integration on cPanel/Exim and Postfix. IP scoring in Stalwart's filter | Add-on, cPanel only | No | No | No | No |
+| Inbound spam filter | Optional, through rspamd | Add-on, cPanel only | No | No | No | No |
 | PHP run-time protection | Limited, through PHP Shield | Yes | No | No | No | No |
 | Live kernel patching | No | Yes, through KernelCare | No | No | No | No |
-| Shared attacker reputation | Public feeds plus an opt-in central abuse database | Yes, built in | Yes, built in | Public blocklists | No | Yes, built in |
+| Shared attacker reputation | Public feeds. Opt-in central database, in active development | Yes, built in | Yes, built in | Public blocklists | No | Yes, built in |
 | Runs without a vendor account or cloud | Yes | No | No | Yes | Yes | Yes, with fewer features |
 | ARM64 | Yes | No | No | Yes | Yes | Yes |
 | One console for many servers | No | View only | Yes | No | No | Yes |
@@ -31,7 +31,7 @@ How to read it:
 
 ## The tools in one paragraph each
 
-**CSM** is one open source Go daemon. It watches files, logins, web traffic, mail and processes, scans CMS files and databases, and responds through nftables, quarantine and mail controls. Its state, Web UI and API live on the host.
+**CSM** is one open source Go daemon. It watches files, logins, web traffic, mail and processes, scans CMS files and databases, and responds through nftables, quarantine and mail controls. Its state, Web UI and API live on the host. It is the youngest project on this page.
 
 **Imunify360** is CloudLinux's commercial security suite for hosting servers. It combines a malware scanner with automatic cleanup, a ModSecurity ruleset, a firewall, run-time PHP protection and a reputation network. It is the most complete paid suite here and the usual default on cPanel.
 
@@ -89,9 +89,9 @@ Imunify360 can run next to CSF, and turns off its own port blocking, DoS protect
 
 ## Shared reputation and the central abuse database
 
-The table below compares what each reputation network shares and how a server can respond to a listing.
+Imunify360, BitNinja and CrowdSec each run a reputation network fed by a very large installed base. This is where they are strongest. The table below compares what each network shares and how a server can respond to a listing.
 
-CSM's central abuse database is running and under active development. See [Abuse reporting](threat-intel.md#abuse-reporting) for node setup.
+CSM's central abuse database is running and under active development, so expect this section to change. See [Abuse reporting](threat-intel.md#abuse-reporting) for node setup.
 
 How it works today:
 
@@ -100,6 +100,7 @@ How it works today:
 - The classes are brute force, credential stuffing, PHP mail relays, outbound connections to bad networks, and spam sources.
 - The database scores addresses and publishes a signed list. An address is listed only when independent, trusted nodes report it. Reports from one node are not enough, however many it sends, unless that node is a honeypot run by the database operator.
 - The daemon verifies the list with the public key supplied at enrollment. The published [format 2 specification](protocol-v2.md) describes short-lived signing keys certified by a root key and an offline recovery root. The daemon still uses format 1.
+- The database never orders a block. It publishes scores and abuse classes, and each node decides.
 - An enrolled node can pull the list without sending reports or taking action. A challenge or block requires a qualifying local finding against the same address. Under the block policy, lower scores take the challenge path. A live block also requires automatic IP blocking with dry run off. See [Acting on the central list](threat-intel.md#acting-on-the-central-list).
 - The database operator can delist an address, and it leaves the next published list.
 - The format 2 specification includes test vectors, so anyone can review or reimplement a node. The service itself is not open source.
@@ -113,7 +114,7 @@ How it works today:
 | Network size | Small and new | More than 300,000 engines (vendor figure) | More than 57 million domains (vendor figure) | More than 100 million listed addresses (vendor figure) |
 | Service code | Closed. Protocol published | Closed | Closed | Closed |
 
-CSM can use other reputation sources alongside the central list. It reads the free Spamhaus DROP, blocklist.de and CINS Army feeds. Operators can also enable AbuseIPDB lookups with an API key.
+Today the CSM database sees far fewer attackers than the three vendor networks. CSM can use other reputation sources alongside the central list. It reads the free Spamhaus DROP, blocklist.de and CINS Army feeds. Operators can also enable AbuseIPDB lookups with an API key.
 
 ## Where your data goes
 
@@ -153,7 +154,7 @@ CSM can use other reputation sources alongside the central list. It reads the fr
 - **A WAF with its own ruleset.** Imunify360, BitNinja and CrowdSec each ship one. CSM monitors ModSecurity and supplements the installed ruleset on cPanel.
 - **A view for hosting customers.** Imunify360 shows each customer their own findings inside the panel. CSM's Web UI is for the server admin.
 - **One console for a fleet.** BitNinja and CrowdSec manage many servers from one place. CSM exposes an API, metrics and logs per host and leaves the fleet view to your own tooling.
-- **Track record and support.** Imunify360 and BitNinja have years of production use on many servers, research teams and support desks. PidginHost develops and supports CSM.
+- **Track record and support.** Imunify360 and BitNinja have years of production use on many servers, research teams and support desks. CSM is the youngest project here and comes from one company, PidginHost, which develops and supports it.
 - **Reach beyond Linux hosting.** CrowdSec runs on FreeBSD, Windows and Kubernetes and has a hub with hundreds of community detection scenarios. Its MIT license is also more permissive than AGPL.
 - **Simplicity.** Fail2ban and CSF are small, well understood and available everywhere. If all you need is to ban addresses after failed logins, they are enough.
 
