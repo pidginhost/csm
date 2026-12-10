@@ -74,7 +74,7 @@ func TestAdmissionLedgerLiveStartPreservesInvalidFeatures(t *testing.T) {
 		raw  []byte
 		want error
 	}{
-		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1<<5), ErrAdmissionSchema},
+		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1<<6), ErrAdmissionSchema},
 		{"malformed", []byte{1}, admission.ErrCorruptRecord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,7 +101,7 @@ func TestAdmissionLedgerRefusesUnknownFeatures(t *testing.T) {
 		raw  []byte
 		want error
 	}{
-		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<5), ErrAdmissionSchema},
+		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<6), ErrAdmissionSchema},
 		{"malformed", []byte{1}, admission.ErrCorruptRecord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

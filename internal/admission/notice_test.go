@@ -56,6 +56,34 @@ func TestGapNoticeClassifiesEvents(t *testing.T) {
 	}
 }
 
+// A block withheld for customer standing is never a response gap: no
+// event, tier or mode raises a notice for it.
+func TestGapNoticeNeverForCustomerStanding(t *testing.T) {
+	for _, event := range []GapEvent{GapDeferred, GapEnded, GapOutcome} {
+		for _, tier := range []Tier{
+			{Class: ClassC2, Severity: SeverityCritical},
+			{Class: ClassC3, Severity: SeverityCritical},
+			{Class: ClassC3, Severity: SeverityHigh},
+			{Class: ClassC2, Severity: SeverityHigh},
+		} {
+			for _, live := range []bool{false, true} {
+				if got := GapNotice(event, ReasonCustomerStanding, 0, tier, live); got != 0 {
+					t.Errorf("event %d, tier %+v, live %v: %v, want none", event, tier, live, got)
+				}
+			}
+		}
+	}
+}
+
+func TestNoticeKeyRefusesCustomerStanding(t *testing.T) {
+	for _, kind := range []NoticeKind{NoticeWithheld, NoticeWithheldWarning} {
+		err := NoticeKey{Kind: kind, Reason: ReasonCustomerStanding}.validate()
+		if r, ok := ReasonOf(err); !ok || r != ReasonInvalid {
+			t.Errorf("%v key: %v, want an invalid refusal", kind, err)
+		}
+	}
+}
+
 func TestNoticeKindsNameTheirChecks(t *testing.T) {
 	for k, want := range map[NoticeKind]struct {
 		check    string
