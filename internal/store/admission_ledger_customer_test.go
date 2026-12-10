@@ -3,10 +3,15 @@ package store
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	bolt "go.etcd.io/bbolt"
 )
 
 // A block withheld for customer standing records the customer standing
@@ -99,5 +104,234 @@ func TestAdmissionLedgerCustomerStandingCheckpointSetsFeature(t *testing.T) {
 	committed := f.snapshot()
 	if _, _, err := f.l.EnqueueGroup(nil, &cp); err != nil || !reflect.DeepEqual(committed, f.snapshot()) {
 		t.Fatalf("replayed checkpoint changed the ledger: %v", err)
+	}
+}
+
+// standingAt answers account for exactly the listed targets.
+func standingAt(account string, at ...admission.Target) admission.StandingLookup {
+	return func(target admission.Target) (string, bool) {
+		if slices.Contains(at, target) {
+			return account, true
+		}
+		return "", false
+	}
+}
+
+// intelQueued queues a block of target whose only root is outside intel.
+func (f *ledgerFixture) intelQueued(target string) admission.CandidateID {
+	f.t.Helper()
+	f.nextGeneration()
+	root := f.published(evidenceSpec{producer: f.rep, check: "reputation", target: target, cursor: fmt.Sprintf("intel=%d", f.generation)})
+	_, id := f.enqueue(f.request(target, root))
+	return id
+}
+
+// wantWithheld fails unless err withholds for the standing of account.
+func wantWithheld(t *testing.T, what string, err error, account string) {
+	t.Helper()
+	var w *admission.WithheldForCustomer
+	if reason, _ := admission.ReasonOf(err); reason != admission.ReasonCustomerStanding || !errors.As(err, &w) || w.Account != account {
+		t.Fatalf("%s: err = %v, want withheld for customer standing", what, err)
+	}
+}
+
+// wantUnnamed fails if any ledger record names account.
+func (f *ledgerFixture) wantUnnamed(account string) {
+	f.t.Helper()
+	for k, v := range f.snapshot() {
+		if strings.Contains(k, account) || strings.Contains(v, account) {
+			f.t.Fatalf("ledger record %q names the customer", k)
+		}
+	}
+}
+
+// A block resting on outside intel alone is withheld at reservation when
+// its target holds customer standing: nothing is reserved, charged or
+// written. It ends withheld through Terminate, as every reservation
+// refusal does, and no record names the customer.
+func TestAdmissionLedgerStandingWithholdsReservation(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.intelQueued("192.0.2.30")
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	ceiling, attempts, before := f.ceilingState(), f.attemptRows(), f.snapshot()
+	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantWithheld(t, "Reserve", err, "carol")
+	if granted || !reflect.DeepEqual(f.ceilingState(), ceiling) || f.attemptRows() != attempts || !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatal("a withheld reservation changed the ledger")
+	}
+	c, err := f.l.Terminate(id, admission.ReasonCustomerStanding)
+	if err != nil || c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding || c.Attempts != 0 {
+		t.Fatalf("Terminate = %+v, %v", c, err)
+	}
+	if !reflect.DeepEqual(f.ceilingState(), ceiling) || f.attemptRows() != attempts {
+		t.Fatal("the withheld ending spent an attempt or a ceiling charge")
+	}
+	f.wantUnnamed("carol")
+}
+
+// A dry-run ending is withheld the same way and changes nothing.
+func TestAdmissionLedgerStandingWithholdsDryRunEnding(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.intelQueued("192.0.2.30")
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	before := f.snapshot()
+	_, changed, err := f.l.EndDryRun(id)
+	wantWithheld(t, "EndDryRun", err, "carol")
+	if changed || !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatal("a withheld dry-run ending changed the ledger")
+	}
+}
+
+// An observe preview before the live start is withheld the same way: it
+// reserves nothing and names no victim.
+func TestAdmissionLedgerStandingWithholdsObserve(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.intelQueued("192.0.2.30")
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	if f.l.LiveStarted() {
+		t.Fatal("fixture: the ledger started live")
+	}
+	before := f.snapshot()
+	_, _, granted, victim, err := f.l.ObserveVictim(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantWithheld(t, "ObserveVictim", err, "carol")
+	if granted || victim != (admission.EvictionVictim{}) || !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatal("a withheld preview changed the ledger")
+	}
+}
+
+// Local evidence merged into queued intel work lifts the withhold: the
+// rule reads the candidate's roots as they are at the reservation.
+func TestAdmissionLedgerStandingSeesMergedLocalRoot(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.intelQueued("192.0.2.30")
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	_, _, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantWithheld(t, "intel alone", err, "carol")
+	local := f.published(evidenceSpec{target: "192.0.2.30", cursor: "local"})
+	merged, created, err := f.l.Enqueue(f.request("192.0.2.30", local))
+	if err != nil || created || len(merged.Roots) != 2 {
+		t.Fatalf("coalesce = %+v, created %v, %v", merged, created, err)
+	}
+	c, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil || !granted || c.State != admission.StateReserved {
+		t.Fatalf("Reserve with a local root = %+v, granted %v, %v", c, granted, err)
+	}
+}
+
+// Standing is decided before the recovery hold: work on a target an
+// unresolved attempt holds ends withheld instead of waiting for recovery.
+func TestAdmissionLedgerStandingBeforeRecoveryHold(t *testing.T) {
+	f := newLedgerFixture(t)
+	_, u := f.admitted(time.Hour)
+	if _, _, _, err := f.l.Execute(u.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.l.Finish(u.Attempt.ID, admission.DispositionUnknown); err != nil {
+		t.Fatal(err)
+	}
+	id := f.intelQueued("192.0.2.10")
+	_, _, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantLedgerReason(t, "without standing", err, admission.ReasonPendingRecovery)
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.10")))
+	_, _, _, err = f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantWithheld(t, "Reserve", err, "carol")
+	_, _, err = f.l.EndDryRun(id)
+	wantWithheld(t, "EndDryRun", err, "carol")
+}
+
+// newIntelRangeFixture is a ledger fixture whose range entry wraps the
+// intel check, so a prefix can rest on outside intel alone.
+func newIntelRangeFixture(t *testing.T) *ledgerFixture {
+	t.Helper()
+	reg, err := admission.NewRegistry(ledgerLookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := reg.Register(admission.ProducerSpec{ID: "reputation_scan", Entry: admission.EntryScan, Observation: admission.ObservationScanPass, Checks: []string{"reputation"},
+		Claims: []admission.ClaimKind{admission.ClaimAccount}, Attribution: admission.Attributions(admission.AttributionDerived)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = reg.Register(admission.ProducerSpec{ID: "asn_crawl", Entry: admission.EntryASNCrawl, Observation: admission.ObservationScanPass, Checks: []string{"reputation"}}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Seal()
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	f := &ledgerFixture{t: t, db: db, reg: reg, rep: rep, since: time.Hour}
+	if f.l, err = OpenAdmissionLedger(db, reg); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.l.SetCeiling(fixtureCeiling); err != nil {
+		t.Fatal(err)
+	}
+	f.tickAt(ledgerT0)
+	f.refresh([]string{"alice", "bob"}, nil)
+	return f
+}
+
+// A prefix asks the lookup about the whole prefix once, and standing
+// inside it withholds a range resting on intel alone.
+func TestAdmissionLedgerStandingWithholdsPrefix(t *testing.T) {
+	f := newIntelRangeFixture(t)
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := f.published(evidenceSpec{producer: f.rep, check: "reputation", target: "198.51.100.7", cursor: "range"})
+	req := f.request("198.51.100.7", root)
+	req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryASNCrawl
+	_, id := f.enqueue(req)
+	var asked []admission.Target
+	f.l.SetStanding(func(target admission.Target) (string, bool) {
+		asked = append(asked, target)
+		return standingAt("carol", prefix)(target)
+	})
+	before := f.snapshot()
+	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantWithheld(t, "Reserve", err, "carol")
+	if granted || len(asked) != 1 || asked[0] != prefix || !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatalf("granted %v, lookup asked %d times, first %v", granted, len(asked), asked)
+	}
+}
+
+// A root the rule cannot read is damage, never read as missing local
+// evidence: the reservation fails and nothing is withheld.
+func TestAdmissionLedgerStandingRootReadError(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.intelQueued("192.0.2.30")
+	root := f.candidateOf(id).Roots[0]
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionEvidenceBucket)).Delete([]byte(root))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if granted || !isCorrupt(err) {
+		t.Fatalf("Reserve with an unreadable root: granted %v, %v; want a corrupt record", granted, err)
+	}
+	_, _, err = f.l.EndDryRun(id)
+	if !isCorrupt(err) {
+		t.Fatalf("EndDryRun with an unreadable root: %v; want a corrupt record", err)
+	}
+}
+
+// Without a lookup the rule is off: intel work reserves and ends as a dry
+// run as before, and clearing a lookup turns the rule off again.
+func TestAdmissionLedgerNoStandingLookupChangesNothing(t *testing.T) {
+	f := newLedgerFixture(t)
+	reserved := f.intelQueued("192.0.2.30")
+	if _, _, granted, err := f.l.Reserve(reserved, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("Reserve without a lookup: granted %v, %v", granted, err)
+	}
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.31")))
+	f.l.SetStanding(nil)
+	dry := f.intelQueued("192.0.2.31")
+	if _, changed, err := f.l.EndDryRun(dry); err != nil || !changed {
+		t.Fatalf("EndDryRun after clearing the lookup: changed %v, %v", changed, err)
 	}
 }

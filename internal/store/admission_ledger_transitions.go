@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -244,9 +245,18 @@ func (l *AdmissionLedger) EndDryRun(id admission.CandidateID) (admission.Candida
 	return c, changed, nil
 }
 
+// SetStanding installs the customer standing lookup that reservations,
+// observe previews and dry-run endings consult for block work. nil turns
+// the rule off.
+func (l *AdmissionLedger) SetStanding(lookup admission.StandingLookup) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.standing = lookup
+}
+
 // ready refuses queued candidate c as a reservation of it would before
-// charging anything: during its retry backoff, once stale, or while an
-// unresolved attempt holds its target.
+// charging anything: during its retry backoff, once stale, when withheld
+// for customer standing, or while an unresolved attempt holds its target.
 func (q *queueTx) ready(c admission.Candidate) error {
 	switch {
 	case q.now.Before(c.NotBefore):
@@ -256,12 +266,37 @@ func (q *queueTx) ready(c admission.Candidate) error {
 	case c.Attempts > 0 && !q.now.Before(c.ExpiresAt):
 		return refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
+	if err := q.customerWithheld(c); err != nil {
+		return err
+	}
 	held, err := q.heldTarget(c.Key.Target)
 	if err != nil {
 		return err
 	}
 	if held {
 		return refusal(admission.ReasonPendingRecovery, "an unresolved attempt holds the target")
+	}
+	return nil
+}
+
+// customerWithheld refuses block work c when the standing lookup finds a
+// customer at its target and no root is local or compromise evidence. The
+// refusal carries the account to the caller only; ending the candidate
+// records the reason alone.
+func (q *queueTx) customerWithheld(c admission.Candidate) error {
+	if q.standing == nil || !c.Key.Kind.Block() {
+		return nil
+	}
+	roots, err := loadRoots(q.tx, q.reg, c.Roots)
+	// A queued candidate's roots stay published: a missing one is damage.
+	if errors.Is(err, admission.ErrEvidenceUnpublished) {
+		return admission.ErrCorruptRecord
+	}
+	if err != nil {
+		return err
+	}
+	if account, withhold := admission.CustomerWithhold(c, roots, q.standing); withhold {
+		return &admission.WithheldForCustomer{Account: account}
 	}
 	return nil
 }
@@ -372,6 +407,9 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	case c.Attempts >= admission.MaxAttempts:
 		return c, admission.AttemptRecord{}, false, admission.ErrCorruptRecord
+	}
+	if err = q.customerWithheld(c); err != nil {
+		return c, admission.AttemptRecord{}, false, err
 	}
 	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
