@@ -1637,7 +1637,7 @@ Queued work whose response the configuration has stopped allowing ends refused a
 
 #### Customer standing
 
-A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. The first such record sets the customer standing feature bit and leaves the schema as it was. A build that does not know the bit refuses the ledger.
+A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
 
 A full outcome bucket, with every key at its largest count, is 34396 bytes against a bound of 34 KiB.
 

@@ -59,16 +59,26 @@ func TestGapNoticeClassifiesEvents(t *testing.T) {
 // A block withheld for customer standing is never a response gap: no
 // event, tier or mode raises a notice for it.
 func TestGapNoticeNeverForCustomerStanding(t *testing.T) {
-	for _, event := range []GapEvent{GapDeferred, GapEnded, GapOutcome} {
-		for _, tier := range []Tier{
-			{Class: ClassC2, Severity: SeverityCritical},
-			{Class: ClassC3, Severity: SeverityCritical},
-			{Class: ClassC3, Severity: SeverityHigh},
-			{Class: ClassC2, Severity: SeverityHigh},
-		} {
+	tiers := []Tier{{}}
+	for class := ClassC1; class <= ClassC3; class++ {
+		for sev := SeverityWarning; sev <= SeverityCritical; sev++ {
+			tiers = append(tiers, Tier{Class: class, Severity: sev})
+		}
+	}
+	for _, tc := range []struct {
+		event   GapEvent
+		outcome Disposition
+	}{
+		{GapDeferred, 0},
+		{GapEnded, 0},
+		{GapOutcome, 0},
+		{GapOutcome, DispositionFailed},
+		{GapOutcome, DispositionUnknown},
+	} {
+		for _, tier := range tiers {
 			for _, live := range []bool{false, true} {
-				if got := GapNotice(event, ReasonCustomerStanding, 0, tier, live); got != 0 {
-					t.Errorf("event %d, tier %+v, live %v: %v, want none", event, tier, live, got)
+				if got := GapNotice(tc.event, ReasonCustomerStanding, tc.outcome, tier, live); got != 0 {
+					t.Errorf("event %d, outcome %v, tier %+v, live %v: %v, want none", tc.event, tc.outcome, tier, live, got)
 				}
 			}
 		}

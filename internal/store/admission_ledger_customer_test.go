@@ -62,3 +62,42 @@ func TestAdmissionLedgerCustomerStandingRaisesNoNotice(t *testing.T) {
 		t.Fatal("a customer standing ending spent an attempt or a ceiling charge")
 	}
 }
+
+func TestAdmissionLedgerCustomerStandingCheckpointSetsFeature(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.begin()
+	if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
+		t.Fatal(err)
+	}
+	schema := f.schema()
+	in := f.ingress()
+	in.Refuse(&admission.Error{Reason: admission.ReasonCustomerStanding}, admission.SeverityCritical)
+	cp := in.Checkpoint()
+	before := f.snapshot()
+	f.failNext("group")
+	if _, _, err := f.l.EnqueueGroup(nil, &cp); err == nil || !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatal("failed checkpoint changed the ledger")
+	}
+	if _, _, err := f.l.EnqueueGroup(nil, &cp); err != nil {
+		t.Fatal(err)
+	}
+	if bits, found := f.metaFeatures(); !found || bits != featureLive|1<<5 {
+		t.Fatalf("checkpoint features = %#x, want the live and customer standing bits", bits)
+	}
+	if got := f.schema(); got != schema {
+		t.Fatalf("checkpoint schema = %d, want %d", got, schema)
+	}
+	key := admission.CountKey{Event: admission.EventRefused, Reason: admission.ReasonCustomerStanding}
+	if got := f.count(key); got != 1 {
+		t.Fatalf("checkpoint lifetime count = %d, want 1", got)
+	}
+	for _, span := range admission.Spans() {
+		if got := f.outcomesAt(span, f.wall).Count(admission.QueueOutcome(key.Event, key.Reason, admission.Tier{})); got != 1 {
+			t.Fatalf("%v count = %d, want 1", span, got)
+		}
+	}
+	committed := f.snapshot()
+	if _, _, err := f.l.EnqueueGroup(nil, &cp); err != nil || !reflect.DeepEqual(committed, f.snapshot()) {
+		t.Fatalf("replayed checkpoint changed the ledger: %v", err)
+	}
+}

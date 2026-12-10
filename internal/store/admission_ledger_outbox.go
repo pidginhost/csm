@@ -230,8 +230,19 @@ func proveOutcomes(tx *bolt.Tx, now time.Time) error {
 // flushOutcomes adds the transaction's counted events to the bucket of
 // each span that holds the transaction's time.
 func (q *queueTx) flushOutcomes() error {
-	if len(q.outcomes.Rows()) == 0 {
+	rows := q.outcomes.Rows()
+	if len(rows) == 0 {
 		return nil
+	}
+	// Refused arrivals and ingress checkpoints can store the reason only
+	// in counters, without a candidate to mark the ledger.
+	for _, row := range rows {
+		if row.Key.Reason == admission.ReasonCustomerStanding {
+			if err := addFeature(q.tx, featureCustomerStanding); err != nil {
+				return err
+			}
+			break
+		}
 	}
 	windows := q.tx.Bucket([]byte(admissionWindowsBucket))
 	for _, span := range admission.Spans() {
