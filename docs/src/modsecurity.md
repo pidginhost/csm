@@ -162,7 +162,7 @@ The WordPress comment payload filter refuses comment and review submissions that
 
 It covers WordPress core comments and WooCommerce product reviews submitted to `wp-comments-post.php`, including subdirectory installs and URLs with path info. Comments can contain ordinary XML tags such as `<scripture>` and links with query parameters. A handler assignment paired with autofocus can be refused in either order. Quoted prose that resembles a handler assignment can also return a 403.
 
-Only POST submissions are inspected, including forms submitted from another site. A GET carrying the same text passes. On a POST, the filter checks query parameters and, with `SecRequestBodyAccess On`, parsed form fields.
+Only POST submissions are inspected, including forms submitted from another site. A GET carrying the same text passes. On a POST, the filter checks parsed form fields when `SecRequestBodyAccess On` is set. Apache also checks the query parameters of a POST, LiteSpeed does not. WordPress reads comment fields from the form body only.
 
 Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender.
 
