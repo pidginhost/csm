@@ -297,7 +297,7 @@ A failed firewall release returns an error and clears no threat state. Authentic
 
 When an automatic block applies to an address that logged in successfully as a customer in the last 30 days (cPanel, webmail, SMTP, IMAP or POP), CSM alerts you at once. It sends one email and the generic alert webhook as event `customer_block`, with the blocks under `csm.customer_blocks`. See the [API reference](api.md#summary-and-customer-block-webhooks).
 
-The alert is the false-positive check of automatic blocking. It is never an exemption: the block stands for its configured length.
+The alert is the false-positive check of automatic blocking. It is never an exemption: the block stands for its configured length. A block based only on threat feeds or central intelligence can be withheld before it applies; see [Customer standing](#customer-standing).
 
 The alert names:
 
@@ -324,6 +324,21 @@ How it is delivered:
 - It does not spend the hourly alert budget, goes out with `alerts.block_digest` off and ignores `alerts.block_digest.channel`.
 - A phpanel webhook does not receive it.
 - Dry-run and observe-mode verdicts that would have blocked a known customer are listed in the [daily summary](configuration.md#daily-summary) instead.
+
+### Customer standing
+
+An address has customer standing when a customer logged in from it in the last 30 days through a trusted login: cPanel, webmail, Exim SMTP, or IMAP or POP verified through the system journal. FTP logins and login lines CSM cannot verify never give standing. An IPv6 address counts by its /64.
+
+CSM withholds an automatic block that rests only on threat feeds or central intelligence when its address has standing. A range block is withheld when any address inside the range has standing. The block is not applied.
+
+Standing never withholds:
+
+- a block that also has local attack or compromise evidence, such as brute force against this server
+- a challenge
+
+Each withheld block raises a High `auto_block_withheld_customer` alert. It names the address or range, the customer account, and the check that asked for the block. The alert repeats at most once a day for the same address and account. Dry runs and previews count a withheld block but raise no alert.
+
+One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Logins saved before the upgrade count under the account stored with them.
 
 ### Verdict callback (advisory)
 

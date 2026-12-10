@@ -544,6 +544,15 @@ func (k *knownCustomers) StandingWithin(p netip.Prefix) (account string, ok bool
 	return best.c.MailAccount, best.addr.IsValid()
 }
 
+// TargetStanding is the standing at an admission target: at its address
+// for an address or service, inside its prefix for a range.
+func (k *knownCustomers) TargetStanding(t admission.Target) (account string, ok bool) {
+	if addr, isAddr := t.Addr(); isAddr {
+		return k.Standing(addr)
+	}
+	return k.StandingWithin(t.Prefix())
+}
+
 func hasStanding(c store.KnownCustomer, now time.Time) bool {
 	return c.MailAccount != "" && !knownCustomerExpired(c.MailAt, now)
 }
