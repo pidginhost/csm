@@ -244,7 +244,7 @@ func TestAdmissionLedgerStandingBeforeRecoveryHold(t *testing.T) {
 // block could never run.
 func TestAdmissionLedgerStandingLeavesExpiredRetryStale(t *testing.T) {
 	f := newLedgerFixture(t)
-	id := f.intelQueued("192.0.2.30")
+	id := f.intelQueued("192.0.2.10")
 	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -253,20 +253,39 @@ func TestAdmissionLedgerStandingLeavesExpiredRetryStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry := f.candidateOf(id)
-	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.10")))
 	f.tickAt(retry.NotBefore)
 	_, _, _, err = f.l.Reserve(id, admission.LaneGeneral, time.Time{})
 	wantWithheld(t, "retry before its expiry", err, "carol")
+	_, _, _, err = f.l.ReserveLong(id, admission.LaneGeneral, time.Time{})
+	wantWithheld(t, "long reservation before expiry", err, "carol")
+
+	// Another generation can leave a recovery hold during the retry wait.
+	_, other := f.admitted(time.Hour)
+	if _, _, _, err = f.l.Execute(other.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(other.Attempt.ID, admission.DispositionUnknown); err != nil {
+		t.Fatal(err)
+	}
 	f.tickAt(retry.ExpiresAt)
 	if !f.wall.Before(retry.AgeOut) {
 		t.Fatal("fixture: the retry aged out before its expiry")
 	}
-	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, time.Time{})
-	if reason, _ := admission.ReasonOf(err); granted || reason != admission.ReasonStale {
-		t.Fatalf("Reserve of an expired retry: granted %v, %v; want stale", granted, err)
+	before := f.snapshot()
+	for name, reserve := range map[string]func(admission.CandidateID, admission.Lane, time.Time) (admission.Candidate, admission.AttemptRecord, bool, error){
+		"Reserve": f.l.Reserve, "ReserveLong": f.l.ReserveLong, "Observe": f.l.Observe,
+	} {
+		_, _, granted, err := reserve(id, admission.LaneGeneral, time.Time{})
+		if reason, _ := admission.ReasonOf(err); granted || reason != admission.ReasonStale {
+			t.Errorf("%s of an expired retry: granted %v, %v; want stale", name, granted, err)
+		}
 	}
 	_, _, err = f.l.EndDryRun(id)
 	wantLedgerReason(t, "EndDryRun of an expired retry", err, admission.ReasonStale)
+	if !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatal("refusing an expired retry changed the ledger")
+	}
 }
 
 // newIntelRangeFixture is a ledger fixture whose range entry wraps the
