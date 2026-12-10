@@ -62,6 +62,25 @@ Until then kernel capabilities are probed at runtime and reported by
 `csm doctor`; a new kernel dependency needs a runtime probe and a doctor
 check either way.
 
+## Priority 1 -- protection that fails silently
+
+### An account can switch PHP Shield off unseen
+
+**Problem:** PHP Shield loads through `auto_prepend_file` in a PHP ini file.
+A per-directory PHP setting that an account can write replaces that value,
+and a marker file in the account's home turns the Shield off. Neither raises
+a finding, and the Shield still reports as installed. An attacker who can
+write files in an account can remove this layer before running a webshell.
+
+**Acceptance:** the per-account opt-out is an operator setting that only root
+can change, and existing marker files are carried over on upgrade; where the
+PHP handler allows it the prepend value is pinned so an account cannot
+replace it; a per-directory setting that changes or clears it raises a
+finding with an automatic response, in real time and in scheduled scans; the
+Web UI and `csm doctor` list accounts whose PHP runs without the Shield.
+
+**Size:** M.
+
 ## Priority 2 -- detection precision and response safety
 
 None of these should be closed by raising a threshold or excluding a path.
@@ -567,6 +586,91 @@ same weight.
 logs; if adopted, an SMTP crack revokes standing on every spelling of the
 mailbox and reaches the same response as an IMAP crack, and a stale client
 retrying an old password does not.
+
+**Size:** M.
+
+### PHP Shield content checks stop at WordPress
+
+**Problem:** the Shield's webshell check runs only for a script requested
+directly under `wp-content`, and reads only the start of the file. Anywhere
+else the Shield blocks by path alone: a command parameter is logged, not
+blocked. A webshell in another CMS, in a custom application or past the read
+limit runs unless another layer catches it.
+
+**Acceptance:** the check covers a directly requested script in every site
+layout CSM resolves, including `account_roots`, and reads the whole file
+inside a stated cost budget; planted samples in each CMS that CSM scans are
+blocked; the clean corpus and the stock admin tools of those CMSs produce no
+block; the per-request cost is measured and published.
+
+**Size:** M.
+
+### PHP Shield installs only on cPanel, CloudLinux and LiteSpeed PHP
+
+**Problem:** `csm enable --php-shield` writes its ini file only into the
+EasyApache, CloudLinux alt-php and LiteSpeed PHP directories. On a Debian,
+Ubuntu or RHEL host with distribution PHP it prints a manual step that the
+operator must repeat for every PHP version.
+
+**Acceptance:** install, upgrade and uninstall cover distribution PHP-FPM and
+Apache PHP on the supported distributions; a PHP version installed later
+gets the Shield without operator action; `csm doctor` names PHP versions that
+run without it; an integration test on a Debian-family and a RHEL-family
+server requests a script in a blocked path and gets the Shield's denial.
+
+**Size:** M.
+
+### PHP Shield cannot see what a script does once it runs
+
+**Problem:** PHP Shield is PHP code that runs once, before the requested
+script. It does not see code loaded by `include`, code decoded and evaluated
+at run time, or what a script does after it starts: commands, file writes
+and outbound connections. Imunify360's Proactive Defense is a PHP extension
+that sees these, can stop a script mid-run and names the script that let the
+attack in. This is the largest gap in the
+[comparison](docs/src/comparison.md#where-the-others-are-stronger).
+
+**Acceptance:** staged.
+
+1. A design note picks the run-time hook: a PHP extension that sees every
+   compiled file, every evaluated string and the calls to process, file-write
+   and network functions; kernel-side enforcement built on the existing BPF
+   telemetry; or both. It fixes the supported PHP versions and handlers, the
+   per-request overhead budget and the fail mode.
+2. Included files and evaluated strings are checked with the same rules as
+   the entry script, in every site layout.
+3. Rules cover behaviour: a web request that starts a shell, writes PHP into
+   a web root or opens an unexpected outbound connection. A match stops the
+   script, per account, and follows observe mode.
+4. A finding names the entry script, the include chain and the request, so
+   the operator sees which script let the attack in.
+5. The self-test bundle gains an included payload, a decode-then-evaluate
+   loader and a stock plugin file with an injected include. All three are
+   stopped, the clean corpus produces no block, and the measured overhead is
+   inside the budget on every supported PHP version.
+
+**Depends on:**
+[an account can switch PHP Shield off unseen](#an-account-can-switch-php-shield-off-unseen).
+
+**Size:** L.
+
+### CSM ModSecurity rules load only on cPanel
+
+**Problem:** CSM writes its own ModSecurity rules into cPanel's ModSecurity
+user configuration and nowhere else. On other Apache, Nginx and LiteSpeed
+hosts CSM reads ModSecurity events and blocks on them, but its virtual
+patches and WordPress rules are not loaded, and the Web UI rule page needs
+three settings filled in by hand. The rule regression test runs against
+Apache ModSecurity v2 only; Nginx uses v3.
+
+**Acceptance:** on Debian-family and RHEL-family hosts with Apache or Nginx
+and ModSecurity, CSM installs its rules through one managed include, leaves
+operator and OWASP CRS files unchanged, reloads the web server and restores
+the previous state when the configuration test fails; no CSM rule ID matches
+an ID that OWASP CRS uses in its setup file; the regression test passes
+against ModSecurity v2 and v3; uninstall removes only what CSM added; the
+Web UI rule page works without manual settings; `csm doctor` reports a host
+where ModSecurity runs without the CSM rules.
 
 **Size:** M.
 
