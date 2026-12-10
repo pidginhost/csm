@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - WordPress comments and reviews carrying script payloads are now refused, and repeated submissions count toward automatic blocking.
 - CSM detects WordPress comment and review floods and can challenge or temporarily block the sending address.
 - Database scans now catch more disguised forms of character-code script obfuscation.

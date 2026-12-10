@@ -99,7 +99,7 @@ func evalSite(file string, line string) string {
 func TestPHPShieldEvalFatalAtRootOwnedSystemScriptIsWarning(t *testing.T) {
 	toolkitTree(t)
 	for _, site := range []string{evalSite(toolkitEvalCommand, "44"), evalSite(toolkitEvalFileCommand, "113")} {
-		f, quiet := parsePHPShieldEventLine(evalFatalLine(site))
+		f, quiet := parsePHPShieldEventLine(evalFatalLine(site), nil)
 		if f == nil || quiet {
 			t.Fatalf("%s: event lost: quiet=%v finding=%+v", site, quiet, f)
 		}
@@ -186,7 +186,7 @@ func TestPHPShieldEvalFatalOutsideRootOwnedCodeStaysHigh(t *testing.T) {
 		"empty path before the line":   "(44) : eval()'d code",
 		"root directory as call site":  evalSite("/", "44"),
 	} {
-		f, quiet := parsePHPShieldEventLine(evalFatalLine(errorFile))
+		f, quiet := parsePHPShieldEventLine(evalFatalLine(errorFile), nil)
 		if f == nil || quiet {
 			t.Fatalf("%s: event lost: quiet=%v finding=%+v", name, quiet, f)
 		}
@@ -388,7 +388,7 @@ func TestPHPShieldEvalFatalRequestClaimsDoNotReplaceFilesystemProof(t *testing.T
 			{evalSite("/home/exampleuser/public_html/plugin.php", "12"), alert.High},
 		} {
 			line := "[2026-01-02 03:04:05] EVAL_FATAL " + ip + " script=" + tc.site + " " + request + " details=eval failure"
-			f, quiet := parsePHPShieldEventLine(line)
+			f, quiet := parsePHPShieldEventLine(line, nil)
 			if quiet || f == nil || f.Severity != tc.want {
 				t.Fatalf("claims %q site %q: quiet=%v finding=%+v, want %v", claims, tc.site, quiet, f, tc.want)
 			}

@@ -377,6 +377,7 @@ var settingsSections = []SettingsSection{
 		Restart:  true,
 		Fields: []SettingsField{
 			{YAMLPath: "enabled", Type: "bool", Label: "PHP Shield enabled"},
+			{YAMLPath: "exempt_accounts", Type: "[]string", Label: "Exempt accounts", Help: "Hosting accounts where the Shield logs what it would block instead of blocking it. One per line. Takes effect after a restart."},
 		},
 	},
 	{

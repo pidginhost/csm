@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/config"
 )
 
 func TestParsePHPShieldLineBlockPath(t *testing.T) {
@@ -90,7 +89,7 @@ func TestProcessPHPShieldEventPacketArchivesAndEmits(t *testing.T) {
 	line := `[2026-04-12 10:00:00] BLOCK_PATH ip=203.0.113.5 script=/tmp/evil.php details=blocked`
 	archive := filepath.Join(dir, "events.log")
 	alerts := make(chan alert.Finding, 1)
-	processed, err := processPHPShieldEventPacket([]byte(line+"\n"), archive, &config.Config{}, alerts)
+	processed, err := processPHPShieldEventPacket([]byte(line+"\n"), archive, nil, alerts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +147,7 @@ func TestProcessPHPShieldEventPacketRejectsUntrustedRecords(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			alerts := make(chan alert.Finding, 1)
-			processed, err := processPHPShieldEventPacket(packet, archive, &config.Config{}, alerts)
+			processed, err := processPHPShieldEventPacket(packet, archive, nil, alerts)
 			if err != nil || processed || len(alerts) != 0 {
 				t.Fatalf("processed=%t alerts=%d error=%v, want rejected packet", processed, len(alerts), err)
 			}
@@ -164,7 +163,7 @@ func TestProcessPHPShieldEventPacketEmitsWhenArchiveUnavailable(t *testing.T) {
 	line := `[2026-04-12 10:00:00] EVAL_FATAL ip=1.2.3.4 script=/tmp/x.php`
 	archive := filepath.Join(dir, "missing", "events.log")
 	alerts := make(chan alert.Finding, 1)
-	processed, err := processPHPShieldEventPacket([]byte(line), archive, &config.Config{}, alerts)
+	processed, err := processPHPShieldEventPacket([]byte(line), archive, nil, alerts)
 	if err == nil || !processed {
 		t.Fatalf("processed=%t error=%v, want emitted event plus archive error", processed, err)
 	}
