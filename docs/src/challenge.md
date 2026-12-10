@@ -52,6 +52,7 @@ Only pre-auth attack signals that a browser can see are eligible:
 - `wp_login_bruteforce`
 - `xmlrpc_abuse`
 - `wp_user_enumeration`
+- `wp_comment_flood`
 - `webmail_bruteforce`
 - `http_scanner_profile`
 - `http_claimed_bot_unverified`

@@ -12,6 +12,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - WordPress comments and reviews carrying script payloads are now refused, and repeated submissions count toward automatic blocking.
+- CSM detects WordPress comment and review floods and can challenge or temporarily block the sending address.
 - Database scans now catch more disguised forms of character-code script obfuscation.
 - On cPanel, web attack detection and WordPress loopback warnings now also read plain-HTTP site traffic. Busy hosts may need a higher site log limit in Settings.
 - Local detections keep their normal response and timeout block when central intelligence challenges the same address.
