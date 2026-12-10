@@ -173,7 +173,7 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 
 The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
-A live owner that withholds a previewed IP block because a customer recently logged in from the target writes a step with result `refused`. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. It is the only refused step the tool accepts.
+A live owner that withholds a stamped IP block preview because a customer recently logged in from the target writes a step with result `refused` when a flip names the preview. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. It is the only refused step the tool accepts. A withheld preview that no flip names writes no step. Only its hourly refusal count records it.
 
 In admission rows, these also refuse the run:
 
@@ -296,7 +296,7 @@ If an incident or central block lacks its requested lifetime, or a scan block la
 
 Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks.
 
-A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block of a flip with only that count is refused and fails the flip. A block judged with its entry has no preview step, and that count explains it as a designed refusal. A withheld step with no legacy block is not reported: legacy did not block either.
+A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block of a flip with only that count is refused and fails the flip. The owner writes a withheld step only for a preview a flip names. A block judged with its entry has no withheld step, so that count explains it as a designed refusal. A withheld step with no legacy block is not reported: legacy did not block either.
 
 A flip is in one of three states:
 
