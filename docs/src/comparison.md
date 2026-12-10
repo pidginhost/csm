@@ -16,14 +16,14 @@ How to read it:
 | Open source | Yes, AGPL-3.0-or-later | No | No | Yes, GPLv3 | Yes, GPL | Engine yes (MIT), console no |
 | Cost | Free. Paid support is optional | Paid per server, from $12 a month | Paid per server. Free tier for a small VPS | Free | Free | Engine free. Console plans and larger blocklists are paid |
 | Real-time malware scanning | Yes | Yes | Yes | No | Yes | No |
-| CMS database scanning | Yes, 6 CMSs | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
+| CMS database scanning | Yes, 6 CMSs in supported account layouts | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
 | Web application firewall | No. Works with ModSecurity | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
 | Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
 | Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
-| Inbound spam filter | Optional rspamd integration on cPanel/Exim and Postfix | Add-on, cPanel only | No | No | No | No |
+| Inbound spam filter | Optional rspamd integration on cPanel/Exim and Postfix. IP scoring in Stalwart's filter | Add-on, cPanel only | No | No | No | No |
 | PHP run-time protection | Limited, through PHP Shield | Yes | No | No | No | No |
 | Live kernel patching | No | Yes, through KernelCare | No | No | No | No |
-| Shared attacker reputation | Opt-in, in active development | Yes, built in | Yes, built in | Public blocklists | No | Yes, built in |
+| Shared attacker reputation | Public feeds plus an opt-in central abuse database | Yes, built in | Yes, built in | Public blocklists | No | Yes, built in |
 | Runs without a vendor account or cloud | Yes | No | No | Yes | Yes | Yes, with fewer features |
 | ARM64 | Yes | No | No | Yes | Yes | Yes |
 | One console for many servers | No | View only | Yes | No | No | Yes |
@@ -47,7 +47,7 @@ How to read it:
 
 | | Real-time file scanning | Automatic cleanup | Database scanning |
 |---|---|---|---|
-| CSM | CSM scans files reported by fanotify with YAML and YARA-X signatures | Restorable quarantine. Optional cleanup backs up PHP and `.htaccess` files before removing supported injections | WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. Supported cleanup is reversible |
+| CSM | Watches for changes with fanotify. Scans with YAML signatures and optional YARA-X rules | Restorable quarantine. Optional cleanup backs up PHP and `.htaccess` files before removing supported injections | WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop in [supported account layouts](detection-deep.md#platform-support). Supported cleanup is reversible |
 | Imunify360 | fanotify, with an inotify fallback. Part of the analysis runs in the vendor's cloud | On by default. Removes the injected code and keeps the file, with an option to restore from backup | WordPress, Joomla and Magento 2 |
 | BitNinja | auditd or inotify | Quarantine. Cleaning injected files needs an extra setting | WordPress and Joomla on MySQL. Off by default |
 | CSF/LFD | None | None | None |
@@ -81,7 +81,7 @@ Imunify360 can run next to CSF, and turns off its own port blocking, DoS protect
 
 ## Mail
 
-- **CSM** detects mail login attacks. On cPanel with Exim, it also detects abusive PHP mail relays and suspicious forwarders. With response enabled, CSM can suspend a compromised mailbox or hold a cPanel account's outgoing mail. Optional attachment scanning uses ClamAV and YARA-X on the Exim spool. CSM configures inbound spam filtering through rspamd on cPanel/Exim and on Postfix hosts already wired to rspamd. Postfix with Dovecot gets login protection. CSM can also detect login abuse and suspend compromised mailboxes on Stalwart.
+- **CSM** detects mail login attacks. On cPanel with Exim, it also detects abusive PHP mail relays and suspicious forwarders. With response enabled, CSM can suspend a compromised mailbox or hold a cPanel account's outgoing mail. Optional attachment scanning uses ClamAV and YARA-X on the Exim spool. CSM configures inbound spam filtering through rspamd on cPanel/Exim and on Postfix hosts already wired to rspamd. Postfix with Dovecot gets login protection. On Stalwart, CSM can disable sign-in for a compromised account and supply an IP list to [Stalwart's own spam filter](antispam.md#stalwart-hosts).
 - **Imunify360** protects mail logins and controls who may use the SMTP ports. Spam filtering is Imunify Email, a separate add-on that needs cPanel.
 - **BitNinja** detects outbound spam from mail logs and reports it. It does not suspend or limit the account. It has no inbound spam filter.
 - **CSF/LFD** blocks mail login attacks, can restrict outgoing SMTP, and alerts on scripts and accounts that send a lot of mail.
@@ -89,9 +89,9 @@ Imunify360 can run next to CSF, and turns off its own port blocking, DoS protect
 
 ## Shared reputation and the central abuse database
 
-Imunify360, BitNinja and CrowdSec each run a network where one server's attacker becomes every server's blocked address. This is where they are strongest, because the value grows with the number of servers.
+The table below compares what each reputation network shares and how a server can respond to a listing.
 
-CSM's answer is the central abuse database. It is running, and it is still under active development, so this section will change. See [Abuse reporting](threat-intel.md#abuse-reporting) for node setup.
+CSM's central abuse database is running and under active development. See [Abuse reporting](threat-intel.md#abuse-reporting) for node setup.
 
 How it works today:
 
@@ -172,7 +172,7 @@ CSM can use other reputation sources alongside the central list. It reads the fr
 - You want a commercial suite managed from one cloud console across many servers: **BitNinja**.
 - You want an open source, self-hosted monitor that covers malware, mail, logins and the firewall on a hosting server, and you are comfortable operating it yourself or with PidginHost support: **CSM**.
 - You mainly want to ban attacking addresses on many kinds of systems, with a large community blocklist: **CrowdSec**. It also runs well next to a malware scanner.
-- You only need a firewall front end and login blocking: **CSF/LFD** or **Fail2ban**.
+- For login bans alone, consider **CSF/LFD** or **Fail2ban**. If you also need a firewall front end, choose **CSF/LFD**.
 
 ## Sources
 
