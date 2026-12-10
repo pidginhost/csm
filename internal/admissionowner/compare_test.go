@@ -651,3 +651,54 @@ func TestOwnerPreviewWithheldWritesStep(t *testing.T) {
 		})
 	}
 }
+
+// A stamped preview no flip names has no flip for a refused step to carry,
+// and the comparison refuses a refused step without one. Withheld for
+// standing, it writes no step; its unlabeled refusal count explains the
+// legacy block with its entry.
+func TestOwnerFlipLessWithheldWritesNoStep(t *testing.T) {
+	for _, mode := range []string{"live", "before live start", "switch to dry run"} {
+		t.Run(mode, func(t *testing.T) {
+			p := withIntelRegistry(t)
+			f := newOwnerFixture(t)
+			comparisonClock(t, f.host.now)
+			sink := &actionSink{}
+			policies := &policyReader{p: validPolicy(1)}
+			opts := previewOptions(f)
+			if mode != "before live start" {
+				opts = executeOptions(f, newFakeBlocks())
+				opts.Policy = policies.read
+			}
+			opts.WriteAudit = sink.write
+			opts.Standing = standingOf(map[string]string{"192.0.2.41": "alice"})
+			o := f.start(opts)
+			turn(t, o)
+			// Longer than the lease, but no flip names three days.
+			id := queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) {
+				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 3*day
+			})
+			if mode == "switch to dry run" {
+				policies.publish(dryPolicy(2))
+			}
+			turn(t, o)
+			if ended := candidate(t, o, id); ended.State != admission.StateWithheld || ended.Reason != admission.ReasonCustomerStanding {
+				t.Fatalf("candidate = %+v, want withheld for standing", ended)
+			}
+			turn(t, o)
+			o.Stop()
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			var counted uint64
+			for _, row := range sink.recs {
+				if row.Count == 0 || row.Result != decisionRefused || row.Error != "customer_standing" || row.Preview != "" ||
+					row.ActorDetail != admission.EntryIncident.String() || row.Action != admission.KindBlockIP.String() {
+					t.Fatalf("unexpected action row %+v", row)
+				}
+				counted += row.Count
+			}
+			if counted != 1 {
+				t.Fatalf("counted %d unlabeled refusals, want one", counted)
+			}
+		})
+	}
+}

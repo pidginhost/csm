@@ -835,7 +835,11 @@ func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.
 		step := o.previewStep(p, ended)
 		step.Result, step.Error = decisionRefused, reason.String()
 		k.preview = step.Preview
-		o.compare.addStep(step)
+		// A refused step must name its flip. Without one, the unlabeled
+		// count explains the legacy block with its entry.
+		if step.Preview != "" {
+			o.compare.addStep(step)
+		}
 	} else {
 		k.preview = o.candidateFlip(c)
 	}
