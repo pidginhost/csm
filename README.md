@@ -14,7 +14,7 @@ It runs on AlmaLinux, Rocky, RHEL, CloudLinux, Ubuntu and Debian, with or withou
 
 CSM is developed, maintained and commercially supported by [PidginHost](https://pidginhost.com). See [Support and development](#support-and-development).
 
-[Documentation](https://pidginhost.github.io/csm/) | [Installation](docs/src/installation.md) | [Configuration](docs/src/configuration.md) | [CLI](docs/src/cli.md) | [Web UI](docs/src/webui.md) | [Releases](https://github.com/pidginhost/csm/releases)
+[Documentation](https://pidginhost.github.io/csm/) | [Comparison](docs/src/comparison.md) | [Installation](docs/src/installation.md) | [Configuration](docs/src/configuration.md) | [CLI](docs/src/cli.md) | [Web UI](docs/src/webui.md) | [Releases](https://github.com/pidginhost/csm/releases)
 
 ## What it does
 
@@ -42,6 +42,30 @@ CSM is one Go daemon.
 | Fleet observability | HTTPS API, live findings over SSE, incidents, forensic snapshots, Prometheus metrics, audit log, syslog, webhooks, SIEM backfill, and an optional read-only MCP endpoint for support agents. |
 
 The full coverage is in [Real-time detection](docs/src/detection-realtime.md), [Critical checks](docs/src/detection-critical.md), [Deep checks](docs/src/detection-deep.md) and [Incidents](docs/src/incidents.md).
+
+## How CSM compares
+
+A short version of the [full comparison](docs/src/comparison.md). Claims about other products come from their own documentation, read on 2026-12-10. Products change, so trust their documentation over this table.
+
+| | CSM | Imunify360 | BitNinja | CSF/LFD | Fail2ban + ClamAV/LMD | CrowdSec |
+|---|---|---|---|---|---|---|
+| Open source | Yes, AGPL-3.0-or-later | No | No | Yes, GPLv3 | Yes, GPL | Engine yes (MIT), console no |
+| Cost | Free. Paid support is optional | Paid per server, from $12 a month | Paid per server. Free tier for a small VPS | Free | Free | Engine free. Console plans and larger blocklists are paid |
+| Real-time malware scanning | Yes | Yes | Yes | No | Yes | No |
+| CMS database scanning | Yes, 6 CMSs in supported account layouts | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
+| Web application firewall | No. Works with ModSecurity | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
+| Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
+| Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
+| Inbound spam filter | Optional, through rspamd | Add-on, cPanel only | No | No | No | No |
+| PHP run-time protection | Limited, through PHP Shield | Yes | No | No | No | No |
+| Live kernel patching | No | Yes, through KernelCare | No | No | No | No |
+| Shared attacker reputation | Public feeds. Opt-in central database, in active development | Yes, built in | Yes, built in | Public blocklists | No | Yes, built in |
+| Runs without a vendor account or cloud | Yes | No | No | Yes | Yes | Yes, with fewer features |
+| ARM64 | Yes | No | No | Yes | Yes | Yes |
+| One console for many servers | No | View only | Yes | No | No | Yes |
+| Vendor support | Optional, paid | Included, 24/7 | Included | None | Community | Community. Paid plans add support |
+
+Where CSM is the weaker choice today: the commercial reputation networks are far larger than CSM's central abuse database, which is new and still in active development. Imunify360 has deeper PHP run-time protection, kernel patching and a view for hosting customers. BitNinja and CrowdSec manage a fleet from one console. The [full comparison](docs/src/comparison.md) covers each row, the central abuse database, and which tool fits which need.
 
 ## Platform support
 

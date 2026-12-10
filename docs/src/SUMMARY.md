@@ -1,6 +1,7 @@
 # Summary
 
 [Introduction](README.md)
+[How CSM compares](comparison.md)
 
 # Getting Started
 
