@@ -338,6 +338,106 @@ func TestCompareRefusalsOfAJudgedFlipFail(t *testing.T) {
 	}
 }
 
+// customerWithhold is the step a live owner writes when it withholds a
+// stamped preview of flip because a customer recently logged in from the
+// target.
+func customerWithhold(fid string, at time.Duration, flip string) anonAction {
+	step := admissionStep(fid, at)
+	step.Preview, step.Result, step.Refusal, step.HasError = flip, "refused", "customer_standing", true
+	return step
+}
+
+// customerRefusals is the owner's hourly count of the same withholds.
+func customerRefusals(n uint64) anonAction {
+	s := summary(time.Hour, "pam_bruteforce", "refused", "customer_standing", n)
+	s.Entry, s.Preview, s.Epoch = "incident", "incident_7d", 2
+	return s
+}
+
+// A legacy block the owner withheld for customer standing is explained by
+// the owner's step for it, even beside the owner's refusal summary, and does
+// not fail the flip. A withhold that matches no legacy block is harmless.
+// A withhold step explains only a block of its own flip, finding and target
+// within an observe step's bounds.
+func TestCompareFlipCustomerWithholdExplained(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	more, bare := flipBlocks("incident_7d", "none", 3, 1)
+	findings = append(findings, more...)
+	fid := bare[0].FindingID
+	at := 8*time.Minute + time.Second
+	stray := customerWithhold("fid-"+strings.Repeat("6", 32), at, "incident_7d")
+	status := flipStatusFile(t, 2, nil, []string{"incident_7d"})
+	rows := append(append(append([]anonAction{}, actions...), bare...), customerWithhold(fid, at, "incident_7d"), customerRefusals(1), stray)
+	report := compareGate(t, findings, append(rows, window(2, 72*time.Hour)...), status)
+	for _, want := range []string{
+		"  incident_7d: 4 legacy, 3 matched, 0 refused, 0 unexplained: pass\n    withheld for customer standing: 1\n",
+		"gate: pass\n", "verdict: pass (run 2)\n", "flips: incident_7d pass\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+	otherTarget := customerWithhold(fid, at, "incident_7d")
+	otherTarget.Target = "2001:db8::77"
+	for name, step := range map[string]anonAction{
+		"another flip":    customerWithhold(fid, at, "long"),
+		"another finding": customerWithhold("fid-"+strings.Repeat("5", 32), at, "incident_7d"),
+		"another target":  otherTarget,
+		"too late":        customerWithhold(fid, at+time.Hour+time.Second, "incident_7d"),
+		"too early":       customerWithhold(fid, at-2*time.Hour, "incident_7d"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := append(append(append([]anonAction{}, actions...), bare...), step)
+			report := compareGate(t, findings, append(rows, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d", "long"}))
+			for _, want := range []string{"  incident_7d: 4 legacy, 3 matched, 0 refused, 1 unexplained: FAIL\n", "flips: incident_7d FAIL, long short\n"} {
+				if !strings.Contains(report, want) {
+					t.Fatalf("missing %q:\n%s", want, report)
+				}
+			}
+			if strings.Contains(report, "withheld") {
+				t.Fatalf("a mismatched withhold explained a block:\n%s", report)
+			}
+		})
+	}
+}
+
+// A withheld block is explained but not matched: three blocks, two observed
+// and one withheld, leave the flip short of its floor.
+func TestCompareFlipCustomerWithholdNotCoverage(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 2)
+	more, bare := flipBlocks("incident_7d", "none", 2, 1)
+	rows := append(append(actions, bare...), customerWithhold(bare[0].FindingID, 7*time.Minute+time.Second, "incident_7d"), customerRefusals(1))
+	report := compareGate(t, append(findings, more...), append(rows, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"  incident_7d: 3 legacy, 2 matched, 0 refused, 0 unexplained: short\n    withheld for customer standing: 1\n",
+		"verdict: pass (run 2)\n", "flips: incident_7d short\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// The owner's refusal summary alone, without its step, names no finding or
+// target: the block counts as refused and fails the flip.
+func TestCompareFlipCustomerSummaryAloneFails(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	more, bare := flipBlocks("incident_7d", "none", 3, 1)
+	rows := append(append(actions, bare...), customerRefusals(1))
+	report := compareGate(t, append(findings, more...), append(rows, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"  incident_7d: 4 legacy, 3 matched, 1 refused (customer_standing 1), 0 unexplained: FAIL\n",
+		"gate: FAIL: preview flips FAIL: incident_7d\n", "verdict: FAIL: run 2 does not pass the gate\n", "flips: incident_7d FAIL\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "withheld") {
+		t.Fatalf("a summary explained a block as withheld:\n%s", report)
+	}
+}
+
 // While incident_7d is not judged, a 7-day incident block stays with its
 // entry and the rootless policy rule still explains it. Once either
 // incident ladder flip is judged, that rule no longer explains any block

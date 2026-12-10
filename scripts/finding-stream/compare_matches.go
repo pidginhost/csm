@@ -32,7 +32,9 @@ type timedDecision struct {
 // untrusted counts into one allocation per decision.
 // Evidence labeled with a flip explains only a block judged under that
 // flip, and a judged flip's block takes no other evidence: its own
-// refusals are matched only to be counted against it.
+// refusals are matched only to be counted against it. A withheld step
+// explains its block without coverage, so it is matched with the refusals,
+// and before them, since a block's steps come first among its choices.
 func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string) {
 	var decisions []compareDecision
 	add := func(kind string, n uint64) int {
@@ -42,7 +44,11 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 	stepIDs := map[compareStepKey][]timedDecision{}
 	for key, keyed := range steps {
 		for _, step := range keyed {
-			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add("step", 1), step.preview})
+			kind := "step"
+			if step.withheld {
+				kind = withheldDecision
+			}
+			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add(kind, 1), step.preview})
 		}
 	}
 	var choices [][]int
@@ -115,7 +121,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 		run.matches = make([]string, len(run.legacy))
 		local := runChoices[run]
 		for i, block := range run.legacy {
-			if d := matches[blocks[block.row]]; d != nil && d.kind == "step" {
+			if d := matches[blocks[block.row]]; d != nil && (d.kind == "step" || d.kind == withheldDecision) {
 				run.matches[i] = d.kind
 				local[i] = nil
 			}
