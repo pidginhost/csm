@@ -173,10 +173,13 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 
 The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
+A live owner that withholds a previewed IP block because a customer recently logged in from the target writes a step with result `refused`. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. It is the only refused step the tool accepts.
+
 In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
-- A preview label appears on a step other than an observed IP block, on a dry-run forecast, or on a summary for a different entry or action.
+- A preview label appears on a step other than an observed or withheld IP block, on a dry-run forecast, or on a summary for a different entry or action.
+- A step is refused for any reason other than `customer_standing`, or a withheld step names no preview label.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
 
@@ -291,12 +294,16 @@ Compare counts applied blocks, dry-run blocks and verified outcomes in the actio
 
 If an incident or central block lacks its requested lifetime, or a scan block lacks its finding's check, compare reports it as unclassified for each listed flip it could belong to. Each affected flip fails. A block with a known shape outside the listed flips, including a `PERMBLOCK` lengthening, stays with its entry.
 
-Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks. A flip is in one of three states:
+Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks.
+
+A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block with only that count is refused and fails the flip. A withheld step with no legacy block is not reported: legacy did not block either.
+
+A flip is in one of three states:
 
 | State | When |
 |-------|------|
-| pass | Every block of this flip matched a step, at least three matched, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals, queue overflow refusals or lost comparison rows. |
-| short | Every block of this flip matched a step, but one or more conditions for passing are still unmet. This includes runs other than the one named by the status file. |
+| pass | Every block of this flip matched a step or was withheld for customer standing, at least three matched an observe step, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals, queue overflow refusals or lost comparison rows. |
+| short | Every block of this flip matched a step or was withheld for customer standing, but one or more conditions for passing are still unmet. This includes runs other than the one named by the status file. |
 | FAIL | A block of this flip was refused, is unexplained or could not be classified. |
 
 A failed flip fails the run's gate. The other flips keep their own results. A short flip alone does not fail the gate. On a live host, a flip can pass at 72 hours even when the gate is waiting for executable entries to reach their floor or for the run to span seven days. The last line, `flips:`, names each listed flip's state in the run identified by the status file. A flip change cites a report whose `flips:` line names that flip pass.
@@ -519,7 +526,7 @@ Spray blocks match through their own entries:
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
-Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
+Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. An observe step matches it and counts toward the flip's three blocks. A step the owner withheld for customer standing explains it within the same time bounds but adds no coverage. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
 
 Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution and policy refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 

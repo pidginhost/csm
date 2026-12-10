@@ -36,8 +36,10 @@ import (
 // then named unproven. Each preview flip the status names is judged apart
 // on its legacy writer's blocks: it passes once compareFlipMinWindow and
 // its floor are met with nothing unexplained or refused, in a run whose
-// only shortfall is entry coverage. A flip that fails fails the run; one
-// still short does not.
+// only shortfall is entry coverage. A block whose preview the owner
+// withheld for customer standing is explained by that step but adds
+// nothing to the floor. A flip that fails fails the run; one still short
+// does not.
 
 const errCompareUsage cliError = "usage: finding-stream compare --findings FILE --actions FILE [--status FILE]"
 
@@ -232,12 +234,18 @@ type compareStepKey struct {
 	target  anonTarget
 }
 
-// compareStep is one observe step: when it was written and the flip a live
-// preview's step names.
+// compareStep is one observe or withheld step: when it was written, the
+// flip a live preview's step names and whether the owner withheld that
+// preview for customer standing.
 type compareStep struct {
-	at      time.Time
-	preview string
+	at       time.Time
+	preview  string
+	withheld bool
 }
+
+// withheldDecision marks a block explained by its preview's withheld step.
+// It explains the block but adds no coverage.
+const withheldDecision = "withheld"
 
 func compare(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
@@ -494,8 +502,9 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 	return b.String(), nil
 }
 
-// comparisonEvidence keeps individual observe steps and successful legacy
-// blocks. A durable action has one identity across deliveries and runs.
+// comparisonEvidence keeps individual observe and withheld steps and
+// successful legacy blocks. A durable action has one identity across
+// deliveries and runs.
 func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep, []int, error) {
 	steps := map[compareStepKey][]compareStep{}
 	var legacyRows []int
@@ -504,7 +513,8 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 		if o.Count != 0 || o.Op != "respond.block_ip" || o.Actor != "daemon" {
 			continue
 		}
-		step := o.Result == "observe" && strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != ""
+		withheld := o.Result == "refused" && o.Refusal == stepRefusal
+		step := (o.Result == "observe" || withheld) && strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != ""
 		if !step && (!legacyAutomatic[o.ReasonKind] || legacyKind(o) == "" ||
 			(o.Result != "verified" && o.Result != "applied" && o.Result != "dry_run")) {
 			continue
@@ -524,7 +534,7 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 		}
 		if step {
 			k := compareStepKey{o.FindingID, o.Action, o.anonTarget}
-			steps[k] = append(steps[k], compareStep{at: o.Timestamp, preview: o.Preview})
+			steps[k] = append(steps[k], compareStep{at: o.Timestamp, preview: o.Preview, withheld: withheld})
 		} else {
 			legacyRows = append(legacyRows, i)
 		}
@@ -733,9 +743,9 @@ func writeUnexplained(b *strings.Builder, checks map[string]string, unexplained 
 // flipTally is one preview flip's legacy blocks in a run and what
 // explained them.
 type flipTally struct {
-	legacy, matched int
-	refused         map[string]int
-	unexplained     []anonAction
+	legacy, matched, withheld int
+	refused                   map[string]int
+	unexplained               []anonAction
 }
 
 func (t *flipTally) add(o anonAction, decision string) {
@@ -743,6 +753,8 @@ func (t *flipTally) add(o anonAction, decision string) {
 	switch decision {
 	case "step":
 		t.matched++
+	case withheldDecision:
+		t.withheld++
 	case "":
 		t.unexplained = append(t.unexplained, o)
 	default:
@@ -795,6 +807,9 @@ func (r *compareRun) reportFlips(b *strings.Builder, checks map[string]string, s
 			fmt.Fprintf(b, ", %d unclassified", n)
 		}
 		fmt.Fprintf(b, ", %d unexplained: %s\n", len(t.unexplained), state)
+		if t.withheld > 0 {
+			fmt.Fprintf(b, "    withheld for customer standing: %d\n", t.withheld)
+		}
 		writeUnexplained(b, checks, t.unexplained)
 		writeUnexplained(b, checks, r.unclassified[flip])
 		r.flips = append(r.flips, flip+" "+state)
