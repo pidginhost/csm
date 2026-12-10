@@ -286,8 +286,11 @@ func TestKnownCustomersStandingCapPerTrustedAccount(t *testing.T) {
 		t.Error("a login under the cap lost its reputation exemption")
 	}
 	upserts, _ := k.Changes()
-	if c := upserts[ip(1)]; c.Kind != knownCustomerFTP || !c.MailAt.IsZero() || c.MailAccount != "" {
+	if c := upserts[ip(1)]; c.Kind != knownCustomerFTP || !c.MailAt.IsZero() || c.MailAccount != "" || c.MailAccountKept {
 		t.Errorf("saved capped entry = %+v; want the summary without the trusted login", c)
+	}
+	if c := upserts[ip(2)]; c.MailAccount != "alice@example.com" || !c.MailAccountKept {
+		t.Errorf("saved entry = %+v; want the trusted account, marked kept", c)
 	}
 }
 
@@ -319,11 +322,14 @@ func TestKnownCustomersLegacyEntryUsesSavedAccount(t *testing.T) {
 	noStanding(t, k, "203.0.113.4")
 	// The next save writes the account, so no later relabel can move it.
 	upserts, _ := k.Changes()
-	if c := upserts["203.0.113.1"]; c.MailAccount != "alice" {
-		t.Errorf("saved legacy entry = %+v; want the account written", c)
+	if c := upserts["203.0.113.1"]; c.MailAccount != "alice" || !c.MailAccountKept {
+		t.Errorf("saved legacy entry = %+v; want the account written, marked kept", c)
+	}
+	if c, ok := upserts["203.0.113.2"]; !ok || c.MailAccount != "" || !c.MailAccountKept {
+		t.Errorf("saved legacy entry without an account = %+v, %v; want it marked kept", c, ok)
 	}
 	for _, ip := range []string{"203.0.113.3", "203.0.113.4"} {
-		if c, ok := upserts[ip]; !ok || !c.MailAt.IsZero() || c.MailAccount != "" {
+		if c, ok := upserts[ip]; !ok || !c.MailAt.IsZero() || c.MailAccount != "" || c.MailAccountKept {
 			t.Errorf("damaged entry %s saved as %+v, %v; want it rewritten without a trusted login", ip, c, ok)
 		}
 	}
@@ -357,5 +363,46 @@ func TestKnownCustomersLegacyEntryUsesSavedAccount(t *testing.T) {
 	}
 	if len(capped.entries) != maxKnownCustomerIPsPerAccount+1 {
 		t.Errorf("the cap dropped entries: %d left", len(capped.entries))
+	}
+}
+
+// A trusted login that named no account earns no standing. A forged login
+// that relabels the summary must not lend it one across a restart, where only
+// records saved before the trusted account was kept take the summary account.
+func TestKnownCustomersNamelessTrustedLoginStaysNameless(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	k, _ := knownCustomersAt(now)
+	d := &Daemon{knownCustomers: k}
+	const ip = "203.0.113.90"
+	since := now.Add(-24 * time.Hour)
+	k.NoteTrusted(ip, knownCustomerSMTP, "", now.Add(-time.Hour), syslogFed)
+	k.Note(ip, knownCustomerFTP, "mallory", now.Add(-time.Minute), syslogFed)
+	if hit := mustLookup(t, k, ip); hit.Account != "mallory" {
+		t.Fatalf("summary = %+v; the forged login should have relabelled it", hit)
+	}
+	noStanding(t, k, ip)
+	exempt := d.trustedMailLoginSince(ip, since)
+	if !exempt {
+		t.Fatal("the nameless trusted login gave no reputation exemption")
+	}
+
+	if err = db.SaveKnownCustomers(k.Changes()); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := db.LoadKnownCustomers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := knownCustomersAt(now)
+	restored.Load(saved)
+	d.knownCustomers = restored
+	noStanding(t, restored, ip)
+	if got := d.trustedMailLoginSince(ip, since); got != exempt {
+		t.Errorf("reputation exemption after restart = %v, want %v", got, exempt)
 	}
 }

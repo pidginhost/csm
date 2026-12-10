@@ -577,9 +577,9 @@ func (k *knownCustomers) Load(saved map[string]store.KnownCustomer) {
 		}
 		if c.MailAt.IsZero() {
 			c.MailAccount = ""
-		} else if c.MailAccount == "" {
+		} else if !c.MailAccountKept && c.MailAccount == "" {
 			// Saved before the trusted account was kept: the summary account
-			// is the best record of it.
+			// is the best record of it. A kept empty account named none.
 			c.MailAccount = c.Account
 		}
 		syslog, kindOK := loginFromSyslog(c.Kind, loginSource(c.Syslog))
@@ -618,7 +618,7 @@ func (k *knownCustomers) Load(saved map[string]store.KnownCustomer) {
 		}
 		k.putLocked(e.addr, e.c, now)
 		// The store already holds an entry loaded unchanged.
-		if cur, ok := k.entries[e.addr]; ok && canonical && sameKnownCustomer(cur, saved[e.raw]) {
+		if cur, ok := k.entries[e.addr]; ok && canonical && sameKnownCustomer(savedKnownCustomer(cur), saved[e.raw]) {
 			delete(k.dirty, e.addr)
 		}
 	}
@@ -626,7 +626,15 @@ func (k *knownCustomers) Load(saved map[string]store.KnownCustomer) {
 
 func sameKnownCustomer(a, b store.KnownCustomer) bool {
 	return a.Kind == b.Kind && a.Account == b.Account && a.At.Equal(b.At) && a.Syslog == b.Syslog &&
-		a.MailAt.Equal(b.MailAt) && a.MailAccount == b.MailAccount
+		a.MailAt.Equal(b.MailAt) && a.MailAccount == b.MailAccount && a.MailAccountKept == b.MailAccountKept
+}
+
+// savedKnownCustomer is c as it is saved: marked when it holds a trusted
+// login, so a later load reads an empty MailAccount as no account named.
+// Entries in memory ignore the mark.
+func savedKnownCustomer(c store.KnownCustomer) store.KnownCustomer {
+	c.MailAccountKept = !c.MailAt.IsZero()
+	return c
 }
 
 // Changes returns what changed since the last call: entries to write and
@@ -636,7 +644,7 @@ func (k *knownCustomers) Changes() (upserts map[string]store.KnownCustomer, dele
 	defer k.mu.Unlock()
 	upserts = make(map[string]store.KnownCustomer, len(k.dirty))
 	for addr := range k.dirty {
-		upserts[addr.String()] = k.entries[addr]
+		upserts[addr.String()] = savedKnownCustomer(k.entries[addr])
 		k.stored[addr] = struct{}{}
 	}
 	deletes = make([]string, 0, len(k.deleted))
