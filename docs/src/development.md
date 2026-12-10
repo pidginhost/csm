@@ -1600,15 +1600,16 @@ Opening the ledger checks retired attempts against the stored clock, even after 
 
 ### Endings without a new attempt
 
-Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last three differ in what they count and record:
+Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`, or withheld as `customer_standing`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last four differ in what they count and record:
 
 | Ending | Counts | Notice | Minimum schema |
 |--------|--------|--------|----------------|
 | `verdict_allow` | One ended count | The notice that Critical or C3 work raises when it is refused | 9 |
 | `disabled` | One ended count | None, since the operator turned the response off | 10 |
+| `customer_standing` | One ended count | None, since the block is withheld on purpose | Any, with the customer standing feature bit |
 | `dry_run` | One `dry_run` outcome in the windows and no queue event | None | 9 |
 
-None of the three makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
+None of the four makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
 
 #### Existing effect
 
@@ -1634,7 +1635,11 @@ A panel verdict that allows a queued candidate ends it refused as `verdict_allow
 
 Queued work whose response the configuration has stopped allowing ends refused as `disabled`. The first such record moves the ledger to schema 10, which older builds refuse. An ingress checkpoint carrying disabled refusal counts also requires schema 10, even without a stored candidate.
 
-A full outcome bucket, with every key at its largest count, is 32872 bytes against a bound of 33 KiB.
+#### Customer standing
+
+A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. The first such record sets the customer standing feature bit and leaves the schema as it was. A build that does not know the bit refuses the ledger.
+
+A full outcome bucket, with every key at its largest count, is 34396 bytes against a bound of 34 KiB.
 
 #### Dry run
 
