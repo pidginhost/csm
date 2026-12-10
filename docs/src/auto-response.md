@@ -752,7 +752,7 @@ A block is only as good as the address it targets. Admission refuses a block whe
 - SMTP password sprays read from Postfix mail logs supply evidence.
 - ModSecurity observations expire with the denial's recent-log window.
 - The startup Exim history scan names the newest counted send of the account it reports, with Exim's full timestamp and zone, as the realtime mail log reader does. An invalid zone supplies no observation. When the realtime cloud relay window is full, it still keeps the address of the current send.
-- An IP reputation finding supplies evidence only with a local sighting: a record whose log parser read the address, dated by the server within the last 24 hours. An HTTP or cPanel sighting never uses an address listed in `web_server.trusted_proxies` or `challenge.trusted_proxies`. The normal freshness check still applies.
+- An IP reputation finding supplies evidence only with a local sighting: a record whose log parser read the address, dated by the server within the last 24 hours. An HTTP or cPanel sighting never uses an address listed in `web_server.trusted_proxies` or `challenge.trusted_proxies`. Rescans keep the original intel source and expiry, including after a restart. Intel expires at the earlier of the provider deadline and six hours after the sighting. If a shorter deadline cannot support the original claim, the finding still alerts without supplying admission evidence. The normal freshness check still applies.
 - The scheduled command-and-control connection scan supplies evidence for established IPv4 connections this server opened. See below.
 
 Command-and-control connection details:

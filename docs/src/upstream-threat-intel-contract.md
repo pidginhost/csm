@@ -40,7 +40,7 @@ The `ip` query parameter is an IPv4 dotted-quad (e.g. `192.0.2.1`) or an IPv6 ad
 | `ip` | Yes | Echoes the input. |
 | `score` | Yes | Integer 0..100. Higher means worse. `0` is "no signal" and the aggregator excludes it from averaging. |
 | `source` | No | Optional provider label. CSM does not use it to score or cache the address. |
-| `ttl_sec` | No | A positive value can shorten the configured cache lifetime. CSM never extends `reputation.upstream.cache_ttl_min` on the server's advice. |
+| `ttl_sec` | No | A positive value can shorten the configured cache lifetime. CSM never extends `reputation.upstream.cache_ttl_min` on the server's advice. Reputation evidence using this score expires no later than the cached score. |
 
 The server SHOULD return in `ttl_sec` the smaller of its own cache lifetime and a sane default.
 
