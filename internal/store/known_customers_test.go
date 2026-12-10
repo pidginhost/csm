@@ -139,3 +139,44 @@ func TestKnownCustomersLoadKeepsNewest(t *testing.T) {
 		t.Errorf("bucket holds %d records after load, want %d", n, maxKnownCustomerRecords)
 	}
 }
+
+// The account a trusted login named survives a save and load; a record
+// without one, as older data has, loads with none and writes no field.
+func TestKnownCustomersMailAccountRoundTrip(t *testing.T) {
+	db := openTestDB(t)
+	at := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	withAccount := KnownCustomer{Kind: "ftp", Account: "mallory", At: at.Add(time.Minute), Syslog: true, MailAt: at, MailAccount: "alice@example.com"}
+	legacy := KnownCustomer{Kind: "imap", Account: "bob@example.com", At: at, Syslog: true, MailAt: at}
+	// Both names at the daemon's mailbox bound, every byte escaped by JSON.
+	longest := KnownCustomer{Kind: "webmail", Account: strings.Repeat("&", 254), At: at, Syslog: true, MailAt: at, MailAccount: strings.Repeat("<", 254)}
+	if err := db.SaveKnownCustomers(map[string]KnownCustomer{"203.0.113.1": withAccount, "203.0.113.2": legacy, "203.0.113.3": longest}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoadKnownCustomers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := func(a, b KnownCustomer) bool {
+		return a.Kind == b.Kind && a.Account == b.Account && a.At.Equal(b.At) && a.Syslog == b.Syslog &&
+			a.MailAt.Equal(b.MailAt) && a.MailAccount == b.MailAccount
+	}
+	if c := got["203.0.113.1"]; !same(c, withAccount) {
+		t.Errorf("record with mail account = %+v, want %+v", c, withAccount)
+	}
+	if c := got["203.0.113.2"]; !same(c, legacy) {
+		t.Errorf("record without mail account = %+v, want %+v", c, legacy)
+	}
+	if c := got["203.0.113.3"]; !same(c, longest) {
+		t.Errorf("record with two names at the bound was not loaded: %+v", c)
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "mail_account") {
+		t.Errorf("empty mail account was written: %s", raw)
+	}
+	if raw, err = json.Marshal(withAccount); err != nil || !strings.Contains(string(raw), `"mail_account":"alice@example.com"`) {
+		t.Errorf("mail account not written: %s, %v", raw, err)
+	}
+}

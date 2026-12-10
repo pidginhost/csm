@@ -99,16 +99,20 @@ type knownCustomers struct {
 	stored      map[netip.Addr]struct{} // addresses loaded or handed to the writer
 	dirty       map[netip.Addr]struct{} // to write at the next save
 	deleted     map[string]struct{}     // stored keys to remove at the next save
+	// mailGroups holds, per account, the addresses whose last trusted login
+	// named it.
+	mailGroups map[string]map[netip.Addr]struct{}
 }
 
 func newKnownCustomers(now func() time.Time) *knownCustomers {
 	return &knownCustomers{
-		now:     now,
-		entries: make(map[netip.Addr]store.KnownCustomer),
-		groups:  make(map[customerGroup]map[netip.Addr]struct{}),
-		stored:  make(map[netip.Addr]struct{}),
-		dirty:   make(map[netip.Addr]struct{}),
-		deleted: make(map[string]struct{}),
+		now:        now,
+		entries:    make(map[netip.Addr]store.KnownCustomer),
+		groups:     make(map[customerGroup]map[netip.Addr]struct{}),
+		mailGroups: make(map[string]map[netip.Addr]struct{}),
+		stored:     make(map[netip.Addr]struct{}),
+		dirty:      make(map[netip.Addr]struct{}),
+		deleted:    make(map[string]struct{}),
 	}
 }
 
@@ -190,7 +194,7 @@ func (k *knownCustomers) note(ip, kind, account string, at time.Time, src loginS
 	if trusted {
 		switch kind {
 		case knownCustomerIMAP, knownCustomerPOP, knownCustomerSMTP, knownCustomerWebmail, knownCustomerCpanel:
-			c.MailAt = at
+			c.MailAt, c.MailAccount = at, c.Account
 		}
 	}
 	k.mu.Lock()
@@ -201,16 +205,22 @@ func (k *knownCustomers) note(ip, kind, account string, at time.Time, src loginS
 // putLocked stores c for addr, then trims the half c belongs to. An expired
 // entry counts as absent.
 func (k *knownCustomers) putLocked(addr netip.Addr, c store.KnownCustomer, now time.Time) {
+	// Only c's trusted login can join an account's standing, so only that
+	// account can go over its cap. Trim once the entry is stored.
+	defer k.trimMailGroupLocked(c.MailAccount)
 	if old, exists := k.entries[addr]; exists {
-		// The preferred summary may be non-mail or from a different source.
-		// Neither replacing nor retaining it may erase or renew mail history.
-		if old.MailAt.After(c.MailAt) {
-			c.MailAt = old.MailAt
-		}
+		// MailAt and MailAccount are one pair: the later trusted login holds
+		// it with the account it named. The preferred summary may be non-mail
+		// or from a different source. Neither replacing nor retaining it may
+		// erase, renew or relabel the pair.
 		if c.MailAt.After(old.MailAt) {
-			old.MailAt = c.MailAt
+			k.unlinkMailLocked(addr, old)
+			old.MailAt, old.MailAccount = c.MailAt, c.MailAccount
 			k.entries[addr] = old
+			k.linkMailLocked(addr, old)
 			k.dirty[addr] = struct{}{}
+		} else {
+			c.MailAt, c.MailAccount = old.MailAt, old.MailAccount
 		}
 		if !knownCustomerExpired(old.At, now) {
 			switch {
@@ -253,6 +263,7 @@ func (k *knownCustomers) linkLocked(addr netip.Addr, c store.KnownCustomer) {
 	if c.Syslog {
 		k.syslogCount++
 	}
+	k.linkMailLocked(addr, c)
 }
 
 func (k *knownCustomers) unlinkLocked(addr netip.Addr, c store.KnownCustomer) {
@@ -264,6 +275,47 @@ func (k *knownCustomers) unlinkLocked(addr netip.Addr, c store.KnownCustomer) {
 	if c.Syslog {
 		k.syslogCount--
 	}
+	k.unlinkMailLocked(addr, c)
+}
+
+// linkMailLocked indexes c's trusted login under the account it named. A
+// login that named no account earns no standing and is not indexed.
+func (k *knownCustomers) linkMailLocked(addr netip.Addr, c store.KnownCustomer) {
+	if c.MailAccount == "" {
+		return
+	}
+	held := k.mailGroups[c.MailAccount]
+	if held == nil {
+		held = make(map[netip.Addr]struct{})
+		k.mailGroups[c.MailAccount] = held
+	}
+	held[addr] = struct{}{}
+}
+
+func (k *knownCustomers) unlinkMailLocked(addr netip.Addr, c store.KnownCustomer) {
+	delete(k.mailGroups[c.MailAccount], addr)
+	if len(k.mailGroups[c.MailAccount]) == 0 {
+		delete(k.mailGroups, c.MailAccount)
+	}
+}
+
+// trimMailGroupLocked clears the oldest trusted login of an account over its
+// cap, which may be the one just noted. The entry stays a known customer.
+func (k *knownCustomers) trimMailGroupLocked(account string) {
+	held := k.mailGroups[account]
+	if len(held) <= maxKnownCustomerIPsPerAccount {
+		return
+	}
+	var oldest customerEntry
+	for a := range held {
+		if e := (customerEntry{a, k.entries[a]}); !oldest.addr.IsValid() || compareMailLogins(e, oldest) < 0 {
+			oldest = e
+		}
+	}
+	k.unlinkMailLocked(oldest.addr, oldest.c)
+	oldest.c.MailAt, oldest.c.MailAccount = time.Time{}, ""
+	k.entries[oldest.addr] = oldest.c
+	k.dirty[oldest.addr] = struct{}{}
 }
 
 // trimGroupLocked drops the oldest entry of a group over its cap, which may
@@ -444,6 +496,55 @@ func (k *knownCustomers) Within(p netip.Prefix, limit int, omit func(blockdigest
 	return n, sample
 }
 
+// Standing returns the account whose trusted login from addr, or from its
+// IPv6 /64, is within the TTL. A login that named no account gives none.
+func (k *knownCustomers) Standing(addr netip.Addr) (account string, ok bool) {
+	if k == nil || !addr.IsValid() || addr.Zone() != "" {
+		return "", false
+	}
+	key := networkKey(addr.Unmap())
+	now := k.now()
+	k.mu.Lock()
+	c, held := k.entries[key]
+	k.mu.Unlock()
+	if !held || !hasStanding(c, now) {
+		return "", false
+	}
+	return c.MailAccount, true
+}
+
+// StandingWithin returns the account of the most recent trusted login within
+// the TTL from an entry that p overlaps.
+func (k *knownCustomers) StandingWithin(p netip.Prefix) (account string, ok bool) {
+	if k == nil || !p.IsValid() {
+		return "", false
+	}
+	p = p.Masked()
+	now := k.now()
+	var best customerEntry
+	k.mu.Lock()
+	for addr, c := range k.entries {
+		if hasStanding(c, now) && p.Overlaps(entryPrefix(addr)) &&
+			(!best.addr.IsValid() || compareMailLogins(customerEntry{addr, c}, best) > 0) {
+			best = customerEntry{addr, c}
+		}
+	}
+	k.mu.Unlock()
+	return best.c.MailAccount, best.addr.IsValid()
+}
+
+func hasStanding(c store.KnownCustomer, now time.Time) bool {
+	return c.MailAccount != "" && !knownCustomerExpired(c.MailAt, now)
+}
+
+// compareMailLogins orders the oldest trusted login first.
+func compareMailLogins(a, b customerEntry) int {
+	if c := a.c.MailAt.Compare(b.c.MailAt); c != 0 {
+		return c
+	}
+	return a.addr.Compare(b.addr)
+}
+
 // Purge drops entries past the TTL.
 func (k *knownCustomers) Purge() {
 	now := k.now()
@@ -474,6 +575,13 @@ func (k *knownCustomers) Load(saved map[string]store.KnownCustomer) {
 		if c.MailAt.After(now) {
 			c.MailAt = time.Time{}
 		}
+		if c.MailAt.IsZero() {
+			c.MailAccount = ""
+		} else if c.MailAccount == "" {
+			// Saved before the trusted account was kept: the summary account
+			// is the best record of it.
+			c.MailAccount = c.Account
+		}
 		syslog, kindOK := loginFromSyslog(c.Kind, loginSource(c.Syslog))
 		addr, ok := k.customerAddr(raw)
 		if !kindOK || !ok || (knownCustomerExpired(c.At, now) && knownCustomerExpired(c.MailAt, now)) {
@@ -484,6 +592,7 @@ func (k *knownCustomers) Load(saved map[string]store.KnownCustomer) {
 			c.At = now
 		}
 		c.Account = strings.Clone(normalizeSprayMailbox(c.Account))
+		c.MailAccount = strings.Clone(normalizeSprayMailbox(c.MailAccount))
 		c.Syslog = syslog
 		valid = append(valid, entry{raw, addr, c})
 	}
@@ -516,7 +625,8 @@ func (k *knownCustomers) Load(saved map[string]store.KnownCustomer) {
 }
 
 func sameKnownCustomer(a, b store.KnownCustomer) bool {
-	return a.Kind == b.Kind && a.Account == b.Account && a.At.Equal(b.At) && a.Syslog == b.Syslog && a.MailAt.Equal(b.MailAt)
+	return a.Kind == b.Kind && a.Account == b.Account && a.At.Equal(b.At) && a.Syslog == b.Syslog &&
+		a.MailAt.Equal(b.MailAt) && a.MailAccount == b.MailAccount
 }
 
 // Changes returns what changed since the last call: entries to write and

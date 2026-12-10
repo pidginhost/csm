@@ -245,3 +245,117 @@ func TestKnownCustomersConcurrentSaveAndLogin(t *testing.T) {
 		}
 	}
 }
+
+// Each trusted login counts against the account it named, so a forged login
+// that relabels every entry under a new name cannot spread standing past the
+// cap. The oldest login loses its standing and its reputation exemption; the
+// entry stays a known customer.
+func TestKnownCustomersStandingCapPerTrustedAccount(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	k, _ := knownCustomersAt(now)
+	d := &Daemon{knownCustomers: k}
+	start := now.Add(-2 * time.Hour)
+	ip := func(i int) string { return fmt.Sprintf("203.0.113.%d", i) }
+	for i := 1; i <= maxKnownCustomerIPsPerAccount+1; i++ {
+		at := start.Add(time.Duration(i) * time.Minute)
+		k.NoteTrusted(ip(i), knownCustomerIMAP, "alice@example.com", at, syslogFed)
+		// A name per address keeps the summary caps out of the way.
+		k.Note(ip(i), knownCustomerFTP, fmt.Sprintf("mallory%d", i), at.Add(30*time.Second), syslogFed)
+	}
+	held := 0
+	for i := 1; i <= maxKnownCustomerIPsPerAccount+1; i++ {
+		if hit := mustLookup(t, k, ip(i)); hit.Account != fmt.Sprintf("mallory%d", i) {
+			t.Fatalf("summary %d = %+v; the forged login should have relabelled it", i, hit)
+		}
+		if got, ok := k.Standing(netip.MustParseAddr(ip(i))); ok {
+			held++
+			if got != "alice@example.com" {
+				t.Errorf("Standing(%s) = %q", ip(i), got)
+			}
+		}
+	}
+	if held != maxKnownCustomerIPsPerAccount {
+		t.Errorf("%d addresses hold standing, want %d", held, maxKnownCustomerIPsPerAccount)
+	}
+	noStanding(t, k, ip(1))
+	since := now.Add(-24 * time.Hour)
+	if d.trustedMailLoginSince(ip(1), since) {
+		t.Error("the capped login kept its reputation exemption")
+	}
+	if !d.trustedMailLoginSince(ip(2), since) {
+		t.Error("a login under the cap lost its reputation exemption")
+	}
+	upserts, _ := k.Changes()
+	if c := upserts[ip(1)]; c.Kind != knownCustomerFTP || !c.MailAt.IsZero() || c.MailAccount != "" {
+		t.Errorf("saved capped entry = %+v; want the summary without the trusted login", c)
+	}
+}
+
+// Entries saved before the trusted account was kept take the summary account
+// in its place, under the same cap. One without an account keeps its mail
+// history but has no standing.
+func TestKnownCustomersLegacyEntryUsesSavedAccount(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	at := now.Add(-time.Hour)
+	since := now.Add(-24 * time.Hour)
+	k, _ := knownCustomersAt(now)
+	d := &Daemon{knownCustomers: k}
+	k.Load(map[string]store.KnownCustomer{
+		"203.0.113.1": {Kind: knownCustomerIMAP, Account: "alice", At: at, Syslog: true, MailAt: at},
+		"203.0.113.2": {Kind: knownCustomerIMAP, At: at, Syslog: true, MailAt: at},
+		// Damaged: an account with no time, or with a time not yet reached.
+		"203.0.113.3": {Kind: knownCustomerIMAP, Account: "bob", At: at, Syslog: true, MailAccount: "bob"},
+		"203.0.113.4": {Kind: knownCustomerIMAP, Account: "bob", At: at, Syslog: true, MailAt: now.Add(time.Hour), MailAccount: "bob"},
+	})
+	mustStanding(t, k, "203.0.113.1", "alice")
+	if !d.trustedMailLoginSince("203.0.113.1", since) {
+		t.Error("legacy entry lost its reputation exemption")
+	}
+	noStanding(t, k, "203.0.113.2")
+	if !d.trustedMailLoginSince("203.0.113.2", since) {
+		t.Error("legacy entry without an account lost its reputation exemption")
+	}
+	noStanding(t, k, "203.0.113.3")
+	noStanding(t, k, "203.0.113.4")
+	// The next save writes the account, so no later relabel can move it.
+	upserts, _ := k.Changes()
+	if c := upserts["203.0.113.1"]; c.MailAccount != "alice" {
+		t.Errorf("saved legacy entry = %+v; want the account written", c)
+	}
+	for _, ip := range []string{"203.0.113.3", "203.0.113.4"} {
+		if c, ok := upserts[ip]; !ok || !c.MailAt.IsZero() || c.MailAccount != "" {
+			t.Errorf("damaged entry %s saved as %+v, %v; want it rewritten without a trusted login", ip, c, ok)
+		}
+	}
+
+	capped, _ := knownCustomersAt(now)
+	d.knownCustomers = capped
+	saved := make(map[string]store.KnownCustomer)
+	// Split across both login sources so the summary caps stay out of the way.
+	for i := 1; i <= maxKnownCustomerIPsPerAccount+1; i++ {
+		c := store.KnownCustomer{Kind: knownCustomerIMAP, Account: "alice", Syslog: true}
+		if i%2 == 0 {
+			c = store.KnownCustomer{Kind: knownCustomerCpanel, Account: "ALICE"}
+		}
+		c.At = now.Add(-2*time.Hour + time.Duration(i)*time.Minute)
+		c.MailAt = c.At
+		saved[fmt.Sprintf("203.0.113.%d", i)] = c
+	}
+	capped.Load(saved)
+	held := 0
+	for i := 1; i <= maxKnownCustomerIPsPerAccount+1; i++ {
+		if got, ok := capped.Standing(netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", i))); ok && got == "alice" {
+			held++
+		}
+	}
+	if held != maxKnownCustomerIPsPerAccount {
+		t.Errorf("%d legacy entries hold standing, want %d", held, maxKnownCustomerIPsPerAccount)
+	}
+	noStanding(t, capped, "203.0.113.1")
+	if d.trustedMailLoginSince("203.0.113.1", since) {
+		t.Error("the capped legacy entry kept its reputation exemption")
+	}
+	if len(capped.entries) != maxKnownCustomerIPsPerAccount+1 {
+		t.Errorf("the cap dropped entries: %d left", len(capped.entries))
+	}
+}
