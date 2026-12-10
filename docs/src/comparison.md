@@ -17,7 +17,7 @@ How to read it:
 | Cost | Free. Paid support is optional | Paid per server, from $12 a month | Paid per server. Free tier for a small VPS | Free | Free | Engine free. Console plans and larger blocklists are paid |
 | Real-time malware scanning | Yes | Yes | Yes | No | Yes | No |
 | CMS database scanning | Yes, 6 CMSs in supported account layouts | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
-| Web application firewall | No. Works with ModSecurity | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
+| Web application firewall | Yes on cPanel, own ModSecurity rules. Elsewhere blocks on ModSecurity denies | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
 | Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
 | Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
 | Inbound spam filter | Optional, through rspamd | Add-on, cPanel only | No | No | No | No |
@@ -60,7 +60,7 @@ CSM, Imunify360 and BitNinja all ship their own signatures. This page does not r
 
 ## Web application firewall and patching
 
-- **CSM** is not a WAF. It reads ModSecurity events on Apache, Nginx and LiteSpeed. Repeated denies can trigger an IP block when automatic blocking is enabled. On cPanel, CSM also reports sites with ModSecurity disabled and can deploy rules for specific CVEs. You supply ModSecurity and a general ruleset such as OWASP CRS. CSM also flags known-vulnerable WordPress plugins. Separately, it can deny web access to exposed files on servers that honor its reversible `.htaccess` rules.
+- **CSM** ships its own ModSecurity rules. They cover virtual patches for exploited WordPress plugin CVEs, webshell and exploit-tool requests, PHP execution in upload directories, access to `wp-config.php` and `.env` files, and rate limits for login, XML-RPC and REST batch floods. On cPanel, CSM deploys the rules on Apache and LiteSpeed, can reload the web server when they change, and lets you switch each rule on or off in the Web UI. It also reports sites with ModSecurity disabled. On every platform, CSM reads ModSecurity events on Apache, Nginx and LiteSpeed, and repeated denies can trigger an IP block when automatic blocking is enabled. The limits: the rule set is targeted, not a general one, so keep OWASP CRS or a vendor ruleset next to it. The ModSecurity engine comes with the web server, not with CSM. Outside cPanel, CSM does not deploy its rules. CSM also flags known-vulnerable WordPress plugins. Separately, it can deny web access to exposed files on servers that honor its reversible `.htaccess` rules.
 - **Imunify360** ships its own ModSecurity ruleset for Apache, LiteSpeed and Nginx, plus WebShield, a proxy that challenges suspicious visitors. A WordPress plugin adds virtual patches for vulnerable plugins.
 - **BitNinja** runs WAF Pro, its own proxy in front of the web server, so it does not depend on Apache, Nginx or LiteSpeed. A separate module can patch vulnerable CMS files on disk.
 - **CrowdSec** has an AppSec component with virtual patching rules and support for ModSecurity rules, including OWASP CRS. It works through its Nginx, Apache, HAProxy and Traefik components. LiteSpeed is not on that list.
@@ -151,7 +151,7 @@ Today the CSM database sees far fewer attackers than the three vendor networks. 
 - **Reputation network size.** Imunify360, BitNinja and CrowdSec see attacks across a very large number of servers. CSM's central database is new and small.
 - **Imunify360 run-time PHP protection.** Proactive Defense analyzes what a PHP script does while it runs and can stop it. CSM's PHP Shield can block web requests that execute PHP from configured locations, including WordPress uploads and temporary directories. It checks directly requested scripts under `wp-content` for webshell patterns.
 - **Imunify360 kernel patching.** It offers KernelCare live kernel patching. CSM does not patch kernels. It audits the kernel, recognizes KernelCare patches and applies mitigations for specific CVEs.
-- **A WAF with its own ruleset.** Imunify360, BitNinja and CrowdSec each ship one. CSM monitors ModSecurity and supplements the installed ruleset on cPanel.
+- **A general WAF ruleset on every platform.** Imunify360, BitNinja and CrowdSec each ship one. CSM's rules are targeted, are deployed on cPanel only, and sit next to a general ruleset. They do not replace it.
 - **A view for hosting customers.** Imunify360 shows each customer their own findings inside the panel. CSM's Web UI is for the server admin.
 - **One console for a fleet.** BitNinja and CrowdSec manage many servers from one place. CSM exposes an API, metrics and logs per host and leaves the fleet view to your own tooling.
 - **Track record and support.** Imunify360 and BitNinja have years of production use on many servers, research teams and support desks. CSM is the youngest project here and comes from one company, PidginHost, which develops and supports it.

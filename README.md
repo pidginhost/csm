@@ -53,7 +53,7 @@ A short version of the [full comparison](docs/src/comparison.md). Claims about o
 | Cost | Free. Paid support is optional | Paid per server, from $12 a month | Paid per server. Free tier for a small VPS | Free | Free | Engine free. Console plans and larger blocklists are paid |
 | Real-time malware scanning | Yes | Yes | Yes | No | Yes | No |
 | CMS database scanning | Yes, 6 CMSs in supported account layouts | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
-| Web application firewall | No. Works with ModSecurity | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
+| Web application firewall | Yes on cPanel, own ModSecurity rules. Elsewhere blocks on ModSecurity denies | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
 | Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
 | Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
 | Inbound spam filter | Optional, through rspamd | Add-on, cPanel only | No | No | No | No |
