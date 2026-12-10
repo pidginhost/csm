@@ -10,7 +10,7 @@ import (
 )
 
 func shieldExemptHomes(script string) bool {
-	return phpshield.ExemptScript([]string{"/home/alice"}, script)
+	return phpshield.ExemptHome([]string{"/home/alice"}, script) != ""
 }
 
 // An exempt account's would-be block is recorded without its source address,
@@ -62,5 +62,13 @@ func TestProcessPHPShieldEventPacketUsesExemptHomes(t *testing.T) {
 	}
 	if f := <-alerts; f.Severity != alert.Warning || f.SourceIP != "" {
 		t.Fatalf("finding = %+v, want exempt Warning", f)
+	}
+}
+
+func TestShieldExemptEventRequiresProducerScriptField(t *testing.T) {
+	line := "[2026-01-02 03:04:05] EXEMPT_BLOCK_PATH sha256=- ip=192.0.2.1 uri=/index.php ua=test script=/home/alice/index.php details=test"
+	f, quiet := parsePHPShieldEventLine(line, shieldExemptHomes)
+	if quiet || f == nil || f.Severity != alert.Critical || f.SourceIP != "192.0.2.1" {
+		t.Fatalf("misplaced script field lowered severity: %+v", f)
 	}
 }

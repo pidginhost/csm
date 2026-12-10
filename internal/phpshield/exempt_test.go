@@ -27,11 +27,18 @@ func TestExemptHomesResolvesSortsAndReportsUnknown(t *testing.T) {
 
 // A home of "/" or a relative path would exempt every script on the host.
 func TestExemptHomesRefusesHomesThatCoverOtherAccounts(t *testing.T) {
-	for _, home := range []string{"/", "", "home/alice", "/home/../alice", "/home"} {
+	for _, home := range []string{"/", "", "home/alice", "/home/../alice", "/home", "/home/alice\n/home/bob", "/home/bob\r"} {
 		got, unresolved := ExemptHomes([]string{"alice"}, func(string) (string, error) { return home, nil })
 		if len(got) != 0 || !slices.Equal(unresolved, []string{"alice"}) {
 			t.Errorf("home %q: homes=%v unresolved=%v, want refused", home, got, unresolved)
 		}
+	}
+}
+
+func TestExemptHomesRefusesInvalidAccountEvenIfDirectoryExists(t *testing.T) {
+	homes, unresolved := ExemptHomes([]string{"bad name"}, func(string) (string, error) { return "/home/bad name", nil })
+	if len(homes) != 0 || !slices.Equal(unresolved, []string{"bad name"}) {
+		t.Fatalf("homes=%v unresolved=%v", homes, unresolved)
 	}
 }
 
@@ -41,11 +48,14 @@ func TestExemptScriptMatchesWholeHomeOnly(t *testing.T) {
 		"/home/alice/public_html/index.php":    true,
 		"/home/alice2/public_html/index.php":   false,
 		"/home/alice":                          false,
+		"/home/alice/path/..":                  false,
+		"/home/alice/./index.php":              false,
+		"/home/alice//index.php":               false,
 		"/home/alice/../bob/public_html/x.php": false,
 		"/home/bob/public_html/index.php":      false,
 		"":                                     false,
 	} {
-		if got := ExemptScript(homes, script); got != want {
+		if got := ExemptHome(homes, script) != ""; got != want {
 			t.Errorf("ExemptScript(%q) = %v, want %v", script, got, want)
 		}
 	}
@@ -87,13 +97,46 @@ func TestWriteExemptListEmptyLeavesEmptyFile(t *testing.T) {
 
 func TestReadExemptListSkipsEntriesThatCoverOtherAccounts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "exempt")
-	if got := ReadExemptList(path); got != nil {
+	if got := ReadExemptList(path, os.Geteuid()); got != nil {
 		t.Fatalf("missing list = %v, want nobody exempt", got)
 	}
 	if err := os.WriteFile(path, []byte("/home/alice\n/\n/home\nrelative/x\n\n/home2/bob\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ReadExemptList(path), []string{"/home/alice", "/home2/bob"}; !slices.Equal(got, want) {
+	if got, want := ReadExemptList(path, os.Geteuid()), []string{"/home/alice", "/home2/bob"}; !slices.Equal(got, want) {
 		t.Fatalf("homes = %v, want %v", got, want)
+	}
+}
+
+func TestExemptListRequiresProtectedFileAndDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "exempt")
+	if err := WriteExemptList(path, []string{"/home/alice"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{path, dir} {
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(target, info.Mode().Perm()|0020); err != nil {
+			t.Fatal(err)
+		}
+		if got := ReadExemptList(path, os.Geteuid()); len(got) != 0 {
+			t.Errorf("trusted writable %s: %v", target, got)
+		}
+		if err := os.Chmod(target, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ReadExemptList(path, os.Geteuid()+1); len(got) != 0 {
+		t.Errorf("trusted foreign owner: %v", got)
+	}
+	link := filepath.Join(dir, "redirect")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadExemptList(link, os.Geteuid()); len(got) != 0 {
+		t.Errorf("trusted symlink: %v", got)
 	}
 }

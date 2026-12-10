@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -10,14 +9,11 @@ import (
 	"github.com/pidginhost/csm/internal/phpshield"
 )
 
-var phpShieldDoctorScriptPath = phpShieldPath
-
 // phpShieldExemptDoctorChecks names the accounts the installed Shield does
 // not block, and warns when that set is not what php_shield.exempt_accounts
 // asks for, including a Shield old enough to let accounts opt out alone.
 func phpShieldExemptDoctorChecks(cfg *config.Config) []DoctorCheck {
-	// #nosec G304 -- fixed Shield path, overridden only in tests.
-	shield, err := os.ReadFile(phpShieldDoctorScriptPath)
+	shield, err := readBoundedFile(phpShieldPath, 1<<20)
 	if err != nil {
 		return nil
 	}
@@ -31,20 +27,23 @@ func phpShieldExemptDoctorChecks(cfg *config.Config) []DoctorCheck {
 		}}
 	}
 	homes, unresolved := phpshield.ExemptHomes(cfg.PHPShield.ExemptAccounts, resolvePHPShieldExemptHome)
+	listed := phpshield.ReadExemptList(phpShieldExemptListPath, phpShieldListOwner)
+	var problems []string
 	if len(unresolved) > 0 {
-		return []DoctorCheck{{
-			Name:    name,
-			Status:  "warn",
-			Message: fmt.Sprintf("php_shield.exempt_accounts names %s, which has no account home; the Shield keeps blocking it", strings.Join(unresolved, ", ")),
-			Fix:     "remove the entry from php_shield.exempt_accounts, or correct the account name",
-		}}
+		problems = append(problems, "no account home for "+strings.Join(unresolved, ", "))
 	}
-	if !slices.Equal(phpshield.ReadExemptList(phpShieldExemptListPath), homes) {
+	if !slices.Equal(listed, homes) {
+		active := "none"
+		if len(listed) > 0 {
+			active = strings.Join(listed, ", ")
+		}
+		problems = append(problems, "currently exempt homes: "+active)
+	}
+	if len(problems) > 0 {
 		return []DoctorCheck{{
-			Name:    name,
-			Status:  "warn",
-			Message: "the Shield's exempt list differs from php_shield.exempt_accounts until csm restarts",
-			Fix:     "restart csm to apply php_shield.exempt_accounts",
+			Name: name, Status: "warn",
+			Message: strings.Join(problems, ". ") + ". Correct php_shield.exempt_accounts and restart csm.",
+			Fix:     "check the account names and restart csm to apply the list",
 		}}
 	}
 	if len(cfg.PHPShield.ExemptAccounts) == 0 {

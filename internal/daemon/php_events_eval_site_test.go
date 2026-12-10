@@ -346,7 +346,7 @@ func TestPHPShieldEvalSiteTimeoutNeedsOnlyOneWorker(t *testing.T) {
 		if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
 			t.Fatal(err)
 		}
-		if workers := strings.Count(stacks.String(), "daemon.phpShieldEvalSiteProven.func"); workers != 1 {
+		if workers := strings.Count(stacks.String(), "daemon.phpShieldPathProven.func"); workers != 1 {
 			t.Errorf("hung lookup left %d background workers, want one", workers)
 		}
 	})
