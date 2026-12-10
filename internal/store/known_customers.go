@@ -39,6 +39,10 @@ type KnownCustomer struct {
 	// MailAccount is the account the trusted login at MailAt named. It moves
 	// with MailAt and never with the summary. Older data has none.
 	MailAccount string `json:"mail_account,omitempty"`
+	// MailAccountKept is set on every record with MailAt written by a build
+	// that keeps MailAccount, so an empty MailAccount means the login named
+	// none. Older data lacks it.
+	MailAccountKept bool `json:"mail_account_kept,omitempty"`
 }
 
 // SaveKnownCustomers writes upserts and removes deletes in one transaction.
