@@ -6,4 +6,8 @@ const (
 	EventDir        = "/var/log/csm-php-shield"
 	EventSocketPath = EventDir + "/events.sock"
 	EventLogPath    = EventDir + "/events.log"
+	// ExemptDir is under /opt/csm because PHP pools with open_basedir
+	// already have to allow /opt/csm/ for the Shield itself.
+	ExemptDir      = "/opt/csm/shield"
+	ExemptListPath = ExemptDir + "/exempt"
 )

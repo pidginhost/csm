@@ -262,6 +262,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	if cfg.PHPShield.Enabled {
 		report.Checks = append(report.Checks, phpShieldCageFSDoctorChecks()...)
 	}
+	report.Checks = append(report.Checks, phpShieldExemptDoctorChecks(cfg)...)
 
 	report.OverallStatus = collapseDoctor(report.Checks)
 	return report

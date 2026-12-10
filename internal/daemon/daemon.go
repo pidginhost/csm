@@ -2479,6 +2479,10 @@ func (d *Daemon) startLogWatchers() {
 		d.startMailLogReader(hostInfo.MailLogPath(), d.handleMailLine)
 	}
 
+	if phpShieldInstalled() {
+		syncPHPShieldExemptList(d.cfg.PHPShield.ExemptAccounts)
+	}
+
 	// Only receive PHP Shield events if enabled AND actually installed. A stale
 	// php_shield.enabled flag (e.g. after an upgrade wiped /opt/csm) would
 	// otherwise spin the missing-socket retry forever; warn once with

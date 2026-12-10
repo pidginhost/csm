@@ -67,17 +67,17 @@ check either way.
 ### An account can switch PHP Shield off unseen
 
 **Problem:** PHP Shield loads through `auto_prepend_file` in a PHP ini file.
-A per-directory PHP setting that an account can write replaces that value,
-and a marker file in the account's home turns the Shield off. Neither raises
-a finding, and the Shield still reports as installed. An attacker who can
-write files in an account can remove this layer before running a webshell.
+A per-directory PHP setting that an account can write, in `.htaccess` or
+`.user.ini`, replaces that value. Nothing raises a finding, and the Shield
+still reports as installed. An attacker who can write files in an account can
+remove this layer before running a webshell. Exemptions are root-only since
+`php_shield.exempt_accounts`.
 
-**Acceptance:** the per-account opt-out is an operator setting that only root
-can change, and existing marker files are carried over on upgrade; where the
-PHP handler allows it the prepend value is pinned so an account cannot
-replace it; a per-directory setting that changes or clears it raises a
-finding with an automatic response, in real time and in scheduled scans; the
-Web UI and `csm doctor` list accounts whose PHP runs without the Shield.
+**Acceptance:** where the PHP handler allows it the prepend value is pinned so
+an account cannot replace it; a per-directory setting that changes or clears
+it raises a finding with an automatic response, in real time and in scheduled
+scans; the Web UI and `csm doctor` list accounts whose PHP runs without the
+Shield.
 
 **Size:** M.
 

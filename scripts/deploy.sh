@@ -664,13 +664,6 @@ do_upgrade() {
         rollback_upgrade "Asset activation failed"
     fi
 
-    if [[ -f "${INSTALL_DIR}/php_shield.php" ]]; then
-        echo "Updating PHP Shield..."
-        if ! "$BINARY_PATH" install --php-shield-only; then
-            echo "WARNING: PHP Shield update failed; runtime protection events may be unavailable" >&2
-        fi
-    fi
-
     if ! "$BINARY_PATH" rehash 2>&1; then
         rollback_upgrade "Rehash failed"
     fi
@@ -682,6 +675,16 @@ do_upgrade() {
     if ! verify_upgrade_health; then
         rollback_upgrade "Upgraded daemon is not healthy"
     fi
+    # After the health check, never before: the Shield update can add
+    # config keys, and a rollback restores a binary that refuses keys it
+    # does not know.
+    if [[ -f "${INSTALL_DIR}/php_shield.php" ]]; then
+        echo "Updating PHP Shield..."
+        if ! "$BINARY_PATH" install --php-shield-only; then
+            echo "WARNING: PHP Shield update failed; runtime protection events may be unavailable" >&2
+        fi
+    fi
+
     cleanup_upgrade_backup "$tmpdir"
 
     echo ""

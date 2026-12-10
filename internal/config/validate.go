@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -57,6 +58,8 @@ func Validate(cfg *Config) []ValidationResult {
 			results = append(results, ValidationResult{"error", fmt.Sprintf("account_roots[%d]", index), err.Error()})
 		}
 	}
+
+	results = append(results, phpShieldExemptAccountResults(cfg, "warn")...)
 
 	if cfg.ObserveMode() {
 		results = append(results, ValidationResult{"ok", "mode", "observe (CSM does not change host state on this host)"})
@@ -1676,6 +1679,8 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		}
 	case "firewall":
 		return probeSSHLockout(cfg)
+	case "php_shield":
+		return phpShieldExemptAccountResults(cfg, "error")
 	case "challenge":
 		// probeListenPortAvailable is not yet implemented in this codebase.
 		// When added, append it here. Settings save is where a new proxy
@@ -1683,6 +1688,27 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		return unusableTrustedProxyResults("error", "challenge.trusted_proxies", cfg.Challenge.TrustedProxies)
 	}
 	return nil
+}
+
+var phpShieldExemptAccountName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$`)
+
+// ValidPHPShieldExemptAccount reports whether name can be listed in
+// php_shield.exempt_accounts.
+func ValidPHPShieldExemptAccount(name string) bool {
+	return phpShieldExemptAccountName.MatchString(name)
+}
+
+// phpShieldExemptAccountResults reports names that cannot be a hosting
+// account. Load only warns, so a config an older release accepted still
+// starts; Settings save refuses.
+func phpShieldExemptAccountResults(cfg *Config, level string) []ValidationResult {
+	var results []ValidationResult
+	for _, name := range cfg.PHPShield.ExemptAccounts {
+		if !ValidPHPShieldExemptAccount(name) {
+			results = append(results, ValidationResult{level, "php_shield.exempt_accounts", fmt.Sprintf("%q is not an account name", name)})
+		}
+	}
+	return results
 }
 
 // systemdUnitFile is the installed service unit the sandbox probe reads.
