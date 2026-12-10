@@ -528,7 +528,7 @@ Matching can reassign compatible decisions when their windows overlap. Each step
 
 Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. An observe step matches it and counts toward the flip's three blocks. A step the owner withheld for customer standing explains it within the same time bounds but adds no coverage. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
 
-Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution, policy and customer standing refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
+Observed steps and coalesced decisions are matched first, then withheld steps, then refusals. Designed refusals are the attribution, policy and customer standing refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 
 Coalesced decisions and designed refusals each spend one summary count from their own run for the same entry, kind and check in the same or an adjacent hour. Summary matches are aggregate lower bounds, not proof about one finding.
 
@@ -548,7 +548,7 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 |---------|---------------|
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
-| Customer standing | A block of any entry whose target a customer recently logged in from, counted under the block's check. A block with no finding spends the unknown check's count. |
+| Customer standing | A block of any entry whose target a customer recently logged in from, counted under the block's check. A block with no finding, or whose finding row is missing from the findings stream, spends the unknown check's count. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 

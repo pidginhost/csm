@@ -33,8 +33,8 @@ type timedDecision struct {
 // Evidence labeled with a flip explains only a block judged under that
 // flip, and a judged flip's block takes no other evidence: its own
 // refusals are matched only to be counted against it. A withheld step
-// explains its block without coverage, so it is matched with the refusals,
-// and before them, since a block's steps come first among its choices.
+// explains its block without coverage, so it is matched after observed
+// evidence and before refusals.
 func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string) {
 	var decisions []compareDecision
 	add := func(kind string, n uint64) int {
@@ -179,11 +179,11 @@ func matchDecisions(choices [][]int, decisions []compareDecision) []*compareDeci
 	}
 	matches := make([]*compareDecision, len(choices))
 	seen := make([]int, len(decisions))
-	var assign func(int, int, bool) bool
-	assign = func(block, search int, refusals bool) bool {
+	var assign func(int, int, int) bool
+	assign = func(block, search, pass int) bool {
 		for _, id := range choices[block] {
 			d := &decisions[id]
-			if !refusals && d.kind != "step" && d.kind != "coalesced" {
+			if decisionPass(d.kind) > pass {
 				continue
 			}
 			if seen[id] == search {
@@ -196,7 +196,7 @@ func matchDecisions(choices [][]int, decisions []compareDecision) []*compareDeci
 				return true
 			}
 			for i, owner := range d.owners {
-				if assign(owner, search, refusals) {
+				if assign(owner, search, pass) {
 					d.owners[i] = block
 					matches[block] = d
 					return true
@@ -205,17 +205,31 @@ func matchDecisions(choices [][]int, decisions []compareDecision) []*compareDeci
 		}
 		return false
 	}
-	// Refusals explain discrepancies but cannot establish coverage. Find
-	// the largest observed match first; augmenting it with refusals keeps
-	// those decisions occupied while explaining any remaining blocks.
+	// Withheld steps and refusals explain discrepancies but cannot establish
+	// coverage. Find the largest observed match first, then augment it with
+	// withheld steps and last with refusals. An augmenting path leaves every
+	// matched block matched and every used decision used, so a later pass
+	// never loses the coverage an earlier one found.
 	search := 0
-	for _, refusals := range []bool{false, true} {
+	for pass := range 3 {
 		for block := range choices {
 			if matches[block] == nil {
 				search++
-				assign(block, search, refusals)
+				assign(block, search, pass)
 			}
 		}
 	}
 	return matches
+}
+
+// decisionPass is the first matching pass that may use a decision of kind.
+func decisionPass(kind string) int {
+	switch kind {
+	case "step", "coalesced":
+		return 0
+	case withheldDecision:
+		return 1
+	default:
+		return 2
+	}
 }

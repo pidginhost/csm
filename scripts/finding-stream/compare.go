@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
@@ -520,7 +521,7 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 		if o.Count != 0 || o.Op != "respond.block_ip" || o.Actor != "daemon" {
 			continue
 		}
-		withheld := o.Result == "refused" && o.Refusal == stepRefusal
+		withheld := o.Result == string(actionlog.Refused) && o.Refusal == stepRefusal
 		step := (o.Result == "observe" || withheld) && strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != ""
 		if !step && (!legacyAutomatic[o.ReasonKind] || legacyKind(o) == "" ||
 			(o.Result != "verified" && o.Result != "applied" && o.Result != "dry_run")) {

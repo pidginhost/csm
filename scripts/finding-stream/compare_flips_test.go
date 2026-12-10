@@ -418,6 +418,55 @@ func TestCompareFlipCustomerWithholdNotCoverage(t *testing.T) {
 	}
 }
 
+// repeatedBlock is a further legacy incident_7d block of one finding.
+func repeatedBlock(fid string, at time.Duration) anonAction {
+	block := legacyBlock(fid, at, "incident")
+	block.DurationNS = int64(flipShape["incident_7d"].lifetime)
+	return block
+}
+
+// Withheld steps are matched before refusal counts. Two blocks of one
+// finding share an observe step, and only the later also sees a withheld
+// step: the earlier must keep the observe step and the later take the
+// withheld one, rather than the earlier spending the refusal count.
+func TestCompareFlipPrefersWithheldStepsToRefusals(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	fid := "fid-" + strings.Repeat("4", 32)
+	findings = append(findings, alert.AuditEvent{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "CRITICAL", Check: "pam_bruteforce"})
+	observed := admissionStep(fid, 15*time.Minute)
+	observed.Preview = "incident_7d"
+	withheld := customerWithhold(fid, 71*time.Minute, "incident_7d")
+	withheld.ActionID = "aid-" + strings.Repeat("3", 32)
+	actions = append(actions, repeatedBlock(fid, 10*time.Minute), repeatedBlock(fid, 55*time.Minute), observed, withheld, customerRefusals(1))
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"  incident_7d: 5 legacy, 4 matched, 0 refused, 0 unexplained: pass\n    withheld for customer standing: 1\n",
+		"verdict: pass (run 2)\n", "flips: incident_7d pass\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// One withheld step explains one legacy block: a second block of the same
+// finding in its bounds stays unexplained and fails the flip.
+func TestCompareFlipWithheldStepExplainsOneBlock(t *testing.T) {
+	findings, actions := flipBlocks("incident_7d", "incident_7d", 0, 3)
+	fid := "fid-" + strings.Repeat("4", 32)
+	findings = append(findings, alert.AuditEvent{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "CRITICAL", Check: "pam_bruteforce"})
+	actions = append(actions, repeatedBlock(fid, 10*time.Minute), repeatedBlock(fid, 20*time.Minute), customerWithhold(fid, 15*time.Minute, "incident_7d"))
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"  incident_7d: 5 legacy, 3 matched, 0 refused, 1 unexplained: FAIL\n    withheld for customer standing: 1\n",
+		"flips: incident_7d FAIL\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
 // The owner's refusal summary alone, without its step, names no finding or
 // target: the block counts as refused and fails the flip.
 func TestCompareFlipCustomerSummaryAloneFails(t *testing.T) {
