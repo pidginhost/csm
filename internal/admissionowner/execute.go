@@ -155,6 +155,14 @@ func (o *Owner) execute(picks []execPick) error {
 	}
 	var run []int
 	var stopped error
+	// The daemon hears of the turn's withheld blocks once, after their
+	// endings commit, even when a later step stops the turn.
+	var withheld []Withhold
+	defer func() {
+		if len(withheld) > 0 && o.opts.Withheld != nil {
+			o.opts.Withheld(withheld)
+		}
+	}()
 	for i, p := range picks {
 		refused, endErr := o.endRefused(p, answers[i])
 		if endErr != nil {
@@ -195,6 +203,10 @@ func (o *Owner) execute(picks []execPick) error {
 				if err = o.endCounted(p, reason, admission.CauseOf(reserveErr)); err != nil {
 					stopped = err
 					break
+				}
+				var w *admission.WithheldForCustomer
+				if errors.As(reserveErr, &w) {
+					withheld = append(withheld, Withhold{Target: p.c.Key.Target, Account: w.Account, Check: p.c.Check, Entry: p.c.Entry, FindingID: p.c.FindingID})
 				}
 				continue
 			}

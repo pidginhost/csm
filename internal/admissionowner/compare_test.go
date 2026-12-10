@@ -587,3 +587,55 @@ func TestOwnerHourlyRefusalsNameTheAttributionCause(t *testing.T) {
 		t.Fatalf("rows by reason and cause %v, want %v", got, want)
 	}
 }
+
+// A stamped live preview withheld for customer standing writes the step
+// its observe step would have been, refused for customer standing: legacy
+// applied the block, and the comparison must match it. The refusal is
+// counted once with the flip, and the daemon hears of no preview.
+func TestOwnerPreviewWithheldWritesStep(t *testing.T) {
+	p := withIntelRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	sink := &actionSink{}
+	opts := executeOptions(f, newFakeBlocks())
+	opts.Policy, opts.WriteAudit = (&policyReader{p: validPolicy(1)}).read, sink.write
+	opts.Standing = standingOf(map[string]string{"192.0.2.41": "alice"})
+	opts.Withheld = func(w []Withhold) { t.Errorf("a preview handed over %+v", w) }
+	o := f.start(opts)
+	turn(t, o)
+	var ended []endedPreview
+	setOwnerHook(t, o, &terminateLedger, func(l *store.AdmissionLedger, id admission.CandidateID, reason admission.Reason) (admission.Candidate, error) {
+		c, err := l.Terminate(id, reason)
+		if err == nil {
+			ended = append(ended, endedPreview{id: id, c: c, at: o.now})
+		}
+		return c, err
+	})
+	queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) {
+		req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 7*24*time.Hour
+	})
+	turn(t, o)
+	if len(ended) != 1 || ended[0].c.State != admission.StateWithheld || ended[0].c.Reason != admission.ReasonCustomerStanding {
+		t.Fatalf("endings = %+v, want the preview withheld for customer standing", ended)
+	}
+	if observed := previewSteps(t, o, sink); len(observed) != 0 {
+		t.Fatalf("observe steps = %+v, want none", observed)
+	}
+	var steps []actionlog.Record
+	sink.mu.Lock()
+	for _, r := range sink.recs {
+		if r.Count == 0 {
+			steps = append(steps, r)
+		}
+	}
+	sink.mu.Unlock()
+	if len(steps) != 1 || steps[0].Result != decisionRefused || steps[0].Error != "customer_standing" {
+		t.Fatalf("steps = %+v, want one refused for customer_standing", steps)
+	}
+	refused := steps[0]
+	refused.Result, refused.Error = decisionObserve, ""
+	checkStep(t, refused, ended[0], "0123456789abcdef", 7*24*time.Hour, admission.FlipIncident7d)
+	if n := standingRefusals(o, admission.EntryIncident, admission.FlipIncident7d); n != 1 {
+		t.Fatalf("comparison counted %d stamped customer standing refusals, want 1", n)
+	}
+}
