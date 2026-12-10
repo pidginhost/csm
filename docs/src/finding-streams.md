@@ -239,11 +239,12 @@ Older unstamped finding rows still supply their identifiers and checks for joins
 
 ### The status file
 
-`--status` takes the host's `csm status --json` output, taken at the end of the run being judged. Compare reads only three things from it:
+`--status` takes the host's `csm status --json` output, taken at the end of the run being judged. Four fields affect the comparison.
 
 - the ledger's ingress `generation`, which names that run,
 - the admission owner's `block_entries`,
-- the admission owner's `preview_flips`.
+- the admission owner's `preview_flips`,
+- the admission owner's `dry_run.comparison_incomplete`.
 
 An entry or flip name outside the known list refuses the file.
 
@@ -261,6 +262,7 @@ Each run's part of the report ends with a gate verdict. Only the run that the st
 - Nothing is unexplained.
 - No preview flip the status lists fails. See [Preview flips](#preview-flips).
 - The totals of Invalid refusals and of queue overflow refusals are both zero.
+- The status file explicitly reports `comparison_incomplete` as `false` for the run. If the value is missing or null, the gate fails and reports that the loss state is unknown.
 - Three blocks are matched for every entry the status lists.
 - Three blocks are matched for every scan check that blocked, even if a later configuration change removes scan blocking from the status.
 
@@ -293,8 +295,8 @@ Each flip's report line gives its legacy blocks, the blocks matched, the refusal
 
 | State | When |
 |-------|------|
-| pass | Every block of this flip matched a step, at least three matched, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals or queue overflow refusals. |
-| short | Every block of this flip matched a step, but one or more conditions for passing are still unmet. |
+| pass | Every block of this flip matched a step, at least three matched, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals, queue overflow refusals or lost comparison rows. |
+| short | Every block of this flip matched a step, but one or more conditions for passing are still unmet. This includes runs other than the one named by the status file. |
 | FAIL | A block of this flip was refused, is unexplained or could not be classified. |
 
 A failed flip fails the run's gate. The other flips keep their own results. A short flip alone does not fail the gate. On a live host, a flip can pass at 72 hours even when the gate is waiting for executable entries to reach their floor or for the run to span seven days. The last line, `flips:`, names each listed flip's state in the run identified by the status file. A flip change cites a report whose `flips:` line names that flip pass.
@@ -305,7 +307,6 @@ A passing gate is not the whole acceptance:
 
 - Verify the status and metric criteria the report names. Only `csm status` and the metrics show Critical deferrals, queue evictions and the handoff latency.
 - Prove collector coverage and an undamaged ledger through status and doctor before accepting the comparison as passed.
-- Check that status shows no `comparison_incomplete` for the run. `compare` cannot see rows the owner failed to write.
 - Keep the report private. It describes one host's responses.
 
 Give `compare` only the outputs of one joined `anonymize` run. That run already passed its leak check. `compare` checks the shape of every row, but a shape check cannot prove the rows came from that run.

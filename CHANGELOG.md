@@ -35,6 +35,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Blocks based on central intelligence alone keep their normal lifetime and count toward repeat-offender and subnet blocks only after a local detection requests the block.
 - New installs open SSH port 22 in the default firewall port list, so turning the firewall on no longer cuts SSH.
 - Spam learning now also runs on rspamd 4.3.
+- `finding-stream compare` passes a run or preview flip only when that run's status explicitly reports no lost comparison records.
 
 ### Fixed
 
