@@ -42,6 +42,7 @@ var evidencePolicy = map[string]admission.Policy{
 	"modsec_block_escalation":     {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
 	"modsec_csm_block_escalation": {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
 	"waf_attack_blocked":          {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
+	"wp_comment_flood":            {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
 	"wp_login_bruteforce":         {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
 	"wp_user_enumeration":         {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
 	"xmlrpc_abuse":                {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
@@ -391,8 +392,8 @@ func TestAddressProducersAreClassified(t *testing.T) {
 	// The pure-ftpd journal reader raises ftp_bruteforce as the FTP scan does.
 	// The mail and SMTP trackers raise the login standing advisory, which is
 	// not address evidence, in place of a block.
-	if len(producers) != 79 {
-		t.Fatalf("scan found %d address producers; review the change from the pinned 79 producers", len(producers))
+	if len(producers) != 80 {
+		t.Fatalf("scan found %d address producers; review the change from the pinned 80 producers", len(producers))
 	}
 	for name, reason := range notAddressEvidence {
 		if strings.TrimSpace(reason) == "" {

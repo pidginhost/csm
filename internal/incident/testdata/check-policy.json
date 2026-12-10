@@ -489,6 +489,7 @@
       "webshell_path_public",
       "whm_login_realtime",
       "whm_unauth_scripts_realtime",
+      "wp_comment_flood",
       "wp_login_bruteforce",
       "wp_user_enumeration",
       "xmlrpc_abuse"

@@ -36,11 +36,12 @@ type accessLogRecord struct {
 	Time     time.Time
 	Method   string
 	URI      string
-	// fullURI preserves the request target for file attribution before display truncation.
-	fullURI   string
-	Status    int
-	UserAgent string
-	XFF       string // optional; only trusted when RemoteIP is a trusted proxy
+	// fullURI preserves long request targets during the scheduled domlog scan.
+	fullURI    string
+	commentLog commentLogKind
+	Status     int
+	UserAgent  string
+	XFF        string // optional; only trusted when RemoteIP is a trusted proxy
 	// XFFPartial reports that the log kept only the right end of XFF.
 	XFFPartial bool
 	Domain     string // vhost the line came from (per-domain domlog); empty for the central log
@@ -115,6 +116,10 @@ type domlogStats struct {
 	httpReqs map[string]int
 	uaCat    map[string]map[uaKind]int
 	samples  map[string]httpSample
+	// commentPosts counts in-window WordPress comment and review posts per IP.
+	commentPosts  map[string]int
+	commentSites  map[string]map[string]struct{}
+	commentCopies commentLogCopies
 	// domains tracks the set of distinct vhosts each IP touched, so the
 	// per-IP aggregate findings can report cross-site spread (one IP
 	// scanning many vhosts on a shared host). Empty-domain records (the
@@ -197,6 +202,7 @@ func newDomlogStats() *domlogStats {
 func newDomlogStatsAt(t time.Time) *domlogStats {
 	return &domlogStats{
 		wpLogin:           make(map[string]int),
+		commentPosts:      make(map[string]int),
 		xmlrpc:            make(map[string]int),
 		userEnum:          make(map[string]int),
 		httpReqs:          make(map[string]int),
@@ -364,6 +370,9 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	}
 	if userEnumHit {
 		s.observe("wp_user_enumeration", ip, r, direct)
+	}
+	if rec.Method == "POST" && !answered && withinCommentFloodWindow(rec.Time, s.scanTime) {
+		s.countCommentPost(rec, ip, r, direct, cfg)
 	}
 
 	// Rate and UA counters only fire for requests that fall inside the
@@ -574,9 +583,11 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 
 // emit produces all finding kinds from a single populated domlogStats.
 // Legacy three kinds come first (so existing callers still get them when
-// running through emit), then http_request_flood, then http_ua_spoof.
+// running through emit), then wp_comment_flood, http_request_flood and
+// http_ua_spoof.
 func (s *domlogStats) emit(cfg *config.Config) []alert.Finding {
 	out := s.emitLegacy(cfg)
+	out = append(out, s.emitCommentFlood()...)
 	out = append(out, s.callers.emit()...)
 
 	if cfg != nil && cfg.Thresholds.HTTPFloodThreshold > 0 {
@@ -987,6 +998,7 @@ func hasEmbeddedScannerProbeExt(pathPrefix string) bool {
 // abusive for the distributed-attack rollup.
 var httpAbuseChecks = map[string]struct{}{
 	"wp_login_bruteforce":         {},
+	"wp_comment_flood":            {},
 	"xmlrpc_abuse":                {},
 	"wp_user_enumeration":         {},
 	"http_request_flood":          {},
@@ -1098,6 +1110,49 @@ func withinHTTPFloodWindow(ts time.Time, cfg *config.Config, now time.Time) bool
 	return !ts.Before(cutoff) && !ts.After(now.Add(time.Minute))
 }
 
+// emitCommentFlood flags each address that posted wpCommentFloodThreshold
+// or more comments or reviews within the window, across all sites.
+func (s *domlogStats) emitCommentFlood() []alert.Finding {
+	var out []alert.Finding
+	for ip, count := range s.commentPosts {
+		if count < wpCommentFloodThreshold {
+			continue
+		}
+		sites := sortedKeys(s.commentSites[ip])
+		_, unknown := s.commentSites[ip][""]
+		if unknown {
+			sites = sites[1:] // The empty name sorts first.
+		}
+		f := alert.Finding{
+			Severity: alert.Critical,
+			Check:    "wp_comment_flood",
+			SourceIP: ip,
+			Message:  formatLegacyMessage("WordPress comment flood", ip, count, "posts"),
+		}
+		switch {
+		case len(sites) == 1 && !unknown:
+			f.Domain = sites[0]
+		case len(sites) > 1 && unknown:
+			f.Message += " across at least " + itoa(len(sites)) + " sites"
+		case len(sites) > 1:
+			f.Message += " across " + itoa(len(sites)) + " sites"
+		}
+		if len(sites) > 0 {
+			shown := sites
+			if len(shown) > 10 {
+				shown = shown[:10]
+			}
+			f.Details = "Sites: " + strings.Join(shown, ", ")
+			if extra := len(sites) - len(shown); extra > 0 {
+				f.Details += " (+" + itoa(extra) + " more)"
+			}
+		}
+		s.stamp(&f, f.Check)
+		out = append(out, f)
+	}
+	return out
+}
+
 func formatLegacyMessage(kind, ip string, n int, unit string) string {
 	return kind + " from " + ip + ": " + itoa(n) + " " + unit
 }
@@ -1137,6 +1192,16 @@ const accessLogURILimit = 4096
 // Returns ok=false for any line that cannot be parsed. Never panics.
 func parseAccessLogRecord(line string) (accessLogRecord, bool) {
 	return parseAccessLogRecordWithURILimit(line, accessLogURILimit)
+}
+
+// The scheduled scan classifies the full target but keeps display samples bounded.
+func parseDomlogScanRecord(line string) (accessLogRecord, bool) {
+	rec, ok := parseAccessLogRecordWithURILimit(line, len(line))
+	if len(rec.URI) > accessLogURILimit {
+		rec.fullURI = rec.URI
+		rec.URI = rec.URI[:accessLogURILimit]
+	}
+	return rec, ok
 }
 
 // Callers grouping by request target must retain its full identity rather than

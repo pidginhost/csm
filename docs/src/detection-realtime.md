@@ -1266,7 +1266,7 @@ Caveats:
 
 ## HTTP Flood, Scanner Profile, UA Spoof, and Distributed Flood
 
-`http_request_flood`, `http_scanner_profile`, `http_claimed_bot_unverified`, `http_ua_spoof`, and `http_distributed_flood` are **periodic**, not real-time. They run inside the same `wp_bruteforce` scheduled check that scans per-vhost access logs every 10 minutes.
+`http_request_flood`, `http_scanner_profile`, `http_claimed_bot_unverified`, `http_ua_spoof`, `wp_comment_flood`, and `http_distributed_flood` are **periodic**, not real-time. They run inside the same `wp_bruteforce` scheduled check that scans per-vhost access logs every 10 minutes.
 
 A real-time inotify tailer would need to hold per-IP state across log rotations and is out of scope. For attack types where sub-minute response matters, the access-log inotify watcher already covers wp_login_bruteforce and xmlrpc_abuse. The periodic scan adds volume-based rate enforcement, pending claimed-bot handling, scanner-profile detection, and per-vhost distributed attack rollups on top.
 
@@ -1277,7 +1277,12 @@ A real-time inotify tailer would need to hold per-IP state across log rotations 
 | `http_request_flood` | One source IP makes too many requests inside the rate window |
 | `http_scanner_profile` | One source IP's in-window traffic is almost all probe-error responses spread across many distinct paths, the shape of URL enumeration hunting for backups, downloadable files, and dormant shells |
 | `http_ua_spoof` | One source IP sends non-browser User-Agents |
+| `wp_comment_flood` | One source IP repeatedly posts to the WordPress comment or review handler on one or more sites. Only recent posts after the last challenge pass count |
 | `http_distributed_flood` | Many distinct already-abusive source IPs hit one vhost in a single scan window |
+
+For `wp_comment_flood`, CSM uses the higher of the HTTPS proxy and origin counts for each client and request target on a Plesk site. The proxy records when the response ends, while the origin records when the request arrives. The central log matches site records by client, time, request target and response status. An origin record can match even when CSM reads the proxy log first. Each counted post can match one central record. Repeated posts in one log still count separately.
+
+The alert names a single site only when every counted post can be attributed to it. Either site log can show that a post was recent enough to count toward a distributed flood.
 
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).
 

@@ -304,3 +304,9 @@ func TestJavaShellCapability(t *testing.T) {
 		t.Error("Java shell detection is missing from capabilities")
 	}
 }
+
+func TestWPCommentFloodCapability(t *testing.T) {
+	if !contains(Capabilities(), "detect.wp_comment_flood.v1") {
+		t.Error("WordPress comment flood detection capability missing")
+	}
+}

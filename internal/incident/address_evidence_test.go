@@ -13,7 +13,7 @@ import (
 // cannot import: checks depends on incident.
 func registryEvidence(check string, sev alert.Severity) bool {
 	switch check {
-	case "xmlrpc_abuse", "wp_login_bruteforce", "modsec_csm_block_escalation", "modsec_block_escalation",
+	case "xmlrpc_abuse", "wp_login_bruteforce", "wp_comment_flood", "modsec_csm_block_escalation", "modsec_block_escalation",
 		"email_compromised_account", "ftp_bruteforce", "mail_bruteforce":
 		return true
 	case "mail_account_compromised":

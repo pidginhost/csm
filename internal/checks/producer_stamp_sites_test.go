@@ -80,6 +80,7 @@ var stampSites = map[string]string{
 	"internal/checks/bruteforce.go:checkFTPLoginsLegacy":                   "store-less fallback",
 	"internal/checks/http_abuse.go:domlogStats.emit":                       "domlog scan",
 	"internal/checks/http_abuse.go:domlogStats.emitClaimedBotUnverified":   "domlog scan",
+	"internal/checks/http_abuse.go:domlogStats.emitCommentFlood":           "domlog scan",
 	"internal/checks/http_abuse.go:domlogStats.emitLegacy":                 "domlog scan",
 	"internal/checks/http_abuse.go:domlogStats.emitScannerProfile":         "domlog scan",
 	"internal/checks/http_abuse.go:domlogStats.makeUASpoofFinding":         "domlog scan",

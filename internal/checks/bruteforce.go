@@ -52,6 +52,11 @@ const (
 	webmailThreshold = 10
 	apiFailThreshold = 10
 
+	// One address posting this many comments or reviews within the window,
+	// across all sites, is flooding them.
+	wpCommentFloodThreshold = 10
+	wpCommentFloodWindow    = 30 * time.Minute
+
 	// domlogTailLines is the built-in default for how many trailing lines
 	// to read from each domlog. Operators can override via
 	// cfg.Thresholds.DomlogTailLines. 500 covers ~10 minutes of traffic
@@ -91,22 +96,27 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 		}
 	}
 
+	if len(centralRecords) != 0 {
+		stats.commentCopies.site = make(map[commentRequest]int)
+	}
+
 	// 1. Per-domain domlogs -- primary source on LiteSpeed.
 	// Glob both SSL and non-SSL logs: attackers may use HTTP.
 	scanned := scanDomlogsStats(ctx, cfg, stats, centralPath)
 
 	// 2. Central access log -- supplement for non-vhost traffic.
 	// On LiteSpeed this mostly has WHM/server-level requests.
-	// On Apache it duplicates domlog data; minor double-counting is
-	// acceptable since thresholds are high enough.
+	// Apache can log the same request here and in a site log. The comment
+	// counter matches those copies after the site logs have been read.
 	central := hostInfo.IsCPanelCentralAccessLog(centralPath)
 	for _, r := range centralRecords {
-		rec, ok := parseAccessLogRecord(r.text)
+		rec, ok := parseDomlogScanRecord(r.text)
 		if !ok {
 			continue
 		}
 		rec.ref = r
 		rec.Central = central
+		rec.commentLog = commentCentral
 		stats.scan(rec, cfg, currentBotClassifier(cfg))
 	}
 
@@ -390,10 +400,6 @@ func effectiveDomlogMaxAge(cfg *config.Config) time.Duration {
 // per-file ctx gate, the parse-or-skip behaviour, and the scanned
 // counter cannot drift between callers.
 func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, stats *domlogStats, classifier botClassifier, tailLines int) int {
-	parse := parseAccessLogRecord
-	if stats.callers != nil {
-		parse = parseWebshellCallerRecord
-	}
 	scanned := 0
 	for _, p := range paths {
 		if ctx != nil {
@@ -409,13 +415,15 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 		_ = f.Close()
 		domain := domainFromDomlogPath(p)
 		account := domainAccountOwner(domain)
+		logKind := commentSiteLog(p, domain)
 		for _, r := range records {
-			rec, ok := parse(r.text)
+			rec, ok := parseDomlogScanRecord(r.text)
 			if !ok {
 				continue
 			}
 			rec.ref = r
 			rec.Domain = domain
+			rec.commentLog = logKind
 			rec.Account = account
 			stats.scan(rec, cfg, classifier)
 		}
