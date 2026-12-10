@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -101,7 +102,11 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		// The owner goroutine runs this: a full alert queue drops and
 		// counts the alerts at once rather than stall admission.
 		Withheld: func(ws []admissionowner.Withhold) {
-			d.enqueueScanAlertsWithin(withheldCustomerFindings(ws, time.Now()), "customer standing", 0)
+			for _, f := range withheldCustomerFindings(ws, time.Now()) {
+				if !alert.TryEnqueue(d.alertCh, f) {
+					atomic.AddInt64(&d.droppedAlerts, 1)
+				}
+			}
 		},
 	}
 }
@@ -112,14 +117,16 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 func withheldCustomerFindings(ws []admissionowner.Withhold, now time.Time) []alert.Finding {
 	findings := make([]alert.Finding, 0, len(ws))
 	for _, w := range ws {
-		target, source := w.Target.Prefix().String(), ""
+		// The canonical key also names the transport and port of a service.
+		_, target, _ := strings.Cut(w.Target.Key(), ":")
+		source := ""
 		if addr, ok := w.Target.Addr(); ok {
-			target, source = addr.String(), addr.String()
+			source = addr.String()
 		}
 		findings = append(findings, alert.Finding{
 			Check: "auto_block_withheld_customer", Severity: alert.High, SourceIP: source,
-			Message:   "Automatic block withheld: customer login from " + target,
-			Details:   "Account: " + w.Account + "\nEntry: " + w.Entry.String() + "\nCheck: " + w.Check + "\nReason: blocked only on outside intel",
+			Message:   "Automatic block withheld for " + target + ": recent customer login by " + w.Account,
+			Details:   "Account: " + w.Account + "\nEntry: " + w.Entry.String() + "\nCheck: " + w.Check + "\nReason: request based only on outside intel",
 			DedupKey:  target + "|" + w.Account,
 			Timestamp: now,
 		})

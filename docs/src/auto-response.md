@@ -327,18 +327,18 @@ How it is delivered:
 
 ### Customer standing
 
-An address has customer standing when a customer logged in from it in the last 30 days through a trusted login: cPanel, webmail, Exim SMTP, or IMAP or POP verified through the system journal. FTP logins and login lines CSM cannot verify never give standing. An IPv6 address counts by its /64.
+A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. An IPv6 address counts by its /64.
 
-CSM withholds an automatic block that rests only on threat feeds or central intelligence when its address has standing. A range block is withheld when any address inside the range has standing. The block is not applied.
+When admission controls a block based only on threat feeds or central intelligence, it withholds the block if the target has standing. A service uses its address. A range qualifies if it contains any address with standing.
 
 Standing never withholds:
 
 - a block that also has local attack or compromise evidence, such as brute force against this server
 - a challenge
 
-Each withheld block raises a High `auto_block_withheld_customer` alert. It names the address or range, the customer account, and the check that asked for the block. The alert repeats at most once a day for the same address and account. Dry runs and previews count a withheld block but raise no alert.
+When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 
-One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Logins saved before the upgrade count under the account stored with them.
+One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Trusted logins saved before the upgrade count under the account stored with them.
 
 ### Verdict callback (advisory)
 

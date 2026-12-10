@@ -9,7 +9,10 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/admissionowner"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/attackdb"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/reporting"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -96,10 +99,10 @@ func TestWithheldCustomerFinding(t *testing.T) {
 	}
 	f := <-d.alertCh
 	if f.Check != "auto_block_withheld_customer" || f.Severity != alert.High || f.SourceIP != "192.0.2.10" ||
-		f.Message != "Automatic block withheld: customer login from 192.0.2.10" || f.DedupKey != "192.0.2.10|alice" || f.Timestamp.IsZero() {
+		f.Message != "Automatic block withheld for 192.0.2.10: recent customer login by alice" || f.DedupKey != "192.0.2.10|alice" || f.Timestamp.IsZero() {
 		t.Errorf("finding = %+v", f)
 	}
-	for _, want := range []string{"alice", admission.EntryCentral.String(), "reputation", "blocked only on outside intel"} {
+	for _, want := range []string{"alice", admission.EntryCentral.String(), "reputation", "request based only on outside intel"} {
 		if !strings.Contains(f.Details, want) {
 			t.Errorf("details %q do not name %q", f.Details, want)
 		}
@@ -121,8 +124,50 @@ func TestWithheldCustomerFinding(t *testing.T) {
 	if other.Key() == first.Key() || other.Fingerprint() == first.Fingerprint() {
 		t.Errorf("another account shares the identity %q", other.Key())
 	}
-	if prefix.SourceIP != "" || prefix.Message != "Automatic block withheld: customer login from 198.51.100.0/24" || prefix.DedupKey != "198.51.100.0/24|alice" {
+	if alert.FindingID(other) == alert.FindingID(first) {
+		t.Error("different accounts share an audit finding ID")
+	}
+	if prefix.SourceIP != "" || prefix.Message != "Automatic block withheld for 198.51.100.0/24: recent customer login by alice" || prefix.DedupKey != "198.51.100.0/24|alice" {
 		t.Errorf("prefix finding = %+v", prefix)
+	}
+}
+
+func TestWithheldCustomerFindingIsNotificationOnly(t *testing.T) {
+	f := withheldCustomerFindings([]admissionowner.Withhold{
+		{Target: standingTarget(t, "192.0.2.10"), Account: "alice", Check: "ip_reputation"},
+	}, time.Now())[0]
+	cfg := &config.Config{}
+	cfg.AutoResponse.BlockCpanelLogins = true
+	cfg.Challenge.Enabled = true
+	if checks.BlockableFinding(cfg, f) || checks.ChallengeRoutesFinding(cfg, f) || checks.AddressEvidence(f.Check, f.Severity) {
+		t.Error("customer address qualifies for an automatic response")
+	}
+	if kind, ok := attackdb.AttackTypeFor(f.Check); ok {
+		t.Errorf("customer address counts as attack type %s", kind)
+	}
+	if class, ok := reporting.Classify(f.Check); ok {
+		t.Errorf("customer address qualifies for abuse class %s", class)
+	}
+	if checks.IsSummaryNotice(f) || checks.IPResponseAnswersFinding(cfg, f, true) || checks.IPResponseAnswersFinding(cfg, f, false) {
+		t.Error("a block or challenge can hide the customer alert in a summary")
+	}
+}
+
+func TestWithheldCustomerServiceTargetsStayDistinct(t *testing.T) {
+	var withheld []admissionowner.Withhold
+	targets := []string{"192.0.2.10", "svc:192.0.2.10/tcp/22", "svc:192.0.2.10/udp/22", "svc:192.0.2.10/tcp/25"}
+	for _, raw := range targets {
+		withheld = append(withheld, admissionowner.Withhold{Target: standingTarget(t, raw), Account: "alice"})
+	}
+	findings := withheldCustomerFindings(withheld, time.Now())
+	if got := len(alert.Deduplicate(findings)); got != len(targets) {
+		t.Errorf("distinct alerts = %d, want %d", got, len(targets))
+	}
+	for i, f := range findings {
+		target := strings.TrimPrefix(targets[i], "svc:")
+		if f.SourceIP != "192.0.2.10" || !strings.Contains(f.Message, target) {
+			t.Errorf("target %s: source %q, message %q", target, f.SourceIP, f.Message)
+		}
 	}
 }
 
@@ -135,18 +180,23 @@ func TestWithheldCustomerFindingNeverWaitsForTheQueue(t *testing.T) {
 		t.Fatal("the owner has no withheld callback")
 	}
 	target := standingTarget(t, "192.0.2.10")
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		withheld([]admissionowner.Withhold{
-			{Target: target, Account: "alice", Check: "reputation", Entry: admission.EntryCentral},
-			{Target: target, Account: "bob", Check: "reputation", Entry: admission.EntryCentral},
-		})
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the callback waited on a full alert queue")
+	output := captureAppliedBlockStderr(t, func() {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			withheld([]admissionowner.Withhold{
+				{Target: target, Account: "alice", Check: "reputation", Entry: admission.EntryCentral},
+				{Target: target, Account: "bob", Check: "reputation", Entry: admission.EntryCentral},
+			})
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the callback waited on a full alert queue")
+		}
+	})
+	if output != "" {
+		t.Errorf("owner wrote synchronously to stderr on a full queue: %q", output)
 	}
 	if n := atomic.LoadInt64(&d.droppedAlerts); n != 2 {
 		t.Errorf("droppedAlerts = %d, want 2", n)
