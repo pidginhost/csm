@@ -8,6 +8,7 @@ import (
 
 // Standing withholds only block work: a block kind, a lookup hit at the
 // candidate's own target, and no root with a local or compromise basis.
+// Roots are read only after a hit, and a root read error is returned.
 func TestCustomerWithholdRule(t *testing.T) {
 	root := func(b Basis) Evidence { return Evidence{rec: evidenceRecord{Basis: b}} }
 	targets := map[Kind]Target{
@@ -38,17 +39,31 @@ func TestCustomerWithholdRule(t *testing.T) {
 					}
 					return "", false
 				}
-				c := Candidate{Key: CandidateKey{Kind: kind, Target: target}}
-				account, withhold := CustomerWithhold(c, set.roots, lookup)
-				want := block && hit && !set.local
-				if withhold != want || (want && account != "carol") || (!want && account != "") {
-					t.Errorf("%s, %s roots, hit %v: account %q, withhold %v; want withhold %v", kind, name, hit, account, withhold, want)
+				reads := 0
+				roots := func() ([]Evidence, error) {
+					reads++
+					return set.roots, nil
 				}
-				if want && asked != target {
+				c := Candidate{Key: CandidateKey{Kind: kind, Target: target}}
+				account, withhold, err := CustomerWithhold(c, lookup, roots)
+				want := block && hit && !set.local
+				if err != nil || withhold != want || (want && account != "carol") || (!want && account != "") {
+					t.Errorf("%s, %s roots, hit %v: account %q, withhold %v, %v; want withhold %v", kind, name, hit, account, withhold, err, want)
+				}
+				if block && asked != target {
 					t.Errorf("%s, %s roots: lookup asked for %s, want %s", kind, name, asked.Key(), target.Key())
+				}
+				if wantReads := map[bool]int{true: 1}[block && hit]; reads != wantReads {
+					t.Errorf("%s, %s roots, hit %v: roots read %d times, want %d", kind, name, hit, reads, wantReads)
 				}
 			}
 		}
+	}
+	damaged := errors.New("root unreadable")
+	c := Candidate{Key: CandidateKey{Kind: KindBlockIP, Target: targets[KindBlockIP]}}
+	account, withhold, err := CustomerWithhold(c, func(Target) (string, bool) { return "carol", true }, func() ([]Evidence, error) { return nil, damaged })
+	if !errors.Is(err, damaged) || withhold || account != "" {
+		t.Errorf("root read error: account %q, withhold %v, %v; want the error", account, withhold, err)
 	}
 }
 

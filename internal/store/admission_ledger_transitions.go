@@ -281,24 +281,26 @@ func (q *queueTx) ready(c admission.Candidate) error {
 
 // customerWithheld refuses block work c when the standing lookup finds a
 // customer at its target and no root is local or compromise evidence. The
-// refusal carries the account to the caller only; ending the candidate
-// records the reason alone.
+// refusal carries the account to the caller only. The ledger only decides
+// here: the owner ends the candidate with Terminate, which records the
+// reason alone, on the same goroutine that merges new roots in, so no root
+// can merge between this decision and the ending.
 func (q *queueTx) customerWithheld(c admission.Candidate) error {
-	if q.standing == nil || !c.Key.Kind.Block() {
+	if q.standing == nil {
 		return nil
 	}
-	roots, err := loadRoots(q.tx, q.reg, c.Roots)
-	// A queued candidate's roots stay published: a missing one is damage.
-	if errors.Is(err, admission.ErrEvidenceUnpublished) {
-		return admission.ErrCorruptRecord
-	}
-	if err != nil {
+	account, withhold, err := admission.CustomerWithhold(c, q.standing, func() ([]admission.Evidence, error) {
+		roots, err := loadRoots(q.tx, q.reg, c.Roots)
+		// A queued candidate's roots stay published: a missing one is damage.
+		if errors.Is(err, admission.ErrEvidenceUnpublished) {
+			return nil, admission.ErrCorruptRecord
+		}
+		return roots, err
+	})
+	if err != nil || !withhold {
 		return err
 	}
-	if account, withhold := admission.CustomerWithhold(c, roots, q.standing); withhold {
-		return &admission.WithheldForCustomer{Account: account}
-	}
-	return nil
+	return &admission.WithheldForCustomer{Account: account}
 }
 
 // endDryRun ends queued candidate c as a dry run and releases its queue
@@ -408,8 +410,12 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	case c.Attempts >= admission.MaxAttempts:
 		return c, admission.AttemptRecord{}, false, admission.ErrCorruptRecord
 	}
-	if err = q.customerWithheld(c); err != nil {
-		return c, admission.AttemptRecord{}, false, err
+	// A retry past its absolute expiry ends stale below: its block could
+	// never run, so it is not withheld.
+	if c.Attempts == 0 || now.Before(c.ExpiresAt) {
+		if err = q.customerWithheld(c); err != nil {
+			return c, admission.AttemptRecord{}, false, err
+		}
 	}
 	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
