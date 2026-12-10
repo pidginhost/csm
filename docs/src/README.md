@@ -9,6 +9,7 @@ CSM is a local security monitoring and response daemon for Linux web servers, wi
 - For response policy, read [Auto-response](auto-response.md) and [Firewall](firewall.md) before you enable automatic actions.
 - For coverage, compare the [real-time](detection-realtime.md), [critical](detection-critical.md), and [deep](detection-deep.md) checks with the services installed on the host.
 - For integrations, start with the [API](api.md), [metrics](metrics.md), and [audit log](audit-log.md).
+- To weigh CSM against Imunify360, BitNinja, CSF, Fail2ban or CrowdSec, read [How CSM compares](comparison.md).
 
 ## How CSM works
 
