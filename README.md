@@ -49,18 +49,19 @@ A short version of the [full comparison](docs/src/comparison.md). Claims about o
 
 | | CSM | Imunify360 | BitNinja | CSF/LFD | Fail2ban + ClamAV/LMD | CrowdSec |
 |---|---|---|---|---|---|---|
-| Open source | Yes, AGPL-3.0 | No | No | Yes, GPLv3 | Yes, GPL | Engine yes (MIT), console no |
+| Open source | Yes, AGPL-3.0-or-later | No | No | Yes, GPLv3 | Yes, GPL | Engine yes (MIT), console no |
 | Cost | Free. Paid support is optional | Paid per server, from $12 a month | Paid per server. Free tier for a small VPS | Free | Free | Engine free. Console plans and larger blocklists are paid |
 | Real-time malware scanning | Yes | Yes | Yes | No | Yes | No |
 | CMS database scanning | Yes, 6 CMSs | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
 | Web application firewall | No. Works with ModSecurity | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
 | Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
 | Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
-| Inbound spam filter | Yes, through rspamd | Add-on, cPanel only | No | No | No | No |
-| PHP run-time protection | Partial | Yes | No | No | No | No |
+| Inbound spam filter | Optional rspamd integration on cPanel/Exim and Postfix | Add-on, cPanel only | No | No | No | No |
+| PHP run-time protection | Limited, through PHP Shield | Yes | No | No | No | No |
 | Live kernel patching | No | Yes, through KernelCare | No | No | No | No |
 | Shared attacker reputation | Opt-in, in active development | Yes, built in | Yes, built in | Public blocklists | No | Yes, built in |
 | Runs without a vendor account or cloud | Yes | No | No | Yes | Yes | Yes, with fewer features |
+| ARM64 | Yes | No | No | Yes | Yes | Yes |
 | One console for many servers | No | View only | Yes | No | No | Yes |
 | Vendor support | Optional, paid | Included, 24/7 | Included | None | Community | Community. Paid plans add support |
 

@@ -26,7 +26,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Added
 
 - The docs now publish the format 2 central protocol and its test vectors, ahead of CSM support.
-- The README and docs now compare CSM with Imunify360, BitNinja, CSF, Fail2ban with ClamAV, and CrowdSec, including where CSM is weaker.
+- Hosting admins can compare CSM with other security tools and see which protections require local evidence, extra software or a supported mail server.
 - Web UI logins can require a code from an authenticator app; enroll each admin token on the server with `csm webui mfa enroll`.
 - Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
 
