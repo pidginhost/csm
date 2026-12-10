@@ -152,6 +152,26 @@ PHP handles that field before any script runs, which leaves the web server as th
 
 Keep the default escalation exclusion for that browser-marked rule, to avoid browser-steered bans. See [The default exclusion for upload progress requests](#the-default-exclusion-for-upload-progress-requests). A browser whose extension or proxy strips `Origin` on a plain-HTTP request can still reach the first-deny rule.
 
+### WordPress comment payload filter
+
+The WordPress comment payload filter refuses comment and review submissions that carry a script payload. It inspects every submitted field, including the name, website and any extra review fields, and denies:
+
+- script tags;
+- event-handler attributes such as `onerror` or `onfocus`;
+- `javascript:` links.
+
+It covers WordPress core comments and WooCommerce product reviews submitted to `wp-comments-post.php`, including subdirectory installs and URLs with path info. Comments can contain ordinary XML tags such as `<scripture>` and links with query parameters. A handler assignment paired with autofocus can be refused in either order. Quoted prose that resembles a handler assignment can also return a 403.
+
+Only POST submissions are inspected, including forms submitted from another site. A GET carrying the same text passes. On a POST, the filter checks query parameters and, with `SecRequestBodyAccess On`, parsed form fields.
+
+Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender.
+
+The filter has these limits:
+
+- Review and form plugins that post to their own endpoints are outside its scope.
+- Comments created through the WordPress REST API are not inspected.
+- The filter looks for nearby signs of script markup. It can miss unusually long or widely separated attributes.
+
 ## Web UI Pages
 
 ### ModSecurity (`/modsec`)

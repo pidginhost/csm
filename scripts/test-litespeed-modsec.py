@@ -14,7 +14,7 @@ import socket
 import subprocess
 import tempfile
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -159,6 +159,135 @@ def upload_progress_probes(port, error_log):
     return count, failures
 
 
+
+# Comment payloads and ordinary comments, rebuilt by hand. The Go tests in
+# internal/daemon/modsec_comment_payload_test.go hold the same corpus.
+COMMENT_PAYLOADS = (
+    "<SCRIPT>alert(1)</script>",
+    "nice<script src=https://example.com/x.js></script>",
+    'x" autofocus onfocus=alert(1) y="',
+    "x' onmouseover='alert(1)",
+    'x"/onfocus=alert(1)//',
+    'great product"onfocus=alert(1) autofocus x="',
+    "<img src=x onerror=alert(1)>",
+    "<svg/onload=alert(1)>",
+    '<a href="javascript:alert(1)">x</a>',
+    "<a href = ' javascript:alert(1)'>x</a>",
+    "<button formaction=javascript:alert(1)>x</button>",
+    "<img src=x\n onerror\n=alert(1)>",
+    " autofocus tabindex=0 required onfocus=label",
+    "autofocus onfocus=label",
+    " onfocus=rating/scale tabindex=0 autofocus",
+    ' onfocus="label" autofocus',
+    "onfocus=label autofocus",
+    " /onfocus=label autofocus",
+    ' onfocus=label autofocus=""',
+    'x" title=y onmouseover=alert(1) x="',
+    'x" title = label onfocus=label',
+    'x" zz onmouseover=alert(1) x="',
+    'x" style=animation-name:spin onanimationstart=alert(1) x="',
+    '<img alt=">" src=x onerror=alert(1)>',
+)
+ORDINARY_COMMENTS = (
+    "Don't buy it. It's \"great\" until it breaks, and the seller's reply was 'meh'.",
+    "The onfocus event fires when the field gets focus; autofocus sets it on load.",
+    "Type javascript: in the address bar to see what happens.",
+    "https://example.com/product/?ref=online&utm=1",
+    '<blockquote cite="https://example.com/">quoted</blockquote> and <code>x = y</code>',
+    'She said "only=1" and "one = two".',
+    '<a href="https://example.com/" title="once">link</a>',
+    "5 < 6 and online = always",
+    "The camera manual is at https://example.com/oncall=team/autofocus",
+    "Set online=yes autofocusable in the preferences.",
+    "Set mode=compact online=yes in the preferences.",
+    "Use online = always; the manual is at https://example.com/docs/autofocus now.",
+    "The manual is at https://example.com/docs/autofocus and says set online=yes.",
+    "O'Neil wrote: one=1",
+    "<strong>On sale</strong> <em>onto</em>",
+    "The XML uses <scripture> and <script-name> elements.",
+    "The example link is https://example.com/?transaction=javascript:book",
+    "<span\vonclick=label>text</span>",
+    "The XML element is <SCR\u0130PT>.",
+)
+
+
+def comment_payload_probes(port, error_log):
+    # Assert the deny ID as well as HTTP status, so a 403 from another rule
+    # cannot stand in for 900135.
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    boundary = "csm-comment-probe"
+    multipart = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\n{COMMENT_PAYLOADS[6]}\r\n"
+                 f"--{boundary}\r\nContent-Disposition: form-data; name=\"review_photo\"; filename=\"photo.jpg\"\r\n"
+                 f"Content-Type: image/jpeg\r\n\r\nprobe\r\n--{boundary}--\r\n").encode()
+
+    def post(fields):
+        return urlencode({"author": "Ann", "email": "ann@example.com", **fields}).encode()
+
+    cases = [(f"payload {i}", "POST", "/wp-comments-post.php", form, post({"comment": p}), True)
+             for i, p in enumerate(COMMENT_PAYLOADS)]
+    cases += [(f"payload in {f}", "POST", "/wp-comments-post.php", form, post({"comment": "ok", f: COMMENT_PAYLOADS[7]}), True)
+              for f in ("author", "url", "review_title")]
+    cases += [
+        ("ordinary candidate in earlier field", "POST", "/wp-comments-post.php", form,
+         post({"author": "<scripture>", "comment": COMMENT_PAYLOADS[0]}), True),
+        ("markup and settings in separate fields", "POST", "/wp-comments-post.php", form,
+         post({"author": "<scripture>", "comment": "mode=compact online=yes"}), False),
+        ("multipart review", "POST", "/wp-comments-post.php",
+         {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, True),
+        ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), True),
+        ("path info", "POST", "/wp-comments-post.php/x", form, post({"comment": COMMENT_PAYLOADS[0]}), True),
+    ]
+    cases += [(f"ordinary {i}", "POST", "/wp-comments-post.php", form, post({"comment": c}), False)
+              for i, c in enumerate(ORDINARY_COMMENTS)]
+    cases += [
+        ("GET with payload", "GET", "/wp-comments-post.php?comment=" + quote(COMMENT_PAYLOADS[0]), {}, None, False),
+        ("GET with body", "GET", "/wp-comments-post.php", form, post({"comment": "<script></script>"}), False),
+        ("POST with query field", "POST", "/wp-comments-post.php?" + urlencode({"sample": "<script></script>"}),
+         form, post({"comment": "ok"}), True),
+        ("other script", "POST", "/index.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
+        ("encoded endpoint", "POST", "/wp-comments%2Dpost.php", form, post({"comment": "<script></script>"}), True),
+        # The rule decodes the path once more, because LiteSpeed's decoding is
+        # unproven. On Apache that also denies a double-encoded handler name
+        # carrying a payload, which no genuine commenter sends.
+        ("double-encoded endpoint", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), True),
+        ("lookalike name", "POST", "/my-wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
+    ]
+    # Padding must not exhaust the PCRE match limits, which skips the rule.
+    breakout = 'x" onfocus=alert(1) autofocus x="'
+    for pad_name, pad in (("tag", "<a "), ("autofocus", "autofocus "), ("handler", " onabc=1"), ("angle", "a<b ")):
+        for size in (1500, 40000):
+            cases.append((f"padded {pad_name} {size}", "POST", "/wp-comments-post.php", form,
+                          post({"comment": pad * (size // len(pad)) + ">" + breakout}), True))
+    for size in (1500, 40000):
+        value = " onfocus=rating" + "/" * size
+        cases.append((f"slash run {size}", "POST", "/wp-comments-post.php", form,
+                      post({"comment": value}), False))
+        cases.append((f"slash run before markup {size}", "POST", "/wp-comments-post.php", form,
+                      post({"comment": value + ">" + breakout}), True))
+    for name, value in (("attribute list", 'x" ' + "title=x " * 5000),
+                        ("tag whitespace", "<span" + " " * 40000)):
+        cases.append((name, "POST", "/wp-comments-post.php", form,
+                      post({"comment": value}), False))
+        cases.append((name + " before markup", "POST", "/wp-comments-post.php", form,
+                      post({"comment": value + ">" + breakout}), True))
+    cases.append(("padded script", "POST", "/wp-comments-post.php", form,
+                  post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), True))
+    cases.append(("long ordinary comment", "POST", "/wp-comments-post.php", form,
+                  post({"comment": " ".join(ORDINARY_COMMENTS) * 60}), False))
+    failures = []
+    for name, method, uri, headers, body, denied in cases:
+        offset = error_log.stat().st_size
+        status, _ = request(port, method, uri, "", headers, body)
+        with error_log.open() as log:
+            log.seek(offset)
+            text = log.read()
+        ids = re.findall(r'\[id "(\d+)"\]', text)
+        if status != (403 if denied else 200) or ids != (["900135"] if denied else []):
+            failures.append(f"{name}: HTTP {status}, IDs {ids}, expected {'deny' if denied else 'pass'}")
+        if "limits exceeded" in text.lower():
+            failures.append(f"{name}: PCRE match limits exceeded")
+    return len(cases), failures
+
 def run_group(conf, enabled, cases, probe_fn=None):
     # Parse the complete file before excluding unrelated denies, so a bad
     # directive anywhere still fails the configuration-load gate.
@@ -291,6 +420,11 @@ def main():
     for failure in failures:
         print("FAIL [upload progress]:", failure)
     print(f"upload progress: {count} ModSecurity request cases; {len(failures)} failures")
+    failed = failed or bool(failures)
+    count, failures = run_group(conf, ("900135",), lambda: (), comment_payload_probes)
+    for failure in failures:
+        print("FAIL [comment payload]:", failure)
+    print(f"comment payload: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
     return failed
 
