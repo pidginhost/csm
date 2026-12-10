@@ -165,8 +165,27 @@ type Options struct {
 	// Blocks binds to it at every turn and reload, and does not start
 	// without a valid one; a comparison-only owner never reads it.
 	Policy func() ExecutionPolicy
+	// Standing finds customer standing at a block's target, in every mode;
+	// nil withholds nothing. It runs under the ledger's lock and must not
+	// call the ledger.
+	Standing admission.StandingLookup
+	// Withheld receives the blocks a turn would have executed and withheld
+	// for customer standing, in one call on the owner goroutine after
+	// their endings commit; it must return promptly. Previews and
+	// forecasts hand over none. Nil hands them to no one.
+	Withheld func([]Withhold)
 	// Timer periods; zero selects the defaults.
 	TickEvery, InventoryEvery, StatusEvery, DeliverEvery, NoticeEvery, DrainEvery, ScheduleEvery time.Duration
+}
+
+// Withhold is a block withheld for customer standing: its target, the
+// account with standing there, and the check, entry and finding that
+// asked for it.
+type Withhold struct {
+	Target         admission.Target
+	Account, Check string
+	Entry          admission.Entry
+	FindingID      string
 }
 
 var errStopped = errors.New("the admission owner has stopped")
@@ -507,6 +526,7 @@ func (o *Owner) start() error {
 		}
 		o.ledger = l
 		l.ObserveRefusals(o.countLaterRefusal)
+		l.SetStanding(o.opts.Standing)
 	}
 	o.syncPreviews()
 	// An existing ledger records elapsed time under its saved limit before
@@ -1276,7 +1296,8 @@ func (o *Owner) preview(p execPick) error {
 // ends as a dry run ends one: nothing is reserved or charged, and its
 // episode stays open to the next observation. A refusal the ending meets
 // defers or ends p as a reservation would. A stamped preview records a
-// step so the comparison can match the block that legacy applied.
+// step so the comparison can match the block that legacy applied, also
+// when it is withheld for customer standing.
 func (o *Owner) previewLive(p execPick) error {
 	c := p.c
 	var expires time.Time
@@ -1293,6 +1314,9 @@ func (o *Owner) previewLive(p execPick) error {
 	}
 	ended, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
 	if reason, refused := admission.ReasonOf(err); refused {
+		if reason == admission.ReasonCustomerStanding && c.Preview {
+			return o.withholdStamped(p, err, expires, flip)
+		}
 		return o.endCounted(p, reason, admission.CauseOf(err))
 	}
 	switch {
@@ -1303,15 +1327,37 @@ func (o *Owner) previewLive(p execPick) error {
 	case changed:
 		o.compare.addLedgerDecisionAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve, preview: flip}, o.now)
 		if c.Preview {
-			o.compare.addStep(actionlog.Record{
-				Timestamp: o.now, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
-				FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
-				Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
-				Result: decisionObserve, Preview: flip,
-			})
+			o.compare.addStep(o.previewStep(p, ended, expires, flip))
 		}
 	}
 	return nil
+}
+
+// withholdStamped ends stamped preview p withheld for customer standing,
+// as refusal says, counts it as endCounted does, and records its step
+// refused for that reason.
+func (o *Owner) withholdStamped(p execPick, refusal error, expires time.Time, flip string) error {
+	ended, err := terminateLedger(o.ledger, p.pick.ID, admission.ReasonCustomerStanding)
+	if err != nil {
+		return fmt.Errorf("ending pick %s: %w", p.pick.ID, err)
+	}
+	o.countLaterRefusal(p.c, refusal, o.now)
+	step := o.previewStep(p, ended, expires, flip)
+	step.Result, step.Error = decisionRefused, admission.ReasonCustomerStanding.String()
+	o.compare.addStep(step)
+	return nil
+}
+
+// previewStep is the observe step of stamped preview p once its ending as
+// ended commits, named by its candidate.
+func (o *Owner) previewStep(p execPick, ended admission.Candidate, expires time.Time, flip string) actionlog.Record {
+	c := p.c
+	return actionlog.Record{
+		Timestamp: o.now, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
+		FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
+		Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
+		Result: decisionObserve, Preview: flip,
+	}
 }
 
 // expiryOf is the absolute expiry of a pick's next attempt: a retry keeps
