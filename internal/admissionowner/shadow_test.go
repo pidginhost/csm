@@ -252,7 +252,7 @@ func TestShadowCoversRepeats(t *testing.T) {
 		{shadowExpiry.Add(time.Second), admission.PredictExistingShadow},
 		{shadowExpiry.Add(time.Second + time.Nanosecond), admission.PredictPendingRecovery},
 	} {
-		if got := s.covering("203.0.113.1", tc.expires); got != tc.want {
+		if got := s.covering(firewall.BlockMember{IP: "203.0.113.1", ExpiresAt: tc.expires}); got != tc.want {
 			t.Errorf("expiry %v = %s, want %s", tc.expires.Sub(shadowExpiry), got, tc.want)
 		}
 		// The engine judges a real block of the same expiry the same way.
@@ -260,7 +260,7 @@ func TestShadowCoversRepeats(t *testing.T) {
 			t.Errorf("expiry %v: the engine covers %v, the forecast predicts %s", tc.expires.Sub(shadowExpiry), real, tc.want)
 		}
 	}
-	if got := s.covering("203.0.113.2", shadowExpiry); got != 0 {
+	if got := s.covering(firewall.BlockMember{IP: "203.0.113.2", ExpiresAt: shadowExpiry}); got != 0 {
 		t.Fatalf("an unmodelled address = %s", got)
 	}
 	if s.entries["203.0.113.1"] != entry {

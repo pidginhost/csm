@@ -1653,7 +1653,7 @@ A full outcome bucket, with every key at its largest count, is 34396 bytes again
 
 A range block that would cut off something that must never be blocked ends as `collateral`. The owner installs a lookup, which reads only the live config and in-memory ranges. It checks addresses and networks in both infrastructure lists, loopback, DoS-exempt and exempt mail provider ranges, verified bot ranges, built-in CDN edges and trusted proxies. The ledger asks it under its lock, after customer standing, wherever it checks standing. Standing wins when both apply. An address or service block is never withheld as collateral.
 
-Admission applies a range block through an executable entry, alone in its batch. A pending range leaves other eligible picks free to run. Through any other entry it previews the range and the legacy writer applies it. The firewall checks local addresses, resolved infrastructure hosts and firewall allows at dispatch. Its refusal mapping gives customer standing precedence over collateral when the firewall reports a protected or allowed range member. Before the reservation the range ends uncharged. After it, the attempt fails with its charge and the range ends withheld in the same transaction, including on the last attempt. The hourly comparison counts the committed refusal once.
+Admission applies a mail spray range through its executable entry, alone in its batch. ASN crawl ranges belong to the legacy writer even when the entry is executable. A pending range leaves other eligible picks free to run. Through any other entry it previews the range and the legacy writer applies it. The firewall checks local addresses, resolved infrastructure hosts and firewall allows at dispatch. Its refusal mapping gives customer standing precedence over collateral when the firewall reports a protected or allowed range member. Before the reservation the range ends uncharged. After it, the attempt fails with its charge and the range ends withheld in the same transaction, including on the last attempt. The hourly comparison counts the committed refusal once.
 
 A collateral ending never raises a notice and never counts in the Critical summary. Older builds already know the reason.
 
@@ -2312,10 +2312,10 @@ Picks that need no capacity decision:
 
 | Case | Prediction |
 |------|------------|
-| A real block covers the address | `existing_actual`, unlinked |
-| A forecast block covers the address and lasts as long, within the readback slack a real block is allowed | `existing_shadow` |
-| A forecast block covers the address but is shorter | `pending_recovery` |
-| The pick is of another firewall kind | `not_modelled`, with no verdict call |
+| A real block covers the requested address or range | `existing_actual`, unlinked |
+| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack | `existing_shadow` |
+| The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the range for long enough | `pending_recovery` |
+| The pick is an ASN crawl range or another firewall kind outside the model | `not_modelled`, with no verdict call |
 | There is no engine or snapshot, or the clock is degraded | The pick waits as `engine_unavailable` and the forecast does not change. |
 
 Neither kind of forecast block is renewed. A challenge keeps its comparison preview.

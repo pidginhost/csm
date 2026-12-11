@@ -108,7 +108,7 @@ IP blocking needs `firewall.enabled: true`. With the firewall off nothing can ap
 
 ### What you see in dry run
 
-With the firewall on and outside observe mode, CSM forecasts eligible automatic IP blocks against the hourly ceiling and temporary block capacity. Status, `csm doctor` and the findings history show the forecast, with at most one summary a minute. `csm status --json` and `/api/v1/status` report how many forecast examples are stored. Whether each forecast block would have fitted is shown separately, in the forecast section of the status output.
+With the firewall on and outside observe mode, CSM forecasts eligible address and mail spray range blocks against the hourly ceiling and temporary block capacity. Status, `csm doctor` and the findings history show the forecast, with at most one summary a minute. `csm status --json` and `/api/v1/status` report how many forecast examples are stored. Whether each forecast block would have fitted is shown separately, in the forecast section of the status output.
 
 A forecast is not a block. [Dry-run forecasts](#dry-run-forecasts) explains how the forecast models capacity.
 
@@ -950,7 +950,8 @@ How the forecast models capacity:
 - It fills the temporary block set as live admission will. Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks. A set without a size limit is modeled as 10000 entries.
 - In forecasts and previews, each new automatic lifetime, challenges included, is capped at `auto_response.block_expiry`. Longer requests are cut and shorter ones stay short.
 - A retry keeps its first absolute expiry, even after you configure a lower cap. Blocking on the older path keeps its own lifetimes.
-- A range block takes two slots of the set and one unit of the hourly ceiling. It never replaces another block and is never replaced, so it waits as `set_full` without two free slots. The panel is not asked about it, and stored examples list addresses only.
+- A mail spray range needs two free slots in one partition and one unit of the hourly ceiling. Without those slots its prediction is `set_full`. Only address blocks can replace each other, ask the panel or appear in stored examples.
+- An enclosing forecast range that lasts long enough covers a narrower request without another charge. ASN crawl ranges stay with the legacy writer and consume no forecast capacity.
 
 When the modeled set is full:
 

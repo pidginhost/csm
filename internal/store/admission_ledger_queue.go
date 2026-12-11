@@ -1303,7 +1303,7 @@ func (q *queueTx) scheduleItems(live []liveCandidate, room uint64, answers map[a
 		// preview of any kind spends nothing, so it takes no lane's room
 		// from work that does.
 		block := lc.c.Key.Kind == admission.KindBlockIP || lc.c.Key.Kind == admission.KindBlockSubnet
-		if answers[lc.id] == admission.AnswerAllow || (q.started && (!block || lc.c.Preview)) {
+		if answers[lc.id] == admission.AnswerAllow || (q.started && (!block || lc.c.PreviewOnly())) {
 			cost, bytes, recovery, fits = 0, 0, 0, true
 		}
 		items = append(items, admission.ScheduleItem{

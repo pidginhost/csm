@@ -20,6 +20,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"github.com/mdlayher/netlink"
+	"github.com/pidginhost/csm/internal/admission"
 	"golang.org/x/sys/unix"
 )
 
@@ -678,12 +679,21 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 	if len(members) > MaxBlockBatchMembers || len(shadow) > MaxShadowBlocks {
 		return BlockAdmission{}, fmt.Errorf("an admission snapshot has at most %d members and %d forecast targets", MaxBlockBatchMembers, MaxShadowBlocks)
 	}
-	seen := make(map[string]bool, len(shadow))
+	addresses := make(map[string]bool, len(shadow))
+	ranges := make(map[netip.Prefix]string)
 	for _, target := range shadow {
-		if !shadowTarget(target) || seen[target] {
-			return BlockAdmission{}, errors.New("a forecast target is malformed or repeated")
+		if strings.Contains(target, "/") {
+			p, err := netip.ParsePrefix(target)
+			if err != nil || p != p.Masked() || p.String() != target || p.IsSingleIP() || p.Addr().Is4In6() || ranges[p] != "" {
+				return BlockAdmission{}, errors.New("a forecast prefix is malformed or repeated")
+			}
+			ranges[p] = target
+			continue
 		}
-		seen[target] = true
+		if canon, err := canonicalFirewallIP(target); err != nil || canon != target || addresses[target] {
+			return BlockAdmission{}, errors.New("a forecast address is malformed or repeated")
+		}
+		addresses[target] = true
 	}
 	verified := e.verifiedRanges(members)
 	e.mu.Lock()
@@ -708,7 +718,7 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 		out.Answers[i] = BlockAnswer{Action: m.Action, IP: m.IP, Net: m.Net, BlockCheck: BlockCheck{Refusal: refusals[i], Existing: snap.existing(m, refusals[i])}}
 	}
 	now := e.expiryNow()
-	snap.occupants(&out, now)
+	snap.occupants(&out, now, e.leaseAtLocked(now), ranges)
 	out.Unproven = e.blockActionsUnproven != nil
 	if !out.Unproven {
 		// Import proof must age the row and the kernel sample to the same
@@ -716,33 +726,17 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 		at := e.leaseNowLocked()
 		out.Imports = snap.imports(at, e.lease.at)
 	}
-	for _, ip := range shadow {
+	for ip := range addresses {
 		if _, present := snap.live[ip]; present {
 			out.ShadowHeld[ip] = true
-		}
-	}
-	// A range is held by a live row of its prefix, as occupancy counts it.
-	for _, row := range snap.state.BlockedNet {
-		if p, ok := subnetPrefix(row.CIDR); ok && seen[p.String()] && !row.expired(now, snap.at) {
-			out.ShadowHeld[p.String()] = true
 		}
 	}
 	return out, nil
 }
 
-// shadowTarget reports whether target names a forecast block canonically:
-// an address, or a masked prefix wider than one address.
-func shadowTarget(target string) bool {
-	if canon, err := canonicalFirewallIP(target); err == nil {
-		return canon == target
-	}
-	p, err := netip.ParsePrefix(target)
-	return err == nil && p == p.Masked() && p.String() == target && !p.IsSingleIP() && !p.Addr().Is4In6()
-}
-
 // occupants classes the snapshot's timed elements and timed subnet rows
-// into out, subnet expiry read at now.
-func (snap blockSnapshot) occupants(out *BlockAdmission, now time.Time) {
+// into out. Range ownership uses the same expiry check as its slot count.
+func (snap blockSnapshot) occupants(out *BlockAdmission, wall, lease time.Time, ranges map[netip.Prefix]string) {
 	owners := occupantOwners(snap.prior.Blocked, snap.at)
 	for ip, observed := range snap.live {
 		if !observed.temporary {
@@ -768,18 +762,26 @@ func (snap blockSnapshot) occupants(out *BlockAdmission, now time.Time) {
 		}
 	}
 	for _, row := range snap.state.BlockedNet {
-		if row.ExpiresAt.IsZero() || row.expired(now, snap.at) {
+		if row.expired(wall, lease) {
 			continue
 		}
-		// A prefix encodes as at most two interval elements, as the
-		// ledger charges an admission range.
+		if len(ranges) > 0 {
+			p, _ := subnetPrefix(row.CIDR)
+			if key, wanted := ranges[p]; wanted {
+				out.ShadowHeld[key] = true
+			}
+		}
+		if row.ExpiresAt.IsZero() {
+			continue
+		}
+		cost := admission.SetCost(admission.KindBlockSubnet)
 		if row.ActionID != "" {
-			out.Admission += 2
+			out.Admission += cost
 			continue
 		}
-		out.Unclaimed += 2
+		out.Unclaimed += cost
 		if out.Drain >= 0 {
-			out.Drain = max(out.Drain, row.ExpiresAt.Sub(now))
+			out.Drain = max(out.Drain, row.ExpiresAt.Sub(wall))
 		}
 	}
 }

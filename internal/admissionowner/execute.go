@@ -568,13 +568,12 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 		return true, nil
 	case check.Refusal != "":
 		if reason, account, known := o.refusalReason(p, check.Refusal); known {
-			// The dry-run comparison keeps its own rows; only a live
-			// refusal is counted here.
-			if o.forecasting() {
+			forecast := o.forecasting()
+			if forecast && !reason.RangeGuard() {
 				return true, o.endPick(p, reason)
 			}
 			err := o.endCounted(p, reason, 0)
-			if err == nil {
+			if err == nil && !forecast {
 				observeBlockRefusal(p.c.Entry, check.Refusal)
 				if reason == admission.ReasonCustomerStanding {
 					o.noteWithhold(p.c, account)

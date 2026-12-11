@@ -110,7 +110,7 @@ func (o *Owner) forecast() (err error) {
 		}
 		pick := execPick{pick: p, c: c}
 		switch {
-		case executesKind(c.Key.Kind):
+		case executesKind(c.Key.Kind) && !c.Key.Kind.LegacyRange(c.Entry):
 			blocks = append(blocks, pick)
 		case c.Key.Kind == admission.KindChallenge:
 			// Until the ledger starts live the selection passes over a
@@ -200,7 +200,14 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	for i, p := range picks {
 		m, check := members[i], o.checkLifted(adm.Answers[i].BlockCheck)
 		if check.Refusal != "" && check.Refusal != firewall.BlockRefusedExisting {
-			if _, err = o.endRefused(p, check); err != nil {
+			// A pending exact subnet row cannot displace an independently
+			// covering prefix. A lifted effect still waits for retirement.
+			if adm.Answers[i].Refusal == firewall.BlockRefusedPending && o.shadow.encloses(m) {
+				err = o.endForecast(p, admission.PredictExistingShadow, nil)
+			} else {
+				_, err = o.endRefused(p, check)
+			}
+			if err != nil {
 				return err
 			}
 			continue
@@ -219,7 +226,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 		rank, key := rankOf(p, m, false), targetKey(m)
 		r, answered := o.readyVerdict(p.pick.ID, p.c, m.IP, m.Reason)
 		var change *shadowChange
-		pred := o.shadow.covering(key, m.ExpiresAt)
+		pred := o.shadow.covering(m)
 		switch {
 		case check.Refusal == firewall.BlockRefusedExisting:
 			pred = admission.PredictExistingActual
@@ -274,7 +281,7 @@ func rankOf(p execPick, m firewall.BlockMember, fresh bool) shadowRank {
 // schedule reads it, and no forecast block of key left the model before
 // that block's expiry, so its episode has had no forecast response.
 func (o *Owner) freshPick(p execPick, key string) (bool, error) {
-	if _, answered := o.shadow.answered[key]; answered {
+	if _, answered := o.shadow.answered[key]; answered || p.c.Key.Kind != admission.KindBlockIP {
 		return false, nil
 	}
 	return freshLedger(o.ledger, p.c)

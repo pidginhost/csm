@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net/netip"
 	"slices"
 	"sort"
 	"time"
@@ -218,20 +219,32 @@ func (s *shadow) expire(lease time.Time) {
 // to count the real blocks of.
 func (s *shadow) targets() []string { return slices.Sorted(maps.Keys(s.entries)) }
 
-// covering says how a forecast block holds target key for a pick lasting
-// until expires: one that covers it as a real block would, within the
-// engine's readback slack, answers it; a shorter one holds the target as
-// live work would wait for it. Zero when none holds it.
-// shortcut: a range is held only by a forecast range of the same prefix, not a wider one; upgrade if ranges of different sizes overlap.
-func (s *shadow) covering(key string, expires time.Time) admission.Prediction {
-	e, ok := s.entries[key]
-	switch {
-	case !ok:
-		return 0
-	case !firewall.CoversExpiry(e.expires, expires):
-		return admission.PredictPendingRecovery
+// A shorter exact block holds the target pending. A shorter enclosing
+// range leaves room for a separate row, as in the firewall's subnet check.
+func (s *shadow) covering(m firewall.BlockMember) admission.Prediction {
+	var pred admission.Prediction
+	if e, ok := s.entries[targetKey(m)]; ok {
+		if firewall.CoversExpiry(e.expires, m.ExpiresAt) {
+			return admission.PredictExistingShadow
+		}
+		pred = admission.PredictPendingRecovery
 	}
-	return admission.PredictExistingShadow
+	if s.encloses(m) {
+		return admission.PredictExistingShadow
+	}
+	return pred
+}
+
+// An enclosing range can answer a narrower range, even if its exact row
+// is pending. An address always uses its own set.
+func (s *shadow) encloses(m firewall.BlockMember) bool {
+	for bits := m.Net.Bits() - 1; bits >= 0; bits-- {
+		parent := netip.PrefixFrom(m.Net.Addr(), bits).Masked()
+		if e, ok := s.entries[parent.String()]; ok && firewall.CoversExpiry(e.expires, m.ExpiresAt) {
+			return true
+		}
+	}
+	return false
 }
 
 // occupancy is the modelled temporary set: the real timed occupants, with
