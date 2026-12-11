@@ -1404,6 +1404,7 @@ func TestMakeAccountBackdoorCheckDefunctDat(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCheckWPBruteForceGeneratesAllFindingTypes(t *testing.T) {
+	stamp := recentLogStamp()
 	platform.ResetForTest()
 	t.Cleanup(platform.ResetForTest)
 	// Mocked domlog paths cannot survive a real filepath.EvalSymlinks
@@ -1421,16 +1422,16 @@ func TestCheckWPBruteForceGeneratesAllFindingTypes(t *testing.T) {
 	var lines []string
 	// 25 wp-login POSTs from 203.0.113.5
 	for i := 0; i < 25; i++ {
-		lines = append(lines, `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "POST /wp-login.php HTTP/1.1" 200 1234`)
+		lines = append(lines, `203.0.113.5 - - [`+stamp+`] "POST /wp-login.php HTTP/1.1" 200 1234`)
 	}
 	// 35 xmlrpc POSTs from 198.51.100.1
 	for i := 0; i < 35; i++ {
-		lines = append(lines, `198.51.100.1 - - [12/Apr/2026:10:00:00 +0000] "POST /xmlrpc.php HTTP/1.1" 200 567`)
+		lines = append(lines, `198.51.100.1 - - [`+stamp+`] "POST /xmlrpc.php HTTP/1.1" 200 567`)
 	}
 	// 10 user enum requests from 192.0.2.1
 	for i := 0; i < 10; i++ {
 		lines = append(lines, fmt.Sprintf(
-			`192.0.2.1 - - [12/Apr/2026:10:00:00 +0000] "GET /?author=%d HTTP/1.1" 200 10`, i))
+			`192.0.2.1 - - [%s] "GET /?author=%d HTTP/1.1" 200 10`, stamp, i))
 	}
 	logContent := strings.Join(lines, "\n") + "\n"
 
@@ -1499,6 +1500,7 @@ func TestCheckWPBruteForceCustomWindow(t *testing.T) {
 }
 
 func TestCheckWPBruteForceFallbackAccessLog(t *testing.T) {
+	stamp := recentLogStamp()
 	platform.ResetForTest()
 	t.Cleanup(platform.ResetForTest)
 	platform.SetOverrides(platform.Overrides{
@@ -1508,7 +1510,7 @@ func TestCheckWPBruteForceFallbackAccessLog(t *testing.T) {
 	// No domlogs, but the central access_log has data
 	var lines []string
 	for i := 0; i < 25; i++ {
-		lines = append(lines, `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "POST /wp-login.php HTTP/1.1" 200 1234`)
+		lines = append(lines, `203.0.113.5 - - [`+stamp+`] "POST /wp-login.php HTTP/1.1" 200 1234`)
 	}
 	logContent := strings.Join(lines, "\n") + "\n"
 
