@@ -334,6 +334,7 @@ When admission controls an address or service block based only on threat feeds o
 Standing never withholds:
 
 - an address or service block that also has local attack or compromise evidence, such as brute force against this server
+- an address or service block that holds 16 pieces of evidence, the most a block keeps, since evidence that arrives later is dropped and may have been local
 - a challenge
 
 When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.

@@ -218,6 +218,41 @@ func TestAdmissionLedgerStandingSeesMergedLocalRoot(t *testing.T) {
 	}
 }
 
+// A full root set drops later roots, local evidence included, so a block
+// whose root set is full goes through despite standing. One root short of
+// full, intel work is still withheld.
+func TestAdmissionLedgerStandingSparesFullRootSet(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.intelQueued("192.0.2.30")
+	f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+	coalesce := func(spec evidenceSpec) (admission.EvidenceID, admission.Candidate) {
+		t.Helper()
+		root := f.published(spec)
+		c, created, err := f.l.Enqueue(f.request("192.0.2.30", root))
+		if err != nil || created {
+			t.Fatalf("coalesce = %+v, created %v, %v", c, created, err)
+		}
+		return root, c
+	}
+	for i := 1; i < admission.MaxRoots-1; i++ {
+		coalesce(evidenceSpec{producer: f.rep, check: "reputation", target: "192.0.2.30", cursor: fmt.Sprintf("intel-fill=%d", i)})
+	}
+	if n := len(f.candidateOf(id).Roots); n != admission.MaxRoots-1 {
+		t.Fatalf("fixture: %d roots, want %d", n, admission.MaxRoots-1)
+	}
+	_, _, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantWithheld(t, "one root short of full", err, "carol")
+	coalesce(evidenceSpec{producer: f.rep, check: "reputation", target: "192.0.2.30", cursor: "intel-full"})
+	local, merged := coalesce(evidenceSpec{target: "192.0.2.30", cursor: "local"})
+	if len(merged.Roots) != admission.MaxRoots || slices.Contains(merged.Roots, local) {
+		t.Fatalf("fixture: the local root merged into a full set: %d roots", len(merged.Roots))
+	}
+	c, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil || !granted || c.State != admission.StateReserved {
+		t.Fatalf("Reserve with a full root set = %+v, granted %v, %v", c, granted, err)
+	}
+}
+
 // Standing is decided before the recovery hold: work on a target an
 // unresolved attempt holds ends withheld instead of waiting for recovery.
 func TestAdmissionLedgerStandingBeforeRecoveryHold(t *testing.T) {
