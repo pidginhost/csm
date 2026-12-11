@@ -18,6 +18,19 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
+func FuzzOmitJailReferences(f *testing.F) {
+	withJailMountRoots(f, "/home/virtfs")
+	f.Add("File: /home/alice/site.php")
+	f.Add("See (/home/virtfs/bob/home/alice/) and /home/virtfs-extra/")
+	f.Fuzz(func(t *testing.T, prefix string) {
+		before, _ := omitJailReferences(prefix)
+		got, omitted := omitJailReferences(prefix + " /home/virtfs/bob/home/alice/site.php /home/carol/site.php")
+		if !omitted || got != before+"  /home/carol/site.php" {
+			t.Fatalf("unexpected handling of jail path after %q", prefix)
+		}
+	})
+}
+
 func FuzzCountWPLoopback(f *testing.F) {
 	for _, uri := range []string{
 		"/wp-cron.php?doing_wp_cron=123.456",

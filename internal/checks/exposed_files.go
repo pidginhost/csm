@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -228,7 +229,7 @@ func walkExposureCandidatesLimit(ctx context.Context, docroot string, maxDepth, 
 		}
 		dir := queue[0]
 		queue = queue[1:]
-		entries, err := osFS.ReadDir(dir.path)
+		entries, err := readScanDir(dir.path)
 		if err != nil {
 			// Only a proven absent root is a complete negative. A subdirectory
 			// that vanished after its listing may have moved, so it stays a gap.
@@ -732,14 +733,19 @@ func parseUserdataDomains(content string) []vhost {
 }
 
 func parseUserdataDomainsChecked(content string) ([]vhost, bool) {
-	return parseUserdataDomainsForUse(content, true)
+	return scanVhosts(content, true)
 }
 
 // parseUserdataDomainRootsChecked validates the fields needed by filesystem
 // scanners. Unlike exposure probing, a local docroot walk does not need a
 // serving IP, so a row without one is still complete for this use.
 func parseUserdataDomainRootsChecked(content string) ([]vhost, bool) {
-	return parseUserdataDomainsForUse(content, false)
+	return scanVhosts(content, false)
+}
+
+func scanVhosts(content string, requireServingIP bool) ([]vhost, bool) {
+	vhosts, complete := parseUserdataDomainsForUse(content, requireServingIP)
+	return slices.DeleteFunc(vhosts, func(v vhost) bool { return InJailMount(v.docroot) }), complete
 }
 
 func parseUserdataDomainsForUse(content string, requireServingIP bool) ([]vhost, bool) {

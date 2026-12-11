@@ -8,6 +8,68 @@ import (
 	"syscall"
 )
 
+// A single filepath.Glob would traverse every matching directory before
+// we could discard the jail results. Expand intersecting patterns one
+// component at a time so the mount is pruned at its parent.
+func scanGlob(pattern string) ([]string, error) {
+	jails := jailMountRoots()
+	if len(jails) == 0 {
+		return osFS.Glob(pattern)
+	}
+
+	// Find the shallowest wildcard prefix that can select a mount. Glob
+	// that prefix alone: listing its parent never enters a matched child.
+	var boundary string
+	for i := 1; i <= len(pattern); i++ {
+		if i < len(pattern) && pattern[i] != '/' {
+			continue
+		}
+		prefix := filepath.Clean(pattern[:i])
+		for _, jail := range jails {
+			matched, err := filepath.Match(prefix, jail)
+			if err != nil {
+				return nil, err
+			}
+			if matched {
+				boundary = pattern[:i]
+				break
+			}
+		}
+		if boundary != "" {
+			break
+		}
+	}
+	if boundary == "" {
+		return osFS.Glob(pattern)
+	}
+	if !pathGlobHasMeta(boundary) {
+		return nil, nil
+	}
+	parents, err := osFS.Glob(boundary)
+	if err != nil {
+		return nil, err
+	}
+	suffix := strings.TrimPrefix(pattern, boundary)
+	var matches []string
+	for _, parent := range parents {
+		if InJailMount(parent) {
+			continue
+		}
+		if suffix == "" {
+			matches = append(matches, parent)
+			continue
+		}
+		children, err := scanGlob(quoteGlobPath.Replace(parent) + suffix)
+		if err != nil {
+			return matches, err
+		}
+		matches = append(matches, children...)
+	}
+	return matches, nil
+}
+
+var quoteGlobPath = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
 // filepath.Glob hides filesystem errors. Expand roots with an explicit
 // completeness result so inaccessible roots cannot look like removed ones.
 func checkedWebRootGlob(pattern string) ([]string, bool) {
@@ -27,6 +89,9 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax) ([]string
 	const pathSeparatorsLimit = 10000
 	if depth == pathSeparatorsLimit {
 		return nil, false
+	}
+	if InJailMount(pattern) {
+		return nil, true
 	}
 	if !syntax.hasMeta(pattern) {
 		if _, err := osFS.Lstat(pattern); err != nil {
@@ -55,7 +120,7 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax) ([]string
 		if !info.IsDir() {
 			continue
 		}
-		entries, err := osFS.ReadDir(parent)
+		entries, err := readScanDir(parent)
 		if err != nil {
 			complete = complete && webRootAbsent(err)
 		}

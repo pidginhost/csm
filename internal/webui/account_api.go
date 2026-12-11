@@ -60,16 +60,10 @@ func accountPathPrefixes(roots []string, name string) []string {
 // accountForPath returns the account whose home under one of roots holds
 // path, or "" when the path is in no account home.
 func accountForPath(path string, roots []string) string {
-	for _, root := range roots {
-		rest, ok := strings.CutPrefix(path, root+"/")
-		if !ok {
-			continue
-		}
-		if name, _, found := strings.Cut(rest, "/"); found && name != "" {
-			return name
-		}
+	if checks.InJailMount(path) {
+		return ""
 	}
-	return ""
+	return checks.AccountFromFindingPaths(alert.Finding{FilePath: path}, roots)
 }
 
 func pathHasAnyPrefix(path string, prefixes []string) bool {
@@ -81,16 +75,10 @@ func pathHasAnyPrefix(path string, prefixes []string) bool {
 	return false
 }
 
-func containsAny(s string, subs []string) bool {
-	for _, sub := range subs {
-		if strings.Contains(s, sub) {
-			return true
-		}
-	}
-	return false
-}
-
 func accountFindingMatches(f alert.Finding, name string, prefixes []string) bool {
+	if checks.InJailMount(f.FilePath) {
+		return false
+	}
 	if f.Check == checks.JavaSpawnedShellCheck || alert.IsModSecLogFinding(f.Check) {
 		return f.TenantID == name
 	}
@@ -99,7 +87,7 @@ func accountFindingMatches(f alert.Finding, name string, prefixes []string) bool
 			return owner == name
 		}
 	}
-	return containsAny(f.Message, prefixes) || containsAny(f.Details, prefixes) || pathHasAnyPrefix(f.FilePath, prefixes)
+	return checks.MentionsAccountPath(f.Message, prefixes) || checks.MentionsAccountPath(f.Details, prefixes) || pathHasAnyPrefix(f.FilePath, prefixes)
 }
 
 func (s *Server) apiAccountDetail(w http.ResponseWriter, r *http.Request) {

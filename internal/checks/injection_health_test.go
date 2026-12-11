@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -136,7 +137,10 @@ func TestCheckHealthCPanelReportsMissingWhmapi1AsOptional(t *testing.T) {
 	platform.SetOverrides(platform.Overrides{
 		Panel: ptrPanel(platform.PanelCPanel),
 	})
-	withMockOS(t, &mockOSGlobRoots{files: []string{"/home/alice/public_html/wp-config.php"}})
+	base := partitionedHost(t)
+	if err := os.WriteFile(filepath.Join(base, "home/alice/public_html/wp-config.php"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	withMockCmd(t, &mockCmd{
 		lookPath: func(name string) (string, error) {
 			if name == "whmapi1" || name == "wp" {

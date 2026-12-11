@@ -145,6 +145,19 @@ func (i Info) AccountHomeRoots() []string {
 	return []string{"/home"}
 }
 
+// JailMountRoots returns the directories under which the panel builds
+// jailed-shell trees. cPanel's VirtFS bind-mounts the host's /usr, /opt,
+// /etc and the user's home under /home/virtfs/<user>, so everything below
+// is the host's own filesystem reached through a second path, never account
+// content. Scanners and file responses must not enter it: acting on such a
+// path moves or changes a system file.
+func (i Info) JailMountRoots() []string {
+	if i.Panel == PanelCPanel {
+		return []string{"/home/virtfs"}
+	}
+	return nil
+}
+
 // PanelToolRoots returns the directories holding the control panel's own
 // root-run tooling. cPanel keeps its maintenance scripts and binaries under
 // /usr/local/cpanel; a panel-less host has no such tree. Provenance checks
@@ -301,6 +314,16 @@ func Detect() Info {
 	detectedPtr.Store(&i)
 	detectedFlag.Store(true)
 	return i
+}
+
+// Detected returns the cached Detect result without probing the host. It
+// reports false while detection has not run, so a caller that must not start
+// it (an offline replay of another host's recording) can ask safely.
+func Detected() (Info, bool) {
+	if p := detectedPtr.Load(); p != nil {
+		return *p, true
+	}
+	return Info{}, false
 }
 
 // Refresh re-runs detection (applying any operator overrides) and replaces the

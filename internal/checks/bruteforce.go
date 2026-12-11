@@ -166,7 +166,7 @@ func discoverFreshDomlogs(ctx context.Context, maxFiles int, maxAge time.Duratio
 // also covers registered homes on further partitions (/home2), where those
 // accounts keep their logs.
 func globDomlogs(pattern string) ([]string, error) {
-	matches, err := osFS.Glob(pattern)
+	matches, err := scanGlob(pattern)
 	if err != nil {
 		return matches, err
 	}
@@ -190,7 +190,7 @@ func globDomlogs(pattern string) ([]string, error) {
 			if !match {
 				continue
 			}
-			extra, err := osFS.Glob(home.Path() + "/" + suffix)
+			extra, err := scanGlob(home.Path() + "/" + suffix)
 			if err != nil {
 				return matches, err
 			}
@@ -284,7 +284,7 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 			observeDomlogDrop("evalsymlinks_error")
 			continue
 		}
-		if seen[real] || centralLogs[real] {
+		if InJailMount(real) || seen[real] || centralLogs[real] {
 			continue
 		}
 		seen[real] = true

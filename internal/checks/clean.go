@@ -285,6 +285,9 @@ func openCleanTargetFlags(path string, flags int) (*cleanTarget, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve parent directory: %w", err)
 	}
+	if err = refuseJailTarget(filepath.Join(parent, name)); err != nil {
+		return nil, err
+	}
 	dir, err := safepath.OpenDirNoFollow(parent)
 	if err != nil {
 		return nil, fmt.Errorf("open parent directory: %w", fileResponseSourceError(err))

@@ -587,7 +587,7 @@ func (s *Server) perfFixAllowedRoots() []string {
 	if cfg == nil {
 		return []string{"/home"}
 	}
-	return checks.ResolveWebRoots(cfg)
+	return checks.ResolveScanWebRoots(cfg)
 }
 
 func (s *Server) preparePerfResolution(key, check, path string) func() bool {

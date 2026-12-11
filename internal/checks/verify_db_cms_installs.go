@@ -28,6 +28,9 @@ func cmsVerifyInstalls(account, rel string, load cmsInstallLoader) ([]wpDBCreds,
 		return nil, false
 	}
 	home := accountHomeDir(account)
+	if home == "" {
+		return nil, false
+	}
 	// Glob discards filesystem errors, so an inaccessible addon could vanish
 	// from the inventory and let a clean site clear its finding.
 	entries, err := osFS.ReadDir(home)

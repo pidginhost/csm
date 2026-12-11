@@ -18,7 +18,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Kill processes** | Stops fake kernel threads, reverse shells, GSocket, loops that write back a file CSM removed, and shell loops a web request left running. Never kills root or system processes. See [Process termination](#process-termination). |
 | **Quarantine files** | Moves webshells, backdoors and phishing files to `/opt/csm/quarantine/`, keeping owner, permissions and mtime. Restore from the Web UI. See [File quarantine and cleaning](#file-quarantine-and-cleaning). |
 | **Block IPs** | Adds attacker addresses to the nftables firewall for a set time. See [IP blocks](#ip-blocks). |
-| **Clean supported malware** | Removes injected code from PHP and `.htaccess` files after saving a backup. Database cleanup has a separate opt-in. |
+| **Clean supported malware** | Removes injected code from PHP and `.htaccess` files, and backdoor loader lines from shell startup files and user crontabs, after saving a backup. Database cleanup has a separate opt-in. |
 | **Drop malicious DB objects** | With `clean_database` on, drops confirmed-malicious stored triggers, events, procedures and functions. A `SHOW CREATE` backup is saved first, so the drop can be reversed. Detection runs either way. |
 | **PHP shield** | Blocks PHP execution from uploads and tmp directories. Inspects directly executed `wp-content` scripts for request-fed command sinks and packed eval loaders. |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
@@ -428,6 +428,8 @@ CSM refuses the action when the budget state is busy, unreadable, incomplete or 
 
 Automatic quarantine of a directory or a special file is always refused, because one directory move can affect any number of files. Manual remediation stays available after you review the detection.
 
+On cPanel, jailed-shell directories expose the server's files through a second path. Account scans skip those directories. Manual cleaning, quarantine and restore refuse those paths. Automatic file response refuses them before reserving an action or charging a failure. Review the file at its real location.
+
 When responses pause:
 
 - The original detections stay visible. A deduplicated `auto_response_paused` warning reports the cause.
@@ -449,6 +451,16 @@ These matches stay for review and are never moved automatically: comment-only ma
 Realtime signature quarantine also needs high confidence; see [Safety guards](#safety-guards).
 
 Quarantine copies exactly the file size it verified and checks the file again before removing it. A file that changed in between is restored and its copy discarded. If the name was recreated meanwhile, the error names the private directory that holds the changed file.
+
+### Shell startup files and crontabs
+
+With `quarantine_files` on, CSM removes backdoor loader lines from a flagged shell startup file or user crontab. Only the lines described under [`shell_startup`](detection-critical.md#data--integrity) are removed. Every other line stays, and so do the owner and permissions.
+
+- CSM saves the original under `/opt/csm/quarantine/pre_clean/` before editing. Review it before restoring. The Web UI can restore an absent startup file. For a user crontab, install the reviewed copy with `crontab -u USER BACKUP`.
+- A crontab flagged for any other reason is not changed automatically. Emptying it stays a manual fix.
+- Ambiguous shell syntax requires manual inspection. A refusal releases the reserved file action.
+- CSM checks the scanned content again and preserves concurrent edits. If two edits arrive during replacement, the action log identifies the recovery directory.
+- Automatic replacement requires the account home and its parent to share a filesystem that supports atomic exchange.
 
 ### Repeat detections
 

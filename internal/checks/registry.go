@@ -474,6 +474,7 @@ var checkRegistry = []CheckInfo{
 	{Name: "sensitive_file_modified", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonHostScope},
 	{Name: "signature_update_rollback", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "signature_update_rescan_queued", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
+	{Name: "shell_startup_backdoor", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
 	{Name: "suspicious_crontab", Category: CategorySystem, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{NeverChallenge: true}},
 	{Name: "java_runtime_exposure", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 
