@@ -99,7 +99,7 @@ func TestMailSprayAsksAdmissionForItsSubnet(t *testing.T) {
 		t.Fatalf("%d responses, legacy subnets %v", len(got), blocker.blockedSubnet)
 	}
 	for i, c := range got[:admission.MaxRoots] {
-		want := respondCall{kind: admission.KindBlockSubnet, check: "mail_subnet_spray", target: "198.51.100.0/24", cursor: fmt.Sprintf("line-%02d", admission.MaxRoots+4-i), via: admission.EntryMailSubnet, rooted: true}
+		want := respondCall{kind: admission.KindBlockSubnet, check: "mail_subnet_spray", target: "198.51.100.0/24", cursor: fmt.Sprintf("line-%02d", admission.MaxRoots+4-i), via: admission.EntryMailSubnet, rooted: true, preview: true}
 		if c != want {
 			t.Fatalf("response %d = %+v, want %+v", i, c, want)
 		}
@@ -140,7 +140,7 @@ func TestMailSprayWithoutConstituentsAnswersItsOwnObservation(t *testing.T) {
 	withBlocker(t)
 	withChallengeList(t, nil)
 	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{sprayFinding(0)})
-	want := []respondCall{{kind: admission.KindBlockSubnet, check: "mail_subnet_spray", target: "198.51.100.0/24", cursor: "crossing", via: admission.EntryMailSubnet, rooted: true}}
+	want := []respondCall{{kind: admission.KindBlockSubnet, check: "mail_subnet_spray", target: "198.51.100.0/24", cursor: "crossing", via: admission.EntryMailSubnet, rooted: true, preview: true}}
 	if got := a.responses(); !sameResponses(got, want) {
 		t.Fatalf("responses = %+v", got)
 	}
@@ -156,8 +156,8 @@ func TestCrawlAsksAdmissionPerSubnet(t *testing.T) {
 	cfg.InfraIPs = []string{"203.0.113.9"}
 	AutoBlockIPs(cfg, []alert.Finding{{Check: "http_asn_crawl", Severity: alert.Critical, Message: "crawl", CIDRs: []string{"198.51.100.0/24", "203.0.113.0/24", "192.0.2.0/24"}}})
 	want := []respondCall{
-		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "198.51.100.0/24", via: admission.EntryASNCrawl, rooted: true},
-		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "192.0.2.0/24", via: admission.EntryASNCrawl, rooted: true},
+		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "198.51.100.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
+		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "192.0.2.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
 	}
 	if got := a.responses(); !sameResponses(got, want) {
 		t.Fatalf("responses = %+v", got)

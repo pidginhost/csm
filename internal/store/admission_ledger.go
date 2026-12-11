@@ -696,7 +696,8 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // featureCustomerStanding tells them it has stored a block withheld for
 // customer standing, a reason they would read as corrupt. featureRanges
 // marks a stored range intent or effect record, whose prefix target an
-// older build would read as a corrupt effect.
+// older build would read as a corrupt effect, or a range withheld on its
+// last attempt, which it would read as a corrupt candidate.
 const (
 	featureLive             uint64 = 1 << 0
 	featurePreview          uint64 = 1 << 1

@@ -92,7 +92,8 @@ func TestEffectTallyCountsRangeTwice(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
 	f.verifiedWith("192.0.2.20", admission.SeverityHigh, 2*time.Hour)
-	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 3}) {
+	tally, err := f.l.EffectTally()
+	if err != nil || tally != (admission.EffectTally{General: 3}) {
 		t.Fatalf("tally %+v, %v; want 3 general elements", tally, err)
 	}
 	f.reopen()
@@ -234,13 +235,15 @@ func TestAdmissionLedgerRangeChargesOneUnitTwoSlots(t *testing.T) {
 		t.Fatalf("picks %+v, %v; want the range, charged one unit", picks, err)
 	}
 	charged := f.ceilingState()
-	if _, _, granted, err := f.l.Reserve(first, picks[0].Lane, f.wall.Add(time.Hour)); err != nil || !granted {
+	_, _, granted, err := f.l.Reserve(first, picks[0].Lane, f.wall.Add(time.Hour))
+	if err != nil || !granted {
 		t.Fatalf("reserving the range: granted %v, %v", granted, err)
 	}
 	if got := f.ceilingState(); got.General.Used != charged.General.Used+1 || got.Reserved != charged.Reserved {
 		t.Fatalf("ceiling %+v, before %+v; want one general unit", got, charged)
 	}
-	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 3}) {
+	tally, err := f.l.EffectTally()
+	if err != nil || tally != (admission.EffectTally{General: 3}) {
 		t.Fatalf("tally %+v, %v; want the address and the range's two slots", tally, err)
 	}
 	_, second := f.rangeQueued("203.0.113.0/24", "203.0.113.7", admission.SeverityCritical)
@@ -251,7 +254,7 @@ func TestAdmissionLedgerRangeChargesOneUnitTwoSlots(t *testing.T) {
 	if c := f.candidateOf(second); c.State != admission.StateQueued || c.Reason != admission.ReasonSetFull {
 		t.Fatalf("second range %s/%s, want queued as set_full", c.State, c.Reason)
 	}
-	_, _, granted, err := f.l.Reserve(second, admission.LaneGeneral, f.wall.Add(time.Hour))
+	_, _, granted, err = f.l.Reserve(second, admission.LaneGeneral, f.wall.Add(time.Hour))
 	wantLedgerReason(t, "a range with one free slot", err, admission.ReasonSetFull)
 	if rec, found := f.effectOf(low); granted || !found || rec.EvictedBy != "" {
 		t.Fatalf("granted %v, low record %+v found %v; want it unclaimed", granted, rec, found)
@@ -556,4 +559,142 @@ func TestDeferredRangeWithheldForCollateral(t *testing.T) {
 			t.Fatalf("range %s/%s, collateral asked %d times; want withheld for standing", c.State, c.Reason, asked)
 		}
 	})
+}
+
+func TestFinishWithheldOnLastRangeAttempt(t *testing.T) {
+	for _, reason := range []admission.Reason{admission.ReasonCollateral, admission.ReasonCustomerStanding} {
+		t.Run(reason.String(), func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityCritical)
+			expires := f.wall.Add(time.Hour)
+			for seq := uint32(1); seq <= admission.MaxAttempts; seq++ {
+				_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, expires)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+					t.Fatal(err)
+				}
+				if seq < admission.MaxAttempts {
+					c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.tickAt(c.NotBefore)
+					continue
+				}
+				for range 2 {
+					c, done, err := f.l.FinishWithheld(a.Attempt.ID, reason)
+					if err != nil || c.State != admission.StateWithheld || c.Reason != reason || done.State != admission.StateFailed {
+						t.Fatalf("candidate %s/%s, attempt %s, error %v", c.State, c.Reason, done.State, err)
+					}
+					f.reopen()
+				}
+			}
+			for _, notice := range f.notices() {
+				if notice.Count != 0 {
+					t.Errorf("withheld range raised notice %+v", notice)
+				}
+			}
+		})
+	}
+}
+
+func TestFinishWithheldRequiresRangeGuardRefusal(t *testing.T) {
+	f := liveLedgerFixture(t)
+	_, address := f.admitted(time.Hour)
+	if _, _, err := f.l.FinishWithheld(address.Attempt.ID, admission.ReasonCollateral); err == nil {
+		t.Error("range guard ended an address attempt")
+	}
+	_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.FinishWithheld(a.Attempt.ID, admission.ReasonUnsupportedContainment); err == nil {
+		t.Error("unsupported containment ended a range as a guard refusal")
+	}
+}
+
+// A range withheld on its last attempt has a shape older builds reject, so
+// the ending sets the range feature even when no attempt wrote a range
+// intent or effect: an older build refuses the ledger instead of reading
+// the candidate as corrupt.
+func TestExhaustedWithheldRangeSetsFeature(t *testing.T) {
+	f := newLedgerFixture(t)
+	_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityCritical)
+	expires := f.wall.Add(time.Hour)
+	for seq := uint32(1); seq <= admission.MaxAttempts; seq++ {
+		_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, expires)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seq < admission.MaxAttempts {
+			c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.tickAt(c.NotBefore)
+			continue
+		}
+		if bits, _ := f.metaFeatures(); bits&featureRanges != 0 {
+			t.Fatalf("features %#x before the ending; the test needs a ledger without the range bit", bits)
+		}
+		c, _, err := f.l.FinishWithheld(a.Attempt.ID, admission.ReasonCollateral)
+		if err != nil || c.State != admission.StateWithheld || c.Attempts != admission.MaxAttempts {
+			t.Fatalf("FinishWithheld = %+v, %v", c, err)
+		}
+	}
+	if bits, _ := f.metaFeatures(); bits&featureRanges == 0 {
+		t.Fatalf("features %#x after an exhausted withheld range, want the range bit", bits)
+	}
+}
+
+// Restoring legacy previews stamps only unattempted queued ranges outside
+// the executable entries, and running it again changes nothing.
+func TestPreviewLegacyRangesStampsOnlyLegacyWork(t *testing.T) {
+	f := newLedgerFixture(t)
+	crawl := func(cidr, addr string) admission.CandidateID {
+		prefix, err := admission.CanonicalPrefix(cidr, admission.Caps{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := f.request(addr, f.published(evidenceSpec{target: addr, cursor: "crawl-" + cidr, severity: admission.SeverityHigh}))
+		req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryASNCrawl
+		_, id := f.enqueue(req)
+		return id
+	}
+	_, owned := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+	legacy := crawl("203.0.113.0/24", "203.0.113.7")
+	attempted := crawl("192.0.2.0/24", "192.0.2.7")
+	_, a, _, err := f.l.Reserve(attempted, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
+		t.Fatal(err)
+	}
+	address := f.queuedWith("192.0.2.30", admission.SeverityHigh)
+	executable := []admission.Entry{admission.EntryMailSubnet}
+	if err = f.l.PreviewLegacyRanges(executable); err != nil {
+		t.Fatal(err)
+	}
+	f.reopen()
+	want := map[admission.CandidateID]bool{owned: false, legacy: true, attempted: false, address: false}
+	first := map[admission.CandidateID]admission.Candidate{}
+	for id, preview := range want {
+		c := f.candidateOf(id)
+		if c.Preview != preview || c.State != admission.StateQueued {
+			t.Errorf("%s %v: state %s, preview %v; want queued, preview %v", c.Entry, c.Key.Target, c.State, c.Preview, preview)
+		}
+		first[id] = c
+	}
+	if err = f.l.PreviewLegacyRanges(executable); err != nil {
+		t.Fatal(err)
+	}
+	for id, c := range first {
+		if again := f.candidateOf(id); !reflect.DeepEqual(again, c) {
+			t.Errorf("second run changed %+v to %+v", c, again)
+		}
+	}
 }

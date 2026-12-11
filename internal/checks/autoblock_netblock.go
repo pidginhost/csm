@@ -26,10 +26,13 @@ const netblockHistoryPruneEvery = time.Hour
 // the netblock threshold. Subnets records when each subnet was last blocked:
 // only offenders seen after that count toward the next subnet block.
 type netblockHistory struct {
-	IPs      map[string]time.Time `json:"ips"`
-	Active   map[string]bool      `json:"active"`
-	Subnets  map[string]time.Time `json:"subnets,omitempty"`
-	PrunedAt time.Time            `json:"pruned_at,omitempty"`
+	IPs     map[string]time.Time `json:"ips"`
+	Active  map[string]bool      `json:"active"`
+	Subnets map[string]time.Time `json:"subnets,omitempty"`
+	// A replay of an applied admission range can arrive while the firewall
+	// still holds it, even after its offenders leave the counting window.
+	AdmissionUntil map[string]time.Time `json:"admission_until,omitempty"`
+	PrunedAt       time.Time            `json:"pruned_at,omitempty"`
 }
 
 func loadNetblockHistory(statePath string) (*netblockHistory, error) {
@@ -277,15 +280,23 @@ func recordNetblockHistory(h *netblockHistory, tracked []blockedIP, current map[
 				delete(h.IPs, ip)
 			}
 		}
-		for cidr, at := range h.Subnets {
-			if now.Sub(at) > window {
-				delete(h.Subnets, cidr)
-			}
-		}
+		h.pruneSubnets(now, window)
 		h.PrunedAt = now
 		changed = true
 	}
 	return changed
+}
+
+func (h *netblockHistory) pruneSubnets(now time.Time, window time.Duration) {
+	for cidr, at := range h.Subnets {
+		if now.Before(h.AdmissionUntil[cidr]) {
+			continue
+		}
+		delete(h.AdmissionUntil, cidr)
+		if now.Sub(at) > window {
+			delete(h.Subnets, cidr)
+		}
+	}
 }
 
 // countsTowardNetblock reports whether a block is subnet escalation evidence.

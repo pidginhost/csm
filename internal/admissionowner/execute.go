@@ -310,7 +310,7 @@ func (o *Owner) execute(picks []execPick) error {
 		var withheld admission.Reason
 		if r.Effect == firewall.BlockFailed {
 			refusal = r.Refusal
-			if reason, _ := o.refusalReason(picks[run[k]], refusal); reason == admission.ReasonCollateral || reason == admission.ReasonCustomerStanding {
+			if reason, _ := o.refusalReason(picks[run[k]], refusal); reason.RangeGuard() {
 				withheld = reason
 			}
 		}
@@ -977,6 +977,10 @@ func (o *Owner) finishPending() error {
 		// unknown outcome the row stays until the victim's expiry.
 		if evicting && !linked && outcome.victim == admission.VictimRemoved && a.State == admission.StateVerified {
 			o.queueEvicted(firewall.BlockAction{Action: outcome.member.Victim.Action, IP: outcome.member.Victim.IP})
+		}
+		if outcome.withheld != 0 {
+			k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: c.Reason}
+			o.compare.addLedgerDecisionAt(k, a.Finished)
 		}
 		id := a.Attempt.Candidate
 		if c.State == admission.StateUnknown {

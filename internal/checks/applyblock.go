@@ -240,7 +240,11 @@ type AdmissionBlock struct {
 func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.Finding {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
-	ranges := recordAdmissionRanges(cfg, blocks)
+	ranges := recordAdmissionRanges(cfg, work, blocks)
+	if !slices.ContainsFunc(blocks, func(b AdmissionBlock) bool { return b.CIDR == "" }) {
+		work.complete()
+		return ranges
+	}
 	return append(ranges, recordAdmissionAddresses(cfg, work, blocks)...)
 }
 
@@ -248,7 +252,7 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 // history, as the legacy subnet writer records its own, so the netblock
 // escalation sees the range's offenders answered, and returns the range's
 // auto_block finding. A history it cannot read or write records nothing.
-func recordAdmissionRanges(cfg *config.Config, blocks []AdmissionBlock) []alert.Finding {
+func recordAdmissionRanges(cfg *config.Config, work *autoBlockStateWork, blocks []AdmissionBlock) []alert.Finding {
 	var history *netblockHistory
 	var fresh []AdmissionBlock
 	for _, b := range blocks {
@@ -258,6 +262,7 @@ func recordAdmissionRanges(cfg *config.Config, blocks []AdmissionBlock) []alert.
 		if history == nil {
 			h, err := loadNetblockHistory(cfg.StatePath)
 			if err != nil {
+				work.observe(err)
 				fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable; skipping admission range bookkeeping: %v\n", err)
 				return nil
 			}
@@ -268,12 +273,19 @@ func recordAdmissionRanges(cfg *config.Config, blocks []AdmissionBlock) []alert.
 			continue
 		}
 		history.Subnets[b.CIDR] = b.BlockedAt
+		if history.AdmissionUntil == nil {
+			history.AdmissionUntil = make(map[string]time.Time)
+		}
+		history.AdmissionUntil[b.CIDR] = b.ExpiresAt
 		fresh = append(fresh, b)
 	}
 	if len(fresh) == 0 {
 		return nil
 	}
+	// Escalation can be disabled while admission continues writing ranges.
+	history.pruneSubnets(autoBlockNow(), netblockWindow(cfg))
 	if err := saveNetblockHistory(cfg.StatePath, history); err != nil {
+		work.observe(err)
 		fmt.Fprintf(os.Stderr, "autoblock: %v; skipping admission range bookkeeping\n", err)
 		return nil
 	}
