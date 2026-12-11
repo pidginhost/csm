@@ -19,6 +19,10 @@ import (
 	"github.com/mdlayher/netlink"
 )
 
+func (e *Engine) blockSnapshotLocked() (blockSnapshot, error) {
+	return e.readBlockSnapshotLocked(e.loadStateFileRawLocked, blockFamilies{v4: true, v6: true})
+}
+
 type batchFixture struct {
 	e       *Engine
 	at      time.Time

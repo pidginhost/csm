@@ -89,7 +89,7 @@ func (e *Engine) RetireBlockActions(actions []BlockAction) ([]bool, error) {
 	if err = e.checkpointBlockRemovalLocked(); err != nil {
 		return nil, err
 	}
-	snap, err := e.blockSnapshotLocked()
+	snap, err := e.readBlockSnapshotLocked(e.loadStateFileRawLocked, actionSubnetFamilies(canonical))
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,11 @@ func clearBlockActions(snap blockSnapshot, actions []BlockAction, unread []bool)
 func (snap blockSnapshot) prefixClear(m BlockAction) bool {
 	var others []netip.Prefix
 	for _, row := range snap.state.BlockedNet {
-		if p, ok := subnetPrefix(row.CIDR); ok && !row.Unverified && row.ActionID != m.Action {
+		if row.Unverified || row.ActionID == m.Action {
+			continue
+		}
+		p, ok := subnetPrefix(row.CIDR)
+		if ok && p.Bits() > 0 && p.Overlaps(m.Net) && rangesCover(snap.nets, p) {
 			others = append(others, p)
 		}
 	}

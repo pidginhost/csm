@@ -673,6 +673,8 @@ Removing one allow source preserves any other active source for that address. Th
 
 CSM merges overlapping, nested, duplicate and adjacent ranges for the kernel, including IPv4 and IPv6 ranges ending at the last address. This applies to the infrastructure, country, Cloudflare, DoS exemption and blocked subnet sets.
 
+CSM lists and restores an admission subnet block only after confirming its range in the firewall. An operator can block the same range while an interrupted admission attempt awaits recovery.
+
 Stored subnet entries keep their own source and expiry. Removing or expiring one entry rebuilds the remaining coverage in an atomic transaction.
 
 ### Blocks held back at startup

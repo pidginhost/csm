@@ -33,6 +33,9 @@ func newSubnetFixture(t *testing.T, state FirewallState) *subnetFixture {
 	table := f.e.setBlocked.Table
 	f.e.setBlockedNet = &nftables.Set{Table: table, Name: "blocked_nets", KeyType: nftables.TypeIPAddr, Interval: true}
 	f.e.setBlockedNet6 = &nftables.Set{Table: table, Name: "blocked_nets6", KeyType: nftables.TypeIP6Addr, Interval: true}
+	subnetDrops := inputRules(f.e.setBlockedNet, f.e.setBlockedNet6)[1:3]
+	subnetDrops[0].Handle, subnetDrops[1].Handle = 15, 16
+	f.rules = slices.Insert(f.rules, len(f.rules)-1, subnetDrops...)
 	addresses := f.e.liveBlockedDump
 	f.e.liveBlockedDump = func(set *nftables.Set) ([]nftables.SetElement, error) {
 		if set != f.e.setBlockedNet && set != f.e.setBlockedNet6 {
@@ -45,7 +48,7 @@ func newSubnetFixture(t *testing.T, state FirewallState) *subnetFixture {
 		for _, p := range f.nets {
 			rows = append(rows, SubnetEntry{CIDR: p.String()})
 		}
-		v4, v6 := subnetIntervalElements(rows, true, f.at)
+		v4, v6 := subnetIntervalElements(rows, true, f.at, f.at)
 		out := v4
 		if set == f.e.setBlockedNet6 {
 			out = v6
@@ -95,8 +98,10 @@ func TestApplyBlockBatchPrefixMember(t *testing.T) {
 				t.Fatalf("ApplyBlockBatch = %+v, %v; want applied", results, err)
 			}
 			want := []SubnetEntry{legacy, {CIDR: cidr, Reason: m.Reason, Source: SourceAutoResponse, BlockedAt: f.at, ExpiresAt: m.ExpiresAt, ActionID: m.Action}}
-			if len(atSend) != 2 || atSend[1] != want[1] {
-				t.Fatalf("rows at the kernel send = %+v, want the member's row %+v", atSend, want[1])
+			intent := want[1]
+			intent.Unverified = true
+			if len(atSend) != 2 || atSend[1] != intent {
+				t.Fatalf("rows at the kernel send = %+v, want the member's row %+v", atSend, intent)
 			}
 			if got := f.storedNets(t); !slices.Equal(got, want) {
 				t.Fatalf("stored rows = %+v, want %+v", got, want)
@@ -151,7 +156,7 @@ func TestApplyBlockBatchPrefixMemberOutcomes(t *testing.T) {
 			if len(rows) != 1 || rows[0].ActionID != m.Action || !rows[0].Unverified {
 				t.Fatalf("rows = %+v, want the member's row kept unverified", rows)
 			}
-			if v4, _ := subnetIntervalElements(rows, true, f.at); len(v4) != 0 {
+			if v4, _ := subnetIntervalElements(rows, true, f.at, f.at); len(v4) != 0 {
 				t.Fatalf("an unverified row is rebuilt into the kernel: %+v", v4)
 			}
 		})
@@ -362,5 +367,292 @@ func TestRemoveBlockActionRowsCarriesSubnetMarks(t *testing.T) {
 	unknown.Unverified = true
 	if got := f.storedNets(t); !slices.Equal(got, []SubnetEntry{unknown}) {
 		t.Fatalf("rows after removal = %+v, want only the unknown range, unverified", got)
+	}
+}
+
+func TestPrefixRequiresSubnetDrop(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	m := f.prefixMember("act_range", "198.51.100.0/24")
+	f.onRuleDump = func(n int) {
+		if n == 2 {
+			f.rules = inputRules(f.e.setBlocked, f.e.setBlocked6)
+		}
+	}
+	results, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if !errors.Is(err, ErrBlockRules) || results != nil || f.sends != 0 || len(f.storedNets(t)) != 0 {
+		t.Fatalf("missing subnet drop: results=%v err=%v sends=%d", results, err, f.sends)
+	}
+}
+
+func TestPrefixProofWriteFailure(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	m := f.prefixMember("act_range", "198.51.100.0/24")
+	prev := writeFirewallStateJSON
+	t.Cleanup(func() { writeFirewallStateJSON = prev })
+	f.onFlush = func() {
+		f.nets = []netip.Prefix{m.Net}
+		writeFirewallStateJSON = func(string, os.FileMode, any) error { return errors.New("proof write failed") }
+	}
+	results, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if err != nil || len(results) != 1 || results[0].Effect != BlockUnknown || !errors.Is(results[0].Err, ErrBlockBatchState) {
+		t.Fatalf("failed proof write: results=%+v err=%v", results, err)
+	}
+	if got := f.storedNets(t); len(got) != 1 || !got[0].Unverified || f.e.IsSubnetBlocked(m.Net.String()) {
+		t.Fatalf("unproven row exposed: %+v", got)
+	}
+}
+
+func TestPrefixExpiryDuringIntentWrite(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	m := f.prefixMember("act_range", "198.51.100.0/24")
+	prev := writeFirewallStateJSON
+	t.Cleanup(func() { writeFirewallStateJSON = prev })
+	writeFirewallStateJSON = func(path string, perm os.FileMode, v any) error {
+		f.at = m.ExpiresAt
+		return prev(path, perm, v)
+	}
+	results, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if err != nil || len(results) != 1 || results[0].Refusal != BlockRefusedExpired || results[0].Effect != BlockFailed || f.sends != 0 || len(f.storedNets(t)) != 0 {
+		t.Fatalf("expired before send: results=%+v err=%v sends=%d", results, err, f.sends)
+	}
+}
+
+func TestPrefixCapacityIgnoresAddressSlots(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	a := f.prefixMember("act_a", "198.51.100.0/25")
+	b := f.prefixMember("act_b", "198.51.100.128/25")
+	ip := f.member("act_ip", "192.0.2.1")
+	snapshot := BlockAdmission{Limit: 1}
+	for _, used := range []int{0, 1} {
+		snapshot.Temporary = used
+		last := BlockRefusal("")
+		if used == 1 {
+			last = BlockRefusedFull
+		}
+		if got := snapshot.ReadyCapacity([]BlockMember{a, b, a, ip}); !slices.Equal(got, []BlockRefusal{"", "", BlockRefusedDuplicate, last}) {
+			t.Fatalf("occupancy %d: refusals %v", used, got)
+		}
+	}
+}
+
+func TestLegacyBlockBesideUnverifiedSubnet(t *testing.T) {
+	cidr := "198.51.100.0/24"
+	now := time.Now().UTC()
+	unknown := SubnetEntry{CIDR: cidr, ActionID: "act_unknown", Unverified: true, ExpiresAt: now.Add(time.Hour)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{unknown}})
+	f.at = now
+	if f.e.IsSubnetBlocked(cidr) || len(f.e.BlockedSubnets()) != 0 || f.e.RuleCounts().Subnets != 0 {
+		t.Error("unverified subnet reported as enforced")
+	}
+	if _, found := f.e.BlockedSubnetCovering("198.51.100.1"); found {
+		t.Error("unverified subnet reported as covering address")
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "firewall"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeEngineStateFile(t, filepath.Join(dir, "firewall"), FirewallState{BlockedNet: []SubnetEntry{unknown}})
+	if state, err := LoadState(dir); err != nil || len(state.BlockedNet) != 0 {
+		t.Errorf("offline state reported unverified subnet: %+v, %v", state, err)
+	}
+	if err := f.e.BlockSubnet(cidr, "operator", 0); err != nil {
+		t.Fatal(err)
+	}
+	visible := f.e.BlockedSubnets()
+	if len(visible) != 1 || visible[0].Reason != "operator" || visible[0].ActionID != "" || !f.e.IsSubnetBlocked(cidr) {
+		t.Fatalf("visible legacy block = %+v", visible)
+	}
+	if got := f.storedNets(t); len(got) != 2 || got[0].ActionID != unknown.ActionID || !got[0].Unverified {
+		t.Fatalf("legacy block lost recovery row: %+v", got)
+	}
+	if got := strings.Join(setChanges(t, f.sent, "blocked_nets"), ","); got != "flush,add" {
+		t.Fatalf("legacy block sent %s", got)
+	}
+	if err := f.e.UnblockSubnetIfUnchanged(visible[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.storedNets(t); len(got) != 1 || got[0].ActionID != unknown.ActionID || !got[0].Unverified {
+		t.Fatalf("conditional unblock lost recovery row: %+v", got)
+	}
+}
+
+// The automatic legacy writer, too, blocks a range an unverified admission
+// row holds, and the unknown attempt still retires: the legacy row now
+// holds the prefix, and only the attempt's own row goes.
+func TestLegacyAutoBlockBesideUnverifiedRangeRetires(t *testing.T) {
+	cidr := "198.51.100.0/24"
+	unknown := SubnetEntry{CIDR: cidr, ActionID: "act_unknown", Unverified: true, ExpiresAt: time.Now().Add(time.Hour)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{unknown}})
+	req := ActionRequest{Operation: "block_subnet", Target: cidr, Reason: "auto", TTL: time.Hour, Source: SourceAutoResponse, Automatic: true}
+	if err := f.e.BlockSubnetRequest(req, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := f.storedNets(t)
+	if len(got) != 2 || !got[1].Automatic || got[1].ActionID != "" || !f.e.IsSubnetBlocked(cidr) {
+		t.Fatalf("automatic block beside the unverified range = %+v", got)
+	}
+	if changes := strings.Join(setChanges(t, f.sent, "blocked_nets"), ","); changes != "flush,add" {
+		t.Fatalf("automatic block sent %s", changes)
+	}
+	f.nets = []netip.Prefix{netip.MustParsePrefix(cidr)}
+	cleared, err := f.e.RetireBlockActions([]BlockAction{{Action: unknown.ActionID, Net: netip.MustParsePrefix(cidr)}})
+	if err != nil || !slices.Equal(cleared, []bool{true}) {
+		t.Fatalf("RetireBlockActions = %v, %v; want the unknown attempt clear", cleared, err)
+	}
+	if after := f.storedNets(t); !slices.Equal(after, got[1:]) {
+		t.Fatalf("rows after retirement = %+v, want only the automatic row", after)
+	}
+}
+
+func TestSubnetLeaseFloorSurvivesRestore(t *testing.T) {
+	at := time.Now().UTC()
+	expiry := at.Add(time.Hour)
+	owned := SubnetEntry{CIDR: "198.51.100.0/25", ActionID: "act_old", ExpiresAt: expiry}
+	legacy := SubnetEntry{CIDR: "198.51.100.128/25", ExpiresAt: expiry}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{owned, legacy}})
+	f.at = at
+	f.e.SetLeaseFloor(expiry)
+	if ids, err := f.e.BlockActionIDsForStartup(); err != nil || len(ids) != 0 {
+		t.Fatalf("startup actions %v, %v", ids, err)
+	}
+	ranges := intervalRanges(f.e.computeInitialBlockStateLocked().blockedNet4)
+	if rangesCover(ranges, netip.MustParsePrefix(owned.CIDR)) || !rangesCover(ranges, netip.MustParsePrefix(legacy.CIDR)) {
+		t.Fatalf("restored ranges %+v; only legacy row is active", ranges)
+	}
+	if f.e.IsSubnetBlocked(owned.CIDR) || !f.e.IsSubnetBlocked(legacy.CIDR) {
+		t.Fatal("state lookup disagrees with restored ranges")
+	}
+}
+
+func TestPrefixPreservesAddressRecoveryRows(t *testing.T) {
+	rows := []BlockedEntry{
+		{IP: "192.0.2.9", ActionID: "act_old", Unverified: true},
+		{IP: "192.0.2.9", ActionID: "act_new"},
+	}
+	f := newSubnetFixture(t, FirewallState{Blocked: rows})
+	m := f.prefixMember("act_range", "198.51.100.0/25")
+	f.onFlush = func() { f.nets = []netip.Prefix{m.Net} }
+	result, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if err != nil || len(result) != 1 || result[0].Effect != BlockApplied {
+		t.Fatalf("apply = %+v, %v", result, err)
+	}
+	if got := readRawFirewallState(t, f.e).Blocked; !slices.Equal(got, rows) {
+		t.Fatalf("prefix write changed address ownership: %+v", got)
+	}
+}
+
+func TestExpiredSubnetKeepsCleanupRow(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	m := f.prefixMember("act_range", "198.51.100.0/25")
+	f.onFlush = func() { f.nets = []netip.Prefix{m.Net} }
+	result, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if err != nil || len(result) != 1 || result[0].Effect != BlockApplied {
+		t.Fatalf("apply = %+v, %v", result, err)
+	}
+	f.at = m.ExpiresAt
+	if f.e.IsSubnetBlocked(m.Net.String()) {
+		t.Fatal("expired subnet reported active")
+	}
+	if err := f.e.saveSubnetEntry(SubnetEntry{CIDR: "192.0.2.0/25"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.e.CleanExpiredSubnets(); n != 1 {
+		t.Fatalf("cleaned %d subnets, want one", n)
+	}
+	if got := f.storedNets(t); len(got) != 1 || got[0].CIDR != "192.0.2.0/25" {
+		t.Fatalf("rows after cleanup = %+v", got)
+	}
+}
+
+func TestSubnetCleanupHonorsPendingMarks(t *testing.T) {
+	at := time.Now().UTC()
+	expired := SubnetEntry{CIDR: "198.51.100.0/25", ExpiresAt: at.Add(-time.Hour)}
+	pending := SubnetEntry{CIDR: "198.51.100.128/25", ActionID: "act_pending", ExpiresAt: at.Add(time.Hour)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{expired, pending}})
+	f.at = at
+	prev := writeFirewallStateJSON
+	t.Cleanup(func() { writeFirewallStateJSON = prev })
+	writeFirewallStateJSON = func(string, os.FileMode, any) error { return errors.New("mark failed") }
+	if _, err := f.e.MarkBlockActionsUnverified([]string{pending.ActionID}); err == nil {
+		t.Fatal("expected mark failure")
+	}
+	writeFirewallStateJSON = prev
+	if n := f.e.CleanExpiredSubnets(); n != 1 {
+		t.Fatalf("cleanup count = %d", n)
+	}
+	if got := strings.Join(setChanges(t, f.sent, "blocked_nets"), ","); got != "flush" {
+		t.Fatalf("cleanup restored an unverified row: %s", got)
+	}
+}
+
+func TestPartialCoveringRowCannotProveExistingPrefix(t *testing.T) {
+	parent := SubnetEntry{CIDR: "198.51.100.0/24"}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{parent}})
+	m := f.prefixMember("act_child", "198.51.100.0/25")
+	f.nets = []netip.Prefix{m.Net}
+	checks, err := f.e.CheckBlockBatchEffects([]BlockMember{m})
+	if err != nil || len(checks) != 1 || checks[0] != (BlockCheck{}) {
+		t.Fatalf("partial parent blocked a new range attempt: %+v, %v", checks, err)
+	}
+	action := BlockAction{Action: m.Action, Net: m.Net}
+	clear, err := f.e.RetireBlockActions([]BlockAction{action})
+	if err != nil || !slices.Equal(clear, []bool{false}) {
+		t.Fatalf("partial parent block cleared the range: %v, %v", clear, err)
+	}
+}
+
+func TestLiftClearedPrefixLeavesOtherRangesAlone(t *testing.T) {
+	other := SubnetEntry{CIDR: "198.51.100.128/25", ActionID: "act_unknown", Unverified: true}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{other}})
+	f.nets = []netip.Prefix{netip.MustParsePrefix(other.CIDR)}
+	gone := BlockAction{Action: "act_gone", Net: netip.MustParsePrefix("198.51.100.0/25")}
+	got, err := f.e.LiftBlockActions([]BlockAction{gone})
+	if err != nil || !slices.Equal(got, []bool{true}) || f.sends != 0 {
+		t.Fatalf("lift of absent range: %v, %v, sends=%d", got, err, f.sends)
+	}
+}
+
+func TestPrefixBatchLeavesOtherFamilyAlone(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	m := f.prefixMember("act_range", "198.51.100.0/25")
+	other := f.e.setBlockedNet6
+	dump := f.e.liveBlockedDump
+	f.e.liveBlockedDump = func(set *nftables.Set) ([]nftables.SetElement, error) {
+		if set == other {
+			return nil, errors.New("unrelated subnet set unavailable")
+		}
+		return dump(set)
+	}
+	f.onFlush = func() { f.nets = []netip.Prefix{m.Net} }
+	result, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if err != nil || len(result) != 1 || result[0].Effect != BlockApplied {
+		t.Fatalf("apply = %+v, %v", result, err)
+	}
+	action := BlockAction{Action: m.Action, Net: m.Net}
+	if got, err := f.e.HeldBlockActions([]BlockAction{action}); err != nil || !slices.Equal(got, []bool{true}) {
+		t.Fatalf("held = %v, %v", got, err)
+	}
+	if got, err := f.e.LiftBlockActions([]BlockAction{action}); err != nil || !slices.Equal(got, []bool{true}) {
+		t.Fatalf("lift = %v, %v", got, err)
+	}
+	if changes := setChanges(t, f.sent, other.Name); len(changes) != 0 {
+		t.Fatalf("unrelated kernel changes: %v", changes)
+	}
+}
+
+func TestAddressBatchDoesNotDependOnSubnetDump(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	dump := f.e.liveBlockedDump
+	f.e.liveBlockedDump = func(set *nftables.Set) ([]nftables.SetElement, error) {
+		if set.Interval {
+			return nil, errors.New("unrelated subnet set unavailable")
+		}
+		return dump(set)
+	}
+	m := f.member("act_ip", "198.51.100.9")
+	f.kernelHolds(map[string]time.Duration{m.IP: time.Hour})
+	got, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if err != nil || len(got) != 1 || got[0].Effect != BlockApplied {
+		t.Fatalf("apply = %+v, %v", got, err)
 	}
 }

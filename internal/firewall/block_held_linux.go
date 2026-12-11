@@ -29,7 +29,7 @@ func (e *Engine) HeldBlockActions(actions []BlockAction) ([]bool, error) {
 	if e.blockBatchesHeld {
 		return nil, ErrConfirmPending
 	}
-	snap, err := e.readBlockSnapshotLocked(e.readBlockOwnershipLocked)
+	snap, err := e.readBlockSnapshotLocked(e.readBlockOwnershipLocked, actionSubnetFamilies(canonical))
 	if err != nil {
 		return nil, err
 	}
