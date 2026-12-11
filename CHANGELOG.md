@@ -47,6 +47,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
+- Automatic blocks from a scan that finds many attackers at once are no longer dropped as queue overflow.
 - WordPress login, XML-RPC and user enumeration alerts no longer repeat every scan for attacks that stopped hours ago.
 - Firewall changes made from the CLI or Web UI now show where they came from, even with a custom reason or after an undo.
 - On cPanel, ModSecurity findings now show the hosting account that owns the site, so account history search finds them.

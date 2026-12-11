@@ -1200,6 +1200,8 @@ Schema 2 of the ledger adds its queue. The first open upgrades a schema 1 ledger
 
 Ingress, queued and in-flight work share 1000 positions. Of those, 200 take only direct compromise or corroborated evidence. Each partition reserves 64 positions for memory transfers, so durable work cannot consume handoff space.
 
+The owner drains the transfer space every second. Once half of a partition's transfer space holds work no drain has taken, the ingress wakes the owner to drain at once. A scan hands over its findings within a second, so its burst drains while it arrives instead of displacing held work.
+
 In a full partition each verified scope has a fair share:
 
 - A scope at its share can only replace its own lowest-tier, newest candidate with stronger work.
