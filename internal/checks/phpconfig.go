@@ -475,17 +475,7 @@ func readPHPIniFile(path string) ([]byte, error) {
 		return nil, errPHPIniTooLarge
 	}
 
-	var f *os.File
-	var openErr error
-	_, productionFS := osFS.(realOS)
-	if productionFS {
-		// A non-blocking open prevents a regular-file-to-FIFO swap from
-		// stranding the worker between the Stat above and this open.
-		// #nosec G304 -- read-only candidate discovered below an account web root.
-		f, openErr = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	} else {
-		f, openErr = osFS.Open(path)
-	}
+	f, openErr := openAccountConfig(path)
 	if openErr == nil {
 		defer func() { _ = f.Close() }()
 		openedInfo, statErr := f.Stat()
@@ -504,7 +494,7 @@ func readPHPIniFile(path string) ([]byte, error) {
 		}
 		return data, nil
 	}
-	if productionFS {
+	if _, production := osFS.(realOS); production {
 		return nil, openErr
 	}
 

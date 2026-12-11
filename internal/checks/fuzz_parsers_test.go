@@ -1873,3 +1873,19 @@ func FuzzJVMEffectiveFlags(f *testing.F) {
 		}
 	})
 }
+
+func FuzzShieldOverrideRanges(f *testing.F) {
+	f.Add("php_value auto_prepend_file none\n")
+	f.Add("auto_prepend_file = ''\r\n")
+	f.Fuzz(func(t *testing.T, body string) {
+		for _, path := range []string{".htaccess", ".user.ini"} {
+			end := 0
+			for _, o := range FindShieldOverrides(path, []byte(body)) {
+				if o.start < end || o.end <= o.start || o.end > len(body) || o.Line != 1+strings.Count(body[:o.start], "\n") {
+					t.Fatalf("invalid override range %+v", o)
+				}
+				end = o.end
+			}
+		}
+	})
+}

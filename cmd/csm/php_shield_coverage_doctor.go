@@ -29,11 +29,15 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		return []DoctorCheck{{
 			Name:    name,
 			Status:  "warn",
-			Message: "the installed PHP Shield is older than this CSM: security plugins that load before WordPress stop loading when CSM switches their setting off",
+			Message: "the installed PHP Shield is older than this CSM: CSM leaves plugin prepend settings active",
 			Fix:     "run `csm install --php-shield-only`",
 		}}
 	}
-	if missing := phpshield.IniDirsWithoutShield(phpShieldIniDirGlobs, phpShieldPath); len(missing) > 0 {
+	count, missing := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
+	if count == 0 {
+		return []DoctorCheck{{Name: name, Status: "warn", Message: "no supported PHP ini directories were found", Fix: "verify the active PHP configuration"}}
+	}
+	if len(missing) > 0 {
 		return []DoctorCheck{{
 			Name:    name,
 			Status:  "warn",
@@ -41,7 +45,10 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm enable --php-shield`, then restart PHP",
 		}}
 	}
-	if snap != nil && len(snap.PHPShieldOff) > 0 {
+	if snap == nil {
+		return []DoctorCheck{{Name: name, Status: "warn", Message: "the PHP ini settings load the Shield, but site findings are unavailable", Fix: "check csm.service and run csm doctor again"}}
+	}
+	if len(snap.PHPShieldOff) > 0 {
 		return []DoctorCheck{{
 			Name:    name,
 			Status:  "warn",
@@ -49,5 +56,5 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "enable auto_response, or remove the auto_prepend_file lines from the listed files",
 		}}
 	}
-	return []DoctorCheck{{Name: name, Status: "ok", Message: "every PHP version loads the Shield and no site setting switches it off"}}
+	return []DoctorCheck{{Name: name, Status: "ok", Message: "every detected PHP version is configured to load the Shield and no site override has been reported"}}
 }

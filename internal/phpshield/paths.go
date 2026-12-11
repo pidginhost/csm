@@ -11,5 +11,5 @@ const (
 	ExemptDir      = "/opt/csm/shield"
 	ExemptListPath = ExemptDir + "/exempt"
 	// PreludeListPath lists plugin preludes the Shield loads after itself.
-	PreludeListPath = ExemptDir + "/preludes.php"
+	PreludeListPath = ExemptDir + "/preludes.json"
 )

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // errConfigUnchanged tells rewriteAccountConfigFile that the file already has
@@ -18,6 +19,7 @@ type accountConfigRewrite struct {
 	resolved, backupPath string
 	original, content    []byte
 	info                 os.FileInfo
+	openErr              error
 	unchanged            bool
 }
 
@@ -30,19 +32,23 @@ func rewriteAccountConfigFile(path string, expected os.FileInfo, rewrite func(re
 	defer func() { audit.finish(result.Error) }()
 	resolved, info, err := resolveExistingFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
+		rw.openErr = err
 		return rw, RemediationResult{Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused), Error: err.Error()}
+	}
+	if resolved != path {
+		return rw, RemediationResult{Refused: true, Error: "refusing an aliased configuration file"}
 	}
 	rw.resolved = resolved
 
-	// The account owner controls this directory and we run as root, so the
-	// file is pinned by inode and replaced through a random O_EXCL name under
-	// the pinned parent fd. A guessable staging name would let the owner
-	// plant a symlink there and have the new bytes written anywhere.
 	target, err := openFixTarget(resolved, info)
 	if err != nil {
+		rw.openErr = err
 		return rw, RemediationResult{Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused), Error: fmt.Sprintf("cannot open: %v", err)}
 	}
 	defer target.Close()
+	if !target.OwnerKnown || target.Info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		return rw, RemediationResult{Refused: true, Error: "configuration file has ineligible ownership or mode"}
+	}
 	rw.info = target.Info
 	if expected != nil && (!sameFileIdentity(expected, target.Info) || !sameContentShape(expected, target.Info)) {
 		return rw, RemediationResult{Refused: true, Error: "file changed before automatic cleaning"}
@@ -67,7 +73,11 @@ func rewriteAccountConfigFile(path string, expected os.FileInfo, rewrite func(re
 		return rw, RemediationResult{Success: true}
 	}
 	if err != nil {
-		return rw, RemediationResult{Refused: true, Error: err.Error()}
+		refused := errors.Is(err, errFileResponseRefused)
+		if !refused {
+			audit.rec.Result = actionlog.Failed
+		}
+		return rw, RemediationResult{Refused: refused, Error: err.Error()}
 	}
 	rw.content = content
 
@@ -78,8 +88,24 @@ func rewriteAccountConfigFile(path string, expected os.FileInfo, rewrite func(re
 	if err := storeQuarantineBackup(rw.backupPath, original, meta, 0640); err != nil {
 		return rw, RemediationResult{Error: fmt.Sprintf("writing durable backup: %v", err)}
 	}
-	if err := audit.replace(target, content, rw.backupPath); err != nil {
+	replacement := pinnedReplacement{target: target, root: filepath.Dir(resolved), original: original, cleaned: content}
+	audit.rec.RecoveryPath = rw.backupPath
+	if err := audit.replacementOutcome(target, content, replacement.installIn(target.Dir)); err != nil {
 		return rw, RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: fmt.Sprintf("atomic replace: %v", err)}
 	}
 	return rw, RemediationResult{Success: true}
+}
+
+// openAccountConfig pins the parent before opening the tenant-controlled name.
+// A parent swap cannot redirect a scan and a special file cannot block it.
+func openAccountConfig(path string) (*os.File, error) {
+	if _, production := osFS.(realOS); !production {
+		return osFS.Open(path)
+	}
+	dir, err := safepath.OpenDirNoFollow(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.OpenFile(filepath.Base(path), os.O_RDONLY, 0)
 }

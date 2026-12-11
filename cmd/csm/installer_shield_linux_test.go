@@ -157,3 +157,23 @@ func TestRestorePHPShieldOverridesNeedsStoppedDaemon(t *testing.T) {
 		}
 	}
 }
+
+func TestShieldRestoreHoldsDaemonLock(t *testing.T) {
+	var events []string
+	inst := uninstallRecorder(&events, func() error { return nil })
+	inst.operations.acquireStateLock = func(string) (func(), error) { return nil, os.ErrPermission }
+	inst.operations.restoreShieldOverrides = func(string) (int, error) { t.Fatal("restore ran without state lock"); return 0, nil }
+	if err := inst.RestorePHPShieldOverrides(); err == nil {
+		t.Fatal("lock failure ignored")
+	}
+}
+
+func TestShieldUninstallPreservesRecoveryOnError(t *testing.T) {
+	var events []string
+	inst := uninstallRecorder(&events, func() error { return nil })
+	inst.operations.removeCommandLink = func(string, string) error { return nil }
+	inst.operations.restoreShieldOverrides = func(string) (int, error) { return 0, os.ErrPermission }
+	if err := inst.Uninstall(true); err == nil || len(events) != 0 {
+		t.Fatalf("uninstall continued after restore failure: err=%v events=%v", err, events)
+	}
+}

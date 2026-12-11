@@ -79,11 +79,13 @@ With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.
 |---------|----------|--------------------|-----------------|
 | The prelude of an installed Wordfence, MalCare, NinjaFirewall or Really Simple Security | Warning | Commented out with `csm-shield-off`; the Shield loads the plugin's prelude after its own checks, so the plugin keeps working. | Put back |
 | A cleared value | High | Commented out with `csm-shield-off`. | Put back |
-| Any other file, or a `PHP_VALUE` setting | High | Commented out with `csm-shield-blocked`. | Stays commented out |
+| Any other file, including a file set through `PHP_VALUE` | High | Commented out with `csm-shield-blocked`. | Stays commented out |
 
-The response runs with `auto_response.enabled`. It leaves a plugin's setting in place while the installed Shield is too old to load plugin preludes, or while an installed PHP version does not load the Shield; `csm doctor` reports both. It has its own hourly budget with the same limits as automatic quarantine, so it never pauses quarantine. Each line it comments out keeps the original text after the marker.
+The response runs with `auto_response.enabled`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting in every detected PHP ini directory. Run `csm doctor` to check coverage. Conditional plugin settings and Apache rules that also control routing or other settings need operator review. CSM keeps those lines active.
 
-Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` does the same on its own.
+The closest matching directory supplies the plugin. A `.user.ini` entry applies only at or below the document root. PHP opens the plugin at request time and checks its file identity before running it. If an update replaces the file, the next scan can register the new copy. Requests continue when a plugin is missing or throws an exception. Command-line PHP never loads a listed plugin.
+
+The response has its own hourly budget with the same limits as automatic quarantine. Each line it comments out keeps the original text after the marker. Automatic rewrites require a filesystem that supports atomic file exchange. A concurrent site edit takes precedence. Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` restores them from the configured state directory. A restore error stops removal so the operator can correct the error and retry.
 
 #### Automatic .htaccess cleaning
 

@@ -48,7 +48,7 @@ func TestPHPShieldCoverageDoctor(t *testing.T) {
 		shieldOff       []string
 		status, message string
 	}{
-		{"covered", shieldContent, true, nil, "ok", "every PHP version"},
+		{"covered", shieldContent, true, nil, "ok", "every detected PHP version"},
 		{"php version without the shield", shieldContent, false, nil, "warn", "alt-php83"},
 		{"open override", shieldContent, true, []string{override}, "warn", override},
 		{"old shield cannot load plugin preludes", "<?php // 2.2.0 '/opt/csm/shield/exempt'", true, nil, "warn", "older than this CSM"},
@@ -96,5 +96,13 @@ func TestPHPShieldCoverageDoctorUnprotected(t *testing.T) {
 	checks = phpShieldCoverageDoctorChecks(cfg, nil)
 	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) {
 		t.Fatalf("emptied ini: %+v", checks)
+	}
+}
+
+func TestShieldDoctorOfflineSiteCoverage(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	checks := phpShieldCoverageDoctorChecks(cfg, nil)
+	if len(checks) != 1 || strings.Contains(checks[0].Message, "no site setting") {
+		t.Fatalf("reported site coverage without a snapshot: %+v", checks)
 	}
 }

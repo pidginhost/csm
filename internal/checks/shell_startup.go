@@ -121,10 +121,8 @@ func loaderTargetRoot(path string, cron bool) (root, account string, ok bool) {
 }
 
 type loaderCleanup struct {
-	target            *cleanTarget
-	root              string
-	original, cleaned []byte
-	lines             int
+	pinnedReplacement
+	lines int
 }
 
 func prepareLoaderCleanup(path, root string, cron bool, cfg *config.Config, finding alert.Finding) (*loaderCleanup, error) {
@@ -164,7 +162,7 @@ func prepareLoaderCleanup(path, root string, cron bool, cfg *config.Config, find
 		return nil, refuseFileResponse(errors.New("crontab also matches another suspicious pattern"))
 	}
 	prepared = true
-	return &loaderCleanup{target: target, root: root, original: original, cleaned: cleaned, lines: len(hits)}, nil
+	return &loaderCleanup{pinnedReplacement: pinnedReplacement{target: target, root: root, original: original, cleaned: cleaned}, lines: len(hits)}, nil
 }
 
 // The cron detector may emit several findings for one file. Recheck all
