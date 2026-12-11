@@ -466,7 +466,8 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		if freshErr != nil {
 			return c, admission.AttemptRecord{}, false, freshErr
 		}
-		d := admission.SlotDemand{Tier: entry.Tier, Cost: cost, Evicts: c.Key.Kind == admission.KindBlockIP && cost == 1, Reserved: entry.Direct || entry.Corroborated, Target: c.Key.Target,
+		setCost := uint32(admission.SetCost(c.Key.Kind)) // #nosec G115 -- a block holds one or two set elements.
+		d := admission.SlotDemand{Tier: entry.Tier, Cost: setCost, Evicts: c.Key.Kind == admission.KindBlockIP && cost == 1, Reserved: entry.Direct || entry.Corroborated, Target: c.Key.Target,
 			Scope: c.Scope.Key(), Fresh: fresh}
 		var ok bool
 		if *victim, ok = slots.Room(lane, d); !ok {
@@ -519,7 +520,7 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	if err := putCandidate(tx, c); err != nil {
 		return c, a, false, err
 	}
-	if hold && q.started && c.Key.Kind == admission.KindBlockIP {
+	if hold && q.started && (c.Key.Kind == admission.KindBlockIP || c.Key.Kind == admission.KindBlockSubnet) {
 		if err := q.holdSlot(c, a, entry, *victim); err != nil {
 			return c, a, false, err
 		}

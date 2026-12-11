@@ -191,7 +191,8 @@ func victimPool(tx *bolt.Tx, now time.Time, rotates func(admission.EffectRecord)
 				holding[rec.Partition] = map[string]int{}
 			}
 			holding[rec.Partition][rec.Scope]++
-			if rec.Verified() {
+			// The firewall cannot evict a range from the temporary set.
+			if rec.Verified() && rec.Kind() == admission.KindBlockIP {
 				pool = append(pool, admission.EvictionVictim{Action: rec.Action, Target: rec.Target, Tier: rec.Tier, Partition: rec.Partition, ExpiresAt: rec.ExpiresAt,
 					Scope: rec.Scope, Applied: rec.Applied, Rotatable: rotates != nil && rotates(rec)})
 			}

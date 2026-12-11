@@ -62,7 +62,7 @@ func victimOrder(a, b EvictionVictim) int {
 // SlotDemand is what a pick asks of the set.
 type SlotDemand struct {
 	Tier Tier
-	// Cost is the set slots it takes: its ceiling cost.
+	// Cost is the set slots it takes: its SetCost, two for a range.
 	Cost uint32
 	// Evicts is set for one-unit block_ip work, the only work that may
 	// evict (one victim per charged unit).

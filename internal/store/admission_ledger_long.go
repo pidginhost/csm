@@ -181,8 +181,9 @@ func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
 // strike counts a verified block toward its address's long block while
 // the rule is on. An expired or undecodable record starts over. A block
 // central intelligence alone placed earns none; a local claim strikes later.
+// A range keeps its own lifetime and never strikes.
 func (q *queueTx) strike(c admission.Candidate, expires time.Time) error {
-	if !q.long.Enabled || c.Central != 0 {
+	if !q.long.Enabled || c.Central != 0 || c.Key.Kind != admission.KindBlockIP {
 		return nil
 	}
 	r, found := loadLong(q.tx, c.Key.Target)
