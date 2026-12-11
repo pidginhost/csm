@@ -598,9 +598,18 @@ func (t *smtpAuthTracker) RecordSuccess(ip, account string) (findings []alert.Fi
 // A login that is not trusted, read from a log any local user can write,
 // earns no customer standing or spray trust, as during an auth outage.
 func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src loginSource, trusted bool) (findings []alert.Finding) {
-	// Before t.mu: the customer set takes its own lock.
+	// Registered before t.mu so it runs after unlock: the customer set takes
+	// its own lock. Only a login that counts toward this tracker's login standing
+	// earns customer standing; any other is recorded without it.
+	earned := false
 	if trusted {
-		t.knownCustomers.NoteTrusted(ip, knownCustomerSMTP, account, at, src)
+		defer func() {
+			if earned {
+				t.knownCustomers.NoteTrusted(ip, knownCustomerSMTP, account, at, src)
+			} else {
+				t.knownCustomers.Note(ip, knownCustomerSMTP, account, at, src)
+			}
+		}()
 	}
 	if ip == "" {
 		return nil
@@ -626,7 +635,7 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 		// The IMAP tracker's failures reach only the shared spray memory.
 		failed, since = otherProtocolFailures(t.spray, ip, mailbox, max(t.window, t.slowWindow), failed, since)
 		if !failed || t.standing.Has(ip, mailbox, since) {
-			t.standing.Note(ip, mailbox, at)
+			earned = t.standing.Note(ip, mailbox, at)
 		}
 	}
 	if v == nil {
