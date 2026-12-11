@@ -92,7 +92,7 @@ func TestUnsupportedRangeStepIsRecordedButCannotExplainBlock(t *testing.T) {
 	block.anonTarget = step.anonTarget
 	step.Timestamp = block.Timestamp
 	report := compareGate(t, []alert.AuditEvent{rangeFinding(step.FindingID)},
-		append([]anonAction{block, step}, window(2, 48*time.Hour)...), flipStatusFile(t, 2, nil, nil))
+		append([]anonAction{block, step}, window(2, 48*time.Hour)...), ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false))
 	if !strings.Contains(report, "unexplained: 1: FAIL") || !strings.Contains(report, "verdict: FAIL") {
 		t.Fatalf("unsupported containment explained a legacy range block:\n%s", report)
 	}

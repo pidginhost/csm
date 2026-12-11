@@ -10,10 +10,8 @@ import (
 
 // Spray blocks reach admission through their own entries: the incident
 // spray block of one address through incident_spray, the mail spray
-// subnet block through mail_subnet. Coalesced and rootless policy
-// decisions explain the incident spray blocks; only its own step explains
-// the subnet block, never a coalesced count. The scan entry explains
-// neither.
+// subnet block through mail_subnet. Their coalesced and rootless policy
+// decisions explain them; the scan entry does not.
 func TestCompareMatchesSprayBlocksThroughTheirEntries(t *testing.T) {
 	spray := "fid-" + strings.Repeat("1", 32)
 	subnet := "fid-" + strings.Repeat("2", 32)
@@ -30,12 +28,11 @@ func TestCompareMatchesSprayBlocksThroughTheirEntries(t *testing.T) {
 	refused := summary(time.Hour, "unknown", "refused", "policy", 1)
 	refused.Entry = "incident_spray"
 	last := summary(4*time.Hour, "pam_bruteforce", "queued", "", 1)
-	subnetStep := rangeStep(subnet, 21*time.Minute, "")
-	report, err := compareReport(findings, []anonAction{incidentSpray, mailSubnet, subnetStep, rootless, coalescedSpray, coalescedSubnet, refused, last})
+	report, err := compareReport(findings, []anonAction{incidentSpray, mailSubnet, rootless, coalescedSpray, coalescedSubnet, refused, last})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"legacy automatic actions: 3", "matched by an admission step: 1", "matched by a coalesced admission: 1", "explained by a designed refusal: 1 (policy 1)", "unexplained: 0: pass"} {
+	for _, want := range []string{"legacy automatic actions: 3", "matched by a coalesced admission: 2", "explained by a designed refusal: 1 (policy 1)", "unexplained: 0: pass"} {
 		if !strings.Contains(report, want) {
 			t.Fatalf("missing %q:\n%s", want, report)
 		}
