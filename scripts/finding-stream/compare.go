@@ -502,7 +502,11 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 		r.collectLegacy(actions, legacyRows, checks, judged)
 		ordered = append(ordered, r)
 	}
-	matchComparisons(checks, ordered, steps, judged, status != nil && status.executing)
+	var executing *compareRun
+	if status != nil && status.executing {
+		executing = runs[status.run]
+	}
+	matchComparisons(checks, ordered, steps, judged, executing)
 	for _, epoch := range epochs {
 		label := "unmarked"
 		if epoch != 0 {

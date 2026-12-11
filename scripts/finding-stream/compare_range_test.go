@@ -48,6 +48,63 @@ func TestCompareASNCrawlCollateralStepExplains(t *testing.T) {
 	}
 }
 
+// A netblock escalation can inherit a finding from a blocked address in
+// the same prefix. Its policy refusal is independent of the spray preview.
+func TestCompareNetblockCannotSpendSprayPreview(t *testing.T) {
+	fid := "fid-" + strings.Repeat("3", 32)
+	netblock := rangeBlock(fid, 5*time.Minute)
+	netblock.ReasonKind = "netblock"
+	for _, refusal := range []string{"", rangeRefusal} {
+		step := rangeStep(fid, 6*time.Minute, refusal)
+		rows := append([]anonAction{netblock, step}, window(2, 48*time.Hour)...)
+		report := compareGate(t, []alert.AuditEvent{rangeFinding(fid)}, rows,
+			ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false))
+		if !strings.Contains(report, "  unexplained: 1: FAIL\n") || !strings.Contains(report, "verdict: FAIL: run 2 does not pass the gate\n") {
+			t.Errorf("netblock consumed spray step with refusal %q:\n%s", refusal, report)
+		}
+	}
+}
+
+// Two consecutive runs summarize the restart hour. Only the run named by
+// the live status requires a step, even for a row in both reports.
+func TestCompareRangeAtRestartUsesEachRunsEvidence(t *testing.T) {
+	fid := "fid-" + strings.Repeat("2", 32)
+	block := rangeBlock(fid, 47*time.Hour+5*time.Minute)
+	count := rangeCount("refused", stepRefusal)
+	count.Timestamp, count.Epoch = compareTS.Add(48*time.Hour), 1
+	liveWindow := window(2, 48*time.Hour)
+	for i := range liveWindow {
+		liveWindow[i].Timestamp = liveWindow[i].Timestamp.Add(48 * time.Hour)
+	}
+	status := ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false)
+	for _, withStep := range []bool{false, true} {
+		rows := append(window(1, 48*time.Hour), liveWindow...)
+		rows = append(rows, block, count)
+		wantOld := "  unexplained: 0: pass\n"
+		if withStep {
+			// The older run must not spend the shared step and the hourly
+			// count on two blocks.
+			old := rangeBlock(fid, 46*time.Hour+55*time.Minute)
+			old.Target = compareOtherAddr
+			rows = append(rows, old, rangeStep(fid, 47*time.Hour+6*time.Minute, stepRefusal))
+			wantOld = "  unexplained: 1: FAIL\n"
+		}
+		report := compareGate(t, []alert.AuditEvent{rangeFinding(fid)}, rows, status)
+		oldRun, liveRun, found := strings.Cut(report, "\nrun 2\n")
+		standing := "  explained by a designed refusal: 1 (customer_standing 1)\n"
+		if !found || !strings.Contains(oldRun, standing) || !strings.Contains(oldRun, wantOld) {
+			t.Errorf("older run must spend its hourly refusal once (step %t):\n%s", withStep, report)
+		}
+		if withStep {
+			if !strings.Contains(liveRun, standing) || !strings.Contains(liveRun, "verdict: pass (run 2)\n") {
+				t.Errorf("live run missed its refused step:\n%s", report)
+			}
+		} else if !strings.Contains(liveRun, "  unexplained: 1: FAIL\n") || !strings.Contains(liveRun, "verdict: FAIL: run 2 does not pass the gate\n") {
+			t.Errorf("older count explained the live row:\n%s", report)
+		}
+	}
+}
+
 func TestCompareRangeStepWithOptionalFinding(t *testing.T) {
 	fid := "fid-" + strings.Repeat("b", 32)
 	step := rangeStep(fid, 6*time.Minute, "")
