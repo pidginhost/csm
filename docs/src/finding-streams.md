@@ -324,9 +324,9 @@ When the status file shows an owner that executes, only the owner's step for the
 
 On such a run hourly counts never explain a mail spray range block. A missing step or a range withheld for `unsupported_containment` leaves the block unexplained and fails the gate.
 
-A dry run, or an owner before the live start, writes no observe step for a range, only hourly counts. When the status file shows an owner that does not execute, mail spray range blocks keep the hourly entry explanations, as ASN crawl ranges do. The status file's mode applies to every run in the report, as its preview flips do. A reload from a dry run to live keeps the same run, so its dry-run hours are then held to steps and fail. Judge a run that started live.
+A dry run or an owner before the live start records range observations in hourly counts. Mail spray ranges keep their hourly explanations in those runs and in runs without a matching status snapshot. An executing snapshot requires steps only for the run it names, including blocks in a shared restart hour. A reload can change the mode within one run. If it changed from dry run to live, earlier blocks may lack the steps the comparison now requires.
 
-On those runs, and for ASN crawl ranges, a `customer_standing` refused step is not spent beside its hourly count: the count supplies the designed refusal, so one withhold explains one block. No hourly count explains `collateral`, so a `collateral` refused step explains its own range. See [Which refusals count as explained](#which-refusals-count-as-explained).
+For runs that accept hourly explanations, and for ASN crawl ranges in any run, the hourly count explains each `customer_standing` refusal once. A `collateral` refused step explains its own mail spray or ASN crawl range. A netblock escalation needs its own evidence even when it inherits the same finding and prefix. See [Which refusals count as explained](#which-refusals-count-as-explained).
 
 ### What you must still verify
 
