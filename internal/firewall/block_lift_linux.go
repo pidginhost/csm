@@ -86,7 +86,8 @@ func (e *Engine) checkLiftRowLocked(state FirewallState, expected BlockedEntry) 
 // address is one the snapshot cannot read, or its element is too close to
 // its own expiry to delete in one transaction; the caller asks again. An
 // error answers nothing. Rows already removed stay removed: the address
-// stays blocked until a later lift deletes the element.
+// stays blocked until a later lift deletes the element. A range's rows go
+// and the same batch rebuilds the subnet sets without them.
 func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 	if len(actions) > MaxBlockBatchMembers {
 		return nil, fmt.Errorf("a lift names at most %d blocks", MaxBlockBatchMembers)
@@ -121,6 +122,7 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 		return nil, err
 	}
 
+	rebuild := false
 	// A permanent claim outlasts every timed claim at the same address.
 	claims := make(map[string]time.Time)
 	for _, row := range snap.prior.Blocked {
@@ -137,6 +139,11 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 		queued := make(map[string]bool)
 		for i, m := range canonical {
 			if unread[i] {
+				continue
+			}
+			// The subnet rebuild below drops a range with its rows.
+			if m.Net.IsValid() {
+				out[i], rebuild = true, true
 				continue
 			}
 			observed, live := snap.live[m.IP]
@@ -159,7 +166,7 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 		return out, deletes
 	}
 	out, deletes := plan()
-	if len(deletes) == 0 {
+	if len(deletes) == 0 && !rebuild {
 		return out, nil
 	}
 	conn, err := newBlockBatchConn(e)
@@ -169,11 +176,16 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 	defer func() { _ = conn.CloseLasting() }()
 	// Dialing can consume the expiry margin or the last competing claim.
 	out, deletes = plan()
-	if len(deletes) == 0 {
+	if len(deletes) == 0 && !rebuild {
 		return out, nil
 	}
 	for set, elements := range deletes {
 		if err = conn.SetDeleteElements(set, elements); err != nil {
+			return nil, fmt.Errorf("lifting blocks: %w", err)
+		}
+	}
+	if rebuild {
+		if err = e.queueBlockedSubnetSets(conn, snap.prior.BlockedNet, e.expiryNow()); err != nil {
 			return nil, fmt.Errorf("lifting blocks: %w", err)
 		}
 	}
@@ -185,14 +197,16 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 
 func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockAction]bool, actions []BlockAction) error {
 	removed := make(map[BlockAction]bool)
-	state.Blocked = slices.DeleteFunc(state.Blocked, func(row BlockedEntry) bool {
-		m := BlockAction{Action: row.ActionID, IP: retirementIPKey(row.IP)}
-		if !named[m] {
-			return false
+	drop := func(m BlockAction) bool {
+		if named[m] {
+			removed[m] = true
 		}
-		removed[m] = true
-		return true
+		return named[m]
+	}
+	state.Blocked = slices.DeleteFunc(state.Blocked, func(row BlockedEntry) bool {
+		return drop(BlockAction{Action: row.ActionID, IP: retirementIPKey(row.IP)})
 	})
+	state.BlockedNet = slices.DeleteFunc(state.BlockedNet, func(row SubnetEntry) bool { return drop(subnetAction(row)) })
 	if len(removed) == 0 && !e.blockRemovalPending {
 		return nil
 	}
@@ -205,7 +219,11 @@ func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockActio
 	}
 	for _, m := range actions {
 		if removed[m] {
-			e.legacyFileAuditLocked("lift", m.IP, "", SourceAutoResponse, 0)
+			target := m.IP
+			if m.Net.IsValid() {
+				target = m.Net.String()
+			}
+			e.legacyFileAuditLocked("lift", target, "", SourceAutoResponse, 0)
 			delete(removed, m)
 		}
 	}

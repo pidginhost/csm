@@ -75,6 +75,15 @@ func (e *Engine) MarkBlockActionsUnverified(actions []string) (int, error) {
 			pending = true
 		}
 	}
+	for i, entry := range state.BlockedNet {
+		if named[entry.ActionID] && !entry.Unverified {
+			state.BlockedNet[i].Unverified = true
+			marked++
+		}
+		if named[entry.ActionID] && e.unverifiedBlockActions[entry.ActionID] {
+			pending = true
+		}
+	}
 	if marked == 0 && !pending && !held {
 		return 0, nil
 	}
@@ -199,6 +208,11 @@ func (e *Engine) rememberUnverifiedBlockActionsLocked(state FirewallState) {
 			e.unverifiedBlockActions[row.ActionID] = true
 		}
 	}
+	for _, row := range state.BlockedNet {
+		if row.Unverified && row.ActionID != "" {
+			e.unverifiedBlockActions[row.ActionID] = true
+		}
+	}
 	if e.stateCache != nil {
 		e.overlayUnverifiedBlockActionsLocked(e.stateCache)
 		e.rebuildIndexLocked()
@@ -232,4 +246,15 @@ func (e *Engine) overlayUnverifiedBlockActionsLocked(state *FirewallState) {
 		blocked = append(blocked, row)
 	}
 	state.Blocked = blocked
+	nets := state.BlockedNet[:0]
+	for _, row := range state.BlockedNet {
+		if e.failedBlockActions[row.ActionID] {
+			continue
+		}
+		if e.unverifiedBlockActions[row.ActionID] {
+			row.Unverified = true
+		}
+		nets = append(nets, row)
+	}
+	state.BlockedNet = nets
 }

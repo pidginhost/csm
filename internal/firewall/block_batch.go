@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"errors"
+	"net/netip"
 	"time"
 )
 
@@ -15,14 +16,16 @@ const MaxBlockBatchMembers = 64
 // MaxBlockReasonBytes bounds the reason a batch member writes on its row.
 const MaxBlockReasonBytes = 256
 
-// BlockMember is one timed full-address block an admission attempt may
-// apply: the attempt's ID, the canonical address, the reason written on
-// its row and the absolute expiry its element never outlives. Victim is
-// the admission block whose slot it takes, as the ledger claimed it; zero
-// when it takes a free slot.
+// BlockMember is one timed block an admission attempt may apply: the
+// attempt's ID, the canonical address or masked prefix (exactly one of IP
+// and Net), the reason written on its row and the absolute expiry its
+// element never outlives. Victim is the admission block whose slot an
+// address member takes, as the ledger claimed it; zero when it takes a
+// free slot. A prefix member takes no slot and names no victim.
 type BlockMember struct {
 	Action    string
 	IP        string
+	Net       netip.Prefix
 	Reason    string
 	ExpiresAt time.Time
 	Victim    BlockVictim
@@ -123,9 +126,10 @@ type ExistingBlock struct {
 }
 
 // BlockAction names the row an admission attempt wrote: its action ID and
-// address.
+// its address or prefix (exactly one of IP and Net).
 type BlockAction struct {
 	Action, IP string
+	Net        netip.Prefix
 }
 
 // BlockCheck is the batch check's answer for one member: its refusal and,
@@ -185,10 +189,10 @@ type BlockAdmission struct {
 	// zero for none.
 	Temporary, Limit int
 	// The timed occupants by recorded ownership: Admission
-	// counts the elements of rows admission actions wrote, Imported those
-	// of rows legacy automatic blocks marked, and Unclaimed every other
-	// timed element plus two elements per timed subnet row, which
-	// admission never evicts.
+	// counts the elements of rows admission actions wrote, two per subnet
+	// row, Imported those of rows legacy automatic blocks marked, and
+	// Unclaimed every other timed element plus two elements per other
+	// timed subnet row, which admission never evicts.
 	Admission, Imported, Unclaimed int
 	// Drain bounds how long the last unclaimed or imported occupant has left
 	// after collection and member checks; zero when no time remains,
