@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // IniName is the scan-directory ini file that loads the Shield.
@@ -19,25 +20,29 @@ var IniDirGlobs = []string{
 	"/usr/local/lsws/lsphp*/etc/php.d",
 }
 
-// IniCoverage counts discovered PHP directories and returns those
-// whose Shield ini is missing, not a regular file, or does not name script.
-func IniCoverage(globs []string, script string) (int, []string) {
+// IniCoverage records the Shield ini write time for each discovered PHP
+// directory. A missing or ineffective setting has a zero time and its
+// directory is also listed in the second result.
+func IniCoverage(globs []string, script string) (map[string]time.Time, []string) {
 	var out []string
-	all := map[string]bool{}
+	all := map[string]time.Time{}
 	for _, pattern := range globs {
 		matches, _ := filepath.Glob(pattern)
 		for _, dir := range matches {
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 				continue
 			}
-			all[dir] = true
-			if !iniDirLoadsShield(dir, script) {
+			ini, err := os.Lstat(filepath.Join(dir, IniName))
+			if err != nil || !ini.Mode().IsRegular() || !iniDirLoadsShield(dir, script) {
+				all[dir] = time.Time{}
 				out = append(out, dir)
+				continue
 			}
+			all[dir] = ini.ModTime()
 		}
 	}
 	slices.Sort(out)
-	return len(all), slices.Compact(out)
+	return all, slices.Compact(out)
 }
 
 func iniDirLoadsShield(dir, script string) bool {

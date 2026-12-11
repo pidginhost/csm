@@ -45,9 +45,12 @@ func shieldChainsPreludes() bool {
 	if err != nil || !bytes.Contains(script, []byte("'"+phpshield.PreludeListPath+"'")) {
 		return false
 	}
-	count, missing := phpshield.IniCoverage(shieldIniDirGlobs, shieldScriptPath)
-	// A PHP-FPM master started before its Shield ini runs without the Shield.
-	return count > 0 && len(missing) == 0 && len(phpshield.StaleFPM(phpshield.FPMMasters(shieldProcRoot))) == 0
+	written, missing := phpshield.IniCoverage(shieldIniDirGlobs, shieldScriptPath)
+	if len(written) == 0 || len(missing) != 0 {
+		return false
+	}
+	masters, err := phpshield.FPMMasters(shieldProcRoot)
+	return err == nil && len(phpshield.UncoveredFPM(masters, written)) == 0
 }
 
 // AutoNeutralizeShieldOverrides switches off the per-directory settings that

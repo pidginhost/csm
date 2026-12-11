@@ -113,6 +113,17 @@ func (r *ProcReader) parseStartedAt(stat []byte) (time.Time, bool) {
 	return r.startTimeFromTicks(ticks)
 }
 
+// ProcStartOffset returns the process start time since boot from a pinned
+// /proc/PID/stat. Callers comparing against recent file writes need finer
+// resolution than the whole-second boot time in /proc/stat.
+func ProcStartOffset(stat []byte) (time.Duration, bool) {
+	ticks, ok := procStatStartTime(stat)
+	if !ok {
+		return 0, false
+	}
+	return startOffset(ticks)
+}
+
 // StartTimeFromBootNS converts a kernel task start time to the same precision
 // as /proc/<pid>/stat, so both observations can identify the same process.
 func (r *ProcReader) StartTimeFromBootNS(ns uint64) (time.Time, bool) {
@@ -124,18 +135,28 @@ func (r *ProcReader) StartTimeFromBootNS(ns uint64) (time.Time, bool) {
 }
 
 func (r *ProcReader) startTimeFromTicks(ticks int64) (time.Time, bool) {
+	offset, ok := startOffset(ticks)
+	if !ok {
+		return time.Time{}, false
+	}
 	boot, ok := r.bootTime()
 	if !ok {
 		return time.Time{}, false
 	}
+	return boot.Add(offset), true
+}
+
+func startOffset(ticks int64) (time.Duration, bool) {
 	hz := clockTicksPerSecond()
 	if hz <= 0 {
-		return time.Time{}, false
+		return 0, false
 	}
 	sec := ticks / hz
-	rem := ticks % hz
-	ns := rem * int64(time.Second) / hz
-	return boot.Add(time.Duration(sec)*time.Second + time.Duration(ns)), true
+	ns := (ticks % hz) * int64(time.Second) / hz
+	if sec > (math.MaxInt64-ns)/int64(time.Second) {
+		return 0, false
+	}
+	return time.Duration(sec)*time.Second + time.Duration(ns), true
 }
 
 // readFileWithDeadline reads up to 4 KiB from path; returns (data, true) on

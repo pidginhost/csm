@@ -253,10 +253,9 @@ func neutralizeShieldOverrides(path string, expected os.FileInfo, keepChainable 
 		if len(content) > htaccessMaxFileBytes {
 			return nil, "", refuseFileResponse(errors.New("marked configuration would exceed the restore limit"))
 		}
-		var chain []phpshield.PreludeEntry
-		if !keepChainable {
-			chain = switchedOffPrelude(resolved, content)
-		}
+		// A stale master prevents new plugin rewrites. Other masters may
+		// still need a plugin already marked in this file.
+		chain := switchedOffPrelude(resolved, content)
 		if err := beforeWrite(resolved, chain); err != nil {
 			return nil, "", fmt.Errorf("recording the plugin prelude: %w", err)
 		}

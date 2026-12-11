@@ -145,6 +145,9 @@ func installShieldForResponse(t *testing.T, chains, loaded bool) (iniDir string)
 	prevScript, prevGlobs, prevProc := shieldScriptPath, shieldIniDirGlobs, shieldProcRoot
 	t.Cleanup(func() { shieldScriptPath, shieldIniDirGlobs, shieldProcRoot = prevScript, prevGlobs, prevProc })
 	shieldScriptPath, shieldIniDirGlobs, shieldProcRoot = script, []string{filepath.Join(dir, "*", "php.d")}, t.TempDir()
+	if err := os.WriteFile(filepath.Join(shieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	return iniDir
 }
 
@@ -157,8 +160,12 @@ func runStaleFPM(t *testing.T, iniDir string) {
 	if err := os.MkdirAll(master, 0o755); err != nil {
 		t.Fatal(err)
 	}
+
+	if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(master, "exe")); err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{
-		filepath.Join(proc, "stat"):      "btime 1000000000\n",
+		filepath.Join(master, "status"):  "Uid:\t0\t0\t0\t0\n",
 		filepath.Join(master, "cmdline"): "php-fpm: master process (" + filepath.Join(filepath.Dir(iniDir), "php-fpm.conf") + ")",
 		filepath.Join(master, "stat"):    "42 (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
 		filepath.Join(master, "cgroup"):  "0::/system.slice/ea-php84-php-fpm.service\n",
@@ -175,6 +182,32 @@ func runStaleFPM(t *testing.T, iniDir string) {
 // unknown file is switched off regardless.
 func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T){
+		"proc unavailable": func(t *testing.T) { shieldProcRoot = filepath.Join(t.TempDir(), "missing") },
+		"incomplete master title": func(t *testing.T) {
+			runStaleFPM(t, installShieldForResponse(t, true, true))
+			if err := os.WriteFile(filepath.Join(shieldProcRoot, "42", "cmdline"), []byte("php-fpm: master process (/incomplete"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"missing credentials": func(t *testing.T) {
+			runStaleFPM(t, installShieldForResponse(t, true, true))
+			if err := os.Remove(filepath.Join(shieldProcRoot, "42", "status")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"missing executable": func(t *testing.T) {
+			runStaleFPM(t, installShieldForResponse(t, true, true))
+			if err := os.Remove(filepath.Join(shieldProcRoot, "42", "exe")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unreadable start time": func(t *testing.T) {
+			runStaleFPM(t, installShieldForResponse(t, true, true))
+			if err := os.WriteFile(filepath.Join(shieldProcRoot, "42", "stat"), []byte("incomplete"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unconfigured master":            func(t *testing.T) { runStaleFPM(t, filepath.Join(t.TempDir(), "php.d")) },
 		"old shield":                     func(t *testing.T) { installShieldForResponse(t, false, true) },
 		"php version without the shield": func(t *testing.T) { installShieldForResponse(t, true, false) },
 		"php-fpm started before the shield ini": func(t *testing.T) {
@@ -417,5 +450,31 @@ func TestAutoNeutralizeNeedsCleanHtaccess(t *testing.T) {
 	actions, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
 	if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
 		t.Fatalf("switched off without clean_htaccess: %q %+v %v", after, actions, fixed)
+	}
+}
+
+func TestShieldStaleFPMKeepsExistingChain(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("initial plugin response failed")
+	}
+	before := phpshield.ReadPreludeList(list, os.Geteuid())
+	if len(before) != 1 {
+		t.Fatalf("initial chain = %+v", before)
+	}
+	runStaleFPM(t, installShieldForResponse(t, true, true))
+	marked, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := append([]byte("auto_prepend_file = none\n"), marked...)
+	if err := os.WriteFile(ini, body, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, ShieldOverrideFindings(ini, body)); len(fixed) != 1 {
+		t.Fatal("cleared setting left active")
+	}
+	if after := phpshield.ReadPreludeList(list, os.Geteuid()); !slices.Equal(after, before) {
+		t.Fatalf("existing chain changed: %+v", after)
 	}
 }
