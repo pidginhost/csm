@@ -302,6 +302,12 @@ type SubnetEntry struct {
 	ExpiresAt time.Time `json:"expires_at,omitempty"`
 	// Automatic records request intent; older Source values came from reason text.
 	Automatic bool `json:"automatic,omitempty"`
+	// ActionID names the admission attempt that wrote the row; empty for
+	// every other subnet block. Older builds drop it.
+	ActionID string `json:"action_id,omitempty"`
+	// Unverified marks a row whose kernel effect is unproven. It is not
+	// restored into the kernel.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // PortAllowEntry represents a port-specific IP allow (e.g. tcp|in|d=PORT|s=IP).

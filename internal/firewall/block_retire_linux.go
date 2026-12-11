@@ -34,22 +34,22 @@ func (e *Engine) RemoveBlockActionRows(actions []string) (int, error) {
 	if !ok {
 		return 0, errors.New("firewall state unavailable")
 	}
-	kept := state.Blocked[:0]
 	removed := 0
-	for _, row := range state.Blocked {
-		if named[row.ActionID] {
+	drop := func(id string) bool {
+		if named[id] {
 			removed++
-			continue
 		}
-		kept = append(kept, row)
+		return named[id]
 	}
+	kept := slices.DeleteFunc(state.Blocked, func(row BlockedEntry) bool { return drop(row.ActionID) })
+	nets := slices.DeleteFunc(state.BlockedNet, func(row SubnetEntry) bool { return drop(row.ActionID) })
 	if removed == 0 && !e.blockRemovalPending {
 		return 0, nil
 	}
 	if err := e.checkpointBlockRemovalLocked(); err != nil {
 		return 0, err
 	}
-	state.Blocked = kept
+	state.Blocked, state.BlockedNet = kept, nets
 	e.overlayUnverifiedBlockActionsLocked(&state)
 	if err := e.saveBlockRemovalLocked(state); err != nil {
 		return 0, err
@@ -67,7 +67,9 @@ func (e *Engine) RemoveBlockActionRows(actions []string) (int, error) {
 // engine lock as the snapshot, so no batch writes the address in between.
 // An element still there otherwise keeps the attempt held, as after a
 // forward wall step that made its expiry look past, and so does an address
-// whose family the snapshot cannot read. An error answers nothing.
+// whose family the snapshot cannot read. A range is clear when every
+// address of its prefix the subnet sets hold is in another verified row.
+// An error answers nothing.
 func (e *Engine) RetireBlockActions(actions []BlockAction) ([]bool, error) {
 	if len(actions) > MaxBlockBatchMembers {
 		return nil, fmt.Errorf("a retirement checks at most %d attempts", MaxBlockBatchMembers)
@@ -99,17 +101,14 @@ func (e *Engine) RetireBlockActions(actions []BlockAction) ([]bool, error) {
 		}
 	}
 	next := copyFirewallState(snap.prior)
-	kept := next.Blocked[:0]
-	for _, row := range next.Blocked {
-		if gone[BlockAction{Action: retireID(row), IP: retirementIPKey(row.IP)}] {
-			continue
-		}
-		kept = append(kept, row)
-	}
-	if len(kept) == len(next.Blocked) && !e.blockRemovalPending {
+	kept := slices.DeleteFunc(next.Blocked, func(row BlockedEntry) bool {
+		return gone[BlockAction{Action: retireID(row), IP: retirementIPKey(row.IP)}]
+	})
+	nets := slices.DeleteFunc(next.BlockedNet, func(row SubnetEntry) bool { return gone[subnetAction(row)] })
+	if len(kept) == len(next.Blocked) && len(nets) == len(next.BlockedNet) && !e.blockRemovalPending {
 		return out, nil
 	}
-	next.Blocked = kept
+	next.Blocked, next.BlockedNet = kept, nets
 	if err = e.saveBlockRemovalLocked(next); err != nil {
 		return nil, err
 	}
@@ -124,6 +123,14 @@ func (e *Engine) canonicalBlockActions(actions []BlockAction, verb string) ([]Bl
 	canonical := make([]BlockAction, len(actions))
 	unread := make([]bool, len(actions))
 	for i, m := range actions {
+		if m.Net.IsValid() {
+			if m.IP != "" || m.Net != m.Net.Masked() || m.Net.Addr().Is4In6() {
+				return nil, nil, fmt.Errorf("%s %s: malformed prefix %s", verb, m.Action, m.Net)
+			}
+			canonical[i] = m
+			unread[i] = (m.Net.Addr().Is4() && e.setBlockedNet == nil) || (m.Net.Addr().Is6() && e.setBlockedNet6 == nil)
+			continue
+		}
 		addr, err := netip.ParseAddr(m.IP)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s %s: %w", verb, m.Action, err)
@@ -154,6 +161,10 @@ func clearBlockActions(snap blockSnapshot, actions []BlockAction, unread []bool)
 		if unread[i] || (importName(m.Action) && slices.Contains(owners[m.IP], m.Action)) {
 			continue
 		}
+		if m.Net.IsValid() {
+			out[i] = snap.prefixClear(m)
+			continue
+		}
 		_, live := snap.live[m.IP]
 		out[i] = !live
 		for _, owner := range owners[m.IP] {
@@ -164,6 +175,49 @@ func clearBlockActions(snap blockSnapshot, actions []BlockAction, unread []bool)
 		}
 	}
 	return out
+}
+
+// prefixClear reports whether nothing a range action applied can remain:
+// every address of its prefix the subnet sets hold lies inside a verified
+// row of another action or of a legacy block.
+func (snap blockSnapshot) prefixClear(m BlockAction) bool {
+	var others []netip.Prefix
+	for _, row := range snap.state.BlockedNet {
+		if p, ok := subnetPrefix(row.CIDR); ok && !row.Unverified && row.ActionID != m.Action {
+			others = append(others, p)
+		}
+	}
+	want := prefixRange(m.Net)
+	for _, r := range snap.nets {
+		held := addrRange{lo: maxAddr(r.lo, want.lo), hi: minAddr(r.hi, want.hi)}
+		if held.lo.Compare(held.hi) <= 0 && !rangeInside(held, others) {
+			return false
+		}
+	}
+	return true
+}
+
+func maxAddr(a, b netip.Addr) netip.Addr {
+	if a.Compare(b) >= 0 {
+		return a
+	}
+	return b
+}
+
+func minAddr(a, b netip.Addr) netip.Addr {
+	if a.Compare(b) <= 0 {
+		return a
+	}
+	return b
+}
+
+// subnetAction is the name retirement and the lift know a subnet row by.
+func subnetAction(row SubnetEntry) BlockAction {
+	p, ok := subnetPrefix(row.CIDR)
+	if !ok || row.ActionID == "" {
+		return BlockAction{}
+	}
+	return BlockAction{Action: row.ActionID, Net: p}
 }
 
 // retireID is the name retirement knows row by: the admission action that

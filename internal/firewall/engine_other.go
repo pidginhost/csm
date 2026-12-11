@@ -32,12 +32,14 @@ type AllowedEntry struct {
 }
 
 type SubnetEntry struct {
-	CIDR      string    `json:"cidr"`
-	Reason    string    `json:"reason"`
-	Source    string    `json:"source,omitempty"`
-	BlockedAt time.Time `json:"blocked_at"`
-	ExpiresAt time.Time `json:"expires_at,omitempty"`
-	Automatic bool      `json:"automatic,omitempty"`
+	CIDR       string    `json:"cidr"`
+	Reason     string    `json:"reason"`
+	Source     string    `json:"source,omitempty"`
+	BlockedAt  time.Time `json:"blocked_at"`
+	ExpiresAt  time.Time `json:"expires_at,omitempty"`
+	Automatic  bool      `json:"automatic,omitempty"`
+	ActionID   string    `json:"action_id,omitempty"`
+	Unverified bool      `json:"unverified,omitempty"`
 }
 
 type PortAllowEntry struct {

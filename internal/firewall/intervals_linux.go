@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -69,7 +70,7 @@ func nextIntervalKey(key []byte) ([]byte, bool) {
 
 func subnetIntervalElements(entries []SubnetEntry, ipv6 bool, now time.Time) (v4, v6 []nftables.SetElement) {
 	for _, entry := range entries {
-		if !entry.ExpiresAt.IsZero() && !now.Before(entry.ExpiresAt) {
+		if entry.Unverified || (!entry.ExpiresAt.IsZero() && !now.Before(entry.ExpiresAt)) {
 			continue
 		}
 		_, network, err := net.ParseCIDR(entry.CIDR)
@@ -94,12 +95,24 @@ func subnetIntervalElements(entries []SubnetEntry, ipv6 bool, now time.Time) (v4
 // Rebuild the union in one transaction. Deleting the original boundaries of
 // an overlapping entry could otherwise remove a different source's protection.
 func (e *Engine) replaceBlockedSubnetSets(entries []SubnetEntry) error {
-	// A pending config reload may differ from the installed ruleset. Keep
-	// every family that still has a live set until Apply replaces the table.
-	v4, v6 := subnetIntervalElements(entries, e.setBlockedNet6 != nil, time.Now())
 	// A non-lasting connection only dials at Flush and cannot fail here. A
 	// separate batch also makes any queue error discard the entire update.
 	conn, _ := nftables.New(nftables.WithSockOptions(applyNFTSocketBuffer), nftables.WithNetNSFd(e.conn.NetNS), nftables.WithTestDial(e.conn.TestDial))
+	if err := e.queueBlockedSubnetSets(conn, entries, time.Now()); err != nil {
+		return err
+	}
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("replacing subnet sets: %w", err)
+	}
+	return nil
+}
+
+// queueBlockedSubnetSets queues, without sending, the rebuild of every
+// subnet set from the rows enforced at now.
+func (e *Engine) queueBlockedSubnetSets(conn *nftables.Conn, entries []SubnetEntry, now time.Time) error {
+	// A pending config reload may differ from the installed ruleset. Keep
+	// every family that still has a live set until Apply replaces the table.
+	v4, v6 := subnetIntervalElements(entries, e.setBlockedNet6 != nil, now)
 	for _, family := range []struct {
 		set      *nftables.Set
 		elements []nftables.SetElement
@@ -112,10 +125,87 @@ func (e *Engine) replaceBlockedSubnetSets(entries []SubnetEntry) error {
 			return err
 		}
 	}
-	if err := conn.Flush(); err != nil {
-		return fmt.Errorf("replacing subnet sets: %w", err)
-	}
 	return nil
+}
+
+// addrRange is an inclusive range of addresses of one family.
+type addrRange struct{ lo, hi netip.Addr }
+
+// prefixRange is the first and last address of p.
+func prefixRange(p netip.Prefix) addrRange {
+	lo := p.Masked().Addr()
+	b := lo.AsSlice()
+	for i := p.Bits(); i < len(b)*8; i++ {
+		b[i/8] |= 0x80 >> (i % 8)
+	}
+	hi, _ := netip.AddrFromSlice(b)
+	return addrRange{lo, hi}
+}
+
+// subnetPrefix is a subnet row's CIDR as a masked prefix.
+func subnetPrefix(cidr string) (netip.Prefix, bool) {
+	p, err := netip.ParsePrefix(cidr)
+	return p.Masked(), err == nil
+}
+
+// intervalRanges reads an interval set's elements, in any dump order, as
+// the ranges they hold, adjacent ones merged. A start with no end runs
+// through the family's last address.
+func intervalRanges(elements []nftables.SetElement) []addrRange {
+	sorted := slices.Clone(elements)
+	slices.SortStableFunc(sorted, func(a, b nftables.SetElement) int {
+		if c := bytes.Compare(a.Key, b.Key); c != 0 || a.IntervalEnd == b.IntervalEnd {
+			return c
+		}
+		// An end and a start at one key: the earlier range closes first.
+		if a.IntervalEnd {
+			return -1
+		}
+		return 1
+	})
+	var out []addrRange
+	var open netip.Addr
+	for _, el := range sorted {
+		addr, ok := netip.AddrFromSlice(el.Key)
+		switch {
+		case !ok:
+		case !el.IntervalEnd && !open.IsValid():
+			open = addr
+			if n := len(out); n > 0 && out[n-1].hi.Next() == addr {
+				open, out = out[n-1].lo, out[:n-1]
+			}
+		case el.IntervalEnd && open.IsValid():
+			out = append(out, addrRange{open, addr.Prev()})
+			open = netip.Addr{}
+		}
+	}
+	if open.IsValid() {
+		out = append(out, addrRange{open, prefixRange(netip.PrefixFrom(open, 0)).hi})
+	}
+	return out
+}
+
+// rangesCover reports whether one of ranges holds every address of p.
+func rangesCover(ranges []addrRange, p netip.Prefix) bool {
+	want := prefixRange(p)
+	return slices.ContainsFunc(ranges, func(r addrRange) bool {
+		return r.lo.Compare(want.lo) <= 0 && want.hi.Compare(r.hi) <= 0
+	})
+}
+
+// rangeInside reports whether every address of r lies in one of prefixes.
+func rangeInside(r addrRange, prefixes []netip.Prefix) bool {
+	for at := r.lo; ; {
+		i := slices.IndexFunc(prefixes, func(q netip.Prefix) bool { return q.Contains(at) })
+		if i < 0 {
+			return false
+		}
+		last := prefixRange(prefixes[i]).hi
+		if last.Compare(r.hi) >= 0 {
+			return true
+		}
+		at = last.Next()
+	}
 }
 
 func (e *Engine) updateSubnetMutation(prior, next FirewallState, req ActionRequest, budget *ScanAdmission) error {
