@@ -393,5 +393,5 @@ The `cleaned` remediation is not exercised, for these reasons:
 
 - The `.htaccess` cleaner is off by default.
 - The full scan skips `.htaccess` and crontab findings.
-- The crontab fix is operator-only.
+- Emptying a crontab is operator-only. Loader line removal runs after the critical tier, which no driver replays.
 - No sample draws a Critical quarantine-eligible finding on a file both scan paths clean in place (see [Which remediation to expect](#which-remediation-to-expect)).

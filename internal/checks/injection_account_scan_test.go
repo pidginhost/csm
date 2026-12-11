@@ -198,6 +198,30 @@ func TestResolveWebRootsCPanelFallback(t *testing.T) {
 	}
 }
 
+func TestResolveScanWebRootsCPanelFallback(t *testing.T) {
+	platform.ResetForTest()
+	t.Cleanup(platform.ResetForTest)
+	platform.SetOverrides(platform.Overrides{
+		Panel: ptrPanel(platform.PanelCPanel),
+	})
+
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "alice", "public_html")
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	withPlatformHomeRoot(t, tmp)
+	withJailMountRoots(t, filepath.Join(tmp, "virtfs"))
+	if err := os.MkdirAll(filepath.Join(tmp, "virtfs", "public_html"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	got := ResolveScanWebRoots(&config.Config{})
+	if len(got) != 1 || got[0] != root {
+		t.Errorf("expected single root %q, got %v", root, got)
+	}
+}
+
 func TestResolveWebRootsNonCPanelNoConfigReturnsNil(t *testing.T) {
 	platform.ResetForTest()
 	t.Cleanup(platform.ResetForTest)

@@ -353,3 +353,25 @@ func TestQuarantineListNamesTheAccountOnEveryRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestJailMountQuarantineAndAccountHistory(t *testing.T) {
+	withCPanelPlatform(t)
+	path := "/home/virtfs/alice/home/bob/site.php"
+	roots := []string{"/home"}
+	if account := accountForPath(path, roots); account != "" {
+		t.Errorf("quarantine owner = %q", account)
+	}
+	for _, name := range []string{"virtfs", "bob"} {
+		if accountFindingMatches(alert.Finding{FilePath: path, TenantID: name}, name, accountPathPrefixes(roots, name)) {
+			t.Errorf("stored jail finding appears in %s history", name)
+		}
+		if accountFindingMatches(alert.Finding{Message: "found " + path}, name, accountPathPrefixes(roots, name)) {
+			t.Errorf("jail file appears in %s history", name)
+		}
+	}
+	// The original may already have been quarantined. Reject this name
+	// independently of which parent directories still exist.
+	if _, err := validateQuarantineRestorePath(path, roots); err == nil || !strings.Contains(err.Error(), "jailed-shell") {
+		t.Errorf("restore error = %v, want jail refusal", err)
+	}
+}

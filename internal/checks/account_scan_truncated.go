@@ -66,6 +66,9 @@ func accountScanTruncationAccounts(ctx context.Context, paths []string) map[stri
 }
 
 func accountFromHomePath(path string) string {
+	if InJailMount(path) {
+		return ""
+	}
 	cleaned := filepath.ToSlash(filepath.Clean(path))
 	i, ok := accountRootPrefixLen(cleaned)
 	if !ok || i == len(cleaned) || cleaned[i] != '/' {

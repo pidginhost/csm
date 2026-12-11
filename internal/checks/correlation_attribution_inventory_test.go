@@ -62,6 +62,8 @@ var attributionEvidence = map[string]string{
 	"magento_settings_injection":    "TestCMSAdapterProducersStampOwner",
 	// Crontab.
 	"suspicious_crontab": "TestSuspiciousCrontabStampsSpoolOwner",
+	// Shell startup files.
+	"shell_startup_backdoor": "TestShellStartupFindingsAttributeByPath",
 	// Mail producers.
 	"email_pipe_forwarder":       "TestForwarderFindingsStampOwner",
 	"email_suspicious_forwarder": "TestForwarderFindingsStampOwner",

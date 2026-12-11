@@ -21,7 +21,10 @@ func (a *cleanAction) capture(target *cleanTarget, data []byte) {
 func (a *cleanAction) replace(target *cleanTarget, content []byte, backupPath string) error {
 	a.rec.Result = actionlog.Failed
 	a.rec.RecoveryPath = backupPath
-	err := writeCleanedFileAtomic(target, content)
+	return a.replacementOutcome(target, content, writeCleanedFileAtomic(target, content))
+}
+
+func (a *cleanAction) replacementOutcome(target *cleanTarget, content []byte, err error) error {
 	// Rename can succeed even when the following directory sync fails. The
 	// record must still describe the installed bytes and retained recovery copy.
 	if target.installed {

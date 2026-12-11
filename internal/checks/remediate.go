@@ -122,6 +122,10 @@ func FixDescription(checkType, message string, filePath ...string) string {
 		if path != "" {
 			return fmt.Sprintf("Remove malicious directives from %s", path)
 		}
+	case "shell_startup_backdoor":
+		if path != "" {
+			return fmt.Sprintf("Remove backdoor loader lines from %s", path)
+		}
 	case "email_phishing_content":
 		msgID := extractEximMsgID(message)
 		if msgID != "" {
@@ -146,6 +150,7 @@ func HasFix(checkType string) bool {
 		"htaccess_handler_abuse":      true,
 		"email_phishing_content":      true,
 		"suspicious_crontab":          true,
+		"shell_startup_backdoor":      true,
 	}
 	return fixableChecks[checkType]
 }
@@ -177,6 +182,8 @@ func ApplyFix(ctx context.Context, checkType, message, details string, filePath 
 		return fixQuarantineSpoolMessage(message)
 	case "suspicious_crontab":
 		return fixSuspiciousCrontab(path)
+	case "shell_startup_backdoor":
+		return cleanShellLoaderFile(path)
 	default:
 		return RemediationResult{Error: fmt.Sprintf("no automated fix available for check type '%s'", checkType)}
 	}
@@ -511,6 +518,13 @@ func openFixTargetFlags(path string, expected os.FileInfo, flags int) (*cleanTar
 	return target, nil
 }
 
+func refuseJailTarget(path string) error {
+	if fileResponseInJail(path) {
+		return refuseFileResponse(fmt.Errorf("file path is inside a jailed-shell mount: %s", path))
+	}
+	return nil
+}
+
 func sanitizeFixPath(path string, allowedRoots []string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", refuseFileResponse(errors.New("file path is required"))
@@ -518,6 +532,9 @@ func sanitizeFixPath(path string, allowedRoots []string) (string, error) {
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) {
 		return "", refuseFileResponse(errors.New("file path must be absolute"))
+	}
+	if err := refuseJailTarget(path); err != nil {
+		return "", err
 	}
 	for _, root := range allowedRoots {
 		if fixTargetDepthBelow(path, root) >= fixTargetMinDepth(root) {

@@ -60,7 +60,7 @@ func cmsDiscover(ctx context.Context, owner string, patterns ...string) []string
 				return uniqueStrings(out)
 			}
 			// One root's matches cannot cover another root's discovery error.
-			matches, err := osFS.Glob(path)
+			matches, err := scanGlob(path)
 			if err != nil {
 				markCheckIncomplete(ctx, owner)
 			}

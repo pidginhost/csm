@@ -354,6 +354,9 @@ func canonicalWPInstallPath(wpConfig string) (string, error) {
 }
 
 func wpInstallAccountRoot(path string) string {
+	if InJailMount(path) {
+		return ""
+	}
 	if home := homeAccountRoot(path); home != "" {
 		return home
 	}

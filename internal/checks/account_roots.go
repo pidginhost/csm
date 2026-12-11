@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -18,6 +19,52 @@ import (
 // accountHomeRoots supplies the platform defaults, independently of any
 // additional homes the cPanel registry may authorize.
 var accountHomeRoots = func() []string { return platform.Detect().AccountHomeRoots() }
+
+// jailMountRoots supplies the panel's jailed-shell trees.
+var jailMountRoots = func() []string { return platform.Detect().JailMountRoots() }
+
+// knownJailMountRoots is jailMountRoots for the attribution helpers that take
+// explicit account roots. Those also replay another host's recording offline,
+// so they must not start host detection: before it ran, no jail is known.
+// Every live caller detects the host first to learn its account roots.
+var knownJailMountRoots = func() []string {
+	if info, ok := platform.Detected(); ok {
+		return info.JailMountRoots()
+	}
+	return nil
+}
+
+func inKnownJailMount(path string) bool {
+	return slices.ContainsFunc(knownJailMountRoots(), func(root string) bool { return isPathWithinOrEqual(path, root) })
+}
+
+// InJailMount reports whether path is a jailed-shell tree or lies inside
+// one. Such a path aliases a host file, so it is neither an account home nor
+// a target for a scan or a file response.
+func InJailMount(path string) bool {
+	for _, root := range jailMountRoots() {
+		if isPathWithinOrEqual(path, root) {
+			return true
+		}
+	}
+	return false
+}
+
+// readScanDir prunes the mount entry before a walker can open it or spend
+// its directory budget on it. Configured scan roots can also start inside it.
+func readScanDir(dir string) ([]os.DirEntry, error) {
+	if InJailMount(dir) {
+		return nil, nil
+	}
+	entries, err := osFS.ReadDir(dir)
+	for _, jail := range jailMountRoots() {
+		if filepath.Dir(jail) == filepath.Clean(dir) {
+			name := filepath.Base(jail)
+			entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == name })
+		}
+	}
+	return entries, err
+}
 
 const homeVolumeTTL = time.Minute
 
@@ -156,7 +203,7 @@ func readPlatformHomes(roots []string) ([]accountHome, error) {
 	var homes []accountHome
 	var firstErr error
 	for _, root := range roots {
-		entries, err := osFS.ReadDir(root)
+		entries, err := readScanDir(root)
 		if err != nil {
 			if !os.IsNotExist(err) && firstErr == nil {
 				firstErr = err
@@ -232,16 +279,13 @@ func accountContentDir(name string) bool {
 // accountHomeDir resolves an account's home directory: a registered home on a
 // sibling partition, then the first platform root that holds the account,
 // or the first root when it exists nowhere (callers that need existence
-// check it themselves).
+// check it themselves). An excluded home returns an empty path.
 func accountHomeDir(account string) string {
 	roots := accountHomeRoots()
 	if home, ok := registeredAccountHome(roots, account); ok {
 		return home
 	}
-	if home, ok := accountHomeUnder(roots, account); ok {
-		return home
-	}
-	return defaultAccountHome(roots, account)
+	return AccountHomeDirIn(roots, account)
 }
 
 // ResolveAccountHomeDir requires an existing home. An evidence collection
@@ -255,6 +299,9 @@ func ResolveAccountHomeDir(account string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if InJailMount(homes[account]) {
+		return "", os.ErrNotExist
+	}
 	if home := homes[account]; siblingAccountHome(roots, account, home) {
 		if registryErr := validateRegisteredHome(account, home); registryErr != nil {
 			return "", registryErr
@@ -262,6 +309,9 @@ func ResolveAccountHomeDir(account string) (string, error) {
 		return home, nil
 	}
 	home := AccountHomeDirIn(roots, account)
+	if home == "" {
+		return "", os.ErrNotExist
+	}
 	info, err := osFS.Lstat(home)
 	if err != nil {
 		return "", err
@@ -278,12 +328,19 @@ func AccountHomeDirIn(roots []string, account string) string {
 	if home, ok := accountHomeUnder(roots, account); ok {
 		return home
 	}
-	return defaultAccountHome(roots, account)
+	home := defaultAccountHome(roots, account)
+	if InJailMount(home) {
+		return ""
+	}
+	return home
 }
 
 func accountHomeUnder(roots []string, account string) (string, bool) {
 	for _, root := range roots {
 		candidate := filepath.Join(root, account)
+		if InJailMount(candidate) {
+			continue
+		}
 		if _, err := osFS.Stat(candidate); err == nil {
 			return candidate, true
 		}
@@ -330,7 +387,7 @@ func validateRegisteredHome(account, home string) error {
 }
 
 func siblingAccountHome(roots []string, account, home string) bool {
-	if !validAccountName.MatchString(account) || !filepath.IsAbs(home) || filepath.Clean(home) != home || filepath.Base(home) != account {
+	if InJailMount(home) || !validAccountName.MatchString(account) || !filepath.IsAbs(home) || filepath.Clean(home) != home || filepath.Base(home) != account {
 		return false
 	}
 	volume := filepath.Dir(home)
@@ -363,6 +420,9 @@ func RemediationAccountBoundary(path string) string {
 
 // Recheck both components before using a cached home as a scan root.
 func inspectHome(home string) (os.FileInfo, bool, error) {
+	if InJailMount(home) {
+		return nil, false, nil
+	}
 	var info os.FileInfo
 	var err error
 	for _, path := range []string{filepath.Dir(home), home} {
@@ -410,7 +470,7 @@ func accountHomeGlob(pattern string) ([]string, error) {
 	patterns, firstErr := accountScanPatterns(pattern)
 	var out []string
 	for _, p := range patterns {
-		matches, err := osFS.Glob(p)
+		matches, err := scanGlob(p)
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -439,6 +499,9 @@ func accountRootOf(path string) (root, account string, ok bool) {
 
 func accountRootOfAt(path string, roots []string) (root, account string, ok bool) {
 	clean := filepath.Clean(path)
+	if inKnownJailMount(clean) {
+		return "", "", false
+	}
 	for _, r := range roots {
 		r = filepath.Clean(r)
 		rest, found := strings.CutPrefix(clean, r+string(filepath.Separator))
@@ -493,6 +556,7 @@ func accountRootPrefixes(extra ...string) []string {
 // "<root>/<account>/" reference in free text (a finding message or
 // details), or "" when none is present.
 func accountNameInTextAt(text string, roots []string) string {
+	text, _ = omitJailReferences(text)
 	for _, root := range roots {
 		prefix := filepath.Clean(root) + string(filepath.Separator)
 		for remaining := text; ; {
@@ -508,6 +572,33 @@ func accountNameInTextAt(text string, roots []string) string {
 		}
 	}
 	return ""
+}
+
+// A jail path can itself contain /home/<account>. Remove the entire path
+// before looking for account references in finding text.
+var findingPathToken = regexp.MustCompile(`/[^[:space:],;"'()]*`)
+
+func omitJailReferences(text string) (string, bool) {
+	for _, jail := range knownJailMountRoots() {
+		if strings.Contains(text, jail) {
+			found := false
+			remaining := findingPathToken.ReplaceAllStringFunc(text, func(path string) string {
+				if inKnownJailMount(path) {
+					found = true
+					return ""
+				}
+				return path
+			})
+			return remaining, found
+		}
+	}
+	return text, false
+}
+
+// MentionsAccountPath matches account-home prefixes in a finding's free text.
+func MentionsAccountPath(text string, prefixes []string) bool {
+	text, _ = omitJailReferences(text)
+	return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.Contains(text, prefix) })
 }
 
 func isHomeAccountName(name string) bool {

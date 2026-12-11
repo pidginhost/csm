@@ -426,7 +426,7 @@ suppressions:
 auto_response:
   enabled: false
   kill_processes: false                 # kill malicious processes
-  quarantine_files: false               # move malware to quarantine
+  quarantine_files: false               # move malware to quarantine; remove backdoor loader lines from shell startup files and crontabs
   max_file_actions_per_hour: 50         # shared quarantine and file-cleaning attempt budget
   max_file_actions_per_account_per_hour: 10  # per-account share of the same rolling hour
   max_file_action_failures_per_hour: 3   # pause automatic file response after repeated failures
