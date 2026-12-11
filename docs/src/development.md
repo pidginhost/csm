@@ -870,7 +870,7 @@ The section uses these terms:
 
 ### Slot limits
 
-`SlotLimits.Take` adds a scope holding only for one-unit `block_ip` work. Zero-cost and multi-unit work do not add holdings, even when marked as eviction-capable. Free slots still decrease by the granted cost.
+An address block holds one set slot. A range block holds two slots in its lane's partition. Both cost one ceiling unit. The scheduler counts each held slot toward the scope's share. Only an address block can evict another address block.
 
 ### Effect records
 
@@ -881,12 +881,14 @@ An effect record is an automatic block's hold on a slot of the temporary block s
 - Records and intents without an eviction keep their version 1 encoding.
 - Only records still holding slots contribute to occupancy and expiry wakes.
 - Only a live ledger has effect records.
+- A range intent, effect or stored range preview sets the range feature bit in the same transaction. Reopening a ledger with this feature checks that each retained candidate agrees with its effect on the target.
+- Firewall readback checks held addresses. A verified range keeps its slots until expiry.
 
 The effect records' partition tally rejects negative counts, underflow and overflow. Long blocks count toward their partition and cannot outnumber the blocks in both partitions combined. A failed addition returns the original tally. An invalid tally or overflowing partition total leaves set occupancy unchanged and returns an error.
 
 A long-block history record expires when both its strike window and its renewal period have ended. Renewal starts at the recorded end of the previous long block and lasts 30 days. Within the strike window, an address can qualify independently through its strike count.
 
-With the long-block policy enabled, a verified live block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
+With the long-block policy enabled, a verified live address block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
 
 A first reservation for a long block checks that the policy is still enabled and the address is still due. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its long lifetime and original expiry, even when the cap filled meanwhile.
 

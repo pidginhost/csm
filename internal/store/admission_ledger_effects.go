@@ -468,6 +468,10 @@ func evictionsAgree(tx *bolt.Tx, records map[admission.ActionID]admission.Effect
 			if decodeErr != nil || a.Attempt.ID != rec.EvictedBy {
 				return false
 			}
+			candidate, err := loadCandidate(tx, a.Attempt.Candidate)
+			if err != nil || candidate.Key.Kind != admission.KindBlockIP {
+				return false
+			}
 			if clock.Now().Before(a.ExpiresAt) && (a.Drained.IsZero() || clock.Now().Before(a.Drained)) {
 				return false
 			}
@@ -486,6 +490,9 @@ func evictionsAgree(tx *bolt.Tx, records map[admission.ActionID]admission.Effect
 // victim, or an equal-tier one rotation took in the partition of the
 // block's own lane (rotation never crosses partitions).
 func evicts(block, victim admission.EffectRecord) bool {
+	if block.Kind() != admission.KindBlockIP || victim.Kind() != admission.KindBlockIP {
+		return false
+	}
 	return victim.Tier.Less(block.Tier) || (victim.Tier == block.Tier && admission.PartitionOf(block.Lane) == victim.Partition)
 }
 

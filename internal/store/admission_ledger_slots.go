@@ -135,7 +135,7 @@ func (q *queueTx) slots() (*admission.SlotLimits, error) {
 func waitingScopes(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate) map[admission.Partition][]string {
 	out := map[admission.Partition][]string{}
 	for _, it := range items {
-		if !demandOf(it, byID[it.ID]).Evicts {
+		if demandOf(it, byID[it.ID]).HeldSlots() == 0 {
 			continue
 		}
 		out[admission.PartitionGeneral] = append(out[admission.PartitionGeneral], it.Scope)
@@ -190,7 +190,7 @@ func victimPool(tx *bolt.Tx, now time.Time, rotates func(admission.EffectRecord)
 			if holding[rec.Partition] == nil {
 				holding[rec.Partition] = map[string]int{}
 			}
-			holding[rec.Partition][rec.Scope]++
+			holding[rec.Partition][rec.Scope] += admission.SetCost(rec.Kind())
 			// The firewall cannot evict a range from the temporary set.
 			if rec.Verified() && rec.Kind() == admission.KindBlockIP {
 				pool = append(pool, admission.EvictionVictim{Action: rec.Action, Target: rec.Target, Tier: rec.Tier, Partition: rec.Partition, ExpiresAt: rec.ExpiresAt,

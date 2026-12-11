@@ -145,8 +145,15 @@ func TestRangeNeedsTwoFreeSlots(t *testing.T) {
 		t.Fatalf("granted %v, records %+v; want none", granted, records)
 	}
 	f.l.SetOccupants(&admission.SetOccupancy{Limit: 6, Unclaimed: 3})
+	before := f.ceilingState()
 	if _, _, granted, err = f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
 		t.Fatalf("a range with two free slots: granted %v, %v", granted, err)
+	}
+	if bits, _ := f.metaFeatures(); bits&(1<<6) == 0 {
+		t.Fatalf("features %#x before execution, want the range bit for the pending effect", bits)
+	}
+	if got := f.ceilingState(); got.General.Used != before.General.Used+1 || got.General.Units()+1 != before.General.Units() || got.Reserved != before.Reserved {
+		t.Fatalf("ceiling before %+v, after %+v, want one general unit charged", before, got)
 	}
 }
 
@@ -241,5 +248,83 @@ func TestAdmissionLedgerRangeChargesOneUnitTwoSlots(t *testing.T) {
 	}
 	if got := f.ceilingState(); got != charged {
 		t.Fatalf("ceiling %+v, want %+v unchanged", got, charged)
+	}
+}
+
+func TestRangeHoldingsByScope(t *testing.T) {
+	f := liveLedgerFixture(t)
+	_, a := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+	scope := f.candidateOf(a.Attempt.Candidate).Scope.Key()
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		pool, holdings, err := victimPool(tx, f.wall, nil, nil)
+		if err == nil && (len(pool) != 0 || holdings[admission.PartitionGeneral][scope] != 2) {
+			t.Errorf("pool %+v, holdings %+v, want two general slots and no victim", pool, holdings)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAddressReadbackSkipsRanges(t *testing.T) {
+	f := liveLedgerFixture(t)
+	prefix, subnet := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+	addr := f.verifiedWith("192.0.2.20", admission.SeverityHigh, 2*time.Hour)
+	h := HeldEffect{Action: subnet.Attempt.ID, Target: prefix, ExpiresAt: subnet.ExpiresAt}
+	for range 2 {
+		asked, err := f.l.HeldEffects(1)
+		if err != nil || len(asked) != 1 || asked[0].Action != addr.Attempt.ID {
+			t.Errorf("held address batch %+v, %v, want the address", asked, err)
+		}
+		if gone, err := f.l.ObserveHeld([]HeldEffect{h}, []bool{false}); err != nil || len(gone) != 0 {
+			t.Fatalf("address readback retired a range: %+v, %v", gone, err)
+		}
+	}
+	if tally, err := f.l.EffectTally(); err != nil || tally.General != 3 {
+		t.Fatalf("tally %+v, %v, want three held slots", tally, err)
+	}
+}
+
+func TestReopenRejectsSwappedRangeAndAddress(t *testing.T) {
+	f := liveLedgerFixture(t)
+	_, subnet := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+	addr := f.verifiedWith("192.0.2.20", admission.SeverityHigh, time.Hour)
+	first, _ := f.effectOf(subnet)
+	second, _ := f.effectOf(addr)
+	// Swapping the targets preserves the tally and both record checksums.
+	first.Target, second.Target = second.Target, first.Target
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		putEffectForTest(t, tx, first)
+		putEffectForTest(t, tx, second)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !isCorrupt(err) {
+		t.Fatalf("opened ledger with swapped effect targets: %v", err)
+	}
+}
+
+func TestReopenRejectsRangeNamedAsEvictor(t *testing.T) {
+	for name, swept := range map[string]bool{"held": false, "expired": true} {
+		t.Run(name, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			_, subnet := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+			addr := f.verifiedWith("192.0.2.20", admission.SeverityWarning, 2*time.Hour)
+			if swept {
+				f.tickAt(subnet.ExpiresAt)
+			}
+			victim, _ := f.effectOf(addr)
+			victim.Evicted, victim.EvictedBy = true, subnet.Attempt.ID
+			if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+				putEffectForTest(t, tx, victim)
+				return addEffectTally(tx, victim, -1)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenAdmissionLedger(f.db, f.reg); !isCorrupt(err) {
+				t.Fatalf("opened ledger with a range as the evictor: %v", err)
+			}
+		})
 	}
 }

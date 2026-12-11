@@ -216,6 +216,9 @@ func TestEffectRecordAcceptsRangePrefix(t *testing.T) {
 	}
 	victim := testEffect(t, 2)
 	for name, change := range map[string]func(e *EffectRecord){
+		"a range outside its lane partition": func(e *EffectRecord) {
+			e.Lane, e.Direct, e.Tier.Class, e.Applied = LaneDirect, true, ClassC3, t0
+		},
 		"a long range":     func(e *EffectRecord) { e.Long = true },
 		"a range evicting": func(e *EffectRecord) { e.Victim = EffectRef{Action: victim.Action, ExpiresAt: victim.ExpiresAt} },
 		"a range evicted":  func(e *EffectRecord) { e.Applied, e.EvictedBy = t0, victim.Action },
@@ -321,6 +324,24 @@ func TestEffectTallyOccupyDoesNotWrap(t *testing.T) {
 		got, err := back.Occupy(before)
 		if err != ErrCorruptRecord || got != before {
 			t.Errorf("overflow = %+v, %v; want unchanged %+v and corrupt record", got, err, before)
+		}
+	}
+}
+
+func TestRangeTallyArithmeticBoundaries(t *testing.T) {
+	rec := EffectRecord{Target: mustPrefix(t, "2001:db8::/64"), Partition: PartitionReserved}
+	one := EffectTally{Reserved: 1}
+	const pairs = math.MaxInt / 2
+	full, err := one.AddRecord(rec, pairs)
+	if err != nil || full != (EffectTally{Reserved: math.MaxInt}) {
+		t.Fatalf("adding %d ranges: %+v, %v", pairs, full, err)
+	}
+	if got, err := full.AddRecord(rec, -pairs); err != nil || got != one {
+		t.Fatalf("removing %d ranges: %+v, %v", pairs, got, err)
+	}
+	for _, delta := range []int{pairs + 1, -1, math.MinInt} {
+		if got, err := one.AddRecord(rec, delta); err != ErrCorruptRecord || got != one {
+			t.Errorf("adding %d ranges: %+v, %v, want the original tally and a corrupt record error", delta, got, err)
 		}
 	}
 }
