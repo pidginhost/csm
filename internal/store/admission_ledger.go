@@ -117,6 +117,9 @@ type AdmissionLedger struct {
 	// standing finds customer standing at a block's target (SetStanding);
 	// nil withholds nothing. Guarded by mu.
 	standing admission.StandingLookup
+	// collateral names what a range would cut off with the attack
+	// (SetCollateral); nil withholds nothing. Guarded by mu.
+	collateral admission.CollateralLookup
 
 	// set is the temporary set outside the ledger's effect records, as
 	// the owner last read it (SetOccupants); nil leaves block work without

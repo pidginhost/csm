@@ -169,6 +169,10 @@ type Options struct {
 	// nil withholds nothing. It runs under the ledger's lock and must not
 	// call the ledger.
 	Standing admission.StandingLookup
+	// Collateral names what a range block would cut off with the attack,
+	// in every mode, after Standing; nil withholds nothing. It runs under
+	// the ledger's lock, must not call the ledger and must do no I/O.
+	Collateral admission.CollateralLookup
 	// Withheld receives the blocks a turn would have executed and withheld
 	// for customer standing, in one call on the owner goroutine after
 	// their endings commit. It must return promptly and must not call back
@@ -534,6 +538,7 @@ func (o *Owner) start() error {
 		o.ledger = l
 		l.ObserveRefusals(o.countLaterRefusal)
 		l.SetStanding(o.opts.Standing)
+		l.SetCollateral(o.opts.Collateral)
 	}
 	o.syncPreviews()
 	// An existing ledger records elapsed time under its saved limit before

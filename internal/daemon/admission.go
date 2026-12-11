@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -99,6 +100,9 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		Caps:        func() admission.Caps { return admission.Caps{IPv6: ipv6} },
 		Policy:      d.executionPolicy,
 		Standing:    d.knownCustomers.TargetStanding,
+		Collateral: func(p netip.Prefix) (string, bool) {
+			return checks.RangeCollateral(d.currentCfg(), p)
+		},
 		// The owner goroutine runs this: a full alert queue drops and
 		// counts the alerts at once rather than stall admission.
 		Withheld: func(ws []admissionowner.Withhold) {

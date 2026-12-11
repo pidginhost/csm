@@ -2,6 +2,7 @@ package admissionowner
 
 import (
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -414,6 +415,80 @@ func TestOwnerMapsEngineRefusals(t *testing.T) {
 				t.Fatalf("a refused member was charged: %d", s.Ceiling.General.Used)
 			}
 		})
+	}
+}
+
+// The firewall guard refuses a range member that covers an address it
+// protects or allows. Blocking the range would cut that address off with
+// the attack, so the pick ends withheld as collateral before anything is
+// reserved, charged or applied. serve previews ranges, so the pick is
+// handed to execute directly.
+func TestOwnerEngineGuardRefusalIsCollateral(t *testing.T) {
+	for _, refusal := range []firewall.BlockRefusal{firewall.BlockRefusedProtected, firewall.BlockRefusedAllowed} {
+		t.Run(string(refusal), func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			blocks.refuseAt = map[int]firewall.BlockRefusal{0: refusal}
+			o := f.start(executeOptions(f, blocks))
+			prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
+			if err = o.do(func() error {
+				c, readErr := o.ledger.Candidate(id)
+				if readErr != nil {
+					return readErr
+				}
+				return o.execute([]execPick{{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			c := candidate(t, o, id)
+			if c.State != admission.StateWithheld || c.Reason != admission.ReasonCollateral || c.Attempts != 0 {
+				t.Fatalf("range = state %s reason %s attempts %d, want withheld as collateral without an attempt", c.State, c.Reason, c.Attempts)
+			}
+			if checks, applies := blocks.calls(); len(checks) != 1 || len(applies) != 0 {
+				t.Fatalf("checks %d, applies %v; want one check and nothing applied", len(checks), applies)
+			}
+			if s := ledgerStatus(t, o); s.Ceiling.General.Used != 0 || s.Ceiling.Reserved.Used != 0 {
+				t.Fatalf("a refused range was charged: general %d, reserved %d", s.Ceiling.General.Used, s.Ceiling.Reserved.Used)
+			}
+		})
+	}
+}
+
+// The owner installs its collateral lookup in the ledger: a turn ends a
+// range covering what must not be blocked as collateral, counts it refused
+// in the comparison and hands the daemon no customer alert.
+func TestOwnerRangeWithheldAsCollateral(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	opts := executeOptions(f, blocks)
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Collateral = func(p netip.Prefix) (string, bool) { return "trusted_proxy_range", p == prefix.Prefix() }
+	opts.Withheld = func(w []Withhold) { t.Errorf("a collateral range delivered %+v", w) }
+	o := f.start(opts)
+	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
+	turn(t, o)
+	if c := candidate(t, o, id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCollateral || c.Attempts != 0 {
+		t.Fatalf("range = state %s reason %s attempts %d, want withheld as collateral", c.State, c.Reason, c.Attempts)
+	}
+	key := compareKey{entry: admission.EntryMailSubnet, check: registeredCheck("ssh_brute"), kind: admission.KindBlockSubnet,
+		decision: decisionRefused, reason: admission.ReasonCollateral}
+	o.compare.mu.Lock()
+	count := o.compare.counts[key]
+	o.compare.mu.Unlock()
+	if count != 1 {
+		t.Errorf("comparison counted %d collateral ranges, want one", count)
+	}
+	if _, applies := blocks.calls(); len(applies) != 0 {
+		t.Fatalf("a collateral range applied %+v", applies)
 	}
 }
 

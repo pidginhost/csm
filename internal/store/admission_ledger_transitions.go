@@ -254,9 +254,19 @@ func (l *AdmissionLedger) SetStanding(lookup admission.StandingLookup) {
 	l.standing = lookup
 }
 
+// SetCollateral installs the lookup that withholds a range covering what
+// must never be blocked. It is asked wherever the standing lookup is,
+// after it. nil turns the rule off.
+func (l *AdmissionLedger) SetCollateral(lookup admission.CollateralLookup) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.collateral = lookup
+}
+
 // ready refuses queued candidate c as a reservation of it would before
 // charging anything: during its retry backoff, once stale, when withheld
-// for customer standing, or while an unresolved attempt holds its target.
+// for customer standing or as collateral, or while an unresolved attempt
+// holds its target.
 func (q *queueTx) ready(c admission.Candidate) error {
 	switch {
 	case q.now.Before(c.NotBefore):
@@ -266,7 +276,7 @@ func (q *queueTx) ready(c admission.Candidate) error {
 	case c.Attempts > 0 && !q.now.Before(c.ExpiresAt):
 		return refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
-	if err := q.customerWithheld(c); err != nil {
+	if err := q.withholds(c); err != nil {
 		return err
 	}
 	held, err := q.heldTarget(c.Key.Target)
@@ -280,10 +290,12 @@ func (q *queueTx) ready(c admission.Candidate) error {
 }
 
 // customerWithheld refuses block work c when admission.CustomerWithhold
-// withholds it. The refusal carries the account to the caller only. The
-// ledger only decides here: the owner ends the candidate with Terminate,
-// which records the reason alone, on the same goroutine that merges new
-// roots in, so no root can merge between this decision and the ending.
+// withholds it. The refusal carries the account to the caller only; an
+// ending records the reason alone. A reservation or a dry-run ending only
+// decides here, and the owner ends the candidate with Terminate on the
+// same goroutine that merges new roots in, so no root can merge between
+// this decision and the ending. A schedule ends deferred work in its own
+// transaction (withheld).
 func (q *queueTx) customerWithheld(c admission.Candidate) error {
 	if q.standing == nil {
 		return nil
@@ -302,24 +314,48 @@ func (q *queueTx) customerWithheld(c admission.Candidate) error {
 	return &admission.WithheldForCustomer{Account: account}
 }
 
-// withheld ends queued work lc that customer standing withholds and
-// reports true, so work a schedule would defer does not wait until it
-// ages out. The handle reports the ended candidate with the withheld
-// refusal, which names the account, as a reservation's does, so the
-// owner can describe the ending without reading the ledger back. A root
-// read error is returned.
+// collateralWithheld refuses range work c when admission.CollateralWithhold
+// withholds it.
+func (q *queueTx) collateralWithheld(c admission.Candidate) error {
+	if q.collateral == nil {
+		return nil
+	}
+	if what, withhold := admission.CollateralWithhold(c, q.collateral); withhold {
+		return &admission.WithheldForCollateral{What: what}
+	}
+	return nil
+}
+
+// withholds refuses block work c that customer standing or collateral
+// withholds. Standing is checked first, so a range with both is withheld
+// for the customer.
+func (q *queueTx) withholds(c admission.Candidate) error {
+	if err := q.customerWithheld(c); err != nil {
+		return err
+	}
+	return q.collateralWithheld(c)
+}
+
+// withheld ends queued work lc that customer standing or collateral
+// withholds and reports true, so work a schedule would defer does not wait
+// until it ages out. The handle reports the ended candidate with the
+// withheld refusal, which names the account or what the range covers, as
+// a reservation's does, so the owner can describe the ending without
+// reading the ledger back. A root read error is returned.
 func (q *queueTx) withheld(lc liveCandidate) (bool, error) {
-	err := q.customerWithheld(lc.c)
+	err := q.withholds(lc.c)
 	var w *admission.WithheldForCustomer
-	if !errors.As(err, &w) {
+	var cw *admission.WithheldForCollateral
+	if !errors.As(err, &w) && !errors.As(err, &cw) {
 		return false, err
 	}
-	ended, err := q.end(lc, admission.ReasonCustomerStanding)
-	if err != nil {
-		return true, err
+	reason, _ := admission.ReasonOf(err)
+	ended, endErr := q.end(lc, reason)
+	if endErr != nil {
+		return true, endErr
 	}
 	if q.refused != nil {
-		*q.refused = append(*q.refused, refusedEnding{c: ended, err: w, at: q.now})
+		*q.refused = append(*q.refused, refusedEnding{c: ended, err: err, at: q.now})
 	}
 	return true, nil
 }
@@ -433,7 +469,7 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	case c.Attempts > 0 && !now.Before(c.ExpiresAt):
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
-	if err = q.customerWithheld(c); err != nil {
+	if err = q.withholds(c); err != nil {
 		return c, admission.AttemptRecord{}, false, err
 	}
 	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {

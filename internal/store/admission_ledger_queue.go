@@ -195,6 +195,9 @@ type queueTx struct {
 	long admission.LongPolicy
 	// standing is the handle's standing lookup (AdmissionLedger.standing).
 	standing admission.StandingLookup
+	// collateral is the handle's collateral lookup
+	// (AdmissionLedger.collateral).
+	collateral admission.CollateralLookup
 }
 
 func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error) {
@@ -203,7 +206,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 		return nil, err
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
-	q.executed, q.refused, q.long, q.standing = l.executed, &l.refused, l.long, l.standing
+	q.executed, q.refused, q.long, q.standing, q.collateral = l.executed, &l.refused, l.long, l.standing, l.collateral
 	return q, nil
 }
 
