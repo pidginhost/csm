@@ -207,7 +207,6 @@ func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"unconfigured master":            func(t *testing.T) { runStaleFPM(t, filepath.Join(t.TempDir(), "php.d")) },
 		"old shield":                     func(t *testing.T) { installShieldForResponse(t, false, true) },
 		"php version without the shield": func(t *testing.T) { installShieldForResponse(t, true, false) },
 		"php-fpm started before the shield ini": func(t *testing.T) {
@@ -476,5 +475,18 @@ func TestShieldStaleFPMKeepsExistingChain(t *testing.T) {
 	}
 	if after := phpshield.ReadPreludeList(list, os.Geteuid()); !slices.Equal(after, before) {
 		t.Fatalf("existing chain changed: %+v", after)
+	}
+}
+
+// cPanel runs its own PHP-FPM for WHM from a directory the Shield does not
+// manage. That master says nothing about site coverage, so it does not hold
+// back the response.
+func TestAutoNeutralizeIgnoresFPMOutsideShieldDirs(t *testing.T) {
+	cfg, ini, _, f := shieldResponseFixture(t, "")
+	installShieldForResponse(t, true, true)
+	runStaleFPM(t, filepath.Join(t.TempDir(), "usr", "local", "cpanel", "etc", "php.d"))
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		body, _ := os.ReadFile(ini)
+		t.Fatalf("plugin left on because of an unrelated PHP-FPM: %q", body)
 	}
 }
