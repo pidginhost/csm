@@ -13,8 +13,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - A mail login that follows failed passwords no longer counts as a recent customer login, so it neither withholds blocks nor excuses reputation listings.
-- On cPanel, scans and file actions skip jailed-shell copies of system files, and refused actions leave response capacity available.
-- Shell cleanup preserves ambiguous lines, concurrent edits and crontabs with other suspicious findings.
 - On cPanel, scans and file actions skip jailed-shell copies of system files.
 - WordPress comments and reviews carrying script payloads are now refused, and repeated submissions count toward automatic blocking.
 - CSM detects WordPress comment and review floods and can challenge or temporarily block the sending address.
