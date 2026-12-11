@@ -87,6 +87,18 @@ var refusalReasons = map[firewall.BlockRefusal]admission.Reason{
 	firewall.BlockRefusedAllowed:     admission.ReasonProtected,
 }
 
+// refusalReason is the admission reason for the engine's refusal of p's
+// member. The guard refuses a range that covers an address it protects or
+// allows; blocking the range would cut that address off with the attack,
+// so the range is collateral.
+func refusalReason(p execPick, refusal firewall.BlockRefusal) (admission.Reason, bool) {
+	reason, known := refusalReasons[refusal]
+	if known && reason == admission.ReasonProtected && p.c.Key.Kind == admission.KindBlockSubnet {
+		return admission.ReasonCollateral, true
+	}
+	return reason, known
+}
+
 // execute runs the turn's block picks as one batch (one batch
 // start per turn, one in flight). The engine checks every member against
 // one snapshot before anything is reserved; the members it accepts are
@@ -529,7 +541,7 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 		}
 		return true, nil
 	case check.Refusal != "":
-		if reason, known := refusalReasons[check.Refusal]; known {
+		if reason, known := refusalReason(p, check.Refusal); known {
 			// The dry-run comparison keeps its own rows; only a live
 			// refusal is counted here.
 			if o.forecasting() {

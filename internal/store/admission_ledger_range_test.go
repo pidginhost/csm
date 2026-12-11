@@ -2,6 +2,9 @@ package store
 
 import (
 	"encoding/binary"
+	"errors"
+	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 
@@ -327,4 +330,180 @@ func TestReopenRejectsRangeNamedAsEvictor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// collateralAt names what for exactly the listed prefixes and counts the
+// questions it is asked.
+func collateralAt(what string, asked *int, at ...admission.Target) admission.CollateralLookup {
+	return func(p netip.Prefix) (string, bool) {
+		*asked++
+		for _, target := range at {
+			if target.Prefix() == p {
+				return what, true
+			}
+		}
+		return "", false
+	}
+}
+
+// wantCollateral fails unless err withholds a range as collateral that
+// covers what.
+func wantCollateral(t *testing.T, step string, err error, what string) {
+	t.Helper()
+	var w *admission.WithheldForCollateral
+	if reason, _ := admission.ReasonOf(err); reason != admission.ReasonCollateral || !errors.As(err, &w) || w.What != what {
+		t.Fatalf("%s: err = %v, want withheld as collateral covering %s", step, err, what)
+	}
+}
+
+// A range withheld because it would cut off protected addresses is
+// withheld on purpose: nothing is reserved or charged, and Critical work
+// ended for it raises no notice and no Critical summary. It counts one
+// ending.
+func TestAdmissionLedgerCollateralRaisesNoNotice(t *testing.T) {
+	f := newLedgerFixture(t)
+	prefix, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityCritical)
+	tier := f.entryTier(id)
+	if tier.Severity != admission.SeverityCritical {
+		t.Fatalf("tier = %+v, want Critical", tier)
+	}
+	notices, records := f.notices(), f.storageState().NoticeRecords
+	ceiling, attempts := f.ceilingState(), f.attemptRows()
+	f.l.SetCollateral(collateralAt("trusted_proxy", new(int), prefix))
+	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantCollateral(t, "Reserve", err, "trusted_proxy")
+	if granted {
+		t.Fatal("a collateral range was reserved")
+	}
+	if _, err = f.l.Terminate(id, admission.ReasonCollateral); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.notices(); !reflect.DeepEqual(got, notices) || f.storageState().NoticeRecords != records {
+		t.Fatalf("notices changed: %+v -> %+v", notices, got)
+	}
+	if n := f.countOf(admission.EventEnded, admission.ReasonCollateral, tier); n != 1 {
+		t.Fatalf("ended count = %d, want 1", n)
+	}
+	if !reflect.DeepEqual(f.ceilingState(), ceiling) || f.attemptRows() != attempts {
+		t.Fatal("a collateral ending spent an attempt or a ceiling charge")
+	}
+}
+
+// Customer standing is checked before collateral: a range with both is
+// withheld for standing and the collateral lookup is never asked. With
+// collateral alone a range is withheld as collateral at reservation and at
+// a dry-run ending, changing nothing. An address block is never withheld
+// as collateral, whatever the lookup answers.
+func TestCollateralAfterStanding(t *testing.T) {
+	t.Run("standing and collateral", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		prefix, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+		asked := 0
+		f.l.SetStanding(standingAt("carol", prefix))
+		f.l.SetCollateral(collateralAt("infra_ip", &asked, prefix))
+		_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+		wantWithheld(t, "Reserve", err, "carol")
+		_, _, err = f.l.EndDryRun(id)
+		wantWithheld(t, "EndDryRun", err, "carol")
+		if granted || asked != 0 {
+			t.Fatalf("granted %v, collateral asked %d times; want standing alone to answer", granted, asked)
+		}
+	})
+	t.Run("collateral alone", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		prefix, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+		asked := 0
+		f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+		f.l.SetCollateral(collateralAt("infra_ip", &asked, prefix))
+		before := f.snapshot()
+		_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+		wantCollateral(t, "Reserve", err, "infra_ip")
+		_, _, err = f.l.EndDryRun(id)
+		wantCollateral(t, "EndDryRun", err, "infra_ip")
+		if granted || asked != 2 || !reflect.DeepEqual(before, f.snapshot()) {
+			t.Fatalf("granted %v, asked %d times; a collateral refusal changed the ledger", granted, asked)
+		}
+	})
+	t.Run("address block", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		id := f.queued()
+		asked := 0
+		f.l.SetCollateral(func(netip.Prefix) (string, bool) { asked++; return "infra_ip", true })
+		if _, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted || asked != 0 {
+			t.Fatalf("address Reserve: granted %v, %v, collateral asked %d times", granted, err, asked)
+		}
+	})
+}
+
+// Range work a schedule or a preview selection would leave waiting is
+// withheld first when it covers protected addresses: a held range ends as
+// collateral instead of waiting until it ages out. The ending is reported
+// with its refusal and raises no notice. Standing still comes first.
+func TestDeferredRangeWithheldForCollateral(t *testing.T) {
+	// heldRange queues a Critical range whose prefix an unknown attempt of
+	// an earlier range holds.
+	heldRange := func(t *testing.T, f *ledgerFixture) (admission.Target, admission.CandidateID) {
+		t.Helper()
+		prefix, first := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityCritical)
+		_, a, _, err := f.l.Reserve(first, admission.LaneGeneral, f.wall.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionUnknown); err != nil {
+			t.Fatal(err)
+		}
+		f.nextGeneration()
+		req := f.request("198.51.100.8", f.published(evidenceSpec{target: "198.51.100.8", cursor: "range-again", severity: admission.SeverityCritical}))
+		req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryMailSubnet
+		_, id := f.enqueue(req)
+		return prefix, id
+	}
+	for name, selection := range map[string]func(f *ledgerFixture){
+		"schedule": func(f *ledgerFixture) {
+			if _, err := f.l.Schedule(allSlots, nil); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+		"preview": func(f *ledgerFixture) { f.preview(nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLedgerFixture(t)
+			prefix, id := heldRange(t, f)
+			selection(f)
+			if c := f.candidateOf(id); c.State != admission.StateQueued || c.Reason != admission.ReasonPendingRecovery {
+				t.Fatalf("held range %s/%s, want queued as pending_recovery", c.State, c.Reason)
+			}
+			var reported []error
+			f.l.ObserveRefusals(func(_ admission.Candidate, err error, _ time.Time) { reported = append(reported, err) })
+			notices := f.notices()
+			f.l.SetCollateral(collateralAt("cdn_edge", new(int), prefix))
+			selection(f)
+			if c := f.candidateOf(id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCollateral || c.Attempts != 0 {
+				t.Fatalf("range %s/%s, %d attempts; want withheld as collateral", c.State, c.Reason, c.Attempts)
+			}
+			if len(reported) != 1 {
+				t.Fatalf("reported %v, want the one collateral ending", reported)
+			}
+			wantCollateral(t, "reported ending", reported[0], "cdn_edge")
+			if got := f.notices(); !reflect.DeepEqual(got, notices) {
+				t.Fatalf("notices changed: %+v -> %+v", notices, got)
+			}
+		})
+	}
+	t.Run("standing first", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		prefix, id := heldRange(t, f)
+		asked := 0
+		f.l.SetStanding(standingAt("carol", prefix))
+		f.l.SetCollateral(collateralAt("cdn_edge", &asked, prefix))
+		if _, err := f.l.Schedule(allSlots, nil); err != nil {
+			t.Fatal(err)
+		}
+		if c := f.candidateOf(id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding || asked != 0 {
+			t.Fatalf("range %s/%s, collateral asked %d times; want withheld for standing", c.State, c.Reason, asked)
+		}
+	})
 }

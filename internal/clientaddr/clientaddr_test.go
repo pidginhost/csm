@@ -221,6 +221,26 @@ func TestCoversIncludesListedAddressesOfThisHost(t *testing.T) {
 	}
 }
 
+// A range overlaps the list when an entry lies inside it or it lies inside
+// an entry; a range beside every entry does not.
+func TestTrustedOverlaps(t *testing.T) {
+	for _, tc := range []struct {
+		entries []string
+		want    bool
+	}{
+		{[]string{"198.51.100.70"}, true},
+		{[]string{"198.51.100.0/24"}, true},
+		{[]string{"2001:db8::/32"}, false},
+		{[]string{"203.0.113.0/24", "198.51.100.10"}, false},
+		{nil, false},
+	} {
+		trusted := mustParse(t, tc.entries...)
+		if got := trusted.Overlaps(netip.MustParsePrefix("198.51.100.64/26")); got != tc.want {
+			t.Errorf("entries %v: Overlaps(198.51.100.64/26) = %v, want %v", tc.entries, got, tc.want)
+		}
+	}
+}
+
 // Membership and header trust are separate questions: a listed address of
 // this host, or any listed address while the interface set cannot be read,
 // is covered but its header is never trusted.

@@ -1602,16 +1602,17 @@ Opening the ledger checks retired attempts against the stored clock, even after 
 
 ### Endings without a new attempt
 
-Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`, or withheld as `customer_standing`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last four differ in what they count and record:
+Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`, or withheld as `customer_standing` or `collateral`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last five differ in what they count and record:
 
 | Ending | Counts | Notice | Minimum schema |
 |--------|--------|--------|----------------|
 | `verdict_allow` | One ended count | The notice that Critical or C3 work raises when it is refused | 9 |
 | `disabled` | One ended count | None, since the operator turned the response off | 10 |
 | `customer_standing` | One ended count | None, since the block is withheld on purpose | Any, with the customer standing feature bit |
+| `collateral` | One ended count | None, since the range is withheld on purpose | Any |
 | `dry_run` | One `dry_run` outcome in the windows and no queue event | None | 9 |
 
-None of the four makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
+None of the five makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
 
 #### Existing effect
 
@@ -1644,6 +1645,14 @@ Once retry backoff ends, reserving an expired retry returns `stale` even if its 
 A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
 
 A full outcome bucket, with every key at its largest count, is 34396 bytes against a bound of 34 KiB.
+
+#### Collateral
+
+A range block that would cut off something that must never be blocked ends as `collateral`. The owner installs a lookup, which reads only the live config and in-memory ranges. It answers for `infra_ips` entries and loopback, DoS-exempt and known mail provider ranges, verified bot ranges, built-in CDN edges and trusted proxies. The ledger asks it under its lock, after customer standing, wherever it checks standing. Standing wins when both apply. An address or service block is never withheld as collateral.
+
+At dispatch, the firewall guard can still refuse a range member that covers a protected or allowed address, including a resolved `infra_ips` host or an address of this host. That refusal also ends the pick as `collateral`, before anything is reserved or charged.
+
+A collateral ending never raises a notice and never counts in the Critical summary. Older builds already know the reason.
 
 #### Dry run
 

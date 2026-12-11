@@ -261,6 +261,8 @@ CSM reads the spray classification from the firewall state, so a missing or stal
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
 
+The legacy path still applies range blocks. Admission counts a range preview as withheld, as `collateral`, when the range covers an `infra_ips` entry, a DoS-exempt or known mail provider range, a verified bot range, a built-in CDN edge or a `trusted_proxies` entry. [Customer standing](#customer-standing) is checked first. A collateral range raises no alert and no notice.
+
 The subnet history is pruned hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
 
 ### Mail login spray blocks
