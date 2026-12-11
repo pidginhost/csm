@@ -99,6 +99,7 @@ var attributionEvidence = map[string]string{
 	"phishing_kit_archive_unscannable": "TestScanForPhishingWarnsOnSkippedZip",
 
 	"htaccess_auto_prepend":         "TestHtaccessFindingsAttributeByPath",
+	"php_shield_override":           "TestShieldOverrideFindingsAttributeByPath",
 	"htaccess_cgi_handler_abuse":    "TestHtaccessFindingsAttributeByPath",
 	"htaccess_errordocument_hijack": "TestHtaccessFindingsAttributeByPath",
 	"htaccess_filesmatch_shield":    "TestHtaccessFindingsAttributeByPath",
