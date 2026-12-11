@@ -764,6 +764,26 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 	if link == (admission.EffectLink{}) {
 		return admission.Candidate{}, admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "an existing effect needs the block that enforces it")
 	}
+	return l.finishEnding(id, admission.StateRefused, admission.ReasonExistingEffect, link, 0)
+}
+
+// FinishWithheld records that the firewall's recheck refused the current
+// attempt, a range, for what it would cut off with the attack: the attempt
+// fails, keeping its reservation's charge, and with attempts left the pick
+// ends withheld for reason in the same transaction, so it is never retried.
+// On the last attempt the pick fails and its notice names reason. The same
+// ending again is a no-op.
+func (l *AdmissionLedger) FinishWithheld(id admission.ActionID, reason admission.Reason) (admission.Candidate, admission.AttemptRecord, error) {
+	if reason.Disposition() != admission.DispositionWithheld {
+		return admission.Candidate{}, admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "reason does not withhold a candidate")
+	}
+	return l.finishEnding(id, admission.StateWithheld, reason, admission.EffectLink{}, reason)
+}
+
+// finishEnding fails the current attempt and, with attempts left, ends its
+// pick as state for reason, linked when link is set; notice names the
+// refusal of a last attempt, zero for its plain outcome.
+func (l *AdmissionLedger) finishEnding(id admission.ActionID, state admission.State, reason admission.Reason, link admission.EffectLink, notice admission.Reason) (admission.Candidate, admission.AttemptRecord, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now, err := l.recordedClock()
@@ -782,7 +802,7 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 			return admission.ErrTransitionConflict
 		}
 		if c.State.Terminal() && c.State != admission.StateFailed &&
-			(c.State != admission.StateRefused || c.Reason != admission.ReasonExistingEffect ||
+			(c.State != state || c.Reason != reason ||
 				c.Link.Effect != link.Effect || !c.Link.ExpiresAt.Equal(link.ExpiresAt)) {
 			return admission.ErrCandidateTerminal
 		}
@@ -791,7 +811,7 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 			return loadErr
 		}
 		from := c.State
-		changed, stepErr := q.finishAttempt(&a, &c, admission.DispositionFailed, 0, admission.VictimSpared, 0, l.elapsed)
+		changed, stepErr := q.finishAttempt(&a, &c, admission.DispositionFailed, notice, admission.VictimSpared, 0, l.elapsed)
 		if stepErr != nil {
 			return stepErr
 		}
@@ -806,7 +826,7 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 			}
 		}
 		if c.State == admission.StateQueued {
-			if stepErr = q.terminate(a.Attempt.Candidate, &c, admission.StateRefused, admission.ReasonExistingEffect, link); stepErr != nil {
+			if stepErr = q.terminate(a.Attempt.Candidate, &c, state, reason, link); stepErr != nil {
 				return stepErr
 			}
 			c.Transitions++

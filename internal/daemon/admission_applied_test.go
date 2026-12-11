@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -269,5 +271,106 @@ func TestAdmissionAppliedWaitsForItsDestinations(t *testing.T) {
 				t.Errorf("a refused delivery marked the attack record")
 			}
 		})
+	}
+}
+
+// An applied range whose verified row still stands is recorded where the
+// legacy subnet writer records its own: the netblock history, so the
+// escalation sees the range's offenders answered, and a Critical auto_block
+// finding naming the range. It writes no address row, threat row or attack
+// mark, and a replay records nothing twice.
+func TestAppliedPrefixRowMarksLegacyState(t *testing.T) {
+	dir := t.TempDir()
+	sdb, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	st, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	blockedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	expires := blockedAt.Add(24 * time.Hour)
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := appliedRow(t, "8", "198.51.100.7", expires)
+	row.Kind, row.Target, row.FindingID = admission.KindBlockSubnet, prefix, "0123456789abcdef"
+	data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{
+		{CIDR: "198.51.100.0/24", Reason: "CSM auto-block: mail_subnet_spray", Source: firewall.SourceAutoResponse, ActionID: string(row.Attempt.ID), BlockedAt: blockedAt, ExpiresAt: expires, Automatic: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Join(dir, "firewall"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "firewall", "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(checks.SetGlobalThreatDBForTest(dir))
+	adb := attackdb.NewForTest(map[string]*attackdb.IPRecord{"198.51.100.7": {IP: "198.51.100.7"}})
+	previous := attackdb.Global()
+	attackdb.SetGlobal(adb)
+	t.Cleanup(func() { attackdb.SetGlobal(previous) })
+	cfg := &config.Config{StatePath: dir}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
+	d := New(cfg, st, nil, "")
+	opts := d.admissionOptions(nil)
+	stop, served := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(served)
+		d.appliedBlocks.serve(d, stop)
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-served
+	})
+	notices := func() int {
+		history, _ := st.ReadHistory(10, 0)
+		n := 0
+		for _, f := range history {
+			if f.Check == "auto_block" && f.Severity == alert.Critical && strings.Contains(f.Message, "198.51.100.0/24") {
+				n++
+			}
+		}
+		return n
+	}
+	for range 2 {
+		if err = opts.Applied([]admission.AuditRow{row}); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for notices() == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("the applied range raised no auto_block finding")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	// The replay is queued behind the first delivery; give it time to land.
+	time.Sleep(50 * time.Millisecond)
+	if n := notices(); n != 1 {
+		t.Fatalf("%d auto_block findings for the range, want one", n)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "netblock_history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history struct{ Subnets map[string]time.Time }
+	if err = json.Unmarshal(raw, &history); err != nil {
+		t.Fatal(err)
+	}
+	if at := history.Subnets["198.51.100.0/24"]; !at.Equal(blockedAt) {
+		t.Fatalf("netblock history %+v, want the range answered at %v", history.Subnets, blockedAt)
+	}
+	if tracked := trackedAddresses(t, dir); len(tracked) != 0 {
+		t.Fatalf("tracker %v, want no address row for a range", tracked)
+	}
+	if _, found := sdb.GetPermanentBlock("198.51.100.0/24"); found {
+		t.Fatal("a range wrote a threat row")
+	}
+	if rec := adb.LookupIP("198.51.100.7"); rec == nil || rec.AutoBlocked {
+		t.Fatalf("attack record %+v, want no blocked mark from a range", rec)
 	}
 }

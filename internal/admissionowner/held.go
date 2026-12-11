@@ -37,8 +37,7 @@ func (o *Owner) observeHeld() error {
 	}
 	actions := make([]firewall.BlockAction, len(asked))
 	for i, h := range asked {
-		addr, _ := h.Target.Addr()
-		actions[i] = firewall.BlockAction{Action: string(h.Action), IP: addr.String()}
+		actions[i] = blockAction(h.Action, h.Target)
 	}
 	held, err := engine.HeldBlockActions(actions)
 	if err != nil {
@@ -50,8 +49,7 @@ func (o *Owner) observeHeld() error {
 		// An element lost outside CSM leaves its row behind. Retire it as
 		// an evicted victim's row, so a firewall reload cannot restore what
 		// the ledger no longer counts.
-		addr, _ := h.Target.Addr()
-		o.queueEvicted(firewall.BlockAction{Action: string(h.Action), IP: addr.String()})
+		o.queueEvicted(blockAction(h.Action, h.Target))
 	}
 	if len(gone) > 0 {
 		// Do not leave restorable rows waiting for the next held check.

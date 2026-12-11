@@ -38,7 +38,11 @@ func (d *Daemon) consumeAppliedBlocks(rows []admission.AuditRow) error {
 		standing, readErr = d.standingAppliedBlocks(rows)
 		entries := make([]store.PermanentBlockEntry, 0, len(standing))
 		for _, b := range standing {
-			entries = append(entries, store.PermanentBlockEntry{IP: b.IP, Reason: b.Reason, ExpiresAt: b.ExpiresAt})
+			// The threat database holds addresses; a range is recorded only
+			// where the legacy subnet writer records its own.
+			if b.CIDR == "" {
+				entries = append(entries, store.PermanentBlockEntry{IP: b.IP, Reason: b.Reason, ExpiresAt: b.ExpiresAt})
+			}
 		}
 		return entries
 	})
@@ -64,17 +68,24 @@ func (d *Daemon) consumeAppliedBlocks(rows []admission.AuditRow) error {
 }
 
 // standingAppliedBlocks returns each row whose action's verified firewall
-// row still stands at the row's address and expiry, as that row records it.
+// row still stands at the row's address or prefix and expiry, as that row
+// records it. A range carries its prefix and no address.
 func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.AdmissionBlock, error) {
 	state, err := loadAppliedState(d.currentCfg().StatePath)
 	if err != nil {
 		return nil, fmt.Errorf("reading verified firewall state for applied blocks: %w", err)
 	}
 	standing := make(map[string]firewall.BlockedEntry)
+	nets := make(map[string]firewall.SubnetEntry)
 	if state != nil {
 		for _, b := range state.Blocked {
 			if b.ActionID != "" {
 				standing[b.ActionID] = b
+			}
+		}
+		for _, n := range state.BlockedNet {
+			if n.ActionID != "" {
+				nets[n.ActionID] = n
 			}
 		}
 	}
@@ -82,6 +93,11 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 	for _, r := range rows {
 		addr, ok := r.Target.Addr()
 		if !ok {
+			n, exists := nets[string(r.Attempt.ID)]
+			prefix, parseErr := netip.ParsePrefix(n.CIDR)
+			if exists && parseErr == nil && prefix.Masked() == r.Target.Prefix() && n.ExpiresAt.Equal(r.ExpiresAt) {
+				blocks = append(blocks, checks.AdmissionBlock{CIDR: r.Target.Prefix().String(), ActionID: n.ActionID, Reason: n.Reason, Check: r.Check, FindingID: r.FindingID, BlockedAt: n.BlockedAt, ExpiresAt: n.ExpiresAt})
+			}
 			continue
 		}
 		ip := addr.String()

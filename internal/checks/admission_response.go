@@ -103,8 +103,14 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 		return taken(executes, kind, err, nil), false
 	}
 	err = submit(a, live, executes, kind, target, e, via, ttl...)
-	accepted := err == nil && executes && kind == admission.KindBlockIP
+	accepted := err == nil && executes && admissionBlock(kind)
 	return taken(executes, kind, nil, err), accepted
+}
+
+// admissionBlock reports whether admission applies blocks of kind itself
+// while it runs blocks: an address's or a range's.
+func admissionBlock(kind admission.Kind) bool {
+	return kind == admission.KindBlockIP || kind == admission.KindBlockSubnet
 }
 
 // scopeEntry is the entry a response through via answers through. A zero
@@ -126,7 +132,7 @@ func scopeEntry(via admission.Entry) admission.Entry {
 // where admission could not answer at all. A rewritten address anyone can
 // choose is refused for good: see forgeableRewrite.
 func taken(executes bool, kind admission.Kind, mintErr, respondErr error) bool {
-	if !executes || kind != admission.KindBlockIP {
+	if !executes || !admissionBlock(kind) {
 		return false
 	}
 	err := mintErr
@@ -179,10 +185,13 @@ func writableSpray(f alert.Finding) bool {
 // subnet entry, with each counted address as a root, read as its tracker
 // recorded it, newest first, at most as many as one candidate holds. A
 // spray recorded without its constituents names no address of its own.
-func respondSpray(f alert.Finding, cidr string) {
+// It reports whether legacy must leave the prefix to admission: a root
+// admission accepted makes the range its own, and so do final answers
+// for every root.
+func respondSpray(f alert.Finding, cidr string) bool {
 	if len(f.SprayConstituents) == 0 {
-		respond(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return
+		taken, _ := respond(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
+		return taken
 	}
 	constituents := slices.Clone(f.SprayConstituents)
 	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
@@ -191,12 +200,15 @@ func respondSpray(f alert.Finding, cidr string) {
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
+	accepted, allTaken := false, true
 	for _, c := range constituents[:min(len(constituents), admission.MaxRoots)] {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		respond(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
+		taken, ok := respond(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
+		accepted, allTaken = accepted || ok, allTaken && taken
 	}
+	return accepted || allTaken
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.
@@ -369,7 +381,7 @@ func answerRoot(a ResponseAdmission, live, executes bool, kind admission.Kind, t
 // While admission runs blocks, a block outside that scope is legacy's to
 // apply, so admission only previews it.
 func submit(a ResponseAdmission, live, executes bool, kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
-	if kind == admission.KindBlockIP && live && !executes {
+	if admissionBlock(kind) && live && !executes {
 		return a.RespondPreview(kind, target, e, via, ttl...)
 	}
 	return a.Respond(kind, target, e, via, ttl...)

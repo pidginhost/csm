@@ -656,3 +656,34 @@ func TestAddressBatchDoesNotDependOnSubnetDump(t *testing.T) {
 		t.Fatalf("apply = %+v, %v", got, err)
 	}
 }
+
+// A snapshot answer names the prefix it answers, so the owner can match
+// its answers to range members as it matches address members.
+func TestSnapshotAnswerNamesPrefix(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	m := f.prefixMember("act_range", "198.51.100.0/24")
+	got, err := f.e.BlockAdmissionSnapshot([]BlockMember{m}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Answers) != 1 || got.Answers[0].Action != m.Action || got.Answers[0].Net != m.Net || got.Answers[0].IP != "" {
+		t.Fatalf("answers = %+v, want one naming %s", got.Answers, m.Net)
+	}
+}
+
+// An admission range row whose effect is unproven is not in the kernel,
+// yet it still counts as two admission slots: the ledger holds both for
+// the unknown attempt until it is retired, so the two sides agree.
+func TestOccupantsCountUnverifiedAdmissionSubnet(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{
+		{CIDR: "198.51.100.0/24", Reason: "lane general", BlockedAt: at, ExpiresAt: at.Add(3 * time.Hour), ActionID: "act_0123456789abcdef0123456789abcdef", Unverified: true},
+	}})
+	got, err := f.e.BlockAdmissionSnapshot(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Admission != 2 || got.Unclaimed != 0 {
+		t.Fatalf("occupants = %+v; want 2 admission and none unclaimed", got)
+	}
+}

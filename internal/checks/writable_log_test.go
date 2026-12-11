@@ -173,6 +173,8 @@ func TestWritableLogSubnetNeverBlocks(t *testing.T) {
 				b := withBlocker(t)
 				a := withAdmission(t)
 				a.executes = mode == "executing"
+				// Ranges stay with legacy, so the journal spray shows its write.
+				a.entries = []admission.Entry{admission.EntryScan}
 				if mode == "absent" {
 					SetResponseAdmission(nil)
 				}

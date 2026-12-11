@@ -1172,7 +1172,7 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 		// A deferral already names why the work waits; relabelling it costs a
 		// write the next served turn undoes. Legacy applies a preview, so no
 		// engine gates it.
-		if c.State != admission.StateQueued || c.Key.Kind != admission.KindBlockIP || c.Preview || c.Reason != 0 ||
+		if c.State != admission.StateQueued || !executesKind(c.Key.Kind) || c.Preview || c.Reason != 0 ||
 			o.now.Before(c.NotBefore) || answers[id] == admission.AnswerPending || answers[id] == admission.AnswerAllow {
 			continue
 		}
@@ -1184,10 +1184,13 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 }
 
 // serve runs the schedule's picks. With an engine its block_ip picks run
-// as one batch, and a refused policy holds every firewall pick; any other
-// pick, and a block stamped as a preview, is previewed. The schedule has
-// already deferred the work its budgets and the set's free slots cannot
-// serve and revalidated each pick under the same state.
+// as one batch, or, when a range comes first in the schedule's order, that
+// range runs alone, as the engine takes a range only by itself; the
+// picks not run wait for later turns. A refused policy holds
+// every firewall pick; any other pick, and a block stamped as a preview,
+// is previewed. The schedule has already deferred the work its budgets and
+// the set's free slots cannot serve and revalidated each pick under the
+// same state.
 func (o *Owner) serve() error {
 	if err := o.refuseDisabled(); err != nil {
 		return err
@@ -1208,7 +1211,8 @@ func (o *Owner) serve() error {
 	if err != nil {
 		return fmt.Errorf("scheduling the queue: %w", err)
 	}
-	var blocks []execPick
+	var blocks, ranges []execPick
+	rangeFirst := false
 	for _, p := range picks {
 		c, readErr := o.ledger.Candidate(p.ID)
 		if readErr != nil {
@@ -1224,6 +1228,9 @@ func (o *Owner) serve() error {
 			err = o.holdForPolicy(pick)
 		case c.Key.Kind == admission.KindBlockIP && o.executing():
 			blocks = append(blocks, pick)
+		case c.Key.Kind == admission.KindBlockSubnet && o.executing():
+			rangeFirst = rangeFirst || len(blocks) == 0
+			ranges = append(ranges, pick)
 		default:
 			err = o.preview(pick)
 		}
@@ -1232,6 +1239,8 @@ func (o *Owner) serve() error {
 		}
 	}
 	switch {
+	case rangeFirst:
+		return o.execute(ranges[:1])
 	case len(blocks) > 0:
 		return o.execute(blocks)
 	case o.executing() && o.policyErr == nil && o.execHold != nil:

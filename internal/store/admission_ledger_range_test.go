@@ -276,22 +276,65 @@ func TestRangeHoldingsByScope(t *testing.T) {
 	}
 }
 
-func TestAddressReadbackSkipsRanges(t *testing.T) {
+// The held check asks about a verified range as it asks about an address:
+// the firewall finds a range's row by its action. A range missed by two
+// answers left the kernel early and gives back both its slots.
+func TestHeldChecksAskRanges(t *testing.T) {
 	f := liveLedgerFixture(t)
 	prefix, subnet := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
 	addr := f.verifiedWith("192.0.2.20", admission.SeverityHigh, 2*time.Hour)
 	h := HeldEffect{Action: subnet.Attempt.ID, Target: prefix, ExpiresAt: subnet.ExpiresAt}
+	var gone []HeldEffect
 	for range 2 {
-		asked, err := f.l.HeldEffects(1)
-		if err != nil || len(asked) != 1 || asked[0].Action != addr.Attempt.ID {
-			t.Errorf("held address batch %+v, %v, want the address", asked, err)
+		asked, err := f.l.HeldEffects(10)
+		if err != nil || len(asked) != 2 || asked[0] != h || asked[1].Action != addr.Attempt.ID {
+			t.Fatalf("held batch %+v, %v, want the range and the address", asked, err)
 		}
-		if gone, err := f.l.ObserveHeld([]HeldEffect{h}, []bool{false}); err != nil || len(gone) != 0 {
-			t.Fatalf("address readback retired a range: %+v, %v", gone, err)
+		if gone, err = f.l.ObserveHeld(asked, []bool{false, true}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if tally, err := f.l.EffectTally(); err != nil || tally.General != 3 {
-		t.Fatalf("tally %+v, %v, want three held slots", tally, err)
+	if len(gone) != 1 || gone[0] != h {
+		t.Fatalf("gone %+v, want the range", gone)
+	}
+	if tally, err := f.l.EffectTally(); err != nil || tally.General != 1 {
+		t.Fatalf("tally %+v, %v, want only the address's slot", tally, err)
+	}
+}
+
+// A firewall recheck that refuses a range for what it would cut off ends
+// the attempt failed, keeping the reservation's charge, and the range
+// withheld for that reason in the same transaction: it is never retried.
+// The same ending again changes nothing; a reason that withholds nothing
+// is refused.
+func TestFinishWithheldEndsRangeWithoutRetry(t *testing.T) {
+	f := liveLedgerFixture(t)
+	_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	charged := f.ceilingState()
+	if _, _, err = f.l.FinishWithheld(a.Attempt.ID, admission.ReasonProtected); err == nil {
+		t.Fatal("a reason that withholds nothing ended the range")
+	}
+	c, done, err := f.l.FinishWithheld(a.Attempt.ID, admission.ReasonCollateral)
+	if err != nil || done.State != admission.StateFailed || c.State != admission.StateWithheld || c.Reason != admission.ReasonCollateral || c.Attempts != 1 {
+		t.Fatalf("FinishWithheld = %+v, %+v, %v", c, done, err)
+	}
+	if got := f.ceilingState(); got != charged {
+		t.Fatalf("ceiling %+v, want the reservation's charge %+v and nothing more", got, charged)
+	}
+	tally, err := f.l.EffectTally()
+	if err != nil || tally.General != 0 {
+		t.Fatalf("tally %+v, %v, want the range's slots back", tally, err)
+	}
+	again, _, err := f.l.FinishWithheld(a.Attempt.ID, admission.ReasonCollateral)
+	if err != nil || again.Transitions != c.Transitions {
+		t.Fatalf("repeat = %+v, %v; want no change", again, err)
 	}
 }
 

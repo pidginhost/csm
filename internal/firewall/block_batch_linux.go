@@ -704,7 +704,7 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 	snap.elapsed = e.lease.at
 	out := BlockAdmission{Answers: make([]BlockAnswer, len(members)), Temporary: snap.temp, Limit: e.cfg.DenyTempIPLimit, ShadowHeld: map[string]bool{}}
 	for i, m := range members {
-		out.Answers[i] = BlockAnswer{Action: m.Action, IP: m.IP, BlockCheck: BlockCheck{Refusal: refusals[i], Existing: snap.existing(m, refusals[i])}}
+		out.Answers[i] = BlockAnswer{Action: m.Action, IP: m.IP, Net: m.Net, BlockCheck: BlockCheck{Refusal: refusals[i], Existing: snap.existing(m, refusals[i])}}
 	}
 	snap.occupants(&out, e.expiryNow())
 	out.Unproven = e.blockActionsUnproven != nil

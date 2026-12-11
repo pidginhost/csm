@@ -207,8 +207,12 @@ func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []adm
 		return flip != ""
 	}
 	for _, e := range admissionExecutableEntries {
+		kind := admission.KindBlockIP
+		if e.Range() {
+			kind = admission.KindBlockSubnet
+		}
 		allowed := func(check string) bool {
-			return checks.AutomaticResponseAllowed(cfg, admission.KindBlockIP, e, check)
+			return checks.AutomaticResponseAllowed(cfg, kind, e, check)
 		}
 		if !slices.ContainsFunc(served[e], allowed) {
 			continue

@@ -15,7 +15,8 @@ import (
 
 var _ BlockEngine = (*firewall.Engine)(nil)
 
-// fakeBlocks is an engine whose answers the test scripts by address.
+// fakeBlocks is an engine whose answers the test scripts by address, or by
+// prefix for a range.
 type fakeBlocks struct {
 	mu     sync.Mutex
 	refuse map[string]firewall.BlockRefusal
@@ -96,13 +97,13 @@ func (f *fakeBlocks) CheckBlockBatchEffects(members []firewall.BlockMember) ([]f
 	}
 	out := make([]firewall.BlockCheck, len(members))
 	for i, m := range members {
-		out[i].Refusal = f.refuse[m.IP]
+		out[i].Refusal = f.refuse[fakeKey(m.IP, m.Net)]
 		if r, ok := f.refuseAt[i]; ok {
 			out[i].Refusal = r
 		}
 		if out[i].Refusal == firewall.BlockRefusedExisting {
 			out[i].Existing = fakeExisting
-			if named, ok := f.existing[m.IP]; ok {
+			if named, ok := f.existing[fakeKey(m.IP, m.Net)]; ok {
 				out[i].Existing = named
 			}
 		}
@@ -137,12 +138,12 @@ func (f *fakeBlocks) BlockAdmissionSnapshot(members []firewall.BlockMember, shad
 		}
 	}
 	for i, m := range members {
-		out.Answers[i] = firewall.BlockAnswer{Action: m.Action, IP: m.IP}
-		switch refusal := f.refuse[m.IP]; refusal {
+		out.Answers[i] = firewall.BlockAnswer{Action: m.Action, IP: m.IP, Net: m.Net}
+		switch refusal := f.refuse[fakeKey(m.IP, m.Net)]; refusal {
 		case firewall.BlockRefusedFull, firewall.BlockRefusedDuplicate:
 		case firewall.BlockRefusedExisting:
 			out.Answers[i].Refusal, out.Answers[i].Existing = refusal, fakeExisting
-			if named, ok := f.existing[m.IP]; ok {
+			if named, ok := f.existing[fakeKey(m.IP, m.Net)]; ok {
 				out.Answers[i].Existing = named
 			}
 		default:
@@ -171,13 +172,13 @@ func (f *fakeBlocks) ApplyBlockBatch(members []firewall.BlockMember) ([]firewall
 		return out, nil
 	}
 	for i, m := range members {
-		r, ok := f.results[m.IP]
+		r, ok := f.results[fakeKey(m.IP, m.Net)]
 		if !ok {
 			r = firewall.BlockResult{Effect: firewall.BlockApplied}
 		}
 		out[i] = r
 		if r.Effect == firewall.BlockFailed && r.Refusal == firewall.BlockRefusedExisting {
-			f.refuse[m.IP] = firewall.BlockRefusedExisting
+			f.refuse[fakeKey(m.IP, m.Net)] = firewall.BlockRefusedExisting
 		}
 	}
 	if f.afterApply != nil {
@@ -201,7 +202,7 @@ func (f *fakeBlocks) RetireBlockActions(actions []firewall.BlockAction) ([]bool,
 	}
 	out := make([]bool, len(actions))
 	for i, a := range actions {
-		out[i] = !f.present[a.IP]
+		out[i] = !f.present[fakeKey(a.IP, a.Net)]
 	}
 	if f.retireShort {
 		return out[:len(out)-1], nil
@@ -218,7 +219,7 @@ func (f *fakeBlocks) LiftBlockActions(actions []firewall.BlockAction) ([]bool, e
 	}
 	out := make([]bool, len(actions))
 	for i, a := range actions {
-		out[i] = !f.liftHeld[a.IP]
+		out[i] = !f.liftHeld[fakeKey(a.IP, a.Net)]
 	}
 	return out, nil
 }
@@ -232,12 +233,21 @@ func (f *fakeBlocks) HeldBlockActions(actions []firewall.BlockAction) ([]bool, e
 	}
 	out := make([]bool, len(actions))
 	for i, a := range actions {
-		out[i] = !f.removed[a.IP]
+		out[i] = !f.removed[fakeKey(a.IP, a.Net)]
 	}
 	if f.heldShort && len(out) > 0 {
 		return out[:len(out)-1], nil
 	}
 	return out, nil
+}
+
+// fakeKey names a member or an action by its address, or by its prefix
+// for a range.
+func fakeKey(ip string, prefix netip.Prefix) string {
+	if prefix.IsValid() {
+		return prefix.String()
+	}
+	return ip
 }
 
 func (f *fakeBlocks) heldCalls() [][]firewall.BlockAction {
@@ -421,8 +431,7 @@ func TestOwnerMapsEngineRefusals(t *testing.T) {
 // The firewall guard refuses a range member that covers an address it
 // protects or allows. Blocking the range would cut that address off with
 // the attack, so the pick ends withheld as collateral before anything is
-// reserved, charged or applied. serve previews ranges, so the pick is
-// handed to execute directly.
+// reserved, charged or applied.
 func TestOwnerEngineGuardRefusalIsCollateral(t *testing.T) {
 	for _, tc := range []struct {
 		refusal  firewall.BlockRefusal

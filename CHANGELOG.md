@@ -44,6 +44,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Spam learning now also runs on rspamd 4.3.
 - `finding-stream compare` passes a run or preview flip only when that run's status explicitly reports no lost comparison records.
 - Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
+- Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
 
 ### Fixed
 

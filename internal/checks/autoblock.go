@@ -411,8 +411,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 			continue
 		}
-		respondSpray(f, cidr)
-		if isSubnetAlreadyBlocked(blocker, cidr) {
+		if respondSpray(f, cidr) || isSubnetAlreadyBlocked(blocker, cidr) {
 			continue
 		}
 		if !isAutoResponseActive(cfg) {
@@ -594,8 +593,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 					continue
 				}
-				respond(admission.KindBlockSubnet, f, cidr, admission.EntryASNCrawl)
-				if isSubnetAlreadyBlocked(blocker, cidr) {
+				if taken, _ := respond(admission.KindBlockSubnet, f, cidr, admission.EntryASNCrawl); taken || isSubnetAlreadyBlocked(blocker, cidr) {
 					continue
 				}
 				if !isAutoResponseActive(cfg) {

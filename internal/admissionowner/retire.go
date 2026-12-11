@@ -63,7 +63,7 @@ func (o *Owner) retire() error {
 	start := sort.Search(len(intents), func(i int) bool { return intents[i].Action > o.retireAfter })
 	for offset := range len(intents) {
 		in := intents[(start+offset)%len(intents)]
-		if in.Kind != admission.KindBlockIP {
+		if !executesKind(in.Kind) {
 			continue
 		}
 		if held[in.Action] {
@@ -126,8 +126,7 @@ func (o *Owner) retire() error {
 	}
 	members := make([]firewall.BlockAction, len(due))
 	for i, in := range due {
-		addr, _ := in.Target.Addr()
-		members[i] = firewall.BlockAction{Action: string(in.Action), IP: addr.String()}
+		members[i] = blockAction(in.Action, in.Target)
 	}
 	gone, checked, checkErr := o.checkRetirements(engine, members)
 	if !checked {

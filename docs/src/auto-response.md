@@ -261,7 +261,11 @@ CSM reads the spray classification from the firewall state, so a missing or stal
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
 
-The legacy path applies range blocks. Admission checks [customer standing](#customer-standing) first. It withholds a range preview as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. The hourly comparison counts these refusals even in dry-run mode. They raise no alert or notice.
+Admission applies a mail spray or ASN crawl range block when admission runs blocks for that entry. Otherwise the legacy path applies the range and admission only previews it. Admission applies one range at a time, with the lifetime the legacy path would give it, never as a 30-day repeat-offender block, and without asking the verdict callback.
+
+Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. It does the same when the firewall refuses the range for an allowed or protected address inside it, also after the range was charged; such a range is not retried. The hourly comparison counts these refusals even in dry-run mode. They raise no alert or notice.
+
+A range admission applied is not removed when the verified bot or DoS-exempt lists later grow to cover it. It ends at its normal lifetime.
 
 The subnet history is pruned hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
 
@@ -333,7 +337,7 @@ A successful login from an address in the last 30 days gives it customer standin
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
-The legacy path still applies range blocks. Admission counts a range preview as withheld when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
+Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. A withheld range raises no customer alert. Challenges are exempt from the standing check.
 
 When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 
@@ -752,6 +756,7 @@ Work the temporary block set has no room for waits as `set_full` until a slot fr
 
 - Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks.
 - Automatic blocks from the older path occupy general slots.
+- A range block admission applies takes two slots, whether or not its outcome is proven yet.
 - A set without a size limit counts as 10000 entries.
 - A Critical local attack, or one with direct compromise or independently corroborated evidence, may take the general slot of an older automatic block that recorded its origin.
 

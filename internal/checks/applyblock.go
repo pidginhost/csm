@@ -227,16 +227,73 @@ func claimAdmittedBlock(cfg *config.Config, req ApplyBlockRequest) []alert.Findi
 type AdmissionBlock struct {
 	ActionID                     string
 	IP, Reason, Check, FindingID string
-	BlockedAt, ExpiresAt         time.Time
-	CentralOnly                  bool
+	// CIDR names a range's prefix; IP is then empty.
+	CIDR                 string
+	BlockedAt, ExpiresAt time.Time
+	CentralOnly          bool
 }
 
-// RecordAdmissionBlocks records each verified block once in the tracker and
-// emits its auto_block finding. Only local blocks earn repeat-offender
-// strikes. Admission decides the block lifetime before delivery.
+// RecordAdmissionBlocks records each verified block once in the tracker, or
+// a range in the netblock history, and emits its auto_block finding. Only
+// local blocks earn repeat-offender strikes. Admission decides the block
+// lifetime before delivery.
 func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.Finding {
 	work := autoBlockQueues.acquire()
 	defer work.finish()
+	ranges := recordAdmissionRanges(cfg, blocks)
+	return append(ranges, recordAdmissionAddresses(cfg, work, blocks)...)
+}
+
+// recordAdmissionRanges records each verified range once in the netblock
+// history, as the legacy subnet writer records its own, so the netblock
+// escalation sees the range's offenders answered, and returns the range's
+// auto_block finding. A history it cannot read or write records nothing.
+func recordAdmissionRanges(cfg *config.Config, blocks []AdmissionBlock) []alert.Finding {
+	var history *netblockHistory
+	var fresh []AdmissionBlock
+	for _, b := range blocks {
+		if b.CIDR == "" {
+			continue
+		}
+		if history == nil {
+			h, err := loadNetblockHistory(cfg.StatePath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable; skipping admission range bookkeeping: %v\n", err)
+				return nil
+			}
+			history = h
+		}
+		// A replay of a range already recorded changes nothing.
+		if !history.Subnets[b.CIDR].Before(b.BlockedAt) {
+			continue
+		}
+		history.Subnets[b.CIDR] = b.BlockedAt
+		fresh = append(fresh, b)
+	}
+	if len(fresh) == 0 {
+		return nil
+	}
+	if err := saveNetblockHistory(cfg.StatePath, history); err != nil {
+		fmt.Fprintf(os.Stderr, "autoblock: %v; skipping admission range bookkeeping\n", err)
+		return nil
+	}
+	findings := make([]alert.Finding, 0, len(fresh))
+	for _, b := range fresh {
+		findings = append(findings, alert.Finding{
+			Severity:  alert.Critical,
+			Check:     "auto_block",
+			Message:   fmt.Sprintf("AUTO-BLOCK-SUBNET: %s blocked (expires in %s)", b.CIDR, b.ExpiresAt.Sub(b.BlockedAt)),
+			Details:   fmt.Sprintf("Reason: %s", b.Reason),
+			Timestamp: time.Now(),
+			Cause:     &alert.Cause{FindingID: b.FindingID, Check: b.Check},
+		})
+	}
+	return findings
+}
+
+// recordAdmissionAddresses is RecordAdmissionBlocks for the address blocks
+// among blocks, under work.
+func recordAdmissionAddresses(cfg *config.Config, work *autoBlockStateWork, blocks []AdmissionBlock) []alert.Finding {
 	state, err := work.readState(cfg.StatePath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "autoblock: %v; skipping admission bookkeeping\n", err)
@@ -246,6 +303,9 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	var fresh []AdmissionBlock
 	for _, b := range blocks {
 		work.progress()
+		if b.CIDR != "" {
+			continue
+		}
 		b.IP = canonicalBlockIP(b.IP)
 		if slices.ContainsFunc(state.IPs, func(r blockedIP) bool {
 			return r.IP == b.IP && r.BlockedAt.Equal(b.BlockedAt) && r.ExpiresAt.Equal(b.ExpiresAt)
