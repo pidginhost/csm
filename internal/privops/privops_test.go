@@ -1033,9 +1033,9 @@ var reviewedSafetyContracts = map[string]SafetyContract{
 	},
 	"respond.clean_file": {
 		Authority: "automatic cleaning requires auto_response.enabled and non-observe mode; PHP cleaning is the supported batch quarantine alternative and also requires quarantine_files, as does removing loader lines from shell startup files and user crontabs; access-file cleaning instead requires clean_htaccess",
-		Identity:  "the automatic caller's captured device/inode, size and modification time are checked after reservation and against the opened descriptor; the cleaner revalidates the target before replacement",
-		Recovery:  "a durable pre-clean backup carries saved attributes before replacement; pre-replacement failure leaves the source, but a later directory-sync failure can report failure after cleaned bytes were installed; failed cleaning does not escalate to quarantine",
-		Limit:     "the same persisted host/account attempt limits and host-wide failure pause as quarantine; dry_run does not preview cleaning",
+		Identity:  "automatic cleaning checks the captured file identity and version; loader cleanup also compares the exchanged file with the saved original",
+		Recovery:  "a durable backup saves the original and its attributes before replacement; sync can fail after installation, and concurrent loader edits may require recovery from the recorded staging directory; failed cleaning does not escalate to quarantine",
+		Limit:     "shared host and account limits and host-wide failure pause; refused loader cleanups release their reservation; dry_run does not preview cleaning",
 	},
 	"respond.quarantine_file": {
 		Authority: "automatic quarantine requires auto_response.enabled, quarantine_files and non-observe mode; the batch path selects eligible Critical findings and realtime signatures pass the high-confidence validator; directories and special files are refused by the automatic gate",

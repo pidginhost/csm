@@ -25,11 +25,11 @@ func testLoaderLine() string {
 
 func withShellCleanRoots(t *testing.T, homeRoot, cronRoot string) string {
 	t.Helper()
-	oldHome, oldCron, oldBackup := fixHtaccessAllowedRoots, fixCrontabAllowedRoots, htaccessBackupDirRoot
+	oldHome, oldCron, oldBackup := fixHtaccessAllowedRoots, cronSpoolDir, htaccessBackupDirRoot
 	backup := filepath.Join(t.TempDir(), "pre_clean")
-	fixHtaccessAllowedRoots, fixCrontabAllowedRoots, htaccessBackupDirRoot = []string{homeRoot}, []string{cronRoot}, backup
+	fixHtaccessAllowedRoots, cronSpoolDir, htaccessBackupDirRoot = []string{homeRoot}, func() string { return cronRoot }, backup
 	t.Cleanup(func() {
-		fixHtaccessAllowedRoots, fixCrontabAllowedRoots, htaccessBackupDirRoot = oldHome, oldCron, oldBackup
+		fixHtaccessAllowedRoots, cronSpoolDir, htaccessBackupDirRoot = oldHome, oldCron, oldBackup
 	})
 	return backup
 }
@@ -80,7 +80,7 @@ func TestShellLoaderLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			content := []byte("alias ll='ls -l'\n" + tc.line + "\nexport EDITOR=vi\n")
 			hits := shellLoaderLines(content)
-			if got := len(hits) == 1; got != tc.want {
+			if (tc.want && len(hits) != 1) || (!tc.want && len(hits) != 0) {
 				t.Fatalf("hits = %+v, want match=%v", hits, tc.want)
 			}
 			if !tc.want {
@@ -255,7 +255,8 @@ func TestAutoCleanShellLoadersLeavesOtherCrontabFindings(t *testing.T) {
 	writeShellTestFile(t, path, body, 0600)
 	findings := []alert.Finding{{Check: "suspicious_crontab", Severity: alert.Critical, FilePath: path}}
 
-	if got := AutoCleanShellLoaders(shellCleanConfig(t), findings); len(got) != 0 {
+	cfg := shellCleanConfig(t)
+	if got := AutoCleanShellLoaders(cfg, findings); len(got) != 0 {
 		t.Fatalf("actions = %+v, want none without a loader line", got)
 	}
 	if data, _ := os.ReadFile(path); string(data) != body {
@@ -264,6 +265,7 @@ func TestAutoCleanShellLoadersLeavesOtherCrontabFindings(t *testing.T) {
 	if entries, _ := os.ReadDir(backup); len(entries) != 0 {
 		t.Fatalf("backup dir holds %d entries, want none", len(entries))
 	}
+	assertShellResponseUnused(t, cfg)
 }
 
 func TestAutoCleanShellLoadersRefusesOtherFiles(t *testing.T) {
@@ -321,4 +323,226 @@ func FuzzShellLoaderLines(f *testing.F) {
 			t.Fatalf("cleaning created new hits")
 		}
 	})
+}
+
+func TestShellLoaderPreservesUnrelatedBytes(t *testing.T) {
+	loader := testLoaderLine()
+	for _, body := range []string{
+		"echo '" + testLoaderMarker + "'\n",
+		"# example: " + testLoaderMarker + "\n",
+		"printf '%s' '" + loader + "'\n",
+		"export EDITOR=vi; " + loader + "\n",
+		"echo ok # " + loader + "\n",
+		"cat <<'TEXT'\n" + testLoaderMarker + "\n" + loader + "\nTEXT\n",
+		"example='first\n" + loader + "\nlast'\n",
+		"echo before \\\n" + testLoaderMarker + "\n",
+		"cat |\n" + loader + "\n",
+		"if true; then\n" + loader + "\nfi\n",
+		"prefix\x00\n" + loader + "\n",
+	} {
+		if hits := shellLoaderLines([]byte(body)); len(hits) != 0 {
+			t.Errorf("selected %d ranges from unrelated input %q", len(hits), body)
+		}
+	}
+	for _, end := range []string{"\r\n", ""} {
+		keep := "export EXAMPLE=" + strings.Repeat("x", 70000) + "\r\n"
+		body := []byte(keep + testLoaderMarker + "\r\n" + loader + " demo" + end)
+		if got := applyRangeRemoval(body, shellLoaderRanges(shellLoaderLines(body))); string(got) != keep {
+			t.Errorf("incorrect removal with final line ending %q", end)
+		}
+	}
+}
+
+func TestShellLoaderCrontabWithAnotherReason(t *testing.T) {
+	spool := shellTestDir(t)
+	withShellCleanRoots(t, t.TempDir(), spool)
+	old := cronSpoolDir
+	cronSpoolDir = func() string { return spool }
+	t.Cleanup(func() { cronSpoolDir = old })
+	path := filepath.Join(spool, "alice")
+	body := testLoaderMarker + "\n* * * * * python -c 'print(1)'\n"
+	writeShellTestFile(t, path, body, 0600)
+	cfg := shellCleanConfig(t)
+	findings := makeAccountCrontabCheck("alice")(context.Background(), cfg, nil)
+	if len(findings) < 2 {
+		t.Fatal("missing independent cron detections")
+	}
+	if got := AutoCleanShellLoaders(cfg, findings); len(got) != 0 {
+		t.Errorf("unexpected actions: %v", got)
+	}
+	assertResponseFile(t, path, []byte(body))
+	assertShellResponseUnused(t, cfg)
+}
+
+func assertShellResponseUnused(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	state, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), fileResponseNow())
+	if err != nil || len(state.Attempts) != 0 {
+		t.Fatalf("unexpected reservations: %v, %v", state, err)
+	}
+}
+
+func TestShellLoaderRefusalReturnsReservation(t *testing.T) {
+	home := shellTestDir(t)
+	withShellCleanRoots(t, home, t.TempDir())
+	path := filepath.Join(home, "alice", ".bashrc")
+	writeShellTestFile(t, path, testLoaderLine(), 0600)
+	cfg := shellCleanConfig(t)
+	old := writeFileResponseState
+	t.Cleanup(func() { writeFileResponseState = old })
+	writeFileResponseState = func(p string, mode os.FileMode, v any) error {
+		writeFileResponseState = old
+		if err := old(p, mode, v); err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte("# updated\n"), 0600)
+	}
+	AutoCleanShellLoaders(cfg, []alert.Finding{{Check: "shell_startup_backdoor", Severity: alert.Critical, FilePath: path}})
+	assertResponseFile(t, path, []byte("# updated\n"))
+	assertShellResponseUnused(t, cfg)
+}
+
+func TestShellLoaderRequiresMatchingTarget(t *testing.T) {
+	home, spool := shellTestDir(t), shellTestDir(t)
+	withShellCleanRoots(t, home, spool)
+	for _, tc := range []struct{ check, path string }{
+		{"shell_startup_backdoor", filepath.Join(home, "alice", "project", ".profile")},
+		{"shell_startup_backdoor", filepath.Join(spool, "alice")},
+		{"suspicious_crontab", filepath.Join(home, "alice", ".bashrc")},
+		{"suspicious_crontab", filepath.Join(spool, ".staged")},
+		{"suspicious_crontab", filepath.Join(spool, "alice.bak")},
+		{"suspicious_crontab", filepath.Join(spool, "root")},
+	} {
+		writeShellTestFile(t, tc.path, testLoaderMarker, 0600)
+		cfg := shellCleanConfig(t)
+		AutoCleanShellLoaders(cfg, []alert.Finding{{Check: tc.check, Severity: alert.Critical, FilePath: tc.path}})
+		assertResponseFile(t, tc.path, []byte(testLoaderMarker))
+		assertShellResponseUnused(t, cfg)
+	}
+}
+
+func TestShellLoaderScanRefusesStaleFinding(t *testing.T) {
+	home := shellTestDir(t)
+	withAccountHomeRoots(t, home)
+	withShellCleanRoots(t, home, t.TempDir())
+	withJailMountRoots(t)
+	path := filepath.Join(home, "alice", ".bashrc")
+	writeShellTestFile(t, path, testLoaderLine(), 0600)
+	cfg := shellCleanConfig(t)
+	got := CheckShellStartupFiles(context.Background(), cfg, nil)
+	if len(got) != 1 {
+		t.Fatalf("expected one finding, got %d", len(got))
+	}
+	body := "alias ll=ls\n" + testLoaderLine()
+	writeShellTestFile(t, path, body, 0600)
+	AutoCleanShellLoaders(cfg, got)
+	assertResponseFile(t, path, []byte(body))
+	assertShellResponseUnused(t, cfg)
+}
+
+func TestShellLoaderRejectsEditDuringBackup(t *testing.T) {
+	home := shellTestDir(t)
+	backup := withShellCleanRoots(t, home, t.TempDir())
+	path := filepath.Join(home, "alice", ".profile")
+	original := testLoaderMarker + "\nexport VALUE=one\n"
+	edit := strings.Replace(original, "one", "two", 1)
+	writeShellTestFile(t, path, original, 0600)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := storeQuarantineBackup
+	t.Cleanup(func() { storeQuarantineBackup = old })
+	storeQuarantineBackup = func(p string, data []byte, meta QuarantineMeta, mode os.FileMode) error {
+		if backupErr := old(p, data, meta, mode); backupErr != nil {
+			return backupErr
+		}
+		if writeErr := os.WriteFile(path, []byte(edit), 0600); writeErr != nil {
+			return writeErr
+		}
+		return os.Chtimes(path, before.ModTime(), before.ModTime())
+	}
+	cfg := shellCleanConfig(t)
+	AutoCleanShellLoaders(cfg, []alert.Finding{{Check: "shell_startup_backdoor", Severity: alert.Critical, FilePath: path}})
+	assertResponseFile(t, path, []byte(edit))
+	assertShellResponseUnused(t, cfg)
+	entries, err := os.ReadDir(backup)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("refused edit retained duplicate backup: %v, %v", entries, err)
+	}
+}
+
+func TestShellLoaderCrontabUsesDetectedSpool(t *testing.T) {
+	spool := filepath.Join(shellTestDir(t), "crontabs")
+	withShellCleanRoots(t, t.TempDir(), filepath.Dir(spool))
+	old := cronSpoolDir
+	cronSpoolDir = func() string { return spool }
+	t.Cleanup(func() { cronSpoolDir = old })
+	path := filepath.Join(spool, "alice")
+	writeShellTestFile(t, path, "# kept\r\n"+testLoaderMarker, 0600)
+	if os.Geteuid() == 0 {
+		if err := os.Chown(path, 12345, 12346); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := shellCleanConfig(t)
+	findings := makeAccountCrontabCheck("alice")(context.Background(), cfg, nil)
+	if got := AutoCleanShellLoaders(cfg, findings); len(got) != 1 {
+		t.Fatalf("expected one cleanup, got %v", got)
+	}
+	assertResponseFile(t, path, []byte("# kept\r\n"))
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, gid, err := ownerFromInfo(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotUID, gotGID, err := ownerFromInfo(after)
+	if err != nil || uid != gotUID || gid != gotGID || before.Mode() != after.Mode() {
+		t.Fatal("crontab attributes changed")
+	}
+}
+
+func TestShellStartupReportsUncertainContextWithoutEditing(t *testing.T) {
+	home := shellTestDir(t)
+	withAccountHomeRoots(t, home)
+	withJailMountRoots(t)
+	withShellCleanRoots(t, home, t.TempDir())
+	path := filepath.Join(home, "alice", ".zshrc")
+	body := "initialize \"$(read_settings)\"\n" + testLoaderMarker + "\n" + testLoaderLine()
+	writeShellTestFile(t, path, body, 0600)
+	cfg := shellCleanConfig(t)
+	findings := CheckShellStartupFiles(t.Context(), cfg, nil)
+	if len(findings) != 1 || !strings.Contains(findings[0].Message, "Possible") || !strings.Contains(findings[0].Details, "inspect") {
+		t.Fatalf("expected a finding requiring inspection, got %v", findings)
+	}
+	if got := AutoCleanShellLoaders(cfg, findings); len(got) != 0 {
+		t.Fatalf("unexpected actions: %v", got)
+	}
+	assertResponseFile(t, path, []byte(body))
+	assertShellResponseUnused(t, cfg)
+}
+
+func TestLoaderDetailsRedactCommandArguments(t *testing.T) {
+	value := strings.Repeat("x", 28)
+	blob := base64.StdEncoding.EncodeToString([]byte("export ACCESS_TOKEN=" + value))
+	hits := shellLoaderLines([]byte("echo " + blob + " | base64 -d | sh"))
+	details := shellLoaderDetails(hits)
+	if strings.Contains(details, value) || !strings.Contains(details, "[REDACTED]") {
+		t.Fatal("decoded credential-bearing argument was not masked")
+	}
+}
+
+func TestShellLoaderAfterStartupFragmentLoop(t *testing.T) {
+	prefix := "if [ -d ~/.bashrc.d ]; then\n for rc in ~/.bashrc.d/*; do\n  if [ -f \"$rc\" ]; then\n   . \"$rc\"\n  fi\n done\nfi\nunset rc\n"
+	content := []byte(prefix + testLoaderMarker + "\n" + testLoaderLine())
+	if got := applyRangeRemoval(content, shellLoaderRanges(shellLoaderLines(content))); string(got) != prefix {
+		t.Fatal("appended loader survived a closed startup fragment loop")
+	}
 }
