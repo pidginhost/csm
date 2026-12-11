@@ -1200,9 +1200,6 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 			continue
 		}
 		lc := byID[it.ID]
-		if lc.c.Reason == admission.ReasonSetFull && slots == nil {
-			continue
-		}
 		eligible := it.Direct || it.Corroborated
 		generalCeiling := general >= it.CeilingCost
 		reservedCeiling := eligible && reserved >= it.CeilingCost
@@ -1237,7 +1234,9 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 				continue
 			}
 		}
-		if lc.c.Reason == reason {
+		// Without a set reading, retain the engine's full-set label after
+		// checking whether standing ends the wait altogether.
+		if lc.c.Reason == reason || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
 			continue
 		}
 		c := lc.c

@@ -95,8 +95,9 @@ func (o *Owner) forecast() (err error) {
 	// Examples of committed endings are written even when a later pick
 	// stops the turn.
 	defer o.flushExamples()
-	picks, err := previewLedger(o.ledger, o.answers())
-	o.flushSchedule()
+	answers := o.answers()
+	picks, err := previewLedger(o.ledger, answers)
+	o.collectScheduleWithholds(answers)
 	if err != nil {
 		return fmt.Errorf("selecting dry-run work: %w", err)
 	}

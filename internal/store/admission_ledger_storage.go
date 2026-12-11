@@ -1172,7 +1172,7 @@ func proveStorageLinks(tx *bolt.Tx) error {
 		for _, root := range c.Roots {
 			refs[root]++
 		}
-		if c.Central != 0 && features&featureCentral == 0 {
+		if previewFeatures(c)&^features != 0 || (c.Central != 0 && features&featureCentral == 0) {
 			return admission.ErrCorruptRecord
 		}
 		if !c.State.Terminal() {

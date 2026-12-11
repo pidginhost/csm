@@ -211,6 +211,13 @@ func TestAdmissionLedgerRangePreviewStamp(t *testing.T) {
 	if _, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
 		t.Fatalf("reopening a ledger with a stamped range: %v", err)
 	}
+	bits, _ := f.metaFeatures()
+	for _, bit := range []uint64{featureRanges, featurePreview} {
+		f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits&^bit))
+		if _, err := OpenAdmissionLedger(f.db, f.reg); !isCorrupt(err) {
+			t.Errorf("reopening a stamped range without feature %#x: got %v, want corrupt record", bit, err)
+		}
+	}
 }
 
 // On a live ledger a range is charged work: its reservation spends one

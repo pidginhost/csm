@@ -311,12 +311,11 @@ type Owner struct {
 	// policyHeld is the firewall work a refused policy holds. It waits for
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
-	// scheduleWithheld collects the blocks a schedule withheld for customer
-	// standing before they would wait, for one delivery after it commits;
-	// withheldPreviews the stamped previews it withheld, as the ledger
-	// ended them, whose steps flushSchedule writes.
-	scheduleWithheld []Withhold
-	withheldPreviews []withheldPreview
+	// Only a selection reports customer standing through the refusal
+	// callback. Keep those committed endings until the ledger unlocks.
+	scheduledWithholds []scheduledWithhold
+	// withheld collects the turn's alerts from scheduling and reservation.
+	withheld []Withhold
 	// nextBatch is when the next block batch may start and nextTurn when an
 	// executable owner's next selection may, on the monotonic clock;
 	// arrived is set by a drain that queued work.
@@ -1196,14 +1195,16 @@ func (o *Owner) serve() error {
 	if err := o.readSet(); err != nil {
 		return fmt.Errorf("reading queued work: %w", err)
 	}
+	defer o.deliverWithheld()
+	answers := o.answers()
 	var picks []admission.Pick
 	var err error
 	if o.previewsOnly() {
-		picks, err = previewLedger(o.ledger, o.answers())
+		picks, err = previewLedger(o.ledger, answers)
 	} else {
-		picks, err = scheduleLedger(o.ledger, previewLimits, o.answers())
+		picks, err = scheduleLedger(o.ledger, previewLimits, answers)
 	}
-	o.flushSchedule()
+	o.collectScheduleWithholds(answers)
 	if err != nil {
 		return fmt.Errorf("scheduling the queue: %w", err)
 	}
@@ -1532,51 +1533,55 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 // countLaterRefusal adds a queued candidate that a later check refused to
 // the hourly comparison, with the refusal's reason and cause, in the hour of
 // the ledger time it ended at. The ledger calls it once the ending commits,
-// on whichever goroutine ended it. A schedule's withholding for customer
-// standing is kept for flushSchedule: the block an executing owner would
-// have run, for the daemon, and a stamped preview, whose step and count
-// it writes as a withheld reservation's.
+// on whichever goroutine ended it. Only the owner schedules work.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
 	var w *admission.WithheldForCustomer
-	withheld := errors.As(err, &w)
-	if withheld && c.Preview {
-		// The step reads the ledger, which this callback must not call.
-		o.withheldPreviews = append(o.withheldPreviews, withheldPreview{c: c, at: at})
+	if errors.As(err, &w) {
+		o.scheduledWithholds = append(o.scheduledWithholds, scheduledWithhold{c: c, account: w.Account, at: at})
 		return
 	}
 	k := refusalKey(c, err)
 	k.preview = o.candidateFlip(c)
 	o.compare.addLedgerDecisionAt(k, at)
-	if withheld && c.Key.Kind == admission.KindBlockIP && o.mayExecute() {
-		o.scheduleWithheld = append(o.scheduleWithheld, Withhold{Target: c.Key.Target, Account: w.Account, Check: c.Check, Entry: c.Entry, FindingID: c.FindingID})
-	}
 }
 
-// withheldPreview is a stamped preview a schedule withheld for customer
-// standing: the candidate as the ledger ended it and when.
-type withheldPreview struct {
-	c  admission.Candidate
-	at time.Time
+type scheduledWithhold struct {
+	c       admission.Candidate
+	account string
+	at      time.Time
 }
 
-// flushSchedule hands over what the last schedule or selection withheld
-// once its endings committed: the daemon hears of the blocks an executing
-// owner would have run, and each stamped preview writes its refused step
-// and count. A preview the schedule ended was never picked, so its step
-// names the general lane, which all work may take.
-func (o *Owner) flushSchedule() {
-	if len(o.scheduleWithheld) > 0 && o.opts.Withheld != nil {
-		o.opts.Withheld(o.scheduleWithheld)
+// A schedule-time ending has no picked lane. Its preview step names the
+// general lane, which every candidate may take.
+func (o *Owner) collectScheduleWithholds(answers map[admission.CandidateID]admission.Answer) {
+	if len(o.scheduledWithholds) == 0 {
+		return
 	}
-	previews := o.withheldPreviews
-	o.scheduleWithheld, o.withheldPreviews = nil, nil
-	for _, e := range previews {
-		k := compareKey{entry: e.c.Entry, check: e.c.Check, kind: e.c.Key.Kind, decision: decisionRefused, reason: admission.ReasonCustomerStanding}
-		// A ledger candidate always has an ID; the count stays without one.
-		if id, err := e.c.ID(); err == nil {
-			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: e.c}, e.c, e.at)
+	endings := o.scheduledWithholds
+	o.scheduledWithholds = nil
+	canAlert := o.opts.Withheld != nil && !o.degraded && o.mayExecute() && o.opts.Blocks() != nil
+	for _, e := range endings {
+		c := e.c
+		k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: admission.ReasonCustomerStanding}
+		id, _ := c.ID() // The ledger committed this candidate under its ID.
+		if c.Preview {
+			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, e.at)
+		} else if canAlert && c.Key.Kind == admission.KindBlockIP && answers[id] != admission.AnswerAllow {
+			o.noteWithhold(c, e.account)
 		}
 		o.compare.addLedgerDecisionAt(k, e.at)
+	}
+}
+
+func (o *Owner) noteWithhold(c admission.Candidate, account string) {
+	o.withheld = append(o.withheld, Withhold{Target: c.Key.Target, Account: account, Check: c.Check, Entry: c.Entry, FindingID: c.FindingID})
+}
+
+func (o *Owner) deliverWithheld() {
+	batch := o.withheld
+	o.withheld = nil
+	if len(batch) != 0 && o.opts.Withheld != nil {
+		o.opts.Withheld(batch)
 	}
 }
 
@@ -1627,7 +1632,7 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 		selected = ttl[0]
 	}
 	refused := compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused}
-	if preview {
+	if preview && kind == admission.KindBlockIP {
 		refused.preview = o.livePreview(admission.StampedPreviewFlip(refused.entry, selected))
 	}
 	var t admission.Target

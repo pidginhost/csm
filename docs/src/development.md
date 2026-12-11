@@ -881,7 +881,7 @@ An effect record is an automatic block's hold on a slot of the temporary block s
 - Records and intents without an eviction keep their version 1 encoding.
 - Only records still holding slots contribute to occupancy and expiry wakes.
 - Only a live ledger has effect records.
-- A range intent, effect or stored range preview sets the range feature bit in the same transaction. Reopening a ledger with this feature checks that each retained candidate agrees with its effect on the target.
+- A range intent, effect or stored range preview sets the range feature bit in the same transaction. On reopen, a stamped range requires both the range and preview feature bits. Each retained candidate must agree with its effect on the target.
 - Firewall readback checks held addresses. A verified range keeps its slots until expiry.
 
 The effect records' partition tally rejects negative counts, underflow and overflow. Long blocks count toward their partition and cannot outnumber the blocks in both partitions combined. A failed addition returns the original tally. An invalid tally or overflowing partition total leaves set occupancy unchanged and returns an error.
@@ -1640,6 +1640,8 @@ Queued work whose response the configuration has stopped allowing ends refused a
 
 #### Customer standing
 
+A schedule checks customer standing before deferring eligible work for recovery or capacity, including when a previous full-set wait has no current set reading. It records the withhold and releases the queue position in one transaction.
+
 Once retry backoff ends, reserving an expired retry returns `stale` even if its target has customer standing or another attempt holds it for recovery.
 
 A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
@@ -1688,7 +1690,7 @@ Service order inside a selection:
 The selection shares these rules with a schedule:
 
 - Revalidation, age-out, retry backoff and recovery holds gate it as they gate a schedule.
-- A held target is deferred as `pending_recovery`.
+- After retry backoff, customer standing can withhold a held block. Other held work waits as `pending_recovery`.
 - A stale live `ceiling` or `storage_share` wait clears as a schedule clears it.
 - Pending work is passed over.
 - The live schedule and the selection share one fair position, which advances once per selection.
@@ -2212,7 +2214,7 @@ The hourly comparison counts refusals this way:
 - A live pick the engine's check or its reservation refuses is counted the same way.
 - A pick an existing block answers is not a refusal.
 - A forecast counts a customer standing refusal without occupying a forecast slot. A withheld pick with a preview stamp that a flip names also records its comparison step.
-- Only live execution reports withheld blocks to the daemon, once per turn after their endings commit.
+- Live execution reports address blocks withheld during scheduling and reservation in one batch per turn after their endings commit. Preview work and blocks the panel allowed produce no customer alert.
 
 ### The execution policy
 
