@@ -170,9 +170,10 @@ const MaxShadowBlocks = 20000
 const MaxHeldBlockActions = MaxShadowBlocks
 
 // BlockAnswer is an admission snapshot's answer for one member, naming
-// the member it answers.
+// the member it answers by its action and its address or prefix.
 type BlockAnswer struct {
 	Action, IP string
+	Net        netip.Prefix
 	BlockCheck
 }
 

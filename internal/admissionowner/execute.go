@@ -52,7 +52,7 @@ const (
 // batchEvery spaces batch starts (one a second at most).
 const batchEvery = time.Second
 
-// execPick is a block_ip pick of the turn with its candidate.
+// execPick is a block pick of the turn with its candidate.
 type execPick struct {
 	pick admission.Pick
 	c    admission.Candidate
@@ -66,6 +66,9 @@ type pendingFinish struct {
 	member      firewall.BlockMember
 	// victim is what the batch did to the member's victim.
 	victim admission.VictimOutcome
+	// withheld ends a range the engine refused after its reservation for
+	// what it would cut off, as its check would have ended it.
+	withheld admission.Reason
 	// lead is how far the engine's lease clock ran ahead of admission
 	// time when the member ran: its block ends that much earlier in
 	// admission time.
@@ -146,7 +149,8 @@ func (o *Owner) execute(picks []execPick) error {
 	if err != nil {
 		return err
 	}
-	if o.policy.VerdictEnabled {
+	// Legacy never asks the panel about a range.
+	if o.policy.VerdictEnabled && picks[0].c.Key.Kind == admission.KindBlockIP {
 		picks, members, err = o.gateVerdicts(engine, picks, members)
 		if err != nil || len(picks) == 0 {
 			return err
@@ -215,8 +219,10 @@ func (o *Owner) execute(picks []execPick) error {
 					stopped = err
 					break
 				}
+				// A customer is alerted about a block of its own address, never
+				// a range around it.
 				var w *admission.WithheldForCustomer
-				if errors.As(reserveErr, &w) {
+				if errors.As(reserveErr, &w) && p.c.Key.Kind == admission.KindBlockIP {
 					o.noteWithhold(p.c, w.Account)
 				}
 				continue
@@ -301,14 +307,18 @@ func (o *Owner) execute(picks []execPick) error {
 			applyErr = r.Err
 		}
 		var refusal firewall.BlockRefusal
+		var withheld admission.Reason
 		if r.Effect == firewall.BlockFailed {
 			refusal = r.Refusal
+			if reason, _ := o.refusalReason(picks[run[k]], refusal); reason == admission.ReasonCollateral || reason == admission.ReasonCustomerStanding {
+				withheld = reason
+			}
 		}
 		o.finishes = append(o.finishes, pendingFinish{
 			id: ids[k], disposition: effectDisposition(r.Effect),
 			rejected: r.Effect == firewall.BlockFailed && errors.Is(r.Err, firewall.ErrBlockBatchRejected),
-			refusal:  refusal,
-			member:   batch[k], victim: victimOutcome(r), lead: lead,
+			refusal:  refusal, withheld: withheld,
+			member: batch[k], victim: victimOutcome(r), lead: lead,
 		})
 	}
 	switch {
@@ -443,8 +453,22 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, err
 	if err != nil {
 		return firewall.BlockMember{}, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
 	}
-	addr, _ := p.c.Key.Target.Addr()
-	return firewall.BlockMember{Action: string(next.ID), IP: addr.String(), Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
+	m := blockAction(next.ID, p.c.Key.Target)
+	return firewall.BlockMember{Action: m.Action, IP: m.IP, Net: m.Net, Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
+}
+
+// blockAction names the firewall row of action on target: an address's
+// element or a range's row.
+func blockAction(action admission.ActionID, target admission.Target) firewall.BlockAction {
+	if addr, ok := target.Addr(); ok {
+		return firewall.BlockAction{Action: string(action), IP: addr.String()}
+	}
+	return firewall.BlockAction{Action: string(action), Net: target.Prefix()}
+}
+
+// executesKind reports whether admission applies blocks of kind itself.
+func executesKind(kind admission.Kind) bool {
+	return kind == admission.KindBlockIP || kind == admission.KindBlockSubnet
 }
 
 // longDeferred reports whether a long reservation was refused without an
@@ -471,7 +495,8 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 			return nil, nil, err
 		}
 		members[i] = m
-		if !o.policy.Long.Enabled || p.c.Attempts != 0 || m.ExpiresAt.Sub(lease) < time.Millisecond || !m.ExpiresAt.Before(longAt) {
+		// Only an address earns the long lifetime.
+		if !o.policy.Long.Enabled || p.c.Key.Kind != admission.KindBlockIP || p.c.Attempts != 0 || m.ExpiresAt.Sub(lease) < time.Millisecond || !m.ExpiresAt.Before(longAt) {
 			continue
 		}
 		end, err := o.capExpiry(p.c, lease, longAt)
@@ -619,7 +644,7 @@ func answersMatch(answers []firewall.BlockAnswer, members []firewall.BlockMember
 		return false
 	}
 	for i, a := range answers {
-		if a.Action != members[i].Action || a.IP != members[i].IP {
+		if a.Action != members[i].Action || a.IP != members[i].IP || a.Net != members[i].Net {
 			return false
 		}
 	}
@@ -886,7 +911,10 @@ func (o *Owner) finishAll(members []firewall.BlockMember, d admission.Dispositio
 // finish writes the same result on each retry, including the reason the
 // firewall refused a protected member after reservation.
 func (p pendingFinish) finish(l *store.AdmissionLedger) (admission.Candidate, admission.AttemptRecord, error) {
-	if refusalReasons[p.refusal] == admission.ReasonProtected {
+	switch {
+	case p.withheld != 0:
+		return l.FinishWithheld(p.id, p.withheld)
+	case refusalReasons[p.refusal] == admission.ReasonProtected:
 		return l.FinishProtected(p.id)
 	}
 	if p.member.Victim != (firewall.BlockVictim{}) {

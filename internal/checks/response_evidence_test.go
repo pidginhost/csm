@@ -290,10 +290,10 @@ type reviewedEvidenceRestore struct {
 var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 	"internal/checks.respondSpray": {
 		reason: "names each root of a spray by the address its tracker counted, read as the tracker's parser read it",
-		declaration: `func respondSpray(f alert.Finding, cidr string) {
+		declaration: `func respondSpray(f alert.Finding, cidr string) bool {
 	if len(f.SprayConstituents) == 0 {
-		respond(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return
+		taken, _ := respond(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
+		return taken
 	}
 	constituents := slices.Clone(f.SprayConstituents)
 	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
@@ -302,12 +302,15 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
+	accepted, allTaken := false, true
 	for _, c := range constituents[:min(len(constituents), admission.MaxRoots)] {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		respond(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
+		taken, ok := respond(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
+		accepted, allTaken = accepted || ok, allTaken && taken
 	}
+	return accepted || allTaken
 }`,
 	},
 	"internal/alert.restoreAuditAddresses": {

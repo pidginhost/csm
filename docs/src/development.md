@@ -882,7 +882,8 @@ An effect record is an automatic block's hold on a slot of the temporary block s
 - Only records still holding slots contribute to occupancy and expiry wakes.
 - Only a live ledger has effect records.
 - A range intent, effect or stored range preview sets the range feature bit in the same transaction. On reopen, a stamped range requires both the range and preview feature bits. Each retained candidate must agree with its effect on the target.
-- Firewall readback checks held addresses. A verified range keeps its slots until expiry.
+- Firewall readback checks held addresses and ranges. A range missed by two answers is gone and gives back both slots; its row is retired by action and prefix.
+- The firewall snapshot counts an admission range row as two admission slots whether or not its effect is proven, as the ledger holds both for an unknown attempt.
 
 The effect records' partition tally rejects negative counts, underflow and overflow. Long blocks count toward their partition and cannot outnumber the blocks in both partitions combined. A failed addition returns the original tally. An invalid tally or overflowing partition total leaves set occupancy unchanged and returns an error.
 
@@ -1652,7 +1653,7 @@ A full outcome bucket, with every key at its largest count, is 34396 bytes again
 
 A range block that would cut off something that must never be blocked ends as `collateral`. The owner installs a lookup, which reads only the live config and in-memory ranges. It checks addresses and networks in both infrastructure lists, loopback, DoS-exempt and exempt mail provider ranges, verified bot ranges, built-in CDN edges and trusted proxies. The ledger asks it under its lock, after customer standing, wherever it checks standing. Standing wins when both apply. An address or service block is never withheld as collateral.
 
-The legacy writer applies range blocks and checks local addresses, resolved infrastructure hosts and firewall allows. Admission previews range blocks. Its dispatch refusal mapping gives customer standing precedence over collateral when the firewall reports a protected or allowed range member.
+Admission applies a range block through an executable entry, alone in its batch. Through any other entry it previews the range and the legacy writer applies it. The firewall checks local addresses, resolved infrastructure hosts and firewall allows at dispatch. Its refusal mapping gives customer standing precedence over collateral when the firewall reports a protected or allowed range member. Before the reservation the range ends uncharged. After it, the attempt fails with its charge and the range ends withheld in the same transaction, so it is never retried.
 
 A collateral ending never raises a notice and never counts in the Critical summary. Older builds already know the reason.
 

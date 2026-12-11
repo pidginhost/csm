@@ -116,17 +116,17 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// consumeApplied hands the applied block_ip rows among rows to the
-// configured consumer. Only a verified full-address block reaches it:
+// consumeApplied hands the applied block rows among rows, an address's or
+// a range's, to the configured consumer. Only a verified block reaches it:
 // reservations, executions, failures, unknown outcomes and other kinds
-// never mark an address blocked.
+// never mark a target blocked.
 func (o *Owner) consumeApplied(rows []admission.AuditRow) error {
 	if o.opts.Applied == nil {
 		return nil
 	}
 	var applied []admission.AuditRow
 	for _, r := range rows {
-		if r.Kind == admission.KindBlockIP && r.State == admission.StateVerified && r.Disposition == admission.DispositionApplied {
+		if executesKind(r.Kind) && r.State == admission.StateVerified && r.Disposition == admission.DispositionApplied {
 			applied = append(applied, r)
 		}
 	}
