@@ -329,13 +329,9 @@ How it is delivered:
 
 A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. An IPv6 address counts by its /64.
 
-When admission controls an address or service block based only on threat feeds or central intelligence, it withholds the block if the target has standing. A service uses its address. Range blocks are still applied outside admission, which only previews them. Admission counts a range preview as withheld when any address inside it has standing, even when local attack evidence backs it.
+Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
-Standing never withholds:
-
-- an address or service block that also has local attack or compromise evidence, such as brute force against this server
-- an address or service block that holds 16 pieces of evidence, the most a block keeps, since evidence that arrives later is dropped and may have been local
-- a challenge
+The legacy path still applies range blocks. Admission counts a range preview as withheld when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
 
 When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 

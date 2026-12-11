@@ -171,10 +171,9 @@ type Options struct {
 	Standing admission.StandingLookup
 	// Withheld receives the blocks a turn would have executed and withheld
 	// for customer standing, in one call on the owner goroutine after
-	// their endings commit; it must return promptly and must not call back
-	// into the owner, since any Owner method would deadlock the owner
-	// goroutine. Previews and forecasts hand over none. Nil hands them to
-	// no one.
+	// their endings commit. It must return promptly and must not call back
+	// into the owner: a method that waits for the owner goroutine would
+	// deadlock. Previews and forecasts hand over none. Nil disables delivery.
 	Withheld func([]Withhold)
 	// Timer periods; zero selects the defaults.
 	TickEvery, InventoryEvery, StatusEvery, DeliverEvery, NoticeEvery, DrainEvery, ScheduleEvery time.Duration
