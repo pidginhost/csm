@@ -14,6 +14,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - CSM is now built with Go 1.27.5, which fixes memory and CPU exhaustion flaws in web form, upload and JSON handling.
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - A mail login that follows failed passwords no longer counts as a recent customer login, so it neither withholds blocks nor excuses reputation listings.
+- Stalwart failed-login bans now block addresses whose only recent customer login came over FTP or after failed passwords.
+- A repeat Stalwart failed-login ban can now block a different address in the same customer IPv6 network.
 - On cPanel, scans and file actions skip jailed-shell copies of system files.
 - WordPress comments and reviews carrying script payloads are now refused, and repeated submissions count toward automatic blocking.
 - CSM detects WordPress comment and review floods and can challenge or temporarily block the sending address.
