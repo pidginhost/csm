@@ -13,8 +13,9 @@ import (
 // audit row for each step of an admitted attempt, which names its target by
 // the ledger's typed key, and an hourly summary of its decisions, which sets
 // count and names no target. A live owner's preview of a block legacy still
-// applies writes an observe step too, naming its flip when it has one.
-// Their vocabularies are the ledger's own.
+// applies writes an observe step too, naming its flip when it has one, or a
+// refused step naming its flip when it withholds a stamped preview for
+// customer standing. Their vocabularies are the ledger's own.
 
 var (
 	admissionKinds    = ledgerNames(func(i int) (string, bool) { k := admission.Kind(i); return k.String(), k.Valid() })
@@ -94,8 +95,45 @@ func isAdmissionKey(raw string) bool {
 	return strings.HasPrefix(raw, "ip:") || strings.HasPrefix(raw, "net:") || strings.HasPrefix(raw, "svc:")
 }
 
-func validStepPreview(action, result, preview string) bool {
-	return preview == "" || (action == admission.KindBlockIP.String() && result == "observe" && admissionPreviewFlips[preview])
+// stepRefusal is the only refusal a step records: a live owner withheld a
+// stamped preview because a customer recently logged in from its target.
+// It is a ledger reason name, so the step keeps it.
+var stepRefusal = admission.ReasonCustomerStanding.String()
+
+// withheldStep reports whether r is the step of a preview withheld for
+// customer standing.
+func withheldStep(r actionlog.Record) bool {
+	return r.Count == 0 && r.Op == "respond.block_ip" && isAdmissionKey(r.Target) && r.Result == actionlog.Refused && r.Error == stepRefusal
+}
+
+// Check the owner's stamp before anonymization drops command and recovery
+// fields, replaces IDs and reduces the expiry to its lane.
+func validWithheldStamp(r actionlog.Record) bool {
+	if r.ActorDetail != "" || r.Account != "" || r.IncidentID != "" || r.UndoOf != "" ||
+		len(r.Digests) != 0 || len(r.Command) != 0 || r.Before != nil || r.After != nil || r.Undo != "" || r.RecoveryPath != "" {
+		return false
+	}
+	if _, err := admission.ParseActionID(r.ActionID); err != nil || !compareToken(r.FindingID, "", 8) {
+		return false
+	}
+	_, expiry, _ := strings.Cut(r.Reason, " lane, expires ")
+	at, err := time.Parse(time.RFC3339, expiry)
+	return err == nil && at.UTC().Format(time.RFC3339) == expiry
+}
+
+func validWithheldOutcome(o anonAction) bool {
+	return o.Result == string(actionlog.Refused) && o.Refusal == stepRefusal && o.HasError &&
+		o.ActorIP == "" && o.DurationNS == 0 && o.Account == "" && o.IncidentID == "" && o.UndoOf == "" &&
+		o.BeforeExists == nil && o.AfterExists == nil
+}
+
+// validStepPreview: an observe step may name its flip, and a withheld step
+// always does.
+func validStepPreview(action, result, preview string, hasError bool) bool {
+	if result == string(actionlog.Refused) {
+		return action == admission.KindBlockIP.String() && admissionPreviewFlips[preview]
+	}
+	return preview == "" || (action == admission.KindBlockIP.String() && result == "observe" && !hasError && admissionPreviewFlips[preview])
 }
 
 func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
@@ -105,8 +143,11 @@ func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
 	if r.Actor != actionlog.Daemon {
 		return parsedTarget{}, errUnknownActor
 	}
-	if !admissionAttemptResults[string(r.Result)] {
+	if !admissionAttemptResults[string(r.Result)] && !withheldStep(r) {
 		return parsedTarget{}, errUnknownResult
+	}
+	if r.Result == actionlog.Refused && !validWithheldStamp(r) {
+		return parsedTarget{}, errAdmissionStep
 	}
 	if r.ActionID == "" || r.ActionVersion == 0 || r.FindingID == "" {
 		return parsedTarget{}, errAdmissionStep
@@ -114,7 +155,7 @@ func validateAdmissionStep(r actionlog.Record) (parsedTarget, error) {
 	if !strings.HasPrefix(reasonKind(r.Reason), "admission_") {
 		return parsedTarget{}, errAdmissionStep
 	}
-	if !validStepPreview(r.Action, string(r.Result), r.Preview) {
+	if !validStepPreview(r.Action, string(r.Result), r.Preview, r.Error != "") {
 		return parsedTarget{}, errAdmissionStep
 	}
 	return parseAdmissionTarget(r.Action, r.Target)

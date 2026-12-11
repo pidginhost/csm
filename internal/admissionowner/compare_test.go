@@ -587,3 +587,118 @@ func TestOwnerHourlyRefusalsNameTheAttributionCause(t *testing.T) {
 		t.Fatalf("rows by reason and cause %v, want %v", got, want)
 	}
 }
+
+// A standing refusal keeps the preview stamp through mode changes and
+// ledger reopens. Its summary and step must agree on what legacy applied.
+func TestOwnerPreviewWithheldWritesStep(t *testing.T) {
+	for _, mode := range []string{"live", "before live start", "restart without engine", "switch to dry run"} {
+		t.Run(mode, func(t *testing.T) {
+			p := withIntelRegistry(t)
+			f := newOwnerFixture(t)
+			comparisonClock(t, f.host.now)
+			sink := &actionSink{}
+			policies := &policyReader{p: validPolicy(1)}
+			opts := previewOptions(f)
+			if mode != "before live start" {
+				opts = executeOptions(f, newFakeBlocks())
+				opts.Policy = policies.read
+			}
+			opts.WriteAudit = sink.write
+			opts.Standing = standingOf(map[string]string{"192.0.2.41": "alice"})
+			opts.Withheld = func(w []Withhold) { t.Errorf("preview delivered %+v", w) }
+			o := f.start(opts)
+			turn(t, o)
+			id := queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) {
+				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 7*24*time.Hour
+			})
+			switch mode {
+			case "restart without engine":
+				o.Stop()
+				opts.Blocks, opts.Policy = nil, nil
+				o = f.start(opts)
+			case "switch to dry run":
+				policies.publish(dryPolicy(2))
+			}
+			turn(t, o)
+			ended := candidate(t, o, id)
+			if ended.State != admission.StateWithheld || ended.Reason != admission.ReasonCustomerStanding || ended.Attempts != 0 {
+				t.Fatalf("candidate = %+v, want withheld for standing without an attempt", ended)
+			}
+			turn(t, o)
+			o.Stop()
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			var steps, counted uint64
+			for _, row := range sink.recs {
+				if row.Result != decisionRefused || row.Error != "customer_standing" {
+					t.Fatalf("unexpected action row %+v", row)
+				}
+				if row.Count != 0 {
+					if row.Preview != admission.FlipIncident7d || row.ActorDetail != admission.EntryIncident.String() ||
+						row.Action != admission.KindBlockIP.String() || row.Reason != registeredCheck("reputation") {
+						t.Errorf("refusal counted under the wrong summary: %+v", row)
+					}
+					counted += row.Count
+					continue
+				}
+				steps++
+				row.Result, row.Error = decisionObserve, ""
+				checkStep(t, row, endedPreview{id: id, c: ended, at: f.host.now()}, "0123456789abcdef", 7*24*time.Hour, admission.FlipIncident7d)
+			}
+			if steps != 1 || counted != 1 {
+				t.Fatalf("got %d refusal steps and %d refusals counted, want one each", steps, counted)
+			}
+		})
+	}
+}
+
+// A stamped preview no flip names has no flip for a refused step to carry,
+// and the comparison refuses a refused step without one. Withheld for
+// standing, it writes no step; its unlabeled refusal count explains the
+// legacy block with its entry.
+func TestOwnerFlipLessWithheldWritesNoStep(t *testing.T) {
+	for _, mode := range []string{"live", "before live start", "switch to dry run"} {
+		t.Run(mode, func(t *testing.T) {
+			p := withIntelRegistry(t)
+			f := newOwnerFixture(t)
+			comparisonClock(t, f.host.now)
+			sink := &actionSink{}
+			policies := &policyReader{p: validPolicy(1)}
+			opts := previewOptions(f)
+			if mode != "before live start" {
+				opts = executeOptions(f, newFakeBlocks())
+				opts.Policy = policies.read
+			}
+			opts.WriteAudit = sink.write
+			opts.Standing = standingOf(map[string]string{"192.0.2.41": "alice"})
+			o := f.start(opts)
+			turn(t, o)
+			// Longer than the lease, but no flip names three days.
+			id := queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) {
+				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 3*24*time.Hour
+			})
+			if mode == "switch to dry run" {
+				policies.publish(dryPolicy(2))
+			}
+			turn(t, o)
+			if ended := candidate(t, o, id); ended.State != admission.StateWithheld || ended.Reason != admission.ReasonCustomerStanding {
+				t.Fatalf("candidate = %+v, want withheld for standing", ended)
+			}
+			turn(t, o)
+			o.Stop()
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			var counted uint64
+			for _, row := range sink.recs {
+				if row.Count == 0 || row.Result != decisionRefused || row.Error != "customer_standing" || row.Preview != "" ||
+					row.ActorDetail != admission.EntryIncident.String() || row.Action != admission.KindBlockIP.String() {
+					t.Fatalf("unexpected action row %+v", row)
+				}
+				counted += row.Count
+			}
+			if counted != 1 {
+				t.Fatalf("counted %d unlabeled refusals, want one", counted)
+			}
+		})
+	}
+}

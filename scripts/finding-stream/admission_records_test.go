@@ -665,6 +665,85 @@ func TestAdmissionPreviewStepRows(t *testing.T) {
 	}
 }
 
+// A live owner that withholds a stamped preview for customer standing
+// writes a refused step naming its flip. It keeps its refusal, a ledger
+// reason name. No other refused step is accepted.
+func TestAdmissionStepRefusedOnlyForCustomerStanding(t *testing.T) {
+	standing := admission.ReasonCustomerStanding.String()
+	withheld := func() actionlog.Record {
+		r := admissionRow("block_ip", "ip:203.0.113.9", actionlog.Refused)
+		r.Error, r.Preview = standing, admission.FlipIncident7d
+		return r
+	}
+	a := NewAnonymizer(testSalt())
+	out, err := a.Action(withheld())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := marshalMap(t, out)
+	if got["result"] != "refused" || got["refusal"] != standing || got["has_error"] != true || got["preview"] != admission.FlipIncident7d ||
+		got["reason_kind"] != "admission_general" || got["action_id"] == nil || got["count"] != nil {
+		t.Fatalf("withheld step -> %v", got)
+	}
+	if err = a.VerifyAction(out); err != nil || !compareActionShape(out) {
+		t.Fatalf("verifier refused %+v: %v", out, err)
+	}
+	if n := a.Dropped()["action.error"]; n != 0 {
+		t.Fatalf("dropped %d errors of a withheld step", n)
+	}
+	for r := admission.Reason(1); r.Valid(); r++ {
+		if r == admission.ReasonCustomerStanding {
+			continue
+		}
+		row := withheld()
+		row.Error = r.String()
+		if _, err := NewAnonymizer(testSalt()).Action(row); !errors.Is(err, errUnknownResult) {
+			t.Errorf("refused %s step: got %v, want unknown result", r, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		edit func(*actionlog.Record)
+		want error
+	}{
+		"no error":      {func(r *actionlog.Record) { r.Error = "" }, errUnknownResult},
+		"free error":    {func(r *actionlog.Record) { r.Error = standing + " for alice" }, errUnknownResult},
+		"no flip":       {func(r *actionlog.Record) { r.Preview = "" }, errAdmissionStep},
+		"unknown flip":  {func(r *actionlog.Record) { r.Preview = "forever" }, errAdmissionStep},
+		"service block": {func(r *actionlog.Record) { r.Action, r.Target = "block_service", "svc:203.0.113.9/tcp/22" }, errAdmissionStep},
+		"challenge":     {func(r *actionlog.Record) { r.Action = "challenge" }, errAdmissionStep},
+	} {
+		row := withheld()
+		c.edit(&row)
+		if _, err := NewAnonymizer(testSalt()).Action(row); !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", name, err, c.want)
+		}
+	}
+	// A legacy row that was refused keeps dropping its error text, even
+	// when that text is the reason name.
+	legacy := fullRecord()
+	legacy.Result, legacy.Error = actionlog.Refused, standing
+	if o, err := a.Action(legacy); err != nil || o.Refusal != "" || !o.HasError || a.VerifyAction(o) != nil {
+		t.Fatalf("refused legacy row -> %+v %v", o, err)
+	}
+	for name, mutate := range map[string]func(*anonAction){
+		"other refusal":      func(o *anonAction) { o.Refusal = admission.ReasonPolicy.String() },
+		"no refusal":         func(o *anonAction) { o.Refusal = "" },
+		"no error flag":      func(o *anonAction) { o.HasError = false },
+		"no flip":            func(o *anonAction) { o.Preview = "" },
+		"observe refusal":    func(o *anonAction) { o.Result = "observe" },
+		"applied refusal":    func(o *anonAction) { o.Result = "applied" },
+		"summary count":      func(o *anonAction) { o.Count = 1 },
+		"summary check":      func(o *anonAction) { o.Check = "pam_bruteforce" },
+		"legacy reason kind": func(o *anonAction) { o.ReasonKind = "incident" },
+	} {
+		row := out
+		mutate(&row)
+		if a.VerifyAction(row) == nil || compareActionShape(row) {
+			t.Errorf("%s: verifier accepted %+v", name, row)
+		}
+	}
+}
+
 func TestPreviewStepsRequireAnIPBlock(t *testing.T) {
 	for kind, target := range map[string]string{
 		"challenge": "ip:203.0.113.9", "promote": "ip:203.0.113.9",

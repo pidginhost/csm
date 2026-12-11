@@ -1600,15 +1600,16 @@ Opening the ledger checks retired attempts against the stored clock, even after 
 
 ### Endings without a new attempt
 
-Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last three differ in what they count and record:
+Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`, or withheld as `customer_standing`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last four differ in what they count and record:
 
 | Ending | Counts | Notice | Minimum schema |
 |--------|--------|--------|----------------|
 | `verdict_allow` | One ended count | The notice that Critical or C3 work raises when it is refused | 9 |
 | `disabled` | One ended count | None, since the operator turned the response off | 10 |
+| `customer_standing` | One ended count | None, since the block is withheld on purpose | Any, with the customer standing feature bit |
 | `dry_run` | One `dry_run` outcome in the windows and no queue event | None | 9 |
 
-None of the three makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
+None of the four makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
 
 #### Existing effect
 
@@ -1634,7 +1635,13 @@ A panel verdict that allows a queued candidate ends it refused as `verdict_allow
 
 Queued work whose response the configuration has stopped allowing ends refused as `disabled`. The first such record moves the ledger to schema 10, which older builds refuse. An ingress checkpoint carrying disabled refusal counts also requires schema 10, even without a stored candidate.
 
-A full outcome bucket, with every key at its largest count, is 32872 bytes against a bound of 33 KiB.
+#### Customer standing
+
+Once retry backoff ends, reserving an expired retry returns `stale` even if its target has customer standing or another attempt holds it for recovery.
+
+A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
+
+A full outcome bucket, with every key at its largest count, is 34396 bytes against a bound of 34 KiB.
 
 #### Dry run
 
@@ -2181,8 +2188,8 @@ Every earlier build refuses that unknown key. A binary rolled back across the li
 After the live start a preview takes nothing from the budgets that live work needs: no slot, no ceiling charge and no history allowance. The owner previews what it does not run: every kind but `block_ip`, and every pick of an owner without an engine.
 
 - Such a preview ends as a dry run does, with no attempt, slot, ceiling charge or history.
-- A stamped preview also writes one observe step row, named by `admission.PreviewActionID` and carrying its flip. The row goes through the comparison row buffer.
-- It leaves its episode open, so the next observation is previewed again. The comparison still counts it as observed.
+- A stamped preview writes one step to the comparison row buffer, named by `admission.PreviewActionID`. A step refused for customer standing keeps the same flip as its hourly refusal count, even after a mode change or restart. It is written only when a flip names the preview; otherwise only the unlabeled refusal count records the withhold.
+- An observed preview leaves its episode open, so the next observation is previewed again. The comparison counts it as observed.
 - The schedule serves those kinds as uncharged picks, so they take no lane's ceiling budget or history allowance from the blocks that run.
 - A dry-run selection on a started ledger does not wait for history a challenge preview does not spend.
 - An owner without an engine selects its previews as a dry run does, outside the lanes, and wakes for them at once.
@@ -2193,7 +2200,8 @@ The hourly comparison counts refusals this way:
 - Deferrals and failed endings add no refusal count.
 - A live pick the engine's check or its reservation refuses is counted the same way.
 - A pick an existing block answers is not a refusal.
-- A forecast's picks keep the rows a dry run already writes.
+- A forecast counts a customer standing refusal without occupying a forecast slot. A withheld pick with a preview stamp that a flip names also records its comparison step.
+- Only live execution reports withheld blocks to the daemon, once per turn after their endings commit.
 
 ### The execution policy
 

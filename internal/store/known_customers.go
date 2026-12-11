@@ -16,11 +16,12 @@ const knownCustomersBucket = "customer:logins"
 // waiting for deletion.
 const maxKnownCustomerRecords = 100000
 
-// A record names one address and holds one bounded mailbox name. Anything
-// larger is damage and is not decoded.
+// A record names one address and holds two bounded mailbox names, each of
+// which JSON may escape to six bytes per byte. Anything larger is damage and
+// is not decoded.
 const (
 	maxKnownCustomerKeyBytes   = 64
-	maxKnownCustomerValueBytes = 2048
+	maxKnownCustomerValueBytes = 4096
 )
 
 // KnownCustomer is the last successful customer login from one address.
@@ -35,6 +36,13 @@ type KnownCustomer struct {
 	// reader. It is independent of the preferred customer summary and absent
 	// in older data.
 	MailAt time.Time `json:"mail_at,omitzero"`
+	// MailAccount is the account the trusted login at MailAt named. It moves
+	// with MailAt and never with the summary. Older data has none.
+	MailAccount string `json:"mail_account,omitempty"`
+	// MailAccountKept is set on every record with MailAt written by a build
+	// that keeps MailAccount, so an empty MailAccount means the login named
+	// none. Older data lacks it.
+	MailAccountKept bool `json:"mail_account_kept,omitempty"`
 }
 
 // SaveKnownCustomers writes upserts and removes deletes in one transaction.

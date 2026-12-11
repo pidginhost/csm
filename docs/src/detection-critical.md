@@ -154,6 +154,7 @@ This finding is the third leg of the `host_takeover` incident chain.
 | `http_claimed_bot_unverified` | High-volume claimed crawler traffic while reverse-DNS verification is still pending; challenge-routed when the challenge subsystem is enabled |
 | `http_ua_spoof` | IP hitting the per-IP spoof threshold with a search-engine bot UA that fails reverse-DNS verification, or with scripting/headless/empty UAs when those opt-in flags are enabled |
 | `http_distributed_flood` | Many already-abusive HTTP source IPs hitting the same vhost in one scheduled scan window |
+| `wp_comment_flood` | One source IP repeatedly posting WordPress comments or product reviews on one or more sites |
 | `http_asn_crawl` | A single ASN distributing expensive, uncacheable requests across many addresses while one account's PHP worker pool is saturated. See [ASN crawl](#asn-crawl). |
 | `webshell_caller` | A client that requested a PHP file CSM flagged as a webshell. cPanel hosts only. Alert only: no automatic response. See [Webshell callers](#webshell-callers). |
 | `webshell_path_public` | A flagged PHP file requested by many distinct clients across all domains serving it. See [Webshell callers](#webshell-callers). |
