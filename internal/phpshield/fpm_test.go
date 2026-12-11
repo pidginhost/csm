@@ -14,17 +14,17 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	proc := t.TempDir()
 	base := t.TempDir()
 	boot := time.Unix(1_700_000_000, 0)
-	if err := os.WriteFile(filepath.Join(proc, "stat"), []byte(fmt.Sprintf("cpu 0\nbtime %d\n", boot.Unix())), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	process := func(pid int, cmdline, cgroup string, started time.Duration) {
 		dir := filepath.Join(proc, fmt.Sprint(pid))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(dir, "exe")); err != nil {
+			t.Fatal(err)
+		}
 		ticks := int64(started / (time.Second / 100))
 		stat := fmt.Sprintf("%d (php-fpm) S %s%d 0 0\n", pid, strings.Repeat("0 ", 18), ticks)
-		for name, body := range map[string]string{"cmdline": cmdline, "cgroup": cgroup, "stat": stat} {
+		for name, body := range map[string]string{"status": "Uid:\t0\t0\t0\t0\n", "cmdline": cmdline, "cgroup": cgroup, "stat": stat} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -60,9 +60,19 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	process(400, master(noShield), "0::/system.slice/ea-php74-php-fpm.service\n", 10*time.Second)
 	process(500, "/usr/sbin/httpd\x00-k\x00start\x00", "0::/system.slice/httpd.service\n", 10*time.Second)
 
-	masters := FPMMasters(proc)
+	process(600, master(stale), "0::/system.slice/ea-php82-php-fpm.service\n", time.Minute)
+	if err := os.WriteFile(filepath.Join(proc, "600", "status"), []byte("Uid:\t1001\t1001\t1001\t1001\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "uptime"), []byte(fmt.Sprintf("%.2f 0.00\n", time.Since(boot).Seconds())), 0600); err != nil {
+		t.Fatal(err)
+	}
+	masters, err := FPMMasters(proc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(masters) != 4 {
-		t.Fatalf("masters = %+v, want 4", masters)
+		t.Errorf("masters = %+v, want only four root masters", masters)
 	}
 	units := map[string]string{}
 	for _, m := range masters {
@@ -71,7 +81,43 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	if units[stale] != "ea-php82-php-fpm.service" || units[fresh] != "ea-php83-php-fpm.service" {
 		t.Fatalf("units = %v", units)
 	}
-	if got := StaleFPM(masters); !slices.Equal(got, []FPMMaster{masters[slices.IndexFunc(masters, func(m FPMMaster) bool { return m.IniDir == stale })]}) {
-		t.Fatalf("stale = %+v, want only %s", got, stale)
+	var uncovered []string
+	written, missing := IniCoverage([]string{filepath.Join(base, "*", "etc", "php.d")}, "x")
+	if !slices.Equal(missing, []string{noShield}) {
+		t.Fatalf("missing = %v", missing)
+	}
+	for _, m := range UncoveredFPM(masters, written) {
+		uncovered = append(uncovered, m.IniDir)
+	}
+	if !slices.Equal(uncovered, []string{stale, rounding, noShield}) {
+		t.Fatalf("unverified coverage = %v, want the old, near-boundary and unconfigured masters", uncovered)
+	}
+}
+
+func TestFPMUnitRequiresSystemService(t *testing.T) {
+	for _, line := range []string{
+		"0::/system.slice/httpd.service",
+		"0::/user.slice/user-1001.slice/user@1001.service/app.slice/php-fpm.service",
+		"0::/system.slice/--all.service",
+		"0::/system.slice/php*-fpm.service",
+		"0::/system.slice/php-fpm.service/child.service",
+		"0::/system.slice/php-fpm.service:other.service",
+	} {
+		if got := procUnit([]byte(line + "\n")); got != "" {
+			t.Errorf("accepted unit %q from %q", got, line)
+		}
+	}
+}
+
+func TestFPMMastersNeedsProcfs(t *testing.T) {
+	if masters, err := FPMMasters(t.TempDir()); err == nil || len(masters) != 0 {
+		t.Fatalf("unmounted procfs reported as complete: %v, %v", masters, err)
+	}
+}
+
+func TestFPMSystemdHierarchyWins(t *testing.T) {
+	data := []byte("12:pids:/system.slice/php-fpm.service\n1:name=systemd:/system.slice/ea-php84-php-fpm.service\n")
+	if unit := procUnit(data); unit != "ea-php84-php-fpm.service" {
+		t.Fatalf("wrong service from a different controller: %q", unit)
 	}
 }

@@ -34,6 +34,9 @@ func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg 
 	prevScript, prevGlobs, prevProc := phpShieldPath, phpShieldIniDirGlobs, phpShieldProcRoot
 	t.Cleanup(func() { phpShieldPath, phpShieldIniDirGlobs, phpShieldProcRoot = prevScript, prevGlobs, prevProc })
 	phpShieldPath, phpShieldProcRoot = script, t.TempDir()
+	if err := os.WriteFile(filepath.Join(phpShieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	phpShieldIniDirGlobs = []string{filepath.Join(dir, "*", "php.d")}
 	cfg = &config.Config{}
 	cfg.PHPShield.Enabled = true
@@ -111,22 +114,45 @@ func TestShieldDoctorOfflineSiteCoverage(t *testing.T) {
 // loaded the Shield; doctor names the service to restart.
 func TestPHPShieldCoverageDoctorStaleFPM(t *testing.T) {
 	cfg, unloaded := setupShieldCoverageDoctor(t, shieldContent, true)
+	setupShieldAltFPM(t, unloaded)
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) || !strings.Contains(checks[0].Fix, "systemctl restart alt-php83-fpm.service") {
+		t.Fatalf("stale PHP-FPM: %+v", checks)
+	}
+	const override = "/home/alice/public_html/.user.ini"
+	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{PHPShieldOff: []string{override}})
+	if len(checks) != 1 || !strings.Contains(checks[0].Message, override) || !strings.Contains(checks[0].Message, unloaded) {
+		t.Fatalf("missing concurrent site or PHP-FPM warning: %+v", checks)
+	}
+}
+
+func TestShieldDoctorIncompleteFPMScan(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	phpShieldProcRoot = filepath.Join(t.TempDir(), "missing")
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "PHP-FPM") || checks[0].Fix == "" {
+		t.Fatalf("incomplete process scan: %+v", checks)
+	}
+}
+
+func setupShieldAltFPM(t *testing.T, iniDir string) {
+	t.Helper()
 	master := filepath.Join(phpShieldProcRoot, "42")
 	if err := os.MkdirAll(master, 0o755); err != nil {
 		t.Fatal(err)
 	}
+
+	if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(master, "exe")); err != nil {
+		t.Fatal(err)
+	}
 	for path, body := range map[string]string{
-		filepath.Join(phpShieldProcRoot, "stat"): "btime 1000000000\n",
-		filepath.Join(master, "cmdline"):         "php-fpm: master process (" + filepath.Join(filepath.Dir(unloaded), "php-fpm.conf") + ")",
-		filepath.Join(master, "stat"):            "42 (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
-		filepath.Join(master, "cgroup"):          "0::/system.slice/alt-php83-fpm.service\n",
+		filepath.Join(master, "status"):  "Uid:\t0\t0\t0\t0\n",
+		filepath.Join(master, "cmdline"): "php-fpm: master process (" + filepath.Join(filepath.Dir(iniDir), "php-fpm.conf") + ")",
+		filepath.Join(master, "stat"):    "42 (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
+		filepath.Join(master, "cgroup"):  "0::/system.slice/alt-php83-fpm.service\n",
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
-	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) || !strings.Contains(checks[0].Fix, "systemctl restart alt-php83-fpm.service") {
-		t.Fatalf("stale PHP-FPM: %+v", checks)
 	}
 }

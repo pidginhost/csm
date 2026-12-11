@@ -202,7 +202,7 @@ The sections below describe the other lines doctor prints.
 
 #### `php shield: coverage`
 
-With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service started before its Shield setting was written, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
+With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service whose coverage CSM cannot verify, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
 
 #### PHP Shield on CloudLinux
 
@@ -556,7 +556,7 @@ The records live in `/var/lib/csm-hardening-undo`, which only root can read or w
 
 ### PHP Shield files
 
-Installing, enabling or disabling PHP Shield restarts each PHP-FPM service whose Shield setting changed, so the change applies at once. Restart LiteSpeed or Apache yourself if they run PHP directly.
+Installing, enabling or disabling PHP Shield restarts recognized system PHP-FPM services whose Shield setting changed. Disabling removes the setting from every supported PHP installation. If CSM cannot identify or restart a service, the command reports an error. Restart the affected PHP-FPM service manually and run `csm doctor`. Restart LiteSpeed or Apache yourself if they run PHP directly.
 
 Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when it is missing, so your edits survive. Update its allowed IPs by hand after changing `infra_ips`. Disabling keeps the file. Uninstalling removes it.
 
@@ -564,7 +564,7 @@ A PHP pool with `open_basedir` must allow `/opt/csm/`, not just the shield scrip
 
 To exempt an account from PHP Shield blocking, list it as root in `php_shield.exempt_accounts` (Settings, PHP Shield) and restart CSM. The Shield then lets that account's scripts run and reports each one it would have blocked as a Warning finding, without blocking the visitor's address. An unreadable or tenant-writable list exempts no one. A script reached through a symlink must also resolve inside the same exempt home. If CSM cannot verify a reported exemption, it rates the event Critical.
 
-CSM reports website settings that replace PHP Shield. Automatic response switches off eligible settings and lets the Shield load recognised plugins after its checks. Conditional plugin settings and rules with other effects need operator review. See [PHP Shield prepend settings](detection-deep.md#php-shield-prepend-settings).
+CSM reports website settings that replace PHP Shield. With `auto_response.enabled` and `auto_response.clean_htaccess` on, CSM switches off eligible settings and lets the Shield load recognised plugins after its checks. Conditional plugin settings and rules with other effects need operator review. See [PHP Shield prepend settings](detection-deep.md#php-shield-prepend-settings).
 
 Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory.
 

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/build/packaging"
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/auditd"
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
@@ -88,7 +89,7 @@ func removeWebserverIntegrationSnippet() error {
 func (inst *Installer) ops() installerOperations {
 	ops := installerOperations{
 		getuid: os.Getuid,
-		// #nosec G204 -- uninstall passes only fixed system commands and literal arguments.
+		// #nosec G204 -- fixed commands with literal arguments or a validated PHP-FPM unit.
 		runCommand:                 func(name string, args ...string) error { return exec.Command(name, args...).Run() },
 		remove:                     os.Remove,
 		removeAll:                  os.RemoveAll,
@@ -1489,47 +1490,56 @@ func phpShieldIniContent() string {
 // writePHPShieldIniFiles returns how many PHP versions are set to load the
 // Shield and the ini directories whose setting it wrote. An unchanged file
 // is left alone, so its PHP-FPM needs no restart.
-func writePHPShieldIniFiles() (deployed int, changed []string) {
+func writePHPShieldIniFiles() (deployed int, changed []string, err error) {
 	iniContent := phpShieldIniContent()
 	for _, iniDir := range discoverPHPShieldIniDirs() {
-		iniPath := filepath.Join(iniDir, "zzz_csm_shield.ini")
-		if current, err := os.ReadFile(iniPath); err == nil && string(current) == iniContent { // #nosec G304 -- fixed name in a root-owned PHP scan directory.
-			deployed++
-			continue
+		iniPath := filepath.Join(iniDir, phpshield.IniName)
+		if info, statErr := os.Lstat(iniPath); statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(iniContent)) {
+			if current, readErr := os.ReadFile(iniPath); readErr == nil && string(current) == iniContent { // #nosec G304 -- fixed regular file in a root-owned PHP scan directory.
+				deployed++
+				continue
+			}
 		}
-		// #nosec G306 -- PHP .ini loaded by every PHP interpreter; world-read required.
-		if err := os.WriteFile(iniPath, []byte(iniContent), 0644); err != nil {
-			fmt.Fprintf(os.Stderr, "  Warning: could not write %s: %v\n", iniPath, err)
+		// A master starting during installation must never see a truncated ini.
+		if writeErr := atomicio.AtomicWrite(iniPath, 0644, []byte(iniContent)); writeErr != nil {
+			err = errors.Join(err, fmt.Errorf("writing %s: %w", iniPath, writeErr))
 			continue
 		}
 		fmt.Printf("  Configured: %s\n", iniPath)
 		deployed++
 		changed = append(changed, iniDir)
 	}
-	return deployed, changed
+	return deployed, changed, err
 }
 
-// restartPHPFPM restarts the PHP-FPM services whose ini directory changed,
-// so they load or drop the Shield now. A reload would re-execute the master
-// with its old start time, which is how CSM tells a stale master apart.
-func (inst *Installer) restartPHPFPM(dirs []string) {
+// A reload re-executes the master with its old start time, so only a
+// restart lets coverage checks establish that it read the new setting.
+func (inst *Installer) restartPHPFPM(dirs []string) error {
+	if len(dirs) == 0 {
+		return nil
+	}
 	ops := inst.ops()
 	var done []string
-	for _, m := range phpshield.FPMMasters(phpShieldProcRoot) {
-		if !slices.Contains(dirs, m.IniDir) || (m.Unit != "" && slices.Contains(done, m.Unit)) {
+	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
+	if err != nil {
+		err = fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", err)
+	}
+	for _, m := range masters {
+		if !slices.Contains(dirs, m.IniDir) || slices.Contains(done, m.Unit) {
 			continue
 		}
 		if m.Unit == "" {
-			fmt.Printf("  Restart the PHP-FPM that uses %s to apply the change\n", m.IniDir)
-			continue
-		}
-		if err := ops.runCommand("systemctl", "restart", m.Unit); err != nil {
-			fmt.Printf("  Warning: could not restart %s: %v\n", m.Unit, err)
+			err = errors.Join(err, fmt.Errorf("restart PHP-FPM for %s manually", m.IniDir))
 			continue
 		}
 		done = append(done, m.Unit)
+		if runErr := ops.runCommand("systemctl", "restart", m.Unit); runErr != nil {
+			err = errors.Join(err, fmt.Errorf("restart %s manually: %w", m.Unit, runErr))
+			continue
+		}
 		fmt.Printf("  Restarted %s\n", m.Unit)
 	}
+	return err
 }
 
 // InstallPHPShield deploys the PHP runtime protection shield.
@@ -1558,19 +1568,19 @@ func (inst *Installer) InstallPHPShield() error {
 	// Generate shield config with allowed IPs from main config
 	inst.deployShieldConfig()
 
-	deployed, changed := writePHPShieldIniFiles()
-	inst.restartPHPFPM(changed)
+	deployed, changed, writeErr := writePHPShieldIniFiles()
+	restartErr := inst.restartPHPFPM(changed)
 
 	if deployed == 0 {
 		fmt.Println("  Warning: no PHP versions found to configure. Deploy manually:")
 		fmt.Printf("  echo 'auto_prepend_file = %s' > /path/to/php.d/zzz_csm_shield.ini\n", phpShieldPath)
 	} else {
-		fmt.Printf("  PHP Shield active for %d PHP versions\n", deployed)
+		fmt.Printf("  PHP Shield configured for %d PHP versions\n", deployed)
 		fmt.Println("  Restart PHP: systemctl restart lsws || apachectl graceful")
 	}
 
 	// Patch config to enable PHP Shield monitoring in daemon.
-	if err := inst.patchConfigPHPShield(true); err != nil {
+	if err := errors.Join(writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
 		return err
 	}
 
@@ -1610,10 +1620,10 @@ func (inst *Installer) EnablePHPShield() error {
 	}
 
 	inst.deployShieldConfig()
-	deployed, changed := writePHPShieldIniFiles()
-	inst.restartPHPFPM(changed)
+	deployed, changed, writeErr := writePHPShieldIniFiles()
+	restartErr := inst.restartPHPFPM(changed)
 
-	if err := inst.patchConfigPHPShield(true); err != nil {
+	if err := errors.Join(writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
 		return err
 	}
 
@@ -1625,22 +1635,25 @@ func (inst *Installer) EnablePHPShield() error {
 
 // DisablePHPShield removes .ini files but keeps the shield PHP for easy re-enable.
 func (inst *Installer) DisablePHPShield() error {
-	if os.Getuid() != 0 {
+	ops := inst.ops()
+	if ops.getuid() != 0 {
 		return fmt.Errorf("must be run as root")
 	}
 
-	iniGlob, _ := filepath.Glob("/opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini")
 	var removed []string
-	for _, p := range iniGlob {
-		if err := os.Remove(p); err != nil {
-			fmt.Printf("Warning: could not remove %s: %v\n", p, err)
+	var removeErr error
+	for _, dir := range discoverPHPShieldIniDirs() {
+		path := filepath.Join(dir, phpshield.IniName)
+		if err := ops.remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				removeErr = errors.Join(removeErr, fmt.Errorf("removing %s: %w", path, err))
+			}
 			continue
 		}
-		removed = append(removed, filepath.Dir(p))
+		removed = append(removed, dir)
 	}
-	inst.restartPHPFPM(removed)
-
-	if err := inst.patchConfigPHPShield(false); err != nil {
+	restartErr := inst.restartPHPFPM(removed)
+	if err := errors.Join(removeErr, restartErr, inst.patchConfigPHPShield(false)); err != nil {
 		return err
 	}
 

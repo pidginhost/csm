@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
@@ -34,8 +35,8 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm install --php-shield-only`",
 		}}
 	}
-	count, missing := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
-	if count == 0 {
+	written, missing := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
+	if len(written) == 0 {
 		return []DoctorCheck{{Name: name, Status: "warn", Message: "no supported PHP ini directories were found", Fix: "verify the active PHP configuration"}}
 	}
 	if len(missing) > 0 {
@@ -46,35 +47,48 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm enable --php-shield`, then restart PHP",
 		}}
 	}
-	if stale := phpshield.StaleFPM(phpshield.FPMMasters(phpShieldProcRoot)); len(stale) > 0 {
-		var dirs, units []string
-		for _, m := range stale {
-			dirs = append(dirs, m.IniDir)
-			if m.Unit != "" && !slices.Contains(units, m.Unit) {
-				units = append(units, m.Unit)
-			}
-		}
-		fix := "restart PHP-FPM for these versions"
-		if len(units) == len(stale) {
-			fix = "systemctl restart " + strings.Join(units, " ")
-		}
-		return []DoctorCheck{{
-			Name:    name,
-			Status:  "warn",
-			Message: "PHP-FPM started before its Shield setting was written and runs without the Shield for " + strings.Join(dirs, ", "),
-			Fix:     fix,
-		}}
+	var warnings, fixes []string
+	if warning, fix := fpmCoverageWarning(written); warning != "" {
+		warnings = append(warnings, warning)
+		fixes = append(fixes, fix)
 	}
 	if snap == nil {
-		return []DoctorCheck{{Name: name, Status: "warn", Message: "the PHP ini settings load the Shield, but site findings are unavailable", Fix: "check csm.service and run csm doctor again"}}
+		warnings = append(warnings, "site findings are unavailable")
+		fixes = append(fixes, "check csm.service and run csm doctor again")
+	} else if len(snap.PHPShieldOff) > 0 {
+		warnings = append(warnings, "per-directory settings keep the Shield off: "+strings.Join(snap.PHPShieldOff, ", "))
+		fixes = append(fixes, "enable auto_response with clean_htaccess, or remove the auto_prepend_file lines from the listed files")
 	}
-	if len(snap.PHPShieldOff) > 0 {
-		return []DoctorCheck{{
-			Name:    name,
-			Status:  "warn",
-			Message: "per-directory settings keep the Shield off: " + strings.Join(snap.PHPShieldOff, ", "),
-			Fix:     "enable auto_response with clean_htaccess, or remove the auto_prepend_file lines from the listed files",
-		}}
+	if len(warnings) > 0 {
+		return []DoctorCheck{{Name: name, Status: "warn", Message: strings.Join(warnings, ". "), Fix: strings.Join(fixes, "\n")}}
 	}
 	return []DoctorCheck{{Name: name, Status: "ok", Message: "every detected PHP version is configured to load the Shield and no site override has been reported"}}
+}
+
+func fpmCoverageWarning(written map[string]time.Time) (string, string) {
+	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
+	if err != nil {
+		return "PHP-FPM coverage could not be verified: " + err.Error(), "check access to /proc and run csm doctor again"
+	}
+	uncovered := phpshield.UncoveredFPM(masters, written)
+	if len(uncovered) == 0 {
+		return "", ""
+	}
+	var dirs, units []string
+	manual := false
+	for _, m := range uncovered {
+		if !slices.Contains(dirs, m.IniDir) {
+			dirs = append(dirs, m.IniDir)
+		}
+		if m.Unit == "" || written[m.IniDir].IsZero() || m.Started.IsZero() {
+			manual = true
+		} else if !slices.Contains(units, m.Unit) {
+			units = append(units, m.Unit)
+		}
+	}
+	fix := "verify PHP-FPM settings and process start times, then restart affected PHP-FPM services"
+	if !manual {
+		fix = "systemctl restart " + strings.Join(units, " ")
+	}
+	return "cannot confirm PHP-FPM started after the Shield setting was written for " + strings.Join(dirs, ", "), fix
 }
