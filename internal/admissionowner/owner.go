@@ -839,6 +839,7 @@ func (o *Owner) halt(clean bool) {
 }
 
 func (o *Owner) shutdown() {
+	defer o.deliverWithheld()
 	defer o.writeComparison(true)
 	if !o.started {
 		return
@@ -1016,6 +1017,7 @@ func (o *Owner) turn() error { return o.runTurn(true) }
 // runTurn is a turn that selects work only when selecting is set; otherwise
 // the queue stays due for a later turn.
 func (o *Owner) runTurn(selecting bool) error {
+	defer o.deliverWithheld()
 	// The next selection's deadline runs from the turn's start, so the
 	// turn's own durable writes cannot push it past the schedule ticker.
 	turnStart := monoNow()
@@ -1198,7 +1200,6 @@ func (o *Owner) serve() error {
 	if err := o.readSet(); err != nil {
 		return fmt.Errorf("reading queued work: %w", err)
 	}
-	defer o.deliverWithheld()
 	answers := o.answers()
 	var picks []admission.Pick
 	var err error
@@ -1245,7 +1246,7 @@ func (o *Owner) serve() error {
 			return err
 		}
 		if !o.nextBatch.Equal(before) || o.execHold != nil || o.degraded {
-			return nil
+			break
 		}
 	}
 	if len(batches) == 0 && o.executing() && o.policyErr == nil && o.execHold != nil {
