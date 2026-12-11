@@ -247,7 +247,7 @@ var runnerFindingNames = map[string][]string{
 	"ftp_logins":         {"ftp_bruteforce", "ftp_login", "ftp_login_after_bruteforce"},
 	"group_writable_php": {"group_writable_php"},
 	"health":             {"csm_health"},
-	"htaccess":           append([]string{"htaccess_handler_abuse", "htaccess_injection"}, htaccessDetectorNames()...),
+	"htaccess":           append([]string{"htaccess_handler_abuse", "htaccess_injection", "php_shield_override"}, htaccessDetectorNames()...),
 	"exposed_files":      {"web_exposed_config_leak", "web_exposed_db_dump", "web_exposed_backup_archive", "web_exposed_source_backup", "web_exposed_phpinfo", "web_exposed_sample_sql"},
 	// local_threat_score came from the retired attack database score scan;
 	// it stays here so a completed critical scan clears rows older versions
@@ -278,7 +278,7 @@ var runnerFindingNames = map[string][]string{
 	"perf_wp_transients":   {"perf_wp_transients"},
 	"phishing":             {"phishing_credential_log", "phishing_directory", "phishing_iframe", "phishing_kit_archive", "phishing_kit_archive_unscannable", "phishing_page", "phishing_php", "phishing_redirector"},
 	"yara_deep":            {"yara_match_scheduled", "yara_scan_incomplete"},
-	"php_config_changes":   {"php_config_change", "php_config_scan_incomplete"},
+	"php_config_changes":   {"php_config_change", "php_config_scan_incomplete", "php_shield_override"},
 	"php_content":          {"obfuscated_php", "suspicious_php_content"},
 	"php_processes":        {"php_suspicious_execution"},
 	"rpm_integrity":        {"dpkg_integrity", "rpm_integrity"},
