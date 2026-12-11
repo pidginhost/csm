@@ -396,7 +396,9 @@ func CheckPHPConfigChanges(ctx context.Context, cfg *config.Config, store *state
 					FilePath: iniPath,
 				})
 			}
-			findings = append(findings, ShieldOverrideFindings(iniPath, data)...)
+			if cfg.PHPShield.Enabled {
+				findings = append(findings, ShieldOverrideFindings(iniPath, data)...)
+			}
 		}
 		if incompleteReason != "" && ctx.Err() == nil {
 			findings = append(findings, phpIniScanIncompleteFinding(

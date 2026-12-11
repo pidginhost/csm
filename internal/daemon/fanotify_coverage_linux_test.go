@@ -901,7 +901,9 @@ func TestCheckUserINIReportsShieldOverride(t *testing.T) {
 	fd := openRawFd(t, path)
 
 	ch := make(chan alert.Finding, 10)
-	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
+	cfg := &config.Config{}
+	cfg.PHPShield.Enabled = true
+	fm := &FileMonitor{cfg: cfg, alertCh: ch}
 	fm.checkUserINI(fd, path, "pi")
 	close(ch)
 	var checks []string

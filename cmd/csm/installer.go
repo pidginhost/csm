@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -59,6 +60,9 @@ type installerOperations struct {
 	// removeWebserverIntegration removes the webserver integration snippet
 	// through its configtest-then-reload flow.
 	removeWebserverIntegration func() error
+	// restoreShieldOverrides puts back the per-directory prepend settings
+	// CSM switched off, returning how many lines it restored.
+	restoreShieldOverrides func(statePath string) (int, error)
 }
 
 // challengeMapDir holds the webserver-readable challenge maps.
@@ -97,6 +101,9 @@ func (inst *Installer) ops() installerOperations {
 		deployLogrotate:            deployLogrotate,
 		daemonLive:                 isDaemonLive,
 		removeWebserverIntegration: removeWebserverIntegrationSnippet,
+		restoreShieldOverrides: func(statePath string) (int, error) {
+			return checks.RestoreAllShieldOverrides(context.Background(), statePath)
+		},
 		acquireStateLock: func(statePath string) (func(), error) {
 			lock, err := acquireStoppedDaemonStateLock(statePath)
 			if err != nil {
@@ -141,6 +148,12 @@ func (inst *Installer) ops() installerOperations {
 	}
 	if custom.removeAuditd != nil {
 		ops.removeAuditd = custom.removeAuditd
+	}
+	if custom.restoreShieldOverrides != nil {
+		ops.restoreShieldOverrides = custom.restoreShieldOverrides
+	} else {
+		// As below: a test operations table never rewrites account files.
+		ops.restoreShieldOverrides = func(string) (int, error) { return 0, nil }
 	}
 	if custom.removeModSecRules != nil {
 		ops.removeModSecRules = custom.removeModSecRules
@@ -399,8 +412,16 @@ func (inst *Installer) Uninstall(purge bool) error {
 		fmt.Printf("  challenge maps kept at %s until the remaining snippet is removed\n", challengeMapDir)
 	}
 
+	// Put back the per-directory prepend settings the Shield response switched
+	// off before the Shield goes; a failure leaves them commented, with backups.
+	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
+		fmt.Printf("  Warning: per-directory PHP prepend settings not all restored: %v\n", err)
+	} else if restored > 0 {
+		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
+	}
+
 	// Remove PHP Shield
-	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath} {
+	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath, phpShieldPreludeListPath} {
 		if err := removeInstallerPath(ops.remove, target); err != nil {
 			return err
 		}
@@ -1525,6 +1546,7 @@ func (inst *Installer) DisablePHPShield() error {
 
 	fmt.Println("PHP Shield disabled (ini files removed, shield PHP file preserved)")
 	fmt.Println("Restart PHP: systemctl restart lsws || apachectl graceful")
+	fmt.Println("Restart CSM: systemctl restart csm.service (puts back the per-directory prepend settings CSM switched off)")
 	return nil
 }
 

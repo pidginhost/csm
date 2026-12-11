@@ -2494,6 +2494,7 @@ func (d *Daemon) startLogWatchers() {
 		syncPHPShieldExemptList(d.cfg.PHPShield.ExemptAccounts)
 		prunePHPShieldPreludes(d.cfg)
 	}
+	restorePHPShieldOverridesWhenOff(d.cfg)
 
 	// Only receive PHP Shield events if enabled AND actually installed. A stale
 	// php_shield.enabled flag (e.g. after an upgrade wiped /opt/csm) would

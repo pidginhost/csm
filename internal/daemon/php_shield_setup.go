@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,24 @@ func prunePHPShieldPreludes(cfg *config.Config) {
 	if err := prunePreludeList(); err != nil {
 		csmlog.Warn("PHP Shield prelude list not pruned", "err", err)
 	}
+}
+
+var restoreAllShieldOverrides = checks.RestoreAllShieldOverrides
+
+// restorePHPShieldOverridesWhenOff puts back, at startup, the per-directory
+// settings the Shield response switched off before php_shield was disabled.
+// A running daemon keeps its Shield setting until restart, so this is where
+// disabling the Shield takes effect for customer files.
+func restorePHPShieldOverridesWhenOff(cfg *config.Config) {
+	if cfg == nil || cfg.PHPShield.Enabled || !checks.ShieldOverridesRecorded(cfg.StatePath) {
+		return
+	}
+	restored, err := restoreAllShieldOverrides(context.Background(), cfg.StatePath)
+	if err != nil {
+		csmlog.Warn("PHP Shield is off; per-directory prepend settings not all restored", "restored", restored, "err", err)
+		return
+	}
+	csmlog.Info("PHP Shield is off; per-directory prepend settings restored", "lines", restored)
 }
 
 // phpShieldExemptScript checks an event against the root-owned list on disk,

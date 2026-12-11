@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -136,18 +137,15 @@ func ShieldOverrideFindings(path string, content []byte) []alert.Finding {
 // the CSM marker. beforeWrite receives the prelude to chain, taken from the
 // same bytes, and runs before the file is replaced; its error refuses the
 // change.
-func NeutralizeShieldOverrides(path string, beforeWrite func([]phpshield.PreludeEntry) error) RemediationResult {
-	marker := shieldOffMarkerHtaccess
-	if filepath.Base(path) == ".user.ini" {
-		marker = shieldOffMarkerINI
-	}
+func NeutralizeShieldOverrides(path string, beforeWrite func(resolved string, chain []phpshield.PreludeEntry) error) RemediationResult {
+	marker := shieldOffMarker(path)
 	var count int
 	rw, result := rewriteAccountConfigFile(path, nil, func(resolved string, original []byte) ([]byte, string, error) {
 		overrides := FindShieldOverrides(resolved, original)
 		if len(overrides) == 0 {
 			return nil, "", errConfigUnchanged
 		}
-		if err := beforeWrite(shieldOverrideChain(resolved, overrides)); err != nil {
+		if err := beforeWrite(resolved, shieldOverrideChain(resolved, overrides)); err != nil {
 			return nil, "", fmt.Errorf("recording the plugin prelude: %w", err)
 		}
 		count = len(overrides)
@@ -161,6 +159,41 @@ func NeutralizeShieldOverrides(path string, beforeWrite func([]phpshield.Prelude
 		Action:      fmt.Sprintf("switched off %d prepend setting(s) in %s", count, rw.resolved),
 		Description: fmt.Sprintf("PHP Shield restored for %s (backup: %s)", filepath.Dir(rw.resolved), rw.backupPath),
 	}
+}
+
+// RestoreShieldOverrides puts back every setting CSM switched off in path,
+// leaving every other byte as the customer last wrote it.
+func RestoreShieldOverrides(path string) (int, error) {
+	marker := []byte(shieldOffMarker(path))
+	var count int
+	rw, result := rewriteAccountConfigFile(path, nil, func(_ string, original []byte) ([]byte, string, error) {
+		lines := bytes.SplitAfter(original, []byte("\n"))
+		count = 0
+		for i, line := range lines {
+			if bytes.HasPrefix(line, marker) {
+				lines[i] = line[len(marker):]
+				count++
+			}
+		}
+		if count == 0 {
+			return nil, "", errConfigUnchanged
+		}
+		return bytes.Join(lines, nil), fmt.Sprintf("PHP Shield off: %d prepend setting line(s) restored", count), nil
+	})
+	if !result.Success {
+		return 0, errors.New(result.Error)
+	}
+	if rw.unchanged {
+		return 0, nil
+	}
+	return count, nil
+}
+
+func shieldOffMarker(path string) string {
+	if filepath.Base(path) == ".user.ini" {
+		return shieldOffMarkerINI
+	}
+	return shieldOffMarkerHtaccess
 }
 
 // markShieldOverrides prefixes every physical line of each override.

@@ -12,10 +12,8 @@ import (
 )
 
 func TestCheckHtaccessHarmlessPrependSettingsStayClean(t *testing.T) {
-	// Clearing the prepend value raises no injection finding, but it
-	// switches PHP Shield off.
-	expectOnlyShieldOverride(t, "php_value auto_prepend_file none\n")
 	for _, body := range []string{
+		"php_value auto_prepend_file none\n",
 		"php_value auto_append_file /etc/csm-prelude.php\n",
 		"SetEnv NOTE auto_prepend_file\n",
 		"SetEnv PHP_VALUE \"auto_prepend_file=\\\"/etc/csm/prelude file.php\\\"\"\n",

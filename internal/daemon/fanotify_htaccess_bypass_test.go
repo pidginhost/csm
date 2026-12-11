@@ -75,10 +75,10 @@ func TestCheckHtaccess_LooseTokenNoLongerSuppressesMaliciousAutoPrepend(t *testi
 
 func TestCheckHtaccess_LegitWordfenceDirective(t *testing.T) {
 	// Production shape: Wordfence writes the directive target
-	// under the account's public_html as wordfence-waf.php. The injection
-	// detectors stay silent; the line still replaces PHP Shield.
-	expectOnlyShieldOverride(t, "php_value auto_prepend_file '/home/user/public_html/wordfence-waf.php'\n")
-	expectOnlyShieldOverride(t, "\tphp_value auto_prepend_file '/home/user/public_html/wordfence-waf.php'\n")
+	// under the account's public_html as wordfence-waf.php. Anchored
+	// regex must keep this silent.
+	expectNoHtaccessAlert(t, "php_value auto_prepend_file '/home/user/public_html/wordfence-waf.php'\n")
+	expectNoHtaccessAlert(t, "\tphp_value auto_prepend_file '/home/user/public_html/wordfence-waf.php'\n")
 }
 
 func TestCheckHtaccess_LegitReallySimpleSSLDirective(t *testing.T) {
@@ -88,30 +88,7 @@ func TestCheckHtaccess_LegitReallySimpleSSLDirective(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	expectOnlyShieldOverrideFromFD(t, openRawFd(t, path), path, body)
-}
-
-// expectOnlyShieldOverride asserts the injection detectors stay silent on a
-// legitimate prepend line, which still switches PHP Shield off.
-func expectOnlyShieldOverride(t *testing.T, body string) {
-	t.Helper()
-	fd, path := writeHtaccess(t, body)
-	expectOnlyShieldOverrideFromFD(t, fd, path, body)
-}
-
-func expectOnlyShieldOverrideFromFD(t *testing.T, fd int, path, body string) {
-	t.Helper()
-	ch := make(chan alert.Finding, 4)
-	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
-	fm.checkHtaccess(fd, path, "pi")
-	close(ch)
-	var got []string
-	for a := range ch {
-		got = append(got, a.Check)
-	}
-	if len(got) != 1 || got[0] != "php_shield_override" {
-		t.Errorf("alerts for body=%q = %v, want only php_shield_override", body, got)
-	}
+	expectNoHtaccessAlertFromFD(t, openRawFd(t, path), path, body)
 }
 
 func TestCheckHtaccess_UnboundReallySimpleSSLDirective(t *testing.T) {
