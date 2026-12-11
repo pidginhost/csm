@@ -173,10 +173,14 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 
 The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
+A live owner that withholds a stamped IP block preview because a customer recently logged in from the target writes a step with result `refused` when a flip names the preview. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. It is the only refused step the tool accepts. A withheld preview that no flip names writes no step. Only its hourly refusal count records it.
+
 In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
-- A preview label appears on a step other than an observed IP block, on a dry-run forecast, or on a summary for a different entry or action.
+- A preview label appears on a step other than an observed or withheld IP block, on a dry-run forecast, or on a summary for a different entry or action.
+- A refused step lacks the owner's preview stamp, carries extra action metadata, or gives a reason other than `customer_standing`.
+- A step naming a preview flip reports both an observation and an error.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
 
@@ -287,16 +291,20 @@ A preview flip is a block shape that a live owner previews while the legacy path
 | `mail_login_spray` | Scan blocks of `smtp_bruteforce`, `mail_bruteforce` or `mail_account_compromised`. A live owner executes every other scan block, so legacy applies these only as a spray. |
 | `central_day` | Central blocks that asked for a day. |
 
-Compare counts applied blocks, dry-run blocks and verified outcomes in the action log. Repeated delivery of a verified block counts once. Compare rejects conflicting block identities or preview labels on copies of the same decision.
+Compare counts applied blocks, dry-run blocks and verified outcomes in the action log. Repeated delivery of a verified block counts once. Compare rejects conflicting block identities or preview labels on copies of the same decision. Copies of a withheld step must also agree on its timestamp and action version.
 
 If an incident or central block lacks its requested lifetime, or a scan block lacks its finding's check, compare reports it as unclassified for each listed flip it could belong to. Each affected flip fails. A block with a known shape outside the listed flips, including a `PERMBLOCK` lengthening, stays with its entry.
 
-Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks. A flip is in one of three states:
+Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks.
+
+A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block of a flip with only that count is refused and fails the flip. The owner writes a withheld step only for a preview a flip names. A block judged with its entry has no withheld step, so that count explains it as a designed refusal. A withheld step with no legacy block is not reported: legacy did not block either.
+
+A flip is in one of three states:
 
 | State | When |
 |-------|------|
-| pass | Every block of this flip matched a step, at least three matched, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals, queue overflow refusals or lost comparison rows. |
-| short | Every block of this flip matched a step, but one or more conditions for passing are still unmet. This includes runs other than the one named by the status file. |
+| pass | Every block of this flip matched a step or was withheld for customer standing, at least three matched an observe step, and the named run spans at least 72 hours with no unexplained entry blocks, invalid refusals, queue overflow refusals or lost comparison rows. |
+| short | Every block of this flip matched a step or was withheld for customer standing, but one or more conditions for passing are still unmet. This includes runs other than the one named by the status file. |
 | FAIL | A block of this flip was refused, is unexplained or could not be classified. |
 
 A failed flip fails the run's gate. The other flips keep their own results. A short flip alone does not fail the gate. On a live host, a flip can pass at 72 hours even when the gate is waiting for executable entries to reach their floor or for the run to span seven days. The last line, `flips:`, names each listed flip's state in the run identified by the status file. A flip change cites a report whose `flips:` line names that flip pass.
@@ -519,9 +527,9 @@ Spray blocks match through their own entries:
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
-Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
+Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. An observe step matches it and counts toward the flip's three blocks. A step the owner withheld for customer standing explains it within the same time bounds but adds no coverage. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
 
-Observed steps and coalesced decisions are matched before designed refusals. Designed refusals are the attribution and policy refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
+Observed steps and coalesced decisions are matched first, then withheld steps, then refusals. Designed refusals are the attribution, policy and customer standing refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 
 Coalesced decisions and designed refusals each spend one summary count from their own run for the same entry, kind and check in the same or an adjacent hour. Summary matches are aggregate lower bounds, not proof about one finding.
 
@@ -541,12 +549,15 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 |---------|---------------|
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
+| Customer standing | A block counted under its finding's check. A block with no finding ID can spend the unknown check's count. A missing linked finding leaves the check unproven. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
 Other policy and attribution refusals stay unexplained.
 
 While `incident_7d` or `long` is judged, the incident paths submit rooted work, so the policy rule no longer explains any incident or incident spray block. Netblock, repeat-offender escalation and challenge timeout blocks keep it.
+
+Designed refusals explain only blocks judged with their entry. A block of a judged flip needs its step, so a customer standing count alone fails it. See [Preview flips](#preview-flips).
 
 ### Summary rules and clock steps
 

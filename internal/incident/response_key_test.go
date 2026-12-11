@@ -18,6 +18,7 @@ import (
 func TestKeyForIgnoresResponseFindings(t *testing.T) {
 	for _, check := range []string{
 		"auto_block",
+		"auto_block_withheld_customer",
 		"auto_response",
 		"auto_response_paused",
 		"challenge_route",

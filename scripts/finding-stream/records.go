@@ -389,6 +389,9 @@ func (a *Anonymizer) Action(r actionlog.Record) (anonAction, error) {
 		out.Check, out.Entry, out.Refusal, out.Count, out.ReasonKind = r.Reason, r.ActorDetail, r.Error, r.Count, "check"
 		out.Prediction, out.Cause, out.Epoch = r.Prediction, r.Cause, r.Epoch
 	}
+	if withheldStep(r) {
+		out.Refusal = r.Error
+	}
 	out.Preview = r.Preview
 	if r.Before != nil {
 		exists := r.Before.Exists
@@ -400,7 +403,7 @@ func (a *Anonymizer) Action(r actionlog.Record) (anonAction, error) {
 	}
 	a.drop("action.actor_detail", r.ActorDetail != "" && !kept)
 	a.drop("action.reason", r.Reason != "" && !summary)
-	a.drop("action.error", r.Error != "" && !summary)
+	a.drop("action.error", r.Error != "" && out.Refusal == "")
 	a.drop("action.command", len(r.Command) > 0)
 	a.drop("action.undo", r.Undo != "")
 	a.drop("action.recovery_path", r.RecoveryPath != "")
@@ -658,13 +661,15 @@ func (a *Anonymizer) VerifyAction(o anonAction) error {
 	switch {
 	case o.Action == "show":
 		valid = valid && a.verifyActionShow(o)
-	case o.Count != 0 || o.Check != "" || o.Entry != "" || o.Refusal != "" || o.Prediction != "" || o.Cause != "":
+	case o.Count != 0 || o.Check != "" || o.Entry != "" || o.Prediction != "" || o.Cause != "" ||
+		(o.Refusal != "" && !strings.HasPrefix(o.ReasonKind, "admission_")):
 		valid = valid && a.verifySummary(o)
 	case strings.HasPrefix(o.ReasonKind, "admission_"):
 		valid = valid && o.Op == "respond.block_ip" && admissionKinds[o.Action] && o.Actor == string(actionlog.Daemon) &&
-			admissionAttemptResults[o.Result] && o.ActionID != "" && o.ActionVersion > 0 && o.FindingID != "" &&
+			(admissionAttemptResults[o.Result] && o.Refusal == "" || validWithheldOutcome(o)) &&
+			o.ActionID != "" && o.ActionVersion > 0 && o.FindingID != "" &&
 			o.TargetKind == admissionTargetKind(o.Action) && a.validTarget(o.anonTarget, addressTargetKinds) &&
-			validStepPreview(o.Action, o.Result, o.Preview)
+			validStepPreview(o.Action, o.Result, o.Preview, o.HasError)
 	default:
 		valid = valid && o.Preview == "" && o.ReasonKind != "check" && actionAllowed(shape, o.Op, o.Action) && actionActors[o.Actor] &&
 			actionResults[o.Result] && a.validTarget(o.anonTarget, actionTargetKinds(shape, o.Action))

@@ -155,6 +155,14 @@ func (o *Owner) execute(picks []execPick) error {
 	}
 	var run []int
 	var stopped error
+	// The daemon hears of the turn's withheld blocks once, after their
+	// endings commit, even when a later step stops the turn.
+	var withheld []Withhold
+	defer func() {
+		if len(withheld) > 0 && o.opts.Withheld != nil {
+			o.opts.Withheld(withheld)
+		}
+	}()
 	for i, p := range picks {
 		refused, endErr := o.endRefused(p, answers[i])
 		if endErr != nil {
@@ -195,6 +203,10 @@ func (o *Owner) execute(picks []execPick) error {
 				if err = o.endCounted(p, reason, admission.CauseOf(reserveErr)); err != nil {
 					stopped = err
 					break
+				}
+				var w *admission.WithheldForCustomer
+				if errors.As(reserveErr, &w) {
+					withheld = append(withheld, Withhold{Target: p.c.Key.Target, Account: w.Account, Check: p.c.Check, Entry: p.c.Entry, FindingID: p.c.FindingID})
 				}
 				continue
 			}
@@ -808,14 +820,30 @@ func (o *Owner) endPick(p execPick, reason admission.Reason) error {
 // follows the write, so a failed ending counts nothing, and a deferral is
 // not a refusal.
 func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.Cause) error {
-	if err := o.endPick(p, reason); err != nil {
-		return err
-	}
 	switch reason.Disposition() {
 	case admission.DispositionRefused, admission.DispositionWithheld, admission.DispositionDropped:
-		c := p.c
-		o.compare.addLedgerDecisionAt(compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause, preview: o.candidateFlip(c)}, o.now)
+	default:
+		return o.endPick(p, reason)
 	}
+	ended, err := terminateLedger(o.ledger, p.pick.ID, reason)
+	if err != nil {
+		return fmt.Errorf("ending pick %s: %w", p.pick.ID, err)
+	}
+	c := p.c
+	k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause}
+	if c.Preview && reason == admission.ReasonCustomerStanding {
+		step := o.previewStep(p, ended)
+		step.Result, step.Error = decisionRefused, reason.String()
+		k.preview = step.Preview
+		// A refused step must name its flip. Without one, the unlabeled
+		// count explains the legacy block with its entry.
+		if step.Preview != "" {
+			o.compare.addStep(step)
+		}
+	} else {
+		k.preview = o.candidateFlip(c)
+	}
+	o.compare.addLedgerDecisionAt(k, o.now)
 	return nil
 }
 
