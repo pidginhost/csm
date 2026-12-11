@@ -4,12 +4,17 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 )
+
+func newDomlogStatsAt(at time.Time) *domlogStats {
+	return newDomlogStatsWithClock(func() time.Time { return at })
+}
 
 func TestDomlogCountsClientFieldsWithoutChangingFraming(t *testing.T) {
 	for name, fields := range map[string]struct {
@@ -42,6 +47,43 @@ func TestDomlogCountsClientFieldsWithoutChangingFraming(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDomlogFreshnessDuringScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stats := newDomlogStats()
+		const ip = "192.0.2.19"
+		var offset int64
+		feed := func(at time.Time, request string) {
+			line := fmt.Sprintf(`%s - - [%s] "%s HTTP/1.1" 200 10 "-" "Mozilla"`, ip, at.Format("02/Jan/2006:15:04:05 -0700"), request)
+			rec, ok := parseDomlogScanRecord(line)
+			if !ok {
+				t.Fatal("valid log line was rejected")
+			}
+			rec.ref = syslogRecord{text: line, offset: offset, stream: alert.FileStream(1, 2)}
+			offset += int64(len(line)) + 1
+			stats.scan(rec, nil, nopBotClassifier{})
+		}
+		const elapsed = 3 * time.Second
+		cutoff := time.Now().Add(elapsed - admission.RootFreshness)
+		for i := 0; i < wpLoginThreshold; i++ {
+			feed(cutoff.Add(-time.Minute), "POST /wp-login.php")
+			feed(cutoff, "GET /?author=1")
+		}
+		time.Sleep(elapsed)
+		feed(time.Now(), "POST /wp-login.php")
+
+		findings := stats.emitLegacy(nil)
+		for _, f := range findings {
+			if f.Check == "wp_user_enumeration" {
+				t.Error("enumeration evidence expired during the scan")
+			}
+		}
+		f := oneScanFinding(t, findings, "wp_login_bruteforce")
+		if !f.Observation.ObservedAt.Equal(time.Now()) || !strings.HasSuffix(f.Message, fmt.Sprintf(": %d attempts", wpLoginThreshold+1)) {
+			t.Errorf("got %q observed at %v, want the whole count observed at %v", f.Message, f.Observation.ObservedAt, time.Now())
+		}
+	})
 }
 
 // Only the forwarded field names the client of a trusted proxy's request;
