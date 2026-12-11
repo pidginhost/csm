@@ -609,7 +609,7 @@ func TestOwnerPreviewWithheldWritesStep(t *testing.T) {
 			o := f.start(opts)
 			turn(t, o)
 			id := queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) {
-				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 7*day
+				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 7*24*time.Hour
 			})
 			switch mode {
 			case "restart without engine":
@@ -643,7 +643,7 @@ func TestOwnerPreviewWithheldWritesStep(t *testing.T) {
 				}
 				steps++
 				row.Result, row.Error = decisionObserve, ""
-				checkStep(t, row, endedPreview{id: id, c: ended, at: f.host.now()}, "0123456789abcdef", 7*day, admission.FlipIncident7d)
+				checkStep(t, row, endedPreview{id: id, c: ended, at: f.host.now()}, "0123456789abcdef", 7*24*time.Hour, admission.FlipIncident7d)
 			}
 			if steps != 1 || counted != 1 {
 				t.Fatalf("got %d refusal steps and %d refusals counted, want one each", steps, counted)
@@ -675,7 +675,7 @@ func TestOwnerFlipLessWithheldWritesNoStep(t *testing.T) {
 			turn(t, o)
 			// Longer than the lease, but no flip names three days.
 			id := queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) {
-				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 3*day
+				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 3*24*time.Hour
 			})
 			if mode == "switch to dry run" {
 				policies.publish(dryPolicy(2))
