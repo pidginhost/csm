@@ -19,6 +19,23 @@ import (
 // additional homes the cPanel registry may authorize.
 var accountHomeRoots = func() []string { return platform.Detect().AccountHomeRoots() }
 
+// jailMountRoots supplies the panel's jailed-shell trees.
+var jailMountRoots = func() []string { return platform.Detect().JailMountRoots() }
+
+// InJailMount reports whether path is a jailed-shell tree or lies inside
+// one. Such a path aliases a host file, so it is neither an account home nor
+// a target for a scan or a file response.
+func InJailMount(path string) bool {
+	clean := filepath.Clean(path)
+	for _, root := range jailMountRoots() {
+		root = filepath.Clean(root)
+		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 const homeVolumeTTL = time.Minute
 
 // The published slices are immutable. A partial read can supply scan targets
@@ -164,6 +181,9 @@ func readPlatformHomes(roots []string) ([]accountHome, error) {
 			continue
 		}
 		for _, e := range entries {
+			if InJailMount(filepath.Join(root, e.Name())) {
+				continue
+			}
 			homes = append(homes, accountHome{Root: root, Entry: e})
 		}
 	}
@@ -414,7 +434,12 @@ func accountHomeGlob(pattern string) ([]string, error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		out = append(out, matches...)
+		for _, match := range matches {
+			// "<root>/*" also expands to the jailed-shell tree.
+			if !InJailMount(match) {
+				out = append(out, match)
+			}
+		}
 	}
 	return out, firstErr
 }
@@ -439,6 +464,9 @@ func accountRootOf(path string) (root, account string, ok bool) {
 
 func accountRootOfAt(path string, roots []string) (root, account string, ok bool) {
 	clean := filepath.Clean(path)
+	if InJailMount(clean) {
+		return "", "", false
+	}
 	for _, r := range roots {
 		r = filepath.Clean(r)
 		rest, found := strings.CutPrefix(clean, r+string(filepath.Separator))
