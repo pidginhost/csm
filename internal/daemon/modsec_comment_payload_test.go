@@ -112,8 +112,8 @@ func TestCommentPayloadBrowserRuleSharesPatterns(t *testing.T) {
 		!strings.Contains(browser, "msg:'"+commentPayloadBrowserMsg+"'") {
 		t.Fatalf("900136 must deny POST in phase 2 with its own message: %.160q", browser)
 	}
-	if strings.Contains(browser, "REQUEST_HEADERS") || strings.Count(browser, "\nSecRule ") != 2 {
-		t.Fatal("900136 must check only the path and the fields; 900135 already took unmarked requests")
+	if !strings.Contains(browser, `SecRule REQUEST_HEADERS:Origin|REQUEST_HEADERS:Sec-Fetch-Site "@rx ^" "t:none,chain"`) || strings.Count(browser, "\nSecRule ") != 3 {
+		t.Fatal("900136 must require either browser header before checking the path and fields")
 	}
 	tail := func(chain string) string {
 		_, after, found := strings.Cut(chain, "\nSecRule REQUEST_FILENAME ")
@@ -124,9 +124,6 @@ func TestCommentPayloadBrowserRuleSharesPatterns(t *testing.T) {
 	}
 	if tail(head) != tail(browser) {
 		t.Fatal("900135 and 900136 must use the same path and field checks")
-	}
-	if strings.Index(string(embeddedModSec), "id:900135,") > strings.Index(string(embeddedModSec), "id:900136,") {
-		t.Fatal("900135 must come first so unmarked requests stay on the escalating rule")
 	}
 	if modsecSingleHitRules[900136] {
 		t.Fatal("900136 must not ban on the first deny")

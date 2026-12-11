@@ -170,9 +170,9 @@ Only POST submissions are inspected, including forms submitted from another site
 | Submission | What happens |
 |------------|--------------|
 | `Origin` and `Sec-Fetch-Site` both absent | Denied by `900135`. Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender. |
-| Marked by a browser | Denied by `900136`, whose escalation is off by default. |
+| Either header present | Denied by `900136`, whose escalation is off by default. |
 
-A page on another site can make a visitor's browser submit a comment, so keep the default exclusion for `900136` to avoid browser-steered bans. Repeated submissions from one address still count toward the comment flood check.
+You can disable either comment rule independently. A page on another site can make a visitor's browser submit a comment, so keep the default exclusion for `900136` to avoid browser-steered bans. Repeated submissions from one address still count toward the comment flood check.
 
 The filter has these limits:
 

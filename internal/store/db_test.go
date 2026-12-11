@@ -192,6 +192,16 @@ func TestOpenSeedsBrowserCommentPayloadNoEscalateOnce(t *testing.T) {
 // would stop the daemon, and must not be replaced. The browser exclusion stays
 // unseeded until the list is repaired, then the next Open adds it.
 func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
+	t.Run("upload", func(t *testing.T) {
+		testOpenKeepsUnreadableModSecSeedForRetry(t, modsecNoEscalateBrowserSeededKey, defaultModSecNoEscalateBrowserUploadID)
+	})
+	t.Run("comment", func(t *testing.T) {
+		testOpenKeepsUnreadableModSecSeedForRetry(t, modsecNoEscalateCommentBrowserSeededKey, defaultModSecNoEscalateBrowserCommentID)
+	})
+}
+
+func testOpenKeepsUnreadableModSecSeedForRetry(t *testing.T, key string, id int) {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -200,7 +210,7 @@ func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
 	const corrupt = `[900500,`
 	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("meta"))
-		if deleteErr := meta.Delete([]byte(modsecNoEscalateBrowserSeededKey)); deleteErr != nil {
+		if deleteErr := meta.Delete([]byte(key)); deleteErr != nil {
 			return deleteErr
 		}
 		return meta.Put([]byte(modsecNoEscalateKey), []byte(corrupt))
@@ -222,7 +232,7 @@ func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
 		if got := string(meta.Get([]byte(modsecNoEscalateKey))); got != corrupt {
 			t.Errorf("unreadable list changed to %q", got)
 		}
-		if meta.Get([]byte(modsecNoEscalateBrowserSeededKey)) != nil {
+		if meta.Get([]byte(key)) != nil {
 			t.Error("failed seed was marked complete")
 		}
 		return nil
@@ -244,7 +254,7 @@ func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || !got[900500] || !got[defaultModSecNoEscalateBrowserUploadID] {
+	if len(got) != 2 || !got[900500] || !got[id] {
 		t.Fatalf("repaired upgrade defaults = %v", got)
 	}
 }
