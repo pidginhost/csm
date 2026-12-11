@@ -71,9 +71,9 @@ Repeated ModSecurity deny events from one IP emit an escalation finding that fee
 - Disabling a rule's firewall escalation excludes both new events and retained evidence from later blocking decisions.
 - Existing firewall bans keep their configured expiry.
 
-### The default exclusion for upload progress requests
+### The default exclusions for browser-marked requests
 
-CSM adds the default escalation exclusion for browser-marked upload progress requests once, including on upgrade, and keeps later operator changes. [PHP session upload-progress filter](#php-session-upload-progress-filter) explains the rule behind it.
+CSM adds the default escalation exclusions for browser-marked upload progress requests and browser-marked comment submissions once, including on upgrade, and keeps later operator changes. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
 
 If the saved exclusions cannot be read, CSM keeps running and blocking requests but pauses ModSecurity firewall escalation. The rules page reports the error and does not overwrite the exclusions. The next start retries the default update.
 
@@ -150,7 +150,7 @@ PHP handles that field before any script runs, which leaves the web server as th
 | Another method, with both `Origin` and `Sec-Fetch-Site` absent | The first-deny escalation rule handles it. |
 | Another method, marked by a browser | The separate rule handles it. That rule's escalation is off by default. |
 
-Keep the default escalation exclusion for that browser-marked rule, to avoid browser-steered bans. See [The default exclusion for upload progress requests](#the-default-exclusion-for-upload-progress-requests). A browser whose extension or proxy strips `Origin` on a plain-HTTP request can still reach the first-deny rule.
+Keep the default escalation exclusion for that browser-marked rule, to avoid browser-steered bans. See [The default exclusions for browser-marked requests](#the-default-exclusions-for-browser-marked-requests). A browser whose extension or proxy strips `Origin` on a plain-HTTP request can still reach the first-deny rule.
 
 ### WordPress comment payload filter
 
@@ -167,7 +167,12 @@ A literal `srcdoc=` assignment can also return a 403 in plain text, even when th
 
 Only POST submissions are inspected, including forms submitted from another site. A GET carrying the same text passes. On a POST, the filter checks parsed form fields when `SecRequestBodyAccess On` is set. Apache also checks the query parameters of a POST, LiteSpeed does not. WordPress reads comment fields from the form body only.
 
-Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender.
+| Submission | What happens |
+|------------|--------------|
+| `Origin` and `Sec-Fetch-Site` both absent | Denied by `900135`. Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender. |
+| Marked by a browser | Denied by `900136`, whose escalation is off by default. |
+
+A page on another site can make a visitor's browser submit a comment, so keep the default exclusion for `900136` to avoid browser-steered bans. Repeated submissions from one address still count toward the comment flood check.
 
 The filter has these limits:
 

@@ -227,7 +227,7 @@ ORDINARY_COMMENTS = (
 
 def comment_payload_probes(port, error_log):
     # Assert the deny ID as well as HTTP status, so a 403 from another rule
-    # cannot stand in for 900135.
+    # cannot stand in for 900135 or 900136.
     form = {"Content-Type": "application/x-www-form-urlencoded"}
     boundary = "csm-comment-probe"
     multipart = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\n{COMMENT_PAYLOADS[6]}\r\n"
@@ -288,6 +288,15 @@ def comment_payload_probes(port, error_log):
                   post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), True))
     cases.append(("long ordinary comment", "POST", "/wp-comments-post.php", form,
                   post({"comment": " ".join(ORDINARY_COMMENTS) * 60}), False))
+    # A browser submission, which a third-party page can steer, is denied by
+    # 900136, whose escalation is off by default.
+    for marker, headers in (("Origin", {"Origin": "https://attacker.example"}),
+                            ("Sec-Fetch-Site", {"Sec-Fetch-Site": "cross-site"}),
+                            ("same-origin browser", {"Origin": "http://localhost", "Sec-Fetch-Site": "same-origin"})):
+        cases.append((f"{marker} payload", "POST", "/wp-comments-post.php", {**form, **headers},
+                      post({"comment": COMMENT_PAYLOADS[0]}), "900136"))
+        cases.append((f"{marker} ordinary", "POST", "/wp-comments-post.php", {**form, **headers},
+                      post({"comment": ORDINARY_COMMENTS[0]}), False))
     failures = []
     for name, method, uri, headers, body, denied in cases:
         offset = error_log.stat().st_size
@@ -296,7 +305,8 @@ def comment_payload_probes(port, error_log):
             log.seek(offset)
             text = log.read()
         ids = re.findall(r'\[id "(\d+)"\]', text)
-        if status != (403 if denied else 200) or ids != (["900135"] if denied else []):
+        want = "900135" if denied is True else denied
+        if status != (403 if denied else 200) or ids != ([want] if denied else []):
             failures.append(f"{name}: HTTP {status}, IDs {ids}, expected {'deny' if denied else 'pass'}")
         if "limits exceeded" in text.lower():
             failures.append(f"{name}: PCRE match limits exceeded")
@@ -435,7 +445,7 @@ def main():
         print("FAIL [upload progress]:", failure)
     print(f"upload progress: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
-    count, failures = run_group(conf, ("900135",), lambda: (), comment_payload_probes)
+    count, failures = run_group(conf, ("900135", "900136"), lambda: (), comment_payload_probes)
     for failure in failures:
         print("FAIL [comment payload]:", failure)
     print(f"comment payload: {count} ModSecurity request cases; {len(failures)} failures")
