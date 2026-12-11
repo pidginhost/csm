@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"strings"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 // applies writes an observe step too, naming its flip when it has one, or a
 // refused step naming its flip when it withholds a stamped preview for
 // customer standing. A range preview's steps name no flip, and its refused
-// step also records a range withheld as collateral. Their vocabularies are
+// step also records collateral or unsupported containment. Their vocabularies are
 // the ledger's own.
 
 var (
@@ -99,16 +100,17 @@ func isAdmissionKey(raw string) bool {
 
 // stepRefusal is the refusal an address step records: a live owner withheld
 // a stamped preview because a customer recently logged in from its target.
-// A range step also records rangeRefusal: the range covered what must not
-// be blocked. Both are ledger reason names, so the step keeps them.
+// Range steps also keep the ledger reason for collateral or unavailable
+// firewall support.
 var (
-	stepRefusal  = admission.ReasonCustomerStanding.String()
-	rangeRefusal = admission.ReasonCollateral.String()
+	stepRefusal      = admission.ReasonCustomerStanding.String()
+	rangeRefusal     = admission.ReasonCollateral.String()
+	unsupportedRange = admission.ReasonUnsupportedContainment.String()
 )
 
 // validStepRefusal reports whether a refused step of kind may carry refusal.
 func validStepRefusal(kind, refusal string) bool {
-	return refusal == stepRefusal || (kind == admission.KindBlockSubnet.String() && refusal == rangeRefusal)
+	return refusal == stepRefusal || (kind == admission.KindBlockSubnet.String() && (refusal == rangeRefusal || refusal == unsupportedRange))
 }
 
 // withheldStep reports whether r is the step of a withheld preview.
@@ -141,10 +143,10 @@ func validWithheldOutcome(o anonAction) bool {
 // address step always does. No flip judges a range, so a withheld range
 // step names none.
 func validStepPreview(action, result, preview string, hasError bool) bool {
+	if action == admission.KindBlockSubnet.String() {
+		return preview == "" && (result != "observe" || !hasError)
+	}
 	if result == string(actionlog.Refused) {
-		if action == admission.KindBlockSubnet.String() {
-			return preview == ""
-		}
 		return action == admission.KindBlockIP.String() && admissionPreviewFlips[preview]
 	}
 	return preview == "" || (action == admission.KindBlockIP.String() && result == "observe" && !hasError && admissionPreviewFlips[preview])
@@ -262,4 +264,15 @@ func admissionTargetKind(kind string) string {
 	default:
 		return "ip"
 	}
+}
+
+func (a *Anonymizer) validAdmissionTarget(o anonAction) bool {
+	if o.TargetKind != admissionTargetKind(o.Action) || !a.validTarget(o.anonTarget, addressTargetKinds) {
+		return false
+	}
+	if o.TargetKind == "cidr" {
+		addr, _ := netip.ParseAddr(o.Target) // validTarget checked the address.
+		return o.TargetPrefix < addr.BitLen()
+	}
+	return true
 }
