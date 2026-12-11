@@ -14,6 +14,8 @@
  * 5. Root-listed exempt accounts: would-be blocks are logged, not denied
  * 6. IP allowlisting from shield.conf.php
  * 7. Cross-account event isolation via a daemon-owned datagram socket
+ * 8. Loads a root-listed plugin prelude (Wordfence and similar) after its
+ *    checks, in place of the per-directory setting CSM switched off
  *
  * This reference copy is kept in sync with the deployed shield embedded in
  * cmd/csm/installer.go (shieldContent). Behaviour must match; only the naming
@@ -25,14 +27,32 @@
 // Fail open: wrap everything in try/catch so errors don't break sites
 try {
 
-    define('CSM_SHIELD_VERSION', '2.2.0');
+    define('CSM_SHIELD_VERSION', '2.3.0');
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
     define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
+    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.php');
 
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
-    if ($csm_script === '' || $csm_script === __FILE__) return;
+    if ($csm_script !== '' && $csm_script !== __FILE__) csm_shield_checks($csm_script);
 
+} catch (Exception $e) {
+    // Fail open -- don't break sites if shield has a bug
+}
+
+// --- Plugin prelude, after the checks on every request they did not deny ---
+// Included at file scope, where PHP would have run it as auto_prepend_file.
+if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
+    $csm_prelude = csm_shield_prelude_for($csm_script);
+    if ($csm_prelude !== null) include_once $csm_prelude;
+    unset($csm_prelude);
+}
+
+/**
+ * Run the Shield's checks for one request. A block exits; returning lets the
+ * request continue.
+ */
+function csm_shield_checks($csm_script) {
     $csm_conf = csm_shield_load_config();
 
     // --- IP allowlist (plain IPs and CIDR) ---
@@ -96,9 +116,6 @@ try {
             }
         }
     });
-
-} catch (Exception $e) {
-    // Fail open -- don't break sites if shield has a bug
 }
 
 /**
@@ -332,11 +349,7 @@ function csm_shield_exempt($script) {
         if (!function_exists($fn)) return false;
     }
     if ($script === '' || $script[0] !== '/' || preg_match('#/(?:\.{1,2}(?:/|$)|/|$)|[\x00\r\n]#', $script)) return false;
-    $dir = @lstat(dirname(CSM_SHIELD_EXEMPT));
-    $list = @lstat(CSM_SHIELD_EXEMPT);
-    $owner = 0;
-    if (!$dir || !$list || $dir['uid'] !== $owner || $list['uid'] !== $owner ||
-        ($dir['mode'] & 0170022) !== 0040000 || ($list['mode'] & 0170022) !== 0100000) return false;
+    if (!csm_shield_trusted_list(CSM_SHIELD_EXEMPT)) return false;
     $homes = @file(CSM_SHIELD_EXEMPT);
     if (!is_array($homes)) return false;
     foreach ($homes as $line) {
@@ -346,6 +359,63 @@ function csm_shield_exempt($script) {
         return $resolved !== false && strpos($resolved, $home . '/') === 0;
     }
     return false;
+}
+
+/**
+ * Report whether a list under /opt/csm/shield is a real file in a real
+ * directory, both owned by root and writable by nobody else.
+ */
+function csm_shield_trusted_list($path) {
+    $dir = @lstat(dirname($path));
+    $list = @lstat($path);
+    $owner = 0;
+    return $dir && $list && $dir['uid'] === $owner && $list['uid'] === $owner &&
+        ($dir['mode'] & 0170022) === 0040000 && ($list['mode'] & 0170022) === 0100000;
+}
+
+/**
+ * Return the plugin prelude listed for the script's directory, or null. A
+ * .user.ini entry reaches only scripts inside the document root, as PHP reads
+ * .user.ini files no higher than it; an .htaccess entry reaches its subtree.
+ * The command line never reads per-directory settings, so it chains nothing.
+ */
+function csm_shield_prelude_for($script) {
+    try {
+        if (PHP_SAPI === 'cli') return null;
+        foreach (array('lstat', 'realpath') as $fn) {
+            if (!function_exists($fn)) return null;
+        }
+        if (!csm_shield_trusted_list(CSM_SHIELD_PRELUDES)) return null;
+        $list = @include CSM_SHIELD_PRELUDES;
+        if (!is_array($list)) return null;
+        $dir = @realpath(dirname($script));
+        if ($dir === false) return null;
+        $root = isset($_SERVER['DOCUMENT_ROOT']) ? @realpath($_SERVER['DOCUMENT_ROOT']) : false;
+        $best = null;
+        $best_len = -1;
+        foreach ($list as $entry) {
+            if (!is_array($entry) || !isset($entry['dir'], $entry['prelude'], $entry['kind'])) continue;
+            $d = (string) $entry['dir'];
+            if ($d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0)) continue;
+            if ($entry['kind'] === 'user_ini') {
+                if ($root === false || ($d !== $root && strpos($d, $root . '/') !== 0)) continue;
+            } elseif ($entry['kind'] !== 'htaccess') {
+                continue;
+            }
+            if (strlen($d) > $best_len) {
+                $best = (string) $entry['prelude'];
+                $best_len = strlen($d);
+            }
+        }
+        if ($best === null || $best === __FILE__) return null;
+        $st = @lstat($best);
+        if (!$st || ($st['mode'] & 0170000) !== 0100000) return null;
+        return $best;
+    } catch (\Throwable $t) {
+        return null;
+    } catch (\Exception $e) {
+        return null;
+    }
 }
 
 /**

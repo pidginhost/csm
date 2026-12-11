@@ -1040,15 +1040,24 @@ var (
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
 var shieldContent = `<?php
-// CSM PHP Shield v2.2.0 - Runtime Protection (auto_prepend_file)
+// CSM PHP Shield v2.3.0 - Runtime Protection (auto_prepend_file)
 // Fails open: errors don't break sites. See configs/php_shield.php for docs.
 try {
-    define('CSM_SHIELD_VERSION', '2.2.0');
+    define('CSM_SHIELD_VERSION', '2.3.0');
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
     define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
+    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.php');
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
-    if ($csm_script === '' || $csm_script === __FILE__) return;
+    if ($csm_script !== '' && $csm_script !== __FILE__) csm_checks($csm_script);
+} catch (Exception $e) {}
+// Plugin prelude after the checks, at file scope as auto_prepend_file would run it.
+if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
+    $csm_prelude = csm_prelude_for($csm_script);
+    if ($csm_prelude !== null) include_once $csm_prelude;
+    unset($csm_prelude);
+}
+function csm_checks($csm_script) {
     // Load config
     $csm_conf = array('blocked_paths' => array('/wp-content/uploads/','/wp-content/upgrade/','/tmp/','/dev/shm/','/var/tmp/'), 'allowed_ips' => array());
     if (@file_exists(CSM_SHIELD_CONF)) { $c = @include CSM_SHIELD_CONF; if (is_array($c)) { if (isset($c['blocked_paths']) && is_array($c['blocked_paths'])) $csm_conf['blocked_paths'] = $c['blocked_paths']; if (isset($c['allowed_ips']) && is_array($c['allowed_ips'])) $csm_conf['allowed_ips'] = $c['allowed_ips']; } }
@@ -1099,7 +1108,7 @@ try {
             csm_log_event('EVAL_FATAL', $e['file'], 'Fatal in eval(): ' . substr($e['message'], 0, 200));
         }
     });
-} catch (Exception $e) {}
+}
 function csm_code_only($src) {
     if (!function_exists('token_get_all')) return $src;
     $out = ''; $quoted = false; $heredoc = false;
@@ -1199,11 +1208,7 @@ function csm_exempt($script) {
         if (!function_exists($fn)) return false;
     }
     if ($script === '' || $script[0] !== '/' || preg_match('#/(?:\.{1,2}(?:/|$)|/|$)|[\x00\r\n]#', $script)) return false;
-    $dir = @lstat(dirname(CSM_SHIELD_EXEMPT));
-    $list = @lstat(CSM_SHIELD_EXEMPT);
-    $owner = 0;
-    if (!$dir || !$list || $dir['uid'] !== $owner || $list['uid'] !== $owner ||
-        ($dir['mode'] & 0170022) !== 0040000 || ($list['mode'] & 0170022) !== 0100000) return false;
+    if (!csm_trusted_list(CSM_SHIELD_EXEMPT)) return false;
     $homes = @file(CSM_SHIELD_EXEMPT);
     if (!is_array($homes)) return false;
     foreach ($homes as $line) {
@@ -1213,6 +1218,40 @@ function csm_exempt($script) {
         return $resolved !== false && strpos($resolved, $home . '/') === 0;
     }
     return false;
+}
+function csm_trusted_list($path) {
+    $dir = @lstat(dirname($path));
+    $list = @lstat($path);
+    $owner = 0;
+    return $dir && $list && $dir['uid'] === $owner && $list['uid'] === $owner &&
+        ($dir['mode'] & 0170022) === 0040000 && ($list['mode'] & 0170022) === 0100000;
+}
+// .user.ini entries reach only scripts inside the document root; .htaccess
+// entries their subtree. The command line reads no per-directory settings.
+function csm_prelude_for($script) {
+    try {
+        if (PHP_SAPI === 'cli') return null;
+        foreach (array('lstat', 'realpath') as $fn) { if (!function_exists($fn)) return null; }
+        if (!csm_trusted_list(CSM_SHIELD_PRELUDES)) return null;
+        $list = @include CSM_SHIELD_PRELUDES;
+        if (!is_array($list)) return null;
+        $dir = @realpath(dirname($script));
+        if ($dir === false) return null;
+        $root = isset($_SERVER['DOCUMENT_ROOT']) ? @realpath($_SERVER['DOCUMENT_ROOT']) : false;
+        $best = null; $len = -1;
+        foreach ($list as $e) {
+            if (!is_array($e) || !isset($e['dir'], $e['prelude'], $e['kind'])) continue;
+            $d = (string) $e['dir'];
+            if ($d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0)) continue;
+            if ($e['kind'] === 'user_ini') { if ($root === false || ($d !== $root && strpos($d, $root . '/') !== 0)) continue; }
+            elseif ($e['kind'] !== 'htaccess') continue;
+            if (strlen($d) > $len) { $best = (string) $e['prelude']; $len = strlen($d); }
+        }
+        if ($best === null || $best === __FILE__) return null;
+        $st = @lstat($best);
+        if (!$st || ($st['mode'] & 0170000) !== 0100000) return null;
+        return $best;
+    } catch (\Throwable $t) { return null; } catch (\Exception $e) { return null; }
 }
 function csm_block($type, $script, $details) {
     if (csm_exempt($script)) { csm_log_event('EXEMPT_' . $type, $script, $details); return; }
