@@ -34,6 +34,17 @@ func loadCandidate(tx *bolt.Tx, id admission.CandidateID) (admission.Candidate, 
 	return c, nil
 }
 
+// A stamped range needs both the preview format and support for prefix targets.
+func previewFeatures(c admission.Candidate) uint64 {
+	if !c.Preview {
+		return 0
+	}
+	if c.Key.Kind == admission.KindBlockSubnet {
+		return featurePreview | featureRanges
+	}
+	return featurePreview
+}
+
 func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	id, err := c.ID()
 	if err != nil {
@@ -52,12 +63,8 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	case c.State == admission.StateDryRun || c.Reason == admission.ReasonVerdictAllow:
 		err = raiseSchema(tx, admissionSchemaShadow)
 	}
-	if err == nil && c.Preview {
-		err = addFeature(tx, featurePreview)
-	}
-	// An older build reads a stamped range as a corrupt candidate.
-	if err == nil && c.Preview && c.Key.Kind == admission.KindBlockSubnet {
-		err = addFeature(tx, featureRanges)
+	if bits := previewFeatures(c); err == nil && bits != 0 {
+		err = addFeature(tx, bits)
 	}
 	if err == nil && c.Central != 0 {
 		err = addFeature(tx, featureCentral)

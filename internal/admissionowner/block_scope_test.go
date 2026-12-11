@@ -252,6 +252,22 @@ func TestRespondPreviewStampsRange(t *testing.T) {
 	}
 }
 
+func TestRefusedRangePreviewHasNoAddressFlip(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
+	turn(t, o)
+	root := mintAt(t, o, f, "offset=wrong-entry", "198.51.100.7")
+	err := o.RespondPreview(admission.KindBlockSubnet, "198.51.100.0/24", root, admission.EntryScan, time.Hour)
+	if reason, _ := admission.ReasonOf(err); reason != admission.ReasonAttribution {
+		t.Fatalf("range through the scan entry: %v, want attribution refusal", err)
+	}
+	rows := previewRows(t, o, f.host.now())
+	if flip, ok := rows["scan refused attribution"]; !ok || flip != "" {
+		t.Fatalf("refusal rows = %v, want an unlabeled scan refusal", rows)
+	}
+}
+
 // A live owner previews a block outside its rollout even after a reload
 // adds that entry to the rollout.
 func TestEntryOutsideRolloutStaysPreview(t *testing.T) {

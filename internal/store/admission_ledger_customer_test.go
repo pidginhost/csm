@@ -477,6 +477,30 @@ func TestDeferredWorkWithheldForStanding(t *testing.T) {
 		}
 		wantEnded(t, f, id)
 	})
+	t.Run("previously full set is unavailable", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		id := f.intelQueued("192.0.2.30")
+		if _, err := f.l.Defer(id, admission.ReasonSetFull); err != nil {
+			t.Fatal(err)
+		}
+		f.leaveCeilingCredit(0, 0)
+		f.l.SetStanding(standingAt("carol", f.target("192.0.2.30")))
+		var reports []error
+		f.l.ObserveRefusals(func(_ admission.Candidate, err error, _ time.Time) { reports = append(reports, err) })
+		f.failNext("schedule")
+		if _, err := f.l.Schedule(allSlots, nil); err == nil || len(reports) != 0 {
+			t.Fatalf("aborted schedule returned %v and reported %v", err, reports)
+		}
+		wantDeferred(t, f, id, admission.ReasonSetFull)
+		if picks, err := f.l.Schedule(allSlots, nil); err != nil || len(picks) != 0 {
+			t.Fatalf("picks %+v, %v; want none", picks, err)
+		}
+		wantEnded(t, f, id)
+		if len(reports) != 1 {
+			t.Fatalf("got %d refusal reports, want one", len(reports))
+		}
+		wantWithheld(t, "committed schedule", reports[0], "carol")
+	})
 	t.Run("over the ceiling", func(t *testing.T) {
 		f := newLedgerFixture(t)
 		intel := f.intelQueued("192.0.2.30")

@@ -384,17 +384,25 @@ func TestOwnerWithholdDeliveryAfterApplyFailure(t *testing.T) {
 // account, after the ending commits, for the block it would have run.
 // A stamped preview withheld the same way hands over nothing.
 func TestOwnerScheduleWithholdAlerts(t *testing.T) {
-	for _, preview := range []bool{false, true} {
-		t.Run(map[bool]string{false: "block", true: "preview"}[preview], func(t *testing.T) {
+	for _, mode := range []string{"block", "preview", "missing engine", "allowed", "mixed"} {
+		t.Run(mode, func(t *testing.T) {
 			p := withIntelRegistry(t)
 			f := newOwnerFixture(t)
 			opts := executeOptions(f, newFakeBlocks())
+			if mode == "missing engine" {
+				opts.Blocks = func() BlockEngine { return nil }
+			}
+			if mode == "allowed" {
+				policy := validPolicy(1)
+				policy.VerdictEnabled = true
+				opts.Policy = func() ExecutionPolicy { return policy }
+			}
 			standing := false
 			opts.Standing = func(target admission.Target) (string, bool) {
 				if !standing {
 					return "", false
 				}
-				return standingOf(map[string]string{"192.0.2.10": "alice"})(target)
+				return standingOf(map[string]string{"192.0.2.10": "alice", "192.0.2.11": "bob"})(target)
 			}
 			var o *Owner
 			var id admission.CandidateID
@@ -420,22 +428,37 @@ func TestOwnerScheduleWithholdAlerts(t *testing.T) {
 				t.Fatal(err)
 			}
 			id = queuedIntel(t, o, p, f.host, "192.0.2.10", func(req *admission.CandidateRequest) {
-				req.Generation, req.Preview = 2, preview
+				req.Generation, req.Preview = 2, mode == "preview"
 			})
-			if err := o.do(func() error { standing = true; return nil }); err != nil {
+			if mode == "mixed" {
+				queuedIntel(t, o, p, f.host, "192.0.2.11", nil)
+			}
+			if err := o.do(func() error {
+				standing = true
+				if mode == "allowed" {
+					o.verdicts.ready = map[admission.CandidateID]verdictResult{
+						id: {Key: jobKey{Candidate: id, Attempt: 1, Epoch: o.policy.Epoch}, IP: "192.0.2.10",
+							Reason: "CSM auto-block: reputation", Answer: answerAllow, completed: monoNow()},
+					}
+				}
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
 			turn(t, o)
 			if c := candidate(t, o, id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding || c.Attempts != 0 {
 				t.Fatalf("held work = %s/%s, %d attempts; want withheld for customer standing", c.State, c.Reason, c.Attempts)
 			}
-			if preview {
+			if mode == "preview" || mode == "missing engine" || mode == "allowed" {
 				if len(calls) != 0 {
-					t.Fatalf("a preview handed over %+v", calls)
+					t.Fatalf("%s handed over %+v", mode, calls)
 				}
 				return
 			}
 			want := []Withhold{{Target: addressTarget(t, "192.0.2.10"), Account: "alice", Check: "reputation", Entry: admission.EntryScan, FindingID: "0123456789abcdef"}}
+			if mode == "mixed" {
+				want = append(want, Withhold{Target: addressTarget(t, "192.0.2.11"), Account: "bob", Check: "reputation", Entry: admission.EntryScan, FindingID: "0123456789abcdef"})
+			}
 			if len(calls) != 1 || !slices.Equal(calls[0], want) {
 				t.Fatalf("withheld = %+v, want one call with %+v", calls, want)
 			}
