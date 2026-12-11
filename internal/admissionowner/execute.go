@@ -832,19 +832,25 @@ func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.
 	c := p.c
 	k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause}
 	if c.Preview && reason == admission.ReasonCustomerStanding {
-		step := o.previewStep(p, ended)
-		step.Result, step.Error = decisionRefused, reason.String()
-		k.preview = step.Preview
-		// A refused step must name its flip. Without one, the unlabeled
-		// count explains the legacy block with its entry.
-		if step.Preview != "" {
-			o.compare.addStep(step)
-		}
+		k.preview = o.withheldStep(p, ended, o.now)
 	} else {
 		k.preview = o.candidateFlip(c)
 	}
 	o.compare.addLedgerDecisionAt(k, o.now)
 	return nil
+}
+
+// withheldStep records the refused step of stamped preview p, ended as
+// ended at at and withheld for customer standing, and returns the flip its
+// refusal is counted under. A refused step must name its flip. Without
+// one, the unlabeled count explains the legacy block with its entry.
+func (o *Owner) withheldStep(p execPick, ended admission.Candidate, at time.Time) string {
+	step := o.previewStep(p, ended, at)
+	step.Result, step.Error = decisionRefused, admission.ReasonCustomerStanding.String()
+	if step.Preview != "" {
+		o.compare.addStep(step)
+	}
+	return step.Preview
 }
 
 func (o *Owner) deferBlocks(picks []execPick, reason admission.Reason) error {

@@ -485,7 +485,11 @@ func TestDeferredWorkWithheldForStanding(t *testing.T) {
 		f.l.SetStanding(standingAt("carol", f.target("192.0.2.30"), f.target("192.0.2.31")))
 		f.leaveCeilingCredit(0, 0)
 		var reported []error
-		f.l.ObserveRefusals(func(_ admission.Candidate, err error, _ time.Time) { reported = append(reported, err) })
+		var endings []admission.Candidate
+		var endedAt []time.Time
+		f.l.ObserveRefusals(func(c admission.Candidate, err error, at time.Time) {
+			reported, endings, endedAt = append(reported, err), append(endings, c), append(endedAt, at)
+		})
 		if picks, err := f.l.Schedule(allSlots, nil); err != nil || len(picks) != 0 {
 			t.Fatalf("picks %+v, %v; want none without credit", picks, err)
 		}
@@ -496,6 +500,11 @@ func TestDeferredWorkWithheldForStanding(t *testing.T) {
 			t.Fatalf("reported %v, want the one withheld ending", reported)
 		}
 		wantWithheld(t, "reported ending", reported[0], "carol")
+		// The report carries the ending itself, so the owner can describe
+		// it without reading the ledger back.
+		if !reflect.DeepEqual(endings[0], f.candidateOf(intel)) || !endedAt[0].Equal(f.wall) {
+			t.Fatalf("reported %+v at %v, want the stored ending at %v", endings[0], endedAt[0], f.wall)
+		}
 	})
 	t.Run("held range in a preview", func(t *testing.T) {
 		f := newLedgerFixture(t)
