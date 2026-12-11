@@ -109,12 +109,17 @@ func BenchmarkForecastTurn(b *testing.B) {
 		if err := o.do(o.tick); err != nil {
 			b.Fatal(err)
 		}
-		for j := range admission.MaxBatchMembers {
-			if err := submitObservationError(o, p, fmt.Sprintf("2001:db8::%x", j+1), fmt.Sprintf("turn=%d", i), f.host.now()); err != nil {
-				b.Fatal(err)
+		// Prepare the whole queue on the owner so a pressure wake cannot
+		// forecast part of it outside the measured turn.
+		if err := o.do(func() error {
+			for j := range admission.MaxBatchMembers {
+				if err := submitObservationError(o, p, fmt.Sprintf("2001:db8::%x", j+1), fmt.Sprintf("turn=%d", i), f.host.now()); err != nil {
+					return err
+				}
 			}
-		}
-		if err := o.do(func() error { o.maintainExamples(); return o.drain() }); err != nil {
+			o.maintainExamples()
+			return o.drain()
+		}); err != nil {
 			b.Fatal(err)
 		}
 		if n := len(queuedCandidates(b, o)); n != admission.MaxBatchMembers {

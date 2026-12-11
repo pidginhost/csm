@@ -16,33 +16,39 @@ func TestIngressSignalsPressureAtHalfTransferSpace(t *testing.T) {
 			return false
 		}
 	}
-	submit := func(n int) {
+	submit := func(n int, spec subSpec) {
 		t.Helper()
 		for range n {
-			if err := f.in.Submit(f.sub(subSpec{})); err != nil {
+			if err := f.in.Submit(f.sub(spec)); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	submit(IngressPositions/2 - 1)
+	reserved := subSpec{p: f.tp.mail, check: "mail_takeover", sev: SeverityCritical, owner: testInventory(t).Resolve(Claim{ClaimAccount, "alice"})}
+	submit(IngressPositions/2-1, subSpec{})
+	submit(IngressPositions/2-1, reserved)
 	if woken() {
-		t.Fatal("owner woken below half the transfer space")
+		t.Fatal("owner woken with both partitions below half full")
+	}
+	submit(1, reserved)
+	if !woken() {
+		t.Fatal("reserved partition half full without waking the owner")
 	}
 	// Later submissions keep signalling without blocking the producer.
-	submit(3)
+	submit(3, subSpec{})
 	if !woken() {
-		t.Fatal("half the transfer space held without waking the owner")
+		t.Fatal("general partition did not wake the owner")
 	}
 	if woken() {
 		t.Fatal("one wake must cover the submissions before it")
 	}
 	f.in.Complete(f.in.Take(QueueCapacity), f.rev+1, nil)
 	f.publish()
-	submit(IngressPositions/2 - 1)
+	submit(IngressPositions/2-1, subSpec{})
 	if woken() {
 		t.Fatal("drained work still counted as held")
 	}
-	submit(1)
+	submit(1, subSpec{})
 	if !woken() {
 		t.Fatal("a second burst did not wake the owner")
 	}
