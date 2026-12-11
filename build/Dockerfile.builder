@@ -74,13 +74,13 @@ RUN dnf -y install dnf-plugins-core epel-release \
 # The digests come from https://go.dev/dl/?mode=json and change with
 # GO_VERSION; a stale one fails the build instead of unpacking an unknown
 # toolchain.
-ENV GO_VERSION=1.27.4
+ENV GO_VERSION=1.27.5
 RUN set -eux; \
     case "$(uname -m)" in \
         x86_64)  GOARCH=amd64; \
-                 GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;; \
+                 GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;; \
         aarch64) GOARCH=arm64; \
-                 GO_SHA256=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;; \
+                 GO_SHA256=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; \
         *) echo "unsupported build arch: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${GOARCH}.tar.gz"; \

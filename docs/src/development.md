@@ -4,10 +4,10 @@ This page is for developers who change CSM. The first half covers the toolchain,
 
 ## Toolchain and prerequisites
 
-Use the Go version required by `go.mod` (currently 1.27.4), including its formatter. A newer local formatter can disagree with the pinned CI linter. For an installed Go launcher that supports toolchain selection:
+Use the Go version required by `go.mod` (currently 1.27.5), including its formatter. A newer local formatter can disagree with the pinned CI linter. For an installed Go launcher that supports toolchain selection:
 
 ```bash
-export GOTOOLCHAIN=go1.27.4
+export GOTOOLCHAIN=go1.27.5
 export PATH="$(go env GOROOT)/bin:$PATH"
 go version
 ```
@@ -268,7 +268,7 @@ The test job uses `gocover-cobertura -strict`, so unresolved package information
 
 ### The govulncheck pin
 
-Keep govulncheck at v1.9.0 in the Makefile and CI tools image for Go 1.27.4. Version v1.10.0 fails to type-check that toolchain's standard library with "requires go1.27 or later" errors. Recheck that failure before lifting the pin.
+Keep govulncheck at v1.9.0 in the Makefile and CI tools image for Go 1.27.5. Version v1.10.0 fails to type-check that toolchain's standard library with "requires go1.27 or later" errors. Recheck that failure before lifting the pin.
 
 ### Gates every pipeline runs
 
