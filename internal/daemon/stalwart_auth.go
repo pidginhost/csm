@@ -192,8 +192,10 @@ func (d *Daemon) stalwartBan(ev stalwartlog.Event, s stalwartlog.Session, cfg *c
 		Attribution: admission.AttributionPeer,
 	}
 	// One stale password on a customer network can trigger a failed-login
-	// ban. A repeat ban after Stalwart's ban expires indicates continued
-	// failures. Scan and abuse bans have no such exception.
+	// ban, so with customer standing, a recent clean login, the first such
+	// ban is reported and not blocked. A login after failed passwords or an
+	// FTP login gives no standing. A repeat ban after Stalwart's ban expires
+	// indicates continued failures. Scan and abuse bans have no exception.
 	if _, standing := d.knownCustomers.Standing(s.RemoteIP); standing && ev.Name == "security.authentication-ban" &&
 		d.stalwart.excused.first(s.RemoteIP, ev.Time) {
 		f.Severity = alert.High
@@ -211,8 +213,9 @@ type excusedBans struct {
 	at map[netip.Addr]time.Time
 }
 
-// first reports whether ip has had no ban excused within knownCustomerTTL
-// of now, and records now when it has not. It holds at most
+// first reports whether ip, or for IPv6 its /64 as standing counts it, has
+// had no ban excused within knownCustomerTTL of now, and records now when it
+// has not. It holds at most
 // maxKnownCustomers addresses, dropping expired ones first, then the oldest.
 func (e *excusedBans) first(ip netip.Addr, now time.Time) bool {
 	ip = networkKey(ip.Unmap())
