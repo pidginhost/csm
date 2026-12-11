@@ -16,28 +16,36 @@ import (
 
 const commentPayloadMsg = "CSM: Script payload in comment submission"
 
-func commentPayloadChain(t *testing.T) string {
+const commentPayloadBrowserMsg = "CSM: Script payload in comment submission from a browser"
+
+func commentPayloadChainByID(t *testing.T, id int) string {
 	t.Helper()
 	rules, err := modsec.ParseRulesFile("configs/csm_modsec_custom.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, rule := range rules {
-		if rule.ID == 900135 {
+		if rule.ID == id {
 			return rule.Raw
 		}
 	}
-	t.Fatal("rule 900135 missing from the shipped rules")
+	t.Fatalf("rule %d missing from the shipped rules", id)
 	return ""
 }
+
+func commentPayloadChain(t *testing.T) string { return commentPayloadChainByID(t, 900135) }
+
+// browserMarkerChecks are the chained conditions that keep 900135 to
+// requests carrying neither browser header, as 900133 does.
+const browserMarkerChecks = "\nSecRule &REQUEST_HEADERS:Origin \"@eq 0\" \"t:none,chain\"\nSecRule &REQUEST_HEADERS:Sec-Fetch-Site \"@eq 0\" \"t:none,chain\"\n"
 
 // commentPayloadRule compiles both @rx operands of the 900135 chain with Go
 // regexp, which also proves they stay RE2-compatible.
 func commentPayloadRule(t *testing.T) (pathRE, argsRE *regexp.Regexp) {
 	t.Helper()
 	chain := commentPayloadChain(t)
-	if n := strings.Count(chain, "\nSecRule "); n != 2 {
-		t.Fatalf("got %d chained rules, want a path check followed by a field check", n)
+	if n := strings.Count(chain, "\nSecRule "); n != 4 || !strings.Contains(chain, browserMarkerChecks) {
+		t.Fatalf("got %d chained rules, want the two browser header checks, then a path check and a field check", n)
 	}
 	operand := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME|ARGS) "@rx ([^"]+)" "([^"]+)"$`)
 	rules := operand.FindAllStringSubmatch(chain, -1)
@@ -87,6 +95,105 @@ func TestCommentPayloadRuleShape(t *testing.T) {
 	}
 	if excluded[900135] {
 		t.Fatal("900135 must not be excluded from escalation by default")
+	}
+}
+
+// A third-party page can make a visitor's browser submit a payload, so
+// browser-marked submissions get their own rule, denied with the same
+// patterns but excluded from firewall escalation by default.
+func TestCommentPayloadBrowserRuleSharesPatterns(t *testing.T) {
+	head := commentPayloadChain(t)
+	browser := commentPayloadChainByID(t, 900136)
+	if strings.Count(string(embeddedModSec), "id:900136,") != 1 {
+		t.Fatal("rule 900136 must be defined once")
+	}
+	if !strings.HasPrefix(browser, `SecRule REQUEST_METHOD "@streq POST"`) ||
+		!strings.Contains(browser, "id:900136,phase:2,deny,status:403,log,t:none") ||
+		!strings.Contains(browser, "msg:'"+commentPayloadBrowserMsg+"'") {
+		t.Fatalf("900136 must deny POST in phase 2 with its own message: %.160q", browser)
+	}
+	if strings.Contains(browser, "REQUEST_HEADERS") || strings.Count(browser, "\nSecRule ") != 2 {
+		t.Fatal("900136 must check only the path and the fields; 900135 already took unmarked requests")
+	}
+	tail := func(chain string) string {
+		_, after, found := strings.Cut(chain, "\nSecRule REQUEST_FILENAME ")
+		if !found {
+			t.Fatal("comment payload rule has no path check")
+		}
+		return after
+	}
+	if tail(head) != tail(browser) {
+		t.Fatal("900135 and 900136 must use the same path and field checks")
+	}
+	if strings.Index(string(embeddedModSec), "id:900135,") > strings.Index(string(embeddedModSec), "id:900136,") {
+		t.Fatal("900135 must come first so unmarked requests stay on the escalating rule")
+	}
+	if modsecSingleHitRules[900136] {
+		t.Fatal("900136 must not ban on the first deny")
+	}
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	excluded, err := db.GetModSecNoEscalateRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !excluded[900136] {
+		t.Fatal("900136 must be excluded from escalation by default")
+	}
+}
+
+// Browser-marked comment payload denies never ban on a default store, while
+// an operator can turn their escalation back on.
+func TestParseModSec_BrowserCommentPayloadDoesNotBanByDefault(t *testing.T) {
+	for _, server := range []string{"apache", "litespeed"} {
+		t.Run(server, func(t *testing.T) {
+			resetModSecState()
+			t.Cleanup(resetModSecState)
+			sdb, err := store.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			prev := store.Global()
+			store.SetGlobal(sdb)
+			t.Cleanup(func() {
+				store.SetGlobal(prev)
+				_ = sdb.Close()
+			})
+			installModSecRegistryForTest(t, map[int]string{900136: "deny"})
+			cfg := &config.Config{}
+			cfg.Thresholds.ModSecEscalationHits = 3
+			cfg.Thresholds.ModSecEscalationWindowMin = 10
+			line := modsecApacheLine("203.0.113.73", "900136", commentPayloadBrowserMsg, "")
+			if server == "litespeed" {
+				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900136"`, 1)
+			}
+			for hit := 1; hit <= 10; hit++ {
+				findings := parseModSecLogLineDeduped(line, cfg)
+				if hit == 1 {
+					if len(findings) != 1 || findings[0].Check != "modsec_block_realtime" {
+						t.Fatalf("first deny findings = %+v, want one HTTP block", findings)
+					}
+				} else if len(findings) != 0 {
+					t.Fatalf("excluded deny %d emitted findings: %+v", hit, findings)
+				}
+			}
+			if err := sdb.RemoveModSecNoEscalateRule(900136); err != nil {
+				t.Fatal(err)
+			}
+			for hit := 1; hit <= cfg.Thresholds.ModSecEscalationHits; hit++ {
+				findings := parseModSecLogLineDeduped(line, cfg)
+				if hit < cfg.Thresholds.ModSecEscalationHits {
+					if len(findings) != 0 {
+						t.Fatalf("excluded history or first deny caused a ban: %+v", findings)
+					}
+				} else if len(findings) != 1 || findings[0].Check != "modsec_csm_block_escalation" {
+					t.Fatalf("operator-enabled escalation findings = %+v", findings)
+				}
+			}
+		})
 	}
 }
 
