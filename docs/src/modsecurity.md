@@ -158,7 +158,8 @@ The WordPress comment payload filter refuses comment and review submissions that
 
 - script tags;
 - event-handler attributes such as `onerror` or `onfocus`;
-- `javascript:` links.
+- `javascript:` links and embedded objects;
+- inline frame documents set with `srcdoc`.
 
 It covers WordPress core comments and WooCommerce product reviews submitted to `wp-comments-post.php`, including subdirectory installs and URLs with path info. Comments can contain ordinary XML tags such as `<scripture>` and links with query parameters. A handler assignment paired with autofocus can be refused in either order. Quoted prose that resembles a handler assignment can also return a 403. So can a comment that merely mentions a script tag, such as `<script>`.
 
