@@ -352,7 +352,7 @@ func CheckPHPConfigChanges(ctx context.Context, cfg *config.Config, store *state
 			// Bound reads and reject special files before opening them. A user
 			// can create a FIFO named php.ini; reading it as an ordinary file
 			// would strand a scan worker after its context timed out.
-			dangerous, err := readAndAssessPHPIniFile(store, iniPath)
+			dangerous, data, err := readAndAssessPHPIniFile(store, iniPath)
 			if err != nil {
 				switch {
 				case errors.Is(err, os.ErrNotExist):
@@ -396,6 +396,7 @@ func CheckPHPConfigChanges(ctx context.Context, cfg *config.Config, store *state
 					FilePath: iniPath,
 				})
 			}
+			findings = append(findings, ShieldOverrideFindings(iniPath, data)...)
 		}
 		if incompleteReason != "" && ctx.Err() == nil {
 			findings = append(findings, phpIniScanIncompleteFinding(
@@ -517,7 +518,7 @@ func readPHPIniFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-func readAndAssessPHPIniFile(store *state.Store, path string) ([]string, error) {
+func readAndAssessPHPIniFile(store *state.Store, path string) ([]string, []byte, error) {
 	// The read and state update are one critical section. Concurrent host and
 	// account scans must not let an older file snapshot overwrite the state
 	// recorded for a newer snapshot. Locks are sharded by path so unrelated
@@ -528,9 +529,9 @@ func readAndAssessPHPIniFile(store *state.Store, path string) ([]string, error) 
 
 	data, err := readPHPIniFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return assessPHPIniFile(store, path, hashBytes(data), string(data)), nil
+	return assessPHPIniFile(store, path, hashBytes(data), string(data)), data, nil
 }
 
 func phpIniStateLock(path string) *sync.Mutex {

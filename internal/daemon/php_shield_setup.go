@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/phpshield"
 )
@@ -56,6 +57,19 @@ func syncPHPShieldExemptList(names []string) {
 	}
 	if err := phpshield.WriteExemptList(phpShieldExemptListPath, homes); err != nil {
 		csmlog.Warn("PHP Shield exempt list not written; the Shield keeps its previous list", "path", phpShieldExemptListPath, "err", err)
+	}
+}
+
+var prunePreludeList = checks.PrunePreludeList
+
+// prunePHPShieldPreludes drops chain entries whose plugin or switched-off
+// setting is gone, so the Shield never loads a file that no longer qualifies.
+func prunePHPShieldPreludes(cfg *config.Config) {
+	if cfg == nil || !cfg.PHPShield.Enabled {
+		return
+	}
+	if err := prunePreludeList(); err != nil {
+		csmlog.Warn("PHP Shield prelude list not pruned", "err", err)
 	}
 }
 

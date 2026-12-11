@@ -1,0 +1,89 @@
+package daemon
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+)
+
+func stubAutoNeutralizeShieldOverrides(t *testing.T) *[]alert.Finding {
+	t.Helper()
+	var seen []alert.Finding
+	orig := autoNeutralizeShieldOverrides
+	autoNeutralizeShieldOverrides = func(_ *config.Config, fs []alert.Finding) ([]alert.Finding, []string) {
+		var fixed []string
+		for _, f := range fs {
+			if f.Check == "php_shield_override" {
+				seen = append(seen, f)
+				fixed = append(fixed, f.Key())
+			}
+		}
+		return nil, fixed
+	}
+	t.Cleanup(func() { autoNeutralizeShieldOverrides = orig })
+	return &seen
+}
+
+func shieldOverrideFinding() alert.Finding {
+	return alert.Finding{
+		Severity:  alert.Warning,
+		Check:     "php_shield_override",
+		Message:   "PHP Shield switched off by a per-directory setting: /home/alice/public_html/.user.ini",
+		FilePath:  "/home/alice/public_html/.user.ini",
+		Timestamp: time.Now(),
+	}
+}
+
+// Realtime and scheduled findings both reach dispatchBatch; a switched-back
+// override leaves the Findings page.
+func TestDispatchBatchNeutralizesShieldOverride(t *testing.T) {
+	d := newTestDaemon(t)
+	seen := stubAutoNeutralizeShieldOverrides(t)
+	f := shieldOverrideFinding()
+	d.store.SetLatestFindings([]alert.Finding{f})
+
+	d.dispatchBatch([]alert.Finding{f})
+
+	if len(*seen) != 1 {
+		t.Fatalf("Shield response saw %+v, want the override", *seen)
+	}
+	if slices.ContainsFunc(d.store.LatestFindings(), func(x alert.Finding) bool { return x.Key() == f.Key() }) {
+		t.Fatal("fixed override still on the Findings page")
+	}
+}
+
+func TestRespondToInitialScanNeutralizesShieldOverride(t *testing.T) {
+	d := newTestDaemon(t)
+	seen := stubAutoNeutralizeShieldOverrides(t)
+	f := shieldOverrideFinding()
+
+	_, fixed := d.respondToInitialScan(&config.Config{}, []alert.Finding{f})
+
+	if len(*seen) != 1 || !slices.Contains(fixed, f.Key()) {
+		t.Fatalf("initial scan: response saw %+v, fixed %v", *seen, fixed)
+	}
+}
+
+// Each scheduled scan drops chain entries whose plugin or setting is gone,
+// only while the Shield is on.
+func TestProcessScanFindingsPrunesPreludeList(t *testing.T) {
+	d := newTestDaemon(t)
+	calls := 0
+	orig := prunePreludeList
+	prunePreludeList = func() error { calls++; return nil }
+	t.Cleanup(func() { prunePreludeList = orig })
+
+	d.processScanFindings(&config.Config{}, nil, nil, "test")
+	if calls != 0 {
+		t.Fatalf("pruned with the Shield off: %d calls", calls)
+	}
+	cfg := &config.Config{}
+	cfg.PHPShield.Enabled = true
+	d.processScanFindings(cfg, nil, nil, "test")
+	if calls != 1 {
+		t.Fatalf("prune calls = %d, want 1", calls)
+	}
+}

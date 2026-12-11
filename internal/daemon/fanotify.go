@@ -2184,6 +2184,9 @@ func (fm *FileMonitor) checkUserINI(fd int, path, procInfo string) {
 			path, procInfo)
 		return
 	}
+	for _, f := range checks.ShieldOverrideFindings(path, data) {
+		fm.sendAlertWithPath(f.Severity, f.Check, f.Message, f.Details, path, procInfo)
+	}
 	if dangerous := checks.PHPConfigSecurityBypasses(string(data)); len(dangerous) > 0 {
 		fm.sendAlertWithPath(alert.Critical, "php_config_realtime",
 			fmt.Sprintf("PHP security configuration weakened: %s", path),

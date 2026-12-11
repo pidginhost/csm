@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/phpshield"
 )
 
@@ -172,4 +174,28 @@ func TestShieldOverrideFindingsAttributeByPath(t *testing.T) {
 	findings := ShieldOverrideFindings("/home/alice/public_html/.user.ini", []byte("auto_prepend_file = none\n"))
 	seen := expectAttributed(t, findings, "alice")
 	requireChecks(t, seen, "php_shield_override")
+}
+
+func TestCheckPHPConfigChangesReportsShieldOverride(t *testing.T) {
+	ctx := ContextWithAccountScope(context.Background(), "victim")
+	withMockOS(t, phpIniFS(map[string]string{
+		"/home/victim/public_html/.user.ini":    "auto_prepend_file = none\n",
+		"/home/victim/public_html/blog/php.ini": "auto_prepend_file = none\n",
+	}))
+	findings := CheckPHPConfigChanges(ctx, &config.Config{}, newPHPConfigStore(t))
+	if got := countByCheck(findings, "php_shield_override"); got != 1 {
+		t.Fatalf("php_shield_override = %d, want 1 (the .user.ini only): %+v", got, findings)
+	}
+}
+
+// The .htaccess audit reports the override in scans and in real time, and
+// leaves the line to the Shield response rather than the cleaner.
+func TestAuditHtaccessContentReportsShieldOverride(t *testing.T) {
+	findings, ranges := AuditHtaccessContent("/home/alice/public_html/.htaccess", []byte("php_value auto_prepend_file none\n"))
+	if got := countByCheck(findings, "php_shield_override"); got != 1 {
+		t.Fatalf("php_shield_override = %d: %+v", got, findings)
+	}
+	if len(ranges) != 0 {
+		t.Fatalf("cleaner would remove the override: %+v", ranges)
+	}
 }

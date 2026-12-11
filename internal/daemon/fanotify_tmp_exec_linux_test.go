@@ -127,7 +127,7 @@ func TestTmpExecutableConfigContentAndSuppression(t *testing.T) {
 		name, body string
 		checks     []string
 	}{
-		{".htaccess", "php_value auto_prepend_file /tmp/payload.php\n", []string{"executable_in_tmp_realtime", "htaccess_injection_realtime", "htaccess_auto_prepend"}},
+		{".htaccess", "php_value auto_prepend_file /tmp/payload.php\n", []string{"executable_in_tmp_realtime", "htaccess_injection_realtime", "htaccess_auto_prepend", "php_shield_override"}},
 		{".user.ini", "allow_url_include = On\n", []string{"executable_in_tmp_realtime", "php_config_realtime"}},
 		{"php.ini", "allow_url_include = On\n", []string{"executable_in_tmp_realtime", "php_config_realtime"}},
 	} {
