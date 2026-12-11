@@ -65,6 +65,13 @@ func TestChainablePrelude(t *testing.T) {
 	rsssl := filepath.Join(site, "wp-content", "advanced-headers.php")
 	writeShieldPreludeFile(t, rsssl)
 
+	// A directory inside alice's site that links into bob's: the path reads
+	// as alice's but the file is bob's.
+	if err := os.Symlink(other, filepath.Join(site, "x")); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(site, "x", "wordfence-waf.php")
+
 	_, bareSite := shieldPreludeSiteNoPlugins(t, root, "carol")
 	bareMalcare := filepath.Join(bareSite, "malcare-waf.php")
 	writeShieldPreludeFile(t, bareMalcare)
@@ -79,6 +86,7 @@ func TestChainablePrelude(t *testing.T) {
 		{"wordfence quoted", override, "'" + wordfence + "'", true},
 		{"wordfence name without plugin", override, bare, false},
 		{"wordfence in another account", override, foreign, false},
+		{"wordfence behind a symlinked directory", override, linked, false},
 		{"relative target", override, "wordfence-waf.php", false},
 		{"dot segments", override, site + "/sub/../wordfence-waf.php", false},
 		{"none", override, "none", false},
