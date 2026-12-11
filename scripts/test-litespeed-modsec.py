@@ -187,6 +187,10 @@ COMMENT_PAYLOADS = (
     'x" zz onmouseover=alert(1) x="',
     'x" style=animation-name:spin onanimationstart=alert(1) x="',
     '<img alt=">" src=x onerror=alert(1)>',
+    '<iframe srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"></iframe>',
+    "<iframe\nsrcdoc = '&lt;script&gt;alert(1)&lt;/script&gt;'>",
+    '<object data="javascript:alert(1)"></object>',
+    "<object data = ' javascript:alert(1)'>",
 )
 ORDINARY_COMMENTS = (
     "Don't buy it. It's \"great\" until it breaks, and the seller's reply was 'meh'.",
@@ -208,6 +212,9 @@ ORDINARY_COMMENTS = (
     "The example link is https://example.com/?transaction=javascript:book",
     "<span\vonclick=label>text</span>",
     "The XML element is <SCR\u0130PT>.",
+    "The iframe srcdoc attribute takes inline HTML instead of a URL.",
+    "The export is at https://example.com/?data=javascript:book",
+    "Our metadata=javascript: setting is off.",
 )
 
 
