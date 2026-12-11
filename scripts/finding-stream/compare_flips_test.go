@@ -978,25 +978,33 @@ func TestCompareRangeStepsRequiredOnlyWhileExecuting(t *testing.T) {
 	}
 }
 
-// Outside an executing run a mail spray range withhold is spent once, as an
-// ASN crawl one is: its hourly count explains one block, and its refused
-// step does not explain a second.
+// Outside an executing run a mail spray range withhold for customer
+// standing is spent once, as an ASN crawl one is: its hourly count explains
+// one block, and its refused step does not explain a second. No hourly
+// count explains collateral, so a collateral step explains its own range.
 func TestCompareRangeWithholdSpentOnceWhileNotExecuting(t *testing.T) {
 	first, second := "fid-"+strings.Repeat("5", 32), "fid-"+strings.Repeat("6", 32)
 	other := rangeBlock(second, 10*time.Minute)
 	other.Target = compareOtherAddr
-	rows := []anonAction{
-		rangeBlock(first, 5*time.Minute), other,
-		rangeStep(first, 6*time.Minute, admission.ReasonCustomerStanding.String()),
-		rangeCount("refused", admission.ReasonCustomerStanding.String()),
-	}
-	report := compareGate(t, []alert.AuditEvent{rangeFinding(first), rangeFinding(second)}, append(rows, window(2, 48*time.Hour)...),
-		ownerMode(t, flipStatusFile(t, 2, nil, nil), false, true))
-	for _, want := range []string{
-		"legacy automatic actions: 2\n", "  explained by a designed refusal: 1 (customer_standing 1)\n", "  unexplained: 1: FAIL\n",
+	standing, collateral := admission.ReasonCustomerStanding.String(), admission.ReasonCollateral.String()
+	for _, tc := range []struct {
+		name string
+		rows []anonAction
+		want []string
+	}{
+		{"customer standing", []anonAction{rangeBlock(first, 5*time.Minute), other, rangeStep(first, 6*time.Minute, standing), rangeCount("refused", standing)},
+			[]string{"legacy automatic actions: 2\n", "  explained by a designed refusal: 1 (customer_standing 1)\n", "  unexplained: 1: FAIL\n"}},
+		{"collateral", []anonAction{rangeBlock(first, 5*time.Minute), rangeStep(first, 6*time.Minute, collateral), rangeCount("refused", collateral)},
+			[]string{"legacy automatic actions: 1\n", "  explained by a designed refusal: 1 (collateral 1)\n", "  unexplained: 0: pass\n", "verdict: pass (run 2)\n"}},
 	} {
-		if !strings.Contains(report, want) {
-			t.Fatalf("missing %q:\n%s", want, report)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			report := compareGate(t, []alert.AuditEvent{rangeFinding(first), rangeFinding(second)}, append(slices.Clone(tc.rows), window(2, 48*time.Hour)...),
+				ownerMode(t, flipStatusFile(t, 2, nil, nil), false, true))
+			for _, want := range tc.want {
+				if !strings.Contains(report, want) {
+					t.Fatalf("missing %q:\n%s", want, report)
+				}
+			}
+		})
 	}
 }
