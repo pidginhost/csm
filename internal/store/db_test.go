@@ -131,10 +131,77 @@ func TestOpenSeedsBrowserUploadProgressNoEscalateOnce(t *testing.T) {
 	}
 }
 
+// Comment payload denies from a browser can be steered by a third-party page
+// too: an upgraded install gets that rule excluded once, beside its own list,
+// and an operator who turns its escalation back on keeps that choice.
+func TestOpenSeedsBrowserCommentPayloadNoEscalateOnce(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, readErr := db.GetModSecNoEscalateRules(); readErr != nil {
+		t.Fatal(readErr)
+	} else if !got[defaultModSecNoEscalateBrowserCommentID] {
+		t.Fatalf("fresh install defaults = %v", got)
+	}
+	// An install seeded before the browser comment rule existed.
+	if setErr := db.SetModSecNoEscalateRules(map[int]bool{900500: true, defaultModSecNoEscalateBrowserUploadID: true}); setErr != nil {
+		t.Fatal(setErr)
+	}
+	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("meta")).Delete([]byte(modsecNoEscalateCommentBrowserSeededKey))
+	}); updateErr != nil {
+		t.Fatal(updateErr)
+	}
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetModSecNoEscalateRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !got[900500] || !got[defaultModSecNoEscalateBrowserUploadID] || !got[defaultModSecNoEscalateBrowserCommentID] {
+		t.Fatalf("upgrade must add only the browser comment rule: %v", got)
+	}
+	if rmErr := db.RemoveModSecNoEscalateRule(defaultModSecNoEscalateBrowserCommentID); rmErr != nil {
+		t.Fatal(rmErr)
+	}
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if got, readErr := db.GetModSecNoEscalateRules(); readErr != nil {
+		t.Fatal(readErr)
+	} else if got[defaultModSecNoEscalateBrowserCommentID] {
+		t.Fatalf("operator-enabled browser comment escalation was re-seeded: %v", got)
+	}
+}
+
 // An unreadable exclusion list must not stop the store from opening, which
 // would stop the daemon, and must not be replaced. The browser exclusion stays
 // unseeded until the list is repaired, then the next Open adds it.
 func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
+	t.Run("upload", func(t *testing.T) {
+		testOpenKeepsUnreadableModSecSeedForRetry(t, modsecNoEscalateBrowserSeededKey, defaultModSecNoEscalateBrowserUploadID)
+	})
+	t.Run("comment", func(t *testing.T) {
+		testOpenKeepsUnreadableModSecSeedForRetry(t, modsecNoEscalateCommentBrowserSeededKey, defaultModSecNoEscalateBrowserCommentID)
+	})
+}
+
+func testOpenKeepsUnreadableModSecSeedForRetry(t *testing.T, key string, id int) {
+	t.Helper()
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -143,7 +210,7 @@ func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
 	const corrupt = `[900500,`
 	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("meta"))
-		if deleteErr := meta.Delete([]byte(modsecNoEscalateBrowserSeededKey)); deleteErr != nil {
+		if deleteErr := meta.Delete([]byte(key)); deleteErr != nil {
 			return deleteErr
 		}
 		return meta.Put([]byte(modsecNoEscalateKey), []byte(corrupt))
@@ -165,7 +232,7 @@ func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
 		if got := string(meta.Get([]byte(modsecNoEscalateKey))); got != corrupt {
 			t.Errorf("unreadable list changed to %q", got)
 		}
-		if meta.Get([]byte(modsecNoEscalateBrowserSeededKey)) != nil {
+		if meta.Get([]byte(key)) != nil {
 			t.Error("failed seed was marked complete")
 		}
 		return nil
@@ -187,7 +254,7 @@ func TestOpenKeepsUnreadableModSecSeedForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || !got[900500] || !got[defaultModSecNoEscalateBrowserUploadID] {
+	if len(got) != 2 || !got[900500] || !got[id] {
 		t.Fatalf("repaired upgrade defaults = %v", got)
 	}
 }
