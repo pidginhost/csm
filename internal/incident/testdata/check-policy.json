@@ -245,6 +245,7 @@
       "detached_web_process",
       "detached_web_process_respawn",
       "self_deleting_dropper_realtime",
+      "shell_startup_backdoor",
       "signature_match_realtime",
       "signature_update_rescan_queued",
       "signature_update_rollback",

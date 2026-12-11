@@ -137,6 +137,7 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 	accountChecks = append(accountChecks,
 		namedCheck{"ssh_keys_account", makeAccountSSHKeyCheck(account)},
 		namedCheck{"crontab_account", makeAccountCrontabCheck(account)},
+		namedCheck{"shell_startup", CheckShellStartupFiles},
 		namedCheck{"backdoor_binaries", makeAccountBackdoorCheck(account)},
 	)
 
