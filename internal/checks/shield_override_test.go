@@ -81,7 +81,11 @@ func TestNeutralizeShieldOverrides(t *testing.T) {
 	if got, _ := os.ReadFile(ini); string(got) != want {
 		t.Fatalf("file = %q, want %q", got, want)
 	}
-	if !slices.Equal(chained, []phpshield.PreludeEntry{{Dir: site, Prelude: wordfence, Kind: phpshield.PreludeKindUserINI}}) {
+	info, err := os.Stat(wordfence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(chained, []phpshield.PreludeEntry{{FileID: phpshield.PreludeFileID(info), Dir: site, Prelude: wordfence, Kind: phpshield.PreludeKindUserINI}}) {
 		t.Fatalf("chained = %+v", chained)
 	}
 	if info, err := os.Stat(ini); err != nil || info.Mode().Perm() != 0o640 {
@@ -341,5 +345,82 @@ func TestFindShieldOverridesPHPValueEnv(t *testing.T) {
 	}
 	if got := FindShieldOverrides("/home/alice/public_html/.user.ini", []byte("SetEnv PHP_VALUE auto_prepend_file=none\n")); len(got) != 0 {
 		t.Errorf(".user.ini matched an Apache directive: %+v", got)
+	}
+}
+
+func TestShieldPreservesApacheScopeAndOtherDirectives(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	for _, tc := range []struct {
+		body     string
+		findings int
+	}{
+		{"SetEnv NOTE 'PHP_VALUE auto_prepend_file=none'\n", 0},
+		{"RewriteRule .* /index.php [L,E=PHP_VALUE:auto_prepend_file=none]\n", 1},
+		{"RewriteCond %{REQUEST_FILENAME} -f\nRewriteRule .* - [E=PHP_VALUE:auto_prepend_file=none]\nRewriteRule .* /index.php [L]\n", 1},
+		{"<Files index.php>\nphp_value auto_prepend_file '" + plugin + "'\n</Files>\n", 1},
+	} {
+		if got := ShieldOverrideFindings(ht, []byte(tc.body)); len(got) != tc.findings {
+			t.Errorf("got %d findings for %q", len(got), tc.body)
+		}
+		if err := os.WriteFile(ht, []byte(tc.body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		res := NeutralizeShieldOverrides(ht, false, func(string, []phpshield.PreludeEntry) error { return nil })
+		got, err := os.ReadFile(ht)
+		if err != nil || !res.Success || string(got) != tc.body {
+			t.Errorf("changed an unrelated or scoped directive: %q, %v, %+v", got, err, res)
+		}
+	}
+}
+
+func TestShieldScanRejectsAliasedConfig(t *testing.T) {
+	site, _ := shieldOverrideSite(t)
+	other := filepath.Join(t.TempDir(), "settings")
+	if err := os.WriteFile(other, []byte("php_value auto_prepend_file none\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(site, ".htaccess")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	cfg.PHPShield.Enabled = true
+	var findings []alert.Finding
+	scanHtaccess(context.Background(), site, 1, htaccessSuspiciousPatterns, htaccessSafePatterns, cfg, &findings)
+	if got := countByCheck(findings, "php_shield_override"); got != 0 {
+		t.Fatal("scheduled scan used aliased config")
+	}
+}
+
+func TestShieldMultilineINI(t *testing.T) {
+	site, _ := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	prefix := "error_prepend_string = \"first line\nauto_prepend_file = none\nlast line\"\n"
+	body := prefix + "auto_prepend_file = \"two\nlines\"\n"
+	if got := FindShieldOverrides(ini, []byte(body)); len(got) != 1 || got[0].Line != 4 || got[0].Target != "two\nlines" {
+		t.Errorf("settings = %+v", got)
+	}
+	if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res := NeutralizeShieldOverrides(ini, false, func(string, []phpshield.PreludeEntry) error { return nil })
+	got, err := os.ReadFile(ini)
+	want := prefix + shieldBlockedMarkerINI + "auto_prepend_file = \"two\n" + shieldBlockedMarkerINI + "lines\"\n"
+	if err != nil || !res.Success || string(got) != want {
+		t.Fatalf("rewrite = %q, %v, %+v", got, err, res)
+	}
+}
+
+func TestShieldRefusesUnrestorableSize(t *testing.T) {
+	site, _ := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	body := "auto_prepend_file = none\n;"
+	body += strings.Repeat("x", htaccessMaxFileBytes-len(body))
+	if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res := NeutralizeShieldOverrides(ini, false, func(string, []phpshield.PreludeEntry) error { t.Error("published an unrestorable change"); return nil })
+	if got, err := os.ReadFile(ini); err != nil || res.Success || string(got) != body {
+		t.Fatal("rewrote a config past the restore limit")
 	}
 }

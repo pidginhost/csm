@@ -636,7 +636,9 @@ func runPHPShieldSwitch(verb string, apply func(*Installer) error) {
 		fmt.Fprintf(os.Stderr, "config path: %v\n", pathErr)
 		os.Exit(1)
 	}
-	if !slices.Contains(os.Args, "--php-shield") && !slices.Contains(os.Args, "--php-shield-overrides") {
+	restore := slices.Contains(os.Args[2:], "--php-shield-overrides")
+	shield := slices.Contains(os.Args[2:], "--php-shield")
+	if (restore && verb != "disable") || restore == shield {
 		fmt.Fprintf(os.Stderr, "Usage: csm %s --php-shield [--config <path>]\n", verb)
 		os.Exit(1)
 	}
@@ -647,6 +649,16 @@ func runPHPShieldSwitch(verb string, apply func(*Installer) error) {
 		StatePath:      defaultStatePath,
 		LogPath:        defaultLogPath,
 		ConfigExplicit: configExplicit,
+	}
+	if restore {
+		_, _, statePath, err := resolveUninstallStorage(configExplicit, cfgPath, func() (*config.Config, error) {
+			return tryLoadConfigLiteWith(secretFreeLoadOptions)
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "cannot resolve configured state directory: %v\n", err)
+			os.Exit(1)
+		}
+		installer.StatePath = statePath
 	}
 	if err := apply(installer); err != nil {
 		fmt.Fprintf(os.Stderr, "%s failed: %v\n", strings.ToUpper(verb[:1])+verb[1:], err)

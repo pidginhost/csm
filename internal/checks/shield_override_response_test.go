@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // shieldResponseFixture is a site with Wordfence installed whose .user.ini
@@ -27,7 +28,7 @@ func shieldResponseFixture(t *testing.T, settings string) (cfg *config.Config, i
 	if err := os.MkdirAll(cfg.StatePath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	list = filepath.Join(t.TempDir(), "shield", "preludes.php")
+	list = filepath.Join(t.TempDir(), "shield", "preludes.json")
 	prevPath, prevOwner := shieldPreludeListPath, shieldPreludeListOwner
 	t.Cleanup(func() { shieldPreludeListPath, shieldPreludeListOwner = prevPath, prevOwner })
 	shieldPreludeListPath, shieldPreludeListOwner = list, os.Geteuid()
@@ -243,5 +244,137 @@ func TestRestoreAllShieldOverrides(t *testing.T) {
 	}
 	if _, err := os.Lstat(list); !os.IsNotExist(err) {
 		t.Fatalf("chain list kept: %v", err)
+	}
+}
+
+func TestShieldRestoreDeletedConfig(t *testing.T) {
+	cfg, ini, _, f := shieldResponseFixture(t, "")
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("fixture not neutralized")
+	}
+	if err := os.Remove(ini); err != nil {
+		t.Fatal(err)
+	}
+	n, err := RestoreAllShieldOverrides(context.Background(), cfg.StatePath)
+	if err != nil || n != 0 || ShieldOverridesRecorded(cfg.StatePath) {
+		t.Fatalf("restore = %d, %v, record retained = %v", n, err, ShieldOverridesRecorded(cfg.StatePath))
+	}
+}
+
+func TestShieldSyncUsesEffectiveSetting(t *testing.T) {
+	for _, last := range []string{"none", "/unknown.php", phpshield.ScriptPath} {
+		t.Run(filepath.Base(last), func(t *testing.T) {
+			cfg, ini, list, f := shieldResponseFixture(t, "")
+			body, err := os.ReadFile(ini)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ini, append(body, []byte("auto_prepend_file = "+last+"\n")...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+				t.Fatal("fixture not neutralized")
+			}
+			for pass := 0; pass < 2; pass++ {
+				if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+					t.Errorf("pass %d chained a superseded setting: %+v", pass, got)
+				}
+				if err := SyncPreludeList(cfg.StatePath); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestShieldSyncRefusesLinkedConfig(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("fixture not neutralized")
+	}
+	if err := os.Rename(ini, ini+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ini+".saved", ini); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+		t.Fatalf("accepted linked settings: %+v", got)
+	}
+}
+
+func TestShieldMissingPHPInstallKeepsPlugin(t *testing.T) {
+	cfg, _, _, f := shieldResponseFixture(t, "")
+	shieldIniDirGlobs = []string{filepath.Join(t.TempDir(), "*")}
+	if actions, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(actions)+len(fixed) != 0 {
+		t.Fatalf("removed plugin without an installed Shield ini: %+v", actions)
+	}
+}
+
+func TestShieldReplaceClearsStalePrelude(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("fixture not neutralized")
+	}
+	if err := os.WriteFile(ini, []byte("auto_prepend_file = none\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("second response failed")
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+		t.Fatalf("stale entries after replace: %+v", got)
+	}
+}
+
+func TestShieldListFailureChargesFailureBudget(t *testing.T) {
+	cfg, _, list, f := shieldResponseFixture(t, "")
+	if err := os.WriteFile(filepath.Dir(list), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+	state, err := readFileResponseState(filepath.Join(cfg.StatePath, shieldResponseBucket.state), fileResponseNow())
+	if err != nil || len(state.Attempts) != 1 || !state.Attempts[0].Failed {
+		t.Fatalf("failure accounting = %+v, %v", state, err)
+	}
+}
+
+func TestShieldRewriteRetainsConcurrentEdit(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	const edited = "; saved by site owner\n"
+	exchange := exchangeLoaderFile
+	t.Cleanup(func() { exchangeLoaderFile = exchange })
+	exchangeLoaderFile = func(from *safepath.Dir, name string, to *safepath.Dir, target string) error {
+		if err := os.WriteFile(ini, []byte(edited), 0644); err != nil {
+			return err
+		}
+		return exchange(from, name, to, target)
+	}
+	_, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+	got, err := os.ReadFile(ini)
+	if err != nil || len(fixed) != 0 || string(got) != edited {
+		t.Fatalf("concurrent edit lost: %q, fixed=%v, err=%v", got, fixed, err)
+	}
+	if entries := phpshield.ReadPreludeList(list, os.Geteuid()); len(entries) != 0 {
+		t.Fatalf("failed rewrite left entries: %+v", entries)
+	}
+}
+
+func TestShieldSyncRepairsUnreadableListWithoutMarkers(t *testing.T) {
+	cfg, _, list, f := shieldResponseFixture(t, "")
+	if err := os.Mkdir(filepath.Dir(list), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(list, []byte("[{"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("unreadable list still blocks the first plugin")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // ChainablePrelude reports whether target, named by the auto_prepend_file
@@ -13,45 +14,71 @@ import (
 // site. PHP Shield loads such a prelude after itself. The file name alone is
 // no evidence: the plugin must sit beside the prelude, in the same account
 // as the setting. Layouts were read from Wordfence 9.2.1, MalCare 6.85 and
-// NinjaFirewall 4.11; Really Simple Security uses rssslPreludeBound.
+// NinjaFirewall 4.11. Really Simple Security installs directly in wp-content.
 func ChainablePrelude(overrideFile, target string) (string, bool) {
-	target = unquoteINIValue(strings.TrimSpace(target))
+	entry, ok := identifyShieldPrelude(overrideFile, unquoteINIValue(strings.TrimSpace(target)))
+	return entry.Prelude, ok
+}
+
+func identifyShieldPrelude(overrideFile, target string) (phpshield.PreludeEntry, bool) {
 	if !filepath.IsAbs(target) || filepath.Clean(target) != target ||
 		!strings.HasSuffix(target, ".php") || target == phpshield.ScriptPath {
-		return "", false
+		return phpshield.PreludeEntry{}, false
 	}
 	account := RemediationAccountBoundary(overrideFile)
 	if account == "" || RemediationAccountBoundary(target) != account {
-		return "", false
+		return phpshield.PreludeEntry{}, false
 	}
 	dir := filepath.Dir(target)
-	var installed bool
+	var probe string
+	directory := false
 	switch filepath.Base(target) {
 	case "wordfence-waf.php":
-		probe := filepath.Join(dir, "wp-content", "plugins", "wordfence", "waf", "bootstrap.php")
-		installed = isRegularFile(probe) && unaliasedPath(probe)
+		probe = filepath.Join(dir, "wp-content", "plugins", "wordfence", "waf", "bootstrap.php")
 	case "malcare-waf.php":
-		probe := filepath.Join(dir, "wp-content", "plugins", "malcare-security")
-		installed = isRealDir(probe) && unaliasedPath(probe)
+		probe = filepath.Join(dir, "wp-content", "plugins", "malcare-security")
+		directory = true
 	case "ninjafirewall.php":
 		content := filepath.Dir(dir)
-		probe := filepath.Join(content, "plugins", "ninjafirewall")
-		installed = filepath.Base(dir) == "nfwlog" && filepath.Base(content) == "wp-content" &&
-			isRealDir(probe) && unaliasedPath(probe)
+		probe = filepath.Join(content, "plugins", "ninjafirewall")
+		if filepath.Base(dir) != "nfwlog" || filepath.Base(content) != "wp-content" {
+			return phpshield.PreludeEntry{}, false
+		}
+		directory = true
 	case rssslPreludeName:
-		installed = rssslPreludeBound(target, overrideFile)
+		if target != filepath.Join(filepath.Dir(overrideFile), "wp-content", rssslPreludeName) {
+			return phpshield.PreludeEntry{}, false
+		}
+	default:
+		return phpshield.PreludeEntry{}, false
 	}
-	if !installed || !isRegularFile(target) || !unaliasedPath(target) {
-		return "", false
+	if probe != "" {
+		info, err := statPreludePath(probe)
+		if err != nil || (directory && !info.IsDir()) || (!directory && !info.Mode().IsRegular()) {
+			return phpshield.PreludeEntry{}, false
+		}
 	}
-	return target, true
+	info, err := statPreludePath(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return phpshield.PreludeEntry{}, false
+	}
+	return phpshield.PreludeEntry{Dir: filepath.Dir(overrideFile), Kind: shieldPreludeKind(overrideFile), Prelude: target, FileID: phpshield.PreludeFileID(info)}, true
 }
 
-// unaliasedPath reports whether no component of path is a symlink, so the
-// account the path names is the account that owns the file.
-func unaliasedPath(path string) bool {
-	resolved, err := filepath.EvalSymlinks(path)
-	return err == nil && resolved == path
+func shieldPreludeKind(path string) string {
+	if filepath.Base(path) == ".user.ini" {
+		return phpshield.PreludeKindUserINI
+	}
+	return phpshield.PreludeKindHtaccess
+}
+
+func statPreludePath(path string) (os.FileInfo, error) {
+	dir, err := safepath.OpenDirNoFollow(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Stat(filepath.Base(path))
 }
 
 // unquoteINIValue strips one pair of matching quotes, as PHP's ini and
@@ -61,14 +88,4 @@ func unquoteINIValue(s string) string {
 		return s[1 : len(s)-1]
 	}
 	return s
-}
-
-func isRegularFile(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular()
-}
-
-func isRealDir(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.IsDir()
 }

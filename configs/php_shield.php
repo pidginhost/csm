@@ -31,11 +31,12 @@ try {
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
     define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
-    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.php');
+    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.json');
 
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
     if ($csm_script !== '' && $csm_script !== __FILE__) csm_shield_checks($csm_script);
 
+} catch (\Throwable $e) {
 } catch (Exception $e) {
     // Fail open -- don't break sites if shield has a bug
 }
@@ -43,8 +44,18 @@ try {
 // --- Plugin prelude, after the checks on every request they did not deny ---
 // Included at file scope, where PHP would have run it as auto_prepend_file.
 if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
-    $csm_prelude = csm_shield_prelude_for($csm_script);
-    if ($csm_prelude !== null) include_once $csm_prelude;
+    try {
+        $csm_prelude = csm_shield_prelude_for($csm_script);
+        if ($csm_prelude !== null && CSMShieldPreludeStream::prepare($csm_prelude)) {
+            try {
+                include_once 'csmshield://prelude';
+            } finally {
+                CSMShieldPreludeStream::release();
+            }
+        }
+    } catch (\Throwable $e) {
+    } catch (\Exception $e) {
+    }
     unset($csm_prelude);
 }
 
@@ -380,42 +391,69 @@ function csm_shield_trusted_list($path) {
  * The command line never reads per-directory settings, so it chains nothing.
  */
 function csm_shield_prelude_for($script) {
-    try {
-        if (PHP_SAPI === 'cli') return null;
-        foreach (array('lstat', 'realpath') as $fn) {
-            if (!function_exists($fn)) return null;
+    if (PHP_SAPI === 'cli') return null;
+    if (PHP_SAPI === 'phpdbg' || PHP_SAPI === 'cli-server' || !csm_shield_trusted_list(CSM_SHIELD_PRELUDES)) return null;
+    $list = json_decode(@file_get_contents(CSM_SHIELD_PRELUDES), true);
+    if (!is_array($list)) return null;
+    $dir = dirname($script);
+    $resolved = @realpath($script);
+    if ($resolved === false) return null;
+    $root = !empty($_SERVER['DOCUMENT_ROOT']) ? @realpath($_SERVER['DOCUMENT_ROOT']) : false;
+    $best = null;
+    foreach ($list as $entry) {
+        if (!isset($entry['dir'], $entry['prelude'], $entry['kind'], $entry['file_id'])) continue;
+        $d = $entry['dir'];
+        if (!is_string($d) || $d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0) ||
+            strpos($resolved, $d . '/') !== 0) continue;
+        if ($entry['kind'] === 'user_ini') {
+            if ($root === false || ($d !== $root && strpos($d, rtrim($root, '/') . '/') !== 0)) continue;
+        } elseif ($entry['kind'] !== 'htaccess') {
+            continue;
         }
-        if (!csm_shield_trusted_list(CSM_SHIELD_PRELUDES)) return null;
-        $list = @include CSM_SHIELD_PRELUDES;
-        if (!is_array($list)) return null;
-        $dir = @realpath(dirname($script));
-        if ($dir === false) return null;
-        $root = isset($_SERVER['DOCUMENT_ROOT']) ? @realpath($_SERVER['DOCUMENT_ROOT']) : false;
-        $best = null;
-        $best_len = -1;
-        foreach ($list as $entry) {
-            if (!is_array($entry) || !isset($entry['dir'], $entry['prelude'], $entry['kind'])) continue;
-            $d = (string) $entry['dir'];
-            if ($d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0)) continue;
-            if ($entry['kind'] === 'user_ini') {
-                if ($root === false || ($d !== $root && strpos($d, $root . '/') !== 0)) continue;
-            } elseif ($entry['kind'] !== 'htaccess') {
-                continue;
-            }
-            if (strlen($d) > $best_len) {
-                $best = (string) $entry['prelude'];
-                $best_len = strlen($d);
-            }
-        }
-        if ($best === null || $best === __FILE__) return null;
-        $st = @lstat($best);
-        if (!$st || ($st['mode'] & 0170000) !== 0100000) return null;
-        return $best;
-    } catch (\Throwable $t) {
-        return null;
-    } catch (\Exception $e) {
-        return null;
+        if ($best === null || strlen($d) > strlen($best['dir'])) $best = $entry;
     }
+    return $best;
+}
+
+// PHP includes by name. Give it the open file checked against the daemon's
+// record, while keeping __FILE__, __DIR__ and include_once at the plugin path.
+class CSMShieldPreludeStream {
+    public $context;
+    private static $file;
+    private static $path;
+
+    public static function prepare($entry) {
+        $path = $entry['prelude'];
+        if ($path === __FILE__ || @realpath($path) !== $path || !@is_file($path)) return false;
+        $file = @fopen($path, 'rbne');
+        if (!$file) return false;
+        $st = fstat($file);
+        if (!$st || ($st['mode'] & 0170000) !== 0100000 ||
+            $st['dev'] . ':' . $st['ino'] . ':' . $st['uid'] !== $entry['file_id'] ||
+            !@stream_wrapper_register('csmshield', __CLASS__)) {
+            fclose($file);
+            return false;
+        }
+        self::$file = $file;
+        self::$path = $path;
+        return true;
+    }
+
+    public static function release() {
+        stream_wrapper_unregister('csmshield');
+        fclose(self::$file);
+        self::$file = null;
+    }
+
+    public function stream_open($path, $mode, $options, &$opened_path) {
+        $opened_path = self::$path;
+        return $path === 'csmshield://prelude' && $mode === 'rb';
+    }
+
+    public function stream_read($count) { return fread(self::$file, $count); }
+    public function stream_eof() { return feof(self::$file); }
+    public function stream_stat() { return fstat(self::$file); }
+    public function stream_set_option($option, $arg1, $arg2) { return false; }
 }
 
 /**

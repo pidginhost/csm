@@ -54,6 +54,10 @@ require getenv('CSM_SHIELD_TEST_FILE');
 		name, script, entryDir, kind, preludeBody string
 		chained, blocked                          bool
 	}{
+		{name: "closest", script: "public_html/blog/index.php", entryDir: "public_html/blog", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, chained: true},
+		{name: "broken_plugin", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: "<?php throw new Exception('plugin failed');"},
+		{name: "replaced_plugin", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
+		{name: "plugin_file_scope", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: "<?php if (__FILE__ === getenv('CSM_SHIELD_TEST_DOCROOT') . '/wordfence-waf.php') echo \"PRELUDE\\n\";", chained: true},
 		{name: "chained", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, chained: true},
 		{name: "subdirectory", script: "public_html/blog/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, chained: true},
 		{name: "prelude_includes_shield", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: wordfenceStyle, chained: true},
@@ -66,6 +70,7 @@ require getenv('CSM_SHIELD_TEST_FILE');
 		{name: "writable_list", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
 		{name: "ip_allowlisted", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, chained: true},
 		{name: "denied_upload", script: "public_html/wp-content/uploads/x.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, blocked: true},
+		{name: "development_server", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
 		{name: "cli", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
 	}
 	shields := map[string]string{"deployed": shieldContent, "reference": string(reference)}
@@ -81,7 +86,7 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				home := filepath.Join(dir, "home", "alice")
 				docroot := filepath.Join(home, "public_html")
 				listDir := filepath.Join(dir, "shield")
-				list := filepath.Join(listDir, "preludes.php")
+				list := filepath.Join(listDir, "preludes.json")
 				preludePath := filepath.Join(docroot, "wordfence-waf.php")
 				script := filepath.Join(home, tc.script)
 				for _, d := range []string{docroot, filepath.Dir(script)} {
@@ -105,12 +110,35 @@ require getenv('CSM_SHIELD_TEST_FILE');
 					}
 				}
 				entry := phpshield.PreludeEntry{Dir: filepath.Clean(filepath.Join(home, tc.entryDir)), Prelude: preludePath, Kind: tc.kind}
-				if err := phpshield.WritePreludeList(list, []phpshield.PreludeEntry{entry}); err != nil {
+				entry.FileID = "missing"
+				if info, err := os.Lstat(preludePath); err == nil {
+					entry.FileID = phpshield.PreludeFileID(info)
+				}
+				entries := []phpshield.PreludeEntry{entry}
+				if tc.name == "closest" {
+					parent := entry
+					parent.Dir = docroot
+					parent.Prelude = script
+					info, err := os.Stat(script)
+					if err != nil {
+						t.Fatal(err)
+					}
+					parent.FileID = phpshield.PreludeFileID(info)
+					entries = append(entries, parent)
+				}
+				if err := phpshield.WritePreludeList(list, entries); err != nil {
 					t.Fatal(err)
 				}
 				switch tc.name {
+				case "replaced_plugin":
+					if err := os.Rename(preludePath, preludePath+".old"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(preludePath, []byte(prelude), 0o644); err != nil {
+						t.Fatal(err)
+					}
 				case "corrupt_list":
-					if err := os.WriteFile(list, []byte("<?php return array(\n"), 0o644); err != nil {
+					if err := os.WriteFile(list, []byte("[{"), 0o644); err != nil {
 						t.Fatal(err)
 					}
 				case "writable_list":
@@ -133,6 +161,9 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				content = strings.ReplaceAll(content, "$owner = 0;", "$owner = "+strconv.Itoa(os.Geteuid())+";")
 				if tc.name != "cli" {
 					content = strings.ReplaceAll(content, "(PHP_SAPI === 'cli')", "(false)")
+				}
+				if tc.name == "development_server" {
+					content = strings.ReplaceAll(content, "PHP_SAPI", "'cli-server'")
 				}
 				shield := filepath.Join(dir, "php_shield.php")
 				if err := os.WriteFile(shield, []byte(content), 0o644); err != nil {

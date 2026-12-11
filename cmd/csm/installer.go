@@ -325,6 +325,11 @@ func (inst *Installer) Uninstall(purge bool) error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
 	}
+	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
+		return fmt.Errorf("restoring website prepend settings: %w", err)
+	} else if restored > 0 {
+		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
+	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
 		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
 			if !errors.Is(immutableErr, errImmutableUnsupported) {
@@ -410,14 +415,6 @@ func (inst *Installer) Uninstall(purge bool) error {
 		fmt.Println("  challenge redirects disabled and maps removed")
 	} else {
 		fmt.Printf("  challenge maps kept at %s until the remaining snippet is removed\n", challengeMapDir)
-	}
-
-	// Put back the per-directory prepend settings the Shield response switched
-	// off before the Shield goes; a failure leaves them commented, with backups.
-	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
-		fmt.Printf("  Warning: per-directory PHP prepend settings not all restored: %v\n", err)
-	} else if restored > 0 {
-		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
 	}
 
 	// Remove PHP Shield
@@ -1064,14 +1061,25 @@ try {
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
     define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
-    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.php');
+    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.json');
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
     if ($csm_script !== '' && $csm_script !== __FILE__) csm_checks($csm_script);
+} catch (\Throwable $e) {
 } catch (Exception $e) {}
 // Plugin prelude after the checks, at file scope as auto_prepend_file would run it.
 if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
-    $csm_prelude = csm_prelude_for($csm_script);
-    if ($csm_prelude !== null) include_once $csm_prelude;
+    try {
+        $csm_prelude = csm_prelude_for($csm_script);
+        if ($csm_prelude !== null && CSMShieldPreludeStream::prepare($csm_prelude)) {
+            try {
+                include_once 'csmshield://prelude';
+            } finally {
+                CSMShieldPreludeStream::release();
+            }
+        }
+    } catch (\Throwable $e) {
+    } catch (\Exception $e) {
+    }
     unset($csm_prelude);
 }
 function csm_checks($csm_script) {
@@ -1246,29 +1254,69 @@ function csm_trusted_list($path) {
 // .user.ini entries reach only scripts inside the document root; .htaccess
 // entries their subtree. The command line reads no per-directory settings.
 function csm_prelude_for($script) {
-    try {
-        if (PHP_SAPI === 'cli') return null;
-        foreach (array('lstat', 'realpath') as $fn) { if (!function_exists($fn)) return null; }
-        if (!csm_trusted_list(CSM_SHIELD_PRELUDES)) return null;
-        $list = @include CSM_SHIELD_PRELUDES;
-        if (!is_array($list)) return null;
-        $dir = @realpath(dirname($script));
-        if ($dir === false) return null;
-        $root = isset($_SERVER['DOCUMENT_ROOT']) ? @realpath($_SERVER['DOCUMENT_ROOT']) : false;
-        $best = null; $len = -1;
-        foreach ($list as $e) {
-            if (!is_array($e) || !isset($e['dir'], $e['prelude'], $e['kind'])) continue;
-            $d = (string) $e['dir'];
-            if ($d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0)) continue;
-            if ($e['kind'] === 'user_ini') { if ($root === false || ($d !== $root && strpos($d, $root . '/') !== 0)) continue; }
-            elseif ($e['kind'] !== 'htaccess') continue;
-            if (strlen($d) > $len) { $best = (string) $e['prelude']; $len = strlen($d); }
+    if (PHP_SAPI === 'cli') return null;
+    if (PHP_SAPI === 'phpdbg' || PHP_SAPI === 'cli-server' || !csm_trusted_list(CSM_SHIELD_PRELUDES)) return null;
+    $list = json_decode(@file_get_contents(CSM_SHIELD_PRELUDES), true);
+    if (!is_array($list)) return null;
+    $dir = dirname($script);
+    $resolved = @realpath($script);
+    if ($resolved === false) return null;
+    $root = !empty($_SERVER['DOCUMENT_ROOT']) ? @realpath($_SERVER['DOCUMENT_ROOT']) : false;
+    $best = null;
+    foreach ($list as $entry) {
+        if (!isset($entry['dir'], $entry['prelude'], $entry['kind'], $entry['file_id'])) continue;
+        $d = $entry['dir'];
+        if (!is_string($d) || $d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0) ||
+            strpos($resolved, $d . '/') !== 0) continue;
+        if ($entry['kind'] === 'user_ini') {
+            if ($root === false || ($d !== $root && strpos($d, rtrim($root, '/') . '/') !== 0)) continue;
+        } elseif ($entry['kind'] !== 'htaccess') {
+            continue;
         }
-        if ($best === null || $best === __FILE__) return null;
-        $st = @lstat($best);
-        if (!$st || ($st['mode'] & 0170000) !== 0100000) return null;
-        return $best;
-    } catch (\Throwable $t) { return null; } catch (\Exception $e) { return null; }
+        if ($best === null || strlen($d) > strlen($best['dir'])) $best = $entry;
+    }
+    return $best;
+}
+
+// PHP includes by name. Give it the open file checked against the daemon's
+// record, while keeping __FILE__, __DIR__ and include_once at the plugin path.
+class CSMShieldPreludeStream {
+    public $context;
+    private static $file;
+    private static $path;
+
+    public static function prepare($entry) {
+        $path = $entry['prelude'];
+        if ($path === __FILE__ || @realpath($path) !== $path || !@is_file($path)) return false;
+        $file = @fopen($path, 'rbne');
+        if (!$file) return false;
+        $st = fstat($file);
+        if (!$st || ($st['mode'] & 0170000) !== 0100000 ||
+            $st['dev'] . ':' . $st['ino'] . ':' . $st['uid'] !== $entry['file_id'] ||
+            !@stream_wrapper_register('csmshield', __CLASS__)) {
+            fclose($file);
+            return false;
+        }
+        self::$file = $file;
+        self::$path = $path;
+        return true;
+    }
+
+    public static function release() {
+        stream_wrapper_unregister('csmshield');
+        fclose(self::$file);
+        self::$file = null;
+    }
+
+    public function stream_open($path, $mode, $options, &$opened_path) {
+        $opened_path = self::$path;
+        return $path === 'csmshield://prelude' && $mode === 'rb';
+    }
+
+    public function stream_read($count) { return fread(self::$file, $count); }
+    public function stream_eof() { return feof(self::$file); }
+    public function stream_stat() { return fstat(self::$file); }
+    public function stream_set_option($option, $arg1, $arg2) { return false; }
 }
 function csm_block($type, $script, $details) {
     if (csm_exempt($script)) { csm_log_event('EXEMPT_' . $type, $script, $details); return; }
@@ -1557,6 +1605,11 @@ func (inst *Installer) RestorePHPShieldOverrides() error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service is running; stop it first, or disable PHP Shield and restart csm instead")
 	}
+	release, err := ops.acquireStateLock(inst.StatePath)
+	if err != nil {
+		return fmt.Errorf("acquiring stopped daemon state lock: %w", err)
+	}
+	defer release()
 	restored, err := ops.restoreShieldOverrides(inst.StatePath)
 	if err != nil {
 		return err

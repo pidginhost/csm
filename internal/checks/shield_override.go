@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,15 +25,6 @@ const (
 	shieldBlockedMarkerHtaccess = "# csm-shield-blocked: "
 )
 
-var (
-	reShieldPrependHtaccess = regexp.MustCompile(`(?im)^[\t ]*php(?:_admin)?_value` + htaccessPreludeSeparatorPattern +
-		`auto_prepend_file` + htaccessPreludeSeparatorPattern + htaccessPreludeTargetPattern)
-	reShieldPrependINI = regexp.MustCompile(`(?im)^[\t ]*auto_prepend_file[\t ]*=([^\r\n]*)`)
-	// Apache passes a PHP_VALUE environment setting to PHP-FPM, which applies
-	// it like php_value.
-	reShieldPrependEnv = regexp.MustCompile(`(?im)^[\t ]*(?:SetEnv(?:If(?:NoCase)?)?|RewriteRule)\b[^\r\n]*\bPHP_(?:ADMIN_)?VALUE\b[^\r\n]*\bauto_prepend_file[\t ]*=[\t ]*\\?["']?([^"'\s\\\]]*)[^\r\n]*`)
-)
-
 // ShieldOverride is a per-directory setting that replaces the prepend value
 // PHP Shield is loaded through.
 type ShieldOverride struct {
@@ -42,7 +33,8 @@ type ShieldOverride struct {
 	Target  string
 	Cleared bool
 	// env marks a PHP_VALUE environment setting, never a plugin's own line.
-	env bool
+	env            bool
+	scoped, shared bool
 	// start and end cover the whole physical lines of the setting.
 	start, end int
 }
@@ -50,89 +42,140 @@ type ShieldOverride struct {
 // FindShieldOverrides returns the auto_prepend_file settings in an .htaccess
 // or .user.ini file that name anything other than the Shield.
 func FindShieldOverrides(path string, content []byte) []ShieldOverride {
-	type match struct {
-		idx []int
-		env bool
+	return slices.DeleteFunc(shieldPrependSettings(path, content), func(o ShieldOverride) bool {
+		return o.Target == phpshield.ScriptPath
+	})
+}
+
+func shieldPrependSettings(path string, content []byte) []ShieldOverride {
+	var out []ShieldOverride
+	pos, line := 0, 1
+	add := func(o ShieldOverride, start, end int) {
+		line += bytes.Count(content[pos:start], []byte("\n"))
+		pos = start
+		o.Line, o.start, o.end = line, start, end
+		o.Text = strings.TrimSpace(string(content[start:end]))
+		o.Cleared = o.Target == "" || strings.EqualFold(o.Target, "none")
+		out = append(out, o)
 	}
-	var matches []match
-	var parse func(raw string) string
 	switch filepath.Base(path) {
 	case ".htaccess":
-		for _, m := range reShieldPrependHtaccess.FindAllSubmatchIndex(content, -1) {
-			matches = append(matches, match{idx: m})
+		depth, condition := 0, false
+		for _, logical := range htaccessLogicalByteLines(content) {
+			text := strings.TrimSpace(logical.text)
+			if text == "" || strings.HasPrefix(text, "#") {
+				continue
+			}
+			if strings.HasPrefix(text, "<") {
+				if strings.HasPrefix(text, "</") {
+					depth = max(0, depth-1)
+				} else {
+					depth++
+				}
+				continue
+			}
+			fields, valid := parseApacheDirectiveFields(text)
+			if !valid || len(fields) == 0 {
+				continue
+			}
+			if strings.EqualFold(fields[0], "RewriteCond") {
+				condition = true
+				continue
+			}
+			o, ok := apacheShieldSetting(fields, condition)
+			if strings.EqualFold(fields[0], "RewriteRule") {
+				condition = false
+			}
+			if ok {
+				o.scoped = depth > 0
+				add(o, logical.span.Start, min(logical.span.End+1, len(content)))
+			}
 		}
-		for _, m := range reShieldPrependEnv.FindAllSubmatchIndex(content, -1) {
-			matches = append(matches, match{idx: m, env: true})
-		}
-		slices.SortFunc(matches, func(a, b match) int { return a.idx[0] - b.idx[0] })
-		parse = unquoteINIValue
 	case ".user.ini":
-		for _, m := range reShieldPrependINI.FindAllSubmatchIndex(content, -1) {
-			matches = append(matches, match{idx: m})
+		for _, setting := range phpshield.PrependSettings(content) {
+			add(ShieldOverride{Target: setting.Value, scoped: setting.Scoped}, setting.Start, setting.End)
 		}
-		parse = iniValue
-	default:
-		return nil
-	}
-	var out []ShieldOverride
-	for _, mm := range matches {
-		m := mm.idx
-		target := string(content[m[2]:m[3]])
-		if !mm.env {
-			target = parse(target)
-		}
-		if target != "" && filepath.Clean(target) == phpshield.ScriptPath {
-			continue
-		}
-		end := m[1]
-		if i := bytes.IndexByte(content[end:], '\n'); i >= 0 {
-			end += i + 1
-		} else {
-			end = len(content)
-		}
-		out = append(out, ShieldOverride{
-			Line:    bytes.Count(content[:m[0]], []byte("\n")) + 1,
-			Text:    strings.TrimSpace(string(content[m[0]:m[1]])),
-			Target:  target,
-			Cleared: target == "" || strings.EqualFold(target, "none"),
-			env:     mm.env,
-			start:   m[0],
-			end:     end,
-		})
 	}
 	return out
 }
 
-// iniValue returns a php.ini value: quoted text, or text up to a comment.
-func iniValue(raw string) string {
-	v := strings.TrimSpace(raw)
-	if v != "" && (v[0] == '"' || v[0] == '\'') {
-		if i := strings.IndexByte(v[1:], v[0]); i >= 0 {
-			return v[1 : i+1]
+func apacheShieldSetting(fields []string, condition bool) (ShieldOverride, bool) {
+	env := func(key, value string, shared bool) (ShieldOverride, bool) {
+		if !strings.EqualFold(key, "PHP_VALUE") && !strings.EqualFold(key, "PHP_ADMIN_VALUE") {
+			return ShieldOverride{}, false
+		}
+		settings := phpshield.PrependSettings([]byte(value))
+		if len(settings) == 0 {
+			return ShieldOverride{}, false
+		}
+		return ShieldOverride{Target: settings[len(settings)-1].Value, env: true, shared: shared}, true
+	}
+	switch strings.ToLower(fields[0]) {
+	case "php_value", "php_admin_value":
+		if len(fields) == 3 && strings.EqualFold(fields[1], "auto_prepend_file") {
+			return ShieldOverride{Target: fields[2]}, true
+		}
+	case "setenv":
+		if len(fields) == 3 {
+			return env(fields[1], fields[2], false)
+		}
+	case "setenvif", "setenvifnocase":
+		if len(fields) < 4 {
+			break
+		}
+		for _, arg := range fields[3:] {
+			k, v, _ := strings.Cut(arg, "=")
+			if o, ok := env(k, v, len(fields) > 4); ok {
+				return o, true
+			}
+		}
+	case "rewriterule":
+		if len(fields) != 4 {
+			break
+		}
+		flags := strings.Split(strings.Trim(fields[3], "[]"), ",")
+		for _, flag := range flags {
+			name, arg, _ := strings.Cut(flag, "=")
+			if !strings.EqualFold(name, "E") && !strings.EqualFold(name, "env") {
+				continue
+			}
+			k, v, _ := strings.Cut(arg, ":")
+			if o, ok := env(k, v, condition || fields[2] != "-" || len(flags) > 1); ok {
+				return o, true
+			}
 		}
 	}
-	if i := strings.IndexByte(v, ';'); i >= 0 {
-		v = v[:i]
-	}
-	return strings.TrimSpace(v)
+	return ShieldOverride{}, false
 }
 
-// shieldOverrideChain returns the prelude the Shield should load in place of
-// the file's effective setting, which PHP takes from its last line.
-func shieldOverrideChain(path string, overrides []ShieldOverride) []phpshield.PreludeEntry {
-	if len(overrides) == 0 {
+// Keep active settings and both marker kinds in source order. Only a
+// restorable final directive may supply the effective plugin.
+func switchedOffPrelude(path string, content []byte) []phpshield.PreludeEntry {
+	off, blocked := shieldOffMarker(path), shieldBlockedMarker(path)
+	var original bytes.Buffer
+	restorable := make(map[int]bool)
+	for line := range bytes.SplitAfterSeq(content, []byte("\n")) {
+		switch {
+		case bytes.HasPrefix(line, []byte(off)):
+			restorable[original.Len()] = true
+			line = line[len(off):]
+		case bytes.HasPrefix(line, []byte(blocked)):
+			line = line[len(blocked):]
+		}
+		original.Write(line)
+	}
+	settings := shieldPrependSettings(path, original.Bytes())
+	if len(settings) == 0 {
 		return nil
 	}
-	last := overrides[len(overrides)-1]
-	if !overrideChainable(path, last) {
+	last := settings[len(settings)-1]
+	if last.env || last.scoped || !restorable[last.start] {
 		return nil
 	}
-	prelude, _ := ChainablePrelude(path, last.Target)
-	kind := phpshield.PreludeKindHtaccess
-	if filepath.Base(path) == ".user.ini" {
-		kind = phpshield.PreludeKindUserINI
+	if entry, ok := identifyShieldPrelude(path, last.Target); ok {
+		return []phpshield.PreludeEntry{entry}
 	}
-	return []phpshield.PreludeEntry{{Dir: filepath.Dir(path), Prelude: prelude, Kind: kind}}
+	return nil
 }
 
 // ShieldOverrideFindings reports a file whose settings switch the Shield off.
@@ -167,7 +210,7 @@ func overrideChainable(path string, o ShieldOverride) bool {
 	if o.env {
 		return false
 	}
-	_, ok := ChainablePrelude(path, o.Target)
+	_, ok := identifyShieldPrelude(path, o.Target)
 	return ok
 }
 
@@ -175,12 +218,11 @@ func overrideChainable(path string, o ShieldOverride) bool {
 // keepChainable, a recognised plugin's setting stays: the installed Shield
 // could not load the plugin in its place.
 func shieldOverridesToSwitchOff(path string, overrides []ShieldOverride, keepChainable bool) []ShieldOverride {
-	if !keepChainable {
-		return overrides
-	}
+	// A site-wide list cannot express a request-specific Apache condition.
+	keepChainable = keepChainable || slices.ContainsFunc(overrides, func(o ShieldOverride) bool { return o.scoped || o.shared })
 	var out []ShieldOverride
 	for _, o := range overrides {
-		if !overrideChainable(path, o) {
+		if !o.shared && (!keepChainable || !overrideChainable(path, o)) {
 			out = append(out, o)
 		}
 	}
@@ -193,30 +235,39 @@ func shieldOverridesToSwitchOff(path string, overrides []ShieldOverride, keepCha
 // taken from the same bytes, and runs before the file is replaced; its error
 // refuses the change.
 func NeutralizeShieldOverrides(path string, keepChainable bool, beforeWrite func(resolved string, chain []phpshield.PreludeEntry) error) RemediationResult {
+	result, _ := neutralizeShieldOverrides(path, nil, keepChainable, beforeWrite)
+	return result
+}
+
+func neutralizeShieldOverrides(path string, expected os.FileInfo, keepChainable bool, beforeWrite func(string, []phpshield.PreludeEntry) error) (RemediationResult, bool) {
 	var count int
-	rw, result := rewriteAccountConfigFile(path, nil, func(resolved string, original []byte) ([]byte, string, error) {
-		overrides := shieldOverridesToSwitchOff(resolved, FindShieldOverrides(resolved, original), keepChainable)
+	var complete bool
+	rw, result := rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
+		all := FindShieldOverrides(resolved, original)
+		overrides := shieldOverridesToSwitchOff(resolved, all, keepChainable)
+		complete = len(all) == len(overrides)
 		if len(overrides) == 0 {
 			return nil, "", errConfigUnchanged
 		}
+		content := markShieldOverrides(resolved, original, overrides)
+		if len(content) > htaccessMaxFileBytes {
+			return nil, "", refuseFileResponse(errors.New("marked configuration would exceed the restore limit"))
+		}
 		var chain []phpshield.PreludeEntry
 		if !keepChainable {
-			chain = shieldOverrideChain(resolved, overrides)
+			chain = switchedOffPrelude(resolved, content)
 		}
 		if err := beforeWrite(resolved, chain); err != nil {
 			return nil, "", fmt.Errorf("recording the plugin prelude: %w", err)
 		}
 		count = len(overrides)
-		return markShieldOverrides(resolved, original, overrides), fmt.Sprintf("PHP Shield: %d prepend setting(s) switched off", count), nil
+		return content, fmt.Sprintf("PHP Shield: %d prepend setting(s) switched off", count), nil
 	})
 	if !result.Success || rw.unchanged {
-		return result
+		return result, false
 	}
-	return RemediationResult{
-		Success:     true,
-		Action:      fmt.Sprintf("switched off %d prepend setting(s) in %s", count, rw.resolved),
-		Description: fmt.Sprintf("PHP Shield restored for %s (backup: %s)", filepath.Dir(rw.resolved), rw.backupPath),
-	}
+	action := fmt.Sprintf("switched off %d prepend setting(s) in %s", count, rw.resolved)
+	return RemediationResult{Success: true, Action: action, Description: fmt.Sprintf("%s (backup: %s)", action, rw.backupPath)}, complete
 }
 
 // RestoreShieldOverrides puts back every setting CSM switched off in path,
@@ -239,6 +290,9 @@ func RestoreShieldOverrides(path string) (int, error) {
 		return bytes.Join(lines, nil), fmt.Sprintf("PHP Shield off: %d prepend setting line(s) restored", count), nil
 	})
 	if !result.Success {
+		if rw.openErr != nil {
+			return 0, rw.openErr
+		}
 		return 0, errors.New(result.Error)
 	}
 	if rw.unchanged {
@@ -254,19 +308,22 @@ func shieldOffMarker(path string) string {
 	return shieldOffMarkerHtaccess
 }
 
+func shieldBlockedMarker(path string) string {
+	if filepath.Base(path) == ".user.ini" {
+		return shieldBlockedMarkerINI
+	}
+	return shieldBlockedMarkerHtaccess
+}
+
 // markShieldOverrides prefixes every physical line of each override with
 // the restorable marker or, for an unknown target, the blocked marker.
 func markShieldOverrides(path string, content []byte, overrides []ShieldOverride) []byte {
-	ini := filepath.Base(path) == ".user.ini"
 	var out bytes.Buffer
 	pos := 0
 	for _, o := range overrides {
 		marker := shieldOffMarker(path)
 		if !o.Cleared && !overrideChainable(path, o) {
-			marker = shieldBlockedMarkerHtaccess
-			if ini {
-				marker = shieldBlockedMarkerINI
-			}
+			marker = shieldBlockedMarker(path)
 		}
 		out.Write(content[pos:o.start])
 		for _, line := range bytes.SplitAfter(content[o.start:o.end], []byte("\n")) {

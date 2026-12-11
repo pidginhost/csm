@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/atomicio"
@@ -43,7 +44,8 @@ func shieldChainsPreludes() bool {
 	if err != nil || !bytes.Contains(script, []byte("'"+phpshield.PreludeListPath+"'")) {
 		return false
 	}
-	return len(phpshield.IniDirsWithoutShield(shieldIniDirGlobs, shieldScriptPath)) == 0
+	count, missing := phpshield.IniCoverage(shieldIniDirGlobs, shieldScriptPath)
+	return count > 0 && len(missing) == 0
 }
 
 // AutoNeutralizeShieldOverrides switches off the per-directory settings that
@@ -65,13 +67,9 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 			continue
 		}
 		seen[path] = true
-		info, err := osFS.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
 		// A file already switched back spends no response capacity.
-		content, ok, err := readHtaccessBounded(path)
-		if err != nil || !ok {
+		content, info, err := readShieldConfig(path)
+		if err != nil || info == nil {
 			continue
 		}
 		all := FindShieldOverrides(path, content)
@@ -91,21 +89,35 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 		paused := runBucketedFileResponse(cfg, shieldResponseBucket, path, info, account, false, func() error {
 			shieldOverrideMu.Lock()
 			defer shieldOverrideMu.Unlock()
-			result := NeutralizeShieldOverrides(path, !chains, func(resolved string, chain []phpshield.PreludeEntry) error {
+			listAttempted := false
+			result, complete := neutralizeShieldOverrides(path, info, !chains, func(resolved string, chain []phpshield.PreludeEntry) error {
 				if err := recordShieldOverrideFile(cfg.StatePath, resolved); err != nil {
 					return err
 				}
-				return recordShieldPreludes(chain)
+				listAttempted = true
+				return recordShieldPreludes(resolved, chain)
 			})
+			if result.Success && result.Action == "" {
+				return nil
+			}
+			if !result.Success && listAttempted {
+				if err := recordShieldPreludes(path, switchedOffChain(path)); err != nil {
+					result.Error += "; could not reconcile the prelude list: " + err.Error()
+				}
+			}
 			if result.Success {
 				// A plugin setting left in place keeps the finding open.
-				if len(switchOff) == len(all) {
+				message := result.Action
+				if complete {
 					fixedKeys = append(fixedKeys, key)
+					if chains {
+						message = "PHP Shield restored for " + filepath.Dir(path)
+					}
 				}
 				actions = append(actions, alert.Finding{
 					Severity:  alert.Warning,
 					Check:     "auto_response",
-					Message:   fmt.Sprintf("AUTO-RESPONSE: PHP Shield restored for %s", filepath.Dir(path)),
+					Message:   "AUTO-RESPONSE: " + message,
 					Details:   result.Description,
 					Timestamp: time.Now(),
 				})
@@ -119,7 +131,7 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 				Timestamp: time.Now(),
 			})
 			if result.Refused {
-				return nil
+				return refuseFileResponse(errors.New(result.Error))
 			}
 			return errors.New(result.Error)
 		})
@@ -132,11 +144,16 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 
 // recordShieldPreludes adds the preludes to chain before their setting is
 // switched off.
-func recordShieldPreludes(entries []phpshield.PreludeEntry) error {
+func recordShieldPreludes(path string, entries []phpshield.PreludeEntry) error {
 	if len(entries) == 0 {
-		return nil
+		if _, err := os.Lstat(shieldPreludeListPath); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 	}
 	return phpshield.UpdatePreludeList(shieldPreludeListPath, shieldPreludeListOwner, func(current []phpshield.PreludeEntry) []phpshield.PreludeEntry {
+		current = slices.DeleteFunc(current, func(e phpshield.PreludeEntry) bool {
+			return e.Dir == filepath.Dir(path) && e.Kind == shieldPreludeKind(path)
+		})
 		return append(current, entries...)
 	})
 }
@@ -156,30 +173,33 @@ func SyncPreludeList(statePath string) error {
 	for _, path := range paths {
 		want = append(want, switchedOffChain(path)...)
 	}
-	current := phpshield.ReadPreludeList(shieldPreludeListPath, shieldPreludeListOwner)
-	if len(want) == 0 && len(current) == 0 {
-		return nil
-	}
-	return phpshield.UpdatePreludeList(shieldPreludeListPath, shieldPreludeListOwner, func([]phpshield.PreludeEntry) []phpshield.PreludeEntry {
-		return want
-	})
+	return phpshield.ReconcilePreludeList(shieldPreludeListPath, shieldPreludeListOwner, want)
 }
 
 // switchedOffChain reads the restorable lines CSM commented out in path back
 // as settings and returns the prelude the Shield should load for them.
 func switchedOffChain(path string) []phpshield.PreludeEntry {
-	content, ok, err := readHtaccessBounded(path)
-	if err != nil || !ok {
+	content, _, err := readShieldConfig(path)
+	if err != nil {
 		return nil
 	}
-	marker := []byte(shieldOffMarker(path))
-	var settings []byte
-	for _, line := range bytes.SplitAfter(content, []byte("\n")) {
-		if bytes.HasPrefix(line, marker) {
-			settings = append(settings, line[len(marker):]...)
-		}
+	return switchedOffPrelude(path, content)
+}
+
+func readShieldConfig(path string) ([]byte, os.FileInfo, error) {
+	if base := filepath.Base(path); base != ".htaccess" && base != ".user.ini" {
+		return nil, nil, errors.New("unexpected PHP override filename")
 	}
-	return shieldOverrideChain(path, FindShieldOverrides(path, settings))
+	target, err := openCleanTarget(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer target.Close()
+	content, ok, err := readHtaccessFileBounded(target.File)
+	if !ok || err != nil {
+		return nil, nil, err
+	}
+	return content, target.Info, nil
 }
 
 // shieldOverrideRecordName lists, in the state directory, every file CSM
@@ -210,6 +230,9 @@ func readShieldOverrideRecord(statePath string) ([]string, error) {
 // recordShieldOverrideFile adds path to the record; the caller holds
 // shieldOverrideMu.
 func recordShieldOverrideFile(statePath, path string) error {
+	if !utf8.ValidString(path) {
+		return errors.New("configuration path cannot be stored as JSON")
+	}
 	if statePath == "" || !filepath.IsAbs(statePath) {
 		return errors.New("no state directory to record the change in")
 	}

@@ -11,13 +11,18 @@ import (
 	"github.com/pidginhost/csm/internal/safepath"
 )
 
+type pinnedReplacement struct {
+	target            *cleanTarget
+	root              string
+	original, cleaned []byte
+}
+
 var exchangeLoaderFile = (*safepath.Dir).ExchangeTo
 
 // Stage outside the tenant's writable directory. In the cron spool the
 // only visible staging entry is a hidden, private directory. Keep both
 // sides of the exchange until we know which live entry it displaced.
 func (c *loaderCleanup) install() error {
-	t := c.target
 	root, err := safepath.OpenDirNoFollow(c.root)
 	if err != nil {
 		return fileResponseSourceError(err)
@@ -34,6 +39,13 @@ func (c *loaderCleanup) install() error {
 	if uid != os.Geteuid() || info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0 {
 		return refuseFileResponse(errors.New("staging parent is not protected"))
 	}
+	return c.installIn(root)
+}
+
+// An exchange captures the exact entry displaced by the rename. Keep it
+// private until its identity and contents match the durable backup.
+func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
+	t := c.target
 	stage, name, err := root.CreatePrivateTemp()
 	if err != nil {
 		return err
@@ -74,7 +86,7 @@ func (c *loaderCleanup) install() error {
 	}
 	if err = exchangeLoaderFile(stage, staged, t.Dir, t.Name); err != nil {
 		if errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS) {
-			return refuseFileResponse(fmt.Errorf("filesystem cannot exchange the loader safely: %w", err))
+			return refuseFileResponse(fmt.Errorf("filesystem cannot exchange the file safely: %w", err))
 		}
 		return fileResponseSourceError(err)
 	}
@@ -99,7 +111,7 @@ func (c *loaderCleanup) install() error {
 	return rollbackErr
 }
 
-func (c *loaderCleanup) stageReplacement(stage *safepath.Dir, name string) (os.FileInfo, error) {
+func (c *pinnedReplacement) stageReplacement(stage *safepath.Dir, name string) (os.FileInfo, error) {
 	tmp, err := stage.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
@@ -147,7 +159,7 @@ func loaderSnapshotMatches(stage *safepath.Dir, name string, expected os.FileInf
 	return err == nil && sameCleanFileState(before, after) && fileResponseIdentity(before) == fileResponseIdentity(after)
 }
 
-func (c *loaderCleanup) restoreConcurrentEdit(stage *safepath.Dir, staged, recovery string, prepared os.FileInfo) error {
+func (c *pinnedReplacement) restoreConcurrentEdit(stage *safepath.Dir, staged, recovery string, prepared os.FileInfo) error {
 	t := c.target
 	// Preserve every intervening entry. A rollback must never replace a
 	// second edit between an identity check and the restoring rename.

@@ -741,15 +741,20 @@ func detectSecurityDisabled(content []byte, _ string) []htaccessMatch {
 // every finding, and the merged byte ranges a generic finding's manual fix
 // removes.
 func AuditHtaccessFile(path string) ([]alert.Finding, []htaccessByteRange) {
-	findings, ranges, _ := auditHtaccessFile(path)
+	findings, ranges, _ := auditHtaccessFile(path, false)
 	return findings, ranges
 }
 
-func auditHtaccessFile(path string) ([]alert.Finding, []htaccessByteRange, bool) {
+func auditHtaccessFile(path string, shield bool) ([]alert.Finding, []htaccessByteRange, bool) {
 	if filepath.Base(path) != ".htaccess" {
 		return nil, nil, true
 	}
-	content, ok, err := readHtaccessBounded(path)
+	f, err := openAccountConfig(path)
+	if err != nil {
+		return nil, nil, errors.Is(err, os.ErrNotExist)
+	}
+	defer f.Close()
+	content, ok, err := readHtaccessFileBounded(f)
 	if htaccessOversized(ok, err) {
 		return []alert.Finding{{
 			Severity:  alert.High,
@@ -764,6 +769,9 @@ func auditHtaccessFile(path string) ([]alert.Finding, []htaccessByteRange, bool)
 		return nil, nil, os.IsNotExist(err)
 	}
 	findings, ranges := AuditHtaccessContent(path, content)
+	if shield {
+		findings = append(findings, ShieldOverrideFindings(path, content)...)
+	}
 	return findings, ranges, true
 }
 
@@ -860,8 +868,11 @@ func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationR
 	var ranges int
 	rw, result := rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
 		cleaned, n, err := cleanHtaccessContent(resolved, original)
+		if err != nil {
+			return nil, "", refuseFileResponse(err)
+		}
 		ranges = n
-		return cleaned, fmt.Sprintf("htaccess clean: %d ranges removed (%d -> %d bytes)", n, len(original), len(cleaned)), err
+		return cleaned, fmt.Sprintf("htaccess clean: %d ranges removed (%d -> %d bytes)", n, len(original), len(cleaned)), nil
 	})
 	if !result.Success {
 		return result
