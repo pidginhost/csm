@@ -6,6 +6,7 @@ Run in a disposable Linux environment; no host Apache configuration is used.
 """
 
 import argparse
+from functools import partial
 import http.client
 import json
 from pathlib import Path
@@ -225,7 +226,7 @@ ORDINARY_COMMENTS = (
 )
 
 
-def comment_payload_probes(port, error_log):
+def comment_payload_probes(port, error_log, enabled):
     # Assert the deny ID as well as HTTP status, so a 403 from another rule
     # cannot stand in for 900135 or 900136.
     form = {"Content-Type": "application/x-www-form-urlencoded"}
@@ -237,77 +238,79 @@ def comment_payload_probes(port, error_log):
     def post(fields):
         return urlencode({"author": "Ann", "email": "ann@example.com", **fields}).encode()
 
-    cases = [(f"payload {i}", "POST", "/wp-comments-post.php", form, post({"comment": p}), True)
+    cases = [(f"payload {i}", "POST", "/wp-comments-post.php", form, post({"comment": p}), "900135")
              for i, p in enumerate(COMMENT_PAYLOADS)]
-    cases += [(f"payload in {f}", "POST", "/wp-comments-post.php", form, post({"comment": "ok", f: COMMENT_PAYLOADS[7]}), True)
+    cases += [(f"payload in {f}", "POST", "/wp-comments-post.php", form, post({"comment": "ok", f: COMMENT_PAYLOADS[7]}), "900135")
               for f in ("author", "url", "review_title")]
     cases += [
         ("ordinary candidate in earlier field", "POST", "/wp-comments-post.php", form,
-         post({"author": "<scripture>", "comment": COMMENT_PAYLOADS[0]}), True),
+         post({"author": "<scripture>", "comment": COMMENT_PAYLOADS[0]}), "900135"),
         ("markup and settings in separate fields", "POST", "/wp-comments-post.php", form,
-         post({"author": "<scripture>", "comment": "mode=compact online=yes"}), False),
+         post({"author": "<scripture>", "comment": "mode=compact online=yes"}), None),
         ("multipart review", "POST", "/wp-comments-post.php",
-         {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, True),
-        ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), True),
-        ("path info", "POST", "/wp-comments-post.php/x", form, post({"comment": COMMENT_PAYLOADS[0]}), True),
+         {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, "900135"),
+        ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), "900135"),
+        ("path info", "POST", "/wp-comments-post.php/x", form, post({"comment": COMMENT_PAYLOADS[0]}), "900135"),
     ]
-    cases += [(f"ordinary {i}", "POST", "/wp-comments-post.php", form, post({"comment": c}), False)
+    cases += [(f"ordinary {i}", "POST", "/wp-comments-post.php", form, post({"comment": c}), None)
               for i, c in enumerate(ORDINARY_COMMENTS)]
     cases += [
-        ("GET with payload", "GET", "/wp-comments-post.php?comment=" + quote(COMMENT_PAYLOADS[0]), {}, None, False),
-        ("GET with body", "GET", "/wp-comments-post.php", form, post({"comment": "<script></script>"}), False),
+        ("GET with payload", "GET", "/wp-comments-post.php?comment=" + quote(COMMENT_PAYLOADS[0]), {}, None, None),
+        ("GET with body", "GET", "/wp-comments-post.php", form, post({"comment": "<script></script>"}), None),
         ("POST with query field", "POST", "/wp-comments-post.php?" + urlencode({"sample": "<script></script>"}),
-         form, post({"comment": "ok"}), True),
-        ("other script", "POST", "/index.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
-        ("encoded endpoint", "POST", "/wp-comments%2Dpost.php", form, post({"comment": "<script></script>"}), True),
+         form, post({"comment": "ok"}), "900135"),
+        ("other script", "POST", "/index.php", form, post({"comment": COMMENT_PAYLOADS[0]}), None),
+        ("encoded endpoint", "POST", "/wp-comments%2Dpost.php", form, post({"comment": "<script></script>"}), "900135"),
         # The rule decodes the path once more, because LiteSpeed's decoding is
         # unproven. On Apache that also denies a double-encoded handler name
         # carrying a payload, which no genuine commenter sends.
-        ("double-encoded endpoint", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), True),
-        ("lookalike name", "POST", "/my-wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), False),
+        ("double-encoded endpoint", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), "900135"),
+        ("lookalike name", "POST", "/my-wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), None),
     ]
     # Padding must not exhaust the PCRE match limits, which skips the rule.
     breakout = 'x" onfocus=alert(1) autofocus x="'
     for pad_name, pad in (("tag", "<a "), ("autofocus", "autofocus "), ("handler", " onabc=1"), ("angle", "a<b ")):
         for size in (1500, 40000):
             cases.append((f"padded {pad_name} {size}", "POST", "/wp-comments-post.php", form,
-                          post({"comment": pad * (size // len(pad)) + ">" + breakout}), True))
+                          post({"comment": pad * (size // len(pad)) + ">" + breakout}), "900135"))
     for size in (1500, 40000):
         value = " onfocus=rating" + "/" * size
         cases.append((f"slash run {size}", "POST", "/wp-comments-post.php", form,
-                      post({"comment": value}), False))
+                      post({"comment": value}), None))
         cases.append((f"slash run before markup {size}", "POST", "/wp-comments-post.php", form,
-                      post({"comment": value + ">" + breakout}), True))
+                      post({"comment": value + ">" + breakout}), "900135"))
     for name, value in (("attribute list", 'x" ' + "title=x " * 5000),
                         ("tag whitespace", "<span" + " " * 40000)):
         cases.append((name, "POST", "/wp-comments-post.php", form,
-                      post({"comment": value}), False))
+                      post({"comment": value}), None))
         cases.append((name + " before markup", "POST", "/wp-comments-post.php", form,
-                      post({"comment": value + ">" + breakout}), True))
+                      post({"comment": value + ">" + breakout}), "900135"))
     cases.append(("padded script", "POST", "/wp-comments-post.php", form,
-                  post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), True))
+                  post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), "900135"))
     cases.append(("long ordinary comment", "POST", "/wp-comments-post.php", form,
-                  post({"comment": " ".join(ORDINARY_COMMENTS) * 60}), False))
+                  post({"comment": " ".join(ORDINARY_COMMENTS) * 60}), None))
     # A browser submission, which a third-party page can steer, is denied by
     # 900136, whose escalation is off by default.
-    for marker, headers in (("Origin", {"Origin": "https://attacker.example"}),
+    for marker, headers in (("Origin", {"Origin": "https://example.com"}),
                             ("Sec-Fetch-Site", {"Sec-Fetch-Site": "cross-site"}),
-                            ("same-origin browser", {"Origin": "http://localhost", "Sec-Fetch-Site": "same-origin"})):
+                            ("empty Origin", {"Origin": ""}),
+                            ("empty Sec-Fetch-Site", {"Sec-Fetch-Site": ""}),
+                            ("both headers", {"Origin": "https://example.com", "Sec-Fetch-Site": "same-origin"})):
         cases.append((f"{marker} payload", "POST", "/wp-comments-post.php", {**form, **headers},
                       post({"comment": COMMENT_PAYLOADS[0]}), "900136"))
         cases.append((f"{marker} ordinary", "POST", "/wp-comments-post.php", {**form, **headers},
-                      post({"comment": ORDINARY_COMMENTS[0]}), False))
+                      post({"comment": ORDINARY_COMMENTS[0]}), None))
     failures = []
-    for name, method, uri, headers, body, denied in cases:
+    for name, method, uri, headers, body, rule in cases:
         offset = error_log.stat().st_size
         status, _ = request(port, method, uri, "", headers, body)
         with error_log.open() as log:
             log.seek(offset)
             text = log.read()
         ids = re.findall(r'\[id "(\d+)"\]', text)
-        want = "900135" if denied is True else denied
-        if status != (403 if denied else 200) or ids != ([want] if denied else []):
-            failures.append(f"{name}: HTTP {status}, IDs {ids}, expected {'deny' if denied else 'pass'}")
+        want = rule if rule in enabled else None
+        if status != (403 if want else 200) or ids != ([want] if want else []):
+            failures.append(f"{name}: HTTP {status}, IDs {ids}, expected {want or 'pass'}")
         if "limits exceeded" in text.lower():
             failures.append(f"{name}: PCRE match limits exceeded")
     return len(cases), failures
@@ -445,11 +448,12 @@ def main():
         print("FAIL [upload progress]:", failure)
     print(f"upload progress: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
-    count, failures = run_group(conf, ("900135", "900136"), lambda: (), comment_payload_probes)
-    for failure in failures:
-        print("FAIL [comment payload]:", failure)
-    print(f"comment payload: {count} ModSecurity request cases; {len(failures)} failures")
-    failed = failed or bool(failures)
+    for enabled in (("900135", "900136"), ("900135",), ("900136",)):
+        count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled))
+        for failure in failures:
+            print(f"FAIL [comment payload {enabled}]:", failure)
+        print(f"comment payload {enabled}: {count} ModSecurity request cases; {len(failures)} failures")
+        failed = failed or bool(failures)
     return failed
 
 
