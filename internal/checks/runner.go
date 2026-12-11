@@ -282,6 +282,7 @@ var runnerFindingNames = map[string][]string{
 	"php_content":          {"obfuscated_php", "suspicious_php_content"},
 	"php_processes":        {"php_suspicious_execution"},
 	"rpm_integrity":        {"dpkg_integrity", "rpm_integrity"},
+	"shell_startup":        {"shell_startup_backdoor"},
 	"shadow_changes":       {"bulk_password_change", "root_password_change", "shadow_change"},
 	"ssh_keys":             {"ssh_keys"},
 	"ssh_logins":           {"ssh_login_unknown_ip"},
@@ -485,6 +486,7 @@ func criticalChecks() []namedCheck {
 		{"ssh_logins", CheckSSHLogins},
 		{"api_tokens", CheckAPITokens},
 		{"crontabs", CheckCrontabs},
+		{"shell_startup", CheckShellStartupFiles},
 		{"outbound_connections", CheckOutboundConnections},
 		{"user_outbound", CheckOutboundUserConnections},
 		{"dns_connections", CheckDNSConnections},
@@ -1273,6 +1275,15 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		}
 		observeFileResponseActions("quarantine", quarantineActions)
 		findings = append(findings, quarantineActions...)
+
+		loaderActions := AutoCleanShellLoaders(cfg, findings)
+		for i := range loaderActions {
+			if loaderActions[i].Timestamp.IsZero() {
+				loaderActions[i].Timestamp = now
+			}
+		}
+		observeFileResponseActions("loader_clean", loaderActions)
+		findings = append(findings, loaderActions...)
 
 		htaccessActions := AutoCleanHtaccess(cfg, findings)
 		for i := range htaccessActions {

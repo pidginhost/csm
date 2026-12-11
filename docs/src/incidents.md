@@ -935,6 +935,7 @@ Attribution gaps:
 | `sensitive_file_modified` | ignored | host-scope |  |
 | `shadow_change` | ignored | host-scope |  |
 | `shared_senders_stale` | ignored | self-health |  |
+| `shell_startup_backdoor` | security event |  |  |
 | `signature_match_realtime` | security event |  |  |
 | `signature_update_rescan_queued` | ignored | self-health |  |
 | `signature_update_rollback` | ignored | self-health |  |
