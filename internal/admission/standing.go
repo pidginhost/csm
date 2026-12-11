@@ -25,7 +25,9 @@ func (k Kind) Block() bool {
 }
 
 // CustomerWithhold applies the standing rule to block work c: a block
-// kind, standing at the target, and no root with basis Local or
+// kind and standing at the target. A range is withheld whatever its roots,
+// since it would block the customer along with the attack. An address or
+// service block is withheld only when no root has basis Local or
 // Compromise. It asks lookup first and reads the roots only on a hit, since
 // most targets have no standing; a root read error is returned.
 func CustomerWithhold(c Candidate, lookup StandingLookup, roots func() ([]Evidence, error)) (account string, withhold bool, err error) {
@@ -35,6 +37,9 @@ func CustomerWithhold(c Candidate, lookup StandingLookup, roots func() ([]Eviden
 	account, ok := lookup(c.Key.Target)
 	if !ok {
 		return "", false, nil
+	}
+	if c.Key.Kind == KindBlockSubnet {
+		return account, true, nil
 	}
 	read, err := roots()
 	if err != nil {

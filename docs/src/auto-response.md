@@ -329,11 +329,11 @@ How it is delivered:
 
 A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. An IPv6 address counts by its /64.
 
-When admission controls a block based only on threat feeds or central intelligence, it withholds the block if the target has standing. A service uses its address. A range qualifies if it contains any address with standing.
+When admission controls an address or service block based only on threat feeds or central intelligence, it withholds the block if the target has standing. A service uses its address. A range block is withheld whenever any address inside it has standing, even when local attack evidence backs it.
 
 Standing never withholds:
 
-- a block that also has local attack or compromise evidence, such as brute force against this server
+- an address or service block that also has local attack or compromise evidence, such as brute force against this server
 - a challenge
 
 When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
