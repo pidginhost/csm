@@ -28,20 +28,30 @@ func ChainablePrelude(overrideFile, target string) (string, bool) {
 	var installed bool
 	switch filepath.Base(target) {
 	case "wordfence-waf.php":
-		installed = isRegularFile(filepath.Join(dir, "wp-content", "plugins", "wordfence", "waf", "bootstrap.php"))
+		probe := filepath.Join(dir, "wp-content", "plugins", "wordfence", "waf", "bootstrap.php")
+		installed = isRegularFile(probe) && unaliasedPath(probe)
 	case "malcare-waf.php":
-		installed = isRealDir(filepath.Join(dir, "wp-content", "plugins", "malcare-security"))
+		probe := filepath.Join(dir, "wp-content", "plugins", "malcare-security")
+		installed = isRealDir(probe) && unaliasedPath(probe)
 	case "ninjafirewall.php":
 		content := filepath.Dir(dir)
+		probe := filepath.Join(content, "plugins", "ninjafirewall")
 		installed = filepath.Base(dir) == "nfwlog" && filepath.Base(content) == "wp-content" &&
-			isRealDir(filepath.Join(content, "plugins", "ninjafirewall"))
+			isRealDir(probe) && unaliasedPath(probe)
 	case rssslPreludeName:
 		installed = rssslPreludeBound(target, overrideFile)
 	}
-	if !installed || !isRegularFile(target) {
+	if !installed || !isRegularFile(target) || !unaliasedPath(target) {
 		return "", false
 	}
 	return target, true
+}
+
+// unaliasedPath reports whether no component of path is a symlink, so the
+// account the path names is the account that owns the file.
+func unaliasedPath(path string) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	return err == nil && resolved == path
 }
 
 // unquoteINIValue strips one pair of matching quotes, as PHP's ini and
