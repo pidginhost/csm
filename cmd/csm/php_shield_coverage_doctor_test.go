@@ -31,9 +31,9 @@ func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg 
 			t.Fatal(err)
 		}
 	}
-	prevScript, prevGlobs := phpShieldPath, phpShieldIniDirGlobs
-	t.Cleanup(func() { phpShieldPath, phpShieldIniDirGlobs = prevScript, prevGlobs })
-	phpShieldPath = script
+	prevScript, prevGlobs, prevProc := phpShieldPath, phpShieldIniDirGlobs, phpShieldProcRoot
+	t.Cleanup(func() { phpShieldPath, phpShieldIniDirGlobs, phpShieldProcRoot = prevScript, prevGlobs, prevProc })
+	phpShieldPath, phpShieldProcRoot = script, t.TempDir()
 	phpShieldIniDirGlobs = []string{filepath.Join(dir, "*", "php.d")}
 	cfg = &config.Config{}
 	cfg.PHPShield.Enabled = true
@@ -104,5 +104,29 @@ func TestShieldDoctorOfflineSiteCoverage(t *testing.T) {
 	checks := phpShieldCoverageDoctorChecks(cfg, nil)
 	if len(checks) != 1 || strings.Contains(checks[0].Message, "no site setting") {
 		t.Fatalf("reported site coverage without a snapshot: %+v", checks)
+	}
+}
+
+// A PHP-FPM master that started before its Shield ini was written has not
+// loaded the Shield; doctor names the service to restart.
+func TestPHPShieldCoverageDoctorStaleFPM(t *testing.T) {
+	cfg, unloaded := setupShieldCoverageDoctor(t, shieldContent, true)
+	master := filepath.Join(phpShieldProcRoot, "42")
+	if err := os.MkdirAll(master, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{
+		filepath.Join(phpShieldProcRoot, "stat"): "btime 1000000000\n",
+		filepath.Join(master, "cmdline"):         "php-fpm: master process (" + filepath.Join(filepath.Dir(unloaded), "php-fpm.conf") + ")",
+		filepath.Join(master, "stat"):            "42 (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
+		filepath.Join(master, "cgroup"):          "0::/system.slice/alt-php83-fpm.service\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) || !strings.Contains(checks[0].Fix, "systemctl restart alt-php83-fpm.service") {
+		t.Fatalf("stale PHP-FPM: %+v", checks)
 	}
 }

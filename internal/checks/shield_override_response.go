@@ -25,6 +25,7 @@ var (
 	shieldPreludeListOwner = 0 // the installed list belongs to root
 	shieldScriptPath       = phpshield.ScriptPath
 	shieldIniDirGlobs      = phpshield.IniDirGlobs
+	shieldProcRoot         = "/proc"
 )
 
 // shieldOverrideMu orders rewrites against rebuilding the chain list and
@@ -45,7 +46,8 @@ func shieldChainsPreludes() bool {
 		return false
 	}
 	count, missing := phpshield.IniCoverage(shieldIniDirGlobs, shieldScriptPath)
-	return count > 0 && len(missing) == 0
+	// A PHP-FPM master started before its Shield ini runs without the Shield.
+	return count > 0 && len(missing) == 0 && len(phpshield.StaleFPM(phpshield.FPMMasters(shieldProcRoot))) == 0
 }
 
 // AutoNeutralizeShieldOverrides switches off the per-directory settings that
@@ -53,7 +55,7 @@ func shieldChainsPreludes() bool {
 // prelude so the Shield loads it after itself. It returns the actions taken
 // and the keys of the findings it fixed.
 func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding) (actions []alert.Finding, fixedKeys []string) {
-	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.PHPShield.Enabled || cfg.ObserveMode() {
+	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess || !cfg.PHPShield.Enabled || cfg.ObserveMode() {
 		return nil, nil
 	}
 	seen := make(map[string]bool)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -1050,6 +1051,7 @@ var (
 	phpShieldEventSocketPath = phpshield.EventSocketPath
 	phpShieldEventLogPath    = phpshield.EventLogPath
 	phpShieldIniDirGlobs     = phpshield.IniDirGlobs
+	phpShieldProcRoot        = "/proc"
 )
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
@@ -1480,11 +1482,21 @@ func discoverPHPShieldIniDirs() []string {
 	return dirs
 }
 
-func writePHPShieldIniFiles() int {
-	deployed := 0
+func phpShieldIniContent() string {
+	return fmt.Sprintf("; CSM PHP Shield - runtime protection\nauto_prepend_file = %s\n", phpShieldPath)
+}
+
+// writePHPShieldIniFiles returns how many PHP versions are set to load the
+// Shield and the ini directories whose setting it wrote. An unchanged file
+// is left alone, so its PHP-FPM needs no restart.
+func writePHPShieldIniFiles() (deployed int, changed []string) {
+	iniContent := phpShieldIniContent()
 	for _, iniDir := range discoverPHPShieldIniDirs() {
 		iniPath := filepath.Join(iniDir, "zzz_csm_shield.ini")
-		iniContent := fmt.Sprintf("; CSM PHP Shield - runtime protection\nauto_prepend_file = %s\n", phpShieldPath)
+		if current, err := os.ReadFile(iniPath); err == nil && string(current) == iniContent { // #nosec G304 -- fixed name in a root-owned PHP scan directory.
+			deployed++
+			continue
+		}
 		// #nosec G306 -- PHP .ini loaded by every PHP interpreter; world-read required.
 		if err := os.WriteFile(iniPath, []byte(iniContent), 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "  Warning: could not write %s: %v\n", iniPath, err)
@@ -1492,8 +1504,32 @@ func writePHPShieldIniFiles() int {
 		}
 		fmt.Printf("  Configured: %s\n", iniPath)
 		deployed++
+		changed = append(changed, iniDir)
 	}
-	return deployed
+	return deployed, changed
+}
+
+// restartPHPFPM restarts the PHP-FPM services whose ini directory changed,
+// so they load or drop the Shield now. A reload would re-execute the master
+// with its old start time, which is how CSM tells a stale master apart.
+func (inst *Installer) restartPHPFPM(dirs []string) {
+	ops := inst.ops()
+	var done []string
+	for _, m := range phpshield.FPMMasters(phpShieldProcRoot) {
+		if !slices.Contains(dirs, m.IniDir) || (m.Unit != "" && slices.Contains(done, m.Unit)) {
+			continue
+		}
+		if m.Unit == "" {
+			fmt.Printf("  Restart the PHP-FPM that uses %s to apply the change\n", m.IniDir)
+			continue
+		}
+		if err := ops.runCommand("systemctl", "restart", m.Unit); err != nil {
+			fmt.Printf("  Warning: could not restart %s: %v\n", m.Unit, err)
+			continue
+		}
+		done = append(done, m.Unit)
+		fmt.Printf("  Restarted %s\n", m.Unit)
+	}
 }
 
 // InstallPHPShield deploys the PHP runtime protection shield.
@@ -1522,7 +1558,8 @@ func (inst *Installer) InstallPHPShield() error {
 	// Generate shield config with allowed IPs from main config
 	inst.deployShieldConfig()
 
-	deployed := writePHPShieldIniFiles()
+	deployed, changed := writePHPShieldIniFiles()
+	inst.restartPHPFPM(changed)
 
 	if deployed == 0 {
 		fmt.Println("  Warning: no PHP versions found to configure. Deploy manually:")
@@ -1573,7 +1610,8 @@ func (inst *Installer) EnablePHPShield() error {
 	}
 
 	inst.deployShieldConfig()
-	deployed := writePHPShieldIniFiles()
+	deployed, changed := writePHPShieldIniFiles()
+	inst.restartPHPFPM(changed)
 
 	if err := inst.patchConfigPHPShield(true); err != nil {
 		return err
@@ -1592,11 +1630,15 @@ func (inst *Installer) DisablePHPShield() error {
 	}
 
 	iniGlob, _ := filepath.Glob("/opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini")
+	var removed []string
 	for _, p := range iniGlob {
 		if err := os.Remove(p); err != nil {
 			fmt.Printf("Warning: could not remove %s: %v\n", p, err)
+			continue
 		}
+		removed = append(removed, filepath.Dir(p))
 	}
+	inst.restartPHPFPM(removed)
 
 	if err := inst.patchConfigPHPShield(false); err != nil {
 		return err
