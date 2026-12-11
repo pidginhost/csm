@@ -64,13 +64,13 @@ func phpShieldEvalSiteIsSystemCode(errorFile string) bool {
 	if !path.IsAbs(file) || path.Clean(file) != file {
 		return false
 	}
-	return phpShieldEvalSiteProven(file)
+	return phpShieldPathProven(func() bool { return rootOwnedUnwritableChain(file) })
 }
 
-// phpShieldEvalSiteProven runs the ownership walk with a deadline. Event
+// phpShieldPathProven runs a Shield filesystem check with a deadline. Event
 // fields are forgeable by any local user, so a path on a hung network mount
 // must cost the reader one timeout at most, and then nothing until it clears.
-func phpShieldEvalSiteProven(file string) bool {
+func phpShieldPathProven(check func() bool) bool {
 	work := acquirePHPShieldEvalSiteWork()
 	if work == nil {
 		return false
@@ -78,7 +78,7 @@ func phpShieldEvalSiteProven(file string) bool {
 	defer work.release()
 	result := make(chan bool, 1)
 	go func() {
-		work.run(file, result)
+		work.run(check, result)
 	}()
 	timer := time.NewTimer(phpShieldEvalSiteTimeout)
 	defer timer.Stop()
@@ -123,7 +123,7 @@ func (w *phpShieldEvalSiteWork) release() {
 	}
 }
 
-func (w *phpShieldEvalSiteWork) run(file string, result chan<- bool) {
+func (w *phpShieldEvalSiteWork) run(check func() bool, result chan<- bool) {
 	w.ticket.Start(time.Now())
 	completed := false
 	defer func() {
@@ -136,7 +136,7 @@ func (w *phpShieldEvalSiteWork) run(file string, result chan<- bool) {
 		// Release before publishing, even if the walk exits abnormally.
 		// The next event must not depend on the caller being scheduled.
 		defer func() { <-phpShieldEvalSiteProbe }()
-		return rootOwnedUnwritableChain(file)
+		return check()
 	}()
 	result <- proven
 	completed = true

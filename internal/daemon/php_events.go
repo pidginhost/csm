@@ -101,7 +101,7 @@ func listenPHPShieldEventSocket(path string) (phpEventPacketListener, error) {
 	return &phpEventUnixgramListener{UnixConn: conn, path: path, info: info}, nil
 }
 
-func processPHPShieldEventPacket(data []byte, archivePath string, _ *config.Config, alertCh chan<- alert.Finding) (bool, error) {
+func processPHPShieldEventPacket(data []byte, archivePath string, exempt func(script string) bool, alertCh chan<- alert.Finding) (bool, error) {
 	if len(data) == 0 || len(data) > phpEventMaxBytes {
 		return false, nil
 	}
@@ -109,7 +109,7 @@ func processPHPShieldEventPacket(data []byte, archivePath string, _ *config.Conf
 	if line == "" || strings.ContainsAny(line, "\r\n") {
 		return false, nil
 	}
-	finding, quiet := parsePHPShieldEventLine(line)
+	finding, quiet := parsePHPShieldEventLine(line, exempt)
 	if finding == nil {
 		return false, nil
 	}
@@ -222,7 +222,7 @@ func (d *Daemon) watchPHPShieldEvents() {
 		}
 		n, err := listener.Read(buffer)
 		if err == nil {
-			processed, processErr := processPHPShieldEventPacket(buffer[:n], phpEventsLogPath, d.cfg, d.alertCh)
+			processed, processErr := processPHPShieldEventPacket(buffer[:n], phpEventsLogPath, phpShieldExemptScript, d.alertCh)
 			if processErr != nil {
 				if processErr.Error() != lastError {
 					csmlog.Warn("PHP Shield event archive unavailable", "path", phpEventsLogPath, "err", processErr)
@@ -264,7 +264,7 @@ func parsePHPShieldLogLine(line string, _ *config.Config) []alert.Finding { //no
 // Format: [2026-03-25 10:00:00] EVENT_TYPE sha256=H ip=X script=Y uri=Z ua=A details=B
 // Older Shields omit sha256; those observations cannot be quieted.
 func parsePHPShieldLine(line string) *alert.Finding {
-	finding, quiet := parsePHPShieldEventLine(line)
+	finding, quiet := parsePHPShieldEventLine(line, nil)
 	if quiet {
 		return nil
 	}
@@ -273,7 +273,9 @@ func parsePHPShieldLine(line string) *alert.Finding {
 
 // Keep the observation even when its alert is quiet: a route mismatch does
 // not prove the requested file was absent, or that downstream CMS code is safe.
-func parsePHPShieldEventLine(line string) (*alert.Finding, bool) {
+// exempt reports whether CSM itself exempts a script from Shield blocking;
+// nil exempts nothing.
+func parsePHPShieldEventLine(line string, exempt func(script string) bool) (*alert.Finding, bool) {
 	line = strings.TrimSpace(line)
 	if line == "" || !strings.HasPrefix(line, "[") {
 		return nil, false
@@ -317,8 +319,63 @@ func parsePHPShieldEventLine(line string) (*alert.Finding, bool) {
 				details = kv[1]
 			}
 		}
+		if strings.HasPrefix(eventType, "EXEMPT_") {
+			// Only the leading producer fields identify a client and script.
+			// Field names in the URI, user agent or details are request data.
+			ip, script = "", ""
+			first, tail, _ := strings.Cut(kvPart, " ")
+			if client, ok := strings.CutPrefix(first, "ip="); ok {
+				ip = client
+				if value, ok := strings.CutPrefix(tail, "script="); ok {
+					script, _, _ = strings.Cut(value, " uri=")
+				}
+			}
+		}
 	}
 	context := phpShieldDetails(ip, uri, ua, details)
+
+	// An exempt account ran what the Shield would have blocked. The client
+	// stays in the details only: exemptions exist for false positives, and
+	// an IP response would turn one on the site's own visitors. A claim of
+	// exemption CSM's list does not back is a script that ran unblocked.
+	if blockType, ok := strings.CutPrefix(eventType, "EXEMPT_"); ok {
+		var check string
+		switch blockType {
+		case "BLOCK_PATH":
+			check = "php_shield_block"
+		case "BLOCK_WEBSHELL":
+			check = "php_shield_webshell"
+		default:
+			return nil, false
+		}
+		if exempt != nil && exempt(script) {
+			return &alert.Finding{
+				Severity: alert.Warning,
+				Check:    check,
+				FilePath: script,
+				Message:  fmt.Sprintf("PHP Shield allowed what it would have blocked, account exempt from blocking: %s", script),
+				Details:  context,
+			}, false
+		}
+		if check == "php_shield_block" {
+			return &alert.Finding{
+				Severity: alert.Critical,
+				Check:    "php_shield_block",
+				SourceIP: ip,
+				FilePath: script,
+				Message:  fmt.Sprintf("PHP Shield allowed a script for an account CSM does not exempt: %s", script),
+				Details:  context,
+			}, false
+		}
+		return &alert.Finding{
+			Severity: alert.Critical,
+			Check:    "php_shield_webshell",
+			SourceIP: ip,
+			FilePath: script,
+			Message:  fmt.Sprintf("PHP Shield allowed a script for an account CSM does not exempt: %s", script),
+			Details:  context,
+		}, false
+	}
 
 	switch eventType {
 	case "BLOCK_PATH":

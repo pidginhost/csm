@@ -457,6 +457,16 @@ var operations = []Op{
 		WithoutPrivilege: "PHP runtime events are not collected",
 	},
 	{
+		ID:               "state.php_shield_exempt",
+		Risk:             RiskObserve,
+		Subsystem:        "csm state",
+		Summary:          "write the list of accounts PHP Shield reports on instead of blocking",
+		Privileges:       []Privilege{Root},
+		Trigger:          Automatic,
+		Writes:           []string{"/opt/csm/shield"},
+		WithoutPrivilege: "changes to exempt accounts reach the Shield only when it is installed again",
+	},
+	{
 		ID:               "state.web_peer_log",
 		Risk:             RiskObserve,
 		Subsystem:        "csm state",
