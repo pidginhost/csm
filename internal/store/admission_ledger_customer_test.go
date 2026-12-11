@@ -434,3 +434,87 @@ func TestAdmissionLedgerNoStandingLookupChangesNothing(t *testing.T) {
 		t.Fatalf("EndDryRun after clearing the lookup: changed %v, %v", changed, err)
 	}
 }
+
+// Work a schedule would defer is withheld first when its target holds
+// customer standing: held or over-ceiling intel work ends withheld in the
+// schedule instead of waiting until it ages out, and so does a held range
+// a preview selection passes over. Work with a local root still waits.
+func TestDeferredWorkWithheldForStanding(t *testing.T) {
+	wantEnded := func(t *testing.T, f *ledgerFixture, id admission.CandidateID) {
+		t.Helper()
+		if c := f.candidateOf(id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding || c.Attempts != 0 {
+			t.Fatalf("candidate %s/%s, %d attempts; want withheld for standing", c.State, c.Reason, c.Attempts)
+		}
+		f.wantUnnamed("carol")
+	}
+	wantDeferred := func(t *testing.T, f *ledgerFixture, id admission.CandidateID, reason admission.Reason) {
+		t.Helper()
+		if c := f.candidateOf(id); c.State != admission.StateQueued || c.Reason != reason {
+			t.Fatalf("candidate %s/%s, want queued as %s", c.State, c.Reason, reason)
+		}
+	}
+	unknownOutcome := func(t *testing.T, f *ledgerFixture, a admission.AttemptRecord) {
+		t.Helper()
+		if _, _, _, err := f.l.Execute(a.Attempt.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionUnknown); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("held", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		_, u := f.admitted(time.Hour)
+		unknownOutcome(t, f, u)
+		id := f.intelQueued("192.0.2.10")
+		if _, err := f.l.Schedule(allSlots, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantDeferred(t, f, id, admission.ReasonPendingRecovery)
+		f.l.SetStanding(standingAt("carol", f.target("192.0.2.10")))
+		if _, err := f.l.Schedule(allSlots, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantEnded(t, f, id)
+	})
+	t.Run("over the ceiling", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		intel := f.intelQueued("192.0.2.30")
+		f.nextGeneration()
+		_, local := f.enqueue(f.request("192.0.2.31", f.published(evidenceSpec{target: "192.0.2.31", cursor: "local"})))
+		f.l.SetStanding(standingAt("carol", f.target("192.0.2.30"), f.target("192.0.2.31")))
+		f.leaveCeilingCredit(0, 0)
+		var reported []error
+		f.l.ObserveRefusals(func(_ admission.Candidate, err error, _ time.Time) { reported = append(reported, err) })
+		if picks, err := f.l.Schedule(allSlots, nil); err != nil || len(picks) != 0 {
+			t.Fatalf("picks %+v, %v; want none without credit", picks, err)
+		}
+		wantEnded(t, f, intel)
+		wantDeferred(t, f, local, admission.ReasonCeiling)
+		// The report names the account, as a withheld reservation does.
+		if len(reported) != 1 {
+			t.Fatalf("reported %v, want the one withheld ending", reported)
+		}
+		wantWithheld(t, "reported ending", reported[0], "carol")
+	})
+	t.Run("held range in a preview", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		prefix, first := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+		_, a, _, err := f.l.Reserve(first, admission.LaneGeneral, f.wall.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unknownOutcome(t, f, a)
+		f.nextGeneration()
+		req := f.request("198.51.100.8", f.published(evidenceSpec{target: "198.51.100.8", cursor: "range-again"}))
+		req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryMailSubnet
+		_, id := f.enqueue(req)
+		if picks := f.preview(nil); len(picks) != 0 {
+			t.Fatalf("picks %+v; want none while the range is held", picks)
+		}
+		wantDeferred(t, f, id, admission.ReasonPendingRecovery)
+		f.l.SetStanding(standingAt("carol", prefix))
+		f.preview(nil)
+		wantEnded(t, f, id)
+	})
+}

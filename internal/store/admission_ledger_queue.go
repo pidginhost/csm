@@ -1013,7 +1013,8 @@ func (q *queueTx) checkPreviewStorage(live []liveCandidate) error {
 
 // deferHeld records the real holds a preview selection passed over, as a
 // schedule records them: work an unresolved attempt holds waits as pending
-// recovery once its retry backoff is over. A selection judges no live
+// recovery once its retry backoff is over, unless customer standing
+// withholds it, which ends it. A selection judges no live
 // budget, so it records no other reason, and a live ceiling or storage
 // share wait left on other work is stale: it clears as a schedule clears
 // a resolved one. Pending work keeps its reason.
@@ -1026,7 +1027,11 @@ func (q *queueTx) deferHeld(items []admission.ScheduleItem, byID map[admission.C
 		c := lc.c
 		switch {
 		case held[it.ID] && !q.now.Before(c.NotBefore):
-			if c.Reason == admission.ReasonPendingRecovery {
+			ended, err := q.withheld(lc)
+			if err != nil {
+				return err
+			}
+			if ended || c.Reason == admission.ReasonPendingRecovery {
 				continue
 			}
 			if err := q.deferred(lc.id, &c, lc.entry, admission.ReasonPendingRecovery); err != nil {
@@ -1159,8 +1164,9 @@ func (q *queueTx) challengeWake(history *liveHistory, lc liveCandidate, earliest
 // reserve. Work passed over for the member bound or another
 // scope's fair turn waits without a reason, and so does a retry in its
 // backoff. A changed reason is one transition, counted and announced once,
-// as Defer records it. Pending work keeps its reason, and so does set_full
-// work while the ledger has no set to judge it by: the engine refused it.
+// as Defer records it. Work customer standing withholds ends instead of
+// waiting. Pending work keeps its reason, and so does set_full work while
+// the ledger has no set to judge it by: the engine refused it.
 func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, picks []admission.Pick, lim admission.ScheduleLimits, slots *admission.SlotLimits, answers map[admission.CandidateID]admission.Answer) error {
 	picked := make(map[admission.CandidateID]bool, len(picks))
 	general, reserved := lim.General, lim.Reserved
@@ -1217,6 +1223,15 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 			reason = admission.ReasonStorageShare
 		case uint64(it.Recovery) > recovery:
 			reason = admission.ReasonPendingRecovery
+		}
+		if reason != 0 {
+			ended, err := q.withheld(lc)
+			if err != nil {
+				return err
+			}
+			if ended {
+				continue
+			}
 		}
 		if lc.c.Reason == reason {
 			continue
@@ -1281,9 +1296,11 @@ func (q *queueTx) scheduleItems(live []liveCandidate, room uint64, answers map[a
 		}
 		byID[lc.id] = lc
 		cost := lc.c.Key.Kind.CeilingCost()
-		// On a live ledger only block_ip work runs; a preview of any kind
-		// spends nothing, so it takes no lane's room from work that does.
-		if answers[lc.id] == admission.AnswerAllow || (q.started && (lc.c.Key.Kind != admission.KindBlockIP || lc.c.Preview)) {
+		// On a live ledger only address and range blocks are charged; a
+		// preview of any kind spends nothing, so it takes no lane's room
+		// from work that does.
+		block := lc.c.Key.Kind == admission.KindBlockIP || lc.c.Key.Kind == admission.KindBlockSubnet
+		if answers[lc.id] == admission.AnswerAllow || (q.started && (!block || lc.c.Preview)) {
 			cost, bytes, recovery, fits = 0, 0, 0, true
 		}
 		items = append(items, admission.ScheduleItem{

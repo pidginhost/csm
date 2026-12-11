@@ -1557,9 +1557,9 @@ func (o *Owner) Respond(kind admission.Kind, target string, e admission.Evidence
 	return o.respond(kind, target, e, via, false, ttl...)
 }
 
-// RespondPreview hands the ingress a block legacy applies itself. The
-// owner only previews it, even while it executes blocks; any other kind
-// is answered as Respond would.
+// RespondPreview hands the ingress an address or range block legacy
+// applies itself. The owner only previews it, even while it executes
+// blocks; any other kind is answered as Respond would.
 func (o *Owner) RespondPreview(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
 	return o.respond(kind, target, e, via, true, ttl...)
 }
@@ -1568,7 +1568,7 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 	if o.ingress == nil {
 		return o.startErr
 	}
-	preview = preview && kind == admission.KindBlockIP
+	preview = preview && (kind == admission.KindBlockIP || kind == admission.KindBlockSubnet)
 	var selected time.Duration
 	if len(ttl) == 1 {
 		selected = ttl[0]
