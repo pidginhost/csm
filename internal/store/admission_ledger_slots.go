@@ -267,11 +267,16 @@ func limitBySlots(lim admission.ScheduleLimits, slots *admission.SlotLimits) adm
 	return lim
 }
 
-// demandOf is what schedule item it of candidate lc asks of the set: only
+// demandOf is what schedule item it of candidate lc asks of the set: the
+// set elements of charged work, as its reservation asks them; only
 // one-unit block_ip work may evict, never the block of its own address,
 // and only fresh work may rotate.
 func demandOf(it admission.ScheduleItem, lc liveCandidate) admission.SlotDemand {
-	return admission.SlotDemand{Tier: it.Tier, Cost: it.CeilingCost, Evicts: lc.c.Key.Kind == admission.KindBlockIP && it.CeilingCost == 1,
+	cost := it.CeilingCost
+	if cost > 0 {
+		cost = uint32(admission.SetCost(lc.c.Key.Kind)) // #nosec G115 -- a block holds one or two set elements.
+	}
+	return admission.SlotDemand{Tier: it.Tier, Cost: cost, Evicts: lc.c.Key.Kind == admission.KindBlockIP && it.CeilingCost == 1,
 		Reserved: it.Direct || it.Corroborated, Target: lc.c.Key.Target, Scope: it.Scope, Fresh: lc.fresh}
 }
 
