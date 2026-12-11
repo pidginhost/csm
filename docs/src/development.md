@@ -1650,9 +1650,9 @@ A full outcome bucket, with every key at its largest count, is 34396 bytes again
 
 #### Collateral
 
-A range block that would cut off something that must never be blocked ends as `collateral`. The owner installs a lookup, which reads only the live config and in-memory ranges. It answers for `infra_ips` entries and loopback, DoS-exempt and known mail provider ranges, verified bot ranges, built-in CDN edges and trusted proxies. The ledger asks it under its lock, after customer standing, wherever it checks standing. Standing wins when both apply. An address or service block is never withheld as collateral.
+A range block that would cut off something that must never be blocked ends as `collateral`. The owner installs a lookup, which reads only the live config and in-memory ranges. It checks addresses and networks in both infrastructure lists, loopback, DoS-exempt and exempt mail provider ranges, verified bot ranges, built-in CDN edges and trusted proxies. The ledger asks it under its lock, after customer standing, wherever it checks standing. Standing wins when both apply. An address or service block is never withheld as collateral.
 
-At dispatch, the firewall guard can still refuse a range member that covers a protected or allowed address, including a resolved `infra_ips` host or an address of this host. That refusal also ends the pick as `collateral`, before anything is reserved or charged.
+The legacy writer applies range blocks and checks local addresses, resolved infrastructure hosts and firewall allows. Admission previews range blocks. Its dispatch refusal mapping gives customer standing precedence over collateral when the firewall reports a protected or allowed range member.
 
 A collateral ending never raises a notice and never counts in the Critical summary. Older builds already know the reason.
 
@@ -2213,7 +2213,7 @@ The hourly comparison counts refusals this way:
 - Deferrals and failed endings add no refusal count.
 - A live pick the engine's check or its reservation refuses is counted the same way.
 - A pick an existing block answers is not a refusal.
-- A forecast counts a customer standing refusal without occupying a forecast slot. A withheld pick with a preview stamp that a flip names also records its comparison step.
+- A forecast counts refusals for customer standing and collateral without occupying a forecast slot. A stamped IP block withheld for customer standing also records a comparison step when a flip names it.
 - Live execution reports address blocks withheld during scheduling and reservation in one batch per turn after their endings commit. Preview work and blocks the panel allowed produce no customer alert.
 
 ### The execution policy

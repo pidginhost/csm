@@ -59,3 +59,22 @@ func TestWithheldForCollateralUnwraps(t *testing.T) {
 		t.Fatalf("Error() = %q", msg)
 	}
 }
+
+func TestIngressCollateralDoesNotCountAsCriticalLoss(t *testing.T) {
+	f := newIngressFixture(t)
+	for _, open := range []bool{false, true} {
+		if open {
+			f.publish()
+		}
+		f.in.Refuse(&WithheldForCollateral{What: "infra_range"}, SeverityCritical)
+		if got := f.in.Stats().CriticalLost; got != 0 {
+			t.Errorf("open %v: Critical losses = %d, want zero", open, got)
+		}
+		if got := f.in.Health().CriticalRefused; got != 0 {
+			t.Errorf("open %v: Critical refusals = %d, want zero", open, got)
+		}
+	}
+	if got := f.in.Stats().Counters.Count(CountKey{Event: EventRefused, Reason: ReasonCollateral}); got != 2 {
+		t.Errorf("collateral refusals = %d, want two", got)
+	}
+}
