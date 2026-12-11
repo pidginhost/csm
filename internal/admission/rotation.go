@@ -102,9 +102,8 @@ func (sh *setShares) active(p Partition, extra string) []string {
 	return slices.Compact(keys)
 }
 
-// move counts a slot of partition p for scope taken from victim, which
-// leaves its own scope.
-func (sh *setShares) move(p Partition, scope string, victim EvictionVictim) {
+// move counts newly held slots and releases the victim's slot on eviction.
+func (sh *setShares) move(p Partition, scope string, slots int, victim EvictionVictim) {
 	if sh == nil {
 		return
 	}
@@ -112,7 +111,7 @@ func (sh *setShares) move(p Partition, scope string, victim EvictionVictim) {
 		if sh.holding[p] == nil {
 			sh.holding[p] = map[string]int{}
 		}
-		sh.holding[p][scope]++
+		sh.holding[p][scope] += slots
 	}
 	if victim.Scope != "" && sh.holding[victim.Partition][victim.Scope] > 0 {
 		sh.holding[victim.Partition][victim.Scope]--

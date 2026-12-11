@@ -159,6 +159,8 @@ func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
 		return bad("only a verified block can be gone")
 	case !e.Gone.IsZero() && e.EvictedBy != "" && !e.Evicted:
 		return bad("a claimed victim waits for its evictor's outcome")
+	case e.Kind() == KindBlockSubnet && e.Partition != PartitionOf(e.Lane):
+		return bad("a range holds slots in its own lane partition")
 	case e.Kind() == KindBlockSubnet && (e.Long || e.Victim != EffectRef{} || e.EvictedBy != ""):
 		return bad("a range is never long, evicting or evicted")
 	}

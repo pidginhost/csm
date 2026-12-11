@@ -327,9 +327,8 @@ func TestSlotLimitsTakeMovesScopeHoldings(t *testing.T) {
 	}
 }
 
-// Free capacity accepts other costs, but only one-unit block work gains
-// a scope holding for later rotation decisions.
-func TestSlotLimitsFreeSlotsCountOnlyOneUnitBlocks(t *testing.T) {
+// Only a single-unit address block gains an address holding.
+func TestSlotLimitsFreeSlotsCountAddressHoldings(t *testing.T) {
 	for _, lane := range []Lane{LaneGeneral, LaneDirect, LaneCorroborated} {
 		t.Run(lane.String(), func(t *testing.T) {
 			for name, tc := range map[string]struct {
@@ -444,5 +443,17 @@ func TestEvictionVictimImportedHasNoRotationFields(t *testing.T) {
 		if v.Imported() {
 			t.Errorf("an import with a %s is imported", name)
 		}
+	}
+}
+
+func TestSlotLimitsTakeCountsRangeHoldings(t *testing.T) {
+	s := NewSlotLimits(2, 0, nil)
+	s.Share(nil, nil, QueueCursors{})
+	d := SlotDemand{Cost: 2, Target: mustPrefix(t, "198.51.100.0/24"), Scope: "host/prefix"}
+	if victim, ok := s.Take(LaneGeneral, d); !ok || victim != (EvictionVictim{}) {
+		t.Fatalf("taking two free slots: %+v, %v", victim, ok)
+	}
+	if got := s.shares.holding[PartitionGeneral][d.Scope]; got != 2 {
+		t.Fatalf("scope holds %d slots, want two", got)
 	}
 }

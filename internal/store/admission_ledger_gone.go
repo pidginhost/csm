@@ -16,10 +16,9 @@ type HeldEffect struct {
 	ExpiresAt time.Time
 }
 
-// HeldEffects lists at most limit verified, held, unclaimed blocks in
+// HeldEffects lists at most limit verified, held, unclaimed addresses in
 // expiry order, wrapping after the last completed batch. ObserveHeld
-// advances the cursor after two answered checks, so a held prefix cannot
-// starve the tail when configured capacity exceeds one engine call.
+// advances the cursor after two answered checks so later addresses get a turn.
 func (l *AdmissionLedger) HeldEffects(limit int) ([]HeldEffect, error) {
 	if limit <= 0 {
 		return nil, refusal(admission.ReasonInvalid, "a list of held blocks needs a positive limit")
@@ -49,7 +48,7 @@ func (l *AdmissionLedger) HeldEffects(limit int) ([]HeldEffect, error) {
 			if err != nil {
 				return err
 			}
-			if rec.Verified() && rec.Holds() && rec.EvictedBy == "" {
+			if heldAddress(rec) {
 				out = append(out, HeldEffect{Action: rec.Action, Target: rec.Target, ExpiresAt: rec.ExpiresAt})
 			}
 			k, v = cur.Next()
@@ -183,6 +182,10 @@ func heldRecord(tx *bolt.Tx, h HeldEffect) (admission.EffectRecord, []byte, bool
 	if rec.Target != h.Target {
 		return admission.EffectRecord{}, nil, false, refusal(admission.ReasonInvalid, "held answer names another target")
 	}
-	eligible := rec.Verified() && rec.Holds() && rec.EvictedBy == ""
-	return rec, key, eligible, nil
+	return rec, key, heldAddress(rec), nil
+}
+
+// The firewall readback accepts only individual addresses.
+func heldAddress(rec admission.EffectRecord) bool {
+	return rec.Kind() == admission.KindBlockIP && rec.Verified() && rec.Holds() && rec.EvictedBy == ""
 }
