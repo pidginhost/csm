@@ -507,3 +507,12 @@ func TestRespondRangeTakenOnlyWhenExecutable(t *testing.T) {
 		})
 	}
 }
+
+func TestRangeLeftToLegacyWithoutEngineStaysPreview(t *testing.T) {
+	a := withAdmission(t)
+	taken, accepted := respond(admission.KindBlockSubnet, sprayFinding(1), "198.51.100.0/24", admission.EntryMailSubnet)
+	calls := a.responses()
+	if taken || accepted || len(calls) != 1 || !calls[0].preview {
+		t.Fatalf("taken %v, accepted %v, submissions %+v", taken, accepted, calls)
+	}
+}

@@ -261,13 +261,13 @@ CSM reads the spray classification from the firewall state, so a missing or stal
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
 
-Admission applies a mail spray or ASN crawl range block when admission runs blocks for that entry. Otherwise the legacy path applies the range and admission only previews it. Admission applies one range at a time, with the lifetime the legacy path would give it, never as a 30-day repeat-offender block, and without asking the verdict callback.
+Admission applies a mail spray or ASN crawl range block when admission runs blocks for that entry. Otherwise the legacy path applies the range and admission only previews it. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block or ASN crawl lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
 
-Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. It does the same when the firewall refuses the range for an allowed or protected address inside it, also after the range was charged; such a range is not retried. The hourly comparison counts these refusals even in dry-run mode. They raise no alert or notice.
+Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. If the firewall finds an allowed or protected address, admission withholds the range even on the final charged attempt. Customer standing takes precedence over collateral. The hourly comparison counts these refusals, including in dry-run mode. They raise no alert or notice.
 
 A range admission applied is not removed when the verified bot or DoS-exempt lists later grow to cover it. It ends at its normal lifetime.
 
-The subnet history is pruned hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
+Admission remembers an applied range through its expiry so replaying a delivery produces one finding. It prunes older ranges on delivery even with subnet escalation off. Subnet escalation also prunes history hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
 
 ### Mail login spray blocks
 

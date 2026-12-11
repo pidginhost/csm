@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -23,6 +24,13 @@ var loadAppliedState = firewall.LoadState
 // so an unblock that removes the firewall row after that read waits for the
 // batch to commit and then removes what it wrote.
 func (d *Daemon) consumeAppliedBlocks(rows []admission.AuditRow) error {
+	if !slices.ContainsFunc(rows, func(r admission.AuditRow) bool { return r.Kind == admission.KindBlockIP }) {
+		blocks, err := d.standingAppliedBlocks(rows)
+		if err != nil {
+			return err
+		}
+		return d.enqueueAppliedBlocks(blocks)
+	}
 	// A destination the daemon has not opened cannot record the block, and
 	// acknowledging the rows now would lose their evidence for good.
 	tdb, adb := checks.GetThreatDB(), attackdb.Global()
@@ -61,7 +69,11 @@ func (d *Daemon) consumeAppliedBlocks(rows []admission.AuditRow) error {
 	if writeErr != nil {
 		return fmt.Errorf("recording applied threat batch: %w", writeErr)
 	}
-	if !d.appliedBlocks.add(standing) {
+	return d.enqueueAppliedBlocks(standing)
+}
+
+func (d *Daemon) enqueueAppliedBlocks(blocks []checks.AdmissionBlock) error {
+	if !d.appliedBlocks.add(blocks) {
 		return errors.New("the applied-block consumer is full or stopped")
 	}
 	return nil

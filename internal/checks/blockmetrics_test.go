@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/metrics"
 )
@@ -156,5 +157,15 @@ func TestObserveBlockOutcomeCollapsesUnexpectedLabels(t *testing.T) {
 	}
 	if got := counter.ChildCount(); got != beforeChildren {
 		t.Fatalf("metric children grew from %d to %d for unexpected labels", beforeChildren, got)
+	}
+}
+
+func TestAdmissionScanRangeOutcomeSource(t *testing.T) {
+	for _, entry := range []admission.Entry{admission.EntryMailSubnet, admission.EntryASNCrawl} {
+		before := blockOutcomeMetricValue(t, "live", BlockSourceScan)
+		ObserveAdmissionBlock(entry, firewall.BlockOutcomeLive, nil)
+		if got := blockOutcomeMetricValue(t, "live", BlockSourceScan); got != before+1 {
+			t.Errorf("%s incremented scan outcomes by %v", entry, got-before)
+		}
 	}
 }

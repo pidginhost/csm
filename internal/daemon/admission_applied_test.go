@@ -374,3 +374,31 @@ func TestAppliedPrefixRowMarksLegacyState(t *testing.T) {
 		t.Fatalf("attack record %+v, want no blocked mark from a range", rec)
 	}
 }
+
+func TestAppliedRangeNeedsNoAddressDatabases(t *testing.T) {
+	t.Cleanup(checks.ClearGlobalThreatDBForTest())
+	previous := attackdb.Global()
+	attackdb.SetGlobal(nil)
+	t.Cleanup(func() { attackdb.SetGlobal(previous) })
+	d := New(&config.Config{StatePath: t.TempDir()}, nil, nil, "")
+	expires := time.Now().Add(time.Hour)
+	row := appliedRow(t, "8", "198.51.100.7", expires)
+	target, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Kind, row.Target = admission.KindBlockSubnet, target
+	load := loadAppliedState
+	t.Cleanup(func() { loadAppliedState = load })
+	loadAppliedState = func(string) (*firewall.FirewallState, error) {
+		return &firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{{
+			CIDR: target.Prefix().String(), ActionID: string(row.Attempt.ID), ExpiresAt: expires,
+		}}}, nil
+	}
+	if err := d.consumeAppliedBlocks([]admission.AuditRow{row}); err != nil {
+		t.Fatal(err)
+	}
+	if d.appliedBlocks.queued != 1 {
+		t.Fatalf("queued %d applied ranges, want one", d.appliedBlocks.queued)
+	}
+}

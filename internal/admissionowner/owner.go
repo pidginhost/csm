@@ -562,6 +562,11 @@ func (o *Owner) start() error {
 	if err = o.refuseDisabled(); err != nil {
 		return err
 	}
+	if o.executable() {
+		if err = o.ledger.PreviewLegacyRanges(o.policy.ExecutableEntries); err != nil {
+			return fmt.Errorf("restoring queued range previews: %w", err)
+		}
+	}
 	if err = o.endEarlierIncidents(); err != nil {
 		return err
 	}
@@ -1183,14 +1188,9 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 	return nil
 }
 
-// serve runs the schedule's picks. With an engine its block_ip picks run
-// as one batch, or, when a range comes first in the schedule's order, that
-// range runs alone, as the engine takes a range only by itself; the
-// picks not run wait for later turns. A refused policy holds
-// every firewall pick; any other pick, and a block stamped as a preview,
-// is previewed. The schedule has already deferred the work its budgets and
-// the set's free slots cannot serve and revalidated each pick under the
-// same state.
+// serve follows the scheduler's order, batching adjacent addresses and
+// checking ranges individually. A batch that dispatches nothing leaves
+// room for the next picks in this turn.
 func (o *Owner) serve() error {
 	if err := o.refuseDisabled(); err != nil {
 		return err
@@ -1211,8 +1211,7 @@ func (o *Owner) serve() error {
 	if err != nil {
 		return fmt.Errorf("scheduling the queue: %w", err)
 	}
-	var blocks, ranges []execPick
-	rangeFirst := false
+	var batches [][]execPick
 	for _, p := range picks {
 		c, readErr := o.ledger.Candidate(p.ID)
 		if readErr != nil {
@@ -1226,11 +1225,13 @@ func (o *Owner) serve() error {
 			err = o.preview(pick)
 		case o.policyErr != nil:
 			err = o.holdForPolicy(pick)
-		case c.Key.Kind == admission.KindBlockIP && o.executing():
-			blocks = append(blocks, pick)
-		case c.Key.Kind == admission.KindBlockSubnet && o.executing():
-			rangeFirst = rangeFirst || len(blocks) == 0
-			ranges = append(ranges, pick)
+		case executesKind(c.Key.Kind) && o.executing():
+			last := len(batches) - 1
+			if c.Key.Kind == admission.KindBlockIP && last >= 0 && batches[last][0].c.Key.Kind == admission.KindBlockIP {
+				batches[last] = append(batches[last], pick)
+			} else {
+				batches = append(batches, []execPick{pick})
+			}
 		default:
 			err = o.preview(pick)
 		}
@@ -1238,12 +1239,16 @@ func (o *Owner) serve() error {
 			return err
 		}
 	}
-	switch {
-	case rangeFirst:
-		return o.execute(ranges[:1])
-	case len(blocks) > 0:
-		return o.execute(blocks)
-	case o.executing() && o.policyErr == nil && o.execHold != nil:
+	before := o.nextBatch
+	for _, batch := range batches {
+		if err := o.execute(batch); err != nil {
+			return err
+		}
+		if !o.nextBatch.Equal(before) || o.execHold != nil || o.degraded {
+			return nil
+		}
+	}
+	if len(batches) == 0 && o.executing() && o.policyErr == nil && o.execHold != nil {
 		if o.ready(o.opts.Blocks(), false) && o.execHold != nil {
 			o.hold(o.execHold, o.applyHold != nil)
 		}

@@ -381,7 +381,9 @@ func answerRoot(a ResponseAdmission, live, executes bool, kind admission.Kind, t
 // While admission runs blocks, a block outside that scope is legacy's to
 // apply, so admission only previews it.
 func submit(a ResponseAdmission, live, executes bool, kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
-	if admissionBlock(kind) && live && !executes {
+	// A range left to legacy during an outage can still be queued when the
+	// engine returns. Keep that ownership decision on the submission.
+	if !executes && (kind == admission.KindBlockSubnet || (live && kind == admission.KindBlockIP)) {
 		return a.RespondPreview(kind, target, e, via, ttl...)
 	}
 	return a.Respond(kind, target, e, via, ttl...)

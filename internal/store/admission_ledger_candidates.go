@@ -34,15 +34,19 @@ func loadCandidate(tx *bolt.Tx, id admission.CandidateID) (admission.Candidate, 
 	return c, nil
 }
 
-// A stamped range needs both the preview format and support for prefix targets.
-func previewFeatures(c admission.Candidate) uint64 {
-	if !c.Preview {
-		return 0
+// candidateFeatures returns the feature bits c's shape needs. A stamped
+// range needs both the preview format and support for prefix targets. A
+// range withheld on its last attempt is a shape older builds read as
+// corrupt.
+func candidateFeatures(c admission.Candidate) uint64 {
+	var bits uint64
+	if c.Preview {
+		bits |= featurePreview
 	}
-	if c.Key.Kind == admission.KindBlockSubnet {
-		return featurePreview | featureRanges
+	if c.Key.Kind == admission.KindBlockSubnet && (c.Preview || (c.State == admission.StateWithheld && c.Attempts == admission.MaxAttempts)) {
+		bits |= featureRanges
 	}
-	return featurePreview
+	return bits
 }
 
 func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
@@ -63,7 +67,7 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	case c.State == admission.StateDryRun || c.Reason == admission.ReasonVerdictAllow:
 		err = raiseSchema(tx, admissionSchemaShadow)
 	}
-	if bits := previewFeatures(c); err == nil && bits != 0 {
+	if bits := candidateFeatures(c); err == nil && bits != 0 {
 		err = addFeature(tx, bits)
 	}
 	if err == nil && c.Central != 0 {
@@ -421,4 +425,25 @@ func minTime(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// PreviewLegacyRanges restores the routing of queued ranges from a writer
+// that did not stamp its previews. Only unattempted work outside the
+// executable entries can still belong to that writer.
+func (l *AdmissionLedger) PreviewLegacyRanges(entries []admission.Entry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.update("range previews", func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionQueueBucket)).ForEach(func(key, _ []byte) error {
+			c, err := loadCandidate(tx, admission.CandidateID(key))
+			if err != nil {
+				return err
+			}
+			if c.Key.Kind == admission.KindBlockSubnet && !c.Preview && c.Attempts == 0 && !slices.Contains(entries, c.Entry) {
+				c.Preview = true
+				return putCandidate(tx, c)
+			}
+			return nil
+		})
+	})
 }

@@ -236,7 +236,11 @@ func (c Candidate) record() (candidateRecord, error) {
 		return bad("candidate failed before exhausting its attempts")
 	case c.State == StateQueued && c.Attempts > 0 && (c.Attempts == MaxAttempts || c.NotBefore.IsZero()):
 		return bad("queued retry has no delay or has exhausted its attempts")
-	case c.Attempts == MaxAttempts && (c.State == StateRefused || c.State == StateWithheld || c.State == StateDropped || c.State == StateDryRun):
+	case c.Attempts == MaxAttempts && c.State == StateWithheld:
+		if c.Key.Kind != KindBlockSubnet || !c.Reason.RangeGuard() {
+			return bad("only a range guard can withhold an exhausted candidate")
+		}
+	case c.Attempts == MaxAttempts && (c.State == StateRefused || c.State == StateDropped || c.State == StateDryRun):
 		return bad("exhausted candidate cannot end through the queue")
 	}
 	// Even immediate failures must wait out each preceding retry backoff.

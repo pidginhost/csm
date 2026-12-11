@@ -3,6 +3,8 @@ package checks
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -470,5 +472,60 @@ func TestAutomaticBlockRefusesNonPositiveLifetime(t *testing.T) {
 		if err == nil || res.Outcome != firewall.BlockOutcomeNoop || len(b.calls) != 0 || len(res.Findings) != 0 {
 			t.Fatalf("ttl=%v: calls=%+v result=%+v err=%v", ttl, b.calls, res, err)
 		}
+	}
+}
+
+func TestRangeBookkeepingReportsOnlyItsOwnFailures(t *testing.T) {
+	for _, broken := range []string{blockStateFile, netblockHistoryFile} {
+		t.Run(broken, func(t *testing.T) {
+			cfg := &config.Config{StatePath: t.TempDir()}
+			if err := os.Mkdir(filepath.Join(cfg.StatePath, broken), 0700); err != nil {
+				t.Fatal(err)
+			}
+			before := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal
+			now := time.Now()
+			findings := RecordAdmissionBlocks(cfg, []AdmissionBlock{{CIDR: "198.51.100.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}})
+			wantFindings, wantDrops := 1, before
+			if broken == netblockHistoryFile {
+				wantFindings, wantDrops = 0, before+1
+			}
+			if got := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal; got != wantDrops || len(findings) != wantFindings {
+				t.Fatalf("findings %d, drops %d; want %d, %d", len(findings), got, wantFindings, wantDrops)
+			}
+		})
+	}
+}
+
+func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	now := autoBlockNow()
+	old := now.Add(-2 * netblockWindow(cfg))
+	expired := "192.0.2.0/24"
+	active := AdmissionBlock{CIDR: "198.51.100.0/24", BlockedAt: old, ExpiresAt: now.Add(time.Hour)}
+	// Simulate a first delivery on the day this block was applied.
+	clock := autoBlockNow
+	t.Cleanup(func() { autoBlockNow = clock })
+	autoBlockNow = func() time.Time { return old }
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{
+		{CIDR: expired, BlockedAt: old, ExpiresAt: old.Add(time.Hour)}, active,
+	}); len(got) != 2 {
+		t.Fatalf("first delivery produced %d findings", len(got))
+	}
+	autoBlockNow = clock
+	next := AdmissionBlock{CIDR: "203.0.113.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{next}); len(got) != 1 {
+		t.Fatalf("next delivery produced %d findings", len(got))
+	}
+	history, err := loadNetblockHistory(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := history.Subnets[expired]; ok {
+		t.Error("expired range kept outside the history window with escalation off")
+	}
+	recordNetblockHistory(history, nil, nil, nil, now, netblockWindow(cfg))
+	mustSaveNetblockHistory(t, cfg.StatePath, history)
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{active}); len(got) != 0 {
+		t.Fatalf("replayed live range produced %d duplicate findings", len(got))
 	}
 }

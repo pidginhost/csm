@@ -764,26 +764,24 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 	if link == (admission.EffectLink{}) {
 		return admission.Candidate{}, admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "an existing effect needs the block that enforces it")
 	}
-	return l.finishEnding(id, admission.StateRefused, admission.ReasonExistingEffect, link, 0)
+	return l.finishEnding(id, admission.StateRefused, admission.ReasonExistingEffect, link)
 }
 
 // FinishWithheld records that the firewall's recheck refused the current
 // attempt, a range, for what it would cut off with the attack: the attempt
-// fails, keeping its reservation's charge, and with attempts left the pick
-// ends withheld for reason in the same transaction, so it is never retried.
-// On the last attempt the pick fails and its notice names reason. The same
-// ending again is a no-op.
+// fails, keeping its reservation's charge. The candidate ends withheld in
+// the same transaction, including on the last attempt. Replays are a no-op.
 func (l *AdmissionLedger) FinishWithheld(id admission.ActionID, reason admission.Reason) (admission.Candidate, admission.AttemptRecord, error) {
-	if reason.Disposition() != admission.DispositionWithheld {
-		return admission.Candidate{}, admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "reason does not withhold a candidate")
+	if !reason.RangeGuard() {
+		return admission.Candidate{}, admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "reason does not withhold a protected range")
 	}
-	return l.finishEnding(id, admission.StateWithheld, reason, admission.EffectLink{}, reason)
+	return l.finishEnding(id, admission.StateWithheld, reason, admission.EffectLink{})
 }
 
-// finishEnding fails the current attempt and, with attempts left, ends its
-// pick as state for reason, linked when link is set; notice names the
-// refusal of a last attempt, zero for its plain outcome.
-func (l *AdmissionLedger) finishEnding(id admission.ActionID, state admission.State, reason admission.Reason, link admission.EffectLink, notice admission.Reason) (admission.Candidate, admission.AttemptRecord, error) {
+// finishEnding records the failed attempt and its candidate's terminal
+// decision atomically. An exhausted existing-effect attempt keeps its
+// ordinary failure. A protected range always ends withheld.
+func (l *AdmissionLedger) finishEnding(id admission.ActionID, state admission.State, reason admission.Reason, link admission.EffectLink) (admission.Candidate, admission.AttemptRecord, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now, err := l.recordedClock()
@@ -797,11 +795,14 @@ func (l *AdmissionLedger) finishEnding(id admission.ActionID, state admission.St
 		if loadErr != nil {
 			return loadErr
 		}
+		if state == admission.StateWithheld && c.Key.Kind != admission.KindBlockSubnet {
+			return refusal(admission.ReasonInvalid, "a range guard requires a subnet block")
+		}
 		// A delayed result must not end a later retry of this candidate.
 		if a.Attempt.Seq != c.Attempts {
 			return admission.ErrTransitionConflict
 		}
-		if c.State.Terminal() && c.State != admission.StateFailed &&
+		if c.State.Terminal() && (c.State != admission.StateFailed || state == admission.StateWithheld) &&
 			(c.State != state || c.Reason != reason ||
 				c.Link.Effect != link.Effect || !c.Link.ExpiresAt.Equal(link.ExpiresAt)) {
 			return admission.ErrCandidateTerminal
@@ -811,7 +812,11 @@ func (l *AdmissionLedger) finishEnding(id admission.ActionID, state admission.St
 			return loadErr
 		}
 		from := c.State
-		changed, stepErr := q.finishAttempt(&a, &c, admission.DispositionFailed, notice, admission.VictimSpared, 0, l.elapsed)
+		var guard admission.Reason
+		if state == admission.StateWithheld {
+			guard = reason
+		}
+		changed, stepErr := q.finishAttempt(&a, &c, admission.DispositionFailed, guard, admission.VictimSpared, 0, l.elapsed)
 		if stepErr != nil {
 			return stepErr
 		}
@@ -1040,6 +1045,10 @@ func (q *queueTx) finishAttempt(a *admission.AttemptRecord, c *admission.Candida
 		return false, err
 	}
 	switch {
+	// A range guard ends the candidate through terminate in this transaction.
+	// Even on the last attempt, this intermediate queue state is never stored.
+	case refusalReason.RangeGuard():
+		c.State = admission.StateQueued
 	case d == admission.DispositionFailed && c.Attempts < admission.MaxAttempts:
 		c.State, c.NotBefore = admission.StateQueued, q.now.Add(admission.RetryBackoff(c.Attempts))
 	default:
@@ -1064,7 +1073,9 @@ func (q *queueTx) finishAttempt(a *admission.AttemptRecord, c *admission.Candida
 		return false, err
 	}
 	if c.State == admission.StateQueued {
-		q.noteDeadlines(*c, e)
+		if !refusalReason.RangeGuard() {
+			q.noteDeadlines(*c, e)
+		}
 		return true, nil
 	}
 	if err = q.release(a.Attempt.Candidate, e, 0, 0); err != nil {

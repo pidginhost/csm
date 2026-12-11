@@ -279,6 +279,7 @@ func TestOwnerRangeRefusedAfterReservation(t *testing.T) {
 			p := withTestRegistry(t)
 			f := newOwnerFixture(t)
 			blocks := newFakeBlocks()
+			comparisonClock(t, f.host.now)
 			blocks.results[testRange] = firewall.BlockResult{Effect: firewall.BlockFailed, Refusal: tc.refusal}
 			opts := executeOptions(f, blocks)
 			standing := false
@@ -295,6 +296,13 @@ func TestOwnerRangeRefusedAfterReservation(t *testing.T) {
 			c := candidate(t, o, id)
 			if c.State != admission.StateWithheld || c.Reason != tc.want || c.Attempts != 1 {
 				t.Fatalf("range = state %s reason %s attempts %d, want withheld for %s after one attempt", c.State, c.Reason, c.Attempts, tc.want)
+			}
+			key := compareKey{entry: c.Entry, check: registeredCheck(c.Check), kind: c.Key.Kind, decision: decisionRefused, reason: tc.want}
+			o.compare.mu.Lock()
+			count := o.compare.counts[key]
+			o.compare.mu.Unlock()
+			if count != 1 {
+				t.Errorf("hourly comparison counted %d refusals, want one", count)
 			}
 			s := ledgerStatus(t, o)
 			if s.Ceiling.General.Used != 1 || s.Effects.General != 0 {
@@ -369,5 +377,52 @@ func TestOwnerRunsRangeAloneBesideAddresses(t *testing.T) {
 	_, applies := blocks.calls()
 	if len(applies) != 2 || len(applies[0]) != 1 || len(applies[1]) != 1 || applies[0][0].Net.IsValid() == applies[1][0].Net.IsValid() {
 		t.Fatalf("applies = %+v, want the address and the range in batches of their own", applies)
+	}
+}
+
+func TestOwnerPreviewsUnstampedRangeFromEarlierRun(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	o := f.start(executeOptions(f, blocks))
+	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	o.halt(false)
+	o = f.start(executeOptions(f, blocks))
+	turn(t, o)
+	if c := candidate(t, o, id); !c.Preview || c.State != admission.StateDryRun || c.Attempts != 0 {
+		t.Fatalf("out-of-scope range after restart = %s, preview %v, attempts %d", c.State, c.Preview, c.Attempts)
+	}
+	if _, applies := blocks.calls(); len(applies) != 0 {
+		t.Fatalf("applied legacy range %+v", applies)
+	}
+}
+
+func TestDeferredRangeAllowsOtherPicksToRun(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	blocks.refuse[testRange] = firewall.BlockRefusedPending
+	o := f.start(executeOptions(f, blocks))
+	mono := heldMono(t, o)
+	stuck, _ := queuedTarget(t, o, p, f.host, admission.SeverityCritical, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	prefix, err := admission.CanonicalPrefix("192.0.2.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.host.advance(batchEvery)
+	if err := o.do(o.tick); err != nil {
+		t.Fatal(err)
+	}
+	ready, _ := queuedTarget(t, o, p, f.host, admission.SeverityCritical, "192.0.2.10", admission.KindBlockSubnet, prefix)
+	for range 3 {
+		turn(t, o)
+		mono.advance(batchEvery)
+		f.host.advance(batchEvery)
+	}
+	if c := candidate(t, o, stuck); c.State != admission.StateQueued || c.Attempts != 0 {
+		t.Errorf("pending range = %s after %d attempts", c.State, c.Attempts)
+	}
+	if c := candidate(t, o, ready); c.State != admission.StateVerified {
+		t.Errorf("ready range = %s, want verified despite the older pending range", c.State)
 	}
 }
