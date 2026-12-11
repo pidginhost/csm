@@ -136,13 +136,17 @@ type Ingress struct {
 	// These observers are set before any submission or drain.
 	arrived   func(DrainedArrival)
 	displaced func(DrainedArrival)
+	// pressure wakes the owner to drain before its timer. A periodic scan
+	// hands over its burst within a second; waiting for the timer lets a
+	// burst past the transfer space displace held work.
+	pressure chan struct{}
 }
 
 func NewIngress(reg *Registry) (*Ingress, error) {
 	if reg == nil || !reg.Sealed() {
 		return nil, fmt.Errorf("ingress needs a sealed producer registry")
 	}
-	return &Ingress{reg: reg, byKey: map[string]*pending{}, byEvidence: map[held]*pending{}, mono: time.Now, stoppedAt: time.Now()}, nil
+	return &Ingress{reg: reg, byKey: map[string]*pending{}, byEvidence: map[held]*pending{}, mono: time.Now, stoppedAt: time.Now(), pressure: make(chan struct{}, 1)}, nil
 }
 
 // setSnapshot publishes s, or closes admission when s is nil. Closing an
@@ -265,8 +269,32 @@ func (in *Ingress) Submit(s Submission) error {
 	in.byKey[p.item.key] = p
 	in.byEvidence[heldKeyOf(s)] = p
 	in.stats.Accepted++
+	in.signalPressure(p.pos.Partition)
 	return nil
 }
+
+// signalPressure wakes the owner once half of a partition's transfer space
+// holds work no drain has taken. The send never blocks a producer: one
+// pending wake covers every submission before the owner reads it.
+func (in *Ingress) signalPressure(partition Partition) {
+	waiting := 0
+	for _, p := range in.items {
+		if !p.taken && p.pos.Partition == partition {
+			waiting++
+		}
+	}
+	if waiting < IngressPositions/2 {
+		return
+	}
+	select {
+	case in.pressure <- struct{}{}:
+	default:
+	}
+}
+
+// Pressure delivers a wake when held work should be drained before the
+// owner's drain timer.
+func (in *Ingress) Pressure() <-chan struct{} { return in.pressure }
 
 // Inventory is the inventory of the published snapshot, nil while admission
 // is closed. Producers resolve claims against it, as Submit scopes them.

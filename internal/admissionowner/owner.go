@@ -472,6 +472,10 @@ func (o *Owner) run() {
 			if o.started {
 				o.drainTick()
 			}
+		case <-o.pressure():
+			if o.started {
+				o.drainTick()
+			}
 		case <-schedule.C:
 			if o.started {
 				o.schedule()
@@ -483,6 +487,15 @@ func (o *Owner) run() {
 			o.verdictsRetired()
 		}
 	}
+}
+
+// pressure delivers the ingress's early drain wake, or blocks forever
+// without an ingress.
+func (o *Owner) pressure() <-chan struct{} {
+	if o.ingress == nil {
+		return nil
+	}
+	return o.ingress.Pressure()
 }
 
 // do runs fn on the owner goroutine and returns its error.
