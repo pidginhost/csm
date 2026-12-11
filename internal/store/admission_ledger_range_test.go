@@ -149,3 +149,23 @@ func TestRangeNeedsTwoFreeSlots(t *testing.T) {
 		t.Fatalf("a range with two free slots: granted %v, %v", granted, err)
 	}
 }
+
+// The schedule asks a range's two slots, as its reservation does: with one
+// free slot it picks nothing and the range waits as set_full, and two free
+// slots serve it.
+func TestScheduleRangeNeedsTwoFreeSlots(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.l.SetOccupants(&fullGeneral)
+	_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+	picks, err := f.l.Schedule(allSlots, nil)
+	if err != nil || len(picks) != 0 {
+		t.Fatalf("picks %+v, %v; want none with one free slot", picks, err)
+	}
+	if c := f.candidateOf(id); c.State != admission.StateQueued || c.Reason != admission.ReasonSetFull {
+		t.Fatalf("range %s/%s, want queued as set_full", c.State, c.Reason)
+	}
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 6, Unclaimed: 3})
+	if picks, err = f.l.Schedule(allSlots, nil); err != nil || len(picks) != 1 || picks[0].ID != id {
+		t.Fatalf("picks %+v, %v; want the range with two free slots", picks, err)
+	}
+}
