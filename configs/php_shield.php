@@ -11,7 +11,7 @@
  *    webshell signature (exec sink over request input, or packed eval loader)
  * 3. Blocks command parameters backed by an exec sink in an inspected script
  * 4. Detects eval() abuse at runtime via shutdown handler
- * 5. Per-account disable via .csm-shield-disable file
+ * 5. Root-listed exempt accounts: would-be blocks are logged, not denied
  * 6. IP allowlisting from shield.conf.php
  * 7. Cross-account event isolation via a daemon-owned datagram socket
  *
@@ -25,17 +25,13 @@
 // Fail open: wrap everything in try/catch so errors don't break sites
 try {
 
-    define('CSM_SHIELD_VERSION', '2.1.0');
+    define('CSM_SHIELD_VERSION', '2.2.0');
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
+    define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
 
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
     if ($csm_script === '' || $csm_script === __FILE__) return;
-
-    // --- Per-account disable ---
-    if (preg_match('#^/home/([^/]+)/#', $csm_script, $csm_m)) {
-        if (@file_exists('/home/' . $csm_m[1] . '/.csm-shield-disable')) return;
-    }
 
     $csm_conf = csm_shield_load_config();
 
@@ -53,8 +49,8 @@ try {
     // inspection below instead of a blanket path skip.
     foreach ($csm_conf['blocked_paths'] as $blocked) {
         if (strpos($csm_script_lower, $blocked) !== false) {
-            csm_shield_log('BLOCK_PATH', $csm_script, 'PHP execution from blocked path');
-            csm_shield_deny();
+            csm_shield_block('BLOCK_PATH', $csm_script, 'PHP execution from blocked path');
+            break;
         }
     }
 
@@ -65,8 +61,7 @@ try {
         $csm_src = @file_get_contents($csm_script, false, null, 0, 65536);
         if ($csm_src !== false) $csm_code = csm_shield_code_only($csm_src);
         if ($csm_code !== null && csm_shield_is_webshell($csm_code)) {
-            csm_shield_log('BLOCK_WEBSHELL', $csm_script, 'Webshell signature in directly-executed script');
-            csm_shield_deny();
+            csm_shield_block('BLOCK_WEBSHELL', $csm_script, 'Webshell signature in directly-executed script');
         }
     }
 
@@ -85,8 +80,7 @@ try {
                 csm_shield_log('WEBSHELL_PARAM', $csm_script, 'Request contains command parameter: ' . $param);
             }
             if ($csm_code !== null && csm_shield_has_exec_sink($csm_code)) {
-                csm_shield_log('BLOCK_WEBSHELL', $csm_script, 'Command parameter with exec sink: ' . $param);
-                csm_shield_deny();
+                csm_shield_block('BLOCK_WEBSHELL', $csm_script, 'Command parameter with exec sink: ' . $param);
             }
             break;
         }
@@ -326,6 +320,44 @@ function csm_shield_ip_allowed($ip, $allowlist) {
         }
     }
     return false;
+}
+
+/**
+ * Report whether the script lies in a home on the root-owned exempt list.
+ * A missing or unreadable list exempts nobody.
+ */
+function csm_shield_exempt($script) {
+    // All exemption checks fail closed, including on pools with disabled file functions.
+    foreach (array('lstat', 'file', 'realpath') as $fn) {
+        if (!function_exists($fn)) return false;
+    }
+    if ($script === '' || $script[0] !== '/' || preg_match('#/(?:\.{1,2}(?:/|$)|/|$)|[\x00\r\n]#', $script)) return false;
+    $dir = @lstat(dirname(CSM_SHIELD_EXEMPT));
+    $list = @lstat(CSM_SHIELD_EXEMPT);
+    $owner = 0;
+    if (!$dir || !$list || $dir['uid'] !== $owner || $list['uid'] !== $owner ||
+        ($dir['mode'] & 0170022) !== 0040000 || ($list['mode'] & 0170022) !== 0100000) return false;
+    $homes = @file(CSM_SHIELD_EXEMPT);
+    if (!is_array($homes)) return false;
+    foreach ($homes as $line) {
+        $home = rtrim($line, "\n");
+        if (substr_count($home, '/') < 2 || strpos($script, $home . '/') !== 0) continue;
+        $resolved = @realpath($script);
+        return $resolved !== false && strpos($resolved, $home . '/') === 0;
+    }
+    return false;
+}
+
+/**
+ * Deny the request, or for an exempt account record that it was allowed.
+ */
+function csm_shield_block($type, $script, $details) {
+    if (csm_shield_exempt($script)) {
+        csm_shield_log('EXEMPT_' . $type, $script, $details);
+        return;
+    }
+    csm_shield_log($type, $script, $details);
+    csm_shield_deny();
 }
 
 /**

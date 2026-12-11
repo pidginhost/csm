@@ -599,6 +599,12 @@ func runInstall() {
 
 	// --php-shield-only: just redeploy the PHP file (used by deploy.sh upgrade)
 	if phpShieldOnly {
+		path, _, err := resolveConfigPathFromArgs(os.Args)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "config path: %v\n", err)
+			os.Exit(1)
+		}
+		installer.ConfigPath = path
 		if err := installer.RedeployPHPShield(); err != nil {
 			fmt.Fprintf(os.Stderr, "PHP Shield redeploy failed: %v\n", err)
 			os.Exit(1)

@@ -393,9 +393,11 @@ func TestAddressProducersAreClassified(t *testing.T) {
 	// The pure-ftpd journal reader raises ftp_bruteforce as the FTP scan does.
 	// The mail and SMTP trackers raise the login standing advisory, which is
 	// not address evidence, in place of a block.
+	// A PHP Shield event claiming an exemption CSM does not grant reports the
+	// client like the matching block does.
 	// Admission alerts on a block withheld for a customer login.
-	if len(producers) != 81 {
-		t.Fatalf("scan found %d address producers; review the change from the pinned 81 producers", len(producers))
+	if len(producers) != 83 {
+		t.Fatalf("scan found %d address producers; review the change from the pinned 83 producers", len(producers))
 	}
 	for name, reason := range notAddressEvidence {
 		if strings.TrimSpace(reason) == "" {

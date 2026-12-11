@@ -579,6 +579,10 @@ php_shield:
   # still reported at Warning. An ownership check that fails or times out
   # keeps the event at High, and a hung check does not delay later events.
   enabled: false                        # receive PHP Shield events and emit alerts
+  # Accounts where the Shield reports what it would block instead of
+  # blocking it. Only root can set this; an account cannot opt itself out.
+  # Applied when CSM starts.
+  exempt_accounts: []
 
 # --- Reputation ---
 reputation:

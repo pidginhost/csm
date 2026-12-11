@@ -2,7 +2,11 @@ package daemon
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 
+	"github.com/pidginhost/csm/internal/checks"
+	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/phpshield"
 )
 
@@ -35,4 +39,41 @@ func phpShieldWatchDecision(enabled, scriptExists bool) (watch, warnNotInstalled
 		return true, false
 	}
 	return false, true
+}
+
+var (
+	phpShieldListOwner      = 0 // installed policy belongs to root
+	phpShieldExemptListPath = phpshield.ExemptListPath
+	resolveShieldExemptHome = checks.ResolveAccountHomeDir
+)
+
+// syncPHPShieldExemptList writes the homes of php_shield.exempt_accounts to
+// the list the Shield reads.
+func syncPHPShieldExemptList(names []string) {
+	homes, unresolved := phpshield.ExemptHomes(names, resolveShieldExemptHome)
+	for _, name := range unresolved {
+		csmlog.Warn("php_shield.exempt_accounts entry has no account home; the Shield keeps blocking it", "account", name)
+	}
+	if err := phpshield.WriteExemptList(phpShieldExemptListPath, homes); err != nil {
+		csmlog.Warn("PHP Shield exempt list not written; the Shield keeps its previous list", "path", phpShieldExemptListPath, "err", err)
+	}
+}
+
+// phpShieldExemptScript checks an event against the root-owned list on disk,
+// never the Shield's own claim. The list can change while the daemon runs
+// when an upgrade moves old opt-outs into it.
+func phpShieldExemptScript(script string) bool {
+	return phpShieldPathProven(func() bool {
+		homes := phpshield.ReadExemptList(phpShieldExemptListPath, phpShieldListOwner)
+		home := phpshield.ExemptHome(homes, script)
+		if home == "" {
+			return false
+		}
+		resolved, err := filepath.EvalSymlinks(script)
+		if err != nil || !strings.HasPrefix(resolved, home+"/") {
+			return false
+		}
+		info, err := os.Stat(resolved)
+		return err == nil && info.Mode().IsRegular()
+	})
 }

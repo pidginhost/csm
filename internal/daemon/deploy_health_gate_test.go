@@ -176,7 +176,7 @@ func TestUpgradeHealthGateRollsBackRunningDaemon(t *testing.T) {
 				binary := filepath.Join(installDir, "csm")
 				packageBinary := filepath.Join(dir, "new")
 				for path, version := range map[string]string{binary: "1.0.0", packageBinary: "2.0.0"} {
-					writeDeployTestFile(t, path, "#!/bin/bash\ncase \"$1\" in\nversion) echo 'csm "+version+"';;\nrehash) echo 'rehash "+version+"' >> \"$TEST_EVENTS\";;\ndoctor) [ \"$TEST_FAILURE\" != doctor ];;\nesac\n")
+					writeDeployTestFile(t, path, "#!/bin/bash\ncase \"$1\" in\nversion) echo 'csm "+version+"';;\nrehash) echo 'rehash "+version+"' >> \"$TEST_EVENTS\";;\ndoctor) [ \"$TEST_FAILURE\" != doctor ];;\ninstall) echo shield >> \"$TEST_EVENTS\"; exit 1;;\nesac\n")
 					if err := os.Chmod(path, 0o700); err != nil {
 						t.Fatal(err)
 					}
@@ -195,6 +195,7 @@ func TestUpgradeHealthGateRollsBackRunningDaemon(t *testing.T) {
 					writeDeployTestFile(t, filepath.Join(installDir, entry, "release"), "old")
 				}
 				writeDeployTestFile(t, filepath.Join(installDir, "deploy.sh"), "old")
+				writeDeployTestFile(t, filepath.Join(installDir, "php_shield.php"), "old")
 				for _, rule := range []string{"malware.yml", "malware.yar"} {
 					writeDeployTestFile(t, filepath.Join(installDir, "rules", rule), "old")
 				}
@@ -227,7 +228,10 @@ func TestUpgradeHealthGateRollsBackRunningDaemon(t *testing.T) {
 				wantEvents := "stop\nrehash 2.0.0\nstart csm 2.0.0\nstop\nrehash 1.0.0\nstart csm 1.0.0\n"
 				if failure == "none" {
 					wantVersion, wantAssets = "2.0.0", "new"
-					wantEvents = "stop\nrehash 2.0.0\nstart csm 2.0.0\n"
+					wantEvents = "stop\nrehash 2.0.0\nstart csm 2.0.0\nshield\n"
+					if !strings.Contains(string(out), "PHP Shield update failed") {
+						t.Error("Shield deployment failure went unreported")
+					}
 					if err != nil {
 						t.Fatalf("healthy upgrade failed: %v\n%s", err, out)
 					}

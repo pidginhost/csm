@@ -400,7 +400,7 @@ func (inst *Installer) Uninstall(purge bool) error {
 	}
 
 	// Remove PHP Shield
-	for _, target := range []string{phpShieldPath, phpShieldConfPath} {
+	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath} {
 		if err := removeInstallerPath(ops.remove, target); err != nil {
 			return err
 		}
@@ -1023,9 +1023,8 @@ func (inst *Installer) DeployModSecRules() {
 	}
 }
 
-const phpShieldPath = phpshield.ScriptPath
-
 var (
+	phpShieldPath            = phpshield.ScriptPath
 	phpShieldConfPath        = phpshield.ConfPath
 	phpShieldEventDirMode    = os.FileMode(0711)
 	phpShieldEventLogMode    = os.FileMode(0600)
@@ -1041,18 +1040,15 @@ var (
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
 var shieldContent = `<?php
-// CSM PHP Shield v2.1.0 - Runtime Protection (auto_prepend_file)
+// CSM PHP Shield v2.2.0 - Runtime Protection (auto_prepend_file)
 // Fails open: errors don't break sites. See configs/php_shield.php for docs.
 try {
-    define('CSM_SHIELD_VERSION', '2.1.0');
+    define('CSM_SHIELD_VERSION', '2.2.0');
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
+    define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
     if ($csm_script === '' || $csm_script === __FILE__) return;
-    // Per-account disable
-    if (preg_match('#^/home/([^/]+)/#', $csm_script, $csm_m)) {
-        if (@file_exists('/home/' . $csm_m[1] . '/.csm-shield-disable')) return;
-    }
     // Load config
     $csm_conf = array('blocked_paths' => array('/wp-content/uploads/','/wp-content/upgrade/','/tmp/','/dev/shm/','/var/tmp/'), 'allowed_ips' => array());
     if (@file_exists(CSM_SHIELD_CONF)) { $c = @include CSM_SHIELD_CONF; if (is_array($c)) { if (isset($c['blocked_paths']) && is_array($c['blocked_paths'])) $csm_conf['blocked_paths'] = $c['blocked_paths']; if (isset($c['allowed_ips']) && is_array($c['allowed_ips'])) $csm_conf['allowed_ips'] = $c['allowed_ips']; } }
@@ -1065,8 +1061,8 @@ try {
     // 1. Block dangerous paths (uploads/tmp must never execute PHP)
     foreach ($csm_conf['blocked_paths'] as $b) {
         if (strpos($csm_lower, $b) !== false) {
-            csm_log_event('BLOCK_PATH', $csm_script, 'PHP execution from blocked path');
-            csm_deny();
+            csm_block('BLOCK_PATH', $csm_script, 'PHP execution from blocked path');
+            break;
         }
     }
     // 2. Content-based webshell block for directly-executed wp-content scripts.
@@ -1076,8 +1072,7 @@ try {
         $csm_src = @file_get_contents($csm_script, false, null, 0, 65536);
         if ($csm_src !== false) $csm_code = csm_code_only($csm_src);
         if ($csm_code !== null && csm_is_webshell($csm_code)) {
-            csm_log_event('BLOCK_WEBSHELL', $csm_script, 'Webshell signature in directly-executed script');
-            csm_deny();
+            csm_block('BLOCK_WEBSHELL', $csm_script, 'Webshell signature in directly-executed script');
         }
     }
     // 3. Command parameter backed by an exec sink in the inspected script.
@@ -1092,8 +1087,7 @@ try {
                 csm_log_event('WEBSHELL_PARAM', $csm_script, $p);
             }
             if ($csm_code !== null && csm_has_exec_sink($csm_code)) {
-                csm_log_event('BLOCK_WEBSHELL', $csm_script, 'Command parameter with exec sink: ' . $p);
-                csm_deny();
+                csm_block('BLOCK_WEBSHELL', $csm_script, 'Command parameter with exec sink: ' . $p);
             }
             break;
         }
@@ -1198,6 +1192,32 @@ function csm_is_webshell($src) {
     if (csm_has_exec_sink($src) && preg_match('/\$_(?:REQUEST|GET|POST|COOKIE|SERVER)\b/', $src)) return true;
     if (preg_match('/\beval\s*\(/i', $src) && preg_match('/(?:gzinflate|gzuncompress|gzdecode|str_rot13|base64_decode|openssl_decrypt)\s*\(/i', $src)) return true;
     return false;
+}
+function csm_exempt($script) {
+    // All exemption checks fail closed, including on pools with disabled file functions.
+    foreach (array('lstat', 'file', 'realpath') as $fn) {
+        if (!function_exists($fn)) return false;
+    }
+    if ($script === '' || $script[0] !== '/' || preg_match('#/(?:\.{1,2}(?:/|$)|/|$)|[\x00\r\n]#', $script)) return false;
+    $dir = @lstat(dirname(CSM_SHIELD_EXEMPT));
+    $list = @lstat(CSM_SHIELD_EXEMPT);
+    $owner = 0;
+    if (!$dir || !$list || $dir['uid'] !== $owner || $list['uid'] !== $owner ||
+        ($dir['mode'] & 0170022) !== 0040000 || ($list['mode'] & 0170022) !== 0100000) return false;
+    $homes = @file(CSM_SHIELD_EXEMPT);
+    if (!is_array($homes)) return false;
+    foreach ($homes as $line) {
+        $home = rtrim($line, "\n");
+        if (substr_count($home, '/') < 2 || strpos($script, $home . '/') !== 0) continue;
+        $resolved = @realpath($script);
+        return $resolved !== false && strpos($resolved, $home . '/') === 0;
+    }
+    return false;
+}
+function csm_block($type, $script, $details) {
+    if (csm_exempt($script)) { csm_log_event('EXEMPT_' . $type, $script, $details); return; }
+    csm_log_event($type, $script, $details);
+    csm_deny();
 }
 function csm_deny() {
     http_response_code(403);
@@ -1373,10 +1393,8 @@ func (inst *Installer) InstallPHPShield() error {
 	if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
 		return fmt.Errorf("creating shield directory: %w", err)
 	}
-	// #nosec G306 -- Loaded via auto_prepend_file by every PHP pool, all
-	// of which run as different users. Must be world-readable.
-	if err := writeFileAtomic(phpShieldPath, []byte(shieldContent), 0644); err != nil {
-		return fmt.Errorf("writing shield file: %w", err)
+	if err := inst.deployPHPShield(false); err != nil {
+		return err
 	}
 	fmt.Printf("  Deployed: %s\n", phpShieldPath)
 	if err := ensurePHPShieldRuntimePaths(); err != nil {
@@ -1407,12 +1425,8 @@ func (inst *Installer) InstallPHPShield() error {
 // RedeployPHPShield re-writes the shield PHP file without touching .ini files.
 // Used by deploy.sh upgrade to keep the shield in sync with the binary version.
 func (inst *Installer) RedeployPHPShield() error {
-	if _, err := os.Stat(phpShieldPath); os.IsNotExist(err) {
-		return fmt.Errorf("PHP Shield not installed (missing %s)", phpShieldPath)
-	}
-	// #nosec G306 -- PHP Shield; see note in InstallPHPShield.
-	if err := writeFileAtomic(phpShieldPath, []byte(shieldContent), 0644); err != nil {
-		return fmt.Errorf("writing shield file: %w", err)
+	if err := inst.deployPHPShield(true); err != nil {
+		return err
 	}
 	if err := ensurePHPShieldRuntimePaths(); err != nil {
 		return err
@@ -1433,9 +1447,8 @@ func (inst *Installer) EnablePHPShield() error {
 	if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
 		return fmt.Errorf("creating shield directory: %w", err)
 	}
-	// #nosec G306 -- PHP Shield; see note in InstallPHPShield.
-	if err := writeFileAtomic(phpShieldPath, []byte(shieldContent), 0644); err != nil {
-		return fmt.Errorf("writing shield file: %w", err)
+	if err := inst.deployPHPShield(false); err != nil {
+		return err
 	}
 	if err := ensurePHPShieldRuntimePaths(); err != nil {
 		return err
@@ -1493,7 +1506,7 @@ func (inst *Installer) patchConfigPHPShield(enabled bool) error {
 	if err != nil {
 		return fmt.Errorf("editing config: %w", err)
 	}
-	clone, err := config.LoadBytes(edited)
+	clone, err := config.LoadBytesWithOptions(edited, secretFreeLoadOptions)
 	if err != nil {
 		return fmt.Errorf("loading edited config: %w", err)
 	}
@@ -1616,6 +1629,15 @@ func writeSystemdServiceUnit(content string) error {
 		if err := makeRuntimeDir(path); err != nil {
 			return fmt.Errorf("creating sandbox grant %s: %w", dir, err)
 		}
+	}
+	// systemd ignores an absent optional grant for the life of the service.
+	// An upgrade of an installed Shield needs this directory before restart.
+	if _, err := os.Stat(filepath.Join(systemdSandboxRoot, phpshield.ScriptPath)); err == nil {
+		if dirErr := phpshield.EnsureExemptDir(filepath.Join(systemdSandboxRoot, phpshield.ExemptDir)); dirErr != nil {
+			return dirErr
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	return writeFileAtomic(systemdUnitPath, []byte(content), 0o644)
 }

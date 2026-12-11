@@ -172,7 +172,7 @@ func TestPHPShieldVerifiedContentDoesNotQuietOtherEvents(t *testing.T) {
 		{"EVAL_FATAL", "php_shield_eval", alert.High},
 	} {
 		line := strings.Replace(webshellParamLine(script, "/missing.php?cmd=id"), "WEBSHELL_PARAM", event.name, 1)
-		f, quiet := parsePHPShieldEventLine(line)
+		f, quiet := parsePHPShieldEventLine(line, nil)
 		if quiet || f == nil || f.Severity != event.level || f.Check != event.check {
 			t.Fatalf("%s event changed: quiet=%v finding=%+v", event.name, quiet, f)
 		}

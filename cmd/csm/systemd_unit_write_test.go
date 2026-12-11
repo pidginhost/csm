@@ -61,6 +61,26 @@ func inode(fi os.FileInfo) uint64 {
 	return 0
 }
 
+func TestRehashPreparesInstalledShieldWritableDirectory(t *testing.T) {
+	root := t.TempDir()
+	oldRoot, oldUnit := systemdSandboxRoot, systemdUnitPath
+	systemdSandboxRoot, systemdUnitPath = root, filepath.Join(root, "csm.service")
+	t.Cleanup(func() { systemdSandboxRoot, systemdUnitPath = oldRoot, oldUnit })
+	install := filepath.Join(root, "opt/csm")
+	if err := os.MkdirAll(install, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "php_shield.php"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSystemdServiceUnit(systemdServiceUnit("/opt/csm/csm")); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(install, "shield")); err != nil || !info.IsDir() {
+		t.Fatalf("installed Shield has no writable grant at service start: %v", err)
+	}
+}
+
 // Standalone upgrades refresh the unit through rehash, never through install
 // or the package. systemd refuses to build the mount namespace when an
 // unprefixed ReadWritePaths entry is missing (status=226/NAMESPACE), so a
