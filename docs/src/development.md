@@ -2204,7 +2204,7 @@ After the live start a preview takes nothing from the budgets that live work nee
 - Such a preview ends as a dry run does, with no attempt, slot, ceiling charge or history.
 - A stamped preview writes one step to the comparison row buffer, named by `admission.PreviewActionID`. An address step refused for customer standing keeps the same flip as its hourly refusal count, even after a mode change or restart. It is written only when a flip names the preview; otherwise only the unlabeled refusal count records the withhold.
 - A range preview has no flip. Every withhold of a stamped range writes one unlabeled refused step, including a forecast whose firewall cannot contain the range. An observed range writes its step only after the live start. A dry-run observe ending, or one before the live start, writes no step.
-- The comparison requires a step for a mail spray range block only when the status shows an executing owner. Only an observation, collateral or customer standing explains it there. Other runs keep the hourly entry counts.
+- The comparison requires a step for a mail spray range block only when the status shows an executing owner. Only an observation, collateral or customer standing explains it there. Other runs keep the hourly entry counts, and a collateral refused step still explains its own range, since no count explains collateral.
 - An observed preview leaves its episode open, so the next observation is previewed again. The comparison counts it as observed.
 - The schedule serves those kinds as uncharged picks, so they take no lane's ceiling budget or history allowance from the blocks that run.
 - A dry-run selection on a started ledger does not wait for history a challenge preview does not spend.

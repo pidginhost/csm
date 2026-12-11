@@ -26,6 +26,28 @@ func TestCompareDoesNotSpendASNCrawlWithholdTwice(t *testing.T) {
 	}
 }
 
+// On an executing run an ASN crawl range the preview withheld as
+// collateral is explained by its refused step: no hourly count explains
+// collateral, so nothing is spent twice.
+func TestCompareASNCrawlCollateralStepExplains(t *testing.T) {
+	fid := "fid-" + strings.Repeat("4", 32)
+	rows := []anonAction{
+		legacyBlock(fid, 5*time.Minute, "asn_crawl"),
+		rangeStep(fid, 6*time.Minute, rangeRefusal),
+	}
+	count := summary(time.Hour, "http_asn_crawl", "refused", rangeRefusal, 1)
+	count.Epoch = 2
+	findings := []alert.AuditEvent{{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: "http_asn_crawl"}}
+	report := compareGate(t, findings, append(append(rows, count), window(2, 48*time.Hour)...), ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false))
+	for _, want := range []string{
+		"legacy automatic actions: 1\n", "  explained by a designed refusal: 1 (collateral 1)\n", "  unexplained: 0: pass\n", "verdict: pass (run 2)\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
 func TestCompareRangeStepWithOptionalFinding(t *testing.T) {
 	fid := "fid-" + strings.Repeat("b", 32)
 	step := rangeStep(fid, 6*time.Minute, "")

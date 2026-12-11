@@ -195,9 +195,10 @@ func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, 
 	var choices []int
 	for _, group := range [][]timedDecision{linked, unlinked} {
 		for _, step := range group {
-			// Other range blocks use their refusal count. Spending its
-			// step too would explain two blocks with one decision.
-			if key.kind == "block_subnet" && decisions[step.id].kind != "step" && !needsStep {
+			// Other range blocks use the hourly count of a designed refusal.
+			// Spending its step too would explain two blocks with one
+			// withhold. No count explains collateral, so its step stays.
+			if key.kind == "block_subnet" && !needsStep && slices.Contains(designedRefusals, decisions[step.id].kind) {
 				continue
 			}
 			if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {
