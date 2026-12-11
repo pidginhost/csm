@@ -48,6 +48,10 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 	stepIDs := map[compareStepKey][]timedDecision{}
 	for key, keyed := range steps {
 		for _, step := range keyed {
+			if step.refusal == unsupportedRange {
+				// A containment failure never explains a successful legacy block.
+				continue
+			}
 			kind := "step"
 			switch {
 			case step.refusal == "":
@@ -83,17 +87,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 				choices = append(choices, nil)
 			}
 			if !exists && o.Action != "permblock" && o.Action != "promote" {
-				// A scan block can land from the pending queue until its retry
-				// ages out, after the preview observed the first selection.
-				earliest := -time.Hour
-				if o.ReasonKind == "scan" {
-					earliest -= pendingRetryAge
-				}
-				for _, step := range stepIDs[compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}] {
-					if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {
-						choices[i] = append(choices[i], step.id)
-					}
-				}
+				choices[i] = block.stepChoices(stepIDs, decisions)
 			}
 			var summaryChoices []int
 			appendSummaries := func(check, decision, refusal string) {
@@ -178,6 +172,38 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 			}
 		}
 	}
+}
+
+// A finding on a range step narrows its match. A step without one still
+// has to match the prefix and time, and has the same one-row capacity.
+func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision) []int {
+	o := block.anonAction
+	key := compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}
+	linked := steps[key]
+	var unlinked []timedDecision
+	if key.kind == "block_subnet" && key.finding != "" {
+		key.finding = ""
+		unlinked = steps[key]
+	}
+	earliest := -time.Hour
+	if o.ReasonKind == "scan" {
+		// A scan block can land from the pending queue until its retry ages out.
+		earliest -= pendingRetryAge
+	}
+	var choices []int
+	for _, group := range [][]timedDecision{linked, unlinked} {
+		for _, step := range group {
+			// Other range entries use their refusal count. Spending its
+			// step too would explain two blocks with one decision.
+			if key.kind == "block_subnet" && decisions[step.id].kind != "step" && !stepOnly(o) {
+				continue
+			}
+			if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {
+				choices = append(choices, step.id)
+			}
+		}
+	}
+	return choices
 }
 
 // otherRun marks a block another run's summaries explain.

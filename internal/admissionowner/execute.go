@@ -58,6 +58,12 @@ type execPick struct {
 	c    admission.Candidate
 }
 
+// A forecast counts each guard decision. A stamped range also needs a
+// comparison step when the firewall can no longer contain its prefix.
+func (p execPick) countWithhold(reason admission.Reason) bool {
+	return reason.RangeGuard() || (p.c.Preview && p.c.Key.Kind == admission.KindBlockSubnet && reason == admission.ReasonUnsupportedContainment)
+}
+
 type pendingFinish struct {
 	id          admission.ActionID
 	disposition admission.Disposition
@@ -569,7 +575,7 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 	case check.Refusal != "":
 		if reason, account, known := o.refusalReason(p, check.Refusal); known {
 			forecast := o.forecasting()
-			if forecast && !reason.RangeGuard() {
+			if forecast && !p.countWithhold(reason) {
 				return true, o.endPick(p, reason)
 			}
 			err := o.endCounted(p, reason, 0)
@@ -871,7 +877,7 @@ func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.
 	}
 	c := p.c
 	k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause}
-	if c.Preview && reason.RangeGuard() {
+	if c.Preview && p.countWithhold(reason) {
 		k.preview = o.withheldStep(p, ended, o.now, reason)
 	} else {
 		k.preview = o.candidateFlip(c)

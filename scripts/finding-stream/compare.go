@@ -536,7 +536,8 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 			continue
 		}
 		withheld := o.Result == string(actionlog.Refused) && validStepRefusal(o.Action, o.Refusal)
-		step := (o.Result == "observe" || withheld) && strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != ""
+		step := (o.Result == "observe" || withheld) && strings.HasPrefix(o.ReasonKind, "admission_") &&
+			(o.FindingID != "" || o.Action == "block_subnet")
 		if !step && (!legacyAutomatic[o.ReasonKind] || legacyKind(o) == "" ||
 			(o.Result != "verified" && o.Result != "applied" && o.Result != "dry_run")) {
 			continue

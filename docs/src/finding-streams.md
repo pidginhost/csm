@@ -175,15 +175,16 @@ The `preview` field identifies which block was previewed. Incident and incident 
 
 A live owner that withholds a stamped IP block preview because a customer recently logged in from the target writes a step with result `refused` when a flip names the preview. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. A withheld IP block preview that no flip names writes no step. Only its hourly refusal count records it.
 
-A range preview's steps carry no preview label. The owner writes a `refused` step for every range preview it withholds, with the reason `collateral` or `customer_standing`. These are the only refused steps the tool accepts. Older builds of the tool refuse a recording that holds a refused range step.
+A range preview's steps carry no preview label. The owner writes a `refused` step for a stamped range withheld for collateral, customer standing or unavailable firewall support. Older builds of the tool refuse a recording that holds a refused range step.
 
 In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
 - A preview label appears on a step other than an observed or withheld IP block, on a dry-run forecast, or on a summary for a different entry or action.
-- A refused step lacks the owner's preview stamp, carries extra action metadata, or gives a reason other than `customer_standing`, or `collateral` on a range.
+- A refused step lacks the owner's preview stamp, carries extra action metadata, or gives a reason outside the accepted vocabulary. Address steps accept `customer_standing`. Range steps also accept `collateral` and `unsupported_containment`.
 - A refused range step carries a preview label.
-- A step naming a preview flip reports both an observation and an error.
+- A range step targets a single address.
+- A range observation or a step naming a preview flip reports both an observation and an error.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
 
@@ -300,7 +301,7 @@ If an incident or central block lacks its requested lifetime, or a scan block la
 
 Each flip's report line gives its legacy blocks, the blocks matched, the refusals by reason and the unexplained blocks.
 
-A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block of a flip with only that count is refused and fails the flip. The owner writes a withheld step only for a preview a flip names. A block judged with its entry has no withheld step, so that count explains it as a designed refusal. A withheld step with no legacy block is not reported: legacy did not block either.
+A block whose preview the owner withheld because a customer recently logged in from the target is explained by the owner's withheld step. The report counts these blocks on their own line under the flip, `withheld for customer standing: N`. They do not fail the flip and do not count as matched toward its three blocks. The owner's hourly `customer_standing` refusal count alone names no finding or target, so a block of a flip with only that count is refused and fails the flip. The owner writes a withheld address step only for a preview a flip names. For an address block judged with its entry, the count explains customer standing as a designed refusal. A withheld step with no legacy block is not reported: legacy did not block either.
 
 A flip is in one of three states:
 
@@ -321,9 +322,9 @@ Only the owner's step for the same range explains a mail spray range block, the 
 - An observe step with the same finding, response kind and prefix, within an hour of the block, matches it.
 - A `refused` step with the same finding and prefix, in the same hour bounds, explains it when the owner withheld the range as `collateral` or for `customer_standing`. The report counts it under the designed refusals with its reason. It adds no coverage.
 
-Hourly counts never explain a mail spray range block. A block without its step is unexplained and fails the gate.
+Hourly counts never explain a mail spray range block. A missing step or a range withheld for `unsupported_containment` leaves the block unexplained and fails the gate.
 
-Admission does not take ASN crawl ranges yet. Their blocks keep the explanations listed under [Which refusals count as explained](#which-refusals-count-as-explained).
+For ASN crawl ranges, the hourly count supplies the designed refusal. The corresponding refused step cannot explain a second block. See [Which refusals count as explained](#which-refusals-count-as-explained).
 
 ### What you must still verify
 

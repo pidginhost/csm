@@ -336,7 +336,7 @@ func lanesOf(p admission.Pick) []admission.Lane {
 func (o *Owner) endForecast(p execPick, pred admission.Prediction, change *shadowChange) error {
 	_, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
 	if reason, refused := admission.ReasonOf(err); refused {
-		if reason == admission.ReasonCustomerStanding || reason == admission.ReasonCollateral {
+		if p.countWithhold(reason) {
 			return o.endCounted(p, reason, admission.CauseOf(err))
 		}
 		return o.endPick(p, reason)
