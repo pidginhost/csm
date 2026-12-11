@@ -11,7 +11,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
-- PHP Shield runs only the plugin file approved for a site and keeps serving requests when that plugin fails.
 - CSM is now built with Go 1.27.5, which fixes memory and CPU exhaustion flaws in web form, upload and JSON handling.
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - CSM reports website settings that disable PHP Shield and can restore protection while keeping supported security plugins active.

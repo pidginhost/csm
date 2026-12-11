@@ -85,7 +85,7 @@ The response runs with `auto_response.enabled`. CSM keeps the plugin setting act
 
 The closest matching directory supplies the plugin. A `.user.ini` entry applies only at or below the document root. PHP opens the plugin at request time and checks its file identity before running it. If an update replaces the file, the next scan can register the new copy. Requests continue when a plugin is missing or throws an exception. Command-line PHP never loads a listed plugin.
 
-The response has its own hourly budget with the same limits as automatic quarantine. Each line it comments out keeps the original text after the marker. Automatic rewrites require a filesystem that supports atomic file exchange. A concurrent site edit takes precedence. Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` restores them from the configured state directory. A restore error stops removal so the operator can correct the error and retry.
+The response has its own hourly budget with the same limits as automatic quarantine. Each line it comments out keeps the original text after the marker. Automatic rewrites require a filesystem that supports atomic file exchange. A concurrent site edit takes precedence. Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` restores them from the configured state directory. A restore error stops `csm uninstall` before it removes anything. Package removal warns and continues; the Shield then keeps loading the listed plugins.
 
 #### Automatic .htaccess cleaning
 

@@ -1064,21 +1064,24 @@ try {
     define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.json');
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
     if ($csm_script !== '' && $csm_script !== __FILE__) csm_checks($csm_script);
-} catch (\Throwable $e) {
+} catch (Throwable $e) {
 } catch (Exception $e) {}
 // Plugin prelude after the checks, at file scope as auto_prepend_file would run it.
 if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
+    $csm_prelude = null;
     try {
         $csm_prelude = csm_prelude_for($csm_script);
-        if ($csm_prelude !== null && CSMShieldPreludeStream::prepare($csm_prelude)) {
-            try {
-                include_once 'csmshield://prelude';
-            } finally {
-                CSMShieldPreludeStream::release();
-            }
+    } catch (Throwable $e) {
+    } catch (Exception $e) {
+    }
+    // No finally: the Shield also loads into PHP 5 versions without it.
+    if ($csm_prelude !== null && CSMShieldPreludeStream::prepare($csm_prelude)) {
+        try {
+            include_once 'csmshield://prelude';
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
         }
-    } catch (\Throwable $e) {
-    } catch (\Exception $e) {
+        CSMShieldPreludeStream::release();
     }
     unset($csm_prelude);
 }
@@ -1256,6 +1259,7 @@ function csm_trusted_list($path) {
 function csm_prelude_for($script) {
     if (PHP_SAPI === 'cli') return null;
     if (PHP_SAPI === 'phpdbg' || PHP_SAPI === 'cli-server' || !csm_trusted_list(CSM_SHIELD_PRELUDES)) return null;
+    if (!function_exists('json_decode')) return null;
     $list = json_decode(@file_get_contents(CSM_SHIELD_PRELUDES), true);
     if (!is_array($list)) return null;
     $dir = dirname($script);
