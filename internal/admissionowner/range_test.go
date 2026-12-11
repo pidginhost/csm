@@ -530,3 +530,49 @@ func TestLiftedRowNamesRangeByPrefix(t *testing.T) {
 		t.Fatalf("lifted row = %+v, want %+v", got, want)
 	}
 }
+
+func TestRetriedRangeWithholdDeliversWithoutSelection(t *testing.T) {
+	for _, path := range []string{"maintenance", "shutdown", "lift"} {
+		t.Run(path, func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			opts := executeOptions(f, newFakeBlocks())
+			var calls [][]Withhold
+			opts.Withheld = func(w []Withhold) { calls = append(calls, w) }
+			o := f.start(opts)
+			target := testPrefix(t)
+			id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, target)
+			c := candidate(t, o, id)
+			// A live recheck already returned. Only its ledger finish needs retry.
+			if err := o.do(func() error {
+				_, a, _, err := o.ledger.Reserve(id, admission.LaneGeneral, o.now.Add(time.Hour))
+				if err != nil {
+					return err
+				}
+				if _, _, _, err = o.ledger.Execute(a.Attempt.ID); err != nil {
+					return err
+				}
+				o.finishes = []pendingFinish{{id: a.Attempt.ID, withheld: admission.ReasonCustomerStanding, account: "alice"}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			switch path {
+			case "maintenance":
+				if err := o.do(func() error { return o.runTurn(false) }); err != nil {
+					t.Fatal(err)
+				}
+			case "shutdown":
+				o.Stop()
+			case "lift":
+				if _, err := o.LiftCentral(addressTarget(t, "192.0.2.1")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := [][]Withhold{{{Target: target, Account: "alice", Check: c.Check, Entry: c.Entry, FindingID: c.FindingID}}}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("committed finish delivered %+v, want %+v", calls, want)
+			}
+		})
+	}
+}

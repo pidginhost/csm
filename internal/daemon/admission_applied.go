@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
@@ -83,6 +84,7 @@ func (d *Daemon) enqueueAppliedBlocks(blocks []checks.AdmissionBlock) error {
 // row still stands at the row's address or prefix and expiry, as that row
 // records it. A range carries its prefix and no address.
 func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.AdmissionBlock, error) {
+	verifiedAt := time.Now()
 	state, err := loadAppliedState(d.currentCfg().StatePath)
 	if err != nil {
 		return nil, fmt.Errorf("reading verified firewall state for applied blocks: %w", err)
@@ -108,7 +110,11 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 			n, exists := nets[string(r.Attempt.ID)]
 			prefix, parseErr := netip.ParsePrefix(n.CIDR)
 			if exists && parseErr == nil && prefix.Masked() == r.Target.Prefix() && n.ExpiresAt.Equal(r.ExpiresAt) {
-				blocks = append(blocks, checks.AdmissionBlock{CIDR: r.Target.Prefix().String(), ActionID: n.ActionID, Reason: n.Reason, Check: r.Check, FindingID: r.FindingID, BlockedAt: n.BlockedAt, ExpiresAt: n.ExpiresAt})
+				blocks = append(blocks, checks.AdmissionBlock{
+					CIDR: r.Target.Prefix().String(), ActionID: n.ActionID, Reason: n.Reason,
+					Check: r.Check, FindingID: r.FindingID, VerifiedAt: verifiedAt,
+					BlockedAt: n.BlockedAt, ExpiresAt: n.ExpiresAt,
+				})
 			}
 			continue
 		}

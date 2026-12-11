@@ -14,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // outcomeStubBlocker returns a fixed outcome/error and records calls. It
@@ -589,5 +590,65 @@ func TestAdmissionRangeFindingSurvivesHistoryFailure(t *testing.T) {
 				t.Fatalf("repaired history %+v, %v; want the range recorded", history, err)
 			}
 		})
+	}
+}
+
+func TestAdmissionRangeReplayAfterRestartWithBrokenHistory(t *testing.T) {
+	for _, breakAt := range []string{"before first delivery", "before replay"} {
+		t.Run(breakAt, func(t *testing.T) {
+			cfg := &config.Config{StatePath: t.TempDir()}
+			previous := store.Global()
+			open := func() *store.DB {
+				db, err := store.Open(cfg.StatePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				store.SetGlobal(db)
+				return db
+			}
+			db := open()
+			t.Cleanup(func() { store.SetGlobal(previous); _ = db.Close() })
+			history := filepath.Join(cfg.StatePath, netblockHistoryFile)
+			if breakAt == "before first delivery" {
+				if err := os.WriteFile(history, []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			block := AdmissionBlock{CIDR: "198.51.100.0/24", ActionID: "act_range", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+			if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(got) != 1 || got[0].Severity != alert.Critical {
+				t.Fatalf("first delivery = %+v, want one Critical finding", got)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			clear(raisedRanges)
+			db = open()
+			if breakAt == "before replay" {
+				if err := os.WriteFile(history, []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(got) != 0 {
+				t.Errorf("replay raised %+v", got)
+			}
+			block.ActionID = "act_reapplied"
+			if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(got) != 1 {
+				t.Errorf("new action on the same prefix raised %+v", got)
+			}
+		})
+	}
+}
+
+func TestDistinctAppliedRangesSurviveBatchDeduplication(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	withFreshStore(t)
+	now := time.Now()
+	first := AdmissionBlock{CIDR: "198.51.100.0/24", ActionID: "act_first", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+	second := first
+	second.ActionID = "act_second"
+	batch := RecordAdmissionBlocks(cfg, []AdmissionBlock{first, first, second})
+	if len(batch) != 2 || len(alert.Deduplicate(batch)) != 2 {
+		t.Fatalf("dispatch would publish %d distinct findings from %d, want both applied actions", len(alert.Deduplicate(batch)), len(batch))
 	}
 }

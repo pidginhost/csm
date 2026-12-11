@@ -23,6 +23,7 @@ var ErrLiftUnavailable = errors.New("the admission owner cannot lift blocks now"
 func (o *Owner) LiftCentral(target admission.Target) (bool, error) {
 	var lifted bool
 	err := o.do(func() error {
+		defer o.deliverWithheld()
 		if !o.started || !o.executable() {
 			return ErrLiftUnavailable
 		}

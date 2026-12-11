@@ -208,3 +208,24 @@ func TestWithheldCustomerFindingNeverWaitsForTheQueue(t *testing.T) {
 		t.Errorf("queue drops = %d, want 2", got.DroppedTotal)
 	}
 }
+
+func TestWithheldRangeAlertsQueueEachRangeAndAccountOnce(t *testing.T) {
+	d := queueLifecycleDaemon(t, 3)
+	first := standingTarget(t, "198.51.100.0/24")
+	second := standingTarget(t, "192.0.2.0/24")
+	d.admissionOptions(nil).Withheld([]admissionowner.Withhold{
+		{Target: first, Account: "alice", Check: "mail_subnet_spray"},
+		{Target: first, Account: "alice", Check: "smtp_bruteforce"},
+		{Target: first, Account: "bob", Check: "mail_subnet_spray"},
+		{Target: second, Account: "alice", Check: "mail_subnet_spray"},
+	})
+	want := []string{"198.51.100.0/24|alice", "198.51.100.0/24|bob", "192.0.2.0/24|alice"}
+	if len(d.alertCh) != len(want) || d.droppedAlerts != 0 {
+		t.Fatalf("queued %d, dropped %d; want three distinct alerts", len(d.alertCh), d.droppedAlerts)
+	}
+	for _, key := range want {
+		if f := <-d.alertCh; f.Severity != alert.High || f.DedupKey != key {
+			t.Errorf("queued %+v, want High for %s", f, key)
+		}
+	}
+}
