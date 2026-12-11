@@ -1,0 +1,151 @@
+package store
+
+import (
+	"encoding/binary"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/admission"
+	bolt "go.etcd.io/bbolt"
+)
+
+// rangeQueued queues a range on cidr resting on a root observed at addr
+// inside it, and returns the prefix and the candidate.
+func (f *ledgerFixture) rangeQueued(cidr, addr string, severity admission.Severity) (admission.Target, admission.CandidateID) {
+	f.t.Helper()
+	prefix, err := admission.CanonicalPrefix(cidr, admission.Caps{IPv6: true})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	root := f.published(evidenceSpec{target: addr, cursor: "range-" + cidr, severity: severity})
+	req := f.request(addr, root)
+	req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryMailSubnet
+	_, id := f.enqueue(req)
+	return prefix, id
+}
+
+// verifiedRange reserves, runs and verifies a range lasting ttl.
+func (f *ledgerFixture) verifiedRange(cidr, addr string, severity admission.Severity, ttl time.Duration) (admission.Target, admission.AttemptRecord) {
+	f.t.Helper()
+	prefix, id := f.rangeQueued(cidr, addr, severity)
+	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(ttl))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil {
+		f.t.Fatal(err)
+	}
+	return prefix, a
+}
+
+// A range's intent and its verified effect set the range feature, so an
+// older build refuses the ledger instead of reading the prefix record as
+// corrupt. The marked ledger reopens; a newer bit refuses it.
+func TestAdmissionLedgerRangeEffectSetsFeature(t *testing.T) {
+	t.Run("intent", func(t *testing.T) {
+		f := newLedgerFixture(t)
+		_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+		_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bits, _ := f.metaFeatures(); bits&featureRanges != 0 {
+			t.Fatalf("features %#x before any range was written", bits)
+		}
+		if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+			t.Fatal(err)
+		}
+		if bits, _ := f.metaFeatures(); bits&featureRanges == 0 {
+			t.Fatalf("features %#x after a prefix intent, want the range bit", bits)
+		}
+	})
+	f := liveLedgerFixture(t)
+	prefix, a := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+	records, _, _ := f.effectRecords()
+	if len(records) != 1 || records[0].Action != a.Attempt.ID || records[0].Target != prefix || !records[0].Verified() {
+		t.Fatalf("records %+v, want the verified range", records)
+	}
+	bits, _ := f.metaFeatures()
+	if bits&featureRanges == 0 {
+		t.Fatalf("features %#x after a verified range, want the range bit", bits)
+	}
+	f.reopen()
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<7))
+	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
+		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
+	}
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits&^featureRanges))
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !isCorrupt(err) {
+		t.Fatalf("a range record without the range bit: %v, want a corrupt record", err)
+	}
+}
+
+// A range holds two set elements and an address one, in the tally and in
+// the count a reopen proves; the range's expiry gives both back.
+func TestEffectTallyCountsRangeTwice(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+	f.verifiedWith("192.0.2.20", admission.SeverityHigh, 2*time.Hour)
+	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 3}) {
+		t.Fatalf("tally %+v, %v; want 3 general elements", tally, err)
+	}
+	f.reopen()
+	f.tickAt(f.wall.Add(time.Hour))
+	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 1}) {
+		t.Fatalf("tally after the range expired %+v, %v; want 1", tally, err)
+	}
+}
+
+// A verified range never counts toward a long block; a verified address
+// still does.
+func TestRangeNeverStrikes(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour})
+	prefix, _ := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		if _, found := loadLong(tx, prefix); found {
+			t.Error("a verified range wrote a long-block record")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.verifiedWith("192.0.2.20", admission.SeverityHigh, time.Hour)
+	if r, found := f.longRecord("192.0.2.20"); !found || r.Strikes != 1 {
+		t.Fatalf("address record %+v, %v; want one strike", r, found)
+	}
+}
+
+// A range takes two free slots and is never an eviction victim: the
+// firewall cannot evict it from the temporary set, so higher work finds
+// the set full instead of claiming it.
+func TestRangeNeverEvicted(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 6, Unclaimed: 3})
+	_, a := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityWarning, time.Hour)
+	_, _, granted, err := f.l.Reserve(f.queuedWith("192.0.2.20", admission.SeverityCritical), admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantLedgerReason(t, "higher work with only a range to evict", err, admission.ReasonSetFull)
+	if rec, found := f.effectOf(a); granted || !found || rec.EvictedBy != "" {
+		t.Fatalf("granted %v, range record %+v found %v; want it unclaimed", granted, rec, found)
+	}
+}
+
+// A range reservation needs two free slots: one free slot leaves the set
+// full for it, and it never evicts to make room.
+func TestRangeNeedsTwoFreeSlots(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetOccupants(&fullGeneral)
+	_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityCritical)
+	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantLedgerReason(t, "a range with one free slot", err, admission.ReasonSetFull)
+	if records, _, _ := f.effectRecords(); granted || len(records) != 0 {
+		t.Fatalf("granted %v, records %+v; want none", granted, records)
+	}
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 6, Unclaimed: 3})
+	if _, _, granted, err = f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("a range with two free slots: granted %v, %v", granted, err)
+	}
+}

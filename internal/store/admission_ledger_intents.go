@@ -82,6 +82,11 @@ func putIntent(tx *bolt.Tx, in admission.Intent) error {
 	if err != nil {
 		return err
 	}
+	if in.Kind == admission.KindBlockSubnet {
+		if err = addFeature(tx, featureRanges); err != nil {
+			return err
+		}
+	}
 	return tx.Bucket([]byte(admissionIntentsBucket)).Put([]byte(in.Action), data)
 }
 

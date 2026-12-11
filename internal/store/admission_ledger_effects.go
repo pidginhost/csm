@@ -79,7 +79,9 @@ func effectKey(a admission.AttemptRecord) ([]byte, error) {
 // holdSlot records that reserved attempt a of block c holds a temporary
 // set slot in the partition of its lane or, when it evicts, of its victim,
 // which it claims in the same transaction (the slot keeps its
-// partition). The first record creates the bucket and raises the schema.
+// partition). A range never evicts; its record holds two elements and
+// sets the range feature. The first record creates the bucket and raises
+// the schema.
 func (q *queueTx) holdSlot(c admission.Candidate, a admission.AttemptRecord, e admission.QueueEntry, victim admission.EvictionVictim) error {
 	rec := admission.EffectRecord{
 		Action: a.Attempt.ID, Target: c.Key.Target, Partition: admission.PartitionOf(a.Lane), Lane: a.Lane,
@@ -111,6 +113,11 @@ func (q *queueTx) holdSlot(c admission.Candidate, a admission.AttemptRecord, e a
 	}
 	if err = raiseSchema(q.tx, admissionSchemaEffects); err != nil {
 		return err
+	}
+	if rec.Kind() == admission.KindBlockSubnet {
+		if err = addFeature(q.tx, featureRanges); err != nil {
+			return err
+		}
 	}
 	if err = addEffectTally(q.tx, rec, 1); err != nil {
 		return err
@@ -387,7 +394,7 @@ func proveEffects(tx *bolt.Tx) error {
 		if err != nil {
 			return err
 		}
-		if rec.Long && features&featureLongBlocks == 0 {
+		if (rec.Long && features&featureLongBlocks == 0) || (rec.Kind() == admission.KindBlockSubnet && features&featureRanges == 0) {
 			return admission.ErrCorruptRecord
 		}
 		if _, seen := records[rec.Action]; seen {
