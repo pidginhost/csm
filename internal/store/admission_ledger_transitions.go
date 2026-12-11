@@ -279,12 +279,13 @@ func (q *queueTx) ready(c admission.Candidate) error {
 	return nil
 }
 
-// customerWithheld refuses block work c when the standing lookup finds a
-// customer at its target and no root is local or compromise evidence. The
-// refusal carries the account to the caller only. The ledger only decides
-// here: the owner ends the candidate with Terminate, which records the
-// reason alone, on the same goroutine that merges new roots in, so no root
-// can merge between this decision and the ending.
+// customerWithheld refuses block work c when the standing rule withholds
+// it: standing at its target and, for an address or service, no root that
+// is local or compromise evidence. The refusal carries the account to the
+// caller only. The ledger only decides here: the owner ends the candidate
+// with Terminate, which records the reason alone, on the same goroutine
+// that merges new roots in, so no root can merge between this decision and
+// the ending.
 func (q *queueTx) customerWithheld(c admission.Candidate) error {
 	if q.standing == nil {
 		return nil

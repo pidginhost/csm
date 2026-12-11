@@ -6,9 +6,11 @@ import (
 	"testing"
 )
 
-// Standing withholds only block work: a block kind, a lookup hit at the
-// candidate's own target, and no root with a local or compromise basis.
-// Roots are read only after a hit, and a root read error is returned.
+// Standing withholds only block work: a block kind and a lookup hit at the
+// candidate's own target. An address or service block also needs no root
+// with a local or compromise basis; its roots are read only after a hit,
+// and a root read error is returned. A range is withheld on a hit whatever
+// its roots, which are never read.
 func TestCustomerWithholdRule(t *testing.T) {
 	root := func(b Basis) Evidence { return Evidence{rec: evidenceRecord{Basis: b}} }
 	targets := map[Kind]Target{
@@ -46,14 +48,14 @@ func TestCustomerWithholdRule(t *testing.T) {
 				}
 				c := Candidate{Key: CandidateKey{Kind: kind, Target: target}}
 				account, withhold, err := CustomerWithhold(c, lookup, roots)
-				want := block && hit && !set.local
+				want := block && hit && (kind == KindBlockSubnet || !set.local)
 				if err != nil || withhold != want || (want && account != "carol") || (!want && account != "") {
 					t.Errorf("%s, %s roots, hit %v: account %q, withhold %v, %v; want withhold %v", kind, name, hit, account, withhold, err, want)
 				}
 				if block && asked != target {
 					t.Errorf("%s, %s roots: lookup asked for %s, want %s", kind, name, asked.Key(), target.Key())
 				}
-				if wantReads := map[bool]int{true: 1}[block && hit]; reads != wantReads {
+				if wantReads := map[bool]int{true: 1}[block && hit && kind != KindBlockSubnet]; reads != wantReads {
 					t.Errorf("%s, %s roots, hit %v: roots read %d times, want %d", kind, name, hit, reads, wantReads)
 				}
 			}
@@ -64,6 +66,11 @@ func TestCustomerWithholdRule(t *testing.T) {
 	account, withhold, err := CustomerWithhold(c, func(Target) (string, bool) { return "carol", true }, func() ([]Evidence, error) { return nil, damaged })
 	if !errors.Is(err, damaged) || withhold || account != "" {
 		t.Errorf("root read error: account %q, withhold %v, %v; want the error", account, withhold, err)
+	}
+	c = Candidate{Key: CandidateKey{Kind: KindBlockSubnet, Target: targets[KindBlockSubnet]}}
+	account, withhold, err = CustomerWithhold(c, func(Target) (string, bool) { return "carol", true }, func() ([]Evidence, error) { return nil, damaged })
+	if err != nil || !withhold || account != "carol" {
+		t.Errorf("range with unreadable roots: account %q, withhold %v, %v; want withheld for carol", account, withhold, err)
 	}
 }
 

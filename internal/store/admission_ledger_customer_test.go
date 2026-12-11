@@ -333,6 +333,35 @@ func TestAdmissionLedgerStandingWithholdsPrefix(t *testing.T) {
 	}
 }
 
+// A range is withheld whenever any address inside it has standing, even
+// when its roots are local attack evidence, as every range entry's are.
+func TestAdmissionLedgerStandingWithholdsLocalPrefix(t *testing.T) {
+	f := newLedgerFixture(t)
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := f.mint(evidenceSpec{target: "198.51.100.7", cursor: "range"})
+	if e.Basis() != admission.BasisLocal {
+		t.Fatalf("fixture: root basis %v, want local", e.Basis())
+	}
+	if _, err = f.l.PublishEvidence(e); err != nil {
+		t.Fatal(err)
+	}
+	req := f.request("198.51.100.7", e.ID())
+	req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryMailSubnet
+	_, id := f.enqueue(req)
+	f.l.SetStanding(standingAt("carol", prefix))
+	before := f.snapshot()
+	_, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantWithheld(t, "Reserve", err, "carol")
+	if granted || !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatal("a withheld range reservation changed the ledger")
+	}
+	_, _, err = f.l.EndDryRun(id)
+	wantWithheld(t, "EndDryRun", err, "carol")
+}
+
 // A root the rule cannot read is damage, never read as missing local
 // evidence: the reservation fails and nothing is withheld.
 func TestAdmissionLedgerStandingRootReadError(t *testing.T) {
