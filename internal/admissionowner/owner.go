@@ -307,6 +307,9 @@ type Owner struct {
 	// policyHeld is the firewall work a refused policy holds. It waits for
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
+	// scheduleWithheld collects the blocks a schedule withheld for customer
+	// standing before they would wait, for one delivery after it commits.
+	scheduleWithheld []Withhold
 	// nextBatch is when the next block batch may start and nextTurn when an
 	// executable owner's next selection may, on the monotonic clock;
 	// arrived is set by a drain that queued work.
@@ -1192,6 +1195,10 @@ func (o *Owner) serve() error {
 	} else {
 		picks, err = scheduleLedger(o.ledger, previewLimits, o.answers())
 	}
+	if len(o.scheduleWithheld) > 0 && o.opts.Withheld != nil {
+		o.opts.Withheld(o.scheduleWithheld)
+	}
+	o.scheduleWithheld = nil
 	if err != nil {
 		return fmt.Errorf("scheduling the queue: %w", err)
 	}
@@ -1520,11 +1527,18 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 // countLaterRefusal adds a queued candidate that a later check refused to
 // the hourly comparison, with the refusal's reason and cause, in the hour of
 // the ledger time it ended at. The ledger calls it once the ending commits,
-// on whichever goroutine ended it.
+// on whichever goroutine ended it. A block an executing owner would have
+// run and a schedule withheld for customer standing is kept for serve to
+// hand to the daemon, as a withheld reservation is; previews hand over
+// none.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
 	k := refusalKey(c, err)
 	k.preview = o.candidateFlip(c)
 	o.compare.addLedgerDecisionAt(k, at)
+	var w *admission.WithheldForCustomer
+	if errors.As(err, &w) && c.Key.Kind == admission.KindBlockIP && !c.Preview && o.mayExecute() {
+		o.scheduleWithheld = append(o.scheduleWithheld, Withhold{Target: c.Key.Target, Account: w.Account, Check: c.Check, Entry: c.Entry, FindingID: c.FindingID})
+	}
 }
 
 // refusalKey is the hourly comparison key of candidate c refused with err.

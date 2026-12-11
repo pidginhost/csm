@@ -378,3 +378,71 @@ func TestOwnerWithholdDeliveryAfterApplyFailure(t *testing.T) {
 		})
 	}
 }
+
+// Work the schedule withholds before it waits keeps the reservation's
+// alert: an executing owner hands the daemon one Withhold with the
+// account, after the ending commits, for the block it would have run.
+// A stamped preview withheld the same way hands over nothing.
+func TestOwnerScheduleWithholdAlerts(t *testing.T) {
+	for _, preview := range []bool{false, true} {
+		t.Run(map[bool]string{false: "block", true: "preview"}[preview], func(t *testing.T) {
+			p := withIntelRegistry(t)
+			f := newOwnerFixture(t)
+			opts := executeOptions(f, newFakeBlocks())
+			standing := false
+			opts.Standing = func(target admission.Target) (string, bool) {
+				if !standing {
+					return "", false
+				}
+				return standingOf(map[string]string{"192.0.2.10": "alice"})(target)
+			}
+			var o *Owner
+			var id admission.CandidateID
+			var calls [][]Withhold
+			opts.Withheld = func(w []Withhold) {
+				if c, err := o.ledger.Candidate(id); err != nil || c.State != admission.StateWithheld {
+					t.Errorf("delivered before the ending committed: %+v, %v", c, err)
+				}
+				calls = append(calls, w)
+			}
+			o = f.start(opts)
+			// A running attempt on the address holds it, so later work on
+			// it waits for recovery.
+			running := queuedIntel(t, o, p, f.host, "192.0.2.10", nil)
+			if err := o.do(func() error {
+				_, a, _, err := o.ledger.Reserve(running, admission.LaneGeneral, o.now.Add(time.Hour))
+				if err != nil {
+					return err
+				}
+				_, _, _, err = o.ledger.Execute(a.Attempt.ID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			id = queuedIntel(t, o, p, f.host, "192.0.2.10", func(req *admission.CandidateRequest) {
+				req.Generation, req.Preview = 2, preview
+			})
+			if err := o.do(func() error { standing = true; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			turn(t, o)
+			if c := candidate(t, o, id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding || c.Attempts != 0 {
+				t.Fatalf("held work = %s/%s, %d attempts; want withheld for customer standing", c.State, c.Reason, c.Attempts)
+			}
+			if preview {
+				if len(calls) != 0 {
+					t.Fatalf("a preview handed over %+v", calls)
+				}
+				return
+			}
+			want := []Withhold{{Target: addressTarget(t, "192.0.2.10"), Account: "alice", Check: "reputation", Entry: admission.EntryScan, FindingID: "0123456789abcdef"}}
+			if len(calls) != 1 || !slices.Equal(calls[0], want) {
+				t.Fatalf("withheld = %+v, want one call with %+v", calls, want)
+			}
+			turn(t, o)
+			if len(calls) != 1 {
+				t.Fatalf("a later turn handed over %+v again", calls[1:])
+			}
+		})
+	}
+}
