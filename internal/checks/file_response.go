@@ -65,6 +65,23 @@ func fileResponseSourceError(err error) error {
 	return err
 }
 
+// An intermediate symlink can also select a jail file. Classify that
+// refusal before taking a slot; the action still pins its own target.
+func fileResponseInJail(path string) bool {
+	if len(jailMountRoots()) == 0 {
+		return false
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	if InJailMount(absolute) {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	return err == nil && InJailMount(resolved)
+}
+
 // runAutoFileResponse is shared by the automatic PHP/access-file cleaners and
 // both quarantine entry points. Manual remediation does not enter this gate.
 // A bounded process-shared lock protects reservation and outcome updates. The
@@ -77,7 +94,7 @@ func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, appl
 	if !info.Mode().IsRegular() {
 		return notice("file_type", "", "Automatic file response refused a directory or special file. Review the detection and use manual remediation for this target.")
 	}
-	if InJailMount(path) {
+	if fileResponseInJail(path) {
 		return notice("jail_mount", "", "Automatic file response refused a file inside a jailed-shell mount. Such a path is a system file seen through the jail; review the finding at the file's real location.")
 	}
 	hostLimit, accountLimit, failureLimit := fileResponseLimits(cfg)

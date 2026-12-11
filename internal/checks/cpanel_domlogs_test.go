@@ -41,7 +41,12 @@ func TestCPanelDomlogsSelectActiveSiteLogsBeforeCap(t *testing.T) {
 	t.Cleanup(platform.ResetForTest)
 	t.Cleanup(SetAccountHomeRootsForTest(nil))
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) { return filepath.Glob(root + pattern) },
+		glob: func(pattern string) ([]string, error) {
+			if strings.HasPrefix(pattern, "/home/") {
+				pattern = root + pattern
+			}
+			return filepath.Glob(pattern)
+		},
 		stat: os.Stat,
 		open: os.Open,
 	})

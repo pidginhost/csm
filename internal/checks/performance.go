@@ -1078,7 +1078,7 @@ func scanErrorLogs(ctx context.Context, dir string, thresholdBytes int64, depth 
 	if depth < 0 {
 		return true
 	}
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readScanDir(dir)
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
@@ -1332,7 +1332,7 @@ func scanWPConfigs(dir, account string, cfg *config.Config, depth int, findings 
 		return
 	}
 
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readScanDir(dir)
 	if err != nil {
 		return
 	}
@@ -1442,7 +1442,7 @@ func CheckWPConfig(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		return nil
 	}
 
-	homeDirs := ResolveWebRoots(cfg)
+	homeDirs := ResolveScanWebRoots(cfg)
 
 	var findings []alert.Finding
 	for _, dir := range homeDirs {
@@ -1481,7 +1481,7 @@ func findWPTransients(dir string, warnBytes, critBytes int64, depth int, finding
 		return
 	}
 
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readScanDir(dir)
 	if err != nil {
 		return
 	}
@@ -1578,7 +1578,7 @@ func CheckWPTransientBloat(ctx context.Context, cfg *config.Config, _ *state.Sto
 	warnBytes := int64(cfg.Performance.WPTransientWarnMB) * 1024 * 1024
 	critBytes := int64(cfg.Performance.WPTransientCriticalMB) * 1024 * 1024
 
-	homeDirs := ResolveWebRoots(cfg)
+	homeDirs := ResolveScanWebRoots(cfg)
 
 	var findings []alert.Finding
 	for _, dir := range homeDirs {
@@ -1635,7 +1635,7 @@ func scanWPCronCandidates(
 		}
 	}
 
-	entries, err := osFS.ReadDir(cleanDir)
+	entries, err := readScanDir(cleanDir)
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}

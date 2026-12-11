@@ -32,6 +32,9 @@ func quarantineVersionedTargetFD(path, qPath string, info os.FileInfo, metadata 
 func quarantineTargetWith(path, qPath string, info os.FileInfo, metadata QuarantineMeta, move func(string, string, os.FileInfo, []byte) error) (err error) {
 	existed := actionlog.Metadata(qPath).Exists
 	defer func() { recordQuarantineAction(path, qPath, metadata, info, existed, err) }()
+	if err = refuseJailTarget(path); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding quarantine metadata: %w", err)

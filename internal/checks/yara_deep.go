@@ -513,7 +513,7 @@ func (w *yaraDeepWalk) walk(roots []string) {
 }
 
 func (w *yaraDeepWalk) enqueueDir(dir string, ordered *yaraDeepScanHeap, roots map[string]bool) {
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readScanDir(dir)
 	if err != nil {
 		// The affected paths are unknowable, but a consumer that already
 		// covered this subtree must not inherit another consumer's gap.

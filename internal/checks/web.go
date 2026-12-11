@@ -474,6 +474,9 @@ func cacheWPCoreFiles(cache *CMSHashCache, wpPath string) {
 }
 
 func extractUser(path string) string {
+	if InJailMount(path) {
+		return "unknown"
+	}
 	parts := strings.Split(path, "/")
 	for i, p := range parts {
 		if p == "home" && i+1 < len(parts) {

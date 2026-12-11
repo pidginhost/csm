@@ -511,6 +511,13 @@ func openFixTargetFlags(path string, expected os.FileInfo, flags int) (*cleanTar
 	return target, nil
 }
 
+func refuseJailTarget(path string) error {
+	if fileResponseInJail(path) {
+		return refuseFileResponse(fmt.Errorf("file path is inside a jailed-shell mount: %s", path))
+	}
+	return nil
+}
+
 func sanitizeFixPath(path string, allowedRoots []string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", refuseFileResponse(errors.New("file path is required"))
@@ -519,8 +526,8 @@ func sanitizeFixPath(path string, allowedRoots []string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", refuseFileResponse(errors.New("file path must be absolute"))
 	}
-	if InJailMount(path) {
-		return "", refuseFileResponse(fmt.Errorf("file path is inside a jailed-shell mount, not an account: %s", path))
+	if err := refuseJailTarget(path); err != nil {
+		return "", err
 	}
 	for _, root := range allowedRoots {
 		if fixTargetDepthBelow(path, root) >= fixTargetMinDepth(root) {

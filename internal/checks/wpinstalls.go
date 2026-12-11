@@ -148,7 +148,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 	}
 
 	var d wpDiscovery
-	if scope != "" && !validAccountName.MatchString(scope) {
+	if scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "") {
 		d.incomplete = true
 		return d
 	}

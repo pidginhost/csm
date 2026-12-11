@@ -134,7 +134,7 @@ type companionDetection struct {
 
 func newCompanionAnchor(path string, info os.FileInfo, now time.Time) (companionAnchor, bool) {
 	changed, ok := changeTimeOf(info)
-	if !ok || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
+	if !ok || !filepath.IsAbs(path) || InJailMount(path) || !info.Mode().IsRegular() {
 		return companionAnchor{}, false
 	}
 	// A file caught as it is written may be the first of its kit to land, so

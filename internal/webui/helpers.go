@@ -570,6 +570,9 @@ func validateQuarantineRestorePath(path string, roots []string) (string, error) 
 	if !filepath.IsAbs(cleanPath) {
 		return "", fmt.Errorf("restore path must be absolute")
 	}
+	if checks.InJailMount(cleanPath) {
+		return "", fmt.Errorf("restore path is inside a jailed-shell mount: %s", cleanPath)
+	}
 	if !pathWithinAny(cleanPath, roots) {
 		return "", fmt.Errorf("restore path is outside the allowed restore roots: %s", cleanPath)
 	}
@@ -581,6 +584,15 @@ func validateQuarantineRestorePath(path string, roots []string) (string, error) 
 	resolvedAncestor, err := filepath.EvalSymlinks(ancestor)
 	if err != nil {
 		return "", fmt.Errorf("cannot validate restore path: %w", err)
+	}
+	// The file and some parents can be missing after quarantine. Reattach
+	// that suffix to the resolved ancestor to check the actual destination.
+	suffix, err := filepath.Rel(ancestor, cleanPath)
+	if err != nil {
+		return "", err
+	}
+	if checks.InJailMount(filepath.Join(resolvedAncestor, suffix)) {
+		return "", fmt.Errorf("restore path resolves inside a jailed-shell mount: %s", cleanPath)
 	}
 	if !pathWithinAny(resolvedAncestor, roots) {
 		return "", fmt.Errorf("restore path escapes the allowed restore roots: %s", cleanPath)
