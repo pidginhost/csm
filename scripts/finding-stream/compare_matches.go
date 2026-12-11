@@ -16,6 +16,8 @@ type compareDecision struct {
 	kind     string
 	capacity uint64
 	owners   []int
+	// step marks one admission step; any other decision is a summary count.
+	step bool
 }
 
 type timedDecision struct {
@@ -34,21 +36,27 @@ type timedDecision struct {
 // flip, and a judged flip's block takes no other evidence: its own
 // refusals are matched only to be counted against it. A withheld step
 // explains its block without coverage, so it is matched after observed
-// evidence and before refusals.
+// evidence and before refusals. A range block takes only steps: an
+// unlabelled refused step explains it as a designed refusal under the
+// step's reason.
 func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string) {
 	var decisions []compareDecision
-	add := func(kind string, n uint64) int {
-		decisions = append(decisions, compareDecision{kind: kind, capacity: n})
+	add := func(kind string, n uint64, step bool) int {
+		decisions = append(decisions, compareDecision{kind: kind, capacity: n, step: step})
 		return len(decisions) - 1
 	}
 	stepIDs := map[compareStepKey][]timedDecision{}
 	for key, keyed := range steps {
 		for _, step := range keyed {
 			kind := "step"
-			if step.withheld {
+			switch {
+			case step.refusal == "":
+			case step.preview != "":
 				kind = withheldDecision
+			default:
+				kind = step.refusal
 			}
-			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add(kind, 1), step.preview})
+			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add(kind, 1, true), step.preview})
 		}
 	}
 	var choices [][]int
@@ -61,9 +69,9 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 		for key, n := range run.summaries {
 			switch key.decision {
 			case "coalesced":
-				summaryIDs[key] = add("coalesced", n)
+				summaryIDs[key] = add("coalesced", n, false)
 			case "refused":
-				summaryIDs[key] = add(key.refusal, n)
+				summaryIDs[key] = add(key.refusal, n, false)
 			}
 		}
 		for _, block := range run.legacy {
@@ -99,11 +107,13 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 				}
 			}
 			check := checks[o.FindingID]
-			if block.flip != "" {
+			switch {
+			case stepOnly(o):
+			case block.flip != "":
 				for _, reason := range slices.Sorted(maps.Keys(admissionRefusals)) {
 					appendSummaries(check, "refused", reason)
 				}
-			} else {
+			default:
 				if o.FindingID != "" {
 					appendSummaries(check, "coalesced", "")
 				}
@@ -121,7 +131,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 		run.matches = make([]string, len(run.legacy))
 		local := runChoices[run]
 		for i, block := range run.legacy {
-			if d := matches[blocks[block.row]]; d != nil && (d.kind == "step" || d.kind == withheldDecision) {
+			if d := matches[blocks[block.row]]; d != nil && d.step {
 				run.matches[i] = d.kind
 				local[i] = nil
 			}

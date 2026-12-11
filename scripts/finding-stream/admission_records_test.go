@@ -764,3 +764,60 @@ func TestPreviewStepsRequireAnIPBlock(t *testing.T) {
 		}
 	}
 }
+
+// A live owner that withholds a stamped range preview as collateral or for
+// customer standing writes an unlabelled refused step on the prefix. It
+// keeps its reason and maps to the pseudonym of the legacy row for the same
+// network. A range step never names a flip, and an address step keeps its
+// own rule: customer standing with a flip, nothing else.
+func TestAdmissionRangeStepRefusedForCollateralOrStanding(t *testing.T) {
+	withheld := func(reason admission.Reason) actionlog.Record {
+		r := admissionRow("block_subnet", "net:203.0.113.0/24", actionlog.Refused)
+		r.Error = reason.String()
+		return r
+	}
+	for _, reason := range []admission.Reason{admission.ReasonCollateral, admission.ReasonCustomerStanding} {
+		a := NewAnonymizer(testSalt())
+		out, err := a.Action(withheld(reason))
+		if err != nil {
+			t.Fatalf("%s: %v", reason, err)
+		}
+		if out.Result != "refused" || out.Refusal != reason.String() || !out.HasError || out.Preview != "" || out.ReasonKind != "admission_general" ||
+			out.TargetKind != "cidr" || out.TargetPrefix != 24 || out.Target != a.mapAddr(parseAddr(t, "203.0.113.0")) {
+			t.Fatalf("%s step gave %+v", reason, out)
+		}
+		if err = a.VerifyAction(out); err != nil || !compareActionShape(out) {
+			t.Fatalf("%s: verifier refused %+v: %v", reason, out, err)
+		}
+		if n := a.Dropped()["action.error"]; n != 0 {
+			t.Fatalf("%s: dropped %d errors of a withheld range step", reason, n)
+		}
+		for name, mutate := range map[string]func(*anonAction){
+			"other refusal": func(o *anonAction) { o.Refusal = admission.ReasonPolicy.String() },
+			"flip":          func(o *anonAction) { o.Preview = admission.FlipLong },
+			"address kind":  func(o *anonAction) { o.Action = admission.KindBlockIP.String() },
+		} {
+			row := out
+			mutate(&row)
+			if a.VerifyAction(row) == nil || compareActionShape(row) {
+				t.Errorf("%s %s: verifier accepted %+v", reason, name, row)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		edit func(*actionlog.Record)
+		want error
+	}{
+		"flip":               {func(r *actionlog.Record) { r.Preview = admission.FlipLong }, errAdmissionStep},
+		"other reason":       {func(r *actionlog.Record) { r.Error = admission.ReasonPolicy.String() }, errUnknownResult},
+		"no finding":         {func(r *actionlog.Record) { r.FindingID = "" }, errAdmissionStep},
+		"address target":     {func(r *actionlog.Record) { r.Target = "ip:203.0.113.9" }, errTargetAddress},
+		"address collateral": {func(r *actionlog.Record) { r.Action, r.Target = "block_ip", "ip:203.0.113.9" }, errUnknownResult},
+	} {
+		row := withheld(admission.ReasonCollateral)
+		c.edit(&row)
+		if _, err := NewAnonymizer(testSalt()).Action(row); !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", name, err, c.want)
+		}
+	}
+}

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 )
 
@@ -782,5 +784,151 @@ func TestCompareStatusFlipsAreChecked(t *testing.T) {
 	report := compareGate(t, findings, actions, flipStatusFile(t, 2, []string{"scan"}, []string{"long", "long"}))
 	if strings.Count(report, "  long: ") != 1 || !strings.Contains(report, "flips: long short\n") {
 		t.Fatalf("a repeated flip:\n%s", report)
+	}
+}
+
+// rangeBlock is a legacy mail spray subnet block of the /24 holding
+// compareAddr, for the finding fid at.
+func rangeBlock(fid string, at time.Duration) anonAction {
+	b := legacyBlock(fid, at, "scan_subnet")
+	b.Action, b.TargetKind, b.TargetPrefix = "block_subnet", "cidr", 24
+	return b
+}
+
+// rangeStep is the owner's unlabelled step for a stamped preview of the
+// same range: observed, or refused for refusal when it is set.
+func rangeStep(fid string, at time.Duration, refusal string) anonAction {
+	s := admissionStep(fid, at)
+	s.Action, s.TargetKind, s.TargetPrefix = "block_subnet", "cidr", 24
+	if refusal != "" {
+		s.Result, s.Refusal, s.HasError = "refused", refusal, true
+	}
+	return s
+}
+
+// rangeFinding is the mail spray finding behind a range block.
+func rangeFinding(fid string) alert.AuditEvent {
+	return alert.AuditEvent{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "CRITICAL", Check: "mail_subnet_spray"}
+}
+
+// rangeCount is the owner's hourly mail subnet count of decision.
+func rangeCount(decision, refusal string) anonAction {
+	s := summary(time.Hour, "mail_subnet_spray", decision, refusal, 1)
+	s.Entry, s.Action, s.Epoch = "mail_subnet", "block_subnet", 2
+	return s
+}
+
+// A mail spray range that legacy blocked while a live owner previewed it is
+// compared with the mail subnet entry, never under a flip: each block
+// matches the owner's unlabelled observe step for the same finding, kind
+// and prefix within the hour, and the run passes.
+func TestCompareFlipRangePreviewMatched(t *testing.T) {
+	var findings []alert.AuditEvent
+	var actions []anonAction
+	for i := range 3 {
+		fid := fmt.Sprintf("fid-%032x", 0xa00+i)
+		at := time.Duration(i)*time.Minute + 5*time.Minute
+		findings = append(findings, rangeFinding(fid))
+		actions = append(actions, rangeBlock(fid, at), rangeStep(fid, at+time.Second, ""))
+	}
+	report := compareGate(t, findings, append(actions, window(2, 72*time.Hour)...), flipStatusFile(t, 2, nil, []string{"incident_7d"}))
+	for _, want := range []string{
+		"legacy automatic actions: 3\n", "  matched by an admission step: 3\n", "  explained by a designed refusal: 0\n", "  unexplained: 0: pass\n",
+		"  incident_7d: 0 legacy, 0 matched, 0 refused, 0 unexplained: short\n",
+		"gate: pass\n", "verdict: pass (run 2)\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+// A range preview the owner withheld as collateral or for customer
+// standing has an unlabelled refused step. The step explains the legacy
+// block as a designed refusal under its reason, without coverage. Copies
+// of one step that disagree on the reason refuse the comparison.
+func TestCompareFlipRangeCollateralExplained(t *testing.T) {
+	observed, collateral, standing := "fid-"+strings.Repeat("c", 32), "fid-"+strings.Repeat("d", 32), "fid-"+strings.Repeat("e", 32)
+	findings := []alert.AuditEvent{rangeFinding(observed), rangeFinding(collateral), rangeFinding(standing)}
+	withheld := rangeStep(collateral, 11*time.Minute, admission.ReasonCollateral.String())
+	actions := []anonAction{
+		rangeBlock(observed, 5*time.Minute), rangeStep(observed, 6*time.Minute, ""),
+		rangeBlock(collateral, 10*time.Minute), withheld,
+		rangeBlock(standing, 15*time.Minute), rangeStep(standing, 16*time.Minute, admission.ReasonCustomerStanding.String()),
+	}
+	report := compareGate(t, findings, append(slices.Clone(actions), window(2, 48*time.Hour)...), flipStatusFile(t, 2, nil, nil))
+	for _, want := range []string{
+		"legacy automatic actions: 3\n", "  matched by an admission step: 1\n",
+		"  explained by a designed refusal: 2 (customer_standing 1, collateral 1)\n", "  unexplained: 0: pass\n",
+		"gate: pass\n", "verdict: pass (run 2)\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+	conflict := withheld
+	conflict.Refusal = admission.ReasonCustomerStanding.String()
+	if _, _, err := comparisonEvidence([]anonAction{withheld, conflict}); err != errCompareConflict {
+		t.Fatalf("copies of one step with two reasons: got %v, want a conflict", err)
+	}
+}
+
+// Only a step explains a mail spray range block. The owner's hourly
+// coalesced and customer standing counts for the entry no longer do, and
+// neither does a step for another finding, another prefix, an address, or
+// one written more than an hour after the block: each leaves the block
+// unexplained and fails the gate.
+func TestCompareFlipRangeMissingStepFails(t *testing.T) {
+	fid := "fid-" + strings.Repeat("f", 32)
+	block := rangeBlock(fid, 5*time.Minute)
+	otherPrefix := rangeStep(fid, 6*time.Minute, "")
+	otherPrefix.TargetPrefix = 25
+	for name, evidence := range map[string][]anonAction{
+		"hourly counts": {rangeCount("coalesced", ""), rangeCount("refused", admission.ReasonCustomerStanding.String())},
+		"other finding": {rangeStep("fid-"+strings.Repeat("0", 32), 6*time.Minute, "")},
+		"other prefix":  {otherPrefix},
+		"address step":  {admissionStep(fid, 6*time.Minute)},
+		"late step":     {rangeStep(fid, 66*time.Minute, admission.ReasonCollateral.String())},
+	} {
+		t.Run(name, func(t *testing.T) {
+			actions := append([]anonAction{block}, evidence...)
+			report := compareGate(t, []alert.AuditEvent{rangeFinding(fid)}, append(actions, window(2, 48*time.Hour)...), flipStatusFile(t, 2, nil, nil))
+			for _, want := range []string{"legacy automatic actions: 1\n", "  unexplained: 1: FAIL\n", "verdict: FAIL: run 2 does not pass the gate\n"} {
+				if !strings.Contains(report, want) {
+					t.Fatalf("missing %q:\n%s", want, report)
+				}
+			}
+		})
+	}
+}
+
+// Admission never takes an ASN crawl range in this release, so its legacy
+// blocks keep their hourly explanations: a coalesced count, the attribution
+// refusal of the crawl's scan-pass check and a customer standing count.
+func TestCompareASNCrawlRangeKeepsItsExplanation(t *testing.T) {
+	var findings []alert.AuditEvent
+	var actions []anonAction
+	for i := range 3 {
+		fid := fmt.Sprintf("fid-%032x", 0xb00+i)
+		findings = append(findings, alert.AuditEvent{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: "http_asn_crawl"})
+		actions = append(actions, legacyBlock(fid, time.Duration(i)*time.Minute+5*time.Minute, "asn_crawl"))
+	}
+	for _, s := range []anonAction{
+		summary(time.Hour, "http_asn_crawl", "coalesced", "", 1),
+		summary(time.Hour, "http_asn_crawl", "refused", admission.ReasonAttribution.String(), 1),
+		summary(time.Hour, "http_asn_crawl", "refused", admission.ReasonCustomerStanding.String(), 1),
+	} {
+		s.Epoch = 2
+		actions = append(actions, s)
+	}
+	report := compareGate(t, findings, append(actions, window(2, 48*time.Hour)...), flipStatusFile(t, 2, nil, nil))
+	for _, want := range []string{
+		"legacy automatic actions: 3\n", "  matched by a coalesced admission: 1\n",
+		"  explained by a designed refusal: 2 (attribution 1, customer_standing 1)\n", "  unexplained: 0: pass\n",
+		"gate: pass\n", "verdict: pass (run 2)\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
 	}
 }

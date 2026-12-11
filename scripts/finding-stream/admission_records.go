@@ -15,7 +15,9 @@ import (
 // count and names no target. A live owner's preview of a block legacy still
 // applies writes an observe step too, naming its flip when it has one, or a
 // refused step naming its flip when it withholds a stamped preview for
-// customer standing. Their vocabularies are the ledger's own.
+// customer standing. A range preview's steps name no flip, and its refused
+// step also records a range withheld as collateral. Their vocabularies are
+// the ledger's own.
 
 var (
 	admissionKinds    = ledgerNames(func(i int) (string, bool) { k := admission.Kind(i); return k.String(), k.Valid() })
@@ -95,15 +97,23 @@ func isAdmissionKey(raw string) bool {
 	return strings.HasPrefix(raw, "ip:") || strings.HasPrefix(raw, "net:") || strings.HasPrefix(raw, "svc:")
 }
 
-// stepRefusal is the only refusal a step records: a live owner withheld a
-// stamped preview because a customer recently logged in from its target.
-// It is a ledger reason name, so the step keeps it.
-var stepRefusal = admission.ReasonCustomerStanding.String()
+// stepRefusal is the refusal an address step records: a live owner withheld
+// a stamped preview because a customer recently logged in from its target.
+// A range step also records rangeRefusal: the range covered what must not
+// be blocked. Both are ledger reason names, so the step keeps them.
+var (
+	stepRefusal  = admission.ReasonCustomerStanding.String()
+	rangeRefusal = admission.ReasonCollateral.String()
+)
 
-// withheldStep reports whether r is the step of a preview withheld for
-// customer standing.
+// validStepRefusal reports whether a refused step of kind may carry refusal.
+func validStepRefusal(kind, refusal string) bool {
+	return refusal == stepRefusal || (kind == admission.KindBlockSubnet.String() && refusal == rangeRefusal)
+}
+
+// withheldStep reports whether r is the step of a withheld preview.
 func withheldStep(r actionlog.Record) bool {
-	return r.Count == 0 && r.Op == "respond.block_ip" && isAdmissionKey(r.Target) && r.Result == actionlog.Refused && r.Error == stepRefusal
+	return r.Count == 0 && r.Op == "respond.block_ip" && isAdmissionKey(r.Target) && r.Result == actionlog.Refused && validStepRefusal(r.Action, r.Error)
 }
 
 // Check the owner's stamp before anonymization drops command and recovery
@@ -122,15 +132,19 @@ func validWithheldStamp(r actionlog.Record) bool {
 }
 
 func validWithheldOutcome(o anonAction) bool {
-	return o.Result == string(actionlog.Refused) && o.Refusal == stepRefusal && o.HasError &&
+	return o.Result == string(actionlog.Refused) && validStepRefusal(o.Action, o.Refusal) && o.HasError &&
 		o.ActorIP == "" && o.DurationNS == 0 && o.Account == "" && o.IncidentID == "" && o.UndoOf == "" &&
 		o.BeforeExists == nil && o.AfterExists == nil
 }
 
-// validStepPreview: an observe step may name its flip, and a withheld step
-// always does.
+// validStepPreview: an observe step may name its flip, and a withheld
+// address step always does. No flip judges a range, so a withheld range
+// step names none.
 func validStepPreview(action, result, preview string, hasError bool) bool {
 	if result == string(actionlog.Refused) {
+		if action == admission.KindBlockSubnet.String() {
+			return preview == ""
+		}
 		return action == admission.KindBlockIP.String() && admissionPreviewFlips[preview]
 	}
 	return preview == "" || (action == admission.KindBlockIP.String() && result == "observe" && !hasError && admissionPreviewFlips[preview])
