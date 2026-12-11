@@ -157,6 +157,7 @@ type domlogStats struct {
 	scannerDomainReqs map[string]int
 	scannerDomainErr  map[string]map[string]int
 	scanTime          time.Time
+	now               func() time.Time
 
 	// asnCrawl accumulates per-(scope, ASN) crawl fingerprints. Populated by
 	// observeASNCrawl from scan(); read by emitASNCrawl. Lazily allocated.
@@ -196,10 +197,10 @@ type domlogStats struct {
 }
 
 func newDomlogStats() *domlogStats {
-	return newDomlogStatsAt(time.Now())
+	return newDomlogStatsWithClock(time.Now)
 }
 
-func newDomlogStatsAt(t time.Time) *domlogStats {
+func newDomlogStatsWithClock(now func() time.Time) *domlogStats {
 	return &domlogStats{
 		wpLogin:           make(map[string]int),
 		commentPosts:      make(map[string]int),
@@ -217,7 +218,8 @@ func newDomlogStatsAt(t time.Time) *domlogStats {
 		scannerDomainReqs: make(map[string]int),
 		scannerDomainErr:  make(map[string]map[string]int),
 		newest:            make(map[string]map[string]scanRecord),
-		scanTime:          t,
+		scanTime:          now(),
+		now:               now,
 	}
 }
 
@@ -255,7 +257,8 @@ func (s *domlogStats) observe(key, ip string, r scanRecord, direct bool) {
 		m = make(map[string]scanRecord)
 		s.newest[key] = m
 	}
-	keepNewest(m, ip, r, s.scanTime)
+	// A later file can contain requests made after this scan started.
+	keepNewest(m, ip, r, s.now())
 }
 
 // stamp names the newest record of f's address kept under key as f's
@@ -533,6 +536,12 @@ func (s *domlogStats) recordScannerDomainError(ip, domain string) {
 // assert "no new findings yet".
 func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 	var out []alert.Finding
+	// Evidence can expire while the scan is reading other sites.
+	cutoff := s.now().Add(-admission.RootFreshness)
+	answerable := func(check, ip string) bool {
+		at := s.newest[check][ip].at
+		return at.IsZero() || at.After(cutoff)
+	}
 	// xmlrpc_threshold is operator-tunable; <= 0 disables the check entirely.
 	// Fall back to the package default only when called without a config (tests).
 	xmlrpcThr := xmlrpcThreshold
@@ -540,7 +549,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 		xmlrpcThr = cfg.Thresholds.XMLRPCThreshold
 	}
 	for ip, count := range s.wpLogin {
-		if count >= wpLoginThreshold {
+		if count >= wpLoginThreshold && answerable("wp_login_bruteforce", ip) {
 			f := alert.Finding{
 				Severity: alert.Critical,
 				Check:    "wp_login_bruteforce",
@@ -553,7 +562,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 		}
 	}
 	for ip, count := range s.xmlrpc {
-		if xmlrpcThr > 0 && count >= xmlrpcThr {
+		if xmlrpcThr > 0 && count >= xmlrpcThr && answerable("xmlrpc_abuse", ip) {
 			f := alert.Finding{
 				Severity: alert.Critical,
 				Check:    "xmlrpc_abuse",
@@ -566,7 +575,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 		}
 	}
 	for ip, count := range s.userEnum {
-		if count >= 5 {
+		if count >= 5 && answerable("wp_user_enumeration", ip) {
 			f := alert.Finding{
 				Severity: alert.High,
 				Check:    "wp_user_enumeration",

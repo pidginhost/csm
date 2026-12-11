@@ -344,6 +344,7 @@ func TestScanDomlogsHonorsCancelledContext(t *testing.T) {
 // CheckWPBruteForce routes cfg.Thresholds.DomlogMaxFiles into scanDomlogs.
 // Setting it to 1 must drop the older of two fresh logs.
 func TestCheckWPBruteForceRespectsDomlogMaxFiles(t *testing.T) {
+	stamp := recentLogStamp()
 	platform.ResetForTest()
 	platform.SetOverrides(platform.Overrides{DomlogGlobs: []string{"/home/*/access-logs/*-ssl_log", "/home/*/access-logs/*_log"}})
 	t.Cleanup(platform.ResetForTest)
@@ -353,8 +354,8 @@ func TestCheckWPBruteForceRespectsDomlogMaxFiles(t *testing.T) {
 	// 25 wp-login POSTs in each -- enough to cross wpLoginThreshold (20).
 	var older25, newer25 []string
 	for i := 0; i < 25; i++ {
-		older25 = append(older25, `203.0.113.60 - - [14/Apr/2026:10:00:00 +0000] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
-		newer25 = append(newer25, `203.0.113.61 - - [14/Apr/2026:10:00:00 +0000] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
+		older25 = append(older25, `203.0.113.60 - - [`+stamp+`] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
+		newer25 = append(newer25, `203.0.113.61 - - [`+stamp+`] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
 	}
 	if err := os.WriteFile(older, []byte(strings.Join(older25, "\n")+"\n"), 0644); err != nil {
 		t.Fatal(err)

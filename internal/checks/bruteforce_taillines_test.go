@@ -55,6 +55,7 @@ func TestEffectiveDomlogMaxAge(t *testing.T) {
 // the default 30-minute cutoff would have dropped. Build a fresh log
 // 45 minutes old and pin that the default skips it, raised accepts it.
 func TestCheckWPBruteForce_LongerMaxAgeIncludesOlderLog(t *testing.T) {
+	stamp := recentLogStamp()
 	platform.ResetForTest()
 	platform.SetOverrides(platform.Overrides{DomlogGlobs: []string{"/home/*/access-logs/*-ssl_log", "/home/*/access-logs/*_log"}})
 	t.Cleanup(platform.ResetForTest)
@@ -63,7 +64,7 @@ func TestCheckWPBruteForce_LongerMaxAgeIncludesOlderLog(t *testing.T) {
 	log := filepath.Join(tmp, "older.log")
 	var burst []string
 	for i := 0; i < 25; i++ {
-		burst = append(burst, `203.0.113.55 - - [14/Apr/2026:10:00:00 +0000] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
+		burst = append(burst, `203.0.113.55 - - [`+stamp+`] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
 	}
 	if err := os.WriteFile(log, []byte(strings.Join(burst, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestCheckWPBruteForce_LongerMaxAgeIncludesOlderLog(t *testing.T) {
 // burst at the head, followed by 600 unrelated lines. Default tail of
 // 500 drops the burst; raised tail of 1000 keeps it.
 func TestCheckWPBruteForce_LongerTailLinesCatchesEarlierBurst(t *testing.T) {
+	stamp := recentLogStamp()
 	platform.ResetForTest()
 	platform.SetOverrides(platform.Overrides{DomlogGlobs: []string{"/home/*/access-logs/*-ssl_log", "/home/*/access-logs/*_log"}})
 	t.Cleanup(platform.ResetForTest)
@@ -110,7 +112,7 @@ func TestCheckWPBruteForce_LongerTailLinesCatchesEarlierBurst(t *testing.T) {
 
 	var lines []string
 	for i := 0; i < 25; i++ {
-		lines = append(lines, `203.0.113.99 - - [14/Apr/2026:10:00:00 +0000] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
+		lines = append(lines, `203.0.113.99 - - [`+stamp+`] "POST /wp-login.php HTTP/1.1" 401 0 "-" "-"`)
 	}
 	for i := 0; i < 600; i++ {
 		lines = append(lines, fmt.Sprintf(`198.51.100.%d - - [14/Apr/2026:10:00:00 +0000] "GET /index.html HTTP/1.1" 200 100 "-" "browser"`, (i%200)+1))
@@ -152,4 +154,10 @@ func hasWPLoginBruteForce(findings []alert.Finding) bool {
 		}
 	}
 	return false
+}
+
+// recentLogStamp is an access-log time a minute before now: lines this
+// recent can still raise a finding admission can act on.
+func recentLogStamp() string {
+	return time.Now().UTC().Add(-time.Minute).Format("02/Jan/2006:15:04:05 -0700")
 }
