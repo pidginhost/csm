@@ -115,7 +115,7 @@ func scanHtaccess(ctx context.Context, dir string, maxDepth int, suspicious, saf
 		// etc.) rather than collapsing into the catch-all categories.
 		// The two scans can both fire on the same line; downstream
 		// dedup at alert.Dispatch handles same-key dups.
-		hardenedFindings, _, complete := auditHtaccessFile(fullPath)
+		hardenedFindings, _, complete := auditHtaccessFile(fullPath, cfg != nil && cfg.PHPShield.Enabled)
 		if !complete {
 			markCheckIncomplete(ctx, "htaccess")
 		}
@@ -124,6 +124,7 @@ func scanHtaccess(ctx context.Context, dir string, maxDepth int, suspicious, saf
 				*findings = append(*findings, finding)
 			}
 		}
+
 	}
 }
 
@@ -196,7 +197,7 @@ func directiveHandlerContextTargetsNonPHP(directive string, contexts []phpHandle
 }
 
 func checkHtaccessFile(ctx context.Context, path string, suspicious, safe []string, findings *[]alert.Finding) {
-	f, err := osFS.Open(path)
+	f, err := openAccountConfig(path)
 	if err != nil {
 		markScanReadError(ctx, "htaccess", err)
 		return

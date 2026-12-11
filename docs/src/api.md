@@ -230,6 +230,9 @@ GET  /api/v1/status              Full health snapshot: version, uptime, watchers
                                  `queues` reports named protection queues, including depth,
                                  capacity, running work, recent and cumulative drops, and lag.
                                  A degraded queue changes `status` and `security_posture`.
+                                 `php_shield_off` (present while any exist) lists the
+                                 `.htaccess` and `.user.ini` files whose setting still keeps
+                                 PHP Shield from loading.
                                  `backends` names the backend each started live monitor
                                  selected (`af_alg`, `connection_tracker`, `exec_monitor`,
                                  `sensitive_files`, `placement`): `bpf`, `legacy` or `none`.

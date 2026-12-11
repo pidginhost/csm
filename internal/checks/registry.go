@@ -233,6 +233,7 @@ var checkRegistry = []CheckInfo{
 
 	// --- Web & Application ----------------------------------------------
 	{Name: "htaccess_auto_prepend", Category: CategoryWeb, Correlation: CorrelationSecurityEvent},
+	{Name: "php_shield_override", Category: CategoryWeb, Correlation: CorrelationSecurityEvent},
 	{Name: "htaccess_cgi_handler_abuse", Category: CategoryWeb, Correlation: CorrelationSecurityEvent},
 	{Name: "htaccess_errordocument_hijack", Category: CategoryWeb, Correlation: CorrelationSecurityEvent},
 	{Name: "htaccess_filesmatch_shield", Category: CategoryWeb, Correlation: CorrelationSecurityEvent},

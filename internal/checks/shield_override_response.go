@@ -1,0 +1,292 @@
+package checks
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/phpshield"
+)
+
+var (
+	shieldPreludeListPath  = phpshield.PreludeListPath
+	shieldPreludeListOwner = 0 // the installed list belongs to root
+	shieldScriptPath       = phpshield.ScriptPath
+	shieldIniDirGlobs      = phpshield.IniDirGlobs
+	shieldProcRoot         = "/proc"
+)
+
+// shieldOverrideMu orders rewrites against rebuilding the chain list and
+// restoring, so a rebuild never runs between a new entry and its file.
+var shieldOverrideMu sync.Mutex
+
+// shieldChainsPreludes reports whether the installed Shield loads listed
+// plugin preludes and every installed PHP version loads that Shield.
+// Otherwise switching a plugin's setting off would stop the plugin loading.
+func shieldChainsPreludes() bool {
+	f, err := os.Open(shieldScriptPath) // #nosec G304 -- the root-owned Shield path.
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	script, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil || !bytes.Contains(script, []byte("'"+phpshield.PreludeListPath+"'")) {
+		return false
+	}
+	written, missing := phpshield.IniCoverage(shieldIniDirGlobs, shieldScriptPath)
+	if len(written) == 0 || len(missing) != 0 {
+		return false
+	}
+	masters, err := phpshield.FPMMasters(shieldProcRoot)
+	return err == nil && len(phpshield.UncoveredFPM(masters, written)) == 0
+}
+
+// AutoNeutralizeShieldOverrides switches off the per-directory settings that
+// replace PHP Shield's prepend value, and records a recognised plugin
+// prelude so the Shield loads it after itself. It returns the actions taken
+// and the keys of the findings it fixed.
+func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding) (actions []alert.Finding, fixedKeys []string) {
+	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess || !cfg.PHPShield.Enabled || cfg.ObserveMode() {
+		return nil, nil
+	}
+	seen := make(map[string]bool)
+	chains, checked := false, false
+	for i, f := range findings {
+		if f.Check != "php_shield_override" || f.FilePath == "" || f.AutoFileResponseEvaluated {
+			continue
+		}
+		path := filepath.Clean(f.FilePath)
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		// A file already switched back spends no response capacity.
+		content, info, err := readShieldConfig(path)
+		if err != nil || info == nil {
+			continue
+		}
+		all := FindShieldOverrides(path, content)
+		if len(all) == 0 {
+			continue
+		}
+		if !checked {
+			chains, checked = shieldChainsPreludes(), true
+		}
+		switchOff := shieldOverridesToSwitchOff(path, all, !chains)
+		if len(switchOff) == 0 {
+			continue
+		}
+		findings[i].AutoFileResponseEvaluated = true
+		key := f.Key()
+		_, account, _ := accountRootOf(path)
+		paused := runBucketedFileResponse(cfg, shieldResponseBucket, path, info, account, false, func() error {
+			shieldOverrideMu.Lock()
+			defer shieldOverrideMu.Unlock()
+			listAttempted := false
+			result, complete := neutralizeShieldOverrides(path, info, !chains, func(resolved string, chain []phpshield.PreludeEntry) error {
+				if err := recordShieldOverrideFile(cfg.StatePath, resolved); err != nil {
+					return err
+				}
+				listAttempted = true
+				return recordShieldPreludes(resolved, chain)
+			})
+			if result.Success && result.Action == "" {
+				return nil
+			}
+			if !result.Success && listAttempted {
+				if err := recordShieldPreludes(path, switchedOffChain(path)); err != nil {
+					result.Error += "; could not reconcile the prelude list: " + err.Error()
+				}
+			}
+			if result.Success {
+				// A plugin setting left in place keeps the finding open.
+				message := result.Action
+				if complete {
+					fixedKeys = append(fixedKeys, key)
+					if chains {
+						message = "PHP Shield restored for " + filepath.Dir(path)
+					}
+				}
+				actions = append(actions, alert.Finding{
+					Severity:  alert.Warning,
+					Check:     "auto_response",
+					Message:   "AUTO-RESPONSE: " + message,
+					Details:   result.Description,
+					Timestamp: time.Now(),
+				})
+				return nil
+			}
+			actions = append(actions, alert.Finding{
+				Severity:  alert.High,
+				Check:     "auto_response",
+				Message:   fmt.Sprintf("AUTO-RESPONSE failed: PHP Shield still off for %s", filepath.Dir(path)),
+				Details:   result.Error,
+				Timestamp: time.Now(),
+			})
+			if result.Refused {
+				return refuseFileResponse(errors.New(result.Error))
+			}
+			return errors.New(result.Error)
+		})
+		if paused != nil {
+			actions = append(actions, *paused)
+		}
+	}
+	return actions, fixedKeys
+}
+
+// recordShieldPreludes adds the preludes to chain before their setting is
+// switched off.
+func recordShieldPreludes(path string, entries []phpshield.PreludeEntry) error {
+	if len(entries) == 0 {
+		if _, err := os.Lstat(shieldPreludeListPath); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return phpshield.UpdatePreludeList(shieldPreludeListPath, shieldPreludeListOwner, func(current []phpshield.PreludeEntry) []phpshield.PreludeEntry {
+		current = slices.DeleteFunc(current, func(e phpshield.PreludeEntry) bool {
+			return e.Dir == filepath.Dir(path) && e.Kind == shieldPreludeKind(path)
+		})
+		return append(current, entries...)
+	})
+}
+
+// SyncPreludeList rebuilds the chain list from the settings CSM switched
+// off: for each recorded file, the last restorable setting whose plugin is
+// still installed. An entry lost with the list comes back; one whose plugin
+// or setting is gone is dropped.
+func SyncPreludeList(statePath string) error {
+	shieldOverrideMu.Lock()
+	defer shieldOverrideMu.Unlock()
+	paths, err := readShieldOverrideRecord(statePath)
+	if err != nil {
+		return err
+	}
+	var want []phpshield.PreludeEntry
+	for _, path := range paths {
+		want = append(want, switchedOffChain(path)...)
+	}
+	return phpshield.ReconcilePreludeList(shieldPreludeListPath, shieldPreludeListOwner, want)
+}
+
+// switchedOffChain reads the restorable lines CSM commented out in path back
+// as settings and returns the prelude the Shield should load for them.
+func switchedOffChain(path string) []phpshield.PreludeEntry {
+	content, _, err := readShieldConfig(path)
+	if err != nil {
+		return nil
+	}
+	return switchedOffPrelude(path, content)
+}
+
+func readShieldConfig(path string) ([]byte, os.FileInfo, error) {
+	if base := filepath.Base(path); base != ".htaccess" && base != ".user.ini" {
+		return nil, nil, errors.New("unexpected PHP override filename")
+	}
+	target, err := openCleanTarget(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer target.Close()
+	content, ok, err := readHtaccessFileBounded(target.File)
+	if !ok || err != nil {
+		return nil, nil, err
+	}
+	return content, target.Info, nil
+}
+
+// shieldOverrideRecordName lists, in the state directory, every file CSM
+// switched a setting off in. Restore reads it: realtime responses reach
+// files deeper than any scheduled walk, and the state directory survives a
+// reinstall of the Shield files.
+const shieldOverrideRecordName = "shield_overrides.json"
+
+func shieldOverrideRecord(statePath string) string {
+	return filepath.Join(statePath, shieldOverrideRecordName)
+}
+
+func readShieldOverrideRecord(statePath string) ([]string, error) {
+	data, err := os.ReadFile(shieldOverrideRecord(statePath)) // #nosec G304 -- fixed name in the root-only state directory.
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	if err := json.Unmarshal(data, &paths); err != nil {
+		return nil, fmt.Errorf("%s: %w", shieldOverrideRecordName, err)
+	}
+	return paths, nil
+}
+
+// recordShieldOverrideFile adds path to the record; the caller holds
+// shieldOverrideMu.
+func recordShieldOverrideFile(statePath, path string) error {
+	if !utf8.ValidString(path) {
+		return errors.New("configuration path cannot be stored as JSON")
+	}
+	if statePath == "" || !filepath.IsAbs(statePath) {
+		return errors.New("no state directory to record the change in")
+	}
+	paths, err := readShieldOverrideRecord(statePath)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(paths, path) {
+		return nil
+	}
+	paths = append(paths, path)
+	slices.Sort(paths)
+	return atomicio.AtomicWriteJSON(shieldOverrideRecord(statePath), 0o600, paths)
+}
+
+// ShieldOverridesRecorded reports whether CSM has settings to put back.
+func ShieldOverridesRecorded(statePath string) bool {
+	_, err := os.Lstat(shieldOverrideRecord(statePath))
+	return err == nil
+}
+
+// RestoreAllShieldOverrides puts back every setting CSM switched off and,
+// when all of them are back, removes the record and the prelude list.
+func RestoreAllShieldOverrides(ctx context.Context, statePath string) (int, error) {
+	shieldOverrideMu.Lock()
+	defer shieldOverrideMu.Unlock()
+	paths, err := readShieldOverrideRecord(statePath)
+	if err != nil {
+		return 0, err
+	}
+	restored := 0
+	var failed []error
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return restored, err
+		}
+		n, err := RestoreShieldOverrides(path)
+		restored += n
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			failed = append(failed, fmt.Errorf("%s: %w", path, err))
+		}
+	}
+	if len(failed) > 0 {
+		return restored, errors.Join(failed...)
+	}
+	for _, p := range []string{shieldPreludeListPath, shieldOverrideRecord(statePath)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return restored, err
+		}
+	}
+	return restored, nil
+}

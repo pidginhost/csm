@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -9,12 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/build/packaging"
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/auditd"
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
@@ -59,6 +62,9 @@ type installerOperations struct {
 	// removeWebserverIntegration removes the webserver integration snippet
 	// through its configtest-then-reload flow.
 	removeWebserverIntegration func() error
+	// restoreShieldOverrides puts back the per-directory prepend settings
+	// CSM switched off, returning how many lines it restored.
+	restoreShieldOverrides func(statePath string) (int, error)
 }
 
 // challengeMapDir holds the webserver-readable challenge maps.
@@ -83,7 +89,7 @@ func removeWebserverIntegrationSnippet() error {
 func (inst *Installer) ops() installerOperations {
 	ops := installerOperations{
 		getuid: os.Getuid,
-		// #nosec G204 -- uninstall passes only fixed system commands and literal arguments.
+		// #nosec G204 -- fixed commands with literal arguments or a validated PHP-FPM unit.
 		runCommand:                 func(name string, args ...string) error { return exec.Command(name, args...).Run() },
 		remove:                     os.Remove,
 		removeAll:                  os.RemoveAll,
@@ -97,6 +103,9 @@ func (inst *Installer) ops() installerOperations {
 		deployLogrotate:            deployLogrotate,
 		daemonLive:                 isDaemonLive,
 		removeWebserverIntegration: removeWebserverIntegrationSnippet,
+		restoreShieldOverrides: func(statePath string) (int, error) {
+			return checks.RestoreAllShieldOverrides(context.Background(), statePath)
+		},
 		acquireStateLock: func(statePath string) (func(), error) {
 			lock, err := acquireStoppedDaemonStateLock(statePath)
 			if err != nil {
@@ -141,6 +150,12 @@ func (inst *Installer) ops() installerOperations {
 	}
 	if custom.removeAuditd != nil {
 		ops.removeAuditd = custom.removeAuditd
+	}
+	if custom.restoreShieldOverrides != nil {
+		ops.restoreShieldOverrides = custom.restoreShieldOverrides
+	} else {
+		// As below: a test operations table never rewrites account files.
+		ops.restoreShieldOverrides = func(string) (int, error) { return 0, nil }
 	}
 	if custom.removeModSecRules != nil {
 		ops.removeModSecRules = custom.removeModSecRules
@@ -312,6 +327,11 @@ func (inst *Installer) Uninstall(purge bool) error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
 	}
+	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
+		return fmt.Errorf("restoring website prepend settings: %w", err)
+	} else if restored > 0 {
+		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
+	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
 		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
 			if !errors.Is(immutableErr, errImmutableUnsupported) {
@@ -400,7 +420,7 @@ func (inst *Installer) Uninstall(purge bool) error {
 	}
 
 	// Remove PHP Shield
-	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath} {
+	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath, phpShieldPreludeListPath} {
 		if err := removeInstallerPath(ops.remove, target); err != nil {
 			return err
 		}
@@ -1031,24 +1051,51 @@ var (
 	phpShieldEventDir        = phpshield.EventDir
 	phpShieldEventSocketPath = phpshield.EventSocketPath
 	phpShieldEventLogPath    = phpshield.EventLogPath
-	phpShieldIniDirGlobs     = []string{
-		"/opt/cpanel/ea-php*/root/etc/php.d",
-		"/opt/alt/php*/etc/php.d",
-		"/usr/local/lsws/lsphp*/etc/php.d",
-	}
+	phpShieldIniDirGlobs     = phpshield.IniDirGlobs
+	phpShieldProcRoot        = "/proc"
 )
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
 var shieldContent = `<?php
-// CSM PHP Shield v2.2.0 - Runtime Protection (auto_prepend_file)
+// CSM PHP Shield v2.3.0 - Runtime Protection (auto_prepend_file)
 // Fails open: errors don't break sites. See configs/php_shield.php for docs.
 try {
-    define('CSM_SHIELD_VERSION', '2.2.0');
+    define('CSM_SHIELD_VERSION', '2.3.0');
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
     define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
+    define('CSM_SHIELD_PRELUDES', '/opt/csm/shield/preludes.json');
     $csm_script = isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '';
-    if ($csm_script === '' || $csm_script === __FILE__) return;
+    if ($csm_script !== '' && $csm_script !== __FILE__) csm_checks($csm_script);
+} catch (Throwable $e) {
+} catch (Exception $e) {}
+// Plugin prelude after the checks, at file scope as auto_prepend_file would run it.
+if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
+    $csm_prelude = null;
+    try {
+        $csm_prelude = csm_prelude_for($csm_script);
+        if ($csm_prelude !== null && !CSMShieldPreludeStream::prepare($csm_prelude)) $csm_prelude = null;
+    } catch (Throwable $e) {
+        $csm_prelude = null;
+    } catch (Exception $e) {
+        $csm_prelude = null;
+    }
+    // No finally: the Shield also loads into PHP 5 versions without it.
+    if ($csm_prelude !== null) {
+        try {
+            include_once 'csmshield://prelude';
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
+        }
+        try {
+            CSMShieldPreludeStream::release();
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
+        }
+    }
+    unset($csm_prelude);
+}
+function csm_checks($csm_script) {
     // Load config
     $csm_conf = array('blocked_paths' => array('/wp-content/uploads/','/wp-content/upgrade/','/tmp/','/dev/shm/','/var/tmp/'), 'allowed_ips' => array());
     if (@file_exists(CSM_SHIELD_CONF)) { $c = @include CSM_SHIELD_CONF; if (is_array($c)) { if (isset($c['blocked_paths']) && is_array($c['blocked_paths'])) $csm_conf['blocked_paths'] = $c['blocked_paths']; if (isset($c['allowed_ips']) && is_array($c['allowed_ips'])) $csm_conf['allowed_ips'] = $c['allowed_ips']; } }
@@ -1099,7 +1146,7 @@ try {
             csm_log_event('EVAL_FATAL', $e['file'], 'Fatal in eval(): ' . substr($e['message'], 0, 200));
         }
     });
-} catch (Exception $e) {}
+}
 function csm_code_only($src) {
     if (!function_exists('token_get_all')) return $src;
     $out = ''; $quoted = false; $heredoc = false;
@@ -1199,11 +1246,7 @@ function csm_exempt($script) {
         if (!function_exists($fn)) return false;
     }
     if ($script === '' || $script[0] !== '/' || preg_match('#/(?:\.{1,2}(?:/|$)|/|$)|[\x00\r\n]#', $script)) return false;
-    $dir = @lstat(dirname(CSM_SHIELD_EXEMPT));
-    $list = @lstat(CSM_SHIELD_EXEMPT);
-    $owner = 0;
-    if (!$dir || !$list || $dir['uid'] !== $owner || $list['uid'] !== $owner ||
-        ($dir['mode'] & 0170022) !== 0040000 || ($list['mode'] & 0170022) !== 0100000) return false;
+    if (!csm_trusted_list(CSM_SHIELD_EXEMPT)) return false;
     $homes = @file(CSM_SHIELD_EXEMPT);
     if (!is_array($homes)) return false;
     foreach ($homes as $line) {
@@ -1213,6 +1256,84 @@ function csm_exempt($script) {
         return $resolved !== false && strpos($resolved, $home . '/') === 0;
     }
     return false;
+}
+function csm_trusted_list($path) {
+    $dir = @lstat(dirname($path));
+    $list = @lstat($path);
+    $owner = 0;
+    return $dir && $list && $dir['uid'] === $owner && $list['uid'] === $owner &&
+        ($dir['mode'] & 0170022) === 0040000 && ($list['mode'] & 0170022) === 0100000;
+}
+// .user.ini entries reach only scripts inside the document root; .htaccess
+// entries their subtree. The command line reads no per-directory settings.
+function csm_prelude_for($script) {
+    if (PHP_SAPI === 'cli') return null;
+    if (PHP_SAPI === 'phpdbg' || PHP_SAPI === 'cli-server' || !csm_trusted_list(CSM_SHIELD_PRELUDES)) return null;
+    if (!function_exists('json_decode')) return null;
+    $list = json_decode(@file_get_contents(CSM_SHIELD_PRELUDES), true);
+    if (!is_array($list)) return null;
+    $dir = dirname($script);
+    $resolved = @realpath($script);
+    if ($resolved === false) return null;
+    $root = !empty($_SERVER['DOCUMENT_ROOT']) ? @realpath($_SERVER['DOCUMENT_ROOT']) : false;
+    $best = null;
+    foreach ($list as $entry) {
+        if (!isset($entry['dir'], $entry['prelude'], $entry['kind'], $entry['file_id'])) continue;
+        $d = $entry['dir'];
+        if (!is_string($d) || $d === '' || ($dir !== $d && strpos($dir, $d . '/') !== 0) ||
+            strpos($resolved, $d . '/') !== 0) continue;
+        if ($entry['kind'] === 'user_ini') {
+            if ($root === false || ($d !== $root && strpos($d, rtrim($root, '/') . '/') !== 0)) continue;
+        } elseif ($entry['kind'] !== 'htaccess') {
+            continue;
+        }
+        if ($best === null || strlen($d) > strlen($best['dir'])) $best = $entry;
+    }
+    return $best;
+}
+
+// PHP includes by name. Give it the open file checked against the daemon's
+// record, while keeping __FILE__, __DIR__ and include_once at the plugin path.
+class CSMShieldPreludeStream {
+    public $context;
+    private static $file;
+    private static $path;
+
+    public static function prepare($entry) {
+        foreach (array('fopen', 'fstat', 'fclose', 'realpath', 'is_file', 'stream_wrapper_register', 'stream_wrapper_unregister') as $fn) {
+            if (!function_exists($fn)) return false;
+        }
+        $path = $entry['prelude'];
+        if ($path === __FILE__ || @realpath($path) !== $path || !@is_file($path)) return false;
+        $file = @fopen($path, 'rbne');
+        if (!$file) return false;
+        $st = fstat($file);
+        if (!$st || ($st['mode'] & 0170000) !== 0100000 ||
+            $st['dev'] . ':' . $st['ino'] . ':' . $st['uid'] !== $entry['file_id'] ||
+            !@stream_wrapper_register('csmshield', __CLASS__)) {
+            fclose($file);
+            return false;
+        }
+        self::$file = $file;
+        self::$path = $path;
+        return true;
+    }
+
+    public static function release() {
+        stream_wrapper_unregister('csmshield');
+        fclose(self::$file);
+        self::$file = null;
+    }
+
+    public function stream_open($path, $mode, $options, &$opened_path) {
+        $opened_path = self::$path;
+        return $path === 'csmshield://prelude' && $mode === 'rb';
+    }
+
+    public function stream_read($count) { return fread(self::$file, $count); }
+    public function stream_eof() { return feof(self::$file); }
+    public function stream_stat() { return fstat(self::$file); }
+    public function stream_set_option($option, $arg1, $arg2) { return false; }
 }
 function csm_block($type, $script, $details) {
     if (csm_exempt($script)) { csm_log_event('EXEMPT_' . $type, $script, $details); return; }
@@ -1362,20 +1483,63 @@ func discoverPHPShieldIniDirs() []string {
 	return dirs
 }
 
-func writePHPShieldIniFiles() int {
-	deployed := 0
+func phpShieldIniContent() string {
+	return fmt.Sprintf("; CSM PHP Shield - runtime protection\nauto_prepend_file = %s\n", phpShieldPath)
+}
+
+// writePHPShieldIniFiles returns how many PHP versions are set to load the
+// Shield and the ini directories whose setting it wrote. An unchanged file
+// is left alone, so its PHP-FPM needs no restart.
+func writePHPShieldIniFiles() (deployed int, changed []string, err error) {
+	iniContent := phpShieldIniContent()
 	for _, iniDir := range discoverPHPShieldIniDirs() {
-		iniPath := filepath.Join(iniDir, "zzz_csm_shield.ini")
-		iniContent := fmt.Sprintf("; CSM PHP Shield - runtime protection\nauto_prepend_file = %s\n", phpShieldPath)
-		// #nosec G306 -- PHP .ini loaded by every PHP interpreter; world-read required.
-		if err := os.WriteFile(iniPath, []byte(iniContent), 0644); err != nil {
-			fmt.Fprintf(os.Stderr, "  Warning: could not write %s: %v\n", iniPath, err)
+		iniPath := filepath.Join(iniDir, phpshield.IniName)
+		if info, statErr := os.Lstat(iniPath); statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(iniContent)) {
+			if current, readErr := os.ReadFile(iniPath); readErr == nil && string(current) == iniContent { // #nosec G304 -- fixed regular file in a root-owned PHP scan directory.
+				deployed++
+				continue
+			}
+		}
+		// A master starting during installation must never see a truncated ini.
+		if writeErr := atomicio.AtomicWrite(iniPath, 0644, []byte(iniContent)); writeErr != nil {
+			err = errors.Join(err, fmt.Errorf("writing %s: %w", iniPath, writeErr))
 			continue
 		}
 		fmt.Printf("  Configured: %s\n", iniPath)
 		deployed++
+		changed = append(changed, iniDir)
 	}
-	return deployed
+	return deployed, changed, err
+}
+
+// A reload re-executes the master with its old start time, so only a
+// restart lets coverage checks establish that it read the new setting.
+func (inst *Installer) restartPHPFPM(dirs []string) error {
+	if len(dirs) == 0 {
+		return nil
+	}
+	ops := inst.ops()
+	var done []string
+	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
+	if err != nil {
+		err = fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", err)
+	}
+	for _, m := range masters {
+		if !slices.Contains(dirs, m.IniDir) || slices.Contains(done, m.Unit) {
+			continue
+		}
+		if m.Unit == "" {
+			err = errors.Join(err, fmt.Errorf("restart PHP-FPM for %s manually", m.IniDir))
+			continue
+		}
+		done = append(done, m.Unit)
+		if runErr := ops.runCommand("systemctl", "restart", m.Unit); runErr != nil {
+			err = errors.Join(err, fmt.Errorf("restart %s manually: %w", m.Unit, runErr))
+			continue
+		}
+		fmt.Printf("  Restarted %s\n", m.Unit)
+	}
+	return err
 }
 
 // InstallPHPShield deploys the PHP runtime protection shield.
@@ -1404,18 +1568,19 @@ func (inst *Installer) InstallPHPShield() error {
 	// Generate shield config with allowed IPs from main config
 	inst.deployShieldConfig()
 
-	deployed := writePHPShieldIniFiles()
+	deployed, changed, writeErr := writePHPShieldIniFiles()
+	restartErr := inst.restartPHPFPM(changed)
 
 	if deployed == 0 {
 		fmt.Println("  Warning: no PHP versions found to configure. Deploy manually:")
 		fmt.Printf("  echo 'auto_prepend_file = %s' > /path/to/php.d/zzz_csm_shield.ini\n", phpShieldPath)
 	} else {
-		fmt.Printf("  PHP Shield active for %d PHP versions\n", deployed)
+		fmt.Printf("  PHP Shield configured for %d PHP versions\n", deployed)
 		fmt.Println("  Restart PHP: systemctl restart lsws || apachectl graceful")
 	}
 
 	// Patch config to enable PHP Shield monitoring in daemon.
-	if err := inst.patchConfigPHPShield(true); err != nil {
+	if err := errors.Join(writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
 		return err
 	}
 
@@ -1455,9 +1620,10 @@ func (inst *Installer) EnablePHPShield() error {
 	}
 
 	inst.deployShieldConfig()
-	deployed := writePHPShieldIniFiles()
+	deployed, changed, writeErr := writePHPShieldIniFiles()
+	restartErr := inst.restartPHPFPM(changed)
 
-	if err := inst.patchConfigPHPShield(true); err != nil {
+	if err := errors.Join(writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
 		return err
 	}
 
@@ -1469,23 +1635,55 @@ func (inst *Installer) EnablePHPShield() error {
 
 // DisablePHPShield removes .ini files but keeps the shield PHP for easy re-enable.
 func (inst *Installer) DisablePHPShield() error {
-	if os.Getuid() != 0 {
+	ops := inst.ops()
+	if ops.getuid() != 0 {
 		return fmt.Errorf("must be run as root")
 	}
 
-	iniGlob, _ := filepath.Glob("/opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini")
-	for _, p := range iniGlob {
-		if err := os.Remove(p); err != nil {
-			fmt.Printf("Warning: could not remove %s: %v\n", p, err)
+	var removed []string
+	var removeErr error
+	for _, dir := range discoverPHPShieldIniDirs() {
+		path := filepath.Join(dir, phpshield.IniName)
+		if err := ops.remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				removeErr = errors.Join(removeErr, fmt.Errorf("removing %s: %w", path, err))
+			}
+			continue
 		}
+		removed = append(removed, dir)
 	}
-
-	if err := inst.patchConfigPHPShield(false); err != nil {
+	restartErr := inst.restartPHPFPM(removed)
+	if err := errors.Join(removeErr, restartErr, inst.patchConfigPHPShield(false)); err != nil {
 		return err
 	}
 
 	fmt.Println("PHP Shield disabled (ini files removed, shield PHP file preserved)")
 	fmt.Println("Restart PHP: systemctl restart lsws || apachectl graceful")
+	fmt.Println("Restart CSM: systemctl restart csm.service (puts back the per-directory prepend settings CSM switched off)")
+	return nil
+}
+
+// RestorePHPShieldOverrides puts back the per-directory prepend settings the
+// Shield response switched off. Package removal runs it after stopping the
+// daemon; a running daemon would switch them straight off again.
+func (inst *Installer) RestorePHPShieldOverrides() error {
+	ops := inst.ops()
+	if ops.getuid() != 0 {
+		return fmt.Errorf("must be run as root")
+	}
+	if ops.daemonLive() {
+		return fmt.Errorf("csm.service is running; stop it first, or disable PHP Shield and restart csm instead")
+	}
+	release, err := ops.acquireStateLock(inst.StatePath)
+	if err != nil {
+		return fmt.Errorf("acquiring stopped daemon state lock: %w", err)
+	}
+	defer release()
+	restored, err := ops.restoreShieldOverrides(inst.StatePath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d per-directory PHP prepend setting line(s) restored\n", restored)
 	return nil
 }
 

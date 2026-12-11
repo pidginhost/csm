@@ -917,3 +917,29 @@ func TestJavaFindingUsesOnlyVerifiedOwner(t *testing.T) {
 		}
 	}
 }
+
+// An account whose PHP runs without the Shield shows it on its own page.
+func TestAPIAccountFindingsShowShieldOverride(t *testing.T) {
+	s := newTestServer(t, "tok")
+	s.store.SetLatestFindings([]alert.Finding{{
+		Severity:  alert.High,
+		Check:     "php_shield_override",
+		Message:   "PHP Shield switched off by a per-directory setting: /home/dave/public_html/.htaccess",
+		FilePath:  "/home/dave/public_html/.htaccess",
+		Timestamp: time.Now(),
+	}})
+
+	w := httptest.NewRecorder()
+	s.apiAccountDetail(w, httptest.NewRequest("GET", "/?name=dave", nil))
+	var data struct {
+		Findings []struct {
+			Check string `json:"check"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	if len(data.Findings) != 1 || data.Findings[0].Check != "php_shield_override" {
+		t.Fatalf("findings = %+v, want the Shield override", data.Findings)
+	}
+}

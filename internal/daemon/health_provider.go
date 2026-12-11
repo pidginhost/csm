@@ -127,6 +127,22 @@ func (d *Daemon) StoreSizeMB() float64 {
 
 // SeverityCounts implements health.Provider.
 // Buckets the latest findings by severity name.
+// PHPShieldOff lists the files whose open php_shield_override finding still
+// keeps the Shield from loading.
+func (d *Daemon) PHPShieldOff() []string {
+	if d.store == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range d.store.LatestFindings() {
+		if f.Check == "php_shield_override" && f.FilePath != "" {
+			out = append(out, f.FilePath)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 func (d *Daemon) SeverityCounts() map[string]int {
 	out := map[string]int{"critical": 0, "high": 0, "warning": 0}
 	if d.store == nil {

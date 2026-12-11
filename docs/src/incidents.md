@@ -914,6 +914,7 @@ Attribution gaps:
 | `php_remote_taint` | security event |  |  |
 | `php_shield_block` | security event |  |  |
 | `php_shield_eval` | security event |  |  |
+| `php_shield_override` | security event |  |  |
 | `php_shield_webshell` | security event |  |  |
 | `php_suspicious_execution` | security event |  |  |
 | `php_taint_scan_incomplete` | ignored | self-health |  |

@@ -349,6 +349,10 @@ type learningStatusProvider struct {
 
 func (p learningStatusProvider) LearningStatus() *health.LearningStatus { return p.learning }
 
+func (p learningStatusProvider) PHPShieldOff() []string {
+	return []string{"/home/alice/public_html/.user.ini"}
+}
+
 // Forecast replacement fields have stable names and survive the HTTP
 // status path, including zero counters.
 func TestAPIStatusCarriesForecastReplacements(t *testing.T) {

@@ -21,6 +21,17 @@ import (
 
 const fileResponseStateName = "file-response.json"
 
+// fileResponseBucket names one hourly budget's state and lock files.
+type fileResponseBucket struct{ state, lock string }
+
+var (
+	quarantineResponseBucket = fileResponseBucket{fileResponseStateName, "file-response.lock"}
+	// Switching off a PHP Shield prepend setting has its own budget, so an
+	// account rewriting its setting, or a host's first scan, never pauses
+	// malware quarantine.
+	shieldResponseBucket = fileResponseBucket{"shield-response.json", "shield-response.lock"}
+)
+
 // An attempt is reserved durably as failed before touching a customer file.
 // Interrupted operations therefore keep both their budget and failure charge.
 type fileResponseAttempt struct {
@@ -95,6 +106,10 @@ func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, appl
 // Loader cleanup can establish that a refusal left the file untouched.
 // Release only its own reservation, under the same lock as admission.
 func runReservedFileResponse(cfg *config.Config, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) *alert.Finding {
+	return runBucketedFileResponse(cfg, quarantineResponseBucket, path, info, account, refundRefusal, apply)
+}
+
+func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) *alert.Finding {
 	now := fileResponseNow()
 	notice := func(reason, account, detail string) *alert.Finding {
 		return fileResponseNotice(cfg.StatePath, now, reason, account, detail)
@@ -114,8 +129,8 @@ func runReservedFileResponse(cfg *config.Config, path string, info os.FileInfo, 
 	}
 	// The operator-owned state directory is provisioned at daemon startup.
 	// Never create a new directory here and silently reset a missing state root.
-	lockPath := filepath.Join(cfg.StatePath, "file-response.lock")
-	statePath := filepath.Join(cfg.StatePath, fileResponseStateName)
+	lockPath := filepath.Join(cfg.StatePath, bucket.lock)
+	statePath := filepath.Join(cfg.StatePath, bucket.state)
 	attemptID := rand.Text()
 	admitted := false
 	reserved := func() *alert.Finding {
