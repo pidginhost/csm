@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -889,4 +890,25 @@ func containsSubstring(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestCheckUserINIReportsShieldOverride(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".user.ini")
+	if err := os.WriteFile(path, []byte("allow_url_include = On\nauto_prepend_file = none\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fd := openRawFd(t, path)
+
+	ch := make(chan alert.Finding, 10)
+	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
+	fm.checkUserINI(fd, path, "pi")
+	close(ch)
+	var checks []string
+	for a := range ch {
+		checks = append(checks, a.Check)
+	}
+	if !slices.Contains(checks, "php_shield_override") || !slices.Contains(checks, "php_config_realtime") {
+		t.Fatalf("alerts = %v, want both the override and the weakened setting", checks)
+	}
 }

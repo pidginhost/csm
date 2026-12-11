@@ -623,7 +623,7 @@ func TestReadAndAssessPHPIniFilesDoesNotSerializeDifferentPaths(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = readAndAssessPHPIniFile(st, path)
+			_, _, _ = readAndAssessPHPIniFile(st, path)
 		}()
 	}
 

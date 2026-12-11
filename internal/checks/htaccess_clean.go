@@ -794,7 +794,10 @@ func auditHtaccessContent(ctx context.Context, path string, content []byte) ([]a
 	if ctx.Err() != nil {
 		return nil, nil
 	}
-	return append(findings, patternFindings...), mergeRanges(append(ranges, patternRanges...))
+	findings = append(findings, patternFindings...)
+	// A prepend override is switched off by the Shield response, not removed.
+	findings = append(findings, ShieldOverrideFindings(path, content)...)
+	return findings, mergeRanges(append(ranges, patternRanges...))
 }
 
 // auditHtaccessPatterns runs the per-pattern detectors plus handler abuse.
