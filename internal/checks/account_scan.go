@@ -108,12 +108,11 @@ func RunAccountScan(cfg *config.Config, store *state.Store, account string) []al
 // mutex and never bleed scope into each other.
 func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *state.Store, account string, opts AccountScanOptions) []alert.Finding {
 	// Verify account exists
-	homeDir := accountHomeDir(account)
-	if _, err := osFS.Stat(homeDir); os.IsNotExist(err) {
+	if _, err := statScanHome(account); os.IsNotExist(err) {
 		return []alert.Finding{{
 			Severity:  alert.Warning,
 			Check:     "account_scan",
-			Message:   fmt.Sprintf("Account '%s' not found (no %s directory)", account, homeDir),
+			Message:   fmt.Sprintf("Account '%s' not found", account),
 			Timestamp: time.Now(),
 		}}
 	}
@@ -366,6 +365,7 @@ func containsHomeReference(path string) bool {
 }
 
 func textHomeScope(text, account string) (hasHomeRef, hasAccountRef bool) {
+	text, hasHomeRef = omitJailReferences(text)
 	for _, root := range AccountHomeRoots() {
 		root = filepath.ToSlash(filepath.Clean(root))
 		for i := 0; i < len(text); {
@@ -437,7 +437,7 @@ func stampTenantIDIfEmpty(findings []alert.Finding, account string) []alert.Find
 // Callers that need the directory path use scanHomeDirPath on each entry.
 func GetScanHomeDirs(ctx context.Context) ([]os.DirEntry, error) {
 	if account := AccountFromContext(ctx); account != "" {
-		info, err := osFS.Stat(accountHomeDir(account))
+		info, err := statScanHome(account)
 		if err != nil {
 			return nil, err
 		}
@@ -452,6 +452,14 @@ func GetScanHomeDirs(ctx context.Context) ([]os.DirEntry, error) {
 		entries = append(entries, rootedDirEntry{DirEntry: h.Entry, root: h.Root})
 	}
 	return entries, nil
+}
+
+func statScanHome(account string) (os.FileInfo, error) {
+	home := accountHomeDir(account)
+	if home == "" {
+		return nil, os.ErrNotExist
+	}
+	return osFS.Stat(home)
 }
 
 // rootedDirEntry remembers which account root an entry came from.
@@ -498,8 +506,8 @@ func webRootPatternsChecked(cfg *config.Config) ([]string, bool) {
 	return patterns, err == nil
 }
 
-// ResolveWebRoots returns the list of directory paths CSM should scan for
-// web-facing content (wp-config.php, .htaccess, public_html trees, etc.).
+// ResolveWebRoots returns the document roots used to map realtime events.
+// Filesystem scans use ResolveScanWebRoots or resolveWebRootsChecked.
 //
 // Resolution order:
 //  1. If cfg.AccountRoots is set, expand each glob and return the result.
@@ -511,8 +519,18 @@ func webRootPatternsChecked(cfg *config.Config) ([]string, bool) {
 //
 // Each returned path is an absolute directory that exists on disk.
 func ResolveWebRoots(cfg *config.Config) []string {
+	return webRootsWithFileGlob(cfg, osFS.Glob)
+}
+
+// ResolveScanWebRoots prunes jail mounts during discovery for filesystem
+// scans and remediation. Realtime monitors use the full mapping above.
+func ResolveScanWebRoots(cfg *config.Config) []string {
+	return webRootsWithFileGlob(cfg, scanGlob)
+}
+
+func webRootsWithFileGlob(cfg *config.Config, glob func(string) ([]string, error)) []string {
 	roots, _ := resolveWebRootsWithGlob(cfg, func(pattern string) ([]string, bool) {
-		matches, err := osFS.Glob(pattern)
+		matches, err := glob(pattern)
 		return matches, err == nil
 	})
 	return roots

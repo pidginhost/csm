@@ -428,7 +428,7 @@ CSM refuses the action when the budget state is busy, unreadable, incomplete or 
 
 Automatic quarantine of a directory or a special file is always refused, because one directory move can affect any number of files. Manual remediation stays available after you review the detection.
 
-On cPanel, the jailed-shell tree is not account content: it shows the server's own system directories through a second path. Scans skip it, and file actions refuse a file inside it. Review such a file at its real location.
+On cPanel, jailed-shell directories expose the server's files through a second path. Account scans skip those directories. Manual cleaning, quarantine and restore refuse those paths. Automatic file response refuses them before reserving an action or charging a failure. Review the file at its real location.
 
 When responses pause:
 

@@ -164,7 +164,7 @@ func TestResolveWebRootsSkipsNonDirectories(t *testing.T) {
 	}
 }
 
-func TestResolveWebRootsCPanelFallback(t *testing.T) {
+func TestResolveScanWebRootsCPanelFallback(t *testing.T) {
 	platform.ResetForTest()
 	t.Cleanup(platform.ResetForTest)
 	platform.SetOverrides(platform.Overrides{
@@ -177,22 +177,12 @@ func TestResolveWebRootsCPanelFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	called := false
-	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			called = true
-			if pattern == "/home/*/public_html" {
-				return []string{root}, nil
-			}
-			return nil, nil
-		},
-		stat: os.Stat,
-	})
-
-	got := ResolveWebRoots(&config.Config{}) // no AccountRoots → falls to cPanel default
-	if !called {
-		t.Error("Glob should have been called for the cPanel fallback pattern")
+	withPlatformHomeRoot(t, tmp)
+	withJailMountRoots(t, filepath.Join(tmp, "virtfs"))
+	if err := os.MkdirAll(filepath.Join(tmp, "virtfs", "public_html"), 0755); err != nil {
+		t.Fatal(err)
 	}
+	got := ResolveScanWebRoots(&config.Config{})
 	if len(got) != 1 || got[0] != root {
 		t.Errorf("expected single root %q, got %v", root, got)
 	}

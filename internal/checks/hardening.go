@@ -34,7 +34,7 @@ func CheckOpenBasedir(ctx context.Context, _ *config.Config, _ *state.Store) []a
 	// For users without CageFS, check if open_basedir is set
 	for _, user := range users {
 		// Skip if CageFS is active for this user
-		if !disabledUsers[user] {
+		if !disabledUsers[user] || accountHomeDir(user) == "" {
 			continue
 		}
 

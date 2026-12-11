@@ -259,8 +259,8 @@ func CheckPHPConfigChanges(ctx context.Context, cfg *config.Config, store *state
 			}
 		}
 
-		roots := []string{filepath.Join(accountHomeDir(user), "public_html")}
-		rootSet := map[string]struct{}{roots[0]: {}}
+		var roots []string
+		rootSet := make(map[string]struct{})
 		addRoot := func(root string) bool {
 			root = filepath.Clean(root)
 			if _, duplicate := rootSet[root]; duplicate {
@@ -279,6 +279,9 @@ func CheckPHPConfigChanges(ctx context.Context, cfg *config.Config, store *state
 			return true
 		}
 
+		if home := accountHomeDir(user); home != "" {
+			addRoot(filepath.Join(home, "public_html"))
+		}
 		hasAuthoritativeRoot := false
 		for _, vh := range cpanelVhosts {
 			if vh.user != user {
@@ -424,6 +427,9 @@ func phpIniFallbackRoots(
 		return nil, false, nil
 	}
 	home := accountHomeDir(user)
+	if home == "" {
+		return nil, true, nil
+	}
 	var roots []string
 	entriesSeen := 0
 	complete, err := forEachPHPIniDirEntry(ctx, home, func(entry os.DirEntry) bool {
@@ -699,6 +705,9 @@ func forEachPHPIniDirEntry(
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
+	if InJailMount(path) {
+		return true, nil
+	}
 	if _, productionFS := osFS.(realOS); !productionFS {
 		entries, err := osFS.ReadDir(path)
 		if err != nil {
@@ -803,7 +812,7 @@ func PHPConfigRealtimeRootPatterns(cfg *config.Config) []string {
 	if err != nil {
 		return patterns
 	}
-	vhosts, _ := parseUserdataDomainRootsChecked(string(data))
+	vhosts, _ := parseUserdataDomainsForUse(string(data), false)
 	for _, vhost := range vhosts {
 		pattern := phpConfigRealtimeRootPattern(vhost.user, vhost.docroot)
 		if pattern == "" {
@@ -831,7 +840,7 @@ func RealtimeDocumentRootPatterns(cfg *config.Config) []string {
 	if err != nil {
 		return patterns
 	}
-	vhosts, _ := parseUserdataDomainRootsChecked(string(data))
+	vhosts, _ := parseUserdataDomainsForUse(string(data), false)
 	seen := make(map[string]struct{}, len(patterns)+len(vhosts))
 	for _, pattern := range patterns {
 		seen[filepath.Clean(pattern)] = struct{}{}
