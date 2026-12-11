@@ -169,3 +169,77 @@ func TestScheduleRangeNeedsTwoFreeSlots(t *testing.T) {
 		t.Fatalf("picks %+v, %v; want the range with two free slots", picks, err)
 	}
 }
+
+// A range stamped as a preview is accepted and marks the range feature,
+// since an older build reads a stamped range as a corrupt candidate. On a
+// live ledger the stamped range is uncharged, as a stamped address is.
+func TestAdmissionLedgerRangePreviewStamp(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 1, Unclaimed: 1})
+	f.leaveCeilingCredit(0, 0)
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := f.request("198.51.100.7", f.published(evidenceSpec{target: "198.51.100.7", cursor: "range-preview"}))
+	req.Kind, req.Target, req.Entry, req.Preview = admission.KindBlockSubnet, prefix, admission.EntryMailSubnet, true
+	if bits, _ := f.metaFeatures(); bits&featureRanges != 0 {
+		t.Fatalf("features %#x before any range was stored", bits)
+	}
+	c, created, err := f.l.Enqueue(req)
+	if err != nil || !created || !c.Preview {
+		t.Fatalf("stamped range: %+v, created %v, %v; want a queued preview", c, created, err)
+	}
+	if bits, _ := f.metaFeatures(); bits&(featurePreview|featureRanges) != featurePreview|featureRanges {
+		t.Fatalf("features %#x, want the preview and range bits", bits)
+	}
+	id, _ := c.ID()
+	picks, err := f.l.Schedule(admission.ScheduleLimits{General: 1, Reserved: 1, Members: 1}, nil)
+	if err != nil || len(picks) != 1 || picks[0].ID != id || picks[0].Cost != 0 {
+		t.Fatalf("picks %+v, %v; want the stamped range, uncharged", picks, err)
+	}
+	if _, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
+		t.Fatalf("reopening a ledger with a stamped range: %v", err)
+	}
+}
+
+// On a live ledger a range is charged work: its reservation spends one
+// ceiling unit and two set slots. With one free slot the schedule defers
+// the next range as set_full and evicts nothing for it, and its
+// reservation is refused the same way.
+func TestAdmissionLedgerRangeChargesOneUnitTwoSlots(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 8, Unclaimed: 3})
+	low := f.verifiedWith("192.0.2.20", admission.SeverityWarning, time.Hour)
+	_, first := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityCritical)
+	picks, err := f.l.Schedule(allSlots, nil)
+	if err != nil || len(picks) != 1 || picks[0].ID != first || picks[0].Cost != 1 {
+		t.Fatalf("picks %+v, %v; want the range, charged one unit", picks, err)
+	}
+	charged := f.ceilingState()
+	if _, _, granted, err := f.l.Reserve(first, picks[0].Lane, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("reserving the range: granted %v, %v", granted, err)
+	}
+	if got := f.ceilingState(); got.General.Used != charged.General.Used+1 || got.Reserved != charged.Reserved {
+		t.Fatalf("ceiling %+v, before %+v; want one general unit", got, charged)
+	}
+	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 3}) {
+		t.Fatalf("tally %+v, %v; want the address and the range's two slots", tally, err)
+	}
+	_, second := f.rangeQueued("203.0.113.0/24", "203.0.113.7", admission.SeverityCritical)
+	charged = f.ceilingState()
+	if picks, err = f.l.Schedule(allSlots, nil); err != nil || len(picks) != 0 {
+		t.Fatalf("picks %+v, %v; want none with one free slot", picks, err)
+	}
+	if c := f.candidateOf(second); c.State != admission.StateQueued || c.Reason != admission.ReasonSetFull {
+		t.Fatalf("second range %s/%s, want queued as set_full", c.State, c.Reason)
+	}
+	_, _, granted, err := f.l.Reserve(second, admission.LaneGeneral, f.wall.Add(time.Hour))
+	wantLedgerReason(t, "a range with one free slot", err, admission.ReasonSetFull)
+	if rec, found := f.effectOf(low); granted || !found || rec.EvictedBy != "" {
+		t.Fatalf("granted %v, low record %+v found %v; want it unclaimed", granted, rec, found)
+	}
+	if got := f.ceilingState(); got != charged {
+		t.Fatalf("ceiling %+v, want %+v unchanged", got, charged)
+	}
+}

@@ -302,6 +302,26 @@ func (q *queueTx) customerWithheld(c admission.Candidate) error {
 	return &admission.WithheldForCustomer{Account: account}
 }
 
+// withheld ends queued work lc that customer standing withholds and
+// reports true, so work a schedule would defer does not wait until it
+// ages out. The handle reports the ending with the withheld refusal,
+// which names the account, as a reservation's does. A root read error is
+// returned.
+func (q *queueTx) withheld(lc liveCandidate) (bool, error) {
+	err := q.customerWithheld(lc.c)
+	var w *admission.WithheldForCustomer
+	if !errors.As(err, &w) {
+		return false, err
+	}
+	if err = q.end(lc, admission.ReasonCustomerStanding); err != nil {
+		return true, err
+	}
+	if q.refused != nil {
+		*q.refused = append(*q.refused, refusedEnding{c: lc.c, err: w, at: q.now})
+	}
+	return true, nil
+}
+
 // endDryRun ends queued candidate c as a dry run and releases its queue
 // position without a queue event: its one count is the dry-run outcome.
 // The caller counts the transition.

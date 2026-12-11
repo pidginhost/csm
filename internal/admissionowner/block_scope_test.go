@@ -227,6 +227,31 @@ func TestRespondPreviewQueuesStampedPreview(t *testing.T) {
 	}
 }
 
+// A range handed over as a preview keeps its stamp, as an address block
+// does.
+func TestRespondPreviewStampsRange(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
+	turn(t, o)
+	finding := sshFinding(f.host.now(), "offset=range-preview", alert.High)
+	finding.SourceIP = "198.51.100.7"
+	root, err := o.Mint(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = o.RespondPreview(admission.KindBlockSubnet, "198.51.100.0/24", root, admission.EntryMailSubnet); err != nil {
+		t.Fatal(err)
+	}
+	if err = o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	queued := queuedCandidates(t, o)
+	if len(queued) != 1 || queued[0].Key.Kind != admission.KindBlockSubnet || !queued[0].Preview {
+		t.Fatalf("queued = %+v, want one preview-stamped range", queued)
+	}
+}
+
 // A live owner previews a block outside its rollout even after a reload
 // adds that entry to the rollout.
 func TestEntryOutsideRolloutStaysPreview(t *testing.T) {

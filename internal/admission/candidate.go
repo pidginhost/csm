@@ -81,8 +81,9 @@ type Candidate struct {
 	// PreviewTTL is the selected lifetime. The first executable request
 	// replaces a preview's lifetime. Zero uses the configured lifetime.
 	PreviewTTL time.Duration
-	// Preview marks block work the legacy writer still applies: admission
-	// only previews it. An arrival admission must execute clears it.
+	// Preview marks an address or range block the legacy writer still
+	// applies: admission only previews it. An arrival admission must
+	// execute clears it.
 	Preview bool
 	// Long marks a block reserved with the long lifetime; retries keep it.
 	Long bool
@@ -207,7 +208,7 @@ func (c Candidate) record() (candidateRecord, error) {
 	if c.PreviewTTL < 0 {
 		return bad("candidate preview lifetime is negative")
 	}
-	if c.Preview && c.Key.Kind != KindBlockIP {
+	if c.Preview && c.Key.Kind != KindBlockIP && c.Key.Kind != KindBlockSubnet {
 		return bad("only a block can be preview-only")
 	}
 	if c.Long && (c.Key.Kind != KindBlockIP || c.Attempts == 0) {

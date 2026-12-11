@@ -55,6 +55,10 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	if err == nil && c.Preview {
 		err = addFeature(tx, featurePreview)
 	}
+	// An older build reads a stamped range as a corrupt candidate.
+	if err == nil && c.Preview && c.Key.Kind == admission.KindBlockSubnet {
+		err = addFeature(tx, featureRanges)
+	}
 	if err == nil && c.Central != 0 {
 		err = addFeature(tx, featureCentral)
 	}
@@ -69,7 +73,7 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 
 // rootSet returns the request's roots sorted and unique, bounded by MaxRoots.
 func rootSet(req admission.CandidateRequest) ([]admission.EvidenceID, error) {
-	if req.Preview && req.Kind != admission.KindBlockIP {
+	if req.Preview && req.Kind != admission.KindBlockIP && req.Kind != admission.KindBlockSubnet {
 		return nil, refusal(admission.ReasonInvalid, "only a block can be preview-only")
 	}
 	if req.PreviewTTL < 0 {

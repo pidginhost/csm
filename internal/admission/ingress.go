@@ -197,7 +197,7 @@ func (in *Ingress) Submit(s Submission) error {
 	if s.PreviewTTL < 0 {
 		return refused(refuse(ReasonInvalid, "response lifetime is negative"), Tier{})
 	}
-	if s.Preview && s.Kind != KindBlockIP {
+	if s.Preview && s.Kind != KindBlockIP && s.Kind != KindBlockSubnet {
 		return refused(refuse(ReasonInvalid, "only a block can be preview-only"), Tier{})
 	}
 	if s.Via != 0 {
