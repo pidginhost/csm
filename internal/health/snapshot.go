@@ -69,6 +69,16 @@ type Snapshot struct {
 	// AntispamLearning is the learner's health; nil while learning does not
 	// run.
 	AntispamLearning *LearningStatus `json:"antispam_learning,omitempty"`
+
+	// PHPShieldOff lists the per-directory PHP settings that still keep PHP
+	// Shield from loading, from their open findings.
+	PHPShieldOff []string `json:"php_shield_off,omitempty"`
+}
+
+// ShieldCoverageProvider is implemented by daemons that track PHP Shield
+// override findings.
+type ShieldCoverageProvider interface {
+	PHPShieldOff() []string
 }
 
 // AutomationStatus summarizes the live automation safety state. It is

@@ -71,6 +71,17 @@ The `htaccess` check combines a generic scanner with ten per-pattern detectors. 
 
 Realtime detection uses the combined audit too: the generic scanner plus the per-pattern detectors.
 
+#### PHP Shield prepend settings
+
+With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.ini` that sets `auto_prepend_file` to anything other than the Shield, in real time and in scheduled scans. PHP keeps one prepend value, so such a setting stops the Shield loading for that directory tree.
+
+| Setting | Severity | Automatic response |
+|---------|----------|--------------------|
+| The prelude of an installed Wordfence, MalCare, NinjaFirewall or Really Simple Security | Warning | The line is commented out and the Shield loads the plugin's prelude after its own checks, so the plugin keeps working. |
+| Any other file, or a cleared value | High | The line is commented out. |
+
+The response runs with `auto_response.enabled` and counts toward the automatic file response limits. Each line it switches off starts with `# csm-shield-off: ` or `; csm-shield-off: ` and keeps the original text. Uninstalling CSM, or disabling the Shield and restarting CSM, puts the lines back.
+
 #### Automatic .htaccess cleaning
 
 Automatic cleaning runs only when `auto_response.clean_htaccess` is on.
