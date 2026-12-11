@@ -54,7 +54,7 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	rounding := iniDir("ea-php84", 4001*time.Second)
 	noShield := iniDir("ea-php74", 0)
 	process(100, master(stale), "0::/system.slice/ea-php82-php-fpm.service\n", 1000*time.Second)
-	process(101, "php-fpm: pool csmgate\x00", "0::/system.slice/ea-php82-php-fpm.service\n", 1500*time.Second)
+	process(101, "php-fpm: pool alice\x00", "0::/system.slice/ea-php82-php-fpm.service\n", 1500*time.Second)
 	process(200, master(fresh), "12:pids:/system.slice/ea-php83-php-fpm.service\n", 5000*time.Second)
 	process(300, master(rounding), "0::/system.slice/ea-php84-php-fpm.service\n", 4000*time.Second)
 	process(400, master(noShield), "0::/system.slice/ea-php74-php-fpm.service\n", 10*time.Second)
