@@ -665,11 +665,11 @@ func (a *Anonymizer) VerifyAction(o anonAction) error {
 		(o.Refusal != "" && !strings.HasPrefix(o.ReasonKind, "admission_")):
 		valid = valid && a.verifySummary(o)
 	case strings.HasPrefix(o.ReasonKind, "admission_"):
-		withheld := o.Result == string(actionlog.Refused) && o.Refusal == stepRefusal && o.HasError
 		valid = valid && o.Op == "respond.block_ip" && admissionKinds[o.Action] && o.Actor == string(actionlog.Daemon) &&
-			(admissionAttemptResults[o.Result] && o.Refusal == "" || withheld) && o.ActionID != "" && o.ActionVersion > 0 && o.FindingID != "" &&
+			(admissionAttemptResults[o.Result] && o.Refusal == "" || validWithheldOutcome(o)) &&
+			o.ActionID != "" && o.ActionVersion > 0 && o.FindingID != "" &&
 			o.TargetKind == admissionTargetKind(o.Action) && a.validTarget(o.anonTarget, addressTargetKinds) &&
-			validStepPreview(o.Action, o.Result, o.Preview)
+			validStepPreview(o.Action, o.Result, o.Preview, o.HasError)
 	default:
 		valid = valid && o.Preview == "" && o.ReasonKind != "check" && actionAllowed(shape, o.Op, o.Action) && actionActors[o.Actor] &&
 			actionResults[o.Result] && a.validTarget(o.anonTarget, actionTargetKinds(shape, o.Action))

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -181,7 +180,10 @@ func legacyKind(o anonAction) string {
 // count.
 func listedRule(o anonAction, check, reason string, judged []string) (string, bool) {
 	if reason == stepRefusal {
-		return cmp.Or(check, "unknown"), true
+		if o.FindingID == "" {
+			return "unknown", true
+		}
+		return check, check != ""
 	}
 	entry := legacyEntry(o)
 	if reason == "policy" && (entry == "netblock" || entry == "permblock" || entry == "challenge_timeout" || entry == "incident" || entry == "incident_spray") {
@@ -533,7 +535,8 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 				p := actions[prior]
 				if p.Result != o.Result || p.FindingID != o.FindingID || p.Action != o.Action || p.anonTarget != o.anonTarget ||
 					p.ReasonKind != o.ReasonKind || p.Preview != o.Preview || p.DurationNS != o.DurationNS ||
-					(!step && !p.Timestamp.Equal(o.Timestamp)) {
+					((!step || withheld) && !p.Timestamp.Equal(o.Timestamp)) ||
+					(withheld && p.ActionVersion != o.ActionVersion) {
 					return nil, nil, errCompareConflict
 				}
 				continue
