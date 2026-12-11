@@ -213,16 +213,34 @@ func Open(statePath string) (*DB, error) {
 }
 
 const (
-	modsecNoEscalateSeededKey              = "modsec:no_escalate_seeded"
-	modsecNoEscalateBrowserSeededKey       = "modsec:no_escalate_seeded_900134"
-	defaultModSecNoEscalateWPEnumerationID = 900112
-	defaultModSecNoEscalateBrowserUploadID = 900134
+	modsecNoEscalateSeededKey               = "modsec:no_escalate_seeded"
+	modsecNoEscalateBrowserSeededKey        = "modsec:no_escalate_seeded_900134"
+	modsecNoEscalateCommentBrowserSeededKey = "modsec:no_escalate_seeded_900136"
+	defaultModSecNoEscalateWPEnumerationID  = 900112
+	defaultModSecNoEscalateBrowserUploadID  = 900134
+	defaultModSecNoEscalateBrowserCommentID = 900136
 )
+
+// browserSteeredRuleSeeds are rules a third-party page can trip from a
+// visitor's browser: upload progress fields and comment payloads. Their
+// denies must not ban the visitor. Each is added once, also on upgrade; an
+// operator can turn its escalation back on.
+var browserSteeredRuleSeeds = []struct {
+	key string
+	id  int
+}{
+	{modsecNoEscalateBrowserSeededKey, defaultModSecNoEscalateBrowserUploadID},
+	{modsecNoEscalateCommentBrowserSeededKey, defaultModSecNoEscalateBrowserCommentID},
+}
 
 func (db *DB) seedDefaultModSecNoEscalateRules() error {
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("meta"))
-		if meta.Get([]byte(modsecNoEscalateSeededKey)) != nil && meta.Get([]byte(modsecNoEscalateBrowserSeededKey)) != nil {
+		pending := meta.Get([]byte(modsecNoEscalateSeededKey)) == nil
+		for _, seed := range browserSteeredRuleSeeds {
+			pending = pending || meta.Get([]byte(seed.key)) == nil
+		}
+		if !pending {
 			return nil
 		}
 		var ids []int
@@ -234,11 +252,10 @@ func (db *DB) seedDefaultModSecNoEscalateRules() error {
 			// WordPress user enumeration is blocked at the HTTP layer only.
 			ids = append(ids, defaultModSecNoEscalateWPEnumerationID)
 		}
-		if meta.Get([]byte(modsecNoEscalateBrowserSeededKey)) == nil && !slices.Contains(ids, defaultModSecNoEscalateBrowserUploadID) {
-			// A third-party page can steer browser-sent upload progress
-			// denies, so they must not ban the visitor. Added once, also on
-			// upgrade; an operator can turn the escalation back on.
-			ids = append(ids, defaultModSecNoEscalateBrowserUploadID)
+		for _, seed := range browserSteeredRuleSeeds {
+			if meta.Get([]byte(seed.key)) == nil && !slices.Contains(ids, seed.id) {
+				ids = append(ids, seed.id)
+			}
 		}
 		val, err := json.Marshal(ids)
 		if err != nil {
@@ -250,7 +267,12 @@ func (db *DB) seedDefaultModSecNoEscalateRules() error {
 		if err := meta.Put([]byte(modsecNoEscalateSeededKey), []byte("1")); err != nil {
 			return err
 		}
-		return meta.Put([]byte(modsecNoEscalateBrowserSeededKey), []byte("1"))
+		for _, seed := range browserSteeredRuleSeeds {
+			if err := meta.Put([]byte(seed.key), []byte("1")); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
