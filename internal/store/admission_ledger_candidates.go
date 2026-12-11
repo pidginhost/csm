@@ -428,8 +428,8 @@ func minTime(a, b time.Time) time.Time {
 }
 
 // PreviewLegacyRanges restores the routing of queued ranges from a writer
-// that did not stamp its previews. Only unattempted work outside the
-// executable entries can still belong to that writer.
+// that did not stamp its previews. An unattempted crawl range belongs to
+// legacy even when the entry is executable.
 func (l *AdmissionLedger) PreviewLegacyRanges(entries []admission.Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -439,7 +439,7 @@ func (l *AdmissionLedger) PreviewLegacyRanges(entries []admission.Entry) error {
 			if err != nil {
 				return err
 			}
-			if c.Key.Kind == admission.KindBlockSubnet && !c.Preview && c.Attempts == 0 && !slices.Contains(entries, c.Entry) {
+			if c.Key.Kind == admission.KindBlockSubnet && !c.Preview && c.Attempts == 0 && (c.Key.Kind.LegacyRange(c.Entry) || !slices.Contains(entries, c.Entry)) {
 				c.Preview = true
 				return putCandidate(tx, c)
 			}

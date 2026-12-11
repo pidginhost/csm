@@ -167,6 +167,18 @@ type candidateRecord struct {
 	Link            *linkRecord  `json:"link,omitempty"`
 }
 
+// LegacyRange reports a range that the legacy writer always owns,
+// including when its entry is listed as executable.
+func (k Kind) LegacyRange(entry Entry) bool {
+	return k == KindBlockSubnet && entry == EntryASNCrawl
+}
+
+// PreviewOnly includes queued retries from before legacy routing was
+// stamped. Their earlier attempts keep their original history.
+func (c Candidate) PreviewOnly() bool {
+	return c.Preview || c.Key.Kind.LegacyRange(c.Entry)
+}
+
 // Validate checks the record's invariants.
 func (c Candidate) Validate() error {
 	_, err := c.record()

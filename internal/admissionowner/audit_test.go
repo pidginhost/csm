@@ -44,9 +44,13 @@ func withTestRegistryBasis(t testing.TB, basis admission.Basis) *admission.Produ
 		t.Fatal(err)
 	}
 	// Range fixtures wrap the same check but must use a range entry.
-	if _, err = reg.Register(admission.ProducerSpec{ID: "mail_subnet", Entry: admission.EntryMailSubnet,
-		Observation: admission.ObservationLogCursor, Checks: []string{"ssh_brute"}}); err != nil {
-		t.Fatal(err)
+	for _, spec := range []admission.ProducerSpec{
+		{ID: "mail_subnet", Entry: admission.EntryMailSubnet, Observation: admission.ObservationLogCursor, Checks: []string{"ssh_brute"}},
+		{ID: "asn_crawl", Entry: admission.EntryASNCrawl, Observation: admission.ObservationScanPass, Checks: []string{"ssh_brute"}},
+	} {
+		if _, err = reg.Register(spec); err != nil {
+			t.Fatal(err)
+		}
 	}
 	reg.Seal()
 	prev := buildRegistry
@@ -116,7 +120,7 @@ func queuedThrough(t testing.TB, o *Owner, p *admission.Producer, host *fakeHost
 			return err
 		}
 		entry := via
-		if kind == admission.KindBlockSubnet {
+		if kind == admission.KindBlockSubnet && entry == 0 {
 			entry = admission.EntryMailSubnet
 		}
 		c, _, err := o.ledger.Enqueue(admission.CandidateRequest{Kind: kind, Target: candidate, Episode: ep, Generation: 1, Primary: e.ID(), Entry: entry})
