@@ -71,6 +71,8 @@ require getenv('CSM_SHIELD_TEST_FILE');
 		{name: "ip_allowlisted", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, chained: true},
 		{name: "denied_upload", script: "public_html/wp-content/uploads/x.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude, blocked: true},
 		{name: "development_server", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
+		// A host may disable the file and stream functions the chain uses.
+		{name: "disabled_functions", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
 		{name: "cli", script: "public_html/index.php", entryDir: "public_html", kind: phpshield.PreludeKindUserINI, preludeBody: prelude},
 	}
 	shields := map[string]string{"deployed": shieldContent, "reference": string(reference)}
@@ -169,7 +171,11 @@ require getenv('CSM_SHIELD_TEST_FILE');
 				if err := os.WriteFile(shield, []byte(content), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				cmd := exec.Command(php, "-d", "auto_prepend_file="+bootstrap, "-d", "display_errors=1", script)
+				args := []string{"-d", "auto_prepend_file=" + bootstrap, "-d", "display_errors=1", script}
+				if tc.name == "disabled_functions" {
+					args = append([]string{"-d", "disable_functions=fopen,stream_wrapper_register"}, args...)
+				}
+				cmd := exec.Command(php, args...)
 				cmd.Env = append(os.Environ(), "CSM_SHIELD_TEST_FILE="+shield, "CSM_SHIELD_TEST_DOCROOT="+docroot)
 				out, err := cmd.CombinedOutput()
 				if err != nil {

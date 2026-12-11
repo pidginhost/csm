@@ -47,17 +47,24 @@ if (isset($csm_script) && $csm_script !== '' && $csm_script !== __FILE__) {
     $csm_prelude = null;
     try {
         $csm_prelude = csm_shield_prelude_for($csm_script);
+        if ($csm_prelude !== null && !CSMShieldPreludeStream::prepare($csm_prelude)) $csm_prelude = null;
     } catch (Throwable $e) {
+        $csm_prelude = null;
     } catch (Exception $e) {
+        $csm_prelude = null;
     }
     // No finally: the Shield also loads into PHP 5 versions without it.
-    if ($csm_prelude !== null && CSMShieldPreludeStream::prepare($csm_prelude)) {
+    if ($csm_prelude !== null) {
         try {
             include_once 'csmshield://prelude';
         } catch (Throwable $e) {
         } catch (Exception $e) {
         }
-        CSMShieldPreludeStream::release();
+        try {
+            CSMShieldPreludeStream::release();
+        } catch (Throwable $e) {
+        } catch (Exception $e) {
+        }
     }
     unset($csm_prelude);
 }
@@ -427,6 +434,9 @@ class CSMShieldPreludeStream {
     private static $path;
 
     public static function prepare($entry) {
+        foreach (array('fopen', 'fstat', 'fclose', 'realpath', 'is_file', 'stream_wrapper_register', 'stream_wrapper_unregister') as $fn) {
+            if (!function_exists($fn)) return false;
+        }
         $path = $entry['prelude'];
         if ($path === __FILE__ || @realpath($path) !== $path || !@is_file($path)) return false;
         $file = @fopen($path, 'rbne');
