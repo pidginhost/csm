@@ -352,9 +352,9 @@ const (
 	// response, for example auto_response.enabled or block_ips was turned
 	// off while it was queued. It refuses, appended like verdict_allow.
 	ReasonDisabled
-	// ReasonCustomerStanding: the target holds an address a customer
-	// recently used for a trusted login, and no root evidence has a local
-	// or compromise basis. It withholds, appended after disabled.
+	// ReasonCustomerStanding: CustomerWithhold withheld the block because
+	// a customer recently used an address in its target for a trusted login.
+	// It withholds, appended after disabled.
 	ReasonCustomerStanding
 	reasonEnd
 )
