@@ -202,7 +202,7 @@ The sections below describe the other lines doctor prints.
 
 #### `php shield: coverage`
 
-With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
+With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service started before its Shield setting was written, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
 
 #### PHP Shield on CloudLinux
 
@@ -555,6 +555,8 @@ The records live in `/var/lib/csm-hardening-undo`, which only root can read or w
 - A timed-out partial scan applies only findings already confirmed reachable, and exits nonzero.
 
 ### PHP Shield files
+
+Installing, enabling or disabling PHP Shield restarts each PHP-FPM service whose Shield setting changed, so the change applies at once. Restart LiteSpeed or Apache yourself if they run PHP directly.
 
 Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when it is missing, so your edits survive. Update its allowed IPs by hand after changing `infra_ips`. Disabling keeps the file. Uninstalling removes it.
 

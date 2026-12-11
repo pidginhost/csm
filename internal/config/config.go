@@ -787,7 +787,7 @@ type Config struct {
 		PermBlockCount    int    `yaml:"permblock_count"`    // temp blocks before the 30-day block (default 4)
 		PermBlockInterval string `yaml:"permblock_interval"` // window for counting temp blocks (default "24h")
 		CleanDatabase     bool   `yaml:"clean_database"`     // auto-clean malicious DB injections, revoke sessions, block attacker IPs (default false)
-		CleanHtaccess     bool   `yaml:"clean_htaccess"`     // auto-clean .htaccess directives flagged by the hardened detectors (default false)
+		CleanHtaccess     bool   `yaml:"clean_htaccess"`     // auto-clean .htaccess directives flagged by the hardened detectors and switch off site settings that disable PHP Shield (default false)
 		// MaxBlocksPerHourDefaulted records that the operator left
 		// max_blocks_per_hour unset or zero: the admission ceiling then
 		// takes its own default (AdmissionCeiling).

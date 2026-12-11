@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -45,6 +46,25 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm enable --php-shield`, then restart PHP",
 		}}
 	}
+	if stale := phpshield.StaleFPM(phpshield.FPMMasters(phpShieldProcRoot)); len(stale) > 0 {
+		var dirs, units []string
+		for _, m := range stale {
+			dirs = append(dirs, m.IniDir)
+			if m.Unit != "" && !slices.Contains(units, m.Unit) {
+				units = append(units, m.Unit)
+			}
+		}
+		fix := "restart PHP-FPM for these versions"
+		if len(units) == len(stale) {
+			fix = "systemctl restart " + strings.Join(units, " ")
+		}
+		return []DoctorCheck{{
+			Name:    name,
+			Status:  "warn",
+			Message: "PHP-FPM started before its Shield setting was written and runs without the Shield for " + strings.Join(dirs, ", "),
+			Fix:     fix,
+		}}
+	}
 	if snap == nil {
 		return []DoctorCheck{{Name: name, Status: "warn", Message: "the PHP ini settings load the Shield, but site findings are unavailable", Fix: "check csm.service and run csm doctor again"}}
 	}
@@ -53,7 +73,7 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Name:    name,
 			Status:  "warn",
 			Message: "per-directory settings keep the Shield off: " + strings.Join(snap.PHPShieldOff, ", "),
-			Fix:     "enable auto_response, or remove the auto_prepend_file lines from the listed files",
+			Fix:     "enable auto_response with clean_htaccess, or remove the auto_prepend_file lines from the listed files",
 		}}
 	}
 	return []DoctorCheck{{Name: name, Status: "ok", Message: "every detected PHP version is configured to load the Shield and no site override has been reported"}}

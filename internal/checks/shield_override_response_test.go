@@ -21,7 +21,7 @@ func shieldResponseFixture(t *testing.T, settings string) (cfg *config.Config, i
 	site, wordfence := shieldOverrideSite(t)
 	state := filepath.Join(t.TempDir(), "state")
 	var err error
-	cfg, err = config.LoadBytes([]byte("state_path: " + state + "\nphp_shield:\n  enabled: true\nauto_response:\n  enabled: true\n" + settings))
+	cfg, err = config.LoadBytes([]byte("state_path: " + state + "\nphp_shield:\n  enabled: true\nauto_response:\n  enabled: true\n  clean_htaccess: true\n" + settings))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestAutoNeutralizeShieldOverridesKeepsFileWhenListFails(t *testing.T) {
 
 // installShieldForResponse installs a Shield script, new enough to chain
 // preludes or not, and one PHP version that loads it or not.
-func installShieldForResponse(t *testing.T, chains, loaded bool) {
+func installShieldForResponse(t *testing.T, chains, loaded bool) (iniDir string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "php_shield.php")
@@ -133,7 +133,7 @@ func installShieldForResponse(t *testing.T, chains, loaded bool) {
 	if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	iniDir := filepath.Join(dir, "ea-php84", "php.d")
+	iniDir = filepath.Join(dir, "ea-php84", "php.d")
 	if err := os.MkdirAll(iniDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -142,19 +142,48 @@ func installShieldForResponse(t *testing.T, chains, loaded bool) {
 			t.Fatal(err)
 		}
 	}
-	prevScript, prevGlobs := shieldScriptPath, shieldIniDirGlobs
-	t.Cleanup(func() { shieldScriptPath, shieldIniDirGlobs = prevScript, prevGlobs })
-	shieldScriptPath, shieldIniDirGlobs = script, []string{filepath.Join(dir, "*", "php.d")}
+	prevScript, prevGlobs, prevProc := shieldScriptPath, shieldIniDirGlobs, shieldProcRoot
+	t.Cleanup(func() { shieldScriptPath, shieldIniDirGlobs, shieldProcRoot = prevScript, prevGlobs, prevProc })
+	shieldScriptPath, shieldIniDirGlobs, shieldProcRoot = script, []string{filepath.Join(dir, "*", "php.d")}, t.TempDir()
+	return iniDir
+}
+
+// runStaleFPM gives iniDir a PHP-FPM master that started at boot, long
+// before its Shield ini was written.
+func runStaleFPM(t *testing.T, iniDir string) {
+	t.Helper()
+	proc := shieldProcRoot
+	master := filepath.Join(proc, "42")
+	if err := os.MkdirAll(master, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(proc, "stat"):      "btime 1000000000\n",
+		filepath.Join(master, "cmdline"): "php-fpm: master process (" + filepath.Join(filepath.Dir(iniDir), "php-fpm.conf") + ")",
+		filepath.Join(master, "stat"):    "42 (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
+		filepath.Join(master, "cgroup"):  "0::/system.slice/ea-php84-php-fpm.service\n",
+	}
+	for path, body := range files {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // A plugin's setting is switched off only when the Shield that replaces it
 // loads the plugin after itself on every PHP version; a cleared value or an
 // unknown file is switched off regardless.
 func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
-	for name, setup := range map[string][2]bool{"old shield": {false, true}, "php version without the shield": {true, false}} {
+	for name, setup := range map[string]func(t *testing.T){
+		"old shield":                     func(t *testing.T) { installShieldForResponse(t, false, true) },
+		"php version without the shield": func(t *testing.T) { installShieldForResponse(t, true, false) },
+		"php-fpm started before the shield ini": func(t *testing.T) {
+			runStaleFPM(t, installShieldForResponse(t, true, true))
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, ini, _, f := shieldResponseFixture(t, "")
-			installShieldForResponse(t, setup[0], setup[1])
+			setup(t)
 			before, _ := os.ReadFile(ini)
 			actions, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
 			if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
@@ -376,5 +405,17 @@ func TestShieldSyncRepairsUnreadableListWithoutMarkers(t *testing.T) {
 	}
 	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
 		t.Fatal("unreadable list still blocks the first plugin")
+	}
+}
+
+// Rewriting a site's settings files is the .htaccess cleaning response:
+// without its switch, the override is reported and left alone.
+func TestAutoNeutralizeNeedsCleanHtaccess(t *testing.T) {
+	cfg, ini, _, f := shieldResponseFixture(t, "")
+	cfg.AutoResponse.CleanHtaccess = false
+	before, _ := os.ReadFile(ini)
+	actions, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+	if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
+		t.Fatalf("switched off without clean_htaccess: %q %+v %v", after, actions, fixed)
 	}
 }
