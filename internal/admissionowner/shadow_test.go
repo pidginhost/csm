@@ -33,6 +33,11 @@ func testShadow(t *testing.T, ceiling admission.CeilingState, charges []admissio
 	return s
 }
 
+// wait is waitFor for block_ip work, the kind the address tests ask about.
+func (s *shadow) wait(adm firewall.BlockAdmission, lanes []admission.Lane, r shadowRank, now time.Time) admission.Prediction {
+	return s.waitFor(adm, admission.KindBlockIP, lanes, r, now)
+}
+
 var (
 	generalOnly  = []admission.Lane{admission.LaneGeneral}
 	directGen    = []admission.Lane{admission.LaneGeneral, admission.LaneDirect}
@@ -514,10 +519,10 @@ func TestShadowOrdersChargesBeforeFutureLegacySpend(t *testing.T) {
 	}
 }
 
-// Kinds outside the address model never claim admission or take capacity,
+// Kinds outside the block model never claim admission or take capacity,
 // even when a modelled limit would otherwise refuse the pick.
 func TestShadowDoesNotModelOtherKinds(t *testing.T) {
-	for _, kind := range []admission.Kind{admission.KindBlockSubnet, admission.KindPromote, admission.KindBlockService, admission.KindChallenge} {
+	for _, kind := range []admission.Kind{admission.KindPromote, admission.KindBlockService, admission.KindChallenge} {
 		t.Run(kind.String(), func(t *testing.T) {
 			for _, adm := range []firewall.BlockAdmission{room, {Temporary: 1, Limit: 1}} {
 				s := testShadow(t, freshCeiling(t, 10), nil)

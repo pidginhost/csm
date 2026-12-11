@@ -349,7 +349,7 @@ func TestOwnerChangesLegacyGatesOnPurpose(t *testing.T) {
 
 // Subnets honour dry run without the callback, as legacy does
 // (TestAutoBlockIPs_NetBlockDryRunSkipsBlockSubnet): the pick ends as a
-// not_modelled dry run with no call. Re-proof, startup settlement and the
+// forecast dry run with no call and no stored example. Re-proof, startup settlement and the
 // retirement of an unknown attempt never ask either, and never execute
 // anything new.
 func TestOwnerAsksOnlyForNewBlockAttempts(t *testing.T) {
@@ -361,7 +361,7 @@ func TestOwnerAsksOnlyForNewBlockAttempts(t *testing.T) {
 		}
 		id, _ := queuedTarget(t, pt.o, pt.p, pt.f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
 		pt.decide(t)
-		if got, want := pt.outcome(t, id), "dry_run not_modelled=1 asked=0 applies=0 examples=0"; got != want {
+		if got, want := pt.outcome(t, id), "dry_run capacity_admit=1 asked=0 applies=0 examples=0"; got != want {
 			t.Fatalf("outcome = %q, want %q", got, want)
 		}
 	})

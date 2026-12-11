@@ -668,21 +668,22 @@ func (e *Engine) CheckBlockBatchEffects(members []BlockMember) ([]BlockCheck, er
 // file and the kernel, as a batch check makes them, and the temporary
 // occupancy from the same snapshot. No member takes a slot and no repeat
 // is a duplicate (BlockAdmission.ReadyCapacity checks the members the
-// caller is ready to run). shadow names the canonical addresses a
-// forecast holds, at most MaxShadowBlocks; the answer counts those the
-// sets already hold. An error refuses the whole call: too many members or
-// addresses, a malformed or repeated address, durable state, or no
-// snapshot. Remote checks run outside the engine lock.
+// caller is ready to run). shadow names the targets a forecast holds, at
+// most MaxShadowBlocks: canonical addresses and masked range prefixes;
+// the answer counts those the sets already hold. An error refuses the
+// whole call: too many members or targets, a malformed or repeated
+// target, durable state, or no snapshot. Remote checks run outside the
+// engine lock.
 func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) (BlockAdmission, error) {
 	if len(members) > MaxBlockBatchMembers || len(shadow) > MaxShadowBlocks {
-		return BlockAdmission{}, fmt.Errorf("an admission snapshot has at most %d members and %d forecast addresses", MaxBlockBatchMembers, MaxShadowBlocks)
+		return BlockAdmission{}, fmt.Errorf("an admission snapshot has at most %d members and %d forecast targets", MaxBlockBatchMembers, MaxShadowBlocks)
 	}
 	seen := make(map[string]bool, len(shadow))
-	for _, ip := range shadow {
-		if canon, err := canonicalFirewallIP(ip); err != nil || canon != ip || seen[ip] {
-			return BlockAdmission{}, errors.New("a forecast address is malformed or repeated")
+	for _, target := range shadow {
+		if !shadowTarget(target) || seen[target] {
+			return BlockAdmission{}, errors.New("a forecast target is malformed or repeated")
 		}
-		seen[ip] = true
+		seen[target] = true
 	}
 	verified := e.verifiedRanges(members)
 	e.mu.Lock()
@@ -706,7 +707,8 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 	for i, m := range members {
 		out.Answers[i] = BlockAnswer{Action: m.Action, IP: m.IP, Net: m.Net, BlockCheck: BlockCheck{Refusal: refusals[i], Existing: snap.existing(m, refusals[i])}}
 	}
-	snap.occupants(&out, e.expiryNow())
+	now := e.expiryNow()
+	snap.occupants(&out, now)
 	out.Unproven = e.blockActionsUnproven != nil
 	if !out.Unproven {
 		// Import proof must age the row and the kernel sample to the same
@@ -719,7 +721,23 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 			out.ShadowHeld[ip] = true
 		}
 	}
+	// A range is held by a live row of its prefix, as occupancy counts it.
+	for _, row := range snap.state.BlockedNet {
+		if p, ok := subnetPrefix(row.CIDR); ok && seen[p.String()] && !row.expired(now, snap.at) {
+			out.ShadowHeld[p.String()] = true
+		}
+	}
 	return out, nil
+}
+
+// shadowTarget reports whether target names a forecast block canonically:
+// an address, or a masked prefix wider than one address.
+func shadowTarget(target string) bool {
+	if canon, err := canonicalFirewallIP(target); err == nil {
+		return canon == target
+	}
+	p, err := netip.ParsePrefix(target)
+	return err == nil && p == p.Masked() && p.String() == target && !p.IsSingleIP() && !p.Addr().Is4In6()
 }
 
 // occupants classes the snapshot's timed elements and timed subnet rows

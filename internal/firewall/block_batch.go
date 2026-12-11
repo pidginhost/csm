@@ -199,8 +199,9 @@ type BlockAdmission struct {
 	// after collection and member checks; zero when no time remains,
 	// -time.Second when a kernel expiry is missing.
 	Drain time.Duration
-	// ShadowHeld names the forecast addresses the sets already hold as a
-	// timed or an untimed element.
+	// ShadowHeld names the forecast targets the sets already hold: an
+	// address as a timed or an untimed element, a range, keyed by its
+	// prefix, as an unexpired row of that prefix.
 	ShadowHeld map[string]bool
 	// Unproven says startup could not prove admission outcomes: no batch
 	// removes a block for a member until a restart proves them.

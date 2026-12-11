@@ -95,10 +95,11 @@ type shadowRank struct {
 }
 
 // shadowChange is a capacity admission a forecast decided and has not
-// installed: one charge and one entry, and the lower-tier block it
-// replaces or the equal-tier block it rotates out, zero for a free slot.
+// installed: one charge and one entry under its key, and the lower-tier
+// block it replaces or the equal-tier block it rotates out, zero for a
+// free slot.
 type shadowChange struct {
-	ip     string
+	key    string
 	entry  shadowEntry
 	charge admission.Charge
 	next   admission.CeilingState
@@ -120,6 +121,8 @@ type shadow struct {
 	// charges are the retained real and simulated charges in the order they
 	// leave the window, at most MaxCeiling.
 	charges []admission.Charge
+	// entries is the forecast blocks by target: an address, or a range by
+	// its prefix, as the engine's snapshot names them.
 	entries map[string]shadowEntry
 	picks   [admission.PredictionSlots]uint64
 	recent  minuteCounts
@@ -211,16 +214,17 @@ func (s *shadow) expire(lease time.Time) {
 	}
 }
 
-// ips are the forecast addresses, in order, for an admission snapshot to
-// count the real blocks of.
-func (s *shadow) ips() []string { return slices.Sorted(maps.Keys(s.entries)) }
+// targets are the forecast targets, in order, for an admission snapshot
+// to count the real blocks of.
+func (s *shadow) targets() []string { return slices.Sorted(maps.Keys(s.entries)) }
 
-// covering says how a forecast block holds ip for a pick lasting until
-// expires: one that covers it as a real block would, within the engine's
-// readback slack, answers it; a shorter one holds the address as live work
-// would wait for it. Zero when none holds it.
-func (s *shadow) covering(ip string, expires time.Time) admission.Prediction {
-	e, ok := s.entries[ip]
+// covering says how a forecast block holds target key for a pick lasting
+// until expires: one that covers it as a real block would, within the
+// engine's readback slack, answers it; a shorter one holds the target as
+// live work would wait for it. Zero when none holds it.
+// shortcut: a range is held only by a forecast range of the same prefix, not a wider one; upgrade if ranges of different sizes overlap.
+func (s *shadow) covering(key string, expires time.Time) admission.Prediction {
+	e, ok := s.entries[key]
 	switch {
 	case !ok:
 		return 0
@@ -246,16 +250,16 @@ func (s *shadow) occupancy(adm firewall.BlockAdmission) admission.SetOccupancy {
 	return admission.SetOccupancy{Limit: adm.Limit, Unclaimed: adm.Unclaimed + unknown, General: imported + s.effects.General + general, Reserved: s.effects.Reserved + reserved, NoEviction: adm.Unproven}
 }
 
-// counted is the forecast blocks of each partition the real sets do not
-// already hold.
+// counted is the slots of each partition the forecast blocks the real
+// sets do not already hold take: two for a range.
 func (s *shadow) counted(adm firewall.BlockAdmission) (general, reserved int) {
-	for ip, e := range s.entries {
+	for key, e := range s.entries {
 		switch {
-		case adm.ShadowHeld[ip]:
+		case adm.ShadowHeld[key]:
 		case e.partition == admission.PartitionReserved:
-			reserved++
+			reserved += admission.SetCost(e.kind)
 		default:
-			general++
+			general += admission.SetCost(e.kind)
 		}
 	}
 	return general, reserved
@@ -287,8 +291,9 @@ func (s *shadow) limits(adm firewall.BlockAdmission, now time.Time) (limits *adm
 	limits, _ = s.occupancy(adm).Limits(func() ([]admission.EvictionVictim, error) {
 		var pool []admission.EvictionVictim
 		holding = s.holding(adm)
-		for ip, e := range s.entries {
-			if !adm.ShadowHeld[ip] && e.partition.Valid() && e.tier.Valid() {
+		for key, e := range s.entries {
+			// The firewall cannot evict a range from the temporary set.
+			if !adm.ShadowHeld[key] && e.partition.Valid() && e.tier.Valid() && e.kind == admission.KindBlockIP {
 				pool = append(pool, admission.EvictionVictim{Action: e.action, Target: e.target, Tier: e.tier, Partition: e.partition, ExpiresAt: e.expires,
 					Scope: e.scope, Applied: e.applied, Rotatable: admission.RotationHoldPassed(e.applied, e.elapsed, now, s.ceiling.Elapsed)})
 			}
@@ -307,18 +312,18 @@ func (s *shadow) limits(adm firewall.BlockAdmission, now time.Time) (limits *adm
 	return limits, true
 }
 
-// holding is the forecast blocks each scope holds in each partition,
-// those the real sets do not hold.
+// holding is the slots each scope's forecast blocks hold in each
+// partition, those the real sets do not hold.
 func (s *shadow) holding(adm firewall.BlockAdmission) map[admission.Partition]map[string]int {
 	holding := map[admission.Partition]map[string]int{}
-	for ip, e := range s.entries {
-		if adm.ShadowHeld[ip] || !e.partition.Valid() || e.scope == "" {
+	for key, e := range s.entries {
+		if adm.ShadowHeld[key] || !e.partition.Valid() || e.scope == "" {
 			continue
 		}
 		if holding[e.partition] == nil {
 			holding[e.partition] = map[string]int{}
 		}
-		holding[e.partition][e.scope]++
+		holding[e.partition][e.scope] += admission.SetCost(e.kind)
 	}
 	return holding
 }
@@ -334,24 +339,25 @@ func (s *shadow) share(adm firewall.BlockAdmission, now time.Time, waiting map[a
 }
 
 // demand is what a pick of kind ranked r on lanes asks of the set, as
-// the ledger asks it: only one-unit block_ip work may replace another.
+// the ledger asks it: its set elements, two for a range; only one-unit
+// block_ip work may replace another.
 func demand(kind admission.Kind, lanes []admission.Lane, r shadowRank) admission.SlotDemand {
-	cost := kind.CeilingCost()
-	return admission.SlotDemand{Tier: r.tier, Cost: cost, Evicts: kind == admission.KindBlockIP && cost == 1, Target: r.target,
+	cost := uint32(admission.SetCost(kind)) // #nosec G115 -- a block holds one or two set elements.
+	return admission.SlotDemand{Tier: r.tier, Cost: cost, Evicts: kind == admission.KindBlockIP && kind.CeilingCost() == 1, Target: r.target,
 		Reserved: slices.ContainsFunc(lanes, func(l admission.Lane) bool { return admission.PartitionOf(l) == admission.PartitionReserved }),
 		Scope:    r.scope, Fresh: r.fresh}
 }
 
-// wait is why a block_ip pick ranked r on lanes waits for the set at
-// admission time now, zero when a lane has room: a free slot in a
-// partition it may occupy, a strictly lower-tier block it may replace or
-// an equal-tier block it may rotate out. It waits as equal_tier_wait
-// while a lane's partition holds an equal-tier block rotation does not
-// give it yet, else as set_full. A zero limit is the finite automatic
-// capacity.
-func (s *shadow) wait(adm firewall.BlockAdmission, lanes []admission.Lane, r shadowRank, now time.Time) admission.Prediction {
+// waitFor is why a pick of kind ranked r on lanes waits for the set at
+// admission time now, zero when a lane has room: free slots in a
+// partition it may occupy, two for a range, or for block_ip a strictly
+// lower-tier block it may replace or an equal-tier block it may rotate
+// out. It waits as equal_tier_wait while a lane's partition holds an
+// equal-tier block rotation does not give it yet, else as set_full. A
+// zero limit is the finite automatic capacity.
+func (s *shadow) waitFor(adm firewall.BlockAdmission, kind admission.Kind, lanes []admission.Lane, r shadowRank, now time.Time) admission.Prediction {
 	limits, _ := s.limits(adm, now)
-	d := demand(admission.KindBlockIP, lanes, r)
+	d := demand(kind, lanes, r)
 	equal := false
 	for _, lane := range lanes {
 		if _, ok := limits.Room(lane, d); ok {
@@ -369,21 +375,23 @@ func (s *shadow) wait(adm firewall.BlockAdmission, lanes []admission.Lane, r sha
 // would grant a returning address another rotation privilege.
 func (s *shadow) limited() bool { return len(s.entries)+len(s.answered) >= forecastEntries }
 
-// admit decides a ready pick of kind for ip lasting until expires, ranked
-// r, at admission time now, against this turn's snapshot: a full set
-// first, then the modelling bound, then the ceiling on each of lanes in
-// order that has room, the selected lane first. Room is a free slot of the
-// lane's partition or, with none, the first strictly lower-tier block in
-// eviction order, which the block replaces in that block's partition, or
-// else the equal-tier block rotation takes in the lane's partition. A
-// block on a free slot occupies the partition of the lane it is charged
-// on. Only a capacity admission returns a change; nothing is installed
-// until commit. Kinds outside the address model take no capacity.
-func (s *shadow) admit(ip string, kind admission.Kind, expires time.Time, lanes []admission.Lane, now time.Time, adm firewall.BlockAdmission, r shadowRank) (admission.Prediction, *shadowChange, error) {
-	if kind != admission.KindBlockIP {
+// admit decides a ready pick of kind for target key lasting until
+// expires, ranked r, at admission time now, against this turn's snapshot:
+// a full set first, then the modelling bound, then the ceiling on each of
+// lanes in order that has room, the selected lane first. Room is a free
+// slot of the lane's partition or, with none, the first strictly
+// lower-tier block in eviction order, which the block replaces in that
+// block's partition, or else the equal-tier block rotation takes in the
+// lane's partition. A range needs two free slots of one partition and
+// replaces nothing. A block on a free slot occupies the partition of the
+// lane it is charged on. Only a capacity admission returns a change;
+// nothing is installed until commit. Kinds outside the block model take
+// no capacity.
+func (s *shadow) admit(key string, kind admission.Kind, expires time.Time, lanes []admission.Lane, now time.Time, adm firewall.BlockAdmission, r shadowRank) (admission.Prediction, *shadowChange, error) {
+	if !executesKind(kind) {
 		return admission.PredictNotModelled, nil, nil
 	}
-	if wait := s.wait(adm, lanes, r, now); wait != 0 {
+	if wait := s.waitFor(adm, kind, lanes, r, now); wait != 0 {
 		return wait, nil, nil
 	}
 	if s.limited() {
@@ -413,7 +421,7 @@ func (s *shadow) admit(ip string, kind admission.Kind, expires time.Time, lanes 
 			pred, partition = admission.PredictCapacityEvict, victim.Partition
 		}
 		return pred, &shadowChange{
-			ip: ip, entry: shadowEntry{kind: kind, expires: expires, partition: partition, tier: r.tier, action: r.action, target: r.target,
+			key: key, entry: shadowEntry{kind: kind, expires: expires, partition: partition, tier: r.tier, action: r.action, target: r.target,
 				scope: r.scope, applied: now, elapsed: s.ceiling.Elapsed}, next: next,
 			charge: admission.Charge{At: now, Lane: lane, Cost: cost, Elapsed: s.ceiling.Elapsed}, victim: victim,
 		}, nil
@@ -444,7 +452,7 @@ func (s *shadow) commit(p admission.Prediction, change *shadowChange, mono time.
 			}
 			delete(s.entries, addr.String())
 		}
-		s.entries[change.ip] = change.entry
+		s.entries[change.key] = change.entry
 	}
 	if s.picks[p] != ^uint64(0) {
 		s.picks[p]++

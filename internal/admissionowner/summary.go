@@ -83,8 +83,8 @@ func (o *Owner) noteSummary(p execPick, pred admission.Prediction, change *shado
 		s.sessions++
 		s.last = id
 	}
-	if change != nil && len(s.examples) < summaryExamples && !s.names(change.ip) {
-		s.examples = append(s.examples, summaryExample{candidate: p.pick.ID, finding: p.c.FindingID, target: change.ip, check: registeredCheck(p.c.Check)})
+	if change != nil && len(s.examples) < summaryExamples && !s.names(change.key) {
+		s.examples = append(s.examples, summaryExample{candidate: p.pick.ID, finding: p.c.FindingID, target: change.key, check: registeredCheck(p.c.Check)})
 	}
 }
 
