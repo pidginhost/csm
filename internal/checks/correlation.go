@@ -233,7 +233,7 @@ func extractAccountFromFinding(f alert.Finding) string {
 
 func extractAccountFromFindingAt(f alert.Finding, accountRoots func() []string) string {
 	if f.TenantID != "" || f.Check == JavaSpawnedShellCheck {
-		if InJailMount(f.FilePath) {
+		if inKnownJailMount(f.FilePath) {
 			return ""
 		}
 		return f.TenantID
@@ -244,7 +244,7 @@ func extractAccountFromFindingAt(f alert.Finding, accountRoots func() []string) 
 // AccountFromFindingPaths prefers the file the check examined over paths
 // mentioned in the description.
 func AccountFromFindingPaths(f alert.Finding, roots []string) string {
-	if InJailMount(f.FilePath) {
+	if inKnownJailMount(f.FilePath) {
 		return ""
 	}
 	if filepath.IsAbs(f.FilePath) {

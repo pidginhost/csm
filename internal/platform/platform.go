@@ -316,6 +316,16 @@ func Detect() Info {
 	return i
 }
 
+// Detected returns the cached Detect result without probing the host. It
+// reports false while detection has not run, so a caller that must not start
+// it (an offline replay of another host's recording) can ask safely.
+func Detected() (Info, bool) {
+	if p := detectedPtr.Load(); p != nil {
+		return *p, true
+	}
+	return Info{}, false
+}
+
 // Refresh re-runs detection (applying any operator overrides) and replaces the
 // cached Detect() result. Intended for a periodic caller so a detection that
 // was wrong at boot -- for example a cPanel+LiteSpeed host probed before lsws

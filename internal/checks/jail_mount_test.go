@@ -16,9 +16,10 @@ import (
 // withJailMountRoots points the jail mount helpers at roots for a test.
 func withJailMountRoots(t testing.TB, roots ...string) {
 	t.Helper()
-	old := jailMountRoots
+	old, oldKnown := jailMountRoots, knownJailMountRoots
 	jailMountRoots = func() []string { return roots }
-	t.Cleanup(func() { jailMountRoots = old })
+	knownJailMountRoots = jailMountRoots
+	t.Cleanup(func() { jailMountRoots, knownJailMountRoots = old, oldKnown })
 }
 
 func TestInJailMount(t *testing.T) {
