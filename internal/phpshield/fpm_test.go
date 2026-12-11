@@ -58,6 +58,12 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	process(200, master(fresh), "12:pids:/system.slice/ea-php83-php-fpm.service\n", 5000*time.Second)
 	process(300, master(rounding), "0::/system.slice/ea-php84-php-fpm.service\n", 4000*time.Second)
 	process(400, master(noShield), "0::/system.slice/ea-php74-php-fpm.service\n", 10*time.Second)
+	// cPanel's own PHP-FPM for WHM reads a directory the Shield does not manage.
+	outside := filepath.Join(base, "usr", "local", "cpanel", "etc", "php.d")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	process(700, master(outside), "0::/system.slice/cpanel_php_fpm.service\n", 10*time.Second)
 	process(500, "/usr/sbin/httpd\x00-k\x00start\x00", "0::/system.slice/httpd.service\n", 10*time.Second)
 
 	process(600, master(stale), "0::/system.slice/ea-php82-php-fpm.service\n", time.Minute)
@@ -71,8 +77,8 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(masters) != 4 {
-		t.Errorf("masters = %+v, want only four root masters", masters)
+	if len(masters) != 5 {
+		t.Errorf("masters = %+v, want only five root masters", masters)
 	}
 	units := map[string]string{}
 	for _, m := range masters {
@@ -89,6 +95,7 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 	for _, m := range UncoveredFPM(masters, written) {
 		uncovered = append(uncovered, m.IniDir)
 	}
+	// PHP outside the Shield's directories is not the Shield's to cover.
 	if !slices.Equal(uncovered, []string{stale, rounding, noShield}) {
 		t.Fatalf("unverified coverage = %v, want the old, near-boundary and unconfigured masters", uncovered)
 	}

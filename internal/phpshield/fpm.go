@@ -156,8 +156,10 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time) (FPMMaster, error) {
 func UncoveredFPM(masters []FPMMaster, written map[string]time.Time) []FPMMaster {
 	var out []FPMMaster
 	for _, m := range masters {
-		ini := written[m.IniDir]
-		if ini.IsZero() || !m.Started.After(ini) {
+		// A directory IniCoverage did not discover is not the Shield's, like
+		// cPanel's own PHP for WHM.
+		ini, ok := written[m.IniDir]
+		if ok && (ini.IsZero() || !m.Started.After(ini)) {
 			out = append(out, m)
 		}
 	}
