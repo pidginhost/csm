@@ -297,7 +297,7 @@ A failed firewall release returns an error and clears no threat state. Authentic
 
 When an automatic block applies to an address that logged in successfully as a customer in the last 30 days (cPanel, webmail, SMTP, IMAP or POP), CSM alerts you at once. It sends one email and the generic alert webhook as event `customer_block`, with the blocks under `csm.customer_blocks`. See the [API reference](api.md#summary-and-customer-block-webhooks).
 
-The alert is the false-positive check of automatic blocking. It is never an exemption: the block stands for its configured length.
+The alert is the false-positive check of automatic blocking. It is never an exemption: the block stands for its configured length. A block based only on threat feeds or central intelligence can be withheld before it applies; see [Customer standing](#customer-standing).
 
 The alert names:
 
@@ -324,6 +324,18 @@ How it is delivered:
 - It does not spend the hourly alert budget, goes out with `alerts.block_digest` off and ignores `alerts.block_digest.channel`.
 - A phpanel webhook does not receive it.
 - Dry-run and observe-mode verdicts that would have blocked a known customer are listed in the [daily summary](configuration.md#daily-summary) instead.
+
+### Customer standing
+
+A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. An IPv6 address counts by its /64.
+
+Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
+
+The legacy path still applies range blocks. Admission counts a range preview as withheld when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
+
+When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
+
+One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Trusted logins saved before the upgrade count under the account stored with them.
 
 ### Verdict callback (advisory)
 

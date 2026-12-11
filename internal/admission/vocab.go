@@ -352,6 +352,10 @@ const (
 	// response, for example auto_response.enabled or block_ips was turned
 	// off while it was queued. It refuses, appended like verdict_allow.
 	ReasonDisabled
+	// ReasonCustomerStanding: CustomerWithhold withheld the block because
+	// a customer recently used an address in its target for a trusted login.
+	// It withholds, appended after disabled.
+	ReasonCustomerStanding
 	reasonEnd
 )
 
@@ -361,6 +365,7 @@ var reasonNames = [...]string{
 	"stale_identity", "existing_effect", "collateral", "breaker",
 	"envelope_no_alternative", "unsupported_containment", "queue_overflow",
 	"stale", "ingress_interruption", "verdict_allow", "disabled",
+	"customer_standing",
 }
 
 func (r Reason) Valid() bool { return r >= ReasonCeiling && r < reasonEnd }
@@ -379,7 +384,7 @@ func (r Reason) Disposition() Disposition {
 		return DispositionDeferred
 	case r >= ReasonProtected && r <= ReasonExistingEffect, r == ReasonVerdictAllow, r == ReasonDisabled:
 		return DispositionRefused
-	case r >= ReasonCollateral && r <= ReasonUnsupportedContainment:
+	case r >= ReasonCollateral && r <= ReasonUnsupportedContainment, r == ReasonCustomerStanding:
 		return DispositionWithheld
 	case r >= ReasonQueueOverflow && r <= ReasonIngressInterruption:
 		return DispositionDropped

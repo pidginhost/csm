@@ -106,13 +106,22 @@ func ledgerRegistry(t testing.TB) (*admission.Registry, *admission.Producer, *ad
 
 func newLedgerFixture(t testing.TB) *ledgerFixture {
 	t.Helper()
+	reg, ssh, rep, mail, c2 := ledgerRegistry(t)
+	f := newLedgerFixtureWith(t, reg, rep)
+	f.ssh, f.mail, f.c2 = ssh, mail, c2
+	return f
+}
+
+// newLedgerFixtureWith is the fixture on registry reg, with rep as its
+// intel producer.
+func newLedgerFixtureWith(t testing.TB, reg *admission.Registry, rep *admission.Producer) *ledgerFixture {
+	t.Helper()
 	db, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	f := &ledgerFixture{t: t, db: db, since: time.Hour}
-	f.reg, f.ssh, f.rep, f.mail, f.c2 = ledgerRegistry(t)
+	f := &ledgerFixture{t: t, db: db, reg: reg, rep: rep, since: time.Hour}
 	if f.l, err = OpenAdmissionLedger(db, f.reg); err != nil {
 		t.Fatal(err)
 	}
