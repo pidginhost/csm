@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- CSM is now built with Go 1.27.5, which fixes standard library flaws that let crafted web requests exhaust memory or CPU.
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - A mail login that follows failed passwords no longer counts as a recent customer login, so it neither withholds blocks nor excuses reputation listings.
 - On cPanel, scans and file actions skip jailed-shell copies of system files.
