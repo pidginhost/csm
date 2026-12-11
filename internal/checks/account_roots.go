@@ -23,6 +23,21 @@ var accountHomeRoots = func() []string { return platform.Detect().AccountHomeRoo
 // jailMountRoots supplies the panel's jailed-shell trees.
 var jailMountRoots = func() []string { return platform.Detect().JailMountRoots() }
 
+// knownJailMountRoots is jailMountRoots for the attribution helpers that take
+// explicit account roots. Those also replay another host's recording offline,
+// so they must not start host detection: before it ran, no jail is known.
+// Every live caller detects the host first to learn its account roots.
+var knownJailMountRoots = func() []string {
+	if info, ok := platform.Detected(); ok {
+		return info.JailMountRoots()
+	}
+	return nil
+}
+
+func inKnownJailMount(path string) bool {
+	return slices.ContainsFunc(knownJailMountRoots(), func(root string) bool { return isPathWithinOrEqual(path, root) })
+}
+
 // InJailMount reports whether path is a jailed-shell tree or lies inside
 // one. Such a path aliases a host file, so it is neither an account home nor
 // a target for a scan or a file response.
@@ -484,7 +499,7 @@ func accountRootOf(path string) (root, account string, ok bool) {
 
 func accountRootOfAt(path string, roots []string) (root, account string, ok bool) {
 	clean := filepath.Clean(path)
-	if InJailMount(clean) {
+	if inKnownJailMount(clean) {
 		return "", "", false
 	}
 	for _, r := range roots {
@@ -564,11 +579,11 @@ func accountNameInTextAt(text string, roots []string) string {
 var findingPathToken = regexp.MustCompile(`/[^[:space:],;"'()]*`)
 
 func omitJailReferences(text string) (string, bool) {
-	for _, jail := range jailMountRoots() {
+	for _, jail := range knownJailMountRoots() {
 		if strings.Contains(text, jail) {
 			found := false
 			remaining := findingPathToken.ReplaceAllStringFunc(text, func(path string) string {
-				if InJailMount(path) {
+				if inKnownJailMount(path) {
 					found = true
 					return ""
 				}

@@ -60,6 +60,9 @@ func accountPathPrefixes(roots []string, name string) []string {
 // accountForPath returns the account whose home under one of roots holds
 // path, or "" when the path is in no account home.
 func accountForPath(path string, roots []string) string {
+	if checks.InJailMount(path) {
+		return ""
+	}
 	return checks.AccountFromFindingPaths(alert.Finding{FilePath: path}, roots)
 }
 

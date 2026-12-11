@@ -47,3 +47,20 @@ func TestJailMountRoots(t *testing.T) {
 		})
 	}
 }
+
+func TestDetectedDoesNotStartDetection(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+	if _, ok := Detected(); ok {
+		t.Fatal("Detected reported a result before detection ran")
+	}
+	panel := PanelCPanel
+	if !SetOverrides(Overrides{Panel: &panel}) {
+		t.Fatal("Detected started host detection")
+	}
+	want := Detect()
+	got, ok := Detected()
+	if !ok || got.Panel != want.Panel || got.Panel != PanelCPanel {
+		t.Fatalf("Detected = %+v, %v; want the cached cPanel result", got.Panel, ok)
+	}
+}
