@@ -716,7 +716,7 @@ IMAP and POP successes during this degraded period do not update spray memory, r
 
 Mail login attribution uses the connection fields outside the raw login name. Names containing field-like text or angle brackets remain one account name. Records without a usable remote address do not count toward IP blocking or login trust.
 
-A mail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal. A line in a mail log file that any local user can write never qualifies.
+A mail or cPanel login can excuse its IPv4 address from a threat listing for one day. Mail logins must come from the mail service's own log or journal. A line in a mail log file that any local user can write never qualifies. A mail login must also count toward [login standing](#login-standing), so a login after failed passwords, on its own mailbox or on others, never qualifies.
 
 For cPanel, the session log must date a login to the customer's own account. A session opened through the API or on someone else's behalf does not qualify. A trusted proxy's address does not identify the customer. A recent SSH login recorded by sshd in the journal still triggers a reputation check.
 
