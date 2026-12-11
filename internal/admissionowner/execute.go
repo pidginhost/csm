@@ -871,8 +871,8 @@ func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.
 	}
 	c := p.c
 	k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause}
-	if c.Preview && reason == admission.ReasonCustomerStanding {
-		k.preview = o.withheldStep(p, ended, o.now)
+	if c.Preview && reason.RangeGuard() {
+		k.preview = o.withheldStep(p, ended, o.now, reason)
 	} else {
 		k.preview = o.candidateFlip(c)
 	}
@@ -881,13 +881,15 @@ func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.
 }
 
 // withheldStep records the refused step of stamped preview p, ended as
-// ended at at and withheld for customer standing, and returns the flip its
-// refusal is counted under. A refused step must name its flip. Without
-// one, the unlabeled count explains the legacy block with its entry.
-func (o *Owner) withheldStep(p execPick, ended admission.Candidate, at time.Time) string {
+// ended at at and withheld for reason, and returns the flip its refusal is
+// counted under. An address step must name its flip. Without one, the
+// unlabeled count explains the legacy block with its entry. A range is
+// compared with its entry, and only a step explains it, so its step
+// carries no flip.
+func (o *Owner) withheldStep(p execPick, ended admission.Candidate, at time.Time, reason admission.Reason) string {
 	step := o.previewStep(p, ended, at)
-	step.Result, step.Error = decisionRefused, admission.ReasonCustomerStanding.String()
-	if step.Preview != "" {
+	step.Result, step.Error = decisionRefused, reason.String()
+	if step.Preview != "" || p.c.Key.Kind == admission.KindBlockSubnet {
 		o.compare.addStep(step)
 	}
 	return step.Preview

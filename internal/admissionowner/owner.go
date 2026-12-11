@@ -311,8 +311,9 @@ type Owner struct {
 	// policyHeld is the firewall work a refused policy holds. It waits for
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
-	// Only a selection reports customer standing through the refusal
-	// callback. Keep those committed endings until the ledger unlocks.
+	// Only a selection reports customer standing or collateral through the
+	// refusal callback. Keep those committed endings until the ledger
+	// unlocks.
 	scheduledWithholds []scheduledWithhold
 	// withheld collects the turn's alerts from scheduling and reservation.
 	withheld []Withhold
@@ -1551,17 +1552,22 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 // on whichever goroutine ended it. Only the owner schedules work.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
 	var w *admission.WithheldForCustomer
-	if errors.As(err, &w) {
-		o.scheduledWithholds = append(o.scheduledWithholds, scheduledWithhold{c: c, account: w.Account, at: at})
-		return
+	var cw *admission.WithheldForCollateral
+	switch {
+	case errors.As(err, &w):
+		o.scheduledWithholds = append(o.scheduledWithholds, scheduledWithhold{c: c, reason: admission.ReasonCustomerStanding, account: w.Account, at: at})
+	case errors.As(err, &cw):
+		o.scheduledWithholds = append(o.scheduledWithholds, scheduledWithhold{c: c, reason: admission.ReasonCollateral, at: at})
+	default:
+		k := refusalKey(c, err)
+		k.preview = o.candidateFlip(c)
+		o.compare.addLedgerDecisionAt(k, at)
 	}
-	k := refusalKey(c, err)
-	k.preview = o.candidateFlip(c)
-	o.compare.addLedgerDecisionAt(k, at)
 }
 
 type scheduledWithhold struct {
 	c       admission.Candidate
+	reason  admission.Reason
 	account string
 	at      time.Time
 }
@@ -1577,11 +1583,11 @@ func (o *Owner) collectScheduleWithholds(answers map[admission.CandidateID]admis
 	canAlert := o.opts.Withheld != nil && !o.degraded && o.mayExecute() && o.opts.Blocks() != nil
 	for _, e := range endings {
 		c := e.c
-		k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: admission.ReasonCustomerStanding}
+		k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: e.reason}
 		id, _ := c.ID() // The ledger committed this candidate under its ID.
 		if c.Preview {
-			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, e.at)
-		} else if canAlert && !c.PreviewOnly() && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
+			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, e.at, e.reason)
+		} else if e.reason == admission.ReasonCustomerStanding && canAlert && !c.PreviewOnly() && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
 			o.noteWithhold(c, e.account)
 		}
 		o.compare.addLedgerDecisionAt(k, e.at)

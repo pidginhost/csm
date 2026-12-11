@@ -173,13 +173,16 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 
 The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
-A live owner that withholds a stamped IP block preview because a customer recently logged in from the target writes a step with result `refused` when a flip names the preview. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. It is the only refused step the tool accepts. A withheld preview that no flip names writes no step. Only its hourly refusal count records it.
+A live owner that withholds a stamped IP block preview because a customer recently logged in from the target writes a step with result `refused` when a flip names the preview. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. A withheld IP block preview that no flip names writes no step. Only its hourly refusal count records it.
+
+A range preview's steps carry no preview label. The owner writes a `refused` step for every range preview it withholds, with the reason `collateral` or `customer_standing`. These are the only refused steps the tool accepts. Older builds of the tool refuse a recording that holds a refused range step.
 
 In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
 - A preview label appears on a step other than an observed or withheld IP block, on a dry-run forecast, or on a summary for a different entry or action.
-- A refused step lacks the owner's preview stamp, carries extra action metadata, or gives a reason other than `customer_standing`.
+- A refused step lacks the owner's preview stamp, carries extra action metadata, or gives a reason other than `customer_standing`, or `collateral` on a range.
+- A refused range step carries a preview label.
 - A step naming a preview flip reports both an observation and an error.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
@@ -308,6 +311,19 @@ A flip is in one of three states:
 | FAIL | A block of this flip was refused, is unexplained or could not be classified. |
 
 A failed flip fails the run's gate. The other flips keep their own results. A short flip alone does not fail the gate. On a live host, a flip can pass at 72 hours even when the gate is waiting for executable entries to reach their floor or for the run to span seven days. The last line, `flips:`, names each listed flip's state in the run identified by the status file. A flip change cites a report whose `flips:` line names that flip pass.
+
+### Range blocks
+
+Range blocks are compared with their entry, never under a preview flip. A range entry moves to execution in its own change, as the other entries did.
+
+Only the owner's step for the same range explains a mail spray range block, the `mail_subnet` entry:
+
+- An observe step with the same finding, response kind and prefix, within an hour of the block, matches it.
+- A `refused` step with the same finding and prefix, in the same hour bounds, explains it when the owner withheld the range as `collateral` or for `customer_standing`. The report counts it under the designed refusals with its reason. It adds no coverage.
+
+Hourly counts never explain a mail spray range block. A block without its step is unexplained and fails the gate.
+
+Admission does not take ASN crawl ranges yet. Their blocks keep the explanations listed under [Which refusals count as explained](#which-refusals-count-as-explained).
 
 ### What you must still verify
 
@@ -523,7 +539,7 @@ A step is one admission audit row. A decision is what an hourly summary counts.
 Spray blocks match through their own entries:
 
 - the incident spray block of one address through `incident_spray`,
-- the mail spray subnet block through `mail_subnet`.
+- the mail spray subnet block through `mail_subnet`, by its step only. See [Range blocks](#range-blocks).
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
@@ -550,6 +566,7 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
 | Customer standing | A block counted under its finding's check. A block with no finding ID can spend the unknown check's count. A missing linked finding leaves the check unproven. |
+| Collateral | A mail spray range block, through the owner's refused step for that range only. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
@@ -557,7 +574,7 @@ Other policy and attribution refusals stay unexplained.
 
 While `incident_7d` or `long` is judged, the incident paths submit rooted work, so the policy rule no longer explains any incident or incident spray block. Netblock, repeat-offender escalation and challenge timeout blocks keep it.
 
-Designed refusals explain only blocks judged with their entry. A block of a judged flip needs its step, so a customer standing count alone fails it. See [Preview flips](#preview-flips).
+Designed refusals explain only blocks judged with their entry. A block of a judged flip needs its step, so a customer standing count alone fails it. See [Preview flips](#preview-flips). A mail spray range block also needs its step: only a refused step explains it as a designed refusal. See [Range blocks](#range-blocks).
 
 ### Summary rules and clock steps
 

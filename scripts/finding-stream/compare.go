@@ -80,6 +80,11 @@ var legacyAutomatic = map[string]bool{
 // standing. Other refusals remain unexplained.
 var designedRefusals = []string{"attribution", "policy", stepRefusal}
 
+// explainedRefusals are the reasons a report names for blocks judged with
+// their entry: the designed refusals and a range preview withheld as
+// collateral, which only the owner's refused step explains.
+var explainedRefusals = append(slices.Clone(designedRefusals), rangeRefusal)
+
 // compareShown bounds the unexplained blocks a report lists.
 const compareShown = 20
 
@@ -157,6 +162,13 @@ func legacyEntry(o anonAction) string {
 	default:
 		return o.ReasonKind
 	}
+}
+
+// stepOnly reports a legacy block only an admission step can explain: a
+// mail spray range. Its preview writes a step for every ending, so an
+// hourly count must not stand in for a missing one.
+func stepOnly(o anonAction) bool {
+	return legacyEntry(o) == "mail_subnet" && legacyKind(o) == "block_subnet"
 }
 
 func legacyKind(o anonAction) string {
@@ -245,12 +257,12 @@ type compareStepKey struct {
 }
 
 // compareStep is one observe or withheld step: when it was written, the
-// flip a live preview's step names and whether the owner withheld that
-// preview for customer standing.
+// flip a live preview's step names and, when the owner withheld that
+// preview, why.
 type compareStep struct {
-	at       time.Time
-	preview  string
-	withheld bool
+	at      time.Time
+	preview string
+	refusal string
 }
 
 // withheldDecision marks a block explained by its preview's withheld step.
@@ -523,7 +535,7 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 		if o.Count != 0 || o.Op != "respond.block_ip" || o.Actor != "daemon" {
 			continue
 		}
-		withheld := o.Result == string(actionlog.Refused) && o.Refusal == stepRefusal
+		withheld := o.Result == string(actionlog.Refused) && validStepRefusal(o.Action, o.Refusal)
 		step := (o.Result == "observe" || withheld) && strings.HasPrefix(o.ReasonKind, "admission_") && o.FindingID != ""
 		if !step && (!legacyAutomatic[o.ReasonKind] || legacyKind(o) == "" ||
 			(o.Result != "verified" && o.Result != "applied" && o.Result != "dry_run")) {
@@ -534,7 +546,7 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 			if prior, ok := seen[o.ActionID]; ok {
 				p := actions[prior]
 				if p.Result != o.Result || p.FindingID != o.FindingID || p.Action != o.Action || p.anonTarget != o.anonTarget ||
-					p.ReasonKind != o.ReasonKind || p.Preview != o.Preview || p.DurationNS != o.DurationNS ||
+					p.ReasonKind != o.ReasonKind || p.Preview != o.Preview || p.Refusal != o.Refusal || p.DurationNS != o.DurationNS ||
 					((!step || withheld) && !p.Timestamp.Equal(o.Timestamp)) ||
 					(withheld && p.ActionVersion != o.ActionVersion) {
 					return nil, nil, errCompareConflict
@@ -545,7 +557,7 @@ func comparisonEvidence(actions []anonAction) (map[compareStepKey][]compareStep,
 		}
 		if step {
 			k := compareStepKey{o.FindingID, o.Action, o.anonTarget}
-			steps[k] = append(steps[k], compareStep{at: o.Timestamp, preview: o.Preview, withheld: withheld})
+			steps[k] = append(steps[k], compareStep{at: o.Timestamp, preview: o.Preview, refusal: o.Refusal})
 		} else {
 			legacyRows = append(legacyRows, i)
 		}
@@ -643,7 +655,7 @@ func (r *compareRun) report(b *strings.Builder, checks map[string]string, epoch 
 	fmt.Fprintf(b, "  matched by an admission step: %d\n", stepped)
 	fmt.Fprintf(b, "  matched by a coalesced admission: %d\n", coalesced)
 	total, parts := 0, []string{}
-	for _, reason := range designedRefusals {
+	for _, reason := range explainedRefusals {
 		if designed[reason] > 0 {
 			total += designed[reason]
 			parts = append(parts, fmt.Sprintf("%s %d", reason, designed[reason]))

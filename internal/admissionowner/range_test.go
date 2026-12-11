@@ -166,7 +166,9 @@ func TestOwnerExecutesRange(t *testing.T) {
 }
 
 // With the entry not executable the range is a stamped preview: legacy
-// writes the subnet, admission applies nothing and writes its step row.
+// writes the subnet, admission applies nothing and writes its observe step
+// under the subnet block action, with no flip: the comparison matches the
+// range with its entry.
 func TestOwnerRangePreviewWhenNotExecutable(t *testing.T) {
 	o, f, blocks, legacy, sink := rangeOwner(t, nil)
 	spray(t, o, f)
@@ -176,8 +178,13 @@ func TestOwnerRangePreviewWhenNotExecutable(t *testing.T) {
 	if _, applies := blocks.calls(); len(applies) != 0 {
 		t.Fatalf("admission applied %+v for a preview", applies)
 	}
-	if steps := previewSteps(t, o, sink); len(steps) != 1 || steps[0].Target != "net:"+testRange {
+	steps := previewSteps(t, o, sink)
+	if len(steps) != 1 {
 		t.Fatalf("steps = %+v, want one for the range", steps)
+	}
+	if s := steps[0]; s.Op != "respond.block_ip" || s.Action != admission.KindBlockSubnet.String() || s.Target != "net:"+testRange ||
+		s.Preview != "" || s.FindingID == "" || s.Error != "" {
+		t.Fatalf("step = %+v, want an unlabelled observe step on the range", s)
 	}
 }
 
