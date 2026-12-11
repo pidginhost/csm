@@ -183,7 +183,7 @@ func ApplyFix(ctx context.Context, checkType, message, details string, filePath 
 	case "suspicious_crontab":
 		return fixSuspiciousCrontab(path)
 	case "shell_startup_backdoor":
-		return cleanShellLoaderFile(path, nil)
+		return cleanShellLoaderFile(path)
 	default:
 		return RemediationResult{Error: fmt.Sprintf("no automated fix available for check type '%s'", checkType)}
 	}

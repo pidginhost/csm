@@ -616,13 +616,19 @@ func makeAccountCrontabCheck(account string) CheckFunc {
 		}
 
 		content := string(data)
-		for _, pattern := range MatchCrontabPatternsDeep(content, cfg) {
+		patterns := MatchCrontabPatternsDeep(content, cfg)
+		digest := ""
+		if len(patterns) > 0 {
+			digest = hashBytes(data)
+		}
+		for _, pattern := range patterns {
 			findings = append(findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "suspicious_crontab",
-				Message:  fmt.Sprintf("Suspicious pattern in crontab for %s: %s", account, pattern),
-				Details:  fmt.Sprintf("File: %s\nContent:\n%s", crontabFile, content),
-				FilePath: crontabFile,
+				Severity:      alert.Critical,
+				Check:         "suspicious_crontab",
+				Message:       fmt.Sprintf("Suspicious pattern in crontab for %s: %s", account, pattern),
+				Details:       fmt.Sprintf("File: %s\nContent:\n%s", crontabFile, content),
+				FilePath:      crontabFile,
+				ContentSHA256: digest,
 			})
 		}
 		return findings

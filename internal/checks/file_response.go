@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -87,6 +88,13 @@ func fileResponseInJail(path string) bool {
 // A bounded process-shared lock protects reservation and outcome updates. The
 // file action runs outside the lock, so a slow copy does not stall other slots.
 func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, apply func() error) *alert.Finding {
+	_, account, _ := accountRootOf(path)
+	return runReservedFileResponse(cfg, path, info, account, false, apply)
+}
+
+// Loader cleanup can establish that a refusal left the file untouched.
+// Release only its own reservation, under the same lock as admission.
+func runReservedFileResponse(cfg *config.Config, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) *alert.Finding {
 	now := fileResponseNow()
 	notice := func(reason, account, detail string) *alert.Finding {
 		return fileResponseNotice(cfg.StatePath, now, reason, account, detail)
@@ -108,7 +116,6 @@ func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, appl
 	// Never create a new directory here and silently reset a missing state root.
 	lockPath := filepath.Join(cfg.StatePath, "file-response.lock")
 	statePath := filepath.Join(cfg.StatePath, fileResponseStateName)
-	_, account, _ := accountRootOf(path)
 	attemptID := rand.Text()
 	admitted := false
 	reserved := func() *alert.Finding {
@@ -168,7 +175,7 @@ func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, appl
 	} else if refused {
 		csmlog.Warn("automatic file response refused", "path", path, "err", err)
 	}
-	failures, err := finishFileResponseAttempt(lockPath, statePath, attemptID, now, failed)
+	failures, err := finishFileResponseAttempt(lockPath, statePath, attemptID, now, failed, refundRefusal && refused)
 	if err != nil {
 		// The durable reservation remains charged even when outcome persistence
 		// fails. Never retry the action or refund its slot based on this error.
@@ -219,7 +226,7 @@ func fileResponseUsage(state *fileResponseState, account string) (used, failures
 	return used, failures, pending
 }
 
-func finishFileResponseAttempt(lockPath, statePath, attemptID string, now time.Time, failed bool) (int, error) {
+func finishFileResponseAttempt(lockPath, statePath, attemptID string, now time.Time, failed, refund bool) (int, error) {
 	lock, err := acquireFileResponseLock(lockPath)
 	if err != nil {
 		return 0, err
@@ -229,20 +236,24 @@ func finishFileResponseAttempt(lockPath, statePath, attemptID string, now time.T
 	if err != nil {
 		return 0, err
 	}
-	found := false
+	index := -1
 	for i := range state.Attempts {
 		if state.Attempts[i].ID != attemptID {
 			continue
 		}
-		if found {
+		if index >= 0 {
 			return 0, errors.New("duplicate safety reservation")
 		}
-		found = true
-		state.Attempts[i].Pending = false
-		state.Attempts[i].Failed = failed
+		index = i
 	}
-	if !found {
+	if index < 0 {
 		return 0, errors.New("safety reservation disappeared")
+	}
+	if refund {
+		state.Attempts = slices.Delete(state.Attempts, index, index+1)
+	} else {
+		state.Attempts[index].Pending = false
+		state.Attempts[index].Failed = failed
 	}
 	if err := writeFileResponseState(statePath, 0600, state); err != nil {
 		return 0, err

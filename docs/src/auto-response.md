@@ -456,9 +456,11 @@ Quarantine copies exactly the file size it verified and checks the file again be
 
 With `quarantine_files` on, CSM removes backdoor loader lines from a flagged shell startup file or user crontab. Only the lines described under [`shell_startup`](detection-critical.md#data--integrity) are removed. Every other line stays, and so do the owner and permissions.
 
-- The original file is saved under `/opt/csm/quarantine/pre_clean/` first and can be restored from the Web UI.
+- CSM saves the original under `/opt/csm/quarantine/pre_clean/` before editing. Review it before restoring. The Web UI can restore an absent startup file. For a user crontab, install the reviewed copy with `crontab -u USER BACKUP`.
 - A crontab flagged for any other reason is not changed automatically. Emptying it stays a manual fix.
-- The action uses the limits above and refuses a file that changed after the scan.
+- Ambiguous shell syntax requires manual inspection. A refusal releases the reserved file action.
+- CSM checks the scanned content again and preserves concurrent edits. If two edits arrive during replacement, the action log identifies the recovery directory.
+- Automatic replacement requires the account home and its parent to share a filesystem that supports atomic exchange.
 
 ### Repeat detections
 

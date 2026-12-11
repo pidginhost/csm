@@ -1,0 +1,177 @@
+package checks
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+
+	"github.com/pidginhost/csm/internal/safepath"
+)
+
+var exchangeLoaderFile = (*safepath.Dir).ExchangeTo
+
+// Stage outside the tenant's writable directory. In the cron spool the
+// only visible staging entry is a hidden, private directory. Keep both
+// sides of the exchange until we know which live entry it displaced.
+func (c *loaderCleanup) install() error {
+	t := c.target
+	root, err := safepath.OpenDirNoFollow(c.root)
+	if err != nil {
+		return fileResponseSourceError(err)
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Info()
+	if err != nil {
+		return err
+	}
+	uid, _, err := ownerFromInfo(info)
+	if err != nil {
+		return err
+	}
+	if uid != os.Geteuid() || info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0 {
+		return refuseFileResponse(errors.New("staging parent is not protected"))
+	}
+	stage, name, err := root.CreatePrivateTemp()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stage.Close() }()
+	// RemoveDir only succeeds when all recovery entries have been handled.
+	defer func() { _ = root.RemoveDir(name) }()
+	const staged = "replacement"
+	displaced := false
+	defer func() {
+		if !displaced {
+			_ = stage.Remove(staged)
+		}
+	}()
+	prepared, err := c.stageReplacement(stage, staged)
+	if err != nil {
+		return err
+	}
+
+	parent, err := safepath.OpenDirNoFollow(filepath.Dir(t.Path))
+	if err != nil {
+		return fileResponseSourceError(err)
+	}
+	same, err := parent.SameFile(t.Dir)
+	_ = parent.Close()
+	if err != nil {
+		return err
+	}
+	if !same {
+		return refuseFileResponse(errors.New("parent changed before cleaning"))
+	}
+	current, err := t.Dir.Stat(t.Name)
+	if err != nil {
+		return fileResponseSourceError(err)
+	}
+	if fileResponseIdentity(current) != fileResponseIdentity(t.Info) || !sameCleanFileState(current, t.Info) {
+		return refuseFileResponse(errors.New("file changed before cleaning"))
+	}
+	if err = exchangeLoaderFile(stage, staged, t.Dir, t.Name); err != nil {
+		if errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS) {
+			return refuseFileResponse(fmt.Errorf("filesystem cannot exchange the loader safely: %w", err))
+		}
+		return fileResponseSourceError(err)
+	}
+	displaced = true
+	// Rename updates ctime. Compare the captured inode, attributes and
+	// bytes to the backed-up version, including same-size rewrites.
+	if loaderSnapshotMatches(stage, staged, t.Info, c.original) {
+		t.installed, t.replacementInfo = true, prepared
+		if err = syncCleanParent(t.Dir); err != nil {
+			return err
+		}
+		if err = stage.Remove(staged); err != nil {
+			return err
+		}
+		return stage.Sync()
+	}
+	recovery := filepath.Join(c.root, name)
+	rollbackErr := c.restoreConcurrentEdit(stage, staged, recovery, prepared)
+	if syncErr := errors.Join(stage.Sync(), root.Sync()); syncErr != nil {
+		return fmt.Errorf("%v; sync recovery in %s: %w", rollbackErr, recovery, syncErr)
+	}
+	return rollbackErr
+}
+
+func (c *loaderCleanup) stageReplacement(stage *safepath.Dir, name string) (os.FileInfo, error) {
+	tmp, err := stage.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer tmp.Close()
+	if _, err = tmp.Write(c.cleaned); err != nil {
+		return nil, err
+	}
+	if err = tmp.Chown(c.target.UID, c.target.GID); err != nil {
+		return nil, err
+	}
+	if err = tmp.Chmod(c.target.Info.Mode().Perm()); err != nil {
+		return nil, err
+	}
+	if err = preserveLoaderAccess(c.target.File, tmp); err != nil {
+		return nil, err
+	}
+	if err = tmp.Sync(); err != nil {
+		return nil, err
+	}
+	info, err := tmp.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return info, tmp.Close()
+}
+
+// Both names are private. Compare the full content and version on either
+// side of the read since another process may still hold a writable fd.
+func loaderSnapshotMatches(stage *safepath.Dir, name string, expected os.FileInfo, content []byte) bool {
+	before, err := stage.Stat(name)
+	if err != nil || !sameCleanFileState(before, expected) {
+		return false
+	}
+	file, err := stage.OpenFile(name, os.O_RDONLY, 0)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	data, ok, err := readHtaccessFileBounded(file)
+	if err != nil || !ok || !bytes.Equal(data, content) {
+		return false
+	}
+	after, err := file.Stat()
+	return err == nil && sameCleanFileState(before, after) && fileResponseIdentity(before) == fileResponseIdentity(after)
+}
+
+func (c *loaderCleanup) restoreConcurrentEdit(stage *safepath.Dir, staged, recovery string, prepared os.FileInfo) error {
+	t := c.target
+	// Preserve every intervening entry. A rollback must never replace a
+	// second edit between an identity check and the restoring rename.
+	if err := t.Dir.RenameTo(t.Name, stage, "live"); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("cannot capture changed file for rollback; recovery in %s: %w", recovery, err)
+	}
+	restore := staged
+	live, err := stage.Stat("live")
+	if !os.IsNotExist(err) && (err != nil || !loaderSnapshotMatches(stage, "live", prepared, c.cleaned)) {
+		restore = "live"
+	}
+	if err := stage.RenameTo(restore, t.Dir, t.Name); err != nil {
+		return fmt.Errorf("cannot restore concurrent edit; recovery in %s: %w", recovery, err)
+	}
+	if err := t.Dir.Sync(); err != nil {
+		return fmt.Errorf("sync rollback; recovery in %s: %w", recovery, err)
+	}
+	if restore == "live" {
+		return fmt.Errorf("concurrent edit restored; earlier entry retained in %s", recovery)
+	}
+	// The installed file was briefly visible. Retain its inode when it
+	// could still have a writer, and report where it can be recovered.
+	if live != nil {
+		return refuseFileResponse(fmt.Errorf("concurrent edit restored; exchanged file retained in %s", recovery))
+	}
+	return refuseFileResponse(errors.New("file changed during cleaning"))
+}
