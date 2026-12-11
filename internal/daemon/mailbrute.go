@@ -1352,8 +1352,7 @@ func (t *mailAuthTracker) recordSuccessAt(ip, account string, at time.Time, kind
 			// in this episode may be a password guessed below the crack
 			// threshold; an address that had standing then is the owner.
 			if !failed || t.standing.Has(ip, sprayMailbox, since) {
-				t.standing.Note(ip, sprayMailbox, at)
-				earned = true
+				earned = t.standing.Note(ip, sprayMailbox, at)
 			}
 		}
 		e.lastSeen = now

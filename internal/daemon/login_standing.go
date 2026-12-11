@@ -186,32 +186,32 @@ func parseStandingKey(raw string) (standingKey, bool) {
 	return standingKey{addr.Unmap(), mailbox}, true
 }
 
-// Note records a trusted clean login to mailbox from ip at at. A login
-// stamped in the future counts as now; one older than the row window is
-// ignored.
-func (s *loginStanding) Note(ip, mailbox string, at time.Time) {
+// Note reports whether the index accepted a trusted clean login. A future
+// timestamp counts as now. A login older than the row window is ignored.
+func (s *loginStanding) Note(ip, mailbox string, at time.Time) bool {
 	if s == nil {
-		return
+		return false
 	}
 	addr, ok := standingAddr(ip)
 	mailbox = normalizeSprayMailbox(mailbox)
 	if !ok || mailbox == "" {
-		return
+		return false
 	}
 	now := s.now()
 	if at.After(now) {
 		at = now
 	}
 	if now.Sub(at) > standingKeep {
-		return
+		return false
 	}
-	if s.note(standingKey{addr, mailbox}, at.Unix(), now) {
+	accepted, warn := s.note(standingKey{addr, mailbox}, at.Unix(), now)
+	if warn {
 		csmlog.Warn("login standing index full; new rows refused until old ones expire", "rows", maxStandingRows)
 	}
+	return accepted
 }
 
-// note reports whether a refused row should be logged.
-func (s *loginStanding) note(k standingKey, sec int64, now time.Time) (warn bool) {
+func (s *loginStanding) note(k standingKey, sec int64, now time.Time) (accepted, warn bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initialized = true
@@ -219,10 +219,10 @@ func (s *loginStanding) note(k standingKey, sec int64, now time.Time) (warn bool
 	if r == nil {
 		if !s.roomLocked(k.mailbox, now) {
 			if now.Sub(s.warnedAt) < time.Hour {
-				return false
+				return false, false
 			}
 			s.warnedAt = now
-			return true
+			return false, true
 		}
 		// A mailbox name may be a slice of a long log line.
 		k.mailbox = strings.Clone(k.mailbox)
@@ -234,7 +234,7 @@ func (s *loginStanding) note(k standingKey, sec int64, now time.Time) (warn bool
 	r.dirty = true
 	delete(s.deleted, k.String())
 	s.boundDeletesLocked()
-	return false
+	return true, false
 }
 
 // roomLocked makes room for a new row on mailbox: a full mailbox drops its

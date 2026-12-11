@@ -26,8 +26,7 @@ func TestWritableMailSuccessIsNotALogin(t *testing.T) {
 		cfg := sprayTestConfig("off")
 		cfg.MailLogs.Units = []string{"postfix", "dovecot"}
 		d, clock := newPairingDaemon(t, cfg)
-		d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
-		d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
+		wireTestMailLoginHistory(d, clock)
 		for i, l := range lines {
 			clock.advance(time.Second)
 			at := clock.Now()
@@ -214,8 +213,7 @@ func TestServiceMailLoginsKeepTrust(t *testing.T) {
 			d.mailSpray = newMailSpray(sprayConfigFromThresholds(cfg), clock.Now)
 			d.smtpAuthTracker.SetSpray(d.mailSpray)
 			d.mailAuthTracker.SetSpray(d.mailSpray)
-			d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
-			d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
+			wireTestMailLoginHistory(d, clock)
 			const ip, account = "203.0.113.152", "alice@example.net"
 			if source == "exim" {
 				d.handleEximLine(clock.Now().Format("2006-01-02 15:04:05")+" 1abc23-000456-AB <= alice@example.net H=mail.example.net ["+ip+"] P=esmtpsa A=dovecot_login:"+account+" S=100", alert.Observation{}, cfg)
@@ -226,6 +224,7 @@ func TestServiceMailLoginsKeepTrust(t *testing.T) {
 			if _, ok := d.knownCustomers.Lookup(ip); !ok {
 				t.Fatal("service login lost customer standing")
 			}
+			mustStanding(t, d.knownCustomers, ip, account)
 			if !smtpSuccessIPs(d)[ip] {
 				t.Fatal("service login lost spray trust")
 			}
