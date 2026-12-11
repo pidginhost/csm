@@ -179,7 +179,8 @@ In admission rows, these also refuse the run:
 
 - A summary's check matches a learned account, host or domain.
 - A preview label appears on a step other than an observed or withheld IP block, on a dry-run forecast, or on a summary for a different entry or action.
-- A step is refused for any reason other than `customer_standing`, or a withheld step names no preview label.
+- A refused step lacks the owner's preview stamp, carries extra action metadata, or gives a reason other than `customer_standing`.
+- A step naming a preview flip reports both an observation and an error.
 - An action inspection row carries an attribution cause. An attribution cause belongs only on a refusal summary.
 - A row that is not a summary carries an `epoch`. An `epoch` belongs only on a summary.
 
@@ -290,7 +291,7 @@ A preview flip is a block shape that a live owner previews while the legacy path
 | `mail_login_spray` | Scan blocks of `smtp_bruteforce`, `mail_bruteforce` or `mail_account_compromised`. A live owner executes every other scan block, so legacy applies these only as a spray. |
 | `central_day` | Central blocks that asked for a day. |
 
-Compare counts applied blocks, dry-run blocks and verified outcomes in the action log. Repeated delivery of a verified block counts once. Compare rejects conflicting block identities or preview labels on copies of the same decision.
+Compare counts applied blocks, dry-run blocks and verified outcomes in the action log. Repeated delivery of a verified block counts once. Compare rejects conflicting block identities or preview labels on copies of the same decision. Copies of a withheld step must also agree on its timestamp and action version.
 
 If an incident or central block lacks its requested lifetime, or a scan block lacks its finding's check, compare reports it as unclassified for each listed flip it could belong to. Each affected flip fails. A block with a known shape outside the listed flips, including a `PERMBLOCK` lengthening, stays with its entry.
 
@@ -548,7 +549,7 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 |---------|---------------|
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
-| Customer standing | A block of any entry whose target a customer recently logged in from, counted under the block's check. A block with no finding, or whose finding row is missing from the findings stream, spends the unknown check's count. |
+| Customer standing | A block counted under its finding's check. A block with no finding ID can spend the unknown check's count. A missing linked finding leaves the check unproven. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
