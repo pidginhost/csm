@@ -27,3 +27,23 @@ func TestAccountHomeRoots(t *testing.T) {
 		})
 	}
 }
+
+func TestJailMountRoots(t *testing.T) {
+	cases := []struct {
+		name string
+		info Info
+		want []string
+	}{
+		{"cpanel", Info{Panel: PanelCPanel, OS: OSAlma}, []string{"/home/virtfs"}},
+		{"directadmin", Info{Panel: PanelDA, OS: OSAlma}, nil},
+		{"plesk", Info{Panel: PanelPlesk, OS: OSUbuntu}, nil},
+		{"none", Info{Panel: PanelNone, OS: OSDebian}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.info.JailMountRoots(); !slices.Equal(got, tc.want) {
+				t.Fatalf("JailMountRoots() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

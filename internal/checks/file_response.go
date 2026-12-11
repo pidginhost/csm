@@ -77,6 +77,9 @@ func runAutoFileResponse(cfg *config.Config, path string, info os.FileInfo, appl
 	if !info.Mode().IsRegular() {
 		return notice("file_type", "", "Automatic file response refused a directory or special file. Review the detection and use manual remediation for this target.")
 	}
+	if InJailMount(path) {
+		return notice("jail_mount", "", "Automatic file response refused a file inside a jailed-shell mount. Such a path is a system file seen through the jail; review the finding at the file's real location.")
+	}
 	hostLimit, accountLimit, failureLimit := fileResponseLimits(cfg)
 	if hostLimit < 1 || accountLimit < 1 || failureLimit < 1 || hostLimit > config.MaxFileResponseLimit || accountLimit > config.MaxFileResponseLimit || failureLimit > config.MaxFileResponseLimit {
 		return notice("state", "", "Automatic file response is paused because its safety limits are invalid. Correct the configuration; detection continues.")
