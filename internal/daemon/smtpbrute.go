@@ -635,8 +635,7 @@ func (t *smtpAuthTracker) recordSuccessAt(ip, account string, at time.Time, src 
 		// The IMAP tracker's failures reach only the shared spray memory.
 		failed, since = otherProtocolFailures(t.spray, ip, mailbox, max(t.window, t.slowWindow), failed, since)
 		if !failed || t.standing.Has(ip, mailbox, since) {
-			t.standing.Note(ip, mailbox, at)
-			earned = true
+			earned = t.standing.Note(ip, mailbox, at)
 		}
 	}
 	if v == nil {
