@@ -191,20 +191,15 @@ func (d *Daemon) stalwartBan(ev stalwartlog.Event, s stalwartlog.Session, cfg *c
 		SourceIP:    ip,
 		Attribution: admission.AttributionPeer,
 	}
-	// A failed-login ban of an address with customer standing, a recent
-	// clean login, is most likely an office network with one stale password,
-	// or failures another listener attributed to it. Only Critical bans
-	// block, so this one is reported and not blocked. A login after failed
-	// passwords or an FTP login is a customer record without standing and
-	// excuses nothing. Scanning and abuse are never a customer's own mistake.
-	// Stalwart's bans expire, so only the first ban within the known-customer
-	// window is excused: an address banned again keeps failing and is blocked.
+	// One stale password on a customer network can trigger a failed-login
+	// ban. A repeat ban after Stalwart's ban expires indicates continued
+	// failures. Scan and abuse bans have no such exception.
 	if _, standing := d.knownCustomers.Standing(s.RemoteIP); standing && ev.Name == "security.authentication-ban" &&
 		d.stalwart.excused.first(s.RemoteIP, ev.Time) {
 		f.Severity = alert.High
-		f.Message += "; not blocked, a customer logged in from this address recently"
-		f.Details = "A customer logged in successfully from this address within the last 30 days, so CSM reports " +
-			"Stalwart's ban without blocking the address at its firewall. Stalwart's own ban still refuses its mail connections."
+		f.Message += "; not blocked, the address has customer standing"
+		f.Details = "CSM excuses the first failed-login ban for a customer IPv4 address or IPv6 /64 with standing. " +
+			"Stalwart's own ban still refuses mail connections from the banned address."
 	}
 	return []alert.Finding{f}
 }
@@ -220,7 +215,7 @@ type excusedBans struct {
 // of now, and records now when it has not. It holds at most
 // maxKnownCustomers addresses, dropping expired ones first, then the oldest.
 func (e *excusedBans) first(ip netip.Addr, now time.Time) bool {
-	ip = ip.Unmap()
+	ip = networkKey(ip.Unmap())
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if last, ok := e.at[ip]; ok && now.Sub(last) < knownCustomerTTL {
