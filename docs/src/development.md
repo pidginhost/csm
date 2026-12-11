@@ -268,7 +268,7 @@ The test job uses `gocover-cobertura -strict`, so unresolved package information
 
 ### The govulncheck pin
 
-Keep govulncheck at v1.9.0 in the Makefile and CI tools image for Go 1.27.5. Version v1.10.0 fails to type-check that toolchain's standard library with "requires go1.27 or later" errors. Recheck that failure before lifting the pin.
+Keep govulncheck at v1.9.0 in the Makefile and CI tools image for Go 1.27.4. Version v1.10.0 fails to type-check that toolchain's standard library with "requires go1.27 or later" errors. Recheck that failure before lifting the pin.
 
 ### Gates every pipeline runs
 
