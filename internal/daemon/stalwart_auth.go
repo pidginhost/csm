@@ -191,15 +191,15 @@ func (d *Daemon) stalwartBan(ev stalwartlog.Event, s stalwartlog.Session, cfg *c
 		SourceIP:    ip,
 		Attribution: admission.AttributionPeer,
 	}
-	// A failed-login ban of an address a customer logged in from recently is
-	// most likely an office network with one stale password, or failures
-	// another listener attributed to it. Only Critical bans block, so this
-	// one is reported and not blocked. Scanning and abuse are never a
-	// customer's own mistake. On a Stalwart host the customer logins come
-	// from Stalwart's log, which only stalwart and root can write. Stalwart's
-	// bans expire, so only the first ban within the known-customer window is
-	// excused: an address banned again keeps failing and is blocked.
-	if _, known := d.knownCustomers.Lookup(ip); known && ev.Name == "security.authentication-ban" &&
+	// A failed-login ban of an address with customer standing, a recent
+	// clean login, is most likely an office network with one stale password,
+	// or failures another listener attributed to it. Only Critical bans
+	// block, so this one is reported and not blocked. A login after failed
+	// passwords or an FTP login is a customer record without standing and
+	// excuses nothing. Scanning and abuse are never a customer's own mistake.
+	// Stalwart's bans expire, so only the first ban within the known-customer
+	// window is excused: an address banned again keeps failing and is blocked.
+	if _, standing := d.knownCustomers.Standing(s.RemoteIP); standing && ev.Name == "security.authentication-ban" &&
 		d.stalwart.excused.first(s.RemoteIP, ev.Time) {
 		f.Severity = alert.High
 		f.Message += "; not blocked, a customer logged in from this address recently"
