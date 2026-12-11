@@ -1840,6 +1840,9 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// unblocked. An IP false positive belongs on the allowlist.
 	challengeActions, blockActions := checks.ChallengeThenBlock(cfg, findings)
 	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediableFindings)
+	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediableFindings)
+	permActions = append(permActions, shieldActions...)
+	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)
 
 	// Mark auto-blocked IPs in attack database
 	markAppliedBlocks(blockActions)
@@ -1966,7 +1969,11 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 
 	// Permission auto-fix runs on ALL findings (not just new) because
 	// it's safe/idempotent and should fix baseline findings too.
-	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, filterUnsuppressedFindings(d.store, initialFindings, suppressions))
+	remediable := filterUnsuppressedFindings(d.store, initialFindings, suppressions)
+	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediable)
+	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediable)
+	permActions = append(permActions, shieldActions...)
+	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)
 
 	// Challenge routing runs on ALL findings unconditionally when enabled, so an
 	// eligible IP is on the challenge list before AutoBlockIPs (below, guarded by
@@ -2072,6 +2079,9 @@ func withoutFixedFindings(findings []alert.Finding, fixedKeys []string) []alert.
 // edits; the checks package covers those side effects directly.
 var autoFixWPCron = checks.AutoFixWPCron
 
+// autoNeutralizeShieldOverrides is a seam for the dispatcher wiring tests.
+var autoNeutralizeShieldOverrides = checks.AutoNeutralizeShieldOverrides
+
 // Database wiring tests exercise suppression policy without a live MySQL host.
 var autoRespondDBMalware = checks.AutoRespondDBMalwareWithPolicy
 
@@ -2131,6 +2141,7 @@ func (d *Daemon) processScanFindings(cfg *config.Config, findings []alert.Findin
 func (d *Daemon) processScanFindingsWithCoverage(cfg *config.Config, findings []alert.Finding, purgeChecks []string, coverage *state.ScanCoverage, label string) {
 	checks.StoreLatestScanFindingsWithCoverage(d.store, purgeChecks, findings, coverage)
 	d.applyWPCronAutoFix(cfg, findings)
+	syncPHPShieldPreludes(cfg)
 	d.enqueueScanAlerts(findings, label)
 }
 
@@ -2481,7 +2492,9 @@ func (d *Daemon) startLogWatchers() {
 
 	if phpShieldInstalled() {
 		syncPHPShieldExemptList(d.cfg.PHPShield.ExemptAccounts)
+		syncPHPShieldPreludes(d.cfg)
 	}
+	restorePHPShieldOverridesWhenOff(d.cfg)
 
 	// Only receive PHP Shield events if enabled AND actually installed. A stale
 	// php_shield.enabled flag (e.g. after an upgrade wiped /opt/csm) would

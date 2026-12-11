@@ -1,0 +1,158 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/health"
+)
+
+// setupShieldCoverageDoctor installs shield as the Shield script and makes
+// two PHP ini directories, the first with the Shield's ini file.
+func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg *config.Config, unloaded string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "php_shield.php")
+	if err := os.WriteFile(script, []byte(shield), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded := filepath.Join(dir, "ea-php84", "php.d")
+	unloaded = filepath.Join(dir, "alt-php83", "php.d")
+	for _, d := range []string{loaded, unloaded} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{loaded, unloaded}[:map[bool]int{false: 1, true: 2}[bothLoad]] {
+		if err := os.WriteFile(filepath.Join(d, "zzz_csm_shield.ini"), []byte("auto_prepend_file = "+script+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prevScript, prevGlobs, prevProc := phpShieldPath, phpShieldIniDirGlobs, phpShieldProcRoot
+	t.Cleanup(func() { phpShieldPath, phpShieldIniDirGlobs, phpShieldProcRoot = prevScript, prevGlobs, prevProc })
+	phpShieldPath, phpShieldProcRoot = script, t.TempDir()
+	if err := os.WriteFile(filepath.Join(phpShieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	phpShieldIniDirGlobs = []string{filepath.Join(dir, "*", "php.d")}
+	cfg = &config.Config{}
+	cfg.PHPShield.Enabled = true
+	return cfg, unloaded
+}
+
+func TestPHPShieldCoverageDoctor(t *testing.T) {
+	const override = "/home/alice/public_html/.user.ini"
+	for _, tc := range []struct {
+		name, shield    string
+		bothLoad        bool
+		shieldOff       []string
+		status, message string
+	}{
+		{"covered", shieldContent, true, nil, "ok", "every detected PHP version"},
+		{"php version without the shield", shieldContent, false, nil, "warn", "alt-php83"},
+		{"open override", shieldContent, true, []string{override}, "warn", override},
+		{"old shield cannot load plugin preludes", "<?php // 2.2.0 '/opt/csm/shield/exempt'", true, nil, "warn", "older than this CSM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := setupShieldCoverageDoctor(t, tc.shield, tc.bothLoad)
+			checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{PHPShieldOff: tc.shieldOff})
+			if len(checks) != 1 || checks[0].Name != "php shield: coverage" {
+				t.Fatalf("checks = %+v", checks)
+			}
+			if checks[0].Status != tc.status || !strings.Contains(checks[0].Message, tc.message) {
+				t.Fatalf("check = %+v, want %s containing %q", checks[0], tc.status, tc.message)
+			}
+			if tc.status == "warn" && checks[0].Fix == "" {
+				t.Fatal("warning without a fix")
+			}
+		})
+	}
+}
+
+func TestPHPShieldCoverageDoctorSkipsWhenOff(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, false)
+	cfg.PHPShield.Enabled = false
+	if checks := phpShieldCoverageDoctorChecks(cfg, nil); len(checks) != 0 {
+		t.Fatalf("checks with the Shield off = %+v", checks)
+	}
+}
+
+// An enabled Shield whose script is gone, or a PHP version whose Shield ini
+// no longer loads it, protects nothing there; doctor says so.
+func TestPHPShieldCoverageDoctorUnprotected(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	if err := os.Remove(phpShieldPath); err != nil {
+		t.Fatal(err)
+	}
+	checks := phpShieldCoverageDoctorChecks(cfg, nil)
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "missing") {
+		t.Fatalf("missing script: %+v", checks)
+	}
+
+	cfg, unloaded := setupShieldCoverageDoctor(t, shieldContent, true)
+	if err := os.WriteFile(filepath.Join(unloaded, "zzz_csm_shield.ini"), []byte("; emptied\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checks = phpShieldCoverageDoctorChecks(cfg, nil)
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) {
+		t.Fatalf("emptied ini: %+v", checks)
+	}
+}
+
+func TestShieldDoctorOfflineSiteCoverage(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	checks := phpShieldCoverageDoctorChecks(cfg, nil)
+	if len(checks) != 1 || strings.Contains(checks[0].Message, "no site setting") {
+		t.Fatalf("reported site coverage without a snapshot: %+v", checks)
+	}
+}
+
+// A PHP-FPM master that started before its Shield ini was written has not
+// loaded the Shield; doctor names the service to restart.
+func TestPHPShieldCoverageDoctorStaleFPM(t *testing.T) {
+	cfg, unloaded := setupShieldCoverageDoctor(t, shieldContent, true)
+	setupShieldAltFPM(t, unloaded)
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) || !strings.Contains(checks[0].Fix, "systemctl restart alt-php83-fpm.service") {
+		t.Fatalf("stale PHP-FPM: %+v", checks)
+	}
+	const override = "/home/alice/public_html/.user.ini"
+	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{PHPShieldOff: []string{override}})
+	if len(checks) != 1 || !strings.Contains(checks[0].Message, override) || !strings.Contains(checks[0].Message, unloaded) {
+		t.Fatalf("missing concurrent site or PHP-FPM warning: %+v", checks)
+	}
+}
+
+func TestShieldDoctorIncompleteFPMScan(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	phpShieldProcRoot = filepath.Join(t.TempDir(), "missing")
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "PHP-FPM") || checks[0].Fix == "" {
+		t.Fatalf("incomplete process scan: %+v", checks)
+	}
+}
+
+func setupShieldAltFPM(t *testing.T, iniDir string) {
+	t.Helper()
+	master := filepath.Join(phpShieldProcRoot, "42")
+	if err := os.MkdirAll(master, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink("/usr/sbin/php-fpm", filepath.Join(master, "exe")); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{
+		filepath.Join(master, "status"):  "Uid:\t0\t0\t0\t0\n",
+		filepath.Join(master, "cmdline"): "php-fpm: master process (" + filepath.Join(filepath.Dir(iniDir), "php-fpm.conf") + ")",
+		filepath.Join(master, "stat"):    "42 (php-fpm) S " + strings.Repeat("0 ", 18) + "0 0 0\n",
+		filepath.Join(master, "cgroup"):  "0::/system.slice/alt-php83-fpm.service\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

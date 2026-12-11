@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/phpshield"
 )
@@ -57,6 +59,38 @@ func syncPHPShieldExemptList(names []string) {
 	if err := phpshield.WriteExemptList(phpShieldExemptListPath, homes); err != nil {
 		csmlog.Warn("PHP Shield exempt list not written; the Shield keeps its previous list", "path", phpShieldExemptListPath, "err", err)
 	}
+}
+
+var syncPreludeList = checks.SyncPreludeList
+
+// syncPHPShieldPreludes rebuilds the chain list from the settings CSM
+// switched off, so the Shield never loads a file that no longer qualifies
+// and never loses one that does.
+func syncPHPShieldPreludes(cfg *config.Config) {
+	if cfg == nil || !cfg.PHPShield.Enabled {
+		return
+	}
+	if err := syncPreludeList(cfg.StatePath); err != nil {
+		csmlog.Warn("PHP Shield prelude list not rebuilt", "err", err)
+	}
+}
+
+var restoreAllShieldOverrides = checks.RestoreAllShieldOverrides
+
+// restorePHPShieldOverridesWhenOff puts back, at startup, the per-directory
+// settings the Shield response switched off before php_shield was disabled.
+// A running daemon keeps its Shield setting until restart, so this is where
+// disabling the Shield takes effect for customer files.
+func restorePHPShieldOverridesWhenOff(cfg *config.Config) {
+	if cfg == nil || cfg.PHPShield.Enabled || !checks.ShieldOverridesRecorded(cfg.StatePath) {
+		return
+	}
+	restored, err := restoreAllShieldOverrides(context.Background(), cfg.StatePath)
+	if err != nil {
+		csmlog.Warn("PHP Shield is off; per-directory prepend settings not all restored", "restored", restored, "err", err)
+		return
+	}
+	csmlog.Info("PHP Shield is off; per-directory prepend settings restored", "lines", restored)
 }
 
 // phpShieldExemptScript checks an event against the root-owned list on disk,

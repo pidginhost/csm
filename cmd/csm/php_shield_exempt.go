@@ -21,6 +21,7 @@ var (
 	phpShieldMarkerGlob        = "/home/*/.csm-shield-disable"
 	phpShieldListOwner         = 0 // installed policy belongs to root
 	phpShieldExemptListPath    = phpshield.ExemptListPath
+	phpShieldPreludeListPath   = phpshield.PreludeListPath
 	resolvePHPShieldExemptHome = checks.ResolveAccountHomeDir
 )
 

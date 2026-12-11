@@ -224,6 +224,7 @@ func TestFirewallIPCommandErrors(t *testing.T) {
 		{[]string{"firewall", "deny-file"}, 1, "", "Usage: csm firewall deny-file <path>\n  File format: one IP per line, optional # comment\n"},
 		{[]string{"firewall", "allow-file"}, 1, "", "Usage: csm firewall allow-file <path>\n  File format: one IP per line, optional # comment\n"},
 		{[]string{"firewall", "allow-file", missing}, 1, "", "opening file: open " + missing + ": no such file or directory\n"},
+		{[]string{"enable", "--php-shield-overrides"}, 1, "", "Usage: csm enable --php-shield [--config <path>]\n"},
 		{[]string{"enable", "--config", missing}, 1, "", "Usage: csm enable --php-shield [--config <path>]\n"},
 		{[]string{"disable", "--config", missing}, 1, "", "Usage: csm disable --php-shield [--config <path>]\n"},
 		{[]string{"enable", "--php-shield", "--config", missing}, 1, "", "Enable failed: apply failed\n"},
@@ -256,4 +257,20 @@ func TestFirewallIPCommandErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShieldRestoreSwitchUsesConfiguredState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm.yaml")
+	state := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(path, []byte("state_path: "+state+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, []string{"csm", "disable", "--php-shield-overrides", "--config", path}, func() {
+		runPHPShieldSwitch("disable", func(inst *Installer) error {
+			if inst.StatePath != state {
+				t.Fatalf("restore state path %q, want %q", inst.StatePath, state)
+			}
+			return nil
+		})
+	})
 }

@@ -112,3 +112,68 @@ func TestDeployShieldConfigKeepsFileCreatedDuringConfigLoad(t *testing.T) {
 		})
 	}
 }
+
+// Uninstall puts back the per-directory settings CSM switched off while the
+// Shield files still exist, then removes the Shield and its prelude list.
+func TestUninstallRestoresShieldOverridesFirst(t *testing.T) {
+	var events []string
+	inst := uninstallRecorder(&events, func() error { return nil })
+	inst.operations.removeCommandLink = func(string, string) error { return nil }
+	inst.operations.restoreShieldOverrides = func(statePath string) (int, error) {
+		events = append(events, "restore "+statePath)
+		return 2, nil
+	}
+	if err := inst.Uninstall(false); err != nil {
+		t.Fatal(err)
+	}
+	restore := slices.Index(events, "restore "+inst.StatePath)
+	removeShield := slices.Index(events, "remove "+phpShieldPath)
+	if restore < 0 || removeShield < 0 || restore > removeShield {
+		t.Fatalf("events = %v, want restore before Shield removal", events)
+	}
+	if !slices.Contains(events, "remove "+phpShieldPreludeListPath) {
+		t.Errorf("uninstall kept %s", phpShieldPreludeListPath)
+	}
+}
+
+// Package removal puts the switched-off settings back, but only once the
+// daemon is stopped: a running one would switch them straight off again.
+func TestRestorePHPShieldOverridesNeedsStoppedDaemon(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		var events []string
+		inst := uninstallRecorder(&events, func() error { return nil })
+		inst.operations.daemonLive = func() bool { return live }
+		inst.operations.restoreShieldOverrides = func(statePath string) (int, error) {
+			events = append(events, "restore "+statePath)
+			return 1, nil
+		}
+		err := inst.RestorePHPShieldOverrides()
+		restored := slices.Contains(events, "restore "+inst.StatePath)
+		if live && (err == nil || restored) {
+			t.Fatalf("daemon live: err %v, restored %v", err, restored)
+		}
+		if !live && (err != nil || !restored) {
+			t.Fatalf("daemon stopped: err %v, restored %v", err, restored)
+		}
+	}
+}
+
+func TestShieldRestoreHoldsDaemonLock(t *testing.T) {
+	var events []string
+	inst := uninstallRecorder(&events, func() error { return nil })
+	inst.operations.acquireStateLock = func(string) (func(), error) { return nil, os.ErrPermission }
+	inst.operations.restoreShieldOverrides = func(string) (int, error) { t.Fatal("restore ran without state lock"); return 0, nil }
+	if err := inst.RestorePHPShieldOverrides(); err == nil {
+		t.Fatal("lock failure ignored")
+	}
+}
+
+func TestShieldUninstallPreservesRecoveryOnError(t *testing.T) {
+	var events []string
+	inst := uninstallRecorder(&events, func() error { return nil })
+	inst.operations.removeCommandLink = func(string, string) error { return nil }
+	inst.operations.restoreShieldOverrides = func(string) (int, error) { return 0, os.ErrPermission }
+	if err := inst.Uninstall(true); err == nil || len(events) != 0 {
+		t.Fatalf("uninstall continued after restore failure: err=%v events=%v", err, events)
+	}
+}

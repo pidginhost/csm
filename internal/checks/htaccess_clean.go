@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
 )
 
@@ -742,15 +741,20 @@ func detectSecurityDisabled(content []byte, _ string) []htaccessMatch {
 // every finding, and the merged byte ranges a generic finding's manual fix
 // removes.
 func AuditHtaccessFile(path string) ([]alert.Finding, []htaccessByteRange) {
-	findings, ranges, _ := auditHtaccessFile(path)
+	findings, ranges, _ := auditHtaccessFile(path, false)
 	return findings, ranges
 }
 
-func auditHtaccessFile(path string) ([]alert.Finding, []htaccessByteRange, bool) {
+func auditHtaccessFile(path string, shield bool) ([]alert.Finding, []htaccessByteRange, bool) {
 	if filepath.Base(path) != ".htaccess" {
 		return nil, nil, true
 	}
-	content, ok, err := readHtaccessBounded(path)
+	f, err := openAccountConfig(path)
+	if err != nil {
+		return nil, nil, errors.Is(err, os.ErrNotExist)
+	}
+	defer f.Close()
+	content, ok, err := readHtaccessFileBounded(f)
 	if htaccessOversized(ok, err) {
 		return []alert.Finding{{
 			Severity:  alert.High,
@@ -765,6 +769,9 @@ func auditHtaccessFile(path string) ([]alert.Finding, []htaccessByteRange, bool)
 		return nil, nil, os.IsNotExist(err)
 	}
 	findings, ranges := AuditHtaccessContent(path, content)
+	if shield {
+		findings = append(findings, ShieldOverrideFindings(path, content)...)
+	}
 	return findings, ranges, true
 }
 
@@ -851,69 +858,31 @@ func CleanHtaccessFile(path string) RemediationResult {
 	return cleanHtaccessFileIdentified(path, nil)
 }
 
-func cleanHtaccessFileIdentified(path string, expected os.FileInfo) (result RemediationResult) {
-	audit := newCleanAction(path)
-	defer func() { audit.finish(result.Error) }()
+func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationResult {
 	if filepath.Base(path) != ".htaccess" {
-		return RemediationResult{Refused: true, Error: "automated .htaccess remediation only applies to .htaccess files"}
+		audit := newCleanAction(path)
+		const refusal = "automated .htaccess remediation only applies to .htaccess files"
+		audit.finish(refusal)
+		return RemediationResult{Refused: true, Error: refusal}
 	}
-	resolved, info, err := resolveExistingFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots))
-	if err != nil {
-		return RemediationResult{Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused), Error: err.Error()}
-	}
-
-	// The account owner controls this directory and we run as root, so the
-	// file is pinned by inode and replaced through a random O_EXCL name under
-	// the pinned parent fd. A guessable staging name would let the owner
-	// plant a symlink there and have the cleaned bytes written anywhere.
-	target, err := openFixTarget(resolved, info)
-	if err != nil {
-		return RemediationResult{Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused), Error: fmt.Sprintf("cannot open: %v", err)}
-	}
-	defer target.Close()
-	if expected != nil && (!sameFileIdentity(expected, target.Info) || !sameContentShape(expected, target.Info)) {
-		result.Refused = true
-		result.Error = "file changed before automatic cleaning"
+	var ranges int
+	rw, result := rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
+		cleaned, n, err := cleanHtaccessContent(resolved, original)
+		if err != nil {
+			return nil, "", refuseFileResponse(err)
+		}
+		ranges = n
+		return cleaned, fmt.Sprintf("htaccess clean: %d ranges removed (%d -> %d bytes)", n, len(original), len(cleaned)), nil
+	})
+	if !result.Success {
 		return result
 	}
-
-	audit.rec.Result = actionlog.Failed
-	original, ok, err := readHtaccessFileBounded(target.File)
-	if err != nil {
-		return RemediationResult{Error: fmt.Sprintf("cannot read: %v", err)}
-	}
-	if !ok {
-		audit.rec.Result = actionlog.Refused
-		return RemediationResult{Refused: true, Error: ".htaccess too large to clean automatically"}
-	}
-
-	audit.capture(target, original)
-	audit.rec.Result = actionlog.Refused
-	cleaned, ranges, err := cleanHtaccessContent(resolved, original)
-	if err != nil {
-		return RemediationResult{Refused: true, Error: err.Error()}
-	}
-
-	backupDir := htaccessBackupDirRoot
-
-	backupPath := newQuarantinePath(backupDir, resolved)
-	meta := quarantineMetadata(resolved, target.Info, fmt.Sprintf("htaccess clean: %d ranges removed (%d -> %d bytes)", ranges, len(original), len(cleaned)))
-	audit.rec.Result = actionlog.Failed
-	audit.rec.Reason = meta.Reason
-	if err := storeQuarantineBackup(backupPath, original, meta, 0640); err != nil {
-		return RemediationResult{Error: fmt.Sprintf("writing durable backup: %v", err)}
-	}
-
-	if err := audit.replace(target, cleaned, backupPath); err != nil {
-		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: fmt.Sprintf("atomic replace: %v", err)}
-	}
-
-	bytesRemoved := len(original) - len(cleaned)
-	companionSweeps.add(resolved, target.Info, time.Now())
+	bytesRemoved := len(rw.original) - len(rw.content)
+	companionSweeps.add(rw.resolved, rw.info, time.Now())
 	return RemediationResult{
 		Success:     true,
-		Action:      fmt.Sprintf("removed %d malicious byte(s) from %s", bytesRemoved, resolved),
-		Description: fmt.Sprintf("Cleaned .htaccess: %d ranges, %d bytes removed (backup: %s)", ranges, bytesRemoved, backupPath),
+		Action:      fmt.Sprintf("removed %d malicious byte(s) from %s", bytesRemoved, rw.resolved),
+		Description: fmt.Sprintf("Cleaned .htaccess: %d ranges, %d bytes removed (backup: %s)", ranges, bytesRemoved, rw.backupPath),
 	}
 }
 

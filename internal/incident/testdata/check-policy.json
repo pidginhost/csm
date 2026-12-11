@@ -228,6 +228,7 @@
       "php_remote_taint",
       "php_shield_block",
       "php_shield_eval",
+      "php_shield_override",
       "php_suspicious_execution",
       "php_taint_scan_incomplete",
       "placed_dir_incomplete_realtime",

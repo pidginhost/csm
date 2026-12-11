@@ -2,6 +2,7 @@ package health
 
 import (
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/bpf"
@@ -57,7 +58,12 @@ func Build(p Provider, version string, capabilities []string) Snapshot {
 	if lp, ok := p.(LearningProvider); ok {
 		learning = lp.LearningStatus().Clone()
 	}
+	var shieldOff []string
+	if sp, ok := p.(ShieldCoverageProvider); ok {
+		shieldOff = slices.Clone(sp.PHPShieldOff())
+	}
 	return Snapshot{
+		PHPShieldOff:           shieldOff,
 		WordPressVerification:  wordpress,
 		Queues:                 maps.Clone(p.QueueStatuses()),
 		Version:                version,
