@@ -311,14 +311,13 @@ func lanesOf(p admission.Pick) []admission.Lane {
 // endForecast ends p as a dry run with its prediction and installs the
 // decision in the forecast and the comparison once the ending commits, so
 // a retried ending never counts or charges twice. A refusal the
-// ending meets defers or ends p as a reservation would; one for customer
-// standing is counted, so the dry-run comparison shows what live would
-// withhold. A failed write stops the turn and leaves the forecast as it
-// was.
+// ending meets defers or ends p as a reservation would. The comparison
+// counts work withheld for customer standing or collateral. A failed write
+// stops the turn and leaves the forecast as it was.
 func (o *Owner) endForecast(p execPick, pred admission.Prediction, change *shadowChange) error {
 	_, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
 	if reason, refused := admission.ReasonOf(err); refused {
-		if reason == admission.ReasonCustomerStanding {
+		if reason == admission.ReasonCustomerStanding || reason == admission.ReasonCollateral {
 			return o.endCounted(p, reason, admission.CauseOf(err))
 		}
 		return o.endPick(p, reason)

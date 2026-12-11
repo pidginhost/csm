@@ -91,9 +91,16 @@ var refusalReasons = map[firewall.BlockRefusal]admission.Reason{
 // member. The guard refuses a range that covers an address it protects or
 // allows; blocking the range would cut that address off with the attack,
 // so the range is collateral.
-func refusalReason(p execPick, refusal firewall.BlockRefusal) (admission.Reason, bool) {
+func (o *Owner) refusalReason(p execPick, refusal firewall.BlockRefusal) (admission.Reason, bool) {
 	reason, known := refusalReasons[refusal]
 	if known && reason == admission.ReasonProtected && p.c.Key.Kind == admission.KindBlockSubnet {
+		// The engine checks its guard before reservation, where the ledger
+		// would normally give a customer inside the range precedence.
+		if o.opts.Standing != nil {
+			if _, standing := o.opts.Standing(p.c.Key.Target); standing {
+				return admission.ReasonCustomerStanding, true
+			}
+		}
 		return admission.ReasonCollateral, true
 	}
 	return reason, known
@@ -533,7 +540,7 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 		}
 		return true, nil
 	case check.Refusal != "":
-		if reason, known := refusalReason(p, check.Refusal); known {
+		if reason, known := o.refusalReason(p, check.Refusal); known {
 			// The dry-run comparison keeps its own rows; only a live
 			// refusal is counted here.
 			if o.forecasting() {

@@ -89,7 +89,11 @@ func BlocksAProxy(cfg *config.Config, c admission.Candidate, roots func() []admi
 // are left to the firewall's own guard.
 func RangeCollateral(cfg *config.Config, p netip.Prefix) (string, bool) {
 	cidr := p.String()
-	if cidrIntersectsInfra(cfg, cidr) {
+	var firewallInfra []string
+	if cfg.Firewall != nil {
+		firewallInfra = cfg.Firewall.InfraIPs
+	}
+	if cidrIntersectsInfra(cidr, cfg.InfraIPs, firewallInfra) {
 		return "infra_range", true
 	}
 	if reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg)); reason != "" {

@@ -44,14 +44,6 @@ func SetCloudflarePrefixesForTest(set []netip.Prefix) func() {
 	return func() { cloudflarePrefixes = prev }
 }
 
-// SetKnownProxyPrefixesForTest replaces the built-in edge ranges and returns
-// the function that restores them.
-func SetKnownProxyPrefixesForTest(set []netip.Prefix) func() {
-	prev := knownProxyPrefixes
-	knownProxyPrefixes = set
-	return func() { knownProxyPrefixes = prev }
-}
-
 // KnownProxyPeer reports whether addr, a bare address, is a known CDN or
 // website-firewall edge: inside a built-in edge range, or, when the ASN
 // database names it, in a network cfg lists under
