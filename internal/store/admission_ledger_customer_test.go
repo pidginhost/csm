@@ -311,9 +311,9 @@ func TestAdmissionLedgerStandingLeavesExpiredRetryStale(t *testing.T) {
 	for name, reserve := range map[string]func(admission.CandidateID, admission.Lane, time.Time) (admission.Candidate, admission.AttemptRecord, bool, error){
 		"Reserve": f.l.Reserve, "ReserveLong": f.l.ReserveLong, "Observe": f.l.Observe,
 	} {
-		_, _, granted, err := reserve(id, admission.LaneGeneral, time.Time{})
-		if reason, _ := admission.ReasonOf(err); granted || reason != admission.ReasonStale {
-			t.Errorf("%s of an expired retry: granted %v, %v; want stale", name, granted, err)
+		_, _, granted, reserveErr := reserve(id, admission.LaneGeneral, time.Time{})
+		if reason, _ := admission.ReasonOf(reserveErr); granted || reason != admission.ReasonStale {
+			t.Errorf("%s of an expired retry: granted %v, %v; want stale", name, granted, reserveErr)
 		}
 	}
 	_, _, err = f.l.EndDryRun(id)
