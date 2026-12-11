@@ -1286,7 +1286,7 @@ The alert names a single site only when every counted post can be attributed to 
 
 Each scan reads only the latest lines of each site log. On a very busy site, posts from early in the window may not count.
 
-The same scan counts WordPress login, XML-RPC and user enumeration requests in the log tails. For each address and request type, one recent matching request keeps older attempts in the count, even if it arrived during the scan. The scan skips the alert if the newest recorded attempt is already too old for an automatic response when the scan reports.
+The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. It raises no alert for an address whose newest such request is already too old for an automatic response.
 
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).
 
