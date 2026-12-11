@@ -1,0 +1,78 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/health"
+)
+
+// setupShieldCoverageDoctor installs shield as the Shield script and makes
+// two PHP ini directories, the first with the Shield's ini file.
+func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg *config.Config, unloaded string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "php_shield.php")
+	if err := os.WriteFile(script, []byte(shield), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded := filepath.Join(dir, "ea-php84", "php.d")
+	unloaded = filepath.Join(dir, "alt-php83", "php.d")
+	for _, d := range []string{loaded, unloaded} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{loaded, unloaded}[:map[bool]int{false: 1, true: 2}[bothLoad]] {
+		if err := os.WriteFile(filepath.Join(d, "zzz_csm_shield.ini"), []byte("auto_prepend_file = "+script+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prevScript, prevGlobs := phpShieldPath, phpShieldIniDirGlobs
+	t.Cleanup(func() { phpShieldPath, phpShieldIniDirGlobs = prevScript, prevGlobs })
+	phpShieldPath = script
+	phpShieldIniDirGlobs = []string{filepath.Join(dir, "*", "php.d")}
+	cfg = &config.Config{}
+	cfg.PHPShield.Enabled = true
+	return cfg, unloaded
+}
+
+func TestPHPShieldCoverageDoctor(t *testing.T) {
+	const override = "/home/alice/public_html/.user.ini"
+	for _, tc := range []struct {
+		name, shield    string
+		bothLoad        bool
+		shieldOff       []string
+		status, message string
+	}{
+		{"covered", shieldContent, true, nil, "ok", "every PHP version"},
+		{"php version without the shield", shieldContent, false, nil, "warn", "alt-php83"},
+		{"open override", shieldContent, true, []string{override}, "warn", override},
+		{"old shield cannot load plugin preludes", "<?php // 2.2.0 '/opt/csm/shield/exempt'", true, nil, "warn", "older than this CSM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := setupShieldCoverageDoctor(t, tc.shield, tc.bothLoad)
+			checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{PHPShieldOff: tc.shieldOff})
+			if len(checks) != 1 || checks[0].Name != "php shield: coverage" {
+				t.Fatalf("checks = %+v", checks)
+			}
+			if checks[0].Status != tc.status || !strings.Contains(checks[0].Message, tc.message) {
+				t.Fatalf("check = %+v, want %s containing %q", checks[0], tc.status, tc.message)
+			}
+			if tc.status == "warn" && checks[0].Fix == "" {
+				t.Fatal("warning without a fix")
+			}
+		})
+	}
+}
+
+func TestPHPShieldCoverageDoctorSkipsWhenOff(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, false)
+	cfg.PHPShield.Enabled = false
+	if checks := phpShieldCoverageDoctorChecks(cfg, nil); len(checks) != 0 {
+		t.Fatalf("checks with the Shield off = %+v", checks)
+	}
+}

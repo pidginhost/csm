@@ -118,3 +118,14 @@ func TestRestoreShieldOverridesWhenOff(t *testing.T) {
 		t.Fatalf("restore calls = %d, want 1 (Shield off only)", calls)
 	}
 }
+
+// The status snapshot names the files whose override still keeps the Shield
+// off, for csm doctor.
+func TestPHPShieldOffListsOpenOverrides(t *testing.T) {
+	d := newTestDaemon(t)
+	f := shieldOverrideFinding()
+	d.store.SetLatestFindings([]alert.Finding{f, {Check: "obfuscated_php", FilePath: "/home/alice/public_html/x.php"}})
+	if got := d.PHPShieldOff(); !slices.Equal(got, []string{f.FilePath}) {
+		t.Fatalf("PHPShieldOff = %v", got)
+	}
+}

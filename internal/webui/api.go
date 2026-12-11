@@ -134,6 +134,9 @@ func (s *Server) apiStatus(w http.ResponseWriter, _ *http.Request) {
 	if snap.AntispamLearning != nil {
 		resp["antispam_learning"] = snap.AntispamLearning
 	}
+	if len(snap.PHPShieldOff) != 0 {
+		resp["php_shield_off"] = snap.PHPShieldOff
+	}
 	writeJSON(w, resp)
 }
 
