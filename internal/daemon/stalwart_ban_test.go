@@ -9,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 func TestStalwartAuthBanOnSMTPBlocks(t *testing.T) {
@@ -79,10 +80,7 @@ func TestStalwartBanSkipsInfraAndPrivate(t *testing.T) {
 	}
 }
 
-// An address a customer logged in from recently, such as an office network
-// where one device holds a stale password, is reported but never blocked:
-// following Stalwart's ban must not bypass the protection CSM's own trackers
-// give established sources.
+// One device with a stale password can trigger a ban for an office network.
 func TestStalwartBanOfKnownCustomerAlertsOnly(t *testing.T) {
 	cfg := stalwartBruteConfig()
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
@@ -113,32 +111,48 @@ func TestStalwartScanAndAbuseBansIgnoreKnownCustomer(t *testing.T) {
 			t.Fatalf("%s from a known customer: findings = %+v, want a blocking Critical", event, got)
 		}
 	}
+	got := feedStalwart(d, stalwartLine(stalwartTestStart, "security.authentication-ban", 25, "203.0.113.35", ""))
+	if len(got) != 1 {
+		t.Fatalf("findings = %+v, want one failed-login ban", got)
+	}
+	assertStalwartBan(t, cfg, got[0], alert.High)
 }
 
-// Stalwart's bans now expire, so a known customer's address that keeps
-// failing is banned again. Only the first ban within the known-customer
-// window is excused; the next one blocks.
 func TestStalwartKnownCustomerSecondBanBlocks(t *testing.T) {
 	cfg := stalwartBruteConfig()
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
-	d, _ := newStalwartAuthDaemon(t, cfg)
-	d.knownCustomers.NoteTrusted("203.0.113.36", knownCustomerIMAP, "user@example.com", time.Now(), serviceLog)
-	ban := func(at time.Time) alert.Finding {
-		t.Helper()
-		got := feedStalwart(d, stalwartLine(at, "security.authentication-ban", 993, "203.0.113.36", ""))
-		if len(got) != 1 {
-			t.Fatalf("findings = %+v, want one", got)
-		}
-		return got[0]
-	}
-	if f := ban(stalwartTestStart); f.Severity != alert.High || !strings.Contains(f.Message, "not blocked") {
-		t.Fatalf("first ban = %+v, want High and not blocked", f)
-	}
-	if f := ban(stalwartTestStart.Add(2 * time.Hour)); f.Severity != alert.Critical || strings.Contains(f.Message, "not blocked") || !checks.BlockableFinding(cfg, f) {
-		t.Fatalf("second ban = %+v, want a blocking Critical", f)
-	}
-	if f := ban(stalwartTestStart.Add(knownCustomerTTL + time.Hour)); f.Severity != alert.High {
-		t.Fatalf("ban after the window = %+v, want it excused again", f)
+	for _, tc := range []struct {
+		name, loginIP, firstIP, secondIP string
+	}{
+		{"IPv4 and mapped IPv4", "203.0.113.36", "::ffff:203.0.113.36", "203.0.113.36"},
+		{"IPv6 customer prefix", "2001:db8:1::1", "2001:db8:1::2", "2001:db8:1::3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, clock := newStalwartAuthDaemon(t, cfg)
+			d.knownCustomers.now = clock.Now
+			const account = "user@example.com"
+			d.knownCustomers.NoteTrusted(tc.loginIP, knownCustomerIMAP, account, clock.Now(), serviceLog)
+			for _, ip := range []string{tc.firstIP, tc.secondIP} {
+				if hit := mustLookup(t, d.knownCustomers, ip); hit.Account != account {
+					t.Fatalf("Lookup(%s) account = %q, want %q", ip, hit.Account, account)
+				}
+				mustStanding(t, d.knownCustomers, ip, account)
+			}
+			ban := func(ip string, want alert.Severity) {
+				t.Helper()
+				got := feedStalwart(d, stalwartLine(clock.Now(), "security.authentication-ban", 993, ip, ""))
+				if len(got) != 1 || got[0].SourceIP != netip.MustParseAddr(ip).Unmap().String() {
+					t.Fatalf("findings = %+v, want one ban of %s", got, ip)
+				}
+				assertStalwartBan(t, cfg, got[0], want)
+			}
+			ban(tc.firstIP, alert.High)
+			clock.advance(2 * time.Hour)
+			ban(tc.secondIP, alert.Critical)
+			d.knownCustomers.NoteTrusted(tc.loginIP, knownCustomerIMAP, account, clock.Now(), serviceLog)
+			clock.advance(knownCustomerTTL - 2*time.Hour)
+			ban(tc.secondIP, alert.High)
+		})
 	}
 }
 
@@ -148,19 +162,19 @@ func TestStalwartBanExcuseNeedsStanding(t *testing.T) {
 	cfg := stalwartBruteConfig()
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
 	for _, tc := range []struct {
-		name    string
-		note    func(k *knownCustomers, ip string)
-		excused bool
+		name     string
+		note     func(k *knownCustomers, ip string)
+		severity alert.Severity
 	}{
 		{"clean mail login", func(k *knownCustomers, ip string) {
 			k.NoteTrusted(ip, knownCustomerIMAP, "user@example.com", time.Now(), serviceLog)
-		}, true},
+		}, alert.High},
 		{"mail login after failed passwords", func(k *knownCustomers, ip string) {
 			k.Note(ip, knownCustomerIMAP, "user@example.com", time.Now(), serviceLog)
-		}, false},
+		}, alert.Critical},
 		{"ftp login", func(k *knownCustomers, ip string) {
 			k.Note(ip, knownCustomerFTP, "user", time.Now(), syslogFed)
-		}, false},
+		}, alert.Critical},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, _ := newStalwartAuthDaemon(t, cfg)
@@ -173,9 +187,7 @@ func TestStalwartBanExcuseNeedsStanding(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("findings = %+v, want one", got)
 			}
-			if excused := got[0].Severity == alert.High && !checks.BlockableFinding(cfg, got[0]); excused != tc.excused {
-				t.Fatalf("finding = %+v, excused = %v, want %v", got[0], excused, tc.excused)
-			}
+			assertStalwartBan(t, cfg, got[0], tc.severity)
 		})
 	}
 }
@@ -188,20 +200,17 @@ func TestStalwartBanAfterGuessedPasswordBlocks(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		failures int
-		excused  bool
+		severity alert.Severity
 	}{
-		{"clean login", 0, true},
-		{"login after failed passwords", 2, false},
+		{"clean login", 0, alert.High},
+		{"login after failed passwords", 2, alert.Critical},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Near the wall clock: the customer set ages logins by it.
-			now := time.Now().UTC().Truncate(time.Second)
-			clock := &staticClock{t: now}
-			d := newStalwartTestDaemon(t, cfg)
-			d.smtpAuthTracker = newTestTracker(t, clock)
-			d.mailAuthTracker = newTestMailTracker(t, clock)
+			d, clock := newStalwartAuthDaemon(t, cfg)
+			d.knownCustomers.now = clock.Now
 			wireTestMailLoginHistory(d, clock)
 			const ip = "203.0.113.38"
+			now := clock.Now()
 			lines := repeatLine(stalwartLine(now, "auth.failed", 993, ip, stalwartAccount), tc.failures)
 			feedStalwart(d, append(lines, stalwartLine(now, "auth.success", 993, ip, stalwartAccount+", accountId = 7"))...)
 			if _, known := d.knownCustomers.Lookup(ip); !known {
@@ -212,10 +221,19 @@ func TestStalwartBanAfterGuessedPasswordBlocks(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("findings = %+v, want one stalwart_ban", got)
 			}
-			if excused := got[0].Severity == alert.High && !checks.BlockableFinding(cfg, got[0]); excused != tc.excused {
-				t.Fatalf("finding = %+v, excused = %v, want %v", got[0], excused, tc.excused)
-			}
+			assertStalwartBan(t, cfg, got[0], tc.severity)
 		})
+	}
+}
+
+func assertStalwartBan(t *testing.T, cfg *config.Config, f alert.Finding, want alert.Severity) {
+	t.Helper()
+	blockable := checks.BlockableFinding(cfg, f)
+	if f.Check != "stalwart_ban" || f.Severity != want || blockable != (want == alert.Critical) {
+		t.Fatalf("finding = %+v, blockable = %v, want severity %v and blockable = %v", f, blockable, want, want == alert.Critical)
+	}
+	if strings.Contains(f.Message, "not blocked") != (want == alert.High) {
+		t.Fatalf("message %q disagrees with severity %v", f.Message, want)
 	}
 }
 
@@ -224,7 +242,7 @@ func TestExcusedBansBounded(t *testing.T) {
 	base := netip.MustParseAddr("2001:db8::").As16()
 	for i := 0; i <= maxKnownCustomers; i++ {
 		a := base
-		a[12], a[13], a[14], a[15] = byte(i>>24), byte(i>>16), byte(i>>8), byte(i)
+		a[4], a[5], a[6], a[7] = byte(i>>24), byte(i>>16), byte(i>>8), byte(i)
 		if !e.first(netip.AddrFrom16(a), stalwartTestStart.Add(time.Duration(i)*time.Second)) {
 			t.Fatalf("address %d was not new", i)
 		}
