@@ -184,8 +184,8 @@ type Options struct {
 }
 
 // Withhold is a block withheld for customer standing: its target, the
-// account with standing there, and the check, entry and finding that
-// asked for it.
+// account with standing at or inside it, and the check, entry and
+// finding that asked for it.
 type Withhold struct {
 	Target         admission.Target
 	Account, Check string
@@ -1580,7 +1580,7 @@ func (o *Owner) collectScheduleWithholds(answers map[admission.CandidateID]admis
 		id, _ := c.ID() // The ledger committed this candidate under its ID.
 		if c.Preview {
 			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, e.at)
-		} else if canAlert && c.Key.Kind == admission.KindBlockIP && answers[id] != admission.AnswerAllow {
+		} else if canAlert && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
 			o.noteWithhold(c, e.account)
 		}
 		o.compare.addLedgerDecisionAt(k, e.at)

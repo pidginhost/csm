@@ -130,6 +130,9 @@ func TestWithheldCustomerFinding(t *testing.T) {
 	if prefix.SourceIP != "" || prefix.Message != "Automatic block withheld for 198.51.100.0/24: recent customer login by alice" || prefix.DedupKey != "198.51.100.0/24|alice" {
 		t.Errorf("prefix finding = %+v", prefix)
 	}
+	if !strings.Contains(prefix.Details, "Reason: range covers the customer's address") || strings.Contains(prefix.Details, "outside intel") {
+		t.Errorf("range details %q, want the range reason", prefix.Details)
+	}
 }
 
 func TestWithheldCustomerFindingIsNotificationOnly(t *testing.T) {

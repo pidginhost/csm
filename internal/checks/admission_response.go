@@ -94,6 +94,11 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 		executes = false
 		ttl = []time.Duration{f.BlockTTL}
 	}
+	// An ASN crawl finding observes no address admission could attribute,
+	// so its range stays with legacy, even through an executable entry.
+	if via == admission.EntryASNCrawl {
+		executes = false
+	}
 	e, err := a.Mint(f)
 	// Building evidence, including a web peer verdict's wait for the peer
 	// log, takes no admission lock and is not the handoff.

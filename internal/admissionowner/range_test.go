@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 	"github.com/pidginhost/csm/internal/verdict"
 )
 
@@ -424,5 +426,107 @@ func TestDeferredRangeAllowsOtherPicksToRun(t *testing.T) {
 	}
 	if c := candidate(t, o, ready); c.State != admission.StateVerified {
 		t.Errorf("ready range = %s, want verified despite the older pending range", c.State)
+	}
+}
+
+// checkHook runs before every batch check of the fake engine.
+type checkHook struct {
+	*fakeBlocks
+	before func()
+}
+
+func (h checkHook) CheckBlockBatchEffects(members []firewall.BlockMember) ([]firewall.BlockCheck, error) {
+	h.before()
+	return h.fakeBlocks.CheckBlockBatchEffects(members)
+}
+
+// A live range withheld for customer standing raises the customer alert
+// once, whichever check withholds it: the schedule, the reservation, or
+// the firewall before or after the reservation.
+func TestOwnerAlertsLiveRangeWithheldForCustomer(t *testing.T) {
+	for _, mode := range []string{"schedule", "reservation", "firewall check", "after reservation"} {
+		t.Run(mode, func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			var standing atomic.Bool
+			standing.Store(mode == "schedule")
+			opts := executeOptions(f, blocks)
+			opts.Standing = func(admission.Target) (string, bool) { return "alice", standing.Load() }
+			engine := checkHook{fakeBlocks: blocks, before: func() {
+				if mode == "reservation" || mode == "firewall check" {
+					standing.Store(true)
+				}
+			}}
+			opts.Blocks = func() BlockEngine { return engine }
+			switch mode {
+			case "schedule":
+				// One free slot defers a range, which needs two.
+				blocks.limit = 1
+			case "firewall check":
+				blocks.refuse[testRange] = firewall.BlockRefusedProtected
+			case "after reservation":
+				blocks.results[testRange] = firewall.BlockResult{Effect: firewall.BlockFailed, Refusal: firewall.BlockRefusedProtected}
+				blocks.afterApply = func(*fakeBlocks) { standing.Store(true) }
+			}
+			var calls [][]Withhold
+			opts.Withheld = func(w []Withhold) { calls = append(calls, w) }
+			o := f.start(opts)
+			id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+			turn(t, o)
+			c := candidate(t, o, id)
+			if c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding {
+				t.Fatalf("range = %s/%s, want withheld for customer standing", c.State, c.Reason)
+			}
+			if checked, _ := blocks.calls(); (mode == "schedule") != (len(checked) == 0) {
+				t.Fatalf("engine checks %+v; the schedule withholds before the engine, the others after", checked)
+			}
+			want := [][]Withhold{{{Target: testPrefix(t), Account: "alice", Check: c.Check, Entry: c.Entry, FindingID: c.FindingID}}}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("withheld = %+v, want %+v", calls, want)
+			}
+			turn(t, o)
+			if len(calls) != 1 {
+				t.Fatalf("the range alerted again: %+v", calls[1:])
+			}
+		})
+	}
+}
+
+// An ASN crawl finding observes no address, so admission cannot attribute
+// its range. Even with the crawl entry listed executable, the legacy
+// writer applies the range, and admission queues and applies nothing.
+func TestOwnerLeavesASNCrawlRangeToLegacy(t *testing.T) {
+	o, f, blocks, legacy, _ := rangeOwner(t, func(p *ExecutionPolicy) {
+		p.ExecutableEntries = append(p.ExecutableEntries, admission.EntryASNCrawl)
+	})
+	if live, executes := o.ExecutesBlock(admission.EntryASNCrawl, 0); !live || !executes {
+		t.Fatalf("live %v, executes %v; the test needs the crawl entry executable", live, executes)
+	}
+	dryRun := false
+	cfg := &config.Config{StatePath: f.statePath}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs, cfg.AutoResponse.DryRun = true, true, &dryRun
+	crawl := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Timestamp: f.host.now(), Message: "crawl", CIDRs: []string{testRange}}
+	checks.AutoBlockIPs(cfg, []alert.Finding{crawl})
+	if err := o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	turn(t, o)
+	if nets := legacy.written(); len(nets) != 1 || nets[0] != testRange {
+		t.Fatalf("legacy wrote %v, want the crawl range", nets)
+	}
+	if _, applies := blocks.calls(); len(applies) != 0 {
+		t.Fatalf("admission applied %+v", applies)
+	}
+	if queued := queuedCandidates(t, o); len(queued) != 0 {
+		t.Fatalf("admission queued %+v", queued)
+	}
+}
+
+// A lifted row names a range by its prefix, as held and retired rows do.
+func TestLiftedRowNamesRangeByPrefix(t *testing.T) {
+	got := liftedRow(store.HeldEffect{Action: "act_range", Target: testPrefix(t)})
+	if want := (firewall.BlockAction{Action: "act_range", Net: testPrefix(t).Prefix()}); got != want {
+		t.Fatalf("lifted row = %+v, want %+v", got, want)
 	}
 }
