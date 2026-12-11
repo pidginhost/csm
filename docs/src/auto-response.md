@@ -419,6 +419,7 @@ Zero or an omitted key uses the default. Negative values and values above 10000 
 How the budget is counted:
 
 - Each attempt is reserved before CSM touches the file. Successful, failed and interrupted attempts all use capacity.
+- Switching off a website setting that disables PHP Shield has its own budget with the same limits, in `<state_path>/shield-response.json`, so it never pauses quarantine.
 - Reservations live in `<state_path>/file-response.json`. They survive config reloads and daemon restarts and expire one hour after they were made. If the clock is set backwards, future-dated reservations stay charged until their hour has passed.
 - The account comes from the file's account-home path, not from the finding text. Paths outside recognized account homes share one unknown-account budget.
 - One account reaching its limit does not stop other accounts, unless the host or failure limit is reached too.

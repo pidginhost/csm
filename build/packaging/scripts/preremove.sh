@@ -11,4 +11,6 @@ fi
 
 chattr -i /opt/csm/csm 2>/dev/null || true
 systemctl stop csm.service 2>/dev/null || true
+# Put back the website prepend settings the PHP Shield response switched off.
+/opt/csm/csm disable --php-shield-overrides 2>/dev/null || true
 systemctl disable csm.service 2>/dev/null || true

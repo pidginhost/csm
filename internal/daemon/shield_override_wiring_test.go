@@ -75,9 +75,9 @@ func TestRespondToInitialScanNeutralizesShieldOverride(t *testing.T) {
 func TestProcessScanFindingsPrunesPreludeList(t *testing.T) {
 	d := newTestDaemon(t)
 	calls := 0
-	orig := prunePreludeList
-	prunePreludeList = func() error { calls++; return nil }
-	t.Cleanup(func() { prunePreludeList = orig })
+	orig := syncPreludeList
+	syncPreludeList = func(string) error { calls++; return nil }
+	t.Cleanup(func() { syncPreludeList = orig })
 
 	d.processScanFindings(&config.Config{}, nil, nil, "test")
 	if calls != 0 {

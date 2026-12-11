@@ -76,3 +76,25 @@ func TestPHPShieldCoverageDoctorSkipsWhenOff(t *testing.T) {
 		t.Fatalf("checks with the Shield off = %+v", checks)
 	}
 }
+
+// An enabled Shield whose script is gone, or a PHP version whose Shield ini
+// no longer loads it, protects nothing there; doctor says so.
+func TestPHPShieldCoverageDoctorUnprotected(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	if err := os.Remove(phpShieldPath); err != nil {
+		t.Fatal(err)
+	}
+	checks := phpShieldCoverageDoctorChecks(cfg, nil)
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "missing") {
+		t.Fatalf("missing script: %+v", checks)
+	}
+
+	cfg, unloaded := setupShieldCoverageDoctor(t, shieldContent, true)
+	if err := os.WriteFile(filepath.Join(unloaded, "zzz_csm_shield.ini"), []byte("; emptied\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checks = phpShieldCoverageDoctorChecks(cfg, nil)
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) {
+		t.Fatalf("emptied ini: %+v", checks)
+	}
+}

@@ -135,3 +135,25 @@ func TestUninstallRestoresShieldOverridesFirst(t *testing.T) {
 		t.Errorf("uninstall kept %s", phpShieldPreludeListPath)
 	}
 }
+
+// Package removal puts the switched-off settings back, but only once the
+// daemon is stopped: a running one would switch them straight off again.
+func TestRestorePHPShieldOverridesNeedsStoppedDaemon(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		var events []string
+		inst := uninstallRecorder(&events, func() error { return nil })
+		inst.operations.daemonLive = func() bool { return live }
+		inst.operations.restoreShieldOverrides = func(statePath string) (int, error) {
+			events = append(events, "restore "+statePath)
+			return 1, nil
+		}
+		err := inst.RestorePHPShieldOverrides()
+		restored := slices.Contains(events, "restore "+inst.StatePath)
+		if live && (err == nil || restored) {
+			t.Fatalf("daemon live: err %v, restored %v", err, restored)
+		}
+		if !live && (err != nil || !restored) {
+			t.Fatalf("daemon stopped: err %v, restored %v", err, restored)
+		}
+	}
+}

@@ -73,14 +73,17 @@ Realtime detection uses the combined audit too: the generic scanner plus the per
 
 #### PHP Shield prepend settings
 
-With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.ini` that sets `auto_prepend_file` to anything other than the Shield, in real time and in scheduled scans. PHP keeps one prepend value, so such a setting stops the Shield loading for that directory tree.
+With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.ini` that sets `auto_prepend_file` to anything other than the Shield, in real time and in scheduled scans. This includes an `.htaccess` that sets it through a `PHP_VALUE` or `PHP_ADMIN_VALUE` environment variable, which Apache passes to PHP-FPM. PHP keeps one prepend value, so such a setting stops the Shield loading for that directory tree.
 
-| Setting | Severity | Automatic response |
-|---------|----------|--------------------|
-| The prelude of an installed Wordfence, MalCare, NinjaFirewall or Really Simple Security | Warning | The line is commented out and the Shield loads the plugin's prelude after its own checks, so the plugin keeps working. |
-| Any other file, or a cleared value | High | The line is commented out. |
+| Setting | Severity | Automatic response | After uninstall |
+|---------|----------|--------------------|-----------------|
+| The prelude of an installed Wordfence, MalCare, NinjaFirewall or Really Simple Security | Warning | Commented out with `csm-shield-off`; the Shield loads the plugin's prelude after its own checks, so the plugin keeps working. | Put back |
+| A cleared value | High | Commented out with `csm-shield-off`. | Put back |
+| Any other file, or a `PHP_VALUE` setting | High | Commented out with `csm-shield-blocked`. | Stays commented out |
 
-The response runs with `auto_response.enabled` and counts toward the automatic file response limits. Each line it switches off starts with `# csm-shield-off: ` or `; csm-shield-off: ` and keeps the original text. Uninstalling CSM, or disabling the Shield and restarting CSM, puts the lines back.
+The response runs with `auto_response.enabled`. It leaves a plugin's setting in place while the installed Shield is too old to load plugin preludes, or while an installed PHP version does not load the Shield; `csm doctor` reports both. It has its own hourly budget with the same limits as automatic quarantine, so it never pauses quarantine. Each line it comments out keeps the original text after the marker.
+
+Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` does the same on its own.
 
 #### Automatic .htaccess cleaning
 

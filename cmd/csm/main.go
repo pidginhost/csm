@@ -164,6 +164,10 @@ func main() {
 	case "enable":
 		runPHPShieldSwitch("enable", (*Installer).EnablePHPShield)
 	case "disable":
+		if slices.Contains(os.Args, "--php-shield-overrides") {
+			runPHPShieldSwitch("disable", (*Installer).RestorePHPShieldOverrides)
+			break
+		}
 		runPHPShieldSwitch("disable", (*Installer).DisablePHPShield)
 	case "config":
 		runConfig()
@@ -256,7 +260,7 @@ Commands:
   harden        Apply targeted hardening policies (run csm harden for list)
   incidents     List, show, and update correlated security incidents
   enable        Enable optional features (--php-shield)
-  disable       Disable optional features (--php-shield)
+  disable       Disable optional features (--php-shield, --php-shield-overrides)
   systemd-roots Print a validated systemd drop-in for account write access
   privileges    Print what CSM does that needs privilege, and the key that stops each one (--json, --markdown)
   actions       Print what CSM did to this host (--since, --op, --limit, --json)
@@ -632,7 +636,7 @@ func runPHPShieldSwitch(verb string, apply func(*Installer) error) {
 		fmt.Fprintf(os.Stderr, "config path: %v\n", pathErr)
 		os.Exit(1)
 	}
-	if !slices.Contains(os.Args, "--php-shield") {
+	if !slices.Contains(os.Args, "--php-shield") && !slices.Contains(os.Args, "--php-shield-overrides") {
 		fmt.Fprintf(os.Stderr, "Usage: csm %s --php-shield [--config <path>]\n", verb)
 		os.Exit(1)
 	}
