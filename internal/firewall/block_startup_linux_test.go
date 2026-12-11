@@ -97,7 +97,7 @@ func TestStartupBlockActionsGateSubnetRows(t *testing.T) {
 	e.mu.Lock()
 	restored := e.computeInitialBlockStateLocked().blockedNet4
 	e.mu.Unlock()
-	want, _ := subnetIntervalElements([]SubnetEntry{proven, legacy}, true, at)
+	want, _ := subnetIntervalElements([]SubnetEntry{proven, legacy}, true, at, at)
 	if !slices.EqualFunc(restored, want, func(a, b nftables.SetElement) bool {
 		return slices.Equal(a.Key, b.Key) && a.IntervalEnd == b.IntervalEnd
 	}) {

@@ -114,7 +114,7 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 	if err = e.checkpointBlockRemovalLocked(); err != nil {
 		return nil, err
 	}
-	snap, err := e.readBlockSnapshotLocked(e.readBlockOwnershipLocked)
+	snap, err := e.readBlockSnapshotLocked(e.readBlockOwnershipLocked, actionSubnetFamilies(canonical))
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,11 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 		return nil, err
 	}
 
-	rebuild := false
+	// A retry after a completed lift must leave unrelated ranges alone.
+	snap.state.BlockedNet = slices.DeleteFunc(snap.state.BlockedNet, func(row SubnetEntry) bool {
+		return named[subnetAction(row)]
+	})
+	var rebuild blockFamilies
 	// A permanent claim outlasts every timed claim at the same address.
 	claims := make(map[string]time.Time)
 	for _, row := range snap.prior.Blocked {
@@ -143,7 +147,10 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 			}
 			// The subnet rebuild below drops a range with its rows.
 			if m.Net.IsValid() {
-				out[i], rebuild = true, true
+				out[i] = true
+				if !snap.prefixClear(m) {
+					rebuild.includePrefix(m.Net)
+				}
 				continue
 			}
 			observed, live := snap.live[m.IP]
@@ -166,7 +173,7 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 		return out, deletes
 	}
 	out, deletes := plan()
-	if len(deletes) == 0 && !rebuild {
+	if len(deletes) == 0 && rebuild == (blockFamilies{}) {
 		return out, nil
 	}
 	conn, err := newBlockBatchConn(e)
@@ -176,7 +183,7 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 	defer func() { _ = conn.CloseLasting() }()
 	// Dialing can consume the expiry margin or the last competing claim.
 	out, deletes = plan()
-	if len(deletes) == 0 && !rebuild {
+	if len(deletes) == 0 && rebuild == (blockFamilies{}) {
 		return out, nil
 	}
 	for set, elements := range deletes {
@@ -184,8 +191,8 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 			return nil, fmt.Errorf("lifting blocks: %w", err)
 		}
 	}
-	if rebuild {
-		if err = e.queueBlockedSubnetSets(conn, snap.prior.BlockedNet, e.expiryNow()); err != nil {
+	if rebuild != (blockFamilies{}) {
+		if err = e.queueBlockedSubnetSets(conn, snap.prior.BlockedNet, e.expiryNow(), rebuild); err != nil {
 			return nil, fmt.Errorf("lifting blocks: %w", err)
 		}
 	}

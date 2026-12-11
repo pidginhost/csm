@@ -68,9 +68,9 @@ func nextIntervalKey(key []byte) ([]byte, bool) {
 	return nil, false
 }
 
-func subnetIntervalElements(entries []SubnetEntry, ipv6 bool, now time.Time) (v4, v6 []nftables.SetElement) {
+func subnetIntervalElements(entries []SubnetEntry, ipv6 bool, now, lease time.Time) (v4, v6 []nftables.SetElement) {
 	for _, entry := range entries {
-		if entry.Unverified || (!entry.ExpiresAt.IsZero() && !now.Before(entry.ExpiresAt)) {
+		if !entry.enforced(now, lease) {
 			continue
 		}
 		_, network, err := net.ParseCIDR(entry.CIDR)
@@ -98,7 +98,7 @@ func (e *Engine) replaceBlockedSubnetSets(entries []SubnetEntry) error {
 	// A non-lasting connection only dials at Flush and cannot fail here. A
 	// separate batch also makes any queue error discard the entire update.
 	conn, _ := nftables.New(nftables.WithSockOptions(applyNFTSocketBuffer), nftables.WithNetNSFd(e.conn.NetNS), nftables.WithTestDial(e.conn.TestDial))
-	if err := e.queueBlockedSubnetSets(conn, entries, time.Now()); err != nil {
+	if err := e.queueBlockedSubnetSets(conn, entries, e.expiryNow(), blockFamilies{v4: true, v6: true}); err != nil {
 		return err
 	}
 	if err := conn.Flush(); err != nil {
@@ -107,21 +107,29 @@ func (e *Engine) replaceBlockedSubnetSets(entries []SubnetEntry) error {
 	return nil
 }
 
-// queueBlockedSubnetSets queues, without sending, the rebuild of every
-// subnet set from the rows enforced at now.
-func (e *Engine) queueBlockedSubnetSets(conn *nftables.Conn, entries []SubnetEntry, now time.Time) error {
-	// A pending config reload may differ from the installed ruleset. Keep
-	// every family that still has a live set until Apply replaces the table.
-	v4, v6 := subnetIntervalElements(entries, e.setBlockedNet6 != nil, now)
-	for _, family := range []struct {
-		set      *nftables.Set
-		elements []nftables.SetElement
-	}{{e.setBlockedNet, v4}, {e.setBlockedNet6, v6}} {
-		if family.set == nil {
+// subnetSets selects installed sets even while a pending reload changes
+// the configured families. Only Apply replaces the installed table.
+func (e *Engine) subnetSets(families blockFamilies) [2]*nftables.Set {
+	var sets [2]*nftables.Set
+	if families.v4 {
+		sets[0] = e.setBlockedNet
+	}
+	if families.v6 {
+		sets[1] = e.setBlockedNet6
+	}
+	return sets
+}
+
+func (e *Engine) queueBlockedSubnetSets(conn *nftables.Conn, entries []SubnetEntry, now time.Time, families blockFamilies) error {
+	sets := e.subnetSets(families)
+	v4, v6 := subnetIntervalElements(entries, sets[1] != nil, now, e.leaseAtLocked(now))
+	elements := [2][]nftables.SetElement{v4, v6}
+	for i, set := range sets {
+		if set == nil {
 			continue
 		}
-		conn.FlushSet(family.set)
-		if err := addElementsChunked(conn, family.set, family.elements); err != nil {
+		conn.FlushSet(set)
+		if err := addElementsChunked(conn, set, elements[i]); err != nil {
 			return err
 		}
 	}

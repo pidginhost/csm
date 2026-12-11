@@ -230,20 +230,27 @@ func (a BlockAdmission) Full() bool { return a.Limit > 0 && a.Temporary >= a.Lim
 // ReadyCapacity answers the members a turn is ready to run, in order, as a
 // batch check answers its capacity: a member repeating an earlier one's
 // address or action is a duplicate, and once the occupancy reaches the
-// limit the rest find the set full. Only a member that passes takes a slot.
+// limit, later addresses find the set full. A prefix never takes a slot.
 func (a BlockAdmission) ReadyCapacity(ready []BlockMember) []BlockRefusal {
 	out := make([]BlockRefusal, len(ready))
-	seenIP, seenAction := map[string]bool{}, map[string]bool{}
+	seenTargets := make(map[string]bool)
+	seenActions := make(map[string]bool)
 	temp := a.Temporary
 	for i, m := range ready {
+		target := m.IP
+		if m.Net.IsValid() {
+			target = m.Net.String()
+		}
 		switch {
-		case seenIP[m.IP] || seenAction[m.Action]:
+		case seenTargets[target] || seenActions[m.Action]:
 			out[i] = BlockRefusedDuplicate
-		case a.Limit > 0 && temp >= a.Limit:
+		case !m.Net.IsValid() && a.Limit > 0 && temp >= a.Limit:
 			out[i] = BlockRefusedFull
 		default:
-			temp++
-			seenIP[m.IP], seenAction[m.Action] = true, true
+			if !m.Net.IsValid() {
+				temp++
+			}
+			seenTargets[target], seenActions[m.Action] = true, true
 		}
 	}
 	return out

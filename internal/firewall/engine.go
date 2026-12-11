@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -167,7 +168,7 @@ type Engine struct {
 	blockedIPIndex   map[string]int
 	allowedIPIndex   map[string]struct{}
 	portAllowedIndex map[string]struct{}
-	blockedCIDRIndex map[string]struct{}
+	blockedCIDRIndex map[string]time.Time
 
 	// expiryDue is the earliest moment an entry of stateCache can expire.
 	// Lookups skip the expiry scan until then: the netblock and auto-block
@@ -3865,11 +3866,13 @@ func (e *Engine) CleanExpiredSubnets() int {
 	if !ok {
 		return 0
 	}
+	e.overlayUnverifiedBlockActionsLocked(&prior)
 	next := copyFirewallState(prior)
 	var active, expired []SubnetEntry
-	now := time.Now()
+	now := e.expiryNow()
+	lease := e.leaseAtLocked(now)
 	for _, entry := range prior.BlockedNet {
-		if !entry.ExpiresAt.IsZero() && !now.Before(entry.ExpiresAt) {
+		if entry.expired(now, lease) {
 			expired = append(expired, entry)
 		} else {
 			active = append(active, entry)
@@ -4158,8 +4161,10 @@ func (e *Engine) subnetBlockPlanLocked(cidr string, state FirewallState) (*net.I
 	if err := e.subnetSafetyGuardStateLocked(network, state); err != nil {
 		return nil, false, err
 	}
+	now := e.expiryNow()
+	lease := e.leaseAtLocked(now)
 	for _, entry := range state.BlockedNet {
-		if entry.CIDR == network.String() {
+		if entry.CIDR == network.String() && entry.enforced(now, lease) {
 			return network, true, nil
 		}
 	}
@@ -4280,7 +4285,7 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	// state write would otherwise leave a kernel block that silently
 	// disappears on restart. On kernel failure the prior state is restored.
 	nextState := copyFirewallState(priorState)
-	addSubnetEntryIfMissingInState(&nextState, entry)
+	nextState.BlockedNet = append(nextState.BlockedNet, entry)
 	if err := e.updateSubnetMutation(priorState, nextState, req, budget); err != nil {
 		return err
 	}
@@ -4309,7 +4314,7 @@ func (e *Engine) IsSubnetBlocked(cidr string) bool {
 func (e *Engine) BlockedSubnetCovering(ip string) (string, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return subnetCovering(e.loadStateFile().BlockedNet, ip)
+	return subnetCovering(e.blockedSubnetsLocked(), ip)
 }
 
 // UnblockSubnet removes a CIDR range from the blocked subnets set (IPv4 or IPv6).
@@ -4340,16 +4345,21 @@ func (e *Engine) unblockSubnet(cidr string, expected *SubnetEntry) (resultErr er
 	}
 
 	prior := e.loadStateFile()
+	now := e.expiryNow()
+	lease := e.leaseAtLocked(now)
+	matches := func(entry SubnetEntry) bool {
+		return entry.CIDR == network.String() && (expected == nil || entry.enforced(now, lease))
+	}
 	if expected != nil {
 		if e.stateReadErr != nil {
 			return e.stateReadErr
 		}
 		found := false
 		for _, entry := range prior.BlockedNet {
-			if entry.CIDR != network.String() {
+			if !matches(entry) {
 				continue
 			}
-			if entry.Reason != expected.Reason || entry.Source != expected.Source || entry.Automatic != expected.Automatic ||
+			if entry.ActionID != expected.ActionID || entry.Unverified != expected.Unverified || entry.Reason != expected.Reason || entry.Source != expected.Source || entry.Automatic != expected.Automatic ||
 				!entry.BlockedAt.Equal(expected.BlockedAt) || !entry.ExpiresAt.Equal(expected.ExpiresAt) {
 				return ErrBlockChanged
 			}
@@ -4362,7 +4372,7 @@ func (e *Engine) unblockSubnet(cidr string, expected *SubnetEntry) (resultErr er
 	next := copyFirewallState(prior)
 	remaining := next.BlockedNet[:0]
 	for _, entry := range next.BlockedNet {
-		if entry.CIDR != network.String() {
+		if !matches(entry) {
 			remaining = append(remaining, entry)
 		}
 	}
@@ -4600,20 +4610,27 @@ func (e *Engine) RuleCounts() RuleCounts {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.loadStateFile()
+	s.BlockedNet = e.enforcedSubnetRowsLocked(s.BlockedNet)
 	return countRuleEntries(s, e.cfg != nil && e.cfg.IPv6)
 }
 
 // BlockedSubnets returns a snapshot of the active persisted subnet blocks.
-// The returned slice is a fresh copy: loadStateFile reuses the warm shared
-// state cache, so the slice it returns can alias internal engine state. Copy
-// it here so a caller mutating the result cannot corrupt the cache. SubnetEntry
-// is a value type (strings + time.Time, no reference fields), so a slice copy
-// is a sufficient deep copy.
+// Callers may modify the returned copy without changing the state cache.
 func (e *Engine) BlockedSubnets() []SubnetEntry {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := e.loadStateFile()
-	return append([]SubnetEntry(nil), s.BlockedNet...)
+	return e.blockedSubnetsLocked()
+}
+
+func (e *Engine) blockedSubnetsLocked() []SubnetEntry {
+	return e.enforcedSubnetRowsLocked(e.loadStateFile().BlockedNet)
+}
+
+// rows belongs to the caller, which read a copy of the state cache.
+func (e *Engine) enforcedSubnetRowsLocked(rows []SubnetEntry) []SubnetEntry {
+	now := e.expiryNow()
+	lease := e.leaseAtLocked(now)
+	return slices.DeleteFunc(rows, func(row SubnetEntry) bool { return !row.enforced(now, lease) })
 }
 
 // Status returns current firewall statistics.
@@ -4723,7 +4740,7 @@ func (e *Engine) initialBlockStateFromRowsLocked(state FirewallState, now time.T
 		}
 		restoredAllowed[key] = true
 	}
-	ibs.blockedNet4, ibs.blockedNet6 = subnetIntervalElements(state.BlockedNet, e.cfg.IPv6, now)
+	ibs.blockedNet4, ibs.blockedNet6 = subnetIntervalElements(state.BlockedNet, e.cfg.IPv6, now, lease)
 	return ibs
 }
 
@@ -5087,7 +5104,9 @@ func nextExpiryDeadline(s *FirewallState) expiryDeadline {
 		}
 	}
 	for _, entry := range s.BlockedNet {
-		consider(entry.ExpiresAt)
+		if entry.ActionID == "" {
+			consider(entry.ExpiresAt)
+		}
 	}
 	for _, entry := range s.Allowed {
 		consider(entry.ExpiresAt)
@@ -5133,9 +5152,21 @@ func (e *Engine) rebuildIndexLocked() {
 		}
 	}
 	e.portAllowedIndex = portAllowed
-	subnets := make(map[string]struct{}, len(s.BlockedNet))
+	subnets := make(map[string]time.Time, len(s.BlockedNet))
 	for _, entry := range s.BlockedNet {
-		subnets[entry.CIDR] = struct{}{}
+		if entry.Unverified {
+			continue
+		}
+		// Legacy expiry is pruned from the cache. Admission rows must
+		// survive unrelated writes until cleanup rebuilds the kernel set.
+		var until time.Time
+		if entry.ActionID != "" {
+			until = entry.ExpiresAt
+		}
+		prev, found := subnets[entry.CIDR]
+		if !found || (!prev.IsZero() && (until.IsZero() || until.After(prev))) {
+			subnets[entry.CIDR] = until
+		}
 	}
 	e.blockedCIDRIndex = subnets
 }
@@ -5166,7 +5197,7 @@ func pruneBlocked(in []BlockedEntry, now time.Time) ([]BlockedEntry, bool) {
 func pruneBlockedNet(in []SubnetEntry, now time.Time) ([]SubnetEntry, bool) {
 	expired := 0
 	for _, entry := range in {
-		if !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
+		if entry.ActionID == "" && !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
 			expired++
 		}
 	}
@@ -5175,7 +5206,7 @@ func pruneBlockedNet(in []SubnetEntry, now time.Time) ([]SubnetEntry, bool) {
 	}
 	out := make([]SubnetEntry, 0, len(in)-expired)
 	for _, entry := range in {
-		if !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
+		if entry.ActionID == "" && !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
 			continue
 		}
 		out = append(out, entry)
@@ -5471,8 +5502,8 @@ func (e *Engine) saveSubnetEntry(entry SubnetEntry) error {
 
 func (e *Engine) isSubnetBlockedStateLocked(cidr string) bool {
 	e.ensureStateCacheLocked()
-	_, ok := e.blockedCIDRIndex[cidr]
-	return ok
+	until, ok := e.blockedCIDRIndex[cidr]
+	return ok && (until.IsZero() || until.After(e.leaseNowLocked()))
 }
 
 func (e *Engine) removeSubnetState(cidr string) error {
