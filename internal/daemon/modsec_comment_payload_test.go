@@ -168,6 +168,9 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		"<iframe\nsrcdoc = '&lt;script&gt;alert(1)&lt;/script&gt;'>",
 		`<object data="javascript:alert(1)"></object>`,
 		`<object data = ' javascript:alert(1)'>`,
+		"<object DATA = '\x1fJaVaScRiPt:'>",
+		"<object data=\t\x01javascript:>",
+		`<iframe/SRCDOC='plain text'>`,
 	} {
 		if !matches(s) {
 			t.Errorf("payload %q must match", s)
@@ -196,6 +199,10 @@ func TestCommentPayloadArgsPattern(t *testing.T) {
 		`The iframe srcdoc attribute takes inline HTML instead of a URL.`,
 		`The export is at https://example.com/?data=javascript:book`,
 		`Our metadata=javascript: setting is off.`,
+		"<object data=\v'javascript:'>",
+		"<object data=\x1f javascript:>",
+		`<object data="https://example.com/"></object>`,
+		`<iframe data-srcdoc="plain text"></iframe>`,
 	} {
 		if matches(s) {
 			t.Errorf("ordinary comment %q must not match", s)

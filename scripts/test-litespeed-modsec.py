@@ -191,6 +191,9 @@ COMMENT_PAYLOADS = (
     "<iframe\nsrcdoc = '&lt;script&gt;alert(1)&lt;/script&gt;'>",
     '<object data="javascript:alert(1)"></object>',
     "<object data = ' javascript:alert(1)'>",
+    "<object DATA = '\x1fJaVaScRiPt:'>",
+    "<object data=\t\x01javascript:>",
+    "<iframe/SRCDOC='plain text'>",
 )
 ORDINARY_COMMENTS = (
     "Don't buy it. It's \"great\" until it breaks, and the seller's reply was 'meh'.",
@@ -215,6 +218,10 @@ ORDINARY_COMMENTS = (
     "The iframe srcdoc attribute takes inline HTML instead of a URL.",
     "The export is at https://example.com/?data=javascript:book",
     "Our metadata=javascript: setting is off.",
+    "<object data=\v'javascript:'>",
+    "<object data=\x1f javascript:>",
+    '<object data="https://example.com/"></object>',
+    '<iframe data-srcdoc="plain text"></iframe>',
 )
 
 
