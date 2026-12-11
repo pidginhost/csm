@@ -164,9 +164,10 @@ func legacyEntry(o anonAction) string {
 	}
 }
 
-// stepOnly reports a legacy block only an admission step can explain: a
-// mail spray range. Its preview writes a step for every ending, so an
-// hourly count must not stand in for a missing one.
+// stepOnly reports a mail spray range block. While the owner executes after
+// the live start, its preview writes a step for every observation or
+// withhold, so an hourly count must not stand in for a missing one. A dry
+// run or an owner before the live start writes only hourly counts.
 func stepOnly(o anonAction) bool {
 	return legacyEntry(o) == "mail_subnet" && legacyKind(o) == "block_subnet"
 }
@@ -342,6 +343,9 @@ type compareStatus struct {
 	entries    []string
 	flips      []string
 	incomplete *bool
+	// executing is set when the owner runs blocks rather than previewing
+	// or forecasting them, as when it lists preview flips.
+	executing bool
 }
 
 // readStatus reads one status snapshot of at most maxStatusBytes. It reads
@@ -365,6 +369,7 @@ func readStatus(path string) (*compareStatus, error) {
 					} `json:"ingress"`
 				} `json:"ledger"`
 				Owner *struct {
+					Executing    bool     `json:"executing"`
 					BlockEntries []string `json:"block_entries"`
 					PreviewFlips []string `json:"preview_flips"`
 					DryRun       struct {
@@ -389,6 +394,7 @@ func readStatus(path string) (*compareStatus, error) {
 		run:        a.Ledger.Ingress.Generation,
 		entries:    []string{},
 		incomplete: a.Owner.DryRun.ComparisonIncomplete,
+		executing:  a.Owner.Executing,
 	}
 	for _, e := range a.Owner.BlockEntries {
 		if !blockEntries[e] {
@@ -496,7 +502,7 @@ func compareRuns(checks map[string]string, actions []anonAction, status *compare
 		r.collectLegacy(actions, legacyRows, checks, judged)
 		ordered = append(ordered, r)
 	}
-	matchComparisons(checks, ordered, steps, judged)
+	matchComparisons(checks, ordered, steps, judged, status != nil && status.executing)
 	for _, epoch := range epochs {
 		label := "unmarked"
 		if epoch != 0 {

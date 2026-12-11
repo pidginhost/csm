@@ -36,10 +36,10 @@ type timedDecision struct {
 // flip, and a judged flip's block takes no other evidence: its own
 // refusals are matched only to be counted against it. A withheld step
 // explains its block without coverage, so it is matched after observed
-// evidence and before refusals. A range block takes only steps: an
-// unlabelled refused step explains it as a designed refusal under the
-// step's reason.
-func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string) {
+// evidence and before refusals. While the owner executes, a mail spray
+// range block takes only steps: an unlabelled refused step explains it as
+// a designed refusal under the step's reason.
+func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string, executing bool) {
 	var decisions []compareDecision
 	add := func(kind string, n uint64, step bool) int {
 		decisions = append(decisions, compareDecision{kind: kind, capacity: n, step: step})
@@ -86,8 +86,9 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 				blocks[block.row] = i
 				choices = append(choices, nil)
 			}
+			needsStep := executing && stepOnly(o)
 			if !exists && o.Action != "permblock" && o.Action != "promote" {
-				choices[i] = block.stepChoices(stepIDs, decisions)
+				choices[i] = block.stepChoices(stepIDs, decisions, needsStep)
 			}
 			var summaryChoices []int
 			appendSummaries := func(check, decision, refusal string) {
@@ -102,7 +103,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 			}
 			check := checks[o.FindingID]
 			switch {
-			case stepOnly(o):
+			case needsStep:
 			case block.flip != "":
 				for _, reason := range slices.Sorted(maps.Keys(admissionRefusals)) {
 					appendSummaries(check, "refused", reason)
@@ -176,7 +177,8 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 
 // A finding on a range step narrows its match. A step without one still
 // has to match the prefix and time, and has the same one-row capacity.
-func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision) []int {
+// needsStep marks a block only a step explains.
+func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision, needsStep bool) []int {
 	o := block.anonAction
 	key := compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}
 	linked := steps[key]
@@ -193,9 +195,9 @@ func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, 
 	var choices []int
 	for _, group := range [][]timedDecision{linked, unlinked} {
 		for _, step := range group {
-			// Other range entries use their refusal count. Spending its
+			// Other range blocks use their refusal count. Spending its
 			// step too would explain two blocks with one decision.
-			if key.kind == "block_subnet" && decisions[step.id].kind != "step" && !stepOnly(o) {
+			if key.kind == "block_subnet" && decisions[step.id].kind != "step" && !needsStep {
 				continue
 			}
 			if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {

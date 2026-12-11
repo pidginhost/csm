@@ -317,12 +317,14 @@ A failed flip fails the run's gate. The other flips keep their own results. A sh
 
 Range blocks are compared with their entry, never under a preview flip. A range entry moves to execution in its own change, as the other entries did.
 
-Only the owner's step for the same range explains a mail spray range block, the `mail_subnet` entry:
+When the status file shows an owner that executes, only the owner's step for the same range explains a mail spray range block, the `mail_subnet` entry:
 
 - An observe step with the same finding, response kind and prefix, within an hour of the block, matches it.
 - A `refused` step with the same finding and prefix, in the same hour bounds, explains it when the owner withheld the range as `collateral` or for `customer_standing`. The report counts it under the designed refusals with its reason. It adds no coverage.
 
-Hourly counts never explain a mail spray range block. A missing step or a range withheld for `unsupported_containment` leaves the block unexplained and fails the gate.
+On such a run hourly counts never explain a mail spray range block. A missing step or a range withheld for `unsupported_containment` leaves the block unexplained and fails the gate.
+
+A dry run, or an owner before the live start, writes no observe step for a range, only hourly counts. When the status file shows an owner that does not execute, mail spray range blocks keep the hourly entry explanations, as ASN crawl ranges do. The status file's mode applies to every run in the report, as its preview flips do.
 
 For ASN crawl ranges, the hourly count supplies the designed refusal. The corresponding refused step cannot explain a second block. See [Which refusals count as explained](#which-refusals-count-as-explained).
 
@@ -540,7 +542,7 @@ A step is one admission audit row. A decision is what an hourly summary counts.
 Spray blocks match through their own entries:
 
 - the incident spray block of one address through `incident_spray`,
-- the mail spray subnet block through `mail_subnet`, by its step only. See [Range blocks](#range-blocks).
+- the mail spray subnet block through `mail_subnet`, by its step only while the owner executes. See [Range blocks](#range-blocks).
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
@@ -567,7 +569,7 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
 | Customer standing | A block counted under its finding's check. A block with no finding ID can spend the unknown check's count. A missing linked finding leaves the check unproven. |
-| Collateral | A mail spray range block, through the owner's refused step for that range only. |
+| Collateral | A mail spray range block while the owner executes, through the owner's refused step for that range only. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
@@ -575,7 +577,7 @@ Other policy and attribution refusals stay unexplained.
 
 While `incident_7d` or `long` is judged, the incident paths submit rooted work, so the policy rule no longer explains any incident or incident spray block. Netblock, repeat-offender escalation and challenge timeout blocks keep it.
 
-Designed refusals explain only blocks judged with their entry. A block of a judged flip needs its step, so a customer standing count alone fails it. See [Preview flips](#preview-flips). A mail spray range block also needs its step: only a refused step explains it as a designed refusal. See [Range blocks](#range-blocks).
+Designed refusals explain only blocks judged with their entry. A block of a judged flip needs its step, so a customer standing count alone fails it. See [Preview flips](#preview-flips). While the owner executes, a mail spray range block also needs its step: only a refused step explains it as a designed refusal. See [Range blocks](#range-blocks).
 
 ### Summary rules and clock steps
 
