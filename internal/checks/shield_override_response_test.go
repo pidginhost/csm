@@ -20,7 +20,7 @@ func shieldResponseFixture(t *testing.T, settings string) (cfg *config.Config, i
 	site, wordfence := shieldOverrideSite(t)
 	state := filepath.Join(t.TempDir(), "state")
 	var err error
-	cfg, err = config.LoadBytes([]byte("state_path: " + state + "\nauto_response:\n  enabled: true\nphp_shield:\n  enabled: true\n" + settings))
+	cfg, err = config.LoadBytes([]byte("state_path: " + state + "\nphp_shield:\n  enabled: true\nauto_response:\n  enabled: true\n" + settings))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,6 +31,7 @@ func shieldResponseFixture(t *testing.T, settings string) (cfg *config.Config, i
 	prevPath, prevOwner := shieldPreludeListPath, shieldPreludeListOwner
 	t.Cleanup(func() { shieldPreludeListPath, shieldPreludeListOwner = prevPath, prevOwner })
 	shieldPreludeListPath, shieldPreludeListOwner = list, os.Geteuid()
+	installShieldForResponse(t, true, true)
 
 	ini = filepath.Join(site, ".user.ini")
 	body := "auto_prepend_file = '" + wordfence + "'\n"
@@ -118,28 +119,105 @@ func TestAutoNeutralizeShieldOverridesKeepsFileWhenListFails(t *testing.T) {
 	}
 }
 
-func TestPrunePreludeList(t *testing.T) {
+// installShieldForResponse installs a Shield script, new enough to chain
+// preludes or not, and one PHP version that loads it or not.
+func installShieldForResponse(t *testing.T, chains, loaded bool) {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "php_shield.php")
+	body := "<?php // 2.2.0\n"
+	if chains {
+		body = "<?php define('CSM_SHIELD_PRELUDES', '" + phpshield.PreludeListPath + "');\n"
+	}
+	if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	iniDir := filepath.Join(dir, "ea-php84", "php.d")
+	if err := os.MkdirAll(iniDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if loaded {
+		if err := os.WriteFile(filepath.Join(iniDir, phpshield.IniName), []byte("auto_prepend_file = "+script+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prevScript, prevGlobs := shieldScriptPath, shieldIniDirGlobs
+	t.Cleanup(func() { shieldScriptPath, shieldIniDirGlobs = prevScript, prevGlobs })
+	shieldScriptPath, shieldIniDirGlobs = script, []string{filepath.Join(dir, "*", "php.d")}
+}
+
+// A plugin's setting is switched off only when the Shield that replaces it
+// loads the plugin after itself on every PHP version; a cleared value or an
+// unknown file is switched off regardless.
+func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
+	for name, setup := range map[string][2]bool{"old shield": {false, true}, "php version without the shield": {true, false}} {
+		t.Run(name, func(t *testing.T) {
+			cfg, ini, _, f := shieldResponseFixture(t, "")
+			installShieldForResponse(t, setup[0], setup[1])
+			before, _ := os.ReadFile(ini)
+			actions, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+			if after, _ := os.ReadFile(ini); string(after) != string(before) || len(actions) != 0 || len(fixed) != 0 {
+				t.Fatalf("plugin switched off: %q %+v %v", after, actions, fixed)
+			}
+			body := "auto_prepend_file = none\n"
+			if err := os.WriteFile(ini, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cleared := ShieldOverrideFindings(ini, []byte(body))
+			if _, fixed := AutoNeutralizeShieldOverrides(cfg, cleared); len(fixed) != 1 {
+				t.Fatal("cleared value left in place")
+			}
+		})
+	}
+}
+
+// The chain list is rebuilt from the switched-off settings: an entry lost
+// with the list comes back, one for a removed plugin goes, and an .htaccess
+// and a .user.ini in the same directory keep one entry each.
+func TestSyncPreludeList(t *testing.T) {
 	cfg, ini, list, f := shieldResponseFixture(t, "")
 	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
 		t.Fatal("fixture response did not apply")
 	}
-	if err := PrunePreludeList(); err != nil {
+	ht := filepath.Join(filepath.Dir(ini), ".htaccess")
+	wordfence := phpshield.ReadPreludeList(list, os.Geteuid())[0].Prelude
+	body := "php_value auto_prepend_file '" + wordfence + "'\n"
+	if err := os.WriteFile(ht, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 1 {
-		t.Fatalf("live entry pruned: %+v", got)
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, ShieldOverrideFindings(ht, []byte(body))); len(fixed) != 1 {
+		t.Fatal(".htaccess response did not apply")
 	}
-	prelude := phpshield.ReadPreludeList(list, os.Geteuid())[0].Prelude
-	if err := os.Remove(prelude); err != nil {
+	if err := os.Remove(list); err != nil {
 		t.Fatal(err)
 	}
-	if err := PrunePreludeList(); err != nil {
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 2 {
+		t.Fatalf("rebuilt list = %+v, want the .htaccess and the .user.ini entry", got)
+	}
+	if err := os.Remove(wordfence); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
 		t.Fatal(err)
 	}
 	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
 		t.Fatalf("entry for a deleted prelude kept: %+v", got)
 	}
-	_ = ini
+}
+
+// The Shield response keeps its own hourly budget, so switching settings off
+// never pauses malware quarantine.
+func TestAutoNeutralizeUsesItsOwnBudget(t *testing.T) {
+	cfg, _, _, f := shieldResponseFixture(t, "")
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("fixture response did not apply")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StatePath, fileResponseStateName)); !os.IsNotExist(err) {
+		t.Fatalf("Shield response charged the file response budget: %v", err)
+	}
 }
 
 // Uninstall puts back every setting CSM switched off, including files only

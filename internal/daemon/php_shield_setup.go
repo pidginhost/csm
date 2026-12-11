@@ -61,16 +61,17 @@ func syncPHPShieldExemptList(names []string) {
 	}
 }
 
-var prunePreludeList = checks.PrunePreludeList
+var syncPreludeList = checks.SyncPreludeList
 
-// prunePHPShieldPreludes drops chain entries whose plugin or switched-off
-// setting is gone, so the Shield never loads a file that no longer qualifies.
-func prunePHPShieldPreludes(cfg *config.Config) {
+// syncPHPShieldPreludes rebuilds the chain list from the settings CSM
+// switched off, so the Shield never loads a file that no longer qualifies
+// and never loses one that does.
+func syncPHPShieldPreludes(cfg *config.Config) {
 	if cfg == nil || !cfg.PHPShield.Enabled {
 		return
 	}
-	if err := prunePreludeList(); err != nil {
-		csmlog.Warn("PHP Shield prelude list not pruned", "err", err)
+	if err := syncPreludeList(cfg.StatePath); err != nil {
+		csmlog.Warn("PHP Shield prelude list not rebuilt", "err", err)
 	}
 }
 

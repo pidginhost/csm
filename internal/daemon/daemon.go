@@ -2141,7 +2141,7 @@ func (d *Daemon) processScanFindings(cfg *config.Config, findings []alert.Findin
 func (d *Daemon) processScanFindingsWithCoverage(cfg *config.Config, findings []alert.Finding, purgeChecks []string, coverage *state.ScanCoverage, label string) {
 	checks.StoreLatestScanFindingsWithCoverage(d.store, purgeChecks, findings, coverage)
 	d.applyWPCronAutoFix(cfg, findings)
-	prunePHPShieldPreludes(cfg)
+	syncPHPShieldPreludes(cfg)
 	d.enqueueScanAlerts(findings, label)
 }
 
@@ -2492,7 +2492,7 @@ func (d *Daemon) startLogWatchers() {
 
 	if phpShieldInstalled() {
 		syncPHPShieldExemptList(d.cfg.PHPShield.ExemptAccounts)
-		prunePHPShieldPreludes(d.cfg)
+		syncPHPShieldPreludes(d.cfg)
 	}
 	restorePHPShieldOverridesWhenOff(d.cfg)
 

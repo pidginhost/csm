@@ -73,7 +73,7 @@ func TestNeutralizeShieldOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	var chained []phpshield.PreludeEntry
-	res := NeutralizeShieldOverrides(ini, func(_ string, e []phpshield.PreludeEntry) error { chained = e; return nil })
+	res := NeutralizeShieldOverrides(ini, false, func(_ string, e []phpshield.PreludeEntry) error { chained = e; return nil })
 	if !res.Success {
 		t.Fatalf("neutralize: %+v", res)
 	}
@@ -90,7 +90,7 @@ func TestNeutralizeShieldOverrides(t *testing.T) {
 
 	// A second run finds nothing to change and writes nothing.
 	called := false
-	res = NeutralizeShieldOverrides(ini, func(string, []phpshield.PreludeEntry) error { called = true; return nil })
+	res = NeutralizeShieldOverrides(ini, false, func(string, []phpshield.PreludeEntry) error { called = true; return nil })
 	if got, _ := os.ReadFile(ini); !res.Success || called || string(got) != want {
 		t.Fatalf("second run changed the file or chained: %+v called=%v %q", res, called, got)
 	}
@@ -100,7 +100,7 @@ func TestNeutralizeShieldOverrides(t *testing.T) {
 	if err := os.WriteFile(ht, []byte(htBody), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res = NeutralizeShieldOverrides(ht, func(_ string, e []phpshield.PreludeEntry) error {
+	res = NeutralizeShieldOverrides(ht, false, func(_ string, e []phpshield.PreludeEntry) error {
 		if len(e) != 0 {
 			t.Errorf("cleared value chained %+v", e)
 		}
@@ -119,7 +119,7 @@ func TestNeutralizeShieldOverridesRefuses(t *testing.T) {
 	if err := os.WriteFile(ini, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res := NeutralizeShieldOverrides(ini, func(string, []phpshield.PreludeEntry) error { return os.ErrPermission })
+	res := NeutralizeShieldOverrides(ini, false, func(string, []phpshield.PreludeEntry) error { return os.ErrPermission })
 	if got, _ := os.ReadFile(ini); res.Success || string(got) != body {
 		t.Fatalf("failed chain write still rewrote the file: %+v %q", res, got)
 	}
@@ -135,7 +135,7 @@ func TestNeutralizeShieldOverridesRefuses(t *testing.T) {
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	res = NeutralizeShieldOverrides(link, func(string, []phpshield.PreludeEntry) error { return nil })
+	res = NeutralizeShieldOverrides(link, false, func(string, []phpshield.PreludeEntry) error { return nil })
 	if got, _ := os.ReadFile(other); res.Success || string(got) != body {
 		t.Fatalf("rewrote through a symlink: %+v %q", res, got)
 	}
@@ -226,7 +226,7 @@ func TestRestoreShieldOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	var recorded string
-	if res := NeutralizeShieldOverrides(ini, func(resolved string, _ []phpshield.PreludeEntry) error { recorded = resolved; return nil }); !res.Success {
+	if res := NeutralizeShieldOverrides(ini, false, func(resolved string, _ []phpshield.PreludeEntry) error { recorded = resolved; return nil }); !res.Success {
 		t.Fatalf("neutralize: %+v", res)
 	}
 	if recorded != ini {
@@ -273,5 +273,73 @@ func TestRestoreShieldOverridesHtaccess(t *testing.T) {
 	want := "php_value auto_prepend_file \\\n  /tmp/x.php\n; csm-shield-off: kept\nRewriteEngine On\n"
 	if got, _ := os.ReadFile(ht); string(got) != want {
 		t.Fatalf("file = %q, want %q", got, want)
+	}
+}
+
+// A setting that loads anything but a recognised plugin is switched off for
+// good: putting the Shield's lines back never re-arms it.
+func TestNeutralizeBlocksUnknownPreludesForGood(t *testing.T) {
+	site, wordfence := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	body := "php_value auto_prepend_file '" + wordfence + "'\nphp_value auto_prepend_file /tmp/x.php\n"
+	if err := os.WriteFile(ht, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := NeutralizeShieldOverrides(ht, false, func(string, []phpshield.PreludeEntry) error { return nil }); !res.Success {
+		t.Fatalf("neutralize: %+v", res)
+	}
+	want := "# csm-shield-off: php_value auto_prepend_file '" + wordfence + "'\n# csm-shield-blocked: php_value auto_prepend_file /tmp/x.php\n"
+	if got, _ := os.ReadFile(ht); string(got) != want {
+		t.Fatalf("file = %q, want %q", got, want)
+	}
+	if n, err := RestoreShieldOverrides(ht); err != nil || n != 1 {
+		t.Fatalf("restore = %d, %v", n, err)
+	}
+	want = "php_value auto_prepend_file '" + wordfence + "'\n# csm-shield-blocked: php_value auto_prepend_file /tmp/x.php\n"
+	if got, _ := os.ReadFile(ht); string(got) != want {
+		t.Fatalf("restored = %q, want %q", got, want)
+	}
+}
+
+// keepChainable switches off only what the Shield cannot load in its place.
+func TestNeutralizeKeepChainable(t *testing.T) {
+	site, wordfence := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	body := "auto_prepend_file = '" + wordfence + "'\nauto_prepend_file = /tmp/x.php\n"
+	if err := os.WriteFile(ini, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var chained []phpshield.PreludeEntry
+	if res := NeutralizeShieldOverrides(ini, true, func(_ string, e []phpshield.PreludeEntry) error { chained = e; return nil }); !res.Success {
+		t.Fatalf("neutralize: %+v", res)
+	}
+	want := "auto_prepend_file = '" + wordfence + "'\n; csm-shield-blocked: auto_prepend_file = /tmp/x.php\n"
+	if got, _ := os.ReadFile(ini); string(got) != want || len(chained) != 0 {
+		t.Fatalf("file = %q chained %+v, want %q", got, chained, want)
+	}
+}
+
+// Apache with PHP-FPM passes a PHP_VALUE environment setting to PHP, which
+// replaces the prepend value like php_value does.
+func TestFindShieldOverridesPHPValueEnv(t *testing.T) {
+	for body, want := range map[string]int{
+		"SetEnv PHP_VALUE \"auto_prepend_file=none\"\n":                         1,
+		"SetEnvIf Host . PHP_ADMIN_VALUE=auto_prepend_file=/tmp/x.php\n":        1,
+		"RewriteRule .* - [E=PHP_VALUE:auto_prepend_file=/tmp/x.php]\n":         1,
+		"SetEnv PHP_VALUE \"auto_prepend_file=" + phpshield.ScriptPath + "\"\n": 0,
+		"SetEnv PHP_VALUE \"memory_limit=256M\"\n":                              0,
+	} {
+		got := FindShieldOverrides("/home/alice/public_html/.htaccess", []byte(body))
+		if len(got) != want {
+			t.Errorf("%q: overrides = %+v, want %d", body, got, want)
+		}
+		if want == 1 {
+			if _, ok := ChainablePrelude("/home/alice/public_html/.htaccess", got[0].Target); ok || ShieldOverrideFindings("/home/alice/public_html/.htaccess", []byte(body))[0].Severity != alert.High {
+				t.Errorf("%q: environment override not rated High", body)
+			}
+		}
+	}
+	if got := FindShieldOverrides("/home/alice/public_html/.user.ini", []byte("SetEnv PHP_VALUE auto_prepend_file=none\n")); len(got) != 0 {
+		t.Errorf(".user.ini matched an Apache directive: %+v", got)
 	}
 }

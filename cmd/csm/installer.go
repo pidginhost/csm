@@ -1052,11 +1052,7 @@ var (
 	phpShieldEventDir        = phpshield.EventDir
 	phpShieldEventSocketPath = phpshield.EventSocketPath
 	phpShieldEventLogPath    = phpshield.EventLogPath
-	phpShieldIniDirGlobs     = []string{
-		"/opt/cpanel/ea-php*/root/etc/php.d",
-		"/opt/alt/php*/etc/php.d",
-		"/usr/local/lsws/lsphp*/etc/php.d",
-	}
+	phpShieldIniDirGlobs     = phpshield.IniDirGlobs
 )
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
@@ -1547,6 +1543,25 @@ func (inst *Installer) DisablePHPShield() error {
 	fmt.Println("PHP Shield disabled (ini files removed, shield PHP file preserved)")
 	fmt.Println("Restart PHP: systemctl restart lsws || apachectl graceful")
 	fmt.Println("Restart CSM: systemctl restart csm.service (puts back the per-directory prepend settings CSM switched off)")
+	return nil
+}
+
+// RestorePHPShieldOverrides puts back the per-directory prepend settings the
+// Shield response switched off. Package removal runs it after stopping the
+// daemon; a running daemon would switch them straight off again.
+func (inst *Installer) RestorePHPShieldOverrides() error {
+	ops := inst.ops()
+	if ops.getuid() != 0 {
+		return fmt.Errorf("must be run as root")
+	}
+	if ops.daemonLive() {
+		return fmt.Errorf("csm.service is running; stop it first, or disable PHP Shield and restart csm instead")
+	}
+	restored, err := ops.restoreShieldOverrides(inst.StatePath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d per-directory PHP prepend setting line(s) restored\n", restored)
 	return nil
 }
 

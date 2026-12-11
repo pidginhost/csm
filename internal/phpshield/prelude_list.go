@@ -77,24 +77,26 @@ func ReadPreludeList(path string, owner int) []PreludeEntry {
 }
 
 // WritePreludeList replaces the list the Shield reads: one entry per
-// directory, the last given winning, sorted by directory.
+// directory and kind (an .htaccess and a .user.ini can both carry one), the
+// last given winning, sorted by directory then kind.
 func WritePreludeList(path string, entries []PreludeEntry) error {
-	byDir := make(map[string]PreludeEntry, len(entries))
+	type key struct{ dir, kind string }
+	byKey := make(map[key]PreludeEntry, len(entries))
 	for _, e := range entries {
 		if !e.valid() {
 			return fmt.Errorf("invalid PHP Shield prelude entry %q -> %q (%s)", e.Dir, e.Prelude, e.Kind)
 		}
-		byDir[e.Dir] = e
+		byKey[key{e.Dir, e.Kind}] = e
 	}
-	dirs := make([]string, 0, len(byDir))
-	for dir := range byDir {
-		dirs = append(dirs, dir)
+	keys := make([]key, 0, len(byKey))
+	for k := range byKey {
+		keys = append(keys, k)
 	}
-	slices.Sort(dirs)
+	slices.SortFunc(keys, func(a, b key) int { return strings.Compare(a.dir+"\x00"+a.kind, b.dir+"\x00"+b.kind) })
 	var b strings.Builder
 	b.WriteString("<?php\n// Written by CSM. PHP Shield loads each prelude after its own checks.\nreturn array(\n")
-	for _, dir := range dirs {
-		e := byDir[dir]
+	for _, k := range keys {
+		e := byKey[k]
 		fmt.Fprintf(&b, "array('dir' => %s, 'prelude' => %s, 'kind' => '%s'),\n", phpQuote(e.Dir), phpQuote(e.Prelude), e.Kind)
 	}
 	b.WriteString(");\n")

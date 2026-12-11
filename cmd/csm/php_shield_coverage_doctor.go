@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -17,11 +15,16 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 	if !cfg.PHPShield.Enabled {
 		return nil
 	}
+	const name = "php shield: coverage"
 	shield, err := readBoundedFile(phpShieldPath, 1<<20)
 	if err != nil {
-		return nil
+		return []DoctorCheck{{
+			Name:    name,
+			Status:  "warn",
+			Message: "php_shield.enabled is set but the Shield script " + phpShieldPath + " is missing or unreadable, so it protects no PHP request",
+			Fix:     "run `csm install --php-shield-only`",
+		}}
 	}
-	const name = "php shield: coverage"
 	if !strings.Contains(string(shield), "'"+phpshield.PreludeListPath+"'") {
 		return []DoctorCheck{{
 			Name:    name,
@@ -30,13 +33,7 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm install --php-shield-only`",
 		}}
 	}
-	var missing []string
-	for _, dir := range discoverPHPShieldIniDirs() {
-		if _, err := os.Lstat(filepath.Join(dir, "zzz_csm_shield.ini")); err != nil {
-			missing = append(missing, dir)
-		}
-	}
-	if len(missing) > 0 {
+	if missing := phpshield.IniDirsWithoutShield(phpShieldIniDirGlobs, phpShieldPath); len(missing) > 0 {
 		return []DoctorCheck{{
 			Name:    name,
 			Status:  "warn",
