@@ -308,8 +308,11 @@ type Owner struct {
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
 	// scheduleWithheld collects the blocks a schedule withheld for customer
-	// standing before they would wait, for one delivery after it commits.
+	// standing before they would wait, for one delivery after it commits;
+	// withheldPreviews the stamped previews it withheld, as the ledger
+	// ended them, whose steps flushSchedule writes.
 	scheduleWithheld []Withhold
+	withheldPreviews []withheldPreview
 	// nextBatch is when the next block batch may start and nextTurn when an
 	// executable owner's next selection may, on the monotonic clock;
 	// arrived is set by a drain that queued work.
@@ -1195,10 +1198,7 @@ func (o *Owner) serve() error {
 	} else {
 		picks, err = scheduleLedger(o.ledger, previewLimits, o.answers())
 	}
-	if len(o.scheduleWithheld) > 0 && o.opts.Withheld != nil {
-		o.opts.Withheld(o.scheduleWithheld)
-	}
-	o.scheduleWithheld = nil
+	o.flushSchedule()
 	if err != nil {
 		return fmt.Errorf("scheduling the queue: %w", err)
 	}
@@ -1316,7 +1316,7 @@ func (o *Owner) previewLive(p execPick) error {
 	case changed:
 		k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve}
 		if c.Preview {
-			step := o.previewStep(p, ended)
+			step := o.previewStep(p, ended, o.now)
 			k.preview = step.Preview
 			o.compare.addStep(step)
 		}
@@ -1325,18 +1325,18 @@ func (o *Owner) previewLive(p execPick) error {
 	return nil
 }
 
-// previewStep describes the stamped pick using its original lifetime even
-// after a reload or restart under a different policy.
-func (o *Owner) previewStep(p execPick, ended admission.Candidate) actionlog.Record {
+// previewStep describes the stamped pick, ended at at, using its original
+// lifetime even after a reload or restart under a different policy.
+func (o *Owner) previewStep(p execPick, ended admission.Candidate, at time.Time) actionlog.Record {
 	c := p.c
 	// The cap only names the expiry in the log. A failed read must not
 	// prevent reporting the committed ending.
-	expires, err := o.cappedExpiry(c, o.now)
+	expires, err := o.cappedExpiry(c, at)
 	if err != nil {
-		expires = o.expiryOf(c, o.now)
+		expires = o.expiryOf(c, at)
 	}
 	return actionlog.Record{
-		Timestamp: o.now, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
+		Timestamp: at, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
 		FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
 		Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
 		Result: decisionObserve, Preview: admission.StampedPreviewFlip(c.Entry, c.PreviewTTL),
@@ -1527,17 +1527,51 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 // countLaterRefusal adds a queued candidate that a later check refused to
 // the hourly comparison, with the refusal's reason and cause, in the hour of
 // the ledger time it ended at. The ledger calls it once the ending commits,
-// on whichever goroutine ended it. A block an executing owner would have
-// run and a schedule withheld for customer standing is kept for serve to
-// hand to the daemon, as a withheld reservation is; previews hand over
-// none.
+// on whichever goroutine ended it. A schedule's withholding for customer
+// standing is kept for flushSchedule: the block an executing owner would
+// have run, for the daemon, and a stamped preview, whose step and count
+// it writes as a withheld reservation's.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
+	var w *admission.WithheldForCustomer
+	withheld := errors.As(err, &w)
+	if withheld && c.Preview {
+		// The step reads the ledger, which this callback must not call.
+		o.withheldPreviews = append(o.withheldPreviews, withheldPreview{c: c, at: at})
+		return
+	}
 	k := refusalKey(c, err)
 	k.preview = o.candidateFlip(c)
 	o.compare.addLedgerDecisionAt(k, at)
-	var w *admission.WithheldForCustomer
-	if errors.As(err, &w) && c.Key.Kind == admission.KindBlockIP && !c.Preview && o.mayExecute() {
+	if withheld && c.Key.Kind == admission.KindBlockIP && o.mayExecute() {
 		o.scheduleWithheld = append(o.scheduleWithheld, Withhold{Target: c.Key.Target, Account: w.Account, Check: c.Check, Entry: c.Entry, FindingID: c.FindingID})
+	}
+}
+
+// withheldPreview is a stamped preview a schedule withheld for customer
+// standing: the candidate as the ledger ended it and when.
+type withheldPreview struct {
+	c  admission.Candidate
+	at time.Time
+}
+
+// flushSchedule hands over what the last schedule or selection withheld
+// once its endings committed: the daemon hears of the blocks an executing
+// owner would have run, and each stamped preview writes its refused step
+// and count. A preview the schedule ended was never picked, so its step
+// names the general lane, which all work may take.
+func (o *Owner) flushSchedule() {
+	if len(o.scheduleWithheld) > 0 && o.opts.Withheld != nil {
+		o.opts.Withheld(o.scheduleWithheld)
+	}
+	previews := o.withheldPreviews
+	o.scheduleWithheld, o.withheldPreviews = nil, nil
+	for _, e := range previews {
+		k := compareKey{entry: e.c.Entry, check: e.c.Check, kind: e.c.Key.Kind, decision: decisionRefused, reason: admission.ReasonCustomerStanding}
+		// A ledger candidate always has an ID; the count stays without one.
+		if id, err := e.c.ID(); err == nil {
+			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: e.c}, e.c, e.at)
+		}
+		o.compare.addLedgerDecisionAt(k, e.at)
 	}
 }
 

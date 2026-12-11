@@ -96,6 +96,7 @@ func (o *Owner) forecast() (err error) {
 	// stops the turn.
 	defer o.flushExamples()
 	picks, err := previewLedger(o.ledger, o.answers())
+	o.flushSchedule()
 	if err != nil {
 		return fmt.Errorf("selecting dry-run work: %w", err)
 	}

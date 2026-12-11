@@ -338,34 +338,35 @@ func (q *queueTx) release(id admission.CandidateID, e admission.QueueEntry, even
 	return q.count(event, reason, e.Tier)
 }
 
-// end ends a queued candidate for reason and releases its position.
-func (q *queueTx) end(lc liveCandidate, reason admission.Reason) error {
+// end ends a queued candidate for reason, releases its position and
+// returns the ended candidate.
+func (q *queueTx) end(lc liveCandidate, reason admission.Reason) (admission.Candidate, error) {
 	state, ok := terminalFor[reason.Disposition()]
 	if !ok || lc.c.State != admission.StateQueued || !admission.CanTransition(lc.c.State, state) {
-		return admission.ErrTransitionConflict
+		return lc.c, admission.ErrTransitionConflict
 	}
 	c := lc.c
 	if err := q.trimUnreservedRoots(&c); err != nil {
-		return err
+		return c, err
 	}
 	c.State, c.Disposition, c.Reason, c.NotBefore = state, reason.Disposition(), reason, time.Time{}
 	c.Transitions++
 	if err := putCandidate(q.tx, c); err != nil {
-		return err
+		return c, err
 	}
 	if err := q.release(lc.id, lc.entry, admission.EventEnded, reason); err != nil {
-		return err
+		return c, err
 	}
 	if err := q.gap(admission.GapEnded, reason, 0, lc.entry, lc.id, c, c.Transitions); err != nil {
-		return err
+		return c, err
 	}
-	return q.ended(lc.id, c)
+	return c, q.ended(lc.id, c)
 }
 
 // refuse ends a queued candidate a check refused and keeps the refusal, with
 // its cause, for the handle to report once the transaction commits.
 func (q *queueTx) refuse(lc liveCandidate, reason admission.Reason, cause admission.Cause) error {
-	if err := q.end(lc, reason); err != nil {
+	if _, err := q.end(lc, reason); err != nil {
 		return err
 	}
 	if q.refused != nil {
