@@ -36,6 +36,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Blocks based on central intelligence alone keep their normal lifetime and count toward repeat-offender and subnet blocks only after a local detection requests the block.
 - New installs open SSH port 22 in the default firewall port list, so turning the firewall on no longer cuts SSH.
 - Spam learning now also runs on rspamd 4.3.
+- `finding-stream compare` passes a run or preview flip only when that run's status explicitly reports no lost comparison records.
+- Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
 
 ### Fixed
 
@@ -48,6 +50,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Antispam can now be installed and updated on cPanel hosts with SRS turned on.
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 - Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
+- IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
 
 ## [4.18.0] - 2026-12-06
 

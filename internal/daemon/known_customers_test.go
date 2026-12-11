@@ -617,3 +617,137 @@ func TestInitialScanFTPLoginWithoutTimestamp(t *testing.T) {
 		t.Fatalf("initial scan login = %+v, %v; want alice at its receipt time", hit, ok)
 	}
 }
+
+func mustStanding(t *testing.T, k *knownCustomers, ip, want string) {
+	t.Helper()
+	if got, ok := k.Standing(netip.MustParseAddr(ip)); !ok || got != want {
+		t.Errorf("Standing(%s) = %q, %v; want %q", ip, got, ok, want)
+	}
+}
+
+func noStanding(t *testing.T, k *knownCustomers, ip string) {
+	t.Helper()
+	if got, ok := k.Standing(netip.MustParseAddr(ip)); ok {
+		t.Errorf("Standing(%s) = %q; want none", ip, got)
+	}
+}
+
+// IMAP logins come over syslog, so a forged FTP line can relabel the summary.
+// Standing stays with the account the trusted login named, across a restart.
+func TestKnownCustomersForgedLoginKeepsTrustedAccount(t *testing.T) {
+	t0 := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	k, clock := knownCustomersAt(t0)
+	const ip = "192.0.2.10"
+	k.NoteTrusted(ip, knownCustomerIMAP, "alice@example.com", t0, syslogFed)
+	clock.advance(time.Minute)
+	k.Note(ip, knownCustomerFTP, "mallory", t0.Add(time.Minute), syslogFed)
+	if hit := mustLookup(t, k, ip); hit.Kind != knownCustomerFTP || hit.Account != "mallory" {
+		t.Fatalf("summary = %+v; the forged login should have relabelled it", hit)
+	}
+	mustStanding(t, k, ip, "alice@example.com")
+
+	saved, _ := k.Changes()
+	restored, _ := knownCustomersAt(clock.Now())
+	restored.Load(saved)
+	mustStanding(t, restored, ip, "alice@example.com")
+}
+
+// The later trusted login holds standing with its own account. A late report
+// of an older one may take the summary, as a service log does from syslog,
+// but not the standing.
+func TestKnownCustomersLaterTrustedLoginMovesStanding(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	k, _ := knownCustomersAt(now)
+	const ip = "203.0.113.15"
+	k.NoteTrusted(ip, knownCustomerIMAP, "alice@example.com", now.Add(-time.Hour), syslogFed)
+	k.NoteTrusted(ip, knownCustomerSMTP, "carol@example.com", now.Add(-2*time.Hour), serviceLog)
+	if hit := mustLookup(t, k, ip); hit.Account != "carol@example.com" {
+		t.Fatalf("summary = %+v; the service log login should have taken it", hit)
+	}
+	mustStanding(t, k, ip, "alice@example.com")
+	k.NoteTrusted(ip, knownCustomerCpanel, "Bob", now, serviceLog)
+	mustStanding(t, k, ip, "bob")
+}
+
+func TestKnownCustomersStandingIPv6Slash64(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	k, _ := knownCustomersAt(now)
+	k.NoteTrusted("2001:db8:1:2::10", knownCustomerIMAP, "alice@example.com", now, syslogFed)
+	mustStanding(t, k, "2001:db8:1:2::99", "alice@example.com")
+	noStanding(t, k, "2001:db8:1:3::10")
+}
+
+// Standing lasts one TTL from the trusted login. A later FTP login renews the
+// summary, not the standing.
+func TestKnownCustomersStandingExpires(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	k, clock := knownCustomersAt(now)
+	const ip = "203.0.113.20"
+	p := netip.MustParsePrefix("203.0.113.0/24")
+	k.NoteTrusted(ip, knownCustomerIMAP, "alice@example.com", now, syslogFed)
+	clock.advance(knownCustomerTTL - time.Hour)
+	k.Note(ip, knownCustomerFTP, "alice", clock.Now(), syslogFed)
+	clock.advance(time.Hour - time.Second)
+	mustStanding(t, k, ip, "alice@example.com")
+	if got, ok := k.StandingWithin(p); !ok || got != "alice@example.com" {
+		t.Errorf("StandingWithin before the TTL = %q, %v", got, ok)
+	}
+	clock.advance(time.Second)
+	noStanding(t, k, ip)
+	if got, ok := k.StandingWithin(p); ok {
+		t.Errorf("StandingWithin at the TTL = %q", got)
+	}
+	if _, ok := k.Lookup(ip); !ok {
+		t.Error("the renewed summary expired with the standing")
+	}
+}
+
+// FTP logins, trusted or not, and logins the set takes without verifying
+// them make a known customer but earn no standing.
+func TestKnownCustomersFTPOnlyHasNoStanding(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	k, _ := knownCustomersAt(now)
+	k.Note("203.0.113.30", knownCustomerFTP, "alice", now, syslogFed)
+	k.NoteTrusted("203.0.113.31", knownCustomerFTP, "alice", now, syslogFed)
+	k.Note("203.0.113.32", knownCustomerCpanel, "alice", now, serviceLog)
+	k.Note("203.0.113.33", knownCustomerIMAP, "alice@example.com", now, syslogFed)
+	for _, ip := range []string{"203.0.113.30", "203.0.113.31", "203.0.113.32", "203.0.113.33"} {
+		mustLookup(t, k, ip)
+		noStanding(t, k, ip)
+	}
+	if got, ok := k.StandingWithin(netip.MustParsePrefix("203.0.113.0/24")); ok {
+		t.Errorf("StandingWithin = %q; want none", got)
+	}
+}
+
+// A prefix has standing when it overlaps a trusted entry: the entry inside
+// the prefix, or the prefix inside the entry's /64. The most recent trusted
+// login names the account.
+func TestKnownCustomersStandingWithin(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	k, _ := knownCustomersAt(now)
+	k.NoteTrusted("203.0.113.10", knownCustomerIMAP, "bob@example.com", now.Add(-2*time.Hour), syslogFed)
+	k.NoteTrusted("203.0.113.11", knownCustomerCpanel, "alice", now.Add(-time.Hour), serviceLog)
+	k.Note("203.0.113.12", knownCustomerFTP, "carol", now, syslogFed)
+	k.NoteTrusted("198.51.100.10", knownCustomerSMTP, "dave@example.com", now, serviceLog)
+	k.NoteTrusted("2001:db8:1:2::10", knownCustomerIMAP, "erin@example.com", now, syslogFed)
+	for prefix, want := range map[string]string{
+		"203.0.113.0/24":         "alice",
+		"203.0.113.77/24":        "alice",
+		"203.0.113.10/32":        "bob@example.com",
+		"203.0.113.12/32":        "",
+		"192.0.2.0/24":           "",
+		"2001:db8:1:2::99/128":   "erin@example.com",
+		"2001:db8:1:2:8000::/65": "erin@example.com",
+		"2001:db8:1::/48":        "erin@example.com",
+		"2001:db8:1:3::/64":      "",
+	} {
+		got, ok := k.StandingWithin(netip.MustParsePrefix(prefix))
+		if ok != (want != "") || got != want {
+			t.Errorf("StandingWithin(%s) = %q, %v; want %q", prefix, got, ok, want)
+		}
+	}
+	if got, ok := k.StandingWithin(netip.Prefix{}); ok {
+		t.Errorf("invalid prefix has standing %q", got)
+	}
+}

@@ -81,6 +81,7 @@ var reviewedCompromise = map[string]string{
 // with a structured address producer must be in evidencePolicy.
 var notAddressEvidence = map[string]string{
 	"auto_block":                    "record of a response already taken",
+	"auto_block_withheld_customer":  "a block withheld because a customer logged in from the address",
 	"backdoor_port":                 "peer of a local backdoor listener; contained by the process response, no address policy",
 	"backdoor_port_outbound":        "destination address of an outbound connection",
 	"bad_asn_outbound":              "destination address of an outbound connection",
@@ -394,8 +395,9 @@ func TestAddressProducersAreClassified(t *testing.T) {
 	// not address evidence, in place of a block.
 	// A PHP Shield event claiming an exemption CSM does not grant reports the
 	// client like the matching block does.
-	if len(producers) != 82 {
-		t.Fatalf("scan found %d address producers; review the change from the pinned 82 producers", len(producers))
+	// Admission alerts on a block withheld for a customer login.
+	if len(producers) != 83 {
+		t.Fatalf("scan found %d address producers; review the change from the pinned 83 producers", len(producers))
 	}
 	for name, reason := range notAddressEvidence {
 		if strings.TrimSpace(reason) == "" {

@@ -297,7 +297,7 @@ A failed firewall release returns an error and clears no threat state. Authentic
 
 When an automatic block applies to an address that logged in successfully as a customer in the last 30 days (cPanel, webmail, SMTP, IMAP or POP), CSM alerts you at once. It sends one email and the generic alert webhook as event `customer_block`, with the blocks under `csm.customer_blocks`. See the [API reference](api.md#summary-and-customer-block-webhooks).
 
-The alert is the false-positive check of automatic blocking. It is never an exemption: the block stands for its configured length.
+The alert is the false-positive check of automatic blocking. It is never an exemption: the block stands for its configured length. A block based only on threat feeds or central intelligence can be withheld before it applies; see [Customer standing](#customer-standing).
 
 The alert names:
 
@@ -324,6 +324,18 @@ How it is delivered:
 - It does not spend the hourly alert budget, goes out with `alerts.block_digest` off and ignores `alerts.block_digest.channel`.
 - A phpanel webhook does not receive it.
 - Dry-run and observe-mode verdicts that would have blocked a known customer are listed in the [daily summary](configuration.md#daily-summary) instead.
+
+### Customer standing
+
+A successful login from an address in the last 30 days gives it customer standing when CSM can verify the login and identify the account. Sources include cPanel and webmail session logs, the Exim mainlog, verified Postfix and Dovecot journal entries, and Stalwart SMTP, IMAP, POP3 and ManageSieve logins. FTP logins do not give standing. An IPv6 address counts by its /64.
+
+Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
+
+The legacy path still applies range blocks. Admission counts a range preview as withheld when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
+
+When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
+
+One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Trusted logins saved before the upgrade count under the account stored with them.
 
 ### Verdict callback (advisory)
 
@@ -752,7 +764,7 @@ A block is only as good as the address it targets. Admission refuses a block whe
 - SMTP password sprays read from Postfix mail logs supply evidence.
 - ModSecurity observations expire with the denial's recent-log window.
 - The startup Exim history scan names the newest counted send of the account it reports, with Exim's full timestamp and zone, as the realtime mail log reader does. An invalid zone supplies no observation. When the realtime cloud relay window is full, it still keeps the address of the current send.
-- An IP reputation finding supplies evidence only with a local sighting: a record whose log parser read the address, dated by the server within the last 24 hours. An HTTP or cPanel sighting never uses an address listed in `web_server.trusted_proxies` or `challenge.trusted_proxies`. The normal freshness check still applies.
+- An IP reputation finding supplies evidence only with a local sighting: a record whose log parser read the address, dated by the server within the last 24 hours. An HTTP or cPanel sighting never uses an address listed in `web_server.trusted_proxies` or `challenge.trusted_proxies`. Rescans keep the original intel source and expiry, including after a restart. Intel expires at the earlier of the provider deadline and six hours after the sighting. If a shorter deadline cannot support the original claim, the finding still alerts without supplying admission evidence. The normal freshness check still applies.
 - The scheduled command-and-control connection scan supplies evidence for established IPv4 connections this server opened. See below.
 
 Command-and-control connection details:

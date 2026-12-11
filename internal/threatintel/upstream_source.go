@@ -90,7 +90,7 @@ type upstreamResponse struct {
 	IP     string `json:"ip"`
 	Score  int    `json:"score"`
 	Source string `json:"source,omitempty"`
-	TTLSec int    `json:"ttl_sec,omitempty"`
+	TTLSec int64  `json:"ttl_sec,omitempty"`
 }
 
 func NewUpstreamSource(cfg UpstreamConfig) *UpstreamSource {
@@ -124,27 +124,32 @@ func (u *UpstreamSource) resolveToken() string {
 }
 
 func (u *UpstreamSource) Score(ctx context.Context, ip string) (int, error) {
+	score, _, err := u.scoreWithExpiry(ctx, ip)
+	return score, err
+}
+
+func (u *UpstreamSource) scoreWithExpiry(ctx context.Context, ip string) (int, time.Time, error) {
 	if v, ok := u.cacheGet(ip); ok {
 		u.cacheHitsTotal.Add(1)
 		upstreamMetrics.cacheHitsTotal.Add(1)
-		return v, nil
+		return v.score, v.expires, nil
 	}
 	u.cacheMissesTotal.Add(1)
 	upstreamMetrics.cacheMissesTotal.Add(1)
 	if open, until := u.breakerOpen(); open {
 		if until.IsZero() {
-			return 0, fmt.Errorf("upstream breaker probe already running")
+			return 0, time.Time{}, fmt.Errorf("upstream breaker probe already running")
 		}
-		return 0, fmt.Errorf("upstream breaker open for %s", time.Until(until).Round(time.Second))
+		return 0, time.Time{}, fmt.Errorf("upstream breaker open for %s", time.Until(until).Round(time.Second))
 	}
 
 	endpoint, err := u.lookupEndpoint(ip)
 	if err != nil {
-		return 0, err
+		return 0, time.Time{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, err
+		return 0, time.Time{}, err
 	}
 	if tok := u.resolveToken(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -154,26 +159,26 @@ func (u *UpstreamSource) Score(ctx context.Context, ip string) (int, error) {
 	resp, err := u.client.Do(req)
 	if err != nil {
 		u.breakerObserve(false)
-		return 0, fmt.Errorf("upstream request: %w", err)
+		return 0, time.Time{}, fmt.Errorf("upstream request: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		u.breakerObserve(false)
 		fmt.Fprintf(os.Stderr, "upstream threat-intel: HTTP %d for %s\n", resp.StatusCode, ip)
-		return 0, fmt.Errorf("upstream HTTP %d", resp.StatusCode)
+		return 0, time.Time{}, fmt.Errorf("upstream HTTP %d", resp.StatusCode)
 	}
 	var body upstreamResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, upstreamMaxResponseBytes)).Decode(&body); err != nil {
 		u.breakerObserve(false)
-		return 0, fmt.Errorf("upstream decode: %w", err)
+		return 0, time.Time{}, fmt.Errorf("upstream decode: %w", err)
 	}
 	if normalizeIP(body.IP) != normalizeIP(ip) {
 		u.breakerObserve(false)
-		return 0, fmt.Errorf("upstream response ip mismatch: got %q want %q", body.IP, ip)
+		return 0, time.Time{}, fmt.Errorf("upstream response ip mismatch: got %q want %q", body.IP, ip)
 	}
 	if body.Score < 0 || body.Score > 100 {
 		u.breakerObserve(false)
-		return 0, fmt.Errorf("upstream score out of range: %d", body.Score)
+		return 0, time.Time{}, fmt.Errorf("upstream score out of range: %d", body.Score)
 	}
 
 	u.breakerObserve(true)
@@ -181,13 +186,12 @@ func (u *UpstreamSource) Score(ctx context.Context, ip string) (int, error) {
 	// operator's cache_ttl: an unbounded ttl_sec pinned a score for as long
 	// as the daemon ran.
 	ttl := u.cfg.CacheTTL
-	if body.TTLSec > 0 {
-		if responseTTL := time.Duration(body.TTLSec) * time.Second; responseTTL < ttl {
-			ttl = responseTTL
-		}
+	if body.TTLSec > 0 && body.TTLSec <= int64(ttl/time.Second) {
+		ttl = time.Duration(body.TTLSec) * time.Second
 	}
-	u.cachePut(ip, body.Score, ttl)
-	return body.Score, nil
+	entry := upstreamEntry{score: body.Score, expires: time.Now().Add(ttl)}
+	u.cachePut(ip, entry)
+	return entry.score, entry.expires, nil
 }
 
 // breakerOpen reports whether the circuit breaker is currently open.
@@ -283,20 +287,20 @@ func (u *UpstreamSource) lookupEndpoint(ip string) (string, error) {
 	return endpoint.String(), nil
 }
 
-func (u *UpstreamSource) cacheGet(ip string) (int, bool) {
+func (u *UpstreamSource) cacheGet(ip string) (upstreamEntry, bool) {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 	e, ok := u.cache[ip]
-	if !ok || time.Now().After(e.expires) {
-		return 0, false
+	if !ok || !time.Now().Before(e.expires) {
+		return upstreamEntry{}, false
 	}
-	return e.score, true
+	return e, true
 }
 
-func (u *UpstreamSource) cachePut(ip string, score int, ttl time.Duration) {
+func (u *UpstreamSource) cachePut(ip string, entry upstreamEntry) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.cache[ip] = upstreamEntry{score: score, expires: time.Now().Add(ttl)}
+	u.cache[ip] = entry
 	u.evictLocked()
 }
 

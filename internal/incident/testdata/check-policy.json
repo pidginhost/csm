@@ -330,6 +330,7 @@
     "reason": "No named kind override; mailbox, process and account attributes determine the incident scope. Posture and response records are excluded from incident identity.",
     "checks": [
       "auto_block",
+      "auto_block_withheld_customer",
       "auto_response",
       "auto_response_paused",
       "challenge_route",

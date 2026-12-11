@@ -269,8 +269,8 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 			if age >= 0 && age < cacheExpiry {
 				if entry.Score >= abuseConfidenceThreshold {
 					appendReputationFinding(&findings, ip, source, "AbuseIPDB", entry.Score, entry.Category, entry.CheckedAt.Add(cacheExpiry))
-				} else if score, src, ok := supplementalThreatScore(ctx, supplementalAgg, ip); ok && score >= abuseConfidenceThreshold {
-					appendReputationFinding(&findings, ip, source, src, score, strings.ToLower(src)+" history", time.Now().Add(cacheExpiry))
+				} else {
+					supplementalThreatScore(ctx, supplementalAgg, ip).appendIfListed(&findings, ip, source)
 				}
 				continue
 			}
@@ -281,9 +281,7 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 		// a writable log names gets no lookup: forged nominations would
 		// spend the lookups trusted sightings need.
 		if cfg.Reputation.AbuseIPDBKey == "" || quotaExhausted || len(pendingQueries) >= maxQueriesPerCycle || writableSighting(source) {
-			if score, src, ok := supplementalThreatScore(ctx, supplementalAgg, ip); ok && score >= abuseConfidenceThreshold {
-				appendReputationFinding(&findings, ip, source, src, score, strings.ToLower(src)+" history", time.Now().Add(cacheExpiry))
-			}
+			supplementalThreatScore(ctx, supplementalAgg, ip).appendIfListed(&findings, ip, source)
 			continue
 		}
 
@@ -321,9 +319,7 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 	// Reserved work already exists while the refused tail is scored. Publish
 	// it first so a stalled or abandoned fallback cannot hide those queries.
 	for _, q := range refusedQueries {
-		if supplemental, src, ok := supplementalThreatScore(ctx, supplementalAgg, q.ip); ok && supplemental >= abuseConfidenceThreshold {
-			appendReputationFinding(&findings, q.ip, q.source, src, supplemental, strings.ToLower(src)+" history", time.Now().Add(cacheExpiry))
-		}
+		supplementalThreatScore(ctx, supplementalAgg, q.ip).appendIfListed(&findings, q.ip, q.source)
 	}
 
 	results := make(map[string]queryResult, len(pendingQueries))
@@ -392,9 +388,7 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 						fmt.Fprintf(os.Stderr, "abuseipdb: persisting quota backoff: %v\n", err)
 					}
 				}
-				if supplemental, src, ok := supplementalResultThreatScore(ctx, cfg, supplementalAgg, q.ip, work); ok && supplemental >= abuseConfidenceThreshold {
-					appendReputationFinding(&findings, q.ip, q.source, src, supplemental, strings.ToLower(src)+" history", time.Now().Add(cacheExpiry))
-				}
+				supplementalResultThreatScore(ctx, cfg, supplementalAgg, q.ip, work).appendIfListed(&findings, q.ip, q.source)
 				work.finish(true)
 				continue
 			}
@@ -407,9 +401,7 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 				// errorCacheExpiry, giving a real ~1h TTL on error entries.
 				CheckedAt: time.Now().Add(-(cacheExpiry - errorCacheExpiry)),
 			})
-			if supplemental, src, ok := supplementalResultThreatScore(ctx, cfg, supplementalAgg, q.ip, work); ok && supplemental >= abuseConfidenceThreshold {
-				appendReputationFinding(&findings, q.ip, q.source, src, supplemental, strings.ToLower(src)+" history", time.Now().Add(cacheExpiry))
-			}
+			supplementalResultThreatScore(ctx, cfg, supplementalAgg, q.ip, work).appendIfListed(&findings, q.ip, q.source)
 			work.phase(false)
 			cacheWork = append(cacheWork, work)
 			continue
@@ -421,22 +413,11 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 			CheckedAt: time.Now(),
 		})
 
-		score := res.score
-		category := res.category
-		provider := "AbuseIPDB"
-		if supplemental, src, ok := supplementalResultThreatScore(ctx, cfg, supplementalAgg, q.ip, work); ok && supplemental > score {
-			score = supplemental
-			category = strings.ToLower(src) + " history"
-			provider = src
+		verdict := reputationScore{score: res.score, category: res.category, provider: "AbuseIPDB", expires: cache.Entries[q.ip].CheckedAt.Add(cacheExpiry)}
+		if supplemental := supplementalResultThreatScore(ctx, cfg, supplementalAgg, q.ip, work); supplemental.score > verdict.score {
+			verdict = supplemental
 		}
-
-		if score >= abuseConfidenceThreshold {
-			expires := time.Now().Add(cacheExpiry)
-			if provider == "AbuseIPDB" {
-				expires = cache.Entries[q.ip].CheckedAt.Add(cacheExpiry)
-			}
-			appendReputationFinding(&findings, q.ip, q.source, provider, score, category, expires)
-		}
+		verdict.appendIfListed(&findings, q.ip, q.source)
 		work.phase(false)
 		cacheWork = append(cacheWork, work)
 	}
@@ -451,6 +432,7 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 		work.finish(saved)
 	}
 	stampReputationSightings(findings, sightings, rewritten, ips)
+	pinReputationIntel(findings, sdb, cfg.StatePath, now)
 	healthNow := time.Now()
 	quotaExhausted = quotaErrorObserved || !abuseQuotaReady(sdb, healthNow)
 	findings = append(findings, reputationHealthFindings(ctx, cfg, sdb, scanState, healthNow, quotaExhausted)...)
@@ -487,9 +469,21 @@ func newSupplementalThreatAggregator(cfg *config.Config) *threatintel.Aggregator
 	return agg
 }
 
-func supplementalResultThreatScore(ctx context.Context, cfg *config.Config, agg *threatintel.Aggregator, ip string, work *reputationQueryWork) (int, string, bool) {
+type reputationScore struct {
+	score              int
+	provider, category string
+	expires            time.Time
+}
+
+func (v reputationScore) appendIfListed(findings *[]alert.Finding, ip, source string) {
+	if v.score >= abuseConfidenceThreshold {
+		appendReputationFinding(findings, ip, source, v.provider, v.score, v.category, v.expires)
+	}
+}
+
+func supplementalResultThreatScore(ctx context.Context, cfg *config.Config, agg *threatintel.Aggregator, ip string, work *reputationQueryWork) reputationScore {
 	if agg == nil {
-		return 0, "", false
+		return reputationScore{}
 	}
 	// The aggregator runs its sources serially. Keep their configured HTTP
 	// budget separate from cache writes and other local result handling.
@@ -509,29 +503,30 @@ func supplementalResultThreatScore(ctx context.Context, cfg *config.Config, agg 
 	return supplementalThreatScore(ctx, agg, ip)
 }
 
-// supplementalThreatScore queries the aggregator for ip and returns the
-// aggregated score, the name of the highest-scoring individual source
-// (capitalised for operator-facing messages), and whether a usable score
-// was found. Returns ("", 0, false) when agg is nil or no source scored.
-func supplementalThreatScore(ctx context.Context, agg *threatintel.Aggregator, ip string) (int, string, bool) {
+// A tie names the same provider regardless of map iteration order.
+func supplementalThreatScore(ctx context.Context, agg *threatintel.Aggregator, ip string) reputationScore {
 	if agg == nil {
-		return 0, "", false
+		return reputationScore{}
 	}
 	res, err := agg.Score(ctx, ip)
 	if err != nil || res.AggregatedScore == 0 {
-		return 0, "", false
+		return reputationScore{}
 	}
 	// Identify the source with the highest individual score so callers can
 	// label findings accurately (e.g. "Rspamd" vs "Upstream").
 	dominant := "supplemental"
 	max := 0
 	for name, s := range res.Sources {
-		if s > max {
+		if s > max || (s == max && name < dominant) {
 			max = s
 			dominant = name
 		}
 	}
-	return res.AggregatedScore, capitalizeProvider(dominant), true
+	expires := time.Now().Add(cacheExpiry)
+	if !res.Expires.IsZero() && res.Expires.Before(expires) {
+		expires = res.Expires
+	}
+	return reputationScore{score: res.AggregatedScore, provider: capitalizeProvider(dominant), category: dominant + " history", expires: expires}
 }
 
 // capitalizeProvider title-cases known source names for operator-facing
@@ -941,6 +936,15 @@ func stampReputationSightings(findings []alert.Finding, records map[string]scanR
 		if r, ok := records[findings[i].SourceIP]; ok {
 			r.kind = admission.AttributionDerived
 			r.stamp(&findings[i], ProducerReputationScan)
+			// The claim lasts one cache period past the sighting, not past
+			// this scan: a rescan of the record must mint the same evidence.
+			if intel := findings[i].Intel; intel != nil {
+				if !intel.Expires.After(r.at) {
+					findings[i].Observation = alert.Observation{}
+				} else if limit := r.at.Add(cacheExpiry); intel.Expires.After(limit) {
+					intel.Expires = limit
+				}
+			}
 		} else if rewritten[findings[i].SourceIP] {
 			findings[i].Attribution = admission.AttributionHTTPPeer
 		}

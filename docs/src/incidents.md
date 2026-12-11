@@ -649,6 +649,7 @@ Attribution gaps:
 | `api_auth_failure_realtime` | ignored | attacker-side |  |
 | `api_tokens` | ignored | informational |  |
 | `auto_block` | ignored | response |  |
+| `auto_block_withheld_customer` | ignored | response |  |
 | `auto_response` | ignored | response |  |
 | `auto_response_paused` | ignored | response |  |
 | `auto_response_withheld` | ignored | self-health |  |

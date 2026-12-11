@@ -114,6 +114,10 @@ type AdmissionLedger struct {
 	// (SetLongPolicy); guarded by mu.
 	long admission.LongPolicy
 
+	// standing finds customer standing at a block's target (SetStanding);
+	// nil withholds nothing. Guarded by mu.
+	standing admission.StandingLookup
+
 	// set is the temporary set outside the ledger's effect records, as
 	// the owner last read it (SetOccupants); nil leaves block work without
 	// a slot budget. Guarded by mu.
@@ -686,13 +690,16 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // build would read as corrupt. featureLongBlocks marks the long-block
 // records' bucket, which an older build refuses as unknown. featureCentral
 // tells older builds the ledger has stored a central-only block.
+// featureCustomerStanding tells them it has stored a block withheld for
+// customer standing, a reason they would read as corrupt.
 const (
-	featureLive       uint64 = 1 << 0
-	featurePreview    uint64 = 1 << 1
-	featureDrain      uint64 = 1 << 2
-	featureLongBlocks uint64 = 1 << 3
-	featureCentral    uint64 = 1 << 4
-	knownFeatures            = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral
+	featureLive             uint64 = 1 << 0
+	featurePreview          uint64 = 1 << 1
+	featureDrain            uint64 = 1 << 2
+	featureLongBlocks       uint64 = 1 << 3
+	featureCentral          uint64 = 1 << 4
+	featureCustomerStanding uint64 = 1 << 5
+	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

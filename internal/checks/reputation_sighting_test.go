@@ -187,23 +187,31 @@ func TestReputationNamesTheStrongestSightingsNewestRecord(t *testing.T) {
 }
 
 // A rescan of unchanged logs names the same sighting and mints the same
-// evidence.
+// evidence record: the ledger refuses a different record under one ID.
 func TestReputationSightingIsStableAcrossScans(t *testing.T) {
 	at := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
-	cfg := listIPs(t, "203.0.113.63")
-	sightingLogs(t, map[string]string{reputationEximMainlog: sightingLines("203.0.113.63", at)["SMTP auth fail"] + "\n"})
-	first := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "203.0.113.63")
-	again := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "203.0.113.63")
-	a, _, err := mintScanFinding(t, first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _, err := mintScanFinding(t, again)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Observation != again.Observation || a.ID() != b.ID() {
-		t.Fatalf("rescan named %+v then %+v", first.Observation, again.Observation)
+	for _, kind := range []string{"SMTP auth fail", "HTTP request"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg := listIPs(t, "203.0.113.63")
+			sightingLogs(t, map[string]string{logPathFor[kind]: sightingLines("203.0.113.63", at)[kind] + "\n"})
+			first := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "203.0.113.63")
+			time.Sleep(time.Millisecond)
+			again := reputationFindingFor(t, CheckIPReputation(context.Background(), cfg, nil), "203.0.113.63")
+			a, _, err := mintScanFinding(t, first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _, err := mintScanFinding(t, again)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first.Observation != again.Observation || a.ID() != b.ID() {
+				t.Fatalf("rescan named %+v then %+v", first.Observation, again.Observation)
+			}
+			if !a.SameExceptFinding(b) {
+				t.Fatalf("rescan minted another record under %s: intel %+v then %+v", a.ID(), first.Intel, again.Intel)
+			}
+		})
 	}
 }
 

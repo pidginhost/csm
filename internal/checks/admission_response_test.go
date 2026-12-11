@@ -442,3 +442,21 @@ func TestFreshFindingCanRetryAnEvaluatedAddress(t *testing.T) {
 		t.Fatalf("fresh evidence changed retry identity or duplicated it: calls=%+v pending=%+v", b.calls, state.Pending)
 	}
 }
+
+// An executing admission's answer is final when it accepts a block, before
+// its ledger decides anything: a block it later withholds for customer
+// standing stays taken, and legacy never applies it.
+func TestRespondWithheldBlockIsLeftToAdmission(t *testing.T) {
+	a := withAdmission(t)
+	a.executes = true
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	f := alert.Finding{Check: "pam_bruteforce", Severity: alert.Critical, SourceIP: "203.0.113.83", Message: "PAM brute force"}
+	if taken, accepted := respond(admission.KindBlockIP, f, f.SourceIP, 0); !taken || !accepted {
+		t.Fatalf("respond = taken %v, accepted %v; want the block left to admission", taken, accepted)
+	}
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if len(b.calls) != 0 || len(a.responses()) != 2 {
+		t.Fatalf("legacy blocks %+v, admission responses %d; want no legacy block", b.calls, len(a.responses()))
+	}
+}
