@@ -67,8 +67,7 @@ func (o *Owner) LiftCentral(target admission.Target) (bool, error) {
 }
 
 func liftedRow(h store.HeldEffect) firewall.BlockAction {
-	addr, _ := h.Target.Addr()
-	return firewall.BlockAction{Action: string(h.Action), IP: addr.String()}
+	return blockAction(h.Action, h.Target)
 }
 
 // A verified firewall row can still cover another generation after the ledger

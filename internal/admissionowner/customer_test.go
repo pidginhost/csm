@@ -242,39 +242,67 @@ func TestOwnerComparisonPreviewWithholdsForCustomer(t *testing.T) {
 	}
 }
 
+// A range preview, stamped for legacy or ended by a dry run, is withheld
+// for customer standing and counted, and raises no customer alert.
 func TestOwnerRangePreviewWithCustomerStanding(t *testing.T) {
-	p := withTestRegistry(t)
-	f := newOwnerFixture(t)
-	blocks := newFakeBlocks()
-	opts := executeOptions(f, blocks)
-	customer := addressTarget(t, "198.51.100.42")
-	opts.Standing = func(target admission.Target) (string, bool) {
-		if target.Covers(customer) {
-			return "alice", true
-		}
-		return "", false
-	}
-	opts.Withheld = func(w []Withhold) { t.Errorf("range preview delivered %+v", w) }
-	o := f.start(opts)
-	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
-	turn(t, o)
-	if c := candidate(t, o, id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding || c.Attempts != 0 {
-		t.Fatalf("range preview = %+v, want withheld for standing without an attempt", c)
-	}
-	key := compareKey{entry: admission.EntryMailSubnet, check: registeredCheck("ssh_brute"), kind: admission.KindBlockSubnet,
-		decision: decisionRefused, reason: admission.ReasonCustomerStanding}
-	o.compare.mu.Lock()
-	count := o.compare.counts[key]
-	o.compare.mu.Unlock()
-	if count != 1 {
-		t.Errorf("comparison counted %d withheld ranges, want one", count)
-	}
-	if _, applied := blocks.calls(); len(applied) != 0 {
-		t.Fatalf("range preview applied %+v", applied)
+	for _, mode := range []string{"stamped preview", "dry run"} {
+		t.Run(mode, func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			opts := executeOptions(f, blocks)
+			if mode == "dry run" {
+				opts.Policy = (&policyReader{p: dryPolicy(1)}).read
+			}
+			customer := addressTarget(t, "198.51.100.42")
+			opts.Standing = func(target admission.Target) (string, bool) {
+				if target.Covers(customer) {
+					return "alice", true
+				}
+				return "", false
+			}
+			opts.Withheld = func(w []Withhold) { t.Errorf("range preview delivered %+v", w) }
+			o := f.start(opts)
+			prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id admission.CandidateID
+			if mode == "dry run" {
+				id, _ = queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
+			} else {
+				turn(t, o)
+				root := mintAt(t, o, f, "offset=range-standing", "198.51.100.7")
+				if err = o.RespondPreview(admission.KindBlockSubnet, "198.51.100.0/24", root, admission.EntryMailSubnet); err != nil {
+					t.Fatal(err)
+				}
+				if err = o.do(o.drain); err != nil {
+					t.Fatal(err)
+				}
+				queued := queuedCandidates(t, o)
+				if len(queued) != 1 || !queued[0].Preview {
+					t.Fatalf("queued = %+v, want one stamped range preview", queued)
+				}
+				if id, err = queued[0].ID(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			turn(t, o)
+			if c := candidate(t, o, id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCustomerStanding || c.Attempts != 0 {
+				t.Fatalf("range preview = %+v, want withheld for standing without an attempt", c)
+			}
+			key := compareKey{entry: admission.EntryMailSubnet, check: registeredCheck("ssh_brute"), kind: admission.KindBlockSubnet,
+				decision: decisionRefused, reason: admission.ReasonCustomerStanding}
+			o.compare.mu.Lock()
+			count := o.compare.counts[key]
+			o.compare.mu.Unlock()
+			if count != 1 {
+				t.Errorf("comparison counted %d withheld ranges, want one", count)
+			}
+			if _, applied := blocks.calls(); len(applied) != 0 {
+				t.Fatalf("range preview applied %+v", applied)
+			}
+		})
 	}
 }
 

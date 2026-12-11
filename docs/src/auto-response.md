@@ -261,7 +261,7 @@ CSM reads the spray classification from the firewall state, so a missing or stal
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
 
-Admission applies a mail spray or ASN crawl range block when admission runs blocks for that entry. Otherwise the legacy path applies the range and admission only previews it. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block or ASN crawl lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
+Admission applies a mail spray range block when admission runs blocks for the mail subnet entry. Otherwise the legacy path applies the range and admission only previews it. ASN crawl ranges stay with the legacy writer for now. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
 
 Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. If the firewall finds an allowed or protected address, admission withholds the range even on the final charged attempt. Customer standing takes precedence over collateral. The hourly comparison counts these refusals, including in dry-run mode. They raise no alert or notice.
 
@@ -337,9 +337,9 @@ A successful login from an address in the last 30 days gives it customer standin
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
-Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. A withheld range raises no customer alert. Challenges are exempt from the standing check.
+Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
 
-When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
+When admission withholds a live block, including a range, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 
 One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Trusted logins saved before the upgrade count under the account stored with them.
 

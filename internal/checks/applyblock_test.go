@@ -485,9 +485,10 @@ func TestRangeBookkeepingReportsOnlyItsOwnFailures(t *testing.T) {
 			before := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal
 			now := time.Now()
 			findings := RecordAdmissionBlocks(cfg, []AdmissionBlock{{CIDR: "198.51.100.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}})
+			// The range's finding is raised whichever file is broken.
 			wantFindings, wantDrops := 1, before
 			if broken == netblockHistoryFile {
-				wantFindings, wantDrops = 0, before+1
+				wantDrops = before + 1
 			}
 			if got := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal; got != wantDrops || len(findings) != wantFindings {
 				t.Fatalf("findings %d, drops %d; want %d, %d", len(findings), got, wantFindings, wantDrops)
@@ -527,5 +528,66 @@ func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T)
 	mustSaveNetblockHistory(t, cfg.StatePath, history)
 	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{active}); len(got) != 0 {
 		t.Fatalf("replayed live range produced %d duplicate findings", len(got))
+	}
+}
+
+// historyAbsent reads the netblock history as missing, so it loads empty,
+// while its path is a directory a save cannot replace.
+type historyAbsent struct {
+	OS
+	path string
+}
+
+func (h historyAbsent) ReadFile(path string) ([]byte, error) {
+	if path == h.path {
+		return nil, os.ErrNotExist
+	}
+	return h.OS.ReadFile(path)
+}
+
+// An applied range raises its auto_block finding even when the subnet
+// history cannot be read or saved, and the queue health counts the
+// failure. A replay of the block raises nothing more, while the history
+// is broken or after it is repaired, and the repaired history records it.
+func TestAdmissionRangeFindingSurvivesHistoryFailure(t *testing.T) {
+	for _, broken := range []string{"unreadable", "unwritable"} {
+		t.Run(broken, func(t *testing.T) {
+			cfg := &config.Config{StatePath: t.TempDir()}
+			path := filepath.Join(cfg.StatePath, netblockHistoryFile)
+			if err := os.MkdirAll(filepath.Join(path, "occupied"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			previous := osFS
+			t.Cleanup(func() { osFS = previous })
+			if broken == "unwritable" {
+				osFS = historyAbsent{OS: previous, path: path}
+			}
+			now := time.Now()
+			block := AdmissionBlock{CIDR: "198.51.100.0/24", ActionID: "act_range", Reason: "spray", Check: "mail_subnet_spray",
+				FindingID: "0123456789abcdef", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+			before := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal
+			findings := RecordAdmissionBlocks(cfg, []AdmissionBlock{block})
+			if len(findings) != 1 || findings[0].Check != "auto_block" || findings[0].Severity != alert.Critical ||
+				!strings.HasPrefix(findings[0].Message, "AUTO-BLOCK-SUBNET: 198.51.100.0/24 blocked") {
+				t.Fatalf("findings = %+v, want the range's auto_block finding", findings)
+			}
+			if got := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal; got != before+1 {
+				t.Errorf("drops %d, want %d", got, before+1)
+			}
+			if again := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(again) != 0 {
+				t.Fatalf("replay with the history broken raised %+v", again)
+			}
+			osFS = previous
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if again := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(again) != 0 {
+				t.Fatalf("replay after the repair raised %+v", again)
+			}
+			history, err := loadNetblockHistory(cfg.StatePath)
+			if err != nil || !history.Subnets[block.CIDR].Equal(block.BlockedAt) {
+				t.Fatalf("repaired history %+v, %v; want the range recorded", history, err)
+			}
+		})
 	}
 }

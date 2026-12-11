@@ -630,9 +630,9 @@ func TestExhaustedWithheldRangeSetsFeature(t *testing.T) {
 			t.Fatal(err)
 		}
 		if seq < admission.MaxAttempts {
-			c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed)
-			if err != nil {
-				t.Fatal(err)
+			c, _, finishErr := f.l.Finish(a.Attempt.ID, admission.DispositionFailed)
+			if finishErr != nil {
+				t.Fatal(finishErr)
 			}
 			f.tickAt(c.NotBefore)
 			continue

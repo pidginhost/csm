@@ -248,26 +248,46 @@ func RecordAdmissionBlocks(cfg *config.Config, blocks []AdmissionBlock) []alert.
 	return append(ranges, recordAdmissionAddresses(cfg, work, blocks)...)
 }
 
+// raisedRanges holds, until each expires, the applied ranges whose
+// auto_block finding this process raised, so a replay raises nothing more
+// even when the netblock history could not record the range. A replay
+// after a restart is caught only by the history. blockStateMu guards it.
+var raisedRanges = map[raisedRange]time.Time{}
+
+type raisedRange struct {
+	cidr string
+	at   int64
+}
+
 // recordAdmissionRanges records each verified range once in the netblock
 // history, as the legacy subnet writer records its own, so the netblock
 // escalation sees the range's offenders answered, and returns the range's
-// auto_block finding. A history it cannot read or write records nothing.
+// auto_block finding. A history it cannot read or write records nothing,
+// and the finding is still raised, as the legacy writer raises its own.
 func recordAdmissionRanges(cfg *config.Config, work *autoBlockStateWork, blocks []AdmissionBlock) []alert.Finding {
-	var history *netblockHistory
-	var fresh []AdmissionBlock
+	var ranges []AdmissionBlock
 	for _, b := range blocks {
-		if b.CIDR == "" {
-			continue
+		if b.CIDR != "" {
+			ranges = append(ranges, b)
 		}
-		if history == nil {
-			h, err := loadNetblockHistory(cfg.StatePath)
-			if err != nil {
-				work.observe(err)
-				fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable; skipping admission range bookkeeping: %v\n", err)
-				return nil
-			}
-			history = h
+	}
+	if len(ranges) == 0 {
+		return nil
+	}
+	now := autoBlockNow()
+	for k, expires := range raisedRanges {
+		if !now.Before(expires) {
+			delete(raisedRanges, k)
 		}
+	}
+	history, err := loadNetblockHistory(cfg.StatePath)
+	if err != nil {
+		work.observe(err)
+		fmt.Fprintf(os.Stderr, "autoblock: netblock history unavailable; admission ranges not recorded: %v\n", err)
+		return admissionRangeFindings(ranges)
+	}
+	var fresh []AdmissionBlock
+	for _, b := range ranges {
 		// A replay of a range already recorded changes nothing.
 		if !history.Subnets[b.CIDR].Before(b.BlockedAt) {
 			continue
@@ -283,14 +303,24 @@ func recordAdmissionRanges(cfg *config.Config, work *autoBlockStateWork, blocks 
 		return nil
 	}
 	// Escalation can be disabled while admission continues writing ranges.
-	history.pruneSubnets(autoBlockNow(), netblockWindow(cfg))
+	history.pruneSubnets(now, netblockWindow(cfg))
 	if err := saveNetblockHistory(cfg.StatePath, history); err != nil {
 		work.observe(err)
-		fmt.Fprintf(os.Stderr, "autoblock: %v; skipping admission range bookkeeping\n", err)
-		return nil
+		fmt.Fprintf(os.Stderr, "autoblock: %v; admission ranges not recorded\n", err)
 	}
-	findings := make([]alert.Finding, 0, len(fresh))
-	for _, b := range fresh {
+	return admissionRangeFindings(fresh)
+}
+
+// admissionRangeFindings returns the auto_block finding of each range this
+// process has not raised yet.
+func admissionRangeFindings(ranges []AdmissionBlock) []alert.Finding {
+	var findings []alert.Finding
+	for _, b := range ranges {
+		k := raisedRange{cidr: b.CIDR, at: b.BlockedAt.UnixNano()}
+		if _, raised := raisedRanges[k]; raised {
+			continue
+		}
+		raisedRanges[k] = b.ExpiresAt
 		findings = append(findings, alert.Finding{
 			Severity:  alert.Critical,
 			Check:     "auto_block",

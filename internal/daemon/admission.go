@@ -123,14 +123,14 @@ func withheldCustomerFindings(ws []admissionowner.Withhold, now time.Time) []ale
 	for _, w := range ws {
 		// The canonical key also names the transport and port of a service.
 		_, target, _ := strings.Cut(w.Target.Key(), ":")
-		source := ""
+		source, reason := "", "range covers the customer's address"
 		if addr, ok := w.Target.Addr(); ok {
-			source = addr.String()
+			source, reason = addr.String(), "request based only on outside intel"
 		}
 		findings = append(findings, alert.Finding{
 			Check: "auto_block_withheld_customer", Severity: alert.High, SourceIP: source,
 			Message:   "Automatic block withheld for " + target + ": recent customer login by " + w.Account,
-			Details:   "Account: " + w.Account + "\nEntry: " + w.Entry.String() + "\nCheck: " + w.Check + "\nReason: request based only on outside intel",
+			Details:   "Account: " + w.Account + "\nEntry: " + w.Entry.String() + "\nCheck: " + w.Check + "\nReason: " + reason,
 			DedupKey:  target + "|" + w.Account,
 			Timestamp: now,
 		})

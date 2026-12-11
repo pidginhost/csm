@@ -465,44 +465,57 @@ func TestRespondWithheldBlockIsLeftToAdmission(t *testing.T) {
 	}
 }
 
-// While admission runs blocks, a range is its own to apply only through an
-// executable entry: the spray and crawl funnels hand it over and write
+// While admission runs blocks, a spray range is its own to apply only
+// through an executable entry: the funnel hands it over and writes
 // nothing, and a final refusal is applied by neither path. Through an
 // entry that is not executable admission previews it, stamped, and legacy
-// writes the subnet, as it does when admission cannot answer.
+// writes the subnet, as it does when admission cannot answer. A crawl
+// finding names no observed address, so its evidence is refused as the
+// real evidence path refuses it, and legacy always writes its range.
 func TestRespondRangeTakenOnlyWhenExecutable(t *testing.T) {
+	crawl := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Message: "crawl", CIDRs: []string{"192.0.2.0/24"}}
+	_, _, crawlErr := AdmissionEvidence(crawl)
+	if crawlErr == nil {
+		t.Fatal("a crawl finding minted evidence; this test assumes it cannot")
+	}
 	for _, tc := range []struct {
 		name       string
 		executable bool
 		respondErr error
-		legacy     int
+		legacy     []string
 	}{
-		{"executable", true, nil, 0},
-		{"refused", true, &admission.Error{Reason: admission.ReasonCollateral}, 0},
-		{"unanswered", true, &admission.Error{Reason: admission.ReasonEngineUnavailable}, 2},
-		{"preview", false, nil, 2},
+		{"executable", true, nil, []string{"192.0.2.0/24"}},
+		{"refused", true, &admission.Error{Reason: admission.ReasonCollateral}, []string{"192.0.2.0/24"}},
+		{"unanswered", true, &admission.Error{Reason: admission.ReasonEngineUnavailable}, []string{"198.51.100.0/24", "192.0.2.0/24"}},
+		{"preview", false, nil, []string{"198.51.100.0/24", "192.0.2.0/24"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := withAdmission(t)
 			a.executes, a.respondErr = true, tc.respondErr
+			a.mintErrs = map[string]error{crawl.Check: crawlErr}
 			if !tc.executable {
 				a.entries = []admission.Entry{admission.EntryScan}
 			}
 			blocker := withBlocker(t)
 			withChallengeList(t, nil)
-			crawl := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Message: "crawl", CIDRs: []string{"192.0.2.0/24"}}
 			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{sprayFinding(3), crawl})
 			got := a.responses()
-			if len(got) != 4 {
-				t.Fatalf("responses = %+v, want three spray roots and one crawl", got)
+			if len(got) != 3 {
+				t.Fatalf("responses = %+v, want the three spray roots", got)
 			}
 			for _, c := range got {
 				if c.kind != admission.KindBlockSubnet || c.preview == tc.executable {
 					t.Fatalf("response %+v, want a range previewed only through an entry that is not executable", c)
 				}
 			}
-			if len(blocker.blockedSubnet) != tc.legacy {
-				t.Fatalf("legacy subnets %v, want %d", blocker.blockedSubnet, tc.legacy)
+			a.mu.Lock()
+			refused := slices.Clone(a.refused)
+			a.mu.Unlock()
+			if !slices.Equal(refused, []string{crawl.Check}) {
+				t.Fatalf("refused %v, want the crawl's evidence", refused)
+			}
+			if !slices.Equal(blocker.blockedSubnet, tc.legacy) {
+				t.Fatalf("legacy subnets %v, want %v", blocker.blockedSubnet, tc.legacy)
 			}
 		})
 	}
