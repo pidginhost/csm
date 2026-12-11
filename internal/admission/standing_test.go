@@ -74,6 +74,30 @@ func TestCustomerWithholdRule(t *testing.T) {
 	}
 }
 
+// Roots past the limit are dropped as they merge, and a dropped root may
+// have been local evidence, so an address or service block whose root set
+// is full is never withheld. One root short of full it still is. A range
+// is withheld whatever its roots.
+func TestCustomerWithholdFullRootSet(t *testing.T) {
+	intel := func() ([]Evidence, error) { return []Evidence{{rec: evidenceRecord{Basis: BasisIntel}}}, nil }
+	hit := func(Target) (string, bool) { return "carol", true }
+	targets := map[Kind]Target{
+		KindBlockIP:      mustAddr(t, "192.0.2.30"),
+		KindBlockService: mustService(t, "192.0.2.30", "tcp", 22),
+		KindBlockSubnet:  mustPrefix(t, "198.51.100.0/24"),
+	}
+	for kind, target := range targets {
+		for _, n := range []int{MaxRoots - 1, MaxRoots} {
+			c := Candidate{Key: CandidateKey{Kind: kind, Target: target}, Roots: make([]EvidenceID, n)}
+			account, withhold, err := CustomerWithhold(c, hit, intel)
+			want := kind == KindBlockSubnet || n < MaxRoots
+			if err != nil || withhold != want || (want && account != "carol") || (!want && account != "") {
+				t.Errorf("%s with %d roots: account %q, withhold %v, %v; want withhold %v", kind, n, account, withhold, err, want)
+			}
+		}
+	}
+}
+
 // The refusal reports the standing reason through ReasonOf and the account
 // through errors.As, while its text never names the account.
 func TestWithheldForCustomerUnwraps(t *testing.T) {
