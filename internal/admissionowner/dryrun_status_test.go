@@ -90,7 +90,7 @@ func TestOwnerDryRunStatus(t *testing.T) {
 		d.ResetReason == nil || *d.ResetReason != "startup" {
 		t.Fatalf("session = %+v", d)
 	}
-	if !reflect.DeepEqual(d.ModelledKinds, []string{"block_ip"}) || d.PredictionScope != "ceiling_and_temporary_capacity" {
+	if !reflect.DeepEqual(d.ModelledKinds, []string{"block_ip", "block_subnet"}) || d.PredictionScope != "ceiling_and_temporary_capacity" {
 		t.Fatalf("coverage = %v %q", d.ModelledKinds, d.PredictionScope)
 	}
 	if d.Occupancy == nil || *d.Occupancy != (health.AdmissionDryRunOccupancy{Actual: 8, ShadowOnly: 2, Predicted: 10, Limit: 11, Capacity: 11, Unclaimed: 8,

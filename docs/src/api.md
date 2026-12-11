@@ -489,7 +489,7 @@ Blocks that the firewall engine reports as written by admission are not counted 
 | --- | --- |
 | `active` | True while the owner forecasts instead of blocking. |
 | `session_id`, `since`, `reset_reason` | The forecast session. `reset_reason` is `startup`, `mode_change` or `model_error`. |
-| `modelled_kinds`, `prediction_scope` | What the model covers: `block_ip` against the hourly ceiling and the temporary block capacity. |
+| `modelled_kinds`, `prediction_scope` | What the model covers: `block_ip` and `block_subnet` against the hourly ceiling and the temporary block capacity. |
 | `occupancy` | The modeled temporary block set. Null while no snapshot is available. |
 | `ceiling` | The forecast's own copy of the hourly ceiling. Null while no forecast runs. |
 | `picks`, `last_hour` | Counts of the session's predictions. |

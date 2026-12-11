@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -52,10 +53,14 @@ type sessionInfo struct {
 }
 
 // noteExample adds p's committed capacity admission to the turn's
-// examples.
+// examples. The example store names addresses, so a range is counted in
+// the forecast and its summary only.
 func (o *Owner) noteExample(p execPick, change *shadowChange) {
+	if change.entry.kind != admission.KindBlockIP {
+		return
+	}
 	o.out.batch = append(o.out.batch, store.DryRunBlock{
-		At: o.now, IP: change.ip, Check: registeredCheck(p.c.Check), Candidate: p.pick.ID,
+		At: o.now, IP: change.key, Check: registeredCheck(p.c.Check), Candidate: p.pick.ID,
 		Session: o.shadow.id, Kind: change.entry.kind, ExpiresAt: change.entry.expires,
 	})
 }

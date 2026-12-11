@@ -950,6 +950,7 @@ How the forecast models capacity:
 - It fills the temporary block set as live admission will. Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks. A set without a size limit is modeled as 10000 entries.
 - In forecasts and previews, each new automatic lifetime, challenges included, is capped at `auto_response.block_expiry`. Longer requests are cut and shorter ones stay short.
 - A retry keeps its first absolute expiry, even after you configure a lower cap. Blocking on the older path keeps its own lifetimes.
+- A range block takes two slots of the set and one unit of the hourly ceiling. It never replaces another block and is never replaced, so it waits as `set_full` without two free slots. The panel is not asked about it, and stored examples list addresses only.
 
 When the modeled set is full:
 

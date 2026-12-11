@@ -50,7 +50,7 @@ func TestShadowReplacementDemandAndLanes(t *testing.T) {
 	for _, kind := range []admission.Kind{admission.KindBlockIP, admission.KindBlockService, admission.KindBlockSubnet, admission.KindPromote, admission.KindChallenge} {
 		for _, reserved := range []admission.Lane{0, admission.LaneDirect, admission.LaneCorroborated} {
 			lanes := lanesOf(admission.Pick{Lane: admission.LaneGeneral, Reserved: reserved})
-			want := admission.SlotDemand{Tier: r.tier, Cost: kind.CeilingCost(), Evicts: kind == admission.KindBlockIP, Reserved: reserved != 0, Target: r.target}
+			want := admission.SlotDemand{Tier: r.tier, Cost: uint32(admission.SetCost(kind)), Evicts: kind == admission.KindBlockIP, Reserved: reserved != 0, Target: r.target}
 			if got := demand(kind, lanes, r); got != want {
 				t.Fatalf("demand for %s on %v = %+v, want %+v", kind, lanes, got, want)
 			}

@@ -1743,7 +1743,7 @@ A step resumes after the last key the pass visited, including protected keys. It
 
 The forecast model keeps charges in admission-time order, including when imported legacy spend is dated in the future. Earlier simulated charges can leave their window while that spend remains.
 
-Only `block_ip` consumes simulated ceiling credit and temporary address space. Other kinds return `not_modelled` without changing capacity.
+Only `block_ip` and `block_subnet` consume simulated ceiling credit and temporary set slots, a range two slots for one unit. Other kinds return `not_modelled` without changing capacity.
 
 ### The firewall lease clock
 
@@ -1939,8 +1939,8 @@ An executed admission block writes no legacy tracker (`blocked_ips.json`) entry.
 A read-only admission snapshot answers the same local checks for a bounded batch. Each answer names its member. The temporary occupancy and limit come from the same snapshot.
 
 - No member takes a slot and no repeat is a duplicate there. The caller checks only the members it is ready to run, in order, for repeats and capacity.
-- The snapshot also counts which of the bounded forecast addresses the sets already hold as a timed or an untimed element.
-- A malformed or repeated forecast address refuses the call before any read.
+- The snapshot also counts which of the bounded forecast targets the sets already hold: an address as a timed or an untimed element, a range, named by its prefix, as an unexpired row of exactly that prefix.
+- A malformed or repeated forecast target refuses the call before any read.
 - Other platforms report the snapshot unavailable.
 
 #### Kill-point tests of the engine
@@ -2306,7 +2306,7 @@ While the owner forecasts, the ledger stops counting a preview as the answer of 
 
 #### How a pick gets its prediction
 
-One read-only admission snapshot answers a turn's `block_ip` picks, with the real temporary occupancy and the real blocks of forecast addresses. A refused target ends or waits as a live check has it.
+One read-only admission snapshot answers a turn's `block_ip` and `block_subnet` picks, with the real temporary occupancy and the real blocks of forecast targets. A refused target ends or waits as a live check has it. A range the engine guard refuses ends withheld as `collateral`, or for customer standing, as live work does.
 
 Picks that need no capacity decision:
 
@@ -2342,6 +2342,7 @@ The model budgets slots with the ledger's rule (`SetOccupancy.Limits`).
 - Forecast blocks rank by their pick's tier and next attempt. A forecast block without a tier is never replaced.
 - Each forecast block records its pick's scope, and the admission time and session elapsed time of its decision.
 - Real admission blocks count in occupancy but in no scope.
+- A forecast range holds two slots of one partition, as `SetCost` charges it, and is keyed by its prefix. It never replaces a block, never becomes a victim and never asks the panel. Only address blocks are stored as examples.
 - A replaced import is remembered by name until its expiry and subtracted only while the engine still lists it.
 
 Once the general partition is full, the session shares each partition as a live ledger does. The scopes that share it are:
