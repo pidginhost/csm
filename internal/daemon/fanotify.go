@@ -2165,8 +2165,21 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 		}
 	}
 
+	fm.sendShieldOverrideAlerts(path, data, procInfo)
+
 	// Run signature/YARA scanning on .htaccess content
 	fm.runEventSignatureScan(fd, data, path, ".htaccess", procInfo)
+}
+
+// sendShieldOverrideAlerts reports settings that switch PHP Shield off, only
+// while the Shield is in use.
+func (fm *FileMonitor) sendShieldOverrideAlerts(path string, data []byte, procInfo string) {
+	if fm.cfg == nil || !fm.cfg.PHPShield.Enabled {
+		return
+	}
+	for _, f := range checks.ShieldOverrideFindings(path, data) {
+		fm.sendAlertWithPath(f.Severity, f.Check, f.Message, f.Details, path, procInfo)
+	}
 }
 
 // checkUserINI reads the event fd so a path replacement cannot change the
@@ -2184,9 +2197,7 @@ func (fm *FileMonitor) checkUserINI(fd int, path, procInfo string) {
 			path, procInfo)
 		return
 	}
-	for _, f := range checks.ShieldOverrideFindings(path, data) {
-		fm.sendAlertWithPath(f.Severity, f.Check, f.Message, f.Details, path, procInfo)
-	}
+	fm.sendShieldOverrideAlerts(path, data, procInfo)
 	if dangerous := checks.PHPConfigSecurityBypasses(string(data)); len(dangerous) > 0 {
 		fm.sendAlertWithPath(alert.Critical, "php_config_realtime",
 			fmt.Sprintf("PHP security configuration weakened: %s", path),

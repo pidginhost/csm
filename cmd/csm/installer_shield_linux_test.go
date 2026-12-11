@@ -112,3 +112,26 @@ func TestDeployShieldConfigKeepsFileCreatedDuringConfigLoad(t *testing.T) {
 		})
 	}
 }
+
+// Uninstall puts back the per-directory settings CSM switched off while the
+// Shield files still exist, then removes the Shield and its prelude list.
+func TestUninstallRestoresShieldOverridesFirst(t *testing.T) {
+	var events []string
+	inst := uninstallRecorder(&events, func() error { return nil })
+	inst.operations.removeCommandLink = func(string, string) error { return nil }
+	inst.operations.restoreShieldOverrides = func(statePath string) (int, error) {
+		events = append(events, "restore "+statePath)
+		return 2, nil
+	}
+	if err := inst.Uninstall(false); err != nil {
+		t.Fatal(err)
+	}
+	restore := slices.Index(events, "restore "+inst.StatePath)
+	removeShield := slices.Index(events, "remove "+phpShieldPath)
+	if restore < 0 || removeShield < 0 || restore > removeShield {
+		t.Fatalf("events = %v, want restore before Shield removal", events)
+	}
+	if !slices.Contains(events, "remove "+phpShieldPreludeListPath) {
+		t.Errorf("uninstall kept %s", phpShieldPreludeListPath)
+	}
+}

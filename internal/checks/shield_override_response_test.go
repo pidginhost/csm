@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -139,4 +140,30 @@ func TestPrunePreludeList(t *testing.T) {
 		t.Fatalf("entry for a deleted prelude kept: %+v", got)
 	}
 	_ = ini
+}
+
+// Uninstall puts back every setting CSM switched off, including files only
+// the realtime monitor reached, then drops its own lists.
+func TestRestoreAllShieldOverrides(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	before, _ := os.ReadFile(ini)
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("fixture response did not apply")
+	}
+	if !ShieldOverridesRecorded(cfg.StatePath) {
+		t.Fatal("switched-off file not recorded")
+	}
+	n, err := RestoreAllShieldOverrides(context.Background(), cfg.StatePath)
+	if err != nil || n != 1 {
+		t.Fatalf("restore all = %d, %v", n, err)
+	}
+	if got, _ := os.ReadFile(ini); string(got) != string(before) {
+		t.Fatalf("file = %q, want %q", got, before)
+	}
+	if ShieldOverridesRecorded(cfg.StatePath) {
+		t.Fatal("record kept after a full restore")
+	}
+	if _, err := os.Lstat(list); !os.IsNotExist(err) {
+		t.Fatalf("chain list kept: %v", err)
+	}
 }

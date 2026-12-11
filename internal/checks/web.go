@@ -124,6 +124,11 @@ func scanHtaccess(ctx context.Context, dir string, maxDepth int, suspicious, saf
 				*findings = append(*findings, finding)
 			}
 		}
+		if cfg.PHPShield.Enabled {
+			if content, ok, err := readHtaccessBounded(fullPath); err == nil && ok {
+				*findings = append(*findings, ShieldOverrideFindings(fullPath, content)...)
+			}
+		}
 	}
 }
 

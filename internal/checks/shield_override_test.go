@@ -73,7 +73,7 @@ func TestNeutralizeShieldOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	var chained []phpshield.PreludeEntry
-	res := NeutralizeShieldOverrides(ini, func(e []phpshield.PreludeEntry) error { chained = e; return nil })
+	res := NeutralizeShieldOverrides(ini, func(_ string, e []phpshield.PreludeEntry) error { chained = e; return nil })
 	if !res.Success {
 		t.Fatalf("neutralize: %+v", res)
 	}
@@ -90,7 +90,7 @@ func TestNeutralizeShieldOverrides(t *testing.T) {
 
 	// A second run finds nothing to change and writes nothing.
 	called := false
-	res = NeutralizeShieldOverrides(ini, func([]phpshield.PreludeEntry) error { called = true; return nil })
+	res = NeutralizeShieldOverrides(ini, func(string, []phpshield.PreludeEntry) error { called = true; return nil })
 	if got, _ := os.ReadFile(ini); !res.Success || called || string(got) != want {
 		t.Fatalf("second run changed the file or chained: %+v called=%v %q", res, called, got)
 	}
@@ -100,7 +100,7 @@ func TestNeutralizeShieldOverrides(t *testing.T) {
 	if err := os.WriteFile(ht, []byte(htBody), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res = NeutralizeShieldOverrides(ht, func(e []phpshield.PreludeEntry) error {
+	res = NeutralizeShieldOverrides(ht, func(_ string, e []phpshield.PreludeEntry) error {
 		if len(e) != 0 {
 			t.Errorf("cleared value chained %+v", e)
 		}
@@ -119,7 +119,7 @@ func TestNeutralizeShieldOverridesRefuses(t *testing.T) {
 	if err := os.WriteFile(ini, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res := NeutralizeShieldOverrides(ini, func([]phpshield.PreludeEntry) error { return os.ErrPermission })
+	res := NeutralizeShieldOverrides(ini, func(string, []phpshield.PreludeEntry) error { return os.ErrPermission })
 	if got, _ := os.ReadFile(ini); res.Success || string(got) != body {
 		t.Fatalf("failed chain write still rewrote the file: %+v %q", res, got)
 	}
@@ -135,7 +135,7 @@ func TestNeutralizeShieldOverridesRefuses(t *testing.T) {
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	res = NeutralizeShieldOverrides(link, func([]phpshield.PreludeEntry) error { return nil })
+	res = NeutralizeShieldOverrides(link, func(string, []phpshield.PreludeEntry) error { return nil })
 	if got, _ := os.ReadFile(other); res.Success || string(got) != body {
 		t.Fatalf("rewrote through a symlink: %+v %q", res, got)
 	}
@@ -182,20 +182,96 @@ func TestCheckPHPConfigChangesReportsShieldOverride(t *testing.T) {
 		"/home/victim/public_html/.user.ini":    "auto_prepend_file = none\n",
 		"/home/victim/public_html/blog/php.ini": "auto_prepend_file = none\n",
 	}))
-	findings := CheckPHPConfigChanges(ctx, &config.Config{}, newPHPConfigStore(t))
+	if got := countByCheck(CheckPHPConfigChanges(ctx, &config.Config{}, newPHPConfigStore(t)), "php_shield_override"); got != 0 {
+		t.Fatalf("php_shield_override without the Shield = %d, want 0", got)
+	}
+	cfg := &config.Config{}
+	cfg.PHPShield.Enabled = true
+	findings := CheckPHPConfigChanges(ctx, cfg, newPHPConfigStore(t))
 	if got := countByCheck(findings, "php_shield_override"); got != 1 {
 		t.Fatalf("php_shield_override = %d, want 1 (the .user.ini only): %+v", got, findings)
 	}
 }
 
-// The .htaccess audit reports the override in scans and in real time, and
-// leaves the line to the Shield response rather than the cleaner.
-func TestAuditHtaccessContentReportsShieldOverride(t *testing.T) {
-	findings, ranges := AuditHtaccessContent("/home/alice/public_html/.htaccess", []byte("php_value auto_prepend_file none\n"))
-	if got := countByCheck(findings, "php_shield_override"); got != 1 {
-		t.Fatalf("php_shield_override = %d: %+v", got, findings)
+// The scheduled .htaccess walk reports the override only while the Shield
+// is on, and the cleaner never removes the line.
+func TestScanHtaccessReportsShieldOverride(t *testing.T) {
+	site, _ := shieldOverrideSite(t)
+	if err := os.WriteFile(filepath.Join(site, ".htaccess"), []byte("php_value auto_prepend_file none\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if len(ranges) != 0 {
-		t.Fatalf("cleaner would remove the override: %+v", ranges)
+	for _, enabled := range []bool{false, true} {
+		cfg := &config.Config{}
+		cfg.PHPShield.Enabled = enabled
+		var findings []alert.Finding
+		scanHtaccess(context.Background(), site, 2, htaccessSuspiciousPatterns, htaccessSafePatterns, cfg, &findings)
+		want := 0
+		if enabled {
+			want = 1
+		}
+		if got := countByCheck(findings, "php_shield_override"); got != want {
+			t.Fatalf("Shield %v: php_shield_override = %d, want %d: %+v", enabled, got, want, findings)
+		}
+	}
+	if findings, ranges := AuditHtaccessContent(filepath.Join(site, ".htaccess"), []byte("php_value auto_prepend_file none\n")); countByCheck(findings, "php_shield_override") != 0 || len(ranges) != 0 {
+		t.Fatalf("shared audit reports or removes the override: %+v %+v", findings, ranges)
+	}
+}
+
+func TestRestoreShieldOverrides(t *testing.T) {
+	site, wordfence := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	body := "; Wordfence WAF\nauto_prepend_file = '" + wordfence + "'\nmemory_limit = 256M\n"
+	if err := os.WriteFile(ini, []byte(body), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	var recorded string
+	if res := NeutralizeShieldOverrides(ini, func(resolved string, _ []phpshield.PreludeEntry) error { recorded = resolved; return nil }); !res.Success {
+		t.Fatalf("neutralize: %+v", res)
+	}
+	if recorded != ini {
+		t.Fatalf("beforeWrite path = %q, want %q", recorded, ini)
+	}
+	// The customer edits another line while the Shield is on.
+	neutral, _ := os.ReadFile(ini)
+	edited := strings.Replace(string(neutral), "256M", "512M", 1)
+	if err := os.WriteFile(ini, []byte(edited), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := RestoreShieldOverrides(ini)
+	if err != nil || n != 1 {
+		t.Fatalf("restore = %d, %v", n, err)
+	}
+	want := strings.Replace(body, "256M", "512M", 1)
+	if got, _ := os.ReadFile(ini); string(got) != want {
+		t.Fatalf("file = %q, want %q", got, want)
+	}
+
+	// Nothing left to restore: the file is left alone.
+	info, _ := os.Stat(ini)
+	if n, err := RestoreShieldOverrides(ini); err != nil || n != 0 {
+		t.Fatalf("second restore = %d, %v", n, err)
+	}
+	if after, _ := os.Stat(ini); !after.ModTime().Equal(info.ModTime()) {
+		t.Fatal("file without markers rewritten")
+	}
+}
+
+// A multi-line .htaccess setting comes back line for line, and the marker of
+// the other file kind is left alone.
+func TestRestoreShieldOverridesHtaccess(t *testing.T) {
+	site, _ := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	body := "# csm-shield-off: php_value auto_prepend_file \\\n# csm-shield-off:   /tmp/x.php\n; csm-shield-off: kept\nRewriteEngine On\n"
+	if err := os.WriteFile(ht, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RestoreShieldOverrides(ht); err != nil || n != 2 {
+		t.Fatalf("restore = %d, %v", n, err)
+	}
+	want := "php_value auto_prepend_file \\\n  /tmp/x.php\n; csm-shield-off: kept\nRewriteEngine On\n"
+	if got, _ := os.ReadFile(ht); string(got) != want {
+		t.Fatalf("file = %q, want %q", got, want)
 	}
 }

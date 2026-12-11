@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -85,5 +88,33 @@ func TestProcessScanFindingsPrunesPreludeList(t *testing.T) {
 	d.processScanFindings(cfg, nil, nil, "test")
 	if calls != 1 {
 		t.Fatalf("prune calls = %d, want 1", calls)
+	}
+}
+
+// A daemon started with the Shield off puts back what the Shield response
+// switched off; with the Shield on it leaves the settings alone.
+func TestRestoreShieldOverridesWhenOff(t *testing.T) {
+	calls := 0
+	orig := restoreAllShieldOverrides
+	restoreAllShieldOverrides = func(_ context.Context, statePath string) (int, error) {
+		calls++
+		return 1, nil
+	}
+	t.Cleanup(func() { restoreAllShieldOverrides = orig })
+
+	cfg := &config.Config{StatePath: t.TempDir()}
+	restorePHPShieldOverridesWhenOff(cfg)
+	if calls != 0 {
+		t.Fatal("restore ran with nothing recorded")
+	}
+	if err := os.WriteFile(filepath.Join(cfg.StatePath, "shield_overrides.json"), []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.PHPShield.Enabled = true
+	restorePHPShieldOverridesWhenOff(cfg)
+	cfg.PHPShield.Enabled = false
+	restorePHPShieldOverridesWhenOff(cfg)
+	if calls != 1 {
+		t.Fatalf("restore calls = %d, want 1 (Shield off only)", calls)
 	}
 }
