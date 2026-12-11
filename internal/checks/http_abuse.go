@@ -528,6 +528,15 @@ func (s *domlogStats) recordScannerDomainError(ip, domain string) {
 	byDomain[domain]++
 }
 
+// answerable reports whether the newest line counted for ip under key is
+// recent enough for admission to act on. A quiet site's tail can hold lines
+// from days ago; a finding about an attack that stopped before
+// admission.RootFreshness could only have its response refused as stale.
+func (s *domlogStats) answerable(key, ip string) bool {
+	at := s.newest[key][ip].at
+	return at.IsZero() || at.After(s.scanTime.Add(-admission.RootFreshness))
+}
+
 // emitLegacy returns the three pre-existing finding kinds. Kept
 // separate from the new emit() (Tasks 3/4) so the parity test can
 // assert "no new findings yet".
@@ -540,7 +549,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 		xmlrpcThr = cfg.Thresholds.XMLRPCThreshold
 	}
 	for ip, count := range s.wpLogin {
-		if count >= wpLoginThreshold {
+		if count >= wpLoginThreshold && s.answerable("wp_login_bruteforce", ip) {
 			f := alert.Finding{
 				Severity: alert.Critical,
 				Check:    "wp_login_bruteforce",
@@ -553,7 +562,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 		}
 	}
 	for ip, count := range s.xmlrpc {
-		if xmlrpcThr > 0 && count >= xmlrpcThr {
+		if xmlrpcThr > 0 && count >= xmlrpcThr && s.answerable("xmlrpc_abuse", ip) {
 			f := alert.Finding{
 				Severity: alert.Critical,
 				Check:    "xmlrpc_abuse",
@@ -566,7 +575,7 @@ func (s *domlogStats) emitLegacy(cfg *config.Config) []alert.Finding {
 		}
 	}
 	for ip, count := range s.userEnum {
-		if count >= 5 {
+		if count >= 5 && s.answerable("wp_user_enumeration", ip) {
 			f := alert.Finding{
 				Severity: alert.High,
 				Check:    "wp_user_enumeration",
