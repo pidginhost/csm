@@ -267,3 +267,34 @@ func TestSprayRangeWithoutMintedRootStaysLegacy(t *testing.T) {
 		})
 	}
 }
+
+// Failed mints occupy no space in a candidate. Older observations can still
+// supply the bounded set of roots for the range.
+func TestSprayFillsRootBudgetWithMintedEvidence(t *testing.T) {
+	a := withAdmission(t)
+	a.executes = true
+	f := sprayFinding(2*admission.MaxRoots + 1)
+	newestValid := admission.MaxRoots + 1
+	valid := make(map[string]bool)
+	for _, c := range f.SprayConstituents[:newestValid] {
+		valid[c.Address] = true
+	}
+	a.mintErrFor = func(f alert.Finding) error {
+		if valid[f.SourceIP] {
+			return nil
+		}
+		return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseNoObservation}
+	}
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	got := a.responses()
+	if len(b.blockedSubnet) != 0 || len(got) != admission.MaxRoots {
+		t.Fatalf("legacy blocks %v, submitted %d roots, want only %d admission roots", b.blockedSubnet, len(got), admission.MaxRoots)
+	}
+	for i, call := range got {
+		if want := f.SprayConstituents[newestValid-1-i].Observation.Cursor; call.cursor != want || call.preview {
+			t.Fatalf("root %d = %+v, want live submission for %s", i, call, want)
+		}
+	}
+}

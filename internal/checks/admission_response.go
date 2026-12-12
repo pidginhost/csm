@@ -87,8 +87,7 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 	return taken, accepted
 }
 
-// respondRoot is respond that also reports whether f's evidence minted, so
-// that the ledger saw the response at all.
+// respondRoot also reports whether the evidence minted and was submitted.
 func respondRoot(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool, bool) {
 	a := getResponseAdmission()
 	if a == nil {
@@ -213,17 +212,24 @@ func respondSpray(f alert.Finding, cidr string) bool {
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
-	accepted, answered, allTaken := false, false, true
-	for _, c := range constituents[:min(len(constituents), admission.MaxRoots)] {
+	accepted, allTaken := false, true
+	roots := 0
+	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
 		taken, ok, minted := respondRoot(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
-		if minted {
-			accepted, answered, allTaken = accepted || ok, true, allTaken && taken
+		if !minted {
+			continue
+		}
+		accepted = accepted || ok
+		allTaken = allTaken && taken
+		roots++
+		if roots == admission.MaxRoots {
+			break
 		}
 	}
-	return accepted || (answered && allTaken)
+	return accepted || (roots > 0 && allTaken)
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.

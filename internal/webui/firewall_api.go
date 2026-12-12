@@ -769,38 +769,33 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// A subnet an operator blocked, or whose automatic ownership is
 	// unproven, stays: one address's unban must not reopen it, whoever
 	// asks. An unconfirmed admission range stays for its owner to settle.
-	// A corrupt state file only costs us the subnet sweep; the IP unblock
-	// above already ran, so skip this step rather than fail the whole unban.
-	state, stateErr := firewall.LoadState(s.cfg.StatePath)
 	subnetRemoved, subnetKept := "", ""
-	if stateErr == nil && state != nil {
-		for _, sn := range state.BlockedNet {
-			_, network, err := net.ParseCIDR(sn.CIDR)
-			if err != nil || !network.Contains(parsedIP) {
-				continue
+	for _, sn := range s.unbanSubnetRows() {
+		_, network, err := net.ParseCIDR(sn.CIDR)
+		if err != nil || !network.Contains(parsedIP) {
+			continue
+		}
+		if !sn.ConfirmedAutomatic() {
+			if subnetKept == "" {
+				subnetKept = sn.CIDR
 			}
-			if !sn.Automatic && (sn.ActionID == "" || sn.Unverified) {
-				if subnetKept == "" {
-					subnetKept = sn.CIDR
-				}
-				continue
+			continue
+		}
+		sb, ok := s.blocker.(conditionalSubnetUnblocker)
+		if !ok {
+			writeJSONError(w, "Safe subnet removal is not supported: "+sn.CIDR, http.StatusNotImplemented)
+			return
+		}
+		if err := sb.UnblockSubnetIfUnchanged(sn); err != nil {
+			message := "Failed to remove subnet " + sn.CIDR + ": " + err.Error()
+			if errors.Is(err, firewall.ErrBlockChanged) {
+				message = "Subnet " + sn.CIDR + " changed during unban; retry the request"
 			}
-			sb, ok := s.blocker.(conditionalSubnetUnblocker)
-			if !ok {
-				writeJSONError(w, "Safe subnet removal is not supported: "+sn.CIDR, http.StatusNotImplemented)
-				return
-			}
-			if err := sb.UnblockSubnetIfUnchanged(sn); err != nil {
-				message := "Failed to remove subnet " + sn.CIDR + ": " + err.Error()
-				if errors.Is(err, firewall.ErrBlockChanged) {
-					message = "Subnet " + sn.CIDR + " changed during unban; retry the request"
-				}
-				writeJSONError(w, message, http.StatusInternalServerError)
-				return
-			}
-			if subnetRemoved == "" {
-				subnetRemoved = sn.CIDR
-			}
+			writeJSONError(w, message, http.StatusInternalServerError)
+			return
+		}
+		if subnetRemoved == "" {
+			subnetRemoved = sn.CIDR
 		}
 	}
 
@@ -820,4 +815,18 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditLog(r, "firewall_unban", req.IP, details)
 	writeJSON(w, result)
+}
+
+// The live engine applies its lease clock and pending recovery marks. A
+// file-only view has neither and can report a range the engine has retired.
+func (s *Server) unbanSubnetRows() []firewall.SubnetEntry {
+	if reader, ok := s.blocker.(subnetReader); ok {
+		return reader.BlockedSubnets()
+	}
+	state, err := firewall.LoadState(s.cfg.StatePath)
+	if err != nil {
+		// The IP release already succeeded. Skip the offline subnet sweep.
+		return nil
+	}
+	return state.BlockedNet
 }

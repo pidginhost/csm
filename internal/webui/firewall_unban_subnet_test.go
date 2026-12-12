@@ -234,3 +234,37 @@ func TestUnbanRemovesConfirmedAdmissionRange(t *testing.T) {
 		t.Fatalf("surviving subnets = %v, want only the unconfirmed range", fb.subnetsBlocked)
 	}
 }
+
+type liveSubnetBlocker struct {
+	*recordingSubnetBlocker
+	rows []firewall.SubnetEntry
+}
+
+func (b *liveSubnetBlocker) BlockedSubnets() []firewall.SubnetEntry { return b.rows }
+
+func TestUnbanUsesEnforcedRangeLeases(t *testing.T) {
+	s := newTestServer(t, "")
+	// After a backward clock step both leases look current in the file.
+	// Only the later one is still enforced on the engine's lease clock.
+	now := time.Now().UTC()
+	expired := firewall.SubnetEntry{CIDR: "203.0.113.0/24", ActionID: "act_expired", ExpiresAt: now.Add(time.Hour)}
+	live := firewall.SubnetEntry{CIDR: "203.0.113.0/25", ActionID: "act_live", ExpiresAt: now.Add(3 * time.Hour)}
+	fb := &liveSubnetBlocker{&recordingSubnetBlocker{fullBlocker: newFullBlocker()}, []firewall.SubnetEntry{live}}
+	fb.subnetsBlocked[live.CIDR] = live.Reason
+	s.blocker = fb
+	dir := filepath.Join(s.cfg.StatePath, "firewall")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{expired, live}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	postUnban(t, s, "203.0.113.5")
+	if len(fb.asked) != 1 || fb.asked[0] != live || len(fb.subnetsBlocked) != 0 {
+		t.Fatalf("asked for %+v, remaining %v, want only the live range removed", fb.asked, fb.subnetsBlocked)
+	}
+}

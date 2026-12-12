@@ -302,17 +302,24 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
-	accepted, answered, allTaken := false, false, true
-	for _, c := range constituents[:min(len(constituents), admission.MaxRoots)] {
+	accepted, allTaken := false, true
+	roots := 0
+	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
 		taken, ok, minted := respondRoot(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
-		if minted {
-			accepted, answered, allTaken = accepted || ok, true, allTaken && taken
+		if !minted {
+			continue
+		}
+		accepted = accepted || ok
+		allTaken = allTaken && taken
+		roots++
+		if roots == admission.MaxRoots {
+			break
 		}
 	}
-	return accepted || (answered && allTaken)
+	return accepted || (roots > 0 && allTaken)
 }`,
 	},
 	"internal/alert.restoreAuditAddresses": {
