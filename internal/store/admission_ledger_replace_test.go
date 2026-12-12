@@ -290,6 +290,65 @@ func TestStartupRequiresValidReplacement(t *testing.T) {
 	}
 }
 
+// A range's attempt can retire while a member it replaced keeps its
+// record. Startup then proves the link from the effect records alone, as
+// the open-time proof does, and still refuses a link they contradict.
+func TestStartupProvesReplacementWithoutRangeAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		link   func(f *ledgerFixture, r, unrelated admission.AttemptRecord) admission.AttemptRecord
+		proven bool
+	}{
+		{"range", func(_ *ledgerFixture, r, _ admission.AttemptRecord) admission.AttemptRecord { return r }, true},
+		{"address", func(_ *ledgerFixture, _, unrelated admission.AttemptRecord) admission.AttemptRecord { return unrelated }, false},
+		{"missing range record", func(f *ledgerFixture, r, _ admission.AttemptRecord) admission.AttemptRecord {
+			rec, _ := f.effectOf(r)
+			key, _ := rec.Key()
+			if err := f.db.bolt.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(admissionEffectsBucket)).Delete(key) }); err != nil {
+				f.t.Fatal(err)
+			}
+			return r
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			member := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+			unrelated := f.verifiedWith("192.0.2.1", admission.SeverityHigh, 2*time.Hour)
+			_, r := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 2*time.Hour)
+			by := tc.link(f, r, unrelated)
+			rec, _ := f.effectOf(member)
+			rec.ReplacedBy = by.Attempt.ID
+			key, _ := rec.Key()
+			data, err := rec.MarshalBinary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Retirement deletes a candidate's attempts.
+			if err = f.db.bolt.Update(func(tx *bolt.Tx) error {
+				if delErr := tx.Bucket([]byte(admissionAttemptsBucket)).Delete([]byte(by.Attempt.ID)); delErr != nil {
+					return delErr
+				}
+				return tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{string(member.Attempt.ID)}
+			for _, read := range []func(*DB, []string) ([]string, error){ReadUnprovenBlockActions, ReadSettledBlockActions} {
+				got, err := read(f.db, ids)
+				if tc.proven && (err != nil || !reflect.DeepEqual(got, ids)) {
+					t.Errorf("replaced member without its range's attempt: %v, %v; want %v", got, err, ids)
+				}
+				if !tc.proven && (!isCorrupt(err) || len(got) != 0) {
+					t.Errorf("startup accepted a contradicted link: %v, %v", got, err)
+				}
+			}
+			if _, replaced, err := ReadBlockSettlements(f.db, ids); tc.proven && (err != nil || !reflect.DeepEqual(replaced, ids)) {
+				t.Errorf("replacements %v, %v; want %v", replaced, err, ids)
+			}
+		})
+	}
+}
+
 func TestReplacementMustHaveBeenLive(t *testing.T) {
 	f := liveLedgerFixture(t)
 	member := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
