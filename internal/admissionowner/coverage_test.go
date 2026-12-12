@@ -83,3 +83,62 @@ func TestOwnerRechecksCoverageOnShorterFallback(t *testing.T) {
 		t.Fatalf("fallback = %s/%s attempts=%d link=%+v, want uncharged link", c.State, c.Reason, c.Attempts, c.Link)
 	}
 }
+
+func TestOwnerDefersFallbackWithoutACompleteCheck(t *testing.T) {
+	for _, fault := range []string{"confirmation hold", "short answer"} {
+		t.Run(fault, func(t *testing.T) {
+			policy := validPolicy(1)
+			policy.Long = admission.LongPolicy{Enabled: true, Count: 1, Interval: 48 * time.Hour}
+			blocks := newFakeBlocks()
+			blocks.limit = 4
+			o, _, picks := queueRepeatBlocks(t, policy, blocks)
+			setOwnerHook(t, o, &reserveLongLedger, func(*store.AdmissionLedger, admission.CandidateID, admission.Lane, time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
+				blocks.set(func(b *fakeBlocks) {
+					if fault == "short answer" {
+						b.shortChecks = true
+					} else {
+						b.checkErr = firewall.ErrConfirmPending
+					}
+				})
+				return admission.Candidate{}, admission.AttemptRecord{}, false, admission.ErrNotReady
+			})
+			used := liveUsed(t, o)
+			if err := o.do(func() error { return o.execute(picks) }); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range picks {
+				c := candidate(t, o, p.pick.ID)
+				if c.State != admission.StateQueued || c.Reason != admission.ReasonEngineUnavailable || c.Attempts != 0 {
+					t.Errorf("pick = %s/%s attempts=%d, want deferred without a charge", c.State, c.Reason, c.Attempts)
+				}
+			}
+			if _, applies := blocks.calls(); len(applies) != 1 || liveUsed(t, o) != used || o.Status().Owner.ExecutionHeld == "" {
+				t.Fatalf("applies=%d, want only the first episode and execution held without a new charge", len(applies))
+			}
+		})
+	}
+}
+
+func TestOwnerFinishesEarlierReservationOnFallbackCheckFailure(t *testing.T) {
+	policy := validPolicy(1)
+	policy.Long = admission.LongPolicy{Enabled: true, Count: 1, Interval: 48 * time.Hour}
+	blocks := newFakeBlocks()
+	blocks.limit = 4
+	o, _, picks := queueRepeatBlocks(t, policy, blocks)
+	setOwnerHook(t, o, &longGrantsLedger, func(*store.AdmissionLedger, []admission.Candidate) ([]bool, error) {
+		return []bool{false, true}, nil
+	})
+	setOwnerHook(t, o, &reserveLongLedger, func(*store.AdmissionLedger, admission.CandidateID, admission.Lane, time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
+		blocks.set(func(b *fakeBlocks) { b.shortChecks = true })
+		return admission.Candidate{}, admission.AttemptRecord{}, false, admission.ErrNotReady
+	})
+	used := liveUsed(t, o)
+	if err := o.do(func() error { return o.execute(picks) }); err != nil {
+		t.Fatal(err)
+	}
+	first, second := candidate(t, o, picks[0].pick.ID), candidate(t, o, picks[1].pick.ID)
+	if first.State != admission.StateVerified || first.Attempts != 1 || second.State != admission.StateQueued ||
+		second.Reason != admission.ReasonEngineUnavailable || second.Attempts != 0 || liveUsed(t, o) != used+1 || o.Status().Owner.ExecutionHeld == "" {
+		t.Fatalf("first = %s/%d, second = %s/%s/%d, want only the first charged and execution held", first.State, first.Attempts, second.State, second.Reason, second.Attempts)
+	}
+}

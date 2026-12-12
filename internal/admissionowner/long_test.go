@@ -333,15 +333,15 @@ func TestOwnerFinishesFallbackWithItsReservedExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks, applies := blocks.calls()
-	if len(checks) != 3 || len(applies) != 2 || len(checks[1]) != 1 || len(checks[2]) != 1 || len(applies[1]) != 1 {
-		t.Fatalf("checks %+v, applies %+v: want an initial check, apply and finish proof for the repeat block", checks, applies)
+	if len(checks) != 4 || len(applies) != 2 || len(checks[1]) != 1 || len(checks[2]) != 1 || len(checks[3]) != 1 || len(applies[1]) != 1 {
+		t.Fatalf("checks %+v, applies %+v: want long and fallback checks, apply and finish proof for the repeat block", checks, applies)
 	}
 	c := candidate(t, o, picks[0].pick.ID)
 	a := attemptOf(t, o, c)
 	applied := applies[1][0]
 	if !checks[1][0].ExpiresAt.Equal(f.host.now().Add(admission.LongLifetime)) || !applied.ExpiresAt.Equal(f.host.now().Add(24*time.Hour)) ||
-		checks[2][0] != applied || !a.ExpiresAt.Equal(applied.ExpiresAt) || string(a.Attempt.ID) != applied.Action ||
+		checks[2][0] != applied || checks[3][0] != applied || !a.ExpiresAt.Equal(applied.ExpiresAt) || string(a.Attempt.ID) != applied.Action ||
 		c.Reason != admission.ReasonExistingEffect || c.Long {
-		t.Fatalf("long check %+v, applied %+v, finish proof %+v, ledger %+v", checks[1][0], applied, checks[2][0], a)
+		t.Fatalf("long check %+v, fallback %+v, applied %+v, finish proof %+v, ledger %+v", checks[1][0], checks[2][0], applied, checks[3][0], a)
 	}
 }
