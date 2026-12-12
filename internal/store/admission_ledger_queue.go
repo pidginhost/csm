@@ -1017,8 +1017,8 @@ func (q *queueTx) checkPreviewStorage(live []liveCandidate) error {
 
 // deferHeld records the real holds a preview selection passed over, as a
 // schedule records them: work an unresolved attempt holds waits as pending
-// recovery once its retry backoff is over, unless customer standing
-// withholds it, which ends it. A selection judges no live
+// recovery once its retry backoff is over, unless customer standing or
+// collateral withholds it, which ends it. A selection judges no live
 // budget, so it records no other reason, and a live ceiling or storage
 // share wait left on other work is stale: it clears as a schedule clears
 // a resolved one. Pending work keeps its reason.
@@ -1168,9 +1168,11 @@ func (q *queueTx) challengeWake(history *liveHistory, lc liveCandidate, earliest
 // reserve. Work passed over for the member bound or another
 // scope's fair turn waits without a reason, and so does a retry in its
 // backoff. A changed reason is one transition, counted and announced once,
-// as Defer records it. Work customer standing withholds ends instead of
-// waiting. Pending work keeps its reason, and so does set_full work while
-// the ledger has no set to judge it by: the engine refused it.
+// as Defer records it. Work this turn would defer with a reason ends
+// instead when customer standing or collateral withholds it; work that
+// waits without a reason is not checked. Pending work keeps its reason,
+// and so does set_full work while the ledger has no set to judge it by:
+// the engine refused it.
 func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, picks []admission.Pick, lim admission.ScheduleLimits, slots *admission.SlotLimits, answers map[admission.CandidateID]admission.Answer) error {
 	picked := make(map[admission.CandidateID]bool, len(picks))
 	general, reserved := lim.General, lim.Reserved
@@ -1234,8 +1236,8 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 				continue
 			}
 		}
-		// Without a set reading, retain the engine's full-set label after
-		// checking whether standing ends the wait altogether.
+		// Without a set reading, retain the engine's full-set label. The
+		// withhold check above ran only if this turn found its own reason.
 		if lc.c.Reason == reason || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
 			continue
 		}

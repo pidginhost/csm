@@ -1547,9 +1547,12 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 }
 
 // countLaterRefusal adds a queued candidate that a later check refused to
-// the hourly comparison, with the refusal's reason and cause, in the hour of
-// the ledger time it ended at. The ledger calls it once the ending commits,
-// on whichever goroutine ended it. Only the owner schedules work.
+// the hourly comparison, in the hour of the ledger time it ended at, once
+// the ending commits. Work a schedule withheld for customer standing or as
+// collateral is kept for the turn, which counts it with its preview step
+// or customer alert; only the owner schedules, so those endings arrive on
+// the owner goroutine. Any other refusal is counted at once with its
+// reason and cause, on whichever goroutine ended it.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
 	var w *admission.WithheldForCustomer
 	var cw *admission.WithheldForCollateral

@@ -603,8 +603,10 @@ func (e *Engine) subnetSetFor(p netip.Prefix) *nftables.Set {
 // subnetHolding finds the row that already holds a range member's prefix.
 // An equal or covering verified row that lasts the member's lifetime,
 // while the subnet sets hold the whole prefix, is its existing effect. An
-// equal row that proves less holds the prefix pending: a prefix has one
-// row. A covering row that proves less leaves room for the member's own.
+// equal row that proves less holds the prefix pending, so a member never
+// adds a second row for its prefix. The legacy writer can: it skips an
+// unverified row and writes its own beside it. A covering row that proves
+// less leaves room for the member's own.
 func (snap blockSnapshot) subnetHolding(m BlockMember) (BlockRefusal, SubnetEntry) {
 	var refusal BlockRefusal
 	for _, row := range snap.state.BlockedNet {
