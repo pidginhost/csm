@@ -176,3 +176,10 @@ func TestUnsupportedRangeStepIsRecordedButCannotExplainBlock(t *testing.T) {
 		t.Fatalf("unsupported containment explained a legacy range block:\n%s", report)
 	}
 }
+
+func TestCompareReadsExecutableMailSubnetEntry(t *testing.T) {
+	report := compareGate(t, nil, window(2, 48*time.Hour), statusFile(t, 2, "mail_subnet"))
+	if !strings.Contains(report, "  mail_subnet: 0 legacy, 0 matched: short\n") {
+		t.Fatalf("missing mail subnet coverage floor:\n%s", report)
+	}
+}

@@ -514,6 +514,16 @@ func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T)
 		t.Fatalf("first delivery produced %d findings", len(got))
 	}
 	autoBlockNow = clock
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{active}); len(got) != 0 {
+		t.Fatalf("replayed live range produced %d duplicate findings", len(got))
+	}
+	afterReplay, err := loadNetblockHistory(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := afterReplay.Subnets[expired]; ok {
+		t.Error("replay left an expired range outside the history window")
+	}
 	next := AdmissionBlock{CIDR: "203.0.113.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
 	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{next}); len(got) != 1 {
 		t.Fatalf("next delivery produced %d findings", len(got))

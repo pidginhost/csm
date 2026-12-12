@@ -687,3 +687,20 @@ func TestOccupantsCountUnverifiedAdmissionSubnet(t *testing.T) {
 		t.Fatalf("occupants = %+v; want 2 admission and none unclaimed", got)
 	}
 }
+
+func TestHeldRangeKeepsItsOwnLeaseUnderWiderBlock(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	narrow := SubnetEntry{CIDR: "198.51.100.0/25", ActionID: "act_narrow", ExpiresAt: at.Add(time.Hour)}
+	wide := SubnetEntry{CIDR: "198.51.100.0/24", ExpiresAt: at.Add(5 * time.Minute)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{narrow, wide}})
+	f.nets = []netip.Prefix{netip.MustParsePrefix(wide.CIDR)}
+	held, err := f.e.HeldBlockActions([]BlockAction{subnetAction(narrow)})
+	if err != nil || !slices.Equal(held, []bool{true}) {
+		t.Fatalf("held = %v, %v; the wider block expires first", held, err)
+	}
+	f.nets = nil
+	held, err = f.e.HeldBlockActions([]BlockAction{subnetAction(narrow)})
+	if err != nil || !slices.Equal(held, []bool{false}) {
+		t.Fatalf("held after kernel flush = %v, %v", held, err)
+	}
+}

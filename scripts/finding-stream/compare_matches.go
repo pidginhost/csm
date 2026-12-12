@@ -181,7 +181,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 	// be explained by another run's summaries.
 	for _, run := range runs {
 		for i, block := range run.legacy {
-			if run.matches[i] == "" && explainedBySummary[block.row] && !(run == executing && stepRows[block.row]) {
+			if run.matches[i] == "" && explainedBySummary[block.row] && (run != executing || !stepRows[block.row]) {
 				run.matches[i] = otherRun
 			}
 		}

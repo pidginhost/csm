@@ -1750,6 +1750,9 @@ func (o *Owner) refreshStatus() {
 		if o.policy.BlockPaths != nil {
 			entries, flips := o.policy.BlockPaths()
 			for _, e := range entries {
+				if admission.KindBlockSubnet.LegacyRange(e) {
+					continue
+				}
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
 			}
 			// A dry run writes no live preview steps for the gate to match.

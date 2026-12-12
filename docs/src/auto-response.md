@@ -756,7 +756,7 @@ Work the temporary block set has no room for waits as `set_full` until a slot fr
 
 - Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks.
 - Automatic blocks from the older path occupy general slots.
-- A range block admission applies takes two slots, whether or not its outcome is proven yet.
+- A range block admission applies takes two slots, whether or not its outcome is proven yet. If CSM cannot read set occupancy, the range waits without spending an attempt.
 - A set without a size limit counts as 10000 entries.
 - A Critical local attack, or one with direct compromise or independently corroborated evidence, may take the general slot of an older automatic block that recorded its origin.
 

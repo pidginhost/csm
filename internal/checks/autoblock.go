@@ -405,13 +405,18 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		if cidr == "" {
 			continue
 		}
+		// Admission checks standing before collateral. Legacy still applies
+		// its own guards when the handoff leaves the range here.
+		if respondSpray(f, cidr) {
+			continue
+		}
 		if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
 			continue
 		}
 		if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 			continue
 		}
-		if respondSpray(f, cidr) || isSubnetAlreadyBlocked(blocker, cidr) {
+		if isSubnetAlreadyBlocked(blocker, cidr) {
 			continue
 		}
 		if !isAutoResponseActive(cfg) {

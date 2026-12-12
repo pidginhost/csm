@@ -177,19 +177,26 @@ func clearBlockActions(snap blockSnapshot, actions []BlockAction, unread []bool)
 	return out
 }
 
-// prefixClear reports whether nothing a range action applied can remain:
-// every address of its prefix the subnet sets hold lies inside a verified
-// row of another action or of a legacy block.
+// Without its own verified row, a range action is clear once other
+// verified rows account for all kernel coverage left in its prefix.
 func (snap blockSnapshot) prefixClear(m BlockAction) bool {
 	var others []netip.Prefix
 	for _, row := range snap.state.BlockedNet {
-		if row.Unverified || row.ActionID == m.Action {
+		if row.Unverified {
 			continue
 		}
 		p, ok := subnetPrefix(row.CIDR)
-		if ok && p.Bits() > 0 && p.Overlaps(m.Net) && rangesCover(snap.nets, p) {
-			others = append(others, p)
+		if !ok || p.Bits() == 0 || !p.Overlaps(m.Net) || !rangesCover(snap.nets, p) {
+			continue
 		}
+		// Nested rows share kernel boundaries but retain their own leases.
+		if row.ActionID == m.Action {
+			if p == m.Net {
+				return false
+			}
+			continue
+		}
+		others = append(others, p)
 	}
 	want := prefixRange(m.Net)
 	for _, r := range snap.nets {
