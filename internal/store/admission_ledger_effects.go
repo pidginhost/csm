@@ -386,6 +386,9 @@ func sweepEffects(tx *bolt.Tx, tick admission.ClockTick) error {
 	}
 	var expired [][]byte
 	var recs []admission.EffectRecord
+	// An undelivered range outcome still needs the member list. Keep
+	// both ends of each link, including ties in either key order.
+	pinned := make(map[admission.ActionID]bool)
 	cur := b.Cursor()
 	for k, v := cur.First(); k != nil; k, v = cur.Next() {
 		rec, err := admission.UnmarshalEffectRecord(k, v)
@@ -395,9 +398,30 @@ func sweepEffects(tx *bolt.Tx, tick admission.ClockTick) error {
 		if tick.Now.Before(rec.ExpiresAt) {
 			break
 		}
+		if by := rec.ReplacedBy; by != "" {
+			if _, checked := pinned[by]; !checked {
+				pending, err := rangeAuditPending(tx, by)
+				if err != nil {
+					return err
+				}
+				pinned[by] = pending
+			}
+			if pinned[by] {
+				continue
+			}
+		}
 		expired, recs = append(expired, k), append(recs, rec)
 	}
 	for i, k := range expired {
+		if rec := recs[i]; pinned[rec.Action] {
+			// Audit retention must never extend the range's slot lease.
+			if rec.Holds() {
+				if err := markGone(tx, rec, k, rec.ExpiresAt); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if recs[i].Victim != (admission.EffectRef{}) {
 			a, err := loadAttempt(tx, recs[i].Action)
 			if err != nil {
@@ -540,13 +564,17 @@ func replacementsAgree(records map[admission.ActionID]admission.EffectRecord) bo
 		if rec.ReplacedBy == "" {
 			continue
 		}
-		r, ok := records[rec.ReplacedBy]
-		if !ok || r.Kind() != admission.KindBlockSubnet || !r.Applied.Equal(rec.Gone) ||
-			!r.Target.Covers(rec.Target) || r.ExpiresAt.Before(rec.ExpiresAt) {
+		if !validReplacement(rec, records[rec.ReplacedBy]) {
 			return false
 		}
 	}
 	return true
+}
+
+func validReplacement(member, r admission.EffectRecord) bool {
+	return r.Kind() == admission.KindBlockSubnet && r.Applied.Equal(member.Gone) &&
+		!member.Gone.Before(member.Applied) && member.Gone.Before(member.ExpiresAt) &&
+		r.Target.Covers(member.Target) && !r.ExpiresAt.Before(member.ExpiresAt)
 }
 
 // evicts reports whether block may take victim's slot: a strictly lower

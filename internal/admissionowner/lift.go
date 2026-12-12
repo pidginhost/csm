@@ -87,9 +87,6 @@ func (o *Owner) checkLifted(check firewall.BlockCheck) firewall.BlockCheck {
 	return check
 }
 
-// replacedReason is the audit reason of a replaced block's removal.
-const replacedReason = "replaced by a range block"
-
 // retireLifted removes one batch of lifted central blocks and returns its
 // next monotonic wake.
 func (o *Owner) retireLifted() time.Time {
@@ -99,15 +96,17 @@ func (o *Owner) retireLifted() time.Time {
 // retireReplaced removes one batch of the address blocks verified ranges
 // replaced and returns its next monotonic wake.
 func (o *Owner) retireReplaced() time.Time {
-	return o.liftRows(&o.replaced, &o.replacedErr, &o.replacedWait, replacedReason, "removing replaced blocks")
+	return o.liftRows(&o.replaced, &o.replacedErr, &o.replacedWait, firewall.RangeReplacementReason, "removing replaced blocks")
 }
+
+var readReplacedBlocks = (*store.AdmissionLedger).ReplacedBlocks
 
 // queueReplaced queues the rows of the address blocks the verified range
 // action replaced ahead of the rows already waiting, so the next pass
-// tries them at once. Their slots are already free; the next turn may use
-// them.
+// tries them at once. Their ledger slots are free, but any remaining
+// elements count against capacity until removal.
 func (o *Owner) queueReplaced(action admission.ActionID) error {
-	replaced, err := o.ledger.ReplacedBlocks(action)
+	replaced, err := readReplacedBlocks(o.ledger, action)
 	if err != nil {
 		return fmt.Errorf("reading the blocks range %s replaced: %w", action, err)
 	}
@@ -117,6 +116,9 @@ func (o *Owner) queueReplaced(action admission.ActionID) error {
 	rows := make([]firewall.BlockAction, len(replaced))
 	for i, h := range replaced {
 		rows[i] = blockAction(h.Action, h.Target)
+	}
+	if o.set != nil {
+		countPendingRows(o.set, rows)
 	}
 	o.replaced = append(rows, o.replaced...)
 	o.replacedWait = retryBackoff{}

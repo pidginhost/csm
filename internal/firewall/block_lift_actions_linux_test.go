@@ -200,3 +200,47 @@ func TestLiftBlockActionsWaitsForUnreadableFamily(t *testing.T) {
 		t.Fatalf("IPv6 retry = %v, %v, writes %d, sends %d", got, err, *writes, f.sends)
 	}
 }
+
+func TestReplacementLiftAfterOperatorRemoval(t *testing.T) {
+	const ip = "192.0.2.56"
+	for _, reblocked := range []bool{false, true} {
+		var state FirewallState
+		if reblocked {
+			state.Blocked = []BlockedEntry{{IP: ip, Reason: "operator"}}
+		}
+		f := newBatchFixture(t, state)
+		if reblocked {
+			f.live[ip] = 0
+		}
+		got, err := f.e.LiftBlockActions([]BlockAction{{IP: ip, Action: "replaced"}}, "replaced by a range block")
+		if err != nil || !slices.Equal(got, []bool{true}) || f.sends != 0 || len(liftRows(t, f)) != len(state.Blocked) {
+			t.Fatalf("reblocked %t: got %v, %v, sends %d, rows %v", reblocked, got, err, f.sends, liftRows(t, f))
+		}
+		if audit := liftAudit(t, f.e); len(audit) != 0 {
+			t.Fatalf("audited an absent row: %+v", audit)
+		}
+	}
+}
+
+func TestStartupAuditsOnlyRemovedReplacements(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "firewall")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{statePath: dir, cfg: &FirewallConfig{}}
+	writeEngineStateFile(t, dir, FirewallState{Blocked: []BlockedEntry{
+		{IP: "192.0.2.1", ActionID: "member", Unverified: true},
+		{IP: "192.0.2.2", ActionID: "failed", Unverified: true},
+	}})
+	for _, want := range []int{2, 0} {
+		n, err := e.RemoveBlockActionRows([]string{"member", "absent", "failed"}, "member", "absent")
+		if err != nil || n != want {
+			t.Fatalf("removed %d, %v, want %d", n, err, want)
+		}
+	}
+	audit := ReadAuditLog(root, 10)
+	if len(audit) != 1 || audit[0].IP != "192.0.2.1" || audit[0].Action != "lift" || audit[0].Reason != "replaced by a range block" {
+		t.Fatalf("startup audit = %+v", audit)
+	}
+}

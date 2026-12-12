@@ -162,11 +162,27 @@ func auditPending(tx *bolt.Tx, id admission.CandidateID) (bool, error) {
 	return false, nil
 }
 
+func rangeAuditPending(tx *bolt.Tx, id admission.ActionID) (bool, error) {
+	prefix := admission.AuditPrefix(id)
+	cur := tx.Bucket([]byte(admissionOutboxBucket)).Cursor()
+	for k, v := cur.Seek(prefix); bytes.HasPrefix(k, prefix); k, v = cur.Next() {
+		row, err := admission.UnmarshalAuditRow(v)
+		if err != nil || !bytes.Equal(row.Key(), k) {
+			return false, admission.ErrCorruptRecord
+		}
+		if row.Disposition == admission.DispositionApplied {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // PendingAudit returns up to limit unacknowledged audit rows in key order.
 // The consumer delivers them idempotently by their ID and time and
 // acknowledges each with its Ack through AckAudit.
 func (l *AdmissionLedger) PendingAudit(limit int) ([]admission.AuditRow, error) {
 	var rows []admission.AuditRow
+	var ranges map[admission.ActionID]int
 	err := l.db.bolt.View(func(tx *bolt.Tx) error {
 		cur := tx.Bucket([]byte(admissionOutboxBucket)).Cursor()
 		for k, v := cur.Seek([]byte{'a'}); k != nil && k[0] == 'a' && len(rows) < limit; k, v = cur.Next() {
@@ -185,15 +201,24 @@ func (l *AdmissionLedger) PendingAudit(limit int) ([]admission.AuditRow, error) 
 				row.CentralOnly = c.Central != 0
 			}
 			if row.Kind == admission.KindBlockSubnet && row.Disposition == admission.DispositionApplied {
-				replaced, err := replacedRecords(tx, row.Attempt.ID)
-				if err != nil {
-					return err
+				if ranges == nil {
+					ranges = make(map[admission.ActionID]int)
 				}
-				for _, rec := range replaced {
-					row.Replaced = append(row.Replaced, rec.Target)
-				}
+				ranges[row.Attempt.ID] = len(rows)
 			}
 			rows = append(rows, row)
+		}
+		// All ranges in the delivery share one walk in expiry order.
+		if len(ranges) != 0 {
+			replaced, err := replacedRecords(tx, "")
+			if err != nil {
+				return err
+			}
+			for _, rec := range replaced {
+				if i, ok := ranges[rec.ReplacedBy]; ok {
+					rows[i].Replaced = append(rows[i].Replaced, rec.Target)
+				}
+			}
 		}
 		return nil
 	})

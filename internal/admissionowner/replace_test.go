@@ -1,9 +1,16 @@
 package admissionowner
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
@@ -164,4 +171,129 @@ func sameRows(got, want []firewall.BlockAction) bool {
 		}
 	}
 	return len(got) == len(want)
+}
+
+func TestRangeAuditPreservesLargeMemberList(t *testing.T) {
+	row := admission.AuditRow{Kind: admission.KindBlockSubnet, Target: testPrefix(t), Lane: admission.LaneGeneral,
+		State: admission.StateVerified, Disposition: admission.DispositionApplied, Transition: 4, At: shadowT0, ExpiresAt: shadowT0.Add(time.Hour)}
+	row.Attempt.ID = admission.ActionID("act_" + strings.Repeat("a", 32))
+	var want []string
+	for i := range 256 {
+		target := liftTarget(t, fmt.Sprintf("198.51.100.%d", i))
+		row.Replaced = append(row.Replaced, target)
+		want = append(want, target.Key())
+	}
+	path := actionlog.DefaultPath(t.TempDir())
+	sink := actionlog.NewFileSink(func() string { return path }, nil)
+	records := appendAuditRecords(nil, row)
+	if err := sink.WriteDurableBatch(records); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	seen := map[uint64]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var rec actionlog.Record
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Action != row.Kind.String() || rec.Result != actionlog.Applied || rec.ActionVersion != uint64(len(seen))<<32|uint64(row.Transition) {
+			t.Fatalf("invalid admission step %+v", rec)
+		}
+		if seen[rec.ActionVersion] || rec.ActionID != string(row.Attempt.ID) || rec.Target != row.Target.Key() || !rec.Timestamp.Equal(row.At) {
+			t.Fatalf("duplicate or misattributed record %+v", rec)
+		}
+		seen[rec.ActionVersion] = true
+		_, list, ok := strings.Cut(rec.Reason, "replaced ")
+		if !ok {
+			t.Fatalf("missing members in %q", rec.Reason)
+		}
+		got = append(got, strings.Fields(list)...)
+	}
+	if !seen[uint64(row.Transition)] || !slices.Equal(got, want) {
+		t.Fatalf("got %d addresses and versions %v, want the complete ordered list of %d", len(got), seen, len(want))
+	}
+}
+
+type replacementSnapshot struct{ *fakeBlocks }
+
+func (e replacementSnapshot) BlockAdmissionSnapshot(m []firewall.BlockMember, shadow []string) (firewall.BlockAdmission, error) {
+	adm, err := e.fakeBlocks.BlockAdmissionSnapshot(m, shadow)
+	_, batches := e.calls()
+	adm.AdmissionIPs = make(map[string]string)
+	for _, batch := range batches {
+		for _, member := range batch {
+			if member.IP != "" && len(adm.AdmissionIPs) < adm.Admission {
+				adm.AdmissionIPs[member.IP] = member.Action
+			}
+		}
+	}
+	return adm, err
+}
+
+// An operator can remove the range and one of its members while the other
+// lift is pending. The range still holds two ledger slots until observed
+// gone. Neither slot accounts for the remaining address.
+func TestPendingReplacementOccupiesItsOwnSlot(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := rangeEngine()
+	blocks.limit = 10
+	opts := executeOptions(f, blocks)
+	opts.Blocks = func() BlockEngine { return replacementSnapshot{blocks} }
+	o := f.start(opts)
+	members, _ := rangeOverMembers(t, o, p, f, blocks)
+	if set, _ := ownerSet(t, o); set == nil || set.General.Used != 2 || set.Unclaimed != 2 {
+		t.Errorf("before cleanup = %+v, want range plus both pending addresses", set)
+	}
+	blocks.set(func(b *fakeBlocks) {
+		b.admitted, b.temp = 1, 1
+		b.liftHeld = map[string]bool{members[0].IP: true}
+	})
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.10")
+	if err := o.do(func() error { return o.runTurn(true) }); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ := ownerSet(t, o); set == nil || set.General.Used != 2 || set.Unclaimed != 1 || set.DrainSeconds != -1 {
+		t.Fatalf("after partial removal = %+v, want one pending address beside the ledger holds", set)
+	}
+}
+
+func TestRetryReplacementReadAfterCommit(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	o := f.start(executeOptions(f, blocks))
+	mono := heldMono(t, o)
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "198.51.100.1")
+	turn(t, o)
+	mono.advance(batchEvery)
+	f.host.advance(batchEvery)
+	queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	fault := errors.New("replacement read failed")
+	reads := 0
+	setOwnerHook(t, o, &readReplacedBlocks, func(l *store.AdmissionLedger, id admission.ActionID) ([]store.HeldEffect, error) {
+		reads++
+		if reads == 1 {
+			return nil, fault
+		}
+		return l.ReplacedBlocks(id)
+	})
+	if err := o.do(o.turn); !errors.Is(err, fault) {
+		t.Fatalf("range turn = %v", err)
+	}
+	_, applies := blocks.calls()
+	if len(applies) != 2 || attemptByID(t, o, applies[1][0].Action).State != admission.StateVerified {
+		t.Fatalf("uncommitted range: %+v", applies)
+	}
+	turn(t, o)
+	turn(t, o)
+	_, applies = blocks.calls()
+	lifts := blocks.liftCalls()
+	if reads != 2 || len(applies) != 2 || len(lifts) != 1 || len(lifts[0]) != 1 || lifts[0][0].Action != applies[0][0].Action {
+		t.Fatalf("reads %d, applies %+v, lifts %+v", reads, applies, lifts)
+	}
 }

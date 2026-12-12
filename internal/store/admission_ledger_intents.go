@@ -388,45 +388,78 @@ func ReadUnprovenBlockActions(db *DB, ids []string) ([]string, error) {
 	})
 }
 
-// ReadSettledBlockActions returns, in order, the actions among ids whose
-// attempt can have left nothing in the kernel: it failed, ended unknown
-// and was retired once a check after its expiry, or after the lease for a
-// drained one, found nothing of it, or was verified
-// and then evicted by a removal the applier proved or marked gone after
-// two firewall answers found nothing of it. Startup removes their
+// ReadSettledBlockActions returns, in order, the actions among ids that
+// failed, retired after an unknown outcome, or were verified and later
+// evicted, lifted, replaced or observed gone. Startup removes their
 // firewall rows; the other unproven ones stay held. A name the ledger
 // never recorded is not returned. An error means the ledger cannot be read.
 func ReadSettledBlockActions(db *DB, ids []string) ([]string, error) {
-	return readBlockActions(db, ids, func(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
+	settled, _, err := ReadBlockSettlements(db, ids)
+	return settled, err
+}
+
+// ReadBlockSettlements also identifies the subset startup must audit as
+// range replacements when it removes the saved rows before restore.
+func ReadBlockSettlements(db *DB, ids []string) ([]string, []string, error) {
+	var replaced []string
+	settled, err := readBlockActions(db, ids, func(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
 		if a.State == admission.StateVerified {
-			return evictedBlock(tx, a)
+			rec, err := startupEffect(tx, a)
+			if rec.ReplacedBy != "" {
+				replaced = append(replaced, string(a.Attempt.ID))
+			}
+			return !rec.Holds(), err
 		}
 		return a.State == admission.StateFailed || (a.State == admission.StateUnknown && a.Retired), nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return settled, replaced, nil
 }
 
-// evictedBlock reports whether verified attempt a's block was evicted or
-// marked gone: either way nothing it applied remains, and a restored row
-// would hold an element whose slot the ledger no longer counts.
+// evictedBlock reports whether a restored row would hold an element
+// whose slot the ledger released before expiry.
 func evictedBlock(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
+	rec, err := startupEffect(tx, a)
+	return !rec.Holds(), err
+}
+
+func startupEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord, error) {
 	// Startup reads before the owner proves the ledger. A damaged layout
 	// must not masquerade as a ledger without effect records.
 	b := tx.Bucket([]byte(admissionEffectsBucket))
 	schema := tx.Bucket([]byte(admissionMetaBucket)).Get(admissionSchemaKey)
 	if len(schema) != 1 || schema[0] < admissionSchemaVersion || schema[0] > admissionSchemaNewest {
-		return false, ErrAdmissionSchema
+		return admission.EffectRecord{}, ErrAdmissionSchema
 	}
 	if _, err := effectLayout(tx, schema[0]); err != nil {
-		return false, err
+		return admission.EffectRecord{}, err
 	}
 	rec, key, found, err := loadEffect(tx, a)
 	if err == nil && !found && b != nil && b.Bucket(key) != nil {
-		return false, admission.ErrCorruptRecord
+		return admission.EffectRecord{}, admission.ErrCorruptRecord
 	}
 	if err == nil && found && !rec.Gone.IsZero() && schema[0] < admissionSchemaEffectGone {
-		return false, admission.ErrCorruptRecord
+		return admission.EffectRecord{}, admission.ErrCorruptRecord
 	}
-	return found && (rec.Evicted || !rec.Gone.IsZero()), err
+	if err != nil || rec.ReplacedBy == "" {
+		return rec, err
+	}
+	// The range outlives its member. Its attempt supplies the expiry
+	// needed to check the link before startup discards a saved block.
+	by, err := loadAttempt(tx, rec.ReplacedBy)
+	if err != nil {
+		return admission.EffectRecord{}, err
+	}
+	r, _, found, err := loadEffect(tx, by)
+	if err != nil {
+		return admission.EffectRecord{}, err
+	}
+	if !found || by.State != admission.StateVerified || !validReplacement(rec, r) {
+		return admission.EffectRecord{}, admission.ErrCorruptRecord
+	}
+	return rec, nil
 }
 
 // readBlockActions returns, in order, the recorded actions among ids whose

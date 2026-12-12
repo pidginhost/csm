@@ -900,6 +900,10 @@ func (snap blockSnapshot) occupants(out *BlockAdmission, wall, lease time.Time, 
 		switch {
 		case held && row.ActionID != "":
 			out.Admission++
+			if out.AdmissionIPs == nil {
+				out.AdmissionIPs = make(map[string]string)
+			}
+			out.AdmissionIPs[ip] = row.ActionID
 			continue
 		case held && row.Automatic && !row.Unverified:
 			out.Imported++

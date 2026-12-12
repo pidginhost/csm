@@ -1023,10 +1023,14 @@ func (o *Owner) finishPending() error {
 		if evicting && !linked && outcome.victim == admission.VictimRemoved && a.State == admission.StateVerified {
 			o.queueEvicted(firewall.BlockAction{Action: outcome.member.Victim.Action, IP: outcome.member.Victim.IP})
 		}
-		// A verified range released the shorter blocks inside it. If their
-		// list cannot be read, the next start removes their rows.
+		// Finish is idempotent. Retry a failed read before new work can
+		// link to a released row whose removal we have not queued yet.
 		if c.Key.Kind == admission.KindBlockSubnet && a.State == admission.StateVerified {
-			err = errors.Join(err, o.queueReplaced(a.Attempt.ID))
+			if readErr := o.queueReplaced(a.Attempt.ID); readErr != nil {
+				err = errors.Join(err, readErr)
+				pending = append(pending, outcome)
+				continue
+			}
 		}
 		if outcome.withheld != 0 {
 			k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: c.Reason}
