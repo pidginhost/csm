@@ -359,6 +359,7 @@ func TestShieldPreservesApacheScopeAndOtherDirectives(t *testing.T) {
 		{"RewriteRule .* /index.php [L,E=PHP_VALUE:auto_prepend_file=none]\n", 1},
 		{"RewriteCond %{REQUEST_FILENAME} -f\nRewriteRule .* - [E=PHP_VALUE:auto_prepend_file=none]\nRewriteRule .* /index.php [L]\n", 1},
 		{"<Files index.php>\nphp_value auto_prepend_file '" + plugin + "'\n</Files>\n", 1},
+		{"<IfModule LiteSpeed>\n<Files index.php>\nphp_value auto_prepend_file '" + plugin + "'\n</Files>\n</IfModule>\n", 1},
 	} {
 		if got := ShieldOverrideFindings(ht, []byte(tc.body)); len(got) != tc.findings {
 			t.Errorf("got %d findings for %q", len(got), tc.body)
@@ -422,5 +423,34 @@ func TestShieldRefusesUnrestorableSize(t *testing.T) {
 	res := NeutralizeShieldOverrides(ini, false, func(string, []phpshield.PreludeEntry) error { t.Error("published an unrestorable change"); return nil })
 	if got, err := os.ReadFile(ini); err != nil || res.Success || string(got) != body {
 		t.Fatal("rewrote a config past the restore limit")
+	}
+}
+
+// Wordfence, Really Simple Security and cPanel's MultiPHP editor wrap the
+// setting in <IfModule>. That only asks which PHP handler is loaded, so the
+// setting applies to every request and the Shield can chain the plugin.
+func TestShieldSwitchesPluginInsideIfModule(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	body := "# Wordfence WAF\n<IfModule LiteSpeed>\nphp_value auto_prepend_file '" + plugin + "'\n</IfModule>\n" +
+		"<IfModule lsapi_module>\nphp_value auto_prepend_file '" + plugin + "'\n</IfModule>\n" +
+		"<Files \".user.ini\">\n<IfModule mod_authz_core.c>\n\tRequire all denied\n</IfModule>\n</Files>\n# END Wordfence WAF\n"
+	if err := os.WriteFile(ht, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if f := ShieldOverrideFindings(ht, []byte(body)); len(f) != 1 || f[0].Severity != alert.Warning {
+		t.Fatalf("findings = %+v, want one Warning", f)
+	}
+	var chain []phpshield.PreludeEntry
+	res := NeutralizeShieldOverrides(ht, false, func(_ string, c []phpshield.PreludeEntry) error { chain = c; return nil })
+	got, _ := os.ReadFile(ht)
+	if !res.Success || strings.Count(string(got), shieldOffMarkerHtaccess) != 2 || len(chain) != 1 || chain[0].Prelude != plugin {
+		t.Fatalf("plugin not switched and chained: %+v %+v\n%s", res, chain, got)
+	}
+	if n, err := RestoreShieldOverrides(ht); err != nil || n != 2 {
+		t.Fatalf("restore = %d, %v", n, err)
+	}
+	if got, _ := os.ReadFile(ht); string(got) != body {
+		t.Fatalf("restore changed the file:\n%s", got)
 	}
 }
