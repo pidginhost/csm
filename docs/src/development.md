@@ -961,13 +961,16 @@ The codecs keep their existing versions. An older build refuses a ledger contain
 
 ### Gone records
 
-A gone record is the record of a verified block that the firewall has stopped holding. A gone record holds no slot, so waiting work can take it. The record stays until its expiry sweep.
+A gone record identifies a verified block that no longer holds a ledger slot. The record normally stays until its expiry sweep.
 
-A record becomes gone in three ways:
+These events release slots before expiry.
 
 - A verified eviction marks its victim's record gone at the evicting block's outcome.
+- A withdrawal of central intelligence releases a block held solely for that intelligence.
 - A verified block that two consecutive firewall answers do not hold is gone from the first of them. It does not matter what removed it: an operator unblock, undo or flush, or a lost kernel element.
-- A verified range replaces, in the transaction that records its outcome, each verified address block inside it that still holds its slot and ends no later than the range. The member's record is gone from the range's application and names the range. The first one sets the range replace feature bit. On reopen, each replaced record must name a verified range that covers it, outlasts it and was applied when it went.
+- A verified range replaces, in the transaction that records its outcome, each verified address block inside it that still holds its slot and ends no later than the range. The member's record is gone from the range's application and names the range. The first one sets the range replace feature bit. On reopen, each replaced record must name a verified range that covers it, ends no earlier and was applied while the member was live.
+
+The expiry sweep keeps replaced records and their range until the [action log](action-log.md#admission-records) acknowledges the range outcome. The range gives up its slots at expiry even if delivery is still pending. While a released address still occupies the firewall, the owner counts its element as unclaimed. A different action at the same address keeps its own ownership.
 
 The two-answer count works like this:
 

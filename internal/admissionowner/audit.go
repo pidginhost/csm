@@ -50,7 +50,7 @@ func (o *Owner) deliverAudit() (err error) {
 		for i, r := range rows {
 			acks[i] = r.Ack()
 			if !o.auditWritten[auditKeyOf(acks[i])] {
-				records = append(records, auditRecord(r))
+				records = appendAuditRecords(records, r)
 			}
 		}
 		if len(records) > 0 {
@@ -137,28 +137,39 @@ func (o *Owner) consumeApplied(rows []admission.AuditRow) error {
 	return o.opts.Applied(applied)
 }
 
-// auditRecord is the action log record of one admitted transition: the
-// attempt and transition name it, and the row's time tells a re-minted
-// attempt's rows apart. A range's applied record lists the address blocks
-// it replaced.
-func auditRecord(r admission.AuditRow) actionlog.Record {
+// A lift batch of even the longest IPv6 keys fits the action log's
+// bounded reason. Keep the transition in the low 32 bits and number
+// continuation records above it so retry deduplication retains each part.
+func appendAuditRecords(records []actionlog.Record, r admission.AuditRow) []actionlog.Record {
 	result := r.State.String()
 	if r.Disposition != 0 {
 		result = r.Disposition.String()
 	}
 	reason := r.Lane.String() + " lane, expires " + r.ExpiresAt.UTC().Format(time.RFC3339)
-	if len(r.Replaced) > 0 {
-		keys := make([]string, len(r.Replaced))
-		for i, target := range r.Replaced {
-			keys[i] = target.Key()
-		}
-		reason += ", replaced " + strings.Join(keys, " ")
-	}
-	return actionlog.Record{
+	record := actionlog.Record{
 		Timestamp: r.At, Op: "respond.block_ip", Action: r.Kind.String(), Actor: actionlog.Daemon,
 		FindingID: r.FindingID, ActionID: string(r.Attempt.ID), ActionVersion: uint64(r.Transition),
 		Target: r.Target.Key(), Reason: reason, Result: actionlog.Result(result),
 	}
+	if len(r.Replaced) == 0 {
+		return append(records, record)
+	}
+	for part := uint64(0); len(r.Replaced) > 0; part++ {
+		n := min(len(r.Replaced), firewall.MaxBlockBatchMembers)
+		keys := make([]string, n)
+		for i, target := range r.Replaced[:n] {
+			keys[i] = target.Key()
+		}
+		record.ActionVersion = part<<32 | uint64(r.Transition)
+		record.Reason = reason
+		if part > 0 {
+			record.Reason += ", continued"
+		}
+		record.Reason += ", replaced " + strings.Join(keys, " ")
+		records = append(records, record)
+		r.Replaced = r.Replaced[n:]
+	}
+	return records
 }
 
 // QueueStatuses reports the owner's deliveries through queue health, which

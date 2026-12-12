@@ -127,7 +127,9 @@ func (e *Engine) CheckBlockBatch(_ []BlockMember) ([]BlockRefusal, error) {
 func (e *Engine) CheckBlockBatchEffects(_ []BlockMember) ([]BlockCheck, error) {
 	return nil, ErrUnsupportedPlatform
 }
-func (e *Engine) RemoveBlockActionRows(_ []string) (int, error) { return 0, ErrUnsupportedPlatform }
+func (e *Engine) RemoveBlockActionRows(_ []string, _ ...string) (int, error) {
+	return 0, ErrUnsupportedPlatform
+}
 func (e *Engine) RetireBlockActions(_ []BlockAction) ([]bool, error) {
 	return nil, ErrUnsupportedPlatform
 }

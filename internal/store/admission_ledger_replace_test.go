@@ -205,3 +205,116 @@ func TestAdmissionLedgerReplaceSetsFeature(t *testing.T) {
 		t.Fatalf("a record replaced by an address block: %v, want a corrupt record", err)
 	}
 }
+
+func TestReplacementAuditSurvivesExpiry(t *testing.T) {
+	f := liveLedgerFixture(t)
+	first := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	second := f.verifiedWith("198.51.100.2", admission.SeverityHigh, 2*time.Hour)
+	_, r := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 2*time.Hour)
+	f.ackAuditStates(first.Attempt.ID, admission.StateReserved, admission.StateExecuting, admission.StateVerified)
+	f.ackAuditStates(second.Attempt.ID, admission.StateReserved, admission.StateExecuting, admission.StateVerified)
+	f.ackAuditStates(r.Attempt.ID, admission.StateReserved, admission.StateExecuting)
+	want := []admission.Target{f.target("198.51.100.1"), f.target("198.51.100.2")}
+	for _, used := range []int{2, 0} {
+		f.tickAt(f.wall.Add(time.Hour))
+		f.reopen()
+		rows := f.pendingAudit()
+		if len(rows) != 1 || rows[0].Attempt.ID != r.Attempt.ID || !reflect.DeepEqual(rows[0].Replaced, want) {
+			t.Fatalf("pending audit after expiry = %+v, want both members", rows)
+		}
+		if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: used}) {
+			t.Fatalf("tally after expiry = %+v, %v, want %d", tally, err, used)
+		}
+	}
+	f.ackAll()
+	f.tickAt(f.wall.Add(time.Second))
+	if records, _, _ := f.effectRecords(); len(records) != 0 {
+		t.Fatalf("expired records after delivery = %+v", records)
+	}
+}
+
+func TestReplacementAndOtherRemovalsReleaseOnce(t *testing.T) {
+	for _, liftFirst := range []bool{false, true} {
+		f := liveLedgerFixture(t)
+		f.begin()
+		const ip = "198.51.100.1"
+		member := f.verifiedCentral(ip, "central")
+		asked := []HeldEffect{f.heldOf(member, ip)}
+		f.observeHeld(asked, false)
+		lift := func() {
+			t.Helper()
+			if _, ok, err := f.l.LiftCentral(f.target(ip)); err != nil || ok != liftFirst {
+				t.Fatalf("lift before range %t: got %t, %v", liftFirst, ok, err)
+			}
+		}
+		if liftFirst {
+			lift()
+		}
+		f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 2*time.Hour)
+		if !liftFirst {
+			lift()
+		}
+		if f.observeHeld(asked, false) != 0 {
+			t.Fatal("stale miss released the member again")
+		}
+		f.reopen()
+		replaced, err := f.l.ReplacedBlocks("")
+		if err != nil || (!liftFirst && !reflect.DeepEqual(replaced, asked)) || (liftFirst && len(replaced) != 0) {
+			t.Fatalf("lift first %t: replacements %+v, %v", liftFirst, replaced, err)
+		}
+		if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 2}) {
+			t.Fatalf("remaining range = %+v, %v", tally, err)
+		}
+	}
+}
+
+func TestStartupRequiresValidReplacement(t *testing.T) {
+	f := liveLedgerFixture(t)
+	member := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	unrelated := f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
+	f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 2*time.Hour)
+	rec, _ := f.effectOf(member)
+	rec.ReplacedBy = unrelated.Attempt.ID
+	key, _ := rec.Key()
+	data, err := rec.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.bolt.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []func(*DB, []string) ([]string, error){ReadUnprovenBlockActions, ReadSettledBlockActions} {
+		if got, err := read(f.db, []string{string(member.Attempt.ID)}); !isCorrupt(err) || len(got) != 0 {
+			t.Errorf("startup accepted an unrelated address as replacement: %v, %v", got, err)
+		}
+	}
+}
+
+func TestReplacementMustHaveBeenLive(t *testing.T) {
+	f := liveLedgerFixture(t)
+	member := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	_, r := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 2*time.Hour)
+	rec, _ := f.effectOf(member)
+	rangeRec, _ := f.effectOf(r)
+	for _, at := range []time.Time{rec.Applied.Add(-time.Second), rec.ExpiresAt} {
+		rec.Gone, rangeRec.Applied = at, at
+		if replacementsAgree(map[admission.ActionID]admission.EffectRecord{rec.Action: rec, rangeRec.Action: rangeRec}) {
+			t.Errorf("accepted replacement at %v outside [%v,%v)", at, rec.Applied, rec.ExpiresAt)
+		}
+	}
+}
+
+func TestStartupIdentifiesReplacementsAmongSettledRows(t *testing.T) {
+	f := liveLedgerFixture(t)
+	member := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	gone := f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
+	asked := []HeldEffect{f.heldOf(gone, "192.0.2.1")}
+	f.observeHeld(asked, false)
+	f.observeHeld(asked, false)
+	_, r := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 2*time.Hour)
+	ids := []string{string(member.Attempt.ID), string(gone.Attempt.ID), string(r.Attempt.ID)}
+	got, replaced, err := ReadBlockSettlements(f.db, ids)
+	if err != nil || !reflect.DeepEqual(got, ids[:2]) || !reflect.DeepEqual(replaced, ids[:1]) {
+		t.Fatalf("settled %v, replaced %v, %v", got, replaced, err)
+	}
+}

@@ -47,7 +47,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
 - Dry-run forecasts show when mail spray ranges fit, when a wider block already covers them, and when a range is withheld to protect other traffic.
-- When an automatic range block starts, shorter blocks of addresses inside it are released, so each address holds one firewall entry.
+- Automatic range blocks replace covered address blocks that expire no later, and the action log lists every released address.
 
 ### Fixed
 

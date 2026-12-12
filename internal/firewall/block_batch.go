@@ -9,6 +9,9 @@ import (
 // The block batch API compiles on every platform, so portable code can
 // compose it; only Linux runs it.
 
+// RangeReplacementReason identifies a released member at runtime and startup.
+const RangeReplacementReason = "replaced by a range block"
+
 // MaxBlockBatchMembers bounds one block batch, as the admission ledger
 // bounds an execution batch.
 const MaxBlockBatchMembers = 64
@@ -195,6 +198,9 @@ type BlockAdmission struct {
 	// Unclaimed every other timed element plus two elements per other
 	// timed subnet row, which admission never evicts.
 	Admission, Imported, Unclaimed int
+	// AdmissionIPs names the action owning each timed address counted
+	// in Admission. A released row may still occupy its element.
+	AdmissionIPs map[string]string
 	// Drain bounds how long the last unclaimed or imported occupant has left
 	// after collection and member checks; zero when no time remains,
 	// -time.Second when a kernel expiry is missing.

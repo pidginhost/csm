@@ -11,11 +11,11 @@ import (
 
 // RemoveBlockActionRows removes, in one state write, the rows the named
 // attempts wrote and reports how many went. Startup calls it with the
-// ledger's settled attempts (failed, or retired after their expiry) once
-// every unproven one is marked: nothing they applied can remain, so their
-// rows only hold an address. An error reports no completed removal; the
-// next start reads the saved state and tries again.
-func (e *Engine) RemoveBlockActionRows(actions []string) (int, error) {
+// ledger's settled attempts once every unproven one is marked, so a
+// block the ledger released cannot return on restore. On error the
+// next start reads the saved state and tries again. The replaced subset
+// gets the same audit as a lift during normal operation.
+func (e *Engine) RemoveBlockActionRows(actions []string, replaced ...string) (int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.lifecycle != nil {
@@ -41,7 +41,16 @@ func (e *Engine) RemoveBlockActionRows(actions []string) (int, error) {
 		}
 		return named[id]
 	}
-	kept := slices.DeleteFunc(state.Blocked, func(row BlockedEntry) bool { return drop(row.ActionID) })
+	audit := make(map[string]string, len(replaced))
+	for _, id := range replaced {
+		audit[id] = ""
+	}
+	kept := slices.DeleteFunc(state.Blocked, func(row BlockedEntry) bool {
+		if _, ok := audit[row.ActionID]; ok && named[row.ActionID] {
+			audit[row.ActionID] = retirementIPKey(row.IP)
+		}
+		return drop(row.ActionID)
+	})
 	nets := slices.DeleteFunc(state.BlockedNet, func(row SubnetEntry) bool { return drop(row.ActionID) })
 	if removed == 0 && !e.blockRemovalPending {
 		return 0, nil
@@ -51,7 +60,17 @@ func (e *Engine) RemoveBlockActionRows(actions []string) (int, error) {
 	}
 	state.Blocked, state.BlockedNet = kept, nets
 	e.overlayUnverifiedBlockActionsLocked(&state)
-	if err := e.saveBlockRemovalLocked(state); err != nil {
+	err := e.saveBlockRemovalLocked(state)
+	// As with a lift, a visible rename leaves no row to audit on retry.
+	var visible *stateDurabilityError
+	if err == nil || errors.As(err, &visible) {
+		for _, ip := range audit {
+			if ip != "" {
+				e.legacyFileAuditLocked("lift", ip, RangeReplacementReason, SourceAutoResponse, 0)
+			}
+		}
+	}
+	if err != nil {
 		return 0, err
 	}
 	e.forgetBlockActionsLocked(named)

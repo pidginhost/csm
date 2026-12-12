@@ -282,17 +282,15 @@ func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) {
 	if _, markErr := engine.MarkBlockActionsUnverified(unproven); markErr != nil {
 		csmlog.Warn("firewall holds unproven blocks back in memory only", "err", markErr)
 	}
-	// Settled attempts (failed, or retired after their expiry or a drain)
-	// applied nothing that can remain: their rows go. The removal's write also
-	// carries the marks a failed write above kept in memory.
-	readSettled, remove := ops.settled, ops.removeRows
-	if readSettled == nil {
-		readSettled = readSettledBlockActions
+	// Settled rows must not return on restore. A range replacement can
+	// reach here before the owner has logged or removed its member.
+	// The write also carries any marks kept in memory above.
+	var settled, replaced []string
+	if ops.settled != nil {
+		settled, err = ops.settled(unproven)
+	} else {
+		settled, replaced, err = readSettledBlockActions(unproven)
 	}
-	if remove == nil {
-		remove = (*firewall.Engine).RemoveBlockActionRows
-	}
-	settled, err := readSettled(unproven)
 	if err != nil {
 		csmlog.Warn("firewall keeps settled blocks held back until the ledger can be read", "err", err)
 		return
@@ -300,7 +298,12 @@ func gateFirewallRows(engine *firewall.Engine, ops firewallStartupOps) {
 	if len(settled) == 0 {
 		return
 	}
-	if _, err := remove(engine, settled); err != nil {
+	if ops.removeRows != nil {
+		_, err = ops.removeRows(engine, settled)
+	} else {
+		_, err = engine.RemoveBlockActionRows(settled, replaced...)
+	}
+	if err != nil {
 		csmlog.Warn("firewall keeps settled blocks held back until their rows can be removed", "err", err)
 	}
 }
@@ -373,12 +376,12 @@ func provenFirewallLease(clock admission.Clock, reading admission.ClockReading) 
 	return floor, nil
 }
 
-func readSettledBlockActions(ids []string) ([]string, error) {
+func readSettledBlockActions(ids []string) ([]string, []string, error) {
 	db := store.Global()
 	if db == nil {
-		return nil, errors.New("state database unavailable")
+		return nil, nil, errors.New("state database unavailable")
 	}
-	return store.ReadSettledBlockActions(db, ids)
+	return store.ReadBlockSettlements(db, ids)
 }
 
 func readUnprovenBlockActions(ids []string) ([]string, error) {
