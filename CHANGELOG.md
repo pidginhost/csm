@@ -48,6 +48,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
 - Dry-run forecasts show when mail spray ranges fit, when a wider block already covers them, and when a range is withheld to protect other traffic.
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists every released address.
+- Address blocks run by admission are no longer added inside a subnet block that lasts at least as long; removing that subnet leaves those addresses open until detected again.
 
 ### Fixed
 
