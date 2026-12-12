@@ -268,6 +268,45 @@ func TestSprayRangeWithoutMintedRootStaysLegacy(t *testing.T) {
 	}
 }
 
+// A known edge or an unreachable client is refused for the address itself,
+// not for its evidence, so a range holding only such roots is blocked by
+// neither path while admission runs blocks.
+func TestSprayOfRefusedEdgesBlocksNoRange(t *testing.T) {
+	unattributed := &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseKindNotAllowed, Detail: "no parser vouched for the address"}
+	unreachable := &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the address is a client behind a trusted proxy"}
+	for _, tc := range []struct {
+		name         string
+		constituents int
+		edge         string
+		other        error
+	}{
+		{"every root an edge", 3, "", proxyPeerRefusal()},
+		{"no constituents", 0, "", proxyPeerRefusal()},
+		{"edge beside unattributed roots", 3, "198.51.100.3", unattributed},
+		{"every root unreachable", 3, "", unreachable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withAdmission(t)
+			a.executes = true
+			a.mintErrFor = func(f alert.Finding) error {
+				if f.SourceIP == tc.edge {
+					return proxyPeerRefusal()
+				}
+				return tc.other
+			}
+			blocker := withBlocker(t)
+			withChallengeList(t, nil)
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{sprayFinding(tc.constituents)})
+			if len(blocker.blockedSubnet) != 0 {
+				t.Fatalf("legacy subnets %v, want none", blocker.blockedSubnet)
+			}
+			if got := a.responses(); len(got) != 0 {
+				t.Fatalf("responses = %+v, want none", got)
+			}
+		})
+	}
+}
+
 // Failed mints occupy no space in a candidate. Older observations can still
 // supply the bounded set of roots for the range.
 func TestSprayFillsRootBudgetWithMintedEvidence(t *testing.T) {

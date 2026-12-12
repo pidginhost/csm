@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -87,11 +88,15 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 	return taken, accepted
 }
 
-// respondRoot also reports whether the evidence minted and was submitted.
-func respondRoot(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool, bool) {
+// errNoAdmission is respondRoot's mint error when admission is not running.
+var errNoAdmission = errors.New("admission is not running")
+
+// respondRoot also returns why f's evidence did not mint, or nil when it
+// minted and was submitted.
+func respondRoot(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool, error) {
 	a := getResponseAdmission()
 	if a == nil {
-		return false, false, false
+		return false, false, errNoAdmission
 	}
 	live, executes := a.ExecutesBlock(scopeEntry(via), f.BlockTTL)
 	// Spray stays with legacy and its hourly budget until its flip.
@@ -111,11 +116,19 @@ func respondRoot(kind admission.Kind, f alert.Finding, target string, via admiss
 	defer timeHandoff(time.Now())
 	if err != nil {
 		a.Refuse(kind, f, via, err)
-		return taken(executes, kind, err, nil), false, false
+		return taken(executes, kind, err, nil), false, err
 	}
 	err = submit(a, live, executes, kind, target, e, via, ttl...)
 	accepted := err == nil && executes && admissionBlock(kind)
-	return taken(executes, kind, nil, err), accepted, true
+	return taken(executes, kind, nil, err), accepted, nil
+}
+
+// refusesTarget reports a mint refusal of the address itself rather than of
+// its evidence: a known edge relays other people's traffic and a client
+// behind a trusted proxy sends none here, so no block may contain either.
+func refusesTarget(mintErr error) bool {
+	c := admission.CauseOf(mintErr)
+	return c == admission.CauseProxyPeer || c == admission.CauseUnreachable
 }
 
 // admissionBlock reports whether admission applies blocks of kind itself
@@ -199,11 +212,12 @@ func writableSpray(f alert.Finding) bool {
 // It reports whether legacy must leave the prefix to admission: a root
 // admission accepted makes the range its own, and so do final answers
 // for every root the ledger answered. A root that fails to mint is no
-// answer, so a spray without a minted root stays with legacy.
+// answer, unless it was refused for the address itself, so a spray with
+// neither a minted nor such a root stays with legacy.
 func respondSpray(f alert.Finding, cidr string) bool {
 	if len(f.SprayConstituents) == 0 {
-		taken, _, minted := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return minted && taken
+		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
+		return taken && (mintErr == nil || refusesTarget(mintErr))
 	}
 	constituents := slices.Clone(f.SprayConstituents)
 	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
@@ -212,24 +226,28 @@ func respondSpray(f alert.Finding, cidr string) bool {
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
-	accepted, allTaken := false, true
+	accepted, answered, allTaken := false, false, true
 	roots := 0
 	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		taken, ok, minted := respondRoot(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
-		if !minted {
+		taken, ok, mintErr := respondRoot(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
+		if mintErr != nil && !refusesTarget(mintErr) {
 			continue
 		}
+		answered = true
 		accepted = accepted || ok
 		allTaken = allTaken && taken
+		if mintErr != nil {
+			continue
+		}
 		roots++
 		if roots == admission.MaxRoots {
 			break
 		}
 	}
-	return accepted || (roots > 0 && allTaken)
+	return accepted || (answered && allTaken)
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.
