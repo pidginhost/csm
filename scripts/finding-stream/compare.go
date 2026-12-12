@@ -167,7 +167,8 @@ func legacyEntry(o anonAction) string {
 // stepOnly reports a mail spray range block. While the owner executes after
 // the live start, its preview writes a step for every observation or
 // withhold, so an hourly count must not stand in for a missing one. A dry
-// run or an owner before the live start writes only hourly counts.
+// run or an owner before the live start writes refused steps for its
+// withholds but no observe steps, so its observations stay hourly counts.
 func stepOnly(o anonAction) bool {
 	return legacyEntry(o) == "mail_subnet" && legacyKind(o) == "block_subnet"
 }

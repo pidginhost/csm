@@ -291,11 +291,7 @@ func (q *queueTx) ready(c admission.Candidate) error {
 
 // customerWithheld refuses block work c when admission.CustomerWithhold
 // withholds it. The refusal carries the account to the caller only; an
-// ending records the reason alone. A reservation or a dry-run ending only
-// decides here, and the owner ends the candidate with Terminate on the
-// same goroutine that merges new roots in, so no root can merge between
-// this decision and the ending. A schedule ends deferred work in its own
-// transaction (withheld).
+// ending records the reason alone.
 func (q *queueTx) customerWithheld(c admission.Candidate) error {
 	if q.standing == nil {
 		return nil
@@ -328,7 +324,10 @@ func (q *queueTx) collateralWithheld(c admission.Candidate) error {
 
 // withholds refuses block work c that customer standing or collateral
 // withholds. Standing is checked first, so a range with both is withheld
-// for the customer.
+// for the customer. A reservation or a dry-run ending only decides here:
+// the owner ends the refused candidate on the same goroutine that merges
+// new roots in, so no root can merge between this decision and the
+// ending. A schedule ends deferred work in its own transaction (withheld).
 func (q *queueTx) withholds(c admission.Candidate) error {
 	if err := q.customerWithheld(c); err != nil {
 		return err
