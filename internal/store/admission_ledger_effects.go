@@ -210,31 +210,6 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 	return q.strike(c, verifiedEnd)
 }
 
-// coveringRange is the live verified range record that blocks target
-// until at least expiresAt; false when none does. Keys sort by expiry, so
-// the walk runs back from the last record and stops at the first that
-// ends sooner.
-func coveringRange(tx *bolt.Tx, target admission.Target, expiresAt time.Time) (admission.EffectRecord, bool, error) {
-	b := tx.Bucket([]byte(admissionEffectsBucket))
-	if b == nil {
-		return admission.EffectRecord{}, false, nil
-	}
-	cur := b.Cursor()
-	for k, v := cur.Last(); k != nil; k, v = cur.Prev() {
-		rec, err := admission.UnmarshalEffectRecord(k, v)
-		if err != nil {
-			return admission.EffectRecord{}, false, err
-		}
-		if rec.ExpiresAt.Before(expiresAt) {
-			break
-		}
-		if rec.Kind() == admission.KindBlockSubnet && rec.Verified() && rec.Holds() && rec.Target.Covers(target) {
-			return rec, true, nil
-		}
-	}
-	return admission.EffectRecord{}, false, nil
-}
-
 // releaseSlot removes the record attempt a holds, if any, and gives back
 // the claim on its victim after a definite failure.
 func (q *queueTx) releaseSlot(a admission.AttemptRecord) error {

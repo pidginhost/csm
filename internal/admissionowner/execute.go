@@ -229,6 +229,18 @@ func (o *Owner) execute(picks []execPick) error {
 				}
 				continue
 			}
+			// A shorter fallback may now fit under a subnet that could
+			// not cover the grant. Only a fresh proof can save the charge.
+			fallbackMember := members[i : i+1]
+			if adm, readErr := engine.BlockAdmissionSnapshot(fallbackMember, nil); readErr == nil && answersMatch(adm.Answers, fallbackMember) {
+				if refused, err = o.endRefused(p, adm.Answers[0].BlockCheck); err != nil {
+					stopped = err
+					break
+				}
+				if refused {
+					continue
+				}
+			}
 			_, a, granted, reserveErr = reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, normal)
 		}
 		if reserveErr != nil {
