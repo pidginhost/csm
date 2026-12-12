@@ -73,7 +73,7 @@ Realtime detection uses the combined audit too: the generic scanner plus the per
 
 #### PHP Shield prepend settings
 
-With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.ini` that sets `auto_prepend_file` to anything other than the Shield, in real time and in scheduled scans. This includes an `.htaccess` that sets it through a `PHP_VALUE` or `PHP_ADMIN_VALUE` environment variable, which Apache passes to PHP-FPM. PHP keeps one prepend value, so such a setting stops the Shield loading for that directory tree.
+With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.ini` that sets `auto_prepend_file` to anything other than the Shield, in real time and in scheduled scans. This includes an `.htaccess` that sets it through a `PHP_VALUE` or `PHP_ADMIN_VALUE` environment variable, which Apache passes to PHP-FPM. PHP keeps one prepend value. An override stops the Shield loading only for requests where the override applies.
 
 | Setting | Severity | Automatic response | After uninstall |
 |---------|----------|--------------------|-----------------|
@@ -81,7 +81,11 @@ With PHP Shield enabled, `php_shield_override` reports an `.htaccess` or `.user.
 | A cleared value | High | Commented out with `csm-shield-off`. | Put back |
 | Any other file, including a file set through `PHP_VALUE` | High | Commented out with `csm-shield-blocked`. | Stays commented out |
 
-The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting in every detected PHP ini directory. CSM must also verify that each running PHP-FPM master that reads one of those directories started after its setting was written. PHP-FPM for other directories, such as cPanel's own, does not count. If the process scan is incomplete, existing plugin entries remain available to other PHP versions. Run `csm doctor` to check coverage. Plugin settings limited to some requests, such as inside `<Files>` or `<If>`, and Apache rules that also control routing or other settings need operator review. CSM keeps those lines active. A setting inside `<IfModule>` applies to every request and is switched off like any other.
+The response runs with `auto_response.enabled` and `auto_response.clean_htaccess`. CSM keeps the plugin setting active until it finds the chaining Shield and its effective prepend setting in every detected PHP ini directory. CSM must also verify that each running PHP-FPM master that reads one of those directories started after its setting was written. PHP-FPM for other directories, such as cPanel's own, does not count. If the process scan is incomplete, existing plugin entries remain available to other PHP versions. Run `csm doctor` to check coverage.
+
+On LiteSpeed, CSM can chain a plugin set inside `<IfModule LiteSpeed>`. Other module checks, including negated checks, can repeat the same setting as an unconditional or confirmed LiteSpeed directive. CSM leaves plugin settings in place if it cannot confirm the plugin, if handlers disagree, or if the sections are malformed.
+
+Plugin settings inside request scopes such as `<Files>` or `<If>` stay in place even inside a confirmed module. Review the active overrides listed by `csm doctor` before editing them. Preserve any routing or other settings on the same line.
 
 The closest matching directory supplies the plugin. A `.user.ini` entry applies only at or below the document root. PHP opens the plugin at request time and checks its file identity before running it. If an update replaces the file, the next scan can register the new copy. Requests continue when a plugin is missing or throws an exception. Command-line PHP never loads a listed plugin.
 

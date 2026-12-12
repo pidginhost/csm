@@ -56,12 +56,12 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		warnings = append(warnings, "site findings are unavailable")
 		fixes = append(fixes, "check csm.service and run csm doctor again")
 	} else if len(snap.PHPShieldOff) > 0 {
-		warnings = append(warnings, "per-directory settings keep the Shield off: "+strings.Join(snap.PHPShieldOff, ", "))
-		if cfg.AutoResponse.Enabled && cfg.AutoResponse.CleanHtaccess {
-			fixes = append(fixes, "CSM keeps settings it cannot switch off safely; review the listed files and remove their auto_prepend_file lines")
-		} else {
-			fixes = append(fixes, "enable auto_response with clean_htaccess, or remove the auto_prepend_file lines from the listed files")
+		warnings = append(warnings, "per-directory settings may keep the Shield off: "+strings.Join(snap.PHPShieldOff, ", "))
+		fix := "review active auto_prepend_file overrides in the listed files and preserve plugin and routing settings"
+		if !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess {
+			fix = "enable auto_response with clean_htaccess, or " + fix
 		}
+		fixes = append(fixes, fix)
 	}
 	if len(warnings) > 0 {
 		return []DoctorCheck{{Name: name, Status: "warn", Message: strings.Join(warnings, ". "), Fix: strings.Join(fixes, "\n")}}
