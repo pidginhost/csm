@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 func TestFindShieldOverrides(t *testing.T) {
@@ -426,10 +427,17 @@ func TestShieldRefusesUnrestorableSize(t *testing.T) {
 	}
 }
 
-// Wordfence, Really Simple Security and cPanel's MultiPHP editor wrap the
-// setting in <IfModule>. That only asks which PHP handler is loaded, so the
-// setting applies to every request and the Shield can chain the plugin.
+func useShieldLiteSpeed(t *testing.T) {
+	t.Helper()
+	server := platform.WSLiteSpeed
+	platform.ResetForTest()
+	platform.SetOverrides(platform.Overrides{WebServer: &server})
+	t.Cleanup(platform.ResetForTest)
+}
+
+// Plugins can repeat the same setting for several alternative PHP handlers.
 func TestShieldSwitchesPluginInsideIfModule(t *testing.T) {
+	useShieldLiteSpeed(t)
 	site, plugin := shieldOverrideSite(t)
 	ht := filepath.Join(site, ".htaccess")
 	body := "# Wordfence WAF\n<IfModule LiteSpeed>\nphp_value auto_prepend_file '" + plugin + "'\n</IfModule>\n" +
@@ -452,5 +460,145 @@ func TestShieldSwitchesPluginInsideIfModule(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(ht); string(got) != body {
 		t.Fatalf("restore changed the file:\n%s", got)
+	}
+}
+
+func TestShieldIfModuleScope(t *testing.T) {
+	useShieldLiteSpeed(t)
+	site, plugin := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	line := "php_value auto_prepend_file '" + plugin + "'\n"
+	const open, closeTag = "<IfModule LiteSpeed>\n", "</IfModule>\n"
+	for name, body := range map[string]string{
+		"negated":          "<IfModule !LiteSpeed>\n" + line + closeTag,
+		"unknown":          "<IfModule mod_x.c>\n" + line + closeTag,
+		"negated unknown":  "<IfModule !mod_x.c>\n" + line + closeTag,
+		"unverified PHP":   "<IfModule php7_module>\n" + line + closeTag,
+		"nested unknown":   "<IfModule mod_x.c>\n" + open + line + closeTag + closeTag,
+		"missing argument": "<IfModule>\n" + line + closeTag,
+		"extra argument":   "<IfModule LiteSpeed extra>\n" + line + closeTag,
+		"missing bracket":  "<IfModule LiteSpeed\n" + line + closeTag,
+		"trailing text":    "<IfModule LiteSpeed> junk\n" + line + closeTag,
+		"bad tag name":     "< IfModule LiteSpeed>\n" + line + closeTag,
+		"unclosed":         open + line,
+		"stray close":      closeTag + open + line + closeTag,
+		"mismatched close": "<Files index.php>\n" + closeTag + open + line + closeTag + "</Files>\n",
+		"wrong end":        open + line + "</Files>\n",
+		"files":            "<Files index.php>\n" + open + line + closeTag + "</Files>\n",
+		"if":               "<If \"-f 'file'\">\n" + open + line + closeTag + "</If>\n",
+		"directory":        "<Directory /site>\n" + open + line + closeTag + "</Directory>\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := FindShieldOverrides(ht, []byte(body)); len(got) != 1 || !got[0].scoped {
+				t.Errorf("want one scoped finding, got %+v", got)
+			}
+			if err := os.WriteFile(ht, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			res := NeutralizeShieldOverrides(ht, false, func(string, []phpshield.PreludeEntry) error {
+				t.Error("attempted to publish a scoped setting")
+				return nil
+			})
+			if got, err := os.ReadFile(ht); err != nil || !res.Success || string(got) != body {
+				t.Fatalf("changed scoped plugin: %+v, %v, %q", res, err, got)
+			}
+			marked := strings.Replace(body, line, shieldOffMarkerHtaccess+line, 1)
+			if got := switchedOffPrelude(ht, []byte(marked)); len(got) != 0 {
+				t.Errorf("rebuilt a directory-wide chain: %+v", got)
+			}
+		})
+	}
+}
+
+func TestShieldIfModuleEffectivePlugin(t *testing.T) {
+	useShieldLiteSpeed(t)
+	site, plugin := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	line := "php_value auto_prepend_file '" + plugin + "'\r\n"
+	active := "<iFmOdUlE\tLiteSpeed>\r\n" + line + "</IFMODULE>\r\n"
+	body := "<IfModule mod_php7.c>\r\n" + line + "</IfModule>\r\n" + active +
+		"<IfModule php7_module>\r\n" + line + "</IfModule>\r\n"
+	if got := FindShieldOverrides(ht, []byte(body)); len(got) != 3 || got[0].scoped || got[1].scoped || got[2].scoped {
+		t.Fatalf("matching wrappers stayed scoped: %+v", got)
+	}
+	marked := strings.ReplaceAll(body, line, shieldOffMarkerHtaccess+line)
+	if chain := switchedOffPrelude(ht, []byte(marked)); len(chain) != 1 || chain[0].Prelude != plugin {
+		t.Fatalf("wrong chain after rebuild: %+v", chain)
+	}
+
+	other := filepath.Join(site, "wp-content", rssslPreludeName)
+	writeShieldPreludeFile(t, other)
+	conflict := strings.Replace(active, "\t", " ", 1) +
+		"<IfModule php7_module>\nphp_value auto_prepend_file '" + other + "'\n</IfModule>\n"
+	if got := shieldOverridesToSwitchOff(ht, FindShieldOverrides(ht, []byte(conflict)), false); len(got) != 0 {
+		t.Errorf("conflicting handlers switched: %+v", got)
+	}
+	marked = strings.ReplaceAll(conflict, "php_value", shieldOffMarkerHtaccess+"php_value")
+	if chain := switchedOffPrelude(ht, []byte(marked)); len(chain) != 0 {
+		t.Errorf("unverified handler selected a plugin: %+v", chain)
+	}
+}
+
+func TestShieldLiteSpeedGuardOnApache(t *testing.T) {
+	useCPanelPlatform(t)
+	body := "<IfModule LiteSpeed>\nphp_value auto_prepend_file /site/wordfence-waf.php\n</IfModule>\n"
+	if got := FindShieldOverrides(".htaccess", []byte(body)); len(got) != 1 || !got[0].scoped {
+		t.Fatalf("trusted LiteSpeed on Apache: %+v", got)
+	}
+}
+
+func TestShieldIfModulePreservesRequestException(t *testing.T) {
+	useShieldLiteSpeed(t)
+	site, plugin := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	line := "php_value auto_prepend_file '" + plugin + "'\n"
+	exception := "<Files index.php>\nphp_value auto_prepend_file " + phpshield.ScriptPath + "\n</Files>\n"
+	for _, block := range []string{line + exception, exception + line} {
+		body := "<IfModule LiteSpeed>\n" + block + "</IfModule>\n"
+		got := FindShieldOverrides(ht, []byte(body))
+		if len(got) != 1 || len(shieldOverridesToSwitchOff(ht, got, false)) != 0 {
+			t.Errorf("lost the Shield exception in %q: %+v", body, got)
+		}
+		marked := strings.Replace(body, line, shieldOffMarkerHtaccess+line, 1)
+		if chain := switchedOffPrelude(ht, []byte(marked)); len(chain) != 0 {
+			t.Errorf("ignored the Shield exception in %q: %+v", body, chain)
+		}
+	}
+}
+
+func TestShieldIfModuleRequiresConfirmedMarker(t *testing.T) {
+	useShieldLiteSpeed(t)
+	site, plugin := shieldOverrideSite(t)
+	line := "php_value auto_prepend_file '" + plugin + "'\n"
+	body := "<IfModule LiteSpeed>\n" + shieldBlockedMarkerHtaccess + line + "</IfModule>\n" +
+		"<IfModule mod_x.c>\n" + shieldOffMarkerHtaccess + line + "</IfModule>\n"
+	if got := switchedOffPrelude(filepath.Join(site, ".htaccess"), []byte(body)); len(got) != 0 {
+		t.Fatalf("unverified marker reactivated a blocked plugin: %+v", got)
+	}
+}
+
+// Blocking a different handler's override must not make a later scan
+// switch off a plugin that the saved settings cannot safely chain.
+func TestShieldConflictingModuleRescan(t *testing.T) {
+	useShieldLiteSpeed(t)
+	site, plugin := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	active := "<IfModule LiteSpeed>\nphp_value auto_prepend_file '" + plugin + "'\n</IfModule>\n"
+	other := "php_value auto_prepend_file /site/other.php\n"
+	body := active + "<IfModule mod_x.c>\n" + other + "</IfModule>\n"
+	if err := os.WriteFile(ht, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(body, other, shieldBlockedMarkerHtaccess+other, 1)
+	for pass := range 2 {
+		res := NeutralizeShieldOverrides(ht, false, func(_ string, chain []phpshield.PreludeEntry) error {
+			if len(chain) != 0 {
+				t.Errorf("unexpected chain: %+v", chain)
+			}
+			return nil
+		})
+		if got, err := os.ReadFile(ht); err != nil || !res.Success || string(got) != want {
+			t.Fatalf("pass %d: %+v, %v, %q", pass, res, err, got)
+		}
 	}
 }
