@@ -5,6 +5,7 @@ package firewall
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -731,5 +732,109 @@ func TestUnbanRemovedRangeIsNotHeld(t *testing.T) {
 	}
 	if held, err := f.e.HeldBlockActions(actions); err != nil || !slices.Equal(held, []bool{false}) {
 		t.Fatalf("held after the unban = %v, %v; want gone", held, err)
+	}
+}
+
+// The range path and the legacy subnet path pick the same set for a
+// prefix, with IPv6 filtering on or off.
+func TestRangeAndLegacySubnetSetsAgree(t *testing.T) {
+	name := func(s *nftables.Set) string {
+		if s == nil {
+			return "none"
+		}
+		return s.Name
+	}
+	for _, ipv6 := range []bool{true, false} {
+		f := newSubnetFixture(t, FirewallState{})
+		if !ipv6 {
+			f.e.cfg.IPv6, f.e.setBlockedNet6 = false, nil
+		}
+		for _, cidr := range []string{"198.51.100.0/24", "2001:db8::/48", "2001:db8:1::/64"} {
+			p := netip.MustParsePrefix(cidr)
+			_, network, err := net.ParseCIDR(cidr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy, _, _ := f.e.resolveSubnetSet(network)
+			want := f.e.setBlockedNet
+			if p.Addr().Is6() {
+				want = f.e.setBlockedNet6
+			}
+			if got := f.e.subnetSetFor(p); got != legacy || got != want {
+				t.Errorf("ipv6=%v %s: range set %s, legacy set %s, want %s", ipv6, cidr, name(got), name(legacy), name(want))
+			}
+		}
+	}
+}
+
+// An intent write that fails leaves the range nothing to enforce: no row
+// and no kernel change. The batch hold stays until the owner writes the
+// safe state again, which does not bring the range's row back. When the
+// write's durability is unknown and the restore fails, the file holds the
+// range's unverified row until then.
+func TestPrefixIntentWriteFailure(t *testing.T) {
+	for _, failure := range []string{"refused", "durability unknown"} {
+		t.Run(failure, func(t *testing.T) {
+			f := newSubnetFixture(t, FirewallState{})
+			m := f.prefixMember("act_range", "198.51.100.0/24")
+			prev := writeFirewallStateJSON
+			t.Cleanup(func() { writeFirewallStateJSON = prev })
+			writes := 0
+			writeFirewallStateJSON = func(path string, perm os.FileMode, v any) error {
+				writes++
+				if writes == 1 && failure == "durability unknown" {
+					if err := prev(path, perm, v); err != nil {
+						return err
+					}
+				}
+				return errors.New("disk full")
+			}
+			results, err := f.e.ApplyBlockBatch([]BlockMember{m})
+			if err != nil || len(results) != 1 || results[0].Effect != BlockFailed || !errors.Is(results[0].Err, ErrBlockBatchState) || f.sends != 0 {
+				t.Fatalf("apply = %+v, %v, sends %d; want failed before the kernel", results, err, f.sends)
+			}
+			if f.e.IsSubnetBlocked(m.Net.String()) || len(f.e.BlockedSubnets()) != 0 {
+				t.Fatal("a failed range is reported as a block")
+			}
+			if failure == "durability unknown" {
+				if got := f.storedNets(t); len(got) != 1 || got[0].ActionID != m.Action || !got[0].Unverified {
+					t.Fatalf("rows after the failed restore = %+v, want the range's unverified intent", got)
+				}
+			}
+			if _, err := f.e.CheckBlockBatch([]BlockMember{m}); !errors.Is(err, ErrBlockBatchState) {
+				t.Fatalf("check during the hold = %v, want ErrBlockBatchState", err)
+			}
+			writeFirewallStateJSON = prev
+			if _, err := f.e.MarkBlockActionsUnverified(nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.storedNets(t); len(got) != 0 {
+				t.Fatalf("rows after the release = %+v, want the failed range's row gone", got)
+			}
+			if got, err := f.e.CheckBlockBatch([]BlockMember{m}); err != nil || got[0] != "" {
+				t.Fatalf("check after the release = %v, %v", got, err)
+			}
+		})
+	}
+}
+
+// A ruleset reloaded during a range's batch gives the drops new handles:
+// nothing is written or sent.
+func TestPrefixRefusesRulesChangedDuringTheBatch(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	m := f.prefixMember("act_range", "198.51.100.0/24")
+	f.onRuleDump = func(n int) {
+		if n == 2 {
+			for i, r := range f.rules {
+				moved := *r
+				moved.Handle += 100
+				f.rules[i] = &moved
+			}
+		}
+	}
+	writes := f.countWrites(t)
+	results, err := f.e.ApplyBlockBatch([]BlockMember{m})
+	if !errors.Is(err, ErrBlockRules) || results != nil || *writes != 0 || f.sends != 0 || len(f.storedNets(t)) != 0 {
+		t.Fatalf("reloaded rules = %+v, %v, writes=%d sends=%d; want ErrBlockRules and nothing written", results, err, *writes, f.sends)
 	}
 }
