@@ -271,7 +271,7 @@ A range admission applied is not removed when the verified bot or DoS-exempt lis
 
 Once admission verifies a range, it releases its own blocks of addresses inside the range that end no later than the range. Each released block still counts against capacity until its firewall entry is gone. A longer block, such as a 30-day repeat-offender block, stays. The [action log](action-log.md#admission-records) lists all replaced addresses, and the firewall audit log records each removal. If the range is removed early, by `csm firewall remove-subnet`, an admin unban of an address inside it or a lost kernel element, the replaced addresses stay unblocked until new evidence blocks them again. An unban-scope (self-service) unban keeps the range.
 
-Admission adds no address block inside an enforced subnet block, operator or automatic, that lasts at least as long, so removing that subnet leaves the address open until CSM detects it again.
+Admission adds no address block inside an enforced subnet block, operator or automatic, that lasts at least as long. Removing that subnet leaves the address open until CSM detects it again.
 
 An applied range raises one Critical subnet finding, even when subnet history cannot be read or saved. Admission remembers the delivery across restarts. It prunes older ranges on delivery even with subnet escalation off. Subnet escalation also prunes history hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
 
