@@ -473,7 +473,7 @@ func TestShieldIfModuleScope(t *testing.T) {
 		"negated":          "<IfModule !LiteSpeed>\n" + line + closeTag,
 		"unknown":          "<IfModule mod_x.c>\n" + line + closeTag,
 		"negated unknown":  "<IfModule !mod_x.c>\n" + line + closeTag,
-		"unverified PHP":   "<IfModule php7_module>\n" + line + closeTag,
+		"unverified PHP":   "<IfModule lsapi_module>\n" + line + closeTag,
 		"nested unknown":   "<IfModule mod_x.c>\n" + open + line + closeTag + closeTag,
 		"missing argument": "<IfModule>\n" + line + closeTag,
 		"extra argument":   "<IfModule LiteSpeed extra>\n" + line + closeTag,
@@ -529,7 +529,7 @@ func TestShieldIfModuleEffectivePlugin(t *testing.T) {
 	other := filepath.Join(site, "wp-content", rssslPreludeName)
 	writeShieldPreludeFile(t, other)
 	conflict := strings.Replace(active, "\t", " ", 1) +
-		"<IfModule php7_module>\nphp_value auto_prepend_file '" + other + "'\n</IfModule>\n"
+		"<IfModule lsapi_module>\nphp_value auto_prepend_file '" + other + "'\n</IfModule>\n"
 	if got := shieldOverridesToSwitchOff(ht, FindShieldOverrides(ht, []byte(conflict)), false); len(got) != 0 {
 		t.Errorf("conflicting handlers switched: %+v", got)
 	}
@@ -600,5 +600,33 @@ func TestShieldConflictingModuleRescan(t *testing.T) {
 		if got, err := os.ReadFile(ht); err != nil || !res.Success || string(got) != want {
 			t.Fatalf("pass %d: %+v, %v, %q", pass, res, err, got)
 		}
+	}
+}
+
+// LiteSpeed applies <IfModule> blocks for mod_php names, as measured on
+// LiteSpeed Enterprise 6.3, so Really Simple Security's layout is live there.
+// Apache has no such module when PHP runs through FPM or LSAPI.
+func TestShieldSwitchesModPHPOnLiteSpeed(t *testing.T) {
+	site, _ := shieldOverrideSite(t)
+	rsssl := filepath.Join(site, "wp-content", rssslPreludeName)
+	writeShieldPreludeFile(t, rsssl)
+	ht := filepath.Join(site, ".htaccess")
+	body := "# BEGIN Really Simple Auto Prepend File\n<IfModule mod_php7.c>\nphp_value auto_prepend_file " + rsssl + "\n</IfModule>\n" +
+		"<IfModule mod_php.c>\nphp_value auto_prepend_file " + rsssl + "\n</IfModule>\n# END Really Simple Auto Prepend File\n"
+
+	useCPanelPlatform(t)
+	if got := FindShieldOverrides(ht, []byte(body)); len(got) != 2 || !got[0].scoped {
+		t.Fatalf("trusted mod_php on Apache: %+v", got)
+	}
+
+	useShieldLiteSpeed(t)
+	if err := os.WriteFile(ht, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var chain []phpshield.PreludeEntry
+	res := NeutralizeShieldOverrides(ht, false, func(_ string, c []phpshield.PreludeEntry) error { chain = c; return nil })
+	got, _ := os.ReadFile(ht)
+	if !res.Success || strings.Count(string(got), shieldOffMarkerHtaccess) != 2 || len(chain) != 1 || chain[0].Prelude != rsssl {
+		t.Fatalf("plugin not switched and chained: %+v %+v\n%s", res, chain, got)
 	}
 }
