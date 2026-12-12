@@ -481,7 +481,8 @@ func proveEffects(tx *bolt.Tx) error {
 	}); err != nil {
 		return err
 	}
-	if !evictionsAgree(tx, records) || !replacementsAgree(records) {
+	clock, err := loadLedgerClock(tx.Bucket([]byte(admissionMetaBucket)))
+	if err != nil || !evictionsAgree(tx, records) || !replacementsAgree(records, clock.Now()) {
 		return admission.ErrCorruptRecord
 	}
 	tally, err := loadEffectTally(tx)
@@ -559,20 +560,30 @@ func evictionsAgree(tx *bolt.Tx, records map[admission.ActionID]admission.Effect
 // replacementsAgree proves each replaced record against its range, which
 // replaced it as its own application was recorded and lasts at least as
 // long, so the range's record outlives the member's.
-func replacementsAgree(records map[admission.ActionID]admission.EffectRecord) bool {
+func replacementsAgree(records map[admission.ActionID]admission.EffectRecord, now time.Time) bool {
 	for _, rec := range records {
 		if rec.ReplacedBy == "" {
 			continue
 		}
-		if !validReplacement(rec, records[rec.ReplacedBy]) {
+		r := records[rec.ReplacedBy]
+		if rec.Gone.After(now) || r.Gone.After(now) || !validReplacement(rec, r) {
 			return false
 		}
 	}
 	return true
 }
 
+// While the history of either end of a replacement remains, it must
+// describe the same verified block as the effect record.
+func verifiedEffectAgrees(rec admission.EffectRecord, a admission.AttemptRecord, c admission.Candidate) bool {
+	return a.State == admission.StateVerified && a.Lane == rec.Lane &&
+		a.ExpiresAt.Equal(rec.ExpiresAt) && a.Finished.Equal(rec.Applied) &&
+		c.Key.Target == rec.Target && c.Long == rec.Long
+}
+
 func validReplacement(member, r admission.EffectRecord) bool {
 	return r.Kind() == admission.KindBlockSubnet && r.Applied.Equal(member.Gone) &&
+		(r.Gone.IsZero() || !r.Gone.Before(r.Applied)) && r.Elapsed >= member.Elapsed &&
 		!member.Gone.Before(member.Applied) && member.Gone.Before(member.ExpiresAt) &&
 		r.Target.Covers(member.Target) && !r.ExpiresAt.Before(member.ExpiresAt)
 }

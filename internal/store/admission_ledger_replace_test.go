@@ -349,6 +349,97 @@ func TestStartupProvesReplacementWithoutRangeAttempt(t *testing.T) {
 	}
 }
 
+func TestStartupRejectsContradictoryReplacementRecords(t *testing.T) {
+	f := liveLedgerFixture(t)
+	a := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	other := f.verifiedWith("198.51.100.2", admission.SeverityHigh, time.Hour)
+	f.tickAt(f.wall.Add(time.Minute))
+	_, by := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 2*time.Hour)
+	member, _ := f.effectOf(a)
+	r, _ := f.effectOf(by)
+	f.wantReplaced("member", a, r)
+	f.wantReplaced("other", other, r)
+	ids := []string{string(other.Attempt.ID), string(a.Attempt.ID)}
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/25", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, replaced, err := ReadBlockSettlements(f.db, ids); err != nil || !reflect.DeepEqual(got, ids) || !reflect.DeepEqual(replaced, ids) {
+		t.Fatalf("intact records: settled %v, replaced %v, %v, want %v", got, replaced, err, ids)
+	}
+	for _, tc := range []struct {
+		name    string
+		retired bool
+		damage  func(*admission.EffectRecord, *admission.EffectRecord)
+	}{
+		{"earlier duplicate range", true, func(m, r *admission.EffectRecord) { r.ExpiresAt = m.ExpiresAt.Add(-time.Second) }},
+		{"later duplicate range", true, func(_, r *admission.EffectRecord) { r.ExpiresAt = r.ExpiresAt.Add(time.Second) }},
+		{"duplicate member", true, func(m, _ *admission.EffectRecord) { m.ExpiresAt = m.ExpiresAt.Add(time.Second) }},
+		{"range gone before application", true, func(_, r *admission.EffectRecord) { r.Gone = r.Applied.Add(-time.Second) }},
+		{"range gone in the future", true, func(_, r *admission.EffectRecord) { r.Gone = r.Applied.Add(time.Second) }},
+		{"elapsed time reversed", true, func(m, r *admission.EffectRecord) { m.Elapsed = r.Elapsed + time.Second }},
+		{"different covered address", true, func(m, _ *admission.EffectRecord) { m.Target = f.target("198.51.100.3") }},
+		{"member applied before verification", true, func(m, _ *admission.EffectRecord) { m.Applied = m.Applied.Add(-time.Second) }},
+		{"different covering prefix", false, func(_, r *admission.EffectRecord) { r.Target = prefix }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := f.copyDatabase()
+			m, rr := member, r
+			tc.damage(&m, &rr)
+			if err := db.bolt.Update(func(tx *bolt.Tx) error {
+				putEffectForTest(t, tx, m)
+				putEffectForTest(t, tx, rr)
+				if !rr.Holds() {
+					return addEffectTally(tx, r, -1)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// The owner retries removals on open. Check it before simulating
+			// retirement so a missing attempt cannot mask the contradiction.
+			if _, err := OpenAdmissionLedger(db, f.reg); !isCorrupt(err) {
+				t.Errorf("owner open = %v, want a corrupt record", err)
+			}
+			if tc.retired {
+				if err := db.bolt.Update(func(tx *bolt.Tx) error {
+					return tx.Bucket([]byte(admissionAttemptsBucket)).Delete([]byte(r.Action))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := ReadUnprovenBlockActions(db, ids); !isCorrupt(err) || got != nil {
+				t.Errorf("unproven = %v, %v, want no rows and a corrupt record", got, err)
+			}
+			if got, replaced, err := ReadBlockSettlements(db, ids); !isCorrupt(err) || got != nil || replaced != nil {
+				t.Errorf("settled = %v, replaced = %v, %v, want no rows and a corrupt record", got, replaced, err)
+			}
+		})
+	}
+}
+
+func TestStartupPreservesReplacementAfterRangeRemoval(t *testing.T) {
+	f := liveLedgerFixture(t)
+	a := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	prefix, by := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, time.Hour)
+	f.tickAt(f.wall.Add(time.Minute))
+	asked := []HeldEffect{{Action: by.Attempt.ID, Target: prefix, ExpiresAt: by.ExpiresAt}}
+	f.observeHeld(asked, false)
+	if f.observeHeld(asked, false) != 1 {
+		t.Fatal("range removal not recorded")
+	}
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionAttemptsBucket)).Delete([]byte(by.Attempt.ID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{string(a.Attempt.ID)}
+	got, replaced, err := ReadBlockSettlements(f.db, ids)
+	if err != nil || !reflect.DeepEqual(got, ids) || !reflect.DeepEqual(replaced, ids) {
+		t.Fatalf("settled %v, replaced %v, %v, want %v", got, replaced, err, ids)
+	}
+}
+
 func TestReplacementMustHaveBeenLive(t *testing.T) {
 	f := liveLedgerFixture(t)
 	member := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
@@ -357,7 +448,7 @@ func TestReplacementMustHaveBeenLive(t *testing.T) {
 	rangeRec, _ := f.effectOf(r)
 	for _, at := range []time.Time{rec.Applied.Add(-time.Second), rec.ExpiresAt} {
 		rec.Gone, rangeRec.Applied = at, at
-		if replacementsAgree(map[admission.ActionID]admission.EffectRecord{rec.Action: rec, rangeRec.Action: rangeRec}) {
+		if replacementsAgree(map[admission.ActionID]admission.EffectRecord{rec.Action: rec, rangeRec.Action: rangeRec}, rec.ExpiresAt) {
 			t.Errorf("accepted replacement at %v outside [%v,%v)", at, rec.Applied, rec.ExpiresAt)
 		}
 	}

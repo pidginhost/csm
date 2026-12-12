@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"strings"
 	"time"
 
@@ -381,12 +380,8 @@ func currentLedger(tx *bolt.Tx) (bool, error) {
 // started. A name the ledger never recorded is not returned: no attempt
 // claims its row. An error means the ledger cannot be read.
 func ReadUnprovenBlockActions(db *DB, ids []string) ([]string, error) {
-	return readBlockActions(db, ids, func(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
-		if a.State == admission.StateVerified {
-			return evictedBlock(tx, a)
-		}
-		return true, nil
-	})
+	out, _, err := readBlockActions(db, ids, func(admission.AttemptRecord) bool { return true })
+	return out, err
 }
 
 // ReadSettledBlockActions returns, in order, the actions among ids that
@@ -402,34 +397,16 @@ func ReadSettledBlockActions(db *DB, ids []string) ([]string, error) {
 // ReadBlockSettlements also identifies the subset startup must audit as
 // range replacements when it removes the saved rows before restore.
 func ReadBlockSettlements(db *DB, ids []string) ([]string, []string, error) {
-	var replaced []string
-	settled, err := readBlockActions(db, ids, func(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
-		if a.State == admission.StateVerified {
-			rec, err := startupEffect(tx, a)
-			if rec.ReplacedBy != "" {
-				replaced = append(replaced, string(a.Attempt.ID))
-			}
-			return !rec.Holds(), err
-		}
-		return a.State == admission.StateFailed || (a.State == admission.StateUnknown && a.Retired), nil
+	return readBlockActions(db, ids, func(a admission.AttemptRecord) bool {
+		return a.State == admission.StateFailed || (a.State == admission.StateUnknown && a.Retired)
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return settled, replaced, nil
 }
 
-// evictedBlock reports whether a restored row would hold an element
-// whose slot the ledger released before expiry.
-func evictedBlock(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
-	rec, err := startupEffect(tx, a)
-	return !rec.Holds(), err
-}
-
+// startupEffect loads a verified attempt's effect. The caller proves
+// replacement links together before returning any actions.
 func startupEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord, error) {
 	// Startup reads before the owner proves the ledger. A damaged layout
 	// must not masquerade as a ledger without effect records.
-	b := tx.Bucket([]byte(admissionEffectsBucket))
 	schema := tx.Bucket([]byte(admissionMetaBucket)).Get(admissionSchemaKey)
 	if len(schema) != 1 || schema[0] < admissionSchemaVersion || schema[0] > admissionSchemaNewest {
 		return admission.EffectRecord{}, ErrAdmissionSchema
@@ -437,67 +414,75 @@ func startupEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectReco
 	if _, err := effectLayout(tx, schema[0]); err != nil {
 		return admission.EffectRecord{}, err
 	}
-	rec, key, found, err := loadEffect(tx, a)
-	if err == nil && !found && b != nil && b.Bucket(key) != nil {
-		return admission.EffectRecord{}, admission.ErrCorruptRecord
-	}
+	rec, _, found, err := loadEffect(tx, a)
 	if err == nil && found && !rec.Gone.IsZero() && schema[0] < admissionSchemaEffectGone {
 		return admission.EffectRecord{}, admission.ErrCorruptRecord
 	}
-	if err != nil || rec.ReplacedBy == "" {
-		return rec, err
-	}
-	// The range outlives its member. Its record proves the link before
-	// startup discards a saved block.
-	r, found, err := replacingEffect(tx, rec)
-	if err != nil {
-		return admission.EffectRecord{}, err
-	}
-	if !found || !validReplacement(rec, r) {
-		return admission.EffectRecord{}, admission.ErrCorruptRecord
-	}
-	return rec, nil
+	return rec, err
 }
 
-// replacingEffect is the record of the range that replaced member. Its
-// attempt supplies the record's expiry. A retired attempt leaves only the
-// record, keyed at or after the member's expiry, as the open-time proof
-// reads it.
-func replacingEffect(tx *bolt.Tx, member admission.EffectRecord) (admission.EffectRecord, bool, error) {
-	raw, err := admissionRow(tx.Bucket([]byte(admissionAttemptsBucket)), []byte(member.ReplacedBy))
-	if err != nil {
-		return admission.EffectRecord{}, false, err
+// Effects are keyed by expiry then action. A retired range attempt leaves
+// no expiry to look up, and a second key for either action contradicts the
+// link even if one key fits. Walk once for the whole startup batch. Leave
+// unrelated records to the owner's open-time proof.
+func proveStartupReplacements(tx *bolt.Tx, members []admission.EffectRecord) error {
+	if len(members) == 0 {
+		return nil
 	}
-	if raw != nil {
-		by, loadErr := loadAttempt(tx, member.ReplacedBy)
-		if loadErr != nil {
-			return admission.EffectRecord{}, false, loadErr
-		}
-		r, _, found, loadErr := loadEffect(tx, by)
-		return r, found && by.State == admission.StateVerified, loadErr
+	records := make(map[admission.ActionID]admission.EffectRecord)
+	for _, m := range members {
+		records[m.Action] = admission.EffectRecord{}
+		records[m.ReplacedBy] = admission.EffectRecord{}
 	}
-	start, err := admission.EffectRecordKey(member.ReplacedBy, member.ExpiresAt)
-	if err != nil {
-		return admission.EffectRecord{}, false, err
-	}
+	idLen := len(members[0].Action)
 	b := tx.Bucket([]byte(admissionEffectsBucket))
-	if b == nil {
-		return admission.EffectRecord{}, false, nil
+	if err := b.ForEach(func(k, v []byte) error {
+		if len(k) < idLen {
+			return nil
+		}
+		id := admission.ActionID(k[len(k)-idLen:])
+		prev, wanted := records[id]
+		if !wanted {
+			return nil
+		}
+		if prev.Action != "" {
+			return admission.ErrCorruptRecord
+		}
+		rec, err := admission.UnmarshalEffectRecord(k, v)
+		if err != nil {
+			return err
+		}
+		records[id] = rec
+		return nil
+	}); err != nil {
+		return err
 	}
-	c := b.Cursor()
-	for k, v := c.Seek(start); k != nil; k, v = c.Next() {
-		if bytes.HasSuffix(k, []byte(member.ReplacedBy)) {
-			r, decodeErr := admission.UnmarshalEffectRecord(k, v)
-			return r, decodeErr == nil, decodeErr
+	clock, err := loadLedgerClock(tx.Bucket([]byte(admissionMetaBucket)))
+	if err != nil || !replacementsAgree(records, clock.Now()) {
+		return admission.ErrCorruptRecord
+	}
+	for id, rec := range records {
+		raw, err := admissionRow(tx.Bucket([]byte(admissionAttemptsBucket)), []byte(id))
+		if err != nil {
+			return err
+		}
+		if raw == nil {
+			// A member came from a retained attempt. Only the range can
+			// have retired, leaving its effect as the proof.
+			continue
+		}
+		a, c, err := attemptAndCandidate(tx, id)
+		if err != nil || !verifiedEffectAgrees(rec, a, c) {
+			return admission.ErrCorruptRecord
 		}
 	}
-	return admission.EffectRecord{}, false, nil
+	return nil
 }
 
-// readBlockActions returns, in order, the recorded actions among ids whose
-// attempt keep accepts.
-func readBlockActions(db *DB, ids []string, keep func(*bolt.Tx, admission.AttemptRecord) (bool, error)) ([]string, error) {
-	var out []string
+// readBlockActions returns released verified blocks and the other
+// recorded actions keep accepts, in request order.
+func readBlockActions(db *DB, ids []string, keep func(admission.AttemptRecord) bool) ([]string, []string, error) {
+	var out, replaced []string
 	err := db.bolt.View(func(tx *bolt.Tx) error {
 		if current, err := currentLedger(tx); !current {
 			return err
@@ -506,15 +491,16 @@ func readBlockActions(db *DB, ids []string, keep func(*bolt.Tx, admission.Attemp
 		if attempts == nil {
 			return admission.ErrCorruptRecord
 		}
+		var members []admission.EffectRecord
 		for _, id := range ids {
 			if _, err := admission.ParseActionID(id); err != nil {
 				continue
 			}
-			raw := attempts.Get([]byte(id))
+			raw, err := admissionRow(attempts, []byte(id))
+			if err != nil {
+				return err
+			}
 			if raw == nil {
-				if attempts.Bucket([]byte(id)) != nil {
-					return admission.ErrCorruptRecord
-				}
 				continue
 			}
 			a, err := admission.UnmarshalAttempt(raw)
@@ -524,20 +510,29 @@ func readBlockActions(db *DB, ids []string, keep func(*bolt.Tx, admission.Attemp
 			if string(a.Attempt.ID) != id {
 				return admission.ErrCorruptRecord
 			}
-			kept, err := keep(tx, a)
-			if err != nil {
-				return err
+			if a.State == admission.StateVerified {
+				rec, err := startupEffect(tx, a)
+				if err != nil {
+					return err
+				}
+				if rec.Holds() {
+					continue
+				}
+				if rec.ReplacedBy != "" {
+					members = append(members, rec)
+					replaced = append(replaced, id)
+				}
+			} else if !keep(a) {
+				continue
 			}
-			if kept {
-				out = append(out, id)
-			}
+			out = append(out, id)
 		}
-		return nil
+		return proveStartupReplacements(tx, members)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	return out, replaced, nil
 }
 
 // ReadAdmissionClock returns the admission clock the ledger saved, without
