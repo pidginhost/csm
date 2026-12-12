@@ -1053,6 +1053,9 @@ var (
 	phpShieldEventLogPath    = phpshield.EventLogPath
 	phpShieldIniDirGlobs     = phpshield.IniDirGlobs
 	phpShieldProcRoot        = "/proc"
+	// LiteSpeed gracefully restarts its detached PHP processes when this
+	// file is touched.
+	phpShieldLSPHPRestartFile = "/usr/local/lsws/admin/tmp/.lsphp_restart.txt"
 )
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
@@ -1520,9 +1523,10 @@ func (inst *Installer) restartPHPFPM(dirs []string) error {
 	}
 	ops := inst.ops()
 	var done []string
-	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
-	if err != nil {
-		err = fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", err)
+	err := restartLiteSpeedPHP()
+	masters, scanErr := phpshield.FPMMasters(phpShieldProcRoot)
+	if scanErr != nil {
+		err = errors.Join(err, fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", scanErr))
 	}
 	for _, m := range masters {
 		if !slices.Contains(dirs, m.IniDir) || slices.Contains(done, m.Unit) {
@@ -1540,6 +1544,29 @@ func (inst *Installer) restartPHPFPM(dirs []string) error {
 		fmt.Printf("  Restarted %s\n", m.Unit)
 	}
 	return err
+}
+
+// restartLiteSpeedPHP does nothing on servers without LiteSpeed.
+func restartLiteSpeedPHP() error {
+	if _, err := os.Stat(filepath.Dir(phpShieldLSPHPRestartFile)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("restart LiteSpeed PHP manually: %w", err)
+	}
+	now := time.Now()
+	err := os.Chtimes(phpShieldLSPHPRestartFile, now, now)
+	if errors.Is(err, os.ErrNotExist) {
+		var f *os.File
+		// #nosec G302 G304 -- LiteSpeed's fixed, root-only admin path.
+		if f, err = os.OpenFile(phpShieldLSPHPRestartFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err == nil {
+			err = f.Close()
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("restart LiteSpeed PHP manually: %w", err)
+	}
+	fmt.Println("  Restarted LiteSpeed PHP processes")
+	return nil
 }
 
 // InstallPHPShield deploys the PHP runtime protection shield.

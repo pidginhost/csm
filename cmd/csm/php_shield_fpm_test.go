@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Writing the Shield setting restarts the PHP-FPM services that read their
@@ -127,5 +128,46 @@ func TestShieldIniWriteDoesNotFollowLinks(t *testing.T) {
 	}
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		t.Errorf("missing regular Shield ini: %v", err)
+	}
+}
+
+// LiteSpeed keeps detached PHP processes running; touching its restart file
+// makes them read the new setting. Without LiteSpeed nothing is created.
+func TestShieldIniChangeRestartsLiteSpeedPHP(t *testing.T) {
+	prevProc, prevFile := phpShieldProcRoot, phpShieldLSPHPRestartFile
+	t.Cleanup(func() { phpShieldProcRoot, phpShieldLSPHPRestartFile = prevProc, prevFile })
+	phpShieldProcRoot = t.TempDir()
+	if err := os.WriteFile(filepath.Join(phpShieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inst := &Installer{operations: &installerOperations{runCommand: func(string, ...string) error { return nil }}}
+
+	phpShieldLSPHPRestartFile = filepath.Join(t.TempDir(), "missing", ".lsphp_restart.txt")
+	if err := inst.restartPHPFPM([]string{"/opt/alt/php83/etc/php.d"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(phpShieldLSPHPRestartFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created a restart file without LiteSpeed: %v", err)
+	}
+
+	phpShieldLSPHPRestartFile = filepath.Join(t.TempDir(), ".lsphp_restart.txt")
+	if err := os.WriteFile(phpShieldLSPHPRestartFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(phpShieldLSPHPRestartFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.restartPHPFPM(nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(phpShieldLSPHPRestartFile); info.ModTime().After(old.Add(time.Minute)) {
+		t.Fatal("unchanged setting restarted LiteSpeed PHP")
+	}
+	if err := inst.restartPHPFPM([]string{"/opt/alt/php83/etc/php.d"}); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(phpShieldLSPHPRestartFile); !info.ModTime().After(old.Add(time.Minute)) {
+		t.Fatal("LiteSpeed PHP not restarted")
 	}
 }

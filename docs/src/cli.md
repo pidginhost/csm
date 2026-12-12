@@ -556,7 +556,7 @@ The records live in `/var/lib/csm-hardening-undo`, which only root can read or w
 
 ### PHP Shield files
 
-Installing, enabling or disabling PHP Shield restarts recognized system PHP-FPM services whose Shield setting changed. Disabling removes the setting from every supported PHP installation. If CSM cannot identify or restart a service, the command reports an error. Restart the affected PHP-FPM service manually and run `csm doctor`. Restart LiteSpeed or Apache yourself if they run PHP directly.
+Installing, enabling or disabling PHP Shield restarts recognized system PHP-FPM services whose Shield setting changed, and LiteSpeed's PHP processes. Disabling removes the setting from every supported PHP installation. If CSM cannot identify or restart a service, the command reports an error. Restart the affected PHP-FPM service manually and run `csm doctor`. Restart LiteSpeed or Apache yourself if they run PHP directly.
 
 Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when it is missing, so your edits survive. Update its allowed IPs by hand after changing `infra_ips`. Disabling keeps the file. Uninstalling removes it.
 
