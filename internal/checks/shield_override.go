@@ -38,6 +38,7 @@ type ShieldOverride struct {
 	env            bool
 	scoped, shared bool
 	unverified     bool
+	module         bool
 	// start and end cover the whole physical lines of the setting.
 	start, end int
 }
@@ -117,6 +118,7 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 			}
 			if ok {
 				o.scoped, o.unverified = scopes.restricted, scopes.unverified
+				o.module = len(scopes.stack) != 0
 				add(o, logical.span.Start, min(logical.span.End+1, len(content)))
 			}
 		}
@@ -136,8 +138,16 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 // exceptions before filtering out settings that name the Shield itself.
 func directoryWideShieldSettings(settings []ShieldOverride) bool {
 	last := lastConfirmedSetting(settings)
+	if last == nil {
+		return false
+	}
 	for _, o := range settings {
-		if o.scoped || o.unverified && (last == nil || last.env || o.env || o.Target != last.Target) {
+		if o.scoped || o.unverified && (last.env || o.env) {
+			return false
+		}
+		// LiteSpeed can apply multiple handlers. Do not choose between
+		// conflicting plugin paths by the order of the blocks.
+		if (o.module || last.module) && o.Target != last.Target {
 			return false
 		}
 	}

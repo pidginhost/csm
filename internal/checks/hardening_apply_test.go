@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -490,7 +491,7 @@ func TestLiteSpeedMarkerRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := touchNoFollow(link); err == nil {
+	if err := safepath.TouchRegular(link, 0o600); err == nil {
 		t.Fatal("followed a symlink")
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -507,7 +508,7 @@ func TestExistingLiteSpeedMarkerGetsFreshTimestamp(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := touchNoFollow(path); err != nil {
+	if err := safepath.TouchRegular(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -630,7 +631,7 @@ func TestLiteSpeedMarkerRefusesHardLink(t *testing.T) {
 	if err := os.Link(target, marker); err != nil {
 		t.Fatal(err)
 	}
-	if err := touchNoFollow(marker); err == nil {
+	if err := safepath.TouchRegular(marker, 0o600); err == nil {
 		t.Fatal("touched a file shared with another path")
 	}
 }

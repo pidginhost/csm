@@ -539,6 +539,53 @@ func TestShieldIfModuleEffectivePlugin(t *testing.T) {
 	}
 }
 
+func TestShieldLiteSpeedModuleNames(t *testing.T) {
+	useShieldLiteSpeed(t)
+	for module, applied := range map[string]bool{
+		"LiteSpeed": true, "mod_php.c": true, "mod_php5.c": true, "mod_php7.c": true,
+		"php_module": true, "php7_module": true, "php8_module": true,
+		"!mod_php7.c": false, "!php8_module": false, "lsapi_module": false,
+		"mod_php7xc": false, "php8_module_extra": false,
+	} {
+		body := "<IfModule " + module + ">\nphp_value auto_prepend_file /site/wordfence-waf.php\n</IfModule>\n"
+		got := FindShieldOverrides(".htaccess", []byte(body))
+		if len(got) != 1 || got[0].scoped == applied || got[0].unverified == applied {
+			t.Errorf("%s: applied = %v, got %+v", module, applied, got)
+		}
+	}
+}
+
+func TestShieldConflictingLiteSpeedPlugins(t *testing.T) {
+	useShieldLiteSpeed(t)
+	site, plugin := shieldOverrideSite(t)
+	other := filepath.Join(site, "wp-content", rssslPreludeName)
+	writeShieldPreludeFile(t, other)
+	ht := filepath.Join(site, ".htaccess")
+	block := func(module, path string) string {
+		return "<IfModule " + module + ">\nphp_value auto_prepend_file '" + path + "'\n</IfModule>\n"
+	}
+	for _, body := range []string{
+		block("LiteSpeed", plugin) + block("php7_module", other),
+		block("mod_php7.c", other) + block("LiteSpeed", plugin),
+		block("php8_module", plugin) + block("mod_php.c", other),
+	} {
+		if err := os.WriteFile(ht, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := NeutralizeShieldOverrides(ht, false, func(string, []phpshield.PreludeEntry) error {
+			t.Error("attempted to publish conflicting plugins")
+			return nil
+		})
+		if got, err := os.ReadFile(ht); err != nil || !res.Success || string(got) != body {
+			t.Errorf("conflicting settings changed: %+v, %v, %q", res, err, got)
+		}
+		marked := strings.ReplaceAll(body, "php_value", shieldOffMarkerHtaccess+"php_value")
+		if chain := switchedOffPrelude(ht, []byte(marked)); len(chain) != 0 {
+			t.Errorf("chose a plugin on rebuild: %+v", chain)
+		}
+	}
+}
+
 func TestShieldLiteSpeedGuardOnApache(t *testing.T) {
 	useCPanelPlatform(t)
 	body := "<IfModule LiteSpeed>\nphp_value auto_prepend_file /site/wordfence-waf.php\n</IfModule>\n"
