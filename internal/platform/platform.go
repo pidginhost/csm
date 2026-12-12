@@ -87,6 +87,9 @@ func (i Info) IsCPanel() bool { return i.Panel == PanelCPanel }
 // LiteSpeedConfigPath is LiteSpeed's own server configuration.
 const LiteSpeedConfigPath = "/usr/local/lsws/conf/httpd_config.xml"
 
+// LiteSpeedPHPRestartMarker requests a graceful restart of detached PHP workers.
+const LiteSpeedPHPRestartMarker = "/usr/local/lsws/admin/tmp/.lsphp_restart.txt"
+
 // NginxConfigRoot returns the nginx configuration root: the detected or
 // configured NginxConfigDir, else the packaged default.
 func (i Info) NginxConfigRoot() string {
