@@ -156,3 +156,17 @@ func setupShieldAltFPM(t *testing.T, iniDir string) {
 		}
 	}
 }
+
+// Open findings can include inactive guards and rules that also route requests.
+func TestShieldDoctorKeptOverrideFix(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	for _, enabled := range []bool{false, true} {
+		cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, enabled
+		checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{PHPShieldOff: []string{"/home/alice/public_html/.htaccess"}})
+		if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "may") ||
+			!strings.Contains(checks[0].Fix, "review") || strings.Contains(checks[0].Fix, "remove") ||
+			strings.Contains(checks[0].Fix, "enable auto_response") == enabled {
+			t.Fatalf("clean_htaccess=%v: checks = %+v", enabled, checks)
+		}
+	}
+}
