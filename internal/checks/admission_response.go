@@ -83,9 +83,16 @@ var MailSprayBlockChecks = []string{"smtp_bruteforce", "mail_bruteforce", "mail_
 // f names, through via when it is set, and returns whether legacy must
 // leave the block to admission and whether admission accepted it to apply.
 func respond(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool) {
+	taken, accepted, _ := respondRoot(kind, f, target, via)
+	return taken, accepted
+}
+
+// respondRoot is respond that also reports whether f's evidence minted, so
+// that the ledger saw the response at all.
+func respondRoot(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool, bool) {
 	a := getResponseAdmission()
 	if a == nil {
-		return false, false
+		return false, false, false
 	}
 	live, executes := a.ExecutesBlock(scopeEntry(via), f.BlockTTL)
 	// Spray stays with legacy and its hourly budget until its flip.
@@ -105,11 +112,11 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 	defer timeHandoff(time.Now())
 	if err != nil {
 		a.Refuse(kind, f, via, err)
-		return taken(executes, kind, err, nil), false
+		return taken(executes, kind, err, nil), false, false
 	}
 	err = submit(a, live, executes, kind, target, e, via, ttl...)
 	accepted := err == nil && executes && admissionBlock(kind)
-	return taken(executes, kind, nil, err), accepted
+	return taken(executes, kind, nil, err), accepted, true
 }
 
 // admissionBlock reports whether admission applies blocks of kind itself
@@ -192,11 +199,12 @@ func writableSpray(f alert.Finding) bool {
 // spray recorded without its constituents names no address of its own.
 // It reports whether legacy must leave the prefix to admission: a root
 // admission accepted makes the range its own, and so do final answers
-// for every root.
+// for every root the ledger answered. A root that fails to mint is no
+// answer, so a spray without a minted root stays with legacy.
 func respondSpray(f alert.Finding, cidr string) bool {
 	if len(f.SprayConstituents) == 0 {
-		taken, _ := respond(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return taken
+		taken, _, minted := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
+		return minted && taken
 	}
 	constituents := slices.Clone(f.SprayConstituents)
 	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
@@ -205,15 +213,17 @@ func respondSpray(f alert.Finding, cidr string) bool {
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
-	accepted, allTaken := false, true
+	accepted, answered, allTaken := false, false, true
 	for _, c := range constituents[:min(len(constituents), admission.MaxRoots)] {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		taken, ok := respond(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
-		accepted, allTaken = accepted || ok, allTaken && taken
+		taken, ok, minted := respondRoot(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
+		if minted {
+			accepted, answered, allTaken = accepted || ok, true, allTaken && taken
+		}
 	}
-	return accepted || allTaken
+	return accepted || (answered && allTaken)
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.
