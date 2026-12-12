@@ -377,6 +377,36 @@ func (e *Engine) verifiedRanges(members []BlockMember) []bool {
 	return out
 }
 
+// addressNetsLocked reads the ranges the subnet sets of the address
+// members' families hold, so an address a range already holds needs no
+// element of its own. A set it cannot read holds nothing here: the address
+// keeps its own element rather than depend on a subnet dump.
+func (e *Engine) addressNetsLocked(members []BlockMember) []addrRange {
+	var families blockFamilies
+	for _, m := range members {
+		if addr, err := netip.ParseAddr(m.IP); err == nil {
+			families.v4, families.v6 = families.v4 || addr.Is4(), families.v6 || addr.Is6()
+		}
+	}
+	var conn *nftables.Conn
+	if e.liveBlockedDump == nil && families != (blockFamilies{}) {
+		var err error
+		if conn, err = newLifecycleConn(e); err != nil {
+			return nil
+		}
+	}
+	var out []addrRange
+	for _, set := range e.subnetSets(families) {
+		if set == nil {
+			continue
+		}
+		if elements, err := e.blockSnapshotElementsLocked(conn, set); err == nil {
+			out = append(out, intervalRanges(elements)...)
+		}
+	}
+	return out
+}
+
 // checkBlockMembersLocked answers every member against one snapshot. An
 // invalid member is refused alone: it takes no slot and names nothing a
 // later member could collide with. With evicts the temporary set's
@@ -516,6 +546,9 @@ func (e *Engine) ageExistingLocked(members []BlockMember, out []BlockRefusal, sn
 		if refusal != BlockRefusedExisting || members[i].Net.IsValid() {
 			continue
 		}
+		if _, ranged := snap.coveringNet(members[i]); ranged {
+			continue
+		}
 		row := snap.blocked[stateIPKey(members[i].IP)]
 		observed, present := snap.live[members[i].IP]
 		if !snap.proves(row, observed, present) {
@@ -558,6 +591,9 @@ func (e *Engine) blockRefusalLocked(m BlockMember, verified bool, snap blockSnap
 	}
 	if seenIP[m.IP] || seenAction[m.Action] {
 		return BlockRefusedDuplicate
+	}
+	if _, ranged := snap.coveringNet(m); ranged {
+		return BlockRefusedExisting
 	}
 	el, live := snap.live[m.IP]
 	row, held := snap.blocked[key]
@@ -624,6 +660,18 @@ func (snap blockSnapshot) subnetHolding(m BlockMember) (BlockRefusal, SubnetEntr
 	return refusal, SubnetEntry{}
 }
 
+// coveringNet is the subnet row that holds address member m's address for
+// the member's lifetime, found as subnetHolding finds one for a range: m
+// needs no element of its own.
+func (snap blockSnapshot) coveringNet(m BlockMember) (SubnetEntry, bool) {
+	addr, err := netip.ParseAddr(m.IP)
+	if err != nil {
+		return SubnetEntry{}, false
+	}
+	refusal, row := snap.subnetHolding(BlockMember{Net: netip.PrefixFrom(addr, addr.BitLen()), ExpiresAt: m.ExpiresAt})
+	return row, refusal == BlockRefusedExisting
+}
+
 // covers reports whether row lasts as long as member m (only
 // the exact effect is already enforced). A shorter block holds the address
 // until it ends.
@@ -659,6 +707,7 @@ func (e *Engine) CheckBlockBatchEffects(members []BlockMember) ([]BlockCheck, er
 	if err != nil {
 		return nil, err
 	}
+	snap.nets = append(snap.nets, e.addressNetsLocked(members)...)
 	out := make([]BlockCheck, len(members))
 	for i, refusal := range e.checkBlockMembersLocked(members, verified, snap, snap.at, nil) {
 		out[i] = BlockCheck{Refusal: refusal, Existing: snap.existing(members[i], refusal)}
@@ -708,6 +757,7 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 	if err != nil {
 		return BlockAdmission{}, err
 	}
+	snap.nets = append(snap.nets, e.addressNetsLocked(members)...)
 	refusals := make([]BlockRefusal, len(members))
 	for i, m := range members {
 		// Without seen members nothing is a duplicate.
@@ -815,6 +865,9 @@ func (snap blockSnapshot) existing(m BlockMember, refusal BlockRefusal) Existing
 	}
 	if m.Net.IsValid() {
 		_, row := snap.subnetHolding(m)
+		return ExistingBlock{ID: subnetEffectID(row), ExpiresAt: row.ExpiresAt}
+	}
+	if row, ranged := snap.coveringNet(m); ranged {
 		return ExistingBlock{ID: subnetEffectID(row), ExpiresAt: row.ExpiresAt}
 	}
 	row := snap.blocked[stateIPKey(m.IP)]
@@ -956,6 +1009,7 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	snap.nets = append(snap.nets, e.addressNetsLocked(members)...)
 	if members[0].Net.IsValid() {
 		return e.applyPrefixLocked(members[0], snap)
 	}
@@ -967,6 +1021,9 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 		snap.elapsed = e.lease.at
 		for i, result := range results {
 			if result.Refusal != BlockRefusedExisting {
+				continue
+			}
+			if _, ranged := snap.coveringNet(members[i]); ranged {
 				continue
 			}
 			row := snap.blocked[stateIPKey(members[i].IP)]
