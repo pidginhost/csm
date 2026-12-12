@@ -295,6 +295,12 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
 		return taken && (mintErr == nil || refusesTarget(mintErr))
 	}
+	a := getResponseAdmission()
+	if a == nil {
+		return false
+	}
+	const kind, via = admission.KindBlockSubnet, admission.EntryMailSubnet
+	live, executes := a.ExecutesBlock(via, f.BlockTTL)
 	constituents := slices.Clone(f.SprayConstituents)
 	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
 		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
@@ -302,28 +308,31 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
-	accepted, answered, allTaken := false, false, true
-	roots := 0
+	// An older address can veto the range after the candidate fills.
+	// Check the whole spray before any root can authorize a live block.
+	roots := make([]admission.Evidence, 0, min(len(constituents), admission.MaxRoots))
+	protected := false
 	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		taken, ok, mintErr := respondRoot(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
-		if mintErr != nil && !refusesTarget(mintErr) {
-			continue
+		e, err := mintResponse(a, kind, root, via)
+		if err != nil {
+			protected = protected || refusesTarget(err)
+		} else if len(roots) < admission.MaxRoots {
+			roots = append(roots, e)
 		}
-		answered = true
-		accepted = accepted || ok
-		allTaken = allTaken && taken
-		if mintErr != nil {
-			continue
-		}
-		roots++
-		if roots == admission.MaxRoots {
+		if len(roots) == admission.MaxRoots && !executes {
 			break
 		}
 	}
-	return accepted || (answered && allTaken)
+	accepted, allTaken := false, len(roots) > 0
+	for _, e := range roots {
+		took, ok := respondMinted(a, live, executes && !protected, kind, cidr, e, via)
+		accepted = accepted || ok
+		allTaken = allTaken && took
+	}
+	return (executes && protected) || accepted || allTaken
 }`,
 	},
 	"internal/alert.restoreAuditAddresses": {

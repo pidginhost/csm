@@ -261,7 +261,9 @@ CSM reads the spray classification from the firewall state, so a missing or stal
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
 
-Admission applies a mail spray range block when admission runs blocks for the mail subnet entry. It uses the newest observations that supply evidence, up to the candidate root limit. If none of its observations can supply a root, the spray stays with the legacy writer. The exception is an address admission refuses as a known CDN edge or a client behind a trusted proxy: then neither path blocks the range. When the entry is preview-only, the legacy writer applies the range. ASN crawl ranges stay with the legacy writer for now. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
+When admission runs mail subnet blocks, it checks every address in a spray. If it refuses any address as a known CDN edge or a client behind a trusted proxy, neither path blocks the range. This holds even if other observations supply evidence or admission cannot accept new work. Admission only previews the other evidence.
+
+Admission uses the newest observations that supply evidence, up to the candidate root limit. Refused addresses take no slots. Without evidence or an address refusal, the spray stays with the legacy writer. When the mail subnet entry is preview-only, the legacy writer applies the range. ASN crawl ranges stay with the legacy writer for now. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
 
 Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. If the firewall finds an allowed or protected address, admission withholds the range even on the final charged attempt. Customer standing takes precedence over collateral. The hourly comparison counts these refusals, including in dry-run mode. Collateral refusals are silent. A live refusal for customer standing raises a High alert.
 
@@ -810,10 +812,10 @@ How CSM reads the forwarded header:
 
 Known CDN and website-firewall edges are refused as `proxy_peer`:
 
-- This applies to HTTP, cPanel and IP reputation findings, whether or not `cloudflare.enabled` is set.
+- This applies to HTTP, cPanel, Stalwart mail and IP reputation findings, whether or not `cloudflare.enabled` is set.
 - An edge is an address in the Cloudflare, QUIC.cloud and Sucuri ranges CSM ships. A replacement `http_proxy_ranges.yaml` does not change them.
 - When the ASN database names it, a network in `thresholds.http_asn_crawl_reverse_proxy_asns` is an edge too.
-- The refusal does not apply to SSH, FTP or mail session peers.
+- The refusal does not apply to SSH, FTP or other mail session peers.
 
 #### When the web server rewrites the logged address
 

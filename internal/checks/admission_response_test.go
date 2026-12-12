@@ -25,10 +25,8 @@ type respondCall struct {
 	ttl     time.Duration
 }
 
-// fakeAdmission records what the funnels hand admission. Mint returns no
-// evidence, so a response names the finding minted just before it by its
-// check, target and observation cursor; one with no mint before it had no
-// root.
+// fakeAdmission records what the funnels hand admission. For tests without
+// real evidence, pending identifies the finding minted just before a response.
 type fakeAdmission struct {
 	mu      sync.Mutex
 	calls   []respondCall
@@ -74,10 +72,12 @@ func (a *fakeAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
 			return admission.Evidence{}, err
 		}
 	}
-	a.pending = &respondCall{check: f.Check, cursor: f.Observation.Cursor, rooted: true}
 	if a.mint != nil {
-		return a.mint(f), nil
+		if e := a.mint(f); !e.Equal(admission.Evidence{}) {
+			return e, nil
+		}
 	}
+	a.pending = &respondCall{check: f.Check, cursor: f.Observation.Cursor, rooted: true}
 	return admission.Evidence{}, nil
 }
 
