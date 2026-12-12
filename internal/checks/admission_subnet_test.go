@@ -224,3 +224,46 @@ func TestMailSprayHandsProtectedPrefixToAdmission(t *testing.T) {
 		})
 	}
 }
+
+// While admission runs mail spray ranges, a root that fails to mint is no
+// answer for the range. A spray whose roots all fail to mint, or one
+// recorded without constituents whose own observation fails, stays with
+// legacy, which writes the range. The roots the ledger answered decide
+// the range without the ones that failed.
+func TestSprayRangeWithoutMintedRootStaysLegacy(t *testing.T) {
+	refused := &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseKindNotAllowed, Detail: "no parser vouched for the address"}
+	for _, tc := range []struct {
+		name         string
+		constituents int
+		failing      string
+		legacy       int
+	}{
+		{"every root fails", 3, "", 1},
+		{"no constituents", 0, "", 1},
+		{"one root fails", 3, "198.51.100.3", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withAdmission(t)
+			a.executes, a.respondErr = true, &admission.Error{Reason: admission.ReasonCustomerStanding}
+			a.mintErrFor = func(f alert.Finding) error {
+				if tc.failing == "" || f.SourceIP == tc.failing {
+					return refused
+				}
+				return nil
+			}
+			blocker := withBlocker(t)
+			withChallengeList(t, nil)
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{sprayFinding(tc.constituents)})
+			if len(blocker.blockedSubnet) != tc.legacy || (tc.legacy == 1 && blocker.blockedSubnet[0] != "198.51.100.0/24") {
+				t.Fatalf("legacy subnets %v, want %d", blocker.blockedSubnet, tc.legacy)
+			}
+			minted := 0
+			if tc.failing != "" {
+				minted = tc.constituents - 1
+			}
+			if got := a.responses(); len(got) != minted {
+				t.Fatalf("responses = %+v, want one per minted root", got)
+			}
+		})
+	}
+}

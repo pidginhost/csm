@@ -44,6 +44,8 @@ type fakeAdmission struct {
 	mintErr, respondErr error
 	// mintErrs refuses the mint of findings of the named checks only.
 	mintErrs map[string]error
+	// mintErrFor, when set, refuses the mint of the findings it names.
+	mintErrFor func(f alert.Finding) error
 	// entries, when set, are the only entries executes covers.
 	entries []admission.Entry
 }
@@ -66,6 +68,11 @@ func (a *fakeAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
 	}
 	if err := a.mintErrs[f.Check]; err != nil {
 		return admission.Evidence{}, err
+	}
+	if a.mintErrFor != nil {
+		if err := a.mintErrFor(f); err != nil {
+			return admission.Evidence{}, err
+		}
 	}
 	a.pending = &respondCall{check: f.Check, cursor: f.Observation.Cursor, rooted: true}
 	if a.mint != nil {
