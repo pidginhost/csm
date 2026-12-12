@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- PHP Shield changes restart affected PHP-FPM services and LiteSpeed PHP workers, and report when a manual restart is needed.
 - CSM is now built with Go 1.27.5, which fixes memory and CPU exhaustion flaws in web form, upload and JSON handling.
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - CSM reports website settings that disable PHP Shield and can restore protection while keeping supported security plugins active.
@@ -40,7 +41,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Changed
 
-- PHP Shield changes restart recognized PHP-FPM services and report when a manual restart is needed.
 - Blocks based on central intelligence alone keep their normal lifetime and count toward repeat-offender and subnet blocks only after a local detection requests the block.
 - New installs open SSH port 22 in the default firewall port list, so turning the firewall on no longer cuts SSH.
 - Spam learning now also runs on rspamd 4.3.
