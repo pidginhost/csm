@@ -1,0 +1,207 @@
+package store
+
+import (
+	"encoding/binary"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/admission"
+	bolt "go.etcd.io/bbolt"
+)
+
+// wantReplaced fails unless a's record is gone at the range's application
+// and names the range.
+func (f *ledgerFixture) wantReplaced(what string, a admission.AttemptRecord, r admission.EffectRecord) {
+	f.t.Helper()
+	rec, found := f.effectOf(a)
+	if !found || rec.ReplacedBy != r.Action || !rec.Gone.Equal(r.Applied) || rec.Holds() {
+		f.t.Fatalf("%s: record %+v found %v, want gone at %v and replaced by %s", what, rec, found, r.Applied, r.Action)
+	}
+}
+
+// wantKept fails unless a's record is untouched by any range.
+func (f *ledgerFixture) wantKept(what string, a admission.AttemptRecord) {
+	f.t.Helper()
+	rec, found := f.effectOf(a)
+	if !found || rec.ReplacedBy != "" {
+		f.t.Fatalf("%s: record %+v found %v, want it kept", what, rec, found)
+	}
+}
+
+// A verified range replaces the verified address blocks inside it that end
+// before it: their records are gone, name the range and give back their
+// slots in the transaction that verifies the range. An address outside the
+// range keeps its block. The reader lists the replaced blocks, all of them
+// or one range's, and a reopen proves the records against the tally.
+func TestRangeReplacesShorterMembers(t *testing.T) {
+	f := liveLedgerFixture(t)
+	first := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	second := f.verifiedWith("198.51.100.2", admission.SeverityHigh, 2*time.Hour)
+	outside := f.verifiedWith("192.0.2.20", admission.SeverityHigh, time.Hour)
+	_, a := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 3*time.Hour)
+	r, found := f.effectOf(a)
+	if !found || !r.Verified() {
+		t.Fatalf("range record %+v found %v, want verified", r, found)
+	}
+	f.wantReplaced("first member", first, r)
+	f.wantReplaced("second member", second, r)
+	if rec, _ := f.effectOf(outside); !rec.Holds() || rec.ReplacedBy != "" {
+		t.Fatalf("address outside the range %+v, want it held", rec)
+	}
+	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 3}) {
+		t.Fatalf("tally %+v, %v; want the range's two elements and the outside address", tally, err)
+	}
+	want := []HeldEffect{f.heldOf(first, "198.51.100.1"), f.heldOf(second, "198.51.100.2")}
+	for _, by := range []admission.ActionID{"", a.Attempt.ID} {
+		if got, err := f.l.ReplacedBlocks(by); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("replaced blocks of %q = %+v, %v; want %+v", by, got, err, want)
+		}
+	}
+	if got, err := f.l.ReplacedBlocks(outside.Attempt.ID); err != nil || len(got) != 0 {
+		t.Fatalf("blocks another action replaced = %+v, %v; want none", got, err)
+	}
+	f.reopen()
+	f.tickAt(f.wall.Add(time.Hour))
+	if got, err := f.l.ReplacedBlocks(""); err != nil || !reflect.DeepEqual(got, want[1:]) {
+		t.Fatalf("replaced blocks after the first expired = %+v, %v; want %+v", got, err, want[1:])
+	}
+}
+
+// A member that outlasts the range keeps its slot and its row, even by a
+// nanosecond. One that ends with the range goes: the range holds the
+// address for the member's whole lifetime.
+func TestLongMemberNotReplaced(t *testing.T) {
+	f := liveLedgerFixture(t)
+	long := f.verifiedWith("198.51.100.1", admission.SeverityHigh, 3*time.Hour+time.Nanosecond)
+	even := f.verifiedWith("198.51.100.2", admission.SeverityHigh, 3*time.Hour)
+	_, a := f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 3*time.Hour)
+	r, _ := f.effectOf(a)
+	f.wantKept("member outlasting the range", long)
+	if rec, _ := f.effectOf(long); !rec.Holds() {
+		t.Fatalf("member outlasting the range %+v, want it held", rec)
+	}
+	f.wantReplaced("member ending with the range", even, r)
+	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 3}) {
+		t.Fatalf("tally %+v, %v; want the range and the longer member", tally, err)
+	}
+	if got, err := f.l.ReplacedBlocks(""); err != nil || !reflect.DeepEqual(got, []HeldEffect{f.heldOf(even, "198.51.100.2")}) {
+		t.Fatalf("replaced blocks = %+v, %v", got, err)
+	}
+}
+
+// Only a verified address block that still holds its slot is replaced. A
+// pending reservation, an unknown outcome and a block already gone inside
+// the range keep their records as they were.
+func TestUnverifiedMemberNotReplaced(t *testing.T) {
+	f := liveLedgerFixture(t)
+	gone := f.verifiedWith("198.51.100.3", admission.SeverityHigh, time.Hour)
+	asked := []HeldEffect{f.heldOf(gone, "198.51.100.3")}
+	f.observeHeld(asked, false)
+	if f.observeHeld(asked, false) != 1 {
+		t.Fatal("the missed member was not marked gone")
+	}
+	before, _ := f.effectOf(gone)
+	_, pending, _, err := f.l.Reserve(f.queuedWith("198.51.100.1", admission.SeverityHigh), admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unknown, _, err := f.l.Reserve(f.queuedWith("198.51.100.2", admission.SeverityHigh), admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = f.l.Execute(unknown.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.l.Finish(unknown.Attempt.ID, admission.DispositionUnknown); err != nil {
+		t.Fatal(err)
+	}
+	f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 3*time.Hour)
+	for what, a := range map[string]admission.AttemptRecord{"pending": pending, "unknown": unknown} {
+		f.wantKept(what, a)
+		if rec, _ := f.effectOf(a); !rec.Holds() {
+			t.Fatalf("%s member %+v, want it held", what, rec)
+		}
+	}
+	if after, _ := f.effectOf(gone); after != before {
+		t.Fatalf("gone member %+v, want it unchanged from %+v", after, before)
+	}
+	if tally, err := f.l.EffectTally(); err != nil || tally != (admission.EffectTally{General: 4}) {
+		t.Fatalf("tally %+v, %v; want the range and both unverified members", tally, err)
+	}
+	if got, err := f.l.ReplacedBlocks(""); err != nil || len(got) != 0 {
+		t.Fatalf("replaced blocks = %+v, %v; want none", got, err)
+	}
+}
+
+// A member whose expiry passed is not replaced even when a degraded
+// reading has not swept its record yet: it holds nothing the range takes
+// over.
+func TestExpiredMemberNotReplaced(t *testing.T) {
+	f := liveLedgerFixture(t)
+	expired := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	_, id := f.rangeQueued("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh)
+	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(3*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	tick, err := f.l.Tick(admission.ClockReading{Wall: f.wall.Add(time.Hour + time.Minute), BootID: ledgerBoot, SinceBoot: f.since})
+	if err != nil || !tick.Degraded {
+		t.Fatalf("forward step: %+v %v", tick, err)
+	}
+	if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil {
+		t.Fatal(err)
+	}
+	f.wantKept("expired member", expired)
+	if rec, _ := f.effectOf(expired); !rec.Holds() {
+		t.Fatalf("expired member %+v, want it left to the sweep", rec)
+	}
+}
+
+// Replacing a member sets the replace feature in the same transaction, so
+// an older build refuses the ledger instead of reading the replaced record
+// as corrupt. A range that replaces nothing leaves it unset. The marked
+// ledger reopens; a newer bit refuses it, and a replaced record without
+// the bit, or naming anything but its range, is damage.
+func TestAdmissionLedgerReplaceSetsFeature(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.verifiedRange("203.0.113.0/24", "203.0.113.7", admission.SeverityHigh, 3*time.Hour)
+	if bits, _ := f.metaFeatures(); bits&featureRangeReplace != 0 {
+		t.Fatalf("features %#x after a range that replaced nothing", bits)
+	}
+	member := f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
+	outside := f.verifiedWith("192.0.2.20", admission.SeverityHigh, time.Hour)
+	f.verifiedRange("198.51.100.0/24", "198.51.100.7", admission.SeverityHigh, 3*time.Hour)
+	bits, _ := f.metaFeatures()
+	if bits&featureRangeReplace == 0 {
+		t.Fatalf("features %#x after a replaced member, want the replace bit", bits)
+	}
+	f.reopen()
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<8))
+	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
+		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
+	}
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits&^featureRangeReplace))
+	if _, err := OpenAdmissionLedger(f.db, f.reg); !isCorrupt(err) {
+		t.Fatalf("a replaced record without the replace bit: %v, want a corrupt record", err)
+	}
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits))
+	rec, _ := f.effectOf(member)
+	rec.ReplacedBy = outside.Attempt.ID
+	key, _ := rec.Key()
+	data, err := rec.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = OpenAdmissionLedger(f.db, f.reg); !isCorrupt(err) {
+		t.Fatalf("a record replaced by an address block: %v, want a corrupt record", err)
+	}
+}

@@ -1,6 +1,7 @@
 package admissionowner
 
 import (
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -138,17 +139,25 @@ func (o *Owner) consumeApplied(rows []admission.AuditRow) error {
 
 // auditRecord is the action log record of one admitted transition: the
 // attempt and transition name it, and the row's time tells a re-minted
-// attempt's rows apart.
+// attempt's rows apart. A range's applied record lists the address blocks
+// it replaced.
 func auditRecord(r admission.AuditRow) actionlog.Record {
 	result := r.State.String()
 	if r.Disposition != 0 {
 		result = r.Disposition.String()
 	}
+	reason := r.Lane.String() + " lane, expires " + r.ExpiresAt.UTC().Format(time.RFC3339)
+	if len(r.Replaced) > 0 {
+		keys := make([]string, len(r.Replaced))
+		for i, target := range r.Replaced {
+			keys[i] = target.Key()
+		}
+		reason += ", replaced " + strings.Join(keys, " ")
+	}
 	return actionlog.Record{
 		Timestamp: r.At, Op: "respond.block_ip", Action: r.Kind.String(), Actor: actionlog.Daemon,
 		FindingID: r.FindingID, ActionID: string(r.Attempt.ID), ActionVersion: uint64(r.Transition),
-		Target: r.Target.Key(), Reason: r.Lane.String() + " lane, expires " + r.ExpiresAt.UTC().Format(time.RFC3339),
-		Result: actionlog.Result(result),
+		Target: r.Target.Key(), Reason: reason, Result: actionlog.Result(result),
 	}
 }
 

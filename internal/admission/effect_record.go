@@ -69,6 +69,10 @@ type EffectRecord struct {
 	Gone time.Time
 	// Long marks a long block's record, which the tally counts apart.
 	Long bool
+	// ReplacedBy is the verified range that released this address block
+	// at its application: the range holds the address at least as long,
+	// so this record is gone from then on.
+	ReplacedBy ActionID
 }
 
 // EffectRef names an effect record by its action and expiry, which make
@@ -119,6 +123,7 @@ type effectRecordRecord struct {
 	Evicted      bool      `json:"evicted,omitempty"`
 	Gone         int64     `json:"gone,omitempty"`
 	Long         bool      `json:"long,omitempty"`
+	ReplacedBy   ActionID  `json:"replaced_by,omitempty"`
 }
 
 func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
@@ -163,6 +168,8 @@ func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
 		return bad("a range holds slots in its own lane partition")
 	case e.Kind() == KindBlockSubnet && (e.Long || e.Victim != EffectRef{} || e.EvictedBy != ""):
 		return bad("a range is never long, evicting or evicted")
+	case e.ReplacedBy != "" && (e.Gone.IsZero() || e.EvictedBy != "" || e.Kind() != KindBlockIP || e.ReplacedBy == e.Action):
+		return bad("only a gone, unclaimed address block is replaced, never by itself")
 	}
 	rec := effectRecordRecord{V: effectRecordVersion, Target: e.Target.Key(), Partition: e.Partition, Lane: e.Lane, Class: e.Tier.Class,
 		Severity: e.Tier.Severity, Scope: e.Scope, Direct: e.Direct, Corroborated: e.Corroborated, Elapsed: int64(e.Elapsed), Long: e.Long}
@@ -178,6 +185,12 @@ func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
 			return bad("effect evictor is malformed")
 		}
 		rec.EvictedBy, rec.Evicted = e.EvictedBy, e.Evicted
+	}
+	if e.ReplacedBy != "" {
+		if _, err := ParseActionID(string(e.ReplacedBy)); err != nil {
+			return bad("effect replacement is malformed")
+		}
+		rec.ReplacedBy = e.ReplacedBy
 	}
 	if rec.Victim != "" || rec.EvictedBy != "" {
 		rec.V = evictionRecordVersion
@@ -245,7 +258,7 @@ func UnmarshalEffectRecord(key, data []byte) (EffectRecord, error) {
 	e := EffectRecord{Action: ActionID(key[8:]), Target: target, Partition: rec.Partition, Lane: rec.Lane,
 		Tier: Tier{Class: rec.Class, Severity: rec.Severity}, Scope: rec.Scope, Direct: rec.Direct, Corroborated: rec.Corroborated,
 		ExpiresAt: fromNano(int64(expires)), Applied: fromNano(rec.Applied), Elapsed: time.Duration(rec.Elapsed),
-		EvictedBy: rec.EvictedBy, Evicted: rec.Evicted, Gone: fromNano(rec.Gone), Long: rec.Long}
+		EvictedBy: rec.EvictedBy, Evicted: rec.Evicted, Gone: fromNano(rec.Gone), Long: rec.Long, ReplacedBy: rec.ReplacedBy}
 	if rec.Victim != "" {
 		e.Victim = EffectRef{Action: rec.Victim, ExpiresAt: fromNano(rec.VictimEnds)}
 	}

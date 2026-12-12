@@ -963,10 +963,11 @@ The codecs keep their existing versions. An older build refuses a ledger contain
 
 A gone record is the record of a verified block that the firewall has stopped holding. A gone record holds no slot, so waiting work can take it. The record stays until its expiry sweep.
 
-A record becomes gone in two ways:
+A record becomes gone in three ways:
 
 - A verified eviction marks its victim's record gone at the evicting block's outcome.
 - A verified block that two consecutive firewall answers do not hold is gone from the first of them. It does not matter what removed it: an operator unblock, undo or flush, or a lost kernel element.
+- A verified range replaces, in the transaction that records its outcome, each verified address block inside it that still holds its slot and ends no later than the range. The member's record is gone from the range's application and names the range. The first one sets the range replace feature bit. On reopen, each replaced record must name a verified range that covers it, outlasts it and was applied when it went.
 
 The two-answer count works like this:
 
@@ -999,6 +1000,7 @@ A slot the ledger has stopped counting must not come back through the firewall's
 
 - Startup drops the state row of an admission-record victim whose eviction the ledger verified, and of a block the ledger marked gone. A restart then cannot restore the element.
 - A running owner retires the row of a block it marks gone as it retires an evicted victim's row. A firewall reload then cannot restore it either.
+- The owner removes a replaced block's row with the firewall removal a central lift uses, under the audit reason "replaced by a range block". Each start lists the replaced blocks again and removes any row still standing.
 
 A cleanup pass that clears no row is retried twice at once, then after waits that double from two seconds to a minute. A row that leaves ends the wait. A new eviction goes ahead of the waiting rows and is tried at once.
 

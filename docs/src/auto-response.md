@@ -269,6 +269,8 @@ Admission checks [customer standing](#customer-standing) first. It withholds a r
 
 A range admission applied is not removed when the verified bot or DoS-exempt lists later grow to cover it. It ends at its normal lifetime.
 
+Once admission verifies a range, it releases its own blocks of addresses inside the range that end no later than the range. Each released block gives back its slot, and CSM removes its firewall entry. A longer block, such as a 30-day repeat-offender block, stays. The range's action log record lists the addresses it replaced, and the firewall audit log records each removal. If the range is removed early, by `csm firewall remove-subnet`, an unban of an address inside it or a lost kernel element, the replaced addresses stay unblocked until new evidence blocks them again.
+
 An applied range raises one Critical subnet finding, even when subnet history cannot be read or saved. Admission remembers the delivery across restarts. It prunes older ranges on delivery even with subnet escalation off. Subnet escalation also prunes history hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
 
 ### Mail login spray blocks

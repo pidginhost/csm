@@ -20,6 +20,12 @@ func (f *fakeBlocks) liftCalls() [][]firewall.BlockAction {
 	return append([][]firewall.BlockAction(nil), f.lifts...)
 }
 
+func (f *fakeBlocks) liftReasonsOf() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.liftReasons...)
+}
+
 func liftTarget(t *testing.T, addr string) admission.Target {
 	t.Helper()
 	target, err := admission.CanonicalAddress(addr, admission.Caps{IPv6: true})
@@ -279,7 +285,7 @@ type liftTestEngine struct {
 	lift func([]firewall.BlockAction) ([]bool, error)
 }
 
-func (e liftTestEngine) LiftBlockActions(batch []firewall.BlockAction) ([]bool, error) {
+func (e liftTestEngine) LiftBlockActions(batch []firewall.BlockAction, _ string) ([]bool, error) {
 	return e.lift(batch)
 }
 
@@ -309,7 +315,7 @@ func TestLiftPendingRowDoesNotAnswerLocalGeneration(t *testing.T) {
 			})
 			engine := liftTestEngine{blocks, func(batch []firewall.BlockAction) ([]bool, error) {
 				submitLocal()
-				return blocks.LiftBlockActions(batch)
+				return blocks.LiftBlockActions(batch, "")
 			}}
 			setOwnerHook(t, o, &o.opts.Blocks, func() BlockEngine { return engine })
 			if ok, err := o.LiftCentral(liftTarget(t, ip)); !ok || err != nil {
@@ -437,7 +443,7 @@ func TestLiftShortBatchRetriesEveryRow(t *testing.T) {
 	}
 	short := true
 	engine := liftTestEngine{blocks, func(batch []firewall.BlockAction) ([]bool, error) {
-		gone, err := blocks.LiftBlockActions(batch)
+		gone, err := blocks.LiftBlockActions(batch, "")
 		if short {
 			short = false
 			return gone[:len(gone)-1], err

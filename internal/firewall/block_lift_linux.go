@@ -79,6 +79,7 @@ func (e *Engine) checkLiftRowLocked(state FirewallState, expected BlockedEntry) 
 // in one state write and one kernel batch under the engine lock. A lift is
 // not an operator release and runs no release hook. An element stays while
 // another unexpired row stands at its address; the lifted rows still go.
+// The file audit records each removed row with reason.
 //
 // An action answers true once none of its rows remains and its address
 // holds no element that no other row claims, so a lift repeated after a
@@ -88,7 +89,7 @@ func (e *Engine) checkLiftRowLocked(state FirewallState, expected BlockedEntry) 
 // error answers nothing. Rows already removed stay removed: the address
 // stays blocked until a later lift deletes the element. A range's rows go
 // and the same batch rebuilds the subnet sets without them.
-func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
+func (e *Engine) LiftBlockActions(actions []BlockAction, reason string) ([]bool, error) {
 	if len(actions) > MaxBlockBatchMembers {
 		return nil, fmt.Errorf("a lift names at most %d blocks", MaxBlockBatchMembers)
 	}
@@ -118,7 +119,7 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = e.removeLiftRowsLocked(&snap.prior, named, canonical); err != nil {
+	if err = e.removeLiftRowsLocked(&snap.prior, named, canonical, reason); err != nil {
 		return nil, err
 	}
 
@@ -202,7 +203,7 @@ func (e *Engine) LiftBlockActions(actions []BlockAction) ([]bool, error) {
 	return out, nil
 }
 
-func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockAction]bool, actions []BlockAction) error {
+func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockAction]bool, actions []BlockAction, reason string) error {
 	removed := make(map[BlockAction]bool)
 	drop := func(m BlockAction) bool {
 		if named[m] {
@@ -230,7 +231,7 @@ func (e *Engine) removeLiftRowsLocked(state *FirewallState, named map[BlockActio
 			if m.Net.IsValid() {
 				target = m.Net.String()
 			}
-			e.legacyFileAuditLocked("lift", target, "", SourceAutoResponse, 0)
+			e.legacyFileAuditLocked("lift", target, reason, SourceAutoResponse, 0)
 			delete(removed, m)
 		}
 	}
