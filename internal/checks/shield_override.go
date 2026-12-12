@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ type ShieldOverride struct {
 	env            bool
 	scoped, shared bool
 	unverified     bool
+	module         bool
 	// start and end cover the whole physical lines of the setting.
 	start, end int
 }
@@ -116,6 +118,7 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 			}
 			if ok {
 				o.scoped, o.unverified = scopes.restricted, scopes.unverified
+				o.module = len(scopes.stack) != 0
 				add(o, logical.span.Start, min(logical.span.End+1, len(content)))
 			}
 		}
@@ -135,8 +138,16 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 // exceptions before filtering out settings that name the Shield itself.
 func directoryWideShieldSettings(settings []ShieldOverride) bool {
 	last := lastConfirmedSetting(settings)
+	if last == nil {
+		return false
+	}
 	for _, o := range settings {
-		if o.scoped || o.unverified && (last == nil || last.env || o.env || o.Target != last.Target) {
+		if o.scoped || o.unverified && (last.env || o.env) {
+			return false
+		}
+		// LiteSpeed can apply multiple handlers. Do not choose between
+		// conflicting plugin paths by the order of the blocks.
+		if (o.module || last.module) && o.Target != last.Target {
 			return false
 		}
 	}
@@ -199,10 +210,16 @@ func (s *shieldApacheScopes) consume(text string, server platform.WebServer) {
 		s.invalid = true
 		return
 	}
-	if fields[1] != "LiteSpeed" || server != platform.WSLiteSpeed {
+	if server != platform.WSLiteSpeed || !liteSpeedAppliesModule(fields[1]) {
 		s.unverified = true
 	}
 }
+
+// LiteSpeed Enterprise 6.3 applies these blocks to its own PHP and skips
+// lsapi_module, which names Apache's module. Measured, not documented.
+var reLiteSpeedPHPModule = regexp.MustCompile(`^(?:LiteSpeed|mod_php[0-9]*\.c|php[0-9]*_module)$`)
+
+func liteSpeedAppliesModule(name string) bool { return reLiteSpeedPHPModule.MatchString(name) }
 
 func apacheShieldSetting(fields []string, condition bool) (ShieldOverride, bool) {
 	env := func(key, value string, shared bool) (ShieldOverride, bool) {

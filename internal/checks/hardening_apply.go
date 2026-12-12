@@ -19,6 +19,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -41,7 +42,7 @@ var (
 	hardeningPHPFPMRestart   = "/scripts/restartsrv_apache_php_fpm"
 	// LiteSpeed restarts its detached lsphp processes when this file appears.
 	hardeningLSWSCtrl           = "/usr/local/lsws/bin/lswsctrl"
-	hardeningLSPHPRestartMarker = "/usr/local/lsws/admin/tmp/.lsphp_restart.txt"
+	hardeningLSPHPRestartMarker = platform.LiteSpeedPHPRestartMarker
 	hardeningTmpDirs            = map[string]string{
 		"os_tmp_permissions":     "/tmp",
 		"os_var_tmp_permissions": "/var/tmp",
@@ -1310,34 +1311,11 @@ func reloadPHP(dirs []string) string {
 		}
 	}
 	if info, err := os.Stat(hardeningLSWSCtrl); err == nil && info.Mode().IsRegular() {
-		if err := touchNoFollow(hardeningLSPHPRestartMarker); err != nil {
+		if err := safepath.TouchRegular(hardeningLSPHPRestartMarker, 0o600); err != nil {
 			notes = append(notes, "Restart LiteSpeed PHP manually ("+err.Error()+").")
 		} else {
 			notes = append(notes, "LiteSpeed PHP restart requested.")
 		}
 	}
 	return strings.Join(notes, " ")
-}
-
-// touchNoFollow creates path if needed without following a symlink in its
-// place, so a planted link cannot point the write elsewhere.
-func touchNoFollow(path string) error {
-	// #nosec G304 -- fixed LiteSpeed path chosen by the fixer.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Nlink != 1 {
-		return fmt.Errorf("%s must have a single link", path)
-	}
-	return safepath.SetModTime(f, time.Now())
 }

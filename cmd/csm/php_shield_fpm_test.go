@@ -7,11 +7,36 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
+
+func shieldRestartMarker(t *testing.T, server platform.WebServer) string {
+	t.Helper()
+	platform.ResetForTest()
+	platform.SetOverrides(platform.Overrides{WebServer: &server})
+	t.Cleanup(platform.ResetForTest)
+	prev := phpShieldLSPHPRestartFile
+	t.Cleanup(func() { phpShieldLSPHPRestartFile = prev })
+	phpShieldLSPHPRestartFile = filepath.Join(t.TempDir(), ".lsphp_restart.txt")
+	return phpShieldLSPHPRestartFile
+}
+
+func shieldRestartConfig(t *testing.T) string {
+	t.Helper()
+	t.Setenv("CSM_CONFIG_DIR", t.TempDir())
+	path := filepath.Join(t.TempDir(), "csm.yaml")
+	if err := os.WriteFile(path, []byte("php_shield:\n  enabled: true\nintegrity:\n  binary_hash: ''\n  config_hash: ''\n  confd_hash: ''\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 // Writing the Shield setting restarts the PHP-FPM services that read their
 // ini before it, once each; an unchanged setting restarts nothing.
 func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
+	marker := shieldRestartMarker(t, platform.WSApache)
 	dir := t.TempDir()
 	proc := t.TempDir()
 	prevGlobs, prevProc, prevPath := phpShieldIniDirGlobs, phpShieldProcRoot, phpShieldPath
@@ -44,7 +69,7 @@ func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
 	}
 	var restarted []string
 	fail := false
-	inst := &Installer{operations: &installerOperations{runCommand: func(name string, args ...string) error {
+	inst := &Installer{ConfigPath: shieldRestartConfig(t), operations: &installerOperations{runCommand: func(name string, args ...string) error {
 		restarted = append(restarted, name+" "+strings.Join(args, " "))
 		if fail {
 			return os.ErrPermission
@@ -59,15 +84,18 @@ func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
 	if deployed != 2 || !slices.Equal(changed, []string{filepath.Join(dir, "ea-php82", "php.d")}) {
 		t.Fatalf("deployed %d, changed %v", deployed, changed)
 	}
-	if err := inst.restartPHPFPM(changed); err != nil {
+	if err := inst.restartShieldPHP(changed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(restarted, []string{"systemctl restart ea-php82-php-fpm.service"}) {
 		t.Fatalf("restarted %v", restarted)
 	}
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("requested a LiteSpeed restart on Apache: %v", err)
+	}
 	fail = true
 	restarted = nil
-	if err := inst.restartPHPFPM(changed); !errors.Is(err, os.ErrPermission) {
+	if err := inst.restartShieldPHP(changed); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("restart error = %v", err)
 	}
 	if !slices.Equal(restarted, []string{"systemctl restart ea-php82-php-fpm.service"}) {
@@ -79,25 +107,34 @@ func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
 }
 
 func TestShieldDisableRemovesAllDiscoveredSettings(t *testing.T) {
-	t.Setenv("CSM_CONFIG_DIR", t.TempDir())
+	marker := shieldRestartMarker(t, platform.WSApache)
+	configPath := shieldRestartConfig(t)
+	if err := os.WriteFile(filepath.Join(os.Getenv("CSM_CONFIG_DIR"), "server.yaml"), []byte("web_server:\n  type: litespeed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	_, dir := setupShieldCoverageDoctor(t, shieldContent, true)
 	setupShieldAltFPM(t, dir)
 	var restarted []string
-	inst := &Installer{ConfigPath: filepath.Join(t.TempDir(), "csm.yaml"), operations: &installerOperations{
+	inst := &Installer{ConfigPath: configPath, operations: &installerOperations{
 		getuid: func() int { return 0 },
 		runCommand: func(name string, args ...string) error {
 			if _, err := os.Lstat(filepath.Join(dir, "zzz_csm_shield.ini")); !os.IsNotExist(err) {
-				t.Fatal("restarted before removing the ini")
+				t.Error("restarted before removing the ini")
 			}
 			restarted = append(restarted, name+" "+strings.Join(args, " "))
 			return nil
 		},
 	}}
-	if err := os.WriteFile(inst.ConfigPath, []byte("php_shield:\n  enabled: true\nintegrity:\n  binary_hash: ''\n  config_hash: ''\n  confd_hash: ''\n"), 0600); err != nil {
-		t.Fatal(err)
+	var disableErr error
+	output := captureStdout(t, func() { disableErr = inst.DisablePHPShield() })
+	if disableErr != nil {
+		t.Fatal(disableErr)
 	}
-	if err := inst.DisablePHPShield(); err != nil {
-		t.Fatal(err)
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("missing LiteSpeed restart request: %v, %v", info, err)
+	}
+	if !strings.Contains(output, "LiteSpeed PHP restart requested") || strings.Contains(output, "restart lsws") {
+		t.Errorf("misleading restart instructions: %q", output)
 	}
 	if !slices.Equal(restarted, []string{"systemctl restart alt-php83-fpm.service"}) {
 		t.Fatalf("restarted %v", restarted)
@@ -127,5 +164,114 @@ func TestShieldIniWriteDoesNotFollowLinks(t *testing.T) {
 	}
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		t.Errorf("missing regular Shield ini: %v", err)
+	}
+}
+
+// LiteSpeed keeps detached PHP processes running; touching its restart file
+// makes them read the new setting. Without LiteSpeed nothing is created.
+func TestShieldIniChangeRestartsLiteSpeedPHP(t *testing.T) {
+	shieldRestartMarker(t, platform.WSNone)
+	prevProc := phpShieldProcRoot
+	t.Cleanup(func() { phpShieldProcRoot = prevProc })
+	phpShieldProcRoot = t.TempDir()
+	if err := os.WriteFile(filepath.Join(phpShieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inst := &Installer{ConfigPath: shieldRestartConfig(t), operations: &installerOperations{runCommand: func(string, ...string) error { return nil }}}
+
+	phpShieldLSPHPRestartFile = filepath.Join(t.TempDir(), "missing", ".lsphp_restart.txt")
+	if err := inst.restartShieldPHP([]string{"/opt/alt/php83/etc/php.d"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(phpShieldLSPHPRestartFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created a restart file without LiteSpeed: %v", err)
+	}
+
+	shieldRestartMarker(t, platform.WSLiteSpeed)
+	if err := os.WriteFile(phpShieldLSPHPRestartFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Unix(946684800, 0)
+	if err := os.Chtimes(phpShieldLSPHPRestartFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.restartShieldPHP(nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(phpShieldLSPHPRestartFile)
+	if err != nil || !before.ModTime().Equal(old) {
+		t.Fatalf("unexpected marker for an unchanged setting: %v, %v", before, err)
+	}
+	if restartErr := inst.restartShieldPHP([]string{"/opt/alt/php83/etc/php.d"}); restartErr != nil {
+		t.Fatal(restartErr)
+	}
+	after, err := os.Stat(phpShieldLSPHPRestartFile)
+	if err != nil || !after.ModTime().After(old) || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+		t.Fatalf("expected a timestamp change in place: %v, %v", after, err)
+	}
+	if data, err := os.ReadFile(phpShieldLSPHPRestartFile); err != nil || string(data) != "keep" {
+		t.Fatalf("marker content changed: %q, %v", data, err)
+	}
+}
+
+func TestShieldLiteSpeedRestartErrors(t *testing.T) {
+	_, dir := setupShieldCoverageDoctor(t, shieldContent, true)
+	setupShieldAltFPM(t, dir)
+	for _, kind := range []string{"directory", "missing parent", "symlink", "hard link", "linked parent"} {
+		t.Run(kind, func(t *testing.T) {
+			marker := shieldRestartMarker(t, platform.WSLiteSpeed)
+			target := filepath.Join(t.TempDir(), filepath.Base(marker))
+			if err := os.WriteFile(target, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Unix(946684800, 0)
+			if err := os.Chtimes(target, old, old); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch kind {
+			case "directory":
+				err = os.Mkdir(marker, 0o700)
+			case "missing parent":
+				phpShieldLSPHPRestartFile = filepath.Join(t.TempDir(), "missing", filepath.Base(marker))
+			case "symlink":
+				err = os.Symlink(target, marker)
+			case "hard link":
+				err = os.Link(target, marker)
+			case "linked parent":
+				err = os.Symlink(filepath.Dir(target), marker)
+				phpShieldLSPHPRestartFile = filepath.Join(marker, filepath.Base(target))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			inst := &Installer{ConfigPath: shieldRestartConfig(t), operations: &installerOperations{runCommand: func(name string, args ...string) error {
+				calls = append(calls, name+" "+strings.Join(args, " "))
+				return os.ErrPermission
+			}}}
+			err = inst.restartShieldPHP([]string{dir})
+			if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "restart LiteSpeed PHP manually") ||
+				!slices.Equal(calls, []string{"systemctl restart alt-php83-fpm.service"}) {
+				t.Errorf("expected both restart failures, calls %v, error %v", calls, err)
+			}
+			if info, err := os.Stat(target); err != nil || !info.ModTime().Equal(old) {
+				t.Errorf("unrelated file changed: %v, %v", info, err)
+			}
+		})
+	}
+}
+
+// An old or unfinished config must not fail a Shield change: the web
+// server then comes from detection.
+func TestShieldLiteSpeedRestartWithUnreadableConfig(t *testing.T) {
+	marker := shieldRestartMarker(t, platform.WSLiteSpeed)
+	t.Setenv("CSM_CONFIG_DIR", t.TempDir())
+	inst := &Installer{ConfigPath: filepath.Join(t.TempDir(), "missing.yaml")}
+	if err := inst.restartWebPHP(); err != nil {
+		t.Fatalf("config error failed the change: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("LiteSpeed PHP restart not requested: %v", err)
 	}
 }

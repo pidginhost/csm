@@ -26,6 +26,8 @@ import (
 	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/safepath"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1044,15 +1046,16 @@ func (inst *Installer) DeployModSecRules() {
 }
 
 var (
-	phpShieldPath            = phpshield.ScriptPath
-	phpShieldConfPath        = phpshield.ConfPath
-	phpShieldEventDirMode    = os.FileMode(0711)
-	phpShieldEventLogMode    = os.FileMode(0600)
-	phpShieldEventDir        = phpshield.EventDir
-	phpShieldEventSocketPath = phpshield.EventSocketPath
-	phpShieldEventLogPath    = phpshield.EventLogPath
-	phpShieldIniDirGlobs     = phpshield.IniDirGlobs
-	phpShieldProcRoot        = "/proc"
+	phpShieldPath             = phpshield.ScriptPath
+	phpShieldConfPath         = phpshield.ConfPath
+	phpShieldEventDirMode     = os.FileMode(0711)
+	phpShieldEventLogMode     = os.FileMode(0600)
+	phpShieldEventDir         = phpshield.EventDir
+	phpShieldEventSocketPath  = phpshield.EventSocketPath
+	phpShieldEventLogPath     = phpshield.EventLogPath
+	phpShieldIniDirGlobs      = phpshield.IniDirGlobs
+	phpShieldProcRoot         = "/proc"
+	phpShieldLSPHPRestartFile = platform.LiteSpeedPHPRestartMarker
 )
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
@@ -1512,17 +1515,42 @@ func writePHPShieldIniFiles() (deployed int, changed []string, err error) {
 	return deployed, changed, err
 }
 
+func (inst *Installer) restartWebPHP() error {
+	// The CLI runs without the daemon's platform overrides. A config that
+	// does not load must not fail the change, so detection fills in.
+	server := platform.WSNone
+	if confDir, err := resolveConfDirFromArgs(os.Args); err == nil {
+		if cfg, err := config.LoadWithDirOptions(inst.ConfigPath, confDir, secretFreeLoadOptions); err == nil {
+			server = platform.WebServer(cfg.WebServer.Type)
+		}
+	}
+	if server == platform.WSNone {
+		server = platform.Detect().WebServer
+	}
+	switch server {
+	case platform.WSLiteSpeed:
+		if err := safepath.TouchRegular(phpShieldLSPHPRestartFile, 0o644); err != nil {
+			return fmt.Errorf("restart LiteSpeed PHP manually: %w", err)
+		}
+		fmt.Println("  LiteSpeed PHP restart requested")
+	case platform.WSApache:
+		fmt.Println("  If Apache runs PHP directly, reload it with apachectl graceful")
+	}
+	return nil
+}
+
 // A reload re-executes the master with its old start time, so only a
 // restart lets coverage checks establish that it read the new setting.
-func (inst *Installer) restartPHPFPM(dirs []string) error {
+func (inst *Installer) restartShieldPHP(dirs []string) error {
 	if len(dirs) == 0 {
 		return nil
 	}
 	ops := inst.ops()
 	var done []string
-	masters, err := phpshield.FPMMasters(phpShieldProcRoot)
-	if err != nil {
-		err = fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", err)
+	err := inst.restartWebPHP()
+	masters, scanErr := phpshield.FPMMasters(phpShieldProcRoot)
+	if scanErr != nil {
+		err = errors.Join(err, fmt.Errorf("incomplete PHP-FPM scan, verify affected services manually: %w", scanErr))
 	}
 	for _, m := range masters {
 		if !slices.Contains(dirs, m.IniDir) || slices.Contains(done, m.Unit) {
@@ -1569,14 +1597,13 @@ func (inst *Installer) InstallPHPShield() error {
 	inst.deployShieldConfig()
 
 	deployed, changed, writeErr := writePHPShieldIniFiles()
-	restartErr := inst.restartPHPFPM(changed)
+	restartErr := inst.restartShieldPHP(changed)
 
 	if deployed == 0 {
 		fmt.Println("  Warning: no PHP versions found to configure. Deploy manually:")
 		fmt.Printf("  echo 'auto_prepend_file = %s' > /path/to/php.d/zzz_csm_shield.ini\n", phpShieldPath)
 	} else {
 		fmt.Printf("  PHP Shield configured for %d PHP versions\n", deployed)
-		fmt.Println("  Restart PHP: systemctl restart lsws || apachectl graceful")
 	}
 
 	// Patch config to enable PHP Shield monitoring in daemon.
@@ -1621,14 +1648,13 @@ func (inst *Installer) EnablePHPShield() error {
 
 	inst.deployShieldConfig()
 	deployed, changed, writeErr := writePHPShieldIniFiles()
-	restartErr := inst.restartPHPFPM(changed)
+	restartErr := inst.restartShieldPHP(changed)
 
 	if err := errors.Join(writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
 		return err
 	}
 
 	fmt.Printf("PHP Shield enabled for %d PHP versions\n", deployed)
-	fmt.Println("Restart PHP: systemctl restart lsws || apachectl graceful")
 	fmt.Println("Restart CSM: systemctl restart csm.service")
 	return nil
 }
@@ -1652,13 +1678,12 @@ func (inst *Installer) DisablePHPShield() error {
 		}
 		removed = append(removed, dir)
 	}
-	restartErr := inst.restartPHPFPM(removed)
+	restartErr := inst.restartShieldPHP(removed)
 	if err := errors.Join(removeErr, restartErr, inst.patchConfigPHPShield(false)); err != nil {
 		return err
 	}
 
 	fmt.Println("PHP Shield disabled (ini files removed, shield PHP file preserved)")
-	fmt.Println("Restart PHP: systemctl restart lsws || apachectl graceful")
 	fmt.Println("Restart CSM: systemctl restart csm.service (puts back the per-directory prepend settings CSM switched off)")
 	return nil
 }
