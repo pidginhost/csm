@@ -83,12 +83,21 @@ func sprayFinding(constituents int) alert.Finding {
 	return f
 }
 
+// A spray can mint several roots before submitting any. Identify each
+// submission by the evidence it actually carries.
+func withSprayAdmission(t *testing.T) *fakeAdmission {
+	t.Helper()
+	a := withAdmission(t)
+	a.mint = func(f alert.Finding) admission.Evidence { return realRoot(t, f) }
+	return a
+}
+
 // A subnet spray asks admission to block its prefix through the mail
 // subnet entry, one root per counted address, newest first and at most as
 // many as a candidate holds; a prefix the legacy path already blocked is
 // still asked for.
 func TestMailSprayAsksAdmissionForItsSubnet(t *testing.T) {
-	a := withAdmission(t)
+	a := withSprayAdmission(t)
 	blocker := withBlocker(t)
 	withChallengeList(t, nil)
 	cfg := liveAutoBlockConfig(t)
@@ -225,11 +234,8 @@ func TestMailSprayHandsProtectedPrefixToAdmission(t *testing.T) {
 	}
 }
 
-// While admission runs mail spray ranges, a root that fails to mint is no
-// answer for the range. A spray whose roots all fail to mint, or one
-// recorded without constituents whose own observation fails, stays with
-// legacy, which writes the range. The roots the ledger answered decide
-// the range without the ones that failed.
+// Evidence failures alone leave a spray with legacy. If any evidence
+// mints, the submitted roots decide the range.
 func TestSprayRangeWithoutMintedRootStaysLegacy(t *testing.T) {
 	refused := &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseKindNotAllowed, Detail: "no parser vouched for the address"}
 	for _, tc := range []struct {
@@ -284,6 +290,7 @@ func TestSprayOfRefusedEdgesBlocksNoRange(t *testing.T) {
 		{"no constituents", 0, "", proxyPeerRefusal()},
 		{"edge beside unattributed roots", 3, "198.51.100.3", unattributed},
 		{"every root unreachable", 3, "", unreachable},
+		{"unreachable without constituents", 0, "", unreachable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := withAdmission(t)
@@ -303,6 +310,91 @@ func TestSprayOfRefusedEdgesBlocksNoRange(t *testing.T) {
 			if got := a.responses(); len(got) != 0 {
 				t.Fatalf("responses = %+v, want none", got)
 			}
+			if len(a.refused) != max(tc.constituents, 1) {
+				t.Fatalf("refusals = %v, want one per observation", a.refused)
+			}
+		})
+	}
+}
+
+// A policy change during a spray must not split one range between owners.
+func TestSprayRefusalUsesOneAdmissionSnapshot(t *testing.T) {
+	a := withAdmission(t)
+	a.executes = true
+	a.mintErr = proxyPeerRefusal()
+	preview := &fakeAdmission{mintErr: proxyPeerRefusal()}
+	SetResponseAdmission(scanSwitchAdmission{a, func() { SetResponseAdmission(preview) }})
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{sprayFinding(2)})
+	if len(b.blockedSubnet) != 0 || len(a.refused) != 2 || len(preview.refused) != 0 {
+		t.Fatalf("legacy blocks %v, live refusals %v, preview refusals %v", b.blockedSubnet, a.refused, preview.refused)
+	}
+}
+
+// A single refused address protects the whole spray, even when other
+// roots could execute or a closed ingress would send them back to legacy.
+func TestSprayRefusalProtectsMixedRange(t *testing.T) {
+	closed := &admission.Error{Reason: admission.ReasonEngineUnavailable}
+	for _, tc := range []struct {
+		name       string
+		refused    int
+		cause      admission.Cause
+		respondErr error
+		preview    bool
+	}{
+		{"newest edge", admission.MaxRoots, admission.CauseProxyPeer, nil, false},
+		{"oldest edge", 0, admission.CauseProxyPeer, nil, false},
+		{"edge before closed ingress", admission.MaxRoots, admission.CauseProxyPeer, closed, false},
+		{"unreachable after closed ingress", 1, admission.CauseUnreachable, closed, false},
+		{"preview leaves legacy in charge", admission.MaxRoots, admission.CauseProxyPeer, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withSprayAdmission(t)
+			a.executes, a.respondErr = true, tc.respondErr
+			if tc.preview {
+				a.entries = []admission.Entry{admission.EntryScan}
+			}
+			f := sprayFinding(admission.MaxRoots + 1)
+			refused := &f.SprayConstituents[tc.refused]
+			if tc.cause == admission.CauseProxyPeer {
+				refused.Observation.Producer = string(ProducerStalwartLog)
+				withKnownProxyPrefixes(t, refused.Address+"/32")
+			}
+			a.mintErrFor = func(root alert.Finding) error {
+				if root.SourceIP == refused.Address && tc.cause == admission.CauseUnreachable {
+					return proxiedClientRefusal()
+				}
+				_, _, err := AdmissionEvidence(root)
+				return err
+			}
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+			if tc.preview {
+				if len(b.blockedSubnet) != 1 || b.blockedSubnet[0] != f.CIDRs[0] {
+					t.Errorf("legacy subnets %v, want %v", b.blockedSubnet, f.CIDRs)
+				}
+			} else if len(b.blockedSubnet) != 0 {
+				t.Errorf("legacy blocked %v despite refusal", b.blockedSubnet)
+			}
+			if len(a.refused) != 1 || a.refused[0] != f.Check {
+				t.Errorf("refusals %v, want one for %s", a.refused, f.Check)
+			}
+			got := a.responses()
+			if len(got) != admission.MaxRoots {
+				t.Fatalf("submitted %d roots, want %d", len(got), admission.MaxRoots)
+			}
+			for i, call := range got {
+				index := admission.MaxRoots - i
+				if index <= tc.refused {
+					index--
+				}
+				want := f.SprayConstituents[index].Observation.Cursor
+				if !call.preview || call.cursor != want || call.target != f.CIDRs[0] {
+					t.Fatalf("root %d = %+v, want preview of %s for %s", i, call, want, f.CIDRs[0])
+				}
+			}
 		})
 	}
 }
@@ -310,7 +402,7 @@ func TestSprayOfRefusedEdgesBlocksNoRange(t *testing.T) {
 // Failed mints occupy no space in a candidate. Older observations can still
 // supply the bounded set of roots for the range.
 func TestSprayFillsRootBudgetWithMintedEvidence(t *testing.T) {
-	a := withAdmission(t)
+	a := withSprayAdmission(t)
 	a.executes = true
 	f := sprayFinding(2*admission.MaxRoots + 1)
 	newestValid := admission.MaxRoots + 1
