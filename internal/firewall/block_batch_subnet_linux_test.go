@@ -843,15 +843,17 @@ func TestPrefixRefusesRulesChangedDuringTheBatch(t *testing.T) {
 // lifetime, while the subnet set holds the row's whole prefix, is refused
 // as an existing effect naming that row: at the batch check, in the
 // admission snapshot and at the apply, which writes and sends nothing. A
-// row ending before the member, an unverified row or a prefix the kernel
-// does not hold leaves the member its own element.
+// row ending before the member, an expired row still in the kernel, an
+// unverified row or a prefix the kernel does not hold leaves the member
+// its own element.
 func TestAddressCoveredBySubnetIsExistingEffect(t *testing.T) {
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	owned := SubnetEntry{CIDR: "198.51.100.0/24", Reason: "lane general", BlockedAt: at, ExpiresAt: at.Add(time.Hour), ActionID: "act_0123456789abcdef0123456789abcdef"}
 	operator := SubnetEntry{CIDR: "198.51.100.0/25", Reason: "operator", BlockedAt: at.Add(-time.Hour)}
 	six := SubnetEntry{CIDR: "2001:db8:1::/64", Reason: "lane general", BlockedAt: at, ExpiresAt: at.Add(2 * time.Hour), ActionID: "act_fedcba9876543210fedcba9876543210"}
-	short, unverified := owned, owned
+	short, expired, unverified := owned, owned, owned
 	short.ExpiresAt = at.Add(30 * time.Minute)
+	expired.ExpiresAt = at.Add(-time.Minute)
 	unverified.Unverified = true
 	for name, tc := range map[string]struct {
 		row      SubnetEntry
@@ -863,6 +865,7 @@ func TestAddressCoveredBySubnetIsExistingEffect(t *testing.T) {
 		"permanent operator row":   {operator, "198.51.100.20", true, BlockCheck{Refusal: BlockRefusedExisting, Existing: ExistingBlock{ID: subnetEffectID(operator)}}},
 		"IPv6 range":               {six, "2001:db8:1::20", true, BlockCheck{Refusal: BlockRefusedExisting, Existing: ExistingBlock{ID: six.ActionID, ExpiresAt: six.ExpiresAt}}},
 		"range ending first":       {short, "198.51.100.20", true, BlockCheck{}},
+		"expired range":            {expired, "198.51.100.20", true, BlockCheck{}},
 		"unverified range":         {unverified, "198.51.100.20", true, BlockCheck{}},
 		"not in the kernel":        {owned, "198.51.100.20", false, BlockCheck{}},
 		"address outside":          {owned, "192.0.2.20", true, BlockCheck{}},

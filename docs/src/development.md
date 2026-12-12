@@ -1622,7 +1622,9 @@ A candidate refused as an existing effect can name the block that enforces it, w
 - as the admission action that wrote it;
 - by the firewall's `eff_` name of an operator or earlier block.
 
-Two calls end a pick that way:
+The owner checks the firewall before reservation. That check is what ends a covered address. When an enforced subnet holds the address for its whole lifetime, the pick ends uncharged as an existing effect linked to the subnet. The ledger's own range records never end an address. A ledger record can outlive its range after an operator unblock or a web unban, so a fresh observation still triggers a block. The earlier link stays in history. If a long grant falls back to the normal lifetime, the owner checks the shorter request again.
+
+The owner records an existing effect in two ways:
 
 - `TerminateExisting` ends a queued pick, including a retry whose earlier attempt never ran.
 - `FinishExisting` fails the current attempt, keeping its charge, and ends the pick linked in the same transaction. On the pick's last attempt it leaves the pick failed.
@@ -1822,7 +1824,9 @@ Each member is checked against one state and kernel snapshot over bounded fresh 
 
 #### When an address counts as already blocked
 
-An address counts as already blocked only when a verified row and its kernel element agree. The element must be untimed for a permanent row. For a timed row it must have the time the row has left, accounting for elapsed time across both set reads and all member checks.
+An enforced subnet can cover an address without a separate address element. The firewall must verify the subnet row, its entire prefix in the kernel, the input drop and any required forwarding gate. The subnet must be permanent or end at least as late as the requested address block. No timeout slack applies to this comparison. If the subnet set cannot be read, the address still qualifies for its own block.
+
+For an individual address block, the verified row and its kernel element must agree. The element must be untimed for a permanent row. For a timed row it must have the time the row has left, accounting for elapsed time across all set reads and member checks.
 
 - Apply results also age existing-block proofs through the batch's writes.
 - A timed proof that can already have expired is not coverage, even if its row has time left within the readback slack.
