@@ -704,3 +704,32 @@ func TestHeldRangeKeepsItsOwnLeaseUnderWiderBlock(t *testing.T) {
 		t.Fatalf("held after kernel flush = %v, %v", held, err)
 	}
 }
+
+// An unban removes a confirmed range by its row as read, and the held
+// check then answers the range's action gone, so its owner stops counting
+// it. An unconfirmed range is not an enforced row: the removal refuses it
+// and leaves its row for retirement.
+func TestUnbanRemovedRangeIsNotHeld(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	confirmed := SubnetEntry{CIDR: "198.51.100.0/24", Reason: "lane general", Source: SourceAutoResponse, BlockedAt: at, ExpiresAt: at.Add(time.Hour), ActionID: "act_confirmed"}
+	unconfirmed := SubnetEntry{CIDR: "2001:db8:1::/64", Reason: "lane general", Source: SourceAutoResponse, BlockedAt: at, ExpiresAt: at.Add(time.Hour), ActionID: "act_unconfirmed", Unverified: true}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{confirmed, unconfirmed}})
+	f.nets = []netip.Prefix{netip.MustParsePrefix(confirmed.CIDR)}
+	actions := []BlockAction{subnetAction(confirmed)}
+	if held, err := f.e.HeldBlockActions(actions); err != nil || !slices.Equal(held, []bool{true}) {
+		t.Fatalf("held before the unban = %v, %v; want held", held, err)
+	}
+	if err := f.e.UnblockSubnetIfUnchanged(unconfirmed); !errors.Is(err, ErrBlockChanged) {
+		t.Fatalf("removing the unconfirmed range = %v, want ErrBlockChanged", err)
+	}
+	f.onFlush = func() { f.nets = nil }
+	if err := f.e.UnblockSubnetIfUnchanged(confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.storedNets(t); !slices.Equal(got, []SubnetEntry{unconfirmed}) {
+		t.Fatalf("rows after the unban = %+v, want only the unconfirmed range", got)
+	}
+	if held, err := f.e.HeldBlockActions(actions); err != nil || !slices.Equal(held, []bool{false}) {
+		t.Fatalf("held after the unban = %v, %v; want gone", held, err)
+	}
+}

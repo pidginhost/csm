@@ -764,9 +764,11 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	}
 	checks.DropAutoBlockThreatRow(req.IP)
 
-	// 2. Also remove covering subnet blocks that CSM added automatically. A
-	// subnet an operator blocked, or whose automatic ownership is unproven,
-	// stays: one address's unban must not reopen it, whoever asks.
+	// 2. Also remove covering subnet blocks that CSM added automatically:
+	// a legacy automatic row, or a range admission applied and confirmed.
+	// A subnet an operator blocked, or whose automatic ownership is
+	// unproven, stays: one address's unban must not reopen it, whoever
+	// asks. An unconfirmed admission range stays for its owner to settle.
 	// A corrupt state file only costs us the subnet sweep; the IP unblock
 	// above already ran, so skip this step rather than fail the whole unban.
 	state, stateErr := firewall.LoadState(s.cfg.StatePath)
@@ -777,7 +779,7 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 			if err != nil || !network.Contains(parsedIP) {
 				continue
 			}
-			if !sn.Automatic {
+			if !sn.Automatic && (sn.ActionID == "" || sn.Unverified) {
 				if subnetKept == "" {
 					subnetKept = sn.CIDR
 				}
