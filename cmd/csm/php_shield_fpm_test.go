@@ -261,3 +261,17 @@ func TestShieldLiteSpeedRestartErrors(t *testing.T) {
 		})
 	}
 }
+
+// An old or unfinished config must not fail a Shield change: the web
+// server then comes from detection.
+func TestShieldLiteSpeedRestartWithUnreadableConfig(t *testing.T) {
+	marker := shieldRestartMarker(t, platform.WSLiteSpeed)
+	t.Setenv("CSM_CONFIG_DIR", t.TempDir())
+	inst := &Installer{ConfigPath: filepath.Join(t.TempDir(), "missing.yaml")}
+	if err := inst.restartWebPHP(); err != nil {
+		t.Fatalf("config error failed the change: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("LiteSpeed PHP restart not requested: %v", err)
+	}
+}

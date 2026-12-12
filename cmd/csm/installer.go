@@ -1516,16 +1516,14 @@ func writePHPShieldIniFiles() (deployed int, changed []string, err error) {
 }
 
 func (inst *Installer) restartWebPHP() error {
-	// The CLI runs without the daemon's platform overrides.
-	confDir, err := resolveConfDirFromArgs(os.Args)
-	if err != nil {
-		return fmt.Errorf("cannot determine web server, restart PHP manually: %w", err)
+	// The CLI runs without the daemon's platform overrides. A config that
+	// does not load must not fail the change, so detection fills in.
+	server := platform.WSNone
+	if confDir, err := resolveConfDirFromArgs(os.Args); err == nil {
+		if cfg, err := config.LoadWithDirOptions(inst.ConfigPath, confDir, secretFreeLoadOptions); err == nil {
+			server = platform.WebServer(cfg.WebServer.Type)
+		}
 	}
-	cfg, err := config.LoadWithDirOptions(inst.ConfigPath, confDir, secretFreeLoadOptions)
-	if err != nil {
-		return fmt.Errorf("cannot determine web server, restart PHP manually: %w", err)
-	}
-	server := platform.WebServer(cfg.WebServer.Type)
 	if server == platform.WSNone {
 		server = platform.Detect().WebServer
 	}
