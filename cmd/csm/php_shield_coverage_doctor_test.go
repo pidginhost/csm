@@ -156,3 +156,14 @@ func setupShieldAltFPM(t *testing.T, iniDir string) {
 		}
 	}
 }
+
+// With the response on, a listed file holds settings CSM keeps on purpose.
+// Telling the operator to enable the response sends them nowhere.
+func TestShieldDoctorKeptOverrideFix(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{PHPShieldOff: []string{"/home/alice/public_html/.htaccess"}})
+	if len(checks) != 1 || checks[0].Status != "warn" || strings.Contains(checks[0].Fix, "enable auto_response") {
+		t.Fatalf("checks = %+v", checks)
+	}
+}

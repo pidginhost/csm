@@ -60,7 +60,10 @@ func shieldPrependSettings(path string, content []byte) []ShieldOverride {
 	}
 	switch filepath.Base(path) {
 	case ".htaccess":
-		depth, condition := 0, false
+		// One entry per open container: true when it limits which requests
+		// see the setting. <IfModule> only asks which PHP handler is loaded.
+		var scopes []bool
+		condition := false
 		for _, logical := range htaccessLogicalByteLines(content) {
 			text := strings.TrimSpace(logical.text)
 			if text == "" || strings.HasPrefix(text, "#") {
@@ -68,9 +71,12 @@ func shieldPrependSettings(path string, content []byte) []ShieldOverride {
 			}
 			if strings.HasPrefix(text, "<") {
 				if strings.HasPrefix(text, "</") {
-					depth = max(0, depth-1)
+					if n := len(scopes); n > 0 {
+						scopes = scopes[:n-1]
+					}
 				} else {
-					depth++
+					name, _, _ := strings.Cut(strings.TrimSuffix(text[1:], ">"), " ")
+					scopes = append(scopes, !strings.EqualFold(strings.TrimSpace(name), "IfModule"))
 				}
 				continue
 			}
@@ -87,7 +93,7 @@ func shieldPrependSettings(path string, content []byte) []ShieldOverride {
 				condition = false
 			}
 			if ok {
-				o.scoped = depth > 0
+				o.scoped = slices.Contains(scopes, true)
 				add(o, logical.span.Start, min(logical.span.End+1, len(content)))
 			}
 		}
