@@ -296,8 +296,17 @@ func TestAppliedPrefixRowMarksLegacyState(t *testing.T) {
 	}
 	row := appliedRow(t, "8", "198.51.100.7", expires)
 	row.Kind, row.Target, row.FindingID = admission.KindBlockSubnet, prefix, "0123456789abcdef"
+	// A second range delivered after the replay marks when the consumer,
+	// which records in delivery order, has recorded the replay.
+	markerPrefix, err := admission.CanonicalPrefix("203.0.113.0/24", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := appliedRow(t, "9", "203.0.113.7", expires)
+	marker.Kind, marker.Target, marker.FindingID = admission.KindBlockSubnet, markerPrefix, "fedcba9876543210"
 	data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{
 		{CIDR: "198.51.100.0/24", Reason: "CSM auto-block: mail_subnet_spray", Source: firewall.SourceAutoResponse, ActionID: string(row.Attempt.ID), BlockedAt: blockedAt, ExpiresAt: expires, Automatic: true},
+		{CIDR: "203.0.113.0/24", Reason: "CSM auto-block: mail_subnet_spray", Source: firewall.SourceAutoResponse, ActionID: string(marker.Attempt.ID), BlockedAt: blockedAt, ExpiresAt: expires, Automatic: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -326,31 +335,37 @@ func TestAppliedPrefixRowMarksLegacyState(t *testing.T) {
 		close(stop)
 		<-served
 	})
-	notices := func() int {
+	notices := func(cidr string) int {
 		history, _ := st.ReadHistory(10, 0)
 		n := 0
 		for _, f := range history {
-			if f.Check == "auto_block" && f.Severity == alert.Critical && strings.Contains(f.Message, "198.51.100.0/24") {
+			if f.Check == "auto_block" && f.Severity == alert.Critical && strings.Contains(f.Message, cidr) {
 				n++
 			}
 		}
 		return n
 	}
-	for range 2 {
-		if err = opts.Applied([]admission.AuditRow{row}); err != nil {
-			t.Fatal(err)
-		}
+	recorded := func(cidr string) {
+		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
-		for notices() == 0 {
+		for notices(cidr) == 0 {
 			if time.Now().After(deadline) {
-				t.Fatal("the applied range raised no auto_block finding")
+				t.Fatalf("the applied range %s raised no auto_block finding", cidr)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	// The replay is queued behind the first delivery; give it time to land.
-	time.Sleep(50 * time.Millisecond)
-	if n := notices(); n != 1 {
+	if err = opts.Applied([]admission.AuditRow{row}); err != nil {
+		t.Fatal(err)
+	}
+	recorded("198.51.100.0/24")
+	for _, delivered := range []admission.AuditRow{row, marker} {
+		if err = opts.Applied([]admission.AuditRow{delivered}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded("203.0.113.0/24")
+	if n := notices("198.51.100.0/24"); n != 1 {
 		t.Fatalf("%d auto_block findings for the range, want one", n)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "netblock_history.json"))
