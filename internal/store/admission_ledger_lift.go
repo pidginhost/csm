@@ -197,6 +197,9 @@ func checkLiftLayout(tx *bolt.Tx) error {
 // effect while the verified candidate still records the lift.
 func candidateEffect(tx *bolt.Tx, c admission.Candidate, a admission.AttemptRecord) (admission.EffectRecord, bool, error) {
 	rec, _, found, err := loadEffect(tx, a)
+	if found && (rec.ReplacedBy != "" || (rec.Kind() == admission.KindBlockSubnet && rec.Verified())) && !verifiedEffectAgrees(rec, a, c) {
+		return rec, false, admission.ErrCorruptRecord
+	}
 	if err != nil || c.Central != admission.CentralLifted {
 		return rec, found, err
 	}
