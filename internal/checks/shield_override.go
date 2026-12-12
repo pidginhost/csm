@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -199,10 +200,16 @@ func (s *shieldApacheScopes) consume(text string, server platform.WebServer) {
 		s.invalid = true
 		return
 	}
-	if fields[1] != "LiteSpeed" || server != platform.WSLiteSpeed {
+	if server != platform.WSLiteSpeed || !liteSpeedAppliesModule(fields[1]) {
 		s.unverified = true
 	}
 }
+
+// LiteSpeed Enterprise 6.3 applies these blocks to its own PHP and skips
+// lsapi_module, which names Apache's module. Measured, not documented.
+var reLiteSpeedPHPModule = regexp.MustCompile(`^(?:LiteSpeed|mod_php[0-9]*\.c|php[0-9]*_module)$`)
+
+func liteSpeedAppliesModule(name string) bool { return reLiteSpeedPHPModule.MatchString(name) }
 
 func apacheShieldSetting(fields []string, condition bool) (ShieldOverride, bool) {
 	env := func(key, value string, shared bool) (ShieldOverride, bool) {
