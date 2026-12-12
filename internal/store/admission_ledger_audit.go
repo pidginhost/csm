@@ -184,6 +184,15 @@ func (l *AdmissionLedger) PendingAudit(limit int) ([]admission.AuditRow, error) 
 				}
 				row.CentralOnly = c.Central != 0
 			}
+			if row.Kind == admission.KindBlockSubnet && row.Disposition == admission.DispositionApplied {
+				replaced, err := replacedRecords(tx, row.Attempt.ID)
+				if err != nil {
+					return err
+				}
+				for _, rec := range replaced {
+					row.Replaced = append(row.Replaced, rec.Target)
+				}
+			}
 			rows = append(rows, row)
 		}
 		return nil

@@ -155,7 +155,7 @@ func TestImportWithoutALiveLedgerToProtect(t *testing.T) {
 // repairs it. An archive ledger it cannot read counts as behind a live
 // target.
 func TestImportUnreadableLedgers(t *testing.T) {
-	unknown := binary.BigEndian.AppendUint64(nil, featureLive|1<<7)
+	unknown := binary.BigEndian.AppendUint64(nil, featureLive|1<<8)
 	t.Run("unreadable target", func(t *testing.T) {
 		archive := exportLedger(t, restoreLedger(t, ledgerT0, false, "archive"))
 		f := restoreLedger(t, ledgerT0.Add(time.Hour), true, "target")

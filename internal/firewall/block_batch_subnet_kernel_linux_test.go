@@ -48,7 +48,7 @@ func TestKernelBlockBatchPrefixMember(t *testing.T) {
 	if err != nil || results[0].Refusal != BlockRefusedExisting {
 		t.Fatalf("a range inside a legacy block = %+v, %v; want existing effect", results, err)
 	}
-	lifted, err := e.LiftBlockActions([]BlockAction{{Action: v4.Action, Net: v4.Net}, {Action: v6.Action, Net: v6.Net}})
+	lifted, err := e.LiftBlockActions([]BlockAction{{Action: v4.Action, Net: v4.Net}, {Action: v6.Action, Net: v6.Net}}, "")
 	if err != nil || !slices.Equal(lifted, []bool{true, true}) {
 		t.Fatalf("Lift = %v, %v", lifted, err)
 	}

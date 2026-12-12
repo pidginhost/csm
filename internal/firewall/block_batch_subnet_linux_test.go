@@ -327,7 +327,7 @@ func TestRetireHeldLiftSubnetActions(t *testing.T) {
 	}
 
 	f.onFlush = func() { f.nets = []netip.Prefix{netip.MustParsePrefix(operator.CIDR)} }
-	lifted, err := f.e.LiftBlockActions([]BlockAction{action("act_live", live.CIDR)})
+	lifted, err := f.e.LiftBlockActions([]BlockAction{action("act_live", live.CIDR)}, "")
 	if err != nil || !slices.Equal(lifted, []bool{true}) {
 		t.Fatalf("Lift = %v, %v", lifted, err)
 	}
@@ -607,7 +607,7 @@ func TestLiftClearedPrefixLeavesOtherRangesAlone(t *testing.T) {
 	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{other}})
 	f.nets = []netip.Prefix{netip.MustParsePrefix(other.CIDR)}
 	gone := BlockAction{Action: "act_gone", Net: netip.MustParsePrefix("198.51.100.0/25")}
-	got, err := f.e.LiftBlockActions([]BlockAction{gone})
+	got, err := f.e.LiftBlockActions([]BlockAction{gone}, "")
 	if err != nil || !slices.Equal(got, []bool{true}) || f.sends != 0 {
 		t.Fatalf("lift of absent range: %v, %v, sends=%d", got, err, f.sends)
 	}
@@ -633,7 +633,7 @@ func TestPrefixBatchLeavesOtherFamilyAlone(t *testing.T) {
 	if got, err := f.e.HeldBlockActions([]BlockAction{action}); err != nil || !slices.Equal(got, []bool{true}) {
 		t.Fatalf("held = %v, %v", got, err)
 	}
-	if got, err := f.e.LiftBlockActions([]BlockAction{action}); err != nil || !slices.Equal(got, []bool{true}) {
+	if got, err := f.e.LiftBlockActions([]BlockAction{action}, ""); err != nil || !slices.Equal(got, []bool{true}) {
 		t.Fatalf("lift = %v, %v", got, err)
 	}
 	if changes := setChanges(t, f.sent, other.Name); len(changes) != 0 {

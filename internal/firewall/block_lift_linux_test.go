@@ -256,7 +256,7 @@ func TestLiftBlockActionsRemovesRowAndElement(t *testing.T) {
 	lifted, err := f.e.LiftBlockActions([]BlockAction{
 		{Action: "act_a", IP: "203.0.113.70"}, {Action: "act_b", IP: "203.0.113.71"},
 		{Action: "act_c", IP: "2001:db8::70"}, {Action: "act_d", IP: "203.0.113.73"}, {Action: "act_e", IP: "203.0.113.73"},
-	})
+	}, "")
 	if err != nil || len(lifted) != 5 || slices.Contains(lifted, false) {
 		t.Fatalf("lift = %v, %v; want every action lifted", lifted, err)
 	}
@@ -288,11 +288,11 @@ func TestLiftBlockActionsIsIdempotent(t *testing.T) {
 	f.live["203.0.113.75"] = hour.Sub(f.at)
 	f.onFlush = func() { delete(f.live, "203.0.113.75") }
 	actions := []BlockAction{{Action: "act_a", IP: "203.0.113.75"}, {Action: "act_never", IP: "203.0.113.76"}}
-	if lifted, err := f.e.LiftBlockActions(actions); err != nil || !slices.Equal(lifted, []bool{true, true}) {
+	if lifted, err := f.e.LiftBlockActions(actions, ""); err != nil || !slices.Equal(lifted, []bool{true, true}) {
 		t.Fatalf("first lift = %v, %v", lifted, err)
 	}
 	writes, sends, audited := f.countWrites(t), f.sends, f.audited(t)
-	if lifted, err := f.e.LiftBlockActions(actions); err != nil || !slices.Equal(lifted, []bool{true, true}) {
+	if lifted, err := f.e.LiftBlockActions(actions, ""); err != nil || !slices.Equal(lifted, []bool{true, true}) {
 		t.Fatalf("repeated lift = %v, %v", lifted, err)
 	}
 	if *writes != 0 || f.sends != sends || !slices.Equal(f.audited(t), audited) {
@@ -308,7 +308,7 @@ func TestLiftBlockActionsKeepsElementAnotherRowProves(t *testing.T) {
 		{IP: "203.0.113.77", Reason: "central", ActionID: "act_a", ExpiresAt: hour},
 	}})
 	f.live["203.0.113.77"] = 0
-	lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.77"}})
+	lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.77"}}, "")
 	if err != nil || !slices.Equal(lifted, []bool{true}) {
 		t.Fatalf("lift = %v, %v", lifted, err)
 	}
@@ -333,7 +333,7 @@ func TestLiftBlockActionsRunsNoReleaseHook(t *testing.T) {
 	f.live["203.0.113.78"] = hour.Sub(f.at)
 	var released []string
 	f.e.SetOperatorReleaseHook(func(ip string, _ ReleaseKind) { released = append(released, ip) })
-	if lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.78"}}); err != nil || !slices.Equal(lifted, []bool{true}) {
+	if lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.78"}}, ""); err != nil || !slices.Equal(lifted, []bool{true}) {
 		t.Fatalf("lift = %v, %v", lifted, err)
 	}
 	if len(released) != 0 {
@@ -349,17 +349,17 @@ func TestLiftBlockActionsRefusesDuringConfirm(t *testing.T) {
 	f.live["203.0.113.79"] = hour.Sub(f.at)
 	writes := f.countWrites(t)
 	f.e.HoldBlockBatches(true)
-	if lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.79"}}); !errors.Is(err, ErrConfirmPending) || lifted != nil {
+	if lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.79"}}, ""); !errors.Is(err, ErrConfirmPending) || lifted != nil {
 		t.Fatalf("held lift = %v, %v; want ErrConfirmPending", lifted, err)
 	}
 	if *writes != 0 || f.sends != 0 || liftRows(t, f)["203.0.113.79"] != "act_a" {
 		t.Fatalf("a held lift changed the block: %d writes, %d batches", *writes, f.sends)
 	}
 	f.e.HoldBlockBatches(false)
-	if _, err := f.e.LiftBlockActions(make([]BlockAction, MaxBlockBatchMembers+1)); err == nil {
+	if _, err := f.e.LiftBlockActions(make([]BlockAction, MaxBlockBatchMembers+1), ""); err == nil {
 		t.Fatal("an oversized lift was accepted")
 	}
-	if _, err := (&Engine{statePath: t.TempDir(), cfg: &FirewallConfig{}, lifecycle: &Lifecycle{}}).LiftBlockActions(nil); !errors.Is(err, errDurableBlockRows) {
+	if _, err := (&Engine{statePath: t.TempDir(), cfg: &FirewallConfig{}, lifecycle: &Lifecycle{}}).LiftBlockActions(nil, ""); !errors.Is(err, errDurableBlockRows) {
 		t.Fatalf("durable lift = %v, want errDurableBlockRows", err)
 	}
 }
@@ -374,14 +374,14 @@ func TestLiftBlockActionsRetriesAFailedKernelBatch(t *testing.T) {
 	f.live["203.0.113.80"] = hour.Sub(f.at)
 	f.reply = func(req []netlink.Message) ([]netlink.Message, error) { return nltest.Error(int(syscall.EINVAL), req) }
 	actions := []BlockAction{{Action: "act_a", IP: "203.0.113.80"}}
-	if lifted, err := f.e.LiftBlockActions(actions); err == nil || lifted != nil {
+	if lifted, err := f.e.LiftBlockActions(actions, ""); err == nil || lifted != nil {
 		t.Fatalf("rejected lift = %v, %v; want an error", lifted, err)
 	}
 	if got := liftRows(t, f); len(got) != 0 {
 		t.Fatalf("stored rows after a rejected lift = %v, want the row gone", got)
 	}
 	f.reply, f.sent = nil, nil
-	if lifted, err := f.e.LiftBlockActions(actions); err != nil || !slices.Equal(lifted, []bool{true}) {
+	if lifted, err := f.e.LiftBlockActions(actions, ""); err != nil || !slices.Equal(lifted, []bool{true}) {
 		t.Fatalf("retried lift = %v, %v", lifted, err)
 	}
 	if got := liftDeleted(t, f.sent, "blocked_ips"); !slices.Equal(got, []string{"203.0.113.80"}) {
@@ -401,13 +401,13 @@ func TestLiftBlockActionsKeepsAnotherActionsElement(t *testing.T) {
 		{IP: "203.0.113.82", Reason: "local", ActionID: "act_b", Unverified: true, ExpiresAt: hour},
 	}})
 	f.live["203.0.113.82"] = hour.Sub(f.at)
-	if lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.82"}}); err != nil || !slices.Equal(lifted, []bool{true}) {
+	if lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.82"}}, ""); err != nil || !slices.Equal(lifted, []bool{true}) {
 		t.Fatalf("lift = %v, %v", lifted, err)
 	}
 	if f.sends != 0 || liftRows(t, f)["203.0.113.82"] != "act_b" {
 		t.Fatalf("lift touched another action's block: %d batches, rows %v", f.sends, liftRows(t, f))
 	}
-	if _, err := f.e.LiftBlockActions([]BlockAction{{IP: "203.0.113.82"}}); err == nil {
+	if _, err := f.e.LiftBlockActions([]BlockAction{{IP: "203.0.113.82"}}, ""); err == nil {
 		t.Fatal("a lift with no action was accepted")
 	}
 }
@@ -420,7 +420,7 @@ func TestLiftBlockActionsLeavesAnExpiringElement(t *testing.T) {
 		{IP: "203.0.113.81", Reason: "central", ActionID: "act_a", ExpiresAt: soon},
 	}})
 	f.live["203.0.113.81"] = soon.Sub(f.at)
-	lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.81"}})
+	lifted, err := f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.81"}}, "")
 	if err != nil || !slices.Equal(lifted, []bool{false}) {
 		t.Fatalf("lift = %v, %v; want not yet lifted", lifted, err)
 	}
@@ -431,7 +431,7 @@ func TestLiftBlockActionsLeavesAnExpiringElement(t *testing.T) {
 		t.Fatalf("stored rows = %v, want the row gone", got)
 	}
 	delete(f.live, "203.0.113.81")
-	if lifted, err = f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.81"}}); err != nil || !slices.Equal(lifted, []bool{true}) {
+	if lifted, err = f.e.LiftBlockActions([]BlockAction{{Action: "act_a", IP: "203.0.113.81"}}, ""); err != nil || !slices.Equal(lifted, []bool{true}) {
 		t.Fatalf("lift after expiry = %v, %v", lifted, err)
 	}
 }

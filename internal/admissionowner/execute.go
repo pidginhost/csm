@@ -23,9 +23,9 @@ type BlockEngine interface {
 	// HeldBlockActions reports which verified blocks the kernel may still
 	// hold, changing nothing.
 	HeldBlockActions(actions []firewall.BlockAction) ([]bool, error)
-	// LiftBlockActions removes named admission blocks before their expiry
-	// and reports which are gone.
-	LiftBlockActions(actions []firewall.BlockAction) ([]bool, error)
+	// LiftBlockActions removes named admission blocks before their expiry,
+	// auditing each with reason, and reports which are gone.
+	LiftBlockActions(actions []firewall.BlockAction, reason string) ([]bool, error)
 	// BlockAdmissionSnapshot answers members' local checks and the
 	// temporary occupancy without changing anything or giving any member
 	// a slot.
@@ -1022,6 +1022,11 @@ func (o *Owner) finishPending() error {
 		// unknown outcome the row stays until the victim's expiry.
 		if evicting && !linked && outcome.victim == admission.VictimRemoved && a.State == admission.StateVerified {
 			o.queueEvicted(firewall.BlockAction{Action: outcome.member.Victim.Action, IP: outcome.member.Victim.IP})
+		}
+		// A verified range released the shorter blocks inside it. If their
+		// list cannot be read, the next start removes their rows.
+		if c.Key.Kind == admission.KindBlockSubnet && a.State == admission.StateVerified {
+			err = errors.Join(err, o.queueReplaced(a.Attempt.ID))
 		}
 		if outcome.withheld != 0 {
 			k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: c.Reason}

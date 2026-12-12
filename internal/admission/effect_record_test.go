@@ -565,3 +565,53 @@ func TestEffectRecordWidestEvictionFits(t *testing.T) {
 		}
 	}
 }
+
+// A range's replacement of an address block rides on the gone record and
+// names the range; only a gone, unclaimed address block can carry one.
+// The widest replaced record still fits the bound.
+func TestEffectRecordCarriesItsReplacement(t *testing.T) {
+	r := testActionID(t, 9)
+	gone := testEffect(t, 1)
+	gone.Applied, gone.Elapsed, gone.Gone = t0, time.Minute, t0.Add(time.Hour)
+	replaced := gone
+	replaced.ReplacedBy = r
+	key, err := replaced.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := replaced.MarshalBinary()
+	if err != nil || !bytes.Contains(data, []byte(`"replaced_by":"`+string(r)+`"`)) {
+		t.Fatalf("replaced record %s %v", data, err)
+	}
+	if back, decodeErr := UnmarshalEffectRecord(key, data); decodeErr != nil || back != replaced || back.Holds() {
+		t.Fatalf("round trip %+v: %+v %v", replaced, back, decodeErr)
+	}
+	if plain, _ := gone.MarshalBinary(); bytes.Contains(plain, []byte("replaced_by")) {
+		t.Fatalf("a gone record without a replacement names one: %s", plain)
+	}
+	for name, mutate := range map[string]func(*EffectRecord){
+		"held":            func(e *EffectRecord) { e.Gone = time.Time{} },
+		"pending":         func(e *EffectRecord) { e.Applied, e.Elapsed, e.Gone = time.Time{}, 0, time.Time{} },
+		"evicted":         func(e *EffectRecord) { e.EvictedBy, e.Evicted = testActionID(t, 8), true },
+		"a range":         func(e *EffectRecord) { e.Target = mustPrefix(t, "198.51.100.0/24") },
+		"by itself":       func(e *EffectRecord) { e.ReplacedBy = e.Action },
+		"by no action":    func(e *EffectRecord) { e.ReplacedBy = "act_x" },
+		"by a victim tag": func(e *EffectRecord) { e.ReplacedBy = ActionID("eff_" + strings.Repeat("0", 32)) },
+	} {
+		e := replaced
+		mutate(&e)
+		_, err := e.MarshalBinary()
+		wantReason(t, name, err, ReasonInvalid)
+	}
+	widest := testEffect(t, MaxAttempts)
+	widest.Target, widest.Partition, widest.Lane = mustAddr(t, "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"), PartitionGeneral, LaneCorroborated
+	widest.Tier, widest.Corroborated, widest.Long = Tier{Class: ClassC3, Severity: SeverityCritical}, true, true
+	widest.Scope, widest.ExpiresAt = strings.Repeat("s", 128), time.Unix(0, 1<<63-1).UTC()
+	widest.Applied, widest.Elapsed, widest.Gone = widest.ExpiresAt, time.Duration(1<<63-1), widest.ExpiresAt
+	widest.ReplacedBy = r
+	// A documentation IPv6 address is one byte shorter than the widest
+	// canonical address.
+	if data, err := widest.MarshalBinary(); err != nil || len(data)+1 > MaxEffectRecordBytes {
+		t.Fatalf("widest replaced effect: %d bytes, %v; bound %d", len(data), err, MaxEffectRecordBytes)
+	}
+}
