@@ -196,6 +196,15 @@ func (o *Owner) execute(picks []execPick) error {
 		if refused {
 			continue
 		}
+		// The range uses the ledger's slot budget. A successful member
+		// check cannot recover a missing occupancy reading for this turn.
+		if p.c.Key.Kind == admission.KindBlockSubnet && o.set == nil {
+			if err = o.endPick(p, admission.ReasonEngineUnavailable); err != nil {
+				stopped = err
+				break
+			}
+			continue
+		}
 		// While an apply fault is unproven the probe is one member:
 		// the other picks stay queued, untouched, for the batch after it
 		// applies. Refusals still end this turn.

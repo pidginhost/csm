@@ -675,7 +675,7 @@ CSM merges overlapping, nested, duplicate and adjacent ranges for the kernel, in
 
 CSM lists and restores an admission subnet block only after confirming its range in the firewall. An operator can block the same range while an interrupted admission attempt awaits recovery.
 
-Stored subnet entries keep their own source and expiry. Removing or expiring one entry rebuilds the remaining coverage in an atomic transaction.
+Stored subnet entries keep their own source and expiry. If a wider block expires first, a narrower block stays in force until its own expiry. Removing or expiring one entry rebuilds the remaining coverage in an atomic transaction.
 
 ### Blocks held back at startup
 

@@ -206,3 +206,21 @@ func TestCrawlAsksAdmissionAfterLegacyBudgetIsSpent(t *testing.T) {
 		}
 	}
 }
+
+func TestMailSprayHandsProtectedPrefixToAdmission(t *testing.T) {
+	for _, executing := range []bool{false, true} {
+		t.Run(fmt.Sprint("executing=", executing), func(t *testing.T) {
+			a := withAdmission(t)
+			a.executes = executing
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			cfg := liveAutoBlockConfig(t)
+			cfg.InfraIPs = []string{"198.51.100.200"}
+			AutoBlockIPs(cfg, []alert.Finding{sprayFinding(1)})
+			got := a.responses()
+			if len(got) != 1 || got[0].via != admission.EntryMailSubnet || got[0].target != "198.51.100.0/24" || got[0].preview == executing || len(b.blockedSubnet) != 0 {
+				t.Fatalf("admission responses %+v, legacy blocks %v", got, b.blockedSubnet)
+			}
+		})
+	}
+}

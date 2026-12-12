@@ -2,6 +2,7 @@ package admissionowner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -506,6 +507,9 @@ func TestOwnerAlertsLiveRangeWithheldForCustomer(t *testing.T) {
 func TestOwnerLeavesASNCrawlRangeToLegacy(t *testing.T) {
 	o, f, blocks, legacy, _ := rangeOwner(t, func(p *ExecutionPolicy) {
 		p.ExecutableEntries = append(p.ExecutableEntries, admission.EntryASNCrawl)
+		p.BlockPaths = func() ([]admission.Entry, []string) {
+			return []admission.Entry{admission.EntryScan, admission.EntryASNCrawl}, nil
+		}
 	})
 	if live, executes := o.ExecutesBlock(admission.EntryASNCrawl, 0); !live || !executes {
 		t.Fatalf("live %v, executes %v; the test needs the crawl entry executable", live, executes)
@@ -527,6 +531,9 @@ func TestOwnerLeavesASNCrawlRangeToLegacy(t *testing.T) {
 	}
 	if queued := queuedCandidates(t, o); len(queued) != 0 {
 		t.Fatalf("admission queued %+v", queued)
+	}
+	if got := o.status().Owner.BlockEntries; !reflect.DeepEqual(got, []string{"scan"}) {
+		t.Fatalf("status lists %v as admission block paths, want only scan", got)
 	}
 }
 
@@ -581,5 +588,34 @@ func TestRetriedRangeWithholdDeliversWithoutSelection(t *testing.T) {
 				t.Fatalf("committed finish delivered %+v, want %+v", calls, want)
 			}
 		})
+	}
+}
+
+type unavailableOccupancy struct{ BlockEngine }
+
+func (unavailableOccupancy) BlockAdmissionSnapshot([]firewall.BlockMember, []string) (firewall.BlockAdmission, error) {
+	return firewall.BlockAdmission{}, errors.New("occupancy unavailable")
+}
+
+func TestRangeWaitsForSuccessfulOccupancyRead(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	blocks.limit, blocks.temp = 4, 4
+	opts := executeOptions(f, blocks)
+	engine := BlockEngine(unavailableOccupancy{blocks})
+	opts.Blocks = func() BlockEngine { return engine }
+	o := f.start(opts)
+	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	turn(t, o)
+	if c := candidate(t, o, id); c.State != admission.StateQueued || c.Reason != admission.ReasonEngineUnavailable || c.Attempts != 0 {
+		t.Fatalf("range after failed occupancy read = %s/%s with %d attempts", c.State, c.Reason, c.Attempts)
+	}
+	if err := o.do(func() error { engine = blocks; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	turn(t, o)
+	if c := candidate(t, o, id); c.State != admission.StateQueued || c.Reason != admission.ReasonSetFull || c.Attempts != 0 {
+		t.Fatalf("range after reading full set = %s/%s with %d attempts", c.State, c.Reason, c.Attempts)
 	}
 }

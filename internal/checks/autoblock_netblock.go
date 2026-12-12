@@ -287,7 +287,8 @@ func recordNetblockHistory(h *netblockHistory, tracked []blockedIP, current map[
 	return changed
 }
 
-func (h *netblockHistory) pruneSubnets(now time.Time, window time.Duration) {
+func (h *netblockHistory) pruneSubnets(now time.Time, window time.Duration) bool {
+	subnets, expiries := len(h.Subnets), len(h.AdmissionUntil)
 	for cidr, at := range h.Subnets {
 		if now.Before(h.AdmissionUntil[cidr]) {
 			continue
@@ -297,6 +298,7 @@ func (h *netblockHistory) pruneSubnets(now time.Time, window time.Duration) {
 			delete(h.Subnets, cidr)
 		}
 	}
+	return len(h.Subnets) != subnets || len(h.AdmissionUntil) != expiries
 }
 
 // countsTowardNetblock reports whether a block is subnet escalation evidence.

@@ -356,10 +356,9 @@ func updateRangeHistory(cfg *config.Config, history *netblockHistory, ranges []A
 		history.AdmissionUntil[b.CIDR] = b.ExpiresAt
 		changed = true
 	}
-	if !changed {
+	if !history.pruneSubnets(now, netblockWindow(cfg)) && !changed {
 		return nil
 	}
-	history.pruneSubnets(now, netblockWindow(cfg))
 	return saveNetblockHistory(cfg.StatePath, history)
 }
 
