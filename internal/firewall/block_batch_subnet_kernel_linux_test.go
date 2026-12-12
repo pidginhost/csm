@@ -60,3 +60,39 @@ func TestKernelBlockBatchPrefixMember(t *testing.T) {
 		t.Fatalf("subnet rows after the lift = %+v, want the two legacy rows", got)
 	}
 }
+
+func TestKernelSubnetCoverageRequiresEachFamilyJump(t *testing.T) {
+	isolatedFirewallNamespace(t)
+	e := gateKernelEngine(t, gateKernelConfig())
+	for _, cidr := range []string{"198.51.100.0/24", "2001:db8:1::/64"} {
+		if err := e.BlockSubnet(cidr, "operator", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	members := []BlockMember{
+		kernelBlockMember("act_four", "198.51.100.20", time.Hour),
+		kernelBlockMember("act_six", "2001:db8:1::20", time.Hour),
+	}
+	before, err := e.CheckBlockBatchEffects(members)
+	if err != nil || len(before) != 2 || before[0].Refusal != BlockRefusedExisting || before[1].Refusal != BlockRefusedExisting {
+		t.Fatalf("with both jumps: checks=%+v, err=%v", before, err)
+	}
+	rules, err := e.conn.GetRules(e.table, e.chainPre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range rules {
+		if set, ok := blockJumpSet(rule, 2); ok && set == e.setBlockedNet.Name {
+			if err = e.conn.DelRule(rule); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err = e.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := e.CheckBlockBatchEffects(members)
+	if err != nil || len(after) != 2 || after[0] != (BlockCheck{}) || after[1] != before[1] {
+		t.Fatalf("without IPv4 subnet jump: checks=%+v, err=%v", after, err)
+	}
+}

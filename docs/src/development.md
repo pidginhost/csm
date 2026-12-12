@@ -1622,7 +1622,9 @@ A candidate refused as an existing effect can name the block that enforces it, w
 - as the admission action that wrote it;
 - by the firewall's `eff_` name of an operator or earlier block.
 
-The owner checks the firewall before reservation. That check is what ends a covered address. When an enforced subnet holds the address for its whole lifetime, the pick ends uncharged as an existing effect linked to the subnet. The ledger's own range records never end an address. A ledger record can outlive its range after an operator unblock or a web unban, so a fresh observation still triggers a block. The earlier link stays in history. If a long grant falls back to the normal lifetime, the owner checks the shorter request again.
+The owner checks the firewall before reservation. When an enforced subnet holds the address for its whole lifetime, the pick ends uncharged as an existing effect linked to the subnet. The ledger's own range records never end an address. A ledger record can outlive its range after an operator unblock or a web unban, so a fresh observation still triggers a block. The earlier link stays in history.
+
+If a long grant falls back to the normal lifetime, the owner repeats the live check for the shorter request. A failed or incomplete check defers the remaining picks without charge. Earlier reservations still get their outcomes.
 
 The owner records an existing effect in two ways:
 
@@ -1844,7 +1846,7 @@ Set readback proves membership, not enforcement. A batch, a member check and a s
 - Other rules contribute their handles without their expressions being understood.
 - The namespace generation is not read, because any other nftables user changes it.
 
-The batch reads the handles again just before its write and refuses when they changed, as after a ruleset reload or a rule inserted ahead of the drops. That refusal writes and sends nothing. It holds execution until a probe finds the drops again, without an apply fault.
+A replacement can keep the same handle. Just before writing, the batch checks both the handles and which set each drop or gate jump matches. The live check and the batch repeat this proof before reporting subnet coverage even when no write is needed. A changed proof stops the batch before any write or send. It holds execution until a probe finds the drops again, without an apply fault.
 
 #### Applying a batch
 
