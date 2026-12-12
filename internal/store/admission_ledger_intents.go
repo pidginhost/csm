@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"strings"
 	"time"
 
@@ -446,20 +447,51 @@ func startupEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectReco
 	if err != nil || rec.ReplacedBy == "" {
 		return rec, err
 	}
-	// The range outlives its member. Its attempt supplies the expiry
-	// needed to check the link before startup discards a saved block.
-	by, err := loadAttempt(tx, rec.ReplacedBy)
+	// The range outlives its member. Its record proves the link before
+	// startup discards a saved block.
+	r, found, err := replacingEffect(tx, rec)
 	if err != nil {
 		return admission.EffectRecord{}, err
 	}
-	r, _, found, err := loadEffect(tx, by)
-	if err != nil {
-		return admission.EffectRecord{}, err
-	}
-	if !found || by.State != admission.StateVerified || !validReplacement(rec, r) {
+	if !found || !validReplacement(rec, r) {
 		return admission.EffectRecord{}, admission.ErrCorruptRecord
 	}
 	return rec, nil
+}
+
+// replacingEffect is the record of the range that replaced member. Its
+// attempt supplies the record's expiry. A retired attempt leaves only the
+// record, keyed at or after the member's expiry, as the open-time proof
+// reads it.
+func replacingEffect(tx *bolt.Tx, member admission.EffectRecord) (admission.EffectRecord, bool, error) {
+	raw, err := admissionRow(tx.Bucket([]byte(admissionAttemptsBucket)), []byte(member.ReplacedBy))
+	if err != nil {
+		return admission.EffectRecord{}, false, err
+	}
+	if raw != nil {
+		by, loadErr := loadAttempt(tx, member.ReplacedBy)
+		if loadErr != nil {
+			return admission.EffectRecord{}, false, loadErr
+		}
+		r, _, found, loadErr := loadEffect(tx, by)
+		return r, found && by.State == admission.StateVerified, loadErr
+	}
+	start, err := admission.EffectRecordKey(member.ReplacedBy, member.ExpiresAt)
+	if err != nil {
+		return admission.EffectRecord{}, false, err
+	}
+	b := tx.Bucket([]byte(admissionEffectsBucket))
+	if b == nil {
+		return admission.EffectRecord{}, false, nil
+	}
+	c := b.Cursor()
+	for k, v := c.Seek(start); k != nil; k, v = c.Next() {
+		if bytes.HasSuffix(k, []byte(member.ReplacedBy)) {
+			r, decodeErr := admission.UnmarshalEffectRecord(k, v)
+			return r, decodeErr == nil, decodeErr
+		}
+	}
+	return admission.EffectRecord{}, false, nil
 }
 
 // readBlockActions returns, in order, the recorded actions among ids whose
