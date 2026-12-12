@@ -122,7 +122,7 @@ The credential accepted at authorization selects the release mode. If it expires
 
 #### Subnet blocks that cover the address
 
-Either credential also removes subnet blocks that CSM added automatically and that cover the address. The response names them in `subnet_removed`.
+Either credential also removes subnet blocks that CSM added automatically and that cover the address. This includes confirmed admission ranges still active on the firewall's lease clock. The response names the first removed range in `subnet_removed`.
 
 - A subnet that an operator blocked is kept and named in `subnet_kept`. The address stays dropped until that subnet is unblocked.
 - Operator descriptions do not grant automatic-unban eligibility.

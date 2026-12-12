@@ -45,6 +45,9 @@ type (
 	subnetUnblocker interface {
 		UnblockSubnet(cidr string) error
 	}
+	subnetReader interface {
+		BlockedSubnets() []firewall.SubnetEntry
+	}
 	conditionalSubnetUnblocker interface {
 		UnblockSubnetIfUnchanged(expected firewall.SubnetEntry) error
 	}
@@ -69,6 +72,7 @@ var (
 	_ allowRemover               = (*firewall.Engine)(nil)
 	_ subnetBlocker              = (*firewall.Engine)(nil)
 	_ subnetUnblocker            = (*firewall.Engine)(nil)
+	_ subnetReader               = (*firewall.Engine)(nil)
 	_ conditionalSubnetUnblocker = (*firewall.Engine)(nil)
 	_ blockFlusher               = (*firewall.Engine)(nil)
 	_ cloudflareChecker          = (*firewall.Engine)(nil)
