@@ -387,7 +387,9 @@ func (q *queueTx) endDryRun(id admission.CandidateID, c *admission.Candidate) er
 // attempt, as does the history the candidate's details may keep. A
 // candidate that is already reserved or executing returns its current
 // attempt and false, so recovery reuses the attempt ID without being
-// granted or charged anything.
+// granted or charged anything. An address a live verified range blocks
+// for the block's whole lifetime is not reserved: it ends uncharged as an
+// existing effect linked to the range, and the refusal says so.
 func (l *AdmissionLedger) Reserve(id admission.CandidateID, lane admission.Lane, expiresAt time.Time) (admission.Candidate, admission.AttemptRecord, bool, error) {
 	return l.reserve(id, lane, expiresAt, false)
 }
@@ -412,20 +414,63 @@ func (l *AdmissionLedger) reserve(id admission.CandidateID, lane admission.Lane,
 	var a admission.AttemptRecord
 	var granted bool
 	var victim admission.EvictionVictim
+	var covered error
 	if err := l.update("reserve", func(tx *bolt.Tx) error {
 		q, txErr := l.openQueue(tx, now)
 		if txErr != nil {
 			return txErr
 		}
-		if c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, true, long, &victim); txErr != nil {
+		c, a, granted, txErr = l.reserveTx(q, id, lane, expiresAt, true, long, &victim)
+		// A covered address ended in this transaction: commit the ending.
+		if errors.Is(txErr, errCovered) {
+			covered, txErr = txErr, nil
+		}
+		if txErr != nil {
 			return txErr
 		}
 		return q.flush()
 	}); err != nil {
 		return admission.Candidate{}, admission.AttemptRecord{}, false, err
 	}
+	if covered != nil {
+		return c, admission.AttemptRecord{}, false, covered
+	}
 	l.reserved = l.reserved || granted
 	return c, a, granted, nil
+}
+
+// errCovered refuses address work a live verified range already blocks
+// for the block's whole lifetime. The reservation that returns it has
+// ended the work in its own transaction.
+var errCovered = refusal(admission.ReasonExistingEffect, "a live range blocks the address for the block's lifetime")
+
+// endCovered ends queued address work c as an existing effect, linked to
+// the live verified range that blocks its address at least until its
+// block would expire (expiresAt on a first reservation), and then returns
+// errCovered. A block that would outlive every range proceeds. Nothing is
+// charged; a retry's history pays for the link, as for any existing
+// ending.
+func (q *queueTx) endCovered(id admission.CandidateID, c *admission.Candidate, expiresAt time.Time) error {
+	want := c.ExpiresAt
+	if c.Attempts == 0 {
+		want = expiresAt
+	}
+	if c.Key.Kind != admission.KindBlockIP || !want.After(q.now) {
+		return nil
+	}
+	rec, found, err := coveringRange(q.tx, c.Key.Target, want)
+	if err != nil || !found {
+		return err
+	}
+	link := admission.EffectLink{Effect: string(rec.Action), ExpiresAt: rec.ExpiresAt}
+	if err = q.terminate(id, c, admission.StateRefused, admission.ReasonExistingEffect, link); err != nil {
+		return err
+	}
+	c.Transitions++
+	if err = putCandidate(q.tx, *c); err != nil {
+		return err
+	}
+	return errCovered
 }
 
 // reserveTx reserves the next attempt of candidate id. With hold, a block
@@ -470,6 +515,13 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	}
 	if err = q.withholds(c); err != nil {
 		return c, admission.AttemptRecord{}, false, err
+	}
+	// Only a reservation that holds a slot can add an element a range makes
+	// redundant; an observe preview adds none.
+	if hold {
+		if err = q.endCovered(id, &c, expiresAt); err != nil {
+			return c, admission.AttemptRecord{}, false, err
+		}
 	}
 	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
