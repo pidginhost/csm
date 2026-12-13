@@ -43,8 +43,9 @@ func TestCrawlProtectsAddressesWithoutKeptLines(t *testing.T) {
 	}
 }
 
-// The peer log may only reveal the oldest client's proxy when it is
-// drained, after the detector has emitted its finding.
+// A finding's list can run past the mint limit. The response checks those
+// older addresses against the peer log too, which may only reveal the
+// oldest client's proxy when it is drained.
 func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
 	t.Cleanup(ResetWebPeersForTest())
 	a, minted := withCrawlAdmission(t)
@@ -61,8 +62,9 @@ func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
 		asn.ips[ip] = scanRecord{at: at, stream: "domlog", cursor: "crawl-" + ip, kind: admission.AttributionHTTPPeer}
 		webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
 	}
-	s := newDomlogStatsAt(f.Timestamp)
-	f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, cfg)
+	for ip, r := range asn.ips {
+		f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind})
+	}
 	withHTTPRewrite(t, activeRewrite)
 	drains := 0
 	SetWebPeerDrain(func(time.Duration) bool {

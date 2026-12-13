@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -578,7 +579,7 @@ func normalizeHTTPClientIP(raw string) string {
 
 // A crawl finding carries, for each address inside its subnets, the newest
 // domlog line that named it, read as the HTTP peer or, when a trusted proxy
-// forwarded any of its lines, as a trusted chain. A direct address mints
+// forwarded all of its lines, as a trusted chain. A direct address mints
 // and a forwarded one is refused as unreachable. The aggregate finding
 // itself stays unstamped.
 func TestASNCrawlFindingCarriesConstituents(t *testing.T) {
@@ -630,9 +631,9 @@ func TestASNCrawlFindingCarriesConstituents(t *testing.T) {
 	}
 }
 
-// The scan keeps older addresses for peer checks. Each subnet mints only
-// the newest ones, plus the newest forwarded address and known edge if
-// older. A direct address without a kept line supplies no evidence.
+// Each subnet carries and mints only the newest addresses, plus the newest
+// forwarded address and known edge if older. A direct address without a
+// kept line supplies no evidence.
 func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	withKnownProxyPrefixes(t, "198.51.100.200/31")
 	SetASNLookup(func(string) (uint, string) { return 64500, "DocNet" })
@@ -677,8 +678,8 @@ func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("findings %+v, want one crawl", out)
 	}
-	if got, want := len(out[0].SprayConstituents), bound+5+4+2; got != want {
-		t.Fatalf("scan kept %d addresses, want %d including older clients", got, want)
+	if got, want := len(out[0].SprayConstituents), bound+2+2; got != want {
+		t.Fatalf("scan kept %d addresses, want %d: the newest of each subnet and its veto picks", got, want)
 	}
 	a, minted := withCrawlAdmission(t)
 	a.executes = true
@@ -710,5 +711,123 @@ func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	}
 	if n := len(got["198.51.100.0/24"]); n != bound+2 {
 		t.Fatalf("subnet carries %d addresses to mint, want %d", n, bound+2)
+	}
+}
+
+// Only a client no line named as its own peer is behind a trusted proxy.
+// An address that also crawled directly refuses without protecting its
+// subnet, or one forwarded request would shield a direct crawl.
+func TestASNCrawlMixedAddressDoesNotVeto(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		t.Run(fmt.Sprint("mixed=", mixed), func(t *testing.T) {
+			SetASNLookup(func(string) (uint, string) { return 64500, "DocNet" })
+			t.Cleanup(func() { SetASNLookup(nil) })
+			cfg := configWithASNCrawlDefaults(t)
+			cfg.Thresholds.HTTPASNCrawlMinIPs, cfg.Thresholds.HTTPASNCrawlMinExpensive = 3, 3
+			cfg.WebServer.TrustedProxies = []string{domlogProxy}
+			line := func(ip string, second int) string {
+				return domlogTestLine(ip, second, "GET", "/shop/?filter_color=red", 200, "Mozilla/5.0")
+			}
+			lines := []string{line("203.0.113.1", 0), line("203.0.113.2", 1), forwardedVia(line("203.0.113.3", 3), "203.0.113.3")}
+			if mixed {
+				lines = append(lines, line("203.0.113.3", 2))
+			}
+			_, findings := scanDomlogFile(t, cfg, nopBotClassifier{}, lines)
+			crawl := oneScanFinding(t, findings, "http_asn_crawl")
+			f := crawlFinding(crawl.CIDRs)
+			f.SprayConstituents = crawl.SprayConstituents
+			a, _ := withCrawlAdmission(t)
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+			if blocked := slices.Equal(b.blockedSubnet, []string{"203.0.113.0/24"}); blocked != mixed || len(b.blockedSubnet) > 1 {
+				t.Fatalf("legacy subnets %v; a mixed address must leave the subnet to legacy, a forwarded-only one must withhold it", b.blockedSubnet)
+			}
+			if !slices.Equal(a.refusedVia, []admission.Entry{admission.EntryASNCrawl}) {
+				t.Fatalf("refusals through %v, want the forwarded address refused once", a.refusedVia)
+			}
+		})
+	}
+}
+
+// A crawl finding is kept with the pending findings, so each subnet carries
+// only its newest addresses and, beyond them, the newest address of each
+// kind that vetoes the subnet: a client only a trusted proxy forwarded, a
+// known edge, and a client the peer log already shows behind a proxy. An
+// older mixed address is not one of them.
+func TestASNCrawlFindingBoundsConstituents(t *testing.T) {
+	const tracked, bound = 180, 4 * admission.MaxRoots
+	for _, tc := range []struct {
+		name string
+		veto bool
+		// set makes each of the two oldest addresses one of a kind.
+		set func(t *testing.T, s *domlogStats, asn *asnCrawlASN, ips ...string)
+	}{
+		{"none", false, func(*testing.T, *domlogStats, *asnCrawlASN, ...string) {}},
+		{"forwarded", true, func(_ *testing.T, s *domlogStats, _ *asnCrawlASN, ips ...string) {
+			for _, ip := range ips {
+				s.markForwarded(asnCrawlForwardKey("shop"), ip, false)
+			}
+		}},
+		{"mixed", false, func(_ *testing.T, s *domlogStats, _ *asnCrawlASN, ips ...string) {
+			s.seenDirect = map[string]bool{}
+			for _, ip := range ips {
+				s.markForwarded(asnCrawlForwardKey("shop"), ip, false)
+				s.seenDirect[ip] = true
+			}
+		}},
+		{"edge", true, func(t *testing.T, _ *domlogStats, _ *asnCrawlASN, ips ...string) {
+			withKnownProxyPrefixes(t, ips[0]+"/32", ips[1]+"/32")
+		}},
+		{"peer log", true, func(_ *testing.T, _ *domlogStats, asn *asnCrawlASN, ips ...string) {
+			for _, ip := range ips {
+				webPeers.observe(asn.ips[ip].at, netip.MustParseAddr(ip), PeerProxied)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(ResetWebPeersForTest())
+			withHTTPRewrite(t, activeRewrite)
+			f := crawlFinding([]string{"198.51.100.0/24", "203.0.113.0/24"})
+			s := newDomlogStatsAt(f.Timestamp)
+			asn := &asnCrawlASN{ips: map[string]scanRecord{}}
+			var newest []string
+			for i := 1; i <= tracked; i++ {
+				ip := fmt.Sprintf("198.51.100.%d", i)
+				asn.ips[ip] = scanRecord{stream: "domlog", cursor: "crawl-" + ip, at: f.Timestamp.Add(time.Duration(i-tracked-10) * time.Second), kind: admission.AttributionHTTPPeer}
+				if i > tracked-bound {
+					newest = append(newest, ip)
+				}
+			}
+			// Of the two oldest addresses, of one kind, only the newer
+			// one is kept.
+			tc.set(t, s, asn, "198.51.100.2", "198.51.100.1")
+			asn.ips["203.0.113.1"] = scanRecord{stream: "domlog", cursor: "crawl-203.0.113.1", at: f.Timestamp, kind: admission.AttributionHTTPPeer}
+			f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, liveAutoBlockConfig(t))
+			want := append(slices.Clone(newest), "203.0.113.1")
+			if tc.veto {
+				want = append(want, "198.51.100.2")
+			}
+			var got []string
+			for _, c := range f.SprayConstituents {
+				got = append(got, c.Address)
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("finding carries %d addresses %v, want %d %v", len(got), got, len(want), want)
+			}
+			_, _ = withCrawlAdmission(t)
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+			wantLegacy := f.CIDRs
+			if tc.veto {
+				wantLegacy = f.CIDRs[1:]
+			}
+			if !slices.Equal(b.blockedSubnet, wantLegacy) {
+				t.Fatalf("legacy subnets %v, want %v", b.blockedSubnet, wantLegacy)
+			}
+		})
 	}
 }
