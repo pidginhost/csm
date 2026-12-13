@@ -1,7 +1,10 @@
 package store
 
 import (
+	"bytes"
+	"cmp"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -55,8 +58,8 @@ func decodeNetblock(key, raw []byte) (admission.NetblockRecord, bool) {
 	return r, true
 }
 
-// putNetblock stores p's record. A full table first deletes every record
-// older than the history.
+// putNetblock stores p's record. A new range always gets one: a full
+// table makes room first (netblockRoom).
 func (q *queueTx) putNetblock(p netip.Prefix, r admission.NetblockRecord) error {
 	r.Prefix = p
 	data, err := r.MarshalBinary()
@@ -66,36 +69,62 @@ func (q *queueTx) putNetblock(p netip.Prefix, r admission.NetblockRecord) error 
 	return q.putBounded(admissionNetblockBucket, featureNetblock, []byte(p.String()), data, q.netblockRoom)
 }
 
-type netblockFullScan struct {
-	root  uint64
-	until time.Time
+// netblockTenant is a live record's standing when a full table evicts.
+type netblockTenant struct {
+	key     []byte
+	empty   bool
+	counted int
+	expires time.Time
 }
 
-// A batch can claim many new prefixes at one clock reading. Once a scan
-// finds no room, skip the rest. Across transactions reuse that result
-// only for the same bbolt root page before the first expiry. Inline
-// buckets have no root page of their own.
-func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
-	root := uint64(b.Root())
-	if q.netblockFull || (root != 0 && root == q.lastFullScan.root && q.now.Before(q.lastFullScan.until)) {
-		return false, nil
+// weaker orders tenants weakest first: a record with only a range mark,
+// then the fewest blocks inside the window, then the earliest expiry.
+func weaker(a, b netblockTenant) int {
+	if a.empty != b.empty {
+		if a.empty {
+			return -1
+		}
+		return 1
 	}
-	var earliest time.Time
-	room, err := tableRoom(b, netblockRecordLimit, func(k, v []byte) bool {
+	if c := cmp.Compare(a.counted, b.counted); c != 0 {
+		return c
+	}
+	if c := a.expires.Compare(b.expires); c != 0 {
+		return c
+	}
+	return bytes.Compare(a.key, b.key)
+}
+
+// netblockRoom makes room for a new range. A full table deletes its
+// expired, unreadable and misplaced records and, if it is still full, the
+// weakest tenth of the limit in the same scan, so a full table scans once
+// per that many new ranges. A fill of single-block records evicts itself,
+// and shielding a range takes records whose own ranges escalate.
+func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
+	n := countRows(b)
+	if n < netblockRecordLimit {
+		return true, nil
+	}
+	var gone [][]byte
+	var live []netblockTenant
+	if err := b.ForEach(func(k, v []byte) error {
 		r, ok := decodeNetblock(k, v)
 		if !ok || r.Expired(q.now) {
-			return true
+			gone = append(gone, bytes.Clone(k))
+			return nil
 		}
-		if end := r.ExpiresAt(); earliest.IsZero() || end.Before(earliest) {
-			earliest = end
-		}
-		return false
-	})
-	if err == nil && !room {
-		q.netblockFull = true
-		q.tx.OnCommit(func() { *q.lastFullScan = netblockFullScan{root: root, until: earliest} })
+		live = append(live, netblockTenant{key: bytes.Clone(k), empty: len(r.Members) == 0, counted: r.Count(q.now, q.netblock), expires: r.ExpiresAt()})
+		return nil
+	}); err != nil {
+		return false, err
 	}
-	return room, err
+	if n-len(gone) >= netblockRecordLimit {
+		slices.SortFunc(live, weaker)
+		for _, t := range live[:max(netblockRecordLimit/10, 1)] {
+			gone = append(gone, t.key)
+		}
+	}
+	return true, deleteRows(b, gone)
 }
 
 // indexBlock records block c, verified at at, in its source range while

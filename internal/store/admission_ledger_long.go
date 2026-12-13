@@ -148,7 +148,7 @@ func (q *queueTx) putBounded(name string, bit uint64, key, data []byte, room fun
 	} else if b.Get(key) == nil {
 		ok, roomErr := room(b)
 		if roomErr != nil || !ok {
-			// shortcut: a table full of live records drops a new key's record (a long strike or a netblock member), so its rule acts later; move to oldest-first eviction if fleet data shows a table filling.
+			// shortcut: a long table full of live records drops a new address's strike, so it escalates later; move to oldest-first eviction if fleet data shows the table filling.
 			return roomErr
 		}
 	}
@@ -159,11 +159,7 @@ func (q *queueTx) putBounded(name string, bit uint64, key, data []byte, room fun
 // counts with a cursor: Bucket.Stats reads committed pages and misses this
 // transaction's own writes and deletes.
 func tableRoom(b *bolt.Bucket, limit int, stale func(k, v []byte) bool) (bool, error) {
-	n := 0
-	c := b.Cursor()
-	for k, _ := c.First(); k != nil; k, _ = c.Next() {
-		n++
-	}
+	n := countRows(b)
 	if n < limit {
 		return true, nil
 	}
@@ -178,7 +174,25 @@ func tableRoom(b *bolt.Bucket, limit int, stale func(k, v []byte) bool) (bool, e
 	}); err != nil {
 		return false, err
 	}
-	for _, k := range expired {
+	if err := deleteRows(b, expired); err != nil {
+		return false, err
+	}
+	return n-len(expired) < limit, nil
+}
+
+// countRows counts b's rows with a cursor.
+func countRows(b *bolt.Bucket) int {
+	n := 0
+	c := b.Cursor()
+	for k, _ := c.First(); k != nil; k, _ = c.Next() {
+		n++
+	}
+	return n
+}
+
+// deleteRows deletes keys from b, a nested bucket at a key included.
+func deleteRows(b *bolt.Bucket, keys [][]byte) error {
+	for _, k := range keys {
 		var err error
 		if b.Bucket(k) != nil {
 			err = b.DeleteBucket(k)
@@ -186,10 +200,10 @@ func tableRoom(b *bolt.Bucket, limit int, stale func(k, v []byte) bool) (bool, e
 			err = b.Delete(k)
 		}
 		if err != nil {
-			return false, err
+			return err
 		}
 	}
-	return n-len(expired) < limit, nil
+	return nil
 }
 
 // strike counts a verified block toward its address's long block while
