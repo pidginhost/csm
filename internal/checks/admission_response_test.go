@@ -37,7 +37,8 @@ type fakeAdmission struct {
 	refuse     bool
 	pending    *respondCall
 	// mint, when set, returns the evidence Mint hands back.
-	mint func(f alert.Finding) admission.Evidence
+	mint      func(f alert.Finding) admission.Evidence
+	mintCrawl func(alert.Finding, ...*WebPeerBatch) (admission.Evidence, error)
 	// executes, mintErr and respondErr set what ExecutesBlock, Mint and
 	// Respond report. lease bounds the lifetimes executes covers.
 	executes            bool
@@ -58,7 +59,7 @@ func (a *fakeAdmission) ExecutesBlock(entry admission.Entry, lifetime time.Durat
 	return a.executes, a.executes && listed && (lifetime == 0 || lifetime <= a.lease)
 }
 
-func (a *fakeAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
+func (a *fakeAdmission) Mint(f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.refuse {
@@ -69,6 +70,9 @@ func (a *fakeAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
 	}
 	if err := a.mintErrs[f.Check]; err != nil {
 		return admission.Evidence{}, err
+	}
+	if a.mintCrawl != nil {
+		return a.mintCrawl(f, peers...)
 	}
 	if a.mintErrFor != nil {
 		if err := a.mintErrFor(f); err != nil {
@@ -124,6 +128,15 @@ func (a *fakeAdmission) record(preview bool, kind admission.Kind, target string,
 // registry.
 func realRoot(t *testing.T, f alert.Finding) admission.Evidence {
 	t.Helper()
+	e, err := tryRealRoot(t, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func tryRealRoot(t *testing.T, f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
+	t.Helper()
 	reg, err := admission.NewRegistry(AdmissionPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -138,15 +151,11 @@ func realRoot(t *testing.T, f alert.Finding) admission.Evidence {
 			producer = h
 		}
 	}
-	_, in, err := AdmissionEvidence(f)
+	_, in, err := AdmissionEvidence(f, peers...)
 	if err != nil {
-		t.Fatal(err)
+		return admission.Evidence{}, err
 	}
-	e, err := producer.Mint(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
+	return producer.Mint(in)
 }
 
 func (a *fakeAdmission) responses() []respondCall {
@@ -563,11 +572,9 @@ func withCrawlAdmission(t *testing.T) (*fakeAdmission, *[]alert.Finding) {
 	t.Helper()
 	a := withAdmission(t)
 	var minted []alert.Finding
-	a.mint = func(f alert.Finding) admission.Evidence { return realRoot(t, f) }
-	a.mintErrFor = func(f alert.Finding) error {
+	a.mintCrawl = func(f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
 		minted = append(minted, f)
-		_, _, err := AdmissionEvidence(f)
-		return err
+		return tryRealRoot(t, f, peers...)
 	}
 	return a, &minted
 }

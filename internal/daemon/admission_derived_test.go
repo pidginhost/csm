@@ -47,11 +47,11 @@ type derivedRefusal struct {
 	reason admission.Reason
 }
 
-func (a *recordingAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
+func (a *recordingAdmission) Mint(f alert.Finding, peers ...*checks.WebPeerBatch) (admission.Evidence, error) {
 	if f.Observation.Producer == "" {
 		return admission.Evidence{}, &admission.Error{Reason: admission.ReasonAttribution, Detail: "finding has no observation"}
 	}
-	return mintRoot(a.t, f)
+	return mintRoot(a.t, f, peers...)
 }
 
 func (a *recordingAdmission) ExecutesBlock(_ admission.Entry, lifetime time.Duration) (bool, bool) {
@@ -112,7 +112,7 @@ func mintedRoot(t *testing.T, f alert.Finding) admission.Evidence {
 
 // mintRoot mints as the production registry does; a refusal is returned,
 // as the owner returns it to the funnel.
-func mintRoot(t *testing.T, f alert.Finding) (admission.Evidence, error) {
+func mintRoot(t *testing.T, f alert.Finding, peers ...*checks.WebPeerBatch) (admission.Evidence, error) {
 	t.Helper()
 	reg, err := admission.NewRegistry(checks.AdmissionPolicy)
 	if err != nil {
@@ -128,7 +128,7 @@ func mintRoot(t *testing.T, f alert.Finding) (admission.Evidence, error) {
 			producer = h
 		}
 	}
-	_, in, err := checks.AdmissionEvidence(f)
+	_, in, err := checks.AdmissionEvidence(f, peers...)
 	if err != nil {
 		return admission.Evidence{}, err
 	}

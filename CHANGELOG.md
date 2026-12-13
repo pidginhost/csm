@@ -11,6 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Security
 
+- In every admission mode, ASN crawl blocks skip subnets where CSM saw a CDN edge or a client behind `web_server.trusted_proxies` or `challenge.trusted_proxies`.
 - PHP Shield changes restart affected PHP-FPM services, request a LiteSpeed PHP restart and report when a manual restart is needed.
 - CSM is now built with Go 1.27.5, which fixes memory and CPU exhaustion flaws in web form, upload and JSON handling.
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
@@ -49,15 +50,15 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `finding-stream compare` fails a mail spray range block that a live admission run neither previewed nor withheld.
 - Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
-- Dry-run forecasts show when mail spray and ASN crawl ranges fit, when a wider block already covers them, and when a range is withheld to protect other traffic.
+- With `auto_response.dry_run` on, forecasts show which mail spray and ASN crawl ranges fit, which are already covered and which are withheld.
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists each confirmed replacement.
 - With subnet blocking on, `csm doctor` warns when `netblock_window` is longer than the 7 days admission counts over.
 - Admission skips address blocks covered by a subnet block that lasts at least as long, so removing the subnet can leave those addresses open until detected again.
 - With `netblock` on, live admission now previews netblock subnet blocks while the legacy writer still applies them, and `finding-stream compare` matches the two.
-- ASN crawl subnet blocks are now skipped in every admission mode when a covered address is a CDN edge or a client behind `web_server.trusted_proxies`, so proxied sites get none.
 
 ### Fixed
 
+- With `auto_response.block_ips` on, large ASN crawls no longer hold up other automatic blocks for minutes.
 - Fewer automatic blocks are lost when a scan finds many attackers at once.
 - Automatic blocks queued as CSM shuts down stay queued for the next start.
 - WordPress login, XML-RPC and user enumeration alerts no longer repeat every scan for attacks that stopped hours ago.

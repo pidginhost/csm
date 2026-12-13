@@ -407,7 +407,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 		// Admission checks standing before collateral. Legacy still applies
 		// its own guards when the handoff leaves the range here.
-		if respondConstituents(f, cidr, admission.EntryMailSubnet) {
+		if respondConstituents(f, cidr, admission.EntryMailSubnet, nil) {
 			continue
 		}
 		if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
@@ -584,6 +584,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// already-blocked subnets; dry-run emits notices instead of blocking and
 	// consumes no budget.
 	if sb, ok := blocker.(subnetBlocker); ok {
+		peers := crawlPeerBatch(findings)
 		tempban := parseExpiryWithDefault(cfg.AutoResponse.HTTPASNCrawlTempban, config.DefaultHTTPASNCrawlTempban)
 		for _, f := range findings {
 			work.progress()
@@ -594,7 +595,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 				work.progress()
 				// As for a mail spray, admission sees the range before
 				// legacy's own guards, so its collateral answer is recorded.
-				if respondConstituents(f, cidr, admission.EntryASNCrawl) {
+				if respondConstituents(f, cidr, admission.EntryASNCrawl, peers) {
 					continue
 				}
 				if cidrIntersectsInfra(cidr, cfg.InfraIPs) {

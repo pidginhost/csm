@@ -337,14 +337,8 @@ func (s *domlogStats) emitASNCrawl(cfg *config.Config) []alert.Finding {
 	return out
 }
 
-// asnCrawlMintsPerCIDR bounds the newest addresses of one crawl subnet
-// admission mints a root for: a mint may wait for the web peer log.
-const asnCrawlMintsPerCIDR = 4 * admission.MaxRoots
-
-// asnCrawlConstituents names the addresses inside each subnet that answer
-// for it: the newest ones, and beyond them the newest forwarded address and
-// the newest known edge, since one refused address keeps the whole subnet
-// unblocked. An address without a kept line has nothing to mint.
+// Keep the tracked addresses until response time. The peer log may only
+// identify a proxied client after this scan, even for an older observation.
 func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidrs []string, cfg *config.Config) []alert.SprayConstituent {
 	forwarded := s.forwarded[asnCrawlForwardKey(scopeKey)]
 	var out []alert.SprayConstituent
@@ -353,29 +347,27 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 		if err != nil {
 			continue
 		}
-		var in []alert.SprayConstituent
+		start := len(out)
 		for ip, r := range a.ips {
 			addr, err := netip.ParseAddr(ip)
-			o := r.observation(ProducerDomlogScan)
-			if err != nil || !prefix.Contains(addr.Unmap()) || o == (alert.Observation{}) {
+			if err != nil || !prefix.Contains(addr.Unmap()) {
 				continue
 			}
-			c := alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: o, Attribution: r.kind}
-			if forwarded[ip] {
+			c := alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind}
+			switch {
+			case forwarded[ip]:
 				c.Attribution = admission.AttributionTrustedHTTPChain
+			case c.Observation == (alert.Observation{}):
+				// A partial line cannot authorize a block, but a known
+				// edge on that line still protects the range.
+				if !KnownProxyPeer(ip, cfg) {
+					continue
+				}
+				c.Attribution = admission.AttributionHTTPPeer
 			}
-			in = append(in, c)
+			out = append(out, c)
 		}
-		slices.SortFunc(in, newestConstituentFirst)
-		chained, edge := false, false
-		for i, c := range in {
-			isChained := c.Attribution == admission.AttributionTrustedHTTPChain
-			isEdge := !edge && KnownProxyPeer(c.Address, cfg)
-			if i < asnCrawlMintsPerCIDR || isChained && !chained || isEdge {
-				out = append(out, c)
-				chained, edge = chained || isChained, edge || isEdge
-			}
-		}
+		slices.SortFunc(out[start:], newestConstituentFirst)
 	}
 	return out
 }

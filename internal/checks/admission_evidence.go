@@ -17,7 +17,7 @@ import (
 // reconstructed from the finding's other fields, and message text never
 // becomes a target. The caller supplies the inventory the owner resolves
 // claims against.
-func AdmissionEvidence(f alert.Finding) (admission.ProducerID, admission.EvidenceInput, error) {
+func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.ProducerID, admission.EvidenceInput, error) {
 	producer := admission.ProducerID(f.Observation.Producer)
 	if ProducerWritableLog(producer) {
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseWritableLog, Detail: "the address came from a log line any local user can write"}
@@ -32,9 +32,12 @@ func AdmissionEvidence(f alert.Finding) (admission.ProducerID, admission.Evidenc
 	// can verify it. An unknown state is treated the same way.
 	// nginx that only takes an address a CDN edge or a trusted proxy vouched
 	// for needs no peer log.
-	if rw := CurrentHTTPRewrite(); (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) &&
-		rw.State != RewriteNone && !NginxRealIPVerified(rw, webTrustedProxies(config.Active())) {
-		if err := rewrittenPeerRefusal(f, producer); err != nil {
+	if (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && needsWebPeerLog() {
+		var batch *WebPeerBatch
+		if len(peers) != 0 {
+			batch = peers[0]
+		}
+		if err := rewrittenPeerRefusal(f, producer, batch); err != nil {
 			return "", admission.EvidenceInput{}, err
 		}
 	}
@@ -68,15 +71,20 @@ func observationRef(o alert.Observation) admission.ObservationRef {
 	return admission.ObservationRef{Stream: o.Stream, Cursor: o.Cursor, Version: 1}
 }
 
+func needsWebPeerLog() bool {
+	rw := CurrentHTTPRewrite()
+	return rw.State != RewriteNone && !NginxRealIPVerified(rw, webTrustedProxies(config.Active()))
+}
+
 // rewrittenPeerRefusal refuses an HTTP finding whose logged address the web
 // server may have replaced, unless the peer log shows the address connected
 // for itself. A client a trusted proxy forwarded is unreachable, one another
 // peer chose is forged. A chain, a finding without an observation, and an
 // address the peer log does not cover stay unverified.
-func rewrittenPeerRefusal(f alert.Finding, producer admission.ProducerID) error {
+func rewrittenPeerRefusal(f alert.Finding, producer admission.ProducerID, peers *WebPeerBatch) error {
 	if f.Attribution == admission.AttributionHTTPPeer && producer != "" {
 		if client, err := netip.ParseAddr(strings.TrimSpace(f.SourceIP)); err == nil {
-			switch settledWebPeerVerdict(client, f.Observation.ObservedAt, f.Timestamp) {
+			switch peers.verdict(client, f.Observation.ObservedAt, f.Timestamp) {
 			case PeerDirect:
 				return nil
 			case PeerProxied:
