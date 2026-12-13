@@ -110,7 +110,11 @@ func TestTakenBlockNeverFallsBackAfterHandoff(t *testing.T) {
 			if !errors.Is(err, checks.ErrBlockTakenByAdmission) || o.ingress.Len() != 1 || len(legacy.addresses) != 0 {
 				t.Fatalf("handoff was not taken: err %v, ingress %d, legacy %v", err, o.ingress.Len(), legacy.addresses)
 			}
+			release := func() {}
 			if mode == "displaced" {
+				// No drain may run while the ingress fills, or the root is
+				// taken before the arrival that displaces it.
+				release = holdOwner(t, o)
 				for i := 0; i < admission.IngressPositions; i++ {
 					finding := sshFinding(f.host.now(), fmt.Sprintf("replacement=%d", i), alert.Critical)
 					finding.SourceIP = fmt.Sprintf("198.51.100.%d", i+1)
@@ -127,6 +131,13 @@ func TestTakenBlockNeverFallsBackAfterHandoff(t *testing.T) {
 					t.Fatalf("accepted block was not displaced: ended %d, ingress %d", n, o.ingress.Len())
 				}
 			}
+			// The fill's early wake would drain and serve the queue; the
+			// test drains it alone, without serving.
+			select {
+			case <-o.ingress.Pressure():
+			default:
+			}
+			release()
 			if err := o.do(o.drain); err != nil {
 				t.Fatal(err)
 			}

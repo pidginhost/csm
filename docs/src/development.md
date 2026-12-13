@@ -1200,6 +1200,8 @@ Schema 2 of the ledger adds its queue. The first open upgrades a schema 1 ledger
 
 Ingress, queued and in-flight work share 1000 positions. Of those, 200 take only direct compromise or corroborated evidence. Each partition reserves 64 positions for memory transfers, so durable work cannot consume handoff space.
 
+The owner drains the transfer space every second. When waiting work fills half of either partition's transfer space, submissions also wake the owner. Each wake runs a bounded drain and returns to the same select as the timers and shutdown. A burst can still fill a partition while the owner is busy. If a drain fails, the timer retries it.
+
 In a full partition each verified scope has a fair share:
 
 - A scope at its share can only replace its own lowest-tier, newest candidate with stronger work.
@@ -2577,7 +2579,7 @@ Hourly summaries count committed arrivals, memory-coalesced reports, mint refusa
 #### Shutdown
 
 - Shutdown closes ingress before returning new blocks to legacy, even while an owner turn is still running.
-- Work accepted earlier is drained for restart. New legacy-owned blocks cannot enter that queue.
+- A drain that finishes during shutdown leaves its blocks queued for restart. New legacy-owned blocks cannot enter that queue.
 - Incident background response loops stop before the owner.
 
 An owner that executes blocks ends, as `disabled`, the incident and spray blocks an earlier process queued. The correlator reads its selectors at start, so that work may not be selected any more.
