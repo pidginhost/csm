@@ -511,7 +511,8 @@ Subnet auto-block (spray, ASN-crawl, and netblock escalation) respects the exemp
 
 - It skips any subnet block whose CIDR intersects an exempt range.
 - It leaves exempt IPs out of the per-subnet threshold count, so they cannot push a subnet over the netblock limit.
-- It removes auto-response subnet blocks whose range overlaps an exempt range, only while IP auto-response is live. Dry run leaves them in place. Legacy subnet blocks go at daemon startup and at the start of each auto-block cycle. Admission range blocks go at admission's firewall check, about once a minute, and only once the block is verified. See [Subnet blocking](auto-response.md#subnet-blocking).
+- Dry run leaves existing subnet blocks in place. With IP auto-response enabled and live, CSM removes overlapping legacy blocks at startup and at the start of each auto-block cycle.
+- When admission runs the firewall outside dry run, it checks verified range blocks about once a minute. It tries to remove each overlapping block. If several removals fail, `retirement_error` in status shows the first failure from that check. See [Subnet blocking](auto-response.md#subnet-blocking).
 
 Manually created blocks and subnet blocks with unproven ownership stay in place even if they overlap an exempt range.
 

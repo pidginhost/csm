@@ -91,7 +91,7 @@ func (o *Owner) checkLifted(check firewall.BlockCheck) firewall.BlockCheck {
 // next monotonic wake.
 func (o *Owner) retireLifted() time.Time {
 	previous := o.liftedErr
-	at := o.liftRows(&o.lifted, &o.liftedErr, &o.liftedWait, "", "lifting central blocks")
+	at, _ := o.liftRows(&o.lifted, &o.liftedErr, &o.liftedWait, "", "lifting central blocks")
 	// A central withdrawal can release a ledger slot between set reads.
 	// Account for any row still pending before publishing a lift fault.
 	if o.set != nil {
@@ -107,7 +107,7 @@ func (o *Owner) retireLifted() time.Time {
 // replaced and returns its next monotonic wake.
 func (o *Owner) retireReplaced() time.Time {
 	previous := o.replacedErr
-	at := o.liftRows(&o.replaced, &o.replacedErr, &o.replacedWait, firewall.RangeReplacementReason, "removing replaced blocks")
+	at, _ := o.liftRows(&o.replaced, &o.replacedErr, &o.replacedWait, firewall.RangeReplacementReason, "removing replaced blocks")
 	if previous != o.replacedErr {
 		o.refreshStatus()
 	}
@@ -142,23 +142,23 @@ func (o *Owner) queueReplaced(action admission.ActionID) error {
 }
 
 // liftRows removes one batch of *rows, records its fault, prefixed by what,
-// in *fault, and returns its next monotonic wake. Other retirement work has
-// independent faults and retry deadlines.
-func (o *Owner) liftRows(rows *[]firewall.BlockAction, fault *error, wait *retryBackoff, reason, what string) time.Time {
+// in *fault, and returns its next monotonic wake and whether it attempted
+// the batch. A deferred batch leaves *fault unchanged.
+func (o *Owner) liftRows(rows *[]firewall.BlockAction, fault *error, wait *retryBackoff, reason, what string) (time.Time, bool) {
 	if len(*rows) == 0 || !o.mayRetire() {
-		return time.Time{}
+		return time.Time{}, false
 	}
 	now := monoNow()
 	stateHeld := errors.Is(o.execHold, firewall.ErrBlockBatchState)
 	if stateHeld && now.Before(o.probeAt) {
-		return o.probeAt
+		return o.probeAt, false
 	}
 	if !wait.due(now) {
-		return wait.at
+		return wait.at, false
 	}
 	engine := o.opts.Blocks()
 	if engine == nil {
-		return now.Add(defaultScheduleEvery)
+		return now.Add(defaultScheduleEvery), false
 	}
 	batch := (*rows)[:min(len(*rows), firewall.MaxBlockBatchMembers)]
 	var gone []bool
@@ -197,7 +197,7 @@ func (o *Owner) liftRows(rows *[]firewall.BlockAction, fault *error, wait *retry
 	*rows = rest
 	if len(rest) == 0 {
 		*rows = nil
-		return time.Time{}
+		return time.Time{}, true
 	}
 	at := monoNow().Add(defaultScheduleEvery)
 	if errors.Is(o.execHold, firewall.ErrBlockBatchState) && o.probeAt.After(at) {
@@ -206,5 +206,5 @@ func (o *Owner) liftRows(rows *[]firewall.BlockAction, fault *error, wait *retry
 	if wait.at.After(at) {
 		at = wait.at
 	}
-	return at
+	return at, true
 }

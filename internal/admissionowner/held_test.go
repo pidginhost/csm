@@ -782,3 +782,51 @@ func TestOwnerExemptLiftKeepsNoBackoff(t *testing.T) {
 		}
 	}
 }
+
+// A state repair can become due between two list groups. A deferred
+// group preserves the last check's fault only until this check fails.
+func TestOwnerExemptLiftReportsCurrentFaultAfterDeferral(t *testing.T) {
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	opts := executeOptions(f, blocks)
+	rows := []firewall.BlockAction{
+		{Action: "first", Net: netip.MustParsePrefix("192.0.2.0/24")},
+		{Action: "second", Net: netip.MustParsePrefix("198.51.100.0/24")},
+	}
+	opts.Collateral = func(prefix netip.Prefix) (string, bool) {
+		if prefix == rows[0].Net {
+			return "infra_range", true
+		}
+		return "verified_bot_range", true
+	}
+	o := f.start(opts)
+	mono := heldMono(t, o)
+	if err := o.do(func() error {
+		blocks.set(func(b *fakeBlocks) { b.liftErr = errors.New("previous fault") })
+		o.liftExempt(rows[:1], []bool{true})
+		blocks.set(func(b *fakeBlocks) { b.liftErr = errors.New("current fault") })
+		o.hold(firewall.ErrBlockBatchState, false)
+		o.liftExempt(rows, []bool{true, true})
+		if !strings.Contains(o.Status().Owner.RetirementError, "previous fault") {
+			t.Error("fully deferred check lost the previous fault")
+		}
+		mono.advance(firstProbeWait - time.Nanosecond)
+		previous := monoNow
+		defer func() { monoNow = previous }()
+		monoNow = func() time.Time {
+			now := mono.read()
+			mono.advance(time.Nanosecond)
+			return now
+		}
+		o.liftExempt(rows, []bool{true, true})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := blocks.liftCalls(); !reflect.DeepEqual(calls, [][]firewall.BlockAction{rows[:1], rows[1:]}) {
+		t.Fatalf("lifts = %+v, want only the second group after repair", calls)
+	}
+	if fault := o.Status().Owner.RetirementError; fault != "lifting exempt ranges: current fault" {
+		t.Fatalf("retirement error = %q, want this check's fault", fault)
+	}
+}
