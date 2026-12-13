@@ -345,6 +345,9 @@ func validateAction(r actionlog.Record) (parsedTarget, error) {
 	if r.Action == "show" {
 		return validateActionShow(r)
 	}
+	if r.Action == "central_lift" {
+		return validateCentralLift(r)
+	}
 	if r.Count != 0 {
 		return parsedTarget{kind: "empty"}, validateSummary(r)
 	}
@@ -367,6 +370,22 @@ func validateAction(r actionlog.Record) (parsedTarget, error) {
 		return parsedTarget{}, errUnknownResult
 	}
 	return parseActionTarget(shape, r.Action, r.Target)
+}
+
+// A central withdrawal can also remove just a challenge. Its action
+// always names one address and carries no block attempt or join IDs.
+func validateCentralLift(r actionlog.Record) (parsedTarget, error) {
+	if r.Op != "respond.block_ip" || r.Actor != actionlog.Daemon || r.Result != actionlog.Applied ||
+		r.ActorDetail != "" || r.Account != "" || r.Error != "" || r.Count != 0 || r.Cause != "" || r.Preview != "" ||
+		r.ActionID != "" || r.ActionVersion != 0 || r.FindingID != "" || r.IncidentID != "" || r.UndoOf != "" ||
+		len(r.Command) != 0 || len(r.Digests) != 0 || r.Before != nil || r.After != nil || r.Undo != "" || r.RecoveryPath != "" {
+		return parsedTarget{}, errUnknownAction
+	}
+	addr, ok := parseTargetAddr(r.Target)
+	if !ok {
+		return parsedTarget{}, errTargetAddress
+	}
+	return parsedTarget{kind: "ip", addr: addr}, nil
 }
 
 // Action returns the typed, anonymized copy of an action record.
@@ -637,7 +656,7 @@ func validateFirewallAudit(e firewall.AuditEntry) (parsedTarget, string, time.Du
 	return target, source, duration, nil
 }
 
-// A lift removes an admission block, which names an address or a range.
+// Legacy central lifts name an address. Admission also lifts ranges.
 var liftTargetKinds = map[string]bool{"ip": true, "cidr": true}
 
 func firewallTargetKinds(action string) map[string]bool {
@@ -674,6 +693,8 @@ func (a *Anonymizer) VerifyAction(o anonAction) error {
 	switch {
 	case o.Action == "show":
 		valid = valid && a.verifyActionShow(o)
+	case o.Action == "central_lift":
+		valid = valid && a.verifyCentralLift(o)
 	case o.Count != 0 || o.Check != "" || o.Entry != "" || o.Prediction != "" || o.Cause != "" ||
 		(o.Refusal != "" && !strings.HasPrefix(o.ReasonKind, "admission_")):
 		valid = valid && a.verifySummary(o)
@@ -691,6 +712,14 @@ func (a *Anonymizer) VerifyAction(o anonAction) error {
 		return errRowUnverified
 	}
 	return nil
+}
+
+func (a *Anonymizer) verifyCentralLift(o anonAction) bool {
+	return o.Op == "respond.block_ip" && o.Actor == string(actionlog.Daemon) && o.Result == string(actionlog.Applied) &&
+		o.ActorIP == "" && o.Account == "" && !o.HasError && o.DurationNS == 0 && o.BeforeExists == nil && o.AfterExists == nil &&
+		o.Count == 0 && o.Check == "" && o.Entry == "" && o.Refusal == "" && o.Cause == "" && o.Preview == "" &&
+		o.ActionID == "" && o.ActionVersion == 0 && o.FindingID == "" && o.IncidentID == "" && o.UndoOf == "" &&
+		o.ReasonKind != "check" && o.TargetKind == "ip" && a.validTarget(o.anonTarget, addressTargetKinds)
 }
 
 func actionTargetKinds(shape opShape, action string) map[string]bool {
