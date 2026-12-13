@@ -219,12 +219,14 @@ func writableSpray(f alert.Finding) bool {
 
 // respondSpray reports whether legacy must leave the spray's prefix alone.
 // A refusal of an address protects the whole prefix, even if another root
-// gets no answer. Otherwise admission takes an accepted range or one for
-// which every submitted root got a final answer.
+// gets no answer or admission only previews the range. Otherwise admission
+// takes an accepted range or one for which every submitted root got a
+// final answer. With no admission owner nothing checks for an edge, so
+// legacy applies the range under its own guards.
 func respondSpray(f alert.Finding, cidr string) bool {
 	if len(f.SprayConstituents) == 0 {
 		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return taken && (mintErr == nil || refusesTarget(mintErr))
+		return refusesTarget(mintErr) || taken && mintErr == nil
 	}
 	a := getResponseAdmission()
 	if a == nil {
@@ -253,9 +255,6 @@ func respondSpray(f alert.Finding, cidr string) bool {
 		} else if len(roots) < admission.MaxRoots {
 			roots = append(roots, e)
 		}
-		if len(roots) == admission.MaxRoots && !executes {
-			break
-		}
 	}
 	accepted, allTaken := false, len(roots) > 0
 	for _, e := range roots {
@@ -263,7 +262,7 @@ func respondSpray(f alert.Finding, cidr string) bool {
 		accepted = accepted || ok
 		allTaken = allTaken && took
 	}
-	return (executes && protected) || accepted || allTaken
+	return protected || accepted || allTaken
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.

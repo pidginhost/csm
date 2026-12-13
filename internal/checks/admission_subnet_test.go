@@ -276,7 +276,7 @@ func TestSprayRangeWithoutMintedRootStaysLegacy(t *testing.T) {
 
 // A known edge or an unreachable client is refused for the address itself,
 // not for its evidence, so a range holding only such roots is blocked by
-// neither path while admission runs blocks.
+// neither path while admission runs or previews blocks.
 func TestSprayOfRefusedEdgesBlocksNoRange(t *testing.T) {
 	unattributed := &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseKindNotAllowed, Detail: "no parser vouched for the address"}
 	unreachable := &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the address is a client behind a trusted proxy"}
@@ -285,16 +285,22 @@ func TestSprayOfRefusedEdgesBlocksNoRange(t *testing.T) {
 		constituents int
 		edge         string
 		other        error
+		preview      bool
 	}{
-		{"every root an edge", 3, "", proxyPeerRefusal()},
-		{"no constituents", 0, "", proxyPeerRefusal()},
-		{"edge beside unattributed roots", 3, "198.51.100.3", unattributed},
-		{"every root unreachable", 3, "", unreachable},
-		{"unreachable without constituents", 0, "", unreachable},
+		{"every root an edge", 3, "", proxyPeerRefusal(), false},
+		{"no constituents", 0, "", proxyPeerRefusal(), false},
+		{"edge beside unattributed roots", 3, "198.51.100.3", unattributed, false},
+		{"every root unreachable", 3, "", unreachable, false},
+		{"unreachable without constituents", 0, "", unreachable, false},
+		{"preview edge without constituents", 0, "", proxyPeerRefusal(), true},
+		{"preview unreachable without constituents", 0, "", unreachable, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := withAdmission(t)
 			a.executes = true
+			if tc.preview {
+				a.entries = []admission.Entry{admission.EntryScan}
+			}
 			a.mintErrFor = func(f alert.Finding) error {
 				if f.SourceIP == tc.edge {
 					return proxyPeerRefusal()
@@ -333,7 +339,8 @@ func TestSprayRefusalUsesOneAdmissionSnapshot(t *testing.T) {
 }
 
 // A single refused address protects the whole spray, even when other
-// roots could execute or a closed ingress would send them back to legacy.
+// roots could execute, a closed ingress would send them back to legacy, or
+// admission only previews the range.
 func TestSprayRefusalProtectsMixedRange(t *testing.T) {
 	closed := &admission.Error{Reason: admission.ReasonEngineUnavailable}
 	for _, tc := range []struct {
@@ -347,7 +354,9 @@ func TestSprayRefusalProtectsMixedRange(t *testing.T) {
 		{"oldest edge", 0, admission.CauseProxyPeer, nil, false},
 		{"edge before closed ingress", admission.MaxRoots, admission.CauseProxyPeer, closed, false},
 		{"unreachable after closed ingress", 1, admission.CauseUnreachable, closed, false},
-		{"preview leaves legacy in charge", admission.MaxRoots, admission.CauseProxyPeer, nil, true},
+		{"preview edge protects range", admission.MaxRoots, admission.CauseProxyPeer, nil, true},
+		{"preview edge after full candidate", 0, admission.CauseProxyPeer, nil, true},
+		{"preview unreachable after full candidate", 0, admission.CauseUnreachable, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := withSprayAdmission(t)
@@ -371,11 +380,7 @@ func TestSprayRefusalProtectsMixedRange(t *testing.T) {
 			b := withBlocker(t)
 			withChallengeList(t, nil)
 			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
-			if tc.preview {
-				if len(b.blockedSubnet) != 1 || b.blockedSubnet[0] != f.CIDRs[0] {
-					t.Errorf("legacy subnets %v, want %v", b.blockedSubnet, f.CIDRs)
-				}
-			} else if len(b.blockedSubnet) != 0 {
+			if len(b.blockedSubnet) != 0 {
 				t.Errorf("legacy blocked %v despite refusal", b.blockedSubnet)
 			}
 			if len(a.refused) != 1 || a.refused[0] != f.Check {
