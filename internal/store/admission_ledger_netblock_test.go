@@ -1017,3 +1017,45 @@ func TestNetblockRefusedRangeKeepsTheBlock(t *testing.T) {
 		t.Fatalf("ranges = %+v, want none", got)
 	}
 }
+
+// Deriving a range is best effort. A record the derivation cannot read
+// holds the prefix: the block that reached the threshold still commits and
+// counts, and no range is queued.
+func TestNetblockDamageHoldsTheRange(t *testing.T) {
+	for name, damage := range map[string]func(*bolt.Tx, admission.AttemptRecord) error{
+		"an effect record": func(tx *bolt.Tx, a admission.AttemptRecord) error {
+			key, err := admission.EffectRecordKey(a.Attempt.ID, a.ExpiresAt.Add(1000*time.Hour))
+			if err != nil {
+				return err
+			}
+			return tx.Bucket([]byte(admissionEffectsBucket)).Put(key, []byte("damaged"))
+		},
+		"a queue entry": func(tx *bolt.Tx, _ admission.AttemptRecord) error {
+			return tx.Bucket([]byte(admissionQueueBucket)).Put([]byte("cand_ffffffffffffffffffffffffffffffff"), mustEntry(t))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			f.l.SetNetblockPolicy(netblockOn(3))
+			f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
+			f.verifiedWith("203.0.113.2", admission.SeverityHigh, time.Hour)
+			_, a, _, err := f.l.Reserve(f.queuedWith("203.0.113.3", admission.SeverityHigh), admission.LaneGeneral, f.wall.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.db.bolt.Update(func(tx *bolt.Tx) error { return damage(tx, a) }); err != nil {
+				t.Fatal(err)
+			}
+			if c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil || c.State != admission.StateVerified {
+				t.Fatalf("finish = %+v, %v", c, err)
+			}
+			f.wantNetblock("the block", "203.0.113.0/24", "203.0.113.1", "203.0.113.2", "203.0.113.3")
+			if got := f.netblockRanges(); len(got) != 0 {
+				t.Fatalf("ranges = %+v, want none", got)
+			}
+		})
+	}
+}
