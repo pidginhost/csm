@@ -75,7 +75,8 @@ func (p *fakePanel) set(fn func(*fakePanel)) {
 
 func verdictPolicy(epoch uint64, p *fakePanel) ExecutionPolicy {
 	policy := validPolicy(epoch)
-	policy.VerdictEnabled, policy.AskVerdict = true, p.ask
+	// Tests hold calls open by hand; the longest allowed wait keeps a slow runner from timing them out.
+	policy.VerdictEnabled, policy.AskVerdict, policy.VerdictTimeout = true, p.ask, 30*time.Second
 	return policy
 }
 
