@@ -4183,6 +4183,32 @@ func (e *Engine) subnetBlockPlanLocked(cidr string, state FirewallState) (*net.I
 	return network, false, nil
 }
 
+// takeOverSubnetRowsLocked makes an operator's block of a range that only
+// automatic rows enforce the operator's own: one operator row replaces
+// them and lasts as long as the longest. Their expiry, an unban inside the
+// range or their owner's lift then leaves the block in place. An enforced
+// operator row already holds the range; unverified rows stay as they are.
+func (e *Engine) takeOverSubnetRowsLocked(state FirewallState, row SubnetEntry) FirewallState {
+	now := e.expiryNow()
+	lease := e.leaseAtLocked(now)
+	next := copyFirewallState(state)
+	next.BlockedNet = next.BlockedNet[:0]
+	for _, entry := range state.BlockedNet {
+		if entry.CIDR != row.CIDR || !entry.enforced(now, lease) {
+			next.BlockedNet = append(next.BlockedNet, entry)
+			continue
+		}
+		if !entry.ConfirmedAutomatic() {
+			return state
+		}
+		if !row.ExpiresAt.IsZero() && (entry.ExpiresAt.IsZero() || entry.ExpiresAt.After(row.ExpiresAt)) {
+			row.ExpiresAt = entry.ExpiresAt
+		}
+	}
+	next.BlockedNet = append(next.BlockedNet, row)
+	return next
+}
+
 // ValidateSubnetBlock runs the same safety and capability checks as
 // BlockSubnet without changing persisted or kernel firewall state.
 func (e *Engine) ValidateSubnetBlock(cidr string) error {
@@ -4262,19 +4288,6 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 		return ErrActionDryRun
 	}
 	cidr = network.String()
-	if alreadyBlocked {
-		if e.lifecycle != nil {
-			return nil
-		}
-		// A prior write may be visible despite a durability error, before the
-		// kernel changed. Retrying must reconcile that saved intent as well.
-		if err := e.updateSubnetMutation(priorState, priorState, req, budget); err != nil {
-			return err
-		}
-		e.legacyFileAuditLocked("block_subnet", network.String(), reason, source, timeout)
-		return nil
-	}
-
 	entry := SubnetEntry{
 		CIDR:      network.String(),
 		Reason:    reason,
@@ -4284,6 +4297,23 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	}
 	if timeout > 0 {
 		entry.ExpiresAt = time.Now().Add(timeout)
+	}
+	if alreadyBlocked {
+		if e.lifecycle != nil {
+			// shortcut: an automatic row keeps owning the range under an operator block here, so its end drops the block; take it over as the legacy path does once this engine plans subnet rows.
+			return nil
+		}
+		// A prior write may be visible despite a durability error, before the
+		// kernel changed. Retrying must reconcile that saved intent as well.
+		next := priorState
+		if !req.Automatic {
+			next = e.takeOverSubnetRowsLocked(priorState, entry)
+		}
+		if err := e.updateSubnetMutation(priorState, next, req, budget); err != nil {
+			return err
+		}
+		e.legacyFileAuditLocked("block_subnet", network.String(), reason, source, timeout)
+		return nil
 	}
 
 	// Persist to state BEFORE the kernel add, mirroring blockIPLocked: state
@@ -4353,25 +4383,23 @@ func (e *Engine) unblockSubnet(cidr string, expected *SubnetEntry) (resultErr er
 	prior := e.loadStateFile()
 	now := e.expiryNow()
 	lease := e.leaseAtLocked(now)
+	// An expected row goes alone. Another enforced row of the range, such as
+	// an admission range beside a legacy block, keeps the prefix blocked.
 	matches := func(entry SubnetEntry) bool {
-		return entry.CIDR == network.String() && (expected == nil || entry.enforced(now, lease))
+		if entry.CIDR != network.String() {
+			return false
+		}
+		if expected == nil {
+			return true
+		}
+		return entry.enforced(now, lease) && entry.ActionID == expected.ActionID && entry.Unverified == expected.Unverified && entry.Reason == expected.Reason &&
+			entry.Source == expected.Source && entry.Automatic == expected.Automatic && entry.BlockedAt.Equal(expected.BlockedAt) && entry.ExpiresAt.Equal(expected.ExpiresAt)
 	}
 	if expected != nil {
 		if e.stateReadErr != nil {
 			return e.stateReadErr
 		}
-		found := false
-		for _, entry := range prior.BlockedNet {
-			if !matches(entry) {
-				continue
-			}
-			if entry.ActionID != expected.ActionID || entry.Unverified != expected.Unverified || entry.Reason != expected.Reason || entry.Source != expected.Source || entry.Automatic != expected.Automatic ||
-				!entry.BlockedAt.Equal(expected.BlockedAt) || !entry.ExpiresAt.Equal(expected.ExpiresAt) {
-				return ErrBlockChanged
-			}
-			found = true
-		}
-		if !found {
+		if !slices.ContainsFunc(prior.BlockedNet, matches) {
 			return ErrBlockChanged
 		}
 	}

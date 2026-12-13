@@ -268,6 +268,8 @@ The Web UI 24 hour action refuses to shorten a permanent or longer block. Unbloc
 
 Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
 
+An operator subnet block of a range CSM already blocks automatically takes that block over. The range keeps one operator block with the longer of the two lifetimes. It stays when the automatic block would have ended, when an address inside it is unbanned and when admission lifts its range. A block made before this behaviour stays automatic until the operator repeats it.
+
 ### Targets CSM refuses to block
 
 CSM refuses these targets as a safety measure:
