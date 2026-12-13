@@ -3,6 +3,8 @@ package checks
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // outcomeStubBlocker returns a fixed outcome/error and records calls. It
@@ -470,5 +473,192 @@ func TestAutomaticBlockRefusesNonPositiveLifetime(t *testing.T) {
 		if err == nil || res.Outcome != firewall.BlockOutcomeNoop || len(b.calls) != 0 || len(res.Findings) != 0 {
 			t.Fatalf("ttl=%v: calls=%+v result=%+v err=%v", ttl, b.calls, res, err)
 		}
+	}
+}
+
+func TestRangeBookkeepingReportsOnlyItsOwnFailures(t *testing.T) {
+	for _, broken := range []string{blockStateFile, netblockHistoryFile} {
+		t.Run(broken, func(t *testing.T) {
+			cfg := &config.Config{StatePath: t.TempDir()}
+			if err := os.Mkdir(filepath.Join(cfg.StatePath, broken), 0700); err != nil {
+				t.Fatal(err)
+			}
+			before := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal
+			now := time.Now()
+			findings := RecordAdmissionBlocks(cfg, []AdmissionBlock{{CIDR: "198.51.100.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}})
+			// The range's finding is raised whichever file is broken.
+			wantFindings, wantDrops := 1, before
+			if broken == netblockHistoryFile {
+				wantDrops = before + 1
+			}
+			if got := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal; got != wantDrops || len(findings) != wantFindings {
+				t.Fatalf("findings %d, drops %d; want %d, %d", len(findings), got, wantFindings, wantDrops)
+			}
+		})
+	}
+}
+
+func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	now := autoBlockNow()
+	old := now.Add(-2 * netblockWindow(cfg))
+	expired := "192.0.2.0/24"
+	active := AdmissionBlock{CIDR: "198.51.100.0/24", BlockedAt: old, ExpiresAt: now.Add(time.Hour)}
+	// Simulate a first delivery on the day this block was applied.
+	clock := autoBlockNow
+	t.Cleanup(func() { autoBlockNow = clock })
+	autoBlockNow = func() time.Time { return old }
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{
+		{CIDR: expired, BlockedAt: old, ExpiresAt: old.Add(time.Hour)}, active,
+	}); len(got) != 2 {
+		t.Fatalf("first delivery produced %d findings", len(got))
+	}
+	autoBlockNow = clock
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{active}); len(got) != 0 {
+		t.Fatalf("replayed live range produced %d duplicate findings", len(got))
+	}
+	afterReplay, err := loadNetblockHistory(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := afterReplay.Subnets[expired]; ok {
+		t.Error("replay left an expired range outside the history window")
+	}
+	next := AdmissionBlock{CIDR: "203.0.113.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{next}); len(got) != 1 {
+		t.Fatalf("next delivery produced %d findings", len(got))
+	}
+	history, err := loadNetblockHistory(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := history.Subnets[expired]; ok {
+		t.Error("expired range kept outside the history window with escalation off")
+	}
+	recordNetblockHistory(history, nil, nil, nil, now, netblockWindow(cfg))
+	mustSaveNetblockHistory(t, cfg.StatePath, history)
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{active}); len(got) != 0 {
+		t.Fatalf("replayed live range produced %d duplicate findings", len(got))
+	}
+}
+
+// historyAbsent reads the netblock history as missing, so it loads empty,
+// while its path is a directory a save cannot replace.
+type historyAbsent struct {
+	OS
+	path string
+}
+
+func (h historyAbsent) ReadFile(path string) ([]byte, error) {
+	if path == h.path {
+		return nil, os.ErrNotExist
+	}
+	return h.OS.ReadFile(path)
+}
+
+// An applied range raises its auto_block finding even when the subnet
+// history cannot be read or saved, and the queue health counts the
+// failure. A replay of the block raises nothing more, while the history
+// is broken or after it is repaired, and the repaired history records it.
+func TestAdmissionRangeFindingSurvivesHistoryFailure(t *testing.T) {
+	for _, broken := range []string{"unreadable", "unwritable"} {
+		t.Run(broken, func(t *testing.T) {
+			cfg := &config.Config{StatePath: t.TempDir()}
+			path := filepath.Join(cfg.StatePath, netblockHistoryFile)
+			if err := os.MkdirAll(filepath.Join(path, "occupied"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			previous := osFS
+			t.Cleanup(func() { osFS = previous })
+			if broken == "unwritable" {
+				osFS = historyAbsent{OS: previous, path: path}
+			}
+			now := time.Now()
+			block := AdmissionBlock{CIDR: "198.51.100.0/24", ActionID: "act_range", Reason: "spray", Check: "mail_subnet_spray",
+				FindingID: "0123456789abcdef", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+			before := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal
+			findings := RecordAdmissionBlocks(cfg, []AdmissionBlock{block})
+			if len(findings) != 1 || findings[0].Check != "auto_block" || findings[0].Severity != alert.Critical ||
+				!strings.HasPrefix(findings[0].Message, "AUTO-BLOCK-SUBNET: 198.51.100.0/24 blocked") {
+				t.Fatalf("findings = %+v, want the range's auto_block finding", findings)
+			}
+			if got := AutoBlockQueueStatuses(time.Now())["active"].DroppedTotal; got != before+1 {
+				t.Errorf("drops %d, want %d", got, before+1)
+			}
+			if again := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(again) != 0 {
+				t.Fatalf("replay with the history broken raised %+v", again)
+			}
+			osFS = previous
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if again := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(again) != 0 {
+				t.Fatalf("replay after the repair raised %+v", again)
+			}
+			history, err := loadNetblockHistory(cfg.StatePath)
+			if err != nil || !history.Subnets[block.CIDR].Equal(block.BlockedAt) {
+				t.Fatalf("repaired history %+v, %v; want the range recorded", history, err)
+			}
+		})
+	}
+}
+
+func TestAdmissionRangeReplayAfterRestartWithBrokenHistory(t *testing.T) {
+	for _, breakAt := range []string{"before first delivery", "before replay"} {
+		t.Run(breakAt, func(t *testing.T) {
+			cfg := &config.Config{StatePath: t.TempDir()}
+			previous := store.Global()
+			open := func() *store.DB {
+				db, err := store.Open(cfg.StatePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				store.SetGlobal(db)
+				return db
+			}
+			db := open()
+			t.Cleanup(func() { store.SetGlobal(previous); _ = db.Close() })
+			history := filepath.Join(cfg.StatePath, netblockHistoryFile)
+			if breakAt == "before first delivery" {
+				if err := os.WriteFile(history, []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			block := AdmissionBlock{CIDR: "198.51.100.0/24", ActionID: "act_range", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+			if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(got) != 1 || got[0].Severity != alert.Critical {
+				t.Fatalf("first delivery = %+v, want one Critical finding", got)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			clear(raisedRanges)
+			db = open()
+			if breakAt == "before replay" {
+				if err := os.WriteFile(history, []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(got) != 0 {
+				t.Errorf("replay raised %+v", got)
+			}
+			block.ActionID = "act_reapplied"
+			if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{block}); len(got) != 1 {
+				t.Errorf("new action on the same prefix raised %+v", got)
+			}
+		})
+	}
+}
+
+func TestDistinctAppliedRangesSurviveBatchDeduplication(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	withFreshStore(t)
+	now := time.Now()
+	first := AdmissionBlock{CIDR: "198.51.100.0/24", ActionID: "act_first", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+	second := first
+	second.ActionID = "act_second"
+	batch := RecordAdmissionBlocks(cfg, []AdmissionBlock{first, first, second})
+	if len(batch) != 2 || len(alert.Deduplicate(batch)) != 2 {
+		t.Fatalf("dispatch would publish %d distinct findings from %d, want both applied actions", len(alert.Deduplicate(batch)), len(batch))
 	}
 }

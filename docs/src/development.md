@@ -870,7 +870,7 @@ The section uses these terms:
 
 ### Slot limits
 
-`SlotLimits.Take` adds a scope holding only for one-unit `block_ip` work. Zero-cost and multi-unit work do not add holdings, even when marked as eviction-capable. Free slots still decrease by the granted cost.
+An address block holds one set slot. A range block holds two slots in its lane's partition. Both cost one ceiling unit. The scheduler counts each held slot toward the scope's share. Only an address block can evict another address block.
 
 ### Effect records
 
@@ -881,12 +881,15 @@ An effect record is an automatic block's hold on a slot of the temporary block s
 - Records and intents without an eviction keep their version 1 encoding.
 - Only records still holding slots contribute to occupancy and expiry wakes.
 - Only a live ledger has effect records.
+- A range intent, effect or stored range preview sets the range feature bit in the same transaction. On reopen, a stamped range requires both the range and preview feature bits. Each retained candidate must agree with its effect on the target.
+- Firewall readback checks held addresses and ranges. A range missed by two answers is gone and gives back both slots; its row is retired by action and prefix.
+- The firewall snapshot counts an admission range row as two admission slots whether or not its effect is proven, as the ledger holds both for an unknown attempt.
 
 The effect records' partition tally rejects negative counts, underflow and overflow. Long blocks count toward their partition and cannot outnumber the blocks in both partitions combined. A failed addition returns the original tally. An invalid tally or overflowing partition total leaves set occupancy unchanged and returns an error.
 
 A long-block history record expires when both its strike window and its renewal period have ended. Renewal starts at the recorded end of the previous long block and lasts 30 days. Within the strike window, an address can qualify independently through its strike count.
 
-With the long-block policy enabled, a verified live block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
+With the long-block policy enabled, a verified live address block counts once, even if its slot expired before the outcome arrived. Dry-run outcomes leave strike history untouched.
 
 A first reservation for a long block checks that the policy is still enabled and the address is still due. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its long lifetime and original expiry, even when the cap filled meanwhile.
 
@@ -1602,16 +1605,17 @@ Opening the ledger checks retired attempts against the stored clock, even after 
 
 ### Endings without a new attempt
 
-Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`, or withheld as `customer_standing`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last four differ in what they count and record:
+Queued work can end without running. It can be refused as an existing effect, linked to the block that already enforces it. It can be refused as `verdict_allow` or `disabled`, or withheld as `customer_standing` or `collateral`. Or it can move to `dry_run`, which is an ending of its own and not a refusal. The last five differ in what they count and record:
 
 | Ending | Counts | Notice | Minimum schema |
 |--------|--------|--------|----------------|
 | `verdict_allow` | One ended count | The notice that Critical or C3 work raises when it is refused | 9 |
 | `disabled` | One ended count | None, since the operator turned the response off | 10 |
 | `customer_standing` | One ended count | None, since the block is withheld on purpose | Any, with the customer standing feature bit |
+| `collateral` | One ended count | None, since the range is withheld on purpose | Any |
 | `dry_run` | One `dry_run` outcome in the windows and no queue event | None | 9 |
 
-None of the four makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
+None of the five makes an attempt, a charge or a history allocation, and none of them answers the episode. A later observation can therefore queue the next generation. Each required schema keeps the same buckets, and a later schema is retained.
 
 #### Existing effect
 
@@ -1639,11 +1643,21 @@ Queued work whose response the configuration has stopped allowing ends refused a
 
 #### Customer standing
 
+A schedule checks customer standing before deferring eligible work for recovery or capacity, including when a previous full-set wait has no current set reading. It records the withhold and releases the queue position in one transaction.
+
 Once retry backoff ends, reserving an expired retry returns `stale` even if its target has customer standing or another attempt holds it for recovery.
 
 A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
 
 A full outcome bucket, with every key at its largest count, is 34396 bytes against a bound of 34 KiB.
+
+#### Collateral
+
+A range block that would cut off something that must never be blocked ends as `collateral`. The owner installs a lookup, which reads only the live config and in-memory ranges. It checks addresses and networks in both infrastructure lists, loopback, DoS-exempt and exempt mail provider ranges, verified bot ranges, built-in CDN edges and trusted proxies. The ledger asks it under its lock, after customer standing, wherever it checks standing. Standing wins when both apply. An address or service block is never withheld as collateral.
+
+Admission applies a mail spray range through its executable entry, alone in its batch. ASN crawl ranges belong to the legacy writer even when the entry is executable. A pending range leaves other eligible picks free to run. Through any other entry it previews the range and the legacy writer applies it. The firewall checks local addresses, resolved infrastructure hosts and firewall allows at dispatch. Its refusal mapping gives customer standing precedence over collateral when the firewall reports a protected or allowed range member. Before the reservation the range ends uncharged. After it, the attempt fails with its charge and the range ends withheld in the same transaction, including on the last attempt. The hourly comparison counts the committed refusal once.
+
+A collateral ending never raises a notice and never counts in the Critical summary. Older builds already know the reason.
 
 #### Dry run
 
@@ -1679,7 +1693,7 @@ Service order inside a selection:
 The selection shares these rules with a schedule:
 
 - Revalidation, age-out, retry backoff and recovery holds gate it as they gate a schedule.
-- A held target is deferred as `pending_recovery`.
+- After retry backoff, customer standing can withhold a held block. Other held work waits as `pending_recovery`.
 - A stale live `ceiling` or `storage_share` wait clears as a schedule clears it.
 - Pending work is passed over.
 - The live schedule and the selection share one fair position, which advances once per selection.
@@ -1731,7 +1745,7 @@ A step resumes after the last key the pass visited, including protected keys. It
 
 The forecast model keeps charges in admission-time order, including when imported legacy spend is dated in the future. Earlier simulated charges can leave their window while that spend remains.
 
-Only `block_ip` consumes simulated ceiling credit and temporary address space. Other kinds return `not_modelled` without changing capacity.
+Only `block_ip` and `block_subnet` consume simulated ceiling credit and temporary set slots, a range two slots for one unit. Other kinds return `not_modelled` without changing capacity.
 
 ### The firewall lease clock
 
@@ -1927,8 +1941,8 @@ An executed admission block writes no legacy tracker (`blocked_ips.json`) entry.
 A read-only admission snapshot answers the same local checks for a bounded batch. Each answer names its member. The temporary occupancy and limit come from the same snapshot.
 
 - No member takes a slot and no repeat is a duplicate there. The caller checks only the members it is ready to run, in order, for repeats and capacity.
-- The snapshot also counts which of the bounded forecast addresses the sets already hold as a timed or an untimed element.
-- A malformed or repeated forecast address refuses the call before any read.
+- The snapshot also counts which of the bounded forecast targets the sets already hold: an address as a timed or an untimed element, a range, named by its prefix, as an unexpired row of exactly that prefix.
+- A malformed or repeated forecast target refuses the call before any read.
 - Other platforms report the snapshot unavailable.
 
 #### Kill-point tests of the engine
@@ -2190,7 +2204,9 @@ Every earlier build refuses that unknown key. A binary rolled back across the li
 After the live start a preview takes nothing from the budgets that live work needs: no slot, no ceiling charge and no history allowance. The owner previews what it does not run: every kind but `block_ip`, and every pick of an owner without an engine.
 
 - Such a preview ends as a dry run does, with no attempt, slot, ceiling charge or history.
-- A stamped preview writes one step to the comparison row buffer, named by `admission.PreviewActionID`. A step refused for customer standing keeps the same flip as its hourly refusal count, even after a mode change or restart. It is written only when a flip names the preview; otherwise only the unlabeled refusal count records the withhold.
+- A stamped preview writes one step to the comparison row buffer, named by `admission.PreviewActionID`. An address step refused for customer standing keeps the same flip as its hourly refusal count, even after a mode change or restart. It is written only when a flip names the preview; otherwise only the unlabeled refusal count records the withhold.
+- A range preview has no flip. Every withhold of a stamped range writes one unlabeled refused step, including a forecast whose firewall cannot contain the range. An observed range writes its step only after the live start. A dry-run observe ending, or one before the live start, writes no step.
+- The comparison requires a step for a mail spray range block in the run named by an executing owner's status. Only an observation, collateral or customer standing explains it there. Other runs keep the hourly entry counts. A collateral refusal explains its own mail spray or ASN crawl range. Netblock escalations need independent evidence.
 - An observed preview leaves its episode open, so the next observation is previewed again. The comparison counts it as observed.
 - The schedule serves those kinds as uncharged picks, so they take no lane's ceiling budget or history allowance from the blocks that run.
 - A dry-run selection on a started ledger does not wait for history a challenge preview does not spend.
@@ -2202,8 +2218,8 @@ The hourly comparison counts refusals this way:
 - Deferrals and failed endings add no refusal count.
 - A live pick the engine's check or its reservation refuses is counted the same way.
 - A pick an existing block answers is not a refusal.
-- A forecast counts a customer standing refusal without occupying a forecast slot. A withheld pick with a preview stamp that a flip names also records its comparison step.
-- Only live execution reports withheld blocks to the daemon, once per turn after their endings commit.
+- A forecast counts refusals for customer standing and collateral without occupying a forecast slot. A stamped IP block withheld for customer standing also records a comparison step when a flip names it.
+- Live execution reports address blocks withheld during scheduling and reservation in one batch per turn after their endings commit. Preview work and blocks the panel allowed produce no customer alert.
 
 ### The execution policy
 
@@ -2294,16 +2310,16 @@ While the owner forecasts, the ledger stops counting a preview as the answer of 
 
 #### How a pick gets its prediction
 
-One read-only admission snapshot answers a turn's `block_ip` picks, with the real temporary occupancy and the real blocks of forecast addresses. A refused target ends or waits as a live check has it.
+One read-only admission snapshot answers a turn's `block_ip` and `block_subnet` picks, with the real temporary occupancy and the real blocks of forecast targets. A refused target ends or waits as a live check has it. A range the engine guard refuses ends withheld as `collateral`, or for customer standing, as live work does.
 
 Picks that need no capacity decision:
 
 | Case | Prediction |
 |------|------------|
-| A real block covers the address | `existing_actual`, unlinked |
-| A forecast block covers the address and lasts as long, within the readback slack a real block is allowed | `existing_shadow` |
-| A forecast block covers the address but is shorter | `pending_recovery` |
-| The pick is of another firewall kind | `not_modelled`, with no verdict call |
+| A real block covers the requested address or range | `existing_actual`, unlinked |
+| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack | `existing_shadow` |
+| The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the range for long enough | `pending_recovery` |
+| The pick is an ASN crawl range or another firewall kind outside the model | `not_modelled`, with no verdict call |
 | There is no engine or snapshot, or the clock is degraded | The pick waits as `engine_unavailable` and the forecast does not change. |
 
 Neither kind of forecast block is renewed. A challenge keeps its comparison preview.
@@ -2330,6 +2346,7 @@ The model budgets slots with the ledger's rule (`SetOccupancy.Limits`).
 - Forecast blocks rank by their pick's tier and next attempt. A forecast block without a tier is never replaced.
 - Each forecast block records its pick's scope, and the admission time and session elapsed time of its decision.
 - Real admission blocks count in occupancy but in no scope.
+- A forecast range holds two slots of one partition, as `SetCost` charges it, and is keyed by its prefix. It never replaces a block, never becomes a victim and never asks the panel. Only address blocks are stored as examples.
 - A replaced import is remembered by name until its expiry and subtracted only while the engine still lists it.
 
 Once the general partition is full, the session shares each partition as a live ledger does. The scopes that share it are:

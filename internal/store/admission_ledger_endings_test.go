@@ -42,7 +42,7 @@ func (f *ledgerFixture) endMany(n int) []admission.CandidateID {
 			if err != nil {
 				return err
 			}
-			if err = q.end(liveCandidate{id: id, c: c, entry: entry}, admission.ReasonProtected); err != nil {
+			if _, err = q.end(liveCandidate{id: id, c: c, entry: entry}, admission.ReasonProtected); err != nil {
 				return err
 			}
 			ids = append(ids, id)

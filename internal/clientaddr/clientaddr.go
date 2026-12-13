@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/netutil"
@@ -153,6 +154,12 @@ func (t Trusted) Covers(addr netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// Overlaps reports whether any configured entry, trusted or not, shares an
+// address with p, so a block of p would cut off a listed proxy.
+func (t Trusted) Overlaps(p netip.Prefix) bool {
+	return slices.ContainsFunc(t.prefixes, p.Overlaps)
 }
 
 // Has reports whether addr is a trusted proxy whose header may be read:

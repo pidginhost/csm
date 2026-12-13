@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -269,5 +271,149 @@ func TestAdmissionAppliedWaitsForItsDestinations(t *testing.T) {
 				t.Errorf("a refused delivery marked the attack record")
 			}
 		})
+	}
+}
+
+// An applied range whose verified row still stands is recorded where the
+// legacy subnet writer records its own: the netblock history, so the
+// escalation sees the range's offenders answered, and a Critical auto_block
+// finding naming the range. It writes no address row, threat row or attack
+// mark, and a replay records nothing twice.
+func TestAppliedPrefixRowMarksLegacyState(t *testing.T) {
+	dir := t.TempDir()
+	sdb, cleanup := openTestBoltStore(t, t.TempDir())
+	t.Cleanup(cleanup)
+	st, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	blockedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	expires := blockedAt.Add(24 * time.Hour)
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := appliedRow(t, "8", "198.51.100.7", expires)
+	row.Kind, row.Target, row.FindingID = admission.KindBlockSubnet, prefix, "0123456789abcdef"
+	// A second range delivered after the replay marks when the consumer,
+	// which records in delivery order, has recorded the replay.
+	markerPrefix, err := admission.CanonicalPrefix("203.0.113.0/24", admission.Caps{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := appliedRow(t, "9", "203.0.113.7", expires)
+	marker.Kind, marker.Target, marker.FindingID = admission.KindBlockSubnet, markerPrefix, "fedcba9876543210"
+	data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{
+		{CIDR: "198.51.100.0/24", Reason: "CSM auto-block: mail_subnet_spray", Source: firewall.SourceAutoResponse, ActionID: string(row.Attempt.ID), BlockedAt: blockedAt, ExpiresAt: expires, Automatic: true},
+		{CIDR: "203.0.113.0/24", Reason: "CSM auto-block: mail_subnet_spray", Source: firewall.SourceAutoResponse, ActionID: string(marker.Attempt.ID), BlockedAt: blockedAt, ExpiresAt: expires, Automatic: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Join(dir, "firewall"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "firewall", "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(checks.SetGlobalThreatDBForTest(dir))
+	adb := attackdb.NewForTest(map[string]*attackdb.IPRecord{"198.51.100.7": {IP: "198.51.100.7"}})
+	previous := attackdb.Global()
+	attackdb.SetGlobal(adb)
+	t.Cleanup(func() { attackdb.SetGlobal(previous) })
+	cfg := &config.Config{StatePath: dir}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
+	d := New(cfg, st, nil, "")
+	opts := d.admissionOptions(nil)
+	stop, served := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(served)
+		d.appliedBlocks.serve(d, stop)
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-served
+	})
+	notices := func(cidr string) int {
+		history, _ := st.ReadHistory(10, 0)
+		n := 0
+		for _, f := range history {
+			if f.Check == "auto_block" && f.Severity == alert.Critical && strings.Contains(f.Message, cidr) {
+				n++
+			}
+		}
+		return n
+	}
+	recorded := func(cidr string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for notices(cidr) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("the applied range %s raised no auto_block finding", cidr)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if err = opts.Applied([]admission.AuditRow{row}); err != nil {
+		t.Fatal(err)
+	}
+	recorded("198.51.100.0/24")
+	for _, delivered := range []admission.AuditRow{row, marker} {
+		if err = opts.Applied([]admission.AuditRow{delivered}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded("203.0.113.0/24")
+	if n := notices("198.51.100.0/24"); n != 1 {
+		t.Fatalf("%d auto_block findings for the range, want one", n)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "netblock_history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history struct{ Subnets map[string]time.Time }
+	if err = json.Unmarshal(raw, &history); err != nil {
+		t.Fatal(err)
+	}
+	if at := history.Subnets["198.51.100.0/24"]; !at.Equal(blockedAt) {
+		t.Fatalf("netblock history %+v, want the range answered at %v", history.Subnets, blockedAt)
+	}
+	if tracked := trackedAddresses(t, dir); len(tracked) != 0 {
+		t.Fatalf("tracker %v, want no address row for a range", tracked)
+	}
+	if _, found := sdb.GetPermanentBlock("198.51.100.0/24"); found {
+		t.Fatal("a range wrote a threat row")
+	}
+	if rec := adb.LookupIP("198.51.100.7"); rec == nil || rec.AutoBlocked {
+		t.Fatalf("attack record %+v, want no blocked mark from a range", rec)
+	}
+}
+
+func TestAppliedRangeNeedsNoAddressDatabases(t *testing.T) {
+	t.Cleanup(checks.ClearGlobalThreatDBForTest())
+	previous := attackdb.Global()
+	attackdb.SetGlobal(nil)
+	t.Cleanup(func() { attackdb.SetGlobal(previous) })
+	d := New(&config.Config{StatePath: t.TempDir()}, nil, nil, "")
+	expires := time.Now().Add(time.Hour)
+	row := appliedRow(t, "8", "198.51.100.7", expires)
+	target, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Kind, row.Target = admission.KindBlockSubnet, target
+	load := loadAppliedState
+	t.Cleanup(func() { loadAppliedState = load })
+	loadAppliedState = func(string) (*firewall.FirewallState, error) {
+		return &firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{{
+			CIDR: target.Prefix().String(), ActionID: string(row.Attempt.ID), ExpiresAt: expires,
+		}}}, nil
+	}
+	if err := d.consumeAppliedBlocks([]admission.AuditRow{row}); err != nil {
+		t.Fatal(err)
+	}
+	if d.appliedBlocks.queued != 1 {
+		t.Fatalf("queued %d applied ranges, want one", d.appliedBlocks.queued)
 	}
 }

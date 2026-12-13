@@ -310,6 +310,7 @@ Never delete the state database or replace it with an older copy to get past the
 | Admission verified a block with repeat-offender escalation on | Recognizes 30-day repeat-offender blocks. An older build refuses the ledger, and every automatic block goes through the legacy path. |
 | Admission queued a block that central intelligence alone asked for, including on hosts that only preview central blocks | Recognizes central-only blocks, even after the last such candidate leaves the ledger. An older build refuses the ledger and uses legacy blocking. |
 | Admission recorded a block withheld for customer standing or counted one without storing a candidate | Recognizes the customer standing reason, even after the last such candidate leaves the ledger. Older builds refuse the ledger and retry admission startup. Automatic blocks use the legacy blocking path. |
+| Admission stored a range block or range preview, including on preview-only and dry-run hosts. A mail spray finding triggers this requirement on a preview-only host when admission accepts and stores its range preview. | Recognizes range records, even after expiry. An older build refuses to open the ledger, and every automatic block uses the legacy path. If the older build rewrites firewall state, it drops admission ownership from applied ranges. They then remain ordinary subnet blocks after upgrading again. The older build also enforces unexpired ranges whose application was never confirmed. |
 
 ### What preview and live admission record
 

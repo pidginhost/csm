@@ -429,3 +429,56 @@ func TestFirewallStartupExpiredRowUsesLeaseFloor(t *testing.T) {
 		})
 	}
 }
+
+// Subnet rows an admission action wrote are gated as address rows are:
+// their actions are asked about, an unproven one is held back unverified,
+// a settled one goes, and a proven or legacy row stays to be restored.
+func TestGateFirewallRowsGatesSubnetRows(t *testing.T) {
+	cfg := &firewall.FirewallConfig{Enabled: true}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "firewall", "state.json")
+	expires := time.Now().Add(time.Hour).UTC()
+	unknown := firewall.SubnetEntry{CIDR: "198.51.100.0/26", ExpiresAt: expires, ActionID: "act_" + strings.Repeat("3", 32)}
+	settled := firewall.SubnetEntry{CIDR: "198.51.100.64/26", ExpiresAt: expires, ActionID: "act_" + strings.Repeat("4", 32)}
+	proven := firewall.SubnetEntry{CIDR: "198.51.100.128/26", ExpiresAt: expires, ActionID: "act_" + strings.Repeat("5", 32)}
+	legacy := firewall.SubnetEntry{CIDR: "192.0.2.0/24", Reason: "operator"}
+	data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{unknown, settled, proven, legacy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := firewall.NewEngine(cfg, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	gateFirewallRows(e, firewallStartupOps{
+		unproven: func(ids []string) ([]string, error) {
+			asked = slices.Clone(ids)
+			return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == proven.ActionID }), nil
+		},
+		settled: func(ids []string) ([]string, error) {
+			return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id != settled.ActionID }), nil
+		},
+	})
+	if want := []string{unknown.ActionID, settled.ActionID, proven.ActionID}; !slices.Equal(asked, want) {
+		t.Fatalf("startup asked the ledger about %v, want %v", asked, want)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state firewall.FirewallState
+	if err = json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	unknown.Unverified = true
+	if want := []firewall.SubnetEntry{unknown, proven, legacy}; !slices.Equal(state.BlockedNet, want) {
+		t.Fatalf("subnet rows after the gate = %+v, want %+v", state.BlockedNet, want)
+	}
+}

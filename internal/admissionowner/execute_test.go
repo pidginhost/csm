@@ -2,6 +2,7 @@ package admissionowner
 
 import (
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +15,8 @@ import (
 
 var _ BlockEngine = (*firewall.Engine)(nil)
 
-// fakeBlocks is an engine whose answers the test scripts by address.
+// fakeBlocks is an engine whose answers the test scripts by address, or by
+// prefix for a range.
 type fakeBlocks struct {
 	mu     sync.Mutex
 	refuse map[string]firewall.BlockRefusal
@@ -95,13 +97,13 @@ func (f *fakeBlocks) CheckBlockBatchEffects(members []firewall.BlockMember) ([]f
 	}
 	out := make([]firewall.BlockCheck, len(members))
 	for i, m := range members {
-		out[i].Refusal = f.refuse[m.IP]
+		out[i].Refusal = f.refuse[fakeKey(m.IP, m.Net)]
 		if r, ok := f.refuseAt[i]; ok {
 			out[i].Refusal = r
 		}
 		if out[i].Refusal == firewall.BlockRefusedExisting {
 			out[i].Existing = fakeExisting
-			if named, ok := f.existing[m.IP]; ok {
+			if named, ok := f.existing[fakeKey(m.IP, m.Net)]; ok {
 				out[i].Existing = named
 			}
 		}
@@ -136,12 +138,12 @@ func (f *fakeBlocks) BlockAdmissionSnapshot(members []firewall.BlockMember, shad
 		}
 	}
 	for i, m := range members {
-		out.Answers[i] = firewall.BlockAnswer{Action: m.Action, IP: m.IP}
-		switch refusal := f.refuse[m.IP]; refusal {
+		out.Answers[i] = firewall.BlockAnswer{Action: m.Action, IP: m.IP, Net: m.Net}
+		switch refusal := f.refuse[fakeKey(m.IP, m.Net)]; refusal {
 		case firewall.BlockRefusedFull, firewall.BlockRefusedDuplicate:
 		case firewall.BlockRefusedExisting:
 			out.Answers[i].Refusal, out.Answers[i].Existing = refusal, fakeExisting
-			if named, ok := f.existing[m.IP]; ok {
+			if named, ok := f.existing[fakeKey(m.IP, m.Net)]; ok {
 				out.Answers[i].Existing = named
 			}
 		default:
@@ -170,13 +172,13 @@ func (f *fakeBlocks) ApplyBlockBatch(members []firewall.BlockMember) ([]firewall
 		return out, nil
 	}
 	for i, m := range members {
-		r, ok := f.results[m.IP]
+		r, ok := f.results[fakeKey(m.IP, m.Net)]
 		if !ok {
 			r = firewall.BlockResult{Effect: firewall.BlockApplied}
 		}
 		out[i] = r
 		if r.Effect == firewall.BlockFailed && r.Refusal == firewall.BlockRefusedExisting {
-			f.refuse[m.IP] = firewall.BlockRefusedExisting
+			f.refuse[fakeKey(m.IP, m.Net)] = firewall.BlockRefusedExisting
 		}
 	}
 	if f.afterApply != nil {
@@ -200,7 +202,7 @@ func (f *fakeBlocks) RetireBlockActions(actions []firewall.BlockAction) ([]bool,
 	}
 	out := make([]bool, len(actions))
 	for i, a := range actions {
-		out[i] = !f.present[a.IP]
+		out[i] = !f.present[fakeKey(a.IP, a.Net)]
 	}
 	if f.retireShort {
 		return out[:len(out)-1], nil
@@ -217,7 +219,7 @@ func (f *fakeBlocks) LiftBlockActions(actions []firewall.BlockAction) ([]bool, e
 	}
 	out := make([]bool, len(actions))
 	for i, a := range actions {
-		out[i] = !f.liftHeld[a.IP]
+		out[i] = !f.liftHeld[fakeKey(a.IP, a.Net)]
 	}
 	return out, nil
 }
@@ -231,12 +233,21 @@ func (f *fakeBlocks) HeldBlockActions(actions []firewall.BlockAction) ([]bool, e
 	}
 	out := make([]bool, len(actions))
 	for i, a := range actions {
-		out[i] = !f.removed[a.IP]
+		out[i] = !f.removed[fakeKey(a.IP, a.Net)]
 	}
 	if f.heldShort && len(out) > 0 {
 		return out[:len(out)-1], nil
 	}
 	return out, nil
+}
+
+// fakeKey names a member or an action by its address, or by its prefix
+// for a range.
+func fakeKey(ip string, prefix netip.Prefix) string {
+	if prefix.IsValid() {
+		return prefix.String()
+	}
+	return ip
 }
 
 func (f *fakeBlocks) heldCalls() [][]firewall.BlockAction {
@@ -412,6 +423,98 @@ func TestOwnerMapsEngineRefusals(t *testing.T) {
 			}
 			if s := ledgerStatus(t, o); s.Ceiling.General.Used != 0 {
 				t.Fatalf("a refused member was charged: %d", s.Ceiling.General.Used)
+			}
+		})
+	}
+}
+
+// The firewall guard refuses a range member that covers an address it
+// protects or allows. Blocking the range would cut that address off with
+// the attack, so the pick ends withheld as collateral before anything is
+// reserved, charged or applied.
+func TestOwnerEngineGuardRefusalIsCollateral(t *testing.T) {
+	for _, tc := range []struct {
+		refusal  firewall.BlockRefusal
+		standing bool
+		want     admission.Reason
+	}{
+		{firewall.BlockRefusedProtected, false, admission.ReasonCollateral},
+		{firewall.BlockRefusedAllowed, false, admission.ReasonCollateral},
+		{firewall.BlockRefusedProtected, true, admission.ReasonCustomerStanding},
+	} {
+		t.Run(string(tc.refusal)+"/"+tc.want.String(), func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			blocks.refuseAt = map[int]firewall.BlockRefusal{0: tc.refusal}
+			opts := executeOptions(f, blocks)
+			prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.standing {
+				opts.Standing = func(target admission.Target) (string, bool) { return "alice", target == prefix }
+			}
+			o := f.start(opts)
+			id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
+			if err = o.do(func() error {
+				c, readErr := o.ledger.Candidate(id)
+				if readErr != nil {
+					return readErr
+				}
+				return o.execute([]execPick{{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			c := candidate(t, o, id)
+			if c.State != admission.StateWithheld || c.Reason != tc.want || c.Attempts != 0 {
+				t.Fatalf("range = state %s reason %s attempts %d, want withheld for %s without an attempt", c.State, c.Reason, c.Attempts, tc.want)
+			}
+			if checks, applies := blocks.calls(); len(checks) != 1 || len(applies) != 0 {
+				t.Fatalf("checks %d, applies %v; want one check and nothing applied", len(checks), applies)
+			}
+			if s := ledgerStatus(t, o); s.Ceiling.General.Used != 0 || s.Ceiling.Reserved.Used != 0 {
+				t.Fatalf("a refused range was charged: general %d, reserved %d", s.Ceiling.General.Used, s.Ceiling.Reserved.Used)
+			}
+		})
+	}
+}
+
+// The owner installs its collateral lookup in the ledger: a turn ends a
+// range covering what must not be blocked as collateral, counts it refused
+// in the comparison and hands the daemon no customer alert.
+func TestOwnerRangeWithheldAsCollateral(t *testing.T) {
+	for name, dryRun := range map[string]bool{"live": false, "dry run": true} {
+		t.Run(name, func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			opts := executeOptions(f, blocks)
+			if dryRun {
+				opts.Policy = func() ExecutionPolicy { return dryPolicy(1) }
+			}
+			prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.Collateral = func(p netip.Prefix) (string, bool) { return "trusted_proxy_range", p == prefix.Prefix() }
+			opts.Withheld = func(w []Withhold) { t.Errorf("a collateral range delivered %+v", w) }
+			o := f.start(opts)
+			id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
+			turn(t, o)
+			if c := candidate(t, o, id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCollateral || c.Attempts != 0 {
+				t.Fatalf("range = state %s reason %s attempts %d, want withheld as collateral", c.State, c.Reason, c.Attempts)
+			}
+			key := compareKey{entry: admission.EntryMailSubnet, check: registeredCheck("ssh_brute"), kind: admission.KindBlockSubnet,
+				decision: decisionRefused, reason: admission.ReasonCollateral}
+			o.compare.mu.Lock()
+			count := o.compare.counts[key]
+			o.compare.mu.Unlock()
+			if count != 1 {
+				t.Errorf("comparison counted %d collateral ranges, want one", count)
+			}
+			if _, applies := blocks.calls(); len(applies) != 0 {
+				t.Fatalf("a collateral range applied %+v", applies)
 			}
 		})
 	}

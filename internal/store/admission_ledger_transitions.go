@@ -254,9 +254,19 @@ func (l *AdmissionLedger) SetStanding(lookup admission.StandingLookup) {
 	l.standing = lookup
 }
 
+// SetCollateral installs the lookup that withholds a range covering what
+// must never be blocked. It is asked wherever the standing lookup is,
+// after it. nil turns the rule off.
+func (l *AdmissionLedger) SetCollateral(lookup admission.CollateralLookup) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.collateral = lookup
+}
+
 // ready refuses queued candidate c as a reservation of it would before
 // charging anything: during its retry backoff, once stale, when withheld
-// for customer standing, or while an unresolved attempt holds its target.
+// for customer standing or as collateral, or while an unresolved attempt
+// holds its target.
 func (q *queueTx) ready(c admission.Candidate) error {
 	switch {
 	case q.now.Before(c.NotBefore):
@@ -266,7 +276,7 @@ func (q *queueTx) ready(c admission.Candidate) error {
 	case c.Attempts > 0 && !q.now.Before(c.ExpiresAt):
 		return refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
-	if err := q.customerWithheld(c); err != nil {
+	if err := q.withholds(c); err != nil {
 		return err
 	}
 	held, err := q.heldTarget(c.Key.Target)
@@ -280,10 +290,8 @@ func (q *queueTx) ready(c admission.Candidate) error {
 }
 
 // customerWithheld refuses block work c when admission.CustomerWithhold
-// withholds it. The refusal carries the account to the caller only. The
-// ledger only decides here: the owner ends the candidate with Terminate,
-// which records the reason alone, on the same goroutine that merges new
-// roots in, so no root can merge between this decision and the ending.
+// withholds it. The refusal carries the account to the caller only; an
+// ending records the reason alone.
 func (q *queueTx) customerWithheld(c admission.Candidate) error {
 	if q.standing == nil {
 		return nil
@@ -300,6 +308,55 @@ func (q *queueTx) customerWithheld(c admission.Candidate) error {
 		return err
 	}
 	return &admission.WithheldForCustomer{Account: account}
+}
+
+// collateralWithheld refuses range work c when admission.CollateralWithhold
+// withholds it.
+func (q *queueTx) collateralWithheld(c admission.Candidate) error {
+	if q.collateral == nil {
+		return nil
+	}
+	if what, withhold := admission.CollateralWithhold(c, q.collateral); withhold {
+		return &admission.WithheldForCollateral{What: what}
+	}
+	return nil
+}
+
+// withholds refuses block work c that customer standing or collateral
+// withholds. Standing is checked first, so a range with both is withheld
+// for the customer. A reservation or a dry-run ending only decides here:
+// the owner ends the refused candidate on the same goroutine that merges
+// new roots in, so no root can merge between this decision and the
+// ending. A schedule ends deferred work in its own transaction (withheld).
+func (q *queueTx) withholds(c admission.Candidate) error {
+	if err := q.customerWithheld(c); err != nil {
+		return err
+	}
+	return q.collateralWithheld(c)
+}
+
+// withheld ends queued work lc that customer standing or collateral
+// withholds and reports true, so work a schedule would defer does not wait
+// until it ages out. The handle reports the ended candidate with the
+// withheld refusal, which names the account or what the range covers, as
+// a reservation's does, so the owner can describe the ending without
+// reading the ledger back. A root read error is returned.
+func (q *queueTx) withheld(lc liveCandidate) (bool, error) {
+	err := q.withholds(lc.c)
+	var w *admission.WithheldForCustomer
+	var cw *admission.WithheldForCollateral
+	if !errors.As(err, &w) && !errors.As(err, &cw) {
+		return false, err
+	}
+	reason, _ := admission.ReasonOf(err)
+	ended, endErr := q.end(lc, reason)
+	if endErr != nil {
+		return true, endErr
+	}
+	if q.refused != nil {
+		*q.refused = append(*q.refused, refusedEnding{c: ended, err: err, at: q.now})
+	}
+	return true, nil
 }
 
 // endDryRun ends queued candidate c as a dry run and releases its queue
@@ -411,7 +468,7 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	case c.Attempts > 0 && !now.Before(c.ExpiresAt):
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
 	}
-	if err = q.customerWithheld(c); err != nil {
+	if err = q.withholds(c); err != nil {
 		return c, admission.AttemptRecord{}, false, err
 	}
 	if long && (!hold || !q.started || !longDue(tx, c, now, q.long)) {
@@ -466,7 +523,8 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		if freshErr != nil {
 			return c, admission.AttemptRecord{}, false, freshErr
 		}
-		d := admission.SlotDemand{Tier: entry.Tier, Cost: cost, Evicts: c.Key.Kind == admission.KindBlockIP && cost == 1, Reserved: entry.Direct || entry.Corroborated, Target: c.Key.Target,
+		setCost := uint32(admission.SetCost(c.Key.Kind)) // #nosec G115 -- a block holds one or two set elements.
+		d := admission.SlotDemand{Tier: entry.Tier, Cost: setCost, Evicts: c.Key.Kind == admission.KindBlockIP && cost == 1, Reserved: entry.Direct || entry.Corroborated, Target: c.Key.Target,
 			Scope: c.Scope.Key(), Fresh: fresh}
 		var ok bool
 		if *victim, ok = slots.Room(lane, d); !ok {
@@ -519,7 +577,7 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 	if err := putCandidate(tx, c); err != nil {
 		return c, a, false, err
 	}
-	if hold && q.started && c.Key.Kind == admission.KindBlockIP {
+	if hold && q.started && (c.Key.Kind == admission.KindBlockIP || c.Key.Kind == admission.KindBlockSubnet) {
 		if err := q.holdSlot(c, a, entry, *victim); err != nil {
 			return c, a, false, err
 		}
@@ -705,6 +763,24 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 	if link == (admission.EffectLink{}) {
 		return admission.Candidate{}, admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "an existing effect needs the block that enforces it")
 	}
+	return l.finishEnding(id, admission.StateRefused, admission.ReasonExistingEffect, link)
+}
+
+// FinishWithheld records that the firewall's recheck refused the current
+// attempt, a range, for what it would cut off with the attack: the attempt
+// fails, keeping its reservation's charge. The candidate ends withheld in
+// the same transaction, including on the last attempt. Replays are a no-op.
+func (l *AdmissionLedger) FinishWithheld(id admission.ActionID, reason admission.Reason) (admission.Candidate, admission.AttemptRecord, error) {
+	if !reason.RangeGuard() {
+		return admission.Candidate{}, admission.AttemptRecord{}, refusal(admission.ReasonInvalid, "reason does not withhold a protected range")
+	}
+	return l.finishEnding(id, admission.StateWithheld, reason, admission.EffectLink{})
+}
+
+// finishEnding records the failed attempt and its candidate's terminal
+// decision atomically. An exhausted existing-effect attempt keeps its
+// ordinary failure. A protected range always ends withheld.
+func (l *AdmissionLedger) finishEnding(id admission.ActionID, state admission.State, reason admission.Reason, link admission.EffectLink) (admission.Candidate, admission.AttemptRecord, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now, err := l.recordedClock()
@@ -718,12 +794,15 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 		if loadErr != nil {
 			return loadErr
 		}
+		if state == admission.StateWithheld && c.Key.Kind != admission.KindBlockSubnet {
+			return refusal(admission.ReasonInvalid, "a range guard requires a subnet block")
+		}
 		// A delayed result must not end a later retry of this candidate.
 		if a.Attempt.Seq != c.Attempts {
 			return admission.ErrTransitionConflict
 		}
-		if c.State.Terminal() && c.State != admission.StateFailed &&
-			(c.State != admission.StateRefused || c.Reason != admission.ReasonExistingEffect ||
+		if c.State.Terminal() && (c.State != admission.StateFailed || state == admission.StateWithheld) &&
+			(c.State != state || c.Reason != reason ||
 				c.Link.Effect != link.Effect || !c.Link.ExpiresAt.Equal(link.ExpiresAt)) {
 			return admission.ErrCandidateTerminal
 		}
@@ -732,7 +811,11 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 			return loadErr
 		}
 		from := c.State
-		changed, stepErr := q.finishAttempt(&a, &c, admission.DispositionFailed, 0, admission.VictimSpared, 0, l.elapsed)
+		var guard admission.Reason
+		if state == admission.StateWithheld {
+			guard = reason
+		}
+		changed, stepErr := q.finishAttempt(&a, &c, admission.DispositionFailed, guard, admission.VictimSpared, 0, l.elapsed)
 		if stepErr != nil {
 			return stepErr
 		}
@@ -747,7 +830,7 @@ func (l *AdmissionLedger) FinishExisting(id admission.ActionID, link admission.E
 			}
 		}
 		if c.State == admission.StateQueued {
-			if stepErr = q.terminate(a.Attempt.Candidate, &c, admission.StateRefused, admission.ReasonExistingEffect, link); stepErr != nil {
+			if stepErr = q.terminate(a.Attempt.Candidate, &c, state, reason, link); stepErr != nil {
 				return stepErr
 			}
 			c.Transitions++
@@ -961,6 +1044,10 @@ func (q *queueTx) finishAttempt(a *admission.AttemptRecord, c *admission.Candida
 		return false, err
 	}
 	switch {
+	// A range guard ends the candidate through terminate in this transaction.
+	// Even on the last attempt, this intermediate queue state is never stored.
+	case refusalReason.RangeGuard():
+		c.State = admission.StateQueued
 	case d == admission.DispositionFailed && c.Attempts < admission.MaxAttempts:
 		c.State, c.NotBefore = admission.StateQueued, q.now.Add(admission.RetryBackoff(c.Attempts))
 	default:
@@ -985,7 +1072,9 @@ func (q *queueTx) finishAttempt(a *admission.AttemptRecord, c *admission.Candida
 		return false, err
 	}
 	if c.State == admission.StateQueued {
-		q.noteDeadlines(*c, e)
+		if !refusalReason.RangeGuard() {
+			q.noteDeadlines(*c, e)
+		}
 		return true, nil
 	}
 	if err = q.release(a.Attempt.Candidate, e, 0, 0); err != nil {

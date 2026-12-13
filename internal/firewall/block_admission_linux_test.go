@@ -80,6 +80,37 @@ func TestBlockAdmissionSnapshotCountsShadowOverlap(t *testing.T) {
 	}
 }
 
+// A forecast range is named by its prefix. The sets hold it while an
+// unexpired timed or a permanent row names exactly that prefix, however
+// the row writes it; a wider, a narrower or an expired row does not, and
+// a held range holds no address inside it.
+func TestBlockAdmissionSnapshotHoldsForecastRanges(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	f := newBatchFixture(t, FirewallState{
+		BlockedNet: []SubnetEntry{
+			{CIDR: "203.0.113.7/24", Reason: "auto-netblock", BlockedAt: at, ExpiresAt: at.Add(time.Hour)},
+			{CIDR: "2001:db8::/64", Reason: "operator"},
+			// Recovery keeps an expired unverified row; it holds nothing.
+			{CIDR: "198.51.100.0/24", Reason: "CSM auto-block: owner", BlockedAt: at.Add(-2 * time.Hour), ExpiresAt: at.Add(-time.Hour), ActionID: "act_0123456789abcdef0123456789abcd90", Unverified: true},
+			{CIDR: "2001:db8:1::/48", Reason: "operator"},
+			{CIDR: "192.0.2.0/25", Reason: "operator"},
+		},
+	})
+	got, err := f.e.BlockAdmissionSnapshot(nil, []string{"203.0.113.0/24", "2001:db8::/64", "198.51.100.0/24", "2001:db8:1::/64", "192.0.2.0/24", "203.0.113.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got.ShadowHeld, map[string]bool{"203.0.113.0/24": true, "2001:db8::/64": true}) {
+		t.Fatalf("held = %v; want the timed and the permanent row of the same prefix", got.ShadowHeld)
+	}
+	// One name per range: an address is never written as a prefix.
+	for _, target := range []string{"203.0.113.5/32", "::ffff:203.0.113.0/120", "2001:DB8::/64"} {
+		if _, err = f.e.BlockAdmissionSnapshot(nil, []string{target}); err == nil {
+			t.Errorf("%s: want a refusal", target)
+		}
+	}
+}
+
 // Only an address element counts as coverage. A forecast address inside a
 // real permanent subnet block is not held, so the forecast still models it
 // as temporary demand; a permanent subnet takes no temporary slot.
@@ -144,8 +175,8 @@ func TestBlockAdmissionSnapshotClassesTheTimedOccupants(t *testing.T) {
 }
 
 // A malformed call refuses before any snapshot: too many members or
-// forecast addresses, or an address not in canonical form. A failed
-// snapshot refuses the whole call.
+// forecast targets, or an address or prefix not in canonical form. A
+// failed snapshot refuses the whole call.
 func TestBlockAdmissionSnapshotRefusesTheWholeCall(t *testing.T) {
 	f := newBatchFixture(t, FirewallState{})
 	tooMany := make([]BlockMember, MaxBlockBatchMembers+1)
@@ -166,7 +197,7 @@ func TestBlockAdmissionSnapshotRefusesTheWholeCall(t *testing.T) {
 		"shadow":      func() (BlockAdmission, error) { return f.e.BlockAdmissionSnapshot(nil, shadow) },
 		"mapped":      func() (BlockAdmission, error) { return f.e.BlockAdmissionSnapshot(nil, []string{"::ffff:203.0.113.5"}) },
 		"upper case":  func() (BlockAdmission, error) { return f.e.BlockAdmissionSnapshot(nil, []string{"2001:DB8::5"}) },
-		"not an addr": func() (BlockAdmission, error) { return f.e.BlockAdmissionSnapshot(nil, []string{"203.0.113.0/24"}) },
+		"not an addr": func() (BlockAdmission, error) { return f.e.BlockAdmissionSnapshot(nil, []string{"203.0.113.1/24"}) },
 		"repeated": func() (BlockAdmission, error) {
 			return f.e.BlockAdmissionSnapshot(nil, []string{"203.0.113.5", "203.0.113.5"})
 		},

@@ -64,7 +64,7 @@ func (l *AdmissionLedger) HasChargedWork() (bool, error) {
 		}
 		live, err := q.live()
 		for _, lc := range live {
-			found = found || (lc.c.State == admission.StateQueued && lc.c.Key.Kind.CeilingCost() > 0 && (!l.live || !lc.c.Preview) && !q.now.Before(lc.c.NotBefore))
+			found = found || (lc.c.State == admission.StateQueued && lc.c.Key.Kind.CeilingCost() > 0 && (!l.live || !lc.c.PreviewOnly()) && !q.now.Before(lc.c.NotBefore))
 		}
 		return err
 	})
@@ -135,7 +135,7 @@ func (q *queueTx) slots() (*admission.SlotLimits, error) {
 func waitingScopes(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate) map[admission.Partition][]string {
 	out := map[admission.Partition][]string{}
 	for _, it := range items {
-		if !demandOf(it, byID[it.ID]).Evicts {
+		if demandOf(it, byID[it.ID]).HeldSlots() == 0 {
 			continue
 		}
 		out[admission.PartitionGeneral] = append(out[admission.PartitionGeneral], it.Scope)
@@ -190,8 +190,9 @@ func victimPool(tx *bolt.Tx, now time.Time, rotates func(admission.EffectRecord)
 			if holding[rec.Partition] == nil {
 				holding[rec.Partition] = map[string]int{}
 			}
-			holding[rec.Partition][rec.Scope]++
-			if rec.Verified() {
+			holding[rec.Partition][rec.Scope] += admission.SetCost(rec.Kind())
+			// The firewall cannot evict a range from the temporary set.
+			if rec.Verified() && rec.Kind() == admission.KindBlockIP {
 				pool = append(pool, admission.EvictionVictim{Action: rec.Action, Target: rec.Target, Tier: rec.Tier, Partition: rec.Partition, ExpiresAt: rec.ExpiresAt,
 					Scope: rec.Scope, Applied: rec.Applied, Rotatable: rotates != nil && rotates(rec)})
 			}
@@ -266,11 +267,16 @@ func limitBySlots(lim admission.ScheduleLimits, slots *admission.SlotLimits) adm
 	return lim
 }
 
-// demandOf is what schedule item it of candidate lc asks of the set: only
+// demandOf is what schedule item it of candidate lc asks of the set: the
+// set elements of charged work, as its reservation asks them; only
 // one-unit block_ip work may evict, never the block of its own address,
 // and only fresh work may rotate.
 func demandOf(it admission.ScheduleItem, lc liveCandidate) admission.SlotDemand {
-	return admission.SlotDemand{Tier: it.Tier, Cost: it.CeilingCost, Evicts: lc.c.Key.Kind == admission.KindBlockIP && it.CeilingCost == 1,
+	cost := it.CeilingCost
+	if cost > 0 {
+		cost = uint32(admission.SetCost(lc.c.Key.Kind)) // #nosec G115 -- a block holds one or two set elements.
+	}
+	return admission.SlotDemand{Tier: it.Tier, Cost: cost, Evicts: lc.c.Key.Kind == admission.KindBlockIP && it.CeilingCost == 1,
 		Reserved: it.Direct || it.Corroborated, Target: lc.c.Key.Target, Scope: it.Scope, Fresh: lc.fresh}
 }
 

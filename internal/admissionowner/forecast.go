@@ -72,9 +72,10 @@ func (o *Owner) noteForecastError(e forecastError) {
 }
 
 // forecast serves the turn under a dry-run policy. The
-// selection ignores live budgets and defers nothing for capacity. A
-// block_ip pick is forecast against the session's model; another firewall
-// kind ends as not_modelled; a challenge keeps its comparison preview.
+// selection ignores live budgets and defers nothing for capacity. An
+// address or range block pick is forecast against the session's model;
+// another firewall kind ends as not_modelled; a challenge keeps its
+// comparison preview.
 // Nothing is reserved, charged or applied, and the engine is only read.
 func (o *Owner) forecast() (err error) {
 	if err = o.refuseDisabled(); err != nil {
@@ -95,7 +96,9 @@ func (o *Owner) forecast() (err error) {
 	// Examples of committed endings are written even when a later pick
 	// stops the turn.
 	defer o.flushExamples()
-	picks, err := previewLedger(o.ledger, o.answers())
+	answers := o.answers()
+	picks, err := previewLedger(o.ledger, answers)
+	o.collectScheduleWithholds(answers)
 	if err != nil {
 		return fmt.Errorf("selecting dry-run work: %w", err)
 	}
@@ -107,7 +110,7 @@ func (o *Owner) forecast() (err error) {
 		}
 		pick := execPick{pick: p, c: c}
 		switch {
-		case c.Key.Kind == admission.KindBlockIP:
+		case executesKind(c.Key.Kind) && !c.Key.Kind.LegacyRange(c.Entry):
 			blocks = append(blocks, pick)
 		case c.Key.Kind == admission.KindChallenge:
 			// Until the ledger starts live the selection passes over a
@@ -134,9 +137,10 @@ func (o *Owner) forecast() (err error) {
 	return o.forecastBlocks(blocks)
 }
 
-// forecastBlocks forecasts the turn's block_ip picks in scheduler order.
+// forecastBlocks forecasts the turn's address and range picks in
+// scheduler order.
 // One read-only snapshot answers their local checks and the
-// real temporary occupancy, with the real blocks of forecast addresses. A
+// real temporary occupancy, with the real blocks of forecast targets. A
 // refused target ends or waits as a live check has it. A real block that
 // already covers the address ends the pick as existing_actual, and a
 // usable panel allow as verdict_allow, before any modelled capacity is
@@ -145,7 +149,7 @@ func (o *Owner) forecast() (err error) {
 // lower-tier block it may replace nor an equal-tier block it may rotate
 // out, ends it without a call. The turn's picks share the modelled set
 // as a live schedule cycle's queued work does.
-// With the callback on, any other pick is asked about first and waits
+// With the callback on, any other address pick is asked about first and waits
 // for its answer with no forecast change; then the forecast bound or the
 // modelled ceiling can still end it. Only a capacity
 // admission, with or without a replacement or rotation, changes the model. Without an engine, snapshot or sound clock
@@ -174,7 +178,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 		}
 		members[i] = o.forecastMember(p.c, m)
 	}
-	adm, err := engine.BlockAdmissionSnapshot(members, o.shadow.ips())
+	adm, err := engine.BlockAdmissionSnapshot(members, o.shadow.targets())
 	if err != nil || !answersMatch(adm.Answers, members) {
 		cause := forecastSnapshotMismatch
 		if err != nil {
@@ -196,7 +200,14 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	for i, p := range picks {
 		m, check := members[i], o.checkLifted(adm.Answers[i].BlockCheck)
 		if check.Refusal != "" && check.Refusal != firewall.BlockRefusedExisting {
-			if _, err = o.endRefused(p, check); err != nil {
+			// A pending exact subnet row cannot displace an independently
+			// covering prefix. A lifted effect still waits for retirement.
+			if adm.Answers[i].Refusal == firewall.BlockRefusedPending && o.shadow.encloses(m) {
+				err = o.endForecast(p, admission.PredictExistingShadow, nil)
+			} else {
+				_, err = o.endRefused(p, check)
+			}
+			if err != nil {
 				return err
 			}
 			continue
@@ -212,10 +223,10 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 			}
 			continue
 		}
-		rank := rankOf(p, m, false)
+		rank, key := rankOf(p, m, false), targetKey(m)
 		r, answered := o.readyVerdict(p.pick.ID, p.c, m.IP, m.Reason)
 		var change *shadowChange
-		pred := o.shadow.covering(m.IP, m.ExpiresAt)
+		pred := o.shadow.covering(m)
 		switch {
 		case check.Refusal == firewall.BlockRefusedExisting:
 			pred = admission.PredictExistingActual
@@ -226,17 +237,18 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 			continue
 		case pred == 0:
 			// Existing coverage and a usable allow need no rotation proof.
-			if rank.fresh, err = o.freshPick(p, m.IP); err != nil {
+			if rank.fresh, err = o.freshPick(p, key); err != nil {
 				return fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
 			}
-			pred = o.shadow.wait(adm, lanesOf(p.pick), rank, o.now)
+			pred = o.shadow.waitFor(adm, p.c.Key.Kind, lanesOf(p.pick), rank, o.now)
 		}
 		if pred == 0 {
-			if o.policy.VerdictEnabled && !answered {
+			// Legacy never asks the panel about a range.
+			if o.policy.VerdictEnabled && !answered && p.c.Key.Kind == admission.KindBlockIP {
 				o.askVerdict(p.pick.ID, p.c, m.IP, m.Reason)
 				continue
 			}
-			if pred, change, err = o.shadow.admit(m.IP, p.c.Key.Kind, m.ExpiresAt, lanesOf(p.pick), o.now, adm, rank); err != nil {
+			if pred, change, err = o.shadow.admit(key, p.c.Key.Kind, m.ExpiresAt, lanesOf(p.pick), o.now, adm, rank); err != nil {
 				o.noteForecastError(forecastModelError)
 				return fmt.Errorf("forecasting pick %s: %w", p.pick.ID, err)
 			}
@@ -264,15 +276,24 @@ func rankOf(p execPick, m firewall.BlockMember, fresh bool) shadowRank {
 	return shadowRank{tier: p.pick.Tier, action: admission.ActionID(m.Action), target: p.c.Key.Target, scope: p.c.Scope.Key(), fresh: fresh}
 }
 
-// freshPick reports whether forecast pick p for ip may rotate an
+// freshPick reports whether forecast pick p for target key may rotate an
 // equal-tier block: its episode row says so, as a live
-// schedule reads it, and no forecast block of ip left the model before
+// schedule reads it, and no forecast block of key left the model before
 // that block's expiry, so its episode has had no forecast response.
-func (o *Owner) freshPick(p execPick, ip string) (bool, error) {
-	if _, answered := o.shadow.answered[ip]; answered {
+func (o *Owner) freshPick(p execPick, key string) (bool, error) {
+	if _, answered := o.shadow.answered[key]; answered || p.c.Key.Kind != admission.KindBlockIP {
 		return false, nil
 	}
 	return freshLedger(o.ledger, p.c)
+}
+
+// targetKey names m's forecast block as the engine's snapshot does: its
+// address, or a range by its prefix.
+func targetKey(m firewall.BlockMember) string {
+	if m.Net.IsValid() {
+		return m.Net.String()
+	}
+	return m.IP
 }
 
 // waitingOf is the scopes of a turn's block picks by the partitions they
@@ -309,14 +330,13 @@ func lanesOf(p admission.Pick) []admission.Lane {
 // endForecast ends p as a dry run with its prediction and installs the
 // decision in the forecast and the comparison once the ending commits, so
 // a retried ending never counts or charges twice. A refusal the
-// ending meets defers or ends p as a reservation would; one for customer
-// standing is counted, so the dry-run comparison shows what live would
-// withhold. A failed write stops the turn and leaves the forecast as it
-// was.
+// ending meets defers or ends p as a reservation would. The comparison
+// counts work withheld for customer standing or collateral. A failed write
+// stops the turn and leaves the forecast as it was.
 func (o *Owner) endForecast(p execPick, pred admission.Prediction, change *shadowChange) error {
 	_, changed, err := endDryRunLedger(o.ledger, p.pick.ID)
 	if reason, refused := admission.ReasonOf(err); refused {
-		if reason == admission.ReasonCustomerStanding {
+		if p.countWithhold(reason) {
 			return o.endCounted(p, reason, admission.CauseOf(err))
 		}
 		return o.endPick(p, reason)

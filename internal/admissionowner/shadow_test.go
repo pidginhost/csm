@@ -33,6 +33,11 @@ func testShadow(t *testing.T, ceiling admission.CeilingState, charges []admissio
 	return s
 }
 
+// wait is waitFor for block_ip work, the kind the address tests ask about.
+func (s *shadow) wait(adm firewall.BlockAdmission, lanes []admission.Lane, r shadowRank, now time.Time) admission.Prediction {
+	return s.waitFor(adm, admission.KindBlockIP, lanes, r, now)
+}
+
 var (
 	generalOnly  = []admission.Lane{admission.LaneGeneral}
 	directGen    = []admission.Lane{admission.LaneGeneral, admission.LaneDirect}
@@ -247,7 +252,7 @@ func TestShadowCoversRepeats(t *testing.T) {
 		{shadowExpiry.Add(time.Second), admission.PredictExistingShadow},
 		{shadowExpiry.Add(time.Second + time.Nanosecond), admission.PredictPendingRecovery},
 	} {
-		if got := s.covering("203.0.113.1", tc.expires); got != tc.want {
+		if got := s.covering(firewall.BlockMember{IP: "203.0.113.1", ExpiresAt: tc.expires}); got != tc.want {
 			t.Errorf("expiry %v = %s, want %s", tc.expires.Sub(shadowExpiry), got, tc.want)
 		}
 		// The engine judges a real block of the same expiry the same way.
@@ -255,7 +260,7 @@ func TestShadowCoversRepeats(t *testing.T) {
 			t.Errorf("expiry %v: the engine covers %v, the forecast predicts %s", tc.expires.Sub(shadowExpiry), real, tc.want)
 		}
 	}
-	if got := s.covering("203.0.113.2", shadowExpiry); got != 0 {
+	if got := s.covering(firewall.BlockMember{IP: "203.0.113.2", ExpiresAt: shadowExpiry}); got != 0 {
 		t.Fatalf("an unmodelled address = %s", got)
 	}
 	if s.entries["203.0.113.1"] != entry {
@@ -514,10 +519,10 @@ func TestShadowOrdersChargesBeforeFutureLegacySpend(t *testing.T) {
 	}
 }
 
-// Kinds outside the address model never claim admission or take capacity,
+// Kinds outside the block model never claim admission or take capacity,
 // even when a modelled limit would otherwise refuse the pick.
 func TestShadowDoesNotModelOtherKinds(t *testing.T) {
-	for _, kind := range []admission.Kind{admission.KindBlockSubnet, admission.KindPromote, admission.KindBlockService, admission.KindChallenge} {
+	for _, kind := range []admission.Kind{admission.KindPromote, admission.KindBlockService, admission.KindChallenge} {
 		t.Run(kind.String(), func(t *testing.T) {
 			for _, adm := range []firewall.BlockAdmission{room, {Temporary: 1, Limit: 1}} {
 				s := testShadow(t, freshCeiling(t, 10), nil)

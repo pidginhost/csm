@@ -195,6 +195,9 @@ type queueTx struct {
 	long admission.LongPolicy
 	// standing is the handle's standing lookup (AdmissionLedger.standing).
 	standing admission.StandingLookup
+	// collateral is the handle's collateral lookup
+	// (AdmissionLedger.collateral).
+	collateral admission.CollateralLookup
 }
 
 func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error) {
@@ -203,7 +206,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 		return nil, err
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
-	q.executed, q.refused, q.long, q.standing = l.executed, &l.refused, l.long, l.standing
+	q.executed, q.refused, q.long, q.standing, q.collateral = l.executed, &l.refused, l.long, l.standing, l.collateral
 	return q, nil
 }
 
@@ -338,34 +341,35 @@ func (q *queueTx) release(id admission.CandidateID, e admission.QueueEntry, even
 	return q.count(event, reason, e.Tier)
 }
 
-// end ends a queued candidate for reason and releases its position.
-func (q *queueTx) end(lc liveCandidate, reason admission.Reason) error {
+// end ends a queued candidate for reason, releases its position and
+// returns the ended candidate.
+func (q *queueTx) end(lc liveCandidate, reason admission.Reason) (admission.Candidate, error) {
 	state, ok := terminalFor[reason.Disposition()]
 	if !ok || lc.c.State != admission.StateQueued || !admission.CanTransition(lc.c.State, state) {
-		return admission.ErrTransitionConflict
+		return lc.c, admission.ErrTransitionConflict
 	}
 	c := lc.c
 	if err := q.trimUnreservedRoots(&c); err != nil {
-		return err
+		return c, err
 	}
 	c.State, c.Disposition, c.Reason, c.NotBefore = state, reason.Disposition(), reason, time.Time{}
 	c.Transitions++
 	if err := putCandidate(q.tx, c); err != nil {
-		return err
+		return c, err
 	}
 	if err := q.release(lc.id, lc.entry, admission.EventEnded, reason); err != nil {
-		return err
+		return c, err
 	}
 	if err := q.gap(admission.GapEnded, reason, 0, lc.entry, lc.id, c, c.Transitions); err != nil {
-		return err
+		return c, err
 	}
-	return q.ended(lc.id, c)
+	return c, q.ended(lc.id, c)
 }
 
 // refuse ends a queued candidate a check refused and keeps the refusal, with
 // its cause, for the handle to report once the transaction commits.
 func (q *queueTx) refuse(lc liveCandidate, reason admission.Reason, cause admission.Cause) error {
-	if err := q.end(lc, reason); err != nil {
+	if _, err := q.end(lc, reason); err != nil {
 		return err
 	}
 	if q.refused != nil {
@@ -1013,7 +1017,8 @@ func (q *queueTx) checkPreviewStorage(live []liveCandidate) error {
 
 // deferHeld records the real holds a preview selection passed over, as a
 // schedule records them: work an unresolved attempt holds waits as pending
-// recovery once its retry backoff is over. A selection judges no live
+// recovery once its retry backoff is over, unless customer standing or
+// collateral withholds it, which ends it. A selection judges no live
 // budget, so it records no other reason, and a live ceiling or storage
 // share wait left on other work is stale: it clears as a schedule clears
 // a resolved one. Pending work keeps its reason.
@@ -1026,7 +1031,11 @@ func (q *queueTx) deferHeld(items []admission.ScheduleItem, byID map[admission.C
 		c := lc.c
 		switch {
 		case held[it.ID] && !q.now.Before(c.NotBefore):
-			if c.Reason == admission.ReasonPendingRecovery {
+			ended, err := q.withheld(lc)
+			if err != nil {
+				return err
+			}
+			if ended || c.Reason == admission.ReasonPendingRecovery {
 				continue
 			}
 			if err := q.deferred(lc.id, &c, lc.entry, admission.ReasonPendingRecovery); err != nil {
@@ -1159,8 +1168,11 @@ func (q *queueTx) challengeWake(history *liveHistory, lc liveCandidate, earliest
 // reserve. Work passed over for the member bound or another
 // scope's fair turn waits without a reason, and so does a retry in its
 // backoff. A changed reason is one transition, counted and announced once,
-// as Defer records it. Pending work keeps its reason, and so does set_full
-// work while the ledger has no set to judge it by: the engine refused it.
+// as Defer records it. Work this turn would defer with a reason ends
+// instead when customer standing or collateral withholds it; work that
+// waits without a reason is not checked. Pending work keeps its reason,
+// and so does set_full work while the ledger has no set to judge it by:
+// the engine refused it.
 func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, picks []admission.Pick, lim admission.ScheduleLimits, slots *admission.SlotLimits, answers map[admission.CandidateID]admission.Answer) error {
 	picked := make(map[admission.CandidateID]bool, len(picks))
 	general, reserved := lim.General, lim.Reserved
@@ -1190,9 +1202,6 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 			continue
 		}
 		lc := byID[it.ID]
-		if lc.c.Reason == admission.ReasonSetFull && slots == nil {
-			continue
-		}
 		eligible := it.Direct || it.Corroborated
 		generalCeiling := general >= it.CeilingCost
 		reservedCeiling := eligible && reserved >= it.CeilingCost
@@ -1218,7 +1227,18 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 		case uint64(it.Recovery) > recovery:
 			reason = admission.ReasonPendingRecovery
 		}
-		if lc.c.Reason == reason {
+		if reason != 0 {
+			ended, err := q.withheld(lc)
+			if err != nil {
+				return err
+			}
+			if ended {
+				continue
+			}
+		}
+		// Without a set reading, retain the engine's full-set label. The
+		// withhold check above ran only if this turn found its own reason.
+		if lc.c.Reason == reason || (lc.c.Reason == admission.ReasonSetFull && slots == nil) {
 			continue
 		}
 		c := lc.c
@@ -1281,9 +1301,11 @@ func (q *queueTx) scheduleItems(live []liveCandidate, room uint64, answers map[a
 		}
 		byID[lc.id] = lc
 		cost := lc.c.Key.Kind.CeilingCost()
-		// On a live ledger only block_ip work runs; a preview of any kind
-		// spends nothing, so it takes no lane's room from work that does.
-		if answers[lc.id] == admission.AnswerAllow || (q.started && (lc.c.Key.Kind != admission.KindBlockIP || lc.c.Preview)) {
+		// On a live ledger only address and range blocks are charged; a
+		// preview of any kind spends nothing, so it takes no lane's room
+		// from work that does.
+		block := lc.c.Key.Kind == admission.KindBlockIP || lc.c.Key.Kind == admission.KindBlockSubnet
+		if answers[lc.id] == admission.AnswerAllow || (q.started && (!block || lc.c.PreviewOnly())) {
 			cost, bytes, recovery, fits = 0, 0, 0, true
 		}
 		items = append(items, admission.ScheduleItem{

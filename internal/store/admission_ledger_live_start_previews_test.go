@@ -110,7 +110,7 @@ func TestAdmissionLedgerLiveStartEndsPreviewAnswers(t *testing.T) {
 // notice of its key; the fixed records stay, empty.
 func TestAdmissionLedgerLiveStartClearsPreviewNotices(t *testing.T) {
 	f := newLedgerFixture(t)
-	if _, err := f.l.Terminate(f.criticalQueued(), admission.ReasonCollateral); err != nil {
+	if _, err := f.l.Terminate(f.criticalQueued(), admission.ReasonBreaker); err != nil {
 		t.Fatal(err)
 	}
 	due, err := f.l.PendingNotices()
@@ -158,7 +158,7 @@ func TestAdmissionLedgerLiveStartClearsPreviewNotices(t *testing.T) {
 	if _, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
 		t.Fatalf("reopening after the live start: %v", err)
 	}
-	if _, err = f.l.Terminate(f.criticalQueued(), admission.ReasonCollateral); err != nil {
+	if _, err = f.l.Terminate(f.criticalQueued(), admission.ReasonBreaker); err != nil {
 		t.Fatal(err)
 	}
 	due, err = f.l.PendingNotices()
@@ -169,7 +169,7 @@ func TestAdmissionLedgerLiveStartClearsPreviewNotices(t *testing.T) {
 	for _, r := range due {
 		keys[r.Key] = true
 	}
-	if !reflect.DeepEqual(keys, map[admission.NoticeKey]bool{sshKey(admission.NoticeWithheld, admission.ReasonCollateral): true, criticalSummary: true}) {
+	if !reflect.DeepEqual(keys, map[admission.NoticeKey]bool{sshKey(admission.NoticeWithheld, admission.ReasonBreaker): true, criticalSummary: true}) {
 		t.Fatalf("due after the live start = %+v", keys)
 	}
 }

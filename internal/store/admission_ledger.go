@@ -117,6 +117,9 @@ type AdmissionLedger struct {
 	// standing finds customer standing at a block's target (SetStanding);
 	// nil withholds nothing. Guarded by mu.
 	standing admission.StandingLookup
+	// collateral names what a range would cut off with the attack
+	// (SetCollateral); nil withholds nothing. Guarded by mu.
+	collateral admission.CollateralLookup
 
 	// set is the temporary set outside the ledger's effect records, as
 	// the owner last read it (SetOccupants); nil leaves block work without
@@ -691,7 +694,10 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // records' bucket, which an older build refuses as unknown. featureCentral
 // tells older builds the ledger has stored a central-only block.
 // featureCustomerStanding tells them it has stored a block withheld for
-// customer standing, a reason they would read as corrupt.
+// customer standing, a reason they would read as corrupt. featureRanges
+// marks a stored range intent or effect record, whose prefix target an
+// older build would read as a corrupt effect, or a range withheld on its
+// last attempt, which it would read as a corrupt candidate.
 const (
 	featureLive             uint64 = 1 << 0
 	featurePreview          uint64 = 1 << 1
@@ -699,7 +705,8 @@ const (
 	featureLongBlocks       uint64 = 1 << 3
 	featureCentral          uint64 = 1 << 4
 	featureCustomerStanding uint64 = 1 << 5
-	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding
+	featureRanges           uint64 = 1 << 6
+	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

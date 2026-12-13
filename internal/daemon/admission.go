@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -99,6 +100,9 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		Caps:        func() admission.Caps { return admission.Caps{IPv6: ipv6} },
 		Policy:      d.executionPolicy,
 		Standing:    d.knownCustomers.TargetStanding,
+		Collateral: func(p netip.Prefix) (string, bool) {
+			return checks.RangeCollateral(d.currentCfg(), p)
+		},
 		// The owner goroutine runs this: a full alert queue drops and
 		// counts the alerts at once rather than stall admission.
 		Withheld: func(ws []admissionowner.Withhold) {
@@ -116,18 +120,24 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 // and the account so the alert state repeats each at most once a day.
 func withheldCustomerFindings(ws []admissionowner.Withhold, now time.Time) []alert.Finding {
 	findings := make([]alert.Finding, 0, len(ws))
+	seenRanges := make(map[string]bool)
 	for _, w := range ws {
 		// The canonical key also names the transport and port of a service.
 		_, target, _ := strings.Cut(w.Target.Key(), ":")
-		source := ""
+		key := target + "|" + w.Account
+		source, reason := "", "range covers the customer's address"
 		if addr, ok := w.Target.Addr(); ok {
-			source = addr.String()
+			source, reason = addr.String(), "request based only on outside intel"
+		} else if seenRanges[key] {
+			continue
+		} else {
+			seenRanges[key] = true
 		}
 		findings = append(findings, alert.Finding{
 			Check: "auto_block_withheld_customer", Severity: alert.High, SourceIP: source,
 			Message:   "Automatic block withheld for " + target + ": recent customer login by " + w.Account,
-			Details:   "Account: " + w.Account + "\nEntry: " + w.Entry.String() + "\nCheck: " + w.Check + "\nReason: request based only on outside intel",
-			DedupKey:  target + "|" + w.Account,
+			Details:   "Account: " + w.Account + "\nEntry: " + w.Entry.String() + "\nCheck: " + w.Check + "\nReason: " + reason,
+			DedupKey:  key,
 			Timestamp: now,
 		})
 	}
@@ -203,8 +213,12 @@ func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []adm
 		return flip != ""
 	}
 	for _, e := range admissionExecutableEntries {
+		kind := admission.KindBlockIP
+		if e.Range() {
+			kind = admission.KindBlockSubnet
+		}
 		allowed := func(check string) bool {
-			return checks.AutomaticResponseAllowed(cfg, admission.KindBlockIP, e, check)
+			return checks.AutomaticResponseAllowed(cfg, kind, e, check)
 		}
 		if !slices.ContainsFunc(served[e], allowed) {
 			continue

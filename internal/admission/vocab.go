@@ -377,6 +377,9 @@ func (r Reason) String() string {
 	return fmt.Sprintf("reason(%d)", uint8(r))
 }
 
+// RangeGuard reports whether r is a protected range member's withholding reason.
+func (r Reason) RangeGuard() bool { return r == ReasonCollateral || r == ReasonCustomerStanding }
+
 // Disposition returns the group r belongs to.
 func (r Reason) Disposition() Disposition {
 	switch {

@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"errors"
+	"net/netip"
 	"time"
 )
 
@@ -15,14 +16,16 @@ const MaxBlockBatchMembers = 64
 // MaxBlockReasonBytes bounds the reason a batch member writes on its row.
 const MaxBlockReasonBytes = 256
 
-// BlockMember is one timed full-address block an admission attempt may
-// apply: the attempt's ID, the canonical address, the reason written on
-// its row and the absolute expiry its element never outlives. Victim is
-// the admission block whose slot it takes, as the ledger claimed it; zero
-// when it takes a free slot.
+// BlockMember is one timed block an admission attempt may apply: the
+// attempt's ID, the canonical address or masked prefix (exactly one of IP
+// and Net), the reason written on its row and the absolute expiry its
+// element never outlives. Victim is the admission block whose slot an
+// address member takes, as the ledger claimed it; zero when it takes a
+// free slot. A prefix member takes no slot and names no victim.
 type BlockMember struct {
 	Action    string
 	IP        string
+	Net       netip.Prefix
 	Reason    string
 	ExpiresAt time.Time
 	Victim    BlockVictim
@@ -123,9 +126,10 @@ type ExistingBlock struct {
 }
 
 // BlockAction names the row an admission attempt wrote: its action ID and
-// address.
+// its address or prefix (exactly one of IP and Net).
 type BlockAction struct {
 	Action, IP string
+	Net        netip.Prefix
 }
 
 // BlockCheck is the batch check's answer for one member: its refusal and,
@@ -166,9 +170,10 @@ const MaxShadowBlocks = 20000
 const MaxHeldBlockActions = MaxShadowBlocks
 
 // BlockAnswer is an admission snapshot's answer for one member, naming
-// the member it answers.
+// the member it answers by its action and its address or prefix.
 type BlockAnswer struct {
 	Action, IP string
+	Net        netip.Prefix
 	BlockCheck
 }
 
@@ -185,17 +190,18 @@ type BlockAdmission struct {
 	// zero for none.
 	Temporary, Limit int
 	// The timed occupants by recorded ownership: Admission
-	// counts the elements of rows admission actions wrote, Imported those
-	// of rows legacy automatic blocks marked, and Unclaimed every other
-	// timed element plus two elements per timed subnet row, which
-	// admission never evicts.
+	// counts the elements of rows admission actions wrote, two per subnet
+	// row, Imported those of rows legacy automatic blocks marked, and
+	// Unclaimed every other timed element plus two elements per other
+	// timed subnet row, which admission never evicts.
 	Admission, Imported, Unclaimed int
 	// Drain bounds how long the last unclaimed or imported occupant has left
 	// after collection and member checks; zero when no time remains,
 	// -time.Second when a kernel expiry is missing.
 	Drain time.Duration
-	// ShadowHeld names the forecast addresses the sets already hold as a
-	// timed or an untimed element.
+	// ShadowHeld names the forecast targets the sets already hold: an
+	// address as a timed or an untimed element, a range, keyed by its
+	// prefix, as an unexpired row of that prefix.
 	ShadowHeld map[string]bool
 	// Unproven says startup could not prove admission outcomes: no batch
 	// removes a block for a member until a restart proves them.
@@ -226,20 +232,27 @@ func (a BlockAdmission) Full() bool { return a.Limit > 0 && a.Temporary >= a.Lim
 // ReadyCapacity answers the members a turn is ready to run, in order, as a
 // batch check answers its capacity: a member repeating an earlier one's
 // address or action is a duplicate, and once the occupancy reaches the
-// limit the rest find the set full. Only a member that passes takes a slot.
+// limit, later addresses find the set full. A prefix never takes a slot.
 func (a BlockAdmission) ReadyCapacity(ready []BlockMember) []BlockRefusal {
 	out := make([]BlockRefusal, len(ready))
-	seenIP, seenAction := map[string]bool{}, map[string]bool{}
+	seenTargets := make(map[string]bool)
+	seenActions := make(map[string]bool)
 	temp := a.Temporary
 	for i, m := range ready {
+		target := m.IP
+		if m.Net.IsValid() {
+			target = m.Net.String()
+		}
 		switch {
-		case seenIP[m.IP] || seenAction[m.Action]:
+		case seenTargets[target] || seenActions[m.Action]:
 			out[i] = BlockRefusedDuplicate
-		case a.Limit > 0 && temp >= a.Limit:
+		case !m.Net.IsValid() && a.Limit > 0 && temp >= a.Limit:
 			out[i] = BlockRefusedFull
 		default:
-			temp++
-			seenIP[m.IP], seenAction[m.Action] = true, true
+			if !m.Net.IsValid() {
+				temp++
+			}
+			seenTargets[target], seenActions[m.Action] = true, true
 		}
 	}
 	return out

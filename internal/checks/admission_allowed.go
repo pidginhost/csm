@@ -1,6 +1,8 @@
 package checks
 
 import (
+	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -76,6 +78,34 @@ func BlocksAProxy(cfg *config.Config, c admission.Candidate, roots func() []admi
 		}
 	}
 	return false
+}
+
+// RangeCollateral names what an automatic block of prefix p would cut off
+// with the attack, as the legacy subnet guards judge it: an infra_ips entry
+// or loopback, a DoS-exempt or known mail provider range, a verified bot
+// range, a built-in CDN or website-firewall edge, or a trusted proxy. It
+// reads cfg and in-memory ranges only, so the admission ledger can ask it
+// under its lock. Hostnames in infra_ips and addresses the firewall allows
+// are left to the firewall's own guard.
+func RangeCollateral(cfg *config.Config, p netip.Prefix) (string, bool) {
+	cidr := p.String()
+	var firewallInfra []string
+	if cfg.Firewall != nil {
+		firewallInfra = cfg.Firewall.InfraIPs
+	}
+	if cidrIntersectsInfra(cidr, cfg.InfraIPs, firewallInfra) {
+		return "infra_range", true
+	}
+	if reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg)); reason != "" {
+		return reason, true
+	}
+	if slices.ContainsFunc(knownProxyPrefixes, p.Overlaps) {
+		return "cdn_edge_range", true
+	}
+	if config.TrustedProxies(cfg).Overlaps(p) {
+		return "trusted_proxy_range", true
+	}
+	return "", false
 }
 
 // producerMayRelay reports whether an address producer p reads can be an

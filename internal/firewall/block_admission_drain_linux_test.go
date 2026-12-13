@@ -68,3 +68,25 @@ func TestBlockAdmissionSnapshotAgesDrain(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockAdmissionSnapshotAgesForecastRangesThroughChecks(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	const prefix = "203.0.113.0/25"
+	f := newBatchFixture(t, FirewallState{BlockedNet: []SubnetEntry{
+		{CIDR: prefix, ActionID: "act_one", ExpiresAt: at.Add(time.Second)},
+	}})
+	clock := &leaseSteps{wall: at, elapsed: at}
+	f.e.leaseClock, f.e.expiryClock = clock.read, func() time.Time { return clock.wall }
+	f.e.localAddrsLookup = func() ([]string, error) {
+		clock.advance(time.Second)
+		clock.step(-time.Hour)
+		return nil, nil
+	}
+	got, err := f.e.BlockAdmissionSnapshot([]BlockMember{f.member("act_new", "203.0.113.200")}, []string{prefix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ShadowHeld[prefix] || got.Admission != 0 {
+		t.Fatalf("expired range held %v, admission slots %d", got.ShadowHeld, got.Admission)
+	}
+}
