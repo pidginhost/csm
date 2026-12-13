@@ -166,6 +166,31 @@ func TestAdmissionLedgerNetblockSetsFeature(t *testing.T) {
 // A block whose slot expired before its outcome still counts, at its
 // verification. A central-only block counts once a local arrival claims
 // it, also at its verification rather than at the claim.
+// The local arrival that claims a verified central-only block is its local
+// reason: an IPv4 mail login spray claim does not count, a scan claim does.
+func TestNetblockLocalClaimCountsByItsArrival(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(netblockOn(3))
+	f.begin()
+	for _, addr := range []string{"203.0.113.1", "203.0.113.2"} {
+		res := f.arrive(f.centralArrivalOf(addr, "central-"+addr))[0]
+		if res.Err != nil || !res.Created {
+			t.Fatalf("central arrival = %+v", res)
+		}
+		f.verifiedID(res.Candidate, time.Hour)
+	}
+	f.tickAt(f.wall.Add(time.Minute))
+	spray := f.arrival(evidenceSpec{target: "203.0.113.1", cursor: "spray-1"})
+	spray.Request.PreviewTTL = time.Hour
+	scan := f.arrival(evidenceSpec{target: "203.0.113.2", cursor: "scan-2"})
+	for _, res := range f.arrive(spray, scan) {
+		if res.Claimed == nil {
+			t.Fatalf("local arrival = %+v, want a claim", res)
+		}
+	}
+	f.wantNetblock("claims", "203.0.113.0/24", "203.0.113.2")
+}
+
 func TestNetblockIndexFollowsLateOutcomesAndLocalClaims(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.l.SetNetblockPolicy(netblockOn(3))

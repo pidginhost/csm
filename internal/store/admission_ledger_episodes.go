@@ -301,7 +301,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		// A local block request makes the block answering it local.
 		var claimed *admission.BlockClaim
 		if req.Kind == admission.KindBlockIP && !centralArrival(req, e) {
-			if claimed, err = q.claimLocal(&answer); err != nil {
+			if claimed, err = q.claimLocal(&answer, req, e); err != nil {
 				return "", false, nil, err
 			}
 		}
