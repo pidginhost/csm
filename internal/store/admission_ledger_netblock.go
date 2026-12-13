@@ -161,7 +161,11 @@ func (q *queueTx) indexBlock(c admission.Candidate, at time.Time) error {
 	if err := q.putNetblock(p, r); err != nil {
 		return err
 	}
-	if r.Count(q.now, q.netblock) >= q.netblock.Threshold {
+	// A late claim keeps the original verification time. It can be
+	// outside the window or too old to keep in a full record.
+	n := r.Count(q.now, q.netblock)
+	member := admission.NetblockMember{Addr: addr, Verified: at}
+	if n >= q.netblock.Threshold && slices.Contains(r.Members[:n], member) {
 		q.netblockDue = p
 	}
 	return nil
@@ -234,19 +238,17 @@ func unlessRefused(err error) error {
 	return err
 }
 
-// netblockSupported refuses netblock range c as disabled while the rule is
-// off or its source range counts fewer verified blocks than the rule asks:
-// the count the range was derived from no longer holds.
-func (q *queueTx) netblockSupported(c admission.Candidate) error {
+// netblockSupported reports whether the rule still supports the range.
+// Losing support is a silent opt-out, even when evidence also expires.
+func (q *queueTx) netblockSupported(c admission.Candidate) bool {
 	if c.Entry != admission.EntryNetblock {
-		return nil
+		return true
 	}
-	if q.netblock.Enabled {
-		if r, _ := loadNetblock(q.tx, c.Key.Target.Prefix()); r.Count(q.now, q.netblock) >= q.netblock.Threshold {
-			return nil
-		}
+	if !q.netblock.Enabled {
+		return false
 	}
-	return refusal(admission.ReasonDisabled, "the netblock rule no longer counts enough blocks in the range")
+	r, ok := loadNetblock(q.tx, c.Key.Target.Prefix())
+	return ok && r.Count(q.now, q.netblock) >= q.netblock.Threshold
 }
 
 // answerRange records verified range p on the source range it is exactly,

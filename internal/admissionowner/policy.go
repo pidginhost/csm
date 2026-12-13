@@ -161,7 +161,6 @@ func (o *Owner) refreshPolicy() error {
 		if o.policyErr != before && o.current.Load() != nil {
 			o.publishExecutionHold()
 		}
-		o.syncIngressPolicy()
 		if o.ledger != nil {
 			// Only live execution lengthens blocks or counts them toward one.
 			var long admission.LongPolicy
@@ -175,6 +174,7 @@ func (o *Owner) refreshPolicy() error {
 			scope.entries = o.policy.ExecutableEntries
 		}
 		o.scope.Store(scope)
+		o.syncIngressPolicy()
 	}()
 	if o.opts.Policy == nil {
 		o.policyErr = fmt.Errorf("%w: no policy provider", ErrPolicy)
@@ -236,8 +236,10 @@ func (o *Owner) syncIngressPolicy() {
 		var netblock admission.NetblockPolicy
 		if o.mayExecute() {
 			netblock = o.policy.Netblock
-			// The ranges it derives run only from the executable list.
-			netblock.Execute = slices.Contains(o.policy.ExecutableEntries, admission.EntryNetblock)
+			// Use the same routing as legacy, including while the engine starts.
+			if netblock.Enabled {
+				_, netblock.Execute = o.ExecutesBlock(admission.EntryNetblock, 0)
+			}
 		}
 		o.ledger.SetNetblockPolicy(netblock)
 	}
