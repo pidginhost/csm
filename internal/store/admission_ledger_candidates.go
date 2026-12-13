@@ -323,7 +323,7 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	local := !centralArrival(req, primary)
 	if cur.State != admission.StateQueued {
 		if local {
-			if _, err = q.claimLocal(&cur); err != nil {
+			if _, err = q.claimLocal(&cur, req, primary); err != nil {
 				return admission.Candidate{}, false, err
 			}
 		}
@@ -333,7 +333,7 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	}
 	if local {
-		if _, err = q.claimLocal(&cur); err != nil {
+		if _, err = q.claimLocal(&cur, req, primary); err != nil {
 			return admission.Candidate{}, false, err
 		}
 	}
