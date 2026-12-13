@@ -1,6 +1,7 @@
 package admissionowner
 
 import (
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -89,5 +90,39 @@ func TestNetblockClaimBeforeFirstTurn(t *testing.T) {
 		if got := f.db.HasBucket("adm:netblock"); got == dry {
 			t.Errorf("dry run %v: first claim indexed = %v", dry, got)
 		}
+	}
+}
+
+// A refused policy holds execution, so it also stops the netblock rule the
+// policy before it installed, even for a claim on a once-live ledger.
+func TestNetblockClaimUnderRefusedPolicy(t *testing.T) {
+	p := blockMetricsRegistry(t)
+	f := newOwnerFixture(t)
+	policy := validPolicy(1)
+	policy.Netblock = admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: admission.HistoryRetention}
+	r := &policyReader{p: policy}
+	opts := executeOptions(f, newFakeBlocks())
+	opts.Policy = r.read
+	var claims []admission.BlockClaim
+	opts.Claimed = func(cs []admission.BlockClaim) { claims = append(claims, cs...) }
+	o := f.start(opts)
+	const addr = "192.0.2.82"
+	centralBlock(t, o, p, f, addr)
+
+	refused := policy
+	refused.Epoch, refused.BlockExpiry = 2, 0
+	r.publish(refused)
+	if err := o.Reload(); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("Reload = %v, want ErrPolicy", err)
+	}
+	submitObservation(t, o, p, addr, "offset=2", f.host.now())
+	if err := o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	if len(claims) != 1 || claims[0].IP != addr {
+		t.Fatalf("claims = %+v, want only %s", claims, addr)
+	}
+	if f.db.HasBucket("adm:netblock") {
+		t.Fatal("a claim under a refused policy was indexed")
 	}
 }
