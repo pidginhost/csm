@@ -128,13 +128,18 @@ func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
 }
 
 // indexBlock records block c, verified at at, in its source range while
-// the netblock rule is on. A block central intelligence alone placed
-// counts once a local claim makes it local. An IPv4 mail login spray block
-// never counts (an IPv6 /64 is one source, so its spray blocks do), nor
-// does a block of a listed C2 server.
+// the netblock rule is on. A block whose entry is central intelligence
+// never counts at its verification; a local claim of a verified one counts
+// under the claim's entry. An IPv4 mail login spray block never counts (an
+// IPv6 /64 is one source, so its spray blocks do), nor does a block of a
+// listed C2 server.
 func (q *queueTx) indexBlock(c admission.Candidate, at time.Time) error {
 	addr, ok := c.Key.Target.Addr()
 	if !q.netblock.Enabled || c.Key.Kind != admission.KindBlockIP || c.Central != 0 || !ok {
+		return nil
+	}
+	// A claim cleared the mark before the outcome; its reason is unknown here.
+	if c.Entry == admission.EntryCentral {
 		return nil
 	}
 	if addr.Is4() && admission.StampedPreviewFlip(c.Entry, c.PreviewTTL) == admission.FlipMailLoginSpray {
