@@ -297,3 +297,50 @@ func TestRetryReplacementReadAfterCommit(t *testing.T) {
 		t.Fatalf("reads %d, applies %+v, lifts %+v", reads, applies, lifts)
 	}
 }
+
+// A damaged effect record fails every replacement read the same way, so
+// retrying cannot clear it. The range's outcome stands, later turns run
+// and status names the failed read. The members keep their rows until
+// they expire.
+func TestCorruptReplacementReadDoesNotStallTurns(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	o := f.start(executeOptions(f, blocks))
+	mono := heldMono(t, o)
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "198.51.100.1")
+	turn(t, o)
+	mono.advance(batchEvery)
+	f.host.advance(batchEvery)
+	queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	reads := 0
+	setOwnerHook(t, o, &readReplacedBlocks, func(*store.AdmissionLedger, admission.ActionID) ([]store.HeldEffect, error) {
+		reads++
+		return nil, fmt.Errorf("decoding an effect: %w", admission.ErrCorruptRecord)
+	})
+	if err := o.do(o.turn); err != nil {
+		t.Fatalf("range turn = %v", err)
+	}
+	mono.advance(batchEvery)
+	f.host.advance(batchEvery)
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "203.0.113.9")
+	for i := range 3 {
+		if err := o.do(o.turn); err != nil {
+			t.Fatalf("turn %d after the range = %v", i, err)
+		}
+	}
+	_, applies := blocks.calls()
+	if len(applies) != 3 || attemptByID(t, o, applies[1][0].Action).State != admission.StateVerified || applies[2][0].IP != "203.0.113.9" {
+		t.Fatalf("applies %+v, want the range verified and the later address applied", applies)
+	}
+	var pending int
+	if err := o.do(func() error { pending = len(o.finishes); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 || pending != 0 || len(blocks.liftCalls()) != 0 {
+		t.Fatalf("reads %d, pending finishes %d, lifts %+v; want one read, none pending, no member removed", reads, pending, blocks.liftCalls())
+	}
+	if st := o.status(); !strings.Contains(st.Owner.RetirementError, "reading the blocks range") {
+		t.Fatalf("status = %+v, want the replaced read named", st.Owner)
+	}
+}
