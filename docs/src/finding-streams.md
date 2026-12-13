@@ -330,7 +330,7 @@ On such a run hourly counts never explain a mail spray range block. A missing st
 
 A dry run or an owner before the live start records range observations in hourly counts. Mail spray ranges keep their hourly explanations in those runs and in runs without a matching status snapshot. An executing snapshot requires steps only for the run it names, including blocks in a shared restart hour. A reload can change the mode within one run. If it changed from dry run to live, earlier blocks may lack the steps the comparison now requires.
 
-Compare never sees a verified range replace the shorter address blocks inside it. The owner records each removal as a `lift` row in the firewall audit, which is not among compare's inputs.
+Compare never sees a verified range replace the shorter address blocks inside it, or the owner remove a range an exempt list came to cover. The owner records each such removal as a `lift` row in the firewall audit, which is not among compare's inputs.
 
 For runs that accept hourly explanations, and for ASN crawl ranges in any run, the hourly count explains each `customer_standing` refusal once. A `collateral` refused step explains its own mail spray or ASN crawl range. A netblock escalation needs its own evidence even when it inherits the same finding and prefix. See [Which refusals count as explained](#which-refusals-count-as-explained).
 
