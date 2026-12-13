@@ -3,7 +3,10 @@
 package firewall
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
@@ -134,6 +137,48 @@ func TestSubnetTakeoverUsesRemainingLease(t *testing.T) {
 			f.at = until
 			if f.e.IsSubnetBlocked(cidr) {
 				t.Fatal("operator block outlived both requests")
+			}
+		})
+	}
+}
+
+// A takeover audits the lifetime the operator's row keeps, not the one
+// the request asked for. A permanent row audits without a duration.
+func TestSubnetTakeoverAuditsItsLifetime(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		expires time.Time
+		want    string
+	}{
+		{"longer", at.Add(2 * time.Hour), "2h0m0s"},
+		{"permanent", time.Time{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auto := SubnetEntry{CIDR: cidr, Reason: "auto-netblock", Source: SourceAutoResponse, Automatic: true, BlockedAt: at, ExpiresAt: tc.expires}
+			f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{auto}})
+			sink := withActionSink(t)
+			if err := f.e.BlockSubnet(cidr, "manual", time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if rows := f.storedNets(t); len(rows) != 1 || rows[0].Automatic || !rows[0].ExpiresAt.Equal(tc.expires) {
+				t.Fatalf("rows = %+v; want one operator row until %v", rows, tc.expires)
+			}
+			var entry AuditEntry
+			data, err := os.ReadFile(filepath.Join(f.e.statePath, "audit.jsonl"))
+			if err == nil {
+				err = json.Unmarshal(data, &entry)
+			}
+			if err != nil || entry.Action != "block_subnet" || entry.Duration != tc.want {
+				t.Fatalf("audit = %+v, %v; want block_subnet lasting %q", entry, err, tc.want)
+			}
+			detail := ""
+			if tc.want != "" {
+				detail = "expires in " + tc.want
+			}
+			if len(sink.records) != 1 || sink.records[0].ActorDetail != detail {
+				t.Fatalf("action records = %+v; want one with detail %q", sink.records, detail)
 			}
 		})
 	}
