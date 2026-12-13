@@ -80,6 +80,8 @@ You can edit the firewall settings in two places:
 - In the Web UI, under Firewall in Settings. Port lists, rate limits, flood protection, deny caps, country block and outbound SMTP restriction are all editable there. Changes are restart-class: they take effect after a restart. The save endpoint warns if the WebUI listen port is missing from `tcp_in`. The `port_flood` per-port rule list is YAML-only.
 - In YAML, by editing `/etc/csm/csm.yaml` directly. Then run `csm rehash` and `systemctl restart csm`.
 
+If the firewall is already running, `csm firewall restart` reads the firewall settings from disk without restarting the daemon. This applies changes such as setting `firewall.ipv6: false` or clearing `firewall.country_block` in the main file and all drop-ins. SIGHUP reapplies the current firewall settings.
+
 ```yaml
 firewall:
   enabled: true
@@ -194,6 +196,8 @@ Backup and store export omit this transient state, so restoring an archive canno
 
 If the timer runs out, CSM rolls back. CSM restores the ruleset and saved blocks from the start of the window, then restores the engine configuration. The firewall check uses the baseline from the last successful apply before the window opened. Outside edits still trigger a finding. If the window has no saved baseline, reapply the firewall to restore integrity monitoring.
 
+After rollback, IPv4 subnet changes still work even if the rollback turned IPv6 filtering off. IPv6 address and subnet blocks, allows and DoS exemptions follow the restored ruleset. If CSM cannot list the restored sets, it logs a warning. Reapply the intended configuration to restore IPv6 updates.
+
 While confirmation is pending, CSM skips the firewall apply on SIGHUP, refuses `csm firewall restart` and another `apply-confirmed`, and says what settles the window. Waiting helps only while the rollback is scheduled and can restore the saved configuration. `csm status` and `csm doctor` show a pending window, when it rolls back and why it cannot settle by itself.
 
 This CLI window is separate from the Web UI config rollback above, which uses `csm firewall rollback status|confirm|revert`.
@@ -267,6 +271,12 @@ An operator block carries the lifetime the operator chose. The block list identi
 The Web UI 24 hour action refuses to shorten a permanent or longer block. Unblock explicitly before changing its lifetime.
 
 Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
+
+Blocking a subnet that CSM already blocks automatically replaces its confirmed automatic blocks with one operator block. It keeps the longer remaining lifetime. A permanent block stays permanent. Unbanning an address inside the subnet or lifting the old automatic block leaves the operator block in place. If an earlier request still appears automatic, repeat it.
+
+For operator subnet blocks, the legacy firewall audit and the action log show the remaining lifetime on success, including after a retry. Permanent blocks have no duration. On failure, only the action log records the attempt and shows the requested duration.
+
+With `firewall.ipv6` off, CSM refuses IPv6 subnet block requests even when it has a saved block for the same range.
 
 ### Targets CSM refuses to block
 
@@ -503,7 +513,8 @@ Subnet auto-block (spray, ASN-crawl, and netblock escalation) respects the exemp
 
 - It skips any subnet block whose CIDR intersects an exempt range.
 - It leaves exempt IPs out of the per-subnet threshold count, so they cannot push a subnet over the netblock limit.
-- It removes auto-response subnet blocks whose range falls inside an exempt range. This happens at daemon startup and at the start of each auto-block cycle, but only while IP auto-response is live. Dry run leaves them in place.
+- Dry run leaves existing subnet blocks in place. With IP auto-response enabled and live, CSM removes overlapping legacy blocks at startup and at the start of each auto-block cycle.
+- When admission runs the firewall outside dry run, it checks verified range blocks about once a minute. It tries to remove each overlapping block. If several removals fail, `retirement_error` in status shows the first failure from that check. See [Subnet blocking](auto-response.md#subnet-blocking).
 
 Manually created blocks and subnet blocks with unproven ownership stay in place even if they overlap an exempt range.
 

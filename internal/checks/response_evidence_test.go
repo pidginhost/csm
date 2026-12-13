@@ -293,7 +293,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		declaration: `func respondSpray(f alert.Finding, cidr string) bool {
 	if len(f.SprayConstituents) == 0 {
 		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return taken && (mintErr == nil || refusesTarget(mintErr))
+		return refusesTarget(mintErr) || taken && mintErr == nil
 	}
 	a := getResponseAdmission()
 	if a == nil {
@@ -322,9 +322,6 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		} else if len(roots) < admission.MaxRoots {
 			roots = append(roots, e)
 		}
-		if len(roots) == admission.MaxRoots && !executes {
-			break
-		}
 	}
 	accepted, allTaken := false, len(roots) > 0
 	for _, e := range roots {
@@ -332,7 +329,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		accepted = accepted || ok
 		allTaken = allTaken && took
 	}
-	return (executes && protected) || accepted || allTaken
+	return protected || accepted || allTaken
 }`,
 	},
 	"internal/alert.restoreAuditAddresses": {

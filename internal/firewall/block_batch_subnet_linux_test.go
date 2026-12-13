@@ -3,6 +3,7 @@
 package firewall
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net"
@@ -735,6 +736,103 @@ func TestUnbanRemovedRangeIsNotHeld(t *testing.T) {
 	}
 }
 
+// followRows makes each acknowledged batch leave the subnet sets holding
+// the prefixes of the stored rows a rebuild installs.
+func (f *subnetFixture) followRows(t *testing.T) {
+	f.onFlush = func() {
+		f.nets = nil
+		for _, row := range f.storedNets(t) {
+			if !row.Unverified {
+				f.nets = append(f.nets, netip.MustParsePrefix(row.CIDR))
+			}
+		}
+	}
+}
+
+// An operator block of a range an automatic block already holds becomes
+// the operator's row. The automatic block's unban, lift or retirement then
+// leaves the operator's block in place.
+func TestOperatorSubnetBlockTakesOverAutomaticRow(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	legacy := SubnetEntry{CIDR: cidr, Reason: "auto-netblock", Source: SourceAutoResponse, Automatic: true, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	admission := SubnetEntry{CIDR: cidr, Reason: "lane general", Source: SourceAutoResponse, ActionID: "act_range", BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	for name, auto := range map[string]SubnetEntry{"legacy": legacy, "admission": admission} {
+		t.Run(name, func(t *testing.T) {
+			f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{auto}})
+			f.nets = []netip.Prefix{netip.MustParsePrefix(cidr)}
+			f.followRows(t)
+			if err := f.e.BlockSubnet(cidr, "manual", 0); err != nil {
+				t.Fatal(err)
+			}
+			rows := f.storedNets(t)
+			if len(rows) != 1 || rows[0].Automatic || rows[0].ActionID != "" || rows[0].Unverified || rows[0].Reason != "manual" || !rows[0].ExpiresAt.IsZero() {
+				t.Fatalf("rows after the operator block = %+v; want one permanent operator row", rows)
+			}
+			if err := f.e.UnblockSubnetIfUnchanged(auto); !errors.Is(err, ErrBlockChanged) || len(f.storedNets(t)) != 1 {
+				t.Fatalf("removing the automatic row = %v; want ErrBlockChanged and the operator row kept", err)
+			}
+			if name == "legacy" {
+				return
+			}
+			actions := []BlockAction{subnetAction(admission)}
+			if held, err := f.e.HeldBlockActions(actions); err != nil || !slices.Equal(held, []bool{false}) {
+				t.Fatalf("held = %v, %v; want the range's own block gone", held, err)
+			}
+			if lifted, err := f.e.LiftBlockActions(actions, "lifted"); err != nil || !slices.Equal(lifted, []bool{true}) {
+				t.Fatalf("lift = %v, %v; want lifted", lifted, err)
+			}
+			if !slices.Contains(f.nets, netip.MustParsePrefix(cidr)) || len(f.storedNets(t)) != 1 {
+				t.Fatalf("after the lift the kernel holds %v and the rows are %+v; want the operator block", f.nets, f.storedNets(t))
+			}
+		})
+	}
+}
+
+// The operator's row lasts as long as the longest block it replaces. An
+// enforced operator row already holds the range, so nothing is rewritten.
+func TestOperatorSubnetTakeoverKeepsTheLongerBlock(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	permanent := SubnetEntry{CIDR: cidr, Reason: "auto-netblock", Source: SourceAutoResponse, Automatic: true, BlockedAt: at}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{permanent}})
+	if err := f.e.BlockSubnet(cidr, "manual", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.storedNets(t); len(rows) != 1 || rows[0].Automatic || !rows[0].ExpiresAt.IsZero() {
+		t.Fatalf("rows = %+v; want one permanent operator row", rows)
+	}
+	operator := SubnetEntry{CIDR: cidr, Reason: "operator deny", Source: SourceCLI, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	f = newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{operator, permanent}})
+	if err := f.e.BlockSubnet(cidr, "manual", 0); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.storedNets(t); !slices.Equal(rows, []SubnetEntry{operator, permanent}) {
+		t.Fatalf("rows = %+v; want them unchanged", rows)
+	}
+}
+
+// A legacy automatic row and an admission range can share a prefix. An
+// unban removes the row it read; the other row and its prefix stay.
+func TestUnblockExpectedRowKeepsSiblingRow(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	legacy := SubnetEntry{CIDR: cidr, Reason: "auto-netblock", Source: SourceAutoResponse, Automatic: true, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	admission := SubnetEntry{CIDR: cidr, Reason: "lane general", Source: SourceAutoResponse, ActionID: "act_range", BlockedAt: at, ExpiresAt: at.Add(2 * time.Hour)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{legacy, admission}})
+	f.nets = []netip.Prefix{netip.MustParsePrefix(cidr)}
+	f.followRows(t)
+	if err := f.e.UnblockSubnetIfUnchanged(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.storedNets(t); !slices.Equal(rows, []SubnetEntry{admission}) {
+		t.Fatalf("rows = %+v; want only the admission range", rows)
+	}
+	if !slices.Contains(f.nets, netip.MustParsePrefix(cidr)) {
+		t.Fatalf("kernel holds %v; want the prefix kept", f.nets)
+	}
+}
+
 // The range path and the legacy subnet path pick the same set for a
 // prefix, with IPv6 filtering on or off.
 func TestRangeAndLegacySubnetSetsAgree(t *testing.T) {
@@ -763,6 +861,73 @@ func TestRangeAndLegacySubnetSetsAgree(t *testing.T) {
 			if got := f.e.subnetSetFor(p); got != legacy || got != want {
 				t.Errorf("ipv6=%v %s: range set %s, legacy set %s, want %s", ipv6, cidr, name(got), name(legacy), name(want))
 			}
+		}
+	}
+}
+
+// sentNames reports whether a message in msgs of type typ, or of any type
+// when typ is 0, names the set.
+func sentNames(msgs []netlink.Message, typ netlink.HeaderType, set string) bool {
+	return slices.ContainsFunc(msgs, func(m netlink.Message) bool {
+		return (typ == 0 || m.Header.Type == typ) && bytes.Contains(m.Data, []byte(set+"\x00"))
+	})
+}
+
+// Apply replaces the whole table, so after a reload with IPv6 off the
+// IPv6 block, allow and infra sets are gone. The kernel refuses a dump of
+// a missing set and a batch that names one. A range the engine can no longer read stays held for its
+// owner, and the rest of each call and every IPv4 subnet change work.
+func TestIPv6OffReapplyDropsV6Sets(t *testing.T) {
+	v4 := SubnetEntry{CIDR: "198.51.100.0/24", Reason: "operator", BlockedAt: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}
+	v6 := SubnetEntry{CIDR: "2001:db8:1::/64", Reason: "lane general", Source: SourceAutoResponse, ActionID: "act_v6",
+		BlockedAt: time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC), ExpiresAt: time.Date(2026, 3, 4, 7, 0, 0, 0, time.UTC)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{v4, v6}})
+	f.nets = []netip.Prefix{netip.MustParsePrefix(v4.CIDR), netip.MustParsePrefix(v6.CIDR)}
+	f.e.listTables = func() ([]*nftables.Table, error) { return nil, nil }
+	if err := f.e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	off := *f.e.cfg
+	off.IPv6 = false
+	f.e.SetConfig(&off)
+	// A refused reload leaves the old table, IPv6 sets included, in place.
+	f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, syscall.ENOMEM }
+	if err := f.e.Apply(); err == nil || f.e.setBlocked6 == nil || f.e.setBlockedNet6 == nil || f.e.setAllowed6 == nil || f.e.setDOSExempt6 == nil {
+		t.Fatalf("refused reload = %v; want an error and the IPv6 sets kept", err)
+	}
+	f.reply = nil
+	f.sent = nil
+	if err := f.e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	installed := slices.Clone(f.sent)
+	dump := f.e.liveBlockedDump
+	f.e.liveBlockedDump = func(set *nftables.Set) ([]nftables.SetElement, error) {
+		if !sentNames(installed, newSetMsg, set.Name) {
+			return nil, syscall.ENOENT
+		}
+		return dump(set)
+	}
+
+	actions := []BlockAction{{Action: "act_v4", IP: "203.0.113.70"}, subnetAction(v6)}
+	if held, err := f.e.HeldBlockActions(actions); err != nil || !slices.Equal(held, []bool{false, true}) {
+		t.Fatalf("held = %v, %v; want the address gone and the range held", held, err)
+	}
+	if clear, err := f.e.RetireBlockActions(actions); err != nil || !slices.Equal(clear, []bool{true, false}) {
+		t.Fatalf("retire = %v, %v; want the address clear and the range not", clear, err)
+	}
+	if lifted, err := f.e.LiftBlockActions(actions, "lifted"); err != nil || !slices.Equal(lifted, []bool{true, false}) {
+		t.Fatalf("lift = %v, %v; want the address lifted and the range not", lifted, err)
+	}
+	if err := f.e.BlockSubnet("192.0.2.128/25", "operator", 0); err != nil {
+		t.Fatalf("IPv4 subnet block: %v", err)
+	}
+	if err := f.e.UnblockSubnet(v4.CIDR); err != nil {
+		t.Fatalf("IPv4 subnet unblock: %v", err)
+	}
+	for _, name := range []string{"blocked_ips6", "blocked_nets6", "allowed_ips6", "infra_ips6"} {
+		if sentNames(f.sent, 0, name) {
+			t.Errorf("a batch after the IPv6-off reload names %s", name)
 		}
 	}
 }

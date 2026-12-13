@@ -233,6 +233,35 @@ func assertNoPlanted(t *testing.T, where, text string, planted []string) {
 	}
 }
 
+// The firewall audit records each admission block removed before its
+// expiry as a lift: a central lift or a replaced address by its address,
+// an exempt range by its prefix. Lift rows must not abort the input.
+func TestRunAcceptsFirewallLiftRows(t *testing.T) {
+	f := newJoinFixture(t)
+	lifts := []firewall.AuditEntry{
+		{Timestamp: joinTS.Add(5 * time.Minute), Action: "lift", IP: "203.0.113.9", Reason: "central lift: withdrawn", Source: firewall.SourceAutoResponse},
+		{Timestamp: joinTS.Add(5 * time.Minute), Action: "lift", IP: "2001:db8::9", Source: firewall.SourceAutoResponse},
+		{Timestamp: joinTS.Add(5 * time.Minute), Action: "lift", IP: "198.51.100.1", Reason: firewall.RangeReplacementReason, Source: firewall.SourceAutoResponse},
+		{Timestamp: joinTS.Add(6 * time.Minute), Action: "lift", IP: "198.51.100.0/24", Reason: "exempt range: dos_exempt_range", Source: firewall.SourceAutoResponse},
+	}
+	f.firewallRows = append(f.firewallRows, encodeLines(t, anySlice(lifts)...)...)
+	f.write(t)
+	if err := testRun().execute(f.args(), io.Discard); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	rows, _ := readGzipRows(t, f.firewallOut)
+	var kinds []any
+	for _, row := range rows[2:] {
+		if row["action"] != "lift" || row["source"] != "auto_response" {
+			t.Fatalf("lift row = %v", row)
+		}
+		kinds = append(kinds, row["target_kind"])
+	}
+	if want := []any{"ip", "ip", "ip", "cidr"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("lift target kinds = %v, want %v", kinds, want)
+	}
+}
+
 func TestRunJoinsRecordedOutcomes(t *testing.T) {
 	f := newJoinFixture(t)
 	var stdout bytes.Buffer
@@ -1110,5 +1139,26 @@ func TestRunKeepsAndCountsUnstampedFindings(t *testing.T) {
 		if file["records"] != 3.0 || file["min_ts"] != "2026-09-08T10:00:00Z" || file["max_ts"] != "2026-09-08T10:01:00Z" {
 			t.Fatalf("unstamped row changed the span: %v", file)
 		}
+	}
+}
+
+// A range action split into continuation records is one action with one
+// outcome: every part is a durable row, none a conflict or another result.
+func TestJoinCountsRangeContinuationOnce(t *testing.T) {
+	const transition = 3
+	base := actionlog.Record{V: 1, Timestamp: joinTS, Op: "respond.block_ip", Action: "block_subnet", Actor: actionlog.Daemon,
+		ActionID: "RANGEACTION00001", Target: "203.0.113.0/24", Result: "applied", Reason: "general lane, replaced 203.0.113.1"}
+	var rows []actionlog.Record
+	for part := uint64(0); part < 3; part++ {
+		r := base
+		r.ActionVersion = part<<32 | transition
+		if part > 0 {
+			r.Reason = fmt.Sprintf("general lane, continued, replaced 203.0.113.%d", part+1)
+		}
+		rows = append(rows, r)
+	}
+	c, results := joinRecords(nil, rows, nil)
+	if results["applied"] != 1 || c.DurableKeys != 1 || c.DurableRows != 3 || c.DurableConflictingKeys != 0 {
+		t.Fatalf("applied %d, durable keys %d, rows %d, conflicts %d; want 1, 1, 3, 0", results["applied"], c.DurableKeys, c.DurableRows, c.DurableConflictingKeys)
 	}
 }

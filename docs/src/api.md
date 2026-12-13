@@ -122,10 +122,10 @@ The credential accepted at authorization selects the release mode. If it expires
 
 #### Subnet blocks that cover the address
 
-Either credential also removes subnet blocks that CSM added automatically outside admission and that cover the address. An admin credential also removes confirmed admission ranges still active on the firewall's lease clock. The response names the first removed range in `subnet_removed`.
+Either credential also removes subnet blocks that CSM added automatically outside admission and that cover the address. An admin credential also removes confirmed admission ranges still active on the firewall's lease clock. The response lists every fully removed range once in `subnets_removed` and names the first in `subnet_removed`. If another block keeps the same range closed, that range counts only as kept. Kept ranges are listed the same way in `subnets_kept`, with the first in `subnet_kept`. The audit log entry names them all.
 
-- A subnet that an operator blocked is kept and named in `subnet_kept`. The address stays dropped until that subnet is unblocked.
-- An unban-scope caller keeps a confirmed admission range, also named in `subnet_kept`. The range replaced the shorter address blocks inside it, so removing it would reopen all of them. The address stays dropped until an admin unbans it or the range expires.
+- A subnet that an operator blocked is kept and listed in `subnets_kept`. The address stays dropped until that subnet is unblocked.
+- An unban-scope caller keeps a confirmed admission range, also listed in `subnets_kept`. The range replaced the shorter address blocks inside it, so removing it would reopen all of them. The address stays dropped until an admin unbans it or the range expires.
 - Operator descriptions do not grant automatic-unban eligibility.
 - Older subnet entries without recorded automatic ownership are also kept, even if their source label says automatic. They expire normally, or you can remove them explicitly through the admin-only subnet removal endpoint.
 - If a subnet changes during the request, CSM leaves the replacement intact and returns HTTP 500 with a retry message.
@@ -417,7 +417,7 @@ The ledger owner is the daemon component that works through the ledger in turns.
 | `settled` | The owner has completed a turn since the daemon started. |
 | `error` | Why the ledger owner is not running. |
 | `turn_error` | Why its last turn failed while it runs. |
-| `retirement_error` | The last fault met while retiring uncertain blocks. It is kept until none is left faulted. |
+| `retirement_error` | Block removal faults can appear together, separated by newlines. Pending removals retry. CSM reassesses exemptions when it next checks each range. If a damaged record hides the blocks a range replaced, CSM never retries that read. The fault stays visible and admission cannot start again until the record is repaired. |
 | `retirement_held_by` | What keeps unknown outcomes from retiring while the ledger holds some. |
 | `block_entries` | The entries whose automatic IP blocks admission may run on this host. |
 | `preview_flips` | The automatic block paths admission would preview and leave to legacy blocking during live execution. |
@@ -625,7 +625,7 @@ Rows warn in these cases:
 - The ledger owner is not running.
 - Its clock reading is refused.
 - An owner turn fails (`admission turns`).
-- Retiring an uncertain block fails (`admission retirement`).
+- Retiring a block fails (`admission retirement`).
 - The ledger is damaged.
 - Admission has stopped.
 - A Critical finding would not have received its response in the last hour.

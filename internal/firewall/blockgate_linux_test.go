@@ -427,16 +427,20 @@ func mustMarshal(t *testing.T, attrs []netlink.Attribute) []byte {
 	return b
 }
 
-// chainListing answers a chain dump with the chains in msgs, or fails.
+// chainListing answers chain and set dumps from the captured table.
 func chainListing(t *testing.T, msgs []netlink.Message, fail error) *nftables.Conn {
 	t.Helper()
 	conn, err := nftables.New(nftables.WithTestDial(func(req []netlink.Message) ([]netlink.Message, error) {
 		if fail != nil {
 			return nil, fail
 		}
+		kind := newChainMsg
+		if req[0].Header.Type == unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_GETSET {
+			kind = newSetMsg
+		}
 		var reply []netlink.Message
 		for _, m := range msgs {
-			if m.Header.Type == newChainMsg {
+			if m.Header.Type == kind {
 				reply = append(reply, netlink.Message{Header: netlink.Header{Type: m.Header.Type, Sequence: req[0].Header.Sequence, PID: req[0].Header.PID}, Data: m.Data})
 			}
 		}

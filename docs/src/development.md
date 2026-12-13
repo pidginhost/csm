@@ -1558,9 +1558,9 @@ On a live ledger the block line records the generation of its latest verified bl
 
 The owner caps a re-admission's first attempt at the episode's original verified end: the time left in admission time, added to the lease clock. A retry keeps its first expiry. A re-admission with no time left, or whose episode row has been replaced or lost, is refused as expired, or as invalid in a preview.
 
-A forecast applies a similar cap. When the session has replaced its forecast block at an address, a block that later returns to that address is capped at the replaced block's expiry.
+A forecast keeps the ledger's original verified end even if a shorter forecast block leaves early. Without a verified end, the forecast caps a return at the expiry of the address block it evicted, rotated out or released under a range.
 
-- The forecast applies the cap before the firewall snapshot, and again before deciding each pick, since an earlier pick can replace that address in the same turn.
+- The forecast applies the cap before the firewall snapshot and again before deciding each pick. A range admitted earlier in the turn can then cover the return even if the snapshot found a pending address row.
 - A shortened expiry must still leave the firewall's minimum timeout. Otherwise the return ends uncharged, without changing forecast occupancy or retaining an example.
 
 ### Execution intents (schema 7)
@@ -1663,6 +1663,8 @@ A full outcome bucket, with every key at its largest count, is 34396 bytes again
 #### Collateral
 
 A range block that would cut off something that must never be blocked ends as `collateral`. The owner installs a lookup, which reads only the live config and in-memory ranges. It checks addresses and networks in both infrastructure lists, loopback, DoS-exempt and exempt mail provider ranges, verified bot ranges, built-in CDN edges and trusted proxies. The ledger asks it under its lock, after customer standing, wherever it checks standing. Standing wins when both apply. An address or service block is never withheld as collateral.
+
+The same lookup lifts a verified range that a list comes to cover later. At each held check the owner asks it about every range the firewall answered held, outside any ledger transaction, and lifts each hit with the firewall removal a central lift uses, under the audit reason `exempt range:` followed by the name the lookup gives, such as `exempt range: trusted_proxy_range`. A lift takes one reason, so ranges covered by different lists go in separate lifts. The next two held checks find the range gone, and the ledger frees both slots. Replaced members stay released. Nothing is stored: each check decides again. After a crash between the lift and those checks, the checks find the range gone. A lift fault shows in `retirement_error` until a check lifts the range or finds none to lift. A range in a family the engine cannot read, as with IPv6 off, answers its lift false after the engine drops its saved row. That answer raises no fault and builds no backoff, and the next held check asks once more. A pending or unknown range is not held, so a range is lifted only after it verifies. Dry run lifts nothing, as the legacy prune of exempt subnets removes nothing.
 
 Admission applies a mail spray range through its executable entry, alone in its batch. ASN crawl ranges belong to the legacy writer even when the entry is executable. A pending range leaves other eligible picks free to run. Through any other entry it previews the range and the legacy writer applies it. The firewall checks local addresses, resolved infrastructure hosts and firewall allows at dispatch. Its refusal mapping gives customer standing precedence over collateral when the firewall reports a protected or allowed range member. Before the reservation the range ends uncharged. After it, the attempt fails with its charge and the range ends withheld in the same transaction, including on the last attempt. The hourly comparison counts the committed refusal once.
 
@@ -2328,8 +2330,8 @@ Picks that need no capacity decision:
 | Case | Prediction |
 |------|------------|
 | A real block covers the requested address or range | `existing_actual`, unlinked |
-| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack | `existing_shadow` |
-| The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the range for long enough | `pending_recovery` |
+| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack. An enclosing prefix answers an address only if it lasts at least as long, with no slack, as the firewall checks an address. | `existing_shadow` |
+| The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the target for long enough | `pending_recovery` |
 | The pick is an ASN crawl range or another firewall kind outside the model | `not_modelled`, with no verdict call |
 | There is no engine or snapshot, or the clock is degraded | The pick waits as `engine_unavailable` and the forecast does not change. |
 
@@ -2357,7 +2359,8 @@ The model budgets slots with the ledger's rule (`SetOccupancy.Limits`).
 - Forecast blocks rank by their pick's tier and next attempt. A forecast block without a tier is never replaced.
 - Each forecast block records its pick's scope, and the admission time and session elapsed time of its decision.
 - Real admission blocks count in occupancy but in no scope.
-- A forecast range holds two slots of one partition, as `SetCost` charges it, and is keyed by its prefix. It never replaces a block, never becomes a victim and never asks the panel. Only address blocks are stored as examples.
+- A forecast range holds two slots of one partition, as `SetCost` charges it, and is keyed by its prefix. It never evicts or rotates out a block, never becomes a victim and never asks the panel. Only address blocks are stored as examples.
+- A committed forecast range releases the forecast address blocks inside it that end no later than it does, as a verified range replaces ledger members. Their slots free up. A block that outlives the range keeps its slot. The ledger's own address blocks inside the range keep their slots, and a forecast range keeps its slots until expiry where live work lifts it once a collateral list covers it, so such a forecast can read a fuller set than live work would.
 - A replaced import is remembered by name until its expiry and subtracted only while the engine still lists it.
 
 Once the general partition is full, the session shares each partition as a live ledger does. The scopes that share it are:
@@ -2373,7 +2376,7 @@ A fresh pick may then rotate out a forecast block of exactly its tier, by the sa
 - The ledger's episode row says so (`AdmissionLedger.Fresh`, which needs no live start).
 - No forecast block of the address left the model before that block's expiry.
 
-A replaced or rotated forecast block leaves the model and answers its address until its expiry (spec 5.2). Active forecast blocks and retained answers share the existing modeling bound. Answers expire only at their recorded boundary, never to free space for new predictions.
+A replaced, rotated or released forecast block leaves the model and answers its address until its expiry. Active forecast blocks and retained answers share the existing modeling bound. Answers expire only at their recorded boundary, never to free space for new predictions.
 
 #### The verdict callback in a forecast
 

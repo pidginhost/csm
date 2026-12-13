@@ -171,12 +171,16 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	lease := engine.LeaseNow()
 	o.shadow.expire(lease)
 	members := make([]firewall.BlockMember, len(picks))
+	canCap := make([]bool, len(picks))
 	for i, p := range picks {
-		m, err := o.memberOf(p, lease)
+		m, verified, err := o.memberOf(p, lease)
 		if err != nil {
 			return err
 		}
-		members[i] = o.forecastMember(p.c, m)
+		// A shorter forecast return cannot move a verified episode's
+		// original boundary. Retries keep their reserved expiry.
+		canCap[i] = !verified && p.c.Attempts == 0
+		members[i] = o.forecastMember(m, canCap[i])
 	}
 	adm, err := engine.BlockAdmissionSnapshot(members, o.shadow.targets())
 	if err != nil || !answersMatch(adm.Answers, members) {
@@ -194,32 +198,40 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 		return fmt.Errorf("reading the ledger's set slots: %w", err)
 	}
 	countPendingRows(&adm, o.replaced)
+	countPendingRows(&adm, o.lifted)
 	occupancy := adm
 	occupancy.Answers = nil
 	o.shadow.adm = &occupancy
 	o.shadow.share(adm, o.now, waitingOf(picks))
 	for i, p := range picks {
-		m, check := members[i], o.checkLifted(adm.Answers[i].BlockCheck)
-		if check.Refusal != "" && check.Refusal != firewall.BlockRefusedExisting {
-			// A pending exact subnet row cannot displace an independently
-			// covering prefix. A lifted effect still waits for retirement.
-			if adm.Answers[i].Refusal == firewall.BlockRefusedPending && o.shadow.encloses(m) {
+		check := o.checkLifted(adm.Answers[i].BlockCheck)
+		// Only a pending exact row can yield to an enclosing forecast
+		// range. A lifted effect still waits for retirement.
+		pending := adm.Answers[i].Refusal == firewall.BlockRefusedPending
+		if !pending && check.Refusal != "" && check.Refusal != firewall.BlockRefusedExisting {
+			if _, err = o.endRefused(p, check); err != nil {
+				return err
+			}
+			continue
+		}
+		// An earlier pick can replace or release this address in the
+		// same turn, changing whether a range covers the return.
+		m := o.forecastMember(members[i], canCap[i])
+		// The snapshot checked a longer lifetime. Shortening it can
+		// leave less than the engine's minimum encodable timeout.
+		if m.ExpiresAt.Sub(lease) < time.Millisecond {
+			if err = o.endPick(p, admission.ReasonStale); err != nil {
+				return err
+			}
+			continue
+		}
+		if pending {
+			if o.shadow.encloses(m) {
 				err = o.endForecast(p, admission.PredictExistingShadow, nil)
 			} else {
 				_, err = o.endRefused(p, check)
 			}
 			if err != nil {
-				return err
-			}
-			continue
-		}
-		// An earlier pick can replace this address in the same turn.
-		// Its committed boundary must also constrain this return.
-		m = o.forecastMember(p.c, m)
-		// The snapshot checked a longer lifetime. Shortening it can
-		// leave less than the engine's minimum encodable timeout.
-		if m.ExpiresAt.Sub(lease) < time.Millisecond {
-			if err = o.endPick(p, admission.ReasonStale); err != nil {
 				return err
 			}
 			continue
@@ -261,10 +273,9 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	return nil
 }
 
-// forecastMember caps a first attempt at the end of the forecast block
-// it returns to. Retries keep their already reserved absolute expiry.
-func (o *Owner) forecastMember(c admission.Candidate, m firewall.BlockMember) firewall.BlockMember {
-	if until, ok := o.shadow.answered[m.IP]; ok && c.Attempts == 0 && until.Before(m.ExpiresAt) {
+// forecastMember applies the session's episode boundary when it governs m.
+func (o *Owner) forecastMember(m firewall.BlockMember, canCap bool) firewall.BlockMember {
+	if until, ok := o.shadow.answered[m.IP]; ok && canCap && until.Before(m.ExpiresAt) {
 		m.ExpiresAt = until
 	}
 	return m
