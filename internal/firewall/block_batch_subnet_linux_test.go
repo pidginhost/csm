@@ -3,6 +3,7 @@
 package firewall
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net"
@@ -763,6 +764,73 @@ func TestRangeAndLegacySubnetSetsAgree(t *testing.T) {
 			if got := f.e.subnetSetFor(p); got != legacy || got != want {
 				t.Errorf("ipv6=%v %s: range set %s, legacy set %s, want %s", ipv6, cidr, name(got), name(legacy), name(want))
 			}
+		}
+	}
+}
+
+// sentNames reports whether a message in msgs of type typ, or of any type
+// when typ is 0, names the set.
+func sentNames(msgs []netlink.Message, typ netlink.HeaderType, set string) bool {
+	return slices.ContainsFunc(msgs, func(m netlink.Message) bool {
+		return (typ == 0 || m.Header.Type == typ) && bytes.Contains(m.Data, []byte(set+"\x00"))
+	})
+}
+
+// Apply replaces the whole table, so after a reload with IPv6 off the
+// IPv6 block, allow and infra sets are gone. The kernel refuses a dump of
+// a missing set and a batch that names one. A range the engine can no longer read stays held for its
+// owner, and the rest of each call and every IPv4 subnet change work.
+func TestIPv6OffReapplyDropsV6Sets(t *testing.T) {
+	v4 := SubnetEntry{CIDR: "198.51.100.0/24", Reason: "operator", BlockedAt: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}
+	v6 := SubnetEntry{CIDR: "2001:db8:1::/64", Reason: "lane general", Source: SourceAutoResponse, ActionID: "act_v6",
+		BlockedAt: time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC), ExpiresAt: time.Date(2026, 3, 4, 7, 0, 0, 0, time.UTC)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{v4, v6}})
+	f.nets = []netip.Prefix{netip.MustParsePrefix(v4.CIDR), netip.MustParsePrefix(v6.CIDR)}
+	f.e.listTables = func() ([]*nftables.Table, error) { return nil, nil }
+	if err := f.e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	off := *f.e.cfg
+	off.IPv6 = false
+	f.e.SetConfig(&off)
+	// A refused reload leaves the old table, IPv6 sets included, in place.
+	f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, syscall.ENOMEM }
+	if err := f.e.Apply(); err == nil || f.e.setBlocked6 == nil || f.e.setBlockedNet6 == nil || f.e.setAllowed6 == nil {
+		t.Fatalf("refused reload = %v; want an error and the IPv6 sets kept", err)
+	}
+	f.reply = nil
+	f.sent = nil
+	if err := f.e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	installed := slices.Clone(f.sent)
+	dump := f.e.liveBlockedDump
+	f.e.liveBlockedDump = func(set *nftables.Set) ([]nftables.SetElement, error) {
+		if !sentNames(installed, newSetMsg, set.Name) {
+			return nil, syscall.ENOENT
+		}
+		return dump(set)
+	}
+
+	actions := []BlockAction{{Action: "act_v4", IP: "203.0.113.70"}, subnetAction(v6)}
+	if held, err := f.e.HeldBlockActions(actions); err != nil || !slices.Equal(held, []bool{false, true}) {
+		t.Fatalf("held = %v, %v; want the address gone and the range held", held, err)
+	}
+	if clear, err := f.e.RetireBlockActions(actions); err != nil || !slices.Equal(clear, []bool{true, false}) {
+		t.Fatalf("retire = %v, %v; want the address clear and the range not", clear, err)
+	}
+	if lifted, err := f.e.LiftBlockActions(actions, "lifted"); err != nil || !slices.Equal(lifted, []bool{true, false}) {
+		t.Fatalf("lift = %v, %v; want the address lifted and the range not", lifted, err)
+	}
+	if err := f.e.BlockSubnet("192.0.2.128/25", "operator", 0); err != nil {
+		t.Fatalf("IPv4 subnet block: %v", err)
+	}
+	if err := f.e.UnblockSubnet(v4.CIDR); err != nil {
+		t.Fatalf("IPv4 subnet unblock: %v", err)
+	}
+	for _, name := range []string{"blocked_ips6", "blocked_nets6", "allowed_ips6", "infra_ips6"} {
+		if sentNames(f.sent, 0, name) {
+			t.Errorf("a batch after the IPv6-off reload names %s", name)
 		}
 	}
 }

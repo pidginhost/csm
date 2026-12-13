@@ -696,11 +696,14 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 			resultErr = errors.Join(e.stateAsideErr, resultErr)
 		}
 	}()
-	// A failed apply leaves the kernel on the previous ruleset and its gate.
+	// A failed apply leaves the kernel on the previous ruleset, its gate and
+	// the IPv6 sets changed at run time.
 	priorPre, priorGate := e.chainPre, e.chainGate
+	prior6 := [...]*nftables.Set{e.setBlocked6, e.setBlockedNet6, e.setAllowed6, e.setDOSExempt6}
 	defer func() {
 		if resultErr != nil {
 			e.chainPre, e.chainGate = priorPre, priorGate
+			e.setBlocked6, e.setBlockedNet6, e.setAllowed6, e.setDOSExempt6 = prior6[0], prior6[1], prior6[2], prior6[3]
 		}
 	}()
 
@@ -907,7 +910,10 @@ func (e *Engine) createSets() error {
 		}
 	}
 
-	// IPv6 sets
+	// IPv6 sets. Apply replaces the whole table, so a set this config does
+	// not create is gone, and the kernel refuses a rule or batch naming it.
+	e.setBlocked6, e.setBlockedNet6, e.setAllowed6, e.setInfra6, e.setCountry6 = nil, nil, nil, nil, nil
+	e.setDOSExempt6, e.meterSYN6, e.meterConn6, e.meterUDP6 = nil, nil, nil, nil
 	if e.cfg.IPv6 {
 		// No set-level default timeout; see the blocked_ips comment above.
 		e.setBlocked6 = &nftables.Set{
