@@ -194,6 +194,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 		return fmt.Errorf("reading the ledger's set slots: %w", err)
 	}
 	countPendingRows(&adm, o.replaced)
+	countPendingRows(&adm, o.lifted)
 	occupancy := adm
 	occupancy.Answers = nil
 	o.shadow.adm = &occupancy
