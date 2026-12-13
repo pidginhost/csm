@@ -1519,10 +1519,8 @@ func (inst *Installer) restartWebPHP() error {
 	// The CLI runs without the daemon's platform overrides. A config that
 	// does not load must not fail the change, so detection fills in.
 	server := platform.WSNone
-	if confDir, err := resolveConfDirFromArgs(os.Args); err == nil {
-		if cfg, err := config.LoadWithDirOptions(inst.ConfigPath, confDir, secretFreeLoadOptions); err == nil {
-			server = platform.WebServer(cfg.WebServer.Type)
-		}
+	if cfg, err := inst.loadPHPShieldConfig(); err == nil {
+		server = platform.WebServer(cfg.WebServer.Type)
 	}
 	if server == platform.WSNone {
 		server = platform.Detect().WebServer
@@ -1585,16 +1583,44 @@ func (inst *Installer) InstallPHPShield() error {
 	if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
 		return fmt.Errorf("creating shield directory: %w", err)
 	}
-	if err := inst.deployPHPShield(false); err != nil {
+	return inst.installPHPShield(false)
+}
+
+// RedeployPHPShield updates the installed script without changing PHP settings.
+func (inst *Installer) RedeployPHPShield() error {
+	return inst.installPHPShield(true)
+}
+
+func (inst *Installer) installPHPShield(redeploy bool) error {
+	cfg, loadErr := inst.loadPHPShieldConfig()
+	if err := inst.deployPHPShield(cfg, redeploy); err != nil {
+		if errors.Is(err, errShieldMigrationDeferred) {
+			retry := "csm install --php-shield"
+			if redeploy {
+				retry = "csm install --php-shield-only"
+			}
+			fmt.Fprintf(os.Stderr, "  Warning: %v. Kept the old Shield. Fix the config and rerun %s.\n", err, retry)
+			return nil
+		}
 		return err
 	}
-	fmt.Printf("  Deployed: %s\n", phpShieldPath)
 	if err := ensurePHPShieldRuntimePaths(); err != nil {
 		return err
 	}
+	if redeploy {
+		if loadErr != nil {
+			fmt.Fprintln(os.Stderr, "  Warning: cannot load config. Exemptions unchanged. Fix the config and rerun csm install --php-shield-only.")
+		}
+		fmt.Printf("PHP Shield updated: %s\n", phpShieldPath)
+		return nil
+	}
 
-	// Generate shield config with allowed IPs from main config
-	inst.deployShieldConfig()
+	fmt.Printf("  Deployed: %s\n", phpShieldPath)
+	if loadErr == nil {
+		inst.deployShieldConfig()
+	} else {
+		fmt.Fprintln(os.Stderr, "  Warning: cannot load config. PHP Shield policy and monitoring unchanged. Fix the config and rerun csm install --php-shield.")
+	}
 
 	deployed, changed, writeErr := writePHPShieldIniFiles()
 	restartErr := inst.restartShieldPHP(changed)
@@ -1606,25 +1632,11 @@ func (inst *Installer) InstallPHPShield() error {
 		fmt.Printf("  PHP Shield configured for %d PHP versions\n", deployed)
 	}
 
-	// Patch config to enable PHP Shield monitoring in daemon.
-	if err := errors.Join(writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
-		return err
+	var patchErr error
+	if loadErr == nil {
+		patchErr = inst.patchConfigPHPShield(true)
 	}
-
-	return nil
-}
-
-// RedeployPHPShield re-writes the shield PHP file without touching .ini files.
-// Used by deploy.sh upgrade to keep the shield in sync with the binary version.
-func (inst *Installer) RedeployPHPShield() error {
-	if err := inst.deployPHPShield(true); err != nil {
-		return err
-	}
-	if err := ensurePHPShieldRuntimePaths(); err != nil {
-		return err
-	}
-	fmt.Printf("PHP Shield updated: %s\n", phpShieldPath)
-	return nil
+	return errors.Join(writeErr, restartErr, patchErr)
 }
 
 // EnablePHPShield re-creates .ini files and enables config monitoring.
@@ -1639,7 +1651,11 @@ func (inst *Installer) EnablePHPShield() error {
 	if err := os.MkdirAll(filepath.Dir(phpShieldPath), 0755); err != nil {
 		return fmt.Errorf("creating shield directory: %w", err)
 	}
-	if err := inst.deployPHPShield(false); err != nil {
+	cfg, err := inst.loadPHPShieldConfig()
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+	if err := inst.deployPHPShield(cfg, false); err != nil {
 		return err
 	}
 	if err := ensurePHPShieldRuntimePaths(); err != nil {

@@ -558,7 +558,9 @@ The records live in `/var/lib/csm-hardening-undo`, which only root can read or w
 
 Installing, enabling or disabling PHP Shield restarts recognized system PHP-FPM services whose Shield setting changed. Disabling removes the setting from every supported PHP installation.
 
-When a setting changes, CSM uses `web_server.type` or detects the web server if that setting is empty. On LiteSpeed it requests a graceful restart of detached PHP workers. The command confirms the request only. If Apache runs PHP directly, reload Apache with `apachectl graceful`.
+When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers. The command confirms the request only. If Apache runs PHP directly, reload Apache with `apachectl graceful`.
+
+If CSM cannot load the configuration, `csm install --php-shield` and `csm install --php-shield-only` warn and continue without changing monitoring, allowed IPs or exemptions. If the old Shield still honors account opt-outs that need migration, both commands leave it in place. Correct the configuration and repeat the same command.
 
 If CSM cannot identify or restart an affected PHP-FPM service or request a LiteSpeed PHP restart, the command reports an error. Restart the affected PHP workers manually and run `csm doctor`. Repeating the command with unchanged settings does not request another restart.
 

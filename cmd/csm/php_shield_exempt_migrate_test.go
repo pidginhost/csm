@@ -44,6 +44,15 @@ func setupShieldExemptMigration(t *testing.T, yaml string) (inst *Installer, hom
 	return &Installer{ConfigPath: cfgPath}, home, list
 }
 
+func shieldMigrationConfig(t *testing.T, inst *Installer) *config.Config {
+	t.Helper()
+	cfg, err := inst.loadPHPShieldConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 func plantShieldMarker(t *testing.T, home, account string) string {
 	t.Helper()
 	dir := filepath.Join(home, account)
@@ -88,7 +97,7 @@ integrity:
 		return resolveDefault(name)
 	}
 
-	markers, err := inst.preparePHPShieldExemptions(false)
+	markers, err := inst.preparePHPShieldExemptions(shieldMigrationConfig(t, inst), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +147,7 @@ integrity:
 func TestPHPShieldExemptPrepareWithoutMarkersKeepsConfig(t *testing.T) {
 	yaml := "hostname: example.com\nintegrity:\n  binary_hash: \"\"\n  config_hash: \"\"\n  confd_hash: \"\"\n"
 	inst, _, list := setupShieldExemptMigration(t, yaml)
-	markers, err := inst.preparePHPShieldExemptions(false)
+	markers, err := inst.preparePHPShieldExemptions(shieldMigrationConfig(t, inst), false)
 	if err != nil || len(markers) != 0 {
 		t.Fatalf("markers=%v err=%v", markers, err)
 	}
@@ -153,7 +162,7 @@ func TestPHPShieldExemptPrepareWithoutMarkersKeepsConfig(t *testing.T) {
 func TestPHPShieldMarkerMigrationAddsMissingSection(t *testing.T) {
 	inst, home, _ := setupShieldExemptMigration(t, "hostname: example.com\nintegrity:\n  binary_hash: \"\"\n  config_hash: \"\"\n  confd_hash: \"\"\n")
 	plantShieldMarker(t, home, "alice")
-	if _, err := inst.preparePHPShieldExemptions(false); err != nil {
+	if _, err := inst.preparePHPShieldExemptions(shieldMigrationConfig(t, inst), false); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(inst.ConfigPath)
@@ -176,7 +185,7 @@ func TestShieldMarkerRequiresInstalledLegacyShield(t *testing.T) {
 			phpShieldPath += ".missing"
 		}
 		plantShieldMarker(t, home, "alice")
-		markers, err := inst.preparePHPShieldExemptions(false)
+		markers, err := inst.preparePHPShieldExemptions(shieldMigrationConfig(t, inst), false)
 		if err != nil || len(markers) != 0 || len(phpshield.ReadExemptList(list, os.Geteuid())) != 0 {
 			t.Errorf("installed=%v: imported marker without a legacy Shield: markers=%v err=%v", installed, markers, err)
 		}
@@ -199,7 +208,7 @@ func TestShieldMigrationIgnoresDanglingMarker(t *testing.T) {
 	if err := os.Symlink(".csm-shield-disable", filepath.Join(loopDir, ".csm-shield-disable")); err != nil {
 		t.Fatal(err)
 	}
-	if markers, err := inst.preparePHPShieldExemptions(false); err != nil || len(markers) != 0 || len(phpshield.ReadExemptList(list, os.Geteuid())) != 0 {
+	if markers, err := inst.preparePHPShieldExemptions(shieldMigrationConfig(t, inst), false); err != nil || len(markers) != 0 || len(phpshield.ReadExemptList(list, os.Geteuid())) != 0 {
 		t.Fatalf("dangling marker migrated: %v, %v", markers, err)
 	}
 }
@@ -208,7 +217,7 @@ func TestShieldMigrationWithoutServiceEnvironment(t *testing.T) {
 	t.Setenv("CSM_TEST_SHIELD_ENV", "")
 	inst, home, list := setupShieldExemptMigration(t, "auto_response:\n  verdict_callback:\n    enabled: true\n    url: https://panel.example.com/verdict\n    hmac_secret_env: CSM_TEST_SHIELD_ENV\nintegrity:\n  binary_hash: ''\n  config_hash: ''\n  confd_hash: ''\n")
 	plantShieldMarker(t, home, "alice")
-	if _, err := inst.preparePHPShieldExemptions(false); err != nil {
+	if _, err := inst.preparePHPShieldExemptions(shieldMigrationConfig(t, inst), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := phpshield.ReadExemptList(list, os.Geteuid()); !slices.Equal(got, []string{filepath.Join(home, "alice")}) {
@@ -267,7 +276,7 @@ func TestShieldMigrationHonoursDropInOverride(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("CSM_CONFIG_DIR"), "10-policy.yaml"), []byte("php_shield:\n  exempt_accounts: null\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := inst.deployPHPShield(false); err == nil {
+	if err := inst.deployPHPShield(shieldMigrationConfig(t, inst), false); err == nil {
 		t.Error("migrated an exemption overridden by a drop-in")
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -296,7 +305,7 @@ func TestShieldMigrationKeepsLegacyShieldIfHomeChanges(t *testing.T) {
 		}
 		return "", errors.New("home unavailable")
 	}
-	if err := inst.deployPHPShield(false); err == nil {
+	if err := inst.deployPHPShield(shieldMigrationConfig(t, inst), false); err == nil {
 		t.Error("replaced Shield with incomplete migration")
 	}
 	if data, err := os.ReadFile(phpShieldPath); err != nil || string(data) != string(original) {
