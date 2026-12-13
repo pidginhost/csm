@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/threatintel"
@@ -61,12 +62,12 @@ func TestObserveASNCrawlAggregates(t *testing.T) {
 			URI: "/categorie/coliere/?filter_x=1&query_type_x=or", Status: 200,
 			Time: mustTime("2026-06-24T12:29:00Z"), Domain: "acmeradio.example", Account: "acmeradio",
 		}
-		s.observeASNCrawl(normalizeHTTPClientIP(rec.RemoteIP), rec, cfg)
+		s.observeASNCrawl(normalizeHTTPClientIP(rec.RemoteIP), rec, cfg, scanRecord{}, true)
 	}
 	// One OtherNet expensive request to same account (denominator only).
 	recOther := accessLogRecord{RemoteIP: "192.0.2.5", Method: "GET", URI: "/shop/?q=1", Status: 200,
 		Time: mustTime("2026-06-24T12:29:00Z"), Domain: "acmeradio.example", Account: "acmeradio"}
-	s.observeASNCrawl("192.0.2.5", recOther, cfg)
+	s.observeASNCrawl("192.0.2.5", recOther, cfg, scanRecord{}, true)
 
 	sc := s.asnCrawl["acmeradio"]
 	if sc == nil {
@@ -90,7 +91,7 @@ func TestObserveASNCrawlReverseProxyDropped(t *testing.T) {
 		rec := accessLogRecord{RemoteIP: fmt.Sprintf("203.0.113.%d", i), Method: "GET",
 			URI: "/c/?filter_x=1", Status: 200, Time: mustTime("2026-06-24T12:29:00Z"),
 			Domain: "acmeradio.example", Account: "acmeradio"}
-		s.observeASNCrawl(normalizeHTTPClientIP(rec.RemoteIP), rec, cfg)
+		s.observeASNCrawl(normalizeHTTPClientIP(rec.RemoteIP), rec, cfg, scanRecord{}, true)
 	}
 	sc := s.asnCrawl["acmeradio"]
 	if sc != nil && sc.byASN[13335] != nil {
@@ -169,7 +170,7 @@ func asnCrawlStatsWith(t *testing.T, cfg *config.Config, account string, asn uin
 		total:     expensive,
 		amplified: amplified,
 		domains:   map[string]struct{}{},
-		ips:       map[string]struct{}{},
+		ips:       map[string]scanRecord{},
 		cidr24:    map[string]int{},
 	}
 	// Populate distinct IPs from RFC 5737 ranges (203.0.113.x and 198.51.100.x).
@@ -180,7 +181,7 @@ func asnCrawlStatsWith(t *testing.T, cfg *config.Config, account string, asn uin
 		} else {
 			ip = fmt.Sprintf("198.51.100.%d", (i-256)%256)
 		}
-		a.ips[ip] = struct{}{}
+		a.ips[ip] = scanRecord{}
 		if g := asnCrawlGroupCIDR(ip); g != "" {
 			a.cidr24[g]++
 		}
@@ -254,11 +255,11 @@ func ipsIn(prefix string, lo, hi int) []string {
 func newAggWithIPs(t *testing.T, ips []string) *asnCrawlASN {
 	t.Helper()
 	a := &asnCrawlASN{
-		ips:    map[string]struct{}{},
+		ips:    map[string]scanRecord{},
 		cidr24: map[string]int{},
 	}
 	for _, ip := range ips {
-		a.ips[ip] = struct{}{}
+		a.ips[ip] = scanRecord{}
 		if g := asnCrawlGroupCIDR(ip); g != "" {
 			a.cidr24[g]++
 		}
@@ -436,7 +437,7 @@ func TestObserveASNCrawlSkipsEmptyDomain(t *testing.T) {
 		RemoteIP: "203.0.113.9", Method: "GET", URI: "/c/?filter_x=1", Status: 200,
 		Time: mustTime("2026-06-24T12:29:00Z"), Domain: "", Account: "",
 	}
-	s.observeASNCrawl("203.0.113.9", rec, cfg)
+	s.observeASNCrawl("203.0.113.9", rec, cfg, scanRecord{}, true)
 	if len(s.asnCrawl) != 0 {
 		t.Fatalf("empty-Domain record must not create any scope, got %v", s.asnCrawl)
 	}
@@ -467,13 +468,13 @@ func TestEmitASNCrawlDropsFirewallAllowedCIDR(t *testing.T) {
 		total:     600,
 		amplified: 600,
 		domains:   map[string]struct{}{"acmeradio.example": {}},
-		ips:       map[string]struct{}{},
+		ips:       map[string]scanRecord{},
 		cidr24:    map[string]int{},
 	}
 	// 20 IPs in 203.0.113.0/24 (allowed) and 20 in 198.51.100.0/24 (clean).
 	for i := 1; i <= 20; i++ {
 		for _, ip := range []string{fmt.Sprintf("203.0.113.%d", i), fmt.Sprintf("198.51.100.%d", i)} {
-			a.ips[ip] = struct{}{}
+			a.ips[ip] = scanRecord{}
 			if g := asnCrawlGroupCIDR(ip); g != "" {
 				a.cidr24[g]++
 			}
@@ -573,4 +574,129 @@ func normalizeHTTPClientIP(raw string) string {
 		return ""
 	}
 	return ip.String()
+}
+
+// A crawl finding carries, for each address inside its subnets, the newest
+// domlog line that named it, read as the HTTP peer or, when a trusted proxy
+// forwarded any of its lines, as a trusted chain. A direct address mints
+// and a forwarded one is refused as unreachable. The aggregate finding
+// itself stays unstamped.
+func TestASNCrawlFindingCarriesConstituents(t *testing.T) {
+	SetASNLookup(func(ip string) (uint, string) {
+		if strings.HasPrefix(ip, "203.0.113.") || strings.HasPrefix(ip, "198.51.100.") {
+			return 64500, "DocNet"
+		}
+		return 0, ""
+	})
+	t.Cleanup(func() { SetASNLookup(nil) })
+	cfg := configWithASNCrawlDefaults(t)
+	cfg.Thresholds.HTTPASNCrawlMinIPs, cfg.Thresholds.HTTPASNCrawlMinExpensive = 3, 3
+	cfg.WebServer.TrustedProxies = []string{domlogProxy}
+	line := func(ip string, second int) string {
+		return domlogTestLine(ip, second, "GET", "/shop/?filter_color=red", 200, "Mozilla/5.0")
+	}
+	lines := []string{line("203.0.113.1", 0), line("203.0.113.2", 1), forwardedVia(line("203.0.113.3", 2), "203.0.113.3"),
+		line("198.51.100.4", 3), line("203.0.113.1", 4)}
+	path, findings := scanDomlogFile(t, cfg, nopBotClassifier{}, lines)
+	crawl := oneScanFinding(t, findings, "http_asn_crawl")
+	if crawl.Observation != (alert.Observation{}) || crawl.SourceIP != "" {
+		t.Fatalf("aggregate crawl stamped %q %+v", crawl.SourceIP, crawl.Observation)
+	}
+	if !slices.Equal(crawl.CIDRs, []string{"198.51.100.0/24", "203.0.113.0/24"}) {
+		t.Fatalf("subnets %v", crawl.CIDRs)
+	}
+	want := map[string]struct {
+		line int
+		kind admission.Attribution
+	}{
+		"203.0.113.1": {4, admission.AttributionHTTPPeer}, "203.0.113.2": {1, admission.AttributionHTTPPeer},
+		"203.0.113.3": {2, admission.AttributionTrustedHTTPChain}, "198.51.100.4": {3, admission.AttributionHTTPPeer},
+	}
+	if len(crawl.SprayConstituents) != len(want) {
+		t.Fatalf("constituents %+v, want one per address", crawl.SprayConstituents)
+	}
+	for _, c := range crawl.SprayConstituents {
+		w, ok := want[c.Address]
+		if !ok || c.Attribution != w.kind || !c.LastSeen.Equal(domlogTestTime(w.line)) {
+			t.Fatalf("constituent %+v, want line %d read as %s", c, w.line, w.kind)
+		}
+		root := alert.Finding{Check: crawl.Check, Severity: crawl.Severity, SourceIP: c.Address, Observation: c.Observation, Attribution: c.Attribution}
+		wantScanObservation(t, root, ProducerDomlogScan, lineRef(t, path, lines, w.line), domlogTestTime(w.line))
+		if w.kind == admission.AttributionHTTPPeer {
+			wantPeerMints(t, root)
+		} else {
+			wantChainRefused(t, root)
+		}
+	}
+}
+
+// Each crawl subnet carries the newest addresses, which bound the evidence
+// work per subnet, and beyond them the newest forwarded address and the
+// newest known edge: either one vetoes the whole subnet. An address
+// without a kept line has nothing to mint, so a subnet holding only such
+// addresses carries none.
+func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
+	withKnownProxyPrefixes(t, "198.51.100.200/31")
+	SetASNLookup(func(string) (uint, string) { return 64500, "DocNet" })
+	t.Cleanup(func() { SetASNLookup(nil) })
+	cfg := configWithASNCrawlDefaults(t)
+	cfg.Thresholds.HTTPASNCrawlMinIPs, cfg.Thresholds.HTTPASNCrawlMinExpensive = 1, 1
+	scan := mustTime("2026-11-09T12:30:00Z")
+	s := newDomlogStatsAt(scan)
+	seen := func(ip string, ago int, direct, kept bool) {
+		rec := accessLogRecord{RemoteIP: ip, Method: "GET", URI: "/shop/?filter_x=1", Status: 200,
+			Time: scan.Add(-time.Duration(ago) * time.Second), Domain: "shop.example", Account: "shop"}
+		var r scanRecord
+		if kept {
+			r = scanRecord{stream: "domlog", cursor: "c-" + ip, offset: int64(ago), at: rec.Time}
+			if direct {
+				r.kind = admission.AttributionHTTPPeer
+			}
+		}
+		s.observeASNCrawl(ip, rec, cfg, r, direct)
+	}
+	const bound = 4 * admission.MaxRoots
+	var wantFirst []string
+	for i := 1; i <= bound+5; i++ {
+		ip := fmt.Sprintf("198.51.100.%d", i)
+		seen(ip, 100-i, true, true)
+		if i > 5 {
+			wantFirst = append(wantFirst, ip)
+		}
+	}
+	seen("198.51.100.100", 200, false, true)
+	seen("198.51.100.101", 300, false, true)
+	seen("198.51.100.200", 400, true, true)
+	seen("198.51.100.201", 500, true, true)
+	seen("198.51.100.150", 10, true, false)
+	seen("192.0.2.50", 10, true, false)
+	seen("203.0.113.1", 20, true, true)
+	seen("203.0.113.2", 30, true, true)
+	wantFirst = append(wantFirst, "198.51.100.100", "198.51.100.200")
+	out := s.emitASNCrawl(cfg)
+	if len(out) != 1 {
+		t.Fatalf("findings %+v, want one crawl", out)
+	}
+	got := map[string][]string{}
+	for _, c := range out[0].SprayConstituents {
+		got[asnCrawlGroupCIDR(c.Address)] = append(got[asnCrawlGroupCIDR(c.Address)], c.Address)
+		wantKind := admission.AttributionHTTPPeer
+		if c.Address == "198.51.100.100" {
+			wantKind = admission.AttributionTrustedHTTPChain
+		}
+		if c.Attribution != wantKind || c.Observation.Cursor != "c-"+c.Address || c.Observation.Producer != string(ProducerDomlogScan) {
+			t.Fatalf("constituent %+v, want its own line read as %s", c, wantKind)
+		}
+	}
+	for _, addrs := range got {
+		slices.Sort(addrs)
+	}
+	slices.Sort(wantFirst)
+	want := map[string][]string{"198.51.100.0/24": wantFirst, "203.0.113.0/24": {"203.0.113.1", "203.0.113.2"}}
+	if !maps.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("constituents by subnet %v, want %v", got, want)
+	}
+	if n := len(got["198.51.100.0/24"]); n != bound+2 {
+		t.Fatalf("subnet carries %d addresses to mint, want %d", n, bound+2)
+	}
 }

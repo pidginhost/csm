@@ -5,7 +5,9 @@ package checks
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -73,8 +75,8 @@ type asnCrawlASN struct {
 	total     int
 	amplified int
 	domains   map[string]struct{}
-	samples   []string            // up to 5 distinct expensive URIs (<=200 bytes)
-	ips       map[string]struct{} // distinct source IPs, capped
+	samples   []string              // up to 5 distinct expensive URIs (<=200 bytes)
+	ips       map[string]scanRecord // distinct source IPs, capped, each with its newest kept line
 	ipsCapped bool
 	cidr24    map[string]int // observed /24 (v4) or /64 (v6) -> count
 }
@@ -91,7 +93,9 @@ type asnCrawlScope struct {
 	scopeExpensive int
 }
 
-func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *config.Config) {
+// observeASNCrawl counts rec, read from ip, toward its ASN. r is the line
+// that names rec, and direct is false when a trusted proxy forwarded it.
+func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *config.Config, r scanRecord, direct bool) {
 	if cfg == nil || cfg.Thresholds.HTTPASNCrawlMinIPs <= 0 {
 		return // detector disabled
 	}
@@ -137,7 +141,7 @@ func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *confi
 		a = &asnCrawlASN{
 			org:     org,
 			domains: map[string]struct{}{},
-			ips:     map[string]struct{}{},
+			ips:     map[string]scanRecord{},
 			cidr24:  map[string]int{},
 		}
 		scope.byASN[asn] = a
@@ -158,25 +162,37 @@ func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *confi
 		if maxIPs <= 0 {
 			maxIPs = config.DefaultHTTPASNCrawlMaxTrackedIPs
 		}
-		if len(a.ips) < maxIPs {
-			a.ips[ip] = struct{}{}
-			if g := asnCrawlGroupCIDR(ip); g != "" {
-				a.cidr24[g]++
-			}
-		} else {
+		if len(a.ips) >= maxIPs {
 			a.ipsCapped = true
+			return
+		}
+		a.ips[ip] = scanRecord{}
+		if g := asnCrawlGroupCIDR(ip); g != "" {
+			a.cidr24[g]++
 		}
 	}
+	// Only a tracked address can answer for a subnet, so only its lines
+	// and forwarded mark are kept.
+	keepNewest(a.ips, ip, r, s.now())
+	s.markForwarded(asnCrawlForwardKey(asnCrawlScopeKey(rec)), ip, direct)
 }
+
+// asnCrawlScopeKey is the account rec was served for, or its domain.
+func asnCrawlScopeKey(rec accessLogRecord) string {
+	if rec.Account == "" {
+		return "domain:" + rec.Domain
+	}
+	return rec.Account
+}
+
+// asnCrawlForwardKey names a scope's forwarded marks.
+func asnCrawlForwardKey(scopeKey string) string { return "http_asn_crawl:" + scopeKey }
 
 func (s *domlogStats) asnCrawlScopeFor(rec accessLogRecord) *asnCrawlScope {
 	if s.asnCrawl == nil {
 		s.asnCrawl = map[string]*asnCrawlScope{}
 	}
-	key := rec.Account
-	if key == "" {
-		key = "domain:" + rec.Domain
-	}
+	key := asnCrawlScopeKey(rec)
 	sc := s.asnCrawl[key]
 	if sc == nil {
 		sc = &asnCrawlScope{byASN: map[uint]*asnCrawlASN{}}
@@ -304,19 +320,63 @@ func (s *domlogStats) emitASNCrawl(cfg *config.Config) []alert.Finding {
 			}
 			cidrs := dropFirewallAllowedCIDRs(collapseASNCrawlCIDRs(a, cfg), a)
 			out = append(out, alert.Finding{
-				Severity:  sev,
-				Check:     "http_asn_crawl",
-				TenantID:  account,
-				Domain:    domain,
-				Message:   fmt.Sprintf("Distributed crawl from AS%d (%s) against %s", asn, a.org, asnCrawlScopeLabel(scopeKey)),
-				Details:   asnCrawlDetails(asn, a, scope, cfg, cidrs),
-				CIDRs:     cidrs,
-				Claims:    asnCrawlClaims(a.domains),
-				Timestamp: time.Now(),
+				Severity:          sev,
+				Check:             "http_asn_crawl",
+				TenantID:          account,
+				Domain:            domain,
+				Message:           fmt.Sprintf("Distributed crawl from AS%d (%s) against %s", asn, a.org, asnCrawlScopeLabel(scopeKey)),
+				Details:           asnCrawlDetails(asn, a, scope, cfg, cidrs),
+				CIDRs:             cidrs,
+				Claims:            asnCrawlClaims(a.domains),
+				SprayConstituents: s.asnCrawlConstituents(scopeKey, a, cidrs, cfg),
+				Timestamp:         time.Now(),
 			})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Message < out[j].Message })
+	return out
+}
+
+// asnCrawlMintsPerCIDR bounds the newest addresses of one crawl subnet
+// admission mints a root for: a mint may wait for the web peer log.
+const asnCrawlMintsPerCIDR = 4 * admission.MaxRoots
+
+// asnCrawlConstituents names the addresses inside each subnet that answer
+// for it: the newest ones, and beyond them the newest forwarded address and
+// the newest known edge, since one refused address keeps the whole subnet
+// unblocked. An address without a kept line has nothing to mint.
+func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidrs []string, cfg *config.Config) []alert.SprayConstituent {
+	forwarded := s.forwarded[asnCrawlForwardKey(scopeKey)]
+	var out []alert.SprayConstituent
+	for _, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			continue
+		}
+		var in []alert.SprayConstituent
+		for ip, r := range a.ips {
+			addr, err := netip.ParseAddr(ip)
+			o := r.observation(ProducerDomlogScan)
+			if err != nil || !prefix.Contains(addr.Unmap()) || o == (alert.Observation{}) {
+				continue
+			}
+			c := alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: o, Attribution: r.kind}
+			if forwarded[ip] {
+				c.Attribution = admission.AttributionTrustedHTTPChain
+			}
+			in = append(in, c)
+		}
+		slices.SortFunc(in, newestConstituentFirst)
+		chained, edge := false, false
+		for i, c := range in {
+			isChained := c.Attribution == admission.AttributionTrustedHTTPChain
+			isEdge := !edge && KnownProxyPeer(c.Address, cfg)
+			if i < asnCrawlMintsPerCIDR || isChained && !chained || isEdge {
+				out = append(out, c)
+				chained, edge = chained || isChained, edge || isEdge
+			}
+		}
+	}
 	return out
 }
 

@@ -1226,7 +1226,7 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 		// A deferral already names why the work waits; relabelling it costs a
 		// write the next served turn undoes. Legacy applies a preview, so no
 		// engine gates it.
-		if c.State != admission.StateQueued || !executesKind(c.Key.Kind) || c.PreviewOnly() || c.Reason != 0 ||
+		if c.State != admission.StateQueued || !executesKind(c.Key.Kind) || c.Preview || c.Reason != 0 ||
 			o.now.Before(c.NotBefore) || answers[id] == admission.AnswerPending || answers[id] == admission.AnswerAllow {
 			continue
 		}
@@ -1269,7 +1269,7 @@ func (o *Owner) serve() error {
 		switch {
 		// A preview-stamped block is legacy's to apply: it is previewed,
 		// never held, whatever the policy says now.
-		case !o.executable() || c.Key.Kind == admission.KindChallenge || c.PreviewOnly():
+		case !o.executable() || c.Key.Kind == admission.KindChallenge || c.Preview:
 			err = o.preview(pick)
 		case o.policyErr != nil:
 			err = o.holdForPolicy(pick)
@@ -1645,7 +1645,7 @@ func (o *Owner) collectScheduleWithholds(answers map[admission.CandidateID]admis
 		id, _ := c.ID() // The ledger committed this candidate under its ID.
 		if c.Preview {
 			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, e.at, e.reason)
-		} else if e.reason == admission.ReasonCustomerStanding && canAlert && !c.PreviewOnly() && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
+		} else if e.reason == admission.ReasonCustomerStanding && canAlert && !c.Preview && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
 			o.noteWithhold(c, e.account)
 		}
 		o.compare.addLedgerDecisionAt(k, e.at)
@@ -1706,7 +1706,7 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 		return o.startErr
 	}
 	entry := entryOf(e, via)
-	preview = (preview && executesKind(kind)) || kind.LegacyRange(entry)
+	preview = preview && executesKind(kind)
 	var selected time.Duration
 	if len(ttl) == 1 {
 		selected = ttl[0]
@@ -1808,9 +1808,6 @@ func (o *Owner) refreshStatus() {
 		if o.policy.BlockPaths != nil {
 			entries, flips := o.policy.BlockPaths()
 			for _, e := range entries {
-				if admission.KindBlockSubnet.LegacyRange(e) {
-					continue
-				}
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
 			}
 			// A dry run writes no live preview steps for the gate to match.

@@ -3,6 +3,7 @@ package checks
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -104,11 +105,6 @@ func respondRoot(kind admission.Kind, f alert.Finding, target string, via admiss
 	if kind == admission.KindBlockIP && f.BlockTTL > 0 {
 		executes = false
 		ttl = []time.Duration{f.BlockTTL}
-	}
-	// An ASN crawl finding observes no address admission could attribute,
-	// so its range stays with legacy, even through an executable entry.
-	if via == admission.EntryASNCrawl {
-		executes = false
 	}
 	e, err := mintResponse(a, kind, f, via)
 	if err != nil {
@@ -217,38 +213,39 @@ func writableSpray(f alert.Finding) bool {
 	return false
 }
 
-// respondSpray reports whether legacy must leave the spray's prefix alone.
-// A refusal of an address protects the whole prefix, even if another root
-// gets no answer or admission only previews the range. Otherwise admission
-// takes an accepted range or one for which every submitted root got a
-// final answer. With no admission owner nothing checks for an edge, so
-// legacy applies the range under its own guards.
-func respondSpray(f alert.Finding, cidr string) bool {
-	if len(f.SprayConstituents) == 0 {
-		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
+// respondConstituents reports whether legacy must leave the prefix cidr of
+// a mail spray or ASN crawl alone. It answers through via with each address
+// f counted inside cidr as a root. A refusal of an address protects the
+// whole prefix, even if another root gets no answer or admission only
+// previews the range. Otherwise admission takes an accepted range or one
+// for which every submitted root got a final answer. A prefix holding no
+// counted address answers with f's own evidence. With no admission owner
+// nothing checks for an edge, so legacy applies the range under its own
+// guards.
+func respondConstituents(f alert.Finding, cidr string, via admission.Entry) bool {
+	constituents := constituentsIn(f.SprayConstituents, cidr)
+	if len(constituents) == 0 {
+		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via)
 		return refusesTarget(mintErr) || taken && mintErr == nil
 	}
 	a := getResponseAdmission()
 	if a == nil {
 		return false
 	}
-	const kind, via = admission.KindBlockSubnet, admission.EntryMailSubnet
+	const kind = admission.KindBlockSubnet
 	live, executes := a.ExecutesBlock(via, f.BlockTTL)
-	constituents := slices.Clone(f.SprayConstituents)
-	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
-		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Address, b.Address)
-	})
+	slices.SortFunc(constituents, newestConstituentFirst)
 	// An older address can veto the range after the candidate fills.
-	// Check the whole spray before any root can authorize a live block.
+	// Check every address before any root can authorize a live block.
 	roots := make([]admission.Evidence, 0, min(len(constituents), admission.MaxRoots))
 	protected := false
 	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
+		// A root names one address's line, so it claims none of the
+		// sites the whole finding saw.
+		root.Claims = nil
 		e, err := mintResponse(a, kind, root, via)
 		if err != nil {
 			protected = protected || refusesTarget(err)
@@ -263,6 +260,30 @@ func respondSpray(f alert.Finding, cidr string) bool {
 		allTaken = allTaken && took
 	}
 	return protected || accepted || allTaken
+}
+
+// constituentsIn returns the constituents whose address lies inside cidr.
+func constituentsIn(all []alert.SprayConstituent, cidr string) []alert.SprayConstituent {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return nil
+	}
+	var in []alert.SprayConstituent
+	for _, c := range all {
+		if addr, err := netip.ParseAddr(c.Address); err == nil && prefix.Contains(addr.Unmap()) {
+			in = append(in, c)
+		}
+	}
+	return in
+}
+
+// newestConstituentFirst orders constituents by when they were last seen,
+// newest first, then by address.
+func newestConstituentFirst(a, b alert.SprayConstituent) int {
+	if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Address, b.Address)
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.

@@ -501,10 +501,14 @@ func TestOwnerAlertsLiveRangeWithheldForCustomer(t *testing.T) {
 	}
 }
 
-// An ASN crawl finding observes no address, so admission cannot attribute
-// its range. Even with the crawl entry listed executable, the legacy
-// writer applies the range, and admission queues and applies nothing.
-func TestOwnerLeavesASNCrawlRangeToLegacy(t *testing.T) {
+// An ASN crawl finding names the addresses it counted, so admission can
+// attribute its range. With the crawl entry listed executable, admission
+// queues and applies the range like any other, the legacy writer applies
+// nothing, and status lists the crawl entry as an admission block path.
+func TestOwnerAppliesExecutableASNCrawlRange(t *testing.T) {
+	prev := checks.CurrentHTTPRewrite()
+	checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteNone})
+	t.Cleanup(func() { checks.SetHTTPRewrite(prev) })
 	o, f, blocks, legacy, _ := rangeOwner(t, func(p *ExecutionPolicy) {
 		p.ExecutableEntries = append(p.ExecutableEntries, admission.EntryASNCrawl)
 		p.BlockPaths = func() ([]admission.Entry, []string) {
@@ -517,23 +521,23 @@ func TestOwnerLeavesASNCrawlRangeToLegacy(t *testing.T) {
 	dryRun := false
 	cfg := &config.Config{StatePath: f.statePath}
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs, cfg.AutoResponse.DryRun = true, true, &dryRun
-	crawl := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Timestamp: f.host.now(), Message: "crawl", CIDRs: []string{testRange}}
+	at := f.host.now()
+	crawl := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Timestamp: at, Message: "crawl", CIDRs: []string{testRange},
+		SprayConstituents: []alert.SprayConstituent{{Address: "198.51.100.7", LastSeen: at, Attribution: admission.AttributionHTTPPeer,
+			Observation: alert.Observation{Producer: string(checks.ProducerDomlogScan), Stream: "domlog", Cursor: "crawl", ObservedAt: at}}}}
 	checks.AutoBlockIPs(cfg, []alert.Finding{crawl})
 	if err := o.do(o.drain); err != nil {
 		t.Fatal(err)
 	}
 	turn(t, o)
-	if nets := legacy.written(); len(nets) != 1 || nets[0] != testRange {
-		t.Fatalf("legacy wrote %v, want the crawl range", nets)
+	if nets := legacy.written(); len(nets) != 0 {
+		t.Fatalf("legacy wrote %v for a crawl range admission runs", nets)
 	}
-	if _, applies := blocks.calls(); len(applies) != 0 {
-		t.Fatalf("admission applied %+v", applies)
+	if _, applies := blocks.calls(); len(applies) != 1 || len(applies[0]) != 1 || applies[0][0].Net != testPrefix(t).Prefix() {
+		t.Fatalf("admission applied %+v, want the crawl range", applies)
 	}
-	if queued := queuedCandidates(t, o); len(queued) != 0 {
-		t.Fatalf("admission queued %+v", queued)
-	}
-	if got := o.status().Owner.BlockEntries; !reflect.DeepEqual(got, []string{"scan"}) {
-		t.Fatalf("status lists %v as admission block paths, want only scan", got)
+	if got := o.status().Owner.BlockEntries; !reflect.DeepEqual(got, []string{"scan", "asn_crawl"}) {
+		t.Fatalf("status lists %v as admission block paths, want scan and asn_crawl", got)
 	}
 }
 

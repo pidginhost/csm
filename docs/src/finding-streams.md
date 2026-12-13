@@ -277,7 +277,7 @@ Each run's part of the report ends with a gate verdict. Only the run that the st
 - No preview flip the status lists fails. See [Preview flips](#preview-flips).
 - The totals of Invalid refusals and of queue overflow refusals are both zero.
 - The status file explicitly reports `comparison_incomplete` as `false` for the run. If the value is missing or null, the gate fails and reports that the loss state is unknown.
-- Three blocks are matched for every entry the status lists. This includes mail spray ranges when admission runs them. ASN crawl ranges stay with the legacy writer.
+- Three blocks are matched for every entry the status lists. This includes mail spray and ASN crawl ranges when admission runs them.
 - Three blocks are matched for every scan check that blocked, even if a later configuration change removes scan blocking from the status.
 
 The two three-block conditions have a time limit, and two cases never pass:

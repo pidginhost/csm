@@ -650,6 +650,25 @@ func TestExhaustedWithheldRangeSetsFeature(t *testing.T) {
 	}
 }
 
+// A crawl range listed executable is not legacy work: restoring legacy
+// previews leaves it for admission, as it does any executable range.
+func TestPreviewLegacyRangesLeavesExecutableCrawlRange(t *testing.T) {
+	f := newLedgerFixture(t)
+	prefix, err := admission.CanonicalPrefix("203.0.113.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := f.request("203.0.113.7", f.published(evidenceSpec{target: "203.0.113.7", cursor: "crawl", severity: admission.SeverityHigh}))
+	req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryASNCrawl
+	_, id := f.enqueue(req)
+	if err = f.l.PreviewLegacyRanges([]admission.Entry{admission.EntryASNCrawl}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.candidateOf(id); c.Preview || c.State != admission.StateQueued {
+		t.Fatalf("executable crawl range: state %s, preview %v; want queued for admission", c.State, c.Preview)
+	}
+}
+
 // Restoring legacy previews stamps only unattempted queued ranges outside
 // the executable entries, and running it again changes nothing.
 func TestPreviewLegacyRangesStampsOnlyLegacyWork(t *testing.T) {
