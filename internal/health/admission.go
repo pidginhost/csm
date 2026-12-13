@@ -42,11 +42,13 @@ type AdmissionOwner struct {
 	// The turn is retried from one second, backing off to once a minute;
 	// it clears when a turn succeeds.
 	TurnError string `json:"turn_error,omitempty"`
-	// RetirementError is the last fault reported while retiring uncertain
-	// blocks. Each affected block stays held and is retried; it clears once
-	// none is left faulted. A corrupt record of the blocks a range replaced
-	// is not retried and stays reported until restart; those blocks keep
-	// their rows until they expire.
+	// RetirementError is the last fault reported while retiring blocks:
+	// uncertain blocks, the rows of evicted, lifted or replaced blocks, and
+	// verified ranges an exempt list came to cover. Each fault is retried
+	// and clears once none is left faulted. A damaged record hiding the
+	// blocks a range replaced is never retried: it stays reported, those
+	// blocks keep their rows until they expire, and a restart will not
+	// start admission until the record is repaired.
 	RetirementError string `json:"retirement_error,omitempty"`
 	// BlockEntries names the entries whose automatic IP blocks the live
 	// configuration lets admission run on this host, while the owner has

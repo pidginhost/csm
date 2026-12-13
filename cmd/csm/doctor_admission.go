@@ -150,8 +150,8 @@ func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 	}
 	if o.RetirementError != "" {
 		rows = append(rows, DoctorCheck{
-			Name: "admission retirement", Status: "warn", Message: "retiring uncertain blocks failed: " + o.RetirementError + "; " + closing,
-			Fix: "each uncertain block stays held and is retried, backing off to once a minute; " + keep + ", and report the error",
+			Name: "admission retirement", Status: "warn", Message: "retiring blocks failed: " + o.RetirementError + "; " + closing,
+			Fix: "each fault is retried, backing off to once a minute, except a damaged record hiding the blocks a range replaced: it is never retried, and a restart will not start admission until the record is repaired; " + keep + ", and report the error",
 		})
 	}
 	if o.AuditError != "" {
