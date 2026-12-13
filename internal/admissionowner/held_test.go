@@ -380,7 +380,9 @@ func exemptRange(t *testing.T, prefix string) (*Owner, *fakeBlocks, *ownerFixtur
 		t.Fatal(err)
 	}
 	exempt := new(atomic.Bool)
-	opts.Collateral = func(p netip.Prefix) (string, bool) { return "dos_exempt_range", exempt.Load() && p == target.Prefix() }
+	opts.Collateral = func(prefix netip.Prefix) (string, bool) {
+		return "dos_exempt_range", exempt.Load() && prefix == target.Prefix()
+	}
 	o := f.start(opts)
 	mono := heldMono(t, o)
 	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, target.Prefix().Addr().Next().String(), admission.KindBlockSubnet, target)
@@ -409,9 +411,9 @@ func TestOwnerLiftsRangeCoveredByExemptList(t *testing.T) {
 		t.Fatal(err)
 	}
 	var exempt atomic.Bool
-	opts.Collateral = func(p netip.Prefix) (string, bool) {
+	opts.Collateral = func(prefix netip.Prefix) (string, bool) {
 		// The checks lookup counts an unreadable prefix as covered.
-		return "verified_bot_range", exempt.Load() && (p == covered.Prefix() || !p.IsValid())
+		return "verified_bot_range", exempt.Load() && (prefix == covered.Prefix() || !prefix.IsValid())
 	}
 	o := f.start(opts)
 	mono := heldMono(t, o)
