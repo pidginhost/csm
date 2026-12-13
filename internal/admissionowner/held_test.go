@@ -448,7 +448,7 @@ func TestOwnerLiftsRangeCoveredByExemptList(t *testing.T) {
 	if lifts := blocks.liftCalls(); len(lifts) != 2 || !reflect.DeepEqual(lifts[1], []firewall.BlockAction{want}) {
 		t.Fatalf("lifts = %+v, want the covered range lifted by its prefix", lifts)
 	}
-	if reasons := blocks.liftReasonsOf(); len(reasons) != 2 || reasons[1] != "exempt range" {
+	if reasons := blocks.liftReasonsOf(); len(reasons) != 2 || reasons[1] != "exempt range: verified_bot_range" {
 		t.Fatalf("lift reasons = %q, want the exempt reason", reasons)
 	}
 	if st := ledgerStatus(t, o); st.Effects.General != 5 {
@@ -702,5 +702,54 @@ func TestOwnerExemptLiftReachesEveryBatch(t *testing.T) {
 	}
 	if fault := o.Status().Owner.RetirementError; !strings.Contains(fault, "first batch failed") {
 		t.Fatalf("later lift lost the first batch fault: %q", fault)
+	}
+}
+
+// The audit reason names the list that covers a range, so an operator can
+// tell why it went. A lift takes one reason, so ranges covered by
+// different lists go in separate lifts, in held order.
+func TestOwnerExemptLiftNamesTheList(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	opts := executeOptions(f, blocks)
+	ranges := []struct{ prefix, addr, list string }{
+		{"198.51.100.0/24", "198.51.100.7", "verified_bot_range"},
+		{"203.0.113.0/24", "203.0.113.7", "trusted_proxy_range"},
+		{"192.0.2.0/24", "192.0.2.7", "verified_bot_range"},
+	}
+	lists := make(map[netip.Prefix]string)
+	var exempt atomic.Bool
+	opts.Collateral = func(prefix netip.Prefix) (string, bool) {
+		list, ok := lists[prefix]
+		return list, ok && exempt.Load()
+	}
+	o := f.start(opts)
+	mono := heldMono(t, o)
+	var rows []firewall.BlockAction
+	for _, r := range ranges {
+		target, err := admission.CanonicalPrefix(r.prefix, admission.Caps{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lists[target.Prefix()] = r.list
+		id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, r.addr, admission.KindBlockSubnet, target)
+		turn(t, o)
+		c := candidate(t, o, id)
+		if c.State != admission.StateVerified {
+			t.Fatalf("%s = %s, want verified", r.prefix, c.State)
+		}
+		rows = append(rows, firewall.BlockAction{Action: string(attemptOf(t, o, c).Attempt.ID), Net: target.Prefix()})
+		mono.advance(batchEvery)
+		f.host.advance(batchEvery)
+	}
+	exempt.Store(true)
+	later(t, o, f, mono)
+	want := [][]firewall.BlockAction{{rows[0], rows[2]}, {rows[1]}}
+	if lifts := blocks.liftCalls(); !reflect.DeepEqual(lifts, want) {
+		t.Fatalf("lifts = %+v, want %+v", lifts, want)
+	}
+	if reasons := blocks.liftReasonsOf(); !slices.Equal(reasons, []string{"exempt range: verified_bot_range", "exempt range: trusted_proxy_range"}) {
+		t.Fatalf("lift reasons = %q, want each list named", reasons)
 	}
 }
