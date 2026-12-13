@@ -101,8 +101,8 @@ func weaker(a, b netblockTenant) int {
 // minus a tenth: it deletes expired, unreadable and misplaced records,
 // then the weakest live ones until that much room is free. So a full table
 // decodes once per tenth of the limit in new ranges, even when records
-// expire one at a time. To push a record out, an attacker needs new records
-// at least as strong as it.
+// expire one at a time. Only existing records compete for the remaining
+// slots. If too few are unmarked, even an unmarked arrival can evict a mark.
 func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
 	if countRows(b) < netblockRecordLimit {
 		return true, nil
