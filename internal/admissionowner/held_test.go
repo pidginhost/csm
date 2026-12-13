@@ -753,3 +753,30 @@ func TestOwnerExemptLiftNamesTheList(t *testing.T) {
 		t.Fatalf("lift reasons = %q, want each list named", reasons)
 	}
 }
+
+// Each held check lifts afresh. A wait kept across checks would reach its
+// one-minute cap after a run of unresolved lifts and, because a lift ends
+// after its check began, skip the check that runs on time.
+func TestOwnerExemptLiftKeepsNoBackoff(t *testing.T) {
+	o, blocks, f, mono, exempt, want := exemptRange(t, "2001:db8::/64")
+	blocks.set(func(b *fakeBlocks) { b.liftHeld = map[string]bool{want.Net.String(): true} })
+	engine := liftTestEngine{blocks, func(batch []firewall.BlockAction) ([]bool, error) {
+		mono.advance(time.Millisecond)
+		return blocks.LiftBlockActions(batch, "")
+	}}
+	setOwnerHook(t, o, &o.opts.Blocks, func() BlockEngine { return engine })
+	exempt.Store(true)
+	for n := 1; n <= 12; n++ {
+		var due time.Time
+		if err := o.do(func() error { due = o.heldAt; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		step := due.Sub(mono.read())
+		mono.advance(step)
+		f.host.advance(step)
+		turn(t, o)
+		if lifts := blocks.liftCalls(); len(lifts) != n {
+			t.Fatalf("held check %d made %d lifts, want one per check", n, len(lifts))
+		}
+	}
+}
