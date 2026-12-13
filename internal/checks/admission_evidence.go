@@ -32,11 +32,11 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 	// can verify it. An unknown state is treated the same way.
 	// nginx that only takes an address a CDN edge or a trusted proxy vouched
 	// for needs no peer log.
-	if (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && needsWebPeerLog() {
-		var batch *WebPeerBatch
-		if len(peers) != 0 {
-			batch = peers[0]
-		}
+	var batch *WebPeerBatch
+	if len(peers) != 0 {
+		batch = peers[0]
+	}
+	if (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && batch.needsWebPeerLog() {
 		if err := rewrittenPeerRefusal(f, producer, batch); err != nil {
 			return "", admission.EvidenceInput{}, err
 		}
@@ -71,9 +71,18 @@ func observationRef(o alert.Observation) admission.ObservationRef {
 	return admission.ObservationRef{Stream: o.Stream, Cursor: o.Cursor, Version: 1}
 }
 
-func needsWebPeerLog() bool {
+// A reload can require verification, but it cannot make a batch's
+// already rewritten addresses safe to mint without the shared read.
+func (b *WebPeerBatch) needsWebPeerLog() bool {
+	if b != nil && b.required.Load() {
+		return true
+	}
 	rw := CurrentHTTPRewrite()
-	return rw.State != RewriteNone && !NginxRealIPVerified(rw, webTrustedProxies(config.Active()))
+	required := rw.State != RewriteNone && !NginxRealIPVerified(rw, webTrustedProxies(config.Active()))
+	if b != nil && required {
+		b.required.Store(true)
+	}
+	return required
 }
 
 // rewrittenPeerRefusal refuses an HTTP finding whose logged address the web

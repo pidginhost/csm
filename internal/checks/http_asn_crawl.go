@@ -79,6 +79,8 @@ type asnCrawlASN struct {
 	ips       map[string]scanRecord // distinct source IPs, capped, each with its newest kept line
 	ipsCapped bool
 	cidr24    map[string]int // observed /24 (v4) or /64 (v6) -> count
+
+	partialForwarded map[string]time.Time
 }
 
 func (a *asnCrawlASN) distinctIPs() int {
@@ -174,6 +176,14 @@ func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *confi
 	// Only a tracked address can answer for a subnet, so only its lines
 	// and forwarded mark are kept.
 	keepNewest(a.ips, ip, r, s.now())
+	// A partial line cannot supply evidence, but its time still
+	// determines which direct visits make a forwarded address mixed.
+	if !direct && r.stream == "" && rec.Time.After(a.partialForwarded[ip]) {
+		if a.partialForwarded == nil {
+			a.partialForwarded = make(map[string]time.Time)
+		}
+		a.partialForwarded[ip] = rec.Time
+	}
 	s.markForwarded(asnCrawlForwardKey(asnCrawlScopeKey(rec)), ip, direct)
 }
 
@@ -368,6 +378,9 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 				c.Attribution = admission.AttributionUnknown
 				if !s.seenDirect[ip] {
 					c.Attribution = admission.AttributionTrustedHTTPChain
+					if at := a.partialForwarded[ip]; at.After(c.LastSeen) {
+						c.LastSeen = at
+					}
 				}
 			}
 			if c.Observation == (alert.Observation{}) && c.Attribution != admission.AttributionTrustedHTTPChain {

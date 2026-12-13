@@ -12,6 +12,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Security
 
 - In every admission mode, ASN crawl blocks skip subnets with a CDN edge or a client seen only through `web_server.trusted_proxies` or `challenge.trusted_proxies`.
+- With `auto_response.block_ips` on, unverified clients and clients seen both directly and through a proxy neither justify nor prevent ASN crawl subnet blocks.
 - PHP Shield changes restart affected PHP-FPM services, request a LiteSpeed PHP restart and report when a manual restart is needed.
 - CSM is now built with Go 1.27.5, which fixes memory and CPU exhaustion flaws in web form, upload and JSON handling.
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.

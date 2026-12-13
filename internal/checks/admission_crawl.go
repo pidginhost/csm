@@ -3,6 +3,7 @@ package checks
 import (
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -13,10 +14,11 @@ import (
 // WebPeerBatch shares a single settled read across the crawl ranges of
 // one autoblock cycle. Each observation still needs its own verdict.
 type WebPeerBatch struct {
-	latest  time.Time
-	once    sync.Once
-	version uint64
-	drained bool
+	latest   time.Time
+	required atomic.Bool
+	once     sync.Once
+	version  uint64
+	drained  bool
 }
 
 func crawlPeerBatch(findings []alert.Finding) *WebPeerBatch {
@@ -63,23 +65,21 @@ type crawlPeerResult struct {
 }
 
 func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) crawlPeerResult {
-	if seenAt.IsZero() || seenAt.After(b.latest) {
-		return crawlPeerResult{}
-	}
 	// Even a cached proxy line needs the settled read. A direct line
 	// still waiting to be flushed would make this client mixed.
-	b.once.Do(b.drain)
-	if !b.drained {
-		// A partial read verifies no client, but a direct visit it did
-		// read still shows a forwarded client mixed.
-		return crawlPeerResult{mayBeDirect: webPeers.crawlPeer(client, at).mayBeDirect}
+	covered := !seenAt.IsZero() && !seenAt.After(b.latest)
+	if covered {
+		b.once.Do(b.drain)
 	}
 	webPeerDrainMu.Lock()
 	defer webPeerDrainMu.Unlock()
-	if b.version != webPeerDrainVersion {
-		return crawlPeerResult{}
+	result := webPeers.crawlPeer(client, at)
+	if !covered || !b.drained || b.version != webPeerDrainVersion {
+		// An unsettled reader cannot verify a client. Direct visits
+		// already in the index still rule out a proxy-only client.
+		result.verdict = PeerUnknown
 	}
-	return webPeers.crawlPeer(client, at)
+	return result
 }
 
 // Check the range independently of minting. The owner can be unavailable
@@ -97,7 +97,7 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 	if batch == nil && len(out) == len(in) {
 		return out, false
 	}
-	checkPeers := needsWebPeerLog()
+	checkPeers := batch.needsWebPeerLog()
 	var edge, chained, proxied, hold bool
 	for i, c := range in {
 		older := i >= asnCrawlConstituentsPerCIDR
@@ -107,12 +107,17 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 		var peer crawlPeerResult
 		checkClient := !proxied && c.Attribution == admission.AttributionHTTPPeer
 		checkChain := !chained && c.Attribution == admission.AttributionTrustedHTTPChain
-		if checkPeers && (checkClient || checkChain) && !c.Observation.ObservedAt.IsZero() {
+		at := c.Observation.ObservedAt
+		if checkChain && c.LastSeen.After(at) {
+			// A partial forwarded line has a request time but no cursor.
+			at = c.LastSeen
+		}
+		if checkPeers && (checkClient || checkChain) && !at.IsZero() {
 			client, _ := netip.ParseAddr(c.Address) // Both callers checked CIDR membership.
 			if batch == nil {
-				peer = webPeers.crawlPeer(client, c.Observation.ObservedAt)
+				peer = webPeers.crawlPeer(client, at)
 			} else {
-				peer = batch.read(client, c.Observation.ObservedAt, seenAt)
+				peer = batch.read(client, at, seenAt)
 			}
 		}
 		isEdge := !edge && KnownProxyPeer(c.Address, cfg)

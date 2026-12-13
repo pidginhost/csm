@@ -415,3 +415,78 @@ func TestCrawlPeerDrainTimeoutHoldsOnlyWhatNeedsNoRead(t *testing.T) {
 		})
 	}
 }
+
+func TestCrawlPeerTimeoutDuringRewriteReload(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	withHTTPRewrite(t, activeRewrite)
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	f := crawlFinding([]string{"198.51.100.0/24", "203.0.113.0/24", "192.0.2.0/24"},
+		"198.51.100.1", "203.0.113.1", "192.0.2.1")
+	mixed := &f.SprayConstituents[1]
+	mixed.Attribution = admission.AttributionTrustedHTTPChain
+	drains := 0
+	SetWebPeerDrain(func(time.Duration) bool {
+		drains++
+		webPeers.observe(mixed.LastSeen, netip.MustParseAddr(mixed.Address), PeerDirect)
+		SetHTTPRewrite(HTTPRewrite{State: RewriteNone})
+		return false
+	})
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if drains != 1 || len(a.responses()) != 0 || len(a.refusedVia) != 3 || !slices.Equal(b.blockedSubnet, f.CIDRs) {
+		t.Fatalf("drains %d, roots %d, refusals %v, legacy %v", drains, len(a.responses()), a.refusedVia, b.blockedSubnet)
+	}
+}
+
+func TestCrawlReaderReplacementRetainsMixedHistory(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	withHTTPRewrite(t, activeRewrite)
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1")
+	c := &f.SprayConstituents[0]
+	c.Attribution = admission.AttributionTrustedHTTPChain
+	webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerDirect)
+	SetWebPeerDrain(func(time.Duration) bool {
+		SetWebPeerDrain(func(time.Duration) bool { return true })
+		return true
+	})
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if !slices.Equal(b.blockedSubnet, f.CIDRs) || len(a.responses()) != 0 || len(a.refusedVia) != 1 {
+		t.Fatalf("legacy %v, submissions %v, refusals %v", b.blockedSubnet, a.responses(), a.refusedVia)
+	}
+}
+
+func TestCrawlPartialForwardedLineOnPeerTimeout(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	withHTTPRewrite(t, activeRewrite)
+	prev := CurrentASNLookup()
+	t.Cleanup(func() { SetASNLookup(prev) })
+	SetASNLookup(func(string) (uint, string) { return 64496, "DocNet" })
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	cfg := liveAutoBlockConfig(t)
+	cfg.Thresholds.HTTPASNCrawlMinIPs = 1
+	f := crawlFinding([]string{"198.51.100.0/24", "203.0.113.0/24"})
+	s := newDomlogStatsAt(f.Timestamp)
+	at := f.Timestamp.Add(-15 * time.Minute)
+	rec := accessLogRecord{Time: at, Account: "shop", Domain: "shop.example", Method: "GET", URI: "/?s=item"}
+	for _, ip := range []string{"198.51.100.1", "203.0.113.1"} {
+		s.observeASNCrawl(ip, rec, cfg, scanRecord{}, false)
+	}
+	f.SprayConstituents = s.asnCrawlConstituents("shop", s.asnCrawl["shop"].byASN[64496], f.CIDRs, cfg)
+	drains := 0
+	SetWebPeerDrain(func(time.Duration) bool {
+		drains++
+		webPeers.observe(at.Add(-webPeerWindow), netip.MustParseAddr("198.51.100.1"), PeerDirect)
+		webPeers.observe(at.Add(webPeerSkew+time.Second), netip.MustParseAddr("203.0.113.1"), PeerDirect)
+		return false
+	})
+	AutoBlockIPs(cfg, []alert.Finding{f})
+	if drains != 1 || len(a.responses()) != 0 || len(a.refusedVia) != 2 || !slices.Equal(b.blockedSubnet, f.CIDRs[:1]) {
+		t.Fatalf("drains %d, roots %d, refusals %v, legacy %v", drains, len(a.responses()), a.refusedVia, b.blockedSubnet)
+	}
+}
