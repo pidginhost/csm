@@ -49,7 +49,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- PHP Shield installs and upgrades can continue when CSM cannot load the configuration.
 - Fewer automatic blocks are lost when a scan finds many attackers at once.
 - Automatic blocks queued as CSM shuts down stay queued for the next start.
 - WordPress login, XML-RPC and user enumeration alerts no longer repeat every scan for attacks that stopped hours ago.
