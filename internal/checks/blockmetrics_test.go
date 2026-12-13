@@ -161,7 +161,7 @@ func TestObserveBlockOutcomeCollapsesUnexpectedLabels(t *testing.T) {
 }
 
 func TestAdmissionScanRangeOutcomeSource(t *testing.T) {
-	for _, entry := range []admission.Entry{admission.EntryMailSubnet, admission.EntryASNCrawl} {
+	for _, entry := range []admission.Entry{admission.EntryMailSubnet, admission.EntryASNCrawl, admission.EntryNetblock} {
 		before := blockOutcomeMetricValue(t, "live", BlockSourceScan)
 		ObserveAdmissionBlock(entry, firewall.BlockOutcomeLive, nil)
 		if got := blockOutcomeMetricValue(t, "live", BlockSourceScan); got != before+1 {

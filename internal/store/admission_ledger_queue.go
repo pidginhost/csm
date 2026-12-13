@@ -198,6 +198,9 @@ type queueTx struct {
 	// (AdmissionLedger.netblock, AdmissionLedger.c2Listed).
 	netblock admission.NetblockPolicy
 	c2Listed func(netip.Addr) bool
+	// netblockDue is the source range a block counted in this transaction
+	// brought to the netblock threshold, until deriveNetblock takes it.
+	netblockDue netip.Prefix
 	// standing is the handle's standing lookup (AdmissionLedger.standing).
 	standing admission.StandingLookup
 	// collateral is the handle's collateral lookup

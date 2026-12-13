@@ -53,6 +53,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists each confirmed replacement.
 - With subnet blocking on, `csm doctor` warns when `netblock_window` is longer than the 7 days admission counts over.
 - Admission skips address blocks covered by a subnet block that lasts at least as long, so removing the subnet can leave those addresses open until detected again.
+- With `netblock` on, live admission now previews netblock subnet blocks while the legacy writer still applies them, and `finding-stream compare` matches the two.
 
 ### Fixed
 

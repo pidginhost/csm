@@ -236,6 +236,8 @@ func (o *Owner) syncIngressPolicy() {
 		var netblock admission.NetblockPolicy
 		if o.mayExecute() {
 			netblock = o.policy.Netblock
+			// The ranges it derives run only from the executable list.
+			netblock.Execute = slices.Contains(o.policy.ExecutableEntries, admission.EntryNetblock)
 		}
 		o.ledger.SetNetblockPolicy(netblock)
 	}

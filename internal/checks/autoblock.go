@@ -954,7 +954,9 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 					if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 						continue
 					}
-					respondNetblock()
+					if respondNetblock() {
+						continue
+					}
 					if !isAutoResponseActive(cfg) {
 						if !canDryRunBlockSubnet(blocker, cidr) {
 							continue

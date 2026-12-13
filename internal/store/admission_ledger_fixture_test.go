@@ -100,6 +100,11 @@ func ledgerRegistry(t testing.TB) (*admission.Registry, *admission.Producer, *ad
 			t.Fatal(regErr)
 		}
 	}
+	// A netblock range answers again the root of any counted address block.
+	if _, regErr := reg.Register(admission.ProducerSpec{ID: "netblock", Entry: admission.EntryNetblock, Observation: admission.ObservationEventSeq,
+		Checks: []string{"ssh_brute", "reputation", "mail_takeover", "c2_connection"}}); regErr != nil {
+		t.Fatal(regErr)
+	}
 	reg.Seal()
 	return reg, ssh, rep, mail, c2
 }

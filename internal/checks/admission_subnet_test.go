@@ -60,7 +60,7 @@ func TestDerivedEntriesWrapPublishedRoots(t *testing.T) {
 			t.Errorf("%s: %v", spec.ID, err)
 		}
 	}
-	for _, e := range []admission.Entry{admission.EntryMailSubnet, admission.EntryASNCrawl} {
+	for _, e := range []admission.Entry{admission.EntryMailSubnet, admission.EntryASNCrawl, admission.EntryNetblock} {
 		if !entries[e] {
 			t.Errorf("no producer binds %s", e)
 		}
@@ -192,6 +192,40 @@ func TestNetblockAsksAdmissionWithoutARoot(t *testing.T) {
 	}
 	if len(blocker.subnets) != 1 || len(netblock) != 1 || netblock[0] != (respondCall{kind: admission.KindBlockSubnet, via: admission.EntryNetblock}) {
 		t.Fatalf("legacy subnets %v, netblock responses %+v", blocker.subnets, netblock)
+	}
+}
+
+// While admission applies netblock ranges itself, legacy neither blocks a
+// range nor hands it over without a root. Admission applying other entries
+// leaves the range to legacy.
+func TestNetblockLeftToAdmissionWhileItExecutes(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%v", owned), func(t *testing.T) {
+			a := withAdmission(t)
+			a.executes = true
+			a.entries = []admission.Entry{admission.EntryChallengeTimeout}
+			if owned {
+				a.entries = append(a.entries, admission.EntryNetblock)
+			}
+			cfg := netblockWindowConfig(t)
+			blocker := newNetblockBlocker()
+			blocker.live["198.51.100.37"] = struct{}{}
+			blocker.live["198.51.100.144"] = struct{}{}
+			swapBlocker(t, blocker)
+			AutoBlockIPs(cfg, bruteForceFrom("198.51.100.158"))
+			netblock := 0
+			for _, c := range a.responses() {
+				if c.via == admission.EntryNetblock {
+					netblock++
+				}
+			}
+			if _, ok := blocker.live["198.51.100.158"]; !ok {
+				t.Fatal("legacy did not block the address")
+			}
+			if want := map[bool]int{false: 1, true: 0}[owned]; len(blocker.subnets) != want || netblock != want {
+				t.Fatalf("legacy subnets %v, netblock responses %d, want %d of each", blocker.subnets, netblock, want)
+			}
+		})
 	}
 }
 

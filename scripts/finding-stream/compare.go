@@ -67,7 +67,7 @@ const (
 
 // blockEntries are the entries whose automatic blocks admission runs,
 // the only ones a status file may expect.
-var blockEntries = map[string]bool{"scan": true, "challenge_timeout": true, "incident": true, "incident_spray": true, "central": true, "mail_subnet": true}
+var blockEntries = map[string]bool{"scan": true, "challenge_timeout": true, "incident": true, "incident_spray": true, "central": true, "mail_subnet": true, "netblock": true}
 
 // legacyAutomatic are the reason kinds of the legacy automatic block paths.
 var legacyAutomatic = map[string]bool{

@@ -339,7 +339,7 @@ func TestCompareStatusFileIsChecked(t *testing.T) {
 	dir := t.TempDir()
 	const valid = `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["scan"],"dry_run":{"comparison_incomplete":false}}}}}`
 	for name, body := range map[string]string{
-		"unknown entry":  `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["netblock"]}}}}`,
+		"unknown entry":  `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["permblock"]}}}}`,
 		"free text":      `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["customer.example"]}}}}`,
 		"no owner":       `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}}}}}`,
 		"no run":         `{"snapshot":{"admission":{"owner":{"block_entries":["scan"]}}}}`,

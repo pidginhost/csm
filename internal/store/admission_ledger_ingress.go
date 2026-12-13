@@ -294,7 +294,14 @@ func (l *AdmissionLedger) arriveTx(q *queueTx, a admission.Arrival) (admission.C
 	if _, err = admission.Assess(a.Request.Target, roots, q.now); err != nil {
 		return "", false, nil, err
 	}
-	return l.placeTx(q, a.Request, e, ids)
+	id, created, claimed, err := l.placeTx(q, a.Request, e, ids)
+	if unlessRefused(err) == nil {
+		// A claim that counted its block rests a range on the claiming arrival.
+		if deriveErr := l.deriveNetblock(q, []admission.EvidenceID{e.ID()}); deriveErr != nil {
+			return id, created, claimed, deriveErr
+		}
+	}
+	return id, created, claimed, err
 }
 
 // QueueSnapshot is the durable queue as the ingress sees it: every live

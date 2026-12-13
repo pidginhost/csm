@@ -22,6 +22,7 @@ func TestBindTarget(t *testing.T) {
 		"a service on it":               {mustService(t, "198.51.100.7", "tcp", 22), 0},
 		"a mail subnet holding it":      {mustPrefix(t, "198.51.100.0/24"), EntryMailSubnet},
 		"a crawl range holding it":      {mustPrefix(t, "198.51.100.0/25"), EntryASNCrawl},
+		"a netblock range holding it":   {mustPrefix(t, "198.51.100.0/24"), EntryNetblock},
 	} {
 		if err := BindTarget(c.target, c.via, e); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -40,7 +41,6 @@ func TestBindTarget(t *testing.T) {
 		"a central prefix":           {mustPrefix(t, "198.51.100.0/24"), EntryCentral},
 		"a timeout prefix":           {mustPrefix(t, "198.51.100.0/24"), EntryChallengeTimeout},
 		"a permanent prefix":         {mustPrefix(t, "198.51.100.0/24"), EntryPermblock},
-		"a prefix through netblock":  {mustPrefix(t, "198.51.100.0/24"), EntryNetblock},
 		"no target":                  {Target{}, 0},
 		"a service elsewhere":        {mustService(t, "198.51.100.8", "tcp", 22), 0},
 		"the address as IPv6":        {mustAddr(t, "2001:db8::7"), 0},
@@ -86,7 +86,7 @@ func TestIngressRefusesAPrefixFromAnAddressRoot(t *testing.T) {
 	f.publish()
 	wide := f.sub(subSpec{target: "198.51.100.7", cursor: "wide"})
 	wide.Kind, wide.Target = KindBlockSubnet, mustPrefix(t, "198.51.100.0/24")
-	entries := []Entry{0, EntryScan, EntryIncident, EntryIncidentSpray, EntryCentral, EntryChallengeTimeout, EntryNetblock, EntryPermblock}
+	entries := []Entry{0, EntryScan, EntryIncident, EntryIncidentSpray, EntryCentral, EntryChallengeTimeout, EntryPermblock}
 	for _, via := range entries {
 		wide.Via = via
 		err := f.in.Submit(wide)
@@ -97,14 +97,14 @@ func TestIngressRefusesAPrefixFromAnAddressRoot(t *testing.T) {
 	if n := f.in.Stats().Counters.Count(CountKey{Event: EventRefused, Reason: ReasonAttribution}); n != uint64(len(entries)) || f.in.Len() != 0 {
 		t.Fatalf("attribution refusals = %d, held %d", n, f.in.Len())
 	}
-	for _, via := range []Entry{EntryMailSubnet, EntryASNCrawl} {
+	for _, via := range []Entry{EntryMailSubnet, EntryASNCrawl, EntryNetblock} {
 		wide.Via = via
 		if err := f.in.Submit(wide); err != nil {
 			t.Fatalf("range entry %s refused its contained address: %v", via, err)
 		}
 	}
-	if f.in.Len() != 2 {
-		t.Fatalf("held %d, want both permitted range entries", f.in.Len())
+	if f.in.Len() != 3 {
+		t.Fatalf("held %d, want every permitted range entry", f.in.Len())
 	}
 }
 

@@ -334,7 +334,7 @@ A dry run or an owner before the live start records range observations in hourly
 
 Compare never sees a verified range replace the shorter address blocks inside it, or the owner remove a range an exempt list came to cover. The owner records each such removal as a `lift` row in the firewall audit, which is not among compare's inputs.
 
-For runs that accept hourly explanations, and for ASN crawl ranges in any run, the hourly count explains each `customer_standing` refusal once. A `collateral` refused step explains its own mail spray or ASN crawl range. A netblock escalation needs its own evidence even when it inherits the same finding and prefix. See [Which refusals count as explained](#which-refusals-count-as-explained).
+For runs that accept hourly explanations, and for ASN crawl ranges in any run, the hourly count explains each `customer_standing` refusal once. A `collateral` refused step explains its own mail spray, ASN crawl or netblock range. A netblock range rests on the newest root of the block that completed its count, not on the finding legacy names. A netblock escalation therefore matches an observe or refused step on the same prefix, in the same hour bounds, whose finding is an address check. A mail spray or ASN crawl step never explains it, even when it inherits the same finding and prefix. See [Which refusals count as explained](#which-refusals-count-as-explained).
 
 ### What you must still verify
 
@@ -577,7 +577,7 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
 | Customer standing | A block counted under its finding's check. A block with no finding ID can spend the unknown check's count. A missing linked finding leaves the check unproven. |
-| Collateral | A mail spray or ASN crawl range block, through the owner's refused step for that range only. |
+| Collateral | A mail spray, ASN crawl or netblock range block, through the owner's refused step for that range only. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 
