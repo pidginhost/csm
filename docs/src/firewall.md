@@ -80,6 +80,8 @@ You can edit the firewall settings in two places:
 - In the Web UI, under Firewall in Settings. Port lists, rate limits, flood protection, deny caps, country block and outbound SMTP restriction are all editable there. Changes are restart-class: they take effect after a restart. The save endpoint warns if the WebUI listen port is missing from `tcp_in`. The `port_flood` per-port rule list is YAML-only.
 - In YAML, by editing `/etc/csm/csm.yaml` directly. Then run `csm rehash` and `systemctl restart csm`.
 
+If the firewall is already running, `csm firewall restart` reads the firewall settings from disk without restarting the daemon. This applies changes such as setting `firewall.ipv6: false` or clearing `firewall.country_block` in the main file and all drop-ins. SIGHUP reapplies the current firewall settings.
+
 ```yaml
 firewall:
   enabled: true
@@ -194,7 +196,7 @@ Backup and store export omit this transient state, so restoring an archive canno
 
 If the timer runs out, CSM rolls back. CSM restores the ruleset and saved blocks from the start of the window, then restores the engine configuration. The firewall check uses the baseline from the last successful apply before the window opened. Outside edits still trigger a finding. If the window has no saved baseline, reapply the firewall to restore integrity monitoring.
 
-After rollback, IPv6 blocks, allows and DoS exemptions follow the restored ruleset. If CSM cannot list the restored sets, it logs a warning. Reapply the intended configuration to restore IPv6 updates.
+After rollback, IPv4 subnet changes still work even if the rollback turned IPv6 filtering off. IPv6 address and subnet blocks, allows and DoS exemptions follow the restored ruleset. If CSM cannot list the restored sets, it logs a warning. Reapply the intended configuration to restore IPv6 updates.
 
 While confirmation is pending, CSM skips the firewall apply on SIGHUP, refuses `csm firewall restart` and another `apply-confirmed`, and says what settles the window. Waiting helps only while the rollback is scheduled and can restore the saved configuration. `csm status` and `csm doctor` show a pending window, when it rolls back and why it cannot settle by itself.
 
