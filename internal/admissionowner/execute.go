@@ -52,10 +52,16 @@ const (
 // batchEvery spaces batch starts (one a second at most).
 const batchEvery = time.Second
 
-// execPick is a block_ip pick of the turn with its candidate.
+// execPick is a block pick of the turn with its candidate.
 type execPick struct {
 	pick admission.Pick
 	c    admission.Candidate
+}
+
+// A forecast counts each guard decision. A stamped range also needs a
+// comparison step when the firewall can no longer contain its prefix.
+func (p execPick) countWithhold(reason admission.Reason) bool {
+	return reason.RangeGuard() || (p.c.Preview && p.c.Key.Kind == admission.KindBlockSubnet && reason == admission.ReasonUnsupportedContainment)
 }
 
 type pendingFinish struct {
@@ -66,6 +72,11 @@ type pendingFinish struct {
 	member      firewall.BlockMember
 	// victim is what the batch did to the member's victim.
 	victim admission.VictimOutcome
+	// withheld ends a range the engine refused after its reservation for
+	// what it would cut off, as its check would have ended it; account is
+	// the customer a range withheld for standing would have cut off.
+	withheld admission.Reason
+	account  string
 	// lead is how far the engine's lease clock ran ahead of admission
 	// time when the member ran: its block ends that much earlier in
 	// admission time.
@@ -85,6 +96,26 @@ var refusalReasons = map[firewall.BlockRefusal]admission.Reason{
 	firewall.BlockRefusedUnsupported: admission.ReasonUnsupportedContainment,
 	firewall.BlockRefusedProtected:   admission.ReasonProtected,
 	firewall.BlockRefusedAllowed:     admission.ReasonProtected,
+}
+
+// refusalReason is the admission reason for the engine's refusal of p's
+// member, and the account of a range withheld for customer standing. The
+// guard refuses a range that covers an address it protects or allows;
+// blocking the range would cut that address off with the attack, so the
+// range is collateral.
+func (o *Owner) refusalReason(p execPick, refusal firewall.BlockRefusal) (reason admission.Reason, account string, known bool) {
+	reason, known = refusalReasons[refusal]
+	if known && reason == admission.ReasonProtected && p.c.Key.Kind == admission.KindBlockSubnet {
+		// The engine checks its guard before reservation, where the ledger
+		// would normally give a customer inside the range precedence.
+		if o.opts.Standing != nil {
+			if account, standing := o.opts.Standing(p.c.Key.Target); standing {
+				return admission.ReasonCustomerStanding, account, true
+			}
+		}
+		return admission.ReasonCollateral, "", true
+	}
+	return reason, "", known
 }
 
 // execute runs the turn's block picks as one batch (one batch
@@ -127,7 +158,8 @@ func (o *Owner) execute(picks []execPick) error {
 	if err != nil {
 		return err
 	}
-	if o.policy.VerdictEnabled {
+	// Legacy never asks the panel about a range.
+	if o.policy.VerdictEnabled && picks[0].c.Key.Kind == admission.KindBlockIP {
 		picks, members, err = o.gateVerdicts(engine, picks, members)
 		if err != nil || len(picks) == 0 {
 			return err
@@ -155,14 +187,6 @@ func (o *Owner) execute(picks []execPick) error {
 	}
 	var run []int
 	var stopped error
-	// The daemon hears of the turn's withheld blocks once, after their
-	// endings commit, even when a later step stops the turn.
-	var withheld []Withhold
-	defer func() {
-		if len(withheld) > 0 && o.opts.Withheld != nil {
-			o.opts.Withheld(withheld)
-		}
-	}()
 	for i, p := range picks {
 		refused, endErr := o.endRefused(p, answers[i])
 		if endErr != nil {
@@ -170,6 +194,15 @@ func (o *Owner) execute(picks []execPick) error {
 			break
 		}
 		if refused {
+			continue
+		}
+		// The range uses the ledger's slot budget. A successful member
+		// check cannot recover a missing occupancy reading for this turn.
+		if p.c.Key.Kind == admission.KindBlockSubnet && o.set == nil {
+			if err = o.endPick(p, admission.ReasonEngineUnavailable); err != nil {
+				stopped = err
+				break
+			}
 			continue
 		}
 		// While an apply fault is unproven the probe is one member:
@@ -206,7 +239,7 @@ func (o *Owner) execute(picks []execPick) error {
 				}
 				var w *admission.WithheldForCustomer
 				if errors.As(reserveErr, &w) {
-					withheld = append(withheld, Withhold{Target: p.c.Key.Target, Account: w.Account, Check: p.c.Check, Entry: p.c.Entry, FindingID: p.c.FindingID})
+					o.noteWithhold(p.c, w.Account)
 				}
 				continue
 			}
@@ -290,14 +323,19 @@ func (o *Owner) execute(picks []execPick) error {
 			applyErr = r.Err
 		}
 		var refusal firewall.BlockRefusal
+		var withheld admission.Reason
+		var account string
 		if r.Effect == firewall.BlockFailed {
 			refusal = r.Refusal
+			if reason, standing, _ := o.refusalReason(picks[run[k]], refusal); reason.RangeGuard() {
+				withheld, account = reason, standing
+			}
 		}
 		o.finishes = append(o.finishes, pendingFinish{
 			id: ids[k], disposition: effectDisposition(r.Effect),
 			rejected: r.Effect == firewall.BlockFailed && errors.Is(r.Err, firewall.ErrBlockBatchRejected),
-			refusal:  refusal,
-			member:   batch[k], victim: victimOutcome(r), lead: lead,
+			refusal:  refusal, withheld: withheld, account: account,
+			member: batch[k], victim: victimOutcome(r), lead: lead,
 		})
 	}
 	switch {
@@ -432,8 +470,22 @@ func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, err
 	if err != nil {
 		return firewall.BlockMember{}, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
 	}
-	addr, _ := p.c.Key.Target.Addr()
-	return firewall.BlockMember{Action: string(next.ID), IP: addr.String(), Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
+	m := blockAction(next.ID, p.c.Key.Target)
+	return firewall.BlockMember{Action: m.Action, IP: m.IP, Net: m.Net, Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
+}
+
+// blockAction names the firewall row of action on target: an address's
+// element or a range's row.
+func blockAction(action admission.ActionID, target admission.Target) firewall.BlockAction {
+	if addr, ok := target.Addr(); ok {
+		return firewall.BlockAction{Action: string(action), IP: addr.String()}
+	}
+	return firewall.BlockAction{Action: string(action), Net: target.Prefix()}
+}
+
+// executesKind reports whether admission applies blocks of kind itself.
+func executesKind(kind admission.Kind) bool {
+	return kind == admission.KindBlockIP || kind == admission.KindBlockSubnet
 }
 
 // longDeferred reports whether a long reservation was refused without an
@@ -460,7 +512,8 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 			return nil, nil, err
 		}
 		members[i] = m
-		if !o.policy.Long.Enabled || p.c.Attempts != 0 || m.ExpiresAt.Sub(lease) < time.Millisecond || !m.ExpiresAt.Before(longAt) {
+		// Only an address earns the long lifetime.
+		if !o.policy.Long.Enabled || p.c.Key.Kind != admission.KindBlockIP || p.c.Attempts != 0 || m.ExpiresAt.Sub(lease) < time.Millisecond || !m.ExpiresAt.Before(longAt) {
 			continue
 		}
 		end, err := o.capExpiry(p.c, lease, longAt)
@@ -529,15 +582,17 @@ func (o *Owner) endRefused(p execPick, check firewall.BlockCheck) (bool, error) 
 		}
 		return true, nil
 	case check.Refusal != "":
-		if reason, known := refusalReasons[check.Refusal]; known {
-			// The dry-run comparison keeps its own rows; only a live
-			// refusal is counted here.
-			if o.forecasting() {
+		if reason, account, known := o.refusalReason(p, check.Refusal); known {
+			forecast := o.forecasting()
+			if forecast && !p.countWithhold(reason) {
 				return true, o.endPick(p, reason)
 			}
 			err := o.endCounted(p, reason, 0)
-			if err == nil {
+			if err == nil && !forecast {
 				observeBlockRefusal(p.c.Entry, check.Refusal)
+				if reason == admission.ReasonCustomerStanding {
+					o.noteWithhold(p.c, account)
+				}
 			}
 			return true, err
 		}
@@ -608,7 +663,7 @@ func answersMatch(answers []firewall.BlockAnswer, members []firewall.BlockMember
 		return false
 	}
 	for i, a := range answers {
-		if a.Action != members[i].Action || a.IP != members[i].IP {
+		if a.Action != members[i].Action || a.IP != members[i].IP || a.Net != members[i].Net {
 			return false
 		}
 	}
@@ -831,20 +886,28 @@ func (o *Owner) endCounted(p execPick, reason admission.Reason, cause admission.
 	}
 	c := p.c
 	k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: reason, cause: cause}
-	if c.Preview && reason == admission.ReasonCustomerStanding {
-		step := o.previewStep(p, ended)
-		step.Result, step.Error = decisionRefused, reason.String()
-		k.preview = step.Preview
-		// A refused step must name its flip. Without one, the unlabeled
-		// count explains the legacy block with its entry.
-		if step.Preview != "" {
-			o.compare.addStep(step)
-		}
+	if c.Preview && p.countWithhold(reason) {
+		k.preview = o.withheldStep(p, ended, o.now, reason)
 	} else {
 		k.preview = o.candidateFlip(c)
 	}
 	o.compare.addLedgerDecisionAt(k, o.now)
 	return nil
+}
+
+// withheldStep records the refused step of stamped preview p, ended as
+// ended at at and withheld for reason, and returns the flip its refusal is
+// counted under. An address step must name its flip. Without one, the
+// unlabeled count explains the legacy block with its entry. A range is
+// compared with its entry, and only a step explains it, so its step
+// carries no flip.
+func (o *Owner) withheldStep(p execPick, ended admission.Candidate, at time.Time, reason admission.Reason) string {
+	step := o.previewStep(p, ended, at)
+	step.Result, step.Error = decisionRefused, reason.String()
+	if step.Preview != "" || p.c.Key.Kind == admission.KindBlockSubnet {
+		o.compare.addStep(step)
+	}
+	return step.Preview
 }
 
 func (o *Owner) deferBlocks(picks []execPick, reason admission.Reason) error {
@@ -869,7 +932,10 @@ func (o *Owner) finishAll(members []firewall.BlockMember, d admission.Dispositio
 // finish writes the same result on each retry, including the reason the
 // firewall refused a protected member after reservation.
 func (p pendingFinish) finish(l *store.AdmissionLedger) (admission.Candidate, admission.AttemptRecord, error) {
-	if refusalReasons[p.refusal] == admission.ReasonProtected {
+	switch {
+	case p.withheld != 0:
+		return l.FinishWithheld(p.id, p.withheld)
+	case refusalReasons[p.refusal] == admission.ReasonProtected:
 		return l.FinishProtected(p.id)
 	}
 	if p.member.Victim != (firewall.BlockVictim{}) {
@@ -932,6 +998,13 @@ func (o *Owner) finishPending() error {
 		// unknown outcome the row stays until the victim's expiry.
 		if evicting && !linked && outcome.victim == admission.VictimRemoved && a.State == admission.StateVerified {
 			o.queueEvicted(firewall.BlockAction{Action: outcome.member.Victim.Action, IP: outcome.member.Victim.IP})
+		}
+		if outcome.withheld != 0 {
+			k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: c.Reason}
+			o.compare.addLedgerDecisionAt(k, a.Finished)
+			if outcome.withheld == admission.ReasonCustomerStanding {
+				o.noteWithhold(c, outcome.account)
+			}
 		}
 		id := a.Attempt.Candidate
 		if c.State == admission.StateUnknown {

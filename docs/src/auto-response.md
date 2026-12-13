@@ -108,7 +108,7 @@ IP blocking needs `firewall.enabled: true`. With the firewall off nothing can ap
 
 ### What you see in dry run
 
-With the firewall on and outside observe mode, CSM forecasts eligible automatic IP blocks against the hourly ceiling and temporary block capacity. Status, `csm doctor` and the findings history show the forecast, with at most one summary a minute. `csm status --json` and `/api/v1/status` report how many forecast examples are stored. Whether each forecast block would have fitted is shown separately, in the forecast section of the status output.
+With the firewall on and outside observe mode, CSM forecasts eligible address and mail spray range blocks against the hourly ceiling and temporary block capacity. Status, `csm doctor` and the findings history show the forecast, with at most one summary a minute. `csm status --json` and `/api/v1/status` report how many forecast examples are stored. Whether each forecast block would have fitted is shown separately, in the forecast section of the status output.
 
 A forecast is not a block. [Dry-run forecasts](#dry-run-forecasts) explains how the forecast models capacity.
 
@@ -261,7 +261,15 @@ CSM reads the spray classification from the firewall state, so a missing or stal
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
 
-The subnet history is pruned hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
+When admission runs mail subnet blocks, it checks every address in a spray. If it refuses any address as a known CDN edge or a client behind a trusted proxy, neither path blocks the range. This holds even if other observations supply evidence or admission cannot accept new work. Admission only previews the other evidence.
+
+Admission uses the newest observations that supply evidence, up to the candidate root limit. Refused addresses take no slots. Without evidence or an address refusal, the spray stays with the legacy writer. When the mail subnet entry is preview-only, the legacy writer applies the range. ASN crawl ranges stay with the legacy writer for now. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
+
+Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. If the firewall finds an allowed or protected address, admission withholds the range even on the final charged attempt. Customer standing takes precedence over collateral. The hourly comparison counts these refusals, including in dry-run mode. Collateral refusals are silent. A live refusal for customer standing raises a High alert.
+
+A range admission applied is not removed when the verified bot or DoS-exempt lists later grow to cover it. It ends at its normal lifetime.
+
+An applied range raises one Critical subnet finding, even when subnet history cannot be read or saved. Admission remembers the delivery across restarts. It prunes older ranges on delivery even with subnet escalation off. Subnet escalation also prunes history hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
 
 ### Mail login spray blocks
 
@@ -331,9 +339,9 @@ A successful login from an address in the last 30 days gives it customer standin
 
 Admission withholds an address or service block when the address has standing, the block has room for more evidence, and none of its evidence shows a local attack or compromise. Once a block holds 16 pieces of evidence, admission may have dropped later local evidence, so standing no longer withholds it.
 
-The legacy path still applies range blocks. Admission counts a range preview as withheld when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
+Admission withholds a range block, or counts a range preview as withheld, when any address inside it has standing, regardless of the amount or kind of evidence. Challenges are exempt from the standing check.
 
-When admission withholds a live block, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
+When admission withholds a live block, including a range, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 
 One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Trusted logins saved before the upgrade count under the account stored with them.
 
@@ -751,6 +759,7 @@ Work the temporary block set has no room for waits as `set_full` until a slot fr
 
 - Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks.
 - Automatic blocks from the older path occupy general slots.
+- A range block admission applies takes two slots, whether or not its outcome is proven yet. If CSM cannot read set occupancy, the range waits without spending an attempt.
 - A set without a size limit counts as 10000 entries.
 - A Critical local attack, or one with direct compromise or independently corroborated evidence, may take the general slot of an older automatic block that recorded its origin.
 
@@ -804,10 +813,10 @@ How CSM reads the forwarded header:
 
 Known CDN and website-firewall edges are refused as `proxy_peer`:
 
-- This applies to HTTP, cPanel and IP reputation findings, whether or not `cloudflare.enabled` is set.
+- This applies to HTTP, cPanel, Stalwart mail and IP reputation findings, whether or not `cloudflare.enabled` is set.
 - An edge is an address in the Cloudflare, QUIC.cloud and Sucuri ranges CSM ships. A replacement `http_proxy_ranges.yaml` does not change them.
 - When the ASN database names it, a network in `thresholds.http_asn_crawl_reverse_proxy_asns` is an edge too.
-- The refusal does not apply to SSH, FTP or mail session peers.
+- The refusal does not apply to SSH, FTP or other mail session peers.
 
 #### When the web server rewrites the logged address
 
@@ -944,6 +953,8 @@ How the forecast models capacity:
 - It fills the temporary block set as live admission will. Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks. A set without a size limit is modeled as 10000 entries.
 - In forecasts and previews, each new automatic lifetime, challenges included, is capped at `auto_response.block_expiry`. Longer requests are cut and shorter ones stay short.
 - A retry keeps its first absolute expiry, even after you configure a lower cap. Blocking on the older path keeps its own lifetimes.
+- A mail spray range needs two free slots in one partition and one unit of the hourly ceiling. Without those slots its prediction is `set_full`. Only address blocks can replace each other, ask the panel or appear in stored examples.
+- An enclosing forecast range that lasts long enough covers a narrower request without another charge. ASN crawl ranges stay with the legacy writer and consume no forecast capacity.
 
 When the modeled set is full:
 

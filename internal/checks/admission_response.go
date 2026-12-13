@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,8 +34,8 @@ type ResponseAdmission interface {
 	// derived entry via when it is set. Admission refuses a target that is
 	// not e's address and does not contain it.
 	Respond(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error
-	// RespondPreview hands admission a block legacy applies itself, as
-	// Respond does, for admission to preview only.
+	// RespondPreview hands admission a block for preview only, including
+	// ranges withheld because one of their addresses was refused.
 	RespondPreview(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error
 	// ExecutesBlock reports whether admission runs blocks at all (live)
 	// and whether it applies a block of lifetime through entry, so legacy
@@ -83,9 +84,19 @@ var MailSprayBlockChecks = []string{"smtp_bruteforce", "mail_bruteforce", "mail_
 // f names, through via when it is set, and returns whether legacy must
 // leave the block to admission and whether admission accepted it to apply.
 func respond(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool) {
+	taken, accepted, _ := respondRoot(kind, f, target, via)
+	return taken, accepted
+}
+
+// errNoAdmission is respondRoot's mint error when admission is not running.
+var errNoAdmission = errors.New("admission is not running")
+
+// respondRoot also returns why f's evidence did not mint, or nil when it
+// minted and was submitted.
+func respondRoot(kind admission.Kind, f alert.Finding, target string, via admission.Entry) (bool, bool, error) {
 	a := getResponseAdmission()
 	if a == nil {
-		return false, false
+		return false, false, errNoAdmission
 	}
 	live, executes := a.ExecutesBlock(scopeEntry(via), f.BlockTTL)
 	// Spray stays with legacy and its hourly budget until its flip.
@@ -94,17 +105,48 @@ func respond(kind admission.Kind, f alert.Finding, target string, via admission.
 		executes = false
 		ttl = []time.Duration{f.BlockTTL}
 	}
-	e, err := a.Mint(f)
-	// Building evidence, including a web peer verdict's wait for the peer
-	// log, takes no admission lock and is not the handoff.
-	defer timeHandoff(time.Now())
-	if err != nil {
-		a.Refuse(kind, f, via, err)
-		return taken(executes, kind, err, nil), false
+	// An ASN crawl finding observes no address admission could attribute,
+	// so its range stays with legacy, even through an executable entry.
+	if via == admission.EntryASNCrawl {
+		executes = false
 	}
-	err = submit(a, live, executes, kind, target, e, via, ttl...)
-	accepted := err == nil && executes && kind == admission.KindBlockIP
-	return taken(executes, kind, nil, err), accepted
+	e, err := mintResponse(a, kind, f, via)
+	if err != nil {
+		return taken(executes, kind, err, nil), false, err
+	}
+	took, accepted := respondMinted(a, live, executes, kind, target, e, via, ttl...)
+	return took, accepted, nil
+}
+
+// Building evidence, including a web peer verdict's wait for the peer
+// log, takes no admission lock and is not the handoff.
+func mintResponse(a ResponseAdmission, kind admission.Kind, f alert.Finding, via admission.Entry) (admission.Evidence, error) {
+	e, err := a.Mint(f)
+	if err != nil {
+		defer timeHandoff(time.Now())
+		a.Refuse(kind, f, via, err)
+	}
+	return e, err
+}
+
+func respondMinted(a ResponseAdmission, live, executes bool, kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) (bool, bool) {
+	defer timeHandoff(time.Now())
+	err := submit(a, live, executes, kind, target, e, via, ttl...)
+	return taken(executes, kind, nil, err), err == nil && executes && admissionBlock(kind)
+}
+
+// refusesTarget reports a mint refusal of the address itself rather than of
+// its evidence: a known edge relays other people's traffic and a client
+// behind a trusted proxy sends none here, so no block may contain either.
+func refusesTarget(mintErr error) bool {
+	c := admission.CauseOf(mintErr)
+	return c == admission.CauseProxyPeer || c == admission.CauseUnreachable
+}
+
+// admissionBlock reports whether admission applies blocks of kind itself
+// while it runs blocks: an address's or a range's.
+func admissionBlock(kind admission.Kind) bool {
+	return kind == admission.KindBlockIP || kind == admission.KindBlockSubnet
 }
 
 // scopeEntry is the entry a response through via answers through. A zero
@@ -126,7 +168,7 @@ func scopeEntry(via admission.Entry) admission.Entry {
 // where admission could not answer at all. A rewritten address anyone can
 // choose is refused for good: see forgeableRewrite.
 func taken(executes bool, kind admission.Kind, mintErr, respondErr error) bool {
-	if !executes || kind != admission.KindBlockIP {
+	if !executes || !admissionBlock(kind) {
 		return false
 	}
 	err := mintErr
@@ -175,15 +217,21 @@ func writableSpray(f alert.Finding) bool {
 	return false
 }
 
-// respondSpray asks admission to block a spray's prefix through the mail
-// subnet entry, with each counted address as a root, read as its tracker
-// recorded it, newest first, at most as many as one candidate holds. A
-// spray recorded without its constituents names no address of its own.
-func respondSpray(f alert.Finding, cidr string) {
+// respondSpray reports whether legacy must leave the spray's prefix alone.
+// A refusal of an address protects the whole prefix, even if another root
+// gets no answer. Otherwise admission takes an accepted range or one for
+// which every submitted root got a final answer.
+func respondSpray(f alert.Finding, cidr string) bool {
 	if len(f.SprayConstituents) == 0 {
-		respond(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return
+		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
+		return taken && (mintErr == nil || refusesTarget(mintErr))
 	}
+	a := getResponseAdmission()
+	if a == nil {
+		return false
+	}
+	const kind, via = admission.KindBlockSubnet, admission.EntryMailSubnet
+	live, executes := a.ExecutesBlock(via, f.BlockTTL)
 	constituents := slices.Clone(f.SprayConstituents)
 	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
 		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
@@ -191,12 +239,31 @@ func respondSpray(f alert.Finding, cidr string) {
 		}
 		return strings.Compare(a.Address, b.Address)
 	})
-	for _, c := range constituents[:min(len(constituents), admission.MaxRoots)] {
+	// An older address can veto the range after the candidate fills.
+	// Check the whole spray before any root can authorize a live block.
+	roots := make([]admission.Evidence, 0, min(len(constituents), admission.MaxRoots))
+	protected := false
+	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		respond(admission.KindBlockSubnet, root, cidr, admission.EntryMailSubnet)
+		e, err := mintResponse(a, kind, root, via)
+		if err != nil {
+			protected = protected || refusesTarget(err)
+		} else if len(roots) < admission.MaxRoots {
+			roots = append(roots, e)
+		}
+		if len(roots) == admission.MaxRoots && !executes {
+			break
+		}
 	}
+	accepted, allTaken := false, len(roots) > 0
+	for _, e := range roots {
+		took, ok := respondMinted(a, live, executes && !protected, kind, cidr, e, via)
+		accepted = accepted || ok
+		allTaken = allTaken && took
+	}
+	return (executes && protected) || accepted || allTaken
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.
@@ -369,7 +436,9 @@ func answerRoot(a ResponseAdmission, live, executes bool, kind admission.Kind, t
 // While admission runs blocks, a block outside that scope is legacy's to
 // apply, so admission only previews it.
 func submit(a ResponseAdmission, live, executes bool, kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
-	if kind == admission.KindBlockIP && live && !executes {
+	// A range left to legacy during an outage can still be queued when the
+	// engine returns. Keep that ownership decision on the submission.
+	if !executes && (kind == admission.KindBlockSubnet || (live && kind == admission.KindBlockIP)) {
 		return a.RespondPreview(kind, target, e, via, ttl...)
 	}
 	return a.Respond(kind, target, e, via, ttl...)

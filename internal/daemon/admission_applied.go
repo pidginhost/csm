@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
@@ -23,6 +25,13 @@ var loadAppliedState = firewall.LoadState
 // so an unblock that removes the firewall row after that read waits for the
 // batch to commit and then removes what it wrote.
 func (d *Daemon) consumeAppliedBlocks(rows []admission.AuditRow) error {
+	if !slices.ContainsFunc(rows, func(r admission.AuditRow) bool { return r.Kind == admission.KindBlockIP }) {
+		blocks, err := d.standingAppliedBlocks(rows)
+		if err != nil {
+			return err
+		}
+		return d.enqueueAppliedBlocks(blocks)
+	}
 	// A destination the daemon has not opened cannot record the block, and
 	// acknowledging the rows now would lose their evidence for good.
 	tdb, adb := checks.GetThreatDB(), attackdb.Global()
@@ -38,7 +47,11 @@ func (d *Daemon) consumeAppliedBlocks(rows []admission.AuditRow) error {
 		standing, readErr = d.standingAppliedBlocks(rows)
 		entries := make([]store.PermanentBlockEntry, 0, len(standing))
 		for _, b := range standing {
-			entries = append(entries, store.PermanentBlockEntry{IP: b.IP, Reason: b.Reason, ExpiresAt: b.ExpiresAt})
+			// The threat database holds addresses; a range is recorded only
+			// where the legacy subnet writer records its own.
+			if b.CIDR == "" {
+				entries = append(entries, store.PermanentBlockEntry{IP: b.IP, Reason: b.Reason, ExpiresAt: b.ExpiresAt})
+			}
 		}
 		return entries
 	})
@@ -57,24 +70,36 @@ func (d *Daemon) consumeAppliedBlocks(rows []admission.AuditRow) error {
 	if writeErr != nil {
 		return fmt.Errorf("recording applied threat batch: %w", writeErr)
 	}
-	if !d.appliedBlocks.add(standing) {
+	return d.enqueueAppliedBlocks(standing)
+}
+
+func (d *Daemon) enqueueAppliedBlocks(blocks []checks.AdmissionBlock) error {
+	if !d.appliedBlocks.add(blocks) {
 		return errors.New("the applied-block consumer is full or stopped")
 	}
 	return nil
 }
 
 // standingAppliedBlocks returns each row whose action's verified firewall
-// row still stands at the row's address and expiry, as that row records it.
+// row still stands at the row's address or prefix and expiry, as that row
+// records it. A range carries its prefix and no address.
 func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.AdmissionBlock, error) {
+	verifiedAt := time.Now()
 	state, err := loadAppliedState(d.currentCfg().StatePath)
 	if err != nil {
 		return nil, fmt.Errorf("reading verified firewall state for applied blocks: %w", err)
 	}
 	standing := make(map[string]firewall.BlockedEntry)
+	nets := make(map[string]firewall.SubnetEntry)
 	if state != nil {
 		for _, b := range state.Blocked {
 			if b.ActionID != "" {
 				standing[b.ActionID] = b
+			}
+		}
+		for _, n := range state.BlockedNet {
+			if n.ActionID != "" {
+				nets[n.ActionID] = n
 			}
 		}
 	}
@@ -82,6 +107,15 @@ func (d *Daemon) standingAppliedBlocks(rows []admission.AuditRow) ([]checks.Admi
 	for _, r := range rows {
 		addr, ok := r.Target.Addr()
 		if !ok {
+			n, exists := nets[string(r.Attempt.ID)]
+			prefix, parseErr := netip.ParsePrefix(n.CIDR)
+			if exists && parseErr == nil && prefix.Masked() == r.Target.Prefix() && n.ExpiresAt.Equal(r.ExpiresAt) {
+				blocks = append(blocks, checks.AdmissionBlock{
+					CIDR: r.Target.Prefix().String(), ActionID: n.ActionID, Reason: n.Reason,
+					Check: r.Check, FindingID: r.FindingID, VerifiedAt: verifiedAt,
+					BlockedAt: n.BlockedAt, ExpiresAt: n.ExpiresAt,
+				})
+			}
 			continue
 		}
 		ip := addr.String()

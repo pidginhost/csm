@@ -702,3 +702,72 @@ func TestOwnerFlipLessWithheldWritesNoStep(t *testing.T) {
 		})
 	}
 }
+
+// A stamped preview the schedule withholds for standing while recovery
+// holds its address writes the refused step and labelled count a withheld
+// reservation writes, once, from the ledger's ending.
+func TestOwnerScheduleWithheldPreviewWritesStep(t *testing.T) {
+	for _, mode := range []string{"live", "switch to dry run"} {
+		t.Run(mode, func(t *testing.T) {
+			p := withIntelRegistry(t)
+			f := newOwnerFixture(t)
+			comparisonClock(t, f.host.now)
+			sink := &actionSink{}
+			policies := &policyReader{p: validPolicy(1)}
+			opts := executeOptions(f, newFakeBlocks())
+			opts.Policy = policies.read
+			opts.WriteAudit = sink.write
+			opts.Standing = standingOf(map[string]string{"192.0.2.41": "alice"})
+			opts.Withheld = func(w []Withhold) { t.Errorf("preview delivered %+v", w) }
+			o := f.start(opts)
+			turn(t, o)
+			// A running promotion of the address holds it for recovery.
+			holder := queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) { req.Kind = admission.KindPromote })
+			if err := o.do(func() error {
+				_, a, _, err := o.ledger.Reserve(holder, admission.LaneGeneral, o.now.Add(time.Hour))
+				if err != nil {
+					return err
+				}
+				_, _, _, err = o.ledger.Execute(a.Attempt.ID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			id := queuedIntel(t, o, p, f.host, "192.0.2.41", func(req *admission.CandidateRequest) {
+				req.Entry, req.Preview, req.PreviewTTL = admission.EntryIncident, true, 7*24*time.Hour
+			})
+			if mode == "switch to dry run" {
+				policies.publish(dryPolicy(2))
+			}
+			turn(t, o)
+			ended := candidate(t, o, id)
+			if ended.State != admission.StateWithheld || ended.Reason != admission.ReasonCustomerStanding || ended.Attempts != 0 {
+				t.Fatalf("candidate = %+v, want withheld for standing without an attempt", ended)
+			}
+			turn(t, o)
+			o.Stop()
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			var steps, counted uint64
+			for _, row := range sink.recs {
+				if row.Result != decisionRefused || row.Error != "customer_standing" {
+					continue
+				}
+				if row.Count != 0 {
+					if row.Preview != admission.FlipIncident7d || row.ActorDetail != admission.EntryIncident.String() ||
+						row.Action != admission.KindBlockIP.String() || row.Reason != registeredCheck("reputation") {
+						t.Errorf("refusal counted under the wrong summary: %+v", row)
+					}
+					counted += row.Count
+					continue
+				}
+				steps++
+				row.Result, row.Error = decisionObserve, ""
+				checkStep(t, row, endedPreview{id: id, c: ended, at: f.host.now()}, "0123456789abcdef", 7*24*time.Hour, admission.FlipIncident7d)
+			}
+			if steps != 1 || counted != 1 {
+				t.Fatalf("got %d refusal steps and %d refusals counted, want one each", steps, counted)
+			}
+		})
+	}
+}

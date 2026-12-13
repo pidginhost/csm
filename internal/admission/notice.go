@@ -137,10 +137,10 @@ const (
 // failure that ends the candidate or an unknown outcome is a gap; an
 // existing verified effect is not. Once the ledger runs live, work a full
 // set defers raises the capacity notice at any tier; a preview
-// raises it for Critical work only. Customer standing raises none: the
-// block is withheld on purpose.
+// raises it for Critical work only. Customer standing and collateral
+// raise none: the block is withheld on purpose.
 func GapNotice(event GapEvent, reason Reason, outcome Disposition, tier Tier, live bool) NoticeKind {
-	if reason == ReasonCustomerStanding {
+	if reason == ReasonCustomerStanding || reason == ReasonCollateral {
 		return 0
 	}
 	critical, c3 := tier.Severity == SeverityCritical, tier.Class == ClassC3
@@ -241,7 +241,7 @@ func (k NoticeKey) validate() error {
 		if k.Reason != 0 || k.Kind == NoticeCapacity || (k.Outcome != DispositionFailed && k.Outcome != DispositionUnknown) {
 			return bad("notice outcome is not a withheld response")
 		}
-	case !k.Reason.Valid() || k.Reason == ReasonExistingEffect || k.Reason == ReasonDisabled || k.Reason == ReasonCustomerStanding:
+	case !k.Reason.Valid() || k.Reason == ReasonExistingEffect || k.Reason == ReasonDisabled || k.Reason == ReasonCustomerStanding || k.Reason == ReasonCollateral:
 		return bad("notice reason is not a response gap")
 	case k.Reason.Capacity() != (k.Kind == NoticeCapacity):
 		return bad("notice kind does not match its reason")

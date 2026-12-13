@@ -405,13 +405,17 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		if cidr == "" {
 			continue
 		}
-		if cidrIntersectsInfra(cfg, cidr) {
+		// Admission checks standing before collateral. Legacy still applies
+		// its own guards when the handoff leaves the range here.
+		if respondSpray(f, cidr) {
+			continue
+		}
+		if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
 			continue
 		}
 		if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 			continue
 		}
-		respondSpray(f, cidr)
 		if isSubnetAlreadyBlocked(blocker, cidr) {
 			continue
 		}
@@ -588,14 +592,13 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			}
 			for _, cidr := range f.CIDRs {
 				work.progress()
-				if cidrIntersectsInfra(cfg, cidr) {
+				if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
 					continue
 				}
 				if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 					continue
 				}
-				respond(admission.KindBlockSubnet, f, cidr, admission.EntryASNCrawl)
-				if isSubnetAlreadyBlocked(blocker, cidr) {
+				if taken, _ := respond(admission.KindBlockSubnet, f, cidr, admission.EntryASNCrawl); taken || isSubnetAlreadyBlocked(blocker, cidr) {
 					continue
 				}
 				if !isAutoResponseActive(cfg) {
@@ -950,7 +953,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 					if isSubnetAlreadyBlocked(blocker, cidr) {
 						continue
 					}
-					if cidrIntersectsInfra(cfg, cidr) {
+					if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
 						continue
 					}
 					if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
@@ -1560,25 +1563,24 @@ func isAutoResponseActive(cfg *config.Config) bool {
 // skipped). The firewall engine's dynamic per-IP allowlist is not
 // enumerable across a subnet, so infra_ips is the operator's mechanism to
 // exempt a specific address from subnet tempban.
-func cidrIntersectsInfra(cfg *config.Config, cidr string) bool {
+func cidrIntersectsInfra(cidr string, lists ...[]string) bool {
 	_, ipnet, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return true
 	}
-	if ipnet.IP.IsLoopback() {
+	if ipnet.IP.IsLoopback() || ipnet.Contains(net.IPv4(127, 0, 0, 1)) || ipnet.Contains(net.IPv6loopback) {
 		return true
 	}
-	candidates := append([]string{"127.0.0.1", "::1"}, cfg.InfraIPs...)
-	for _, raw := range candidates {
+	overlaps := func(raw string) bool {
 		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
+		if addr := net.ParseIP(raw); addr != nil {
+			return ipnet.Contains(addr)
 		}
-		if p := net.ParseIP(raw); p != nil && ipnet.Contains(p) {
-			return true
-		}
-		if _, infraNet, err := net.ParseCIDR(raw); err == nil &&
-			(ipnet.Contains(infraNet.IP) || infraNet.Contains(ipnet.IP)) {
+		_, infra, err := net.ParseCIDR(raw)
+		return err == nil && (ipnet.Contains(infra.IP) || infra.Contains(ipnet.IP))
+	}
+	for _, entries := range lists {
+		if slices.ContainsFunc(entries, overlaps) {
 			return true
 		}
 	}

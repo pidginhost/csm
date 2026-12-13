@@ -91,7 +91,7 @@ func LoadState(statePath string) (*FirewallState, error) {
 
 	var activeNets []SubnetEntry
 	for _, entry := range state.BlockedNet {
-		if entry.ExpiresAt.IsZero() || now.Before(entry.ExpiresAt) {
+		if entry.enforced(now, now) {
 			activeNets = append(activeNets, entry)
 		}
 	}
@@ -106,4 +106,24 @@ func LoadState(statePath string) (*FirewallState, error) {
 	state.Allowed = activeAllowed
 
 	return &state, nil
+}
+
+// ConfirmedAutomatic reports whether the legacy automatic writer or a
+// confirmed admission action owns this range. Older source labels alone
+// cannot establish ownership.
+func (s SubnetEntry) ConfirmedAutomatic() bool {
+	return !s.Unverified && (s.Automatic || s.ActionID != "")
+}
+
+// Admission expiries follow the lease clock across backward wall steps.
+// Legacy subnet expiries retain their wall-clock semantics.
+func (s SubnetEntry) expired(wall, lease time.Time) bool {
+	if s.ActionID != "" {
+		wall = lease
+	}
+	return !s.ExpiresAt.IsZero() && !s.ExpiresAt.After(wall)
+}
+
+func (s SubnetEntry) enforced(wall, lease time.Time) bool {
+	return !s.Unverified && !s.expired(wall, lease)
 }

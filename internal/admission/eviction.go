@@ -62,7 +62,7 @@ func victimOrder(a, b EvictionVictim) int {
 // SlotDemand is what a pick asks of the set.
 type SlotDemand struct {
 	Tier Tier
-	// Cost is the set slots it takes: its ceiling cost.
+	// Cost is the set slots it takes: its SetCost, two for a range.
 	Cost uint32
 	// Evicts is set for one-unit block_ip work, the only work that may
 	// evict (one victim per charged unit).
@@ -77,6 +77,19 @@ type SlotDemand struct {
 	// equal-tier block.
 	Scope string
 	Fresh bool
+}
+
+// HeldSlots counts the slots a grant adds to its scope's holdings.
+// Only address and range blocks leave an effect record.
+func (d SlotDemand) HeldSlots() int {
+	switch {
+	case d.Evicts && d.Cost == 1:
+		return 1
+	case !d.Target.IsZero() && !d.Target.IsAddress() && d.Cost == 2:
+		return 2
+	default:
+		return 0
+	}
 }
 
 // SlotLimits bound block work by the temporary set: the free slots of each
@@ -188,16 +201,15 @@ func (s *SlotLimits) Take(lane Lane, d SlotDemand) (EvictionVictim, bool) {
 	case i >= 0:
 		v := s.victims[i]
 		s.victims = slices.Delete(s.victims, i, i+1)
-		s.shares.move(v.Partition, d.Scope, v)
+		s.shares.move(v.Partition, d.Scope, 1, v)
 		return v, true
 	case PartitionOf(lane) == PartitionReserved:
 		s.freeReserved -= d.Cost
 	default:
 		s.freeGeneral -= d.Cost
 	}
-	// Only one-unit block work writes a record, which then holds the slot.
-	if d.Evicts && d.Cost == 1 {
-		s.shares.move(PartitionOf(lane), d.Scope, EvictionVictim{})
+	if held := d.HeldSlots(); held > 0 {
+		s.shares.move(PartitionOf(lane), d.Scope, held, EvictionVictim{})
 	}
 	return EvictionVictim{}, true
 }

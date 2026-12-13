@@ -595,12 +595,16 @@ func TestAdmissionLedgerPreviewLedgerKeepsNoShareCursor(t *testing.T) {
 	}
 }
 
-// Queued one-unit block work waits in the general partition, and in the
+// Queued address and range blocks wait in the general partition, and in the
 // reserved one too when a reserved lane may serve it; other work, and a
 // scope's repeats, add nothing.
 func TestWaitingScopesByPartition(t *testing.T) {
 	block := liveCandidate{c: admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockIP}}}
-	subnet := liveCandidate{c: admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockSubnet}}}
+	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subnet := liveCandidate{c: admission.Candidate{Key: admission.CandidateKey{Kind: admission.KindBlockSubnet, Target: prefix}}}
 	direct := admission.Tier{Class: admission.ClassC3, Severity: admission.SeverityHigh}
 	items := []admission.ScheduleItem{
 		{ID: "a", Scope: "s1", Tier: direct, CeilingCost: 1, Direct: true},
@@ -610,7 +614,7 @@ func TestWaitingScopesByPartition(t *testing.T) {
 		{ID: "e", Scope: "s4", CeilingCost: 1},
 	}
 	byID := map[admission.CandidateID]liveCandidate{"a": block, "b": block, "c": block, "d": block, "e": subnet}
-	want := map[admission.Partition][]string{admission.PartitionGeneral: {"s1", "s2"}, admission.PartitionReserved: {"s1"}}
+	want := map[admission.Partition][]string{admission.PartitionGeneral: {"s1", "s2", "s4"}, admission.PartitionReserved: {"s1"}}
 	if got := waitingScopes(items, byID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("waiting %+v, want %+v", got, want)
 	}

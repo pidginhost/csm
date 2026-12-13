@@ -81,8 +81,9 @@ type Candidate struct {
 	// PreviewTTL is the selected lifetime. The first executable request
 	// replaces a preview's lifetime. Zero uses the configured lifetime.
 	PreviewTTL time.Duration
-	// Preview marks block work the legacy writer still applies: admission
-	// only previews it. An arrival admission must execute clears it.
+	// Preview marks an address or range block the legacy writer still
+	// applies: admission only previews it. An arrival admission must
+	// execute clears it.
 	Preview bool
 	// Long marks a block reserved with the long lifetime; retries keep it.
 	Long bool
@@ -166,6 +167,18 @@ type candidateRecord struct {
 	Link            *linkRecord  `json:"link,omitempty"`
 }
 
+// LegacyRange reports a range that the legacy writer always owns,
+// including when its entry is listed as executable.
+func (k Kind) LegacyRange(entry Entry) bool {
+	return k == KindBlockSubnet && entry == EntryASNCrawl
+}
+
+// PreviewOnly includes queued retries from before legacy routing was
+// stamped. Their earlier attempts keep their original history.
+func (c Candidate) PreviewOnly() bool {
+	return c.Preview || c.Key.Kind.LegacyRange(c.Entry)
+}
+
 // Validate checks the record's invariants.
 func (c Candidate) Validate() error {
 	_, err := c.record()
@@ -207,7 +220,7 @@ func (c Candidate) record() (candidateRecord, error) {
 	if c.PreviewTTL < 0 {
 		return bad("candidate preview lifetime is negative")
 	}
-	if c.Preview && c.Key.Kind != KindBlockIP {
+	if c.Preview && c.Key.Kind != KindBlockIP && c.Key.Kind != KindBlockSubnet {
 		return bad("only a block can be preview-only")
 	}
 	if c.Long && (c.Key.Kind != KindBlockIP || c.Attempts == 0) {
@@ -235,7 +248,11 @@ func (c Candidate) record() (candidateRecord, error) {
 		return bad("candidate failed before exhausting its attempts")
 	case c.State == StateQueued && c.Attempts > 0 && (c.Attempts == MaxAttempts || c.NotBefore.IsZero()):
 		return bad("queued retry has no delay or has exhausted its attempts")
-	case c.Attempts == MaxAttempts && (c.State == StateRefused || c.State == StateWithheld || c.State == StateDropped || c.State == StateDryRun):
+	case c.Attempts == MaxAttempts && c.State == StateWithheld:
+		if c.Key.Kind != KindBlockSubnet || !c.Reason.RangeGuard() {
+			return bad("only a range guard can withhold an exhausted candidate")
+		}
+	case c.Attempts == MaxAttempts && (c.State == StateRefused || c.State == StateDropped || c.State == StateDryRun):
 		return bad("exhausted candidate cannot end through the queue")
 	}
 	// Even immediate failures must wait out each preceding retry backoff.

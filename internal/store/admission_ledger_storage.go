@@ -1172,7 +1172,7 @@ func proveStorageLinks(tx *bolt.Tx) error {
 		for _, root := range c.Roots {
 			refs[root]++
 		}
-		if c.Central != 0 && features&featureCentral == 0 {
+		if candidateFeatures(c)&^features != 0 || (c.Central != 0 && features&featureCentral == 0) {
 			return admission.ErrCorruptRecord
 		}
 		if !c.State.Terminal() {
@@ -1191,12 +1191,12 @@ func proveStorageLinks(tx *bolt.Tx) error {
 		if features&featureLongBlocks == 0 && c.Long {
 			return admission.ErrCorruptRecord
 		}
-		if features&featureLongBlocks != 0 || c.Central == admission.CentralLifted {
+		if features&(featureRanges|featureLongBlocks) != 0 || c.Central == admission.CentralLifted {
 			effect, found, effectErr := candidateEffect(tx, c, last)
 			if effectErr != nil {
 				return effectErr
 			}
-			if found && effect.Long != c.Long {
+			if found && (effect.Target != c.Key.Target || effect.Long != c.Long) {
 				return admission.ErrCorruptRecord
 			}
 		}

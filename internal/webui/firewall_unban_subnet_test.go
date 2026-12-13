@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -177,5 +178,93 @@ func TestUnbanKeepsUnprovenAutomaticSubnet(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `"subnet_kept":"`+cidr+`"`) {
 		t.Fatalf("response did not report retained subnet: %s", w.Body.String())
+	}
+}
+
+type recordingSubnetBlocker struct {
+	*fullBlocker
+	asked []firewall.SubnetEntry
+}
+
+func (b *recordingSubnetBlocker) UnblockSubnetIfUnchanged(expected firewall.SubnetEntry) error {
+	b.asked = append(b.asked, expected)
+	return b.fullBlocker.UnblockSubnetIfUnchanged(expected)
+}
+
+// A range admission applied and confirmed is CSM's own automatic block:
+// an unban it covers removes that row as read, so the engine refuses a
+// replacement. A range whose apply was never confirmed is not enforced
+// and stays for its owner to settle.
+func TestUnbanRemovesConfirmedAdmissionRange(t *testing.T) {
+	s := newTestServer(t, "")
+	fb := &recordingSubnetBlocker{fullBlocker: newFullBlocker()}
+	s.blocker = fb
+	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	confirmed := firewall.SubnetEntry{CIDR: "203.0.113.0/24", Reason: "lane general", Source: firewall.SourceAutoResponse, BlockedAt: expires.Add(-2 * time.Hour), ExpiresAt: expires, ActionID: "act_confirmed"}
+	unconfirmed := firewall.SubnetEntry{CIDR: "203.0.113.0/25", Reason: "lane general", Source: firewall.SourceAutoResponse, BlockedAt: expires.Add(-2 * time.Hour), ExpiresAt: expires, ActionID: "act_unconfirmed", Unverified: true}
+	for _, row := range []firewall.SubnetEntry{confirmed, unconfirmed} {
+		fb.subnetsBlocked[row.CIDR] = row.Reason
+	}
+	dir := filepath.Join(s.cfg.StatePath, "firewall")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{confirmed, unconfirmed}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := postUnban(t, s, "203.0.113.5")
+	var result struct {
+		Removed string `json:"subnet_removed"`
+		Kept    string `json:"subnet_kept"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Removed != confirmed.CIDR || result.Kept != "" {
+		t.Fatalf("subnet result = %+v, want the confirmed range removed and nothing kept", result)
+	}
+	if len(fb.asked) != 1 || fb.asked[0] != confirmed {
+		t.Fatalf("removal asked for %+v, want the confirmed row as read", fb.asked)
+	}
+	if _, kept := fb.subnetsBlocked[unconfirmed.CIDR]; !kept || len(fb.subnetsBlocked) != 1 {
+		t.Fatalf("surviving subnets = %v, want only the unconfirmed range", fb.subnetsBlocked)
+	}
+}
+
+type liveSubnetBlocker struct {
+	*recordingSubnetBlocker
+	rows []firewall.SubnetEntry
+}
+
+func (b *liveSubnetBlocker) BlockedSubnets() []firewall.SubnetEntry { return b.rows }
+
+func TestUnbanUsesEnforcedRangeLeases(t *testing.T) {
+	s := newTestServer(t, "")
+	// After a backward clock step both leases look current in the file.
+	// Only the later one is still enforced on the engine's lease clock.
+	now := time.Now().UTC()
+	expired := firewall.SubnetEntry{CIDR: "203.0.113.0/24", ActionID: "act_expired", ExpiresAt: now.Add(time.Hour)}
+	live := firewall.SubnetEntry{CIDR: "203.0.113.0/25", ActionID: "act_live", ExpiresAt: now.Add(3 * time.Hour)}
+	fb := &liveSubnetBlocker{&recordingSubnetBlocker{fullBlocker: newFullBlocker()}, []firewall.SubnetEntry{live}}
+	fb.subnetsBlocked[live.CIDR] = live.Reason
+	s.blocker = fb
+	dir := filepath.Join(s.cfg.StatePath, "firewall")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{expired, live}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	postUnban(t, s, "203.0.113.5")
+	if len(fb.asked) != 1 || fb.asked[0] != live || len(fb.subnetsBlocked) != 0 {
+		t.Fatalf("asked for %+v, remaining %v, want only the live range removed", fb.asked, fb.subnetsBlocked)
 	}
 }

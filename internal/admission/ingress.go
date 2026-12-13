@@ -172,8 +172,11 @@ func (in *Ingress) Health() IngressHealth {
 
 func (in *Ingress) lose(event QueueEvent, reason Reason, tier Tier, sev Severity) {
 	_ = in.stats.Counters.Add(CountKey{Event: event, Reason: reason, Class: tier.Class, Severity: tier.Severity})
-	if sev == SeverityCritical {
+	if sev == SeverityCritical && reason != ReasonCollateral {
 		in.stats.CriticalLost++
+		if event == EventRefused && in.snap == nil {
+			in.criticalRefused++
+		}
 	}
 }
 
@@ -190,9 +193,6 @@ func (in *Ingress) Submit(s Submission) error {
 		return err
 	}
 	if in.snap == nil {
-		if e.Severity() == SeverityCritical {
-			in.criticalRefused++
-		}
 		return refused(refuse(ReasonEngineUnavailable, "the ledger owner has published no queue snapshot"), Tier{})
 	}
 	if err := in.reg.Validate(e); err != nil {
@@ -201,7 +201,7 @@ func (in *Ingress) Submit(s Submission) error {
 	if s.PreviewTTL < 0 {
 		return refused(refuse(ReasonInvalid, "response lifetime is negative"), Tier{})
 	}
-	if s.Preview && s.Kind != KindBlockIP {
+	if s.Preview && s.Kind != KindBlockIP && s.Kind != KindBlockSubnet {
 		return refused(refuse(ReasonInvalid, "only a block can be preview-only"), Tier{})
 	}
 	if s.Via != 0 {
@@ -313,9 +313,6 @@ func (in *Ingress) Refuse(err error, sev Severity) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.seq++
-	if in.snap == nil && sev == SeverityCritical {
-		in.criticalRefused++
-	}
 	reason, ok := ReasonOf(err)
 	if !ok {
 		reason = ReasonInvalid

@@ -16,7 +16,7 @@ const predictionScope = "ceiling_and_temporary_capacity"
 // error counters cover the process.
 func (o *Owner) dryRunStatus() *health.AdmissionDryRun {
 	d := &health.AdmissionDryRun{
-		Active: o.forecasting(), ModelledKinds: []string{admission.KindBlockIP.String()}, PredictionScope: predictionScope,
+		Active: o.forecasting(), ModelledKinds: []string{admission.KindBlockIP.String(), admission.KindBlockSubnet.String()}, PredictionScope: predictionScope,
 		ExamplesLost: o.out.examplesLost, SummariesLost: o.out.summariesLost, RecordErrors: o.out.recordErrors, ExamplesStale: o.out.stale,
 		ComparisonIncomplete: o.out.examplesLost > 0 || o.out.summariesLost > 0 || o.compare.droppedRows() > 0,
 	}

@@ -85,6 +85,15 @@ func (r EffectRef) Key() ([]byte, error) { return EffectRecordKey(r.Action, r.Ex
 // Imported reports whether r names an import rather than a record.
 func (r EffectRef) Imported() bool { return ImportedVictim(r.Action) }
 
+// Kind is the block the record holds: a range for a prefix target, else
+// a single address.
+func (e EffectRecord) Kind() Kind {
+	if !e.Target.IsZero() && !e.Target.IsAddress() {
+		return KindBlockSubnet
+	}
+	return KindBlockIP
+}
+
 // Verified reports whether the block's application was verified.
 func (e EffectRecord) Verified() bool { return !e.Applied.IsZero() }
 
@@ -119,8 +128,8 @@ func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
 	if _, err := ParseActionID(string(e.Action)); err != nil {
 		return bad("effect names no action")
 	}
-	if err := ValidateKindTarget(KindBlockIP, e.Target); err != nil {
-		return bad("effect has no single-address target")
+	if err := ValidateKindTarget(e.Kind(), e.Target); err != nil {
+		return bad("effect has no address or range target")
 	}
 	expires, ok := unixNano(e.ExpiresAt)
 	switch {
@@ -150,6 +159,10 @@ func (e EffectRecord) record() ([]byte, effectRecordRecord, error) {
 		return bad("only a verified block can be gone")
 	case !e.Gone.IsZero() && e.EvictedBy != "" && !e.Evicted:
 		return bad("a claimed victim waits for its evictor's outcome")
+	case e.Kind() == KindBlockSubnet && e.Partition != PartitionOf(e.Lane):
+		return bad("a range holds slots in its own lane partition")
+	case e.Kind() == KindBlockSubnet && (e.Long || e.Victim != EffectRef{} || e.EvictedBy != ""):
+		return bad("a range is never long, evicting or evicted")
 	}
 	rec := effectRecordRecord{V: effectRecordVersion, Target: e.Target.Key(), Partition: e.Partition, Lane: e.Lane, Class: e.Tier.Class,
 		Severity: e.Tier.Severity, Scope: e.Scope, Direct: e.Direct, Corroborated: e.Corroborated, Elapsed: int64(e.Elapsed), Long: e.Long}
@@ -245,9 +258,10 @@ func UnmarshalEffectRecord(key, data []byte) (EffectRecord, error) {
 
 const effectTallyVersion = 1
 
-// EffectTally counts the effect records of each partition, and the long
-// blocks among them. The ledger changes it with every record it writes or
-// removes, so occupancy never walks the records.
+// EffectTally counts the set elements the effect records of each partition
+// hold (SetCost of each), and the long blocks among them. The ledger
+// changes it with every record it writes or removes, so occupancy never
+// walks the records.
 type EffectTally struct {
 	General, Reserved, Long int
 }
@@ -271,9 +285,9 @@ func (t EffectTally) Add(p Partition, delta int) (EffectTally, error) {
 	return t.AddRecord(EffectRecord{Partition: p}, delta)
 }
 
-// AddRecord counts delta more records like rec: in its partition, and as
-// long blocks when it is one. Invalid counts, underflow and overflow
-// return the original tally with an error.
+// AddRecord counts delta more records like rec: their set elements in its
+// partition, and as long blocks when it is one. Invalid counts, underflow
+// and overflow return the original tally with an error.
 func (t EffectTally) AddRecord(rec EffectRecord, delta int) (EffectTally, error) {
 	next := t
 	n := &next.General
@@ -284,10 +298,11 @@ func (t EffectTally) AddRecord(rec EffectRecord, delta int) (EffectTally, error)
 	default:
 		return t, refuse(ReasonInvalid, "effect tally names no partition")
 	}
-	if !t.valid() || delta < -*n || delta > math.MaxInt-*n {
+	cost := SetCost(rec.Kind())
+	if !t.valid() || delta < -*n/cost || delta > (math.MaxInt-*n)/cost {
 		return t, ErrCorruptRecord
 	}
-	*n += delta
+	*n += delta * cost
 	if rec.Long {
 		if delta < -t.Long || delta > math.MaxInt-t.Long {
 			return t, ErrCorruptRecord

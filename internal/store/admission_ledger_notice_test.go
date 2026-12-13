@@ -106,8 +106,8 @@ func TestAdmissionLedgerDeferralsRaiseNotices(t *testing.T) {
 // Critical raises the Warning form without touching the Critical summary.
 func TestAdmissionLedgerEndingsRaiseNotices(t *testing.T) {
 	f := newLedgerFixture(t)
-	collateral := f.criticalQueued()
-	if _, err := f.l.Terminate(collateral, admission.ReasonCollateral); err != nil {
+	withheld := f.criticalQueued()
+	if _, err := f.l.Terminate(withheld, admission.ReasonBreaker); err != nil {
 		t.Fatal(err)
 	}
 	existing := f.criticalQueued()
@@ -115,8 +115,8 @@ func TestAdmissionLedgerEndingsRaiseNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := f.notices()
-	if r := got[sshKey(admission.NoticeWithheld, admission.ReasonCollateral)]; r.Count != 1 || r.Examples[0].Candidate != collateral {
-		t.Fatalf("collateral record = %+v", r)
+	if r := got[sshKey(admission.NoticeWithheld, admission.ReasonBreaker)]; r.Count != 1 || r.Examples[0].Candidate != withheld {
+		t.Fatalf("withheld record = %+v", r)
 	}
 	if _, ok := got[sshKey(admission.NoticeWithheld, admission.ReasonExistingEffect)]; ok {
 		t.Fatal("an existing effect raised a notice")
@@ -619,7 +619,7 @@ func TestAdmissionLedgerProtectedCheckpointKeepsLastGap(t *testing.T) {
 	f := newLedgerFixture(t)
 	generation := f.begin().Generation
 	gap := f.criticalQueued()
-	if _, err := f.l.Terminate(gap, admission.ReasonCollateral); err != nil {
+	if _, err := f.l.Terminate(gap, admission.ReasonBreaker); err != nil {
 		t.Fatal(err)
 	}
 	before := f.notices()[criticalSummary]

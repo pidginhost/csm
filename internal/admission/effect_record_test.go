@@ -83,7 +83,7 @@ func TestEffectRecordRefusesImpossibleRecords(t *testing.T) {
 	ok := testEffect(t, 1)
 	for name, change := range map[string]func(e *EffectRecord){
 		"no action":                    func(e *EffectRecord) { e.Action = "" },
-		"a prefix target":              func(e *EffectRecord) { e.Target = mustPrefix(t, "198.51.100.0/24") },
+		"a service target":             func(e *EffectRecord) { e.Target = mustService(t, "192.0.2.10", "tcp", 22) },
 		"no target":                    func(e *EffectRecord) { e.Target = Target{} },
 		"no partition":                 func(e *EffectRecord) { e.Partition = 0 },
 		"no lane":                      func(e *EffectRecord) { e.Lane = 0 },
@@ -156,7 +156,8 @@ func TestEffectRecordRejectsResealedCorruption(t *testing.T) {
 	for name, mutate := range map[string]func(*effectRecordRecord){
 		"version":            func(r *effectRecordRecord) { r.V++ },
 		"mapped target":      func(r *effectRecordRecord) { r.Target = "ip:::ffff:192.0.2.10" },
-		"prefix target":      func(r *effectRecordRecord) { r.Target = "net:198.51.100.0/24" },
+		"service target":     func(r *effectRecordRecord) { r.Target = "svc:192.0.2.10/tcp/22" },
+		"long range":         func(r *effectRecordRecord) { r.Target, r.Long = "net:198.51.100.0/24", true },
 		"partition":          func(r *effectRecordRecord) { r.Partition = partitionEnd },
 		"lane":               func(r *effectRecordRecord) { r.Lane = laneEnd },
 		"general in reserve": func(r *effectRecordRecord) { r.Partition = PartitionReserved },
@@ -189,6 +190,48 @@ func TestEffectRecordRejectsResealedCorruption(t *testing.T) {
 		binary.BigEndian.PutUint64(bad[:8], expires)
 		if _, err := UnmarshalEffectRecord(bad, data); err != ErrCorruptRecord {
 			t.Errorf("accepted invalid key expiry %d: %v", expires, err)
+		}
+	}
+}
+
+// A range's record holds its prefix. Only a single address is ever
+// evicted or long, so a range record naming a victim, an evictor or a
+// long lifetime is refused.
+func TestEffectRecordAcceptsRangePrefix(t *testing.T) {
+	r := testEffect(t, 1)
+	r.Target = mustPrefix(t, "198.51.100.0/24")
+	key, err := r.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := r.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, decodeErr := UnmarshalEffectRecord(key, data); decodeErr != nil || back != r || back.Kind() != KindBlockSubnet {
+		t.Fatalf("range round trip: %+v %v", back, decodeErr)
+	}
+	if testEffect(t, 1).Kind() != KindBlockIP {
+		t.Fatal("an address record is not a block_ip record")
+	}
+	victim := testEffect(t, 2)
+	for name, change := range map[string]func(e *EffectRecord){
+		"a range outside its lane partition": func(e *EffectRecord) {
+			e.Lane, e.Direct, e.Tier.Class, e.Applied = LaneDirect, true, ClassC3, t0
+		},
+		"a long range":     func(e *EffectRecord) { e.Long = true },
+		"a range evicting": func(e *EffectRecord) { e.Victim = EffectRef{Action: victim.Action, ExpiresAt: victim.ExpiresAt} },
+		"a range evicted":  func(e *EffectRecord) { e.Applied, e.EvictedBy = t0, victim.Action },
+	} {
+		e := r
+		change(&e)
+		if _, err := e.MarshalBinary(); err == nil {
+			t.Errorf("%s: record accepted", name)
+		}
+		addr := e
+		addr.Target = mustAddr(t, "198.51.100.1")
+		if _, err := addr.MarshalBinary(); err != nil {
+			t.Errorf("%s: the same block_ip record refused: %v", name, err)
 		}
 	}
 }
@@ -281,6 +324,24 @@ func TestEffectTallyOccupyDoesNotWrap(t *testing.T) {
 		got, err := back.Occupy(before)
 		if err != ErrCorruptRecord || got != before {
 			t.Errorf("overflow = %+v, %v; want unchanged %+v and corrupt record", got, err, before)
+		}
+	}
+}
+
+func TestRangeTallyArithmeticBoundaries(t *testing.T) {
+	rec := EffectRecord{Target: mustPrefix(t, "2001:db8::/64"), Partition: PartitionReserved}
+	one := EffectTally{Reserved: 1}
+	const pairs = math.MaxInt / 2
+	full, err := one.AddRecord(rec, pairs)
+	if err != nil || full != (EffectTally{Reserved: math.MaxInt}) {
+		t.Fatalf("adding %d ranges: %+v, %v", pairs, full, err)
+	}
+	if got, err := full.AddRecord(rec, -pairs); err != nil || got != one {
+		t.Fatalf("removing %d ranges: %+v, %v", pairs, got, err)
+	}
+	for _, delta := range []int{pairs + 1, -1, math.MinInt} {
+		if got, err := one.AddRecord(rec, delta); err != ErrCorruptRecord || got != one {
+			t.Errorf("adding %d ranges: %+v, %v, want the original tally and a corrupt record error", delta, got, err)
 		}
 	}
 }

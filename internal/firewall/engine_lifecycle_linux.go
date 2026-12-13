@@ -263,11 +263,11 @@ func desiredActionSets(state FirewallState, ipv6 bool, now time.Time) map[string
 	}
 	var activeSubnets []SubnetEntry
 	for _, entry := range state.BlockedNet {
-		if entry.ExpiresAt.IsZero() || entry.ExpiresAt.After(now) {
+		if entry.enforced(now, now) {
 			activeSubnets = append(activeSubnets, entry)
 		}
 	}
-	v4, v6 := subnetIntervalElements(activeSubnets, ipv6, now)
+	v4, v6 := subnetIntervalElements(activeSubnets, ipv6, now, now)
 	for i, elems := range [][]nftables.SetElement{v4, v6} {
 		name := "blocked_nets"
 		if i == 1 {

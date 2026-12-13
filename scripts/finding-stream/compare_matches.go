@@ -16,6 +16,8 @@ type compareDecision struct {
 	kind     string
 	capacity uint64
 	owners   []int
+	// step marks one admission step; any other decision is a summary count.
+	step bool
 }
 
 type timedDecision struct {
@@ -34,25 +36,45 @@ type timedDecision struct {
 // flip, and a judged flip's block takes no other evidence: its own
 // refusals are matched only to be counted against it. A withheld step
 // explains its block without coverage, so it is matched after observed
-// evidence and before refusals.
-func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string) {
+// evidence and before refusals. While the owner executes, a mail spray
+// range block takes only steps: an unlabelled refused step explains it as
+// a designed refusal under the step's reason.
+func matchComparisons(checks map[string]string, runs []*compareRun, steps map[compareStepKey][]compareStep, judged []string, executing *compareRun) {
 	var decisions []compareDecision
-	add := func(kind string, n uint64) int {
-		decisions = append(decisions, compareDecision{kind: kind, capacity: n})
+	add := func(kind string, n uint64, step bool) int {
+		decisions = append(decisions, compareDecision{kind: kind, capacity: n, step: step})
 		return len(decisions) - 1
 	}
 	stepIDs := map[compareStepKey][]timedDecision{}
 	for key, keyed := range steps {
 		for _, step := range keyed {
-			kind := "step"
-			if step.withheld {
-				kind = withheldDecision
+			if step.refusal == unsupportedRange {
+				// A containment failure never explains a successful legacy block.
+				continue
 			}
-			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add(kind, 1), step.preview})
+			kind := "step"
+			switch {
+			case step.refusal == "":
+			case step.preview != "":
+				kind = withheldDecision
+			default:
+				kind = step.refusal
+			}
+			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add(kind, 1, true), step.preview})
 		}
 	}
 	var choices [][]int
 	runChoices := map[*compareRun][][]int{}
+	// A shared row that needs a step in the live run must compete for
+	// that step even when the older run can explain it with a count.
+	stepRows := map[int]bool{}
+	if executing != nil {
+		for _, block := range executing.legacy {
+			if stepOnly(block.anonAction) {
+				stepRows[block.row] = true
+			}
+		}
+	}
 	// Adjacent runs can include the same boundary hour. Match each input
 	// row once even when it appears in both reports.
 	blocks := map[int]int{}
@@ -61,9 +83,9 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 		for key, n := range run.summaries {
 			switch key.decision {
 			case "coalesced":
-				summaryIDs[key] = add("coalesced", n)
+				summaryIDs[key] = add("coalesced", n, false)
 			case "refused":
-				summaryIDs[key] = add(key.refusal, n)
+				summaryIDs[key] = add(key.refusal, n, false)
 			}
 		}
 		for _, block := range run.legacy {
@@ -74,18 +96,9 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 				blocks[block.row] = i
 				choices = append(choices, nil)
 			}
+			needsStep := stepRows[block.row]
 			if !exists && o.Action != "permblock" && o.Action != "promote" {
-				// A scan block can land from the pending queue until its retry
-				// ages out, after the preview observed the first selection.
-				earliest := -time.Hour
-				if o.ReasonKind == "scan" {
-					earliest -= pendingRetryAge
-				}
-				for _, step := range stepIDs[compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}] {
-					if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {
-						choices[i] = append(choices[i], step.id)
-					}
-				}
+				choices[i] = block.stepChoices(stepIDs, decisions, needsStep)
 			}
 			var summaryChoices []int
 			appendSummaries := func(check, decision, refusal string) {
@@ -93,17 +106,18 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 				for _, at := range []time.Time{end, end.Add(-time.Hour), end.Add(time.Hour)} {
 					key := summaryKey{at, check, decision, refusal, legacyEntry(o), legacyKind(o), block.flip}
 					if id, ok := summaryIDs[key]; ok {
-						choices[i] = append(choices[i], id)
 						summaryChoices = append(summaryChoices, id)
 					}
 				}
 			}
 			check := checks[o.FindingID]
-			if block.flip != "" {
+			switch {
+			case run == executing && needsStep:
+			case block.flip != "":
 				for _, reason := range slices.Sorted(maps.Keys(admissionRefusals)) {
 					appendSummaries(check, "refused", reason)
 				}
-			} else {
+			default:
 				if o.FindingID != "" {
 					appendSummaries(check, "coalesced", "")
 				}
@@ -113,15 +127,23 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 					}
 				}
 			}
+			if !needsStep {
+				choices[i] = append(choices[i], summaryChoices...)
+			}
 			runChoices[run] = append(runChoices[run], summaryChoices)
 		}
 	}
 	matches := matchDecisions(choices, decisions)
+	explainedBySummary := map[int]bool{}
 	for _, run := range runs {
 		run.matches = make([]string, len(run.legacy))
 		local := runChoices[run]
 		for i, block := range run.legacy {
-			if d := matches[blocks[block.row]]; d != nil && (d.kind == "step" || d.kind == withheldDecision) {
+			if d := matches[blocks[block.row]]; d != nil && d.step {
+				if run != executing && stepRows[block.row] && d.kind == stepRefusal {
+					// This run spends the hourly customer standing count.
+					continue
+				}
 				run.matches[i] = d.kind
 				local[i] = nil
 			}
@@ -144,30 +166,65 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 		}
 		for i, d := range matchDecisions(ordered, decisions) {
 			if d != nil {
-				run.matches[order[i]] = d.kind
+				pos := order[i]
+				run.matches[pos] = d.kind
+				if block := run.legacy[pos]; block.flip == "" {
+					explainedBySummary[block.row] = true
+				}
 			}
 		}
 	}
 	// A restart mid-hour puts the old process's blocks of that hour in the
 	// new run's window too. One the old run's own summaries explain is
 	// explained here as well, but adds no coverage to this run. A step is
-	// one decision per row, so a row a step matched is matched in every run.
-	// Only entry blocks can be explained by another run's summaries.
-	explained := map[int]bool{}
+	// one decision per row. Only entries that accept hourly counts can
+	// be explained by another run's summaries.
 	for _, run := range runs {
 		for i, block := range run.legacy {
-			if block.flip == "" && run.matches[i] != "" {
-				explained[block.row] = true
-			}
-		}
-	}
-	for _, run := range runs {
-		for i, block := range run.legacy {
-			if run.matches[i] == "" && explained[block.row] {
+			if run.matches[i] == "" && explainedBySummary[block.row] && (run != executing || !stepRows[block.row]) {
 				run.matches[i] = otherRun
 			}
 		}
 	}
+}
+
+// A finding on a range step narrows its match. A step without one still
+// has to match the prefix and time, and has the same one-row capacity.
+// needsStep marks a block only a step explains.
+func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision, needsStep bool) []int {
+	o := block.anonAction
+	key := compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}
+	// A netblock escalation can inherit a spray finding and prefix.
+	// Only the range entries with previews can claim their steps.
+	if key.kind == "block_subnet" && o.ReasonKind != "scan_subnet" && o.ReasonKind != "asn_crawl" {
+		return nil
+	}
+	linked := steps[key]
+	var unlinked []timedDecision
+	if key.kind == "block_subnet" && key.finding != "" {
+		key.finding = ""
+		unlinked = steps[key]
+	}
+	earliest := -time.Hour
+	if o.ReasonKind == "scan" {
+		// A scan block can land from the pending queue until its retry ages out.
+		earliest -= pendingRetryAge
+	}
+	var choices []int
+	for _, group := range [][]timedDecision{linked, unlinked} {
+		for _, step := range group {
+			// Other range blocks use the hourly count of a designed refusal.
+			// Spending its step too would explain two blocks with one
+			// withhold. No count explains collateral, so its step stays.
+			if key.kind == "block_subnet" && !needsStep && slices.Contains(designedRefusals, decisions[step.id].kind) {
+				continue
+			}
+			if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {
+				choices = append(choices, step.id)
+			}
+		}
+	}
+	return choices
 }
 
 // otherRun marks a block another run's summaries explain.

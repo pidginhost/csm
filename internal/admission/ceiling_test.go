@@ -42,6 +42,23 @@ func TestCeilingCost(t *testing.T) {
 	}
 }
 
+// A range holds two set elements but charges the ceiling one unit; every
+// other kind holds what it charges.
+func TestSetCostRangeIsTwo(t *testing.T) {
+	for k := KindBlockIP; k < kindEnd; k++ {
+		want := int(k.CeilingCost())
+		if k == KindBlockSubnet {
+			want = 2
+		}
+		if got := SetCost(k); got != want {
+			t.Errorf("%s holds %d set elements, want %d", k, got, want)
+		}
+	}
+	if KindBlockSubnet.CeilingCost() != 1 || SetCost(KindBlockIP) != 1 {
+		t.Fatal("a range charges one ceiling unit and an address one set element")
+	}
+}
+
 // Escrow for members costing more than their lane's cap is deferred until
 // members cost more than one unit. Until then every charge must fit every
 // lane that can run, at every ceiling the ledger accepts.

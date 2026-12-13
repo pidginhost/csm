@@ -30,7 +30,7 @@ func TestGapNoticeClassifiesEvents(t *testing.T) {
 		{"c3 work deferred", GapDeferred, ReasonCeiling, 0, c3, 0},
 		{"critical refused", GapEnded, ReasonAttribution, 0, crit, NoticeWithheld},
 		{"critical with an existing effect", GapEnded, ReasonExistingEffect, 0, crit, 0},
-		{"critical withheld", GapEnded, ReasonCollateral, 0, crit, NoticeWithheld},
+		{"critical withheld", GapEnded, ReasonBreaker, 0, crit, NoticeWithheld},
 		{"critical aged out", GapEnded, ReasonStale, 0, crit, NoticeWithheld},
 		{"critical displaced", GapEnded, ReasonQueueOverflow, 0, crit, NoticeCapacity},
 		{"c3 displaced", GapEnded, ReasonQueueOverflow, 0, c3, NoticeCapacity},
@@ -94,6 +94,47 @@ func TestNoticeKeyRefusesCustomerStanding(t *testing.T) {
 	}
 }
 
+// A range withheld because it would cut off protected addresses with the
+// attack is withheld on purpose: no event, tier or mode raises a notice.
+func TestGapNoticeNeverForCollateral(t *testing.T) {
+	tiers := []Tier{{}}
+	for class := ClassC1; class <= ClassC3; class++ {
+		for sev := SeverityWarning; sev <= SeverityCritical; sev++ {
+			tiers = append(tiers, Tier{Class: class, Severity: sev})
+		}
+	}
+	for _, tc := range []struct {
+		event   GapEvent
+		outcome Disposition
+	}{
+		{GapDeferred, 0},
+		{GapEnded, 0},
+		{GapOutcome, 0},
+		{GapOutcome, DispositionFailed},
+		{GapOutcome, DispositionUnknown},
+	} {
+		for _, tier := range tiers {
+			for _, live := range []bool{false, true} {
+				if got := GapNotice(tc.event, ReasonCollateral, tc.outcome, tier, live); got != 0 {
+					t.Errorf("event %d, outcome %v, tier %+v, live %v: %v, want none", tc.event, tc.outcome, tier, live, got)
+				}
+			}
+		}
+	}
+}
+
+func TestNoticeKeyRefusesCollateral(t *testing.T) {
+	for _, kind := range []NoticeKind{NoticeWithheld, NoticeWithheldWarning} {
+		key := NoticeKey{Kind: kind, Reason: ReasonCollateral, Check: "ssh_brute", Effect: EffectPrefix}
+		if r, ok := ReasonOf(key.validate()); !ok || r != ReasonInvalid {
+			t.Errorf("%v key: want an invalid refusal", kind)
+		}
+		if _, err := ParseNoticeKey([]byte{noticeKind, byte(kind), byte(ReasonCollateral), 0, byte(EffectPrefix)}); err == nil {
+			t.Errorf("%v key parsed", kind)
+		}
+	}
+}
+
 func TestNoticeKindsNameTheirChecks(t *testing.T) {
 	for k, want := range map[NoticeKind]struct {
 		check    string
@@ -118,7 +159,7 @@ func TestNoticeKindsNameTheirChecks(t *testing.T) {
 
 func TestNoticeKeysValidateAndEncode(t *testing.T) {
 	good := []NoticeKey{
-		{Kind: NoticeWithheld, Reason: ReasonCollateral, Check: "ssh_brute", Effect: EffectAddress},
+		{Kind: NoticeWithheld, Reason: ReasonBreaker, Check: "ssh_brute", Effect: EffectAddress},
 		{Kind: NoticeCapacity, Reason: ReasonQueueOverflow, Check: strings.Repeat("c", 64), Effect: EffectChallenge},
 		{Kind: NoticeWithheld, Reason: ReasonEngineUnavailable},
 		{Kind: NoticeWithheld, Outcome: DispositionUnknown, Check: "ssh_brute", Effect: EffectAddress},
@@ -138,7 +179,7 @@ func TestNoticeKeysValidateAndEncode(t *testing.T) {
 		}
 	}
 	for name, k := range map[string]NoticeKey{
-		"unknown kind":              {Kind: noticeKindEnd, Reason: ReasonCollateral},
+		"unknown kind":              {Kind: noticeKindEnd, Reason: ReasonBreaker},
 		"capacity for a refusal":    {Kind: NoticeCapacity, Reason: ReasonPolicy},
 		"withheld for capacity":     {Kind: NoticeWithheld, Reason: ReasonCeiling},
 		"summary with a reason":     {Kind: NoticeCriticalSummary, Reason: ReasonPolicy},
@@ -180,7 +221,7 @@ func testCandidateID(t *testing.T, n byte) CandidateID {
 }
 
 func TestNoticeRecordCoalescesEvents(t *testing.T) {
-	key := NoticeKey{Kind: NoticeWithheld, Reason: ReasonCollateral, Check: "ssh_brute", Effect: EffectAddress}
+	key := NoticeKey{Kind: NoticeWithheld, Reason: ReasonBreaker, Check: "ssh_brute", Effect: EffectAddress}
 	r := NewNoticeRecord(key)
 	var err error
 	for i := 0; i < MaxNoticeExamples+5; i++ {
@@ -274,7 +315,7 @@ func TestNoticeRecordQuiet(t *testing.T) {
 }
 
 func TestNoticeRecordRoundTripsAndRefusesTampering(t *testing.T) {
-	key := NoticeKey{Kind: NoticeWithheld, Reason: ReasonCollateral, Check: "ssh_brute", Effect: EffectAddress}
+	key := NoticeKey{Kind: NoticeWithheld, Reason: ReasonBreaker, Check: "ssh_brute", Effect: EffectAddress}
 	r := NewNoticeRecord(key)
 	r, _ = r.Add(t0, testCandidateID(t, 1), 2)
 	r, _ = r.Add(t0.Add(time.Second), testCandidateID(t, 2), 3)

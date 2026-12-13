@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -267,24 +268,17 @@ func TestOwnerForecastsEveryKindWithoutEffects(t *testing.T) {
 	blocks := newFakeBlocks()
 	o, _, _ := policyOwner(t, f, blocks, dryPolicy(1))
 	promote, _ := queuedKind(t, o, p, f.host, admission.SeverityHigh, "192.0.2.20", admission.KindPromote)
-	prefix, err := admission.CanonicalPrefix("198.51.100.0/24", admission.Caps{IPv6: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	subnet, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, prefix)
 	challenge, _ := queuedKind(t, o, p, f.host, admission.SeverityHigh, "192.0.2.21", admission.KindChallenge)
 	before := forecastOf(t, o)
 	turn(t, o)
-	for _, id := range []admission.CandidateID{promote, subnet} {
-		if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 {
-			t.Fatalf("unmodelled pick = %+v", c)
-		}
+	if c := candidate(t, o, promote); c.State != admission.StateDryRun || c.Attempts != 0 {
+		t.Fatalf("unmodelled pick = %+v", c)
 	}
 	if c := candidate(t, o, challenge); c.State != admission.StateObserved {
 		t.Fatalf("challenge = %+v", c)
 	}
 	fc := forecastOf(t, o)
-	if before != nil || fc == nil || fc.picks[admission.PredictNotModelled] != 2 || len(fc.entries) != 0 || fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 0 {
+	if before != nil || fc == nil || fc.picks[admission.PredictNotModelled] != 1 || len(fc.entries) != 0 || fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 0 {
 		t.Fatalf("forecast = %+v", fc)
 	}
 	checks, applies := blocks.calls()
@@ -1025,5 +1019,125 @@ func TestOwnerForecastSeedsTheLedgerRecordsAfterALivePeriod(t *testing.T) {
 	occ = dryRunState(t, o).Occupancy
 	if forecastOf(t, o).id != session || occ == nil || occ.General.Used != 2 || occ.Reserved.Used != 0 {
 		t.Fatalf("second turn kept the ended live record: %+v", occ)
+	}
+}
+
+// A range is forecast as live admission would run it: the engine checks
+// its prefix, it charges one ceiling unit and holds two slots of the
+// set, and the panel is never asked about it. Of 11 slots the reserve
+// holds one, so the range fills the general partition and a higher
+// address then finds the set full: a range is never replaced. The next
+// snapshot names the range by its prefix, and a range the real sets
+// already hold takes no modelled slot.
+func TestForecastModelsRange(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	blocks.temp, blocks.limit = 8, 11
+	panel := newFakePanel("block")
+	o, _, _ := policyOwner(t, f, blocks, dryVerdictPolicy(1, panel))
+	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	turn(t, o)
+	if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 {
+		t.Fatalf("range pick = %+v", c)
+	}
+	if len(blocks.snapshots) != 1 || len(blocks.snapshots[0]) != 1 || blocks.snapshots[0][0].Net != testPrefix(t).Prefix() || blocks.snapshots[0][0].IP != "" {
+		t.Fatalf("snapshots = %+v; want the range checked by its prefix", blocks.snapshots)
+	}
+	fc := forecastOf(t, o)
+	entry, ok := fc.entries[testRange]
+	if !ok || len(fc.entries) != 1 || entry.kind != admission.KindBlockSubnet || entry.partition != admission.PartitionGeneral || fc.picks[admission.PredictCapacityAdmit] != 1 {
+		t.Fatalf("forecast = %+v; want the range admitted under its prefix", fc)
+	}
+	if fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 1 {
+		t.Fatalf("forecast ceiling = %+v; want one unit", fc.ceiling)
+	}
+	if occ := dryRunState(t, o).Occupancy; occ == nil || occ.ShadowOnly != 2 || occ.General.Used != 2 || occ.General.Free != 0 {
+		t.Fatalf("occupancy = %+v; want the range in two general slots", occ)
+	}
+	// The example store names addresses: a range is counted, not stored.
+	if d := dryRunState(t, o); d.RecordErrors != 0 || d.ExamplesLost != 0 {
+		t.Fatalf("examples: %d record errors, %d lost", d.RecordErrors, d.ExamplesLost)
+	}
+	queuedAt(t, o, p, f.host, admission.SeverityCritical, "192.0.2.10")
+	turn(t, o)
+	fc = forecastOf(t, o)
+	if _, kept := fc.entries[testRange]; !kept || len(fc.entries) != 1 || fc.picks[admission.PredictSetFull] != 1 {
+		t.Fatalf("forecast = %+v; want the address set_full beside the range", fc)
+	}
+	if shadows := blocks.shadows[len(blocks.shadows)-1]; len(shadows) != 1 || shadows[0] != testRange {
+		t.Fatalf("snapshot forecast targets = %v; want the range prefix", shadows)
+	}
+	if asked, _, _, _ := panel.state(); len(asked) != 0 {
+		t.Fatalf("the forecast asked the panel %v", asked)
+	}
+	// A new address pick takes the next snapshot; it finds room and waits
+	// for the panel.
+	blocks.set(func(b *fakeBlocks) { b.liveTemp = map[string]bool{testRange: true} })
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.11")
+	turn(t, o)
+	if occ := dryRunState(t, o).Occupancy; occ == nil || occ.ShadowOnly != 0 || occ.General.Free != 2 {
+		t.Fatalf("occupancy = %+v; want no modelled slot for a range the sets hold", occ)
+	}
+	if _, applies := blocks.calls(); len(applies) != 0 || liveUsed(t, o) != 0 {
+		t.Fatalf("a forecast applied %v", applies)
+	}
+}
+
+// A range needs two free slots in one partition and never replaces a
+// block: with one general and one reserved slot free, a Critical range
+// beside a High forecast address is forecast set_full, charging nothing.
+func TestForecastRangeDefersOnFullSet(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	blocks.temp, blocks.limit = 8, 11
+	o, _, _ := policyOwner(t, f, blocks, dryPolicy(1))
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.10")
+	turn(t, o)
+	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityCritical, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	turn(t, o)
+	if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 {
+		t.Fatalf("range pick = %+v", c)
+	}
+	fc := forecastOf(t, o)
+	if _, kept := fc.entries["192.0.2.10"]; !kept || len(fc.entries) != 1 || fc.picks[admission.PredictSetFull] != 1 || fc.picks[admission.PredictCapacityEvict] != 0 {
+		t.Fatalf("forecast = %+v; want the range set_full and the address kept", fc)
+	}
+	if fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 1 {
+		t.Fatalf("forecast ceiling = %+v; want only the address's unit", fc.ceiling)
+	}
+}
+
+// A range the ledger finds covering what must not be blocked, or one the
+// engine guard refuses, is forecast as withheld for collateral: no
+// forecast block, no charge and nothing applied.
+func TestForecastRangeCollateralPredictsRefused(t *testing.T) {
+	for _, layer := range []string{"ledger", "engine guard"} {
+		t.Run(layer, func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			opts := executeOptions(f, blocks)
+			opts.Policy = func() ExecutionPolicy { return dryPolicy(1) }
+			if layer == "ledger" {
+				opts.Collateral = func(p netip.Prefix) (string, bool) { return "trusted_proxy_range", p == testPrefix(t).Prefix() }
+			} else {
+				blocks.refuse[testRange] = firewall.BlockRefusedProtected
+			}
+			o := f.start(opts)
+			id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+			turn(t, o)
+			if c := candidate(t, o, id); c.State != admission.StateWithheld || c.Reason != admission.ReasonCollateral || c.Attempts != 0 {
+				t.Fatalf("range = state %s reason %s attempts %d, want withheld as collateral", c.State, c.Reason, c.Attempts)
+			}
+			fc := forecastOf(t, o)
+			if fc == nil || len(fc.entries) != 0 || fc.picks[admission.PredictCapacityAdmit] != 0 || fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 0 {
+				t.Fatalf("forecast = %+v; want no forecast block or charge", fc)
+			}
+			if _, applies := blocks.calls(); len(applies) != 0 || liveUsed(t, o) != 0 {
+				t.Fatalf("a collateral range applied %v", applies)
+			}
+		})
 	}
 }

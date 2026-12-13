@@ -169,6 +169,10 @@ type Options struct {
 	// nil withholds nothing. It runs under the ledger's lock and must not
 	// call the ledger.
 	Standing admission.StandingLookup
+	// Collateral names what a range block would cut off with the attack,
+	// in every mode, after Standing; nil withholds nothing. It runs under
+	// the ledger's lock, must not call the ledger and must do no I/O.
+	Collateral admission.CollateralLookup
 	// Withheld receives the blocks a turn would have executed and withheld
 	// for customer standing, in one call on the owner goroutine after
 	// their endings commit. It must return promptly and must not call back
@@ -180,8 +184,8 @@ type Options struct {
 }
 
 // Withhold is a block withheld for customer standing: its target, the
-// account with standing there, and the check, entry and finding that
-// asked for it.
+// account with standing at or inside it, and the check, entry and
+// finding that asked for it.
 type Withhold struct {
 	Target         admission.Target
 	Account, Check string
@@ -307,6 +311,12 @@ type Owner struct {
 	// policyHeld is the firewall work a refused policy holds. It waits for
 	// a valid policy as pending work waits for its answer.
 	policyHeld map[admission.CandidateID]bool
+	// Only a selection reports customer standing or collateral through the
+	// refusal callback. Keep those committed endings until the ledger
+	// unlocks.
+	scheduledWithholds []scheduledWithhold
+	// withheld collects the turn's alerts from scheduling and reservation.
+	withheld []Withhold
 	// nextBatch is when the next block batch may start and nextTurn when an
 	// executable owner's next selection may, on the monotonic clock;
 	// arrived is set by a drain that queued work.
@@ -543,6 +553,7 @@ func (o *Owner) start() error {
 		o.ledger = l
 		l.ObserveRefusals(o.countLaterRefusal)
 		l.SetStanding(o.opts.Standing)
+		l.SetCollateral(o.opts.Collateral)
 	}
 	o.syncPreviews()
 	// An existing ledger records elapsed time under its saved limit before
@@ -566,6 +577,11 @@ func (o *Owner) start() error {
 	// report its expired evidence or changed ownership as a response gap.
 	if err = o.refuseDisabled(); err != nil {
 		return err
+	}
+	if o.executable() {
+		if err = o.ledger.PreviewLegacyRanges(o.policy.ExecutableEntries); err != nil {
+			return fmt.Errorf("restoring queued range previews: %w", err)
+		}
 	}
 	if err = o.endEarlierIncidents(); err != nil {
 		return err
@@ -839,6 +855,7 @@ func (o *Owner) halt(clean bool) {
 }
 
 func (o *Owner) shutdown() {
+	defer o.deliverWithheld()
 	defer o.writeComparison(true)
 	if !o.started {
 		return
@@ -1020,6 +1037,7 @@ func (o *Owner) turn() error { return o.runTurn(true) }
 // runTurn is a turn that selects work only when selecting is set; otherwise
 // the queue stays due for a later turn.
 func (o *Owner) runTurn(selecting bool) error {
+	defer o.deliverWithheld()
 	// The next selection's deadline runs from the turn's start, so the
 	// turn's own durable writes cannot push it past the schedule ticker.
 	turnStart := monoNow()
@@ -1181,7 +1199,7 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 		// A deferral already names why the work waits; relabelling it costs a
 		// write the next served turn undoes. Legacy applies a preview, so no
 		// engine gates it.
-		if c.State != admission.StateQueued || c.Key.Kind != admission.KindBlockIP || c.Preview || c.Reason != 0 ||
+		if c.State != admission.StateQueued || !executesKind(c.Key.Kind) || c.PreviewOnly() || c.Reason != 0 ||
 			o.now.Before(c.NotBefore) || answers[id] == admission.AnswerPending || answers[id] == admission.AnswerAllow {
 			continue
 		}
@@ -1192,11 +1210,9 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 	return nil
 }
 
-// serve runs the schedule's picks. With an engine its block_ip picks run
-// as one batch, and a refused policy holds every firewall pick; any other
-// pick, and a block stamped as a preview, is previewed. The schedule has
-// already deferred the work its budgets and the set's free slots cannot
-// serve and revalidated each pick under the same state.
+// serve follows the scheduler's order, batching adjacent addresses and
+// checking ranges individually. A batch that dispatches nothing leaves
+// room for the next picks in this turn.
 func (o *Owner) serve() error {
 	if err := o.refuseDisabled(); err != nil {
 		return err
@@ -1204,17 +1220,19 @@ func (o *Owner) serve() error {
 	if err := o.readSet(); err != nil {
 		return fmt.Errorf("reading queued work: %w", err)
 	}
+	answers := o.answers()
 	var picks []admission.Pick
 	var err error
 	if o.previewsOnly() {
-		picks, err = previewLedger(o.ledger, o.answers())
+		picks, err = previewLedger(o.ledger, answers)
 	} else {
-		picks, err = scheduleLedger(o.ledger, previewLimits, o.answers())
+		picks, err = scheduleLedger(o.ledger, previewLimits, answers)
 	}
+	o.collectScheduleWithholds(answers)
 	if err != nil {
 		return fmt.Errorf("scheduling the queue: %w", err)
 	}
-	var blocks []execPick
+	var batches [][]execPick
 	for _, p := range picks {
 		c, readErr := o.ledger.Candidate(p.ID)
 		if readErr != nil {
@@ -1224,12 +1242,17 @@ func (o *Owner) serve() error {
 		switch {
 		// A preview-stamped block is legacy's to apply: it is previewed,
 		// never held, whatever the policy says now.
-		case !o.executable() || c.Key.Kind == admission.KindChallenge || c.Preview:
+		case !o.executable() || c.Key.Kind == admission.KindChallenge || c.PreviewOnly():
 			err = o.preview(pick)
 		case o.policyErr != nil:
 			err = o.holdForPolicy(pick)
-		case c.Key.Kind == admission.KindBlockIP && o.executing():
-			blocks = append(blocks, pick)
+		case executesKind(c.Key.Kind) && o.executing():
+			last := len(batches) - 1
+			if c.Key.Kind == admission.KindBlockIP && last >= 0 && batches[last][0].c.Key.Kind == admission.KindBlockIP {
+				batches[last] = append(batches[last], pick)
+			} else {
+				batches = append(batches, []execPick{pick})
+			}
 		default:
 			err = o.preview(pick)
 		}
@@ -1237,10 +1260,16 @@ func (o *Owner) serve() error {
 			return err
 		}
 	}
-	switch {
-	case len(blocks) > 0:
-		return o.execute(blocks)
-	case o.executing() && o.policyErr == nil && o.execHold != nil:
+	before := o.nextBatch
+	for _, batch := range batches {
+		if err := o.execute(batch); err != nil {
+			return err
+		}
+		if !o.nextBatch.Equal(before) || o.execHold != nil || o.degraded {
+			break
+		}
+	}
+	if len(batches) == 0 && o.executing() && o.policyErr == nil && o.execHold != nil {
 		if o.ready(o.opts.Blocks(), false) && o.execHold != nil {
 			o.hold(o.execHold, o.applyHold != nil)
 		}
@@ -1328,7 +1357,7 @@ func (o *Owner) previewLive(p execPick) error {
 	case changed:
 		k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionObserve}
 		if c.Preview {
-			step := o.previewStep(p, ended)
+			step := o.previewStep(p, ended, o.now)
 			k.preview = step.Preview
 			o.compare.addStep(step)
 		}
@@ -1337,18 +1366,18 @@ func (o *Owner) previewLive(p execPick) error {
 	return nil
 }
 
-// previewStep describes the stamped pick using its original lifetime even
-// after a reload or restart under a different policy.
-func (o *Owner) previewStep(p execPick, ended admission.Candidate) actionlog.Record {
+// previewStep describes the stamped pick, ended at at, using its original
+// lifetime even after a reload or restart under a different policy.
+func (o *Owner) previewStep(p execPick, ended admission.Candidate, at time.Time) actionlog.Record {
 	c := p.c
 	// The cap only names the expiry in the log. A failed read must not
 	// prevent reporting the committed ending.
-	expires, err := o.cappedExpiry(c, o.now)
+	expires, err := o.cappedExpiry(c, at)
 	if err != nil {
-		expires = o.expiryOf(c, o.now)
+		expires = o.expiryOf(c, at)
 	}
 	return actionlog.Record{
-		Timestamp: o.now, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
+		Timestamp: at, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
 		FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
 		Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
 		Result: decisionObserve, Preview: admission.StampedPreviewFlip(c.Entry, c.PreviewTTL),
@@ -1537,13 +1566,66 @@ func (o *Owner) Refuse(kind admission.Kind, f alert.Finding, via admission.Entry
 }
 
 // countLaterRefusal adds a queued candidate that a later check refused to
-// the hourly comparison, with the refusal's reason and cause, in the hour of
-// the ledger time it ended at. The ledger calls it once the ending commits,
-// on whichever goroutine ended it.
+// the hourly comparison, in the hour of the ledger time it ended at, once
+// the ending commits. Work a schedule withheld for customer standing or as
+// collateral is kept for the turn, which counts it with its preview step
+// or customer alert; only the owner schedules, so those endings arrive on
+// the owner goroutine. Any other refusal is counted at once with its
+// reason and cause, on whichever goroutine ended it.
 func (o *Owner) countLaterRefusal(c admission.Candidate, err error, at time.Time) {
-	k := refusalKey(c, err)
-	k.preview = o.candidateFlip(c)
-	o.compare.addLedgerDecisionAt(k, at)
+	var w *admission.WithheldForCustomer
+	var cw *admission.WithheldForCollateral
+	switch {
+	case errors.As(err, &w):
+		o.scheduledWithholds = append(o.scheduledWithholds, scheduledWithhold{c: c, reason: admission.ReasonCustomerStanding, account: w.Account, at: at})
+	case errors.As(err, &cw):
+		o.scheduledWithholds = append(o.scheduledWithholds, scheduledWithhold{c: c, reason: admission.ReasonCollateral, at: at})
+	default:
+		k := refusalKey(c, err)
+		k.preview = o.candidateFlip(c)
+		o.compare.addLedgerDecisionAt(k, at)
+	}
+}
+
+type scheduledWithhold struct {
+	c       admission.Candidate
+	reason  admission.Reason
+	account string
+	at      time.Time
+}
+
+// A schedule-time ending has no picked lane. Its preview step names the
+// general lane, which every candidate may take.
+func (o *Owner) collectScheduleWithholds(answers map[admission.CandidateID]admission.Answer) {
+	if len(o.scheduledWithholds) == 0 {
+		return
+	}
+	endings := o.scheduledWithholds
+	o.scheduledWithholds = nil
+	canAlert := o.opts.Withheld != nil && !o.degraded && o.mayExecute() && o.opts.Blocks() != nil
+	for _, e := range endings {
+		c := e.c
+		k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: e.reason}
+		id, _ := c.ID() // The ledger committed this candidate under its ID.
+		if c.Preview {
+			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, e.at, e.reason)
+		} else if e.reason == admission.ReasonCustomerStanding && canAlert && !c.PreviewOnly() && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
+			o.noteWithhold(c, e.account)
+		}
+		o.compare.addLedgerDecisionAt(k, e.at)
+	}
+}
+
+func (o *Owner) noteWithhold(c admission.Candidate, account string) {
+	o.withheld = append(o.withheld, Withhold{Target: c.Key.Target, Account: account, Check: c.Check, Entry: c.Entry, FindingID: c.FindingID})
+}
+
+func (o *Owner) deliverWithheld() {
+	batch := o.withheld
+	o.withheld = nil
+	if len(batch) != 0 && o.opts.Withheld != nil {
+		o.opts.Withheld(batch)
+	}
 }
 
 // refusalKey is the hourly comparison key of candidate c refused with err.
@@ -1576,9 +1658,9 @@ func (o *Owner) Respond(kind admission.Kind, target string, e admission.Evidence
 	return o.respond(kind, target, e, via, false, ttl...)
 }
 
-// RespondPreview hands the ingress a block legacy applies itself. The
-// owner only previews it, even while it executes blocks; any other kind
-// is answered as Respond would.
+// RespondPreview hands the ingress an address or range block legacy
+// applies itself. The owner only previews it, even while it executes
+// blocks; any other kind is answered as Respond would.
 func (o *Owner) RespondPreview(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
 	return o.respond(kind, target, e, via, true, ttl...)
 }
@@ -1587,13 +1669,14 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 	if o.ingress == nil {
 		return o.startErr
 	}
-	preview = preview && kind == admission.KindBlockIP
+	entry := entryOf(e, via)
+	preview = (preview && executesKind(kind)) || kind.LegacyRange(entry)
 	var selected time.Duration
 	if len(ttl) == 1 {
 		selected = ttl[0]
 	}
-	refused := compareKey{entry: entryOf(e, via), check: e.Check(), kind: kind, decision: decisionRefused}
-	if preview {
+	refused := compareKey{entry: entry, check: e.Check(), kind: kind, decision: decisionRefused}
+	if preview && kind == admission.KindBlockIP {
 		refused.preview = o.livePreview(admission.StampedPreviewFlip(refused.entry, selected))
 	}
 	var t admission.Target
@@ -1689,6 +1772,9 @@ func (o *Owner) refreshStatus() {
 		if o.policy.BlockPaths != nil {
 			entries, flips := o.policy.BlockPaths()
 			for _, e := range entries {
+				if admission.KindBlockSubnet.LegacyRange(e) {
+					continue
+				}
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
 			}
 			// A dry run writes no live preview steps for the gate to match.

@@ -46,6 +46,15 @@ func (k Kind) CeilingCost() uint32 {
 	return 1
 }
 
+// SetCost is the set elements one block of kind k holds. A range is an
+// interval, stored as two elements, yet charges the ceiling one unit.
+func SetCost(k Kind) int {
+	if k == KindBlockSubnet {
+		return 2
+	}
+	return int(k.CeilingCost())
+}
+
 const ceilingStateVersion = 1
 
 // unitTicks is one unit of credit. A lane of S units per hour gains S ticks
