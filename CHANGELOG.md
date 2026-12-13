@@ -70,6 +70,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Turning IPv6 filtering or country blocking off now takes effect with `csm firewall restart`.
 - After rollback, IPv4 subnet changes still work and IPv6 blocks and allows follow the restored settings.
 - Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat earlier requests that still appear automatic.
+- Mail spray subnet blocks no longer cover a CDN edge or a trusted proxy's clients while admission only previews them.
 
 ## [4.18.0] - 2026-12-06
 
