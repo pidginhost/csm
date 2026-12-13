@@ -1558,9 +1558,9 @@ On a live ledger the block line records the generation of its latest verified bl
 
 The owner caps a re-admission's first attempt at the episode's original verified end: the time left in admission time, added to the lease clock. A retry keeps its first expiry. A re-admission with no time left, or whose episode row has been replaced or lost, is refused as expired, or as invalid in a preview.
 
-A forecast applies a similar cap. When the session has replaced its forecast block at an address, a block that later returns to that address is capped at the replaced block's expiry.
+A forecast keeps the ledger's original verified end even if a shorter forecast block leaves early. Without a verified end, the forecast caps a return at the expiry of the address block it evicted, rotated out or released under a range.
 
-- The forecast applies the cap before the firewall snapshot, and again before deciding each pick, since an earlier pick can replace that address in the same turn.
+- The forecast applies the cap before the firewall snapshot and again before deciding each pick. A range admitted earlier in the turn can then cover the return even if the snapshot found a pending address row.
 - A shortened expiry must still leave the firewall's minimum timeout. Otherwise the return ends uncharged, without changing forecast occupancy or retaining an example.
 
 ### Execution intents (schema 7)

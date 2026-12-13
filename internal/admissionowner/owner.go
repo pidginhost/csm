@@ -1432,25 +1432,27 @@ func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 // expiry did. A retry keeps its first attempt's expiry. A lost or
 // replaced episode cannot grant an older queued return a new lease.
 func (o *Owner) cappedExpiry(c admission.Candidate, now time.Time) (time.Time, error) {
-	return o.capExpiry(c, now, o.expiryOf(c, now))
+	expires, _, err := o.capExpiry(c, now, o.expiryOf(c, now))
+	return expires, err
 }
 
-// capExpiry is cappedExpiry for a pick that would end at expires.
-func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.Time, error) {
+// capExpiry also reports whether the ledger already fixed the episode's
+// end, even when the requested lifetime is shorter.
+func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.Time, bool, error) {
 	if c.Attempts > 0 || c.Key.Kind != admission.KindBlockIP || c.Key.Generation < 2 {
-		return expires, nil
+		return expires, false, nil
 	}
 	end, current, err := verifiedEndLedger(o.ledger, c)
 	if err != nil || !current {
-		return now, err
+		return now, false, err
 	}
 	if end.IsZero() {
-		return expires, nil
+		return expires, false, nil
 	}
 	if capped := now.Add(max(end.Sub(o.now), 0)); capped.Before(expires) {
-		return capped, nil
+		return capped, true, nil
 	}
-	return expires, nil
+	return expires, true, nil
 }
 
 // countArrival counts the ledger's decision on one drained arrival.

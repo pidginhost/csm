@@ -350,7 +350,7 @@ func TestOwnerReadmissionCannotRenewAfterTheEpisodeAdvances(t *testing.T) {
 	}
 	if err := o.do(func() error {
 		lease := blocks.LeaseNow()
-		member, err := o.memberOf(pick, lease)
+		member, _, err := o.memberOf(pick, lease)
 		if err != nil {
 			return err
 		}
