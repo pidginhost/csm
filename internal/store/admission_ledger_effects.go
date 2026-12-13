@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -177,9 +178,10 @@ func loadEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord,
 // admission time, with its recorded elapsed time as the proof a minimum
 // hold needs, and what it did to the victim it claimed (v): a proven
 // removal evicts the victim, whose record gives up its slot and stays,
-// evicted, until its expiry; a spared victim returns to the pool. An
-// attempt without a record (a preview, or one reserved by an earlier
-// build) holds no slot. The block counts a long-block strike.
+// evicted, until its expiry; a spared victim returns to the pool. A range
+// replaces the shorter address blocks inside it. An attempt without a
+// record (a preview, or one reserved by an earlier build) holds no slot.
+// The block counts a long-block strike.
 func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, v admission.VictimOutcome, elapsed time.Duration, verifiedEnd time.Time) error {
 	rec, key, found, err := loadEffect(q.tx, a)
 	if err != nil {
@@ -206,8 +208,51 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 	if err = q.tx.Bucket([]byte(admissionEffectsBucket)).Put(key, data); err != nil {
 		return err
 	}
+	if rec.Kind() == admission.KindBlockSubnet {
+		if err = q.replaceMembers(rec); err != nil {
+			return err
+		}
+	}
 	// Only a live ledger has effect records, so strikes are live-only.
 	return q.strike(c, verifiedEnd)
+}
+
+// replaceMembers releases, as verified range r is recorded, each live
+// verified address block inside it that ends no later than r: the range
+// holds the address for the rest of the member's lifetime. The member's
+// record is gone, names r and frees its slot; the owner removes its row.
+// A longer member keeps both. Keys sort by expiry, so the walk stops at
+// the first record that outlasts r.
+func (q *queueTx) replaceMembers(r admission.EffectRecord) error {
+	b := q.tx.Bucket([]byte(admissionEffectsBucket))
+	var keys [][]byte
+	var members []admission.EffectRecord
+	cur := b.Cursor()
+	for k, v := cur.First(); k != nil; k, v = cur.Next() {
+		m, err := admission.UnmarshalEffectRecord(k, v)
+		if err != nil {
+			return err
+		}
+		if m.ExpiresAt.After(r.ExpiresAt) {
+			break
+		}
+		if m.Kind() == admission.KindBlockIP && heldBlock(m) && q.now.Before(m.ExpiresAt) && r.Target.Covers(m.Target) {
+			keys, members = append(keys, bytes.Clone(k)), append(members, m)
+		}
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	if err := addFeature(q.tx, featureRangeReplace); err != nil {
+		return err
+	}
+	for i, m := range members {
+		m.ReplacedBy = r.Action
+		if err := markGone(q.tx, m, keys[i], q.now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // releaseSlot removes the record attempt a holds, if any, and gives back
@@ -341,6 +386,9 @@ func sweepEffects(tx *bolt.Tx, tick admission.ClockTick) error {
 	}
 	var expired [][]byte
 	var recs []admission.EffectRecord
+	// An undelivered range outcome still needs the member list. Keep
+	// both ends of each link, including ties in either key order.
+	pinned := make(map[admission.ActionID]bool)
 	cur := b.Cursor()
 	for k, v := cur.First(); k != nil; k, v = cur.Next() {
 		rec, err := admission.UnmarshalEffectRecord(k, v)
@@ -350,9 +398,30 @@ func sweepEffects(tx *bolt.Tx, tick admission.ClockTick) error {
 		if tick.Now.Before(rec.ExpiresAt) {
 			break
 		}
+		if by := rec.ReplacedBy; by != "" {
+			if _, checked := pinned[by]; !checked {
+				pending, err := rangeAuditPending(tx, by)
+				if err != nil {
+					return err
+				}
+				pinned[by] = pending
+			}
+			if pinned[by] {
+				continue
+			}
+		}
 		expired, recs = append(expired, k), append(recs, rec)
 	}
 	for i, k := range expired {
+		if rec := recs[i]; pinned[rec.Action] {
+			// Audit retention must never extend the range's slot lease.
+			if rec.Holds() {
+				if err := markGone(tx, rec, k, rec.ExpiresAt); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if recs[i].Victim != (admission.EffectRef{}) {
 			a, err := loadAttempt(tx, recs[i].Action)
 			if err != nil {
@@ -394,7 +463,8 @@ func proveEffects(tx *bolt.Tx) error {
 		if err != nil {
 			return err
 		}
-		if (rec.Long && features&featureLongBlocks == 0) || (rec.Kind() == admission.KindBlockSubnet && features&featureRanges == 0) {
+		if (rec.Long && features&featureLongBlocks == 0) || (rec.Kind() == admission.KindBlockSubnet && features&featureRanges == 0) ||
+			(rec.ReplacedBy != "" && features&featureRangeReplace == 0) {
 			return admission.ErrCorruptRecord
 		}
 		if _, seen := records[rec.Action]; seen {
@@ -411,7 +481,8 @@ func proveEffects(tx *bolt.Tx) error {
 	}); err != nil {
 		return err
 	}
-	if !evictionsAgree(tx, records) {
+	clock, err := loadLedgerClock(tx.Bucket([]byte(admissionMetaBucket)))
+	if err != nil || !evictionsAgree(tx, records) || !replacementsAgree(records, clock.Now()) {
 		return admission.ErrCorruptRecord
 	}
 	tally, err := loadEffectTally(tx)
@@ -484,6 +555,37 @@ func evictionsAgree(tx *bolt.Tx, records map[admission.ActionID]admission.Effect
 		}
 	}
 	return true
+}
+
+// replacementsAgree proves each replaced record against its range, which
+// replaced it as its own application was recorded and lasts at least as
+// long, so the range's record outlives the member's.
+func replacementsAgree(records map[admission.ActionID]admission.EffectRecord, now time.Time) bool {
+	for _, rec := range records {
+		if rec.ReplacedBy == "" {
+			continue
+		}
+		r := records[rec.ReplacedBy]
+		if rec.Gone.After(now) || r.Gone.After(now) || !validReplacement(rec, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// While the history of either end of a replacement remains, it must
+// describe the same verified block as the effect record.
+func verifiedEffectAgrees(rec admission.EffectRecord, a admission.AttemptRecord, c admission.Candidate) bool {
+	return a.State == admission.StateVerified && a.Lane == rec.Lane &&
+		a.ExpiresAt.Equal(rec.ExpiresAt) && a.Finished.Equal(rec.Applied) &&
+		c.Key.Target == rec.Target && c.Long == rec.Long
+}
+
+func validReplacement(member, r admission.EffectRecord) bool {
+	return r.Kind() == admission.KindBlockSubnet && r.Applied.Equal(member.Gone) &&
+		(r.Gone.IsZero() || !r.Gone.Before(r.Applied)) && r.Elapsed >= member.Elapsed &&
+		!member.Gone.Before(member.Applied) && member.Gone.Before(member.ExpiresAt) &&
+		r.Target.Covers(member.Target) && !r.ExpiresAt.Before(member.ExpiresAt)
 }
 
 // evicts reports whether block may take victim's slot: a strictly lower

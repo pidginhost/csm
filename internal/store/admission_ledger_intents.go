@@ -380,59 +380,109 @@ func currentLedger(tx *bolt.Tx) (bool, error) {
 // started. A name the ledger never recorded is not returned: no attempt
 // claims its row. An error means the ledger cannot be read.
 func ReadUnprovenBlockActions(db *DB, ids []string) ([]string, error) {
-	return readBlockActions(db, ids, func(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
-		if a.State == admission.StateVerified {
-			return evictedBlock(tx, a)
-		}
-		return true, nil
-	})
+	out, _, err := readBlockActions(db, ids, func(admission.AttemptRecord) bool { return true })
+	return out, err
 }
 
-// ReadSettledBlockActions returns, in order, the actions among ids whose
-// attempt can have left nothing in the kernel: it failed, ended unknown
-// and was retired once a check after its expiry, or after the lease for a
-// drained one, found nothing of it, or was verified
-// and then evicted by a removal the applier proved or marked gone after
-// two firewall answers found nothing of it. Startup removes their
+// ReadSettledBlockActions returns, in order, the actions among ids that
+// failed, retired after an unknown outcome, or were verified and later
+// evicted, lifted, replaced or observed gone. Startup removes their
 // firewall rows; the other unproven ones stay held. A name the ledger
 // never recorded is not returned. An error means the ledger cannot be read.
 func ReadSettledBlockActions(db *DB, ids []string) ([]string, error) {
-	return readBlockActions(db, ids, func(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
-		if a.State == admission.StateVerified {
-			return evictedBlock(tx, a)
-		}
-		return a.State == admission.StateFailed || (a.State == admission.StateUnknown && a.Retired), nil
+	settled, _, err := ReadBlockSettlements(db, ids)
+	return settled, err
+}
+
+// ReadBlockSettlements also identifies the subset startup must audit as
+// range replacements when it removes the saved rows before restore.
+func ReadBlockSettlements(db *DB, ids []string) ([]string, []string, error) {
+	return readBlockActions(db, ids, func(a admission.AttemptRecord) bool {
+		return a.State == admission.StateFailed || (a.State == admission.StateUnknown && a.Retired)
 	})
 }
 
-// evictedBlock reports whether verified attempt a's block was evicted or
-// marked gone: either way nothing it applied remains, and a restored row
-// would hold an element whose slot the ledger no longer counts.
-func evictedBlock(tx *bolt.Tx, a admission.AttemptRecord) (bool, error) {
+// startupEffect loads a verified attempt's effect. The caller proves
+// replacement links together before returning any actions.
+func startupEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord, error) {
 	// Startup reads before the owner proves the ledger. A damaged layout
 	// must not masquerade as a ledger without effect records.
-	b := tx.Bucket([]byte(admissionEffectsBucket))
 	schema := tx.Bucket([]byte(admissionMetaBucket)).Get(admissionSchemaKey)
 	if len(schema) != 1 || schema[0] < admissionSchemaVersion || schema[0] > admissionSchemaNewest {
-		return false, ErrAdmissionSchema
+		return admission.EffectRecord{}, ErrAdmissionSchema
 	}
 	if _, err := effectLayout(tx, schema[0]); err != nil {
-		return false, err
+		return admission.EffectRecord{}, err
 	}
-	rec, key, found, err := loadEffect(tx, a)
-	if err == nil && !found && b != nil && b.Bucket(key) != nil {
-		return false, admission.ErrCorruptRecord
-	}
+	rec, _, found, err := loadEffect(tx, a)
 	if err == nil && found && !rec.Gone.IsZero() && schema[0] < admissionSchemaEffectGone {
-		return false, admission.ErrCorruptRecord
+		return admission.EffectRecord{}, admission.ErrCorruptRecord
 	}
-	return found && (rec.Evicted || !rec.Gone.IsZero()), err
+	return rec, err
 }
 
-// readBlockActions returns, in order, the recorded actions among ids whose
-// attempt keep accepts.
-func readBlockActions(db *DB, ids []string, keep func(*bolt.Tx, admission.AttemptRecord) (bool, error)) ([]string, error) {
-	var out []string
+// Effects are keyed by expiry then action. A retired range attempt leaves
+// no expiry to look up, and a second key for either action contradicts the
+// link even if one key fits. Walk once for the whole startup batch. Leave
+// unrelated records to the owner's open-time proof.
+func proveStartupReplacements(tx *bolt.Tx, members []admission.EffectRecord) error {
+	if len(members) == 0 {
+		return nil
+	}
+	records := make(map[admission.ActionID]admission.EffectRecord)
+	for _, m := range members {
+		records[m.Action] = admission.EffectRecord{}
+		records[m.ReplacedBy] = admission.EffectRecord{}
+	}
+	idLen := len(members[0].Action)
+	b := tx.Bucket([]byte(admissionEffectsBucket))
+	if err := b.ForEach(func(k, v []byte) error {
+		if len(k) < idLen {
+			return nil
+		}
+		id := admission.ActionID(k[len(k)-idLen:])
+		prev, wanted := records[id]
+		if !wanted {
+			return nil
+		}
+		if prev.Action != "" {
+			return admission.ErrCorruptRecord
+		}
+		rec, err := admission.UnmarshalEffectRecord(k, v)
+		if err != nil {
+			return err
+		}
+		records[id] = rec
+		return nil
+	}); err != nil {
+		return err
+	}
+	clock, err := loadLedgerClock(tx.Bucket([]byte(admissionMetaBucket)))
+	if err != nil || !replacementsAgree(records, clock.Now()) {
+		return admission.ErrCorruptRecord
+	}
+	for id, rec := range records {
+		raw, err := admissionRow(tx.Bucket([]byte(admissionAttemptsBucket)), []byte(id))
+		if err != nil {
+			return err
+		}
+		if raw == nil {
+			// A member came from a retained attempt. Only the range can
+			// have retired, leaving its effect as the proof.
+			continue
+		}
+		a, c, err := attemptAndCandidate(tx, id)
+		if err != nil || !verifiedEffectAgrees(rec, a, c) {
+			return admission.ErrCorruptRecord
+		}
+	}
+	return nil
+}
+
+// readBlockActions returns released verified blocks and the other
+// recorded actions keep accepts, in request order.
+func readBlockActions(db *DB, ids []string, keep func(admission.AttemptRecord) bool) ([]string, []string, error) {
+	var out, replaced []string
 	err := db.bolt.View(func(tx *bolt.Tx) error {
 		if current, err := currentLedger(tx); !current {
 			return err
@@ -441,15 +491,16 @@ func readBlockActions(db *DB, ids []string, keep func(*bolt.Tx, admission.Attemp
 		if attempts == nil {
 			return admission.ErrCorruptRecord
 		}
+		var members []admission.EffectRecord
 		for _, id := range ids {
 			if _, err := admission.ParseActionID(id); err != nil {
 				continue
 			}
-			raw := attempts.Get([]byte(id))
+			raw, err := admissionRow(attempts, []byte(id))
+			if err != nil {
+				return err
+			}
 			if raw == nil {
-				if attempts.Bucket([]byte(id)) != nil {
-					return admission.ErrCorruptRecord
-				}
 				continue
 			}
 			a, err := admission.UnmarshalAttempt(raw)
@@ -459,20 +510,29 @@ func readBlockActions(db *DB, ids []string, keep func(*bolt.Tx, admission.Attemp
 			if string(a.Attempt.ID) != id {
 				return admission.ErrCorruptRecord
 			}
-			kept, err := keep(tx, a)
-			if err != nil {
-				return err
+			if a.State == admission.StateVerified {
+				rec, err := startupEffect(tx, a)
+				if err != nil {
+					return err
+				}
+				if rec.Holds() {
+					continue
+				}
+				if rec.ReplacedBy != "" {
+					members = append(members, rec)
+					replaced = append(replaced, id)
+				}
+			} else if !keep(a) {
+				continue
 			}
-			if kept {
-				out = append(out, id)
-			}
+			out = append(out, id)
 		}
-		return nil
+		return proveStartupReplacements(tx, members)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	return out, replaced, nil
 }
 
 // ReadAdmissionClock returns the admission clock the ledger saved, without

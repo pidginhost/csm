@@ -166,6 +166,9 @@ func TestBlockAdmissionSnapshotClassesTheTimedOccupants(t *testing.T) {
 	if got.Temporary != 5 || got.Admission != 1 || got.Imported != 2 || got.Unclaimed != 4 || got.Drain != 2*time.Hour {
 		t.Fatalf("occupants = %+v; want 5 timed elements: 1 admission, 2 imported, 4 unclaimed with the subnet, draining in 2h", got)
 	}
+	if !maps.Equal(got.AdmissionIPs, map[string]string{"203.0.113.80": state.Blocked[0].ActionID}) {
+		t.Fatalf("admission occupants = %v, want only the live admission address", got.AdmissionIPs)
+	}
 	// A subnet row that ends last sets the drain.
 	state.BlockedNet[0].ExpiresAt = at.Add(3 * time.Hour)
 	writeEngineStateFile(t, f.e.statePath, state)

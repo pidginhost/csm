@@ -747,9 +747,10 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// a hosting panel's self-service unban: it lifts the block but keeps the
 	// address's mail failure history, so renewed spraying is blocked again.
 	// Only an admin credential makes this an operator release.
+	admin := s.adminCredential(r)
 	if s.blocker != nil {
 		var unblockErr error
-		if s.adminCredential(r) {
+		if admin {
 			unblockErr = s.blocker.UnblockIP(req.IP)
 		} else if u, ok := s.blocker.(selfUnbanner); ok {
 			unblockErr = u.UnbanIP(req.IP)
@@ -769,13 +770,15 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// A subnet an operator blocked, or whose automatic ownership is
 	// unproven, stays: one address's unban must not reopen it, whoever
 	// asks. An unconfirmed admission range stays for its owner to settle.
+	// A self-service unban keeps a confirmed admission range too: it stands
+	// in for the member blocks it replaced.
 	subnetRemoved, subnetKept := "", ""
 	for _, sn := range s.unbanSubnetRows() {
 		_, network, err := net.ParseCIDR(sn.CIDR)
 		if err != nil || !network.Contains(parsedIP) {
 			continue
 		}
-		if !sn.ConfirmedAutomatic() {
+		if !sn.ConfirmedAutomatic() || (sn.ActionID != "" && !admin) {
 			if subnetKept == "" {
 				subnetKept = sn.CIDR
 			}

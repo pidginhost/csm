@@ -37,7 +37,7 @@ func TestLiftBlockActionsAgesClaimsAndTimeoutsDuringWrite(t *testing.T) {
 		clock.step(time.Hour)
 		return write(path, perm, state)
 	}
-	got, err := f.e.LiftBlockActions([]BlockAction{long, shared, short})
+	got, err := f.e.LiftBlockActions([]BlockAction{long, shared, short}, "")
 	if err != nil || !slices.Equal(got, []bool{true, true, false}) {
 		t.Fatalf("lift = %v, %v", got, err)
 	}
@@ -69,17 +69,30 @@ func TestLiftBlockActionsRetriesVisibleRemoval(t *testing.T) {
 		return nil
 	}
 	for i := 1; i < 3; i++ {
-		got, err := f.e.LiftBlockActions([]BlockAction{action})
+		got, err := f.e.LiftBlockActions([]BlockAction{action}, "")
 		if !errors.Is(err, cause) || got != nil || writes != i || f.sends != 0 {
 			t.Fatalf("unconfirmed lift = %v, %v, writes %d, sends %d", got, err, writes, f.sends)
 		}
 	}
-	got, err := f.e.LiftBlockActions([]BlockAction{action})
+	got, err := f.e.LiftBlockActions([]BlockAction{action}, "")
 	if err != nil || !slices.Equal(got, []bool{true}) || writes != 3 || f.sends != 1 {
 		t.Fatalf("retried lift = %v, %v, writes %d, sends %d", got, err, writes, f.sends)
 	}
 	if audit := liftAudit(t, f.e); !slices.Equal(audit, [][3]string{{"lift", SourceAutoResponse, ""}}) {
 		t.Fatalf("file audit after retry = %v", audit)
+	}
+}
+
+func TestLiftBlockActionsAuditsReason(t *testing.T) {
+	action := BlockAction{Action: "replaced", IP: "192.0.2.56"}
+	f := newBatchFixture(t, FirewallState{Blocked: []BlockedEntry{{IP: action.IP, ActionID: action.Action}}})
+	f.live[action.IP] = time.Hour
+	const reason = "replaced by a range block"
+	if got, err := f.e.LiftBlockActions([]BlockAction{action}, reason); err != nil || !slices.Equal(got, []bool{true}) {
+		t.Fatalf("lift = %v, %v", got, err)
+	}
+	if audit := liftAudit(t, f.e); !slices.Equal(audit, [][3]string{{"lift", SourceAutoResponse, reason}}) {
+		t.Fatalf("file audit = %v, want the reason", audit)
 	}
 }
 
@@ -93,11 +106,11 @@ func TestLiftBlockActionsRetriesWholeBatchAfterExpiry(t *testing.T) {
 		return nltest.Error(int(syscall.ENOENT), req)
 	}
 	actions := []BlockAction{expired, live}
-	if got, err := f.e.LiftBlockActions(actions); !errors.Is(err, syscall.ENOENT) || got != nil || f.sends != 1 {
+	if got, err := f.e.LiftBlockActions(actions, ""); !errors.Is(err, syscall.ENOENT) || got != nil || f.sends != 1 {
 		t.Fatalf("rejected batch = %v, %v, sends %d", got, err, f.sends)
 	}
 	f.reply, f.sent = nil, nil
-	if got, err := f.e.LiftBlockActions(actions); err != nil || !slices.Equal(got, []bool{true, true}) || f.sends != 2 {
+	if got, err := f.e.LiftBlockActions(actions, ""); err != nil || !slices.Equal(got, []bool{true, true}) || f.sends != 2 {
 		t.Fatalf("retried batch = %v, %v, sends %d", got, err, f.sends)
 	}
 	if len(liftDeleted(t, f.sent, "blocked_ips")) != 0 || !slices.Equal(liftDeleted(t, f.sent, "blocked_ips6"), []string{live.IP}) {
@@ -124,14 +137,14 @@ func TestLiftBlockActionsRequiresReadableOwnershipOnRetry(t *testing.T) {
 			}
 		}
 		for range 2 {
-			got, err := f.e.LiftBlockActions([]BlockAction{action})
+			got, err := f.e.LiftBlockActions([]BlockAction{action}, "")
 			if !errors.Is(err, ErrBlockBatchState) || got != nil || f.sends != 0 {
 				t.Fatalf("preserved %t: unreadable ownership returned %v, %v, sends %d", preserved, got, err, f.sends)
 			}
 		}
 		other := BlockedEntry{IP: action.IP, ActionID: "local"}
 		writeRawFirewallState(t, f.e, FirewallState{Blocked: []BlockedEntry{other}})
-		got, err := f.e.LiftBlockActions([]BlockAction{action})
+		got, err := f.e.LiftBlockActions([]BlockAction{action}, "")
 		if err != nil || !slices.Equal(got, []bool{true}) || f.sends != 0 {
 			t.Fatalf("preserved %t: restored ownership returned %v, %v, sends %d", preserved, got, err, f.sends)
 		}
@@ -152,7 +165,7 @@ func TestLiftBlockActionsPreservesRawClaims(t *testing.T) {
 	f.e.loadStateFile()
 	f.e.unverifiedBlockActions = map[string]bool{local.ActionID: true}
 	f.live["2001:db8::57"], f.live[legacy.IP] = time.Hour, time.Hour
-	got, err := f.e.LiftBlockActions([]BlockAction{central, {Action: retireID(legacy), IP: legacy.IP}})
+	got, err := f.e.LiftBlockActions([]BlockAction{central, {Action: retireID(legacy), IP: legacy.IP}}, "")
 	if err != nil || !slices.Equal(got, []bool{true, true}) || f.sends != 0 {
 		t.Fatalf("shared and imported addresses returned %v, %v, sends %d", got, err, f.sends)
 	}
@@ -171,7 +184,7 @@ func TestLiftBlockActionsWaitsForUnreadableFamily(t *testing.T) {
 	f.e.cfg.IPv6 = false
 	f.live[six.IP], f.live[four.IP] = time.Hour, time.Hour
 	writes := f.countWrites(t)
-	got, err := f.e.LiftBlockActions([]BlockAction{six, four})
+	got, err := f.e.LiftBlockActions([]BlockAction{six, four}, "")
 	if err != nil || !slices.Equal(got, []bool{false, true}) || *writes != 1 || f.sends != 1 {
 		t.Fatalf("mixed lift = %v, %v, writes %d, sends %d", got, err, *writes, f.sends)
 	}
@@ -181,9 +194,53 @@ func TestLiftBlockActionsWaitsForUnreadableFamily(t *testing.T) {
 	}
 	f.e.cfg.IPv6 = true
 	f.sent = nil
-	got, err = f.e.LiftBlockActions([]BlockAction{six})
+	got, err = f.e.LiftBlockActions([]BlockAction{six}, "")
 	if err != nil || !slices.Equal(got, []bool{true}) || *writes != 1 || f.sends != 2 ||
 		!slices.Equal(liftDeleted(t, f.sent, "blocked_ips6"), []string{six.IP}) {
 		t.Fatalf("IPv6 retry = %v, %v, writes %d, sends %d", got, err, *writes, f.sends)
+	}
+}
+
+func TestReplacementLiftAfterOperatorRemoval(t *testing.T) {
+	const ip = "192.0.2.56"
+	for _, reblocked := range []bool{false, true} {
+		var state FirewallState
+		if reblocked {
+			state.Blocked = []BlockedEntry{{IP: ip, Reason: "operator"}}
+		}
+		f := newBatchFixture(t, state)
+		if reblocked {
+			f.live[ip] = 0
+		}
+		got, err := f.e.LiftBlockActions([]BlockAction{{IP: ip, Action: "replaced"}}, "replaced by a range block")
+		if err != nil || !slices.Equal(got, []bool{true}) || f.sends != 0 || len(liftRows(t, f)) != len(state.Blocked) {
+			t.Fatalf("reblocked %t: got %v, %v, sends %d, rows %v", reblocked, got, err, f.sends, liftRows(t, f))
+		}
+		if audit := liftAudit(t, f.e); len(audit) != 0 {
+			t.Fatalf("audited an absent row: %+v", audit)
+		}
+	}
+}
+
+func TestStartupAuditsOnlyRemovedReplacements(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "firewall")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{statePath: dir, cfg: &FirewallConfig{}}
+	writeEngineStateFile(t, dir, FirewallState{Blocked: []BlockedEntry{
+		{IP: "192.0.2.1", ActionID: "member", Unverified: true},
+		{IP: "192.0.2.2", ActionID: "failed", Unverified: true},
+	}})
+	for _, want := range []int{2, 0} {
+		n, err := e.RemoveBlockActionRows([]string{"member", "absent", "failed"}, "member", "absent")
+		if err != nil || n != want {
+			t.Fatalf("removed %d, %v, want %d", n, err, want)
+		}
+	}
+	audit := ReadAuditLog(root, 10)
+	if len(audit) != 1 || audit[0].IP != "192.0.2.1" || audit[0].Action != "lift" || audit[0].Reason != "replaced by a range block" {
+		t.Fatalf("startup audit = %+v", audit)
 	}
 }

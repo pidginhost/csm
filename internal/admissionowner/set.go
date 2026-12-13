@@ -30,6 +30,7 @@ func (o *Owner) readSet() error {
 	}
 	adm, err := engine.BlockAdmissionSnapshot(nil, nil)
 	if err == nil && adm.Admission > 0 {
+		countPendingRows(&adm, o.replaced)
 		// Admission rows beyond the ledger's own records, as after a lost
 		// ledger, hold slots no record can give up.
 		var holds admission.EffectTally
@@ -51,6 +52,21 @@ func (o *Owner) readSet() error {
 		o.ledger.SetImports(importVictims(adm.Imports))
 	}
 	return nil
+}
+
+// A pending reservation or a missing range still holds ledger slots
+// without corresponding elements. Subtracting totals alone would hide
+// released addresses behind those slots. Count only the same action still
+// occupying its address, once, before comparing the remaining totals.
+func countPendingRows(adm *firewall.BlockAdmission, rows []firewall.BlockAction) {
+	for _, row := range rows {
+		if adm.AdmissionIPs[row.IP] == row.Action {
+			delete(adm.AdmissionIPs, row.IP)
+			adm.Admission--
+			adm.Unclaimed++
+			adm.Drain = -time.Second
+		}
+	}
 }
 
 // importVictims is the engine's import list as the ledger takes it: known

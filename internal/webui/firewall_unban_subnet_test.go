@@ -191,9 +191,80 @@ func (b *recordingSubnetBlocker) UnblockSubnetIfUnchanged(expected firewall.Subn
 	return b.fullBlocker.UnblockSubnetIfUnchanged(expected)
 }
 
+// postScopedUnban posts an unban through the router with a token of scope.
+func postScopedUnban(t *testing.T, s *Server, ip, scope string) *httptest.ResponseRecorder {
+	t.Helper()
+	token := randomBrowserCredential()
+	addPolicyToken(s, config.WebUIToken{Name: "caller", Token: token, Scope: scope})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/firewall/unban", strings.NewReader(`{"ip":"`+ip+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	s.httpSrv.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("unban %s status = %d; body=%s", ip, w.Code, w.Body.String())
+	}
+	return w
+}
+
+// A confirmed admission range stands in for the member blocks it
+// replaced, so a hosting panel's self-service unban keeps it and only an
+// admin removes it. A legacy automatic range goes for either credential.
+func TestUnbanAdmissionRangeNeedsAdmin(t *testing.T) {
+	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	admission := firewall.SubnetEntry{CIDR: "203.0.113.0/24", Reason: "lane general", Source: firewall.SourceAutoResponse, BlockedAt: expires.Add(-2 * time.Hour), ExpiresAt: expires, ActionID: "act_range"}
+	legacy := firewall.SubnetEntry{CIDR: "203.0.113.0/25", Reason: "auto-netblock", Source: firewall.SourceAutoResponse, Automatic: true}
+	for _, tc := range []struct {
+		scope, removed, kept string
+		surviving            []string
+	}{
+		{scope: "admin", removed: admission.CIDR},
+		{scope: "unban", removed: legacy.CIDR, kept: admission.CIDR, surviving: []string{admission.CIDR}},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			s := newTestServer(t, "")
+			fb := newFullBlocker()
+			s.blocker = fb
+			for _, row := range []firewall.SubnetEntry{admission, legacy} {
+				fb.subnetsBlocked[row.CIDR] = row.Reason
+			}
+			dir := filepath.Join(s.cfg.StatePath, "firewall")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(firewall.FirewallState{BlockedNet: []firewall.SubnetEntry{admission, legacy}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w := postScopedUnban(t, s, "203.0.113.5", tc.scope)
+			var result struct {
+				Removed string `json:"subnet_removed"`
+				Kept    string `json:"subnet_kept"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Removed != tc.removed || result.Kept != tc.kept {
+				t.Errorf("subnet result = %+v, want removed %q kept %q", result, tc.removed, tc.kept)
+			}
+			if len(fb.subnetsBlocked) != len(tc.surviving) {
+				t.Fatalf("surviving subnets = %v, want %v", fb.subnetsBlocked, tc.surviving)
+			}
+			for _, cidr := range tc.surviving {
+				if _, ok := fb.subnetsBlocked[cidr]; !ok {
+					t.Fatalf("surviving subnets = %v, want %v", fb.subnetsBlocked, tc.surviving)
+				}
+			}
+		})
+	}
+}
+
 // A range admission applied and confirmed is CSM's own automatic block:
-// an unban it covers removes that row as read, so the engine refuses a
-// replacement. A range whose apply was never confirmed is not enforced
+// an admin unban it covers removes that row as read, so the engine refuses
+// a replacement. A range whose apply was never confirmed is not enforced
 // and stays for its owner to settle.
 func TestUnbanRemovesConfirmedAdmissionRange(t *testing.T) {
 	s := newTestServer(t, "")
@@ -216,7 +287,7 @@ func TestUnbanRemovesConfirmedAdmissionRange(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w := postUnban(t, s, "203.0.113.5")
+	w := postScopedUnban(t, s, "203.0.113.5", "admin")
 	var result struct {
 		Removed string `json:"subnet_removed"`
 		Kept    string `json:"subnet_kept"`
@@ -263,7 +334,7 @@ func TestUnbanUsesEnforcedRangeLeases(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	postUnban(t, s, "203.0.113.5")
+	postScopedUnban(t, s, "203.0.113.5", "admin")
 	if len(fb.asked) != 1 || fb.asked[0] != live || len(fb.subnetsBlocked) != 0 {
 		t.Fatalf("asked for %+v, remaining %v, want only the live range removed", fb.asked, fb.subnetsBlocked)
 	}
