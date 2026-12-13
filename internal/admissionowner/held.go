@@ -2,6 +2,7 @@ package admissionowner
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/firewall"
@@ -82,17 +83,20 @@ func (o *Owner) liftExempt(actions []firewall.BlockAction, held []bool) {
 			}
 		}
 	}
-	previous := o.exemptErr
-	if len(rows) == 0 {
-		o.exemptErr = nil
-	} else {
-		// The held check spaces retries. A range the engine cannot read,
-		// as with IPv6 off, answers false after its saved row is dropped:
-		// no fault, and the next check asks again.
+	// A held check can name more than one lift batch. Try each once so
+	// unread IPv6 ranges cannot starve later rows. Only the next held
+	// check retries, and a later success must not hide an earlier fault.
+	var firstErr error
+	for batch := range slices.Chunk(rows, firewall.MaxBlockBatchMembers) {
 		var wait retryBackoff
-		o.liftRows(&rows, &o.exemptErr, &wait, exemptRangeReason, "lifting exempt ranges")
+		fault := o.exemptErr // A deferred lift leaves the last fault intact.
+		o.liftRows(&batch, &fault, &wait, exemptRangeReason, "lifting exempt ranges")
+		if firstErr == nil {
+			firstErr = fault
+		}
 	}
-	if previous != o.exemptErr {
+	if firstErr != o.exemptErr {
+		o.exemptErr = firstErr
 		o.refreshStatus()
 	}
 }

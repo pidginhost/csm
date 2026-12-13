@@ -2,6 +2,7 @@ package admissionowner
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -578,5 +579,128 @@ func TestOwnerExemptLiftWaitsForLiveMode(t *testing.T) {
 	}
 	if lifts := blocks.liftCalls(); len(lifts) != 0 {
 		t.Fatalf("lifts = %+v, want none in dry run", lifts)
+	}
+}
+
+// A reservation holds both slots before the range is verified. Neither
+// that hold nor an unknown outcome authorizes an exempt lift.
+func TestOwnerExemptLiftRequiresVerification(t *testing.T) {
+	for _, outcome := range []admission.Disposition{admission.DispositionApplied, admission.DispositionUnknown} {
+		t.Run(outcome.String(), func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			opts := executeOptions(f, blocks)
+			var exempt atomic.Bool
+			opts.Collateral = func(netip.Prefix) (string, bool) { return "trusted_proxy_range", exempt.Load() }
+			o := f.start(opts)
+			target := testPrefix(t)
+			id, now := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, target)
+			var a admission.AttemptRecord
+			if err := o.do(func() error {
+				var err error
+				_, a, _, err = o.ledger.Reserve(id, admission.LaneGeneral, now.Add(time.Hour))
+				if err != nil {
+					return err
+				}
+				exempt.Store(true)
+				if err = o.observeHeld(); err != nil {
+					return err
+				}
+				if _, _, _, err = o.ledger.Execute(a.Attempt.ID); err != nil {
+					return err
+				}
+				if err = o.observeHeld(); err != nil {
+					return err
+				}
+				_, _, err = o.ledger.Finish(a.Attempt.ID, outcome)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(blocks.heldCalls()) != 0 || len(blocks.liftCalls()) != 0 {
+				t.Fatal("checked or lifted an unfinished range")
+			}
+			if err := o.do(o.observeHeld); err != nil {
+				t.Fatal(err)
+			}
+			var want [][]firewall.BlockAction
+			if outcome == admission.DispositionApplied {
+				want = [][]firewall.BlockAction{{{Action: string(a.Attempt.ID), Net: target.Prefix()}}}
+			}
+			if got := blocks.liftCalls(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("lifts = %+v, want %+v", got, want)
+			}
+			if st := ledgerStatus(t, o); st.Effects.General != 2 {
+				t.Fatalf("effects = %+v, want both slots still held", st.Effects)
+			}
+		})
+	}
+}
+
+// A held answer can name more ranges than one lift accepts. An unread
+// IPv6 batch must not starve the IPv4 range behind it, and its faults
+// must survive a successful later batch in the same check.
+func TestOwnerExemptLiftReachesEveryBatch(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	blocks.liftHeld = make(map[string]bool)
+	opts := executeOptions(f, blocks)
+	opts.Caps = func() admission.Caps { return admission.Caps{IPv6: true} }
+	var exempt atomic.Bool
+	opts.Collateral = func(netip.Prefix) (string, bool) { return "infra_range", exempt.Load() }
+	o := f.start(opts)
+	mono := heldMono(t, o)
+	const n = firewall.MaxBlockBatchMembers
+	// Start the held cursor only after all ranges are in expiry order.
+	setOwnerHook(t, o, &o.heldAt, mono.read().Add((n+1)*time.Minute))
+	var want []firewall.BlockAction
+	for i := 0; i <= n; i++ {
+		prefix := testRange
+		if i < n {
+			prefix = fmt.Sprintf("2001:db8:%x::/64", i+1)
+			blocks.set(func(b *fakeBlocks) { b.liftHeld[prefix] = true })
+		}
+		target, err := admission.CanonicalPrefix(prefix, opts.Caps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, target.Prefix().Addr().Next().String(), admission.KindBlockSubnet, target)
+		turn(t, o)
+		c := candidate(t, o, id)
+		if c.State != admission.StateVerified {
+			t.Fatalf("%s = %s (%s), want verified", prefix, c.State, c.Reason)
+		}
+		a := attemptOf(t, o, c)
+		want = append(want, firewall.BlockAction{Action: string(a.Attempt.ID), Net: target.Prefix()})
+		// Let the ledger replenish its history budget between ranges.
+		mono.advance(time.Minute)
+		f.host.advance(time.Minute)
+		if err := o.do(o.tick); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exempt.Store(true)
+	later(t, o, f, mono)
+	if calls := blocks.liftCalls(); len(calls) != 2 || !slices.Equal(calls[0], want[:n]) || !slices.Equal(calls[1], want[n:]) {
+		t.Fatalf("got %d lifts, want one full IPv6 batch and the IPv4 range", len(calls))
+	}
+	if fault := o.Status().Owner.RetirementError; fault != "" {
+		t.Fatalf("unread ranges raised a fault: %s", fault)
+	}
+	engine := liftTestEngine{blocks, func(batch []firewall.BlockAction) ([]bool, error) {
+		if batch[0].Net.Addr().Is6() {
+			return nil, errors.New("first batch failed")
+		}
+		return blocks.LiftBlockActions(batch, exemptRangeReason)
+	}}
+	setOwnerHook(t, o, &o.opts.Blocks, func() BlockEngine { return engine })
+	later(t, o, f, mono)
+	if calls := blocks.liftCalls(); len(calls) != 3 || !slices.Equal(calls[2], want[n:]) {
+		t.Fatal("first batch failure blocked the next lift")
+	}
+	if fault := o.Status().Owner.RetirementError; !strings.Contains(fault, "first batch failed") {
+		t.Fatalf("later lift lost the first batch fault: %q", fault)
 	}
 }
