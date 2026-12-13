@@ -1511,11 +1511,11 @@ func arrivalRequest(s admission.Submission) (admission.CandidateRequest, error) 
 // It counts nothing: a path may mint a root before it knows it will
 // answer it. Mint takes no owner lock: funnels call it on their own
 // goroutines.
-func (o *Owner) Mint(f alert.Finding) (admission.Evidence, error) {
+func (o *Owner) Mint(f alert.Finding, peers ...*checks.WebPeerBatch) (admission.Evidence, error) {
 	if o.ingress == nil {
 		return admission.Evidence{}, o.startErr
 	}
-	producer, in, err := checks.AdmissionEvidence(f)
+	producer, in, err := checks.AdmissionEvidence(f, peers...)
 	if err != nil {
 		return admission.Evidence{}, err
 	}

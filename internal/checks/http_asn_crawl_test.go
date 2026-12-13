@@ -630,17 +630,17 @@ func TestASNCrawlFindingCarriesConstituents(t *testing.T) {
 	}
 }
 
-// Each crawl subnet carries the newest addresses, which bound the evidence
-// work per subnet, and beyond them the newest forwarded address and the
-// newest known edge: either one vetoes the whole subnet. An address
-// without a kept line has nothing to mint, so a subnet holding only such
-// addresses carries none.
+// The scan keeps older addresses for peer checks. Each subnet mints only
+// the newest ones, plus the newest forwarded address and known edge if
+// older. A direct address without a kept line supplies no evidence.
 func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	withKnownProxyPrefixes(t, "198.51.100.200/31")
 	SetASNLookup(func(string) (uint, string) { return 64500, "DocNet" })
 	t.Cleanup(func() { SetASNLookup(nil) })
 	cfg := configWithASNCrawlDefaults(t)
 	cfg.Thresholds.HTTPASNCrawlMinIPs, cfg.Thresholds.HTTPASNCrawlMinExpensive = 1, 1
+	cfg.Thresholds.HTTPASNCrawlSaturation = 1
+	withPHPWorkers(t, map[string]int{"shop": 1})
 	scan := mustTime("2026-11-09T12:30:00Z")
 	s := newDomlogStatsAt(scan)
 	seen := func(ip string, ago int, direct, kept bool) {
@@ -677,14 +677,26 @@ func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("findings %+v, want one crawl", out)
 	}
+	if got, want := len(out[0].SprayConstituents), bound+5+4+2; got != want {
+		t.Fatalf("scan kept %d addresses, want %d including older clients", got, want)
+	}
+	a, minted := withCrawlAdmission(t)
+	a.executes = true
+	withBlocker(t)
+	withChallengeList(t, nil)
+	AutoBlockIPs(liveAutoBlockConfig(t), out)
 	got := map[string][]string{}
-	for _, c := range out[0].SprayConstituents {
-		got[asnCrawlGroupCIDR(c.Address)] = append(got[asnCrawlGroupCIDR(c.Address)], c.Address)
+	for _, c := range *minted {
+		if c.SourceIP == "" {
+			continue // the range with no observation answers as an aggregate
+		}
+		subnet := asnCrawlGroupCIDR(c.SourceIP)
+		got[subnet] = append(got[subnet], c.SourceIP)
 		wantKind := admission.AttributionHTTPPeer
-		if c.Address == "198.51.100.100" {
+		if c.SourceIP == "198.51.100.100" {
 			wantKind = admission.AttributionTrustedHTTPChain
 		}
-		if c.Attribution != wantKind || c.Observation.Cursor != "c-"+c.Address || c.Observation.Producer != string(ProducerDomlogScan) {
+		if c.Attribution != wantKind || c.Observation.Cursor != "c-"+c.SourceIP || c.Observation.Producer != string(ProducerDomlogScan) {
 			t.Fatalf("constituent %+v, want its own line read as %s", c, wantKind)
 		}
 	}

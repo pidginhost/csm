@@ -290,31 +290,39 @@ type reviewedEvidenceRestore struct {
 var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 	"internal/checks.respondConstituents": {
 		reason: "names each root of a mail spray or ASN crawl range by an address its tracker counted inside the range, read as the tracker's parser read it",
-		declaration: `func respondConstituents(f alert.Finding, cidr string, via admission.Entry) bool {
-	constituents := constituentsIn(f.SprayConstituents, cidr)
-	if len(constituents) == 0 {
-		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via)
-		return refusesTarget(mintErr) || taken && mintErr == nil
-	}
+		declaration: `func respondConstituents(f alert.Finding, cidr string, via admission.Entry, peers *WebPeerBatch) bool {
 	a := getResponseAdmission()
 	if a == nil {
 		return false
 	}
+	constituents := f.SprayConstituents
+	if via == admission.EntryASNCrawl {
+		constituents = constituentsIn(constituents, cidr)
+	} else {
+		// A mail tracker already groups the entire spray by subnet.
+		constituents = slices.Clone(constituents)
+	}
+	if len(constituents) == 0 {
+		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via)
+		return refusesTarget(mintErr) || taken && mintErr == nil
+	}
 	const kind = admission.KindBlockSubnet
 	live, executes := a.ExecutesBlock(via, f.BlockTTL)
 	slices.SortFunc(constituents, newestConstituentFirst)
+	protected := false
+	if via == admission.EntryASNCrawl {
+		// One address cannot claim every site the crawl visited.
+		f.Claims = nil
+		constituents, protected = peers.crawlMintCandidates(constituents, f.Timestamp)
+	}
 	// An older address can veto the range after the candidate fills.
 	// Check every address before any root can authorize a live block.
 	roots := make([]admission.Evidence, 0, min(len(constituents), admission.MaxRoots))
-	protected := false
 	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		// A root names one address's line, so it claims none of the
-		// sites the whole finding saw.
-		root.Claims = nil
-		e, err := mintResponse(a, kind, root, via)
+		e, err := mintResponse(a, kind, root, via, peers)
 		if err != nil {
 			protected = protected || refusesTarget(err)
 		} else if len(roots) < admission.MaxRoots {

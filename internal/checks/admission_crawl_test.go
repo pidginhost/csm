@@ -1,0 +1,184 @@
+package checks
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/alert"
+)
+
+func TestCrawlProtectsForwardedClientDespiteRewrite(t *testing.T) {
+	withHTTPRewrite(t, activeRewrite)
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1")
+	f.SprayConstituents[0].Attribution = admission.AttributionTrustedHTTPChain
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if len(b.blockedSubnet) != 0 || len(a.responses()) != 0 || !slices.Equal(a.refusedVia, []admission.Entry{admission.EntryASNCrawl}) {
+		t.Fatalf("legacy %v, submissions %v, refusals %v", b.blockedSubnet, a.responses(), a.refusedVia)
+	}
+}
+
+// A partial line can identify a protected address even though its cursor
+// cannot supply evidence for a block.
+func TestCrawlProtectsAddressesWithoutKeptLines(t *testing.T) {
+	withKnownProxyPrefixes(t, "198.51.100.1/32")
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	cfg := liveAutoBlockConfig(t)
+	s := newDomlogStatsAt(time.Now())
+	s.markForwarded(asnCrawlForwardKey("shop"), "203.0.113.1", false)
+	asn := &asnCrawlASN{ips: map[string]scanRecord{"198.51.100.1": {}, "203.0.113.1": {}, "192.0.2.1": {}}}
+	f := crawlFinding([]string{"198.51.100.0/24", "203.0.113.0/24", "192.0.2.0/24"})
+	f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, cfg)
+	AutoBlockIPs(cfg, []alert.Finding{f})
+	if !slices.Equal(b.blockedSubnet, f.CIDRs[2:]) || len(a.responses()) != 0 {
+		t.Fatalf("legacy %v, submissions %v, want only the unprotected subnet left to legacy", b.blockedSubnet, a.responses())
+	}
+}
+
+// The peer log may only reveal the oldest client's proxy when it is
+// drained, after the detector has emitted its finding.
+func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	a, minted := withCrawlAdmission(t)
+	a.executes = true
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	cfg := liveAutoBlockConfig(t)
+	f := crawlFinding([]string{"198.51.100.0/24"})
+	asn := &asnCrawlASN{ips: make(map[string]scanRecord)}
+	const count = 4*admission.MaxRoots + 3
+	for i := 1; i <= count; i++ {
+		ip := fmt.Sprintf("198.51.100.%d", i)
+		at := f.Timestamp.Add(time.Duration(i-count) * time.Second)
+		asn.ips[ip] = scanRecord{at: at, stream: "domlog", cursor: "crawl-" + ip, kind: admission.AttributionHTTPPeer}
+		webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
+	}
+	s := newDomlogStatsAt(f.Timestamp)
+	f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, cfg)
+	withHTTPRewrite(t, activeRewrite)
+	drains := 0
+	SetWebPeerDrain(func(time.Duration) bool {
+		drains++
+		webPeers.observe(asn.ips["198.51.100.1"].at, netip.MustParseAddr("198.51.100.1"), PeerProxied)
+		return true
+	})
+	AutoBlockIPs(cfg, []alert.Finding{f})
+	got := a.responses()
+	if len(b.blockedSubnet) != 0 || len(got) != admission.MaxRoots || len(a.refusedVia) != 1 || drains != 1 || len(*minted) != 4*admission.MaxRoots+1 {
+		t.Fatalf("legacy %v, roots %d, refusals %v, drains %d, mints %d", b.blockedSubnet, len(got), a.refusedVia, drains, len(*minted))
+	}
+	for _, call := range got {
+		if !call.preview {
+			t.Fatalf("submitted live block despite proxied client: %+v", call)
+		}
+	}
+}
+
+func TestCrawlSharesPeerDrainAcrossRanges(t *testing.T) {
+	for _, success := range []bool{false, true} {
+		t.Run(fmt.Sprint("success=", success), func(t *testing.T) {
+			t.Cleanup(ResetWebPeersForTest())
+			withHTTPRewrite(t, activeRewrite)
+			a, _ := withCrawlAdmission(t)
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			f := crawlFinding([]string{"198.51.100.0/24", "203.0.113.0/24"}, "198.51.100.1", "198.51.100.2", "203.0.113.1")
+			for _, c := range f.SprayConstituents {
+				webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerDirect)
+			}
+			later := crawlFinding([]string{"192.0.2.0/24"}, "192.0.2.1")
+			later.Timestamp = f.Timestamp.Add(time.Second)
+			c := later.SprayConstituents[0]
+			webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerDirect)
+			now := later.Timestamp
+			webPeerClock = func() time.Time { return now }
+			webPeerSleep = func(wait time.Duration) { now = now.Add(wait) }
+			drains := 0
+			SetWebPeerDrain(func(time.Duration) bool {
+				drains++
+				if now.Before(later.Timestamp.Add(webPeerSettle)) {
+					t.Fatal("reader started before the newest crawl settled")
+				}
+				return success
+			})
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f, later})
+			total := len(f.SprayConstituents) + len(later.SprayConstituents)
+			want := 0
+			if success {
+				want = total
+			}
+			if drains != 1 || len(a.responses()) != want || len(a.refusedVia) != total-want || !slices.Equal(b.blockedSubnet, slices.Concat(f.CIDRs, later.CIDRs)) {
+				t.Fatalf("drains %d, roots %d, refusals %v, legacy %v", drains, len(a.responses()), a.refusedVia, b.blockedSubnet)
+			}
+		})
+	}
+}
+
+func TestMailSprayRetainsClaims(t *testing.T) {
+	a := withAdmission(t)
+	withBlocker(t)
+	withChallengeList(t, nil)
+	f := sprayFinding(2)
+	f.Claims = []admission.Claim{{Kind: admission.ClaimMailbox, Value: "user@example.test"}}
+	var minted int
+	a.mint = func(root alert.Finding) admission.Evidence {
+		minted++
+		if !slices.Equal(root.Claims, f.Claims) {
+			t.Errorf("mail claims %v, want %v", root.Claims, f.Claims)
+		}
+		return realRoot(t, root)
+	}
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if minted != 2 {
+		t.Fatalf("minted %d mail roots, want two", minted)
+	}
+}
+
+// A timeout cannot certify a direct client. A proxy already seen during
+// the partial read must still veto the range.
+func TestCrawlPeerDrainTimeoutKeepsProxyRefusal(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	withHTTPRewrite(t, activeRewrite)
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1")
+	c := f.SprayConstituents[0]
+	SetWebPeerDrain(func(time.Duration) bool {
+		webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerProxied)
+		return false
+	})
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if len(b.blockedSubnet) != 0 || len(a.responses()) != 0 || len(a.refusedVia) != 1 {
+		t.Fatalf("legacy %v, submissions %v, refusals %v", b.blockedSubnet, a.responses(), a.refusedVia)
+	}
+}
+
+// A different reader has never been drained by this batch.
+func TestCrawlPeerDrainReplacementCannotCertifyDirect(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	withHTTPRewrite(t, activeRewrite)
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1", "198.51.100.2")
+	for _, c := range f.SprayConstituents {
+		webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerDirect)
+	}
+	SetWebPeerDrain(func(time.Duration) bool {
+		SetWebPeerDrain(func(time.Duration) bool { return true })
+		return true
+	})
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if !slices.Equal(b.blockedSubnet, f.CIDRs) || len(a.responses()) != 0 || len(a.refusedVia) != 2 {
+		t.Fatalf("legacy %v, submissions %v, refusals %v", b.blockedSubnet, a.responses(), a.refusedVia)
+	}
+}
