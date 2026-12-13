@@ -151,7 +151,7 @@ func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 	if o.RetirementError != "" {
 		rows = append(rows, DoctorCheck{
 			Name: "admission retirement", Status: "warn", Message: "retiring blocks failed: " + o.RetirementError + "; " + closing,
-			Fix: "each fault is retried, backing off to once a minute, except a damaged record hiding the blocks a range replaced: it is never retried, and a restart will not start admission until the record is repaired; " + keep + ", and report the error",
+			Fix: keep + ", and report the error. CSM retries pending removals with up to a minute of backoff. It reassesses exemptions when it next checks each range. If a damaged record hides the blocks a range replaced, CSM never retries that read. Until repaired, the damage prevents admission from starting after a restart.",
 		})
 	}
 	if o.AuditError != "" {

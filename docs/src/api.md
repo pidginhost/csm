@@ -417,7 +417,7 @@ The ledger owner is the daemon component that works through the ledger in turns.
 | `settled` | The owner has completed a turn since the daemon started. |
 | `error` | Why the ledger owner is not running. |
 | `turn_error` | Why its last turn failed while it runs. |
-| `retirement_error` | The last fault met while retiring blocks. Each fault is retried and kept until none is left faulted. A damaged record hiding the blocks a range replaced is never retried, and a restart will not start admission until the record is repaired. |
+| `retirement_error` | Block removal faults can appear together, separated by newlines. Pending removals retry. CSM reassesses exemptions when it next checks each range. If a damaged record hides the blocks a range replaced, CSM never retries that read. The fault stays visible and admission cannot start again until the record is repaired. |
 | `retirement_held_by` | What keeps unknown outcomes from retiring while the ledger holds some. |
 | `block_entries` | The entries whose automatic IP blocks admission may run on this host. |
 | `preview_flips` | The automatic block paths admission would preview and leave to legacy blocking during live execution. |

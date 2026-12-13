@@ -50,7 +50,7 @@ func baselineOwnerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 	if o.RetirementError != "" {
 		rows = append(rows, DoctorCheck{
 			Name: "admission retirement", Status: "warn", Message: "retiring blocks failed: " + o.RetirementError + "; " + admission.PreviewUnaffected,
-			Fix: "each fault is retried, backing off to once a minute, except a damaged record hiding the blocks a range replaced: it is never retried, and a restart will not start admission until the record is repaired; keep the state database, which existing blocking still uses, and report the error",
+			Fix: "keep the state database, which existing blocking still uses, and report the error. CSM retries pending removals with up to a minute of backoff. It reassesses exemptions when it next checks each range. If a damaged record hides the blocks a range replaced, CSM never retries that read. Until repaired, the damage prevents admission from starting after a restart.",
 		})
 	}
 	if a.Ledger != nil && a.Ledger.Ceiling.Error == "" && a.Ledger.Ceiling.Limit > 0 {
@@ -114,6 +114,9 @@ func TestDoctorOwnerModeMatrix(t *testing.T) {
 		func(a *health.AdmissionStatus) { a.Owner.ClockDegraded = true },
 		func(a *health.AdmissionStatus) { a.Owner.TurnError = "fixture turn" },
 		func(a *health.AdmissionStatus) { a.Owner.RetirementError = "fixture retirement" },
+		func(a *health.AdmissionStatus) {
+			a.Owner.RetirementError = "lifting exempt ranges: fixture error\nreading the blocks range act_range replaced: damaged record"
+		},
 		func(a *health.AdmissionStatus) { a.Owner.CeilingSource = config.CeilingClamped },
 		func(a *health.AdmissionStatus) { a.Ledger.Ceiling.Limit = 1 },
 		func(a *health.AdmissionStatus) { a.Owner.Import.Error = "fixture import" },

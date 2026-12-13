@@ -274,6 +274,8 @@ Undo of a bulk block or unblock restores each saved source and original deadline
 
 Blocking a subnet that CSM already blocks automatically replaces its confirmed automatic blocks with one operator block. It keeps the longer remaining lifetime. A permanent block stays permanent. Unbanning an address inside the subnet or lifting the old automatic block leaves the operator block in place. If an earlier request still appears automatic, repeat it.
 
+For operator subnet blocks, the legacy firewall audit and the action log show the remaining lifetime on success, including after a retry. Permanent blocks have no duration. On failure, only the action log records the attempt and shows the requested duration.
+
 With `firewall.ipv6` off, CSM refuses IPv6 subnet block requests even when it has a saved block for the same range.
 
 ### Targets CSM refuses to block

@@ -4183,8 +4183,9 @@ func (e *Engine) validateSubnetBlockLocked(network *net.IPNet, state FirewallSta
 
 // An existing operator decision stands. An operator replacing automatic
 // decisions keeps the longest remaining lifetime and leaves unverified
-// rows for their owner to settle.
-func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (FirewallState, bool) {
+// rows for their owner to settle. Return the effective expiry even when
+// the operator's row already exists after an interrupted write.
+func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (FirewallState, time.Time, bool) {
 	now := row.BlockedAt
 	lease := e.leaseAtLocked(now)
 	next := make([]SubnetEntry, 0, len(state.BlockedNet)+1)
@@ -4194,7 +4195,7 @@ func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (Fi
 			continue
 		}
 		if row.Automatic || !entry.ConfirmedAutomatic() {
-			return state, false
+			return state, entry.ExpiresAt, false
 		}
 		until := entry.ExpiresAt
 		if entry.ActionID != "" && !until.IsZero() {
@@ -4208,7 +4209,7 @@ func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (Fi
 	}
 	next = append(next, row)
 	state.BlockedNet = next
-	return state, true
+	return state, row.ExpiresAt, true
 }
 
 // ValidateSubnetBlock runs the same safety and capability checks as
@@ -4302,22 +4303,22 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	if timeout > 0 {
 		entry.ExpiresAt = entry.BlockedAt.Add(timeout)
 	}
-	next, changed := e.planSubnetBlockLocked(priorState, entry)
+	next, expires, changed := e.planSubnetBlockLocked(priorState, entry)
 	if !changed && e.lifecycle != nil {
 		return nil
-	}
-	if changed {
-		// A takeover can extend the row; audit the lifetime it keeps.
-		planned := next.BlockedNet[len(next.BlockedNet)-1]
-		timeout = 0
-		if !planned.ExpiresAt.IsZero() {
-			timeout = planned.ExpiresAt.Sub(planned.BlockedAt)
-		}
 	}
 	// A prior file write can be visible despite a durability error before
 	// the kernel changed. Reconcile that intent even on an unchanged retry.
 	if err := e.updateSubnetMutation(priorState, next, req, budget); err != nil {
 		return err
+	}
+	// Failures describe the request. A successful operator action reports
+	// the time left on the block, including on an unchanged retry.
+	if !req.Automatic {
+		timeout = 0
+		if !expires.IsZero() {
+			timeout = expires.Sub(entry.BlockedAt)
+		}
 	}
 	e.legacyFileAuditLocked("block_subnet", cidr, reason, source, timeout)
 	return nil
