@@ -194,6 +194,10 @@ func (r peerRun) within(from, to time.Time) bool {
 type peerSeen struct {
 	direct, proxied, forged peerRun
 	lostThrough             time.Time
+	// A direct visit anywhere in the longer crawl window rules out a
+	// proxy-only client. It cannot certify a later request as direct.
+	crawlDirect       peerRun
+	directLostThrough time.Time
 }
 
 type webPeerIndex struct {
@@ -255,9 +259,10 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 	var lostThrough time.Time
 	switch class {
 	case PeerDirect:
-		// Direct evidence uses only the request's forward window. Dropping
-		// an older direct run cannot hide a refusal or authorize an address.
 		seen.direct.add(at, webPeerSkew)
+		if lost := seen.crawlDirect.add(at, webPeerWindow+webPeerSkew); lost.After(seen.directLostThrough) {
+			seen.directLostThrough = lost
+		}
 	case PeerProxied:
 		lostThrough = seen.proxied.add(at, webPeerWindow+webPeerSkew)
 	default:
@@ -294,11 +299,14 @@ func WebPeerVerdict(client netip.Addr, at time.Time) PeerVerdict {
 func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	return x.verdictLocked(x.clients[client], at)
+}
+
+func (x *webPeerIndex) verdictLocked(seen *peerSeen, at time.Time) PeerVerdict {
 	from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
 	if !x.lostThrough.IsZero() && !from.After(x.lostThrough) {
 		return PeerUnknown
 	}
-	seen := x.clients[client]
 	switch {
 	case seen == nil:
 		return PeerUnknown
@@ -317,21 +325,23 @@ func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 	return PeerUnknown
 }
 
-// webPeerProxiedOnly reports whether the peer log shows client only behind
-// a trusted proxy in WebPeerVerdict's window for at: a proxied line, and no
-// direct or forged one. A range response reads a client seen both ways as
-// no client behind a proxy, or one forwarded request would shield its
-// direct traffic. An address's own verdict still ranks proxied over direct.
-func webPeerProxiedOnly(client netip.Addr, at time.Time) bool {
-	return WebPeerVerdict(client, at) == PeerProxied && !webPeers.directWithin(client.Unmap(), at)
-}
-
-// directWithin reports a direct line anywhere in the verdict window for at.
-func (x *webPeerIndex) directWithin(client netip.Addr, at time.Time) bool {
+// Read both classes under one lock. A proxy line alone can withhold a
+// range only if no direct visit falls in the same window. Missing direct
+// history leaves that question open without changing an address verdict.
+func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResult {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	seen := x.clients[client]
-	return seen != nil && seen.direct.within(at.Add(-webPeerWindow), at.Add(webPeerSkew))
+	seen := x.clients[client.Unmap()]
+	result := crawlPeerResult{verdict: x.verdictLocked(seen, at)}
+	if seen != nil {
+		from := at.Add(-webPeerWindow)
+		result.mayBeDirect = seen.crawlDirect.within(from, at.Add(webPeerSkew)) ||
+			(!seen.directLostThrough.IsZero() && !from.After(seen.directLostThrough))
+		if result.mayBeDirect && result.verdict == PeerProxied {
+			result.verdict = PeerUnknown
+		}
+	}
+	return result
 }
 
 // settledWebPeerVerdict is WebPeerVerdict for a finding whose line was read
