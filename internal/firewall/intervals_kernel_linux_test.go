@@ -205,6 +205,34 @@ func TestKernelIPv6OffReloadDropsV6Sets(t *testing.T) {
 	assertKernelIntervalSet(t, e, e.setBlockedNet, map[string]bool{"203.0.113.0": false, "203.0.114.0": true})
 }
 
+// Turning country blocking off removes its sets from the reloaded table.
+// A rule left on the old set would make the kernel refuse the reload.
+func TestKernelCountryOffReloadDropsCountrySets(t *testing.T) {
+	isolatedFirewallNamespace(t)
+	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryBlock: []string{"ZZ"}}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	e.SetConfig(&FirewallConfig{Enabled: true, IPv6: true})
+	if err = e.Apply(); err != nil {
+		t.Fatalf("country-off reload: %v", err)
+	}
+	sets, err := e.conn.GetSets(e.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, set := range sets {
+		names[set.Name] = true
+	}
+	if !names["blocked_nets"] || names["country_blocked"] || names["country_blocked6"] {
+		t.Fatalf("country-off table sets = %v", names)
+	}
+}
+
 func TestKernelIntervalFeedRefreshes(t *testing.T) {
 	isolatedFirewallNamespace(t)
 	dir := t.TempDir()

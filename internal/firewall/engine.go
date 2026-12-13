@@ -696,14 +696,15 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 			resultErr = errors.Join(e.stateAsideErr, resultErr)
 		}
 	}()
-	// A rejected table replacement leaves the previous gate and IPv6 sets live.
-	priorPre, priorGate := e.chainPre, e.chainGate
+	// A rejected table replacement leaves the previous gate, country set and
+	// IPv6 sets live.
+	priorPre, priorGate, country := e.chainPre, e.chainGate, e.setCountry
 	blocked6, nets6, allowed6 := e.setBlocked6, e.setBlockedNet6, e.setAllowed6
 	infra6, country6, exempt6 := e.setInfra6, e.setCountry6, e.setDOSExempt6
 	syn6, conn6, udp6, ports6 := e.meterSYN6, e.meterConn6, e.meterUDP6, e.meterPortFlood6
 	defer func() {
 		if resultErr != nil {
-			e.chainPre, e.chainGate = priorPre, priorGate
+			e.chainPre, e.chainGate, e.setCountry = priorPre, priorGate, country
 			e.setBlocked6, e.setBlockedNet6, e.setAllowed6 = blocked6, nets6, allowed6
 			e.setInfra6, e.setCountry6, e.setDOSExempt6 = infra6, country6, exempt6
 			e.meterSYN6, e.meterConn6, e.meterUDP6, e.meterPortFlood6 = syn6, conn6, udp6, ports6
@@ -898,7 +899,9 @@ func (e *Engine) createSets() error {
 		return fmt.Errorf("cf_whitelist6 set: %w", err)
 	}
 
-	// Country-blocked IPs set (interval for CIDR ranges)
+	// Country-blocked IPs set (interval for CIDR ranges). The replaced table
+	// took the old one with it.
+	e.setCountry = nil
 	if countryBlockingActive(e.cfg) {
 		e.setCountry = &nftables.Set{
 			Table:    e.table,
