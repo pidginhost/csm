@@ -32,6 +32,15 @@ type NetblockPolicy struct {
 // raised on reload still finds the blocks it needs.
 const netblockMinMembers = 16
 
+// Every member still in the history has a distinct verified candidate.
+// Even the oldest history format charges at least its attempt chain and
+// history entry. A higher threshold cannot need a larger record.
+const maxNetblockMembers = HistoryBytes / (maxAttemptChainBytes + MaxHistoryEntryBytes)
+
+// Allow for a full IPv6 address and a 19-digit time per JSON member,
+// plus the version, prefix, range mark and checksum.
+const maxNetblockRecordBytes = 128 + 84*maxNetblockMembers
+
 // NetblockMember is an address whose block was verified at Verified.
 type NetblockMember struct {
 	Addr     netip.Addr
@@ -43,6 +52,7 @@ type NetblockMember struct {
 // source range was last verified. Every member was verified after it: a
 // range answers the blocks before it.
 type NetblockRecord struct {
+	Prefix   netip.Prefix
 	Members  []NetblockMember
 	Answered time.Time
 }
@@ -64,22 +74,25 @@ func (r NetblockRecord) Add(addr netip.Addr, at, now time.Time, p NetblockPolicy
 	if !at.After(r.Answered) || !now.Before(at.Add(HistoryRetention)) {
 		return r, false
 	}
-	members := make([]NetblockMember, 0, len(r.Members)+1)
+	if !r.Prefix.IsValid() {
+		r.Prefix = SourceRange(addr)
+	}
+	limit := min(max(p.Threshold, netblockMinMembers), maxNetblockMembers)
+	members := make([]NetblockMember, 0, min(len(r.Members), limit)+1)
 	added := NetblockMember{Addr: addr, Verified: at}
 	for _, m := range r.Members {
+		if len(members) == limit || !now.Before(m.Verified.Add(HistoryRetention)) {
+			break
+		}
 		if m.Addr != addr {
 			members = append(members, m)
 		} else if m.Verified.After(at) {
 			added.Verified = m.Verified
 		}
 	}
-	members = append(members, added)
-	slices.SortFunc(members, newerFirst)
-	keep := slices.IndexFunc(members, func(m NetblockMember) bool { return !now.Before(m.Verified.Add(HistoryRetention)) })
-	if keep < 0 {
-		keep = len(members)
-	}
-	r.Members = members[:min(keep, max(p.Threshold, netblockMinMembers))]
+	i, _ := slices.BinarySearchFunc(members, added, newerFirst)
+	members = slices.Insert(members, i, added)
+	r.Members = members[:min(len(members), limit)]
 	return r, true
 }
 
@@ -89,7 +102,11 @@ func (r NetblockRecord) Answer(at time.Time) NetblockRecord {
 	if at.After(r.Answered) {
 		r.Answered = at
 	}
-	r.Members = slices.DeleteFunc(slices.Clone(r.Members), func(m NetblockMember) bool { return !m.Verified.After(r.Answered) })
+	keep := 0
+	for keep < len(r.Members) && r.Members[keep].Verified.After(r.Answered) {
+		keep++
+	}
+	r.Members = slices.Clone(r.Members[:keep])
 	return r
 }
 
@@ -108,14 +125,22 @@ func (r NetblockRecord) Count(now time.Time, p NetblockPolicy) int {
 // Expired reports whether the record no longer counts or answers anything:
 // its newest member and its latest range are older than the history.
 func (r NetblockRecord) Expired(now time.Time) bool {
-	return (len(r.Members) == 0 || !now.Before(r.Members[0].Verified.Add(HistoryRetention))) &&
-		!now.Before(r.Answered.Add(HistoryRetention))
+	return !now.Before(r.ExpiresAt())
+}
+
+// ExpiresAt is the first time the table may evict this record.
+func (r NetblockRecord) ExpiresAt() time.Time {
+	if len(r.Members) != 0 {
+		return r.Members[0].Verified.Add(HistoryRetention)
+	}
+	return r.Answered.Add(HistoryRetention)
 }
 
 const netblockRecordVersion = 1
 
 type netblockRecordRecord struct {
 	V        uint8                  `json:"v"`
+	Prefix   string                 `json:"prefix"`
 	Answered int64                  `json:"answered,omitempty"`
 	Members  []netblockMemberRecord `json:"members,omitempty"`
 }
@@ -127,6 +152,16 @@ type netblockMemberRecord struct {
 
 func (r NetblockRecord) record() (netblockRecordRecord, bool) {
 	rec := netblockRecordRecord{V: netblockRecordVersion}
+	if len(r.Members) > maxNetblockMembers {
+		return rec, false
+	}
+	if !r.Prefix.IsValid() && len(r.Members) != 0 {
+		r.Prefix = SourceRange(r.Members[0].Addr)
+	}
+	if !r.Prefix.IsValid() || r.Prefix != SourceRange(r.Prefix.Addr()) {
+		return rec, false
+	}
+	rec.Prefix = r.Prefix.String()
 	var ok bool
 	if !r.Answered.IsZero() {
 		if rec.Answered, ok = unixNano(r.Answered); !ok || rec.Answered < 0 {
@@ -134,9 +169,10 @@ func (r NetblockRecord) record() (netblockRecordRecord, bool) {
 		}
 	}
 	seen := make(map[netip.Addr]bool, len(r.Members))
+	rec.Members = make([]netblockMemberRecord, 0, len(r.Members))
 	for i, m := range r.Members {
 		at, ok := unixNano(m.Verified)
-		if !ok || at < 0 || !m.Addr.IsValid() || m.Addr.Zone() != "" || m.Addr.Is4In6() || seen[m.Addr] ||
+		if !ok || at < 0 || !r.Prefix.Contains(m.Addr) || m.Addr.Is4In6() || seen[m.Addr] ||
 			!m.Verified.After(r.Answered) || (i > 0 && newerFirst(r.Members[i-1], m) >= 0) {
 			return rec, false
 		}
@@ -158,10 +194,14 @@ func (r NetblockRecord) MarshalBinary() ([]byte, error) {
 // invariants.
 func UnmarshalNetblockRecord(data []byte) (NetblockRecord, error) {
 	var rec netblockRecordRecord
-	if openRecord(data, &rec) != nil || rec.V != netblockRecordVersion {
+	if len(data) > maxNetblockRecordBytes || openRecord(data, &rec) != nil || rec.V != netblockRecordVersion || len(rec.Members) > maxNetblockMembers {
 		return NetblockRecord{}, ErrCorruptRecord
 	}
-	r := NetblockRecord{Answered: fromNano(rec.Answered)}
+	prefix, err := netip.ParsePrefix(rec.Prefix)
+	if err != nil || prefix.String() != rec.Prefix {
+		return NetblockRecord{}, ErrCorruptRecord
+	}
+	r := NetblockRecord{Prefix: prefix, Answered: fromNano(rec.Answered), Members: make([]NetblockMember, 0, len(rec.Members))}
 	for _, m := range rec.Members {
 		addr, err := netip.ParseAddr(m.Addr)
 		if err != nil {

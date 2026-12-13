@@ -161,17 +161,14 @@ func (o *Owner) refreshPolicy() error {
 		if o.policyErr != before && o.current.Load() != nil {
 			o.publishExecutionHold()
 		}
-		o.syncPreviews()
+		o.syncIngressPolicy()
 		if o.ledger != nil {
-			// Only live execution lengthens blocks or counts them toward
-			// one, or toward a netblock.
+			// Only live execution lengthens blocks or counts them toward one.
 			var long admission.LongPolicy
-			var netblock admission.NetblockPolicy
 			if o.mayExecute() {
-				long, netblock = o.policy.Long, o.policy.Netblock
+				long = o.policy.Long
 			}
 			o.ledger.SetLongPolicy(long)
-			o.ledger.SetNetblockPolicy(netblock)
 		}
 		scope := &blockScope{live: o.mayExecute(), lease: o.lease()}
 		if scope.live {
@@ -231,11 +228,16 @@ func (o *Owner) refreshPolicy() error {
 	return nil
 }
 
-// syncPreviews tells the ledger whether observe previews answer their
-// episodes: they do unless the owner forecasts.
-func (o *Owner) syncPreviews() {
+// syncIngressPolicy also runs when the ledger first opens. Ingress can
+// claim a verified central block before the first scheduling turn.
+func (o *Owner) syncIngressPolicy() {
 	if o.ledger != nil {
 		o.ledger.PreviewsAnswer(!o.forecasting())
+		var netblock admission.NetblockPolicy
+		if o.mayExecute() {
+			netblock = o.policy.Netblock
+		}
+		o.ledger.SetNetblockPolicy(netblock)
 	}
 }
 

@@ -191,13 +191,10 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 	if !found {
 		// Expiry can release a live block's slot before its outcome arrives.
 		// Its candidate still identifies the block that was applied.
-		if q.started && c.Key.Kind == admission.KindBlockIP && !q.now.Before(a.ExpiresAt) {
-			if err = q.strike(c, verifiedEnd); err != nil {
-				return err
-			}
-			return q.indexBlock(c, a.Finished)
+		if !q.started || q.now.Before(a.ExpiresAt) {
+			return nil
 		}
-		return nil
+		return q.countVerified(c, a.Finished, verifiedEnd)
 	}
 	if rec.Victim != (admission.EffectRef{}) {
 		if err = q.endClaim(rec.Victim, rec.Action, v == admission.VictimRemoved); err != nil {
@@ -216,16 +213,19 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 		if err = q.replaceMembers(rec); err != nil {
 			return err
 		}
-		if err = q.answerRange(rec); err != nil {
-			return err
-		}
 	}
-	// Only a live ledger has effect records, so strikes and the netblock
-	// index are live-only.
-	if err = q.strike(c, verifiedEnd); err != nil {
+	return q.countVerified(c, a.Finished, verifiedEnd)
+}
+
+// Verification counts even if the effect's slot has already expired.
+func (q *queueTx) countVerified(c admission.Candidate, at, verifiedEnd time.Time) error {
+	if c.Key.Kind == admission.KindBlockSubnet {
+		return q.answerRange(c.Key.Target.Prefix(), at)
+	}
+	if err := q.strike(c, verifiedEnd); err != nil {
 		return err
 	}
-	return q.indexBlock(c, a.Finished)
+	return q.indexBlock(c, at)
 }
 
 // replaceMembers releases, as verified range r is recorded, each live

@@ -116,16 +116,19 @@ func (q *queueTx) putLong(target admission.Target, r admission.LongRecord) error
 	if err != nil {
 		return err
 	}
-	return q.putBounded(admissionLongBucket, featureLongBlocks, longRecordLimit, []byte(target.Key()), data, func(v []byte) bool {
+	return q.putBounded(admissionLongBucket, featureLongBlocks, []byte(target.Key()), data, q.longRoom)
+}
+
+func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
+	return tableRoom(b, longRecordLimit, func(_, v []byte) bool {
 		r, err := admission.UnmarshalLongRecord(v)
 		return err != nil || r.Expired(q.now, q.long)
 	})
 }
 
 // putBounded stores data at key in the bookkeeping table name. Its first
-// record creates the table and sets bit. A new key needs room under
-// limit; a full table first deletes every record stale reports.
-func (q *queueTx) putBounded(name string, bit uint64, limit int, key, data []byte, stale func([]byte) bool) error {
+// record creates the table and sets bit. Only a new key needs room.
+func (q *queueTx) putBounded(name string, bit uint64, key, data []byte, room func(*bolt.Bucket) (bool, error)) error {
 	b := q.tx.Bucket([]byte(name))
 	if b == nil {
 		if err := addFeature(q.tx, bit); err != nil {
@@ -143,8 +146,8 @@ func (q *queueTx) putBounded(name string, bit uint64, limit int, key, data []byt
 			return err
 		}
 	} else if b.Get(key) == nil {
-		room, roomErr := tableRoom(b, limit, stale)
-		if roomErr != nil || !room {
+		ok, roomErr := room(b)
+		if roomErr != nil || !ok {
 			// shortcut: a table full of live records drops a new key's record (a long strike or a netblock member), so its rule acts later; move to oldest-first eviction if fleet data shows a table filling.
 			return roomErr
 		}
@@ -155,7 +158,7 @@ func (q *queueTx) putBounded(name string, bit uint64, limit int, key, data []byt
 // tableRoom reports whether b can take a new record under limit. It
 // counts with a cursor: Bucket.Stats reads committed pages and misses this
 // transaction's own writes and deletes.
-func tableRoom(b *bolt.Bucket, limit int, stale func([]byte) bool) (bool, error) {
+func tableRoom(b *bolt.Bucket, limit int, stale func(k, v []byte) bool) (bool, error) {
 	n := 0
 	c := b.Cursor()
 	for k, _ := c.First(); k != nil; k, _ = c.Next() {
@@ -168,7 +171,7 @@ func tableRoom(b *bolt.Bucket, limit int, stale func([]byte) bool) (bool, error)
 	// it deletes it with the undecodable records.
 	var expired [][]byte
 	if err := b.ForEach(func(k, v []byte) error {
-		if stale(v) {
+		if stale(k, v) {
 			expired = append(expired, bytes.Clone(k))
 		}
 		return nil

@@ -572,7 +572,7 @@ func (o *Owner) start() error {
 		l.SetCollateral(o.opts.Collateral)
 		l.SetC2Listed(o.opts.C2Listed)
 	}
-	o.syncPreviews()
+	o.syncIngressPolicy()
 	// An existing ledger records elapsed time under its saved limit before
 	// a new limit applies.
 	reading, err := o.readTick()
