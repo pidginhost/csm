@@ -2360,7 +2360,7 @@ The model budgets slots with the ledger's rule (`SetOccupancy.Limits`).
 - Each forecast block records its pick's scope, and the admission time and session elapsed time of its decision.
 - Real admission blocks count in occupancy but in no scope.
 - A forecast range holds two slots of one partition, as `SetCost` charges it, and is keyed by its prefix. It never evicts or rotates out a block, never becomes a victim and never asks the panel. Only address blocks are stored as examples.
-- A committed forecast range releases the forecast address blocks inside it that end no later than it does, as a verified range replaces ledger members. Their slots free up. A block that outlives the range keeps its slot. The ledger's own address blocks inside the range keep their slots, so such a forecast can read a fuller set than live work would.
+- A committed forecast range releases the forecast address blocks inside it that end no later than it does, as a verified range replaces ledger members. Their slots free up. A block that outlives the range keeps its slot. The ledger's own address blocks inside the range keep their slots, and a forecast range keeps its slots until expiry where live work lifts it once a collateral list covers it, so such a forecast can read a fuller set than live work would.
 - A replaced import is remembered by name until its expiry and subtracted only while the engine still lists it.
 
 Once the general partition is full, the session shares each partition as a live ledger does. The scopes that share it are:
