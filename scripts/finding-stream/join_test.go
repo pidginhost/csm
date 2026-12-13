@@ -1112,3 +1112,24 @@ func TestRunKeepsAndCountsUnstampedFindings(t *testing.T) {
 		}
 	}
 }
+
+// A range action split into continuation records is one action with one
+// outcome: every part is a durable row, none a conflict or another result.
+func TestJoinCountsRangeContinuationOnce(t *testing.T) {
+	const transition = 3
+	base := actionlog.Record{V: 1, Timestamp: joinTS, Op: "respond.block_ip", Action: "block_subnet", Actor: actionlog.Daemon,
+		ActionID: "RANGEACTION00001", Target: "203.0.113.0/24", Result: "applied", Reason: "general lane, replaced 203.0.113.1"}
+	var rows []actionlog.Record
+	for part := uint64(0); part < 3; part++ {
+		r := base
+		r.ActionVersion = part<<32 | transition
+		if part > 0 {
+			r.Reason = fmt.Sprintf("general lane, continued, replaced 203.0.113.%d", part+1)
+		}
+		rows = append(rows, r)
+	}
+	c, results := joinRecords(nil, rows, nil)
+	if results["applied"] != 1 || c.DurableKeys != 1 || c.DurableRows != 3 || c.DurableConflictingKeys != 0 {
+		t.Fatalf("applied %d, durable keys %d, rows %d, conflicts %d; want 1, 1, 3, 0", results["applied"], c.DurableKeys, c.DurableRows, c.DurableConflictingKeys)
+	}
+}

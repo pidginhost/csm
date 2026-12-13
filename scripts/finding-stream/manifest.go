@@ -284,9 +284,16 @@ func joinRecords(findings []alert.AuditEvent, actions []actionlog.Record, audits
 			}
 			variants[key] = append(variants[key], r)
 		}
-		results[string(r.Result)]++
+		// Range continuation parts number above bit 32 and repeat part 0's outcome.
+		if r.ActionVersion>>32 == 0 {
+			results[string(r.Result)]++
+		}
 	}
-	c.DurableKeys = len(variants)
+	for key := range variants {
+		if key.version>>32 == 0 {
+			c.DurableKeys++
+		}
+	}
 	c.DurableConflictingKeys = len(conflicting)
 	c.FirewallRows = len(audits)
 	return c, results
