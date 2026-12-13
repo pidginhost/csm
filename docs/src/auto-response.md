@@ -240,7 +240,9 @@ Only a successful SSH login clears those failures. Failures from other PAM servi
 
 ### Subnet blocking
 
-With `netblock: true`, CSM blocks a whole IPv4 /24 or IPv6 /64 when `netblock_threshold` addresses of that range (default 3) were blocked within `netblock_window` (default 7 days). The admission rule counts over at most 7 days, the history it keeps, and `csm doctor` warns about a longer window.
+With `netblock: true`, CSM blocks a whole IPv4 /24 or IPv6 /64 when `netblock_threshold` addresses of that range (default 3) were blocked within `netblock_window` (default 7 days).
+
+Admission keeps 7 days of history. With subnet blocking enabled, `csm doctor` warns if the window exceeds 7 days. The legacy counter and subnet history cleanup both use the full configured window.
 
 Addresses that count:
 
