@@ -122,10 +122,10 @@ The credential accepted at authorization selects the release mode. If it expires
 
 #### Subnet blocks that cover the address
 
-Either credential also removes subnet blocks that CSM added automatically outside admission and that cover the address. An admin credential also removes confirmed admission ranges still active on the firewall's lease clock. The response names the first fully removed range in `subnet_removed`. If another block keeps the same range closed, that range counts only as kept.
+Either credential also removes subnet blocks that CSM added automatically outside admission and that cover the address. An admin credential also removes confirmed admission ranges still active on the firewall's lease clock. The response lists every fully removed range once in `subnets_removed` and names the first in `subnet_removed`. If another block keeps the same range closed, that range counts only as kept. Kept ranges are listed the same way in `subnets_kept`, with the first in `subnet_kept`. The audit log entry names them all.
 
-- A subnet that an operator blocked is kept and named in `subnet_kept`. The address stays dropped until that subnet is unblocked.
-- An unban-scope caller keeps a confirmed admission range, also named in `subnet_kept`. The range replaced the shorter address blocks inside it, so removing it would reopen all of them. The address stays dropped until an admin unbans it or the range expires.
+- A subnet that an operator blocked is kept and listed in `subnets_kept`. The address stays dropped until that subnet is unblocked.
+- An unban-scope caller keeps a confirmed admission range, also listed in `subnets_kept`. The range replaced the shorter address blocks inside it, so removing it would reopen all of them. The address stays dropped until an admin unbans it or the range expires.
 - Operator descriptions do not grant automatic-unban eligibility.
 - Older subnet entries without recorded automatic ownership are also kept, even if their source label says automatic. They expire normally, or you can remove them explicitly through the admin-only subnet removal endpoint.
 - If a subnet changes during the request, CSM leaves the replacement intact and returns HTTP 500 with a retry message.
