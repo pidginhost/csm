@@ -109,9 +109,9 @@ func TestAutoBlockIPs_NetBlockIgnoresBlocksOutsideWindow(t *testing.T) {
 	}
 }
 
-// Admission remembers addresses only for its history retention, so a longer
-// window must not let the legacy counter reach further back than admission.
-func TestAutoBlockIPs_NetBlockWindowRunsAsAdmissionHistory(t *testing.T) {
+// Admission counts over at most its history retention, but the legacy counter
+// keeps the configured window, so an upgrade does not count fewer blocks.
+func TestAutoBlockIPs_NetBlockWindowKeepsConfiguredSpan(t *testing.T) {
 	cfg := netblockWindowConfig(t)
 	cfg.AutoResponse.NetBlockWindow = "720h"
 	now := time.Now()
@@ -124,8 +124,8 @@ func TestAutoBlockIPs_NetBlockWindowRunsAsAdmissionHistory(t *testing.T) {
 	swapBlocker(t, blocker)
 
 	AutoBlockIPs(cfg, bruteForceFrom("198.51.100.30"))
-	if len(blocker.subnets) != 0 {
-		t.Fatalf("subnets = %v, want none: earlier blocks are older than the history admission keeps", blocker.subnets)
+	if len(blocker.subnets) != 1 || blocker.subnets[0] != "198.51.100.0/24" {
+		t.Fatalf("subnets = %v, want the /24 blocked: the configured 720h window covers eight days", blocker.subnets)
 	}
 }
 
@@ -510,7 +510,7 @@ func TestNetblockHistoryBoundedAtProductionRate(t *testing.T) {
 	cfg := netblockWindowConfig(t)
 	h := &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{}}
 	blocker := newNetblockBlocker()
-	window := cfg.NetBlockWindowDuration()
+	window := netblockWindow(cfg)
 	for hour := 0; hour < 9*24; hour++ {
 		current := make(map[string]bool)
 		for n := 0; n < 2800; n++ {

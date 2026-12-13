@@ -954,7 +954,7 @@ func validateWarnings(cfg *Config) []ValidationResult {
 		// Mirrors the clamp in NetBlockWindowDuration; a warning, never an error, so old configs start.
 		if d, err := time.ParseDuration(raw); err == nil && d > admission.HistoryRetention {
 			h := fmt.Sprintf("%dh", int(admission.HistoryRetention.Hours()))
-			results = append(results, ValidationResult{"warn", "auto_response.netblock_window", fmt.Sprintf("%s is longer than the %s history admission keeps; blocked addresses count over %s", raw, h, h)})
+			results = append(results, ValidationResult{"warn", "auto_response.netblock_window", fmt.Sprintf("%s is longer than the %s history admission keeps; admission counts blocked addresses over %s", raw, h, h)})
 		}
 	}
 

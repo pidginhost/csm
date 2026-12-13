@@ -36,7 +36,7 @@ func TestNetBlockWindowClampedToRetention(t *testing.T) {
 				}
 				if r.Field == "auto_response.netblock_window" && r.Level == "warn" {
 					warnings++
-					if want := tc.window + " is longer than the 168h history admission keeps"; !strings.HasPrefix(r.Message, want) {
+					if want := fmt.Sprintf("%s is longer than the %dh history admission keeps", tc.window, int(admission.HistoryRetention.Hours())); !strings.HasPrefix(r.Message, want) {
 						t.Errorf("warning %q, want prefix %q", r.Message, want)
 					}
 				}

@@ -34,10 +34,10 @@ func (cfg *Config) PermBlockIntervalDuration() time.Duration {
 	return min(d, admission.HistoryRetention)
 }
 
-// NetBlockWindowDuration is how far back blocked addresses count toward
-// netblock_threshold. Unset, unparseable or non-positive gives the default.
+// NetBlockWindowDuration is the window the admission netblock rule counts
+// blocked addresses in. Unset, unparseable or non-positive gives the default.
 // Admission keeps history only for admission.HistoryRetention, so a longer
-// window runs as that history.
+// window runs as that history; the legacy counter keeps the configured window.
 func (cfg *Config) NetBlockWindowDuration() time.Duration {
 	d, _ := time.ParseDuration(DefaultNetBlockWindow)
 	if cfg != nil {

@@ -501,7 +501,7 @@ func TestRangeBookkeepingReportsOnlyItsOwnFailures(t *testing.T) {
 func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	now := autoBlockNow()
-	old := now.Add(-2 * cfg.NetBlockWindowDuration())
+	old := now.Add(-2 * netblockWindow(cfg))
 	expired := "192.0.2.0/24"
 	active := AdmissionBlock{CIDR: "198.51.100.0/24", BlockedAt: old, ExpiresAt: now.Add(time.Hour)}
 	// Simulate a first delivery on the day this block was applied.
@@ -535,10 +535,27 @@ func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T)
 	if _, ok := history.Subnets[expired]; ok {
 		t.Error("expired range kept outside the history window with escalation off")
 	}
-	recordNetblockHistory(history, nil, nil, nil, now, cfg.NetBlockWindowDuration())
+	recordNetblockHistory(history, nil, nil, nil, now, netblockWindow(cfg))
 	mustSaveNetblockHistory(t, cfg.StatePath, history)
 	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{active}); len(got) != 0 {
 		t.Fatalf("replayed live range produced %d duplicate findings", len(got))
+	}
+}
+
+// The subnet marker prune keeps the configured window, longer than the
+// history admission keeps.
+func TestAdmissionRangeHistoryKeepsConfiguredWindow(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.NetBlockWindow = "720h"
+	now := autoBlockNow()
+	kept := "192.0.2.0/24"
+	mustSaveNetblockHistory(t, cfg.StatePath, &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{kept: now.Add(-8 * 24 * time.Hour)}})
+	next := AdmissionBlock{CIDR: "203.0.113.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{next}); len(got) != 1 {
+		t.Fatalf("delivery produced %d findings", len(got))
+	}
+	if _, ok := mustLoadNetblockHistory(t, cfg.StatePath).Subnets[kept]; !ok {
+		t.Error("prune dropped a range marker inside the configured 720h window")
 	}
 }
 
