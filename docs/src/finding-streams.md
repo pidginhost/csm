@@ -158,7 +158,7 @@ Firewall entries carry no ids, so nothing joins them to actions or findings. The
 
 Admission is the CSM path that decides whether an automatic IP block goes ahead. Its rows keep their kind and step, including the retirement of an unknown outcome (`expired_unproven`).
 
-Admission writes two kinds of row: one audit row for each step of an attempt, and an hourly summary. The target of an admission audit row is mapped the same way as a firewall row's target, so it joins the legacy row for the same address. Its reason category names the lane the attempt was reserved in.
+Admission writes audit rows for each step of an attempt and an hourly summary. A range block can span several rows when it replaces many address blocks. The target of an admission audit row is mapped the same way as a firewall row's target, so it joins the legacy row for the same address. Its reason category names the lane the attempt was reserved in.
 
 An hourly summary is a row that sets `count`. It names no target and keeps these fields:
 
@@ -207,6 +207,8 @@ The manifest lists:
 - An action is matched when it names a finding id present in the recording, and nothing more. Actions naming a finding the recording lacks, and actions naming none, are counted apart.
 - Repeated finding rows are kept and counted.
 - A durable action row repeated exactly is a retransmission and does not count as another outcome.
+- Each step of a range block counts once in `durable_keys` and `action_results`. All parts count toward `durable_rows`. If the recording lacks the first part, the lowest numbered part present supplies the outcome.
+- Duplicate and conflict counts use the full version of each part.
 - Rows that share an action id and version but differ are reported as conflicting. They are never resolved by taking the latest.
 - A result is what the writer recorded. An applied block or a firewall entry is an observation, not a verified effect or a reviewed correct action.
 

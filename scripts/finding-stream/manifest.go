@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"math"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -259,7 +260,6 @@ func joinRecords(findings []alert.AuditEvent, actions []actionlog.Record, audits
 		version uint64
 	}
 	variants := map[durableKey][]actionlog.Record{}
-	conflicting := map[durableKey]bool{}
 	for _, r := range actions {
 		c.ActionRows++
 		switch {
@@ -272,29 +272,49 @@ func joinRecords(findings []alert.AuditEvent, actions []actionlog.Record, audits
 			c.ActionRowsWithFindingID++
 			c.ActionRowsMissingFinding++
 		}
-		if r.ActionID != "" {
-			c.DurableRows++
-			key := durableKey{r.ActionID, r.ActionVersion}
-			if slices.ContainsFunc(variants[key], func(v actionlog.Record) bool { return sameRecord(v, r) }) {
-				c.DurableIdenticalDuplicates++
-				continue
-			}
-			if len(variants[key]) > 0 {
-				conflicting[key] = true
-			}
-			variants[key] = append(variants[key], r)
+		if r.ActionID == "" {
+			results[string(r.Result)]++
+			continue
 		}
-		// Range continuation parts number above bit 32 and repeat part 0's outcome.
-		if r.ActionVersion>>32 == 0 {
+		c.DurableRows++
+		key := durableKey{r.ActionID, r.ActionVersion}
+		if slices.ContainsFunc(variants[key], func(v actionlog.Record) bool { return sameRecord(v, r) }) {
+			c.DurableIdenticalDuplicates++
+			continue
+		}
+		variants[key] = append(variants[key], r)
+	}
+
+	countStep := func(rows []actionlog.Record) {
+		c.DurableKeys++
+		for _, r := range rows {
 			results[string(r.Result)]++
 		}
 	}
-	for key := range variants {
-		if key.version>>32 == 0 {
-			c.DurableKeys++
+	// Only automatic range blocks pack a part number above the transition.
+	// Keep full versions for retries and conflicts. A partial recording
+	// without part zero still has the outcome in its lowest numbered part.
+	firstPart := map[durableKey]durableKey{}
+	for key, rows := range variants {
+		if len(rows) > 1 {
+			c.DurableConflictingKeys++
+		}
+		if key.version <= math.MaxUint32 || slices.ContainsFunc(rows, func(r actionlog.Record) bool {
+			return r.Op != "respond.block_ip" || r.Action != "block_subnet"
+		}) {
+			countStep(rows)
+			continue
+		}
+		step := durableKey{key.id, key.version & math.MaxUint32}
+		if variants[step] == nil {
+			if first, ok := firstPart[step]; !ok || key.version < first.version {
+				firstPart[step] = key
+			}
 		}
 	}
-	c.DurableConflictingKeys = len(conflicting)
+	for _, key := range firstPart {
+		countStep(variants[key])
+	}
 	c.FirewallRows = len(audits)
 	return c, results
 }
