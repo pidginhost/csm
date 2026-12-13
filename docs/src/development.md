@@ -2374,7 +2374,7 @@ A fresh pick may then rotate out a forecast block of exactly its tier, by the sa
 - The ledger's episode row says so (`AdmissionLedger.Fresh`, which needs no live start).
 - No forecast block of the address left the model before that block's expiry.
 
-A replaced, rotated or released forecast block leaves the model and answers its address until its expiry (spec 5.2). Active forecast blocks and retained answers share the existing modeling bound. Answers expire only at their recorded boundary, never to free space for new predictions.
+A replaced, rotated or released forecast block leaves the model and answers its address until its expiry. Active forecast blocks and retained answers share the existing modeling bound. Answers expire only at their recorded boundary, never to free space for new predictions.
 
 #### The verdict callback in a forecast
 

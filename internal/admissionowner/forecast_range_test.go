@@ -133,6 +133,7 @@ func TestForecastRangeCoverage(t *testing.T) {
 		// An address takes no readback slack, as in the firewall's check.
 		{"192.0.2.3", time.Hour + time.Second, 0},
 		{"192.0.2.129", 2 * time.Hour, 0},
+		{"192.0.2.129", time.Minute, 0},
 		{"198.51.100.1", time.Minute, 0},
 	} {
 		m := firewall.BlockMember{ExpiresAt: shadowT0.Add(tc.lifetime)}
