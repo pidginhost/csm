@@ -784,6 +784,12 @@ func TestASNCrawlFindingBoundsConstituents(t *testing.T) {
 				webPeers.observe(asn.ips[ip].at, netip.MustParseAddr(ip), PeerProxied)
 			}
 		}},
+		{"mixed peer log", false, func(_ *testing.T, _ *domlogStats, asn *asnCrawlASN, ips ...string) {
+			for _, ip := range ips {
+				webPeers.observe(asn.ips[ip].at, netip.MustParseAddr(ip), PeerProxied)
+				webPeers.observe(asn.ips[ip].at.Add(-10*time.Minute), netip.MustParseAddr(ip), PeerDirect)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(ResetWebPeersForTest())

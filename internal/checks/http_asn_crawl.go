@@ -389,7 +389,7 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 			isProxied := false
 			if peerLog && !proxied && i >= asnCrawlConstituentsPerCIDR && c.Attribution == admission.AttributionHTTPPeer {
 				addr, _ := netip.ParseAddr(c.Address) // Parsed above.
-				isProxied = WebPeerVerdict(addr, c.Observation.ObservedAt) == PeerProxied
+				isProxied = webPeerProxiedOnly(addr, c.Observation.ObservedAt)
 			}
 			if i < asnCrawlConstituentsPerCIDR || isChained || isEdge || isProxied {
 				out = append(out, c)

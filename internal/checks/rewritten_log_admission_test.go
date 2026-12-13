@@ -354,6 +354,25 @@ func TestAdmissionEvidenceUsesThePeerVerdict(t *testing.T) {
 	}
 }
 
+// An address's own finding still ranks proxied over direct: a client the
+// peer log shows both ways in the window is refused as unreachable.
+func TestAdmissionEvidenceMixedPeerStaysUnreachable(t *testing.T) {
+	withWebPeers(t, 500000)
+	withHTTPRewrite(t, activeRewrite)
+	cfg := &config.Config{}
+	cfg.WebServer.TrustedProxies = []string{"198.51.100.200"}
+	f := httpPeerFinding("203.0.113.73")
+	client := netip.MustParseAddr("203.0.113.73")
+	ObserveWebPeer(f.Observation.ObservedAt, netip.MustParseAddr("198.51.100.200"), client, cfg)
+	ObserveWebPeer(f.Observation.ObservedAt, client, client, cfg)
+	if v := WebPeerVerdict(client, f.Observation.ObservedAt); v != PeerProxied {
+		t.Fatalf("verdict %v, want proxied", v)
+	}
+	if _, _, err := AdmissionEvidence(f); admission.CauseOf(err) != admission.CauseUnreachable {
+		t.Fatalf("AdmissionEvidence = %v, want unreachable", err)
+	}
+}
+
 // Without a peer log line the rewrite still cannot be verified.
 func TestAdmissionEvidenceUnknownVerdictKeepsRewrittenRefusal(t *testing.T) {
 	withWebPeers(t, 500000)

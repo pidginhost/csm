@@ -317,6 +317,23 @@ func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 	return PeerUnknown
 }
 
+// webPeerProxiedOnly reports whether the peer log shows client only behind
+// a trusted proxy in WebPeerVerdict's window for at: a proxied line, and no
+// direct or forged one. A range response reads a client seen both ways as
+// no client behind a proxy, or one forwarded request would shield its
+// direct traffic. An address's own verdict still ranks proxied over direct.
+func webPeerProxiedOnly(client netip.Addr, at time.Time) bool {
+	return WebPeerVerdict(client, at) == PeerProxied && !webPeers.directWithin(client.Unmap(), at)
+}
+
+// directWithin reports a direct line anywhere in the verdict window for at.
+func (x *webPeerIndex) directWithin(client netip.Addr, at time.Time) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	seen := x.clients[client]
+	return seen != nil && seen.direct.within(at.Add(-webPeerWindow), at.Add(webPeerSkew))
+}
+
 // settledWebPeerVerdict is WebPeerVerdict for a finding whose line was read
 // at seenAt. The web server writes a request's peer line with its access line
 // but may flush it later, and the two logs are read on separate polls. So the

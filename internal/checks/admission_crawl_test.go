@@ -45,7 +45,8 @@ func TestCrawlProtectsAddressesWithoutKeptLines(t *testing.T) {
 
 // A finding's list can run past the mint limit. The response checks those
 // older addresses against the peer log too, which may only reveal the
-// oldest client's proxy when it is drained.
+// oldest client's proxy when it is drained. That client never connected
+// itself: one seen both ways would not withhold the subnet.
 func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
 	t.Cleanup(ResetWebPeersForTest())
 	a, minted := withCrawlAdmission(t)
@@ -60,7 +61,9 @@ func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
 		ip := fmt.Sprintf("198.51.100.%d", i)
 		at := f.Timestamp.Add(time.Duration(i-count) * time.Second)
 		asn.ips[ip] = scanRecord{at: at, stream: "domlog", cursor: "crawl-" + ip, kind: admission.AttributionHTTPPeer}
-		webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
+		if i > 1 {
+			webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
+		}
 	}
 	for ip, r := range asn.ips {
 		f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind})
@@ -182,5 +185,45 @@ func TestCrawlPeerDrainReplacementCannotCertifyDirect(t *testing.T) {
 	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
 	if !slices.Equal(b.blockedSubnet, f.CIDRs) || len(a.responses()) != 0 || len(a.refusedVia) != 2 {
 		t.Fatalf("legacy %v, submissions %v, refusals %v", b.blockedSubnet, a.responses(), a.refusedVia)
+	}
+}
+
+// A crawl client the peer log shows behind a trusted proxy vetoes its
+// subnet only if no line in the same window shows it connecting itself.
+// A mixed client refuses without protecting the subnet, whether it is
+// minted or checked past the mint limit.
+func TestCrawlMixedPeerLogClientDoesNotVeto(t *testing.T) {
+	for _, past := range []bool{false, true} {
+		for _, mixed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("past_limit=%v/mixed=%v", past, mixed), func(t *testing.T) {
+				t.Cleanup(ResetWebPeersForTest())
+				withHTTPRewrite(t, activeRewrite)
+				a, _ := withCrawlAdmission(t)
+				b := withBlocker(t)
+				withChallengeList(t, nil)
+				count := 2
+				if past {
+					count = 4*admission.MaxRoots + 1
+				}
+				var addrs []string
+				for i := 1; i <= count; i++ {
+					addrs = append(addrs, fmt.Sprintf("198.51.100.%d", i))
+				}
+				f := crawlFinding([]string{"198.51.100.0/24"}, addrs...)
+				// The oldest address is the one the peer log names.
+				c := f.SprayConstituents[0]
+				webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerProxied)
+				if mixed {
+					webPeers.observe(c.LastSeen.Add(-10*time.Minute), netip.MustParseAddr(c.Address), PeerDirect)
+				}
+				AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+				if vetoed := len(b.blockedSubnet) == 0; vetoed == mixed {
+					t.Fatalf("legacy subnets %v; only a client never seen direct may withhold the subnet", b.blockedSubnet)
+				}
+				if len(a.responses()) != 0 {
+					t.Fatalf("submissions %v, want none without a verified direct peer", a.responses())
+				}
+			})
+		}
 	}
 }
