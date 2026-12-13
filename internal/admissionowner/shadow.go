@@ -133,9 +133,9 @@ type shadow struct {
 	// replaced is the imports the session replaced, by name, until their
 	// lease expiry: the real set still holds and lists them.
 	replaced map[admission.ActionID]time.Time
-	// answered is the addresses whose forecast block the session replaced
-	// or rotated out, until that block's expiry: their episode had its
-	// response, so no later generation rotates.
+	// answered is the addresses whose forecast block the session replaced,
+	// rotated out or released under a range, until that block's expiry:
+	// their episode had its response, so no later generation rotates.
 	answered map[string]time.Time
 	// waiting is the scopes of the turn's block picks by the partitions
 	// they may occupy, and cursors the session's remainder cursors: how
