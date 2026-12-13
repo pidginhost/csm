@@ -2328,8 +2328,8 @@ Picks that need no capacity decision:
 | Case | Prediction |
 |------|------------|
 | A real block covers the requested address or range | `existing_actual`, unlinked |
-| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack | `existing_shadow` |
-| The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the range for long enough | `pending_recovery` |
+| A forecast block of the same address, the same prefix or an enclosing prefix lasts through the requested expiry within firewall readback slack. An enclosing prefix answers an address only if it lasts at least as long, with no slack, as the firewall checks an address. | `existing_shadow` |
+| The same address or exact prefix has a shorter forecast block and no enclosing prefix covers the target for long enough | `pending_recovery` |
 | The pick is an ASN crawl range or another firewall kind outside the model | `not_modelled`, with no verdict call |
 | There is no engine or snapshot, or the clock is degraded | The pick waits as `engine_unavailable` and the forecast does not change. |
 
@@ -2357,7 +2357,8 @@ The model budgets slots with the ledger's rule (`SetOccupancy.Limits`).
 - Forecast blocks rank by their pick's tier and next attempt. A forecast block without a tier is never replaced.
 - Each forecast block records its pick's scope, and the admission time and session elapsed time of its decision.
 - Real admission blocks count in occupancy but in no scope.
-- A forecast range holds two slots of one partition, as `SetCost` charges it, and is keyed by its prefix. It never replaces a block, never becomes a victim and never asks the panel. Only address blocks are stored as examples.
+- A forecast range holds two slots of one partition, as `SetCost` charges it, and is keyed by its prefix. It never evicts or rotates out a block, never becomes a victim and never asks the panel. Only address blocks are stored as examples.
+- A committed forecast range releases the forecast address blocks inside it that end no later than it does, as a verified range replaces ledger members. Their slots free up. A block that outlives the range keeps its slot. The ledger's own address blocks inside the range keep their slots, so such a forecast can read a fuller set than live work would.
 - A replaced import is remembered by name until its expiry and subtracted only while the engine still lists it.
 
 Once the general partition is full, the session shares each partition as a live ledger does. The scopes that share it are:
@@ -2373,7 +2374,7 @@ A fresh pick may then rotate out a forecast block of exactly its tier, by the sa
 - The ledger's episode row says so (`AdmissionLedger.Fresh`, which needs no live start).
 - No forecast block of the address left the model before that block's expiry.
 
-A replaced or rotated forecast block leaves the model and answers its address until its expiry (spec 5.2). Active forecast blocks and retained answers share the existing modeling bound. Answers expire only at their recorded boundary, never to free space for new predictions.
+A replaced, rotated or released forecast block leaves the model and answers its address until its expiry (spec 5.2). Active forecast blocks and retained answers share the existing modeling bound. Answers expire only at their recorded boundary, never to free space for new predictions.
 
 #### The verdict callback in a forecast
 
