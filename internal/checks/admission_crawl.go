@@ -13,10 +13,11 @@ import (
 // WebPeerBatch shares a single settled read across the crawl ranges of
 // one autoblock cycle. Each observation still needs its own verdict.
 type WebPeerBatch struct {
-	latest  time.Time
-	once    sync.Once
-	version uint64
-	drained bool
+	latest   time.Time
+	once     sync.Once
+	version  uint64
+	drained  bool
+	timedOut bool
 }
 
 func crawlPeerBatch(findings []alert.Finding) *WebPeerBatch {
@@ -48,62 +49,85 @@ func (b *WebPeerBatch) drain() {
 		webPeerSleep(wait)
 	}
 	b.version, b.drained = version, drain(webPeerDrainTimeout)
+	b.timedOut = !b.drained
 }
 
 func (b *WebPeerBatch) verdict(client netip.Addr, at, seenAt time.Time) PeerVerdict {
 	if b == nil {
 		return settledWebPeerVerdict(client, at, seenAt)
 	}
-	v := b.read(client, at, seenAt)
-	if v == PeerProxied && !webPeerProxiedOnly(client, at) {
-		// A crawl client also seen connecting itself is unverified.
-		return PeerUnknown
-	}
-	return v
+	return b.read(client, at, seenAt).verdict
 }
 
-func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) PeerVerdict {
-	if v := WebPeerVerdict(client, at); v == PeerForged || v == PeerProxied {
-		return v
-	}
+type crawlPeerResult struct {
+	verdict     PeerVerdict
+	mayBeDirect bool
+	timedOut    bool
+}
+
+func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) crawlPeerResult {
 	if seenAt.IsZero() || seenAt.After(b.latest) {
-		return PeerUnknown
+		return crawlPeerResult{}
 	}
+	// Even a cached proxy line needs the settled read. A direct line
+	// still waiting to be flushed would make this client mixed.
 	b.once.Do(b.drain)
 	if !b.drained {
-		// Even a partial read can establish a refusal.
-		if v := WebPeerVerdict(client, at); v == PeerForged || v == PeerProxied {
-			return v
-		}
-		return PeerUnknown
+		return crawlPeerResult{timedOut: b.timedOut}
 	}
-	return drainedWebPeerVerdict(client, at, b.version)
+	webPeerDrainMu.Lock()
+	defer webPeerDrainMu.Unlock()
+	if b.version != webPeerDrainVersion {
+		return crawlPeerResult{}
+	}
+	return webPeers.crawlPeer(client, at)
 }
 
-// A forwarded address can lack a stable cursor or get a rewrite refusal
-// before the mint reaches the chain check. Keep its veto independently.
-// Only the newest observations and one older example of each refusal
-// need a mint. The input is a private copy in newest-first order.
+// Check the range independently of minting. The owner can be unavailable
+// before it reaches evidence validation. A timeout also holds the range
+// for this cycle, without classifying any client from the partial read.
 func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt time.Time) ([]alert.SprayConstituent, bool) {
-	const limit = 4 * admission.MaxRoots
-	out := in[:min(len(in), limit)]
-	checkPeers := len(in) > limit && needsWebPeerLog()
-	cfg := config.Active()
-	edge, chained := false, false
+	return selectCrawlConstituents(in, config.Active(), b, seenAt)
+}
+
+// The scan consults the current index only for the extra picks. At
+// response time the batch checks all carried clients after one shared
+// wait. Both callers supply a private slice sorted newest first.
+func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, batch *WebPeerBatch, seenAt time.Time) ([]alert.SprayConstituent, bool) {
+	out := in[:min(len(in), asnCrawlConstituentsPerCIDR)]
+	if batch == nil && len(out) == len(in) {
+		return out, false
+	}
+	checkPeers := needsWebPeerLog()
+	var edge, chained, proxied, hold bool
 	for i, c := range in {
+		older := i >= asnCrawlConstituentsPerCIDR
+		if !older && batch == nil {
+			continue
+		}
+		var peer crawlPeerResult
+		checkClient := !proxied && c.Attribution == admission.AttributionHTTPPeer
+		checkChain := !chained && c.Attribution == admission.AttributionTrustedHTTPChain
+		if checkPeers && (checkClient || checkChain) && !c.Observation.ObservedAt.IsZero() {
+			client, _ := netip.ParseAddr(c.Address) // Both callers checked CIDR membership.
+			if batch == nil {
+				peer = webPeers.crawlPeer(client, c.Observation.ObservedAt)
+			} else {
+				peer = batch.read(client, c.Observation.ObservedAt, seenAt)
+			}
+		}
 		isEdge := !edge && KnownProxyPeer(c.Address, cfg)
-		isChained := !chained && c.Attribution == admission.AttributionTrustedHTTPChain
-		if checkPeers && !chained && !isChained && i >= limit {
-			client, _ := netip.ParseAddr(c.Address) // constituentsIn parsed it.
-			isChained = b.verdict(client, c.Observation.ObservedAt, seenAt) == PeerProxied
-		}
-		if i >= limit && (isChained || isEdge) {
+		isChained := checkChain && !peer.mayBeDirect
+		isProxied := checkClient && peer.verdict == PeerProxied
+		pick := isEdge || isChained || isProxied
+		hold = hold || pick || peer.timedOut
+		if older && pick {
 			out = append(out, c)
-		}
-		chained, edge = chained || isChained, edge || isEdge
-		if chained && edge {
-			break
+			edge, chained, proxied = edge || isEdge, chained || isChained, proxied || isProxied
+			if edge && chained && (proxied || !checkPeers) {
+				break
+			}
 		}
 	}
-	return out, edge || chained
+	return out, hold
 }

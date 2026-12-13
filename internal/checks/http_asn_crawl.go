@@ -381,21 +381,8 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 			in = append(in, c)
 		}
 		slices.SortFunc(in, newestConstituentFirst)
-		peerLog := len(in) > asnCrawlConstituentsPerCIDR && needsWebPeerLog()
-		chained, edge, proxied := false, false, false
-		for i, c := range in {
-			isChained := !chained && c.Attribution == admission.AttributionTrustedHTTPChain
-			isEdge := !edge && KnownProxyPeer(c.Address, cfg)
-			isProxied := false
-			if peerLog && !proxied && i >= asnCrawlConstituentsPerCIDR && c.Attribution == admission.AttributionHTTPPeer {
-				addr, _ := netip.ParseAddr(c.Address) // Parsed above.
-				isProxied = webPeerProxiedOnly(addr, c.Observation.ObservedAt)
-			}
-			if i < asnCrawlConstituentsPerCIDR || isChained || isEdge || isProxied {
-				out = append(out, c)
-			}
-			chained, edge, proxied = chained || isChained, edge || isEdge, proxied || isProxied
-		}
+		kept, _ := selectCrawlConstituents(in, cfg, nil, time.Time{})
+		out = append(out, kept...)
 	}
 	return out
 }
