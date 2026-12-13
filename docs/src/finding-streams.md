@@ -148,11 +148,13 @@ Action and firewall rows are rebuilt from a closed list of fields rather than sc
 | Replaced by `tid-<id>` | File paths, process ids and other targets. |
 | Dropped | Command lines, error and reason text, undo commands, recovery paths, digests, sizes, modes and owners. |
 
+A `central_lift` action records the withdrawal of a central block, challenge or both for one address. Compare excludes it from block counts.
+
 ### Firewall rows
 
 A firewall row keeps its time, action, target, reason category, source and lease.
 
-A `lift` row records an admission block removed before its expiry: a central lift, an address block a range replaced, or a range an exempt list came to cover. Its target is an address or a network, never empty.
+A `lift` row records the removal of a saved block. Both legacy and admission paths can lift a central block. Admission also lifts address blocks replaced by a range and ranges that overlap an exempt list. The target is an address or a network, never empty. A challenge withdrawal alone has no firewall row.
 
 Firewall entries carry no ids, so nothing joins them to actions or findings. The manifest says so rather than guessing from times or addresses.
 
