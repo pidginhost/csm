@@ -477,7 +477,9 @@ func (s *shadow) commit(p admission.Prediction, change *shadowChange, mono time.
 		// address for the rest of that block's lifetime.
 		// shortcut: the ledger's own address blocks inside keep their slots
 		// (a release needs a ledger read; the error leans toward a full set),
-		// upgrade if a forecast after live work reads set_full beside a range.
+		// and a forecast range keeps its slots until expiry where live work
+		// lifts it once a collateral list covers it, upgrade if a forecast
+		// after live work reads set_full beside a range.
 		if r := change.entry; r.kind == admission.KindBlockSubnet {
 			for key, e := range s.entries {
 				if e.kind == admission.KindBlockIP && !e.expires.After(r.expires) && r.target.Covers(e.target) {
