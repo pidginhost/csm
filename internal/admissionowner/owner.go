@@ -349,6 +349,9 @@ type Owner struct {
 	replacedErr     error
 	replacedWait    retryBackoff
 	replacedReadErr error
+	// exemptErr is the last held check's fault lifting ranges an exempt
+	// list came to cover (liftExempt).
+	exemptErr error
 	// heldAt is the monotonic time of the next held check (observeHeld).
 	heldAt time.Time
 	// replacements counts this process's previews that took the slot of a
@@ -1763,7 +1766,7 @@ func (o *Owner) refreshStatus() {
 	if o.scheduleErr != nil {
 		s.Owner.TurnError = o.scheduleErr.Error()
 	}
-	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr, o.replacedErr, o.replacedReadErr); err != nil {
+	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr, o.replacedErr, o.replacedReadErr, o.exemptErr); err != nil {
 		s.Owner.RetirementError = err.Error()
 	}
 	if o.auditErr != nil {

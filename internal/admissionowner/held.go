@@ -11,6 +11,10 @@ import (
 // calls before the ledger advances to the next batch.
 const heldEvery = time.Minute
 
+// exemptRangeReason is the firewall audit reason of a range lifted because
+// a list the range guards read came to cover it.
+const exemptRangeReason = "exempt range"
+
 // observeHeld asks the firewall, at most once every heldEvery and only
 // while the ledger counts a verified block, whether each such block is
 // still held, and hands the answer to the ledger. A block two consecutive
@@ -25,6 +29,7 @@ func (o *Owner) observeHeld() error {
 	asked, err := o.ledger.HeldEffects(firewall.MaxHeldBlockActions)
 	if err == nil && len(asked) == 0 {
 		o.heldAt = time.Time{}
+		o.liftExempt(nil, nil)
 		return nil
 	}
 	o.heldAt = monoNow().Add(heldEvery)
@@ -56,5 +61,38 @@ func (o *Owner) observeHeld() error {
 		// Cleanup retains failures and schedules its own retry.
 		_ = o.retireEvicted()
 	}
+	if len(held) == len(asked) {
+		o.liftExempt(actions, held)
+	}
 	return err
+}
+
+// liftExempt lifts, while execution is live, each range the firewall
+// still holds that the lookup refusing new ranges now covers, as when a
+// DoS-exempt or verified bot list grows. The next two held checks find it
+// gone and free its slots; the address blocks it replaced stay released.
+// Nothing is queued: each check decides again, so a fault, a restart or a
+// list that shrinks needs no cleanup.
+func (o *Owner) liftExempt(actions []firewall.BlockAction, held []bool) {
+	var rows []firewall.BlockAction
+	for i, row := range actions {
+		if held[i] && row.Net.IsValid() && o.mayExecute() && o.opts.Collateral != nil {
+			if _, hit := o.opts.Collateral(row.Net); hit {
+				rows = append(rows, row)
+			}
+		}
+	}
+	previous := o.exemptErr
+	if len(rows) == 0 {
+		o.exemptErr = nil
+	} else {
+		// The held check spaces retries. A range the engine cannot read,
+		// as with IPv6 off, answers false after its saved row is dropped:
+		// no fault, and the next check asks again.
+		var wait retryBackoff
+		o.liftRows(&rows, &o.exemptErr, &wait, exemptRangeReason, "lifting exempt ranges")
+	}
+	if previous != o.exemptErr {
+		o.refreshStatus()
+	}
 }
