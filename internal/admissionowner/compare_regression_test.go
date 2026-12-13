@@ -167,6 +167,9 @@ func TestDecisionCountsIncludeDisplacedMemoryMerges(t *testing.T) {
 			opts.WriteAudit, opts.ScheduleEvery = sink.write, time.Hour
 			opts.Caps = func() admission.Caps { return admission.Caps{IPv6: true} }
 			o := f.start(opts)
+			// No drain may run while the ingress fills, or nothing is
+			// displaced.
+			release := holdOwner(t, o)
 			var last admission.Evidence
 			for i := range admission.IngressPositions {
 				addr := fmt.Sprintf("2001:db8::%x", i+1)
@@ -200,6 +203,7 @@ func TestDecisionCountsIncludeDisplacedMemoryMerges(t *testing.T) {
 			if n := o.ingress.Stats().Counters.Count(admission.CountKey{Event: admission.EventEnded, Reason: admission.ReasonQueueOverflow, Class: admission.ClassC2, Severity: admission.SeverityHigh}); n != 1 {
 				t.Fatalf("fixture displaced %d held items", n)
 			}
+			release()
 			o.Stop()
 			stamp := "2026-10-04T13:00:00Z"
 			if step > 0 {

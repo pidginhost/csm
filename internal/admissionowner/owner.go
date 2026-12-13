@@ -472,6 +472,12 @@ func (o *Owner) run() {
 			if o.started {
 				o.drainTick()
 			}
+		case <-o.pressure():
+			// A wake queued before a failed drain can outlive admission.
+			// The drain timer retries failures, and shutdown drains a closed ingress.
+			if o.started && o.ingress.Health().Admitting {
+				o.drainTick()
+			}
 		case <-schedule.C:
 			if o.started {
 				o.schedule()
@@ -483,6 +489,15 @@ func (o *Owner) run() {
 			o.verdictsRetired()
 		}
 	}
+}
+
+// pressure delivers the ingress's early drain wake, or blocks forever
+// without an ingress.
+func (o *Owner) pressure() <-chan struct{} {
+	if o.ingress == nil {
+		return nil
+	}
+	return o.ingress.Pressure()
 }
 
 // do runs fn on the owner goroutine and returns its error.
@@ -893,10 +908,9 @@ func (o *Owner) drain() error {
 	return nil
 }
 
-// drainTick drains the ingress on its timer. With an engine, work the
-// drain queued is served at once rather than on the next schedule tick:
-// the first ready batch starts immediately and batchEvery
-// spaces the rest. Without one, previews keep the schedule timer.
+// drainTick handles both the timer and pressure wakes. With an engine,
+// the first ready batch starts immediately and later batches are spaced.
+// Without one, previews keep the schedule timer.
 func (o *Owner) drainTick() {
 	o.arrived = false
 	_ = o.drain()
@@ -958,6 +972,11 @@ func (o *Owner) drainHeld() (err error) {
 // schedule period to a minute, as a held probe is: the turn
 // also picks up policy changes and runs the probes.
 func (o *Owner) schedule() {
+	// Stop may have closed ingress while the preceding drain was writing.
+	// Its queued blocks belong to the next start.
+	if o.stopping.Load() {
+		return
+	}
 	o.expireVerdicts()
 	probeDue := o.mayExecute() && o.execHold != nil && o.heldProbeDue()
 	// A policy change can resume held work or probes without an arrival,
