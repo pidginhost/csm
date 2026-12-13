@@ -188,9 +188,8 @@ func (l *AdmissionLedger) deriveNetblock(q *queueTx, roots []admission.EvidenceI
 		// A range admission never blocks.
 		return unlessRefused(err)
 	}
-	held, err := q.rangeHeld(target)
-	if err != nil || held {
-		return err
+	if q.rangeHeld(target) {
+		return nil
 	}
 	evidence, err := loadRoots(q.tx, l.reg, roots)
 	if err != nil || len(evidence) == 0 {
@@ -205,20 +204,21 @@ func (l *AdmissionLedger) deriveNetblock(q *queueTx, roots []admission.EvidenceI
 }
 
 // rangeHeld reports whether a range candidate in the queue, or a range
-// effect in force, covers target.
-func (q *queueTx) rangeHeld(target admission.Target) (bool, error) {
+// effect in force, covers target. A record it cannot read holds every
+// prefix: deriving is best effort and must not fail the outcome.
+func (q *queueTx) rangeHeld(target admission.Target) bool {
 	live, err := q.live()
 	if err != nil {
-		return false, err
+		return true
 	}
 	for _, lc := range live {
 		if lc.c.Key.Kind == admission.KindBlockSubnet && lc.c.Key.Target.Covers(target) {
-			return true, nil
+			return true
 		}
 	}
 	b := q.tx.Bucket([]byte(admissionEffectsBucket))
 	if b == nil {
-		return false, nil
+		return false
 	}
 	held := false
 	err = b.ForEach(func(k, v []byte) error {
@@ -226,7 +226,7 @@ func (q *queueTx) rangeHeld(target admission.Target) (bool, error) {
 		held = held || (decodeErr == nil && rec.Kind() == admission.KindBlockSubnet && rec.Holds() && rec.ExpiresAt.After(q.now) && rec.Target.Covers(target))
 		return decodeErr
 	})
-	return held, err
+	return held || err != nil
 }
 
 // unlessRefused is err unless it is the ledger refusing the work, as it
