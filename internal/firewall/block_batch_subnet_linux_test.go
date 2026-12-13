@@ -892,7 +892,7 @@ func TestIPv6OffReapplyDropsV6Sets(t *testing.T) {
 	f.e.SetConfig(&off)
 	// A refused reload leaves the old table, IPv6 sets included, in place.
 	f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, syscall.ENOMEM }
-	if err := f.e.Apply(); err == nil || f.e.setBlocked6 == nil || f.e.setBlockedNet6 == nil || f.e.setAllowed6 == nil {
+	if err := f.e.Apply(); err == nil || f.e.setBlocked6 == nil || f.e.setBlockedNet6 == nil || f.e.setAllowed6 == nil || f.e.setDOSExempt6 == nil {
 		t.Fatalf("refused reload = %v; want an error and the IPv6 sets kept", err)
 	}
 	f.reply = nil
