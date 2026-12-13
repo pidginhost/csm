@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/mdlayher/netlink"
+
+	"github.com/pidginhost/csm/internal/actionlog"
 )
 
 func TestIPv6ReloadPreservesInstalledSets(t *testing.T) {
@@ -179,6 +181,68 @@ func TestSubnetTakeoverAuditsItsLifetime(t *testing.T) {
 			}
 			if len(sink.records) != 1 || sink.records[0].ActorDetail != detail {
 				t.Fatalf("action records = %+v; want one with detail %q", sink.records, detail)
+			}
+		})
+	}
+}
+
+// A failed sync and rollback can leave the operator row on disk before
+// the kernel change. Only the successful retry gets the retained lifetime.
+func TestSubnetTakeoverAuditAfterFailedSync(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		expires time.Time
+		want    string
+		detail  string
+	}{
+		{"timed", at.Add(2 * time.Hour), "1h30m0s", "expires in 1h30m0s"},
+		{"permanent", time.Time{}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auto := SubnetEntry{CIDR: cidr, Automatic: true, BlockedAt: at, ExpiresAt: tc.expires}
+			f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{auto}})
+			sink := withActionSink(t)
+			write := writeFirewallStateJSON
+			t.Cleanup(func() { writeFirewallStateJSON = write })
+			writes := 0
+			writeFirewallStateJSON = func(path string, perm os.FileMode, state any) error {
+				writes++
+				if writes == 2 {
+					return syscall.EACCES
+				}
+				if err := write(path, perm, state); err != nil {
+					return err
+				}
+				return syscall.EIO
+			}
+			err := f.e.BlockSubnet(cidr, "manual", time.Hour)
+			writeFirewallStateJSON = write
+			if !errors.Is(err, syscall.EIO) || !errors.Is(err, syscall.EACCES) || f.sends != 0 {
+				t.Fatalf("takeover = %v, sends = %d, want failed sync and rollback before kernel update", err, f.sends)
+			}
+			assertNoMutationAudit(t, f.e.statePath)
+			if len(sink.records) != 1 || sink.records[0].Result != actionlog.Failed || sink.records[0].ActorDetail != "expires in 1h0m0s" {
+				t.Errorf("failure = %+v, want the requested hour", sink.records)
+			}
+			f.at = at.Add(30 * time.Minute)
+			if err = f.e.BlockSubnet(cidr, "manual", time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if rows := f.storedNets(t); len(rows) != 1 || rows[0].Automatic || !rows[0].ExpiresAt.Equal(tc.expires) || f.sends != 1 {
+				t.Fatalf("retry rows = %+v, sends = %d, want original operator expiry and one kernel update", rows, f.sends)
+			}
+			var entry AuditEntry
+			data, err := os.ReadFile(filepath.Join(f.e.statePath, "audit.jsonl"))
+			if err == nil {
+				err = json.Unmarshal(data, &entry)
+			}
+			if err != nil || entry.Action != "block_subnet" || entry.Duration != tc.want {
+				t.Errorf("retry audit = %+v, %v, want duration %q", entry, err, tc.want)
+			}
+			if len(sink.records) != 2 || sink.records[1].Result != actionlog.Applied || sink.records[1].ActorDetail != tc.detail {
+				t.Errorf("retry actions = %+v, want applied with detail %q", sink.records, tc.detail)
 			}
 		})
 	}
