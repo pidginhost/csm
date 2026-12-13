@@ -14,7 +14,7 @@ import (
 func ObserveAdmissionBlock(entry admission.Entry, outcome firewall.BlockOutcome, err error) {
 	source := blockSourceUnknown
 	switch entry {
-	case admission.EntryScan, admission.EntryMailSubnet, admission.EntryASNCrawl:
+	case admission.EntryScan, admission.EntryMailSubnet, admission.EntryASNCrawl, admission.EntryNetblock:
 		source = BlockSourceScan
 	case admission.EntryChallengeTimeout:
 		source = BlockSourceChallenge

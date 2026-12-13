@@ -801,3 +801,219 @@ func TestNetblockFullTableRollback(t *testing.T) {
 		t.Fatalf("one-slot table holds %v, want only the new range", keys)
 	}
 }
+
+// netblockRanges are the stored candidates of the netblock entry.
+func (f *ledgerFixture) netblockRanges() []admission.Candidate {
+	f.t.Helper()
+	var out []admission.Candidate
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionCandidatesBucket)).ForEach(func(k, _ []byte) error {
+			c, err := loadCandidate(tx, admission.CandidateID(k))
+			if err == nil && c.Entry == admission.EntryNetblock {
+				out = append(out, c)
+			}
+			return err
+		})
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+// The verified block that brings its source range to the threshold queues
+// one netblock range on that /24 or /64, resting on the block's freshest
+// root. Admission only previews it unless the rule executes.
+func TestNetblockQueuesRangeAtThreshold(t *testing.T) {
+	for _, execute := range []bool{false, true} {
+		f := liveLedgerFixture(t)
+		rule := netblockOn(3)
+		rule.Execute = execute
+		f.l.SetNetblockPolicy(rule)
+		f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
+		f.verifiedWith("203.0.113.2", admission.SeverityHigh, time.Hour)
+		if got := f.netblockRanges(); len(got) != 0 {
+			t.Fatalf("two blocks queued %+v", got)
+		}
+		older := f.published(evidenceSpec{target: "203.0.113.3", cursor: "older", age: 10 * time.Minute, finding: "00000000000000a1"})
+		fresher := f.published(evidenceSpec{target: "203.0.113.3", cursor: "fresher", finding: "00000000000000a2"})
+		f.verifiedReq(f.request("203.0.113.3", older, fresher), time.Hour)
+		got := f.netblockRanges()
+		if len(got) != 1 {
+			t.Fatalf("execute %v: ranges = %+v, want one", execute, got)
+		}
+		c := got[0]
+		if c.Key.Kind != admission.KindBlockSubnet || c.Key.Target.Key() != "net:203.0.113.0/24" || c.State != admission.StateQueued ||
+			c.Preview == execute || !slices.Equal(c.Roots, []admission.EvidenceID{fresher}) || c.FindingID != "00000000000000a2" {
+			t.Fatalf("execute %v: range = %+v", execute, c)
+		}
+	}
+}
+
+// One netblock range per source range: no later verified block queues
+// another while it is queued, reserved or in force, nor while a wider
+// range covers the source range. Once it has expired, the next block may.
+func TestNetblockOneCandidatePerPrefix(t *testing.T) {
+	f := liveLedgerFixture(t)
+	rule := netblockOn(3)
+	rule.Execute = true
+	f.l.SetNetblockPolicy(rule)
+	n := 0
+	verify := func(blocks int) {
+		t.Helper()
+		for range blocks {
+			n++
+			f.verifiedWith(fmt.Sprintf("203.0.113.%d", n), admission.SeverityHigh, time.Hour)
+		}
+	}
+	verify(3)
+	first := f.netblockRanges()
+	if len(first) != 1 {
+		t.Fatalf("ranges = %+v, want one", first)
+	}
+	id, _ := first[0].ID()
+	wantOne := func(what string) {
+		t.Helper()
+		if got := f.netblockRanges(); len(got) != 1 || !slices.Equal(got[0].Roots, first[0].Roots) {
+			t.Fatalf("%s: ranges = %+v", what, got)
+		}
+	}
+	verify(1)
+	wantOne("queued")
+	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify(1)
+	wantOne("reserved")
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil || c.State != admission.StateVerified {
+		t.Fatalf("range finish = %+v, %v", c, err)
+	}
+	// Blocks verified with the range are answered by it.
+	f.tickAt(f.wall.Add(time.Minute))
+	verify(3)
+	f.wantNetblock("after the range", "203.0.113.0/24", "203.0.113.6", "203.0.113.7", "203.0.113.8")
+	wantOne("in force")
+	f.tickAt(f.wall.Add(2 * time.Hour))
+	verify(1)
+	if got := f.netblockRanges(); len(got) != 2 {
+		t.Fatalf("after the range expired: ranges = %+v, want a second", got)
+	}
+
+	f = liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(rule)
+	_, wide := f.rangeQueued("2001:db8::/48", "2001:db8:0:1::c8", admission.SeverityHigh)
+	verify6 := func(addrs ...string) {
+		t.Helper()
+		for _, addr := range addrs {
+			f.verifiedWith(addr, admission.SeverityHigh, time.Hour)
+		}
+	}
+	verify6("2001:db8:0:1::1", "2001:db8:0:1::2", "2001:db8:0:1::3")
+	f.wantNetblock("under a queued wider range", "2001:db8:0:1::/64", "2001:db8:0:1::1", "2001:db8:0:1::2", "2001:db8:0:1::3")
+	if got := f.netblockRanges(); len(got) != 0 {
+		t.Fatalf("a queued wider range: ranges = %+v", got)
+	}
+	f.verifiedID(wide, time.Hour)
+	verify6("2001:db8:0:1::4")
+	if got := f.netblockRanges(); len(got) != 0 {
+		t.Fatalf("a wider range in force: ranges = %+v", got)
+	}
+}
+
+// A netblock range rests on the count it was derived from. A reservation,
+// and the ending of a live preview, refuse it as disabled while its source
+// range counts fewer blocks than the threshold or the rule is off, and
+// allow it again once the count is back.
+func TestNetblockRangeNeedsItsCount(t *testing.T) {
+	for _, execute := range []bool{false, true} {
+		f := liveLedgerFixture(t)
+		rule := netblockOn(3)
+		rule.Execute = execute
+		f.l.SetNetblockPolicy(rule)
+		for _, addr := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
+			f.verifiedWith(addr, admission.SeverityHigh, time.Hour)
+		}
+		ranges := f.netblockRanges()
+		if len(ranges) != 1 {
+			t.Fatalf("ranges = %+v, want one", ranges)
+		}
+		id, _ := ranges[0].ID()
+		serve := func() error {
+			if execute {
+				_, _, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
+				return err
+			}
+			_, _, err := f.l.EndDryRun(id)
+			return err
+		}
+		raised := rule
+		raised.Threshold = 4
+		for name, p := range map[string]admission.NetblockPolicy{"a raised threshold": raised, "the rule off": {}} {
+			f.l.SetNetblockPolicy(p)
+			wantLedgerReason(t, fmt.Sprintf("execute %v, %s", execute, name), serve(), admission.ReasonDisabled)
+		}
+		if c := f.candidateOf(id); c.State != admission.StateQueued {
+			t.Fatalf("execute %v: a refusal changed the range: %+v", execute, c)
+		}
+		f.l.SetNetblockPolicy(rule)
+		if err := serve(); err != nil {
+			t.Fatalf("execute %v: the count is back: %v", execute, err)
+		}
+	}
+}
+
+// A local claim that brings a source range to the threshold queues its
+// range, resting on the claiming arrival's evidence. The central-only
+// block alone counts nothing and queues nothing.
+func TestNetblockLocalClaimQueuesRange(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(netblockOn(3))
+	f.begin()
+	f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
+	f.verifiedWith("203.0.113.2", admission.SeverityHigh, time.Hour)
+	res := f.arrive(f.centralArrivalOf("203.0.113.3", "central-3"))[0]
+	if res.Err != nil || !res.Created {
+		t.Fatalf("central arrival = %+v", res)
+	}
+	f.verifiedID(res.Candidate, time.Hour)
+	if got := f.netblockRanges(); len(got) != 0 {
+		t.Fatalf("a central-only block queued %+v", got)
+	}
+	f.tickAt(f.wall.Add(time.Minute))
+	claim := f.arrival(evidenceSpec{target: "203.0.113.3", cursor: "claim-3", finding: "00000000000000c3"})
+	if res = f.arrive(claim)[0]; res.Claimed == nil {
+		t.Fatalf("local arrival = %+v, want a claim", res)
+	}
+	got := f.netblockRanges()
+	if len(got) != 1 || got[0].Key.Target.Key() != "net:203.0.113.0/24" || !slices.Equal(got[0].Roots, []admission.EvidenceID{claim.Evidence.ID()}) {
+		t.Fatalf("ranges = %+v, want one on the claim's evidence", got)
+	}
+}
+
+// A range the ledger refuses to queue costs the block that reached the
+// threshold nothing: its outcome commits and still counts.
+func TestNetblockRefusedRangeKeepsTheBlock(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(netblockOn(3))
+	f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
+	f.verifiedWith("203.0.113.2", admission.SeverityHigh, time.Hour)
+	_, a, _, err := f.l.Reserve(f.queuedBy("203.0.113.3", admission.SeverityHigh, f.owner("alice")), admission.LaneGeneral, f.wall.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The root names an account retired before the outcome arrives.
+	f.refresh([]string{"bob"}, nil)
+	if c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil || c.State != admission.StateVerified {
+		t.Fatalf("finish = %+v, %v", c, err)
+	}
+	f.wantNetblock("the block", "203.0.113.0/24", "203.0.113.1", "203.0.113.2", "203.0.113.3")
+	if got := f.netblockRanges(); len(got) != 0 {
+		t.Fatalf("ranges = %+v, want none", got)
+	}
+}

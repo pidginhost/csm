@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"net/netip"
 	"slices"
 	"time"
@@ -157,7 +158,95 @@ func (q *queueTx) indexBlock(c admission.Candidate, at time.Time) error {
 	if !added {
 		return nil
 	}
-	return q.putNetblock(p, r)
+	if err := q.putNetblock(p, r); err != nil {
+		return err
+	}
+	if r.Count(q.now, q.netblock) >= q.netblock.Threshold {
+		q.netblockDue = p
+	}
+	return nil
+}
+
+// deriveNetblock queues a netblock range on the source range a block
+// counted in this transaction brought to the threshold. It rests on the
+// freshest of roots: those of the counted block, or the arrival that
+// claimed it. A range already queued, reserved or in force on the source
+// range, or on a range holding it, stands for it. A range the ledger
+// refuses is not queued and never fails the outcome that counted the block.
+func (l *AdmissionLedger) deriveNetblock(q *queueTx, roots []admission.EvidenceID) error {
+	p := q.netblockDue
+	q.netblockDue = netip.Prefix{}
+	if !p.IsValid() {
+		return nil
+	}
+	target, err := admission.CanonicalPrefix(p.String(), admission.Caps{IPv6: true})
+	if err != nil {
+		// A range admission never blocks.
+		return unlessRefused(err)
+	}
+	held, err := q.rangeHeld(target)
+	if err != nil || held {
+		return err
+	}
+	evidence, err := loadRoots(q.tx, l.reg, roots)
+	if err != nil || len(evidence) == 0 {
+		return unlessRefused(err)
+	}
+	root := slices.MaxFunc(evidence, func(a, b admission.Evidence) int {
+		return cmp.Or(a.ObservedAt().Compare(b.ObservedAt()), cmp.Compare(a.ID(), b.ID()))
+	})
+	req := admission.CandidateRequest{Kind: admission.KindBlockSubnet, Target: target, Primary: root.ID(), Entry: admission.EntryNetblock, Preview: !q.netblock.Execute}
+	_, _, _, err = l.arriveTx(q, admission.Arrival{Request: req, Evidence: root})
+	return unlessRefused(err)
+}
+
+// rangeHeld reports whether a range candidate in the queue, or a range
+// effect in force, covers target.
+func (q *queueTx) rangeHeld(target admission.Target) (bool, error) {
+	live, err := q.live()
+	if err != nil {
+		return false, err
+	}
+	for _, lc := range live {
+		if lc.c.Key.Kind == admission.KindBlockSubnet && lc.c.Key.Target.Covers(target) {
+			return true, nil
+		}
+	}
+	b := q.tx.Bucket([]byte(admissionEffectsBucket))
+	if b == nil {
+		return false, nil
+	}
+	held := false
+	err = b.ForEach(func(k, v []byte) error {
+		rec, decodeErr := admission.UnmarshalEffectRecord(k, v)
+		held = held || (decodeErr == nil && rec.Kind() == admission.KindBlockSubnet && rec.Holds() && rec.ExpiresAt.After(q.now) && rec.Target.Covers(target))
+		return decodeErr
+	})
+	return held, err
+}
+
+// unlessRefused is err unless it is the ledger refusing the work, as it
+// refuses an arrival.
+func unlessRefused(err error) error {
+	if _, refused := admission.ReasonOf(err); refused || errors.Is(err, admission.ErrCandidateTerminal) || errors.Is(err, admission.ErrTransitionConflict) {
+		return nil
+	}
+	return err
+}
+
+// netblockSupported refuses netblock range c as disabled while the rule is
+// off or its source range counts fewer verified blocks than the rule asks:
+// the count the range was derived from no longer holds.
+func (q *queueTx) netblockSupported(c admission.Candidate) error {
+	if c.Entry != admission.EntryNetblock {
+		return nil
+	}
+	if q.netblock.Enabled {
+		if r, _ := loadNetblock(q.tx, c.Key.Target.Prefix()); r.Count(q.now, q.netblock) >= q.netblock.Threshold {
+			return nil
+		}
+	}
+	return refusal(admission.ReasonDisabled, "the netblock rule no longer counts enough blocks in the range")
 }
 
 // answerRange records verified range p on the source range it is exactly,

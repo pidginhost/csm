@@ -443,12 +443,20 @@ func submit(a ResponseAdmission, live, executes bool, kind admission.Kind, targe
 	return a.Respond(kind, target, e, via, ttl...)
 }
 
-// respondNetblock hands admission a netblock escalation. It rests on past
-// blocks rather than a root admission could answer, so admission refuses
-// it until range corroboration exists.
-func respondNetblock() {
-	if a := getResponseAdmission(); a != nil {
-		defer timeHandoff(time.Now())
-		_ = a.Respond(admission.KindBlockSubnet, "", admission.Evidence{}, admission.EntryNetblock)
+// respondNetblock hands admission a netblock escalation and reports
+// whether legacy must leave it alone. While admission applies netblock
+// ranges, it derives them from its own verified blocks. Otherwise the
+// escalation rests on past blocks rather than a root admission could
+// answer, so admission refuses it.
+func respondNetblock() bool {
+	a := getResponseAdmission()
+	if a == nil {
+		return false
 	}
+	defer timeHandoff(time.Now())
+	if _, executes := a.ExecutesBlock(admission.EntryNetblock, 0); executes {
+		return true
+	}
+	_ = a.Respond(admission.KindBlockSubnet, "", admission.Evidence{}, admission.EntryNetblock)
+	return false
 }

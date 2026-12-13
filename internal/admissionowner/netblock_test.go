@@ -61,6 +61,44 @@ func TestOwnerIndexesVerifiedBlocksUnderTheNetblockRule(t *testing.T) {
 	}
 }
 
+// A netblock range the ledger derives from verified blocks is a preview
+// unless the live policy lists the netblock entry among those admission
+// executes.
+func TestOwnerNetblockRangeExecutesOnlyWhenListed(t *testing.T) {
+	for _, listed := range []bool{false, true} {
+		p := withTestRegistry(t)
+		f := newOwnerFixture(t)
+		policy := validPolicy(1)
+		policy.Netblock = admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: admission.HistoryRetention}
+		if listed {
+			policy.ExecutableEntries = append(policy.ExecutableEntries, admission.EntryNetblock)
+		}
+		opts := executeOptions(f, newFakeBlocks())
+		opts.Policy = func() ExecutionPolicy { return policy }
+		o := f.start(opts)
+		mono := heldMono(t, o)
+		turn(t, o)
+		for _, addr := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
+			id := queuedRequest(t, o, p, f.host, addr, "block-"+addr, nil)
+			mono.advance(time.Minute)
+			f.host.advance(time.Minute)
+			turn(t, o)
+			if c := candidate(t, o, id); c.State != admission.StateVerified {
+				t.Fatalf("block of %s = %v, want verified", addr, c.State)
+			}
+		}
+		var ranges []admission.Candidate
+		for _, c := range queuedCandidates(t, o) {
+			if c.Entry == admission.EntryNetblock {
+				ranges = append(ranges, c)
+			}
+		}
+		if len(ranges) != 1 || ranges[0].Key.Target.Key() != "net:203.0.113.0/24" || ranges[0].Preview == listed {
+			t.Fatalf("listed %v: netblock ranges = %+v", listed, ranges)
+		}
+	}
+}
+
 // A restart can drain a local claim before the first scheduling turn.
 // A dry run still accepts the claim but must leave rollback available.
 func TestNetblockClaimBeforeFirstTurn(t *testing.T) {

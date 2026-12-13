@@ -32,7 +32,6 @@ func TestAdmissionLedgerBindsTheArrivalTarget(t *testing.T) {
 		"an incident spray prefix":  {Kind: admission.KindBlockSubnet, Target: prefix("192.0.2.0/24"), Entry: admission.EntryIncidentSpray},
 		"a central prefix":          {Kind: admission.KindBlockSubnet, Target: prefix("192.0.2.0/24"), Entry: admission.EntryCentral},
 		"a timeout prefix":          {Kind: admission.KindBlockSubnet, Target: prefix("192.0.2.0/24"), Entry: admission.EntryChallengeTimeout},
-		"a netblock prefix":         {Kind: admission.KindBlockSubnet, Target: prefix("192.0.2.0/24"), Entry: admission.EntryNetblock},
 		"a permanent prefix":        {Kind: admission.KindBlockSubnet, Target: prefix("192.0.2.0/24"), Entry: admission.EntryPermblock},
 	} {
 		req.Primary = e.ID()
@@ -45,7 +44,7 @@ func TestAdmissionLedgerBindsTheArrivalTarget(t *testing.T) {
 	if err != nil || len(snapshot.Items) != 0 {
 		t.Fatalf("refused arrivals changed the queue: %+v %v", snapshot, err)
 	}
-	for entry, cidr := range map[admission.Entry]string{admission.EntryMailSubnet: "192.0.2.0/24", admission.EntryASNCrawl: "192.0.2.0/25"} {
+	for entry, cidr := range map[admission.Entry]string{admission.EntryMailSubnet: "192.0.2.0/24", admission.EntryASNCrawl: "192.0.2.0/25", admission.EntryNetblock: "192.0.2.0/26"} {
 		got := f.arrive(admission.Arrival{Request: admission.CandidateRequest{Kind: admission.KindBlockSubnet, Target: prefix(cidr), Primary: e.ID(), Entry: entry}, Evidence: e})[0]
 		if got.Err != nil || !got.Created {
 			t.Fatalf("range entry %s with a contained address: %+v", entry, got)

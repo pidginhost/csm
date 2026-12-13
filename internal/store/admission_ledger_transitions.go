@@ -264,9 +264,9 @@ func (l *AdmissionLedger) SetCollateral(lookup admission.CollateralLookup) {
 }
 
 // ready refuses queued candidate c as a reservation of it would before
-// charging anything: during its retry backoff, once stale, when withheld
-// for customer standing or as collateral, or while an unresolved attempt
-// holds its target.
+// charging anything: during its retry backoff, once stale, as a netblock
+// range its count no longer supports, when withheld for customer standing
+// or as collateral, or while an unresolved attempt holds its target.
 func (q *queueTx) ready(c admission.Candidate) error {
 	switch {
 	case q.now.Before(c.NotBefore):
@@ -275,6 +275,9 @@ func (q *queueTx) ready(c admission.Candidate) error {
 		return refusal(admission.ReasonStale, "candidate aged out of the queue")
 	case c.Attempts > 0 && !q.now.Before(c.ExpiresAt):
 		return refusal(admission.ReasonStale, "absolute expiry has passed")
+	}
+	if err := q.netblockSupported(c); err != nil {
+		return err
 	}
 	if err := q.withholds(c); err != nil {
 		return err
@@ -467,6 +470,9 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		return c, admission.AttemptRecord{}, false, admission.ErrCorruptRecord
 	case c.Attempts > 0 && !now.Before(c.ExpiresAt):
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
+	}
+	if err = q.netblockSupported(c); err != nil {
+		return c, admission.AttemptRecord{}, false, err
 	}
 	if err = q.withholds(c); err != nil {
 		return c, admission.AttemptRecord{}, false, err
@@ -690,6 +696,9 @@ func (l *AdmissionLedger) finish(id admission.ActionID, d admission.Disposition,
 		}
 		if putErr := putCandidate(tx, c); putErr != nil {
 			return putErr
+		}
+		if deriveErr := l.deriveNetblock(q, c.Roots); deriveErr != nil {
+			return deriveErr
 		}
 		return q.flush()
 	})

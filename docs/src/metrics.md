@@ -306,7 +306,7 @@ Registered when `reputation.upstream.enabled: true`.
   - `outcome` is `live`, `dry_run`, `allowed`, `allowlisted`, `noop`, `protected` for refused infrastructure IPs, or `error` for engine failures or an unavailable engine.
   - `source` is `scan`, `challenge`, `incident`, `central_intel`, `cli`, `web_ui`, or `unknown` for an invalid internal source.
   - All combinations are exported at zero from startup. Unexpected outcome or source values collapse into the fixed `error` or `unknown` buckets instead of creating new labels.
-  - Admission execution reports into these same counters. Mail spray range attempts count under `scan`. Failed or unknown batch outcomes count as errors.
+  - Admission execution reports into these same counters. Mail spray, ASN crawl and netblock range attempts count under `scan`. Failed or unknown batch outcomes count as errors.
   - Forecasts and queued deferrals add no attempts. Retrying an outcome write or audit delivery adds no count.
   - This is the aliveness signal for auto-response. Alert when `sum(rate(csm_firewall_block_outcome_total{outcome="live",source!~"cli|web_ui"}[1h])) == 0` while attack findings keep coming, and watch `outcome="error"` for a dying engine.
 

@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/checks"
@@ -98,7 +99,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 			}
 			needsStep := stepRows[block.row]
 			if !exists && o.Action != "permblock" && o.Action != "promote" {
-				choices[i] = block.stepChoices(stepIDs, decisions, needsStep)
+				choices[i] = block.stepChoices(stepIDs, decisions, checks, needsStep)
 			}
 			var summaryChoices []int
 			appendSummaries := func(check, decision, refusal string) {
@@ -190,20 +191,24 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 
 // A finding on a range step narrows its match. A step without one still
 // has to match the prefix and time, and has the same one-row capacity.
-// needsStep marks a block only a step explains.
-func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision, needsStep bool) []int {
+// A netblock range rests on the newest root of the block that brought its
+// prefix to the threshold, not on the finding legacy names, so any step on
+// the prefix from an address check may explain it. needsStep marks a block
+// only a step explains.
+func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision, findingChecks map[string]string, needsStep bool) []int {
 	o := block.anonAction
 	key := compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}
-	// A netblock escalation can inherit a spray finding and prefix.
-	// Only the range entries with previews can claim their steps.
-	if key.kind == "block_subnet" && o.ReasonKind != "scan_subnet" && o.ReasonKind != "asn_crawl" {
+	groups := [][]timedDecision{steps[key]}
+	switch {
+	case key.kind != "block_subnet":
+	case o.ReasonKind == "netblock":
+		groups = netblockSteps(steps, key, findingChecks)
+	case o.ReasonKind != "scan_subnet" && o.ReasonKind != "asn_crawl":
+		// Only the range entries with previews can claim their steps.
 		return nil
-	}
-	linked := steps[key]
-	var unlinked []timedDecision
-	if key.kind == "block_subnet" && key.finding != "" {
+	case key.finding != "":
 		key.finding = ""
-		unlinked = steps[key]
+		groups = append(groups, steps[key])
 	}
 	earliest := -time.Hour
 	if o.ReasonKind == "scan" {
@@ -211,7 +216,7 @@ func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, 
 		earliest -= pendingRetryAge
 	}
 	var choices []int
-	for _, group := range [][]timedDecision{linked, unlinked} {
+	for _, group := range groups {
 		for _, step := range group {
 			// Other range blocks use the hourly count of a designed refusal.
 			// Spending its step too would explain two blocks with one
@@ -225,6 +230,25 @@ func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, 
 		}
 	}
 	return choices
+}
+
+// netblockSteps are the range steps on key's prefix whose finding is an
+// address check, in finding order. A netblock escalation can inherit a
+// spray finding and prefix, but a subnet summary's step is its own range.
+func netblockSteps(steps map[compareStepKey][]timedDecision, key compareStepKey, findingChecks map[string]string) [][]timedDecision {
+	var keys []compareStepKey
+	for k := range steps {
+		check := findingChecks[k.finding]
+		if k.kind == key.kind && k.target == key.target && check != "" && checks.ResponsePolicyFor(check).Subnet == 0 {
+			keys = append(keys, k)
+		}
+	}
+	slices.SortFunc(keys, func(a, b compareStepKey) int { return strings.Compare(a.finding, b.finding) })
+	groups := make([][]timedDecision, len(keys))
+	for i, k := range keys {
+		groups[i] = steps[k]
+	}
+	return groups
 }
 
 // otherRun marks a block another run's summaries explain.
