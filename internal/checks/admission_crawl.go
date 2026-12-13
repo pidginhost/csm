@@ -13,11 +13,10 @@ import (
 // WebPeerBatch shares a single settled read across the crawl ranges of
 // one autoblock cycle. Each observation still needs its own verdict.
 type WebPeerBatch struct {
-	latest   time.Time
-	once     sync.Once
-	version  uint64
-	drained  bool
-	timedOut bool
+	latest  time.Time
+	once    sync.Once
+	version uint64
+	drained bool
 }
 
 func crawlPeerBatch(findings []alert.Finding) *WebPeerBatch {
@@ -49,7 +48,6 @@ func (b *WebPeerBatch) drain() {
 		webPeerSleep(wait)
 	}
 	b.version, b.drained = version, drain(webPeerDrainTimeout)
-	b.timedOut = !b.drained
 }
 
 func (b *WebPeerBatch) verdict(client netip.Addr, at, seenAt time.Time) PeerVerdict {
@@ -62,7 +60,6 @@ func (b *WebPeerBatch) verdict(client netip.Addr, at, seenAt time.Time) PeerVerd
 type crawlPeerResult struct {
 	verdict     PeerVerdict
 	mayBeDirect bool
-	timedOut    bool
 }
 
 func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) crawlPeerResult {
@@ -73,7 +70,9 @@ func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) crawlPeerRe
 	// still waiting to be flushed would make this client mixed.
 	b.once.Do(b.drain)
 	if !b.drained {
-		return crawlPeerResult{timedOut: b.timedOut}
+		// A partial read verifies no client, but a direct visit it did
+		// read still shows a forwarded client mixed.
+		return crawlPeerResult{mayBeDirect: webPeers.crawlPeer(client, at).mayBeDirect}
 	}
 	webPeerDrainMu.Lock()
 	defer webPeerDrainMu.Unlock()
@@ -84,8 +83,8 @@ func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) crawlPeerRe
 }
 
 // Check the range independently of minting. The owner can be unavailable
-// before it reaches evidence validation. A timeout also holds the range
-// for this cycle, without classifying any client from the partial read.
+// before it reaches evidence validation. A timed-out read holds no range
+// by itself: a stalled reader must not switch off crawl range blocks.
 func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt time.Time) ([]alert.SprayConstituent, bool) {
 	return selectCrawlConstituents(in, config.Active(), b, seenAt)
 }
@@ -120,7 +119,7 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 		isChained := checkChain && !peer.mayBeDirect
 		isProxied := checkClient && peer.verdict == PeerProxied
 		pick := isEdge || isChained || isProxied
-		hold = hold || pick || peer.timedOut
+		hold = hold || pick
 		if older && pick {
 			out = append(out, c)
 			edge, chained, proxied = edge || isEdge, chained || isChained, proxied || isProxied
