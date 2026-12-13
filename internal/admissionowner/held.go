@@ -97,15 +97,20 @@ func (o *Owner) liftExempt(actions []firewall.BlockAction, held []bool) {
 	// unread IPv6 ranges cannot starve later rows. Only the next held
 	// check retries, and a later success must not hide an earlier fault.
 	var firstErr error
+	var deferred bool
 	for _, reason := range reasons {
 		for batch := range slices.Chunk(byReason[reason], firewall.MaxBlockBatchMembers) {
 			var wait retryBackoff
-			fault := o.exemptErr // A deferred lift leaves the last fault intact.
-			o.liftRows(&batch, &fault, &wait, reason, "lifting exempt ranges")
-			if firstErr == nil {
+			var fault error
+			if _, tried := o.liftRows(&batch, &fault, &wait, reason, "lifting exempt ranges"); !tried {
+				deferred = true
+			} else if firstErr == nil {
 				firstErr = fault
 			}
 		}
+	}
+	if deferred && firstErr == nil {
+		return // Keep the previous fault until every batch has answered.
 	}
 	if firstErr != o.exemptErr {
 		o.exemptErr = firstErr
