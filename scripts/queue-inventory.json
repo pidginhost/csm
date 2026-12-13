@@ -50,6 +50,17 @@
       "queue": "actionlog"
     },
     {
+      "id": "internal/admission/ingress.go::NewIngress::pressure::channel::1",
+      "path": "internal/admission/ingress.go",
+      "owner": "NewIngress",
+      "target": "pressure",
+      "kind": "channel",
+      "source": "make(chan struct{}, 1)",
+      "capacity": "1",
+      "class": "maintenance",
+      "rationale": "Coalesces early drain wakes for the admission owner; held items stay in the ingress, and the drain timer still runs if a wake is dropped."
+    },
+    {
       "id": "internal/admissionowner/owner.go::*Owner.do::err::channel::1",
       "path": "internal/admissionowner/owner.go",
       "owner": "*Owner.do",
