@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -155,6 +156,53 @@ func TestKernelOverlappingSubnetRemovalAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertKernelIntervalSet(t, e, e.setBlockedNet6, map[string]bool{"2001:db8::": false, "2001:db8:0:0:1::": true})
+}
+
+// A reload that turns IPv6 off installs a table without the IPv6 sets.
+// The kernel refuses a ruleset naming a set it lacks, so a rule left on an
+// IPv6 set would keep the old table in place.
+func TestKernelIPv6OffReloadDropsV6Sets(t *testing.T) {
+	isolatedFirewallNamespace(t)
+	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.BlockSubnet("198.51.100.0/24", "via CLI", 0); err != nil {
+		t.Fatal(err)
+	}
+	v6 := BlockMember{Action: "act_v6", Net: netip.MustParsePrefix("2001:db8:1::/64"), Reason: "lane general", ExpiresAt: time.Now().Add(time.Hour)}
+	results, err := e.ApplyBlockBatch([]BlockMember{v6})
+	if err != nil || results[0].Effect != BlockApplied {
+		t.Fatalf("IPv6 range = %+v, %v; want applied", results, err)
+	}
+	e.SetConfig(&FirewallConfig{Enabled: true, IPv6: false})
+	if err = e.Apply(); err != nil {
+		t.Fatalf("IPv6-off reload: %v", err)
+	}
+	sets, err := e.conn.GetSets(e.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, set := range sets {
+		names[set.Name] = true
+	}
+	if !names["blocked_nets"] || names["blocked_ips6"] || names["blocked_nets6"] || names["allowed_ips6"] || names["infra_ips6"] {
+		t.Fatalf("IPv6-off table sets = %v", names)
+	}
+	if held, err := e.HeldBlockActions([]BlockAction{{Action: v6.Action, Net: v6.Net}}); err != nil || len(held) != 1 || !held[0] {
+		t.Fatalf("held = %v, %v; want the unreadable range held", held, err)
+	}
+	if err := e.BlockSubnet("203.0.113.0/24", "via CLI", 0); err != nil {
+		t.Fatalf("IPv4 subnet block: %v", err)
+	}
+	if err := e.UnblockSubnet("198.51.100.0/24"); err != nil {
+		t.Fatalf("IPv4 subnet unblock: %v", err)
+	}
+	assertKernelIntervalSet(t, e, e.setBlockedNet, map[string]bool{"203.0.113.0": false, "203.0.114.0": true})
 }
 
 func TestKernelIntervalFeedRefreshes(t *testing.T) {

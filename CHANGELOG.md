@@ -67,6 +67,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 - Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
 - IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
+- Turning `firewall.ipv6` off and reloading the firewall now applies instead of failing with "no such file or directory" and keeping IPv6 filtering on until a restart.
 
 ## [4.18.0] - 2026-12-06
 
