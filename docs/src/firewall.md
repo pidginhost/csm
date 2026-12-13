@@ -194,6 +194,8 @@ Backup and store export omit this transient state, so restoring an archive canno
 
 If the timer runs out, CSM rolls back. CSM restores the ruleset and saved blocks from the start of the window, then restores the engine configuration. The firewall check uses the baseline from the last successful apply before the window opened. Outside edits still trigger a finding. If the window has no saved baseline, reapply the firewall to restore integrity monitoring.
 
+After rollback, IPv6 blocks, allows and DoS exemptions follow the restored ruleset. If CSM cannot list the restored sets, it logs a warning. Reapply the intended configuration to restore IPv6 updates.
+
 While confirmation is pending, CSM skips the firewall apply on SIGHUP, refuses `csm firewall restart` and another `apply-confirmed`, and says what settles the window. Waiting helps only while the rollback is scheduled and can restore the saved configuration. `csm status` and `csm doctor` show a pending window, when it rolls back and why it cannot settle by itself.
 
 This CLI window is separate from the Web UI config rollback above, which uses `csm firewall rollback status|confirm|revert`.
@@ -268,7 +270,9 @@ The Web UI 24 hour action refuses to shorten a permanent or longer block. Unbloc
 
 Undo of a bulk block or unblock restores each saved source and original deadline, including permanent blocks, and never extends an expired block. A later operator decision supersedes the older undo action.
 
-An operator subnet block of a range CSM already blocks automatically takes that block over. The range keeps one operator block with the longer of the two lifetimes. It stays when the automatic block would have ended, when an address inside it is unbanned and when admission lifts its range. A block made before this behaviour stays automatic until the operator repeats it.
+Blocking a subnet that CSM already blocks automatically replaces its confirmed automatic blocks with one operator block. It keeps the longer remaining lifetime. A permanent block stays permanent. Unbanning an address inside the subnet or lifting the old automatic block leaves the operator block in place. If an earlier request still appears automatic, repeat it.
+
+With `firewall.ipv6` off, CSM refuses IPv6 subnet block requests even when it has a saved block for the same range.
 
 ### Targets CSM refuses to block
 

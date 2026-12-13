@@ -122,7 +122,7 @@ The credential accepted at authorization selects the release mode. If it expires
 
 #### Subnet blocks that cover the address
 
-Either credential also removes subnet blocks that CSM added automatically outside admission and that cover the address. An admin credential also removes confirmed admission ranges still active on the firewall's lease clock. The response names the first removed range in `subnet_removed`.
+Either credential also removes subnet blocks that CSM added automatically outside admission and that cover the address. An admin credential also removes confirmed admission ranges still active on the firewall's lease clock. The response names the first fully removed range in `subnet_removed`. If another block keeps the same range closed, that range counts only as kept.
 
 - A subnet that an operator blocked is kept and named in `subnet_kept`. The address stays dropped until that subnet is unblocked.
 - An unban-scope caller keeps a confirmed admission range, also named in `subnet_kept`. The range replaced the shorter address blocks inside it, so removing it would reopen all of them. The address stays dropped until an admin unbans it or the range expires.

@@ -696,14 +696,17 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 			resultErr = errors.Join(e.stateAsideErr, resultErr)
 		}
 	}()
-	// A failed apply leaves the kernel on the previous ruleset, its gate and
-	// the IPv6 sets changed at run time.
+	// A rejected table replacement leaves the previous gate and IPv6 sets live.
 	priorPre, priorGate := e.chainPre, e.chainGate
-	prior6 := [...]*nftables.Set{e.setBlocked6, e.setBlockedNet6, e.setAllowed6, e.setDOSExempt6}
+	blocked6, nets6, allowed6 := e.setBlocked6, e.setBlockedNet6, e.setAllowed6
+	infra6, country6, exempt6 := e.setInfra6, e.setCountry6, e.setDOSExempt6
+	syn6, conn6, udp6, ports6 := e.meterSYN6, e.meterConn6, e.meterUDP6, e.meterPortFlood6
 	defer func() {
 		if resultErr != nil {
 			e.chainPre, e.chainGate = priorPre, priorGate
-			e.setBlocked6, e.setBlockedNet6, e.setAllowed6, e.setDOSExempt6 = prior6[0], prior6[1], prior6[2], prior6[3]
+			e.setBlocked6, e.setBlockedNet6, e.setAllowed6 = blocked6, nets6, allowed6
+			e.setInfra6, e.setCountry6, e.setDOSExempt6 = infra6, country6, exempt6
+			e.meterSYN6, e.meterConn6, e.meterUDP6, e.meterPortFlood6 = syn6, conn6, udp6, ports6
 		}
 	}()
 
@@ -783,6 +786,14 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	}
 
 	return nil
+}
+
+// Both Apply and rollback replace the whole table. A set absent from its
+// replacement must not be used by a later rule or mutation.
+func (e *Engine) clearIPv6SetsLocked() {
+	e.setBlocked6, e.setBlockedNet6, e.setAllowed6 = nil, nil, nil
+	e.setInfra6, e.setCountry6, e.setDOSExempt6 = nil, nil, nil
+	e.meterSYN6, e.meterConn6, e.meterUDP6, e.meterPortFlood6 = nil, nil, nil, nil
 }
 
 // createSets creates the nftables named sets for IP management.
@@ -910,10 +921,7 @@ func (e *Engine) createSets() error {
 		}
 	}
 
-	// IPv6 sets. Apply replaces the whole table, so a set this config does
-	// not create is gone, and the kernel refuses a rule or batch naming it.
-	e.setBlocked6, e.setBlockedNet6, e.setAllowed6, e.setInfra6, e.setCountry6 = nil, nil, nil, nil, nil
-	e.setDOSExempt6, e.meterSYN6, e.meterConn6, e.meterUDP6 = nil, nil, nil, nil
+	e.clearIPv6SetsLocked()
 	if e.cfg.IPv6 {
 		// No set-level default timeout; see the blocked_ips comment above.
 		e.setBlocked6 = &nftables.Set{
@@ -4159,54 +4167,45 @@ var unblockableRanges = []*net.IPNet{
 	{IP: net.ParseIP("ff00::"), Mask: net.CIDRMask(8, 128)},
 }
 
-func (e *Engine) subnetBlockPlanLocked(cidr string, state FirewallState) (*net.IPNet, bool, error) {
-	_, network, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return nil, false, fmt.Errorf("invalid CIDR: %s", cidr)
-	}
+func (e *Engine) validateSubnetBlockLocked(network *net.IPNet, state FirewallState) error {
 	if err := e.subnetSafetyGuardStateLocked(network, state); err != nil {
-		return nil, false, err
+		return err
 	}
-	now := e.expiryNow()
-	lease := e.leaseAtLocked(now)
-	for _, entry := range state.BlockedNet {
-		if entry.CIDR == network.String() && entry.enforced(now, lease) {
-			return network, true, nil
-		}
+	// A saved row can outlive the installed set when IPv6 is turned off.
+	if set, _, _ := e.resolveSubnetSet(network); set == nil {
+		return fmt.Errorf("no matching set for %s (IPv6 disabled?)", network)
 	}
-
-	targetSet, _, _ := e.resolveSubnetSet(network)
-	if targetSet == nil {
-		return nil, false, fmt.Errorf("no matching set for %s (IPv6 disabled?)", cidr)
-	}
-
-	return network, false, nil
+	return nil
 }
 
-// takeOverSubnetRowsLocked makes an operator's block of a range that only
-// automatic rows enforce the operator's own: one operator row replaces
-// them and lasts as long as the longest. Their expiry, an unban inside the
-// range or their owner's lift then leaves the block in place. An enforced
-// operator row already holds the range; unverified rows stay as they are.
-func (e *Engine) takeOverSubnetRowsLocked(state FirewallState, row SubnetEntry) FirewallState {
-	now := e.expiryNow()
+// An existing operator decision stands. An operator replacing automatic
+// decisions keeps the longest remaining lifetime and leaves unverified
+// rows for their owner to settle.
+func (e *Engine) planSubnetBlockLocked(state FirewallState, row SubnetEntry) (FirewallState, bool) {
+	now := row.BlockedAt
 	lease := e.leaseAtLocked(now)
-	next := copyFirewallState(state)
-	next.BlockedNet = next.BlockedNet[:0]
+	next := make([]SubnetEntry, 0, len(state.BlockedNet)+1)
 	for _, entry := range state.BlockedNet {
 		if entry.CIDR != row.CIDR || !entry.enforced(now, lease) {
-			next.BlockedNet = append(next.BlockedNet, entry)
+			next = append(next, entry)
 			continue
 		}
-		if !entry.ConfirmedAutomatic() {
-			return state
+		if row.Automatic || !entry.ConfirmedAutomatic() {
+			return state, false
 		}
-		if !row.ExpiresAt.IsZero() && (entry.ExpiresAt.IsZero() || entry.ExpiresAt.After(row.ExpiresAt)) {
-			row.ExpiresAt = entry.ExpiresAt
+		until := entry.ExpiresAt
+		if entry.ActionID != "" && !until.IsZero() {
+			// Operator rows expire on wall time. A backward clock step
+			// can put an admission deadline ahead by the size of the step.
+			until = now.Add(until.Sub(lease))
+		}
+		if !row.ExpiresAt.IsZero() && (until.IsZero() || until.After(row.ExpiresAt)) {
+			row.ExpiresAt = until
 		}
 	}
-	next.BlockedNet = append(next.BlockedNet, row)
-	return next
+	next = append(next, row)
+	state.BlockedNet = next
+	return state, true
 }
 
 // ValidateSubnetBlock runs the same safety and capability checks as
@@ -4219,8 +4218,11 @@ func (e *Engine) ValidateSubnetBlock(cidr string) error {
 	if e.lifecycle != nil && e.stateReadErr != nil {
 		return e.stateReadErr
 	}
-	_, _, err := e.subnetBlockPlanLocked(cidr, state)
-	return err
+	_, network, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return fmt.Errorf("invalid CIDR: %s", cidr)
+	}
+	return e.validateSubnetBlockLocked(network, state)
 }
 
 // BlockSubnet adds a CIDR range to the blocked subnets set (IPv4 or IPv6).
@@ -4280,8 +4282,7 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	if e.lifecycle != nil && e.stateReadErr != nil {
 		return e.stateReadErr
 	}
-	network, alreadyBlocked, err := e.subnetBlockPlanLocked(cidr, priorState)
-	if err != nil {
+	if err := e.validateSubnetBlockLocked(network, priorState); err != nil {
 		return err
 	}
 	if dryRun {
@@ -4289,44 +4290,25 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	}
 	cidr = network.String()
 	entry := SubnetEntry{
-		CIDR:      network.String(),
+		CIDR:      cidr,
 		Reason:    reason,
 		Source:    source,
-		BlockedAt: time.Now(),
+		BlockedAt: e.expiryNow(),
 		Automatic: req.Automatic,
 	}
 	if timeout > 0 {
-		entry.ExpiresAt = time.Now().Add(timeout)
+		entry.ExpiresAt = entry.BlockedAt.Add(timeout)
 	}
-	if alreadyBlocked {
-		if e.lifecycle != nil {
-			// shortcut: an automatic row keeps owning the range under an operator block here, so its end drops the block; take it over as the legacy path does once this engine plans subnet rows.
-			return nil
-		}
-		// A prior write may be visible despite a durability error, before the
-		// kernel changed. Retrying must reconcile that saved intent as well.
-		next := priorState
-		if !req.Automatic {
-			next = e.takeOverSubnetRowsLocked(priorState, entry)
-		}
-		if err := e.updateSubnetMutation(priorState, next, req, budget); err != nil {
-			return err
-		}
-		e.legacyFileAuditLocked("block_subnet", network.String(), reason, source, timeout)
+	next, changed := e.planSubnetBlockLocked(priorState, entry)
+	if !changed && e.lifecycle != nil {
 		return nil
 	}
-
-	// Persist to state BEFORE the kernel add, mirroring blockIPLocked: state
-	// seeds the next Apply, so a crash between the kernel add and a later
-	// state write would otherwise leave a kernel block that silently
-	// disappears on restart. On kernel failure the prior state is restored.
-	nextState := copyFirewallState(priorState)
-	nextState.BlockedNet = append(nextState.BlockedNet, entry)
-	if err := e.updateSubnetMutation(priorState, nextState, req, budget); err != nil {
+	// A prior file write can be visible despite a durability error before
+	// the kernel changed. Reconcile that intent even on an unchanged retry.
+	if err := e.updateSubnetMutation(priorState, next, req, budget); err != nil {
 		return err
 	}
-
-	e.legacyFileAuditLocked("block_subnet", network.String(), reason, entry.Source, timeout)
+	e.legacyFileAuditLocked("block_subnet", cidr, reason, source, timeout)
 	return nil
 }
 
@@ -4381,41 +4363,33 @@ func (e *Engine) unblockSubnet(cidr string, expected *SubnetEntry) (resultErr er
 	}
 
 	prior := e.loadStateFile()
-	now := e.expiryNow()
-	lease := e.leaseAtLocked(now)
-	// An expected row goes alone. Another enforced row of the range, such as
-	// an admission range beside a legacy block, keeps the prefix blocked.
-	matches := func(entry SubnetEntry) bool {
-		if entry.CIDR != network.String() {
-			return false
-		}
-		if expected == nil {
-			return true
-		}
-		return entry.enforced(now, lease) && entry.ActionID == expected.ActionID && entry.Unverified == expected.Unverified && entry.Reason == expected.Reason &&
-			entry.Source == expected.Source && entry.Automatic == expected.Automatic && entry.BlockedAt.Equal(expected.BlockedAt) && entry.ExpiresAt.Equal(expected.ExpiresAt)
-	}
-	if expected != nil {
+	next := copyFirewallState(prior)
+	cidr = network.String()
+	if expected == nil {
+		next.BlockedNet = slices.DeleteFunc(next.BlockedNet, func(entry SubnetEntry) bool { return entry.CIDR == cidr })
+	} else {
 		if e.stateReadErr != nil {
 			return e.stateReadErr
 		}
-		if !slices.ContainsFunc(prior.BlockedNet, matches) {
+		now := e.expiryNow()
+		lease := e.leaseAtLocked(now)
+		// A conditional unban consumes one row from the caller's snapshot.
+		i := slices.IndexFunc(next.BlockedNet, func(entry SubnetEntry) bool {
+			return entry.CIDR == cidr && entry.enforced(now, lease) && entry.ActionID == expected.ActionID &&
+				entry.Unverified == expected.Unverified && entry.Reason == expected.Reason &&
+				entry.Source == expected.Source && entry.Automatic == expected.Automatic &&
+				entry.BlockedAt.Equal(expected.BlockedAt) && entry.ExpiresAt.Equal(expected.ExpiresAt)
+		})
+		if i < 0 {
 			return ErrBlockChanged
 		}
+		next.BlockedNet = slices.Delete(next.BlockedNet, i, i+1)
 	}
-	next := copyFirewallState(prior)
-	remaining := next.BlockedNet[:0]
-	for _, entry := range next.BlockedNet {
-		if !matches(entry) {
-			remaining = append(remaining, entry)
-		}
-	}
-	next.BlockedNet = remaining
-	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "unblock_subnet", Target: network.String()}, nil); err != nil {
+	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "unblock_subnet", Target: cidr}, nil); err != nil {
 		return err
 	}
 
-	e.legacyActionAuditLocked("unblock_subnet", network.String(), "", "", 0)
+	e.legacyActionAuditLocked("unblock_subnet", cidr, "", "", 0)
 	return nil
 }
 
