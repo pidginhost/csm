@@ -202,8 +202,8 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	for i, p := range picks {
 		m, check := members[i], o.checkLifted(adm.Answers[i].BlockCheck)
 		if check.Refusal != "" && check.Refusal != firewall.BlockRefusedExisting {
-			// A pending exact subnet row cannot displace an independently
-			// covering prefix. A lifted effect still waits for retirement.
+			// A pending exact row cannot displace an independently covering
+			// prefix. A lifted effect still waits for retirement.
 			if adm.Answers[i].Refusal == firewall.BlockRefusedPending && o.shadow.encloses(m) {
 				err = o.endForecast(p, admission.PredictExistingShadow, nil)
 			} else {

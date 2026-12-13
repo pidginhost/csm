@@ -126,7 +126,14 @@ func TestForecastRangeCoverage(t *testing.T) {
 		{"192.0.2.0/27", 2 * time.Hour, 0},
 		{"192.0.2.0/24", time.Minute, 0},
 		{"192.0.2.128/25", time.Minute, 0},
-		{"192.0.2.1", time.Minute, 0},
+		// An address inside a range that lasts as long needs no element.
+		{"192.0.2.1", time.Minute, admission.PredictExistingShadow},
+		{"192.0.2.2", time.Hour, admission.PredictExistingShadow},
+		{"2001:db8::1", time.Hour, admission.PredictExistingShadow},
+		// An address takes no readback slack, as in the firewall's check.
+		{"192.0.2.3", time.Hour + time.Second, 0},
+		{"192.0.2.129", 2 * time.Hour, 0},
+		{"198.51.100.1", time.Minute, 0},
 	} {
 		m := firewall.BlockMember{ExpiresAt: shadowT0.Add(tc.lifetime)}
 		if prefix, err := netip.ParsePrefix(tc.key); err == nil {
@@ -191,5 +198,69 @@ func TestForecastEnclosingRangeBesidePendingRow(t *testing.T) {
 	fc := forecastOf(t, o)
 	if c := candidate(t, o, id); c.State != admission.StateDryRun || fc.picks[admission.PredictExistingShadow] != 1 || fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 1 {
 		t.Fatalf("child state %s, predictions %v, ceiling %+v", c.State, fc.picks, fc.ceiling)
+	}
+}
+
+// A forecast range releases the address blocks inside it that end no
+// later, as a verified range releases ledger members, and their addresses
+// stay answered until those blocks' expiry. A member that outlives the
+// range, an address outside it and a narrower range keep their slots.
+func TestForecastRangeReleasesShorterMembers(t *testing.T) {
+	for _, tc := range []struct{ prefix, narrower, short, long, outside, next, last string }{
+		{"192.0.2.0/24", "192.0.2.128/25", "192.0.2.1", "192.0.2.2", "198.51.100.1", "198.51.100.2", "198.51.100.3"},
+		{"2001:db8::/64", "2001:db8::8000:0:0:0/65", "2001:db8::1", "2001:db8::2", "2001:db8:1::1", "2001:db8:1::2", "2001:db8:1::3"},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			s := testShadow(t, freshCeiling(t, 2000), nil)
+			// Nine automatic slots: seven general, two reserved.
+			adm := firewall.BlockAdmission{Temporary: 8, Unclaimed: 8, Limit: 17}
+			ends := shadowT0.Add(time.Hour)
+			admit := func(key string, kind admission.Kind, expires time.Time) admission.Prediction {
+				t.Helper()
+				parse := admission.CanonicalAddress
+				if kind == admission.KindBlockSubnet {
+					parse = admission.CanonicalPrefix
+				}
+				target, err := parse(key, admission.Caps{IPv6: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, change, err := s.admit(key, kind, expires, generalOnly, shadowT0, adm, shadowRank{target: target})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.commit(p, change, shadowT0)
+				return p
+			}
+			for _, m := range []struct {
+				key     string
+				kind    admission.Kind
+				expires time.Time
+			}{
+				{tc.narrower, admission.KindBlockSubnet, ends.Add(-time.Minute)},
+				{tc.short, admission.KindBlockIP, ends},
+				{tc.long, admission.KindBlockIP, ends.Add(time.Second)},
+				{tc.outside, admission.KindBlockIP, ends},
+				{tc.prefix, admission.KindBlockSubnet, ends},
+			} {
+				if p := admit(m.key, m.kind, m.expires); p != admission.PredictCapacityAdmit {
+					t.Fatalf("%s = %s", m.key, p)
+				}
+			}
+			if _, held := s.entries[tc.short]; held || !s.answered[tc.short].Equal(ends) {
+				t.Errorf("short member held %v, answered until %v", held, s.answered[tc.short])
+			}
+			for _, key := range []string{tc.narrower, tc.long, tc.outside} {
+				if _, held := s.entries[key]; !held {
+					t.Errorf("%s left the model", key)
+				}
+			}
+			if p := admit(tc.next, admission.KindBlockIP, ends); p != admission.PredictCapacityAdmit {
+				t.Fatalf("pick after the range = %s, want capacity_admit", p)
+			}
+			if p := admit(tc.last, admission.KindBlockIP, ends); p != admission.PredictSetFull {
+				t.Fatalf("last pick = %s, want set_full: only the short member left", p)
+			}
+		})
 	}
 }

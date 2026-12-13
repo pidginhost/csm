@@ -235,12 +235,22 @@ func (s *shadow) covering(m firewall.BlockMember) admission.Prediction {
 	return pred
 }
 
-// An enclosing range can answer a narrower range, even if its exact row
-// is pending. An address always uses its own set.
+// An enclosing range can answer a narrower range or an address inside it,
+// even if its exact row is pending, as the firewall checks a range first.
 func (s *shadow) encloses(m firewall.BlockMember) bool {
-	for bits := m.Net.Bits() - 1; bits >= 0; bits-- {
-		parent := netip.PrefixFrom(m.Net.Addr(), bits).Masked()
-		if e, ok := s.entries[parent.String()]; ok && firewall.CoversExpiry(e.expires, m.ExpiresAt) {
+	net, covers := m.Net, firewall.CoversExpiry
+	if !net.IsValid() {
+		addr, err := netip.ParseAddr(m.IP)
+		if err != nil {
+			return false
+		}
+		// Both ends are durable intent, so an address gets no readback
+		// slack, as in the firewall's range check for an address.
+		net, covers = netip.PrefixFrom(addr, addr.BitLen()), func(held, wanted time.Time) bool { return held.IsZero() || !held.Before(wanted) }
+	}
+	for bits := net.Bits() - 1; bits >= 0; bits-- {
+		parent := netip.PrefixFrom(net.Addr(), bits).Masked()
+		if e, ok := s.entries[parent.String()]; ok && covers(e.expires, m.ExpiresAt) {
 			return true
 		}
 	}
@@ -460,10 +470,20 @@ func (s *shadow) commit(p admission.Prediction, change *shadowChange, mono time.
 			s.replaced[v.Action] = v.ExpiresAt
 		default:
 			addr, _ := v.Target.Addr()
-			if v.ExpiresAt.After(s.answered[addr.String()]) {
-				s.answered[addr.String()] = v.ExpiresAt
+			s.leave(addr.String(), v.ExpiresAt)
+		}
+		// A range releases the forecast address blocks inside it that end no
+		// later, as a verified range releases ledger members: it holds each
+		// address for the rest of that block's lifetime.
+		// shortcut: the ledger's own address blocks inside keep their slots
+		// (a release needs a ledger read; the error leans toward a full set),
+		// upgrade if a forecast after live work reads set_full beside a range.
+		if r := change.entry; r.kind == admission.KindBlockSubnet {
+			for key, e := range s.entries {
+				if e.kind == admission.KindBlockIP && !e.expires.After(r.expires) && r.target.Covers(e.target) {
+					s.leave(key, e.expires)
+				}
 			}
-			delete(s.entries, addr.String())
 		}
 		s.entries[change.key] = change.entry
 	}
@@ -471,6 +491,15 @@ func (s *shadow) commit(p admission.Prediction, change *shadowChange, mono time.
 		s.picks[p]++
 	}
 	s.recent.add(mono, p)
+}
+
+// leave drops forecast block key before its expiry; its address stays
+// answered until then, so no later generation rotates.
+func (s *shadow) leave(key string, expires time.Time) {
+	if expires.After(s.answered[key]) {
+		s.answered[key] = expires
+	}
+	delete(s.entries, key)
 }
 
 // minuteCounts keeps sixty one-minute buckets of predictions on the
