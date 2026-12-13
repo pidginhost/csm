@@ -898,12 +898,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		fmt.Fprintf(os.Stderr, "autoblock: block provenance unavailable, deferring netblock escalation: %v\n", netblockRowsErr)
 	}
 	if cfg.AutoResponse.NetBlock && blocker != nil && netblockRowsErr == nil {
-		// Load fills the default and validation rejects anything lower, so
-		// this only catches a Config assembled in code.
-		threshold := cfg.AutoResponse.NetBlockThreshold
-		if threshold < config.MinBlockEscalationCount {
-			threshold = config.DefaultNetBlockThreshold
-		}
+		threshold := NetBlockThreshold(cfg)
 		subnetExpiry := parseExpiry(cfg.AutoResponse.BlockExpiry)
 		// Count addresses blocked inside the window per subnet (IPv4 /24,
 		// IPv6 /64), not only those blocked right now: a subnet that rotates

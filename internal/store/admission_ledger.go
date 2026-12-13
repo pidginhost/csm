@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,6 +114,11 @@ type AdmissionLedger struct {
 	// long is the rule verified blocks count strikes toward
 	// (SetLongPolicy); guarded by mu.
 	long admission.LongPolicy
+	// netblock is the rule verified blocks are indexed for
+	// (SetNetblockPolicy) and c2Listed names the addresses whose blocks it
+	// never counts (SetC2Listed); nil lists none. Guarded by mu.
+	netblock admission.NetblockPolicy
+	c2Listed func(netip.Addr) bool
 
 	// standing finds customer standing at a block's target (SetStanding);
 	// nil withholds nothing. Guarded by mu.
@@ -217,7 +223,7 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 			return n
 		}
 		if err := tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
-			if strings.HasPrefix(string(name), "adm:") && !slices.Contains(admissionBuckets, string(name)) && string(name) != admissionEffectsBucket && string(name) != admissionLongBucket {
+			if strings.HasPrefix(string(name), "adm:") && !slices.Contains(admissionBuckets, string(name)) && string(name) != admissionEffectsBucket && string(name) != admissionLongBucket && string(name) != admissionNetblockBucket {
 				return admission.ErrCorruptRecord
 			}
 			return nil
@@ -358,6 +364,9 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 			return featureErr
 		}
 		if tx.Bucket([]byte(admissionLongBucket)) != nil && bits&featureLongBlocks == 0 {
+			return admission.ErrCorruptRecord
+		}
+		if tx.Bucket([]byte(admissionNetblockBucket)) != nil && bits&featureNetblock == 0 {
 			return admission.ErrCorruptRecord
 		}
 		_, live, liveErr := loadLiveStart(tx)
@@ -699,7 +708,9 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // older build would read as a corrupt effect, or a range withheld on its
 // last attempt, which it would read as a corrupt candidate.
 // featureRangeReplace marks an address block's record a verified range
-// replaced, which an older build would read as corrupt.
+// replaced, which an older build would read as corrupt. featureNetblock
+// marks the netblock index's bucket, which an older build refuses as
+// unknown.
 const (
 	featureLive             uint64 = 1 << 0
 	featurePreview          uint64 = 1 << 1
@@ -709,7 +720,8 @@ const (
 	featureCustomerStanding uint64 = 1 << 5
 	featureRanges           uint64 = 1 << 6
 	featureRangeReplace     uint64 = 1 << 7
-	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace
+	featureNetblock         uint64 = 1 << 8
+	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace | featureNetblock
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

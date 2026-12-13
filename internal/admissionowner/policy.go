@@ -39,6 +39,9 @@ type ExecutionPolicy struct {
 	// Long is the rule that gives a repeat offender's next block the long
 	// lifetime.
 	Long admission.LongPolicy
+	// Netblock is the rule that blocks a source range once enough of its
+	// addresses had verified blocks.
+	Netblock admission.NetblockPolicy
 	// AskVerdict asks the callback this policy configures, with the
 	// client's own validation.
 	AskVerdict Asker
@@ -93,7 +96,7 @@ func (p ExecutionPolicy) same(q ExecutionPolicy) bool {
 	return p.Epoch == q.Epoch && p.Observe == q.Observe && p.DryRun == q.DryRun &&
 		p.VerdictEnabled == q.VerdictEnabled && p.VerdictTimeout == q.VerdictTimeout &&
 		p.CeilingLimit == q.CeilingLimit && p.CeilingSource == q.CeilingSource && p.BlockExpiry == q.BlockExpiry &&
-		p.Long == q.Long && slices.Equal(p.ExecutableEntries, q.ExecutableEntries)
+		p.Long == q.Long && p.Netblock == q.Netblock && slices.Equal(p.ExecutableEntries, q.ExecutableEntries)
 }
 
 // executable reports whether the owner runs block picks (Options.Blocks).
@@ -160,12 +163,15 @@ func (o *Owner) refreshPolicy() error {
 		}
 		o.syncPreviews()
 		if o.ledger != nil {
-			// Only live execution lengthens blocks or counts them toward one.
+			// Only live execution lengthens blocks or counts them toward
+			// one, or toward a netblock.
 			var long admission.LongPolicy
+			var netblock admission.NetblockPolicy
 			if o.mayExecute() {
-				long = o.policy.Long
+				long, netblock = o.policy.Long, o.policy.Netblock
 			}
 			o.ledger.SetLongPolicy(long)
+			o.ledger.SetNetblockPolicy(netblock)
 		}
 		scope := &blockScope{live: o.mayExecute(), lease: o.lease()}
 		if scope.live {

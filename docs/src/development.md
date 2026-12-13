@@ -897,6 +897,10 @@ The first strike sets the ledger feature bit for long blocks. A full table remov
 
 The ledger refuses to open if a long candidate or effect lacks the long-block feature bit, or if the two records disagree about the lifetime.
 
+While subnet blocking is on, a live ledger keeps one record per IPv4 /24 or IPv6 /64 of the addresses whose blocks it verified: newest first, one per address, at most the threshold or 16, whichever is more. A block counts from its verification, also when its slot expired before the outcome or when a local claim later makes a central-only block local. Central-only blocks, IPv4 mail login spray blocks and C2-listed addresses never count. A range verified on exactly that /24 or /64 answers the blocks before it. The record keeps that time, so they never count again, even after the range is lifted or swept.
+
+A write drops members older than the 7-day history, and a read counts only those inside `netblock_window`. A full table removes records with nothing inside the history, and unreadable ones. If every record is live, existing ranges still count and the table drops new ranges. The first record sets the netblock feature bit. The ledger refuses to open if the table exists without it.
+
 A new block candidate whose entry is central intelligence carries the central mark, previews included, and sets the central feature bit. A marked candidate is never long, and only a verified one can record that its block was lifted. The ledger refuses to open if a marked candidate lacks the bit.
 
 A marked block earns no long-block strike and never takes the long lifetime. A local request for the address clears the mark, previews included, even when it adds no root or the block is already in flight or verified. When an earlier verified block answers an observation from before its removal, the claim belongs to that block even if a later generation is queued. On a live ledger, a verified claim counts toward the long-block policy and ingress reports it once across merged previews and executable requests.
