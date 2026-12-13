@@ -950,6 +950,13 @@ func validateWarnings(cfg *Config) []ValidationResult {
 			results = append(results, ValidationResult{"warn", "auto_response.permblock_interval", fmt.Sprintf("%s is longer than the %s history admission keeps; admission counts repeat offenses over %s", raw, h, h)})
 		}
 	}
+	if raw := cfg.AutoResponse.NetBlockWindow; cfg.AutoResponse.NetBlock {
+		// Mirrors the clamp in NetBlockWindowDuration; a warning, never an error, so old configs start.
+		if d, err := time.ParseDuration(raw); err == nil && d > admission.HistoryRetention {
+			h := fmt.Sprintf("%dh", int(admission.HistoryRetention.Hours()))
+			results = append(results, ValidationResult{"warn", "auto_response.netblock_window", fmt.Sprintf("%s is longer than the %s history admission keeps; blocked addresses count over %s", raw, h, h)})
+		}
+	}
 
 	// GeoIP credentials set but auto_update explicitly false
 	if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" {

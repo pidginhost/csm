@@ -501,7 +501,7 @@ func TestRangeBookkeepingReportsOnlyItsOwnFailures(t *testing.T) {
 func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T) {
 	cfg := &config.Config{StatePath: t.TempDir()}
 	now := autoBlockNow()
-	old := now.Add(-2 * netblockWindow(cfg))
+	old := now.Add(-2 * cfg.NetBlockWindowDuration())
 	expired := "192.0.2.0/24"
 	active := AdmissionBlock{CIDR: "198.51.100.0/24", BlockedAt: old, ExpiresAt: now.Add(time.Hour)}
 	// Simulate a first delivery on the day this block was applied.
@@ -535,7 +535,7 @@ func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T)
 	if _, ok := history.Subnets[expired]; ok {
 		t.Error("expired range kept outside the history window with escalation off")
 	}
-	recordNetblockHistory(history, nil, nil, nil, now, netblockWindow(cfg))
+	recordNetblockHistory(history, nil, nil, nil, now, cfg.NetBlockWindowDuration())
 	mustSaveNetblockHistory(t, cfg.StatePath, history)
 	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{active}); len(got) != 0 {
 		t.Fatalf("replayed live range produced %d duplicate findings", len(got))
