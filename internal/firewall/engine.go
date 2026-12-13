@@ -4306,6 +4306,14 @@ func (e *Engine) BlockSubnetRequest(req ActionRequest, budget *ScanAdmission) (r
 	if !changed && e.lifecycle != nil {
 		return nil
 	}
+	if changed {
+		// A takeover can extend the row; audit the lifetime it keeps.
+		planned := next.BlockedNet[len(next.BlockedNet)-1]
+		timeout = 0
+		if !planned.ExpiresAt.IsZero() {
+			timeout = planned.ExpiresAt.Sub(planned.BlockedAt)
+		}
+	}
 	// A prior file write can be visible despite a durability error before
 	// the kernel changed. Reconcile that intent even on an unchanged retry.
 	if err := e.updateSubnetMutation(priorState, next, req, budget); err != nil {
