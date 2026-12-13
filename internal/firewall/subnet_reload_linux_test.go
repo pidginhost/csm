@@ -53,6 +53,36 @@ func TestIPv6ReloadPreservesInstalledSets(t *testing.T) {
 	}
 }
 
+// Turning country blocking off drops its set the same way. A refused
+// reload keeps the installed set; an applied one names it nowhere.
+func TestCountryOffReloadDropsCountrySet(t *testing.T) {
+	f := newSubnetFixture(t, FirewallState{})
+	e := f.e
+	e.listTables = func() ([]*nftables.Table, error) { return nil, nil }
+	e.cfg.CountryBlock = []string{"ZZ"}
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	installed := e.setCountry
+	if installed == nil {
+		t.Fatal("no country set installed")
+	}
+	off := *e.cfg
+	off.CountryBlock = nil
+	e.SetConfig(&off)
+	f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, syscall.ENOMEM }
+	if err := e.Apply(); err == nil || e.setCountry != installed {
+		t.Errorf("refused reload = %v; want an error and the country set kept", err)
+	}
+	f.reply, f.sent = nil, nil
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if e.setCountry != nil || sentNames(f.sent, 0, installed.Name) {
+		t.Errorf("country-off reload retained %s", installed.Name)
+	}
+}
+
 func TestIPv6OffRejectsSavedSubnetTakeover(t *testing.T) {
 	row := SubnetEntry{CIDR: "2001:db8:1::/64", ActionID: "act_v6"}
 	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{row}})
