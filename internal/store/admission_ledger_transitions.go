@@ -666,7 +666,7 @@ func (l *AdmissionLedger) finish(id admission.ActionID, d admission.Disposition,
 	}
 	var outC admission.Candidate
 	var outA admission.AttemptRecord
-	err = l.update("finish", func(tx *bolt.Tx) error {
+	err = l.updateWithNetblock("finish", func(tx *bolt.Tx, derive netblockDeriver) error {
 		a, c, loadErr := attemptAndCandidate(tx, id)
 		if loadErr != nil {
 			return loadErr
@@ -695,7 +695,7 @@ func (l *AdmissionLedger) finish(id admission.ActionID, d admission.Disposition,
 		if putErr := putCandidate(tx, c); putErr != nil {
 			return putErr
 		}
-		if deriveErr := l.deriveNetblock(q, c.Roots); deriveErr != nil {
+		if deriveErr := derive(q, c.Roots); deriveErr != nil {
 			return deriveErr
 		}
 		return q.flush()

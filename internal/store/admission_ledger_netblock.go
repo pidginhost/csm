@@ -171,36 +171,58 @@ func (q *queueTx) indexBlock(c admission.Candidate, at time.Time) error {
 	return nil
 }
 
-// deriveNetblock queues a netblock range on the source range a block
-// counted in this transaction brought to the threshold. It rests on the
-// freshest of roots: those of the counted block, or the arrival that
-// claimed it. A range already queued, reserved or in force on the source
-// range, or on a range holding it, stands for it. A range the ledger
-// refuses is not queued and never fails the outcome that counted the block.
-func (l *AdmissionLedger) deriveNetblock(q *queueTx, roots []admission.EvidenceID) error {
+type netblockDeriver func(*queueTx, []admission.EvidenceID) error
+
+// updateWithNetblock keeps successful ranges atomic with their blocks.
+// Placement can fail after modifying the queue, even at flush. Roll that
+// transaction back and repeat the write once without deriving ranges, still
+// under the ledger lock. A commit error must reach the caller.
+func (l *AdmissionLedger) updateWithNetblock(op string, write func(*bolt.Tx, netblockDeriver) error) error {
+	var retry bool
+	err := l.update(op, func(tx *bolt.Tx) error {
+		var attempted bool
+		derive := func(q *queueTx, roots []admission.EvidenceID) error {
+			arrival, ok := q.deriveNetblock(roots)
+			if !ok {
+				return nil
+			}
+			attempted = true
+			_, _, _, err := l.arriveTx(q, arrival)
+			return unlessRefused(err)
+		}
+		err := write(tx, derive)
+		retry = attempted && err != nil
+		return err
+	})
+	if !retry {
+		return err
+	}
+	return l.update(op, func(tx *bolt.Tx) error {
+		return write(tx, func(*queueTx, []admission.EvidenceID) error { return nil })
+	})
+}
+
+// deriveNetblock consumes the pending prefix without writing to the ledger.
+// Only a free prefix with readable support can produce a range arrival.
+func (q *queueTx) deriveNetblock(roots []admission.EvidenceID) (admission.Arrival, bool) {
 	p := q.netblockDue
 	q.netblockDue = netip.Prefix{}
 	if !p.IsValid() {
-		return nil
+		return admission.Arrival{}, false
 	}
 	target, err := admission.CanonicalPrefix(p.String(), admission.Caps{IPv6: true})
-	if err != nil {
-		// A range admission never blocks.
-		return unlessRefused(err)
+	if err != nil || q.rangeHeld(target) {
+		return admission.Arrival{}, false
 	}
-	if q.rangeHeld(target) {
-		return nil
-	}
-	evidence, err := loadRoots(q.tx, l.reg, roots)
+	evidence, err := loadRoots(q.tx, q.reg, roots)
 	if err != nil || len(evidence) == 0 {
-		return unlessRefused(err)
+		return admission.Arrival{}, false
 	}
 	root := slices.MaxFunc(evidence, func(a, b admission.Evidence) int {
 		return cmp.Or(a.ObservedAt().Compare(b.ObservedAt()), cmp.Compare(a.ID(), b.ID()))
 	})
 	req := admission.CandidateRequest{Kind: admission.KindBlockSubnet, Target: target, Primary: root.ID(), Entry: admission.EntryNetblock, Preview: !q.netblock.Execute}
-	_, _, _, err = l.arriveTx(q, admission.Arrival{Request: req, Evidence: root})
-	return unlessRefused(err)
+	return admission.Arrival{Request: req, Evidence: root}, true
 }
 
 // rangeHeld reports whether a range candidate in the queue, or a range
