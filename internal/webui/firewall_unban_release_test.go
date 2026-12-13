@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -46,7 +47,9 @@ func TestUnbanKeepsAuthorizedScopeThroughExpiry(t *testing.T) {
 				tok.ExpiresAt = expires.Format(time.RFC3339)
 				addPolicyToken(s, tok)
 			}
-			fb := newFullBlocker()
+			row := firewall.SubnetEntry{CIDR: "203.0.113.0/24", ActionID: "act_range", ExpiresAt: now.Add(time.Hour)}
+			fb := &liveSubnetBlocker{&recordingSubnetBlocker{fullBlocker: newFullBlocker()}, []firewall.SubnetEntry{row}}
+			fb.subnetsBlocked[row.CIDR] = row.Reason
 			fb.blocked["203.0.113.5"] = "mail login spray"
 			s.blocker = fb
 			body := &unbanBodyReader{
@@ -85,6 +88,14 @@ func TestUnbanKeepsAuthorizedScopeThroughExpiry(t *testing.T) {
 			}
 			if _, blocked := fb.blocked[want[0]]; blocked {
 				t.Error("successful release kept the block")
+			}
+			_, kept := fb.subnetsBlocked[row.CIDR]
+			if mode == "unban bearer" {
+				if !kept || len(fb.asked) != 0 {
+					t.Error("self-service unban attempted to remove the range")
+				}
+			} else if kept || !slices.Equal(fb.asked, []firewall.SubnetEntry{row}) {
+				t.Error("admin unban did not remove the authorized range")
 			}
 			entries := readUIAuditLog(s.cfg.StatePath, 1)
 			if len(entries) != 1 || entries[0].Actor != wantActor || entries[0].Via != wantVia {

@@ -55,6 +55,10 @@ type AuditRow struct {
 	Roots       []EvidenceID
 	// Tier is the candidate's last assessment; zero when it has none.
 	Tier Tier
+	// Replaced is supplied at delivery for a range's applied row: the
+	// address blocks it replaced whose records remain. It is not part of
+	// the persisted outbox format.
+	Replaced []Target `json:"-"`
 }
 
 // NewAuditRow is the row for c's transition to attempt a's current state

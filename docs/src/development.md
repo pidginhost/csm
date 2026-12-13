@@ -961,12 +961,16 @@ The codecs keep their existing versions. An older build refuses a ledger contain
 
 ### Gone records
 
-A gone record is the record of a verified block that the firewall has stopped holding. A gone record holds no slot, so waiting work can take it. The record stays until its expiry sweep.
+A gone record identifies a verified block that no longer holds a ledger slot. The record normally stays until its expiry sweep.
 
-A record becomes gone in two ways:
+These events release slots before expiry.
 
 - A verified eviction marks its victim's record gone at the evicting block's outcome.
+- A withdrawal of central intelligence releases a block held solely for that intelligence.
 - A verified block that two consecutive firewall answers do not hold is gone from the first of them. It does not matter what removed it: an operator unblock, undo or flush, or a lost kernel element.
+- A verified range replaces, in the transaction that records its outcome, each verified address block inside it that still holds its slot and ends no later than the range. The member's record is gone from the range's application and names the range. The first one sets the range replace feature bit. On reopen, each replaced record must name a verified range that covers it, ends no earlier and was applied while the member was live.
+
+The expiry sweep keeps replaced records and their range until the [action log](action-log.md#admission-records) acknowledges the range outcome. The range gives up its slots at expiry even if delivery is still pending. While a released address still occupies the firewall, the owner counts its element as unclaimed. A different action at the same address keeps its own ownership.
 
 The two-answer count works like this:
 
@@ -999,6 +1003,7 @@ A slot the ledger has stopped counting must not come back through the firewall's
 
 - Startup drops the state row of an admission-record victim whose eviction the ledger verified, and of a block the ledger marked gone. A restart then cannot restore the element.
 - A running owner retires the row of a block it marks gone as it retires an evicted victim's row. A firewall reload then cannot restore it either.
+- The owner removes a replaced block's row with the firewall removal a central lift uses, under the audit reason "replaced by a range block". Each start lists the replaced blocks again and removes any row still standing.
 
 A cleanup pass that clears no row is retried twice at once, then after waits that double from two seconds to a minute. A row that leaves ends the wait. A new eviction goes ahead of the waiting rows and is tried at once.
 
@@ -1624,7 +1629,11 @@ A candidate refused as an existing effect can name the block that enforces it, w
 - as the admission action that wrote it;
 - by the firewall's `eff_` name of an operator or earlier block.
 
-Two calls end a pick that way:
+The owner checks the firewall before reservation. When an enforced subnet holds the address for its whole lifetime, the pick ends uncharged as an existing effect linked to the subnet. The ledger's own range records never end an address. A ledger record can outlive its range after an operator unblock or a web unban, so a fresh observation still triggers a block. The earlier link stays in history.
+
+If a long grant falls back to the normal lifetime, the owner repeats the live check for the shorter request. A failed or incomplete check defers the remaining picks without charge. Earlier reservations still get their outcomes.
+
+The owner records an existing effect in two ways:
 
 - `TerminateExisting` ends a queued pick, including a retry whose earlier attempt never ran.
 - `FinishExisting` fails the current attempt, keeping its charge, and ends the pick linked in the same transaction. On the pick's last attempt it leaves the pick failed.
@@ -1824,7 +1833,9 @@ Each member is checked against one state and kernel snapshot over bounded fresh 
 
 #### When an address counts as already blocked
 
-An address counts as already blocked only when a verified row and its kernel element agree. The element must be untimed for a permanent row. For a timed row it must have the time the row has left, accounting for elapsed time across both set reads and all member checks.
+An enforced subnet can cover an address without a separate address element. The firewall must verify the subnet row, its entire prefix in the kernel, the input drop and any required forwarding gate. The subnet must be permanent or end at least as late as the requested address block. No timeout slack applies to this comparison. If the subnet set cannot be read, the address still qualifies for its own block.
+
+For an individual address block, the verified row and its kernel element must agree. The element must be untimed for a permanent row. For a timed row it must have the time the row has left, accounting for elapsed time across all set reads and member checks.
 
 - Apply results also age existing-block proofs through the batch's writes.
 - A timed proof that can already have expired is not coverage, even if its row has time left within the readback slack.
@@ -1842,7 +1853,7 @@ Set readback proves membership, not enforcement. A batch, a member check and a s
 - Other rules contribute their handles without their expressions being understood.
 - The namespace generation is not read, because any other nftables user changes it.
 
-The batch reads the handles again just before its write and refuses when they changed, as after a ruleset reload or a rule inserted ahead of the drops. That refusal writes and sends nothing. It holds execution until a probe finds the drops again, without an apply fault.
+A replacement can keep the same handle. Just before writing, the batch checks both the handles and which set each drop or gate jump matches. The live check and the batch repeat this proof before reporting subnet coverage even when no write is needed. A changed proof stops the batch before any write or send. It holds execution until a probe finds the drops again, without an apply fault.
 
 #### Applying a batch
 

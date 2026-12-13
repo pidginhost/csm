@@ -167,8 +167,8 @@ func TestAdmissionLedgerSchemaThirteenReaderBounds(t *testing.T) {
 				check("effects", proveEffects(tx))
 				_, err := currentLedger(tx)
 				check("current ledger", err)
-				_, err = evictedBlock(tx, a)
-				check("evicted block", err)
+				_, err = startupEffect(tx, a)
+				check("startup effect", err)
 				_, _, err = loadLiveStart(tx)
 				check("live start", err)
 				return nil

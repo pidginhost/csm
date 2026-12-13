@@ -72,22 +72,65 @@ func liftedRow(h store.HeldEffect) firewall.BlockAction {
 }
 
 // A verified firewall row can still cover another generation after the ledger
-// has lifted it. Only a different block can answer new work at that address.
+// has lifted it, or a range has replaced it. Only a different block can
+// answer new work at that address.
 func (o *Owner) checkLifted(check firewall.BlockCheck) firewall.BlockCheck {
 	if check.Refusal == firewall.BlockRefusedExisting {
-		for _, row := range o.lifted {
-			if row.Action == check.Existing.ID {
-				return firewall.BlockCheck{Refusal: firewall.BlockRefusedPending}
+		for _, rows := range [...][]firewall.BlockAction{o.lifted, o.replaced} {
+			for _, row := range rows {
+				if row.Action == check.Existing.ID {
+					return firewall.BlockCheck{Refusal: firewall.BlockRefusedPending}
+				}
 			}
 		}
 	}
 	return check
 }
 
-// retireLifted removes one batch and returns its next monotonic wake.
-// Other retirement work has independent faults and retry deadlines.
+// retireLifted removes one batch of lifted central blocks and returns its
+// next monotonic wake.
 func (o *Owner) retireLifted() time.Time {
-	if len(o.lifted) == 0 || !o.mayRetire() {
+	return o.liftRows(&o.lifted, &o.liftedErr, &o.liftedWait, "", "lifting central blocks")
+}
+
+// retireReplaced removes one batch of the address blocks verified ranges
+// replaced and returns its next monotonic wake.
+func (o *Owner) retireReplaced() time.Time {
+	return o.liftRows(&o.replaced, &o.replacedErr, &o.replacedWait, firewall.RangeReplacementReason, "removing replaced blocks")
+}
+
+var readReplacedBlocks = (*store.AdmissionLedger).ReplacedBlocks
+
+// queueReplaced queues the rows of the address blocks the verified range
+// action replaced ahead of the rows already waiting, so the next pass
+// tries them at once. Their ledger slots are free, but any remaining
+// elements count against capacity until removal.
+func (o *Owner) queueReplaced(action admission.ActionID) error {
+	replaced, err := readReplacedBlocks(o.ledger, action)
+	if err != nil {
+		return fmt.Errorf("reading the blocks range %s replaced: %w", action, err)
+	}
+	if len(replaced) == 0 {
+		return nil
+	}
+	rows := make([]firewall.BlockAction, len(replaced))
+	for i, h := range replaced {
+		rows[i] = blockAction(h.Action, h.Target)
+	}
+	if o.set != nil {
+		countPendingRows(o.set, rows)
+	}
+	o.replaced = append(rows, o.replaced...)
+	o.replacedWait = retryBackoff{}
+	o.scheduleDue = true
+	return nil
+}
+
+// liftRows removes one batch of *rows, records its fault, prefixed by what,
+// in *fault, and returns its next monotonic wake. Other retirement work has
+// independent faults and retry deadlines.
+func (o *Owner) liftRows(rows *[]firewall.BlockAction, fault *error, wait *retryBackoff, reason, what string) time.Time {
+	if len(*rows) == 0 || !o.mayRetire() {
 		return time.Time{}
 	}
 	now := monoNow()
@@ -95,61 +138,61 @@ func (o *Owner) retireLifted() time.Time {
 	if stateHeld && now.Before(o.probeAt) {
 		return o.probeAt
 	}
-	if !o.liftedWait.due(now) {
-		return o.liftedWait.at
+	if !wait.due(now) {
+		return wait.at
 	}
 	engine := o.opts.Blocks()
 	if engine == nil {
 		return now.Add(defaultScheduleEvery)
 	}
-	batch := o.lifted[:min(len(o.lifted), firewall.MaxBlockBatchMembers)]
+	batch := (*rows)[:min(len(*rows), firewall.MaxBlockBatchMembers)]
 	var gone []bool
 	var err error
 	if stateHeld {
 		// The engine rejects the lift until its pending safe state is durable.
-		// No lifted row needs marking.
+		// No queued row needs marking.
 		_, err = engine.MarkBlockActionsUnverified(nil)
 	}
 	if err == nil {
-		gone, err = engine.LiftBlockActions(batch)
+		gone, err = engine.LiftBlockActions(batch, reason)
 		if err == nil && len(gone) != len(batch) {
-			err = fmt.Errorf("%d lift answers for %d lifted blocks", len(gone), len(batch))
+			err = fmt.Errorf("%d lift answers for %d blocks", len(gone), len(batch))
 		}
 	}
 	if err != nil {
-		err = fmt.Errorf("lifting central blocks: %w", err)
+		err = fmt.Errorf("%s: %w", what, err)
 		if errors.Is(err, firewall.ErrBlockBatchState) {
 			o.hold(err, false)
 		}
 	}
-	if o.liftedErr != err {
-		o.liftedErr = err
+	if *fault != err {
+		*fault = err
 		o.refreshStatus()
 	}
 	// A failed or short answer proves no row clear. Put unresolved rows
 	// behind the untried tail so one address cannot starve the next batch.
-	rest := o.lifted[len(batch):]
+	rest := (*rows)[len(batch):]
 	for i, row := range batch {
 		if err != nil || !gone[i] {
 			rest = append(rest, row)
 		}
 	}
-	if len(rest) < len(o.lifted) {
-		o.liftedWait = retryBackoff{}
+	if len(rest) < len(*rows) {
+		*wait = retryBackoff{}
 	} else {
-		o.liftedWait.fail(monoNow(), defaultScheduleEvery, maxProbeWait)
+		wait.fail(monoNow(), defaultScheduleEvery, maxProbeWait)
 	}
-	o.lifted = rest
+	*rows = rest
 	if len(rest) == 0 {
-		o.lifted = nil
+		*rows = nil
 		return time.Time{}
 	}
 	at := monoNow().Add(defaultScheduleEvery)
 	if errors.Is(o.execHold, firewall.ErrBlockBatchState) && o.probeAt.After(at) {
 		at = o.probeAt
 	}
-	if o.liftedWait.at.After(at) {
-		at = o.liftedWait.at
+	if wait.at.After(at) {
+		at = wait.at
 	}
 	return at
 }

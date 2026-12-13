@@ -23,9 +23,9 @@ type BlockEngine interface {
 	// HeldBlockActions reports which verified blocks the kernel may still
 	// hold, changing nothing.
 	HeldBlockActions(actions []firewall.BlockAction) ([]bool, error)
-	// LiftBlockActions removes named admission blocks before their expiry
-	// and reports which are gone.
-	LiftBlockActions(actions []firewall.BlockAction) ([]bool, error)
+	// LiftBlockActions removes named admission blocks before their expiry,
+	// auditing each with reason, and reports which are gone.
+	LiftBlockActions(actions []firewall.BlockAction, reason string) ([]bool, error)
 	// BlockAdmissionSnapshot answers members' local checks and the
 	// temporary occupancy without changing anything or giving any member
 	// a slot.
@@ -118,6 +118,23 @@ func (o *Owner) refusalReason(p execPick, refusal firewall.BlockRefusal) (reason
 	return reason, "", known
 }
 
+// checkForReservation holds execution and returns nil if the live check
+// could not answer every member. A forecast can run during a confirmation
+// hold, so it cannot authorize a reservation.
+func (o *Owner) checkForReservation(engine BlockEngine, members []firewall.BlockMember) []firewall.BlockCheck {
+	answers, err := engine.CheckBlockBatchEffects(members)
+	if err == nil && len(answers) != len(members) {
+		err = fmt.Errorf("%d answers for %d members", len(answers), len(members))
+		o.probeCheck = true
+	}
+	if err != nil {
+		o.hold(fmt.Errorf("checking a block batch: %w", err), false)
+		return nil
+	}
+	o.probeCheck = false
+	return answers
+}
+
 // execute runs the turn's block picks as one batch (one batch
 // start per turn, one in flight). The engine checks every member against
 // one snapshot before anything is reserved; the members it accepts are
@@ -172,16 +189,10 @@ func (o *Owner) execute(picks []execPick) error {
 			picks, members = picks[i:i+1], members[i:i+1]
 		}
 	}
-	answers, err := engine.CheckBlockBatchEffects(members)
-	if err == nil && len(answers) != len(members) {
-		err = fmt.Errorf("%d answers for %d members", len(answers), len(members))
-		o.probeCheck = true
-	}
-	if err != nil {
-		o.hold(fmt.Errorf("checking a block batch: %w", err), false)
+	answers := o.checkForReservation(engine, members)
+	if answers == nil {
 		return o.deferBlocks(picks, admission.ReasonEngineUnavailable)
 	}
-	o.probeCheck = false
 	if o.execHold != nil && o.applyHold == nil {
 		o.release()
 	}
@@ -218,15 +229,27 @@ func (o *Owner) execute(picks []execPick) error {
 		}
 		_, a, granted, reserveErr := reserve(o.ledger, p.pick.ID, p.pick.Lane, members[i].ExpiresAt)
 		if long && longDeferred(reserveErr) {
-			// The engine checked the longer expiry. The ordinary timeout
-			// can already be too short to encode when the grant is lost.
+			// A subnet can cover the fallback without covering the grant.
+			// ReserveLong has released the ledger lock before this check.
 			members[i].ExpiresAt = normal
-			if normal.Sub(engine.LeaseNow()) < time.Millisecond {
-				_, err = o.endRefused(p, firewall.BlockCheck{Refusal: firewall.BlockRefusedExpired})
-				if err != nil {
-					stopped = err
-					break
+			recheck := o.checkForReservation(engine, members[i:i+1])
+			if recheck == nil {
+				stopped = o.deferBlocks(picks[i:], admission.ReasonEngineUnavailable)
+				if len(run) == 0 {
+					return stopped
 				}
+				// Earlier reservations still need their outcomes.
+				break
+			}
+			check := recheck[0]
+			if normal.Sub(engine.LeaseNow()) < time.Millisecond {
+				check = firewall.BlockCheck{Refusal: firewall.BlockRefusedExpired}
+			}
+			if refused, err = o.endRefused(p, check); err != nil {
+				stopped = err
+				break
+			}
+			if refused {
 				continue
 			}
 			_, a, granted, reserveErr = reserveLedger(o.ledger, p.pick.ID, p.pick.Lane, normal)
@@ -349,7 +372,8 @@ func (o *Owner) execute(picks []execPick) error {
 		o.hold(applyErr, true)
 	case o.execHold != nil && o.applyHold != nil && !applied:
 		o.hold(o.execHold, true)
-	case o.execHold != nil:
+	case o.execHold != nil && o.applyHold != nil:
+		// Applying earlier reservations cannot prove a failed fallback check.
 		o.release()
 	}
 	err = o.finishPending()
@@ -998,6 +1022,15 @@ func (o *Owner) finishPending() error {
 		// unknown outcome the row stays until the victim's expiry.
 		if evicting && !linked && outcome.victim == admission.VictimRemoved && a.State == admission.StateVerified {
 			o.queueEvicted(firewall.BlockAction{Action: outcome.member.Victim.Action, IP: outcome.member.Victim.IP})
+		}
+		// Finish is idempotent. Retry a failed read before new work can
+		// link to a released row whose removal we have not queued yet.
+		if c.Key.Kind == admission.KindBlockSubnet && a.State == admission.StateVerified {
+			if readErr := o.queueReplaced(a.Attempt.ID); readErr != nil {
+				err = errors.Join(err, readErr)
+				pending = append(pending, outcome)
+				continue
+			}
 		}
 		if outcome.withheld != 0 {
 			k := compareKey{entry: c.Entry, check: c.Check, kind: c.Key.Kind, decision: decisionRefused, reason: c.Reason}

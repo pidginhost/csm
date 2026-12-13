@@ -115,6 +115,8 @@ Admission is the part of CSM that decides whether an automatic response, such as
 
 An attempt record is written durably before the ledger lets it go, so after a crash it can appear twice. Drop a copy whose `action_id`, `action_version` and `ts` match another.
 
+An applied range lists the address blocks it replaced in `reason`. Long lists continue in records marked `continued` with the same action ID and timestamp. The low 32 bits of `action_version` name the step. The high 32 bits number the parts from zero. Count these parts as one range block.
+
 ### Which steps appear
 
 Which steps a response takes depends on the mode the ledger runs in.

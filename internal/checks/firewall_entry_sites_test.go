@@ -48,7 +48,7 @@ var firewallSites = map[string]string{
 	"internal/admissionowner/execute.go:Owner.execute":                                        "executor",
 	"internal/admissionowner/execute.go:Owner.ready":                                          "executor",
 	"internal/admissionowner/execute.go:Owner.retireEvicted":                                  "executor",
-	"internal/admissionowner/lift.go:Owner.retireLifted":                                      "executor",
+	"internal/admissionowner/lift.go:Owner.liftRows":                                          "executor",
 	"internal/admissionowner/retire.go:Owner.checkRetirements":                                "executor",
 	"internal/checks/applyblock.go:ApplyBlock":                                                "funnel",
 	"internal/checks/applyblock.go:applyBlockLocked":                                          "funnel",

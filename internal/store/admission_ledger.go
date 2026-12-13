@@ -698,6 +698,8 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // marks a stored range intent or effect record, whose prefix target an
 // older build would read as a corrupt effect, or a range withheld on its
 // last attempt, which it would read as a corrupt candidate.
+// featureRangeReplace marks an address block's record a verified range
+// replaced, which an older build would read as corrupt.
 const (
 	featureLive             uint64 = 1 << 0
 	featurePreview          uint64 = 1 << 1
@@ -706,7 +708,8 @@ const (
 	featureCentral          uint64 = 1 << 4
 	featureCustomerStanding uint64 = 1 << 5
 	featureRanges           uint64 = 1 << 6
-	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges
+	featureRangeReplace     uint64 = 1 << 7
+	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

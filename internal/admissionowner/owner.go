@@ -341,6 +341,12 @@ type Owner struct {
 	lifted     []firewall.BlockAction
 	liftedErr  error
 	liftedWait retryBackoff
+	// replaced names the address blocks verified ranges replaced whose
+	// rows the engine has yet to remove; replacedWait spaces passes that
+	// clear none.
+	replaced     []firewall.BlockAction
+	replacedErr  error
+	replacedWait retryBackoff
 	// heldAt is the monotonic time of the next held check (observeHeld).
 	heldAt time.Time
 	// replacements counts this process's previews that took the slot of a
@@ -592,6 +598,10 @@ func (o *Owner) start() error {
 	if err != nil {
 		return fmt.Errorf("reading lifted central blocks: %w", err)
 	}
+	replaced, err := o.ledger.ReplacedBlocks("")
+	if err != nil {
+		return fmt.Errorf("reading replaced blocks: %w", err)
+	}
 	o.refreshInventory()
 	generation, err := o.ledger.BeginIngress()
 	if err != nil {
@@ -608,6 +618,10 @@ func (o *Owner) start() error {
 	o.lifted = make([]firewall.BlockAction, len(lifted))
 	for i, h := range lifted {
 		o.lifted[i] = liftedRow(h)
+	}
+	o.replaced = make([]firewall.BlockAction, len(replaced))
+	for i, h := range replaced {
+		o.replaced[i] = blockAction(h.Action, h.Target)
 	}
 	o.started, o.scheduleDue = true, true
 	return nil
@@ -1060,7 +1074,7 @@ func (o *Owner) runTurn(selecting bool) error {
 	// Its faults are reported apart and never fail the turn.
 	o.reportRetirement(o.retire())
 	_ = o.retireEvicted()
-	liftWake := o.retireLifted()
+	liftWake, replaceWake := o.retireLifted(), o.retireReplaced()
 	if o.executable() {
 		o.sweepVerdicts()
 	}
@@ -1110,7 +1124,7 @@ func (o *Owner) runTurn(selecting bool) error {
 		}
 	}
 	if o.mayRetire() {
-		for _, at := range [...]time.Time{o.retirementWake(retireSample), liftWake, o.heldAt} {
+		for _, at := range [...]time.Time{o.retirementWake(retireSample), liftWake, replaceWake, o.heldAt} {
 			if !at.IsZero() && (o.wakeAt.IsZero() || at.Before(o.wakeAt)) {
 				o.wakeAt = at
 			}
@@ -1745,7 +1759,7 @@ func (o *Owner) refreshStatus() {
 	if o.scheduleErr != nil {
 		s.Owner.TurnError = o.scheduleErr.Error()
 	}
-	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr); err != nil {
+	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr, o.replacedErr); err != nil {
 		s.Owner.RetirementError = err.Error()
 	}
 	if o.auditErr != nil {

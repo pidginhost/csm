@@ -126,6 +126,53 @@ func (l *AdmissionLedger) LiftedBlocks() ([]HeldEffect, error) {
 	return out, nil
 }
 
+// ReplacedBlocks lists the address blocks verified ranges replaced that
+// have not expired by the recorded clock, soonest expiry first: those of
+// the range by names, or of every range when by is empty. Their slots are
+// already free. The owner removes their firewall rows after the range's
+// outcome, and again when it starts: a startup that could not read the
+// ledger restores them.
+func (l *AdmissionLedger) ReplacedBlocks(by admission.ActionID) ([]HeldEffect, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now, clockErr := l.recordedClock()
+	if clockErr != nil {
+		return nil, clockErr
+	}
+	var out []HeldEffect
+	err := l.db.bolt.View(func(tx *bolt.Tx) error {
+		replaced, err := replacedRecords(tx, by)
+		for _, rec := range replaced {
+			if rec.ExpiresAt.After(now) {
+				out = append(out, HeldEffect{Action: rec.Action, Target: rec.Target, ExpiresAt: rec.ExpiresAt})
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// replacedRecords are the records of the address blocks the range by
+// replaced, or every range when by is empty, in key order.
+func replacedRecords(tx *bolt.Tx, by admission.ActionID) ([]admission.EffectRecord, error) {
+	b := tx.Bucket([]byte(admissionEffectsBucket))
+	if b == nil {
+		return nil, nil
+	}
+	var out []admission.EffectRecord
+	err := b.ForEach(func(k, v []byte) error {
+		rec, err := admission.UnmarshalEffectRecord(k, v)
+		if err == nil && rec.ReplacedBy != "" && (by == "" || rec.ReplacedBy == by) {
+			out = append(out, rec)
+		}
+		return err
+	})
+	return out, err
+}
+
 // Only a live ledger with retained generations and the central feature
 // can have recorded a lift.
 func checkLiftLayout(tx *bolt.Tx) error {
@@ -150,6 +197,9 @@ func checkLiftLayout(tx *bolt.Tx) error {
 // effect while the verified candidate still records the lift.
 func candidateEffect(tx *bolt.Tx, c admission.Candidate, a admission.AttemptRecord) (admission.EffectRecord, bool, error) {
 	rec, _, found, err := loadEffect(tx, a)
+	if found && (rec.ReplacedBy != "" || (rec.Kind() == admission.KindBlockSubnet && rec.Verified())) && !verifiedEffectAgrees(rec, a, c) {
+		return rec, false, admission.ErrCorruptRecord
+	}
 	if err != nil || c.Central != admission.CentralLifted {
 		return rec, found, err
 	}

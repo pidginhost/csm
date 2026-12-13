@@ -61,10 +61,12 @@ type blockSnapshot struct {
 	live    map[string]blockObservation
 	elapsed time.Time
 	temp    int
-	// rules are the input rule handles a batch checks again before writing.
-	rules []uint64
+	// rules are the rule prefixes a batch checks again before writing.
+	rules []blockRuleHandle
 	// nets are the ranges the subnet sets hold, both families.
 	nets []addrRange
+	// Only families with proven subnet rules can replace an address.
+	coverage blockFamilies
 }
 
 // proves reports whether row is an enforced block the kernel shows: a
@@ -110,7 +112,7 @@ func (e *Engine) HoldBlockBatches(held bool) {
 // blockBatchSnapshotLocked is the snapshot of a call that leads to or makes
 // a firewall change, refused while batches are held or while the rules
 // that drop blocked addresses are missing.
-func (e *Engine) blockBatchSnapshotLocked(prefix netip.Prefix) (blockSnapshot, error) {
+func (e *Engine) blockBatchSnapshotLocked(members []BlockMember) (blockSnapshot, error) {
 	if e.blockBatchesHeld {
 		return blockSnapshot{}, ErrConfirmPending
 	}
@@ -124,18 +126,45 @@ func (e *Engine) blockBatchSnapshotLocked(prefix netip.Prefix) (blockSnapshot, e
 	if e.setBlocked == nil || (e.liveBlockedDump == nil && e.conn == nil) {
 		return blockSnapshot{}, errors.New("blocked sets unavailable")
 	}
+	var prefix netip.Prefix
+	if len(members) != 0 {
+		prefix = members[0].Net
+	}
 	rules, err := e.blockRuleHandlesLocked(prefix)
 	if err != nil {
 		return blockSnapshot{}, err
 	}
 	var families blockFamilies
 	families.includePrefix(prefix)
-	snap, err := e.readBlockSnapshotLocked(e.loadStateFileRawLocked, families)
+	snap, err := e.readMemberSnapshotLocked(e.loadStateFileRawLocked, families, members, &rules)
 	if err != nil {
 		return blockSnapshot{}, err
 	}
-	snap.rules = rules
+	snap.rules = rules.handles
 	return snap, nil
+}
+
+// Replacing a rule can preserve its handle. Remember which set each
+// handle proved even when a later match still ends the same prefix.
+type blockRuleHandle struct {
+	handle uint64
+	set    string
+}
+
+type blockRuleProof struct {
+	handles []blockRuleHandle
+	subnets blockFamilies
+}
+
+func (e *Engine) recheckBlockRulesLocked(snap blockSnapshot, prefix netip.Prefix) error {
+	rules, err := e.blockRuleHandlesLocked(prefix)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(rules.handles, snap.rules) {
+		return fmt.Errorf("%w: the block rules changed during the batch", ErrBlockRules)
+	}
+	return nil
 }
 
 // blockRuleHandlesLocked returns the handles of the input chain's rules in
@@ -145,69 +174,95 @@ func (e *Engine) blockBatchSnapshotLocked(prefix netip.Prefix) (blockSnapshot, e
 // Set readback proves membership, not enforcement: a ruleset reloaded, a
 // drop removed or a rule inserted ahead of the drops outside CSM changes
 // these handles. CSM's own rule changes run under e.mu.
-func (e *Engine) blockRuleHandlesLocked(prefix netip.Prefix) ([]uint64, error) {
+func (e *Engine) blockRuleHandlesLocked(prefix netip.Prefix) (blockRuleProof, error) {
 	if e.setBlocked == nil {
-		return nil, fmt.Errorf("%w: blocked sets unavailable", ErrBlockRules)
+		return blockRuleProof{}, fmt.Errorf("%w: blocked sets unavailable", ErrBlockRules)
 	}
 	rules, err := e.blockRulesLocked()
 	if err != nil {
-		return nil, fmt.Errorf("%w: listing the input rules: %v", ErrBlockRules, err)
+		return blockRuleProof{}, fmt.Errorf("%w: listing the input rules: %v", ErrBlockRules, err)
 	}
-	handles, missing := e.blockRulePrefix(rules, prefix, blockDropSet)
+	handles, drops, missing := e.blockRulePrefix(rules, prefix, blockDropSet)
 	if missing != "" {
-		return nil, fmt.Errorf("%w: no rule drops %s", ErrBlockRules, missing)
+		return blockRuleProof{}, fmt.Errorf("%w: no rule drops %s", ErrBlockRules, missing)
 	}
 	if !e.blockGateRequiredLocked() {
-		return handles, nil
+		return blockRuleProof{handles: handles, subnets: drops}, nil
 	}
 	if rules, err = e.gateRulesLocked(preblockChain); err != nil {
-		return nil, fmt.Errorf("%w: listing the %s rules: %v", ErrBlockRules, preblockChain, err)
+		return blockRuleProof{}, fmt.Errorf("%w: listing the %s rules: %v", ErrBlockRules, preblockChain, err)
 	}
-	pre, missing := e.blockRulePrefix(rules, prefix, blockJumpSet)
+	pre, jumps, missing := e.blockRulePrefix(rules, prefix, blockJumpSet)
 	if missing != "" {
-		return nil, fmt.Errorf("%w: no %s rule jumps on %s", ErrBlockRules, preblockChain, missing)
+		return blockRuleProof{}, fmt.Errorf("%w: no %s rule jumps on %s", ErrBlockRules, preblockChain, missing)
 	}
+	drops = drops.intersect(jumps)
 	handles = append(handles, pre...)
 	if rules, err = e.gateRulesLocked(blockgateChain); err != nil {
-		return nil, fmt.Errorf("%w: listing the %s rules: %v", ErrBlockRules, blockgateChain, err)
+		return blockRuleProof{}, fmt.Errorf("%w: listing the %s rules: %v", ErrBlockRules, blockgateChain, err)
 	}
 	if len(rules) == 0 || !loneDrop(rules[len(rules)-1]) {
-		return nil, fmt.Errorf("%w: %s does not end in a drop", ErrBlockRules, blockgateChain)
+		return blockRuleProof{}, fmt.Errorf("%w: %s does not end in a drop", ErrBlockRules, blockgateChain)
 	}
 	for _, rule := range rules {
-		handles = append(handles, rule.Handle)
+		handles = append(handles, blockRuleHandle{handle: rule.Handle})
 	}
-	return handles, nil
+	return blockRuleProof{handles: handles, subnets: drops}, nil
 }
 
 // blockRulePrefix returns the handles of rules up to the last one match
-// finds for a filtered blocked set, and the sets it found no rule for.
-func (e *Engine) blockRulePrefix(rules []*nftables.Rule, prefix netip.Prefix, match func(*nftables.Rule, byte) (string, bool)) ([]uint64, string) {
+// finds for a filtered blocked set, the optional subnet rules it found
+// and the required sets it found no rule for.
+func (e *Engine) blockRulePrefix(rules []*nftables.Rule, prefix netip.Prefix, match func(*nftables.Rule, byte) (string, bool)) ([]blockRuleHandle, blockFamilies, string) {
 	want := map[string]byte{e.setBlocked.Name: 2}
 	if e.setBlocked6 != nil && e.cfg.IPv6 {
 		want[e.setBlocked6.Name] = 10
 	}
-	if prefix.IsValid() {
-		if set := e.subnetSetFor(prefix); set != nil {
-			family := byte(2)
-			if prefix.Addr().Is6() {
-				family = 10
-			}
-			want[set.Name] = family
+	// An address batch can rely on either subnet set. Track those
+	// handles through the final rule check, but leave a missing family's
+	// addresses eligible for their own blocks.
+	var subnets blockFamilies
+	if !prefix.IsValid() {
+		subnets.v4 = e.setBlockedNet != nil
+		subnets.v6 = e.setBlockedNet6 != nil && e.cfg.IPv6
+		if subnets.v4 {
+			want[e.setBlockedNet.Name] = 2
 		}
+		if subnets.v6 {
+			want[e.setBlockedNet6.Name] = 10
+		}
+	} else if set := e.subnetSetFor(prefix); set != nil {
+		family := byte(2)
+		if prefix.Addr().Is6() {
+			family = 10
+		}
+		want[set.Name] = family
 	}
 	last := -1
-	handles := make([]uint64, 0, len(rules))
+	handles := make([]blockRuleHandle, 0, len(rules))
 	for i, rule := range rules {
-		handles = append(handles, rule.Handle)
+		handles = append(handles, blockRuleHandle{handle: rule.Handle})
 		for name, family := range want {
 			if set, ok := match(rule, family); ok && set == name {
+				handles[i].set = name
 				delete(want, name)
 				last = i
+				break
 			}
 		}
+		if len(want) == 0 {
+			break
+		}
 	}
-	return handles[:last+1], strings.Join(slices.Sorted(maps.Keys(want)), ", ")
+	if subnets.v4 && want[e.setBlockedNet.Name] != 0 {
+		subnets.v4 = false
+		delete(want, e.setBlockedNet.Name)
+	}
+	if subnets.v6 && want[e.setBlockedNet6.Name] != 0 {
+		subnets.v6 = false
+		delete(want, e.setBlockedNet6.Name)
+	}
+	return handles[:last+1], subnets, strings.Join(slices.Sorted(maps.Keys(want)), ", ")
 }
 
 // blockDropSet recognizes the source-address drop emitted by Apply.
@@ -267,6 +322,10 @@ func blockSourceRegister(register uint32) bool {
 }
 
 func (e *Engine) readBlockSnapshotLocked(loadState func() (FirewallState, bool), subnets blockFamilies) (blockSnapshot, error) {
+	return e.readMemberSnapshotLocked(loadState, subnets, nil, nil)
+}
+
+func (e *Engine) readMemberSnapshotLocked(loadState func() (FirewallState, bool), subnets blockFamilies, members []BlockMember, proof *blockRuleProof) (blockSnapshot, error) {
 	if e.blockBatchStateErr != nil {
 		return blockSnapshot{}, e.blockBatchStateErr
 	}
@@ -332,15 +391,44 @@ func (e *Engine) readBlockSnapshotLocked(loadState func() (FirewallState, bool),
 		_, temp := countLiveBlockElements(valid, tempByIP)
 		snap.temp += temp
 	}
-	for _, set := range e.subnetSets(subnets) {
+	// A prefix requires its dump. An address can use the same dump, but
+	// a failed optional read must leave it eligible for its own block.
+	var addresses blockFamilies
+	if len(state.BlockedNet) != 0 {
+		addresses = addressFamilies(members)
+		addresses.v6 = addresses.v6 && e.cfg.IPv6
+		if proof != nil {
+			addresses = addresses.intersect(proof.subnets)
+		}
+	}
+	reads := blockFamilies{v4: subnets.v4 || addresses.v4, v6: subnets.v6 || addresses.v6}
+	required := e.subnetSets(subnets)
+	for i, set := range e.subnetSets(reads) {
 		if set == nil {
 			continue
 		}
 		elements, err := e.blockSnapshotElementsLocked(conn, set)
 		if err != nil {
-			return blockSnapshot{}, fmt.Errorf("listing subnet set %s: %w", set.Name, err)
+			if required[i] != nil {
+				return blockSnapshot{}, fmt.Errorf("listing subnet set %s: %w", set.Name, err)
+			}
+			continue
 		}
 		snap.nets = append(snap.nets, intervalRanges(elements)...)
+		if i == 0 {
+			snap.coverage.v4 = addresses.v4
+		} else {
+			snap.coverage.v6 = addresses.v6
+		}
+	}
+	// A forecast has no prior rule proof. Check enforcement after the
+	// dumps so a drop lost during a read cannot end an address pick.
+	if proof == nil && snap.coverage != (blockFamilies{}) && len(snap.nets) != 0 {
+		if rules, err := e.blockRuleHandlesLocked(netip.Prefix{}); err == nil {
+			snap.coverage = snap.coverage.intersect(rules.subnets)
+		} else {
+			snap.coverage = blockFamilies{}
+		}
 	}
 	now = e.expiryNow()
 	snap.at = e.leaseAtLocked(now)
@@ -375,6 +463,17 @@ func (e *Engine) verifiedRanges(members []BlockMember) []bool {
 		}
 	}
 	return out
+}
+
+func addressFamilies(members []BlockMember) blockFamilies {
+	var families blockFamilies
+	for _, m := range members {
+		if addr, err := netip.ParseAddr(m.IP); err == nil {
+			families.v4 = families.v4 || addr.Is4()
+			families.v6 = families.v6 || addr.Is6()
+		}
+	}
+	return families
 }
 
 // checkBlockMembersLocked answers every member against one snapshot. An
@@ -512,16 +611,27 @@ func (e *Engine) ageExistingLocked(members []BlockMember, out []BlockRefusal, sn
 	snap.at = e.leaseNowLocked()
 	snap.elapsed = e.lease.at
 	for i, refusal := range out {
-		// A subnet row's proof does not age: its set has no timeouts.
-		if refusal != BlockRefusedExisting || members[i].Net.IsValid() {
-			continue
-		}
-		row := snap.blocked[stateIPKey(members[i].IP)]
-		observed, present := snap.live[members[i].IP]
-		if !snap.proves(row, observed, present) {
-			out[i] = BlockRefusedPending
+		if refusal == BlockRefusedExisting && !members[i].Net.IsValid() {
+			out[i] = snap.ageAddress(members[i])
 		}
 	}
+}
+
+// A subnet element has no kernel timeout, but its member can expire
+// while another member is being checked or applied.
+func (snap blockSnapshot) ageAddress(m BlockMember) BlockRefusal {
+	if _, ranged := snap.coveringNet(m); ranged {
+		if _, ok := blockTimeout(m.ExpiresAt, snap.at); !ok {
+			return BlockRefusedExpired
+		}
+		return BlockRefusedExisting
+	}
+	row := snap.blocked[stateIPKey(m.IP)]
+	observed, present := snap.live[m.IP]
+	if !snap.proves(row, observed, present) {
+		return BlockRefusedPending
+	}
+	return BlockRefusedExisting
 }
 
 func (e *Engine) blockRefusalLocked(m BlockMember, verified bool, snap blockSnapshot, now time.Time, seenIP, seenAction map[string]bool) BlockRefusal {
@@ -558,6 +668,9 @@ func (e *Engine) blockRefusalLocked(m BlockMember, verified bool, snap blockSnap
 	}
 	if seenIP[m.IP] || seenAction[m.Action] {
 		return BlockRefusedDuplicate
+	}
+	if _, ranged := snap.coveringNet(m); ranged {
+		return BlockRefusedExisting
 	}
 	el, live := snap.live[m.IP]
 	row, held := snap.blocked[key]
@@ -624,6 +737,38 @@ func (snap blockSnapshot) subnetHolding(m BlockMember) (BlockRefusal, SubnetEntr
 	return refusal, SubnetEntry{}
 }
 
+// coveringNet is the subnet row that holds address member m's address for
+// the member's lifetime, found as subnetHolding finds one for a range: m
+// needs no element of its own.
+func (snap blockSnapshot) coveringNet(m BlockMember) (SubnetEntry, bool) {
+	addr, err := netip.ParseAddr(m.IP)
+	if err != nil || (addr.Is4() && !snap.coverage.v4) || (addr.Is6() && !snap.coverage.v6) {
+		return SubnetEntry{}, false
+	}
+	// Subnet sets are untimed. Both expiries come from durable intent,
+	// so there is no kernel timeout rounding to allow for here.
+	for _, row := range snap.state.BlockedNet {
+		if row.Unverified || !row.ExpiresAt.IsZero() && row.ExpiresAt.Before(m.ExpiresAt) {
+			continue
+		}
+		if p, ok := subnetPrefix(row.CIDR); ok && p.Contains(addr) && rangesCover(snap.nets, p) {
+			return row, true
+		}
+	}
+	return SubnetEntry{}, false
+}
+
+func (snap blockSnapshot) usesSubnet(members []BlockMember, refusals []BlockRefusal) bool {
+	for i, r := range refusals {
+		if r == BlockRefusedExisting && !members[i].Net.IsValid() {
+			if _, covered := snap.coveringNet(members[i]); covered {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // covers reports whether row lasts as long as member m (only
 // the exact effect is already enforced). A shorter block holds the address
 // until it ends.
@@ -655,12 +800,19 @@ func (e *Engine) CheckBlockBatchEffects(members []BlockMember) ([]BlockCheck, er
 	verified := e.verifiedRanges(members)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	snap, err := e.blockBatchSnapshotLocked(members[0].Net)
+	snap, err := e.blockBatchSnapshotLocked(members)
 	if err != nil {
 		return nil, err
 	}
+	refusals := e.checkBlockMembersLocked(members, verified, snap, snap.at, nil)
+	if snap.usesSubnet(members, refusals) {
+		if err = e.recheckBlockRulesLocked(snap, netip.Prefix{}); err != nil {
+			return nil, err
+		}
+		e.ageExistingLocked(members, refusals, snap)
+	}
 	out := make([]BlockCheck, len(members))
-	for i, refusal := range e.checkBlockMembersLocked(members, verified, snap, snap.at, nil) {
+	for i, refusal := range refusals {
 		out[i] = BlockCheck{Refusal: refusal, Existing: snap.existing(members[i], refusal)}
 	}
 	return out, nil
@@ -704,7 +856,7 @@ func (e *Engine) BlockAdmissionSnapshot(members []BlockMember, shadow []string) 
 	for _, m := range members {
 		families.includePrefix(m.Net)
 	}
-	snap, err := e.readBlockSnapshotLocked(e.loadStateFileRawLocked, families)
+	snap, err := e.readMemberSnapshotLocked(e.loadStateFileRawLocked, families, members, nil)
 	if err != nil {
 		return BlockAdmission{}, err
 	}
@@ -748,6 +900,10 @@ func (snap blockSnapshot) occupants(out *BlockAdmission, wall, lease time.Time, 
 		switch {
 		case held && row.ActionID != "":
 			out.Admission++
+			if out.AdmissionIPs == nil {
+				out.AdmissionIPs = make(map[string]string)
+			}
+			out.AdmissionIPs[ip] = row.ActionID
 			continue
 		case held && row.Automatic && !row.Unverified:
 			out.Imported++
@@ -815,6 +971,9 @@ func (snap blockSnapshot) existing(m BlockMember, refusal BlockRefusal) Existing
 	}
 	if m.Net.IsValid() {
 		_, row := snap.subnetHolding(m)
+		return ExistingBlock{ID: subnetEffectID(row), ExpiresAt: row.ExpiresAt}
+	}
+	if row, ranged := snap.coveringNet(m); ranged {
 		return ExistingBlock{ID: subnetEffectID(row), ExpiresAt: row.ExpiresAt}
 	}
 	row := snap.blocked[stateIPKey(m.IP)]
@@ -952,7 +1111,7 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 	verified := e.verifiedRanges(members)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	snap, err := e.blockBatchSnapshotLocked(members[0].Net)
+	snap, err := e.blockBatchSnapshotLocked(members)
 	if err != nil {
 		return nil, err
 	}
@@ -969,10 +1128,8 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 			if result.Refusal != BlockRefusedExisting {
 				continue
 			}
-			row := snap.blocked[stateIPKey(members[i].IP)]
-			observed, present := snap.live[members[i].IP]
-			if !snap.proves(row, observed, present) {
-				results[i].Refusal, results[i].Existing = BlockRefusedPending, ExistingBlock{}
+			if refusal := snap.ageAddress(members[i]); refusal != BlockRefusedExisting {
+				results[i].Refusal, results[i].Existing = refusal, ExistingBlock{}
 			}
 		}
 	}()
@@ -981,7 +1138,8 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 	evicts := e.victimsLocked(members, snap)
 	var run []int
 	var elems4, elems6 []nftables.SetElement
-	for i, refusal := range e.checkBlockMembersLocked(members, verified, snap, now, evicts) {
+	refusals := e.checkBlockMembersLocked(members, verified, snap, now, evicts)
+	for i, refusal := range refusals {
 		if refusal != "" {
 			results[i] = BlockResult{Effect: BlockFailed, Refusal: refusal, Existing: snap.existing(members[i], refusal), Victim: spared(members[i])}
 			continue
@@ -990,17 +1148,13 @@ func (e *Engine) ApplyBlockBatch(members []BlockMember) ([]BlockResult, error) {
 		upsertBlockedEntryInState(&next, BlockedEntry{IP: m.IP, Reason: m.Reason, Source: SourceAutoResponse, BlockedAt: now, ExpiresAt: m.ExpiresAt.UTC(), ActionID: m.Action})
 		run = append(run, i)
 	}
+	if len(run) != 0 || snap.usesSubnet(members, refusals) {
+		if err = e.recheckBlockRulesLocked(snap, netip.Prefix{}); err != nil {
+			return nil, err
+		}
+	}
 	if len(run) == 0 {
 		return results, nil
-	}
-	// The last check before the write: the rules that enforce the blocks
-	// are the ones the snapshot read.
-	rules, ruleErr := e.blockRuleHandlesLocked(netip.Prefix{})
-	if ruleErr != nil {
-		return nil, ruleErr
-	}
-	if !slices.Equal(rules, snap.rules) {
-		return nil, fmt.Errorf("%w: the block rules changed during the batch", ErrBlockRules)
 	}
 	if persistErr := e.persistFirewallIntent(snap.prior, next); persistErr != nil {
 		e.suppressFailedBlockActionsLocked(blockActions(members, run))
@@ -1157,17 +1311,13 @@ func (e *Engine) applyPrefixLocked(m BlockMember, snap blockSnapshot) ([]BlockRe
 	}
 	next := copyFirewallState(snap.prior)
 	next.BlockedNet = append(next.BlockedNet, SubnetEntry{CIDR: m.Net.String(), Reason: m.Reason, Source: SourceAutoResponse, BlockedAt: now, ExpiresAt: m.ExpiresAt.UTC(), ActionID: m.Action, Unverified: true})
-	rules, err := e.blockRuleHandlesLocked(m.Net)
-	if err != nil {
+	if err := e.recheckBlockRulesLocked(snap, m.Net); err != nil {
 		return nil, err
-	}
-	if !slices.Equal(rules, snap.rules) {
-		return nil, fmt.Errorf("%w: the block rules changed during the batch", ErrBlockRules)
 	}
 	// These writes change subnet ownership only. Keep the raw address rows
 	// intact, including distinct actions at the same address.
 	write := func(state *FirewallState) error { return e.writeStateLocked(*state) }
-	if err = persistStateIntent(&snap.prior, &next, write); err != nil {
+	if err := persistStateIntent(&snap.prior, &next, write); err != nil {
 		e.suppressFailedBlockActionsLocked([]string{m.Action})
 		e.blockBatchStateErr = errors.Join(ErrBlockBatchState, err)
 		return []BlockResult{{Effect: BlockFailed, Err: e.blockBatchStateErr}}, nil
@@ -1236,6 +1386,10 @@ func spared(m BlockMember) BlockVictimEffect {
 // blockFamilies says which address families a readback read.
 type blockFamilies struct {
 	v4, v6 bool
+}
+
+func (f blockFamilies) intersect(other blockFamilies) blockFamilies {
+	return blockFamilies{v4: f.v4 && other.v4, v6: f.v6 && other.v6}
 }
 
 func (f *blockFamilies) includePrefix(p netip.Prefix) {
@@ -1329,6 +1483,6 @@ func blockSetIP(set *nftables.Set, key []byte) (string, bool) {
 func (e *Engine) ProbeBlockState() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	_, err := e.blockBatchSnapshotLocked(netip.Prefix{})
+	_, err := e.blockBatchSnapshotLocked(nil)
 	return err
 }

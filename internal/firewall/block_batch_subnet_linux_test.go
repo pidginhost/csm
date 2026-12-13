@@ -327,7 +327,7 @@ func TestRetireHeldLiftSubnetActions(t *testing.T) {
 	}
 
 	f.onFlush = func() { f.nets = []netip.Prefix{netip.MustParsePrefix(operator.CIDR)} }
-	lifted, err := f.e.LiftBlockActions([]BlockAction{action("act_live", live.CIDR)})
+	lifted, err := f.e.LiftBlockActions([]BlockAction{action("act_live", live.CIDR)}, "")
 	if err != nil || !slices.Equal(lifted, []bool{true}) {
 		t.Fatalf("Lift = %v, %v", lifted, err)
 	}
@@ -607,7 +607,7 @@ func TestLiftClearedPrefixLeavesOtherRangesAlone(t *testing.T) {
 	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{other}})
 	f.nets = []netip.Prefix{netip.MustParsePrefix(other.CIDR)}
 	gone := BlockAction{Action: "act_gone", Net: netip.MustParsePrefix("198.51.100.0/25")}
-	got, err := f.e.LiftBlockActions([]BlockAction{gone})
+	got, err := f.e.LiftBlockActions([]BlockAction{gone}, "")
 	if err != nil || !slices.Equal(got, []bool{true}) || f.sends != 0 {
 		t.Fatalf("lift of absent range: %v, %v, sends=%d", got, err, f.sends)
 	}
@@ -633,7 +633,7 @@ func TestPrefixBatchLeavesOtherFamilyAlone(t *testing.T) {
 	if got, err := f.e.HeldBlockActions([]BlockAction{action}); err != nil || !slices.Equal(got, []bool{true}) {
 		t.Fatalf("held = %v, %v", got, err)
 	}
-	if got, err := f.e.LiftBlockActions([]BlockAction{action}); err != nil || !slices.Equal(got, []bool{true}) {
+	if got, err := f.e.LiftBlockActions([]BlockAction{action}, ""); err != nil || !slices.Equal(got, []bool{true}) {
 		t.Fatalf("lift = %v, %v", got, err)
 	}
 	if changes := setChanges(t, f.sent, other.Name); len(changes) != 0 {
@@ -836,5 +836,65 @@ func TestPrefixRefusesRulesChangedDuringTheBatch(t *testing.T) {
 	results, err := f.e.ApplyBlockBatch([]BlockMember{m})
 	if !errors.Is(err, ErrBlockRules) || results != nil || *writes != 0 || f.sends != 0 || len(f.storedNets(t)) != 0 {
 		t.Fatalf("reloaded rules = %+v, %v, writes=%d sends=%d; want ErrBlockRules and nothing written", results, err, *writes, f.sends)
+	}
+}
+
+// An address member a verified subnet row holds for the member's whole
+// lifetime, while the subnet set holds the row's whole prefix, is refused
+// as an existing effect naming that row: at the batch check, in the
+// admission snapshot and at the apply, which writes and sends nothing. A
+// row ending before the member, an expired row still in the kernel, an
+// unverified row or a prefix the kernel does not hold leaves the member
+// its own element.
+func TestAddressCoveredBySubnetIsExistingEffect(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	owned := SubnetEntry{CIDR: "198.51.100.0/24", Reason: "lane general", BlockedAt: at, ExpiresAt: at.Add(time.Hour), ActionID: "act_0123456789abcdef0123456789abcdef"}
+	operator := SubnetEntry{CIDR: "198.51.100.0/25", Reason: "operator", BlockedAt: at.Add(-time.Hour)}
+	six := SubnetEntry{CIDR: "2001:db8:1::/64", Reason: "lane general", BlockedAt: at, ExpiresAt: at.Add(2 * time.Hour), ActionID: "act_fedcba9876543210fedcba9876543210"}
+	short, expired, unverified := owned, owned, owned
+	short.ExpiresAt = at.Add(30 * time.Minute)
+	expired.ExpiresAt = at.Add(-time.Minute)
+	unverified.Unverified = true
+	for name, tc := range map[string]struct {
+		row      SubnetEntry
+		ip       string
+		inKernel bool
+		want     BlockCheck
+	}{
+		"range lasting the member": {owned, "198.51.100.20", true, BlockCheck{Refusal: BlockRefusedExisting, Existing: ExistingBlock{ID: owned.ActionID, ExpiresAt: owned.ExpiresAt}}},
+		"permanent operator row":   {operator, "198.51.100.20", true, BlockCheck{Refusal: BlockRefusedExisting, Existing: ExistingBlock{ID: subnetEffectID(operator)}}},
+		"IPv6 range":               {six, "2001:db8:1::20", true, BlockCheck{Refusal: BlockRefusedExisting, Existing: ExistingBlock{ID: six.ActionID, ExpiresAt: six.ExpiresAt}}},
+		"range ending first":       {short, "198.51.100.20", true, BlockCheck{}},
+		"expired range":            {expired, "198.51.100.20", true, BlockCheck{}},
+		"unverified range":         {unverified, "198.51.100.20", true, BlockCheck{}},
+		"not in the kernel":        {owned, "198.51.100.20", false, BlockCheck{}},
+		"address outside":          {owned, "192.0.2.20", true, BlockCheck{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{tc.row}})
+			if tc.inKernel {
+				f.nets = []netip.Prefix{netip.MustParsePrefix(tc.row.CIDR)}
+			}
+			m := f.member("act_address", tc.ip)
+			checks, err := f.e.CheckBlockBatchEffects([]BlockMember{m})
+			if err != nil || len(checks) != 1 || checks[0] != tc.want {
+				t.Fatalf("CheckBlockBatchEffects = %+v, %v; want %+v", checks, err, tc.want)
+			}
+			adm, err := f.e.BlockAdmissionSnapshot([]BlockMember{m}, nil)
+			if err != nil || len(adm.Answers) != 1 || adm.Answers[0].BlockCheck != tc.want {
+				t.Fatalf("BlockAdmissionSnapshot = %+v, %v; want %+v", adm.Answers, err, tc.want)
+			}
+			if tc.want.Refusal == "" {
+				return
+			}
+			writes := f.countWrites(t)
+			results, err := f.e.ApplyBlockBatch([]BlockMember{m})
+			if err != nil || len(results) != 1 || results[0].Effect != BlockFailed || results[0].Refusal != tc.want.Refusal || results[0].Existing != tc.want.Existing {
+				t.Fatalf("ApplyBlockBatch = %+v, %v; want %+v", results, err, tc.want)
+			}
+			if *writes != 0 || f.sends != 0 {
+				t.Fatalf("a covered address wrote %d times and sent %d batches", *writes, f.sends)
+			}
+		})
 	}
 }

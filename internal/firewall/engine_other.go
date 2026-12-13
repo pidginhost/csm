@@ -94,7 +94,7 @@ func (e *Engine) RestoreBlockIfUnchanged(_ string, _, _ *BlockedEntry) error {
 func (e *Engine) LiftBlockIfUnchanged(_ BlockedEntry, _ string) error {
 	return ErrUnsupportedPlatform
 }
-func (e *Engine) LiftBlockActions(_ []BlockAction) ([]bool, error) {
+func (e *Engine) LiftBlockActions(_ []BlockAction, _ string) ([]bool, error) {
 	return nil, ErrUnsupportedPlatform
 }
 func (e *Engine) PromoteToPermanentBlock(_ string, _ string) error {
@@ -127,7 +127,9 @@ func (e *Engine) CheckBlockBatch(_ []BlockMember) ([]BlockRefusal, error) {
 func (e *Engine) CheckBlockBatchEffects(_ []BlockMember) ([]BlockCheck, error) {
 	return nil, ErrUnsupportedPlatform
 }
-func (e *Engine) RemoveBlockActionRows(_ []string) (int, error) { return 0, ErrUnsupportedPlatform }
+func (e *Engine) RemoveBlockActionRows(_ []string, _ ...string) (int, error) {
+	return 0, ErrUnsupportedPlatform
+}
 func (e *Engine) RetireBlockActions(_ []BlockAction) ([]bool, error) {
 	return nil, ErrUnsupportedPlatform
 }
