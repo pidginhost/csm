@@ -909,7 +909,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		// IPv6 /64), not only those blocked right now: a subnet that rotates
 		// addresses keeps one block live at a time and would never escalate.
 		now := autoBlockNow()
-		window := netblockWindow(cfg)
+		window := cfg.NetBlockWindowDuration()
 		work.progress()
 		// An unreadable history file is kept for inspection and never
 		// overwritten. Escalation falls back to the addresses blocked right
