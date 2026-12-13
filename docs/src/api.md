@@ -417,7 +417,7 @@ The ledger owner is the daemon component that works through the ledger in turns.
 | `settled` | The owner has completed a turn since the daemon started. |
 | `error` | Why the ledger owner is not running. |
 | `turn_error` | Why its last turn failed while it runs. |
-| `retirement_error` | The last fault met while retiring uncertain blocks. It is kept until none is left faulted. |
+| `retirement_error` | The last fault met while retiring uncertain blocks. It is kept until none is left faulted. A corrupt record of the blocks a range replaced stays until restart. |
 | `retirement_held_by` | What keeps unknown outcomes from retiring while the ledger holds some. |
 | `block_entries` | The entries whose automatic IP blocks admission may run on this host. |
 | `preview_flips` | The automatic block paths admission would preview and leave to legacy blocking during live execution. |
