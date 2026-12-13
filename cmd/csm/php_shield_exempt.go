@@ -25,8 +25,18 @@ var (
 	resolvePHPShieldExemptHome = checks.ResolveAccountHomeDir
 )
 
-func (inst *Installer) deployPHPShield(redeploy bool) error {
-	markers, err := inst.preparePHPShieldExemptions(redeploy)
+var errShieldMigrationDeferred = errors.New("cannot migrate PHP Shield opt-outs without a readable config")
+
+func (inst *Installer) loadPHPShieldConfig() (*config.Config, error) {
+	confDir, err := resolveConfDirFromArgs(os.Args)
+	if err != nil {
+		return nil, fmt.Errorf("resolving conf.d: %w", err)
+	}
+	return config.LoadWithDirOptions(inst.ConfigPath, confDir, secretFreeLoadOptions)
+}
+
+func (inst *Installer) deployPHPShield(cfg *config.Config, redeploy bool) error {
+	markers, err := inst.preparePHPShieldExemptions(cfg, redeploy)
 	if err != nil {
 		return err
 	}
@@ -42,28 +52,30 @@ func (inst *Installer) deployPHPShield(redeploy bool) error {
 // marker files is written. Accounts that opted out with a marker move into
 // php_shield.exempt_accounts, and the exempt list the new Shield reads is
 // written. It returns the markers to remove once the new Shield is in place.
-func (inst *Installer) preparePHPShieldExemptions(redeploy bool) ([]string, error) {
-	confDir, err := resolveConfDirFromArgs(os.Args)
-	if err != nil {
-		return nil, fmt.Errorf("resolving conf.d: %w", err)
-	}
+func (inst *Installer) preparePHPShieldExemptions(cfg *config.Config, redeploy bool) ([]string, error) {
 	// Only the transition from a Shield that actually honoured markers
 	// imports them. A fresh install or later update must ignore them.
 	previous, err := readBoundedFile(phpShieldPath, 1<<20)
 	if err != nil && (redeploy || !os.IsNotExist(err)) {
 		return nil, fmt.Errorf("reading installed Shield: %w", err)
 	}
-	cfg, err := config.LoadWithDirOptions(inst.ConfigPath, confDir, secretFreeLoadOptions)
-	if err != nil {
-		return nil, fmt.Errorf("loading config: %w", err)
-	}
 	var markers []string
 	if bytes.Contains(previous, []byte("file_exists('/home/' . $csm_m[1] . '/.csm-shield-disable')")) {
-		var added []string
 		markers, err = legacyPHPShieldMarkers()
 		if err != nil {
 			return nil, err
 		}
+	}
+	// Without the policy, keep the installed list intact. Replacing a
+	// legacy Shield would strand any opt-outs it still honors.
+	if cfg == nil {
+		if len(markers) > 0 {
+			return nil, errShieldMigrationDeferred
+		}
+		return nil, phpshield.EnsureExemptDir(filepath.Dir(phpShieldExemptListPath))
+	}
+	if len(markers) > 0 {
+		var added []string
 		for _, marker := range markers {
 			name := filepath.Base(filepath.Dir(marker))
 			if !slices.Contains(cfg.PHPShield.ExemptAccounts, name) {
@@ -82,7 +94,7 @@ func (inst *Installer) preparePHPShieldExemptions(redeploy bool) ([]string, erro
 					return nil, fmt.Errorf("finish the upgrade and rehash before migrating PHP Shield opt-outs")
 				}
 			}
-			if err := inst.addPHPShieldExemptAccounts(confDir, added); err != nil {
+			if err := inst.addPHPShieldExemptAccounts(cfg.ConfigDir, added); err != nil {
 				return nil, fmt.Errorf("saving PHP Shield exemptions: %w", err)
 			}
 			cfg.PHPShield.ExemptAccounts = append(cfg.PHPShield.ExemptAccounts, added...)
