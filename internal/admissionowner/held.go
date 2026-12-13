@@ -12,8 +12,9 @@ import (
 // calls before the ledger advances to the next batch.
 const heldEvery = time.Minute
 
-// exemptRangeReason is the firewall audit reason of a range lifted because
-// a list the range guards read came to cover it.
+// exemptRangeReason begins the firewall audit reason of a range lifted
+// because a list the range guards read came to cover it. The reason ends
+// with that list, as the lookup names it.
 const exemptRangeReason = "exempt range"
 
 // observeHeld asks the firewall, at most once every heldEvery and only
@@ -75,11 +76,20 @@ func (o *Owner) observeHeld() error {
 // Nothing is queued: each check decides again, so a fault, a restart or a
 // list that shrinks needs no cleanup.
 func (o *Owner) liftExempt(actions []firewall.BlockAction, held []bool) {
-	var rows []firewall.BlockAction
-	for i, row := range actions {
-		if held[i] && row.Net.IsValid() && o.mayExecute() && o.opts.Collateral != nil {
-			if _, hit := o.opts.Collateral(row.Net); hit {
-				rows = append(rows, row)
+	// A lift takes one audit reason, and each names its list.
+	var reasons []string
+	byReason := make(map[string][]firewall.BlockAction)
+	if o.mayExecute() && o.opts.Collateral != nil {
+		for i, row := range actions {
+			if !held[i] || !row.Net.IsValid() {
+				continue
+			}
+			if list, hit := o.opts.Collateral(row.Net); hit {
+				reason := exemptRangeReason + ": " + list
+				if byReason[reason] == nil {
+					reasons = append(reasons, reason)
+				}
+				byReason[reason] = append(byReason[reason], row)
 			}
 		}
 	}
@@ -87,12 +97,14 @@ func (o *Owner) liftExempt(actions []firewall.BlockAction, held []bool) {
 	// unread IPv6 ranges cannot starve later rows. Only the next held
 	// check retries, and a later success must not hide an earlier fault.
 	var firstErr error
-	for batch := range slices.Chunk(rows, firewall.MaxBlockBatchMembers) {
-		var wait retryBackoff
-		fault := o.exemptErr // A deferred lift leaves the last fault intact.
-		o.liftRows(&batch, &fault, &wait, exemptRangeReason, "lifting exempt ranges")
-		if firstErr == nil {
-			firstErr = fault
+	for _, reason := range reasons {
+		for batch := range slices.Chunk(byReason[reason], firewall.MaxBlockBatchMembers) {
+			var wait retryBackoff
+			fault := o.exemptErr // A deferred lift leaves the last fault intact.
+			o.liftRows(&batch, &fault, &wait, reason, "lifting exempt ranges")
+			if firstErr == nil {
+				firstErr = fault
+			}
 		}
 	}
 	if firstErr != o.exemptErr {
