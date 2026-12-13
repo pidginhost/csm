@@ -337,8 +337,15 @@ func (s *domlogStats) emitASNCrawl(cfg *config.Config) []alert.Finding {
 	return out
 }
 
-// Keep the tracked addresses until response time. The peer log may only
-// identify a proxied client after this scan, even for an older observation.
+// asnCrawlConstituentsPerCIDR bounds the newest addresses a crawl subnet
+// carries: a pending finding keeps them, and each may cost a mint.
+const asnCrawlConstituentsPerCIDR = 4 * admission.MaxRoots
+
+// asnCrawlConstituents names the addresses inside each subnet that answer
+// for it: the newest ones, and beyond them the newest address of each kind
+// that keeps the whole subnet unblocked. That is a client only a trusted
+// proxy forwarded, a known edge, and a client the peer log already shows
+// behind a proxy.
 func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidrs []string, cfg *config.Config) []alert.SprayConstituent {
 	forwarded := s.forwarded[asnCrawlForwardKey(scopeKey)]
 	var out []alert.SprayConstituent
@@ -347,17 +354,23 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 		if err != nil {
 			continue
 		}
-		start := len(out)
+		var in []alert.SprayConstituent
 		for ip, r := range a.ips {
 			addr, err := netip.ParseAddr(ip)
 			if err != nil || !prefix.Contains(addr.Unmap()) {
 				continue
 			}
 			c := alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind}
-			switch {
-			case forwarded[ip]:
-				c.Attribution = admission.AttributionTrustedHTTPChain
-			case c.Observation == (alert.Observation{}):
+			if forwarded[ip] {
+				// An address that also connected itself is no client
+				// behind a proxy and no single peer either: it refuses
+				// without protecting the range.
+				c.Attribution = admission.AttributionUnknown
+				if !s.seenDirect[ip] {
+					c.Attribution = admission.AttributionTrustedHTTPChain
+				}
+			}
+			if c.Observation == (alert.Observation{}) && c.Attribution != admission.AttributionTrustedHTTPChain {
 				// A partial line cannot authorize a block, but a known
 				// edge on that line still protects the range.
 				if !KnownProxyPeer(ip, cfg) {
@@ -365,9 +378,24 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 				}
 				c.Attribution = admission.AttributionHTTPPeer
 			}
-			out = append(out, c)
+			in = append(in, c)
 		}
-		slices.SortFunc(out[start:], newestConstituentFirst)
+		slices.SortFunc(in, newestConstituentFirst)
+		peerLog := len(in) > asnCrawlConstituentsPerCIDR && needsWebPeerLog()
+		chained, edge, proxied := false, false, false
+		for i, c := range in {
+			isChained := !chained && c.Attribution == admission.AttributionTrustedHTTPChain
+			isEdge := !edge && KnownProxyPeer(c.Address, cfg)
+			isProxied := false
+			if peerLog && !proxied && i >= asnCrawlConstituentsPerCIDR && c.Attribution == admission.AttributionHTTPPeer {
+				addr, _ := netip.ParseAddr(c.Address) // Parsed above.
+				isProxied = WebPeerVerdict(addr, c.Observation.ObservedAt) == PeerProxied
+			}
+			if i < asnCrawlConstituentsPerCIDR || isChained || isEdge || isProxied {
+				out = append(out, c)
+			}
+			chained, edge, proxied = chained || isChained, edge || isEdge, proxied || isProxied
+		}
 	}
 	return out
 }
