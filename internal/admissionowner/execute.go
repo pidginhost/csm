@@ -1025,8 +1025,12 @@ func (o *Owner) finishPending() error {
 		}
 		// Finish is idempotent. Retry a failed read before new work can
 		// link to a released row whose removal we have not queued yet.
+		// Retrying cannot read a damaged record: its members keep their
+		// rows until they expire and status names the read.
 		if c.Key.Kind == admission.KindBlockSubnet && a.State == admission.StateVerified {
-			if readErr := o.queueReplaced(a.Attempt.ID); readErr != nil {
+			if readErr := o.queueReplaced(a.Attempt.ID); errors.Is(readErr, admission.ErrCorruptRecord) {
+				o.replacedReadErr = readErr
+			} else if readErr != nil {
 				err = errors.Join(err, readErr)
 				pending = append(pending, outcome)
 				continue

@@ -343,10 +343,12 @@ type Owner struct {
 	liftedWait retryBackoff
 	// replaced names the address blocks verified ranges replaced whose
 	// rows the engine has yet to remove; replacedWait spaces passes that
-	// clear none.
-	replaced     []firewall.BlockAction
-	replacedErr  error
-	replacedWait retryBackoff
+	// clear none. replacedReadErr is the last damaged record that hid a
+	// range's members; their rows stay until they expire.
+	replaced        []firewall.BlockAction
+	replacedErr     error
+	replacedWait    retryBackoff
+	replacedReadErr error
 	// heldAt is the monotonic time of the next held check (observeHeld).
 	heldAt time.Time
 	// replacements counts this process's previews that took the slot of a
@@ -1759,7 +1761,7 @@ func (o *Owner) refreshStatus() {
 	if o.scheduleErr != nil {
 		s.Owner.TurnError = o.scheduleErr.Error()
 	}
-	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr, o.replacedErr); err != nil {
+	if err := errors.Join(o.retireErr, o.evictedErr, o.liftedErr, o.replacedErr, o.replacedReadErr); err != nil {
 		s.Owner.RetirementError = err.Error()
 	}
 	if o.auditErr != nil {
