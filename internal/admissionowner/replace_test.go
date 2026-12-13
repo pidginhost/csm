@@ -321,6 +321,9 @@ func TestCorruptReplacementReadDoesNotStallTurns(t *testing.T) {
 	if err := o.do(o.turn); err != nil {
 		t.Fatalf("range turn = %v", err)
 	}
+	if st := o.Status().Owner; !strings.Contains(st.RetirementError, "reading the blocks range") || st.TurnError != "" {
+		t.Errorf("published status after the range = %+v, want the read fault alone", st)
+	}
 	mono.advance(batchEvery)
 	f.host.advance(batchEvery)
 	queuedAt(t, o, p, f.host, admission.SeverityHigh, "203.0.113.9")

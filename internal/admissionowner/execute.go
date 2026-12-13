@@ -1030,6 +1030,7 @@ func (o *Owner) finishPending() error {
 		if c.Key.Kind == admission.KindBlockSubnet && a.State == admission.StateVerified {
 			if readErr := o.queueReplaced(a.Attempt.ID); errors.Is(readErr, admission.ErrCorruptRecord) {
 				o.replacedReadErr = readErr
+				o.refreshStatus()
 			} else if readErr != nil {
 				err = errors.Join(err, readErr)
 				pending = append(pending, outcome)
