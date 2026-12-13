@@ -117,12 +117,10 @@ func TestCrawlSharesPeerDrainAcrossRanges(t *testing.T) {
 			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f, later})
 			total := len(f.SprayConstituents) + len(later.SprayConstituents)
 			want := 0
-			var legacy []string
 			if success {
 				want = total
-				legacy = slices.Concat(f.CIDRs, later.CIDRs)
 			}
-			if drains != 1 || len(a.responses()) != want || len(a.refusedVia) != total-want || !slices.Equal(b.blockedSubnet, legacy) {
+			if drains != 1 || len(a.responses()) != want || len(a.refusedVia) != total-want || !slices.Equal(b.blockedSubnet, slices.Concat(f.CIDRs, later.CIDRs)) {
 				t.Fatalf("drains %d, roots %d, refusals %v, legacy %v", drains, len(a.responses()), a.refusedVia, b.blockedSubnet)
 			}
 		})
@@ -149,9 +147,10 @@ func TestMailSprayRetainsClaims(t *testing.T) {
 	}
 }
 
-// A partial read cannot establish that a client was only proxied. The
-// range must still stay unblocked for the cycle that timed out.
-func TestCrawlPeerDrainTimeoutKeepsProxyRefusal(t *testing.T) {
+// A partial read cannot establish that a client was only proxied, so the
+// client stays unverified: it supplies no evidence and does not hold the
+// range.
+func TestCrawlPeerDrainTimeoutLeavesProxyUnverified(t *testing.T) {
 	t.Cleanup(ResetWebPeersForTest())
 	withHTTPRewrite(t, activeRewrite)
 	a, _ := withCrawlAdmission(t)
@@ -174,7 +173,7 @@ func TestCrawlPeerDrainTimeoutKeepsProxyRefusal(t *testing.T) {
 		return false
 	})
 	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
-	if len(b.blockedSubnet) != 0 || len(a.responses()) != 0 || len(a.refusedVia) != 1 {
+	if !slices.Equal(b.blockedSubnet, f.CIDRs) || len(a.responses()) != 0 || len(a.refusedVia) != 1 {
 		t.Fatalf("legacy %v, submissions %v, refusals %v", b.blockedSubnet, a.responses(), a.refusedVia)
 	}
 	if got := batch.verdict(netip.MustParseAddr(c.Address), c.LastSeen, f.Timestamp); got != PeerUnknown {
@@ -368,5 +367,51 @@ func TestCrawlForwardedClientAlsoDirectInPeerLog(t *testing.T) {
 	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
 	if !slices.Equal(b.blockedSubnet, f.CIDRs) || len(a.responses()) != 0 || len(a.refusedVia) != 1 {
 		t.Fatalf("legacy %v, submissions %v, refusals %v", b.blockedSubnet, a.responses(), a.refusedVia)
+	}
+}
+
+// A timed-out shared read verifies no client, and a reader an attacker can
+// stall must not switch off crawl range blocks. Only what needs no read
+// holds the range: a known edge, or a forwarded-only client the direct
+// history does not show as mixed.
+func TestCrawlPeerDrainTimeoutHoldsOnlyWhatNeedsNoRead(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hold bool
+		set  func(t *testing.T, c *alert.SprayConstituent)
+	}{
+		{"unverified clients", false, func(*testing.T, *alert.SprayConstituent) {}},
+		{"known edge", true, func(t *testing.T, c *alert.SprayConstituent) {
+			withKnownProxyPrefixes(t, c.Address+"/32")
+		}},
+		{"forwarded only", true, func(_ *testing.T, c *alert.SprayConstituent) {
+			c.Attribution = admission.AttributionTrustedHTTPChain
+		}},
+		{"forwarded and direct", false, func(_ *testing.T, c *alert.SprayConstituent) {
+			c.Attribution = admission.AttributionTrustedHTTPChain
+			webPeers.observe(c.LastSeen.Add(-10*time.Minute), netip.MustParseAddr(c.Address), PeerDirect)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(ResetWebPeersForTest())
+			withHTTPRewrite(t, activeRewrite)
+			a, _ := withCrawlAdmission(t)
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1", "198.51.100.2")
+			tc.set(t, &f.SprayConstituents[0])
+			drains := 0
+			SetWebPeerDrain(func(time.Duration) bool {
+				drains++
+				return false
+			})
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+			if held := len(b.blockedSubnet) == 0; held != tc.hold || drains != 1 {
+				t.Fatalf("legacy %v after %d reads, want held=%v", b.blockedSubnet, drains, tc.hold)
+			}
+			if len(a.responses()) != 0 {
+				t.Fatalf("submissions %v, want no evidence from unverified clients", a.responses())
+			}
+		})
 	}
 }
