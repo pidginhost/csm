@@ -72,19 +72,21 @@ func (q *queueTx) putNetblock(p netip.Prefix, r admission.NetblockRecord) error 
 // netblockTenant is a live record's standing when a full table evicts.
 type netblockTenant struct {
 	key     []byte
-	empty   bool
+	marked  bool
 	counted int
 	expires time.Time
 }
 
-// weaker orders tenants weakest first: a record with only a range mark,
-// then the fewest blocks inside the window, then the earliest expiry.
+// weaker orders tenants weakest first: a record without an unexpired range
+// mark before any record with one, then the fewest blocks inside the
+// window, then the earliest expiry. Marks come only from verified ranges
+// on exactly that prefix, so they cost far more to make than single blocks.
 func weaker(a, b netblockTenant) int {
-	if a.empty != b.empty {
-		if a.empty {
-			return -1
+	if a.marked != b.marked {
+		if a.marked {
+			return 1
 		}
-		return 1
+		return -1
 	}
 	if c := cmp.Compare(a.counted, b.counted); c != 0 {
 		return c
@@ -95,14 +97,14 @@ func weaker(a, b netblockTenant) int {
 	return bytes.Compare(a.key, b.key)
 }
 
-// netblockRoom makes room for a new range. A full table deletes its
-// expired, unreadable and misplaced records and, if it is still full, the
-// weakest tenth of the limit in the same scan, so a full table scans once
-// per that many new ranges. A fill of single-block records evicts itself,
-// and shielding a range takes records whose own ranges escalate.
+// netblockRoom makes room for a new range. A full table keeps the limit
+// minus a tenth: it deletes expired, unreadable and misplaced records,
+// then the weakest live ones until that much room is free. So a full table
+// decodes once per tenth of the limit in new ranges, even when records
+// expire one at a time. To push a record out, an attacker needs new records
+// at least as strong as it.
 func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
-	n := countRows(b)
-	if n < netblockRecordLimit {
+	if countRows(b) < netblockRecordLimit {
 		return true, nil
 	}
 	var gone [][]byte
@@ -113,14 +115,15 @@ func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
 			gone = append(gone, bytes.Clone(k))
 			return nil
 		}
-		live = append(live, netblockTenant{key: bytes.Clone(k), empty: len(r.Members) == 0, counted: r.Count(q.now, q.netblock), expires: r.ExpiresAt()})
+		marked := !r.Answered.IsZero() && q.now.Before(r.Answered.Add(admission.HistoryRetention))
+		live = append(live, netblockTenant{key: bytes.Clone(k), marked: marked, counted: r.Count(q.now, q.netblock), expires: r.ExpiresAt()})
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	if n-len(gone) >= netblockRecordLimit {
+	if extra := len(live) - (netblockRecordLimit - max(netblockRecordLimit/10, 1)); extra > 0 {
 		slices.SortFunc(live, weaker)
-		for _, t := range live[:max(netblockRecordLimit/10, 1)] {
+		for _, t := range live[:extra] {
 			gone = append(gone, t.key)
 		}
 	}
