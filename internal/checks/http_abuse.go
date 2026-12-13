@@ -482,7 +482,7 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	// flood window. ip is already infra/verified-bot
 	// filtered and proxy-resolved above, so it is valid here.
 	if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
-		s.observeASNCrawl(ip, rec, cfg)
+		s.observeASNCrawl(ip, rec, cfg, r, direct)
 	}
 }
 

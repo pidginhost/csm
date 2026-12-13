@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -156,20 +157,26 @@ func TestMailSprayWithoutConstituentsAnswersItsOwnObservation(t *testing.T) {
 }
 
 // A Critical crawl asks admission to block each of its subnets through the
-// crawl entry; a subnet touching infra space asks for nothing.
+// crawl entry, as a mail spray does, before legacy's own guards: a subnet
+// touching infra space is asked for too, so admission records its
+// collateral answer, and legacy still skips it.
 func TestCrawlAsksAdmissionPerSubnet(t *testing.T) {
 	a := withAdmission(t)
-	withBlocker(t)
+	b := withBlocker(t)
 	withChallengeList(t, nil)
 	cfg := liveAutoBlockConfig(t)
 	cfg.InfraIPs = []string{"203.0.113.9"}
 	AutoBlockIPs(cfg, []alert.Finding{{Check: "http_asn_crawl", Severity: alert.Critical, Message: "crawl", CIDRs: []string{"198.51.100.0/24", "203.0.113.0/24", "192.0.2.0/24"}}})
 	want := []respondCall{
 		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "198.51.100.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
+		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "203.0.113.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
 		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "192.0.2.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
 	}
 	if got := a.responses(); !sameResponses(got, want) {
 		t.Fatalf("responses = %+v", got)
+	}
+	if !slices.Equal(b.blockedSubnet, []string{"198.51.100.0/24", "192.0.2.0/24"}) {
+		t.Fatalf("legacy subnets %v, want all but the infra subnet", b.blockedSubnet)
 	}
 }
 

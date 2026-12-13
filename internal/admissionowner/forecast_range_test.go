@@ -10,7 +10,8 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
-func TestForecastLeavesASNCrawlRangeToLegacy(t *testing.T) {
+// Listed executable, an ASN crawl range is forecast like any range.
+func TestForecastModelsExecutableASNCrawlRange(t *testing.T) {
 	producer := withTestRegistry(t)
 	f := newOwnerFixture(t)
 	blocks := newFakeBlocks()
@@ -20,13 +21,15 @@ func TestForecastLeavesASNCrawlRangeToLegacy(t *testing.T) {
 	id, _ := queuedThrough(t, o, producer, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t), admission.EntryASNCrawl)
 	turn(t, o)
 	fc := forecastOf(t, o)
-	if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 || fc.picks[admission.PredictNotModelled] != 1 || len(blocks.snapshots) != 0 || len(fc.entries) != 0 {
+	if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 || fc.picks[admission.PredictNotModelled] != 0 || len(blocks.snapshots) != 1 || len(fc.entries) != 1 {
 		t.Fatalf("crawl state %s, attempts %d, predictions %v, snapshots %d, entries %d", c.State, c.Attempts, fc.picks, len(blocks.snapshots), len(fc.entries))
 	}
 }
 
-// A queued retry retains its earlier attempt and charge on restart.
-func TestOwnerLeavesASNCrawlRetryToLegacy(t *testing.T) {
+// A queued crawl retry through an executable entry keeps its earlier
+// attempt and charge on restart and stays admission's work: with the set
+// full it waits for room instead of turning into a preview.
+func TestOwnerKeepsExecutableASNCrawlRetry(t *testing.T) {
 	producer := withTestRegistry(t)
 	f := newOwnerFixture(t)
 	blocks := newFakeBlocks()
@@ -53,12 +56,14 @@ func TestOwnerLeavesASNCrawlRetryToLegacy(t *testing.T) {
 	o = f.start(opts)
 	turn(t, o)
 	c := candidate(t, o, id)
-	if _, applies := blocks.calls(); c.State != admission.StateDryRun || c.Attempts != 1 || liveUsed(t, o) != 1 || len(applies) != 0 {
+	if _, applies := blocks.calls(); c.State != admission.StateQueued || c.Attempts != 1 || liveUsed(t, o) != 1 || len(applies) != 0 {
 		t.Fatalf("restored crawl state %s, attempts %d, applies %d", c.State, c.Attempts, len(applies))
 	}
 }
 
-func TestOwnerStampsASNCrawlRangeOnSubmission(t *testing.T) {
+// Through an executable crawl entry a crawl range is queued unstamped,
+// for admission to apply.
+func TestOwnerQueuesExecutableASNCrawlRange(t *testing.T) {
 	withTestRegistry(t)
 	f := newOwnerFixture(t)
 	blocks := newFakeBlocks()
@@ -78,13 +83,14 @@ func TestOwnerStampsASNCrawlRangeOnSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := queuedCandidates(t, o)
-	if len(q) != 1 || !q[0].Preview || q[0].Entry != admission.EntryASNCrawl {
-		t.Fatalf("queued crawl = %+v, want one preview", q)
+	if len(q) != 1 || q[0].Preview || q[0].Entry != admission.EntryASNCrawl {
+		t.Fatalf("queued crawl = %+v, want one for admission to apply", q)
 	}
 }
 
-// A queue from an earlier writer can contain an unstamped crawl range.
-func TestOwnerRestoresASNCrawlRangeAsPreview(t *testing.T) {
+// An unstamped crawl range queued through an executable entry stays
+// admission's to apply after a restart.
+func TestOwnerRestoresExecutableASNCrawlRange(t *testing.T) {
 	producer := withTestRegistry(t)
 	f := newOwnerFixture(t)
 	blocks := newFakeBlocks()
@@ -98,7 +104,7 @@ func TestOwnerRestoresASNCrawlRangeAsPreview(t *testing.T) {
 	o = f.start(opts)
 	turn(t, o)
 	c := candidate(t, o, id)
-	if _, applies := blocks.calls(); !c.Preview || c.Attempts != 0 || len(applies) != 0 {
+	if _, applies := blocks.calls(); c.Preview || c.Attempts != 1 || len(applies) != 1 {
 		t.Fatalf("restored crawl preview %v, attempts %d, applies %d", c.Preview, c.Attempts, len(applies))
 	}
 }

@@ -407,7 +407,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 		// Admission checks standing before collateral. Legacy still applies
 		// its own guards when the handoff leaves the range here.
-		if respondSpray(f, cidr) {
+		if respondConstituents(f, cidr, admission.EntryMailSubnet) {
 			continue
 		}
 		if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
@@ -592,13 +592,18 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			}
 			for _, cidr := range f.CIDRs {
 				work.progress()
+				// As for a mail spray, admission sees the range before
+				// legacy's own guards, so its collateral answer is recorded.
+				if respondConstituents(f, cidr, admission.EntryASNCrawl) {
+					continue
+				}
 				if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
 					continue
 				}
 				if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 					continue
 				}
-				if taken, _ := respond(admission.KindBlockSubnet, f, cidr, admission.EntryASNCrawl); taken || isSubnetAlreadyBlocked(blocker, cidr) {
+				if isSubnetAlreadyBlocked(blocker, cidr) {
 					continue
 				}
 				if !isAutoResponseActive(cfg) {

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -31,8 +32,10 @@ type fakeAdmission struct {
 	mu      sync.Mutex
 	calls   []respondCall
 	refused []string
-	refuse  bool
-	pending *respondCall
+	// refusedVia is the entry of each refusal in refused.
+	refusedVia []admission.Entry
+	refuse     bool
+	pending    *respondCall
 	// mint, when set, returns the evidence Mint hands back.
 	mint func(f alert.Finding) admission.Evidence
 	// executes, mintErr and respondErr set what ExecutesBlock, Mint and
@@ -81,10 +84,11 @@ func (a *fakeAdmission) Mint(f alert.Finding) (admission.Evidence, error) {
 	return admission.Evidence{}, nil
 }
 
-func (a *fakeAdmission) Refuse(_ admission.Kind, f alert.Finding, _ admission.Entry, _ error) {
+func (a *fakeAdmission) Refuse(_ admission.Kind, f alert.Finding, via admission.Entry, _ error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.refused = append(a.refused, f.Check)
+	a.refusedVia = append(a.refusedVia, via)
 }
 
 // Respond names a response without a mint before it by the evidence it
@@ -477,8 +481,8 @@ func TestRespondWithheldBlockIsLeftToAdmission(t *testing.T) {
 // nothing, and a final refusal is applied by neither path. Through an
 // entry that is not executable admission previews it, stamped, and legacy
 // writes the subnet, as it does when admission cannot answer. A crawl
-// finding names no observed address, so its evidence is refused as the
-// real evidence path refuses it, and legacy always writes its range.
+// finding that carries no address answers with its own evidence, which is
+// refused as the real evidence path refuses it, and legacy writes its range.
 func TestRespondRangeTakenOnlyWhenExecutable(t *testing.T) {
 	crawl := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Message: "crawl", CIDRs: []string{"192.0.2.0/24"}}
 	_, _, crawlErr := AdmissionEvidence(crawl)
@@ -534,5 +538,171 @@ func TestRangeLeftToLegacyWithoutEngineStaysPreview(t *testing.T) {
 	calls := a.responses()
 	if taken || accepted || len(calls) != 1 || !calls[0].preview {
 		t.Fatalf("taken %v, accepted %v, submissions %+v", taken, accepted, calls)
+	}
+}
+
+// crawlFinding is a Critical ASN crawl over cidrs. Each address carries
+// the domlog line that last named it, read as the HTTP peer, one second
+// apart with the last address newest.
+func crawlFinding(cidrs []string, addrs ...string) alert.Finding {
+	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+	f := alert.Finding{Check: "http_asn_crawl", Severity: alert.Critical, Message: "crawl", CIDRs: cidrs, Timestamp: at}
+	for i, addr := range addrs {
+		seen := at.Add(-time.Duration(len(addrs)-i) * time.Second)
+		f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{
+			Address: addr, LastSeen: seen, Attribution: admission.AttributionHTTPPeer,
+			Observation: alert.Observation{Producer: string(ProducerDomlogScan), Stream: "domlog", Cursor: "crawl-" + addr, ObservedAt: seen},
+		})
+	}
+	return f
+}
+
+// withCrawlAdmission mints every root through the production evidence
+// path and records each finding it was asked to mint.
+func withCrawlAdmission(t *testing.T) (*fakeAdmission, *[]alert.Finding) {
+	t.Helper()
+	a := withAdmission(t)
+	var minted []alert.Finding
+	a.mint = func(f alert.Finding) admission.Evidence { return realRoot(t, f) }
+	a.mintErrFor = func(f alert.Finding) error {
+		minted = append(minted, f)
+		_, _, err := AdmissionEvidence(f)
+		return err
+	}
+	return a, &minted
+}
+
+// Each crawl subnet is answered with only the addresses the crawl counted
+// inside it, newest first, up to the candidate root limit. An address in
+// no subnet is never minted. A root names one address's line, so it
+// carries none of the vhosts the whole crawl touched as claims.
+func TestASNCrawlRespondRootsPerCIDR(t *testing.T) {
+	a, minted := withCrawlAdmission(t)
+	withBlocker(t)
+	withChallengeList(t, nil)
+	var addrs []string
+	for i := 1; i <= admission.MaxRoots+4; i++ {
+		addrs = append(addrs, fmt.Sprintf("198.51.100.%d", i))
+	}
+	addrs = append(addrs, "203.0.113.1", "203.0.113.2", "192.0.2.9")
+	f := crawlFinding([]string{"198.51.100.0/24", "203.0.113.0/24"}, addrs...)
+	f.Claims = asnCrawlClaims(map[string]struct{}{"shop.example": {}})
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	roots := map[string][]string{}
+	for _, c := range a.responses() {
+		if c.kind != admission.KindBlockSubnet || c.via != admission.EntryASNCrawl || !c.rooted || !c.preview || c.check != "http_asn_crawl" {
+			t.Fatalf("response %+v, want a rooted crawl range preview", c)
+		}
+		roots[c.target] = append(roots[c.target], c.cursor)
+	}
+	var newest []string
+	for i := admission.MaxRoots + 4; i > 4; i-- {
+		newest = append(newest, fmt.Sprintf("crawl-198.51.100.%d", i))
+	}
+	want := map[string][]string{"198.51.100.0/24": newest, "203.0.113.0/24": {"crawl-203.0.113.2", "crawl-203.0.113.1"}}
+	if fmt.Sprint(roots) != fmt.Sprint(want) {
+		t.Fatalf("roots by subnet %v, want %v", roots, want)
+	}
+	perCIDR := map[string]int{}
+	for _, root := range *minted {
+		if len(root.Claims) != 0 {
+			t.Fatalf("root %s minted with claims %+v", root.SourceIP, root.Claims)
+		}
+		perCIDR[asnCrawlGroupCIDR(root.SourceIP)]++
+	}
+	if want := map[string]int{"198.51.100.0/24": admission.MaxRoots + 4, "203.0.113.0/24": 2}; fmt.Sprint(perCIDR) != fmt.Sprint(want) {
+		t.Fatalf("mints by subnet %v, want %v", perCIDR, want)
+	}
+}
+
+// One address refused as a CDN edge or as a client behind a trusted proxy
+// keeps its whole crawl subnet from both paths whenever admission runs,
+// preview and dry run included. The other subnet is unaffected. Without
+// admission nothing checks the addresses and legacy blocks both.
+func TestASNCrawlRefusedAddressWithholdsRange(t *testing.T) {
+	both := []string{"198.51.100.0/24", "203.0.113.0/24"}
+	for _, tc := range []struct {
+		name      string
+		admission bool
+		executes  bool
+		edge      bool
+		legacy    []string
+	}{
+		{"edge in preview", true, true, true, both[1:]},
+		{"unreachable in preview", true, true, false, both[1:]},
+		{"edge while not live", true, false, true, both[1:]},
+		{"unreachable while not live", true, false, false, both[1:]},
+		{"no admission", false, false, true, both},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := withCrawlAdmission(t)
+			a.executes, a.entries = tc.executes, []admission.Entry{admission.EntryScan}
+			if !tc.admission {
+				SetResponseAdmission(nil)
+			}
+			f := crawlFinding(both, "198.51.100.1", "198.51.100.2", "198.51.100.3", "203.0.113.1")
+			// The refused address is the oldest in its subnet.
+			if tc.edge {
+				withKnownProxyPrefixes(t, "198.51.100.1/32")
+			} else {
+				f.SprayConstituents[0].Attribution = admission.AttributionTrustedHTTPChain
+			}
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+			if !slices.Equal(b.blockedSubnet, tc.legacy) {
+				t.Fatalf("legacy subnets %v, want %v", b.blockedSubnet, tc.legacy)
+			}
+			if tc.admission && !slices.Equal(a.refusedVia, []admission.Entry{admission.EntryASNCrawl}) {
+				t.Fatalf("refusals through %v, want the refused address once through the crawl entry", a.refusedVia)
+			}
+		})
+	}
+}
+
+// A crawl subnet holding no address with an observation answers with the
+// crawl's own evidence, which admission refuses as it always has: legacy
+// still blocks the subnet, even through an executable crawl entry.
+func TestASNCrawlWithoutObservationIsRefused(t *testing.T) {
+	for _, executable := range []bool{false, true} {
+		t.Run(fmt.Sprint("executable=", executable), func(t *testing.T) {
+			a, _ := withCrawlAdmission(t)
+			a.executes = true
+			if !executable {
+				a.entries = []admission.Entry{admission.EntryScan}
+			}
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{crawlFinding([]string{"198.51.100.0/24"}, "203.0.113.9")})
+			if got := a.responses(); len(got) != 0 {
+				t.Fatalf("responses = %+v, want none", got)
+			}
+			if !slices.Equal(a.refused, []string{"http_asn_crawl"}) {
+				t.Fatalf("refused %v, want the crawl's own evidence once", a.refused)
+			}
+			if !slices.Equal(b.blockedSubnet, []string{"198.51.100.0/24"}) {
+				t.Fatalf("legacy subnets %v, want the crawl subnet", b.blockedSubnet)
+			}
+		})
+	}
+}
+
+// Through an executable crawl entry admission applies a subnet whose
+// addresses mint, and legacy writes nothing. The crawl entry decides,
+// whatever the mail subnet entry's routing.
+func TestASNCrawlRangeTakenThroughExecutableEntry(t *testing.T) {
+	a, _ := withCrawlAdmission(t)
+	a.executes, a.entries = true, []admission.Entry{admission.EntryASNCrawl}
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1", "198.51.100.2")})
+	got := a.responses()
+	if len(got) != 2 || len(b.blockedSubnet) != 0 {
+		t.Fatalf("responses %+v, legacy subnets %v; want two roots admission applies and no legacy block", got, b.blockedSubnet)
+	}
+	for _, c := range got {
+		if c.preview || c.target != "198.51.100.0/24" || c.via != admission.EntryASNCrawl {
+			t.Fatalf("response %+v, want the crawl range for admission to apply", c)
+		}
 	}
 }

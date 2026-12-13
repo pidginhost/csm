@@ -236,6 +236,13 @@ func TestUnsupportedRangeStepIsRecordedButCannotExplainBlock(t *testing.T) {
 	}
 }
 
+func TestCompareReadsExecutableASNCrawlEntry(t *testing.T) {
+	report := compareGate(t, nil, window(2, 48*time.Hour), statusFile(t, 2, "asn_crawl"))
+	if !strings.Contains(report, "  asn_crawl: 0 legacy, 0 matched: short\n") {
+		t.Fatalf("missing ASN crawl coverage floor:\n%s", report)
+	}
+}
+
 func TestCompareReadsExecutableMailSubnetEntry(t *testing.T) {
 	report := compareGate(t, nil, window(2, 48*time.Hour), statusFile(t, 2, "mail_subnet"))
 	if !strings.Contains(report, "  mail_subnet: 0 legacy, 0 matched: short\n") {
