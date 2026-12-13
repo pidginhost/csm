@@ -773,12 +773,15 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// A self-service unban keeps a confirmed admission range too: it stands
 	// in for the member blocks it replaced.
 	subnetRemoved, subnetKept := "", ""
+	kept := make(map[string]bool)
+	var removed []string
 	for _, sn := range s.unbanSubnetRows() {
 		_, network, err := net.ParseCIDR(sn.CIDR)
 		if err != nil || !network.Contains(parsedIP) {
 			continue
 		}
 		if !sn.ConfirmedAutomatic() || (sn.ActionID != "" && !admin) {
+			kept[sn.CIDR] = true
 			if subnetKept == "" {
 				subnetKept = sn.CIDR
 			}
@@ -797,8 +800,13 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, message, http.StatusInternalServerError)
 			return
 		}
-		if subnetRemoved == "" {
-			subnetRemoved = sn.CIDR
+		removed = append(removed, sn.CIDR)
+	}
+	// Removing a row does not lift the range if a sibling still holds it.
+	for _, cidr := range removed {
+		if !kept[cidr] {
+			subnetRemoved = cidr
+			break
 		}
 	}
 
