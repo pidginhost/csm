@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -772,18 +773,15 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// asks. An unconfirmed admission range stays for its owner to settle.
 	// A self-service unban keeps a confirmed admission range too: it stands
 	// in for the member blocks it replaced.
-	subnetRemoved, subnetKept := "", ""
-	kept := make(map[string]bool)
-	var removed []string
+	var removed, kept, released []string
 	for _, sn := range s.unbanSubnetRows() {
 		_, network, err := net.ParseCIDR(sn.CIDR)
 		if err != nil || !network.Contains(parsedIP) {
 			continue
 		}
 		if !sn.ConfirmedAutomatic() || (sn.ActionID != "" && !admin) {
-			kept[sn.CIDR] = true
-			if subnetKept == "" {
-				subnetKept = sn.CIDR
+			if !slices.Contains(kept, sn.CIDR) {
+				kept = append(kept, sn.CIDR)
 			}
 			continue
 		}
@@ -804,9 +802,8 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	}
 	// Removing a row does not lift the range if a sibling still holds it.
 	for _, cidr := range removed {
-		if !kept[cidr] {
-			subnetRemoved = cidr
-			break
+		if !slices.Contains(kept, cidr) && !slices.Contains(released, cidr) {
+			released = append(released, cidr)
 		}
 	}
 
@@ -816,13 +813,17 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 	// "success" is the deprecated alias phclient reads; see apiFirewallCheck.
 	result := map[string]interface{}{"ok": true, "success": true, "ip": req.IP}
 	details := "unblock, clear auto-block state, flush cPHulk"
-	if subnetRemoved != "" {
-		result["subnet_removed"] = subnetRemoved
-		details += ", removed subnet " + subnetRemoved
+	if len(released) > 0 {
+		result["subnet_removed"], result["subnets_removed"] = released[0], released
 	}
-	if subnetKept != "" {
-		result["subnet_kept"] = subnetKept
-		details += ", kept subnet " + subnetKept
+	if len(kept) > 0 {
+		result["subnet_kept"], result["subnets_kept"] = kept[0], kept
+	}
+	for _, cidr := range released {
+		details += ", removed subnet " + cidr
+	}
+	for _, cidr := range kept {
+		details += ", kept subnet " + cidr
 	}
 	s.auditLog(r, "firewall_unban", req.IP, details)
 	writeJSON(w, result)
