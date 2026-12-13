@@ -111,6 +111,16 @@ func netblockWindow(cfg *config.Config) time.Duration {
 	return parseExpiryWithDefault(cfg.AutoResponse.NetBlockWindow, config.DefaultNetBlockWindow)
 }
 
+// NetBlockThreshold is the configured netblock threshold. Load fills the
+// default and validation rejects anything lower, so the fallback only
+// covers a Config assembled in code.
+func NetBlockThreshold(cfg *config.Config) int {
+	if cfg.AutoResponse.NetBlockThreshold < config.MinBlockEscalationCount {
+		return config.DefaultNetBlockThreshold
+	}
+	return cfg.AutoResponse.NetBlockThreshold
+}
+
 // reconcileBlockRows checks ownership against the current firewall rows.
 // The returned rows include untracked blocks for subnet escalation only.
 func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, live firewall.LiveBlockedSnapshot, useLive bool, pending map[string]bool, progress func()) ([]blockedIP, error) {

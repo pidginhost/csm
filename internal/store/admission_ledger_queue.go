@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"net/netip"
 	"sort"
 	"time"
 
@@ -193,6 +194,10 @@ type queueTx struct {
 	executed map[admission.ActionID]admission.EpisodeClock
 	// long is the handle's long-block rule (AdmissionLedger.long).
 	long admission.LongPolicy
+	// netblock and c2Listed are the handle's netblock rule and C2 lookup
+	// (AdmissionLedger.netblock, AdmissionLedger.c2Listed).
+	netblock admission.NetblockPolicy
+	c2Listed func(netip.Addr) bool
 	// standing is the handle's standing lookup (AdmissionLedger.standing).
 	standing admission.StandingLookup
 	// collateral is the handle's collateral lookup
@@ -207,6 +212,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
 	q.executed, q.refused, q.long, q.standing, q.collateral = l.executed, &l.refused, l.long, l.standing, l.collateral
+	q.netblock, q.c2Listed = l.netblock, l.c2Listed
 	return q, nil
 }
 

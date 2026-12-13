@@ -180,7 +180,7 @@ func TestAdmissionLedgerReplaceSetsFeature(t *testing.T) {
 		t.Fatalf("features %#x after a replaced member, want the replace bit", bits)
 	}
 	f.reopen()
-	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<8))
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<9))
 	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
 		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
 	}

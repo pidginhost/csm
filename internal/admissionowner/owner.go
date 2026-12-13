@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -173,6 +174,10 @@ type Options struct {
 	// in every mode, after Standing; nil withholds nothing. It runs under
 	// the ledger's lock, must not call the ledger and must do no I/O.
 	Collateral admission.CollateralLookup
+	// C2Listed reports whether an address is on the C2 blocklist, whose
+	// blocks never count toward a netblock; nil lists none. It runs under
+	// the ledger's lock, must not call the ledger and must do no I/O.
+	C2Listed func(netip.Addr) bool
 	// Withheld receives the blocks a turn would have executed and withheld
 	// for customer standing, in one call on the owner goroutine after
 	// their endings commit. It must return promptly and must not call back
@@ -565,6 +570,7 @@ func (o *Owner) start() error {
 		l.ObserveRefusals(o.countLaterRefusal)
 		l.SetStanding(o.opts.Standing)
 		l.SetCollateral(o.opts.Collateral)
+		l.SetC2Listed(o.opts.C2Listed)
 	}
 	o.syncPreviews()
 	// An existing ledger records elapsed time under its saved limit before

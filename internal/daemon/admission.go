@@ -103,6 +103,7 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		Collateral: func(p netip.Prefix) (string, bool) {
 			return checks.RangeCollateral(d.currentCfg(), p)
 		},
+		C2Listed: func(a netip.Addr) bool { return checks.C2Listed(d.currentCfg(), a) },
 		// The owner goroutine runs this: a full alert queue drops and
 		// counts the alerts at once rather than stall admission.
 		Withheld: func(ws []admissionowner.Withhold) {
@@ -164,8 +165,8 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 	lease := parseBlockExpiry(cfg.AutoResponse.BlockExpiry)
 	// The epoch-bound client preserves the configured signature policy.
 	client := newVerdictClient(cfg)
-	// The long rule's window is clamped to the admission history; the
-	// legacy tracker keeps the unclamped interval.
+	// The long and netblock rules' windows are clamped to the admission
+	// history; the legacy trackers keep the configured spans.
 	count, _ := checks.PermBlockLimits(cfg)
 	return admissionowner.ExecutionPolicy{
 		Epoch: epoch, Observe: cfg.ObserveMode(), DryRun: cfg.AutoResponseDryRunEnabled(),
@@ -175,6 +176,7 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 		Expiry:      func(c admission.Candidate) time.Duration { return previewExpiry(cfg, c) },
 		BlockExpiry: lease,
 		Long:        admission.LongPolicy{Enabled: cfg.AutoResponse.PermBlock, Count: count, Interval: cfg.PermBlockIntervalDuration()},
+		Netblock:    admission.NetblockPolicy{Enabled: cfg.AutoResponse.NetBlock, Threshold: checks.NetBlockThreshold(cfg), Window: cfg.NetBlockWindowDuration()},
 		AskVerdict: func(ctx context.Context, ip, reason string) (verdict.Response, error) {
 			return client.Ask(ctx, verdict.Request{IP: ip, Reason: reason, Severity: "auto", Source: "auto_response"})
 		},
