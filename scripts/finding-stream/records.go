@@ -128,7 +128,7 @@ var firewallOpaqueActions = map[string]bool{"apply": true, "flush": true, "state
 // firewallAuditActions is what the legacy firewall audit log records.
 var firewallAuditActions = map[string]bool{
 	"allow": true, "allow_port": true, "block": true, "block_subnet": true, "evict_temp": true, "flush": true,
-	"permblock": true, "remove_allow": true, "remove_port_allow": true, "temp_allow": true,
+	"lift": true, "permblock": true, "remove_allow": true, "remove_port_allow": true, "temp_allow": true,
 	"temp_allow_expired": true, "temp_subnet_expired": true, "unblock": true, "unblock_subnet": true,
 }
 
@@ -631,7 +631,20 @@ func validateFirewallAudit(e firewall.AuditEntry) (parsedTarget, string, time.Du
 	if err != nil {
 		return parsedTarget{}, "", 0, err
 	}
+	if !firewallTargetKinds(e.Action)[target.kind] {
+		return parsedTarget{}, "", 0, errTargetAddress
+	}
 	return target, source, duration, nil
+}
+
+// A lift removes an admission block, which names an address or a range.
+var liftTargetKinds = map[string]bool{"ip": true, "cidr": true}
+
+func firewallTargetKinds(action string) map[string]bool {
+	if action == "lift" {
+		return liftTargetKinds
+	}
+	return addressTargetKinds
 }
 
 // FirewallAudit returns the typed, anonymized copy of a firewall audit entry.
@@ -698,7 +711,7 @@ var addressTargetKinds = map[string]bool{"ip": true, "cidr": true, "endpoint": t
 func (a *Anonymizer) VerifyFirewallAudit(o anonFirewallAudit) error {
 	valid := o.Format == recordFormatVersion && !o.Timestamp.IsZero() && firewallAuditActions[o.Action] &&
 		firewallSources[o.Source] && reasonKinds[o.ReasonKind] && o.DurationNS >= 0 &&
-		a.validTarget(o.anonTarget, addressTargetKinds)
+		a.validTarget(o.anonTarget, firewallTargetKinds(o.Action))
 	if !valid {
 		return errRowUnverified
 	}

@@ -152,6 +152,8 @@ Action and firewall rows are rebuilt from a closed list of fields rather than sc
 
 A firewall row keeps its time, action, target, reason category, source and lease.
 
+A `lift` row records an admission block removed before its expiry: a central lift, an address block a range replaced, or a range an exempt list came to cover. Its target is an address or a network, never empty.
+
 Firewall entries carry no ids, so nothing joins them to actions or findings. The manifest says so rather than guessing from times or addresses.
 
 ### Admission rows
