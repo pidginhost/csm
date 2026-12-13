@@ -31,6 +31,7 @@ func (o *Owner) readSet() error {
 	adm, err := engine.BlockAdmissionSnapshot(nil, nil)
 	if err == nil && adm.Admission > 0 {
 		countPendingRows(&adm, o.replaced)
+		countPendingRows(&adm, o.lifted)
 		// Admission rows beyond the ledger's own records, as after a lost
 		// ledger, hold slots no record can give up.
 		var holds admission.EffectTally

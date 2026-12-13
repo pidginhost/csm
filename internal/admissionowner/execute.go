@@ -484,18 +484,19 @@ func (o *Owner) queueEvicted(a firewall.BlockAction) {
 	o.evictedWait = retryBackoff{}
 }
 
-// memberOf is p's next attempt as a block member, lasting from lease.
-func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, error) {
+// memberOf builds p's next attempt and reports whether its episode
+// already has a verified end.
+func (o *Owner) memberOf(p execPick, lease time.Time) (firewall.BlockMember, bool, error) {
 	next, err := admission.NewAttempt(p.pick.ID, p.c.Attempts+1)
 	if err != nil {
-		return firewall.BlockMember{}, fmt.Errorf("naming the attempt of pick %s: %w", p.pick.ID, err)
+		return firewall.BlockMember{}, false, fmt.Errorf("naming the attempt of pick %s: %w", p.pick.ID, err)
 	}
-	expires, err := o.cappedExpiry(p.c, lease)
+	expires, verified, err := o.capExpiry(p.c, lease, o.expiryOf(p.c, lease))
 	if err != nil {
-		return firewall.BlockMember{}, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
+		return firewall.BlockMember{}, false, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
 	}
 	m := blockAction(next.ID, p.c.Key.Target)
-	return firewall.BlockMember{Action: m.Action, IP: m.IP, Net: m.Net, Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, nil
+	return firewall.BlockMember{Action: m.Action, IP: m.IP, Net: m.Net, Reason: "CSM auto-block: " + p.c.Check, ExpiresAt: expires}, verified, nil
 }
 
 // blockAction names the firewall row of action on target: an address's
@@ -531,7 +532,7 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 	longAt := lease.Add(admission.LongLifetime)
 	var indices, waiting []int
 	for i, p := range picks {
-		m, err := o.memberOf(p, lease)
+		m, _, err := o.memberOf(p, lease)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -540,7 +541,7 @@ func (o *Owner) liveMembers(picks []execPick, lease time.Time) ([]firewall.Block
 		if !o.policy.Long.Enabled || p.c.Key.Kind != admission.KindBlockIP || p.c.Attempts != 0 || m.ExpiresAt.Sub(lease) < time.Millisecond || !m.ExpiresAt.Before(longAt) {
 			continue
 		}
-		end, err := o.capExpiry(p.c, lease, longAt)
+		end, _, err := o.capExpiry(p.c, lease, longAt)
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading the episode of pick %s: %w", p.pick.ID, err)
 		}
@@ -1025,8 +1026,13 @@ func (o *Owner) finishPending() error {
 		}
 		// Finish is idempotent. Retry a failed read before new work can
 		// link to a released row whose removal we have not queued yet.
+		// Retrying cannot read a damaged record: its members keep their
+		// rows until they expire and status names the read.
 		if c.Key.Kind == admission.KindBlockSubnet && a.State == admission.StateVerified {
-			if readErr := o.queueReplaced(a.Attempt.ID); readErr != nil {
+			if readErr := o.queueReplaced(a.Attempt.ID); errors.Is(readErr, admission.ErrCorruptRecord) {
+				o.replacedReadErr = readErr
+				o.refreshStatus()
+			} else if readErr != nil {
 				err = errors.Join(err, readErr)
 				pending = append(pending, outcome)
 				continue

@@ -5,8 +5,11 @@ package firewall
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"time"
+
+	"github.com/google/nftables"
 )
 
 // RulesetSnapshot pairs the live rules with the baseline established by Apply
@@ -46,7 +49,30 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 	case baseline != current:
 		err = errors.New("restored rules differ from the saved integrity baseline")
 	}
-	return nil, errors.Join(err, e.resyncBlockGateLocked())
+	return nil, errors.Join(err, e.resyncBlockGateLocked(), e.resyncIPv6SetsLocked())
+}
+
+// A rollback replaces the table without Apply. The candidate configuration
+// is still installed here, so read the sets used by live mutations directly.
+func (e *Engine) resyncIPv6SetsLocked() error {
+	e.clearIPv6SetsLocked()
+	conn, err := newLifecycleConn(e)
+	if err != nil {
+		return err
+	}
+	sets, err := conn.GetSets(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet})
+	if err != nil {
+		return fmt.Errorf("listing restored firewall sets: %w", err)
+	}
+	byName := make(map[string]*nftables.Set, len(sets))
+	for _, set := range sets {
+		byName[set.Name] = set
+	}
+	e.setBlocked6 = byName["blocked_ips6"]
+	e.setBlockedNet6 = byName["blocked_nets6"]
+	e.setAllowed6 = byName["allowed_ips6"]
+	e.setDOSExempt6 = byName["dos_exempt_nets6"]
+	return nil
 }
 
 func (e *Engine) readRulesetLocked() (string, error) {

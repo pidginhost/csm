@@ -150,8 +150,8 @@ func ownerDoctorChecks(a *health.AdmissionStatus) []DoctorCheck {
 	}
 	if o.RetirementError != "" {
 		rows = append(rows, DoctorCheck{
-			Name: "admission retirement", Status: "warn", Message: "retiring uncertain blocks failed: " + o.RetirementError + "; " + closing,
-			Fix: "each uncertain block stays held and is retried, backing off to once a minute; " + keep + ", and report the error",
+			Name: "admission retirement", Status: "warn", Message: "retiring blocks failed: " + o.RetirementError + "; " + closing,
+			Fix: keep + ", and report the error. CSM retries pending removals with up to a minute of backoff. It reassesses exemptions when it next checks each range. If a damaged record hides the blocks a range replaced, CSM never retries that read. Until repaired, the damage prevents admission from starting after a restart.",
 		})
 	}
 	if o.AuditError != "" {

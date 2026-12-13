@@ -38,6 +38,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - The README and docs now compare CSM with Imunify360, BitNinja, CSF, Fail2ban with ClamAV, and CrowdSec, including where CSM is weaker.
 - Web UI logins can require a code from an authenticator app; enroll each admin token on the server with `csm webui mfa enroll`.
 - Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
+- The unban API lists every subnet block that kept or released the address.
 
 ### Changed
 
@@ -67,6 +68,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 - Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
 - IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
+- Turning IPv6 filtering or country blocking off now takes effect with `csm firewall restart`.
+- After rollback, IPv4 subnet changes still work and IPv6 blocks and allows follow the restored settings.
+- Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat an operator block made before upgrading if it still shows as automatic.
+- Mail spray subnet blocks no longer cover a CDN edge or a trusted proxy's clients while admission only previews them.
 
 ## [4.18.0] - 2026-12-06
 

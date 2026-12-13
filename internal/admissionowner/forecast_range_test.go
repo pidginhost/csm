@@ -126,7 +126,15 @@ func TestForecastRangeCoverage(t *testing.T) {
 		{"192.0.2.0/27", 2 * time.Hour, 0},
 		{"192.0.2.0/24", time.Minute, 0},
 		{"192.0.2.128/25", time.Minute, 0},
-		{"192.0.2.1", time.Minute, 0},
+		// An address inside a range that lasts as long needs no element.
+		{"192.0.2.1", time.Minute, admission.PredictExistingShadow},
+		{"192.0.2.2", time.Hour, admission.PredictExistingShadow},
+		{"2001:db8::1", time.Hour, admission.PredictExistingShadow},
+		// An address takes no readback slack, as in the firewall's check.
+		{"192.0.2.3", time.Hour + time.Second, 0},
+		{"192.0.2.129", 2 * time.Hour, 0},
+		{"192.0.2.129", time.Minute, 0},
+		{"198.51.100.1", time.Minute, 0},
 	} {
 		m := firewall.BlockMember{ExpiresAt: shadowT0.Add(tc.lifetime)}
 		if prefix, err := netip.ParsePrefix(tc.key); err == nil {
@@ -191,5 +199,184 @@ func TestForecastEnclosingRangeBesidePendingRow(t *testing.T) {
 	fc := forecastOf(t, o)
 	if c := candidate(t, o, id); c.State != admission.StateDryRun || fc.picks[admission.PredictExistingShadow] != 1 || fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 1 {
 		t.Fatalf("child state %s, predictions %v, ceiling %+v", c.State, fc.picks, fc.ceiling)
+	}
+}
+
+// The snapshot sees the longer request. By the time the owner judges the
+// pending row, the preceding range has released the address and the
+// original episode boundary applies to the return.
+func TestForecastRangeReleasesPendingReturnInSameTurn(t *testing.T) {
+	const ip = "198.51.100.1"
+	for _, tc := range []struct {
+		name string
+		left time.Duration
+	}{
+		{"covered", time.Minute},
+		{"stale", time.Millisecond / 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := withTestRegistry(t)
+			f := newOwnerFixture(t)
+			blocks := newFakeBlocks()
+			policy := dryPolicy(1)
+			policy.Expiry = func(c admission.Candidate) time.Duration {
+				if c.Key.Kind == admission.KindBlockSubnet {
+					return time.Hour
+				}
+				if c.Key.Generation == 1 {
+					return 2 * time.Minute
+				}
+				return 2 * time.Hour
+			}
+			o, _, _ := policyOwner(t, f, blocks, policy)
+			observe(t, o, p, f, ip, "first")
+			turn(t, o)
+			end := forecastOf(t, o).entries[ip].expires
+			f.host.advance(2*time.Minute - tc.left)
+			turn(t, o)
+			again := observe(t, o, p, f, ip, "return")
+			rid, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+			blocks.set(func(b *fakeBlocks) { b.refuse[ip] = firewall.BlockRefusedPending })
+			var picks []execPick
+			for _, id := range []admission.CandidateID{rid, again} {
+				picks = append(picks, execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral, Tier: highTier}, c: candidate(t, o, id)})
+			}
+			if err := o.do(func() error { return o.forecastBlocks(picks) }); err != nil {
+				t.Fatal(err)
+			}
+			blocks.mu.Lock()
+			batch := blocks.snapshots[len(blocks.snapshots)-1]
+			blocks.mu.Unlock()
+			if len(batch) != 2 || batch[1].IP != ip || !batch[1].ExpiresAt.After(batch[0].ExpiresAt) {
+				t.Fatalf("snapshot did not check a longer address block: %+v", batch)
+			}
+			fc := forecastOf(t, o)
+			if !fc.answered[ip].Equal(end) || len(fc.entries) != 1 || fc.entries[testRange].kind != admission.KindBlockSubnet ||
+				fc.ceiling.General.Used+fc.ceiling.Reserved.Used != 2 {
+				t.Fatalf("range did not take over the address: %+v", fc)
+			}
+			c := candidate(t, o, again)
+			if tc.left < time.Millisecond {
+				if !c.State.Terminal() || c.Reason != admission.ReasonStale || fc.picks[admission.PredictExistingShadow] != 0 {
+					t.Fatalf("unencodable return = %s, %s, predictions %v", c.State, c.Reason, fc.picks)
+				}
+			} else if c.State != admission.StateDryRun || fc.picks[admission.PredictExistingShadow] != 1 {
+				t.Fatalf("covered return = %s, %s, predictions %v", c.State, c.Reason, fc.picks)
+			}
+		})
+	}
+}
+
+// A shorter forecast re-admission cannot change an episode's original
+// verified end. After a range releases it, a later generation can still
+// outlast the range.
+func TestForecastRangeReleaseKeepsVerifiedEpisodeEnd(t *testing.T) {
+	const ip = "198.51.100.1"
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	o, policies, mono := policyOwner(t, f, blocks, validPolicy(1))
+	first := observe(t, o, p, f, ip, "first")
+	turn(t, o)
+	original := candidate(t, o, first)
+	if original.State != admission.StateVerified {
+		t.Fatalf("first block = %s, want verified", original.State)
+	}
+	blocks.set(func(b *fakeBlocks) { b.removed[ip] = true })
+	later(t, o, f, mono)
+	later(t, o, f, mono)
+	later(t, o, f, mono)
+	blocks.set(func(b *fakeBlocks) { delete(b.removed, ip) })
+	short := dryPolicy(2)
+	short.Expiry = func(admission.Candidate) time.Duration { return time.Hour }
+	policies.publish(short)
+	turn(t, o)
+	observe(t, o, p, f, ip, "short")
+	turn(t, o)
+	queuedTarget(t, o, p, f.host, admission.SeverityHigh, "198.51.100.7", admission.KindBlockSubnet, testPrefix(t))
+	turn(t, o)
+	if fc := forecastOf(t, o); !fc.answered[ip].Equal(f.host.now().Add(time.Hour)) || len(fc.entries) != 1 || fc.entries[testRange].kind != admission.KindBlockSubnet {
+		t.Fatalf("range did not release the shorter return: %+v", fc)
+	}
+	policies.publish(dryPolicy(3))
+	f.host.advance(time.Second)
+	again := observe(t, o, p, f, ip, "long")
+	turn(t, o)
+	if c := candidate(t, o, again); c.Key.Episode != original.Key.Episode || c.Key.Generation != 3 || c.State != admission.StateDryRun {
+		t.Fatalf("return = %+v", c)
+	}
+	fc := forecastOf(t, o)
+	blocks.mu.Lock()
+	batch := blocks.snapshots[len(blocks.snapshots)-1]
+	blocks.mu.Unlock()
+	if len(batch) != 1 || batch[0].IP != ip || !batch[0].ExpiresAt.Equal(original.ExpiresAt) {
+		t.Fatalf("snapshot checked %+v, want the verified end %v", batch, original.ExpiresAt)
+	}
+	if !fc.entries[ip].expires.Equal(original.ExpiresAt) || fc.picks[admission.PredictCapacityAdmit] != 3 || fc.picks[admission.PredictExistingShadow] != 0 {
+		t.Fatalf("return ends at %v, want %v, predictions %v", fc.entries[ip].expires, original.ExpiresAt, fc.picks)
+	}
+}
+
+// A forecast range releases the address blocks inside it that end no
+// later, as a verified range releases ledger members, and their addresses
+// stay answered until those blocks' expiry. A member that outlives the
+// range, an address outside it and a narrower range keep their slots.
+func TestForecastRangeReleasesShorterMembers(t *testing.T) {
+	for _, tc := range []struct{ prefix, narrower, short, long, outside, next, last string }{
+		{"192.0.2.0/24", "192.0.2.128/25", "192.0.2.1", "192.0.2.2", "198.51.100.1", "198.51.100.2", "198.51.100.3"},
+		{"2001:db8::/64", "2001:db8::8000:0:0:0/65", "2001:db8::1", "2001:db8::2", "2001:db8:1::1", "2001:db8:1::2", "2001:db8:1::3"},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			s := testShadow(t, freshCeiling(t, 2000), nil)
+			// Nine automatic slots: seven general, two reserved.
+			adm := firewall.BlockAdmission{Temporary: 8, Unclaimed: 8, Limit: 17}
+			ends := shadowT0.Add(time.Hour)
+			admit := func(key string, kind admission.Kind, expires time.Time) admission.Prediction {
+				t.Helper()
+				parse := admission.CanonicalAddress
+				if kind == admission.KindBlockSubnet {
+					parse = admission.CanonicalPrefix
+				}
+				target, err := parse(key, admission.Caps{IPv6: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, change, err := s.admit(key, kind, expires, generalOnly, shadowT0, adm, shadowRank{target: target})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.commit(p, change, shadowT0)
+				return p
+			}
+			for _, m := range []struct {
+				key     string
+				kind    admission.Kind
+				expires time.Time
+			}{
+				{tc.narrower, admission.KindBlockSubnet, ends.Add(-time.Minute)},
+				{tc.short, admission.KindBlockIP, ends},
+				{tc.long, admission.KindBlockIP, ends.Add(time.Second)},
+				{tc.outside, admission.KindBlockIP, ends},
+				{tc.prefix, admission.KindBlockSubnet, ends},
+			} {
+				if p := admit(m.key, m.kind, m.expires); p != admission.PredictCapacityAdmit {
+					t.Fatalf("%s = %s", m.key, p)
+				}
+			}
+			if _, held := s.entries[tc.short]; held || !s.answered[tc.short].Equal(ends) {
+				t.Errorf("short member held %v, answered until %v", held, s.answered[tc.short])
+			}
+			for _, key := range []string{tc.narrower, tc.long, tc.outside} {
+				if _, held := s.entries[key]; !held {
+					t.Errorf("%s left the model", key)
+				}
+			}
+			if p := admit(tc.next, admission.KindBlockIP, ends); p != admission.PredictCapacityAdmit {
+				t.Fatalf("pick after the range = %s, want capacity_admit", p)
+			}
+			if p := admit(tc.last, admission.KindBlockIP, ends); p != admission.PredictSetFull {
+				t.Fatalf("last pick = %s, want set_full: only the short member left", p)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -155,6 +156,111 @@ func TestKernelOverlappingSubnetRemovalAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertKernelIntervalSet(t, e, e.setBlockedNet6, map[string]bool{"2001:db8::": false, "2001:db8:0:0:1::": true})
+}
+
+func kernelSetNames(t *testing.T, e *Engine) map[string]bool {
+	t.Helper()
+	sets, err := e.conn.GetSets(e.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make(map[string]bool, len(sets))
+	for _, set := range sets {
+		names[set.Name] = true
+	}
+	return names
+}
+
+// A reload that turns IPv6 off installs a table without the IPv6 sets.
+// The kernel refuses a ruleset naming a set it lacks, so a rule left on an
+// IPv6 set or meter would keep the old table in place.
+func TestKernelIPv6OffReloadDropsV6Sets(t *testing.T) {
+	isolatedFirewallNamespace(t)
+	pf := PortFloodRule{Port: 25, Proto: "tcp", Hits: 3, Seconds: 1}
+	config := func(ipv6 bool) *FirewallConfig {
+		return &FirewallConfig{
+			Enabled: true, IPv6: ipv6, SYNFloodProtection: true, ConnRateLimit: 100,
+			UDPFlood: true, UDPFloodRate: 100, PortFlood: []PortFloodRule{pf},
+			DOSExemptRanges: []string{"192.0.2.0/25", "2001:db8:9::/48"}, CountryBlock: []string{"ZZ"},
+		}
+	}
+	e, err := NewEngine(config(true), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	v6Sets := []string{
+		"blocked_ips6", "blocked_nets6", "allowed_ips6", "infra_ips6", "dos_exempt_nets6",
+		"meter_syn6", "meter_conn6", "meter_udp6", portFloodMeterName(pf, portFloodIPv6), "country_blocked6",
+	}
+	before := kernelSetNames(t, e)
+	for _, name := range v6Sets {
+		if !before[name] {
+			t.Fatalf("IPv6-on table lacks %s", name)
+		}
+	}
+	if err = e.BlockSubnet("198.51.100.0/24", "via CLI", 0); err != nil {
+		t.Fatal(err)
+	}
+	v6 := BlockMember{Action: "act_v6", Net: netip.MustParsePrefix("2001:db8:1::/64"), Reason: "lane general", ExpiresAt: time.Now().Add(time.Hour)}
+	results, err := e.ApplyBlockBatch([]BlockMember{v6})
+	if err != nil || len(results) != 1 || results[0].Effect != BlockApplied {
+		t.Fatalf("IPv6 range = %+v, %v; want applied", results, err)
+	}
+	e.SetConfig(config(false))
+	if err = e.Apply(); err != nil {
+		t.Fatalf("IPv6-off reload: %v", err)
+	}
+	names := kernelSetNames(t, e)
+	if !names["blocked_nets"] || !names["meter_syn"] || !names["meter_conn"] || !names["meter_udp"] ||
+		!names[portFloodMeterName(pf, portFloodIPv4)] || !names["country_blocked"] {
+		t.Fatalf("IPv6-off table lacks an IPv4 set: %v", names)
+	}
+	for _, name := range v6Sets {
+		if names[name] {
+			t.Errorf("IPv6-off table holds %s", name)
+		}
+	}
+	if held, err := e.HeldBlockActions([]BlockAction{{Action: v6.Action, Net: v6.Net}}); err != nil || len(held) != 1 || !held[0] {
+		t.Fatalf("held = %v, %v; want the unreadable range held", held, err)
+	}
+	if err := e.BlockSubnet("203.0.113.0/25", "via CLI", 0); err != nil {
+		t.Fatalf("IPv4 subnet block: %v", err)
+	}
+	if err := e.UnblockSubnet("198.51.100.0/24"); err != nil {
+		t.Fatalf("IPv4 subnet unblock: %v", err)
+	}
+	assertKernelIntervalSet(t, e, e.setBlockedNet, map[string]bool{"203.0.113.0": false, "203.0.113.128": true})
+	if err := e.RefreshDOSExemptSets([]*net.IPNet{mustCIDR(t, "192.0.2.128/26")}); err != nil {
+		t.Fatalf("DoS exemption refresh: %v", err)
+	}
+	assertKernelIntervalSet(t, e, e.setDOSExempt, map[string]bool{"192.0.2.0": false, "192.0.2.192": true})
+}
+
+// Turning country blocking off removes its sets from the reloaded table.
+// A rule left on the old set would make the kernel refuse the reload.
+func TestKernelCountryOffReloadDropsCountrySets(t *testing.T) {
+	isolatedFirewallNamespace(t)
+	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryBlock: []string{"ZZ"}}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if names := kernelSetNames(t, e); !names["country_blocked"] || !names["country_blocked6"] {
+		t.Fatalf("country-on table sets = %v", names)
+	}
+	e.SetConfig(&FirewallConfig{Enabled: true, IPv6: true})
+	if err = e.Apply(); err != nil {
+		t.Fatalf("country-off reload: %v", err)
+	}
+	names := kernelSetNames(t, e)
+	if !names["blocked_nets"] || !names["blocked_nets6"] || names["country_blocked"] || names["country_blocked6"] {
+		t.Fatalf("country-off table sets = %v", names)
+	}
 }
 
 func TestKernelIntervalFeedRefreshes(t *testing.T) {
