@@ -1,12 +1,55 @@
 package scripts
 
 import (
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
+
+// The upgrade baseline refuses to start with no alert method, so the test
+// config keeps one enabled that cannot deliver off the host.
+func TestCPanelTestConfigKeepsLocalAlertMethod(t *testing.T) {
+	body, err := os.ReadFile("ci-cpanel-package-test.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tail, ok := strings.Cut(string(body), "99-integration.yaml <<'CONFIG'\n")
+	block, _, end := strings.Cut(tail, "\nCONFIG\n")
+	if !ok || !end {
+		t.Fatal("missing integration config")
+	}
+	var cfg struct {
+		Alerts struct {
+			Email   struct{ Enabled bool }
+			Webhook struct {
+				Enabled bool
+				URL     string
+			}
+		}
+	}
+	if err = yaml.Unmarshal([]byte(block), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Alerts.Email.Enabled {
+		t.Fatal("test server must not send alert mail")
+	}
+	if !cfg.Alerts.Webhook.Enabled {
+		t.Fatal("no alert method enabled; the upgrade baseline refuses to start")
+	}
+	u, err := url.Parse(cfg.Alerts.Webhook.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip := net.ParseIP(u.Hostname()); ip == nil || !ip.IsLoopback() {
+		t.Fatalf("webhook %q leaves the test server", cfg.Alerts.Webhook.URL)
+	}
+}
 
 func TestCPanelDiagnosticFailuresReachCaller(t *testing.T) {
 	body, err := os.ReadFile("ci-cpanel-package-test.sh")

@@ -31,12 +31,15 @@ trap collect EXIT
 # The baseline is a published, checksum-pinned RPM; the candidate comes from
 # this pipeline before signing/publication. Neither is resolved from a mirror.
 dnf install -y --nogpgcheck "$baseline"
+# The baseline refuses to start with no alert method; a closed loopback port keeps alerts on the host.
 cat > /etc/csm/conf.d/99-integration.yaml <<'CONFIG'
 alerts:
   email:
     enabled: false
   webhook:
-    enabled: false
+    enabled: true
+    type: generic
+    url: http://127.0.0.1:9/
 auto_response:
   enabled: false
   dry_run: true
