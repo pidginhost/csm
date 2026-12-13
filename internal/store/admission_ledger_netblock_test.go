@@ -504,9 +504,42 @@ func TestNetblockFullTableEvictsTheWeakest(t *testing.T) {
 	f.wantNetblock("the strongest range", "2001:db8:1::/64", "2001:db8:1::1", "2001:db8:1::2", "2001:db8:1::3")
 }
 
+// Updating the weakest record in a full table must not start a batch
+// eviction. With two slots per batch, reinserting it would still lose
+// another key.
+func TestNetblockFullTableUpdatesKeepEveryKey(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(netblockOn(3))
+	prev := netblockRecordLimit
+	netblockRecordLimit = 20
+	t.Cleanup(func() { netblockRecordLimit = prev })
+	const cidr = "192.0.2.0/24"
+	rows := []netblockRow{{cidr, oneMember("192.0.2.1", f.wall.Add(-time.Hour))}}
+	for i := 1; i < netblockRecordLimit; i++ {
+		rows = append(rows, netblockRow{fmt.Sprintf("2001:db8:%x::/64", i), admission.NetblockRecord{Answered: f.wall}})
+	}
+	f.putNetblocks(rows...)
+	before := f.netblockKeys()
+	if len(before) != netblockRecordLimit {
+		t.Fatalf("got %d records, want a full table", len(before))
+	}
+	f.verifiedWith("192.0.2.2", admission.SeverityHigh, time.Hour)
+	f.wantNetblock("updated range", cidr, "192.0.2.1", "192.0.2.2")
+	if got := f.netblockKeys(); !slices.Equal(got, before) {
+		t.Fatalf("updating a member changed keys from %v to %v", before, got)
+	}
+	f.verifiedRange(cidr, "192.0.2.7", admission.SeverityHigh, time.Hour)
+	if r, found := f.netblockRecord(cidr); !found || !r.Answered.Equal(f.wall) || len(r.Members) != 0 {
+		t.Fatalf("range update left %+v, want only the range mark", r)
+	}
+	if got := f.netblockKeys(); !slices.Equal(got, before) {
+		t.Fatalf("answering a range changed keys from %v to %v", before, got)
+	}
+}
+
 // A record holding an unexpired range mark outranks every record without
-// one, even with no blocks and the earliest expiry. A mark past the
-// history ranks as none.
+// one, even with no blocks and the earliest expiry. A mark at or past
+// the history boundary ranks as none.
 func TestNetblockFullTableKeepsRangeMarks(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.l.SetNetblockPolicy(netblockOn(3))
@@ -515,16 +548,55 @@ func TestNetblockFullTableKeepsRangeMarks(t *testing.T) {
 	t.Cleanup(func() { netblockRecordLimit = prev })
 	expiredMark := oneMember("2001:db8:1::1", f.wall.Add(-2*time.Hour))
 	expiredMark.Answered = f.wall.Add(-admission.HistoryRetention - time.Hour)
+	boundary := oneMember("2001:db8:2::1", f.wall.Add(-time.Hour))
+	boundary.Answered = f.wall.Add(-admission.HistoryRetention)
 	f.putNetblocks(
 		netblockRow{"2001:db8::/64", admission.NetblockRecord{Answered: f.wall.Add(-admission.HistoryRetention + time.Hour)}},
 		netblockRow{"2001:db8:1::/64", expiredMark},
-		netblockRow{"2001:db8:2::/64", oneMember("2001:db8:2::1", f.wall.Add(-time.Hour))},
+		netblockRow{"2001:db8:2::/64", boundary},
 		netblockRow{"2001:db8:3::/64", oneMember("2001:db8:3::1", f.wall.Add(-time.Minute))},
 	)
 	f.putNetblocks(netblockRow{"2001:db8:4::/64", oneMember("2001:db8:4::1", f.wall)})
 	if keys, want := f.netblockKeys(), []string{"2001:db8:2::/64", "2001:db8:3::/64", "2001:db8:4::/64", "2001:db8::/64"}; !slices.Equal(keys, want) {
 		t.Fatalf("table holds %v, want %v", keys, want)
 	}
+	f.putNetblocks(netblockRow{"2001:db8:5::/64", oneMember("2001:db8:5::1", f.wall)})
+	if keys, want := f.netblockKeys(), []string{"2001:db8:3::/64", "2001:db8:4::/64", "2001:db8:5::/64", "2001:db8::/64"}; !slices.Equal(keys, want) {
+		t.Fatalf("table holds %v, want %v", keys, want)
+	}
+}
+
+// When every record is marked, members outside the window do not count.
+// Equal expiries break by key bytes, so "10" goes before "2".
+func TestNetblockFullTableOrdersMarkedRecords(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: time.Hour})
+	prev := netblockRecordLimit
+	netblockRecordLimit = 4
+	t.Cleanup(func() { netblockRecordLimit = prev })
+	marked := func(i int, age time.Duration) netblockRow {
+		r := oneMember(fmt.Sprintf("2001:db8:%x::1", i), f.wall.Add(-age))
+		r.Answered = f.wall.Add(-2 * time.Hour)
+		return netblockRow{fmt.Sprintf("2001:db8:%x::/64", i), r}
+	}
+	f.putNetblocks(
+		marked(0x10, time.Hour),
+		marked(2, time.Hour),
+		netblockRow{"2001:db8:1::/64", admission.NetblockRecord{Answered: f.wall}},
+		marked(3, time.Minute),
+	)
+	insert := func(row netblockRow, want ...string) {
+		t.Helper()
+		f.putNetblocks(row)
+		if got := f.netblockKeys(); !slices.Equal(got, want) {
+			t.Fatalf("after inserting %s got %v, want %v", row.cidr, got, want)
+		}
+	}
+	insert(marked(4, 0), "2001:db8:1::/64", "2001:db8:2::/64", "2001:db8:3::/64", "2001:db8:4::/64")
+	insert(marked(5, 0), "2001:db8:1::/64", "2001:db8:3::/64", "2001:db8:4::/64", "2001:db8:5::/64")
+	// Even an unmarked arrival gets a slot when all residents are marked.
+	insert(netblockRow{"2001:db8:6::/64", oneMember("2001:db8:6::1", f.wall)},
+		"2001:db8:3::/64", "2001:db8:4::/64", "2001:db8:5::/64", "2001:db8:6::/64")
 }
 
 // A range mark survives a full table's eviction, so a local claim of a
@@ -580,7 +652,8 @@ func TestNetblockStaggeredExpiryWork(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.l.SetNetblockPolicy(netblockOn(3))
 	prev := netblockRecordLimit
-	netblockRecordLimit = 128
+	const limit, batch = 128, 12
+	netblockRecordLimit = limit
 	t.Cleanup(func() { netblockRecordLimit = prev })
 	row := func(i int, at time.Time) netblockRow {
 		return netblockRow{fmt.Sprintf("2001:db8:%x::/64", i), oneMember(fmt.Sprintf("2001:db8:%x::1", i), at)}
@@ -590,26 +663,39 @@ func TestNetblockStaggeredExpiryWork(t *testing.T) {
 		rows = append(rows, row(i, f.wall.Add(-admission.HistoryRetention+time.Duration(i)*time.Minute)))
 	}
 	f.putNetblocks(rows...)
-	next := netblockRecordLimit
-	insert := func() {
-		f.putNetblocks(row(next, f.wall))
-		f.wall = f.wall.Add(time.Minute)
-		next++
-	}
-	insert()
-	const kept = 128 - 12 + 1
+	f.putNetblocks(row(limit, f.wall))
+	const kept = limit - batch + 1
 	if n := len(f.netblockKeys()); n != kept {
 		t.Fatalf("first pass left %d records, want %d", n, kept)
 	}
-	// Decoding the table costs several allocations per record; an insert
-	// below the limit needs far fewer than one.
-	if allocs := testing.AllocsPerRun(5, insert); allocs >= 4*float64(netblockRecordLimit) {
-		t.Errorf("an insert below the limit allocated %.0f times for %d records", allocs, netblockRecordLimit)
+	// Keep queue setup and commit out of the allocation budget. The first
+	// insert and AllocsPerRun's warm-up each use one slot in the batch.
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		q, err := f.l.openQueue(tx, f.wall)
+		if err != nil {
+			return err
+		}
+		next := limit + 1
+		allocs := testing.AllocsPerRun(batch-2, func() {
+			q.now = q.now.Add(time.Minute)
+			r := row(next, q.now)
+			if err := q.putNetblock(netip.MustParsePrefix(r.cidr), r.r); err != nil {
+				t.Fatal(err)
+			}
+			next++
+		})
+		if allocs >= limit {
+			t.Errorf("an insert below the limit allocated %.0f times for %d records", allocs, limit)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	for len(f.netblockKeys()) < netblockRecordLimit {
-		insert()
+	if n := len(f.netblockKeys()); n != limit {
+		t.Fatalf("after %d inserts got %d records, want %d", batch, n, limit)
 	}
-	insert()
+	f.wall = f.wall.Add(batch * time.Minute)
+	f.putNetblocks(row(limit+batch, f.wall))
 	if n := len(f.netblockKeys()); n != kept {
 		t.Fatalf("the next pass left %d records, want %d", n, kept)
 	}
@@ -710,4 +796,8 @@ func TestNetblockFullTableRollback(t *testing.T) {
 	}
 	f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
 	f.wantNetblock("after rollback", "203.0.113.0/24", "203.0.113.1")
+	f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
+	if keys := f.netblockKeys(); !slices.Equal(keys, []string{"192.0.2.0/24"}) {
+		t.Fatalf("one-slot table holds %v, want only the new range", keys)
+	}
 }
