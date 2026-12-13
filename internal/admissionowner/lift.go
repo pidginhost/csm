@@ -90,13 +90,28 @@ func (o *Owner) checkLifted(check firewall.BlockCheck) firewall.BlockCheck {
 // retireLifted removes one batch of lifted central blocks and returns its
 // next monotonic wake.
 func (o *Owner) retireLifted() time.Time {
-	return o.liftRows(&o.lifted, &o.liftedErr, &o.liftedWait, "", "lifting central blocks")
+	previous := o.liftedErr
+	at := o.liftRows(&o.lifted, &o.liftedErr, &o.liftedWait, "", "lifting central blocks")
+	// A central withdrawal can release a ledger slot between set reads.
+	// Account for any row still pending before publishing a lift fault.
+	if o.set != nil {
+		countPendingRows(o.set, o.lifted)
+	}
+	if previous != o.liftedErr {
+		o.refreshStatus()
+	}
+	return at
 }
 
 // retireReplaced removes one batch of the address blocks verified ranges
 // replaced and returns its next monotonic wake.
 func (o *Owner) retireReplaced() time.Time {
-	return o.liftRows(&o.replaced, &o.replacedErr, &o.replacedWait, firewall.RangeReplacementReason, "removing replaced blocks")
+	previous := o.replacedErr
+	at := o.liftRows(&o.replaced, &o.replacedErr, &o.replacedWait, firewall.RangeReplacementReason, "removing replaced blocks")
+	if previous != o.replacedErr {
+		o.refreshStatus()
+	}
+	return at
 }
 
 var readReplacedBlocks = (*store.AdmissionLedger).ReplacedBlocks
@@ -165,10 +180,7 @@ func (o *Owner) liftRows(rows *[]firewall.BlockAction, fault *error, wait *retry
 			o.hold(err, false)
 		}
 	}
-	if *fault != err {
-		*fault = err
-		o.refreshStatus()
-	}
+	*fault = err
 	// A failed or short answer proves no row clear. Put unresolved rows
 	// behind the untried tail so one address cannot starve the next batch.
 	rest := (*rows)[len(batch):]

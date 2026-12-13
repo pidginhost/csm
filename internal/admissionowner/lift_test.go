@@ -528,6 +528,9 @@ func TestPendingLiftOccupiesItsOwnSlot(t *testing.T) {
 	if ok, err := o.LiftCentral(liftTarget(t, "192.0.2.81")); err != nil || !ok {
 		t.Fatalf("lift = %v %v", ok, err)
 	}
+	if set, _ := ownerSet(t, o); set == nil || set.General.Used != 1 || set.Unclaimed != 1 || set.DrainSeconds != -1 {
+		t.Errorf("before the next scheduling turn = %+v, want the pending lift counted once", set)
+	}
 	submitObservation(t, o, p, "192.0.2.10", "offset=1", f.host.now())
 	if err := o.do(o.drain); err != nil {
 		t.Fatal(err)
@@ -541,7 +544,28 @@ func TestPendingLiftOccupiesItsOwnSlot(t *testing.T) {
 	}
 	policies.publish(dryPolicy(2))
 	turn(t, o)
-	if occ := dryRunState(t, o).Occupancy; occ == nil || occ.Unclaimed != 1 || occ.DrainSeconds != -1 {
+	if occ := dryRunState(t, o).Occupancy; occ == nil || occ.Unclaimed != 1 || occ.Actual != 1 || occ.DrainSeconds != -1 {
 		t.Fatalf("forecast occupancy = %+v, want the pending lift unclaimed", occ)
+	}
+}
+
+func TestLiftFaultPublishesPendingOccupancy(t *testing.T) {
+	p := blockMetricsRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := rangeEngine()
+	opts := executeOptions(f, blocks)
+	opts.Blocks = func() BlockEngine { return replacementSnapshot{blocks} }
+	o := f.start(opts)
+	mono := heldMono(t, o)
+	row := centralBlock(t, o, p, f, "192.0.2.81")
+	mono.advance(batchEvery)
+	centralBlock(t, o, p, f, "192.0.2.82")
+	blocks.set(func(b *fakeBlocks) { b.liftErr = errors.New("lift failed") })
+	if ok, err := o.LiftCentral(liftTarget(t, row.IP)); !ok || err != nil {
+		t.Fatalf("lift = %v %v", ok, err)
+	}
+	st := o.Status().Owner
+	if st.RetirementError == "" || st.Set == nil || st.Set.General.Used != 1 || st.Set.Unclaimed != 1 || st.Set.DrainSeconds != -1 {
+		t.Fatalf("fault = %q, set = %+v, want the failed lift counted once", st.RetirementError, st.Set)
 	}
 }
