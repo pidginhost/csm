@@ -54,6 +54,15 @@ func (b *WebPeerBatch) verdict(client netip.Addr, at, seenAt time.Time) PeerVerd
 	if b == nil {
 		return settledWebPeerVerdict(client, at, seenAt)
 	}
+	v := b.read(client, at, seenAt)
+	if v == PeerProxied && !webPeerProxiedOnly(client, at) {
+		// A crawl client also seen connecting itself is unverified.
+		return PeerUnknown
+	}
+	return v
+}
+
+func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) PeerVerdict {
 	if v := WebPeerVerdict(client, at); v == PeerForged || v == PeerProxied {
 		return v
 	}
