@@ -736,6 +736,103 @@ func TestUnbanRemovedRangeIsNotHeld(t *testing.T) {
 	}
 }
 
+// followRows makes each acknowledged batch leave the subnet sets holding
+// the prefixes of the stored rows a rebuild installs.
+func (f *subnetFixture) followRows(t *testing.T) {
+	f.onFlush = func() {
+		f.nets = nil
+		for _, row := range f.storedNets(t) {
+			if !row.Unverified {
+				f.nets = append(f.nets, netip.MustParsePrefix(row.CIDR))
+			}
+		}
+	}
+}
+
+// An operator block of a range an automatic block already holds becomes
+// the operator's row. The automatic block's unban, lift or retirement then
+// leaves the operator's block in place.
+func TestOperatorSubnetBlockTakesOverAutomaticRow(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	legacy := SubnetEntry{CIDR: cidr, Reason: "auto-netblock", Source: SourceAutoResponse, Automatic: true, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	admission := SubnetEntry{CIDR: cidr, Reason: "lane general", Source: SourceAutoResponse, ActionID: "act_range", BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	for name, auto := range map[string]SubnetEntry{"legacy": legacy, "admission": admission} {
+		t.Run(name, func(t *testing.T) {
+			f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{auto}})
+			f.nets = []netip.Prefix{netip.MustParsePrefix(cidr)}
+			f.followRows(t)
+			if err := f.e.BlockSubnet(cidr, "manual", 0); err != nil {
+				t.Fatal(err)
+			}
+			rows := f.storedNets(t)
+			if len(rows) != 1 || rows[0].Automatic || rows[0].ActionID != "" || rows[0].Unverified || rows[0].Reason != "manual" || !rows[0].ExpiresAt.IsZero() {
+				t.Fatalf("rows after the operator block = %+v; want one permanent operator row", rows)
+			}
+			if err := f.e.UnblockSubnetIfUnchanged(auto); !errors.Is(err, ErrBlockChanged) || len(f.storedNets(t)) != 1 {
+				t.Fatalf("removing the automatic row = %v; want ErrBlockChanged and the operator row kept", err)
+			}
+			if name == "legacy" {
+				return
+			}
+			actions := []BlockAction{subnetAction(admission)}
+			if held, err := f.e.HeldBlockActions(actions); err != nil || !slices.Equal(held, []bool{false}) {
+				t.Fatalf("held = %v, %v; want the range's own block gone", held, err)
+			}
+			if lifted, err := f.e.LiftBlockActions(actions, "lifted"); err != nil || !slices.Equal(lifted, []bool{true}) {
+				t.Fatalf("lift = %v, %v; want lifted", lifted, err)
+			}
+			if !slices.Contains(f.nets, netip.MustParsePrefix(cidr)) || len(f.storedNets(t)) != 1 {
+				t.Fatalf("after the lift the kernel holds %v and the rows are %+v; want the operator block", f.nets, f.storedNets(t))
+			}
+		})
+	}
+}
+
+// The operator's row lasts as long as the longest block it replaces. An
+// enforced operator row already holds the range, so nothing is rewritten.
+func TestOperatorSubnetTakeoverKeepsTheLongerBlock(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	permanent := SubnetEntry{CIDR: cidr, Reason: "auto-netblock", Source: SourceAutoResponse, Automatic: true, BlockedAt: at}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{permanent}})
+	if err := f.e.BlockSubnet(cidr, "manual", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.storedNets(t); len(rows) != 1 || rows[0].Automatic || !rows[0].ExpiresAt.IsZero() {
+		t.Fatalf("rows = %+v; want one permanent operator row", rows)
+	}
+	operator := SubnetEntry{CIDR: cidr, Reason: "operator deny", Source: SourceCLI, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	f = newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{operator, permanent}})
+	if err := f.e.BlockSubnet(cidr, "manual", 0); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.storedNets(t); !slices.Equal(rows, []SubnetEntry{operator, permanent}) {
+		t.Fatalf("rows = %+v; want them unchanged", rows)
+	}
+}
+
+// A legacy automatic row and an admission range can share a prefix. An
+// unban removes the row it read; the other row and its prefix stay.
+func TestUnblockExpectedRowKeepsSiblingRow(t *testing.T) {
+	const cidr = "198.51.100.0/24"
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	legacy := SubnetEntry{CIDR: cidr, Reason: "auto-netblock", Source: SourceAutoResponse, Automatic: true, BlockedAt: at, ExpiresAt: at.Add(time.Hour)}
+	admission := SubnetEntry{CIDR: cidr, Reason: "lane general", Source: SourceAutoResponse, ActionID: "act_range", BlockedAt: at, ExpiresAt: at.Add(2 * time.Hour)}
+	f := newSubnetFixture(t, FirewallState{BlockedNet: []SubnetEntry{legacy, admission}})
+	f.nets = []netip.Prefix{netip.MustParsePrefix(cidr)}
+	f.followRows(t)
+	if err := f.e.UnblockSubnetIfUnchanged(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.storedNets(t); !slices.Equal(rows, []SubnetEntry{admission}) {
+		t.Fatalf("rows = %+v; want only the admission range", rows)
+	}
+	if !slices.Contains(f.nets, netip.MustParsePrefix(cidr)) {
+		t.Fatalf("kernel holds %v; want the prefix kept", f.nets)
+	}
+}
+
 // The range path and the legacy subnet path pick the same set for a
 // prefix, with IPv6 filtering on or off.
 func TestRangeAndLegacySubnetSetsAgree(t *testing.T) {
