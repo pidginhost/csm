@@ -487,6 +487,9 @@ func (q *queueTx) check(lc liveCandidate, timed bool) (admission.Assessment, adm
 	if _, refused := admission.ReasonOf(err); err != nil && !refused {
 		return admission.Assessment{}, 0, 0, err
 	}
+	if timed && !q.netblockSupported(c) {
+		return admission.Assessment{}, admission.ReasonDisabled, 0, nil
+	}
 	if timed && (!q.now.Before(c.AgeOut) || (c.Attempts > 0 && !q.now.Before(c.ExpiresAt))) {
 		return admission.Assessment{}, admission.ReasonStale, 0, nil
 	}

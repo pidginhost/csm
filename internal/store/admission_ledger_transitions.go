@@ -269,15 +269,14 @@ func (l *AdmissionLedger) SetCollateral(lookup admission.CollateralLookup) {
 // or as collateral, or while an unresolved attempt holds its target.
 func (q *queueTx) ready(c admission.Candidate) error {
 	switch {
+	case !q.netblockSupported(c):
+		return refusal(admission.ReasonDisabled, "the netblock rule no longer supports the range")
 	case q.now.Before(c.NotBefore):
 		return admission.ErrNotReady
 	case !q.now.Before(c.AgeOut):
 		return refusal(admission.ReasonStale, "candidate aged out of the queue")
 	case c.Attempts > 0 && !q.now.Before(c.ExpiresAt):
 		return refusal(admission.ReasonStale, "absolute expiry has passed")
-	}
-	if err := q.netblockSupported(c); err != nil {
-		return err
 	}
 	if err := q.withholds(c); err != nil {
 		return err
@@ -462,6 +461,8 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		// Only a comparison before live start reserves a preview. That
 		// attempt ends in this transaction and cannot reach execution.
 		return c, admission.AttemptRecord{}, false, admission.ErrTransitionConflict
+	case !q.netblockSupported(c) || (hold && c.Entry == admission.EntryNetblock && !q.netblock.Execute):
+		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonDisabled, "the netblock rule no longer allows the range")
 	case now.Before(c.NotBefore):
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
 	case !now.Before(c.AgeOut):
@@ -470,9 +471,6 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		return c, admission.AttemptRecord{}, false, admission.ErrCorruptRecord
 	case c.Attempts > 0 && !now.Before(c.ExpiresAt):
 		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonStale, "absolute expiry has passed")
-	}
-	if err = q.netblockSupported(c); err != nil {
-		return c, admission.AttemptRecord{}, false, err
 	}
 	if err = q.withholds(c); err != nil {
 		return c, admission.AttemptRecord{}, false, err

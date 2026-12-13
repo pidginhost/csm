@@ -985,6 +985,8 @@ func (o *Owner) drainHeld() (err error) {
 			o.ingress.Release(items)
 			return err
 		}
+		// A claim can derive a range between turns, after engine availability changed.
+		o.syncIngressPolicy()
 		report, err := drainGroupOf(o.ingress, o.ledger, items)
 		if report.Failed != 0 {
 			// Discarded work stays lost even if a later failure in this drain
@@ -1467,8 +1469,15 @@ func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.T
 // countArrival counts the ledger's decision on one drained arrival.
 func (o *Owner) countArrival(a admission.DrainedArrival) {
 	o.countArrivalAt(a, o.now)
-	if a.Result.Claimed != nil && o.opts.Claimed != nil {
-		o.opts.Claimed([]admission.BlockClaim{*a.Result.Claimed})
+	if a.Result.Claimed != nil {
+		// The drain counts the address as refused (already blocked),
+		// even when its claim queued a new range in the same transaction.
+		if o.mayExecute() && o.policy.Netblock.Enabled {
+			o.scheduleDue, o.arrived = true, true
+		}
+		if o.opts.Claimed != nil {
+			o.opts.Claimed([]admission.BlockClaim{*a.Result.Claimed})
+		}
 	}
 }
 

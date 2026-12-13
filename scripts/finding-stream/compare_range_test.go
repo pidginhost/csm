@@ -71,12 +71,14 @@ func TestCompareNetblockCannotSpendSprayPreview(t *testing.T) {
 // bounds, on another prefix or from a subnet summary does not.
 func TestCompareNetblockMatchedByItsRangeStep(t *testing.T) {
 	legacyFid, rootFid, sprayFid := "fid-"+strings.Repeat("5", 32), "fid-"+strings.Repeat("6", 32), "fid-"+strings.Repeat("7", 32)
+	summaryFid := "fid-" + strings.Repeat("8", 32)
 	netblock := rangeBlock(legacyFid, 5*time.Minute)
 	netblock.ReasonKind = "netblock"
 	findings := []alert.AuditEvent{
 		{V: 1, Timestamp: compareTS, FindingID: legacyFid, Severity: "HIGH", Check: "pam_bruteforce"},
 		{V: 1, Timestamp: compareTS, FindingID: rootFid, Severity: "HIGH", Check: "wp_login_bruteforce"},
 		rangeFinding(sprayFid),
+		{V: 1, Timestamp: compareTS, FindingID: summaryFid, Severity: "HIGH", Check: "auto_block"},
 	}
 	elsewhere := rangeStep(rootFid, 6*time.Minute, "")
 	elsewhere.Target = compareOtherAddr
@@ -87,14 +89,37 @@ func TestCompareNetblockMatchedByItsRangeStep(t *testing.T) {
 		"its step":                 {rangeStep(rootFid, 6*time.Minute, ""), "  matched by an admission step: 1\n"},
 		"a step on legacy's root":  {rangeStep(legacyFid, 6*time.Minute, ""), "  matched by an admission step: 1\n"},
 		"a withheld step":          {rangeStep(rootFid, 6*time.Minute, rangeRefusal), "  explained by a designed refusal: 1 (collateral 1)\n"},
+		"a customer withhold":      {rangeStep(rootFid, 6*time.Minute, stepRefusal), "  explained by a designed refusal: 1 (customer_standing 1)\n"},
 		"a step out of bounds":     {rangeStep(rootFid, 2*time.Hour, ""), "  unexplained: 1: FAIL\n"},
 		"a step on another prefix": {elsewhere, "  unexplained: 1: FAIL\n"},
+		"a response summary":       {rangeStep(summaryFid, 6*time.Minute, ""), "  unexplained: 1: FAIL\n"},
 		"a spray step":             {rangeStep(sprayFid, 6*time.Minute, ""), "  unexplained: 1: FAIL\n"},
 	} {
 		rows := append([]anonAction{netblock, tc.step}, window(2, 48*time.Hour)...)
 		report := compareGate(t, findings, rows, flipStatusFile(t, 2, []string{"scan", "netblock"}, nil))
 		if !strings.Contains(report, tc.want) {
 			t.Errorf("%s: missing %q:\n%s", name, tc.want, report)
+		}
+	}
+}
+
+// The step and the hourly count describe one refusal. Only the step
+// identifies which of two prefixes the owner withheld.
+func TestCompareNetblockStandingUsesTheRightPrefix(t *testing.T) {
+	fid := "fid-" + strings.Repeat("a", 32)
+	block := rangeBlock(fid, 5*time.Minute)
+	block.ReasonKind = "netblock"
+	other := block
+	other.Target = compareOtherAddr
+	step := rangeStep(fid, 6*time.Minute, stepRefusal)
+	count := summary(time.Hour, "pam_bruteforce", "refused", stepRefusal, 1)
+	count.Entry, count.Action, count.Epoch = "netblock", "block_subnet", 2
+	findings := []alert.AuditEvent{{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: count.Check}}
+	for _, blocks := range [][]anonAction{{other}, {other, block}} {
+		rows := append(append(blocks, step, count), window(2, 48*time.Hour)...)
+		report := compareGate(t, findings, rows, ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false))
+		if !strings.Contains(report, "  unexplained: 1: FAIL\n") {
+			t.Errorf("the refusal explained the wrong prefix:\n%s", report)
 		}
 	}
 }

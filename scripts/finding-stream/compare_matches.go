@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/checks"
 )
 
@@ -64,6 +65,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 			stepIDs[key] = append(stepIDs[key], timedDecision{step.at, add(kind, 1, true), step.preview})
 		}
 	}
+	netblocks := netblockSteps(stepIDs, checks)
 	var choices [][]int
 	runChoices := map[*compareRun][][]int{}
 	// A shared row that needs a step in the live run must compete for
@@ -99,7 +101,7 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 			}
 			needsStep := stepRows[block.row]
 			if !exists && o.Action != "permblock" && o.Action != "promote" {
-				choices[i] = block.stepChoices(stepIDs, decisions, checks, needsStep)
+				choices[i] = block.stepChoices(stepIDs, decisions, netblocks, needsStep)
 			}
 			var summaryChoices []int
 			appendSummaries := func(check, decision, refusal string) {
@@ -123,6 +125,12 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 					appendSummaries(check, "coalesced", "")
 				}
 				for _, reason := range designedRefusals {
+					// A rooted netblock withhold writes a prefix step.
+					// Its count cannot identify the prefix or explain a
+					// second block. Rootless legacy counts stay independent.
+					if o.ReasonKind == "netblock" && o.Action == "block_subnet" && reason == stepRefusal && o.FindingID != "" {
+						continue
+					}
 					if ruleCheck, listed := listedRule(o, check, reason, judged); listed {
 						appendSummaries(ruleCheck, "refused", reason)
 					}
@@ -195,14 +203,14 @@ func matchComparisons(checks map[string]string, runs []*compareRun, steps map[co
 // prefix to the threshold, not on the finding legacy names, so any step on
 // the prefix from an address check may explain it. needsStep marks a block
 // only a step explains.
-func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision, findingChecks map[string]string, needsStep bool) []int {
+func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, decisions []compareDecision, netblocks map[anonTarget][]timedDecision, needsStep bool) []int {
 	o := block.anonAction
 	key := compareStepKey{o.FindingID, legacyKind(o), o.anonTarget}
 	groups := [][]timedDecision{steps[key]}
 	switch {
 	case key.kind != "block_subnet":
 	case o.ReasonKind == "netblock":
-		groups = netblockSteps(steps, key, findingChecks)
+		groups[0] = netblocks[key.target]
 	case o.ReasonKind != "scan_subnet" && o.ReasonKind != "asn_crawl":
 		// Only the range entries with previews can claim their steps.
 		return nil
@@ -221,7 +229,7 @@ func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, 
 			// Other range blocks use the hourly count of a designed refusal.
 			// Spending its step too would explain two blocks with one
 			// withhold. No count explains collateral, so its step stays.
-			if key.kind == "block_subnet" && !needsStep && slices.Contains(designedRefusals, decisions[step.id].kind) {
+			if key.kind == "block_subnet" && o.ReasonKind != "netblock" && !needsStep && slices.Contains(designedRefusals, decisions[step.id].kind) {
 				continue
 			}
 			if d := step.at.Sub(o.Timestamp); step.preview == block.flip && d >= earliest && d <= time.Hour {
@@ -232,23 +240,30 @@ func (block compareBlock) stepChoices(steps map[compareStepKey][]timedDecision, 
 	return choices
 }
 
-// netblockSteps are the range steps on key's prefix whose finding is an
-// address check, in finding order. A netblock escalation can inherit a
-// spray finding and prefix, but a subnet summary's step is its own range.
-func netblockSteps(steps map[compareStepKey][]timedDecision, key compareStepKey, findingChecks map[string]string) [][]timedDecision {
+// Index only steps rooted in a check the netblock entry can answer.
+// A legacy escalation can share a finding and prefix with a subnet
+// summary, but the summary's step belongs to that range alone.
+func netblockSteps(steps map[compareStepKey][]timedDecision, findingChecks map[string]string) map[anonTarget][]timedDecision {
+	eligible := map[string]bool{}
+	for _, spec := range checks.DerivedEntries() {
+		if spec.Entry == admission.EntryNetblock {
+			for _, check := range spec.Checks {
+				eligible[check] = true
+			}
+		}
+	}
 	var keys []compareStepKey
 	for k := range steps {
-		check := findingChecks[k.finding]
-		if k.kind == key.kind && k.target == key.target && check != "" && checks.ResponsePolicyFor(check).Subnet == 0 {
+		if k.kind == "block_subnet" && eligible[findingChecks[k.finding]] {
 			keys = append(keys, k)
 		}
 	}
 	slices.SortFunc(keys, func(a, b compareStepKey) int { return strings.Compare(a.finding, b.finding) })
-	groups := make([][]timedDecision, len(keys))
-	for i, k := range keys {
-		groups[i] = steps[k]
+	byTarget := make(map[anonTarget][]timedDecision)
+	for _, k := range keys {
+		byTarget[k.target] = append(byTarget[k.target], steps[k]...)
 	}
-	return groups
+	return byTarget
 }
 
 // otherRun marks a block another run's summaries explain.

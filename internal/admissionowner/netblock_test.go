@@ -96,6 +96,18 @@ func TestOwnerNetblockRangeExecutesOnlyWhenListed(t *testing.T) {
 		if len(ranges) != 1 || ranges[0].Key.Target.Key() != "net:203.0.113.0/24" || ranges[0].Preview == listed {
 			t.Fatalf("listed %v: netblock ranges = %+v", listed, ranges)
 		}
+		id, _ := ranges[0].ID()
+		mono.advance(time.Minute)
+		f.host.advance(time.Minute)
+		turn(t, o)
+		c := candidate(t, o, id)
+		if listed {
+			if c.State != admission.StateVerified || c.Attempts != 1 {
+				t.Fatalf("want one verified range attempt, got %+v", c)
+			}
+		} else if c.State != admission.StateDryRun || c.Attempts != 0 {
+			t.Fatalf("want an uncharged preview, got %+v", c)
+		}
 	}
 }
 
@@ -162,5 +174,110 @@ func TestNetblockClaimUnderRefusedPolicy(t *testing.T) {
 	}
 	if f.db.HasBucket("adm:netblock") {
 		t.Fatal("a claim under a refused policy was indexed")
+	}
+}
+
+// A policy can stop listing netblock while a range waits for its turn.
+// Legacy owns the range from then on, including after a failed attempt.
+func TestOwnerNetblockDelistedWhileQueued(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		p := withTestRegistry(t)
+		f := newOwnerFixture(t)
+		policy := validPolicy(1)
+		policy.Netblock = admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: admission.HistoryRetention}
+		policy.ExecutableEntries = append(policy.ExecutableEntries, admission.EntryNetblock)
+		blocks := newFakeBlocks()
+		o, reader, mono := policyOwner(t, f, blocks, policy)
+		turn(t, o)
+		for _, addr := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"} {
+			queuedRequest(t, o, p, f.host, addr, "block-"+addr, nil)
+		}
+		advance := func() {
+			mono.advance(time.Minute)
+			f.host.advance(time.Minute)
+			turn(t, o)
+		}
+		advance()
+		queued := queuedCandidates(t, o)
+		if len(queued) != 1 || queued[0].Entry != admission.EntryNetblock || queued[0].Preview {
+			t.Fatalf("want one executable range after the batch, got %+v", queued)
+		}
+		id, _ := queued[0].ID()
+		if retry {
+			blocks.set(func(b *fakeBlocks) { b.reject = 1 })
+			advance()
+			if c := candidate(t, o, id); c.Attempts != 1 || c.State != admission.StateQueued {
+				t.Fatalf("want a queued retry, got %+v", c)
+			}
+		}
+		next := validPolicy(2)
+		next.Netblock = policy.Netblock
+		reader.publish(next)
+		if err := o.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		_, before := blocks.calls()
+		advance()
+		_, after := blocks.calls()
+		if len(after) != len(before) {
+			t.Errorf("retry %v: applied another batch after delisting", retry)
+		}
+		c := candidate(t, o, id)
+		if retry {
+			if c.State != admission.StateRefused || c.Reason != admission.ReasonDisabled || c.Attempts != 1 {
+				t.Errorf("want a disabled retry, got %+v", c)
+			}
+		} else if !c.Preview || c.State != admission.StateDryRun || c.Attempts != 0 {
+			t.Errorf("want a preview, got %+v", c)
+		}
+		o.Stop()
+		reopened := f.start(executeOptions(f, blocks))
+		if err := reopened.do(func() error { return reopened.startErr }); err != nil {
+			t.Fatalf("retry %v: reopening ledger: %v", retry, err)
+		}
+		reopened.Stop()
+	}
+}
+
+// A restart can accept claims while the firewall is still starting.
+// Legacy owns a range derived during that gap even after the engine returns.
+func TestOwnerNetblockClaimBeforeEngineStarts(t *testing.T) {
+	p := blockMetricsRegistry(t)
+	f := newOwnerFixture(t)
+	policy := validPolicy(1)
+	policy.Netblock = admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: admission.HistoryRetention}
+	policy.ExecutableEntries = append(policy.ExecutableEntries, admission.EntryNetblock)
+	opts := executeOptions(f, newFakeBlocks())
+	opts.Policy = func() ExecutionPolicy { return policy }
+	o := f.start(opts)
+	const addr = "192.0.2.3"
+	queuedRequest(t, o, p, f.host, "192.0.2.1", "one", nil)
+	queuedRequest(t, o, p, f.host, "192.0.2.2", "two", nil)
+	centralBlock(t, o, p, f, addr)
+	o.Stop()
+
+	f.host.advance(time.Minute)
+	opts.Blocks = func() BlockEngine { return nil }
+	o = f.start(opts)
+	mono := heldMono(t, o)
+	if err := o.do(func() error { o.schedule(); return o.scheduleErr }); err != nil {
+		t.Fatal(err)
+	}
+	mono.advance(turnEvery)
+	f.host.advance(turnEvery)
+	submitObservation(t, o, p, addr, "local", f.host.now())
+	if err := o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	queued := queuedCandidates(t, o)
+	if len(queued) != 1 || queued[0].Entry != admission.EntryNetblock || !queued[0].Preview {
+		t.Fatalf("want one preview while the engine is unavailable, got %+v", queued)
+	}
+	id, _ := queued[0].ID()
+	if err := o.do(func() error { o.schedule(); return o.scheduleErr }); err != nil {
+		t.Fatal(err)
+	}
+	if c := candidate(t, o, id); c.State != admission.StateDryRun || c.Attempts != 0 {
+		t.Fatalf("the claim did not wake the preview: %+v", c)
 	}
 }
