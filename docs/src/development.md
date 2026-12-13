@@ -901,7 +901,7 @@ While subnet blocking and live execution are enabled, admission records verified
 
 A range verified on exactly that /24 or /64 answers all blocks verified at or before the same time. Both address and range verifications count even if the slot expired before the outcome arrived. The record keeps the range verification time after a lift or expiry.
 
-A write drops members older than the 7-day history, and a read counts only those inside `netblock_window`. A full table removes expired, unreadable and misplaced records. If every record is live, existing ranges still count and the table drops new ranges. An unchanged full table needs another scan only at the first expiry. The first record sets the netblock feature bit. The ledger refuses to open if the table exists without it.
+A write drops members older than the 7-day history, and a read counts only those inside `netblock_window`. A full table removes expired, unreadable and misplaced records. If it is still full, the same pass evicts a tenth of the table, weakest first: records with only a range mark, then those with the fewest blocks inside the window, then those that expire first. A new range always gets its record, and a full table makes this pass once per tenth of its size in new ranges. The first record sets the netblock feature bit. The ledger refuses to open if the table exists without it.
 
 A new block candidate whose entry is central intelligence carries the central mark, previews included, and sets the central feature bit. A marked candidate is never long, and only a verified one can record that its block was lifted. The ledger refuses to open if a marked candidate lacks the bit.
 

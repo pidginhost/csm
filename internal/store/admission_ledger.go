@@ -119,8 +119,6 @@ type AdmissionLedger struct {
 	// never counts (SetC2Listed); nil lists none. Guarded by mu.
 	netblock admission.NetblockPolicy
 	c2Listed func(netip.Addr) bool
-	// Last full scan that found no room. Guarded by mu.
-	netblockFull netblockFullScan
 
 	// standing finds customer standing at a block's target (SetStanding);
 	// nil withholds nothing. Guarded by mu.

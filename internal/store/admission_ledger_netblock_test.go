@@ -263,24 +263,22 @@ func TestNetblockRangeMarkOutlivesTheRange(t *testing.T) {
 	}
 }
 
-// The table holds a bounded number of source ranges. Full of live
-// records it drops a new range's block while existing ranges still
-// count; once records are older than the history, or fail to decode,
-// they make room.
 func TestNetblockTableEvictsStaleRecords(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.l.SetNetblockPolicy(netblockOn(3))
 	prev := netblockRecordLimit
 	netblockRecordLimit = 2
 	t.Cleanup(func() { netblockRecordLimit = prev })
-	f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
-	f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
-	f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
-	if _, found := f.netblockRecord("192.0.2.0/24"); found {
-		t.Fatal("a full table took a new range")
+	for _, addr := range []string{"203.0.113.1", "198.51.100.1", "192.0.2.1"} {
+		f.verifiedWith(addr, admission.SeverityHigh, time.Hour)
+		f.tickAt(f.wall.Add(time.Minute))
 	}
-	f.verifiedWith("203.0.113.2", admission.SeverityHigh, time.Hour)
-	f.wantNetblock("a full table", "203.0.113.0/24", "203.0.113.1", "203.0.113.2")
+	if r, found := f.netblockRecord("203.0.113.0/24"); found {
+		t.Fatalf("a full table kept its weakest record %+v", r)
+	}
+	f.wantNetblock("a full table", "192.0.2.0/24", "192.0.2.1")
+	f.verifiedWith("192.0.2.2", admission.SeverityHigh, time.Hour)
+	f.wantNetblock("an existing range", "192.0.2.0/24", "192.0.2.1", "192.0.2.2")
 	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket([]byte(admissionNetblockBucket)).Put([]byte("198.51.100.0/24"), []byte("damaged"))
 	}); err != nil {
@@ -290,18 +288,10 @@ func TestNetblockTableEvictsStaleRecords(t *testing.T) {
 		t.Fatalf("a damaged record decoded as %+v", r)
 	}
 	f.tickAt(f.wall.Add(admission.HistoryRetention))
-	f.verifiedWith("192.0.2.2", admission.SeverityHigh, time.Hour)
-	f.wantNetblock("after the history passed", "192.0.2.0/24", "192.0.2.2")
-	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte(admissionNetblockBucket))
-		for _, key := range []string{"203.0.113.0/24", "198.51.100.0/24"} {
-			if b.Get([]byte(key)) != nil {
-				t.Errorf("stale record %s survived", key)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	f.verifiedWith("203.0.113.2", admission.SeverityHigh, time.Hour)
+	f.wantNetblock("after the history passed", "203.0.113.0/24", "203.0.113.2")
+	if keys := f.netblockKeys(); !slices.Equal(keys, []string{"203.0.113.0/24"}) {
+		t.Errorf("table holds %v, want the stale and damaged records gone", keys)
 	}
 }
 
@@ -368,50 +358,138 @@ func TestNetblockDamagedRecords(t *testing.T) {
 	}
 }
 
-// Repeatedly dropping new prefixes must not decode every live record
-// again for each insertion in a group.
-func TestNetblockFullTableWork(t *testing.T) {
+// One scan makes room for a tenth of the limit: the new ranges after it
+// evict nothing until the table is full again.
+func TestNetblockFullTableEvictsInBatches(t *testing.T) {
 	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(netblockOn(3))
 	prev := netblockRecordLimit
+	netblockRecordLimit = 40
 	t.Cleanup(func() { netblockRecordLimit = prev })
+	row := func(i int) netblockRow {
+		return netblockRow{fmt.Sprintf("2001:db8:%x::/64", i), oneMember(fmt.Sprintf("2001:db8:%x::1", i), f.wall.Add(time.Duration(i-100)*time.Minute))}
+	}
+	var rows []netblockRow
+	for i := range 40 {
+		rows = append(rows, row(i))
+	}
+	f.putNetblocks(rows...)
+	var sizes []int
+	for i := 40; i < 45; i++ {
+		f.putNetblocks(row(i))
+		sizes = append(sizes, len(f.netblockKeys()))
+	}
+	if want := []int{37, 38, 39, 40, 37}; !slices.Equal(sizes, want) {
+		t.Fatalf("table sizes after each new range = %v, want %v", sizes, want)
+	}
+	var want []string
+	for i := 8; i < 45; i++ {
+		want = append(want, row(i).cidr)
+	}
+	slices.Sort(want)
+	if keys := f.netblockKeys(); !slices.Equal(keys, want) {
+		t.Fatalf("table holds %v, want the eight oldest ranges evicted", keys)
+	}
+}
+
+// A full table of live records evicts its weakest tenth for a new range:
+// records with only a range mark first, then the fewest blocks inside the
+// window, then the earliest expiry. A range with more blocks outlives
+// single blocks that expire later.
+func TestNetblockFullTableEvictsTheWeakest(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(netblockOn(3))
+	prev := netblockRecordLimit
+	netblockRecordLimit = 20
+	t.Cleanup(func() { netblockRecordLimit = prev })
+	old := f.wall.Add(-3 * time.Hour)
+	rows := []netblockRow{
+		{"2001:db8::/64", admission.NetblockRecord{Answered: f.wall.Add(-time.Minute)}},
+		{"2001:db8:1::/64", admission.NetblockRecord{Members: []admission.NetblockMember{
+			{Addr: netip.MustParseAddr("2001:db8:1::3"), Verified: old.Add(2 * time.Second)},
+			{Addr: netip.MustParseAddr("2001:db8:1::2"), Verified: old.Add(time.Second)},
+			{Addr: netip.MustParseAddr("2001:db8:1::1"), Verified: old},
+		}}},
+	}
+	for i := 2; i < 20; i++ {
+		rows = append(rows, netblockRow{fmt.Sprintf("2001:db8:%x::/64", i), oneMember(fmt.Sprintf("2001:db8:%x::1", i), f.wall.Add(time.Duration(i-120)*time.Minute))})
+	}
+	f.putNetblocks(rows...)
+	f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
+	f.wantNetblock("a new range in a full table", "192.0.2.0/24", "192.0.2.1")
+	keys := f.netblockKeys()
+	for _, gone := range []string{"2001:db8::/64", "2001:db8:2::/64"} {
+		if slices.Contains(keys, gone) {
+			t.Errorf("weak record %s survived", gone)
+		}
+	}
+	if len(keys) != 19 {
+		t.Errorf("table holds %d records, want 19", len(keys))
+	}
+	f.wantNetblock("the strongest range", "2001:db8:1::/64", "2001:db8:1::1", "2001:db8:1::2", "2001:db8:1::3")
+}
+
+// A record with only a range mark goes before one whose blocks fell out of
+// the window, even when the mark expires later.
+func TestNetblockFullTableEvictsRangeMarksFirst(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: time.Hour})
+	prev := netblockRecordLimit
+	netblockRecordLimit = 3
+	t.Cleanup(func() { netblockRecordLimit = prev })
+	f.putNetblocks(
+		netblockRow{"2001:db8::/64", admission.NetblockRecord{Answered: f.wall.Add(-time.Minute)}},
+		netblockRow{"2001:db8:1::/64", oneMember("2001:db8:1::1", f.wall.Add(-3*time.Hour))},
+		netblockRow{"2001:db8:2::/64", oneMember("2001:db8:2::1", f.wall.Add(-time.Minute))},
+	)
+	f.putNetblocks(netblockRow{"2001:db8:3::/64", oneMember("2001:db8:3::1", f.wall)})
+	if keys, want := f.netblockKeys(), []string{"2001:db8:1::/64", "2001:db8:2::/64", "2001:db8:3::/64"}; !slices.Equal(keys, want) {
+		t.Fatalf("table holds %v, want %v", keys, want)
+	}
+}
+
+type netblockRow struct {
+	cidr string
+	r    admission.NetblockRecord
+}
+
+func oneMember(addr string, at time.Time) admission.NetblockRecord {
+	return admission.NetblockRecord{Members: []admission.NetblockMember{{Addr: netip.MustParseAddr(addr), Verified: at}}}
+}
+
+// putNetblocks stores rows in order, in one transaction.
+func (f *ledgerFixture) putNetblocks(rows ...netblockRow) {
+	f.t.Helper()
 	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
 		q, err := f.l.openQueue(tx, f.wall)
 		if err != nil {
 			return err
 		}
-		put := func(i int) error {
-			p := netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x::/64", i))
-			return q.putNetblock(p, admission.NetblockRecord{Answered: f.wall})
-		}
-		netblockRecordLimit = 128
-		for i := range netblockRecordLimit {
-			if err = put(i); err != nil {
+		for _, row := range rows {
+			if err = q.putNetblock(netip.MustParsePrefix(row.cidr), row.r); err != nil {
 				return err
 			}
 		}
-		allocs := testing.AllocsPerRun(3, func() {
-			if err == nil {
-				err = put(netblockRecordLimit)
-			}
-		})
-		if allocs >= float64(netblockRecordLimit) {
-			t.Errorf("a repeated full-table rejection allocated %.0f times for %d records", allocs, netblockRecordLimit)
-		}
-		return err
+		return nil
 	}); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	f.l.SetNetblockPolicy(netblockOn(3))
-	const cidr = "2001:db8:80::/64"
-	for _, addr := range []string{"2001:db8:80::1", "2001:db8:80::2"} {
-		f.verifiedWith(addr, admission.SeverityHigh, time.Hour)
-		if _, ok := f.netblockRecord(cidr); ok {
-			t.Fatal("a full table accepted another prefix")
-		}
+}
+
+// netblockKeys lists the table's keys in order.
+func (f *ledgerFixture) netblockKeys() []string {
+	f.t.Helper()
+	var keys []string
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionNetblockBucket)).ForEach(func(k, _ []byte) error {
+			keys = append(keys, string(k))
+			return nil
+		})
+	}); err != nil {
+		f.t.Fatal(err)
 	}
-	f.tickAt(f.wall.Add(admission.HistoryRetention))
-	f.verifiedWith("2001:db8:80::3", admission.SeverityHigh, time.Hour)
-	f.wantNetblock("first expiry", cidr, "2001:db8:80::3")
+	slices.Sort(keys)
+	return keys
 }
 
 func TestNetblockFullTableAfterDamage(t *testing.T) {
@@ -422,16 +500,18 @@ func TestNetblockFullTableAfterDamage(t *testing.T) {
 	t.Cleanup(func() { netblockRecordLimit = prev })
 	f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
 	f.verifiedWith("198.51.100.1", admission.SeverityHigh, time.Hour)
-	f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
 	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(admissionNetblockBucket))
 		return b.Put([]byte("192.0.2.0/24"), b.Get([]byte("198.51.100.0/24")))
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.verifiedWith("203.0.113.2", admission.SeverityHigh, time.Hour)
-	f.wantNetblock("evicted misplaced record", "203.0.113.0/24", "203.0.113.2")
+	f.verifiedWith("203.0.113.1", admission.SeverityHigh, time.Hour)
+	f.wantNetblock("evicted misplaced record", "203.0.113.0/24", "203.0.113.1")
 	f.wantNetblock("kept live record", "198.51.100.0/24", "198.51.100.1")
+	if keys := f.netblockKeys(); slices.Contains(keys, "192.0.2.0/24") {
+		t.Errorf("table holds %v, want the misplaced record gone", keys)
+	}
 }
 
 func TestNetblockFullTableRollback(t *testing.T) {
@@ -455,9 +535,6 @@ func TestNetblockFullTableRollback(t *testing.T) {
 	})
 	if !errors.Is(err, abort) {
 		t.Fatal(err)
-	}
-	if !f.l.netblockFull.until.IsZero() {
-		t.Fatal("rolled back verification published a full table")
 	}
 	if bits, _ := f.metaFeatures(); bits&featureNetblock != 0 || f.db.HasBucket(admissionNetblockBucket) {
 		t.Fatal("rolled back verification left the table or feature bit")
