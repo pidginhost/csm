@@ -897,9 +897,11 @@ The first strike sets the ledger feature bit for long blocks. A full table remov
 
 The ledger refuses to open if a long candidate or effect lacks the long-block feature bit, or if the two records disagree about the lifetime.
 
-While subnet blocking is on, a live ledger keeps one record per IPv4 /24 or IPv6 /64 of the addresses whose blocks it verified: newest first, one per address, at most the threshold or 16, whichever is more. A block counts from its verification, also when its slot expired before the outcome or when a local claim later makes a central-only block local. Central-only blocks, IPv4 mail login spray blocks and C2-listed addresses never count. A range verified on exactly that /24 or /64 answers the blocks before it. The record keeps that time, so they never count again, even after the range is lifted or swept.
+While subnet blocking and live execution are enabled, admission records verified blocks by IPv4 /24 or IPv6 /64. It keeps the newest verification per address, up to the threshold or 16 addresses, whichever is more. Even a very high threshold cannot grow one record beyond the number of blocks the ledger history can hold. A local claim counts a central block from its original verification, including on the first drain after restart. Central-only blocks, IPv4 mail login spray blocks and C2-listed addresses never count.
 
-A write drops members older than the 7-day history, and a read counts only those inside `netblock_window`. A full table removes records with nothing inside the history, and unreadable ones. If every record is live, existing ranges still count and the table drops new ranges. The first record sets the netblock feature bit. The ledger refuses to open if the table exists without it.
+A range verified on exactly that /24 or /64 answers all blocks verified at or before the same time. Both address and range verifications count even if the slot expired before the outcome arrived. The record keeps the range verification time after a lift or expiry.
+
+A write drops members older than the 7-day history, and a read counts only those inside `netblock_window`. A full table removes expired, unreadable and misplaced records. If every record is live, existing ranges still count and the table drops new ranges. An unchanged full table needs another scan only at the first expiry. The first record sets the netblock feature bit. The ledger refuses to open if the table exists without it.
 
 A new block candidate whose entry is central intelligence carries the central mark, previews included, and sets the central feature bit. A marked candidate is never long, and only a verified one can record that its block was lifted. The ledger refuses to open if a marked candidate lacks the bit.
 

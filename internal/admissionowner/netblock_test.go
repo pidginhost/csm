@@ -59,3 +59,35 @@ func TestOwnerIndexesVerifiedBlocksUnderTheNetblockRule(t *testing.T) {
 		}
 	}
 }
+
+// A restart can drain a local claim before the first scheduling turn.
+// A dry run still accepts the claim but must leave rollback available.
+func TestNetblockClaimBeforeFirstTurn(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		p := blockMetricsRegistry(t)
+		f := newOwnerFixture(t)
+		opts := executeOptions(f, newFakeBlocks())
+		o := f.start(opts)
+		const addr = "192.0.2.81"
+		centralBlock(t, o, p, f, addr)
+		o.Stop()
+
+		policy := validPolicy(1)
+		policy.Netblock = admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: admission.HistoryRetention}
+		policy.DryRun = dry
+		opts.Policy = func() ExecutionPolicy { return policy }
+		var claims []admission.BlockClaim
+		opts.Claimed = func(cs []admission.BlockClaim) { claims = append(claims, cs...) }
+		o = f.start(opts)
+		submitObservation(t, o, p, addr, "offset=2", f.host.now())
+		if err := o.do(o.drain); err != nil {
+			t.Fatal(err)
+		}
+		if len(claims) != 1 || claims[0].IP != addr {
+			t.Fatalf("first drain claims = %+v, want only %s", claims, addr)
+		}
+		if got := f.db.HasBucket("adm:netblock"); got == dry {
+			t.Errorf("dry run %v: first claim indexed = %v", dry, got)
+		}
+	}
+}

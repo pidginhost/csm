@@ -144,8 +144,10 @@ func TestNetblockRecordCodec(t *testing.T) {
 	at := t0.UnixNano()
 	for name, bad := range map[string]netblockRecordRecord{
 		"unknown version":       {V: netblockRecordVersion + 1},
+		"wrong prefix size":     {V: netblockRecordVersion, Prefix: "203.0.113.0/25", Answered: at},
+		"wrong prefix":          {V: netblockRecordVersion, Members: []netblockMemberRecord{{Addr: "192.0.2.1", Verified: at}}},
 		"unparsed address":      {V: netblockRecordVersion, Members: []netblockMemberRecord{{Addr: "not-an-address", Verified: at}}},
-		"uncanonical address":   {V: netblockRecordVersion, Members: []netblockMemberRecord{{Addr: "2001:DB8::1", Verified: at}}},
+		"uncanonical address":   {V: netblockRecordVersion, Prefix: "2001:db8::/64", Members: []netblockMemberRecord{{Addr: "2001:DB8::1", Verified: at}}},
 		"mapped address":        {V: netblockRecordVersion, Members: []netblockMemberRecord{{Addr: "::ffff:203.0.113.1", Verified: at}}},
 		"no verification":       {V: netblockRecordVersion, Members: []netblockMemberRecord{{Addr: "203.0.113.1"}}},
 		"repeated address":      {V: netblockRecordVersion, Members: []netblockMemberRecord{{Addr: "203.0.113.1", Verified: at + 1}, {Addr: "203.0.113.1", Verified: at}}},
@@ -155,6 +157,9 @@ func TestNetblockRecordCodec(t *testing.T) {
 		"negative range mark":   {V: netblockRecordVersion, Answered: -1},
 		"negative verification": {V: netblockRecordVersion, Members: []netblockMemberRecord{{Addr: "203.0.113.1", Verified: -1}}},
 	} {
+		if bad.Prefix == "" {
+			bad.Prefix = "203.0.113.0/24"
+		}
 		data, err := sealRecord(bad)
 		if err != nil {
 			t.Fatal(err)
@@ -178,4 +183,35 @@ func sameMembers(got, want []NetblockMember) bool {
 		}
 	}
 	return true
+}
+
+func TestNetblockRecordRejectsMixedPrefixes(t *testing.T) {
+	r := NetblockRecord{Members: []NetblockMember{
+		member("2001:db8:1::1", t0), member("2001:db8:2::1", t0),
+	}}
+	if _, err := r.MarshalBinary(); err == nil {
+		t.Fatal("encoded members from different source prefixes")
+	}
+}
+
+// A threshold larger than the entire ledger history must not let one
+// IPv6 prefix grow without a record bound.
+func TestNetblockLargeThreshold(t *testing.T) {
+	const limit = HistoryBytes / (maxAttemptChainBytes + MaxHistoryEntryBytes)
+	p := NetblockPolicy{Enabled: true, Threshold: limit + 1, Window: HistoryRetention}
+	r := NetblockRecord{Members: make([]NetblockMember, limit)}
+	addr := netip.MustParseAddr("2001:db8:ffff:ffff:ffff:ffff:fff0:1111")
+	for i := range r.Members {
+		r.Members[i] = NetblockMember{Addr: addr, Verified: t0}
+		addr = addr.Next()
+	}
+	at := t0.Add(time.Minute)
+	next, added := r.Add(addr, at, at, p)
+	if !added || len(next.Members) != limit || next.Members[0].Addr != addr || next.Members[limit-1] != r.Members[limit-2] {
+		t.Fatalf("newest member added = %v, retained %d members, want %d", added, len(next.Members), limit)
+	}
+	r.Members = append(r.Members, NetblockMember{Addr: addr, Verified: t0})
+	if _, err := r.MarshalBinary(); err == nil {
+		t.Fatal("encoded more members than the history can hold")
+	}
 }

@@ -29,10 +29,7 @@ func (q *queueTx) claimLocal(c *admission.Candidate) (*admission.BlockClaim, err
 		if err != nil {
 			return nil, err
 		}
-		if err = q.strike(*c, c.ExpiresAt); err != nil {
-			return nil, err
-		}
-		if err = q.indexBlock(*c, a.Finished); err != nil {
+		if err = q.countVerified(*c, a.Finished, c.ExpiresAt); err != nil {
 			return nil, err
 		}
 		addr, _ := c.Key.Target.Addr()

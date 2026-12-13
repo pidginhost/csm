@@ -43,25 +43,59 @@ func loadNetblock(tx *bolt.Tx, p netip.Prefix) (admission.NetblockRecord, bool) 
 	if b == nil {
 		return admission.NetblockRecord{}, false
 	}
-	raw := b.Get([]byte(p.String()))
-	if raw == nil {
+	key := []byte(p.String())
+	return decodeNetblock(key, b.Get(key))
+}
+
+func decodeNetblock(key, raw []byte) (admission.NetblockRecord, bool) {
+	r, err := admission.UnmarshalNetblockRecord(raw)
+	if err != nil || r.Prefix.String() != string(key) {
 		return admission.NetblockRecord{}, false
 	}
-	r, err := admission.UnmarshalNetblockRecord(raw)
-	return r, err == nil
+	return r, true
 }
 
 // putNetblock stores p's record. A full table first deletes every record
 // older than the history.
 func (q *queueTx) putNetblock(p netip.Prefix, r admission.NetblockRecord) error {
+	r.Prefix = p
 	data, err := r.MarshalBinary()
 	if err != nil {
 		return err
 	}
-	return q.putBounded(admissionNetblockBucket, featureNetblock, netblockRecordLimit, []byte(p.String()), data, func(v []byte) bool {
-		r, err := admission.UnmarshalNetblockRecord(v)
-		return err != nil || r.Expired(q.now)
+	return q.putBounded(admissionNetblockBucket, featureNetblock, []byte(p.String()), data, q.netblockRoom)
+}
+
+type netblockFullScan struct {
+	root  uint64
+	until time.Time
+}
+
+// A batch can claim many new prefixes at one clock reading. Once a scan
+// finds no room, skip the rest. Across transactions reuse that result
+// only for the same bbolt root page before the first expiry. Inline
+// buckets have no root page of their own.
+func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
+	root := uint64(b.Root())
+	if q.netblockFull || (root != 0 && root == q.lastFullScan.root && q.now.Before(q.lastFullScan.until)) {
+		return false, nil
+	}
+	var earliest time.Time
+	room, err := tableRoom(b, netblockRecordLimit, func(k, v []byte) bool {
+		r, ok := decodeNetblock(k, v)
+		if !ok || r.Expired(q.now) {
+			return true
+		}
+		if end := r.ExpiresAt(); earliest.IsZero() || end.Before(earliest) {
+			earliest = end
+		}
+		return false
 	})
+	if err == nil && !room {
+		q.netblockFull = true
+		q.tx.OnCommit(func() { *q.lastFullScan = netblockFullScan{root: root, until: earliest} })
+	}
+	return room, err
 }
 
 // indexBlock records block c, verified at at, in its source range while
@@ -89,15 +123,14 @@ func (q *queueTx) indexBlock(c admission.Candidate, at time.Time) error {
 	return q.putNetblock(p, r)
 }
 
-// answerRange records verified range r on the source range it is exactly,
+// answerRange records verified range p on the source range it is exactly,
 // while the rule is on: the blocks verified before it never count again,
 // even once the range is lifted or swept. A wider or narrower range
 // answers nothing here.
-func (q *queueTx) answerRange(r admission.EffectRecord) error {
-	p := r.Target.Prefix()
+func (q *queueTx) answerRange(p netip.Prefix, at time.Time) error {
 	if !q.netblock.Enabled || p != admission.SourceRange(p.Addr()) {
 		return nil
 	}
 	rec, _ := loadNetblock(q.tx, p)
-	return q.putNetblock(p, rec.Answer(q.now))
+	return q.putNetblock(p, rec.Answer(at))
 }
