@@ -68,7 +68,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
 - IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
 - Turning `firewall.ipv6` or country blocking off now takes effect on reload.
-- After a rollback, IPv6 block and allow changes follow the restored firewall settings.
+- After a rollback that changes IPv6 settings, block, subnet and allow changes keep working.
 - Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat earlier requests that still appear automatic.
 
 ## [4.18.0] - 2026-12-06
