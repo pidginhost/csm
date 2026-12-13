@@ -78,22 +78,22 @@ func TestKernelRollbackFollowsRestoredIPv6Sets(t *testing.T) {
 			assertKernelIntervalSet(t, snapshot, snapshot.setBlockedNet, map[string]bool{"198.51.100.0": false, "198.51.100.128": true})
 			const ip = "2001:db8::42"
 			if !restoredIPv6 {
-				if err := e.BlockIPForce(ip, "via CLI", "", time.Hour); err == nil {
+				if err = e.BlockIPForce(ip, "via CLI", "", time.Hour); err == nil {
 					t.Error("IPv6 block succeeded with IPv6 off")
 				}
-				if err := e.AllowIP(ip, "via CLI", SourceCLI); err == nil {
+				if err = e.AllowIP(ip, "via CLI", SourceCLI); err == nil {
 					t.Error("IPv6 allow succeeded with IPv6 off")
 				}
 				return
 			}
-			if err := e.BlockIPForce(ip, "via CLI", "", time.Hour); err != nil {
+			if err = e.BlockIPForce(ip, "via CLI", "", time.Hour); err != nil {
 				t.Fatal(err)
 			}
 			got := kernelBlockElements(t, snapshot, snapshot.setBlocked6)
 			if len(got) != 1 || got[ip].Timeout <= 0 || got[ip].Timeout > time.Hour {
 				t.Fatalf("restored IPv6 block set = %+v, want one timed block for %s", got, ip)
 			}
-			if err := e.AllowIP(ip, "via CLI", SourceCLI); err != nil {
+			if err = e.AllowIP(ip, "via CLI", SourceCLI); err != nil {
 				t.Fatal(err)
 			}
 			if got := kernelBlockElements(t, snapshot, snapshot.setBlocked6); len(got) != 0 {
