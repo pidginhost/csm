@@ -2,7 +2,11 @@ package admissionowner
 
 import (
 	"errors"
+	"net/netip"
 	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -357,5 +361,222 @@ func TestOwnerGoneCleanupRetriesWithoutAnotherHeldCheck(t *testing.T) {
 				t.Fatalf("cleanup bypassed the held cadence: %+v", calls)
 			}
 		})
+	}
+}
+
+// exemptRange starts a live owner whose collateral lookup covers prefix
+// once the returned switch is on, and verifies a range block of prefix.
+func exemptRange(t *testing.T, prefix string) (*Owner, *fakeBlocks, *ownerFixture, *fakeMono, *atomic.Bool, firewall.BlockAction) {
+	t.Helper()
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	opts := executeOptions(f, blocks)
+	caps := admission.Caps{IPv6: true}
+	opts.Caps = func() admission.Caps { return caps }
+	target, err := admission.CanonicalPrefix(prefix, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exempt := new(atomic.Bool)
+	opts.Collateral = func(p netip.Prefix) (string, bool) { return "dos_exempt_range", exempt.Load() && p == target.Prefix() }
+	o := f.start(opts)
+	mono := heldMono(t, o)
+	id, _ := queuedTarget(t, o, p, f.host, admission.SeverityHigh, target.Prefix().Addr().Next().String(), admission.KindBlockSubnet, target)
+	turn(t, o)
+	c := candidate(t, o, id)
+	if c.State != admission.StateVerified {
+		t.Fatalf("range = %+v, want verified", c)
+	}
+	return o, blocks, f, mono, exempt, firewall.BlockAction{Action: string(attemptOf(t, o, c).Attempt.ID), Net: target.Prefix()}
+}
+
+// A verified range that an exempt list comes to cover, as when the
+// verified bot or DoS-exempt list grows, is lifted by its prefix with the
+// exempt reason once a held check finds it still held. The next two checks
+// find it gone and free both slots. The address it replaced is not blocked
+// again, a range no list covers stays, and so does an address block: only
+// a range is judged for what it would cut off.
+func TestOwnerLiftsRangeCoveredByExemptList(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	opts := executeOptions(f, blocks)
+	covered := testPrefix(t)
+	other, err := admission.CanonicalPrefix("203.0.113.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exempt atomic.Bool
+	opts.Collateral = func(p netip.Prefix) (string, bool) {
+		// The checks lookup counts an unreadable prefix as covered.
+		return "verified_bot_range", exempt.Load() && (p == covered.Prefix() || !p.IsValid())
+	}
+	o := f.start(opts)
+	mono := heldMono(t, o)
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.10")
+	turn(t, o)
+	mono.advance(batchEvery)
+	f.host.advance(batchEvery)
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "198.51.100.1")
+	turn(t, o)
+	for i, r := range []admission.Target{covered, other} {
+		mono.advance(batchEvery)
+		f.host.advance(batchEvery)
+		queuedTarget(t, o, p, f.host, admission.SeverityHigh, []string{"198.51.100.7", "203.0.113.7"}[i], admission.KindBlockSubnet, r)
+		turn(t, o)
+	}
+	_, applies := blocks.calls()
+	if len(applies) != 4 || applies[2][0].Net != covered.Prefix() || applies[3][0].Net != other.Prefix() {
+		t.Fatalf("applies = %+v, want two addresses, then both ranges", applies)
+	}
+	for _, batch := range applies {
+		if a := attemptByID(t, o, batch[0].Action); a.State != admission.StateVerified {
+			t.Fatalf("attempt %s = %s, want verified", a.Attempt.ID, a.State)
+		}
+	}
+	if reasons := blocks.liftReasonsOf(); !reflect.DeepEqual(reasons, []string{firewall.RangeReplacementReason}) {
+		t.Fatalf("lift reasons = %q, want the replaced address removed", reasons)
+	}
+	if st := ledgerStatus(t, o); st.Effects.General != 5 {
+		t.Fatalf("effects = %+v, want the address's and both ranges' slots", st.Effects)
+	}
+	exempt.Store(true)
+	later(t, o, f, mono)
+	want := firewall.BlockAction{Action: applies[2][0].Action, Net: covered.Prefix()}
+	if lifts := blocks.liftCalls(); len(lifts) != 2 || !reflect.DeepEqual(lifts[1], []firewall.BlockAction{want}) {
+		t.Fatalf("lifts = %+v, want the covered range lifted by its prefix", lifts)
+	}
+	if reasons := blocks.liftReasonsOf(); len(reasons) != 2 || reasons[1] != "exempt range" {
+		t.Fatalf("lift reasons = %q, want the exempt reason", reasons)
+	}
+	if st := ledgerStatus(t, o); st.Effects.General != 5 {
+		t.Fatalf("effects after the lift = %+v, want the slots held until the checks miss it", st.Effects)
+	}
+	// The engine took the range out of the kernel.
+	blocks.set(func(b *fakeBlocks) { b.removed[testRange] = true })
+	later(t, o, f, mono)
+	if st := ledgerStatus(t, o); st.Effects.General != 5 {
+		t.Fatalf("one miss freed slots: %+v", st.Effects)
+	}
+	later(t, o, f, mono)
+	if st := ledgerStatus(t, o); st.Effects.General != 3 {
+		t.Fatalf("effects after two misses = %+v, want the covered range's two slots free", st.Effects)
+	}
+	later(t, o, f, mono)
+	if lifts := blocks.liftCalls(); len(lifts) != 2 {
+		t.Fatalf("lifts = %+v, want the range lifted once", lifts)
+	}
+	if _, after := blocks.calls(); len(after) != len(applies) {
+		t.Fatalf("applies after the lift = %+v, want nothing restored", after[len(applies):])
+	}
+	held := blocks.heldCalls()
+	if last := held[len(held)-1]; len(last) != 2 || slices.ContainsFunc(last, func(a firewall.BlockAction) bool { return a.Net == covered.Prefix() }) {
+		t.Fatalf("last held check = %+v, want the address and the uncovered range still held", last)
+	}
+	if st := o.Status(); st.Owner.RetirementError != "" {
+		t.Fatalf("status = %+v, want no fault", st.Owner)
+	}
+}
+
+// While the firewall cannot read a range's family, as with IPv6 turned
+// off, its held check answers held and its lift answers false once it has
+// dropped the saved row. Nothing waits on that answer: no fault and no
+// retry before the next held check, which asks once more. Once the family
+// reads again, the dropped row is not restored and the checks free the
+// range's slots.
+func TestOwnerExemptLiftOfUnreadRangeWaitsForNothing(t *testing.T) {
+	o, blocks, f, mono, exempt, want := exemptRange(t, "2001:db8::/64")
+	key := want.Net.String()
+	blocks.set(func(b *fakeBlocks) { b.liftHeld = map[string]bool{key: true} })
+	exempt.Store(true)
+	later(t, o, f, mono)
+	turn(t, o)
+	turn(t, o)
+	if lifts := blocks.liftCalls(); !reflect.DeepEqual(lifts, [][]firewall.BlockAction{{want}}) {
+		t.Fatalf("lifts = %+v, want one until the next held check", lifts)
+	}
+	// No backoff builds up past the held cadence.
+	for n := 2; n <= 12; n++ {
+		later(t, o, f, mono)
+		if lifts := blocks.liftCalls(); len(lifts) != n {
+			t.Fatalf("held check %d made %d lifts, want one per check", n, len(lifts))
+		}
+	}
+	if st := o.Status(); st.Owner.RetirementError != "" {
+		t.Fatalf("status = %+v, want no fault for an unread range", st.Owner)
+	}
+	if st := ledgerStatus(t, o); st.Effects.General != 2 {
+		t.Fatalf("effects = %+v, want an unread range held", st.Effects)
+	}
+	blocks.set(func(b *fakeBlocks) {
+		delete(b.liftHeld, key)
+		b.removed[key] = true
+	})
+	later(t, o, f, mono)
+	later(t, o, f, mono)
+	if st := ledgerStatus(t, o); st.Effects.General != 0 {
+		t.Fatalf("effects = %+v, want the slots free once the range reads gone", st.Effects)
+	}
+}
+
+// A failed exempt lift shows in status and is asked again at the next held
+// check, not before. A range the lists no longer cover is not lifted, and
+// the fault clears, as it does when the last held range expires.
+func TestOwnerExemptLiftFaultClearsWhenListShrinks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		slots int
+	}{{"shrinks", 2}, {"expires", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, blocks, f, mono, exempt, _ := exemptRange(t, testRange)
+			blocks.set(func(b *fakeBlocks) { b.liftErr = errors.New("lift unavailable") })
+			exempt.Store(true)
+			later(t, o, f, mono)
+			turn(t, o)
+			if lifts := blocks.liftCalls(); len(lifts) != 1 {
+				t.Fatalf("lifts = %+v, want no retry before the next held check", lifts)
+			}
+			if st := o.Status(); !strings.Contains(st.Owner.RetirementError, "lift unavailable") {
+				t.Fatalf("status = %+v, want the lift fault", st.Owner)
+			}
+			if tc.name == "shrinks" {
+				exempt.Store(false)
+				later(t, o, f, mono)
+			} else {
+				mono.advance(25 * time.Hour)
+				f.host.advance(25 * time.Hour)
+				turn(t, o)
+			}
+			if lifts := blocks.liftCalls(); len(lifts) != 1 {
+				t.Fatalf("lifts = %+v, want no lift without a covered held range", lifts)
+			}
+			if st := o.Status(); st.Owner.RetirementError != "" {
+				t.Fatalf("status = %+v, want the fault cleared", st.Owner)
+			}
+			if st := ledgerStatus(t, o); st.Effects.General != tc.slots {
+				t.Fatalf("effects = %+v, want %d slots", st.Effects, tc.slots)
+			}
+		})
+	}
+}
+
+// Dry run keeps the firewall as it is, as it keeps legacy subnet blocks an
+// exempt list covers: the held check runs and the covered range stays.
+func TestOwnerExemptLiftWaitsForLiveMode(t *testing.T) {
+	o, blocks, _, mono, exempt, _ := exemptRange(t, testRange)
+	exempt.Store(true)
+	mono.advance(heldEvery)
+	if err := o.do(func() error {
+		o.policy.DryRun = true
+		return o.observeHeld()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := blocks.heldCalls(); len(calls) != 2 {
+		t.Fatalf("held checks = %d, want the dry-run check to run", len(calls))
+	}
+	if lifts := blocks.liftCalls(); len(lifts) != 0 {
+		t.Fatalf("lifts = %+v, want none in dry run", lifts)
 	}
 }
