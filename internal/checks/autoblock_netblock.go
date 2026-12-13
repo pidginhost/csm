@@ -103,6 +103,14 @@ func ForgetNetblockHistory(statePath, ip string, clear func()) error {
 	return err
 }
 
+// netblockWindow resolves the legacy counting window. It keeps the configured
+// value; only admission clamps it to its history (config.NetBlockWindowDuration).
+// Load fills the default and validation rejects anything unparseable, so the
+// fallback only covers a Config assembled in code.
+func netblockWindow(cfg *config.Config) time.Duration {
+	return parseExpiryWithDefault(cfg.AutoResponse.NetBlockWindow, config.DefaultNetBlockWindow)
+}
+
 // reconcileBlockRows checks ownership against the current firewall rows.
 // The returned rows include untracked blocks for subnet escalation only.
 func reconcileBlockRows(cfg *config.Config, blocker IPBlocker, state *blockState, claims *centralBlocks, live firewall.LiveBlockedSnapshot, useLive bool, pending map[string]bool, progress func()) ([]blockedIP, error) {

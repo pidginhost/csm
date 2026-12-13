@@ -42,7 +42,7 @@ auto_response:
   # max_blocks_per_hour omitted: 50 scan blocks an hour, admission ceiling 1000
   netblock: true              # enable subnet blocking
   netblock_threshold: 3       # IPs from same IPv4 /24 or IPv6 /64 before subnet block; minimum 2
-  netblock_window: "168h"     # blocked IPs count this far back, expired blocks included; at most 168h and `csm doctor` warns past it; omitted defaults to 168h
+  netblock_window: "168h"     # blocked IPs count this far back, expired blocks included; the admission rule counts over at most 168h and `csm doctor` warns past it with netblock on; omitted defaults to 168h
   permblock: true             # lengthen repeat offenders' blocks to 30 days
   permblock_count: 4          # temp blocks before the 30-day block; minimum 2
   permblock_interval: "24h"   # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omitted defaults to 24h
@@ -240,7 +240,7 @@ Only a successful SSH login clears those failures. Failures from other PAM servi
 
 ### Subnet blocking
 
-With `netblock: true`, CSM blocks a whole IPv4 /24 or IPv6 /64 when `netblock_threshold` addresses of that range (default 3) were blocked within `netblock_window` (default 7 days). A longer window runs as 7 days, the history admission keeps.
+With `netblock: true`, CSM blocks a whole IPv4 /24 or IPv6 /64 when `netblock_threshold` addresses of that range (default 3) were blocked within `netblock_window` (default 7 days). The admission rule counts over at most 7 days, the history it keeps, and `csm doctor` warns about a longer window.
 
 Addresses that count:
 

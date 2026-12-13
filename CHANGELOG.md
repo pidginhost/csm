@@ -51,7 +51,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
 - Dry-run forecasts show when mail spray ranges fit, when a wider block already covers them, and when a range is withheld to protect other traffic.
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists each confirmed replacement.
-- A `netblock_window` above 7 days now acts as 7 days, and `csm doctor` warns about it.
+- `csm doctor` warns when `netblock_window` is longer than the 7 days admission counts over.
 - Admission skips address blocks covered by a subnet block that lasts at least as long, so removing the subnet can leave those addresses open until detected again.
 
 ### Fixed
