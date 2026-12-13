@@ -897,7 +897,7 @@ The first strike sets the ledger feature bit for long blocks. A full table remov
 
 The ledger refuses to open if a long candidate or effect lacks the long-block feature bit, or if the two records disagree about the lifetime.
 
-While subnet blocking and live execution are enabled, admission records verified blocks by IPv4 /24 or IPv6 /64. It keeps the newest verification per address, up to the threshold or 16 addresses, whichever is more. Even a very high threshold cannot grow one record beyond the number of blocks the ledger history can hold. A local claim counts a central block from its original verification, including on the first drain after restart. Central-only blocks, IPv4 mail login spray blocks and C2-listed addresses never count.
+While subnet blocking and live execution are enabled, admission records verified blocks by IPv4 /24 or IPv6 /64. It keeps the newest verification per address, up to the threshold or 16 addresses, whichever is more. Even a very high threshold cannot grow one record beyond the number of blocks the ledger history can hold. A local claim counts a central block from its original verification, including on the first drain after restart. Central-only blocks, IPv4 mail login spray blocks and C2-listed addresses never count. A block whose entry is central intelligence never counts at verification, even if a local detection claimed it first.
 
 A range verified on exactly that /24 or /64 answers all blocks verified at or before the same time. Both address and range verifications count even if the slot expired before the outcome arrived. The record keeps the range verification time after a lift or expiry.
 

@@ -191,6 +191,58 @@ func TestNetblockLocalClaimCountsByItsArrival(t *testing.T) {
 	f.wantNetblock("claims", "203.0.113.0/24", "203.0.113.2")
 }
 
+// A block whose entry is central never counts at its verification, even
+// after a local claim, a spray or a scan, cleared its mark before the
+// outcome, on the found and the expired-slot paths. So does a local
+// preview a central request upgraded. A local block still counts.
+func TestNetblockCentralEntryNeverCountsAtVerification(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(netblockOn(3))
+	claim := func(req admission.CandidateRequest) {
+		t.Helper()
+		if c, _, err := f.l.Enqueue(req); err != nil || c.Central != 0 || c.Entry != admission.EntryCentral {
+			t.Fatalf("local claim = %+v, %v; want the mark cleared on a central entry", c, err)
+		}
+	}
+	_, queued := f.enqueue(f.centralRequest("203.0.113.1", "central-1"))
+	claim(f.sprayRequest("203.0.113.1"))
+	f.verifiedID(queued, time.Hour)
+
+	// An applying block's roots are frozen, so ingress makes this claim.
+	f.begin()
+	central := f.arrive(f.centralArrivalOf("203.0.113.2", "central-2"))[0]
+	if central.Err != nil || !central.Created {
+		t.Fatalf("central arrival = %+v", central)
+	}
+	_, a, _, err := f.l.Reserve(central.Candidate, admission.LaneGeneral, f.wall.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, granted, err := f.l.Execute(a.Attempt.ID); err != nil || !granted {
+		t.Fatalf("execute = %v, %v", granted, err)
+	}
+	f.arrive(f.arrival(evidenceSpec{target: "203.0.113.2", cursor: "scan-2"}))
+	if c := f.candidateOf(central.Candidate); c.Central != 0 || c.Entry != admission.EntryCentral || c.State == admission.StateVerified {
+		t.Fatalf("applying claim = %+v; want the mark cleared before the outcome", c)
+	}
+	f.tickAt(a.ExpiresAt)
+	if c, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil || c.State != admission.StateVerified {
+		t.Fatalf("finish after expiry = %+v, %v", c, err)
+	}
+
+	preview := f.request("203.0.113.3", f.published(evidenceSpec{target: "203.0.113.3", cursor: "local-3"}))
+	preview.Preview = true
+	_, upgraded := f.enqueue(preview)
+	if c, _, err := f.l.Enqueue(f.centralRequest("203.0.113.3", "central-3")); err != nil || c.Central != 0 || c.Entry != admission.EntryCentral || c.Preview {
+		t.Fatalf("upgrade = %+v, %v; want an executable central entry without the mark", c, err)
+	}
+	f.verifiedID(upgraded, time.Hour)
+	f.wantNetblock("central entries", "203.0.113.0/24")
+
+	f.verifiedWith("203.0.113.4", admission.SeverityHigh, time.Hour)
+	f.wantNetblock("a local block", "203.0.113.0/24", "203.0.113.4")
+}
+
 func TestNetblockIndexFollowsLateOutcomesAndLocalClaims(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.l.SetNetblockPolicy(netblockOn(3))
