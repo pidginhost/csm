@@ -200,7 +200,7 @@ var reviewedActionLogActions = []string{
 }
 
 var reviewedFirewallAuditActions = []string{
-	"allow", "allow_port", "block", "block_subnet", "evict_temp", "flush", "permblock", "remove_allow",
+	"allow", "allow_port", "block", "block_subnet", "evict_temp", "flush", "lift", "permblock", "remove_allow",
 	"remove_port_allow", "temp_allow", "temp_allow_expired", "temp_subnet_expired", "unblock", "unblock_subnet",
 }
 
@@ -501,6 +501,7 @@ func TestFirewallAuditTransform(t *testing.T) {
 		{"allow_port", "203.0.113.9:443/tcp", "endpoint"}, {"remove_port_allow", "2001:db8::9:25/tcp", "endpoint"},
 		{"block_subnet", "203.0.113.0/24", "cidr"}, {"unblock_subnet", "2001:db8:1::/48", "cidr"},
 		{"temp_subnet_expired", "203.0.113.0/24", "cidr"}, {"flush", "", "empty"},
+		{"lift", "203.0.113.9", "ip"}, {"lift", "2001:db8::9", "ip"}, {"lift", "198.51.100.0/24", "cidr"},
 	} {
 		entry := firewall.AuditEntry{Timestamp: recordTS, Action: tc.action, IP: tc.target}
 		o, err := a.FirewallAudit(entry)
@@ -528,12 +529,22 @@ func TestFirewallAuditTransform(t *testing.T) {
 		"zero time":      {func(e *firewall.AuditEntry) { e.Timestamp = time.Time{} }, errRecordTime},
 		"opaque target":  {func(e *firewall.AuditEntry) { e.IP = "csm" }, errTargetAddress},
 		"path target":    {func(e *firewall.AuditEntry) { e.IP = "/var/tmp/x" }, errTargetAddress},
+		"empty lift":     {func(e *firewall.AuditEntry) { e.Action = "lift"; e.IP = "" }, errTargetAddress},
+		"endpoint lift":  {func(e *firewall.AuditEntry) { e.Action = "lift"; e.IP = "203.0.113.9:443/tcp" }, errTargetAddress},
 	} {
 		e := full
 		tc.mutate(&e)
 		if _, err := a.FirewallAudit(e); !errors.Is(err, tc.want) {
 			t.Errorf("%s: got %v, want %v", name, err, tc.want)
 		}
+	}
+	lift, liftErr := a.FirewallAudit(firewall.AuditEntry{Timestamp: recordTS, Action: "lift", IP: "203.0.113.9"})
+	if liftErr != nil {
+		t.Fatal(liftErr)
+	}
+	lift.anonTarget = anonTarget{TargetKind: "empty"}
+	if a.VerifyFirewallAudit(lift) == nil {
+		t.Error("verifier accepted a lift without a target")
 	}
 }
 

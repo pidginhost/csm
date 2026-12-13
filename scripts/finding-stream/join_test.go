@@ -233,6 +233,35 @@ func assertNoPlanted(t *testing.T, where, text string, planted []string) {
 	}
 }
 
+// The firewall audit records each admission block removed before its
+// expiry as a lift: a central lift or a replaced address by its address,
+// an exempt range by its prefix. Lift rows must not abort the input.
+func TestRunAcceptsFirewallLiftRows(t *testing.T) {
+	f := newJoinFixture(t)
+	lifts := []firewall.AuditEntry{
+		{Timestamp: joinTS.Add(5 * time.Minute), Action: "lift", IP: "203.0.113.9", Reason: "central lift: withdrawn", Source: firewall.SourceAutoResponse},
+		{Timestamp: joinTS.Add(5 * time.Minute), Action: "lift", IP: "2001:db8::9", Source: firewall.SourceAutoResponse},
+		{Timestamp: joinTS.Add(5 * time.Minute), Action: "lift", IP: "198.51.100.1", Reason: firewall.RangeReplacementReason, Source: firewall.SourceAutoResponse},
+		{Timestamp: joinTS.Add(6 * time.Minute), Action: "lift", IP: "198.51.100.0/24", Reason: "exempt range: dos_exempt_range", Source: firewall.SourceAutoResponse},
+	}
+	f.firewallRows = append(f.firewallRows, encodeLines(t, anySlice(lifts)...)...)
+	f.write(t)
+	if err := testRun().execute(f.args(), io.Discard); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	rows, _ := readGzipRows(t, f.firewallOut)
+	var kinds []any
+	for _, row := range rows[2:] {
+		if row["action"] != "lift" || row["source"] != "auto_response" {
+			t.Fatalf("lift row = %v", row)
+		}
+		kinds = append(kinds, row["target_kind"])
+	}
+	if want := []any{"ip", "ip", "ip", "cidr"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("lift target kinds = %v, want %v", kinds, want)
+	}
+}
+
 func TestRunJoinsRecordedOutcomes(t *testing.T) {
 	f := newJoinFixture(t)
 	var stdout bytes.Buffer
