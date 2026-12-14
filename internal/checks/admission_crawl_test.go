@@ -345,6 +345,42 @@ func TestCrawlDirectVisitWindowAcrossPeerRuns(t *testing.T) {
 	}
 }
 
+// A crawl window over about two hours can need more than two runs of
+// direct visits. A run neither kept still reads as a possible direct
+// visit for a request whose window reaches it, in either arrival order,
+// without changing the address verdict. A request after it does not.
+func TestCrawlDroppedDirectRunStillCounts(t *testing.T) {
+	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		runs   []time.Duration
+		direct bool
+	}{
+		{"dropped run in the window", []time.Duration{-30 * time.Minute, 40 * time.Minute, 110 * time.Minute}, true},
+		{"dropped run before the window", []time.Duration{-200 * time.Minute, -130 * time.Minute, 70 * time.Minute}, false},
+	} {
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reversed=%v", tc.name, reversed), func(t *testing.T) {
+				t.Cleanup(ResetWebPeersForTest())
+				client := netip.MustParseAddr("198.51.100.1")
+				runs := slices.Clone(tc.runs)
+				if reversed {
+					slices.Reverse(runs)
+				}
+				for _, d := range runs {
+					webPeers.observe(at.Add(d), client, PeerDirect)
+				}
+				if got := webPeers.crawlPeer(client, at); got.mayBeDirect != tc.direct || got.verdict != PeerUnknown {
+					t.Fatalf("crawl peer %+v, want mayBeDirect=%v and an unknown verdict", got, tc.direct)
+				}
+				if got := WebPeerVerdict(client, at); got != PeerUnknown {
+					t.Fatalf("address verdict %v, want unknown", got)
+				}
+			})
+		}
+	}
+}
+
 func TestCrawlKeepsFourIndependentOutsidePicks(t *testing.T) {
 	t.Cleanup(ResetWebPeersForTest())
 	withHTTPRewrite(t, activeRewrite)
@@ -760,18 +796,19 @@ func TestCrawlEdgeNamedByReloadDuringMintProtectsRange(t *testing.T) {
 // shows it only behind a proxy, so the clients cannot shield the range.
 func TestCrawlCarriesDirectCrawlerPastProxiedClients(t *testing.T) {
 	for _, tc := range []struct {
-		name                        string
-		crawlers                    int
-		mixed, rewrite, decoy, edge bool
-		carried, held               bool
+		name                                string
+		crawlers                            int
+		mixed, rewrite, decoy, forged, edge bool
+		carried, held                       bool
 	}{
-		{"no direct crawler", 0, false, false, false, false, false, true},
-		{"direct crawlers", 2, false, false, false, false, true, false},
-		{"crawlers seen both ways", 2, true, false, false, false, true, false},
-		{"no direct crawler on a peer-log host", 0, false, true, false, false, false, true},
-		{"direct crawlers on a peer-log host", 2, false, true, false, false, true, false},
-		{"direct crawlers behind clients the peer log shows proxied", 2, false, true, true, false, true, false},
-		{"direct crawlers behind an edge", 2, false, false, false, true, true, true},
+		{"no direct crawler", 0, false, false, false, false, false, false, true},
+		{"direct crawlers", 2, false, false, false, false, false, true, false},
+		{"crawlers seen both ways", 2, true, false, false, false, false, true, false},
+		{"no direct crawler on a peer-log host", 0, false, true, false, false, false, false, true},
+		{"direct crawlers on a peer-log host", 2, false, true, false, false, false, true, false},
+		{"direct crawlers behind clients the peer log shows proxied", 2, false, true, true, false, false, true, false},
+		{"direct crawlers behind a client the peer log shows forged", 2, false, true, false, true, false, true, false},
+		{"direct crawlers behind an edge", 2, false, false, false, false, true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(ResetWebPeersForTest())
@@ -817,6 +854,10 @@ func TestCrawlCarriesDirectCrawlerPastProxiedClients(t *testing.T) {
 					ip, at := add(admission.AttributionHTTPPeer)
 					webPeers.observe(at, netip.MustParseAddr(ip), PeerProxied)
 				}
+			}
+			if tc.forged {
+				ip, at := add(admission.AttributionHTTPPeer)
+				webPeers.observe(at, netip.MustParseAddr(ip), PeerForged)
 			}
 			if tc.edge {
 				// A forwarded edge: the scan has every other pick before

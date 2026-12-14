@@ -197,20 +197,29 @@ type peerSeen struct {
 	// A direct visit anywhere in the longer crawl window rules out a
 	// proxy-only client. It cannot certify a later request as direct.
 	crawlDirect, priorCrawlDirect peerRun
+	// crawlLostThrough is the newest direct visit neither run kept.
+	crawlLostThrough time.Time
 }
 
 // Two disjoint gaps exceed webPeerRetention. Keep both bounds of the
 // previous run so a delayed crawl can distinguish a visit in its window
-// from one after it, even when the lines arrive newest first.
+// from one after it, even when the lines arrive newest first. A longer
+// crawl window can need a third run: a visit neither run keeps leaves a
+// mark that reads as a possible direct visit.
 func (s *peerSeen) observeCrawlDirect(at time.Time) {
 	const span = webPeerWindow + webPeerSkew
-	prev := s.crawlDirect
-	if lost := s.crawlDirect.add(at, span); !lost.IsZero() {
-		if lost.Equal(at) {
-			s.priorCrawlDirect.add(at, span)
-		} else {
-			s.priorCrawlDirect = prev
-		}
+	prev, prior := s.crawlDirect, s.priorCrawlDirect
+	lost := s.crawlDirect.add(at, span)
+	switch {
+	case lost.IsZero():
+		return
+	case lost.Equal(at):
+		lost = s.priorCrawlDirect.add(at, span)
+	default:
+		s.priorCrawlDirect, lost = prev, prior.last
+	}
+	if lost.After(s.crawlLostThrough) {
+		s.crawlLostThrough = lost
 	}
 }
 
@@ -346,7 +355,8 @@ func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResul
 	result := crawlPeerResult{verdict: x.verdictLocked(seen, at)}
 	if seen != nil {
 		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
-		result.mayBeDirect = seen.crawlDirect.within(from, to) || seen.priorCrawlDirect.within(from, to)
+		result.mayBeDirect = seen.crawlDirect.within(from, to) || seen.priorCrawlDirect.within(from, to) ||
+			!seen.crawlLostThrough.IsZero() && !from.After(seen.crawlLostThrough)
 		if result.mayBeDirect && result.verdict == PeerProxied {
 			result.verdict = PeerUnknown
 		}
