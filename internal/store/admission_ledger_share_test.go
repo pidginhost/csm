@@ -214,7 +214,8 @@ func TestRangeShareSurvivesRestart(t *testing.T) {
 
 // Work over its share waits on purpose: Critical work deferred as
 // range_share is counted once and raises no notice and no Critical
-// summary. The charge has already marked the ledger.
+// summary. rangeCharges marks the ledger as a live reservation's ranged
+// charge does, so the deferral can be recorded.
 func TestRangeShareNeverNotices(t *testing.T) {
 	f := shareFixture(t)
 	f.begin()
