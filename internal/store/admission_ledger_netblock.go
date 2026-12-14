@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"net/netip"
@@ -72,17 +71,17 @@ func (q *queueTx) putNetblock(p netip.Prefix, r admission.NetblockRecord) error 
 
 // netblockTenant is a live record's standing when a full table evicts.
 type netblockTenant struct {
-	key     []byte
 	marked  bool
 	counted int
 	expires time.Time
 }
 
-// weaker orders tenants weakest first: a record without an unexpired range
-// mark before any record with one, then the fewest blocks inside the
-// window, then the earliest expiry. Marks come only from verified ranges
-// on exactly that prefix, so they cost far more to make than single blocks.
-func weaker(a, b netblockTenant) int {
+// netblockWeaker orders tenants weakest first: a record without an
+// unexpired range mark before any record with one, then the fewest blocks
+// inside the window, then the earliest expiry. Marks come only from
+// verified ranges on exactly that prefix, so they cost far more to make
+// than single blocks.
+func netblockWeaker(a, b netblockTenant) int {
 	if a.marked != b.marked {
 		if a.marked {
 			return 1
@@ -92,43 +91,21 @@ func weaker(a, b netblockTenant) int {
 	if c := cmp.Compare(a.counted, b.counted); c != 0 {
 		return c
 	}
-	if c := a.expires.Compare(b.expires); c != 0 {
-		return c
-	}
-	return bytes.Compare(a.key, b.key)
+	return a.expires.Compare(b.expires)
 }
 
-// netblockRoom makes room for a new range. A full table keeps the limit
-// minus a tenth: it deletes expired, unreadable and misplaced records,
-// then the weakest live ones until that much room is free. So a full table
-// decodes once per tenth of the limit in new ranges, even when records
-// expire one at a time. Only existing records compete for the remaining
-// slots. If too few are unmarked, even an unmarked arrival can evict a mark.
-func (q *queueTx) netblockRoom(b *bolt.Bucket) (bool, error) {
-	if countRows(b) < netblockRecordLimit {
-		return true, nil
-	}
-	var gone [][]byte
-	var live []netblockTenant
-	if err := b.ForEach(func(k, v []byte) error {
+// netblockRoom makes room for a new range (evictRoom), deleting misplaced
+// records with the expired and unreadable ones. If too few are unmarked,
+// even an unmarked arrival can evict a mark.
+func (q *queueTx) netblockRoom(b *bolt.Bucket) error {
+	return evictRoom(b, netblockRecordLimit, func(k, v []byte) (netblockTenant, bool) {
 		r, ok := decodeNetblock(k, v)
 		if !ok || r.Expired(q.now) {
-			gone = append(gone, bytes.Clone(k))
-			return nil
+			return netblockTenant{}, false
 		}
 		marked := !r.Answered.IsZero() && q.now.Before(r.Answered.Add(admission.HistoryRetention))
-		live = append(live, netblockTenant{key: bytes.Clone(k), marked: marked, counted: r.Count(q.now, q.netblock), expires: r.ExpiresAt()})
-		return nil
-	}); err != nil {
-		return false, err
-	}
-	if extra := len(live) - (netblockRecordLimit - max(netblockRecordLimit/10, 1)); extra > 0 {
-		slices.SortFunc(live, weaker)
-		for _, t := range live[:extra] {
-			gone = append(gone, t.key)
-		}
-	}
-	return true, deleteRows(b, gone)
+		return netblockTenant{marked: marked, counted: r.Count(q.now, q.netblock), expires: r.ExpiresAt()}, true
+	}, netblockWeaker)
 }
 
 // indexBlock records block c, verified at at, in its source range while
