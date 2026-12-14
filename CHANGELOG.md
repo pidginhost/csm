@@ -52,7 +52,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `finding-stream compare` passes a run or preview flip only when that run's status explicitly reports no lost comparison records.
 - `finding-stream compare` fails a mail spray range block that a live admission run neither previewed nor withheld.
 - Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
-- One /24 or /64 can no longer spend more than a small share of `auto_response.max_blocks_per_hour` on single-address blocks.
+- Single-address blocks run by admission from one /24 or /64 can use only a small share of `auto_response.max_blocks_per_hour`.
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
 - With `auto_response.dry_run` on, forecasts show which mail spray and ASN crawl ranges fit, which are already covered and which are withheld.
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists each confirmed replacement.
@@ -62,7 +62,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- A new trusted login after a compromise keeps its customer standing while CSM suspends other mailboxes.
 - Fewer automatic blocks are lost when a scan finds many attackers at once.
 - Automatic blocks queued as CSM shuts down stay queued for the next start.
 - WordPress login, XML-RPC and user enumeration alerts no longer repeat every scan for attacks that stopped hours ago.
