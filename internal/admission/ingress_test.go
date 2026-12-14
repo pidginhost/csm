@@ -643,6 +643,23 @@ func TestIngressAssessesAtElapsedSnapshotTime(t *testing.T) {
 	}
 }
 
+// A snapshot published well after its clock reading, as after a turn that
+// executed blocks, still counts elapsed time from the reading: fresh
+// evidence is not future-dated by the owner's own latency.
+func TestIngressAssessesFromTheSnapshotReading(t *testing.T) {
+	f := newIngressFixture(t)
+	mono := time.Unix(1, 0)
+	f.in.mono = func() time.Time { return mono }
+	read := mono
+	mono = mono.Add(2 * time.Second)
+	f.rev++
+	f.in.Publish(&QueueSnapshot{Now: t0, ReadAt: read, Inventory: testInventory(t), Revision: f.rev, Generation: 1})
+	if err := f.in.Submit(f.sub(subSpec{age: -2 * time.Second})); err != nil {
+		t.Fatalf("evidence observed after the reading was refused: %v", err)
+	}
+	wantReason(t, "evidence ahead of the reading", f.in.Submit(f.sub(subSpec{age: -4 * time.Second})), ReasonInvalid)
+}
+
 // Publishing no snapshot closes admission until a usable one arrives.
 func TestIngressPublishNilClosesAdmission(t *testing.T) {
 	f := newIngressFixture(t)

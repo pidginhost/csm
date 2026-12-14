@@ -366,3 +366,25 @@ func TestOwnerKeepsAdmissionOpenAroundADamagedTarget(t *testing.T) {
 		t.Fatalf("a healthy drain cleared the damage cause: %v %+v", err, o.status().Owner)
 	}
 }
+
+// Work between the clock reading and publication, such as a turn executing
+// its blocks, must not hold the ingress behind real time: evidence observed
+// after the reading is not future-dated by the owner's own latency.
+func TestOwnerIngressCountsFromTheClockReading(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	o := f.start(f.options())
+	const slow = 1500 * time.Millisecond
+	original := readSnapshot
+	setOwnerHook(t, o, &readSnapshot, func(l *store.AdmissionLedger) (*admission.QueueSnapshot, error) {
+		time.Sleep(slow)
+		return original(l)
+	})
+	read := f.host.now()
+	if err := o.do(o.tick); err != nil {
+		t.Fatal(err)
+	}
+	if err := submitObservationError(o, p, "192.0.2.12", "offset=1", read.Add(slow)); err != nil {
+		t.Fatalf("evidence observed during publication was refused: %v", err)
+	}
+}
