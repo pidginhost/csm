@@ -708,6 +708,10 @@ func (o *Owner) readTick() (admission.ClockReading, error) {
 	reading, err := o.opts.Clock()
 	var t admission.ClockTick
 	if err == nil {
+		// A wall-only source needs a separate monotonic sample.
+		if reading.ReadAt.IsZero() {
+			reading.ReadAt = o.ingress.Clock()
+		}
 		t, err = o.ledger.Tick(reading)
 	}
 	if err != nil {
