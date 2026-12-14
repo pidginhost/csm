@@ -85,20 +85,22 @@ func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) crawlPeerRe
 // Check the range independently of minting. The owner can be unavailable
 // before it reaches evidence validation. A timed-out read holds no range
 // by itself: a stalled reader must not switch off crawl range blocks.
-func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt time.Time) ([]alert.SprayConstituent, bool) {
+func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt time.Time) (out []alert.SprayConstituent, edgeHold, proxyHold bool) {
 	return selectCrawlConstituents(in, config.Active(), b, seenAt)
 }
 
 // The scan consults the current index only for the extra picks. At
 // response time the batch checks all carried clients after one shared
-// wait. Both callers supply a private slice sorted newest first.
-func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, batch *WebPeerBatch, seenAt time.Time) ([]alert.SprayConstituent, bool) {
-	out := in[:min(len(in), asnCrawlConstituentsPerCIDR)]
+// wait. Both callers supply a private slice sorted newest first. The
+// holds report a known edge and a client seen only through a trusted
+// proxy anywhere in the range.
+func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, batch *WebPeerBatch, seenAt time.Time) (out []alert.SprayConstituent, edgeHold, proxyHold bool) {
+	out = in[:min(len(in), asnCrawlConstituentsPerCIDR)]
 	if batch == nil && len(out) == len(in) {
-		return out, false
+		return out, false, false
 	}
 	checkPeers := batch.needsWebPeerLog()
-	var edge, chained, proxied, hold bool
+	var edge, chained, proxied bool
 	for i, c := range in {
 		older := i >= asnCrawlConstituentsPerCIDR
 		if !older && batch == nil {
@@ -123,9 +125,9 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 		isEdge := !edge && KnownProxyPeer(c.Address, cfg)
 		isChained := checkChain && !peer.mayBeDirect
 		isProxied := checkClient && peer.verdict == PeerProxied
-		pick := isEdge || isChained || isProxied
-		hold = hold || pick
-		if older && pick {
+		edgeHold = edgeHold || isEdge
+		proxyHold = proxyHold || isChained || isProxied
+		if older && (isEdge || isChained || isProxied) {
 			out = append(out, c)
 			edge, chained, proxied = edge || isEdge, chained || isChained, proxied || isProxied
 			if edge && chained && (proxied || !checkPeers) {
@@ -133,5 +135,5 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 			}
 		}
 	}
-	return out, hold
+	return out, edgeHold, proxyHold
 }

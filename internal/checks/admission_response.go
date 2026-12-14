@@ -215,13 +215,14 @@ func writableSpray(f alert.Finding) bool {
 
 // respondConstituents reports whether legacy must leave the prefix cidr of
 // a mail spray or ASN crawl alone. It answers through via with each address
-// f counted inside cidr as a root. A refusal of an address protects the
-// whole prefix, even if another root gets no answer or admission only
-// previews the range. Otherwise admission takes an accepted range or one
-// for which every submitted root got a final answer. A prefix holding no
-// counted address answers with f's own evidence. With no admission owner
-// nothing checks for an edge, so legacy applies the range under its own
-// guards.
+// f counted inside cidr as a root. A known edge protects the whole prefix,
+// even if another root gets no answer or admission only previews the
+// range. So does a client behind a trusted proxy, except in an ASN crawl
+// prefix where another root supplied evidence. Otherwise admission takes
+// an accepted range or one for which every submitted root got a final
+// answer. A prefix holding no counted address answers with f's own
+// evidence. With no admission owner nothing checks for an edge, so legacy
+// applies the range under its own guards.
 func respondConstituents(f alert.Finding, cidr string, via admission.Entry, peers *WebPeerBatch) bool {
 	a := getResponseAdmission()
 	if a == nil {
@@ -241,11 +242,11 @@ func respondConstituents(f alert.Finding, cidr string, via admission.Entry, peer
 	const kind = admission.KindBlockSubnet
 	live, executes := a.ExecutesBlock(via, f.BlockTTL)
 	slices.SortFunc(constituents, newestConstituentFirst)
-	protected := false
+	var edge, proxied bool
 	if via == admission.EntryASNCrawl {
 		// One address cannot claim every site the crawl visited.
 		f.Claims = nil
-		constituents, protected = peers.crawlMintCandidates(constituents, f.Timestamp)
+		constituents, edge, proxied = peers.crawlMintCandidates(constituents, f.Timestamp)
 	}
 	// An older address can veto the range after the candidate fills.
 	// Check every address before any root can authorize a live block.
@@ -256,11 +257,15 @@ func respondConstituents(f alert.Finding, cidr string, via admission.Entry, peer
 		root.Observation, root.Attribution = c.Observation, c.Attribution
 		e, err := mintResponse(a, kind, root, via, peers)
 		if err != nil {
-			protected = protected || refusesTarget(err)
+			cause := admission.CauseOf(err)
+			edge = edge || cause == admission.CauseProxyPeer
+			proxied = proxied || cause == admission.CauseUnreachable
 		} else if len(roots) < admission.MaxRoots {
 			roots = append(roots, e)
 		}
 	}
+	// Crawlers that supply evidence connect to this host themselves.
+	protected := edge || proxied && (via != admission.EntryASNCrawl || len(roots) == 0)
 	accepted, allTaken := false, len(roots) > 0
 	for _, e := range roots {
 		took, ok := respondMinted(a, live, executes && !protected, kind, cidr, e, via)

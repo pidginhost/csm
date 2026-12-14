@@ -622,10 +622,11 @@ func TestASNCrawlRespondRootsPerCIDR(t *testing.T) {
 	}
 }
 
-// One address refused as a CDN edge or as a client behind a trusted proxy
-// keeps its whole crawl subnet from both paths whenever admission runs,
-// preview and dry run included. The other subnet is unaffected. Without
-// admission nothing checks the addresses and legacy blocks both.
+// One address refused as a CDN edge keeps its whole crawl subnet from both
+// paths whenever admission runs, preview and dry run included. A client
+// behind a trusted proxy does not while other addresses in the subnet
+// supply evidence. The other subnet is unaffected. Without admission
+// nothing checks the addresses and legacy blocks both.
 func TestASNCrawlRefusedAddressWithholdsRange(t *testing.T) {
 	both := []string{"198.51.100.0/24", "203.0.113.0/24"}
 	for _, tc := range []struct {
@@ -636,9 +637,9 @@ func TestASNCrawlRefusedAddressWithholdsRange(t *testing.T) {
 		legacy    []string
 	}{
 		{"edge in preview", true, true, true, both[1:]},
-		{"unreachable in preview", true, true, false, both[1:]},
+		{"unreachable in preview", true, true, false, both},
 		{"edge while not live", true, false, true, both[1:]},
-		{"unreachable while not live", true, false, false, both[1:]},
+		{"unreachable while not live", true, false, false, both},
 		{"no admission", false, false, true, both},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
