@@ -251,17 +251,20 @@ func (q *queueTx) flush() error {
 	return q.flushStorage()
 }
 
-// queueItem is c's position. On a started ledger a live single-address
-// block holds it for its source range, whose share it spends.
+func queueRange(c admission.Candidate, started bool) netip.Prefix {
+	if !started || c.Preview || c.Key.Kind != admission.KindBlockIP {
+		return netip.Prefix{}
+	}
+	p, _ := admission.ShareRange(c.Key.Kind, c.Key.Target)
+	return p
+}
+
 func queueItem(id admission.CandidateID, c admission.Candidate, e admission.QueueEntry, started bool) admission.QueueItem {
-	it := admission.QueueItem{
+	return admission.QueueItem{
 		Key: string(id), Scope: c.Scope.Key(), Partition: e.Partition, Tier: e.Tier, Eligible: e.Eligible(),
 		Queued: c.FirstQueued, Fixed: c.State != admission.StateQueued || !e.Assessed(),
+		Range: queueRange(c, started),
 	}
-	if started && c.Key.Kind == admission.KindBlockIP && !c.Preview {
-		it.Range, _ = admission.ShareRange(c.Key.Kind, c.Key.Target)
-	}
-	return it
 }
 
 type liveCandidate struct {
@@ -413,6 +416,27 @@ func entryFor(a admission.Assessment) admission.QueueEntry {
 	return admission.QueueEntry{Tier: a.Tier, Direct: a.DirectC3, Corroborated: a.Corroborated, NextChange: a.NextChange}
 }
 
+// A preview upgrade takes its first range position just like a new block.
+// Check before changing the candidate, since a refused arrival commits
+// alongside the rest of its group.
+func (q *queueTx) checkRangeRoom(p netip.Prefix) error {
+	if !p.IsValid() {
+		return nil
+	}
+	v, err := q.queueView()
+	if err != nil {
+		return err
+	}
+	ceiling, err := loadCeilingState(q.tx)
+	if err != nil {
+		return err
+	}
+	if v.RangeCount(p) >= admission.RangeQueueCap(int(ceiling.Limit), q.netblock.Threshold) {
+		return refusal(admission.ReasonQueueOverflow, "the source range holds all the positions its share can serve")
+	}
+	return nil
+}
+
 // insert decides a queue position for a new candidate and records its
 // entry. A displaced candidate ends as queue overflow in the same
 // transaction; a refused arrival is a queue overflow refusal.
@@ -424,16 +448,8 @@ func (q *queueTx) insert(id admission.CandidateID, c admission.Candidate, e admi
 	q.seq++
 	it := queueItem(id, c, e, q.started)
 	it.Seq = q.seq
-	// A range's flood cannot take the positions other ranges need: it
-	// holds no more than its share can serve before work ages out.
-	if it.Range.IsValid() {
-		ceiling, err := loadCeilingState(q.tx)
-		if err != nil {
-			return err
-		}
-		if v.RangeCount(it.Range) >= admission.RangeQueueCap(int(ceiling.Limit), q.netblock.Threshold) {
-			return refusal(admission.ReasonQueueOverflow, "the source range holds all the positions its share can serve")
-		}
+	if err = q.checkRangeRoom(it.Range); err != nil {
+		return err
 	}
 	placed, ok := v.Admit(it)
 	if !ok {
@@ -602,9 +618,13 @@ func (q *queueTx) resweep() error {
 	return nil
 }
 
+func (q *queueTx) sweepDue() bool {
+	return !q.state.NextSweep.IsZero() && !q.now.Before(q.state.NextSweep)
+}
+
 // sweep revalidates the candidates whose deadlines have passed, if any.
 func (q *queueTx) sweep() error {
-	if q.state.NextSweep.IsZero() || q.now.Before(q.state.NextSweep) {
+	if !q.sweepDue() {
 		return nil
 	}
 	return q.revalidate(false)
