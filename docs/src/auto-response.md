@@ -235,7 +235,9 @@ Changing the ceiling:
 - Work for the reserved part of the ceiling counts only the range's reserved blocks. Other work counts all of them. Weak evidence from a range never delays the block of that range's own direct attack, and one range cannot drain the reserved part either.
 - Work over its range's share waits as `range_share`, with no alert, and gives up its turn so other ranges can proceed. It rejoins the normal rotation once enough counted blocks leave the hour and the lane has credit. Critical work that ages out while it waits ends stale and alerts as a ceiling wait does.
 - The share applies only while admission executes blocks. Observation and previews neither spend the share nor wait for it. Subnet blocks and challenges never count against it. Dry-run forecasts model it and predict `range_share`.
-- Once live admission starts, a range with four shares of single-address blocks already queued gets `queue_overflow` on new blocks, even during dry runs. A request to turn a queued preview into a live block also needs room. If refused, the preview stays unchanged. Reports for blocks already live can still merge. A stronger block from the range still queues. The range's weakest, newest queued block makes way for it, starting with blocks the reserved part of the ceiling cannot serve.
+- Once live admission starts, each range can queue four shares of single-address blocks, even during dry runs. At the limit, a stronger block can replace the range's weakest queued block. Blocks that cannot use the reserved part of the ceiling go first, then the lowest tier, newest first. Blocks in flight keep their positions.
+- A request to turn a queued preview into a live block competes as a new arrival with the combined evidence. At the limit, equal or weaker arrivals get `queue_overflow`. If an upgrade is refused, the preview stays unchanged. Reports for blocks already live can still merge.
+- If a lower limit puts a range over its cap, new blocks and preview upgrades get `queue_overflow` until the queue falls back to the cap.
 
 ### PAM blocking
 

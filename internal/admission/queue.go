@@ -100,13 +100,19 @@ func goesFirst(a, b QueueItem) bool {
 	return a.newer(b)
 }
 
-// rangeGoesFirst reports whether a range at its limit loses a before b:
-// work the reserved lane cannot serve first, then as goesFirst.
-func rangeGoesFirst(a, b QueueItem) bool {
+// A range gives up work the reserved lane cannot serve first.
+func rangeWeaker(a, b QueueItem) bool {
 	if a.Eligible != b.Eligible {
 		return !a.Eligible
 	}
-	return goesFirst(a, b)
+	return a.Tier.Less(b.Tier)
+}
+
+func rangeGoesFirst(a, b QueueItem) bool {
+	if a.Eligible == b.Eligible && a.Tier == b.Tier {
+		return a.newer(b)
+	}
+	return rangeWeaker(a, b)
 }
 
 // addVictim places it in victims, ordered by first.
@@ -262,37 +268,39 @@ type Placement struct {
 	RangeVictim    QueueItem
 }
 
-// RangeVictim is the position x's range gives up for x at its limit: the
-// range's first victim, when that goes before x.
+// RangeVictim returns the weakest position only for a strictly stronger
+// arrival. Age breaks ties among incumbents, never in favor of an arrival.
 func (v *QueueView) RangeVictim(x QueueItem) (QueueItem, bool) {
 	victims := v.rangeVictims[x.Range]
-	if !x.Range.IsValid() || len(victims) == 0 || !rangeGoesFirst(victims[0], x) {
+	if len(victims) == 0 || !rangeWeaker(victims[0], x) {
 		return QueueItem{}, false
 	}
 	return victims[0], true
 }
 
-// AdmitWithin admits x as Admit does while x's range holds fewer than
-// limit positions. At the limit the range's victim makes way for x when it
-// goes before x; should x still be refused, the victim takes its position
-// back, so a refusal again changes nothing but the cursors.
+// AdmitWithin applies ordinary admission below the range limit. At the
+// limit a replacement must fit without displacing a second item.
 func (v *QueueView) AdmitWithin(x QueueItem, limit int) (Placement, bool) {
 	if !x.Range.IsValid() || v.ranges[x.Range] < limit {
 		return v.Admit(x)
 	}
+	// A lower limit can leave more than one position to free.
+	if v.ranges[x.Range] > limit {
+		return Placement{}, false
+	}
 	victim, ok := v.RangeVictim(x)
-	if !ok {
+	if !ok || victim.Key == x.Key {
 		return Placement{}, false
 	}
 	v.Remove(victim.Key)
-	p, ok := v.Admit(x)
-	if !ok {
+	p, extra := v.position(x)
+	x.Partition = p
+	if !p.Valid() || extra != nil || v.Add(x) != nil {
 		// The victim left this view just now, so Add cannot fail.
 		_ = v.Add(victim)
 		return Placement{}, false
 	}
-	p.RangeDisplaced, p.RangeVictim = true, victim
-	return p, true
+	return Placement{Partition: p, RangeDisplaced: true, RangeVictim: victim}, true
 }
 
 // Admit decides whether x may take a position and records it. x first
@@ -305,33 +313,43 @@ func (v *QueueView) AdmitWithin(x QueueItem, limit int) (Placement, bool) {
 // Each full-partition decision advances that partition's cursor. A refused
 // x changes nothing but the cursors.
 func (v *QueueView) Admit(x QueueItem) (Placement, bool) {
-	order := []Partition{PartitionGeneral}
-	if x.Eligible {
-		order = []Partition{PartitionReserved, PartitionGeneral}
+	p, victim := v.position(x)
+	if !p.Valid() || victim != nil && victim.Key == x.Key {
+		return Placement{}, false
 	}
-	for _, p := range order {
-		if v.Room(p) {
-			return v.place(x, p, nil), true
-		}
-	}
-	for _, p := range order {
-		if victim, ok := v.overflow(x, p); ok {
-			return v.place(x, p, &victim), true
-		}
-	}
-	return Placement{}, false
-}
-
-func (v *QueueView) place(x QueueItem, p Partition, victim *QueueItem) Placement {
 	out := Placement{Partition: p}
 	if victim != nil {
 		v.Remove(victim.Key)
 		out.Displaced, out.Victim = true, *victim
 	}
 	x.Partition = p
-	// x is new to the view and its partition is valid, so Add cannot fail.
-	_ = v.Add(x)
-	return out
+	if err := v.Add(x); err != nil {
+		if victim != nil {
+			_ = v.Add(*victim)
+		}
+		return Placement{}, false
+	}
+	return out, true
+}
+
+// position advances the fairness cursors but leaves occupancy unchanged
+// until the caller accepts the decision.
+func (v *QueueView) position(x QueueItem) (Partition, *QueueItem) {
+	order := []Partition{PartitionGeneral}
+	if x.Eligible {
+		order = []Partition{PartitionReserved, PartitionGeneral}
+	}
+	for _, p := range order {
+		if v.Room(p) {
+			return p, nil
+		}
+	}
+	for _, p := range order {
+		if victim, ok := v.overflow(x, p); ok {
+			return p, &victim
+		}
+	}
+	return 0, nil
 }
 
 // overflow applies the fair-share rules of a full partition to x.

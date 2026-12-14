@@ -342,13 +342,7 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	}
 	if upgrade {
-		// The upgrade competes for its range position as the newest
-		// arrival, with the tier its merged roots give it.
-		id, _ := cur.ID()
-		q.seq++
-		x := queueItem(id, cur, entryFor(assessed), q.started)
-		x.Queued, x.Seq = now, q.seq
-		if err = q.rangeRoom(x); err != nil {
+		if err = q.rangeRoom(cur, assessed); err != nil {
 			return admission.Candidate{}, false, err
 		}
 	}
