@@ -785,38 +785,38 @@ func TestASNCrawlMixedCrawlersExposeForwardedSibling(t *testing.T) {
 // only its newest addresses and, beyond them, the newest address of each
 // kind that vetoes the subnet: a client only a trusted proxy forwarded, a
 // known edge, and a client the peer log already shows behind a proxy. It
-// also carries the newest older address seen connecting directly, here
-// the newest untracked one, so an older mixed address is not carried.
+// also carries the newest older direct visit, preferring a mixed address
+// over one the peer log has yet to verify.
 func TestASNCrawlFindingBoundsConstituents(t *testing.T) {
 	const tracked, bound = 180, 4 * admission.MaxRoots
 	for _, tc := range []struct {
-		name string
-		veto bool
+		name        string
+		veto, mixed bool
 		// set makes each of the two oldest addresses one of a kind.
 		set func(t *testing.T, s *domlogStats, asn *asnCrawlASN, ips ...string)
 	}{
-		{"none", false, func(*testing.T, *domlogStats, *asnCrawlASN, ...string) {}},
-		{"forwarded", true, func(_ *testing.T, s *domlogStats, _ *asnCrawlASN, ips ...string) {
+		{"none", false, false, func(*testing.T, *domlogStats, *asnCrawlASN, ...string) {}},
+		{"forwarded", true, false, func(_ *testing.T, s *domlogStats, _ *asnCrawlASN, ips ...string) {
 			for _, ip := range ips {
 				s.markForwarded(asnCrawlForwardKey("shop"), ip, false)
 			}
 		}},
-		{"mixed", false, func(_ *testing.T, s *domlogStats, _ *asnCrawlASN, ips ...string) {
+		{"mixed", false, true, func(_ *testing.T, s *domlogStats, _ *asnCrawlASN, ips ...string) {
 			s.seenDirect = map[string]bool{}
 			for _, ip := range ips {
 				s.markForwarded(asnCrawlForwardKey("shop"), ip, false)
 				s.seenDirect[ip] = true
 			}
 		}},
-		{"edge", true, func(t *testing.T, _ *domlogStats, _ *asnCrawlASN, ips ...string) {
+		{"edge", true, false, func(t *testing.T, _ *domlogStats, _ *asnCrawlASN, ips ...string) {
 			withKnownProxyPrefixes(t, ips[0]+"/32", ips[1]+"/32")
 		}},
-		{"peer log", true, func(_ *testing.T, _ *domlogStats, asn *asnCrawlASN, ips ...string) {
+		{"peer log", true, false, func(_ *testing.T, _ *domlogStats, asn *asnCrawlASN, ips ...string) {
 			for _, ip := range ips {
 				webPeers.observe(asn.ips[ip].at, netip.MustParseAddr(ip), PeerProxied)
 			}
 		}},
-		{"mixed peer log", false, func(_ *testing.T, _ *domlogStats, asn *asnCrawlASN, ips ...string) {
+		{"mixed peer log", false, true, func(_ *testing.T, _ *domlogStats, asn *asnCrawlASN, ips ...string) {
 			for _, ip := range ips {
 				webPeers.observe(asn.ips[ip].at, netip.MustParseAddr(ip), PeerProxied)
 				webPeers.observe(asn.ips[ip].at.Add(-10*time.Minute), netip.MustParseAddr(ip), PeerDirect)
@@ -842,7 +842,11 @@ func TestASNCrawlFindingBoundsConstituents(t *testing.T) {
 			tc.set(t, s, asn, "198.51.100.2", "198.51.100.1")
 			asn.ips["203.0.113.1"] = scanRecord{stream: "domlog", cursor: "crawl-203.0.113.1", at: f.Timestamp, kind: admission.AttributionHTTPPeer}
 			f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, liveAutoBlockConfig(t))
-			want := append(slices.Clone(newest), "203.0.113.1", fmt.Sprintf("198.51.100.%d", tracked-bound))
+			direct := fmt.Sprintf("198.51.100.%d", tracked-bound)
+			if tc.mixed {
+				direct = "198.51.100.2"
+			}
+			want := append(slices.Clone(newest), "203.0.113.1", direct)
 			if tc.veto {
 				want = append(want, "198.51.100.2")
 			}

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,64 +90,87 @@ func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt t
 	return selectCrawlConstituents(in, config.Active(), b, seenAt)
 }
 
-// Beyond the newest addresses it keeps the newest of each kind: a known
-// edge, a forwarded-only client, a client the peer log shows only behind
-// a proxy, and an address a line showed connecting itself. The scan
-// consults the current index only for these picks. At response time the
-// batch checks all carried clients after one shared wait. Both callers
-// supply a private slice sorted newest first. The holds report a known edge and a client seen only through a trusted
-// proxy anywhere in the range. direct reports an address that connected
-// to this host itself without supplying evidence: the scan saw it both
-// directly and through a proxy, or the peer index holds a direct visit
-// near its request. A minted root shows the same.
+// The scan consults the current index only for the extra picks. At
+// response time the batch checks all carried clients after one shared
+// wait. Both callers supply a private slice sorted newest first.
 func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, batch *WebPeerBatch, seenAt time.Time) (out []alert.SprayConstituent, edgeHold, proxyHold, direct bool) {
 	out = in[:min(len(in), asnCrawlConstituentsPerCIDR)]
 	if batch == nil && len(out) == len(in) {
 		return out, false, false, false
 	}
 	checkPeers := batch.needsWebPeerLog()
-	var edge, chained, proxied, sighted bool
+	edge, chained, proxied, sighted, pending := -1, -1, -1, -1, -1
 	for i, c := range in {
-		older := i >= asnCrawlConstituentsPerCIDR
+		older := i >= len(out)
 		if !older && batch == nil {
 			continue
 		}
-		// The scan marks an address seen both ways with no attribution.
-		mixed := c.Attribution == admission.AttributionUnknown
+		checkClient := c.Attribution == admission.AttributionHTTPPeer && (proxied < 0 || sighted < 0)
+		checkChain := c.Attribution == admission.AttributionTrustedHTTPChain && (chained < 0 || sighted < 0)
 		var peer crawlPeerResult
-		checkClient := (!proxied || !sighted) && c.Attribution == admission.AttributionHTTPPeer
-		checkChain := !chained && c.Attribution == admission.AttributionTrustedHTTPChain
-		at := c.Observation.ObservedAt
-		if checkChain && c.LastSeen.After(at) {
-			// A partial forwarded line has a request time but no cursor.
-			at = c.LastSeen
+		if checkPeers && (checkClient || checkChain) {
+			peer = batch.crawlVisit(c, seenAt)
 		}
-		if checkPeers && (checkClient || checkChain) && !at.IsZero() {
-			client, _ := netip.ParseAddr(c.Address) // Both callers checked CIDR membership.
-			if batch == nil {
-				peer = webPeers.crawlPeer(client, at)
-			} else {
-				peer = batch.read(client, at, seenAt)
-			}
-		}
+		// A forwarded line can still name an address with a direct visit.
+		// The scan marks an address seen both ways with no attribution.
+		visited := c.Attribution == admission.AttributionUnknown || peer.mayBeDirect
+		isEdge := edge < 0 && KnownProxyPeer(c.Address, cfg)
+		forwardedOnly := checkChain && !peer.mayBeDirect
 		proxiedOnly := checkClient && peer.verdict == PeerProxied
-		isEdge := !edge && KnownProxyPeer(c.Address, cfg)
-		isChained := checkChain && !peer.mayBeDirect
-		isProxied := !proxied && proxiedOnly
-		// A line showed it connecting itself, and the peer log does not
-		// show it only behind a proxy.
-		isSighted := !sighted && (mixed || c.Attribution == admission.AttributionHTTPPeer) && !proxiedOnly
 		edgeHold = edgeHold || isEdge
-		proxyHold = proxyHold || isChained || proxiedOnly
-		direct = direct || mixed || peer.mayBeDirect
-		if older && (isEdge || isChained || isProxied || isSighted) {
-			out = append(out, c)
-			edge, chained = edge || isEdge, chained || isChained
-			proxied, sighted = proxied || isProxied, sighted || isSighted
-			if edge && chained && (proxied || !checkPeers) && sighted {
-				break
-			}
+		proxyHold = proxyHold || forwardedOnly || proxiedOnly
+		direct = direct || visited
+		if !older {
+			continue
+		}
+		if isEdge {
+			edge = i
+		}
+		if chained < 0 && forwardedOnly {
+			chained = i
+		}
+		if proxied < 0 && proxiedOnly {
+			proxied = i
+		}
+		if sighted < 0 && (visited || checkClient && !checkPeers) {
+			sighted = i
+		}
+		// An unverified peer may mint after the shared read. Keep it
+		// only if no older address already proves a direct visit.
+		if pending < 0 && checkClient && peer.verdict == PeerUnknown {
+			pending = i
+		}
+		if edge >= 0 && chained >= 0 && (proxied >= 0 || !checkPeers) && sighted >= 0 {
+			break
+		}
+	}
+	if sighted < 0 {
+		sighted = pending
+	}
+	// One address can fill several slots. Copy in order so the result
+	// stays newest first and never overwrites an unread pick.
+	picks := []int{edge, chained, proxied, sighted}
+	slices.Sort(picks)
+	for _, i := range slices.Compact(picks) {
+		if i >= 0 {
+			out = append(out, in[i])
 		}
 	}
 	return out, edgeHold, proxyHold, direct
+}
+
+func (b *WebPeerBatch) crawlVisit(c alert.SprayConstituent, seenAt time.Time) crawlPeerResult {
+	at := c.Observation.ObservedAt
+	if c.LastSeen.After(at) {
+		// A partial line has a request time but no cursor.
+		at = c.LastSeen
+	}
+	if at.IsZero() {
+		return crawlPeerResult{}
+	}
+	client, _ := netip.ParseAddr(c.Address) // Both callers checked CIDR membership.
+	if b == nil {
+		return webPeers.crawlPeer(client, at)
+	}
+	return b.read(client, at, seenAt)
 }
