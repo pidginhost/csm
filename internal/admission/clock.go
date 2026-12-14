@@ -14,6 +14,9 @@ type ClockReading struct {
 	Wall      time.Time
 	BootID    string
 	SinceBoot time.Duration
+	// ReadAt anchors ingress snapshots to this sample. It is local to
+	// the process and never contributes to the persisted clock.
+	ReadAt time.Time
 }
 
 // ClockTick is what one reading means for admission.
