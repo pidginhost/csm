@@ -38,6 +38,26 @@ func TestRemoveRequestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUninstallRequestRoundTrip(t *testing.T) {
+	data, err := json.Marshal(UninstallRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"operation":"uninstall"}` {
+		t.Fatalf("wire form = %s", data)
+	}
+	req, s, err := DecodeRequest(data)
+	if err != nil || req.Operation != OpUninstall || !reflect.DeepEqual(s, Settings{}) {
+		t.Fatalf("DecodeRequest = %+v, %+v, %v", req, s, err)
+	}
+	if _, _, err := DecodeRequest([]byte(`{"operation":"uninstall","enabled":true}`)); err == nil {
+		t.Fatal("uninstall accepted settings")
+	}
+	if err := (Result{Operation: OpUninstall, OK: true}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 const validApply = `{"operation":"apply","enabled":true,"dry_run":false,"rspamd_socket":"/run/rspamd/csm-normal.sock","reject_score":15,"tag_score":6}`
 
 func TestDecodeRequestRejects(t *testing.T) {

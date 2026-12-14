@@ -67,6 +67,12 @@ type installerOperations struct {
 	// restoreShieldOverrides puts back the per-directory prepend settings
 	// CSM switched off, returning how many lines it restored.
 	restoreShieldOverrides func(statePath string) (int, error)
+	// revertMailIntegrations takes out the forward guard and antispam.
+	revertMailIntegrations func() error
+	// Check for held mail and retained backups before and after the reverts.
+	preflightMailPurge func() error
+	mailPurgeBlocker   func() error
+	purgeMailState     func() error
 }
 
 // challengeMapDir holds the webserver-readable challenge maps.
@@ -108,6 +114,10 @@ func (inst *Installer) ops() installerOperations {
 		restoreShieldOverrides: func(statePath string) (int, error) {
 			return checks.RestoreAllShieldOverrides(context.Background(), statePath)
 		},
+		revertMailIntegrations: revertMailIntegrations,
+		preflightMailPurge:     installedMail.preflight,
+		mailPurgeBlocker:       installedMail.blocker,
+		purgeMailState:         installedMail.purge,
 		acquireStateLock: func(statePath string) (func(), error) {
 			lock, err := acquireStoppedDaemonStateLock(statePath)
 			if err != nil {
@@ -158,6 +168,23 @@ func (inst *Installer) ops() installerOperations {
 	} else {
 		// As below: a test operations table never rewrites account files.
 		ops.restoreShieldOverrides = func(string) (int, error) { return 0, nil }
+	}
+	// As above: a test operations table never changes host mail configuration.
+	ops.revertMailIntegrations = custom.revertMailIntegrations
+	if ops.revertMailIntegrations == nil {
+		ops.revertMailIntegrations = func() error { return nil }
+	}
+	ops.preflightMailPurge = custom.preflightMailPurge
+	if ops.preflightMailPurge == nil {
+		ops.preflightMailPurge = func() error { return nil }
+	}
+	ops.purgeMailState = custom.purgeMailState
+	if ops.purgeMailState == nil {
+		ops.purgeMailState = func() error { return nil }
+	}
+	ops.mailPurgeBlocker = custom.mailPurgeBlocker
+	if ops.mailPurgeBlocker == nil {
+		ops.mailPurgeBlocker = func() error { return nil }
 	}
 	if custom.removeModSecRules != nil {
 		ops.removeModSecRules = custom.removeModSecRules
@@ -329,10 +356,25 @@ func (inst *Installer) Uninstall(purge bool) error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
 	}
+	if purge {
+		if err := ops.preflightMailPurge(); err != nil {
+			return fmt.Errorf("purge stopped: %w", err)
+		}
+	}
 	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
 		return fmt.Errorf("restoring website prepend settings: %w", err)
 	} else if restored > 0 {
 		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
+	}
+	// The mail workers need the installed binary and their lookups.
+	if err := ops.revertMailIntegrations(); err != nil {
+		return fmt.Errorf("reverting mail integrations, CSM kept: %w", err)
+	}
+	fmt.Println("  mail integrations reverted")
+	if purge {
+		if err := ops.mailPurgeBlocker(); err != nil {
+			return fmt.Errorf("purge stopped, CSM kept: %w", err)
+		}
 	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
 		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
@@ -343,6 +385,11 @@ func (inst *Installer) Uninstall(purge bool) error {
 		}
 	} else if !os.IsNotExist(statErr) {
 		return fmt.Errorf("inspecting binary: %w", statErr)
+	}
+	if purge {
+		if err := ops.purgeMailState(); err != nil {
+			return fmt.Errorf("purging mail state, CSM kept: %w", err)
+		}
 	}
 	if err := ops.removeCommandLink(inst.CommandPath, inst.BinaryPath); err != nil {
 		return fmt.Errorf("removing command symlink: %w", err)

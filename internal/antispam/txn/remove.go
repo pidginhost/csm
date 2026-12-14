@@ -15,6 +15,19 @@ import (
 // puts back the operator files CSM took over: rspamd enforces there, and
 // its built-in actions and greylisting would change the host's mail flow.
 func (h *Host) Remove() antispam.Result {
+	return h.remove(false)
+}
+
+// Uninstall removes the integration like Remove, and on cPanel also puts back
+// the operator files CSM took over: no CSM remains to warn about a kept copy.
+func (h Host) Uninstall() antispam.Result {
+	// Restoring private copies needs pinned writes and rollback on both
+	// stacks. Keep that choice local to this transaction.
+	h.replace = replacePinnedFile
+	return h.remove(true)
+}
+
+func (h *Host) remove(restoreAll bool) antispam.Result {
 	t := h.begin()
 	defer t.cancel()
 	t.rspamdProbe = func(ctx context.Context) error {
@@ -35,7 +48,7 @@ func (h *Host) Remove() antispam.Result {
 	if err != nil {
 		return failed(StepPreconditions, err)
 	}
-	if !exim {
+	if !exim || restoreAll {
 		if err = t.restoreCopies(changes, func(string) bool { return true }); err != nil {
 			return failed(StepPreconditions, err)
 		}

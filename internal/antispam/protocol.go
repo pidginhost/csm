@@ -17,6 +17,8 @@ const MaxRequestBytes = 16 << 10
 const (
 	OpApply  = "apply"
 	OpRemove = "remove"
+	// OpUninstall removes like OpRemove and also restores replaced files on cPanel.
+	OpUninstall = "uninstall"
 )
 
 // Rollback states a Result reports.
@@ -126,6 +128,11 @@ func RemoveRequest() Request {
 	return Request{Operation: OpRemove}
 }
 
+// UninstallRequest is the request csm uninstall sends.
+func UninstallRequest() Request {
+	return Request{Operation: OpUninstall}
+}
+
 var requestKeys = map[string]bool{
 	"operation": true, "enabled": true, "dry_run": true,
 	"rspamd_socket": true, "reject_score": true, "tag_score": true,
@@ -205,9 +212,9 @@ func DecodeRequest(data []byte) (Request, Settings, error) {
 			return Request{}, Settings{}, err
 		}
 		return r, s, nil
-	case OpRemove:
+	case OpRemove, OpUninstall:
 		if len(fields) != 1 {
-			return Request{}, Settings{}, errors.New("remove carries only the operation")
+			return Request{}, Settings{}, errors.New(r.Operation + " carries only the operation")
 		}
 		return r, Settings{}, nil
 	default:
@@ -314,7 +321,7 @@ func ParseResult(out []byte) (Result, error) {
 // Validate checks a result's invariants: success carries a generation only
 // for apply, failure names its step and rollback, busy only at the lock.
 func (r Result) Validate() error {
-	if r.Operation != OpApply && r.Operation != OpRemove &&
+	if r.Operation != OpApply && r.Operation != OpRemove && r.Operation != OpUninstall &&
 		(r.Operation != "" || r.OK || r.FailedStep != "request") {
 		return errors.New("worker result has an unsupported operation")
 	}
