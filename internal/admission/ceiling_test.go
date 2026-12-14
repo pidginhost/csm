@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -608,5 +609,32 @@ func TestRangeShareReleasesSavedTurn(t *testing.T) {
 	}
 	if !lim.Shares.Fits(paid.Range, LaneGeneral) || st.GeneralHold == nil {
 		t.Fatal("scheduler changed its caller's budget or saved turn")
+	}
+}
+
+// An over-share head passes its scope's turn to the scope's next item that
+// fits and is never saved as a ceiling hold. A hold saved before its range
+// spent its share is dropped.
+func TestRangeShareHeadPassesItsTurn(t *testing.T) {
+	spent := netip.MustParsePrefix("192.0.2.0/24")
+	over := schedItem("over", "same", ClassC2, SeverityHigh, time.Hour)
+	over.Range = spent
+	next := schedItem("next", "same", ClassC2, SeverityHigh, time.Minute)
+	next.Range = netip.MustParsePrefix("198.51.100.0/24")
+	items := []ScheduleItem{over, next, challengeItem("free", "same", ClassC2)}
+	lim := ScheduleLimits{Members: 1, GeneralBytes: 100, Shares: NewRangeShares(32, 0, nil)}
+	_, st := mustSchedule(t, items, ScheduleState{}, lim)
+	if st.GeneralHold == nil || st.GeneralHold.ID != over.ID {
+		t.Fatalf("hold before the range spent its share: %+v", st.GeneralHold)
+	}
+	lim.Shares = NewRangeShares(32, 0, []Charge{{Range: spent, Lane: LaneGeneral}})
+	lim.General = 1
+	picks, after := mustSchedule(t, items, st, lim)
+	if !reflect.DeepEqual(picked(picks), []string{"next"}) || after.GeneralHold != nil {
+		t.Fatalf("picks %v, hold %+v, want the saved turn to serve next", picked(picks), after.GeneralHold)
+	}
+	lim.General = 0
+	if _, after = mustSchedule(t, items, ScheduleState{}, lim); after.GeneralHold == nil || after.GeneralHold.ID != next.ID {
+		t.Fatalf("hold without credit %+v, want next's turn saved", after.GeneralHold)
 	}
 }

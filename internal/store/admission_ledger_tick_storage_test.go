@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -82,10 +81,7 @@ func TestAdmissionLedgerTickRetiresABoundedBatch(t *testing.T) {
 	f := newLedgerFixture(t)
 	var ids []admission.CandidateID
 	for i := 0; i < retirementsPerTick+3; i++ {
-		// Each from its own /64, so no source range spends past its share.
-		id := f.queuedWith(fmt.Sprintf("2001:db8:%x::1", i+1), admission.SeverityHigh)
-		f.finishArrival(id, f.wall.Add(time.Hour), admission.DispositionApplied)
-		ids = append(ids, id)
+		ids = append(ids, f.applied(time.Hour))
 		// The next reservation waits for the history credit it needs.
 		f.tickAt(f.wall.Add(10 * time.Second))
 	}

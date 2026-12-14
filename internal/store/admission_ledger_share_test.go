@@ -29,10 +29,8 @@ func shareFixture(t *testing.T) *ledgerFixture {
 func (f *ledgerFixture) rangeCharges(n uint32, cidr string, lane admission.Lane, at time.Time, first uint32) {
 	f.t.Helper()
 	elapsed := f.ceilingState().Elapsed
+	f.markRangeShare()
 	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
-		if err := addFeature(tx, featureRangeShare); err != nil {
-			return err
-		}
 		for i := range n {
 			c := f.ledgerCharge(at, first+i, lane, elapsed)
 			c.Range = netip.MustParsePrefix(cidr)
@@ -42,6 +40,15 @@ func (f *ledgerFixture) rangeCharges(n uint32, cidr string, lane admission.Lane,
 		}
 		return nil
 	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// markRangeShare marks the ledger as an earlier live reservation's ranged
+// charge does: only then can work wait as range_share.
+func (f *ledgerFixture) markRangeShare() {
+	f.t.Helper()
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error { return addFeature(tx, featureRangeShare) }); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -229,7 +236,7 @@ func TestRangeShareNeverNotices(t *testing.T) {
 	}
 }
 
-// Only an executing reservation records a range: an observe preview
+// Only a live executing reservation records a range: an observe preview
 // charges without one and leaves the ledger unmarked. The first range
 // marks the ledger in its own transaction; a newer bit refuses the ledger.
 func TestAdmissionLedgerRangeShareSetsFeature(t *testing.T) {
@@ -241,6 +248,9 @@ func TestAdmissionLedgerRangeShareSetsFeature(t *testing.T) {
 	charges := f.charges()
 	if bits, _ := f.metaFeatures(); bits&featureRangeShare != 0 || len(charges) != 1 || charges[0].Range.IsValid() {
 		t.Fatalf("after an observe preview: features %#x, charges %+v", bits, charges)
+	}
+	if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
+		t.Fatal(err)
 	}
 	reserved := f.queuedAt("203.0.113.11")
 	_, a, granted, err := f.l.Reserve(reserved, admission.LaneGeneral, f.wall.Add(time.Hour))
@@ -463,5 +473,123 @@ func TestRangeShareWakeAtFirstReleaseAboveFloor(t *testing.T) {
 	f.tickAt(wake)
 	if picks := f.schedule(fullSchedule); len(picks) != 1 || picks[0].ID != id {
 		t.Fatalf("picks at release %v, want the waiting address", picks)
+	}
+}
+
+// A ledger that never went live executes nothing for real: more than one
+// range's share queued from it is all picked and reserved, nothing waits
+// as range_share, no charge names a range and the ledger stays unmarked.
+func TestRangeShareNeverLiveKeepsEveryPick(t *testing.T) {
+	f := newLedgerFixture(t)
+	if err := f.l.SetCeiling(320); err != nil {
+		t.Fatal(err)
+	}
+	var ids []admission.CandidateID
+	for i := 1; i <= 12; i++ {
+		ids = append(ids, f.queuedAt(fmt.Sprintf("203.0.113.%d", i)))
+	}
+	picks := f.schedule(fullSchedule)
+	if len(picks) != len(ids) {
+		t.Fatalf("picks %v, want all %d", pickLanes(picks), len(ids))
+	}
+	for _, p := range picks {
+		if _, _, granted, err := f.l.Reserve(p.ID, p.Lane, f.wall.Add(time.Hour)); err != nil || !granted {
+			t.Fatalf("reserve %s: %v %v", p.ID, granted, err)
+		}
+	}
+	for _, id := range ids {
+		if c := f.candidateOf(id); c.Reason == admission.ReasonRangeShare {
+			t.Fatalf("%s waits as range_share on a ledger that never went live", id)
+		}
+	}
+	for _, c := range f.charges() {
+		if c.Range.IsValid() {
+			t.Fatalf("a charge names a range before the live start: %+v", c)
+		}
+	}
+	if bits, _ := f.metaFeatures(); bits&featureRangeShare != 0 {
+		t.Fatalf("features %#x, want no range share bit", bits)
+	}
+}
+
+// The outbox counts a range_share wait only once a live reservation has
+// marked the ledger. Before that the flush refuses it and writes nothing.
+func TestRangeShareOutcomeNeedsFeature(t *testing.T) {
+	f := liveLedgerFixture(t)
+	flush := func() error {
+		f.l.mu.Lock()
+		defer f.l.mu.Unlock()
+		return f.l.update("flush", func(tx *bolt.Tx) error {
+			q, err := f.l.openQueue(tx, f.l.now)
+			if err != nil {
+				return err
+			}
+			if err = q.count(admission.EventDeferred, admission.ReasonRangeShare, critC2); err != nil {
+				return err
+			}
+			return q.flushOutcomes()
+		})
+	}
+	before := f.snapshot()
+	wantLedgerReason(t, "a range_share count before the bit", flush(), admission.ReasonInvalid)
+	if !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatal("a refused flush changed the ledger")
+	}
+	f.markRangeShare()
+	if err := flush(); err != nil {
+		t.Fatalf("a range_share count after the bit: %v", err)
+	}
+	var windows int
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionWindowsBucket)).ForEach(func(_, v []byte) error {
+			c, err := admission.UnmarshalOutcomeCounts(v)
+			for _, row := range c.Rows() {
+				if row.Key.Reason == admission.ReasonRangeShare {
+					windows++
+				}
+			}
+			return err
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if windows != len(admission.Spans()) {
+		t.Fatalf("range_share counted in %d windows, want %d", windows, len(admission.Spans()))
+	}
+}
+
+// The turn NextWake grants over-share work with no recorded reason happens
+// once: that schedule records why the work waits, and later wakes look
+// ahead instead of asking for another turn now.
+func TestRangeShareSpeculativeWakeRunsOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ceilingSpent bool
+		reason       admission.Reason
+	}{
+		"share":           {false, admission.ReasonRangeShare},
+		"ceiling as well": {true, admission.ReasonCeiling},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := shareFixture(t)
+			f.rangeCharges(32, "203.0.113.0/24", admission.LaneGeneral, f.wall, 1)
+			if tc.ceilingSpent {
+				f.leaveCeilingCredit(0, 0)
+			}
+			id := f.queuedAt("203.0.113.10")
+			if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.Equal(f.wall) {
+				t.Fatalf("first wake %v %v %v, want a turn now", wake, ok, err)
+			}
+			if picks := f.schedule(fullSchedule); len(picks) != 0 {
+				t.Fatalf("picks over the share: %v", picks)
+			}
+			if c := f.candidateOf(id); c.Reason != tc.reason {
+				t.Fatalf("after the turn %s waits as %s, want %s", id, c.Reason, tc.reason)
+			}
+			for i := range 2 {
+				if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.After(f.wall) {
+					t.Fatalf("wake %d after the turn %v %v %v, want a later time", i, wake, ok, err)
+				}
+			}
+		})
 	}
 }

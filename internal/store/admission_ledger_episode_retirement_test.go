@@ -59,8 +59,7 @@ func TestAdmissionLedgerRetainedEpisodesDoNotStarveRetirement(t *testing.T) {
 	f.begin()
 	var retained []admission.CandidateID
 	for i := 0; i < retirementsPerTick; i++ {
-		// Each from its own /64, so no source range spends past its share.
-		ip := fmt.Sprintf("2001:db8:%x::1", i+1)
+		ip := fmt.Sprintf("192.0.2.%d", i+1)
 		id := f.arrive(f.arrival(evidenceSpec{target: ip, cursor: ip}))[0].Candidate
 		f.finishArrival(id, f.wall.Add(time.Hour), admission.DispositionApplied)
 		retained = append(retained, id)

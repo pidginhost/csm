@@ -547,9 +547,10 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		return c, admission.AttemptRecord{}, false, admission.ErrTransitionConflict
 	}
 	if cost := c.Key.Kind.CeilingCost(); cost > 0 {
-		// Only an executing reservation spends its source range's share.
+		// Only a live executing reservation spends its source range's
+		// share, as only it holds a slot.
 		var rng netip.Prefix
-		if hold {
+		if hold && q.started {
 			rng, _ = admission.ShareRange(c.Key.Kind, c.Key.Target)
 		}
 		if err = chargeTx(tx, now, next.ID, lane, cost, rng, q.netblock.Threshold); err != nil {

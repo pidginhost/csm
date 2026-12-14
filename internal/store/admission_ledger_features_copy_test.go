@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,27 +48,6 @@ func featuresIn(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return raw
-}
-
-// legacyCharges reproduces the pre-share format while keeping each
-// attempt and its original ceiling spend.
-func (f *ledgerFixture) legacyCharges() {
-	f.t.Helper()
-	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
-		charges, err := loadCharges(tx)
-		if err != nil {
-			return err
-		}
-		for _, c := range charges {
-			c.Range = netip.Prefix{}
-			if err := putCharge(tx, c, false); err != nil {
-				return err
-			}
-		}
-		return tx.Bucket([]byte(admissionMetaBucket)).Delete(admissionFeaturesKey)
-	}); err != nil {
-		f.t.Fatal(err)
-	}
 }
 
 // Opening a ledger reads its feature bits: none, zero and the live bit
@@ -119,7 +97,6 @@ func TestAdmissionLedgerFeatureReaderCompatibility(t *testing.T) {
 				Kind: admission.KindBlockIP, Target: f.target("192.0.2.30"), ExpiresAt: expires,
 			}
 			ids := []string{string(applied.Attempt.ID), string(failed.Attempt.ID), string(running.Attempt.ID), "act_00000000000000000000000000000000"}
-			f.legacyCharges()
 			if tc.raw != nil {
 				f.putMetaFeatures(tc.raw)
 			}
@@ -179,11 +156,8 @@ func TestAdmissionLedgerFeaturesSurviveCopies(t *testing.T) {
 			if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
 				t.Fatal(err)
 			}
-			if raw, found := f.rawFeatures(); !found || !bytes.Equal(raw, binary.BigEndian.AppendUint64(nil, featureLive|featureRangeShare)) {
-				t.Fatalf("the live start stored features %x (present %v), want the live and executed range share bits", raw, found)
-			}
-			if tc.bits&featureRangeShare == 0 {
-				f.legacyCharges()
+			if raw, found := f.rawFeatures(); !found || !bytes.Equal(raw, binary.BigEndian.AppendUint64(nil, 1)) {
+				t.Fatalf("the live start stored features %x (present %v), want the live bit", raw, found)
 			}
 			want := binary.BigEndian.AppendUint64(nil, tc.bits)
 			f.putMetaFeatures(want)
