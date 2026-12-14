@@ -45,6 +45,12 @@ func putCeilingState(tx *bolt.Tx, s admission.CeilingState) error {
 // they must add up to each lane's recorded usage, and none can have been
 // spent after the ceiling's own elapsed time.
 func loadCeiling(tx *bolt.Tx) (admission.CeilingState, error) {
+	return loadCeilingWithFeatures(tx, knownFeatures)
+}
+
+// Opening checks the stored feature mask. Once open, the ceiling remains
+// independently readable by status even if ledger metadata is lost.
+func loadCeilingWithFeatures(tx *bolt.Tx, bits uint64) (admission.CeilingState, error) {
 	s, err := loadCeilingState(tx)
 	if err != nil {
 		return s, err
@@ -55,7 +61,7 @@ func loadCeiling(tx *bolt.Tx) (admission.CeilingState, error) {
 		if decodeErr != nil {
 			return decodeErr
 		}
-		if c.Elapsed > s.Elapsed {
+		if c.Elapsed > s.Elapsed || (c.Range.IsValid() && bits&featureRangeShare == 0) {
 			return admission.ErrCorruptRecord
 		}
 		if c.Lane == admission.LaneGeneral {
@@ -328,27 +334,6 @@ func rangeShares(tx *bolt.Tx, ceiling admission.CeilingState, threshold int) (ad
 		return admission.RangeShares{}, nil, err
 	}
 	return admission.NewRangeShares(ceiling.Limit, threshold, charges), charges, nil
-}
-
-// shareRangeOf is the source range whose share schedule item it of
-// candidate lc spends: charged address and service blocks only.
-func shareRangeOf(it admission.ScheduleItem, lc liveCandidate) (netip.Prefix, bool) {
-	if it.CeilingCost == 0 {
-		return netip.Prefix{}, false
-	}
-	return admission.ShareRange(lc.c.Key.Kind, lc.c.Key.Target)
-}
-
-// shareReady blocks each lane on which an item's source range has spent
-// its share, as slotReady blocks a lane without room: the item is never
-// picked there and holds no turn that delays another range's work.
-func shareReady(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, shares admission.RangeShares) {
-	for i := range items {
-		if rng, ok := shareRangeOf(items[i], byID[items[i].ID]); ok {
-			items[i].BlockedGeneral = items[i].BlockedGeneral || !shares.Fits(rng, admission.LaneGeneral)
-			items[i].BlockedReserved = items[i].BlockedReserved || !shares.Fits(rng, admission.LaneDirect)
-		}
-	}
 }
 
 // loadCharges is every retained charge in key order, oldest first.

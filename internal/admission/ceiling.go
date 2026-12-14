@@ -403,7 +403,7 @@ func (c Charge) record() ([]byte, chargeRecord, error) {
 		return bad("charge has no lane or an invalid cost")
 	case c.Elapsed < 0:
 		return bad("charge elapsed time is negative")
-	case c.Range.IsValid() && SourceRange(c.Range.Addr()) != c.Range:
+	case c.Range != (netip.Prefix{}) && SourceRange(c.Range.Addr()) != c.Range:
 		return bad("charge range is not a source range")
 	}
 	if _, err := ParseActionID(string(c.Action)); err != nil {
@@ -554,10 +554,14 @@ func NewRangeShares(limit uint32, threshold int, charges []Charge) RangeShares {
 }
 
 // Fits reports whether range p may spend one more unit on lane l.
+// Work without a source range spends no share.
 // Reserved-lane work counts only the range's reserved-lane spend, so cheap
 // general evidence never delays the block of its own direct compromise;
 // general work counts all of it.
 func (s RangeShares) Fits(p netip.Prefix, l Lane) bool {
+	if !p.IsValid() {
+		return true
+	}
 	u := s.used[p]
 	if l == LaneGeneral {
 		return u.all < s.share

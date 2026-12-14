@@ -229,13 +229,12 @@ Changing the ceiling:
 - A new ceiling never clears recent spend or grants fresh credit. If the blocks of the last hour exceed the new ceiling, admission waits for them to age out.
 - A restart does not grant a fresh hour either. At its first start admission imports the current hour's block count. If that count cannot be read, it starts without saved credit.
 
-One source range cannot spend the whole limit:
+#### Source range shares
 
-- An IPv4 /24 or IPv6 /64 may spend at most 1/32 of the ceiling, rounded up, on single-address blocks in any hour. If `netblock_threshold` is higher, the share is that threshold.
-- So a range whose addresses are withheld for customers, or held back as collateral, cannot use up the hourly limit one address at a time.
+- Each IPv4 /24 or IPv6 /64 gets a share of 1/32 of the hourly ceiling, rounded up, for single-address blocks. If `netblock_threshold` is higher, the share is that threshold.
 - Work for the reserved part of the ceiling counts only the range's reserved blocks. Other work counts all of them. Weak evidence from a range never delays the block of that range's own direct attack, and one range cannot drain the reserved part either.
-- Work over its range's share waits as `range_share`, with no alert, and never delays another range's work. It runs once the range's oldest counted block leaves the hour. Critical work that ages out while it waits ends stale and alerts as a ceiling wait does.
-- The share applies only while admission executes blocks. Subnet blocks and challenges never count against it. Dry-run forecasts model it and predict `range_share`.
+- Work over its range's share waits as `range_share`, with no alert, and never delays another range's work. It can run once enough counted blocks leave the hour and the lane has credit. Critical work that ages out while it waits ends stale and alerts as a ceiling wait does.
+- The share applies only while admission executes blocks. Observation and previews neither spend the share nor wait for it. Subnet blocks and challenges never count against it. Dry-run forecasts model it and predict `range_share`.
 
 ### PAM blocking
 

@@ -386,7 +386,7 @@ func OpenAdmissionLedger(db *DB, reg *admission.Registry) (*AdmissionLedger, err
 		if _, err := loadIngressState(tx); err != nil {
 			return err
 		}
-		ceiling, ceilingErr := loadCeiling(tx)
+		ceiling, ceilingErr := loadCeilingWithFeatures(tx, bits)
 		if ceilingErr != nil {
 			return ceilingErr
 		}

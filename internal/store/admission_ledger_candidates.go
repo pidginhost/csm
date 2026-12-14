@@ -76,9 +76,6 @@ func putCandidate(tx *bolt.Tx, c admission.Candidate) error {
 	if err == nil && c.Reason == admission.ReasonCustomerStanding {
 		err = addFeature(tx, featureCustomerStanding)
 	}
-	if err == nil && c.Reason == admission.ReasonRangeShare {
-		err = addFeature(tx, featureRangeShare)
-	}
 	if err != nil {
 		return err
 	}

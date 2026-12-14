@@ -77,6 +77,11 @@ func TestAdmissionLedgerStartedPreviewWakeAndDeferrals(t *testing.T) {
 		for _, set := range []*admission.SetOccupancy{nil, {Limit: 5, Unclaimed: 5}} {
 			t.Run(fmt.Sprintf("%s/full set=%t", reason, set != nil), func(t *testing.T) {
 				f := newLedgerFixture(t)
+				if reason == admission.ReasonRangeShare {
+					// Only a previous reservation can introduce this reason.
+					f.applied(time.Hour)
+					f.tickAt(f.wall.Add(time.Hour))
+				}
 				f.begin()
 				var ids []admission.CandidateID
 				for addr, kind := range map[string]admission.Kind{"192.0.2.51": admission.KindChallenge, "192.0.2.52": admission.KindPromote} {
