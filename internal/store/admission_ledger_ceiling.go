@@ -327,7 +327,7 @@ func chargeTx(tx *bolt.Tx, now time.Time, action admission.ActionID, lane admiss
 
 // rangeShares is what each source range has spent of its share of
 // ceiling, with the retained charges it counted, in key order.
-// shortcut: one walk of the retained charges (at most MaxCeiling) per call; keep a per-range index if a large ceiling shows it in profiles.
+// shortcut: one walk of the retained charges (at most MaxCeiling) per call, and NextWake walks them again once per lane and once per over-share (range, lane) pair, each holding at least a share of them; keep a per-range index if a large ceiling shows it in profiles.
 func rangeShares(tx *bolt.Tx, ceiling admission.CeilingState, threshold int) (admission.RangeShares, []admission.Charge, error) {
 	charges, err := loadCharges(tx)
 	if err != nil {
