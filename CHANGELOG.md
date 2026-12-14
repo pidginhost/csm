@@ -50,13 +50,13 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `finding-stream compare` passes a run or preview flip only when that run's status explicitly reports no lost comparison records.
 - `finding-stream compare` fails a mail spray range block that a live admission run neither previewed nor withheld.
 - Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
+- One /24 or /64 can no longer spend more than a small share of `auto_response.max_blocks_per_hour` on single-address blocks.
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
 - With `auto_response.dry_run` on, forecasts show which mail spray and ASN crawl ranges fit, which are already covered and which are withheld.
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists each confirmed replacement.
 - With subnet blocking on, `csm doctor` warns when `netblock_window` is longer than the 7 days admission counts over.
 - Admission skips address blocks covered by a subnet block that lasts at least as long, so removing the subnet can leave those addresses open until detected again.
 - With `netblock` on, live admission now previews netblock subnet blocks while the legacy writer still applies them, and `finding-stream compare` matches the two.
-- One /24 or /64 can no longer spend more than a small share of `auto_response.max_blocks_per_hour` on single-address blocks.
 
 ### Fixed
 

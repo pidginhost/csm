@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -159,8 +160,14 @@ func TestAdmissionLedgerFeaturesSurviveCopies(t *testing.T) {
 			if raw, found := f.rawFeatures(); !found || !bytes.Equal(raw, binary.BigEndian.AppendUint64(nil, 1)) {
 				t.Fatalf("the live start stored features %x (present %v), want the live bit", raw, found)
 			}
+			if tc.bits&featureRangeShare != 0 {
+				f.tickAt(f.wall.Add(time.Second))
+				f.reservedAt("198.51.100.10", f.wall.Add(time.Hour))
+			}
 			want := binary.BigEndian.AppendUint64(nil, tc.bits)
-			f.putMetaFeatures(want)
+			if tc.open == ErrAdmissionSchema {
+				f.putMetaFeatures(want)
+			}
 			clock, err := ReadAdmissionClock(f.db)
 			if err != nil {
 				t.Fatal(err)
@@ -207,6 +214,15 @@ func TestAdmissionLedgerFeaturesSurviveCopies(t *testing.T) {
 			}
 			if tc.open == nil && !l.LiveStarted() {
 				t.Fatal("the imported ledger forgot its live start")
+			}
+			if tc.open == nil && tc.bits&featureRangeShare != 0 {
+				_, charges, snapshotErr := l.CeilingSnapshot()
+				if snapshotErr != nil {
+					t.Fatal(snapshotErr)
+				}
+				if len(charges) != 2 || charges[0].Range.IsValid() || charges[1].Range != netip.MustParsePrefix("198.51.100.0/24") {
+					t.Fatalf("restored charges = %+v, want only the live reservation to name its range", charges)
+				}
 			}
 			if got, readErr := ReadAdmissionClock(restored); readErr != nil || got != clock {
 				t.Fatalf("imported clock = %+v (%v), want %+v", got, readErr, clock)

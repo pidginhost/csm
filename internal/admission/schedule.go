@@ -419,15 +419,20 @@ func Schedule(items []ScheduleItem, st ScheduleState, lim ScheduleLimits) ([]Pic
 			take(it, lane)
 		}
 	}
-	// A scope keeps its turn only while it has work left in the ring; a
-	// scope that emptied starts afresh, as in deficit round robin.
+	// The last pick can exhaust a range without another call to lane.
+	// In particular, reserved picks can fill the batch before general
+	// work gets a turn. Recheck both promises against the final spend.
+	s.held(&s.st.GeneralHold, own)
+	s.held(&s.st.ReservedHold, own)
+	// A scope keeps its turn only while it has work left within its
+	// share on that lane.
 	var left [ringCount]map[string]bool
 	for r := range left {
 		left[r] = map[string]bool{}
 	}
 	for i := range own {
 		for r := range left {
-			if !s.picked[own[i].ID] && memberOf(r, &own[i]) {
+			if !s.picked[own[i].ID] && memberOf(r, &own[i]) && s.fitsRange(&own[i], r >= ringDirect) {
 				left[r][own[i].Scope] = true
 			}
 		}
