@@ -632,8 +632,8 @@ func TestASNCrawlFindingCarriesConstituents(t *testing.T) {
 }
 
 // Each subnet carries and mints only the newest addresses, plus the newest
-// forwarded address and known edge if older. A direct address without a
-// kept line supplies no evidence.
+// direct address, forwarded address and known edge if older. A direct
+// address without a kept line supplies no evidence.
 func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	withKnownProxyPrefixes(t, "198.51.100.200/31")
 	SetASNLookup(func(string) (uint, string) { return 64500, "DocNet" })
@@ -673,12 +673,12 @@ func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	seen("192.0.2.50", 10, true, false)
 	seen("203.0.113.1", 20, true, true)
 	seen("203.0.113.2", 30, true, true)
-	wantFirst = append(wantFirst, "198.51.100.100", "198.51.100.200")
+	wantFirst = append(wantFirst, "198.51.100.5", "198.51.100.100", "198.51.100.200")
 	out := s.emitASNCrawl(cfg)
 	if len(out) != 1 {
 		t.Fatalf("findings %+v, want one crawl", out)
 	}
-	if got, want := len(out[0].SprayConstituents), bound+2+2; got != want {
+	if got, want := len(out[0].SprayConstituents), bound+3+2; got != want {
 		t.Fatalf("scan kept %d addresses, want %d: the newest of each subnet and its veto picks", got, want)
 	}
 	a, minted := withCrawlAdmission(t)
@@ -709,8 +709,8 @@ func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 	if !maps.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("constituents by subnet %v, want %v", got, want)
 	}
-	if n := len(got["198.51.100.0/24"]); n != bound+2 {
-		t.Fatalf("subnet carries %d addresses to mint, want %d", n, bound+2)
+	if n := len(got["198.51.100.0/24"]); n != bound+3 {
+		t.Fatalf("subnet carries %d addresses to mint, want %d", n, bound+3)
 	}
 }
 
@@ -784,8 +784,9 @@ func TestASNCrawlMixedCrawlersExposeForwardedSibling(t *testing.T) {
 // A crawl finding is kept with the pending findings, so each subnet carries
 // only its newest addresses and, beyond them, the newest address of each
 // kind that vetoes the subnet: a client only a trusted proxy forwarded, a
-// known edge, and a client the peer log already shows behind a proxy. An
-// older mixed address is not one of them.
+// known edge, and a client the peer log already shows behind a proxy. It
+// also carries the newest older address seen connecting directly, here
+// the newest untracked one, so an older mixed address is not carried.
 func TestASNCrawlFindingBoundsConstituents(t *testing.T) {
 	const tracked, bound = 180, 4 * admission.MaxRoots
 	for _, tc := range []struct {
@@ -841,7 +842,7 @@ func TestASNCrawlFindingBoundsConstituents(t *testing.T) {
 			tc.set(t, s, asn, "198.51.100.2", "198.51.100.1")
 			asn.ips["203.0.113.1"] = scanRecord{stream: "domlog", cursor: "crawl-203.0.113.1", at: f.Timestamp, kind: admission.AttributionHTTPPeer}
 			f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, liveAutoBlockConfig(t))
-			want := append(slices.Clone(newest), "203.0.113.1")
+			want := append(slices.Clone(newest), "203.0.113.1", fmt.Sprintf("198.51.100.%d", tracked-bound))
 			if tc.veto {
 				want = append(want, "198.51.100.2")
 			}
