@@ -42,15 +42,11 @@ A tier with no open item has no heading below.
 These gates run in the internal CI pipeline, which requires signed
 multi-architecture builds, fixture privacy, the pinned clean corpus, the
 production-tag and real-kernel jobs, release preflight and cloud integration
-on fresh servers. Three gates are open:
+on fresh servers, including the licensed cPanel test server (see
+[cPanel release tests](docs/src/cpanel-release-tests.md) and
+[cPanel release test coverage](#cpanel-release-test-coverage)). Two gates are
+open:
 
-- [ ] A licensed cPanel environment on every tag; see
-  [cPanel release tests](docs/src/cpanel-release-tests.md). The integration
-  job restores the licensed test server to a clean snapshot per run instead
-  of creating a server. Open until a pipeline passes against it and
-  `CSM_RELEASE_WITHOUT_CPANEL` is removed. What the cPanel test does not yet
-  cover is tracked under
-  [cPanel release test coverage](#cpanel-release-test-coverage).
 - [ ] Detection-quality evidence per release, as defined under
   [detection quality metrics](#detection-quality-metrics-per-release).
 - [ ] Kernel tests on the deployed kernel line. The real-kernel job runs on
