@@ -264,11 +264,13 @@ func (l *AdmissionLedger) SetCollateral(lookup admission.CollateralLookup) {
 }
 
 // ready refuses queued candidate c as a reservation of it would before
-// charging anything: during its retry backoff, once stale, when withheld
-// for customer standing or as collateral, or while an unresolved attempt
-// holds its target.
+// charging anything: during its retry backoff, once stale, as a netblock
+// range its count no longer supports, when withheld for customer standing
+// or as collateral, or while an unresolved attempt holds its target.
 func (q *queueTx) ready(c admission.Candidate) error {
 	switch {
+	case !q.netblockSupported(c):
+		return refusal(admission.ReasonDisabled, "the netblock rule no longer supports the range")
 	case q.now.Before(c.NotBefore):
 		return admission.ErrNotReady
 	case !q.now.Before(c.AgeOut):
@@ -459,6 +461,8 @@ func (l *AdmissionLedger) reserveTx(q *queueTx, id admission.CandidateID, lane a
 		// Only a comparison before live start reserves a preview. That
 		// attempt ends in this transaction and cannot reach execution.
 		return c, admission.AttemptRecord{}, false, admission.ErrTransitionConflict
+	case !q.netblockSupported(c) || (hold && c.Entry == admission.EntryNetblock && !q.netblock.Execute):
+		return c, admission.AttemptRecord{}, false, refusal(admission.ReasonDisabled, "the netblock rule no longer allows the range")
 	case now.Before(c.NotBefore):
 		return c, admission.AttemptRecord{}, false, admission.ErrNotReady
 	case !now.Before(c.AgeOut):
@@ -662,7 +666,7 @@ func (l *AdmissionLedger) finish(id admission.ActionID, d admission.Disposition,
 	}
 	var outC admission.Candidate
 	var outA admission.AttemptRecord
-	err = l.update("finish", func(tx *bolt.Tx) error {
+	err = l.updateWithNetblock("finish", func(tx *bolt.Tx, derive netblockDeriver) error {
 		a, c, loadErr := attemptAndCandidate(tx, id)
 		if loadErr != nil {
 			return loadErr
@@ -690,6 +694,9 @@ func (l *AdmissionLedger) finish(id admission.ActionID, d admission.Disposition,
 		}
 		if putErr := putCandidate(tx, c); putErr != nil {
 			return putErr
+		}
+		if deriveErr := derive(q, c.Roots); deriveErr != nil {
+			return deriveErr
 		}
 		return q.flush()
 	})

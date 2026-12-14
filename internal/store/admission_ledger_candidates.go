@@ -323,7 +323,7 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	local := !centralArrival(req, primary)
 	if cur.State != admission.StateQueued {
 		if local {
-			if _, err = q.claimLocal(&cur); err != nil {
+			if _, err = q.claimLocal(&cur, req, primary); err != nil {
 				return admission.Candidate{}, false, err
 			}
 		}
@@ -333,7 +333,7 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
 	}
 	if local {
-		if _, err = q.claimLocal(&cur); err != nil {
+		if _, err = q.claimLocal(&cur, req, primary); err != nil {
 			return admission.Candidate{}, false, err
 		}
 	}
@@ -428,8 +428,8 @@ func minTime(a, b time.Time) time.Time {
 }
 
 // PreviewLegacyRanges restores the routing of queued ranges from a writer
-// that did not stamp its previews. An unattempted crawl range belongs to
-// legacy even when the entry is executable.
+// that did not stamp its previews: an unattempted range outside the
+// executable entries belongs to legacy.
 func (l *AdmissionLedger) PreviewLegacyRanges(entries []admission.Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -439,7 +439,7 @@ func (l *AdmissionLedger) PreviewLegacyRanges(entries []admission.Entry) error {
 			if err != nil {
 				return err
 			}
-			if c.Key.Kind == admission.KindBlockSubnet && !c.Preview && c.Attempts == 0 && (c.Key.Kind.LegacyRange(c.Entry) || !slices.Contains(entries, c.Entry)) {
+			if c.Key.Kind == admission.KindBlockSubnet && !c.Preview && c.Attempts == 0 && !slices.Contains(entries, c.Entry) {
 				c.Preview = true
 				return putCandidate(tx, c)
 			}

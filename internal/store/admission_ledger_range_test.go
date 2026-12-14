@@ -76,7 +76,7 @@ func TestAdmissionLedgerRangeEffectSetsFeature(t *testing.T) {
 		t.Fatalf("features %#x after a verified range, want the range bit", bits)
 	}
 	f.reopen()
-	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<8))
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<9))
 	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
 		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
 	}
@@ -647,6 +647,25 @@ func TestExhaustedWithheldRangeSetsFeature(t *testing.T) {
 	}
 	if bits, _ := f.metaFeatures(); bits&featureRanges == 0 {
 		t.Fatalf("features %#x after an exhausted withheld range, want the range bit", bits)
+	}
+}
+
+// A crawl range listed executable is not legacy work: restoring legacy
+// previews leaves it for admission, as it does any executable range.
+func TestPreviewLegacyRangesLeavesExecutableCrawlRange(t *testing.T) {
+	f := newLedgerFixture(t)
+	prefix, err := admission.CanonicalPrefix("203.0.113.0/24", admission.Caps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := f.request("203.0.113.7", f.published(evidenceSpec{target: "203.0.113.7", cursor: "crawl", severity: admission.SeverityHigh}))
+	req.Kind, req.Target, req.Entry = admission.KindBlockSubnet, prefix, admission.EntryASNCrawl
+	_, id := f.enqueue(req)
+	if err = f.l.PreviewLegacyRanges([]admission.Entry{admission.EntryASNCrawl}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.candidateOf(id); c.Preview || c.State != admission.StateQueued {
+		t.Fatalf("executable crawl range: state %s, preview %v; want queued for admission", c.State, c.Preview)
 	}
 }
 

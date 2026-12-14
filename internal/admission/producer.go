@@ -61,7 +61,9 @@ const (
 
 func (k ObservationKind) Valid() bool { return k >= ObservationLogCursor && k < observationEnd }
 
-// maxProducerChecks bounds one producer's check list.
+// maxProducerChecks bounds one producer's check list. The netblock derived
+// entry wraps every address check, so more address checks than this fail
+// registration at daemon start; a CI test catches that first.
 const maxProducerChecks = 32
 
 // ProducerSpec is what a producer registers. Checks are exact names; a

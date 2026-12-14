@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func TestDerivedEntriesWrapPublishedRoots(t *testing.T) {
 			t.Errorf("%s: %v", spec.ID, err)
 		}
 	}
-	for _, e := range []admission.Entry{admission.EntryMailSubnet, admission.EntryASNCrawl} {
+	for _, e := range []admission.Entry{admission.EntryMailSubnet, admission.EntryASNCrawl, admission.EntryNetblock} {
 		if !entries[e] {
 			t.Errorf("no producer binds %s", e)
 		}
@@ -156,20 +157,26 @@ func TestMailSprayWithoutConstituentsAnswersItsOwnObservation(t *testing.T) {
 }
 
 // A Critical crawl asks admission to block each of its subnets through the
-// crawl entry; a subnet touching infra space asks for nothing.
+// crawl entry, as a mail spray does, before legacy's own guards: a subnet
+// touching infra space is asked for too, so admission records its
+// collateral answer, and legacy still skips it.
 func TestCrawlAsksAdmissionPerSubnet(t *testing.T) {
 	a := withAdmission(t)
-	withBlocker(t)
+	b := withBlocker(t)
 	withChallengeList(t, nil)
 	cfg := liveAutoBlockConfig(t)
 	cfg.InfraIPs = []string{"203.0.113.9"}
 	AutoBlockIPs(cfg, []alert.Finding{{Check: "http_asn_crawl", Severity: alert.Critical, Message: "crawl", CIDRs: []string{"198.51.100.0/24", "203.0.113.0/24", "192.0.2.0/24"}}})
 	want := []respondCall{
 		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "198.51.100.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
+		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "203.0.113.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
 		{kind: admission.KindBlockSubnet, check: "http_asn_crawl", target: "192.0.2.0/24", via: admission.EntryASNCrawl, rooted: true, preview: true},
 	}
 	if got := a.responses(); !sameResponses(got, want) {
 		t.Fatalf("responses = %+v", got)
+	}
+	if !slices.Equal(b.blockedSubnet, []string{"198.51.100.0/24", "192.0.2.0/24"}) {
+		t.Fatalf("legacy subnets %v, want all but the infra subnet", b.blockedSubnet)
 	}
 }
 
@@ -192,6 +199,40 @@ func TestNetblockAsksAdmissionWithoutARoot(t *testing.T) {
 	}
 	if len(blocker.subnets) != 1 || len(netblock) != 1 || netblock[0] != (respondCall{kind: admission.KindBlockSubnet, via: admission.EntryNetblock}) {
 		t.Fatalf("legacy subnets %v, netblock responses %+v", blocker.subnets, netblock)
+	}
+}
+
+// While admission applies netblock ranges itself, legacy neither blocks a
+// range nor hands it over without a root. Admission applying other entries
+// leaves the range to legacy.
+func TestNetblockLeftToAdmissionWhileItExecutes(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%v", owned), func(t *testing.T) {
+			a := withAdmission(t)
+			a.executes = true
+			a.entries = []admission.Entry{admission.EntryChallengeTimeout}
+			if owned {
+				a.entries = append(a.entries, admission.EntryNetblock)
+			}
+			cfg := netblockWindowConfig(t)
+			blocker := newNetblockBlocker()
+			blocker.live["198.51.100.37"] = struct{}{}
+			blocker.live["198.51.100.144"] = struct{}{}
+			swapBlocker(t, blocker)
+			AutoBlockIPs(cfg, bruteForceFrom("198.51.100.158"))
+			netblock := 0
+			for _, c := range a.responses() {
+				if c.via == admission.EntryNetblock {
+					netblock++
+				}
+			}
+			if _, ok := blocker.live["198.51.100.158"]; !ok {
+				t.Fatal("legacy did not block the address")
+			}
+			if want := map[bool]int{false: 1, true: 0}[owned]; len(blocker.subnets) != want || netblock != want {
+				t.Fatalf("legacy subnets %v, netblock responses %d, want %d of each", blocker.subnets, netblock, want)
+			}
+		})
 	}
 }
 

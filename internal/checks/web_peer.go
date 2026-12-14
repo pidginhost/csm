@@ -2,6 +2,7 @@ package checks
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -194,6 +195,44 @@ func (r peerRun) within(from, to time.Time) bool {
 type peerSeen struct {
 	direct, proxied, forged peerRun
 	lostThrough             time.Time
+	// A direct visit anywhere in the longer crawl window rules out a
+	// proxy-only client. It cannot certify a later request as direct.
+	crawlDirect []peerRun // Disjoint runs, newest first.
+}
+
+// Each gap exceeds webPeerWindow. One run per started hour of crawl
+// lookback, plus the peer retention period, covers delayed requests
+// without keeping a growing history for a long-lived client.
+func crawlRunLimit() int {
+	minutes := config.DefaultHTTPASNCrawlWindowMin
+	if cfg := config.Active(); cfg != nil && cfg.Thresholds.HTTPASNCrawlWindowMin > 0 {
+		minutes = cfg.Thresholds.HTTPASNCrawlWindowMin
+	}
+	return int(webPeerRetention/webPeerWindow) + 1 + (minutes-1)/int(webPeerWindow/time.Minute)
+}
+
+// Keep both ends of each run. A delayed request can predate every
+// direct visit or lie entirely in the gap between two older runs.
+func (s *peerSeen) observeCrawlDirect(at time.Time) {
+	const span = webPeerWindow + webPeerSkew
+	runs := s.crawlDirect
+	i := 0
+	for i < len(runs) && at.Before(runs[i].first.Add(-span)) {
+		i++
+	}
+	if i < len(runs) && !at.After(runs[i].last.Add(span)) {
+		runs[i].add(at, span)
+		// An out-of-order visit can bridge two runs.
+		if i+1 < len(runs) && !runs[i+1].last.Before(runs[i].first.Add(-span)) {
+			runs[i].first = runs[i+1].first
+			s.crawlDirect = slices.Delete(runs, i+1, i+2)
+		}
+		return
+	}
+	limit := crawlRunLimit()
+	if i < limit {
+		s.crawlDirect = slices.Insert(runs[:min(len(runs), limit-1)], i, peerRun{first: at, last: at})
+	}
 }
 
 type webPeerIndex struct {
@@ -255,9 +294,8 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 	var lostThrough time.Time
 	switch class {
 	case PeerDirect:
-		// Direct evidence uses only the request's forward window. Dropping
-		// an older direct run cannot hide a refusal or authorize an address.
 		seen.direct.add(at, webPeerSkew)
+		seen.observeCrawlDirect(at)
 	case PeerProxied:
 		lostThrough = seen.proxied.add(at, webPeerWindow+webPeerSkew)
 	default:
@@ -294,11 +332,14 @@ func WebPeerVerdict(client netip.Addr, at time.Time) PeerVerdict {
 func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	return x.verdictLocked(x.clients[client], at)
+}
+
+func (x *webPeerIndex) verdictLocked(seen *peerSeen, at time.Time) PeerVerdict {
 	from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
 	if !x.lostThrough.IsZero() && !from.After(x.lostThrough) {
 		return PeerUnknown
 	}
-	seen := x.clients[client]
 	switch {
 	case seen == nil:
 		return PeerUnknown
@@ -315,6 +356,25 @@ func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 		return PeerDirect
 	}
 	return PeerUnknown
+}
+
+// Read both classes under one lock. A proxy line alone can withhold a
+// range only if no direct visit falls in the same window.
+func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResult {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	seen := x.clients[client.Unmap()]
+	result := crawlPeerResult{verdict: x.verdictLocked(seen, at)}
+	if seen != nil {
+		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
+		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, func(r peerRun) bool {
+			return r.within(from, to)
+		})
+		if result.mayBeDirect && result.verdict == PeerProxied {
+			result.verdict = PeerUnknown
+		}
+	}
+	return result
 }
 
 // settledWebPeerVerdict is WebPeerVerdict for a finding whose line was read

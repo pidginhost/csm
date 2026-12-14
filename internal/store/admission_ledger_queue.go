@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"net/netip"
 	"sort"
 	"time"
 
@@ -193,6 +194,13 @@ type queueTx struct {
 	executed map[admission.ActionID]admission.EpisodeClock
 	// long is the handle's long-block rule (AdmissionLedger.long).
 	long admission.LongPolicy
+	// netblock and c2Listed are the handle's netblock rule and C2 lookup
+	// (AdmissionLedger.netblock, AdmissionLedger.c2Listed).
+	netblock admission.NetblockPolicy
+	c2Listed func(netip.Addr) bool
+	// netblockDue is the source range a block counted in this transaction
+	// brought to the netblock threshold, until deriveNetblock takes it.
+	netblockDue netip.Prefix
 	// standing is the handle's standing lookup (AdmissionLedger.standing).
 	standing admission.StandingLookup
 	// collateral is the handle's collateral lookup
@@ -207,6 +215,7 @@ func (l *AdmissionLedger) openQueue(tx *bolt.Tx, now time.Time) (*queueTx, error
 	}
 	q.held, q.heldDelta, q.started, q.degraded, q.set, q.imports, q.waiting = l.held, l.heldDelta, l.live, l.degraded, l.set, l.imports, l.waiting
 	q.executed, q.refused, q.long, q.standing, q.collateral = l.executed, &l.refused, l.long, l.standing, l.collateral
+	q.netblock, q.c2Listed = l.netblock, l.c2Listed
 	return q, nil
 }
 
@@ -477,6 +486,9 @@ func (q *queueTx) check(lc liveCandidate, timed bool) (admission.Assessment, adm
 	}
 	if _, refused := admission.ReasonOf(err); err != nil && !refused {
 		return admission.Assessment{}, 0, 0, err
+	}
+	if timed && !q.netblockSupported(c) {
+		return admission.Assessment{}, admission.ReasonDisabled, 0, nil
 	}
 	if timed && (!q.now.Before(c.AgeOut) || (c.Attempts > 0 && !q.now.Before(c.ExpiresAt))) {
 		return admission.Assessment{}, admission.ReasonStale, 0, nil
@@ -1305,7 +1317,7 @@ func (q *queueTx) scheduleItems(live []liveCandidate, room uint64, answers map[a
 		// preview of any kind spends nothing, so it takes no lane's room
 		// from work that does.
 		block := lc.c.Key.Kind == admission.KindBlockIP || lc.c.Key.Kind == admission.KindBlockSubnet
-		if answers[lc.id] == admission.AnswerAllow || (q.started && (!block || lc.c.PreviewOnly())) {
+		if answers[lc.id] == admission.AnswerAllow || (q.started && (!block || lc.c.Preview)) {
 			cost, bytes, recovery, fits = 0, 0, 0, true
 		}
 		items = append(items, admission.ScheduleItem{

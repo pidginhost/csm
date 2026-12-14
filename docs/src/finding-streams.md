@@ -277,7 +277,7 @@ Each run's part of the report ends with a gate verdict. Only the run that the st
 - No preview flip the status lists fails. See [Preview flips](#preview-flips).
 - The totals of Invalid refusals and of queue overflow refusals are both zero.
 - The status file explicitly reports `comparison_incomplete` as `false` for the run. If the value is missing or null, the gate fails and reports that the loss state is unknown.
-- Three blocks are matched for every entry the status lists. This includes mail spray ranges when admission runs them. ASN crawl ranges stay with the legacy writer.
+- Three blocks are matched for every entry the status lists. This includes mail spray and ASN crawl ranges when admission runs them.
 - Three blocks are matched for every scan check that blocked, even if a later configuration change removes scan blocking from the status.
 
 The two three-block conditions have a time limit, and two cases never pass:
@@ -334,7 +334,9 @@ A dry run or an owner before the live start records range observations in hourly
 
 Compare never sees a verified range replace the shorter address blocks inside it, or the owner remove a range an exempt list came to cover. The owner records each such removal as a `lift` row in the firewall audit, which is not among compare's inputs.
 
-For runs that accept hourly explanations, and for ASN crawl ranges in any run, the hourly count explains each `customer_standing` refusal once. A `collateral` refused step explains its own mail spray or ASN crawl range. A netblock escalation needs its own evidence even when it inherits the same finding and prefix. See [Which refusals count as explained](#which-refusals-count-as-explained).
+For mail spray ranges in runs that accept hourly explanations, and for ASN crawl ranges in any run, the hourly count explains each `customer_standing` refusal once. A `collateral` refused step explains its own mail spray, ASN crawl or netblock range.
+
+The finding that completed the netblock count can differ from the one legacy names. Compare matches an observation or a refusal for collateral or customer standing on the same prefix within an hour. The step must name a finding from an address check that can support a netblock. For a block with a finding ID, the hourly customer standing count cannot replace the step. A mail spray or ASN crawl step never explains it, even when it inherits the same finding and prefix. See [Which refusals count as explained](#which-refusals-count-as-explained).
 
 ### What you must still verify
 
@@ -576,8 +578,8 @@ When both runs can explain several boundary blocks, matching assigns distinct ro
 |---------|---------------|
 | Attribution | Scan-pass provenance gaps for checks served through the matching entry. |
 | Policy | Netblock, repeat-offender escalation, challenge timeout, incident or incident spray paths without a retained root. |
-| Customer standing | A block counted under its finding's check. A block with no finding ID can spend the unknown check's count. A missing linked finding leaves the check unproven. |
-| Collateral | A mail spray or ASN crawl range block, through the owner's refused step for that range only. |
+| Customer standing | A netblock with a finding ID needs its range step. Other blocks use the count under the finding's check. A block with no finding ID can spend the unknown check's count. A missing linked finding leaves the check unproven. |
+| Collateral | A mail spray, ASN crawl or netblock range block, through the owner's refused step for that range only. |
 
 A rootless derived path may spend its fixed unknown-check policy count without a finding link. Rootless designed-refusal matches consume aggregate counts and provide no finding join.
 

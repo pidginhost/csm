@@ -179,9 +179,10 @@ func loadEffect(tx *bolt.Tx, a admission.AttemptRecord) (admission.EffectRecord,
 // hold needs, and what it did to the victim it claimed (v): a proven
 // removal evicts the victim, whose record gives up its slot and stays,
 // evicted, until its expiry; a spared victim returns to the pool. A range
-// replaces the shorter address blocks inside it. An attempt without a
-// record (a preview, or one reserved by an earlier build) holds no slot.
-// The block counts a long-block strike.
+// replaces the shorter address blocks inside it and answers the blocks
+// verified before it in its source range. An attempt without a record (a
+// preview, or one reserved by an earlier build) holds no slot. The block
+// counts a long-block strike and toward its source range's netblock.
 func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, v admission.VictimOutcome, elapsed time.Duration, verifiedEnd time.Time) error {
 	rec, key, found, err := loadEffect(q.tx, a)
 	if err != nil {
@@ -190,10 +191,10 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 	if !found {
 		// Expiry can release a live block's slot before its outcome arrives.
 		// Its candidate still identifies the block that was applied.
-		if q.started && c.Key.Kind == admission.KindBlockIP && !q.now.Before(a.ExpiresAt) {
-			return q.strike(c, verifiedEnd)
+		if !q.started || q.now.Before(a.ExpiresAt) {
+			return nil
 		}
-		return nil
+		return q.countVerified(c, a.Finished, verifiedEnd)
 	}
 	if rec.Victim != (admission.EffectRef{}) {
 		if err = q.endClaim(rec.Victim, rec.Action, v == admission.VictimRemoved); err != nil {
@@ -213,8 +214,18 @@ func (q *queueTx) markApplied(a admission.AttemptRecord, c admission.Candidate, 
 			return err
 		}
 	}
-	// Only a live ledger has effect records, so strikes are live-only.
-	return q.strike(c, verifiedEnd)
+	return q.countVerified(c, a.Finished, verifiedEnd)
+}
+
+// Verification counts even if the effect's slot has already expired.
+func (q *queueTx) countVerified(c admission.Candidate, at, verifiedEnd time.Time) error {
+	if c.Key.Kind == admission.KindBlockSubnet {
+		return q.answerRange(c.Key.Target.Prefix(), at)
+	}
+	if err := q.strike(c, verifiedEnd); err != nil {
+		return err
+	}
+	return q.indexBlock(c, at)
 }
 
 // replaceMembers releases, as verified range r is recorded, each live

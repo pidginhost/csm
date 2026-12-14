@@ -103,11 +103,22 @@ func ForgetNetblockHistory(statePath, ip string, clear func()) error {
 	return err
 }
 
-// netblockWindow resolves the counting window. Load fills the default and
-// validation rejects anything unparseable, so the fallback only covers a
-// Config assembled in code.
+// netblockWindow resolves the legacy counting window. It keeps the configured
+// value; only admission clamps it to its history (config.NetBlockWindowDuration).
+// Load fills the default and validation rejects anything unparseable, so the
+// fallback only covers a Config assembled in code.
 func netblockWindow(cfg *config.Config) time.Duration {
 	return parseExpiryWithDefault(cfg.AutoResponse.NetBlockWindow, config.DefaultNetBlockWindow)
+}
+
+// NetBlockThreshold is the configured netblock threshold. Load fills the
+// default and validation rejects anything lower, so the fallback only
+// covers a Config assembled in code.
+func NetBlockThreshold(cfg *config.Config) int {
+	if cfg.AutoResponse.NetBlockThreshold < config.MinBlockEscalationCount {
+		return config.DefaultNetBlockThreshold
+	}
+	return cfg.AutoResponse.NetBlockThreshold
 }
 
 // reconcileBlockRows checks ownership against the current firewall rows.

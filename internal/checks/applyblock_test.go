@@ -542,6 +542,23 @@ func TestAdmissionRangeHistoryPrunesExpiredMarkersAndKeepsLiveOnes(t *testing.T)
 	}
 }
 
+// The subnet marker prune keeps the configured window, longer than the
+// history admission keeps.
+func TestAdmissionRangeHistoryKeepsConfiguredWindow(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.NetBlockWindow = "720h"
+	now := autoBlockNow()
+	kept := "192.0.2.0/24"
+	mustSaveNetblockHistory(t, cfg.StatePath, &netblockHistory{IPs: map[string]time.Time{}, Subnets: map[string]time.Time{kept: now.Add(-8 * 24 * time.Hour)}})
+	next := AdmissionBlock{CIDR: "203.0.113.0/24", BlockedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if got := RecordAdmissionBlocks(cfg, []AdmissionBlock{next}); len(got) != 1 {
+		t.Fatalf("delivery produced %d findings", len(got))
+	}
+	if _, ok := mustLoadNetblockHistory(t, cfg.StatePath).Subnets[kept]; !ok {
+		t.Error("prune dropped a range marker inside the configured 720h window")
+	}
+}
+
 // historyAbsent reads the netblock history as missing, so it loads empty,
 // while its path is a directory a save cannot replace.
 type historyAbsent struct {

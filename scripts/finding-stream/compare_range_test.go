@@ -65,6 +65,65 @@ func TestCompareNetblockCannotSpendSprayPreview(t *testing.T) {
 	}
 }
 
+// A netblock range rests on the newest root of the block that brought its
+// prefix to the threshold, which need not be the finding legacy names. Its
+// step on the same prefix explains the legacy netblock block; a step out of
+// bounds, on another prefix or from a subnet summary does not.
+func TestCompareNetblockMatchedByItsRangeStep(t *testing.T) {
+	legacyFid, rootFid, sprayFid := "fid-"+strings.Repeat("5", 32), "fid-"+strings.Repeat("6", 32), "fid-"+strings.Repeat("7", 32)
+	summaryFid := "fid-" + strings.Repeat("8", 32)
+	netblock := rangeBlock(legacyFid, 5*time.Minute)
+	netblock.ReasonKind = "netblock"
+	findings := []alert.AuditEvent{
+		{V: 1, Timestamp: compareTS, FindingID: legacyFid, Severity: "HIGH", Check: "pam_bruteforce"},
+		{V: 1, Timestamp: compareTS, FindingID: rootFid, Severity: "HIGH", Check: "wp_login_bruteforce"},
+		rangeFinding(sprayFid),
+		{V: 1, Timestamp: compareTS, FindingID: summaryFid, Severity: "HIGH", Check: "auto_block"},
+	}
+	elsewhere := rangeStep(rootFid, 6*time.Minute, "")
+	elsewhere.Target = compareOtherAddr
+	for name, tc := range map[string]struct {
+		step anonAction
+		want string
+	}{
+		"its step":                 {rangeStep(rootFid, 6*time.Minute, ""), "  matched by an admission step: 1\n"},
+		"a step on legacy's root":  {rangeStep(legacyFid, 6*time.Minute, ""), "  matched by an admission step: 1\n"},
+		"a withheld step":          {rangeStep(rootFid, 6*time.Minute, rangeRefusal), "  explained by a designed refusal: 1 (collateral 1)\n"},
+		"a customer withhold":      {rangeStep(rootFid, 6*time.Minute, stepRefusal), "  explained by a designed refusal: 1 (customer_standing 1)\n"},
+		"a step out of bounds":     {rangeStep(rootFid, 2*time.Hour, ""), "  unexplained: 1: FAIL\n"},
+		"a step on another prefix": {elsewhere, "  unexplained: 1: FAIL\n"},
+		"a response summary":       {rangeStep(summaryFid, 6*time.Minute, ""), "  unexplained: 1: FAIL\n"},
+		"a spray step":             {rangeStep(sprayFid, 6*time.Minute, ""), "  unexplained: 1: FAIL\n"},
+	} {
+		rows := append([]anonAction{netblock, tc.step}, window(2, 48*time.Hour)...)
+		report := compareGate(t, findings, rows, flipStatusFile(t, 2, []string{"scan", "netblock"}, nil))
+		if !strings.Contains(report, tc.want) {
+			t.Errorf("%s: missing %q:\n%s", name, tc.want, report)
+		}
+	}
+}
+
+// The step and the hourly count describe one refusal. Only the step
+// identifies which of two prefixes the owner withheld.
+func TestCompareNetblockStandingUsesTheRightPrefix(t *testing.T) {
+	fid := "fid-" + strings.Repeat("a", 32)
+	block := rangeBlock(fid, 5*time.Minute)
+	block.ReasonKind = "netblock"
+	other := block
+	other.Target = compareOtherAddr
+	step := rangeStep(fid, 6*time.Minute, stepRefusal)
+	count := summary(time.Hour, "pam_bruteforce", "refused", stepRefusal, 1)
+	count.Entry, count.Action, count.Epoch = "netblock", "block_subnet", 2
+	findings := []alert.AuditEvent{{V: 1, Timestamp: compareTS, FindingID: fid, Severity: "HIGH", Check: count.Check}}
+	for _, blocks := range [][]anonAction{{other}, {other, block}} {
+		rows := append(append(blocks, step, count), window(2, 48*time.Hour)...)
+		report := compareGate(t, findings, rows, ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false))
+		if !strings.Contains(report, "  unexplained: 1: FAIL\n") {
+			t.Errorf("the refusal explained the wrong prefix:\n%s", report)
+		}
+	}
+}
+
 // Two consecutive runs summarize the restart hour. Only the run named by
 // the live status requires a step, even for a row in both reports.
 func TestCompareRangeAtRestartUsesEachRunsEvidence(t *testing.T) {
@@ -174,6 +233,13 @@ func TestUnsupportedRangeStepIsRecordedButCannotExplainBlock(t *testing.T) {
 		append([]anonAction{block, step}, window(2, 48*time.Hour)...), ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false))
 	if !strings.Contains(report, "unexplained: 1: FAIL") || !strings.Contains(report, "verdict: FAIL") {
 		t.Fatalf("unsupported containment explained a legacy range block:\n%s", report)
+	}
+}
+
+func TestCompareReadsExecutableASNCrawlEntry(t *testing.T) {
+	report := compareGate(t, nil, window(2, 48*time.Hour), statusFile(t, 2, "asn_crawl"))
+	if !strings.Contains(report, "  asn_crawl: 0 legacy, 0 matched: short\n") {
+		t.Fatalf("missing ASN crawl coverage floor:\n%s", report)
 	}
 }
 

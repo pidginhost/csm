@@ -149,9 +149,9 @@ func refuseAttribution(c Cause, detail string) error {
 }
 
 // BindTarget refuses a response target e does not attribute. A response
-// acts on e's address, or a service on it; only a range entry, whose
-// registered checks count the addresses of a range, may act on a prefix
-// holding it. via zero is e's own entry.
+// acts on e's address, or a service on it; only a range entry, which counts
+// the addresses of a range, may act on a prefix holding it. via zero is e's
+// own entry.
 func BindTarget(target Target, via Entry, e Evidence) error {
 	if via == 0 {
 		via = e.Entry()

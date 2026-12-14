@@ -85,7 +85,7 @@ func (l *AdmissionLedger) EnqueueGroup(arrivals []admission.Arrival, checkpoint 
 	}
 	var out []admission.ArrivalResult
 	var revision int
-	err = l.update("group", func(tx *bolt.Tx) error {
+	err = l.updateWithNetblock("group", func(tx *bolt.Tx, derive netblockDeriver) error {
 		ingress, txErr := loadIngressState(tx)
 		if txErr != nil {
 			return txErr
@@ -117,6 +117,12 @@ func (l *AdmissionLedger) EnqueueGroup(arrivals []admission.Arrival, checkpoint 
 		out = make([]admission.ArrivalResult, len(arrivals))
 		for i, a := range arrivals {
 			id, created, claimed, arriveErr := l.arriveTx(q, a)
+			if claimed != nil {
+				// A claim rests its range on the claiming arrival.
+				if txErr = derive(q, []admission.EvidenceID{a.Evidence.ID()}); txErr != nil {
+					return txErr
+				}
+			}
 			out[i].Candidate, out[i].Created, out[i].Claimed, out[i].Err = id, created, claimed, arriveErr
 			reason, refused := admission.ReasonOf(arriveErr)
 			if errors.Is(arriveErr, admission.ErrCandidateTerminal) || errors.Is(arriveErr, admission.ErrTransitionConflict) {

@@ -141,7 +141,7 @@ func blockMetricsRegistry(t *testing.T) *admission.Producer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range []admission.Entry{admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral} {
+	for _, entry := range []admission.Entry{admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral, admission.EntryNetblock} {
 		if _, err := reg.Register(admission.ProducerSpec{ID: admission.ProducerID(entry.String()), Entry: entry, Observation: admission.ObservationEventSeq, Checks: []string{"ssh_brute"}}); err != nil {
 			t.Fatal(err)
 		}
