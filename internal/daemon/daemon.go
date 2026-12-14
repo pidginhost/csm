@@ -1809,11 +1809,6 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	suppressions := d.store.LoadSuppressions()
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
 	d.revokeCompromisedStanding(remediableFindings)
-	// Login and redirect evidence can establish another compromise. Apply
-	// it before standing is checked for any block in this batch.
-	mailResponses := stolenLoginResponses(cfg, remediableFindings)
-	mailResponses = append(mailResponses, mailFilterEvidence(cfg, remediableFindings)...)
-	d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, mailResponses, suppressions))
 	// Suppressed checks do not promise a response, but an already evaluated
 	// response must survive suppression and deduplication of its finding.
 	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, auditSources, suppressions)...)
@@ -1879,6 +1874,14 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 			responseFindings = append(responseFindings, freezeFindings...)
 		}
 	}
+	// A Critical login after brute force adds mailbox evidence; an incident
+	// reports the response when independent signs add up. The mail server
+	// can take a minute per mailbox, so this runs after the blocks above.
+	mailResponses := stolenLoginResponses(cfg, remediableFindings)
+	// A redirect the mail filter audit reports is evidence for its mailbox.
+	mailResponses = append(mailResponses, mailFilterEvidence(cfg, remediableFindings)...)
+	// A compromise the evidence confirms holds back no later block.
+	d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, mailResponses, suppressions))
 	responseFindings = append(responseFindings, mailResponses...)
 	// An account whose mailbox suspensions hit the hourly limit is reported
 	// once, whichever response held a mailbox back.
@@ -2013,6 +2016,9 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 	// As in dispatchBatch, every reported redirect is mailbox evidence, seen
 	// before the restart or not.
 	evidence := mailFilterEvidence(cfg, filterUnsuppressedFindings(d.store, initialFindings, suppressions))
+	// The scan's own log findings may predate a clean login; a compromise
+	// the current filters confirm does not.
+	d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, evidence, suppressions))
 	responseFindings = append(responseFindings, evidence...)
 	newFindings = append(newFindings, evidence...)
 	for _, f := range evidence {
