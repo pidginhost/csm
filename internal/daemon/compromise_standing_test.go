@@ -4,12 +4,15 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -151,6 +154,99 @@ func TestRevokeFromMailFilterIncident(t *testing.T) {
 	history, _ := d.store.ReadHistory(10, 0)
 	onlyIncident(t, findingsOf(history, "email_mailbox_compromise"))
 	noStanding(t, d.knownCustomers, "192.0.2.30")
+}
+
+// The first scan after a restart reads the mail filters again. A redirect
+// that completes a compromise revokes standing; the scan's log findings do
+// not.
+func TestRevokeFromStartupMailFilterIncident(t *testing.T) {
+	evidenceCase(t)
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	d := newTestDaemon(t)
+	f := exfilFinding(t, time.Now().Add(-time.Hour))
+	d.knownCustomers.NoteTrusted("192.0.2.30", knownCustomerIMAP, f.Mailbox, time.Now(), syslogFed)
+	d.knownCustomers.NoteTrusted("203.0.113.20", knownCustomerIMAP, "bob@example.com", time.Now(), syslogFed)
+	if got := observeMailboxSignal(d.currentCfg(), f.Mailbox, newCountry("DE", time.Now())); len(got) != 0 {
+		t.Fatalf("unexpected incident before redirect: %+v", got)
+	}
+	found, _ := d.respondToInitialScan(d.currentCfg(), []alert.Finding{f, compromiseOf("mail_account_compromised", "bob@example.com")})
+	onlyIncident(t, findingsOf(found, "email_mailbox_compromise"))
+	noStanding(t, d.knownCustomers, "192.0.2.30")
+	mustStanding(t, d.knownCustomers, "203.0.113.20", "bob@example.com")
+}
+
+// A rule that mutes the incident a redirect completes also keeps standing,
+// in a batch or in the first scan after a restart.
+func TestRevokeSkipsSuppressedEvidenceIncident(t *testing.T) {
+	for _, startup := range []bool{false, true} {
+		t.Run(map[bool]string{false: "batch", true: "startup"}[startup], func(t *testing.T) {
+			db, _ := evidenceCase(t)
+			resetIncidentForTest()
+			t.Cleanup(resetIncidentForTest)
+			d := newTestDaemon(t)
+			if err := d.store.SaveSuppressions(checkWideSuppression("email_mailbox_compromise")); err != nil {
+				t.Fatal(err)
+			}
+			f := exfilFinding(t, time.Now().Add(-time.Hour))
+			d.knownCustomers.NoteTrusted("192.0.2.30", knownCustomerIMAP, f.Mailbox, time.Now(), syslogFed)
+			observeMailboxSignal(d.currentCfg(), f.Mailbox, newCountry("DE", time.Now()))
+			if startup {
+				d.respondToInitialScan(d.currentCfg(), []alert.Finding{f})
+			} else {
+				d.dispatchBatch([]alert.Finding{f})
+			}
+			if e, err := db.GetMailboxEvidence(f.Mailbox); err != nil || e.ReportedAt == nil {
+				t.Fatalf("evidence = %+v (err %v), want the incident reported", e, err)
+			}
+			mustStanding(t, d.knownCustomers, "192.0.2.30", f.Mailbox)
+		})
+	}
+}
+
+// orderedBlocker reports each block request as it happens.
+type orderedBlocker struct {
+	*customerTestBlocker
+	record func(string)
+}
+
+func (b orderedBlocker) BlockIP(ip, reason string, ttl time.Duration) error {
+	_, err := b.BlockIPOutcome(ip, reason, ttl)
+	return err
+}
+
+func (b orderedBlocker) BlockIPOutcome(ip, reason string, ttl time.Duration) (firewall.BlockOutcome, error) {
+	b.record("block " + ip)
+	return b.customerTestBlocker.BlockIPOutcome(ip, reason, ttl)
+}
+
+// A mail server can take a minute to suspend a mailbox. The address that
+// cracked it is blocked first, in the same batch.
+func TestBlockBeforeMailboxSuspension(t *testing.T) {
+	d, cfg, blocker, _ := customerBlockSetup(t)
+	live := false
+	cfg.AutoResponse.DryRun = &live
+	evidenceCase(t)
+	var mu sync.Mutex
+	var order []string
+	record := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, event)
+	}
+	stubMailboxActions(t, func(args []string) ([]byte, error) {
+		record("suspend " + uapiFn(args))
+		return uapiOK()
+	})
+	checks.SetIPBlocker(orderedBlocker{blocker, record})
+	f := stolenLogin("real@victim.example", alert.Critical)
+	f.BruteForced = true
+	d.dispatchBatch([]alert.Finding{f})
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"block 203.0.113.7", "suspend suspend_login", "suspend suspend_outgoing"}; !reflect.DeepEqual(order, want) {
+		t.Fatalf("calls = %q, want %q", order, want)
+	}
 }
 
 func TestRevokeSkipsStartupCloudRelay(t *testing.T) {
