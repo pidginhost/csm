@@ -504,6 +504,36 @@ func TestNetblockFullTableEvictsTheWeakest(t *testing.T) {
 	f.wantNetblock("the strongest range", "2001:db8:1::/64", "2001:db8:1::1", "2001:db8:1::2", "2001:db8:1::3")
 }
 
+// A full table ranks records by their blocks inside the window, not by
+// every block still in the history. A record whose extra blocks fell out
+// of the window is weaker than one with more blocks inside it.
+func TestNetblockFullTableRanksBlocksInsideTheWindow(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetNetblockPolicy(admission.NetblockPolicy{Enabled: true, Threshold: 3, Window: 24 * time.Hour})
+	prev := netblockRecordLimit
+	netblockRecordLimit = 2
+	t.Cleanup(func() { netblockRecordLimit = prev })
+	fresh, old := f.wall.Add(-time.Hour), f.wall.Add(-48*time.Hour)
+	member := func(addr string, at time.Time) admission.NetblockMember {
+		return admission.NetblockMember{Addr: netip.MustParseAddr(addr), Verified: at}
+	}
+	f.putNetblocks(
+		netblockRow{"2001:db8:1::/64", admission.NetblockRecord{Members: []admission.NetblockMember{
+			member("2001:db8:1::1", fresh),
+			member("2001:db8:1::2", old),
+			member("2001:db8:1::3", old.Add(-time.Second)),
+		}}},
+		netblockRow{"2001:db8:2::/64", admission.NetblockRecord{Members: []admission.NetblockMember{
+			member("2001:db8:2::1", fresh),
+			member("2001:db8:2::2", fresh.Add(-time.Second)),
+		}}},
+	)
+	f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
+	if keys, want := f.netblockKeys(), []string{"192.0.2.0/24", "2001:db8:2::/64"}; !slices.Equal(keys, want) {
+		t.Fatalf("table holds %v, want %v: the record with one block inside the window evicted", keys, want)
+	}
+}
+
 // Updating the weakest record in a full table must not start a batch
 // eviction. With two slots per batch, reinserting it would still lose
 // another key.
