@@ -314,7 +314,7 @@ func (l *AdmissionLedger) QueueSnapshot() (*admission.QueueSnapshot, error) {
 		return nil, err
 	}
 	inv := l.Inventory()
-	snap := &admission.QueueSnapshot{Now: now, Inventory: inv}
+	snap := &admission.QueueSnapshot{Now: now, ReadAt: l.readAt, Inventory: inv}
 	err = l.db.bolt.View(func(tx *bolt.Tx) error {
 		q, txErr := openQueueWith(tx, l.reg, inv, now)
 		if txErr != nil {

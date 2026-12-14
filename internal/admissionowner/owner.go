@@ -242,10 +242,8 @@ type Owner struct {
 	settled  bool
 	degraded bool
 	lastTick time.Time
-	// now is the admission time of the last reading; readAt is when that
-	// reading was taken, on the ingress's monotonic clock.
-	now    time.Time
-	readAt time.Time
+	// now is the admission time of the last reading.
+	now time.Time
 	// scheduleDue asks the next schedule turn to run; wakeAt, on the
 	// monotonic clock, is when the ledger said queued work changes next;
 	// scheduleWait spaces the turns while they keep failing.
@@ -707,17 +705,20 @@ func (o *Owner) startLive() error {
 
 // readTick records one clock reading.
 func (o *Owner) readTick() (admission.ClockReading, error) {
-	readAt := o.ingress.Clock()
 	reading, err := o.opts.Clock()
 	var t admission.ClockTick
 	if err == nil {
+		// A wall-only source needs a separate monotonic sample.
+		if reading.ReadAt.IsZero() {
+			reading.ReadAt = o.ingress.Clock()
+		}
 		t, err = o.ledger.Tick(reading)
 	}
 	if err != nil {
 		o.tickErr = err
 		return reading, fmt.Errorf("reading the admission clock: %w", err)
 	}
-	o.tickErr, o.degraded, o.lastTick, o.now, o.readAt = nil, t.Degraded, reading.Wall, t.Now, readAt
+	o.tickErr, o.degraded, o.lastTick, o.now = nil, t.Degraded, reading.Wall, t.Now
 	o.noteMode()
 	// A forecast meters the committed clock as the ledger's ceiling does.
 	// One that cannot starts over at its next turn.
@@ -784,7 +785,6 @@ func (o *Owner) publish() error {
 		return fmt.Errorf("reading the queue snapshot: %w", err)
 	}
 	o.forgetIsolated(snap)
-	snap.ReadAt = o.readAt
 	o.ingress.Publish(snap)
 	return nil
 }

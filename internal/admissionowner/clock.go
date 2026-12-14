@@ -26,5 +26,8 @@ func readClock(path string, wall func() time.Time, sinceBoot func() (time.Durati
 	if err != nil {
 		return admission.ClockReading{}, fmt.Errorf("reading the time since boot: %w", err)
 	}
-	return admission.ClockReading{Wall: wall(), BootID: strings.TrimSpace(string(data)), SinceBoot: since}, nil
+	// time.Now pairs the wall and monotonic readings in one sample.
+	// Only the wall value survives the ledger's high-water calculation.
+	sample := wall()
+	return admission.ClockReading{Wall: sample, ReadAt: sample, BootID: strings.TrimSpace(string(data)), SinceBoot: since}, nil
 }

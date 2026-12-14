@@ -23,7 +23,7 @@ func TestReadClockNamesTheBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r != (admission.ClockReading{Wall: wall, BootID: boot, SinceBoot: 90 * time.Minute}) {
+	if r != (admission.ClockReading{Wall: wall, ReadAt: wall, BootID: boot, SinceBoot: 90 * time.Minute}) {
 		t.Fatalf("reading = %+v", r)
 	}
 	if _, err = readClock(filepath.Join(dir, "missing"), func() time.Time { return wall }, func() (time.Duration, error) { return time.Minute, nil }); err == nil {

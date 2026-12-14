@@ -92,6 +92,9 @@ type AdmissionLedger struct {
 
 	mu  sync.Mutex
 	now time.Time
+	// Drain completion also publishes snapshots, bypassing the owner.
+	// Keep the monotonic sample with the committed time for both paths.
+	readAt time.Time
 	// elapsed belongs to the same committed reading as now. Running work
 	// can record its outcome even when damage prevents a later reading.
 	elapsed time.Duration
@@ -602,7 +605,8 @@ func (l *AdmissionLedger) Tick(r admission.ClockReading) (admission.ClockTick, e
 		l.current = false
 		return admission.ClockTick{}, err
 	}
-	l.now, l.elapsed, l.current, l.degraded = tick.Now, elapsed, true, tick.Degraded
+	l.now, l.readAt = tick.Now, r.ReadAt
+	l.elapsed, l.current, l.degraded = elapsed, true, tick.Degraded
 	l.retireAfter = retireAfter
 	return tick, nil
 }

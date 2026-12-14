@@ -1256,7 +1256,8 @@ The caller can name two kinds of candidate to a schedule:
 
 Detectors hand work to a nonblocking ingress. The ingress applies the same fair shares against the owner's latest snapshot of the queue.
 
-- It judges freshness at that snapshot's admission time advanced by the monotonic time elapsed since the owner's clock reading, so neither an idle owner nor work done before publication makes new evidence look future-dated.
+- Each successful tick pairs the admission time with the monotonic instant of the wall sample. The ledger keeps that pair in memory for all snapshots, including drain completions and inventory refreshes.
+- Ingress advances the snapshot's admission time by the elapsed time since the sample. This counts work before publication and excludes delays before the sample.
 - Durable victims remain counted until commit.
 - Reports arriving during a drain remain held for the next commit. If a duplicate requests execution of a queued preview, that commit also clears the preview stamp. It counts only new reports.
 - Ingress cursor progress and loss counts are checkpointed even when only refusals occurred. Publication cannot overwrite later memory decisions.
