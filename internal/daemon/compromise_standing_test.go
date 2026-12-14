@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +76,106 @@ func TestRevokeCoversCPanelLoginForm(t *testing.T) {
 	noStanding(t, d.knownCustomers, "192.0.2.30")
 }
 
+func TestRevokeAllCPanelLoginForms(t *testing.T) {
+	for _, name := range []string{"Alice@Example.com.", "alice+example.com", "alice%example.com"} {
+		t.Run(name, func(t *testing.T) {
+			withMailboxStore(t)
+			resetIncidentForTest()
+			t.Cleanup(resetIncidentForTest)
+			d := newTestDaemon(t)
+			standingFor(d)
+			k := d.knownCustomers
+			k.NoteTrusted("192.0.2.30", knownCustomerIMAP, "alice+example.com", time.Now(), syslogFed)
+			k.NoteTrusted("192.0.2.31", knownCustomerIMAP, "alice%example.com", time.Now(), syslogFed)
+			k.NoteTrusted("192.0.2.32", knownCustomerIMAP, "alice+tag@example.com", time.Now(), syslogFed)
+			k.NoteTrusted("192.0.2.33", knownCustomerIMAP, "alice+example.com.", time.Now(), syslogFed)
+			mustStanding(t, k, "192.0.2.33", "alice+example.com.")
+			d.persistKnownCustomers()
+			d.dispatchBatch([]alert.Finding{compromiseOf("mail_account_compromised", name)})
+			d.persistKnownCustomers()
+			restored := newTestDaemon(t)
+			restored.loadKnownCustomers()
+			for _, daemon := range []*Daemon{d, restored} {
+				aliceLostStanding(t, daemon)
+				noStanding(t, daemon.knownCustomers, "192.0.2.30")
+				noStanding(t, daemon.knownCustomers, "192.0.2.31")
+				noStanding(t, daemon.knownCustomers, "192.0.2.33")
+				mustStanding(t, daemon.knownCustomers, "192.0.2.32", "alice+tag@example.com")
+			}
+		})
+	}
+}
+
+func TestRevokeStalwartKeepsLiteralLogin(t *testing.T) {
+	d := newTestDaemon(t)
+	withLifecycleBackend(t, lifecycleBackend{backend: "stalwart"})
+	standingFor(d)
+	d.knownCustomers.NoteTrusted("192.0.2.30", knownCustomerIMAP, "alice+example.com", time.Now(), syslogFed)
+	d.dispatchBatch([]alert.Finding{compromiseOf("email_mailbox_compromise", "alice@example.com")})
+	aliceLostStanding(t, d)
+	mustStanding(t, d.knownCustomers, "192.0.2.30", "alice+example.com")
+}
+
+func TestRevokeRespectsSuppression(t *testing.T) {
+	d := newTestDaemon(t)
+	standingFor(d)
+	f := compromiseOf("mail_account_compromised", "alice@example.com")
+	if err := d.store.SaveSuppressions(checkWideSuppression(f.Check)); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchBatch([]alert.Finding{f})
+	aliceKeepsStanding(t, d)
+	if err := d.store.SaveSuppressions(nil); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchBatch([]alert.Finding{f})
+	aliceLostStanding(t, d)
+}
+
+func TestRevokeFromMailFilterIncident(t *testing.T) {
+	evidenceCase(t)
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	d := newTestDaemon(t)
+	f := exfilFinding(t, time.Now().Add(-time.Hour))
+	d.knownCustomers.NoteTrusted("192.0.2.30", knownCustomerIMAP, f.Mailbox, time.Now(), syslogFed)
+	if got := observeMailboxSignal(d.currentCfg(), f.Mailbox, newCountry("DE", time.Now())); len(got) != 0 {
+		t.Fatalf("unexpected incident before redirect: %+v", got)
+	}
+	// A writable source must not gain trust through a derived incident.
+	untrusted := f
+	untrusted.Observation = fileMailObs
+	d.dispatchBatch([]alert.Finding{untrusted})
+	mustStanding(t, d.knownCustomers, "192.0.2.30", f.Mailbox)
+	d.dispatchBatch([]alert.Finding{f})
+	history, _ := d.store.ReadHistory(10, 0)
+	onlyIncident(t, findingsOf(history, "email_mailbox_compromise"))
+	noStanding(t, d.knownCustomers, "192.0.2.30")
+}
+
+func TestRevokeSkipsStartupCloudRelay(t *testing.T) {
+	for name, ending := range map[string]string{"complete": "\n", "unfinished": ""} {
+		t.Run(name, func(t *testing.T) {
+			withMailboxStore(t)
+			resetIncidentForTest()
+			t.Cleanup(resetIncidentForTest)
+			d := newTestDaemon(t)
+			lines := retroSends(time.Now().Add(-2 * time.Hour))
+			path := filepath.Join(t.TempDir(), "exim_mainlog")
+			if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+ending), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			found := ScanEximHistoryForCloudRelay(d.currentCfg(), path, time.Now(), 24*time.Hour)
+			if len(found) != 1 || found[0].Mailbox != "info@example.com" {
+				t.Fatalf("startup findings = %+v", found)
+			}
+			d.knownCustomers.NoteTrusted("192.0.2.30", knownCustomerSMTP, "info@example.com", time.Now(), serviceLog)
+			d.dispatchBatch(found)
+			mustStanding(t, d.knownCustomers, "192.0.2.30", "info@example.com")
+		})
+	}
+}
+
 func TestRevokeIgnoresOtherChecks(t *testing.T) {
 	d := newTestDaemon(t)
 	standingFor(d)
@@ -109,6 +212,7 @@ func TestRevokeFollowsCompromisePredicate(t *testing.T) {
 		{"High login after a few failures", "mail_account_compromised", alert.High, true, true},
 		{"Critical login after brute force", "mail_account_compromised", alert.Critical, false, true},
 		{"High sender history change", "email_compromised_account", alert.High, false, false},
+		{"sign only applies to logins", "email_compromised_account", alert.High, true, false},
 		{"Critical sender history change", "email_compromised_account", alert.Critical, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

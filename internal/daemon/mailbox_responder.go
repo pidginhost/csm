@@ -310,6 +310,10 @@ func mailRestrictionDetails(rec store.MailboxSuspension) string {
 // so tests can stand in for a cPanel host.
 var hostHasMailBackend = func() bool { return platform.Detect().IsCPanel() }
 
+func isStolenLogin(f alert.Finding) bool {
+	return f.Check == "mail_account_compromised" && (f.Severity == alert.Critical || f.CompromiseSign) && trustedMailLogin(f.Observation)
+}
+
 // stolenLoginResponses records each Critical login after brute force as
 // crack evidence in its mailbox's ledger, and each High login after a few
 // failures marked as a sign. A guessed login needs no other sign to suspend;
@@ -319,7 +323,7 @@ var hostHasMailBackend = func() bool { return platform.Detect().IsCPanel() }
 func stolenLoginResponses(cfg *config.Config, findings []alert.Finding) []alert.Finding {
 	var out []alert.Finding
 	for _, f := range findings {
-		if f.Check != "mail_account_compromised" || (f.Severity != alert.Critical && !f.CompromiseSign) || !trustedMailLogin(f.Observation) {
+		if !isStolenLogin(f) {
 			continue
 		}
 		subject := loginMailbox(f.Mailbox)
@@ -388,6 +392,8 @@ func dryRunMailOp(subject string) string {
 	return "respond.hold_outgoing_mail"
 }
 
+const cpanelLoginSeparators = "+%"
+
 // loginMailbox turns cPanel's alternative login forms, user+domain and
 // user%domain, into the mailbox address they name. Those spellings are
 // literal account names on Stalwart.
@@ -395,10 +401,31 @@ func loginMailbox(name string) string {
 	if strings.Contains(name, "@") || activeMailBackend.name() != "cpanel" {
 		return name
 	}
-	if i := strings.LastIndexAny(name, "+%"); i > 0 && strings.Contains(name[i+1:], ".") {
+	if i := strings.LastIndexAny(name, cpanelLoginSeparators); i > 0 && strings.Contains(name[i+1:], ".") {
 		return name[:i] + "@" + name[i+1:]
 	}
 	return name
+}
+
+// mailboxLoginNames expands aliases only for revocation. Customer summaries
+// and per-name limits keep the spelling recorded at login.
+func mailboxLoginNames(account string) []string {
+	mailbox := normalizeSprayMailbox(loginMailbox(strings.TrimSpace(account)))
+	names := []string{mailbox}
+	local, domain, ok := strings.Cut(mailbox, "@")
+	if !ok || activeMailBackend.name() != "cpanel" {
+		return names
+	}
+	for _, sep := range cpanelLoginSeparators {
+		alias := local + string(sep) + domain
+		// Only the address form loses a domain's final dot at login.
+		for _, name := range []string{alias, alias + "."} {
+			if normalizeSprayMailbox(loginMailbox(name)) == mailbox {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // releasedOutsideCSM marks a suspension the mail server no longer applies,
