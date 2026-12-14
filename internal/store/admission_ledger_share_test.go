@@ -609,3 +609,109 @@ func TestRangeShareSpeculativeWakeRunsOnce(t *testing.T) {
 		})
 	}
 }
+
+// flood sends n Critical single-address arrivals, numbered from first, at
+// the addresses format makes of their numbers, in groups the ledger takes.
+// It returns the candidates created and how many were refused as queue
+// overflow; any other result fails.
+func (f *ledgerFixture) flood(format string, first, n int) ([]admission.CandidateID, int) {
+	f.t.Helper()
+	var created []admission.CandidateID
+	refused := 0
+	for start := first; start < first+n; start += 50 {
+		var group []admission.Arrival
+		for i := start; i < min(start+50, first+n); i++ {
+			group = append(group, f.arrival(evidenceSpec{target: fmt.Sprintf(format, i), cursor: fmt.Sprintf("flood=%d", i), severity: admission.SeverityCritical}))
+		}
+		for _, res := range f.arrive(group...) {
+			switch reason, _ := admission.ReasonOf(res.Err); {
+			case res.Err == nil && res.Created:
+				created = append(created, res.Candidate)
+			case reason == admission.ReasonQueueOverflow:
+				refused++
+			default:
+				f.t.Fatalf("flood arrival = %+v", res)
+			}
+		}
+	}
+	return created, refused
+}
+
+// A flood from one range over its share cannot fill the queue: on a
+// started ledger the range's live single-address blocks hold at most four
+// shares of positions, the two lanes' share over the two hours work may
+// wait. Its later arrivals are refused as queue overflow and notice once
+// per check, while another range's Critical arrival in the same scope and
+// the range's own preview still queue.
+func TestRangeShareFloodCannotFillQueue(t *testing.T) {
+	f := shareFixture(t)
+	f.begin()
+	f.rangeCharges(32, "2001:db8:1::/64", admission.LaneDirect, f.wall, 1)
+	created, refused := f.flood("2001:db8:1::%x", 1, 200)
+	if len(created) != 128 || refused != 72 {
+		t.Fatalf("flood created %d and refused %d, want 128 and 72", len(created), refused)
+	}
+	key := admission.NoticeKey{Kind: admission.NoticeCapacity, Reason: admission.ReasonQueueOverflow, Check: "ssh_brute", Effect: admission.KindBlockIP.Effect()}
+	if r, ok := f.notices()[key]; !ok || r.Count != 72 {
+		t.Fatalf("overflow notice %+v, want one record of 72 events", r)
+	}
+	other := f.arrive(f.arrival(evidenceSpec{target: "198.51.100.10", cursor: "other", severity: admission.SeverityCritical}))[0]
+	if other.Err != nil || !other.Created {
+		t.Fatalf("other range's arrival = %+v", other)
+	}
+	if got, flooded := f.candidateOf(other.Candidate), f.candidateOf(created[0]); got.Scope != flooded.Scope {
+		t.Fatalf("other range's scope %+v, want the flood's %+v", got.Scope, flooded.Scope)
+	}
+	preview := f.arrival(evidenceSpec{target: "2001:db8:1::ffff", cursor: "preview", severity: admission.SeverityCritical})
+	preview.Request.Preview = true
+	if res := f.arrive(preview)[0]; res.Err != nil || !res.Created {
+		t.Fatalf("the range's preview = %+v", res)
+	}
+}
+
+// A range at its queue cap queues again once one of its blocks leaves:
+// ended in an earlier transaction, or aged out by the arrival's own sweep.
+func TestRangeShareQueueCapFreesOnLeave(t *testing.T) {
+	f := shareFixture(t)
+	f.begin()
+	oldest, _ := f.flood("2001:db8:1::%x", 1, 1)
+	f.tickAt(f.wall.Add(time.Second))
+	rest, _ := f.flood("2001:db8:1::%x", 2, 127)
+	if len(oldest)+len(rest) != 128 {
+		t.Fatalf("filling the cap created %d, want 128", len(oldest)+len(rest))
+	}
+	next := 129
+	queues := func(what string, want bool) {
+		t.Helper()
+		created, refused := f.flood("2001:db8:1::%x", next, 1)
+		next++
+		if want && len(created) != 1 || !want && refused != 1 {
+			t.Fatalf("%s: created %d, refused %d, want queued %t", what, len(created), refused, want)
+		}
+	}
+	queues("at the cap", false)
+	if _, err := f.l.Terminate(rest[0], admission.ReasonPolicy); err != nil {
+		t.Fatal(err)
+	}
+	queues("after one block ended", true)
+	queues("back at the cap", false)
+	f.tickAt(f.candidateOf(oldest[0]).AgeOut)
+	queues("as the oldest block ages out", true)
+	if c := f.candidateOf(oldest[0]); !c.State.Terminal() {
+		t.Fatalf("the oldest block is %s, want it aged out", c.State)
+	}
+	queues("back at the cap again", false)
+}
+
+// Before the live start no block spends a range's share, so none is held
+// to the queue cap.
+func TestRangeShareQueueCapNeedsLiveStart(t *testing.T) {
+	f := newLedgerFixture(t)
+	if err := f.l.SetCeiling(1000); err != nil {
+		t.Fatal(err)
+	}
+	f.begin()
+	if created, refused := f.flood("2001:db8:1::%x", 1, 129); len(created) != 129 || refused != 0 {
+		t.Fatalf("observe flood created %d and refused %d, want all 129", len(created), refused)
+	}
+}

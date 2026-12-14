@@ -446,8 +446,9 @@ func TestOwnerForecastIgnoresLiveBudgets(t *testing.T) {
 	dry := dryPolicy(2)
 	dry.CeilingLimit = 2
 	r.publish(dry)
+	// Each in its own /64: the started ledger caps one range's queued work.
 	for i := range admission.MaxBatchMembers + 1 {
-		queuedAt(t, o, p, f.host, admission.SeverityHigh, fmt.Sprintf("2001:db8::%x", i+1))
+		queuedAt(t, o, p, f.host, admission.SeverityHigh, fmt.Sprintf("2001:db8:%x::1", i+1))
 	}
 	mono.advance(time.Second)
 	if err := o.do(func() error { o.scheduleDue = true; o.schedule(); return o.scheduleErr }); err != nil {

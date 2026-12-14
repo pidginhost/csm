@@ -251,11 +251,17 @@ func (q *queueTx) flush() error {
 	return q.flushStorage()
 }
 
-func queueItem(id admission.CandidateID, c admission.Candidate, e admission.QueueEntry) admission.QueueItem {
-	return admission.QueueItem{
+// queueItem is c's position. On a started ledger a live single-address
+// block holds it for its source range, whose share it spends.
+func queueItem(id admission.CandidateID, c admission.Candidate, e admission.QueueEntry, started bool) admission.QueueItem {
+	it := admission.QueueItem{
 		Key: string(id), Scope: c.Scope.Key(), Partition: e.Partition, Tier: e.Tier, Eligible: e.Eligible(),
 		Queued: c.FirstQueued, Fixed: c.State != admission.StateQueued || !e.Assessed(),
 	}
+	if started && c.Key.Kind == admission.KindBlockIP && !c.Preview {
+		it.Range, _ = admission.ShareRange(c.Key.Kind, c.Key.Target)
+	}
+	return it
 }
 
 type liveCandidate struct {
@@ -302,7 +308,7 @@ func (q *queueTx) queueView() (*admission.QueueView, error) {
 	}
 	v := admission.NewDurableQueueView(q.state.Cursors)
 	for _, lc := range all {
-		if err := v.Add(queueItem(lc.id, lc.c, lc.entry)); err != nil {
+		if err := v.Add(queueItem(lc.id, lc.c, lc.entry, q.started)); err != nil {
 			return nil, admission.ErrCorruptRecord
 		}
 	}
@@ -416,8 +422,19 @@ func (q *queueTx) insert(id admission.CandidateID, c admission.Candidate, e admi
 		return err
 	}
 	q.seq++
-	it := queueItem(id, c, e)
+	it := queueItem(id, c, e, q.started)
 	it.Seq = q.seq
+	// A range's flood cannot take the positions other ranges need: it
+	// holds no more than its share can serve before work ages out.
+	if it.Range.IsValid() {
+		ceiling, err := loadCeilingState(q.tx)
+		if err != nil {
+			return err
+		}
+		if v.RangeCount(it.Range) >= admission.RangeQueueCap(int(ceiling.Limit), q.netblock.Threshold) {
+			return refusal(admission.ReasonQueueOverflow, "the source range holds all the positions its share can serve")
+		}
+	}
 	placed, ok := v.Admit(it)
 	if !ok {
 		return refusal(admission.ReasonQueueOverflow, "queue has no position for the candidate")
@@ -446,7 +463,7 @@ func (q *queueTx) reassess(lc liveCandidate, next admission.QueueEntry) (admissi
 	v.Remove(string(lc.id))
 	switch {
 	case lc.entry.Partition == admission.PartitionReserved && !next.Eligible():
-		placed, ok := v.Admit(queueItem(lc.id, lc.c, next))
+		placed, ok := v.Admit(queueItem(lc.id, lc.c, next, q.started))
 		if !ok {
 			lc.entry = next
 			if err = q.refuse(lc, admission.ReasonQueueOverflow, 0); err != nil {
@@ -462,9 +479,9 @@ func (q *queueTx) reassess(lc liveCandidate, next admission.QueueEntry) (admissi
 		next.Partition = placed.Partition
 	case next.Eligible() && v.Room(admission.PartitionReserved):
 		next.Partition = admission.PartitionReserved
-		err = v.Add(queueItem(lc.id, lc.c, next))
+		err = v.Add(queueItem(lc.id, lc.c, next, q.started))
 	default:
-		err = v.Add(queueItem(lc.id, lc.c, next))
+		err = v.Add(queueItem(lc.id, lc.c, next, q.started))
 	}
 	if err != nil {
 		return lc.c, err

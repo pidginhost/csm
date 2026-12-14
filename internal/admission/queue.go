@@ -2,6 +2,7 @@ package admission
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"time"
 )
@@ -74,6 +75,8 @@ type QueueItem struct {
 	// Fixed items hold their position but are never displaced: they are in
 	// flight or not yet assessed.
 	Fixed bool
+	// Range is the source range whose share the item spends, or zero.
+	Range netip.Prefix
 }
 
 // newer reports whether a joined the queue after b.
@@ -123,11 +126,12 @@ type QueueView struct {
 	limits [partitionEnd]int
 	parts  [partitionEnd]partitionQueue
 	items  map[string]QueueItem
+	ranges map[netip.Prefix]int
 }
 
 // NewQueueView returns an empty view with the given cursors.
 func NewQueueView(c QueueCursors) *QueueView {
-	v := &QueueView{items: map[string]QueueItem{}}
+	v := &QueueView{items: map[string]QueueItem{}, ranges: map[netip.Prefix]int{}}
 	for p := PartitionGeneral; p < partitionEnd; p++ {
 		v.parts[p].scopes = map[string]*scopeQueue{}
 		v.limits[p] = p.Capacity()
@@ -159,6 +163,9 @@ func (v *QueueView) Count(p Partition) int { return v.parts[p].count }
 // Room reports whether p has a free position.
 func (v *QueueView) Room(p Partition) bool { return v.parts[p].count < v.limits[p] }
 
+// RangeCount is the number of positions held by items of source range p.
+func (v *QueueView) RangeCount(p netip.Prefix) int { return v.ranges[p] }
+
 // Item returns the item with key k.
 func (v *QueueView) Item(k string) (QueueItem, bool) {
 	it, ok := v.items[k]
@@ -182,6 +189,9 @@ func (v *QueueView) Add(it QueueItem) error {
 	}
 	sq.count++
 	pq.count++
+	if it.Range.IsValid() {
+		v.ranges[it.Range]++
+	}
 	if !it.Fixed {
 		i := sort.Search(len(sq.victims), func(i int) bool { return goesFirst(it, sq.victims[i]) })
 		sq.victims = append(sq.victims, QueueItem{})
@@ -203,6 +213,11 @@ func (v *QueueView) Remove(k string) (QueueItem, bool) {
 	sq := pq.scopes[it.Scope]
 	sq.count--
 	pq.count--
+	if it.Range.IsValid() {
+		if v.ranges[it.Range]--; v.ranges[it.Range] == 0 {
+			delete(v.ranges, it.Range)
+		}
+	}
 	for i := range sq.victims {
 		if sq.victims[i].Key == k {
 			sq.victims = append(sq.victims[:i], sq.victims[i+1:]...)
