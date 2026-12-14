@@ -29,7 +29,7 @@ func (f *ledgerFixture) longRecord(addr string) (admission.LongRecord, bool) {
 
 // A verified block counts a strike only while the rule is on. The table
 // is created under the long feature bit, survives a reopen, and evicts
-// its weakest unexpired record for a new address's strike when full.
+// the resident for a new address's strike when full.
 func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.verifiedWith("192.0.2.49", admission.SeverityHigh, time.Hour)
@@ -51,7 +51,7 @@ func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	t.Cleanup(func() { longRecordLimit = prev })
 	f.verifiedWith("192.0.2.51", admission.SeverityHigh, time.Hour)
 	if _, found := f.longRecord("192.0.2.50"); found {
-		t.Fatal("a full table kept its weakest record for a new address")
+		t.Fatal("a full table kept the resident for a new address")
 	}
 	start := f.wall
 	f.reopen()
@@ -80,8 +80,8 @@ func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 }
 
 // The table counts its transaction's own writes and deletes: a second new
-// address in one transaction finds it full and evicts the first, and a
-// later one deletes the expired record.
+// address in one transaction finds it full and evicts the first. A later
+// transaction finds it full again and replaces that record.
 func TestAdmissionLedgerLongTableCountsItsOwnWrites(t *testing.T) {
 	f := liveLedgerFixture(t)
 	policy := admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour}
@@ -112,7 +112,7 @@ func TestAdmissionLedgerLongTableCountsItsOwnWrites(t *testing.T) {
 	}
 	put(f.wall.Add(25*time.Hour), "192.0.2.62")
 	if got := f.longAddrs(); !slices.Equal(got, []string{"192.0.2.62"}) {
-		t.Fatalf("table holds %v, want the expired record replaced", got)
+		t.Fatalf("table holds %v, want the record replaced", got)
 	}
 }
 
@@ -759,6 +759,26 @@ func TestLongFullTableDiscardsUnusableKeys(t *testing.T) {
 	id := f.queuedAt(repeat)
 	f.wantLongGrants([]bool{true}, id)
 	f.reserveLong(id)
+}
+
+// An offender serving a long block has a pending renewal even after its
+// strike window passed and its strikes count as none, so a flood of
+// one-strike addresses never evicts it.
+func TestLongFullTableKeepsBlocksInForce(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.l.SetLongPolicy(admission.LongPolicy{Enabled: true, Count: 3, Interval: 24 * time.Hour})
+	prev := longRecordLimit
+	longRecordLimit = 20
+	t.Cleanup(func() { longRecordLimit = prev })
+	start := f.wall.Add(-25 * time.Hour)
+	inForce := longRow{"192.0.2.100", admission.LongRecord{WindowStart: start, Strikes: 3, LongEnd: start.Add(admission.LongLifetime)}}
+	f.putLongs(inForce)
+	for i := range 60 {
+		f.putLongs(longRow{fmt.Sprintf("203.0.113.%d", 100+i), oneStrike(f.wall)})
+		if r, found := f.longRecord(inForce.addr); !found || r != inForce.r {
+			t.Fatalf("after %d one-strike addresses, the block in force = %+v, %v; want %+v", i+1, r, found, inForce.r)
+		}
+	}
 }
 
 // Among records with a pending renewal, strikes in a window that passed
