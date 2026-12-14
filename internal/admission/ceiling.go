@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"maps"
+	"math"
 	"net/netip"
 	"time"
 )
@@ -522,7 +523,13 @@ func RangeShare(limit, threshold int) int {
 // may hold queue positions: a share on each lane for every window queued
 // work may wait, the most the range can be served before its work ages out.
 func RangeQueueCap(limit, threshold int) int {
-	return 2 * int(QueueAgeLimit/CeilingWindow) * RangeShare(limit, threshold)
+	const shares = 2 * int(QueueAgeLimit/CeilingWindow)
+	share := RangeShare(limit, threshold)
+	// The configured netblock threshold has no upper bound.
+	if share > math.MaxInt/shares {
+		return math.MaxInt
+	}
+	return shares * share
 }
 
 // ShareRange is the source range a block of kind k on target t spends the
