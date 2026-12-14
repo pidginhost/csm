@@ -309,11 +309,11 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 	const kind = admission.KindBlockSubnet
 	live, executes := a.ExecutesBlock(via, f.BlockTTL)
 	slices.SortFunc(constituents, newestConstituentFirst)
-	var edge, proxied bool
+	var edge, proxied, direct bool
 	if via == admission.EntryASNCrawl {
 		// One address cannot claim every site the crawl visited.
 		f.Claims = nil
-		constituents, edge, proxied = peers.crawlMintCandidates(constituents, f.Timestamp)
+		constituents, edge, proxied, direct = peers.crawlMintCandidates(constituents, f.Timestamp)
 	}
 	// An older address can veto the range after the candidate fills.
 	// Check every address before any root can authorize a live block.
@@ -331,8 +331,9 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 			roots = append(roots, e)
 		}
 	}
-	// Crawlers that supply evidence connect to this host themselves.
-	protected := edge || proxied && (via != admission.EntryASNCrawl || len(roots) == 0)
+	// A crawler that connected to this host itself shares the range.
+	direct = direct || len(roots) > 0
+	protected := edge || proxied && (via != admission.EntryASNCrawl || !direct)
 	accepted, allTaken := false, len(roots) > 0
 	for _, e := range roots {
 		took, ok := respondMinted(a, live, executes && !protected, kind, cidr, e, via)

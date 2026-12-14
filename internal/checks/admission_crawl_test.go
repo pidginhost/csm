@@ -339,7 +339,7 @@ func TestCrawlKeepsThreeIndependentOutsidePicks(t *testing.T) {
 	}
 	checkPicks("scan", f.SprayConstituents)
 	batch := crawlPeerBatch([]alert.Finding{f})
-	candidates, edge, proxied := batch.crawlMintCandidates(slices.Clone(f.SprayConstituents), f.Timestamp)
+	candidates, edge, proxied, _ := batch.crawlMintCandidates(slices.Clone(f.SprayConstituents), f.Timestamp)
 	checkPicks("response", candidates)
 	if !edge || !proxied {
 		t.Fatalf("edge hold %v, proxy hold %v, want both", edge, proxied)
@@ -502,11 +502,11 @@ func TestCrawlPartialForwardedLineOnPeerTimeout(t *testing.T) {
 }
 
 // A client seen only through a trusted proxy protects its crawl range only
-// when no address in the range supplies evidence. A known edge always
-// protects the range. Crawlers that cannot supply evidence, whether a read
-// timed out or they also came through the proxy, leave the proxied client
-// to protect it.
-func TestCrawlProxiedClientProtectsOnlyRangeWithoutEvidence(t *testing.T) {
+// when no address in the range connected directly: by supplying evidence,
+// by being seen both ways, or by a direct visit the peer index already
+// holds, even after a timed-out read. A known edge always protects the
+// range. Unverified crawlers with no direct history do not count.
+func TestCrawlProxiedClientProtectsOnlyRangeWithoutDirectVisit(t *testing.T) {
 	forwarded := func(_ *testing.T, c *alert.SprayConstituent) {
 		c.Attribution = admission.AttributionTrustedHTTPChain
 	}
@@ -522,6 +522,11 @@ func TestCrawlProxiedClientProtectsOnlyRangeWithoutEvidence(t *testing.T) {
 	mixed := func(t *testing.T, c *alert.SprayConstituent) {
 		direct(t, c)
 		proxied(t, c)
+	}
+	unverified := func(*testing.T, *alert.SprayConstituent) {}
+	// The scan saw the address both directly and through the proxy.
+	seenBothWays := func(_ *testing.T, c *alert.SprayConstituent) {
+		c.Attribution = admission.AttributionUnknown
 	}
 	newestDirect := func(t *testing.T, c *alert.SprayConstituent) {
 		if c.Address == "198.51.100.3" {
@@ -547,8 +552,11 @@ func TestCrawlProxiedClientProtectsOnlyRangeWithoutEvidence(t *testing.T) {
 		{"only proxied clients", forwarded, proxied, false, 0, true},
 		{"edge beside direct crawlers", edge, direct, false, 2, true},
 		{"mixed edge beside direct crawlers", mixedEdge, direct, false, 2, true},
-		{"forwarded beside crawlers a timed-out read left unverified", forwarded, direct, true, 0, true},
-		{"forwarded beside mixed crawlers", forwarded, mixed, false, 0, true},
+		{"forwarded beside indexed direct crawlers after a timed-out read", forwarded, direct, true, 0, false},
+		{"forwarded beside crawlers without direct history after a timed-out read", forwarded, unverified, true, 0, true},
+		{"forwarded beside crawlers mixed in the peer log", forwarded, mixed, false, 0, false},
+		{"peer log proxied beside crawlers mixed in the peer log", proxied, mixed, false, 0, false},
+		{"forwarded beside crawlers seen both ways", forwarded, seenBothWays, false, 0, false},
 	} {
 		for _, executes := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/executes=%v", tc.name, executes), func(t *testing.T) {
@@ -568,8 +576,9 @@ func TestCrawlProxiedClientProtectsOnlyRangeWithoutEvidence(t *testing.T) {
 				}
 				SetWebPeerDrain(func(time.Duration) bool { return !tc.timeout })
 				AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+				// Legacy applies an unprotected range admission did not take.
 				var wantLegacy []string
-				if !tc.held && !executes {
+				if !tc.held && (!executes || tc.roots == 0) {
 					wantLegacy = f.CIDRs
 				}
 				got := a.responses()

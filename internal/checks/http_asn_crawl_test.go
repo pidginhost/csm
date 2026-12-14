@@ -752,6 +752,35 @@ func TestASNCrawlMixedAddressDoesNotVeto(t *testing.T) {
 	}
 }
 
+// Crawlers that also sent requests through the trusted proxy supply no
+// evidence, but they still connected directly, so a client seen only
+// through the proxy cannot shield their subnet.
+func TestASNCrawlMixedCrawlersExposeForwardedSibling(t *testing.T) {
+	SetASNLookup(func(string) (uint, string) { return 64500, "DocNet" })
+	t.Cleanup(func() { SetASNLookup(nil) })
+	cfg := configWithASNCrawlDefaults(t)
+	cfg.Thresholds.HTTPASNCrawlMinIPs, cfg.Thresholds.HTTPASNCrawlMinExpensive = 3, 3
+	cfg.WebServer.TrustedProxies = []string{domlogProxy}
+	line := func(ip string, second int) string {
+		return domlogTestLine(ip, second, "GET", "/shop/?filter_color=red", 200, "Mozilla/5.0")
+	}
+	lines := []string{line("203.0.113.1", 0), line("203.0.113.2", 1)}
+	for i, ip := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
+		lines = append(lines, forwardedVia(line(ip, 2+i), ip))
+	}
+	_, findings := scanDomlogFile(t, cfg, nopBotClassifier{}, lines)
+	crawl := oneScanFinding(t, findings, "http_asn_crawl")
+	f := crawlFinding(crawl.CIDRs)
+	f.SprayConstituents = crawl.SprayConstituents
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if !slices.Equal(b.blockedSubnet, []string{"203.0.113.0/24"}) || len(a.responses()) != 0 || len(a.refusedVia) != 3 {
+		t.Fatalf("legacy %v, roots %d, refusals %v; want the subnet left to legacy", b.blockedSubnet, len(a.responses()), a.refusedVia)
+	}
+}
+
 // A crawl finding is kept with the pending findings, so each subnet carries
 // only its newest addresses and, beyond them, the newest address of each
 // kind that vetoes the subnet: a client only a trusted proxy forwarded, a

@@ -394,7 +394,7 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 			in = append(in, c)
 		}
 		slices.SortFunc(in, newestConstituentFirst)
-		kept, _, _ := selectCrawlConstituents(in, cfg, nil, time.Time{})
+		kept, _, _, _ := selectCrawlConstituents(in, cfg, nil, time.Time{})
 		out = append(out, kept...)
 	}
 	return out
