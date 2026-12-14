@@ -32,7 +32,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 - Backups, exports and support bundles omit extra copies of the state database even when renamed or stored in subdirectories.
 - CSM detects backdoor loaders in account shell startup files and removes those lines, there and in user crontabs, keeping a backup.
-- With `auto_response.permblock` enabled, repeat offenders can still qualify for long blocks when many other addresses are blocked or strike history is damaged.
+- With `auto_response.permblock` on, repeat offenders still get long blocks when many other addresses have been blocked.
 
 ### Added
 
