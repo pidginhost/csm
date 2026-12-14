@@ -85,7 +85,7 @@ func (b *WebPeerBatch) read(client netip.Addr, at, seenAt time.Time) crawlPeerRe
 // Check the range independently of minting. The owner can be unavailable
 // before it reaches evidence validation. A timed-out read holds no range
 // by itself: a stalled reader must not switch off crawl range blocks.
-func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt time.Time) (out []alert.SprayConstituent, edgeHold, proxyHold bool) {
+func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt time.Time) (out []alert.SprayConstituent, edgeHold, proxyHold, direct bool) {
 	return selectCrawlConstituents(in, config.Active(), b, seenAt)
 }
 
@@ -93,11 +93,14 @@ func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt t
 // response time the batch checks all carried clients after one shared
 // wait. Both callers supply a private slice sorted newest first. The
 // holds report a known edge and a client seen only through a trusted
-// proxy anywhere in the range.
-func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, batch *WebPeerBatch, seenAt time.Time) (out []alert.SprayConstituent, edgeHold, proxyHold bool) {
+// proxy anywhere in the range. direct reports an address that connected
+// to this host itself without supplying evidence: the scan saw it both
+// directly and through a proxy, or the peer index holds a direct visit
+// near its request. A minted root shows the same.
+func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, batch *WebPeerBatch, seenAt time.Time) (out []alert.SprayConstituent, edgeHold, proxyHold, direct bool) {
 	out = in[:min(len(in), asnCrawlConstituentsPerCIDR)]
 	if batch == nil && len(out) == len(in) {
-		return out, false, false
+		return out, false, false, false
 	}
 	checkPeers := batch.needsWebPeerLog()
 	var edge, chained, proxied bool
@@ -127,6 +130,8 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 		isProxied := checkClient && peer.verdict == PeerProxied
 		edgeHold = edgeHold || isEdge
 		proxyHold = proxyHold || isChained || isProxied
+		// The scan marks an address seen both ways with no attribution.
+		direct = direct || c.Attribution == admission.AttributionUnknown || peer.mayBeDirect
 		if older && (isEdge || isChained || isProxied) {
 			out = append(out, c)
 			edge, chained, proxied = edge || isEdge, chained || isChained, proxied || isProxied
@@ -135,5 +140,5 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 			}
 		}
 	}
-	return out, edgeHold, proxyHold
+	return out, edgeHold, proxyHold, direct
 }
