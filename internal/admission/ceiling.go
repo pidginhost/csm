@@ -518,6 +518,13 @@ func RangeShare(limit, threshold int) int {
 	return max((limit+31)/32, threshold)
 }
 
+// RangeQueueCap is how many live single-address blocks of one source range
+// may hold queue positions: a share on each lane for every window queued
+// work may wait, the most the range can be served before its work ages out.
+func RangeQueueCap(limit, threshold int) int {
+	return 2 * int(QueueAgeLimit/CeilingWindow) * RangeShare(limit, threshold)
+}
+
 // ShareRange is the source range a block of kind k on target t spends the
 // share of: an address or service block's /24 or /64. A range, a promotion
 // and a challenge spend none.
