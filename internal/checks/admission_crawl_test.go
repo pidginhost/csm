@@ -321,7 +321,7 @@ func TestCrawlDirectVisitWindowAcrossPeerRuns(t *testing.T) {
 				f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1", "198.51.100.2")
 				f.SprayConstituents[0].Attribution = admission.AttributionTrustedHTTPChain
 				c := f.SprayConstituents[1]
-				visits := []time.Time{c.LastSeen.Add(webPeerSkew + time.Second), c.LastSeen.Add(90 * time.Minute)}
+				visits := []time.Time{c.LastSeen.Add(webPeerSkew + time.Second), c.LastSeen.Add(90 * time.Minute), c.LastSeen.Add(160 * time.Minute)}
 				if inside {
 					visits = append([]time.Time{c.LastSeen.Add(-time.Minute)}, visits...)
 				}
@@ -345,11 +345,14 @@ func TestCrawlDirectVisitWindowAcrossPeerRuns(t *testing.T) {
 	}
 }
 
-// A crawl window over about two hours can need more than two runs of
-// direct visits. A run neither kept still reads as a possible direct
-// visit for a request whose window reaches it, in either arrival order,
-// without changing the address verdict. A request after it does not.
+// A delayed crawl can reach an older run, or fall entirely in a gap.
+// Neither the arrival order nor newer visits change that distinction.
 func TestCrawlDroppedDirectRunStillCounts(t *testing.T) {
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	cfg := &config.Config{}
+	cfg.Thresholds.HTTPASNCrawlWindowMin = 180
+	config.SetActive(cfg)
 	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name   string
@@ -358,6 +361,9 @@ func TestCrawlDroppedDirectRunStillCounts(t *testing.T) {
 	}{
 		{"dropped run in the window", []time.Duration{-30 * time.Minute, 40 * time.Minute, 110 * time.Minute}, true},
 		{"dropped run before the window", []time.Duration{-200 * time.Minute, -130 * time.Minute, 70 * time.Minute}, false},
+		{"all runs after the window", []time.Duration{webPeerSkew + time.Second, 70 * time.Minute, 140 * time.Minute}, false},
+		{"window between older runs", []time.Duration{-70 * time.Minute, 10 * time.Minute, 80 * time.Minute, 150 * time.Minute}, false},
+		{"oldest run at the lower bound", []time.Duration{-webPeerWindow, 10 * time.Minute, 80 * time.Minute, 150 * time.Minute}, true},
 	} {
 		for _, reversed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/reversed=%v", tc.name, reversed), func(t *testing.T) {
@@ -376,8 +382,48 @@ func TestCrawlDroppedDirectRunStillCounts(t *testing.T) {
 				if got := WebPeerVerdict(client, at); got != PeerUnknown {
 					t.Fatalf("address verdict %v, want unknown", got)
 				}
+				webPeers.observe(at, client, PeerProxied)
+				want := PeerProxied
+				if tc.direct {
+					want = PeerUnknown
+				}
+				if got := webPeers.crawlPeer(client, at); got.verdict != want || got.mayBeDirect != tc.direct {
+					t.Fatalf("crawl peer %+v, want %v with direct=%v", got, want, tc.direct)
+				}
+				if got := WebPeerVerdict(client, at); got != PeerProxied {
+					t.Fatalf("address verdict %v, want proxied", got)
+				}
 			})
 		}
+	}
+}
+
+// A late line can close a gap. Keeping the two halves as separate runs
+// would cost the oldest visit its slot when the next run arrives.
+func TestCrawlLateVisitJoinsRunsWithinHistoryLimit(t *testing.T) {
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(&config.Config{})
+	at := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+	x := newWebPeerIndex()
+	client := netip.MustParseAddr("198.51.100.1")
+	for _, minutes := range []int{0, 70, 140, 105, 210} {
+		x.observe(at.Add(time.Duration(minutes)*time.Minute), client, PeerDirect)
+	}
+	if got := x.crawlPeer(client, at); !got.mayBeDirect {
+		t.Fatal("late visit displaced the oldest direct visit")
+	}
+	if got := x.crawlPeer(client, at.Add(135*time.Minute)); !got.mayBeDirect {
+		t.Fatal("late visit missing from the gap between runs")
+	}
+	for i := 4; i <= 100; i++ {
+		x.observe(at.Add(time.Duration(i)*70*time.Minute), client, PeerDirect)
+	}
+	if got := len(x.clients[client].crawlDirect); got != 3 {
+		t.Fatalf("kept %d disjoint runs, want three for the default crawl window", got)
+	}
+	if got := x.crawlPeer(client, at); got.mayBeDirect {
+		t.Fatal("newer visits counted for an expired window")
 	}
 }
 

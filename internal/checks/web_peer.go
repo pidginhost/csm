@@ -2,6 +2,7 @@ package checks
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -196,30 +197,41 @@ type peerSeen struct {
 	lostThrough             time.Time
 	// A direct visit anywhere in the longer crawl window rules out a
 	// proxy-only client. It cannot certify a later request as direct.
-	crawlDirect, priorCrawlDirect peerRun
-	// crawlLostThrough is the newest direct visit neither run kept.
-	crawlLostThrough time.Time
+	crawlDirect []peerRun // Disjoint runs, newest first.
 }
 
-// Two disjoint gaps exceed webPeerRetention. Keep both bounds of the
-// previous run so a delayed crawl can distinguish a visit in its window
-// from one after it, even when the lines arrive newest first. A longer
-// crawl window can need a third run: a visit neither run keeps leaves a
-// mark that reads as a possible direct visit.
+// Each gap exceeds webPeerWindow. One run per started hour of crawl
+// lookback, plus the peer retention period, covers delayed requests
+// without keeping a growing history for a long-lived client.
+func crawlRunLimit() int {
+	minutes := config.DefaultHTTPASNCrawlWindowMin
+	if cfg := config.Active(); cfg != nil && cfg.Thresholds.HTTPASNCrawlWindowMin > 0 {
+		minutes = cfg.Thresholds.HTTPASNCrawlWindowMin
+	}
+	return int(webPeerRetention/webPeerWindow) + 1 + (minutes-1)/int(webPeerWindow/time.Minute)
+}
+
+// Keep both ends of each run. A delayed request can predate every
+// direct visit or lie entirely in the gap between two older runs.
 func (s *peerSeen) observeCrawlDirect(at time.Time) {
 	const span = webPeerWindow + webPeerSkew
-	prev, prior := s.crawlDirect, s.priorCrawlDirect
-	lost := s.crawlDirect.add(at, span)
-	switch {
-	case lost.IsZero():
-		return
-	case lost.Equal(at):
-		lost = s.priorCrawlDirect.add(at, span)
-	default:
-		s.priorCrawlDirect, lost = prev, prior.last
+	runs := s.crawlDirect
+	i := 0
+	for i < len(runs) && at.Before(runs[i].first.Add(-span)) {
+		i++
 	}
-	if lost.After(s.crawlLostThrough) {
-		s.crawlLostThrough = lost
+	if i < len(runs) && !at.After(runs[i].last.Add(span)) {
+		runs[i].add(at, span)
+		// An out-of-order visit can bridge two runs.
+		if i+1 < len(runs) && !runs[i+1].last.Before(runs[i].first.Add(-span)) {
+			runs[i].first = runs[i+1].first
+			s.crawlDirect = slices.Delete(runs, i+1, i+2)
+		}
+		return
+	}
+	limit := crawlRunLimit()
+	if i < limit {
+		s.crawlDirect = slices.Insert(runs[:min(len(runs), limit-1)], i, peerRun{first: at, last: at})
 	}
 }
 
@@ -355,8 +367,9 @@ func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResul
 	result := crawlPeerResult{verdict: x.verdictLocked(seen, at)}
 	if seen != nil {
 		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
-		result.mayBeDirect = seen.crawlDirect.within(from, to) || seen.priorCrawlDirect.within(from, to) ||
-			!seen.crawlLostThrough.IsZero() && !from.After(seen.crawlLostThrough)
+		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, func(r peerRun) bool {
+			return r.within(from, to)
+		})
 		if result.mayBeDirect && result.verdict == PeerProxied {
 			result.verdict = PeerUnknown
 		}

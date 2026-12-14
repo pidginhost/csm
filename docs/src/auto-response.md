@@ -269,7 +269,9 @@ For ASN crawls, a client seen only through a proxy in `web_server.trusted_proxie
 
 For each ASN crawl subnet, CSM keeps the 64 newest addresses. From the remaining addresses it keeps the newest known CDN edge, the newest forwarded-only client, the newest client the web peer log shows only behind a proxy and the newest direct visitor. If none of those older addresses shows a direct visit, CSM can keep an unverified peer in the last slot to check after reading the log.
 
-An address counts as direct if it supplies evidence, if CSM saw it both directly and through a proxy, or if the web peer log shows a direct visit. A mixed address supplies no evidence. Where CSM needs the peer log, it checks for direct visits from an hour before the request through two minutes after it. If it has to drop older direct visits of a client, it treats any request whose window starts before the newest dropped visit as possibly direct. An incomplete line can still identify a forwarded client or help match a direct visit.
+An address counts as direct if it supplies evidence, if CSM saw it both directly and through a proxy, or if the web peer log shows a direct visit. A mixed address supplies no evidence. An incomplete line can still identify a forwarded client or help match a direct visit.
+
+Where CSM needs the peer log, it checks for direct visits from an hour before the request through two minutes after it. A longer `thresholds.http_asn_crawl_window_min` lets CSM consider older requests. Each request keeps its own time window. Direct visits outside that window do not cancel proxy protection.
 
 All crawl subnets in one automatic blocking cycle share one wait for the log. If the read times out, clients that need verification stay unverified for the rest of that cycle, even across a configuration reload. An unverified address supplies no evidence and does not by itself protect the subnet. Direct visits already seen still count if the reader times out or restarts. If the reader has yet to record any direct visits, a forwarded-only client can keep the subnet unblocked for that cycle.
 
