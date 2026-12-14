@@ -796,7 +796,9 @@ func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
 			continue
 		}
 		account := f.Mailbox
-		if account == "" {
+		// A cPanel mail hold names a sender, which log text can forge. Only
+		// an authenticated login names the account.
+		if account == "" || f.Check == "email_compromised_account" {
 			account = f.LoginAccount
 		}
 		if n := d.knownCustomers.Revoke(account); n > 0 {
