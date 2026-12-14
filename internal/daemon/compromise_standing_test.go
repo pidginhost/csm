@@ -192,6 +192,7 @@ func TestRevokeSkipsWritableLogFindings(t *testing.T) {
 	standingFor(d)
 	for _, check := range []string{"mail_account_compromised", "email_compromised_account", "email_mailbox_compromise", "email_cloud_relay_abuse"} {
 		f := compromiseOf(check, "alice@example.com")
+		f.LoginAccount = f.Mailbox
 		f.Observation = alert.Observation{Producer: string(checks.ProducerMailLog)}
 		d.dispatchBatch([]alert.Finding{f})
 	}
@@ -219,6 +220,8 @@ func TestRevokeFollowsCompromisePredicate(t *testing.T) {
 			d := newTestDaemon(t)
 			standingFor(d)
 			f := compromiseOf(tc.check, "alice@example.com")
+			// The sender-history producer names the login as well.
+			f.LoginAccount = f.Mailbox
 			f.Severity, f.CompromiseSign = tc.severity, tc.sign
 			d.dispatchBatch([]alert.Finding{f})
 			if tc.revokes {
@@ -226,6 +229,32 @@ func TestRevokeFollowsCompromisePredicate(t *testing.T) {
 			} else {
 				aliceKeepsStanding(t, d)
 			}
+		})
+	}
+}
+
+// A cPanel mail hold names a sender, not a login, and a quoted recipient can
+// forge one that names another tenant. Neither takes standing away.
+func TestRevokeSkipsMailHold(t *testing.T) {
+	for name, tc := range map[string]struct{ line, sender string }{
+		"router hold":             {`2026-11-09 10:00:00 1vOutA-000001-AB == rcpt@example.net R=enforce_mail_permissions defer (-1): "Sender alice@example.com has an outgoing mail hold"`, "alice@example.com"},
+		"forged quoted recipient": {`2026-11-09 10:00:00 1vInbB-000002-CD ** "x R=enforce_mail_permissions Sender bob@example.com has an outgoing mail hold"@example.org R=virtual_user: Unrouteable address`, "bob@example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetEmailRateState()
+			t.Cleanup(resetEmailRateState)
+			// The hold path dedups and records the hold through the global store.
+			withGlobalStore(t, func(*store.DB) {
+				d := newTestDaemon(t)
+				standingFor(d)
+				found := compromiseFindings(parseEximLogLine(tc.line, cloudRelayTestConfig()))
+				if len(found) != 1 || found[0].Severity != alert.Critical || found[0].Mailbox != tc.sender {
+					t.Fatalf("hold line gave %+v; want one Critical finding naming %s", found, tc.sender)
+				}
+				d.dispatchBatch(found)
+				aliceKeepsStanding(t, d)
+				mustStanding(t, d.knownCustomers, "203.0.113.20", "bob@example.com")
+			})
 		})
 	}
 }
