@@ -676,7 +676,7 @@ A replacement is an admission, not a wait. A dry run alone is not a failure. A r
 
 - a held forecast
 - model limits
-- waits the model predicts, `equal_tier_wait` among them
+- waits the model predicts, `equal_tier_wait` and `range_share` among them
 - forecast blocks of the last hour that would have rotated out an equal-priority block
 - a set that the never-evicted entries fill
 - no free automatic slot

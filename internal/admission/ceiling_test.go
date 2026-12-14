@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -325,6 +326,53 @@ func TestChargeCodec(t *testing.T) {
 	} {
 		if _, err := UnmarshalCharge(tc.key, tc.data); !errors.Is(err, ErrCorruptRecord) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The share is a thirty-second of the ceiling, rounded up, and never below
+// the netblock threshold, so a range can still earn its netblock.
+func TestRangeShareValue(t *testing.T) {
+	for _, tc := range []struct{ limit, threshold, want int }{
+		{1000, 3, 32}, {40, 3, 3}, {40, 5, 5}, {1000, 0, 32}, {32, 0, 1}, {33, 0, 2},
+	} {
+		if got := RangeShare(tc.limit, tc.threshold); got != tc.want {
+			t.Errorf("RangeShare(%d, %d) = %d, want %d", tc.limit, tc.threshold, got, tc.want)
+		}
+	}
+}
+
+// A charge keeps the source range it counts toward. A charge without one
+// encodes as before, and a range that is not a canonical source range is
+// refused on write and is damage on read.
+func TestChargeRangeCodec(t *testing.T) {
+	plain := testCharge(t, t0, 1, LaneGeneral)
+	if data, err := plain.MarshalBinary(); err != nil || bytes.Contains(data, []byte("range")) {
+		t.Fatalf("a charge without a range: %s %v", data, err)
+	}
+	for _, raw := range []string{"203.0.113.0/24", "2001:db8:1::/64"} {
+		c := testCharge(t, t0, 1, LaneDirect)
+		c.Range = netip.MustParsePrefix(raw)
+		key, _ := c.Key()
+		data, err := c.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, err := UnmarshalCharge(key, data); err != nil || back != c {
+			t.Fatalf("round trip %s: %+v %v", raw, back, err)
+		}
+	}
+	key, _ := plain.Key()
+	for _, raw := range []string{"203.0.113.7/24", "203.0.113.0/25", "2001:db8::/48", "::ffff:203.0.113.0/120"} {
+		c := plain
+		c.Range = netip.MustParsePrefix(raw)
+		_, err := c.MarshalBinary()
+		wantReason(t, raw, err, ReasonInvalid)
+	}
+	for _, raw := range []string{"203.0.113.7/24", "2001:0db8:1::/64", "::ffff:203.0.113.0/120", "203.0.113.0"} {
+		data, _ := sealRecord(chargeRecord{V: chargeVersion, Lane: LaneGeneral, Cost: 1, Elapsed: int64(time.Hour), Range: raw})
+		if _, err := UnmarshalCharge(key, data); !errors.Is(err, ErrCorruptRecord) {
+			t.Errorf("stored range %q: %v", raw, err)
 		}
 	}
 }

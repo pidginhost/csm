@@ -124,6 +124,7 @@ func TestPersistedEnumValuesAreFrozen(t *testing.T) {
 		"ReasonVerdictAllow":           {uint8(ReasonVerdictAllow), 19},
 		"ReasonDisabled":               {uint8(ReasonDisabled), 20},
 		"ReasonCustomerStanding":       {uint8(ReasonCustomerStanding), 21},
+		"ReasonRangeShare":             {uint8(ReasonRangeShare), 22},
 		"ReasonUnsupportedContainment": {uint8(ReasonUnsupportedContainment), 15},
 		"PartitionGeneral":             {uint8(PartitionGeneral), 1},
 		"PartitionReserved":            {uint8(PartitionReserved), 2},
@@ -302,7 +303,7 @@ func TestAdmissionEffectAndDispositionValidity(t *testing.T) {
 // design; status, audit and alerts print them.
 func TestReasonVocabulary(t *testing.T) {
 	groups := map[Disposition][]string{
-		DispositionDeferred: {"ceiling", "set_full", "storage_share", "engine_unavailable", "pending_recovery"},
+		DispositionDeferred: {"ceiling", "set_full", "storage_share", "engine_unavailable", "pending_recovery", "range_share"},
 		DispositionRefused:  {"protected", "attribution", "invalid", "policy", "stale_identity", "existing_effect", "verdict_allow", "disabled"},
 		DispositionWithheld: {"collateral", "breaker", "envelope_no_alternative", "unsupported_containment", "customer_standing"},
 		DispositionDropped:  {"queue_overflow", "stale", "ingress_interruption"},
@@ -335,6 +336,15 @@ func TestReasonVocabulary(t *testing.T) {
 func TestReasonCustomerStandingIsWithheld(t *testing.T) {
 	r := ReasonCustomerStanding
 	if r != ReasonDisabled+1 || !r.Valid() || r.String() != "customer_standing" || r.Disposition() != DispositionWithheld {
+		t.Fatalf("reason %d %q valid=%v disposition %v", r, r, r.Valid(), r.Disposition())
+	}
+}
+
+// Work over its source range's share waits: the reason follows customer
+// standing, defers and is no capacity bound or range guard.
+func TestReasonRangeShareIsDeferred(t *testing.T) {
+	r := ReasonRangeShare
+	if r != ReasonCustomerStanding+1 || !r.Valid() || r.String() != "range_share" || r.Disposition() != DispositionDeferred || r.Capacity() || r.RangeGuard() {
 		t.Fatalf("reason %d %q valid=%v disposition %v", r, r, r.Valid(), r.Disposition())
 	}
 }

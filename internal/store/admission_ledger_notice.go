@@ -101,7 +101,7 @@ func (q *queueTx) notify(key admission.NoticeKey, add func(admission.NoticeRecor
 	if err = storeNoticeRecord(q.tx, r, next); err != nil {
 		return err
 	}
-	if !key.Kind.Critical() || key.Partial() || key.Reason == admission.ReasonProtected || key.Reason == admission.ReasonCustomerStanding || key.Reason == admission.ReasonCollateral {
+	if !key.Kind.Critical() || key.Partial() || key.Reason == admission.ReasonProtected || key.Reason == admission.ReasonCustomerStanding || key.Reason == admission.ReasonCollateral || key.Reason == admission.ReasonRangeShare {
 		return nil
 	}
 	return q.notify(admission.NoticeKey{Kind: admission.NoticeCriticalSummary}, add)

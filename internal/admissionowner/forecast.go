@@ -202,6 +202,7 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	occupancy := adm
 	occupancy.Answers = nil
 	o.shadow.adm = &occupancy
+	o.shadow.threshold = o.policy.Netblock.Threshold
 	o.shadow.share(adm, o.now, waitingOf(picks))
 	for i, p := range picks {
 		check := o.checkLifted(adm.Answers[i].BlockCheck)

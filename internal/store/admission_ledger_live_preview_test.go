@@ -73,7 +73,7 @@ func TestAdmissionLedgerScheduleServesPreviewKindsOutsideTheLanes(t *testing.T) 
 // at once, selected at no cost, and ends without a charge; once it has
 // ended nothing keeps a wake alive.
 func TestAdmissionLedgerStartedPreviewWakeAndDeferrals(t *testing.T) {
-	for _, reason := range []admission.Reason{admission.ReasonCeiling, admission.ReasonSetFull, admission.ReasonStorageShare} {
+	for _, reason := range []admission.Reason{admission.ReasonCeiling, admission.ReasonRangeShare, admission.ReasonSetFull, admission.ReasonStorageShare} {
 		for _, set := range []*admission.SetOccupancy{nil, {Limit: 5, Unclaimed: 5}} {
 			t.Run(fmt.Sprintf("%s/full set=%t", reason, set != nil), func(t *testing.T) {
 				f := newLedgerFixture(t)

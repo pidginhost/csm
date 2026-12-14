@@ -43,8 +43,8 @@ func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	if r, found := f.longRecord("192.0.2.50"); !found || r.Strikes != 1 {
 		t.Fatalf("record = %+v, %v; want one strike", r, found)
 	}
-	if bits, _ := f.metaFeatures(); bits != featureLive|1<<3 || f.schema() != schema {
-		t.Fatalf("features = %#x, schema = %d; want live and long bits at schema %d", bits, f.schema(), schema)
+	if bits, _ := f.metaFeatures(); bits != featureLive|1<<3|featureRangeShare || f.schema() != schema {
+		t.Fatalf("features = %#x, schema = %d; want live, long and range share bits at schema %d", bits, f.schema(), schema)
 	}
 	prev := longRecordLimit
 	longRecordLimit = 1

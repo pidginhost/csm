@@ -20,7 +20,8 @@ func TestOwnerRetirementPassesDueRetries(t *testing.T) {
 			o := f.start(executeOptions(f, blocks))
 			mono := heldMono(t, o)
 			for i := 1; i <= firewall.MaxBlockBatchMembers+1; i++ {
-				retirementAttempt(t, o, p, f, fmt.Sprintf("198.51.100.%d", i), true)
+				// Each from its own /64, so no source range spends past its share.
+				retirementAttempt(t, o, p, f, fmt.Sprintf("2001:db8:%x::1", i), true)
 				f.host.advance(10 * time.Second)
 				mono.advance(10 * time.Second)
 				if err := o.do(o.tick); err != nil {

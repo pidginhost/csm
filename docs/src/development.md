@@ -1295,6 +1295,17 @@ A later limit only clips saved credit. The owner checkpoints elapsed time at the
 - Schedules serve no more than each lane can charge. The ledger's next wake includes when waiting work gains budget.
 - Challenge work spends fair-turn and history budgets without spending ceiling units.
 
+#### Source range share
+
+An executing reservation of an address or service block records the target's source range, its /24 or /64, in the charge's `range` field. Observe charges and range block charges carry none. The first such charge sets the range share feature bit in its transaction. The schema stays the same. A build that does not know the bit refuses the ledger. The codec refuses a range that is not the canonical source range.
+
+- A range's share is the larger of 1/32 of L, rounded up, and the netblock threshold the ledger holds while it executes.
+- Reserved-lane work counts only the range's reserved-lane charges. General-lane work counts all of them.
+- A schedule blocks a lane for work whose range has spent its share there, as it blocks a lane without set room. Such work is never picked and holds no turn. Picks in one pass count toward the share.
+- The reservation rechecks the share under its transaction and refuses `range_share`.
+- Unserved work defers in this order: held, `ceiling`, `range_share`, `set_full`, `storage_share`, recovery. A `range_share` deferral never raises a notice and never counts in the Critical summary. Recording it sets the range share feature bit.
+- The next wake includes the release of the range's counted charges, by admission time and elapsed time, and no earlier than its lane's ceiling budget.
+
 ### Storage accounting (schema 4)
 
 Schema 4 adds storage accounting. The first open upgrades a schema 1, 2 or 3 ledger in the same transaction.
@@ -1670,7 +1681,7 @@ Once retry backoff ends, reserving an expired retry returns `stale` even if its 
 
 A block withheld because its target has customer standing ends as `customer_standing`. It never raises a notice and never counts in the Critical summary. Recording the reason sets the customer standing feature bit, even when only ingress counters record it. The schema stays the same. A build that does not know the bit refuses the ledger.
 
-A full outcome bucket, with every key at its largest count, is 34396 bytes against a bound of 34 KiB.
+A full outcome bucket, with every key at its largest count, is 35920 bytes against a bound of 36 KiB.
 
 #### Collateral
 
@@ -1717,7 +1728,7 @@ The selection shares these rules with a schedule:
 
 - Revalidation, age-out, retry backoff and recovery holds gate it as they gate a schedule.
 - After retry backoff, customer standing can withhold a held block. Other held work waits as `pending_recovery`.
-- A stale live `ceiling` or `storage_share` wait clears as a schedule clears it.
+- A stale live `ceiling`, `range_share` or `storage_share` wait clears as a schedule clears it.
 - Pending work is passed over.
 - The live schedule and the selection share one fair position, which advances once per selection.
 
@@ -2357,6 +2368,7 @@ Other picks are checked against the modeled temporary capacity, the bound on for
 | No slot is free, and the pick takes the first strictly lower-tier forecast block or listed import in eviction order | `capacity_evict` |
 | A fresh pick rotates out a forecast block of exactly its tier | `capacity_rotate` |
 | The pick is otherwise funded, but the modeling bound is full | `forecast_limited` |
+| The modeled ceiling has room, but the address's source range has spent its share of it | `range_share` |
 | There is no room, and a lane's partition holds a scoped block of exactly the pick's tier at another address | `equal_tier_wait` |
 | Any other full set | `set_full` |
 
@@ -2509,7 +2521,7 @@ Imported legacy usage retains its accounting-window charge after an attempt is r
 
 #### Deferrals the scheduler records
 
-The scheduler records only ceiling, history-budget and recovery-reserve deferrals, once per changed reason.
+The scheduler records only ceiling, range share, history-budget and recovery-reserve deferrals, once per changed reason.
 
 - Fair turns, member bounds and retry backoff produce no deferral.
 - A cleared budget reason produces no new gap notice.
