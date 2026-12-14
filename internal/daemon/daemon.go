@@ -1874,14 +1874,8 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 			responseFindings = append(responseFindings, freezeFindings...)
 		}
 	}
-	// A Critical login after brute force adds mailbox evidence; an incident
-	// reports the response when independent signs add up. The mail server
-	// can take a minute per mailbox, so this runs after the blocks above.
-	mailResponses := stolenLoginResponses(cfg, remediableFindings)
-	// A redirect the mail filter audit reports is evidence for its mailbox.
-	mailResponses = append(mailResponses, mailFilterEvidence(cfg, remediableFindings)...)
-	// A compromise the evidence confirms holds back no later block.
-	d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, mailResponses, suppressions))
+	// The mail server can take a minute per mailbox, so apply blocks first.
+	mailResponses := d.respondToMailEvidence(cfg, remediableFindings, suppressions, stolenLoginResponses, mailFilterEvidence)
 	responseFindings = append(responseFindings, mailResponses...)
 	// An account whose mailbox suspensions hit the hourly limit is reported
 	// once, whichever response held a mailbox back.
@@ -1950,6 +1944,25 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	d.forgetRemovedFileAlerts(findings)
 }
 
+type mailResponder func(*config.Config, []alert.Finding) []alert.Finding
+
+// Revoke as each incident returns. Waiting for the next suspension would
+// leave standing active during that call and then revoke fresh logins too.
+func (d *Daemon) respondToMailEvidence(cfg *config.Config, findings []alert.Finding, suppressions []state.SuppressionRule, responders ...mailResponder) []alert.Finding {
+	var out []alert.Finding
+	for _, respond := range responders {
+		for i := range findings {
+			responses := respond(cfg, findings[i:i+1])
+			if len(responses) == 0 {
+				continue
+			}
+			d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, responses, suppressions))
+			out = append(out, responses...)
+		}
+	}
+	return out
+}
+
 // respondToInitialScan records the baseline scan, runs its auto-response and
 // dispatches the resulting alerts. It returns the alerted findings and the keys
 // of findings the permission auto-fix repaired.
@@ -2013,12 +2026,9 @@ func (d *Daemon) respondToInitialScan(cfg *config.Config, initialFindings []aler
 			_, _, _ = co.OnFinding(f)
 		}
 	}
-	// As in dispatchBatch, every reported redirect is mailbox evidence, seen
-	// before the restart or not.
-	evidence := mailFilterEvidence(cfg, filterUnsuppressedFindings(d.store, initialFindings, suppressions))
-	// The scan's own log findings may predate a clean login; a compromise
-	// the current filters confirm does not.
-	d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, evidence, suppressions))
+	// The scan's log findings may predate a clean login. Only current
+	// redirects can confirm a new incident here, even on a repeat scan.
+	evidence := d.respondToMailEvidence(cfg, remediable, suppressions, mailFilterEvidence)
 	responseFindings = append(responseFindings, evidence...)
 	newFindings = append(newFindings, evidence...)
 	for _, f := range evidence {

@@ -378,7 +378,7 @@ The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_
 
 A cPanel outgoing mail hold names only a sender, so its `email_compromised_account` finding leaves standing intact. On failed or deferred deliveries, CSM reads the hold from the router message and ignores text inside the recipient address.
 
-The addresses stay known customers in block summaries, and the change is saved across restarts. The next trusted login earns standing again. A delayed record of a login from before the compromise can also restore it until the next compromise finding.
+The addresses stay known customers in block summaries, and the change is saved across restarts. The next trusted login earns standing again, even while CSM suspends another mailbox in the same round. A delayed record of a login from before the compromise can also restore it until the next compromise finding.
 
 ### Verdict callback (advisory)
 
