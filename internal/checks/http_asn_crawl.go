@@ -80,7 +80,7 @@ type asnCrawlASN struct {
 	ipsCapped bool
 	cidr24    map[string]int // observed /24 (v4) or /64 (v6) -> count
 
-	partialForwarded map[string]time.Time
+	partial map[string]time.Time
 }
 
 func (a *asnCrawlASN) distinctIPs() int {
@@ -177,12 +177,12 @@ func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *confi
 	// and forwarded mark are kept.
 	keepNewest(a.ips, ip, r, s.now())
 	// A partial line cannot supply evidence, but its time still
-	// determines which direct visits make a forwarded address mixed.
-	if !direct && r.stream == "" && rec.Time.After(a.partialForwarded[ip]) {
-		if a.partialForwarded == nil {
-			a.partialForwarded = make(map[string]time.Time)
+	// determines which direct visits the peer index can show.
+	if r.stream == "" && rec.Time.After(a.partial[ip]) {
+		if a.partial == nil {
+			a.partial = make(map[string]time.Time)
 		}
-		a.partialForwarded[ip] = rec.Time
+		a.partial[ip] = rec.Time
 	}
 	s.markForwarded(asnCrawlForwardKey(asnCrawlScopeKey(rec)), ip, direct)
 }
@@ -351,14 +351,12 @@ func (s *domlogStats) emitASNCrawl(cfg *config.Config) []alert.Finding {
 // carries: a pending finding keeps them, and each may cost a mint.
 const asnCrawlConstituentsPerCIDR = 4 * admission.MaxRoots
 
-// asnCrawlConstituents names the addresses inside each subnet that answer
-// for it: the newest ones, and beyond them the newest address of each kind
-// that keeps the whole subnet unblocked. That is a client only a trusted
-// proxy forwarded, a known edge, and a client the peer log already shows
-// behind a proxy. The newest older address seen connecting itself is kept
-// too, so later proxied clients cannot hide every direct crawler.
+// asnCrawlConstituents keeps each subnet's newest addresses and up to
+// four older ones so the cap cannot hide an edge, a forwarded-only
+// client, a client seen only by proxy in the peer log or a direct visit.
 func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidrs []string, cfg *config.Config) []alert.SprayConstituent {
 	forwarded := s.forwarded[asnCrawlForwardKey(scopeKey)]
+	var batch *WebPeerBatch // Only the response waits for the peer log.
 	var out []alert.SprayConstituent
 	for _, cidr := range cidrs {
 		prefix, err := netip.ParsePrefix(cidr)
@@ -372,6 +370,9 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 				continue
 			}
 			c := alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind}
+			if at := a.partial[ip]; at.After(c.LastSeen) && (forwarded[ip] || r.stream == "") {
+				c.LastSeen = at
+			}
 			if forwarded[ip] {
 				// An address that also connected itself is no client
 				// behind a proxy and no single peer either: it refuses
@@ -379,15 +380,11 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 				c.Attribution = admission.AttributionUnknown
 				if !s.seenDirect[ip] {
 					c.Attribution = admission.AttributionTrustedHTTPChain
-					if at := a.partialForwarded[ip]; at.After(c.LastSeen) {
-						c.LastSeen = at
-					}
 				}
-			}
-			if c.Observation == (alert.Observation{}) && c.Attribution != admission.AttributionTrustedHTTPChain {
-				// A partial line cannot authorize a block, but a known
-				// edge on that line still protects the range.
-				if !KnownProxyPeer(ip, cfg) {
+			} else if c.Observation == (alert.Observation{}) {
+				// The peer log can still show a visit for an incomplete
+				// request. Without it only a known edge matters here.
+				if (c.LastSeen.IsZero() || !batch.needsWebPeerLog()) && !KnownProxyPeer(ip, cfg) {
 					continue
 				}
 				c.Attribution = admission.AttributionHTTPPeer
@@ -395,7 +392,7 @@ func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidr
 			in = append(in, c)
 		}
 		slices.SortFunc(in, newestConstituentFirst)
-		kept, _, _, _ := selectCrawlConstituents(in, cfg, nil, time.Time{})
+		kept, _, _, _ := selectCrawlConstituents(in, cfg, batch, time.Time{})
 		out = append(out, kept...)
 	}
 	return out

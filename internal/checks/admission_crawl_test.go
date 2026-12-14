@@ -307,7 +307,45 @@ func TestCrawlRetainsEarlierDirectVisit(t *testing.T) {
 	}
 }
 
-func TestCrawlKeepsThreeIndependentOutsidePicks(t *testing.T) {
+// A delayed finding can outlive a whole run of direct visits. Only a
+// visit inside the request window can override a forwarded sibling.
+func TestCrawlDirectVisitWindowAcrossPeerRuns(t *testing.T) {
+	for _, inside := range []bool{false, true} {
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("inside=%v/reversed=%v", inside, reversed), func(t *testing.T) {
+				t.Cleanup(ResetWebPeersForTest())
+				withHTTPRewrite(t, activeRewrite)
+				a, _ := withCrawlAdmission(t)
+				b := withBlocker(t)
+				withChallengeList(t, nil)
+				f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1", "198.51.100.2")
+				f.SprayConstituents[0].Attribution = admission.AttributionTrustedHTTPChain
+				c := f.SprayConstituents[1]
+				visits := []time.Time{c.LastSeen.Add(webPeerSkew + time.Second), c.LastSeen.Add(90 * time.Minute)}
+				if inside {
+					visits = append([]time.Time{c.LastSeen.Add(-time.Minute)}, visits...)
+				}
+				if reversed {
+					slices.Reverse(visits)
+				}
+				for _, at := range visits {
+					webPeers.observe(at, netip.MustParseAddr(c.Address), PeerDirect)
+				}
+				SetWebPeerDrain(func(time.Duration) bool { return false })
+				AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+				var want []string
+				if inside {
+					want = f.CIDRs
+				}
+				if !slices.Equal(b.blockedSubnet, want) || len(a.responses()) != 0 {
+					t.Fatalf("legacy %v, roots %d, want legacy %v and no roots", b.blockedSubnet, len(a.responses()), want)
+				}
+			})
+		}
+	}
+}
+
+func TestCrawlKeepsFourIndependentOutsidePicks(t *testing.T) {
 	t.Cleanup(ResetWebPeersForTest())
 	withHTTPRewrite(t, activeRewrite)
 	withKnownProxyPrefixes(t, "198.51.100.1/32", "198.51.100.4/32", "198.51.100.8/32")
@@ -322,6 +360,9 @@ func TestCrawlKeepsThreeIndependentOutsidePicks(t *testing.T) {
 		switch i {
 		case 2, 5, 9:
 			s.markForwarded(asnCrawlForwardKey("shop"), ip, false)
+			if i == 2 {
+				webPeers.observe(at.Add(-time.Minute), netip.MustParseAddr(ip), PeerDirect)
+			}
 		case 3, 6, 10:
 			webPeers.observe(at, netip.MustParseAddr(ip), PeerProxied)
 		}
@@ -329,21 +370,71 @@ func TestCrawlKeepsThreeIndependentOutsidePicks(t *testing.T) {
 	f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, cfg)
 	checkPicks := func(stage string, got []alert.SprayConstituent) {
 		t.Helper()
-		if len(got) != 4*admission.MaxRoots+3 {
-			t.Fatalf("%s kept %d addresses, want the newest and three older ones", stage, len(got))
+		if len(got) != 4*admission.MaxRoots+4 {
+			t.Fatalf("%s kept %d addresses, want the newest and four older ones", stage, len(got))
 		}
-		for i, c := range got {
+		for i, c := range got[:len(got)-1] {
 			if want := fmt.Sprintf("198.51.100.%d", 4*admission.MaxRoots+6-i); c.Address != want {
 				t.Fatalf("%s address %d = %s, want %s", stage, i, c.Address, want)
 			}
 		}
+		if last := got[len(got)-1].Address; last != "198.51.100.2" {
+			t.Fatalf("%s last address = %s, want the forwarded client with a direct visit", stage, last)
+		}
 	}
 	checkPicks("scan", f.SprayConstituents)
 	batch := crawlPeerBatch([]alert.Finding{f})
-	candidates, edge, proxied, _ := batch.crawlMintCandidates(slices.Clone(f.SprayConstituents), f.Timestamp)
+	candidates, edge, proxied, direct := batch.crawlMintCandidates(slices.Clone(f.SprayConstituents), f.Timestamp)
 	checkPicks("response", candidates)
-	if !edge || !proxied {
-		t.Fatalf("edge hold %v, proxy hold %v, want both", edge, proxied)
+	if !edge || !proxied || !direct {
+		t.Fatalf("edge %v, proxy %v, direct %v, want all three", edge, proxied, direct)
+	}
+}
+
+func TestCrawlDirectHistoryBeyondUnverifiedClients(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		forwarded, timeout bool
+		roots              int
+	}{
+		{"forwarded with direct history", true, false, 0},
+		{"forwarded with direct history on timeout", true, true, 0},
+		{"direct peer", false, false, 1},
+		{"direct peer on timeout", false, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(ResetWebPeersForTest())
+			withHTTPRewrite(t, activeRewrite)
+			a, _ := withCrawlAdmission(t)
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			cfg := liveAutoBlockConfig(t)
+			f := crawlFinding([]string{"198.51.100.0/24"})
+			s := newDomlogStatsAt(f.Timestamp)
+			asn := &asnCrawlASN{ips: map[string]scanRecord{}}
+			const bound = 4 * admission.MaxRoots
+			for i := 1; i <= bound+4; i++ {
+				ip := fmt.Sprintf("198.51.100.%d", i)
+				at := f.Timestamp.Add(time.Duration(i-100) * time.Second)
+				asn.ips[ip] = scanRecord{stream: "domlog", cursor: "crawl-" + ip, at: at, kind: admission.AttributionHTTPPeer}
+				if i <= 2 {
+					webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
+				}
+				if i >= 4 || i <= 2 && tc.forwarded {
+					s.markForwarded(asnCrawlForwardKey("shop"), ip, false)
+				}
+			}
+			f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, cfg)
+			got := f.SprayConstituents
+			if len(got) != bound+2 || got[bound].Address != "198.51.100.4" || got[bound+1].Address != "198.51.100.2" {
+				t.Errorf("older picks %v, want the newest forwarded-only and newest indexed direct client", got[min(bound, len(got)):])
+			}
+			SetWebPeerDrain(func(time.Duration) bool { return !tc.timeout })
+			AutoBlockIPs(cfg, []alert.Finding{f})
+			if !slices.Equal(b.blockedSubnet, f.CIDRs) || len(a.responses()) != tc.roots {
+				t.Fatalf("legacy %v, roots %d, want the subnet left to legacy and %d roots", b.blockedSubnet, len(a.responses()), tc.roots)
+			}
+		})
 	}
 }
 
@@ -499,6 +590,38 @@ func TestCrawlPartialForwardedLineOnPeerTimeout(t *testing.T) {
 	AutoBlockIPs(cfg, []alert.Finding{f})
 	if drains != 1 || len(a.responses()) != 0 || len(a.refusedVia) != 2 || !slices.Equal(b.blockedSubnet, f.CIDRs[:1]) {
 		t.Fatalf("drains %d, roots %d, refusals %v, legacy %v", drains, len(a.responses()), a.refusedVia, b.blockedSubnet)
+	}
+}
+
+// Incomplete requests can show that a client also connected directly.
+// Neither the mixed address nor a direct visit in the index mints a root.
+func TestCrawlPartialDirectHistoryBesideForwardedClient(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	withHTTPRewrite(t, activeRewrite)
+	prev := CurrentASNLookup()
+	t.Cleanup(func() { SetASNLookup(prev) })
+	SetASNLookup(func(string) (uint, string) { return 64496, "DocNet" })
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	cfg := liveAutoBlockConfig(t)
+	cfg.Thresholds.HTTPASNCrawlMinIPs = 1
+	f := crawlFinding([]string{"198.51.100.0/24", "203.0.113.0/24", "192.0.2.0/24"})
+	s := newDomlogStatsAt(f.Timestamp)
+	rec := accessLogRecord{Time: f.Timestamp.Add(-time.Minute), Account: "shop", Domain: "shop.example", Method: "GET", URI: "/?s=item"}
+	for _, ip := range []string{"198.51.100.1", "203.0.113.1", "192.0.2.1", "198.51.100.2"} {
+		s.observeASNCrawl(ip, rec, cfg, scanRecord{}, false)
+	}
+	s.seenDirect = map[string]bool{"198.51.100.2": true}
+	for _, ip := range []string{"203.0.113.2", "192.0.2.2"} {
+		s.observeASNCrawl(ip, rec, cfg, scanRecord{}, true)
+	}
+	webPeers.observe(rec.Time, netip.MustParseAddr("203.0.113.2"), PeerDirect)
+	f.SprayConstituents = s.asnCrawlConstituents("shop", s.asnCrawl["shop"].byASN[64496], f.CIDRs, cfg)
+	SetWebPeerDrain(func(time.Duration) bool { return false })
+	AutoBlockIPs(cfg, []alert.Finding{f})
+	if !slices.Equal(b.blockedSubnet, f.CIDRs[:2]) || len(a.responses()) != 0 {
+		t.Fatalf("legacy %v, roots %d, want only the range without direct history withheld and no roots", b.blockedSubnet, len(a.responses()))
 	}
 }
 

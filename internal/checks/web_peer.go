@@ -196,8 +196,22 @@ type peerSeen struct {
 	lostThrough             time.Time
 	// A direct visit anywhere in the longer crawl window rules out a
 	// proxy-only client. It cannot certify a later request as direct.
-	crawlDirect       peerRun
-	directLostThrough time.Time
+	crawlDirect, priorCrawlDirect peerRun
+}
+
+// Two disjoint gaps exceed webPeerRetention. Keep both bounds of the
+// previous run so a delayed crawl can distinguish a visit in its window
+// from one after it, even when the lines arrive newest first.
+func (s *peerSeen) observeCrawlDirect(at time.Time) {
+	const span = webPeerWindow + webPeerSkew
+	prev := s.crawlDirect
+	if lost := s.crawlDirect.add(at, span); !lost.IsZero() {
+		if lost.Equal(at) {
+			s.priorCrawlDirect.add(at, span)
+		} else {
+			s.priorCrawlDirect = prev
+		}
+	}
 }
 
 type webPeerIndex struct {
@@ -260,9 +274,7 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 	switch class {
 	case PeerDirect:
 		seen.direct.add(at, webPeerSkew)
-		if lost := seen.crawlDirect.add(at, webPeerWindow+webPeerSkew); lost.After(seen.directLostThrough) {
-			seen.directLostThrough = lost
-		}
+		seen.observeCrawlDirect(at)
 	case PeerProxied:
 		lostThrough = seen.proxied.add(at, webPeerWindow+webPeerSkew)
 	default:
@@ -326,17 +338,15 @@ func (x *webPeerIndex) verdictLocked(seen *peerSeen, at time.Time) PeerVerdict {
 }
 
 // Read both classes under one lock. A proxy line alone can withhold a
-// range only if no direct visit falls in the same window. Missing direct
-// history leaves that question open without changing an address verdict.
+// range only if no direct visit falls in the same window.
 func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResult {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	seen := x.clients[client.Unmap()]
 	result := crawlPeerResult{verdict: x.verdictLocked(seen, at)}
 	if seen != nil {
-		from := at.Add(-webPeerWindow)
-		result.mayBeDirect = seen.crawlDirect.within(from, at.Add(webPeerSkew)) ||
-			(!seen.directLostThrough.IsZero() && !from.After(seen.directLostThrough))
+		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
+		result.mayBeDirect = seen.crawlDirect.within(from, to) || seen.priorCrawlDirect.within(from, to)
 		if result.mayBeDirect && result.verdict == PeerProxied {
 			result.verdict = PeerUnknown
 		}
