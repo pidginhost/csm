@@ -3,8 +3,10 @@ package store
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,8 +28,8 @@ func (f *ledgerFixture) longRecord(addr string) (admission.LongRecord, bool) {
 }
 
 // A verified block counts a strike only while the rule is on. The table
-// is created under the long feature bit, survives a reopen, and drops a
-// new address's strike while full of unexpired records.
+// is created under the long feature bit, survives a reopen, and evicts
+// its weakest unexpired record for a new address's strike when full.
 func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	f := liveLedgerFixture(t)
 	f.verifiedWith("192.0.2.49", admission.SeverityHigh, time.Hour)
@@ -48,13 +50,13 @@ func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	longRecordLimit = 1
 	t.Cleanup(func() { longRecordLimit = prev })
 	f.verifiedWith("192.0.2.51", admission.SeverityHigh, time.Hour)
-	if _, found := f.longRecord("192.0.2.51"); found {
-		t.Fatal("a full table took a new record")
+	if _, found := f.longRecord("192.0.2.50"); found {
+		t.Fatal("a full table kept its weakest record for a new address")
 	}
 	start := f.wall
 	f.reopen()
 	want := admission.LongRecord{Strikes: 1, WindowStart: start}
-	if r, found := f.longRecord("192.0.2.50"); !found || r != want {
+	if r, found := f.longRecord("192.0.2.51"); !found || r != want {
 		t.Fatalf("record after reopen = %+v, %v; want %+v", r, found, want)
 	}
 	f.l.SetLongPolicy(policy)
@@ -68,18 +70,18 @@ func TestAdmissionLedgerVerifiedBlocksCountLongStrikes(t *testing.T) {
 	} {
 		f.tickAt(step.at)
 		f.nextGeneration()
-		root := f.published(evidenceSpec{target: "192.0.2.50", cursor: step.cursor})
-		_, id := f.enqueue(f.request("192.0.2.50", root))
+		root := f.published(evidenceSpec{target: "192.0.2.51", cursor: step.cursor})
+		_, id := f.enqueue(f.request("192.0.2.51", root))
 		f.finishArrival(id, f.wall.Add(time.Hour), admission.DispositionApplied)
-		if r, found := f.longRecord("192.0.2.50"); !found || r != step.want {
+		if r, found := f.longRecord("192.0.2.51"); !found || r != step.want {
 			t.Fatalf("%s at capacity = %+v, %v; want %+v", step.cursor, r, found, step.want)
 		}
 	}
 }
 
 // The table counts its transaction's own writes and deletes: a second new
-// address in one transaction finds it full, and a later one finds room
-// once the expired records are deleted.
+// address in one transaction finds it full and evicts the first, and a
+// later one deletes the expired record.
 func TestAdmissionLedgerLongTableCountsItsOwnWrites(t *testing.T) {
 	f := liveLedgerFixture(t)
 	policy := admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour}
@@ -105,15 +107,12 @@ func TestAdmissionLedgerLongTableCountsItsOwnWrites(t *testing.T) {
 		}
 	}
 	put(f.wall, "192.0.2.60", "192.0.2.61")
-	if _, found := f.longRecord("192.0.2.61"); found {
-		t.Fatal("one transaction overfilled the table")
+	if got := f.longAddrs(); !slices.Equal(got, []string{"192.0.2.61"}) {
+		t.Fatalf("one transaction left %v, want only the second address", got)
 	}
 	put(f.wall.Add(25*time.Hour), "192.0.2.62")
-	if _, found := f.longRecord("192.0.2.60"); found {
-		t.Fatal("a full table kept an expired record")
-	}
-	if _, found := f.longRecord("192.0.2.62"); !found {
-		t.Fatal("deleting expired records left no room")
+	if got := f.longAddrs(); !slices.Equal(got, []string{"192.0.2.62"}) {
+		t.Fatalf("table holds %v, want the expired record replaced", got)
 	}
 }
 
@@ -557,5 +556,192 @@ func TestLongRenewalStartsWhenTheKernelLeaseEnds(t *testing.T) {
 	}
 	if r, found := f.longRecord(addr); !found || !r.LongEnd.Equal(end) {
 		t.Fatalf("renewal starts at %v, want admission time %v", r.LongEnd, end)
+	}
+}
+
+type longRow struct {
+	addr string
+	r    admission.LongRecord
+}
+
+func oneStrike(at time.Time) admission.LongRecord {
+	return admission.LongRecord{WindowStart: at, Strikes: 1}
+}
+
+// putLongs stores rows in order, in one transaction.
+func (f *ledgerFixture) putLongs(rows ...longRow) {
+	f.t.Helper()
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		q, err := f.l.openQueue(tx, f.wall)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err = q.putLong(f.target(row.addr), row.r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// longAddrs lists the addresses the table holds, in key order.
+func (f *ledgerFixture) longAddrs() []string {
+	f.t.Helper()
+	var addrs []string
+	if err := f.db.bolt.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionLongBucket)).ForEach(func(k, _ []byte) error {
+			addrs = append(addrs, strings.TrimPrefix(string(k), "ip:"))
+			return nil
+		})
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return addrs
+}
+
+// A table full of live records still takes a new address's strike. One
+// pass keeps the limit minus a tenth, evicting the records that expire
+// first, and the new address's next block is long.
+func TestLongFullTableTakesNewAddress(t *testing.T) {
+	f := liveLedgerFixture(t)
+	policy := admission.LongPolicy{Enabled: true, Count: 1, Interval: 24 * time.Hour}
+	f.l.SetLongPolicy(policy)
+	prev := longRecordLimit
+	longRecordLimit = 20
+	t.Cleanup(func() { longRecordLimit = prev })
+	// Later keys expire first, so the key order cannot pass for the expiry.
+	var rows []longRow
+	for i := range 20 {
+		rows = append(rows, longRow{fmt.Sprintf("198.51.100.%d", 100+i), oneStrike(f.wall.Add(-time.Duration(i+1) * time.Minute))})
+	}
+	f.putLongs(rows...)
+	const addr = "192.0.2.80"
+	f.dueBlocks(addr)
+	var want []string
+	want = append(want, addr)
+	for _, row := range rows[:18] {
+		want = append(want, row.addr)
+	}
+	if got := f.longAddrs(); !slices.Equal(got, want) {
+		t.Fatalf("table holds %v, want %v: the two earliest expiries evicted", got, want)
+	}
+	if r, found := f.longRecord(addr); !found || r.Strikes != 1 || !r.Due(f.wall, policy) {
+		t.Fatalf("new record = %+v, %v; want one strike that is due", r, found)
+	}
+	f.wantLongGrants([]bool{true}, f.queuedAt(addr))
+}
+
+// An attacker who fills the table with one-strike addresses evicts only
+// its own records. A record with more strikes in the window and one with
+// a pending renewal outlive every one-strike record, although both expire
+// first and sort first by key, and the repeat offender's next block is
+// still long. A renewal that has passed gives no such standing, and equal
+// records go by key.
+func TestLongFullTableKeepsRepeatOffenders(t *testing.T) {
+	f := liveLedgerFixture(t)
+	policy := admission.LongPolicy{Enabled: true, Count: 3, Interval: 24 * time.Hour}
+	f.l.SetLongPolicy(policy)
+	prev := longRecordLimit
+	longRecordLimit = 20
+	t.Cleanup(func() { longRecordLimit = prev })
+	repeat := longRow{"192.0.2.100", admission.LongRecord{WindowStart: f.wall.Add(-23 * time.Hour), Strikes: 2}}
+	longEnd := f.wall.Add(-admission.LongRenewal + time.Minute)
+	renewing := longRow{"192.0.2.101", admission.LongRecord{WindowStart: longEnd.Add(-admission.LongLifetime), Strikes: 3, LongEnd: longEnd}}
+	const lapsed = "192.0.2.102"
+	rows := []longRow{repeat, renewing, {lapsed, admission.LongRecord{WindowStart: f.wall.Add(-time.Minute), Strikes: 1, LongEnd: f.wall.Add(-admission.LongRenewal)}}}
+	for i := range 17 {
+		rows = append(rows, longRow{fmt.Sprintf("203.0.113.%d", 100+i), oneStrike(f.wall)})
+	}
+	f.putLongs(rows...)
+	for i := 17; i < 60; i++ {
+		f.putLongs(longRow{fmt.Sprintf("203.0.113.%d", 100+i), oneStrike(f.wall)})
+		for _, row := range []longRow{repeat, renewing} {
+			if r, found := f.longRecord(row.addr); !found || r != row.r {
+				t.Fatalf("after %d one-strike addresses, %s = %+v, %v; want %+v", i+1, row.addr, r, found, row.r)
+			}
+		}
+		if _, found := f.longRecord(lapsed); found {
+			t.Fatal("a record whose renewal passed outranked one-strike records")
+		}
+	}
+	got := f.longAddrs()
+	want := []string{repeat.addr, renewing.addr}
+	for i := 160 - (len(got) - 2); i < 160; i++ {
+		want = append(want, fmt.Sprintf("203.0.113.%d", i))
+	}
+	if len(got) < longRecordLimit-1 || !slices.Equal(got, want) {
+		t.Fatalf("table holds %v, want %v: the lowest one-strike keys evicted", got, want)
+	}
+	f.verifiedWith(repeat.addr, admission.SeverityHigh, 10*time.Minute)
+	f.tickAt(f.wall.Add(20 * time.Minute))
+	f.nextGeneration()
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+	f.wantLongGrants([]bool{true}, f.queuedAt(repeat.addr))
+}
+
+// A full table deletes expired, unreadable and nested records before it
+// evicts any live one.
+func TestLongFullTableDeletesStaleRecordsFirst(t *testing.T) {
+	f := liveLedgerFixture(t)
+	policy := admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour}
+	f.l.SetLongPolicy(policy)
+	prev := longRecordLimit
+	longRecordLimit = 10
+	t.Cleanup(func() { longRecordLimit = prev })
+	renewed := f.wall.Add(-admission.LongRenewal)
+	rows := []longRow{
+		{"203.0.113.100", oneStrike(f.wall.Add(-policy.Interval))},
+		{"203.0.113.101", admission.LongRecord{WindowStart: renewed.Add(-admission.LongLifetime), Strikes: 2, LongEnd: renewed}},
+	}
+	var live []string
+	for i := range 6 {
+		addr := fmt.Sprintf("198.51.100.%d", 100+i)
+		rows = append(rows, longRow{addr, oneStrike(f.wall.Add(-policy.Interval + time.Minute))})
+		live = append(live, addr)
+	}
+	f.putLongs(rows...)
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(admissionLongBucket))
+		if err := b.Put([]byte(f.target("203.0.113.102").Key()), []byte("damaged")); err != nil {
+			return err
+		}
+		_, err := b.CreateBucket([]byte(f.target("203.0.113.103").Key()))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.longAddrs()); n != longRecordLimit {
+		t.Fatalf("table holds %d rows, want a full table", n)
+	}
+	f.putLongs(longRow{"192.0.2.1", oneStrike(f.wall)})
+	if got, want := f.longAddrs(), append([]string{"192.0.2.1"}, live...); !slices.Equal(got, want) {
+		t.Fatalf("table holds %v, want %v: stale rows gone, every live record kept", got, want)
+	}
+}
+
+// Among records with a pending renewal, strikes in a window that passed
+// count as none: such a record goes before one with a strike in the
+// current window, though it stored more strikes, expires later and sorts
+// later by key. A new address takes a slot even when every resident has
+// a pending renewal.
+func TestLongFullTableCountsPassedWindowsAsNoStrikes(t *testing.T) {
+	f := liveLedgerFixture(t)
+	policy := admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour}
+	f.l.SetLongPolicy(policy)
+	prev := longRecordLimit
+	longRecordLimit = 2
+	t.Cleanup(func() { longRecordLimit = prev })
+	current := f.wall.Add(-2 * time.Hour)
+	passed := longRow{"192.0.2.2", admission.LongRecord{WindowStart: f.wall.Add(-25 * time.Hour), Strikes: 3, LongEnd: f.wall.Add(-90*time.Minute + admission.LongLifetime)}}
+	f.putLongs(
+		longRow{"192.0.2.1", admission.LongRecord{WindowStart: current, Strikes: 1, LongEnd: current.Add(admission.LongLifetime)}},
+		passed,
+	)
+	f.putLongs(longRow{"192.0.2.3", oneStrike(f.wall)})
+	if got, want := f.longAddrs(), []string{"192.0.2.1", "192.0.2.3"}; !slices.Equal(got, want) {
+		t.Fatalf("table holds %v, want %v: the passed window evicted", got, want)
 	}
 }

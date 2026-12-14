@@ -73,13 +73,18 @@ func (r LongRecord) Due(now time.Time, p LongPolicy) bool {
 // Expired reports whether the record no longer affects any block: its
 // window and any renewal have passed.
 func (r LongRecord) Expired(now time.Time, p LongPolicy) bool {
+	return !now.Before(r.ExpiresAt(p))
+}
+
+// ExpiresAt is when the record's window and any renewal have passed.
+func (r LongRecord) ExpiresAt(p LongPolicy) time.Time {
 	until := r.WindowStart.Add(p.Interval)
 	if !r.LongEnd.IsZero() {
 		if renewal := r.LongEnd.Add(LongRenewal); renewal.After(until) {
 			until = renewal
 		}
 	}
-	return !now.Before(until)
+	return until
 }
 
 const longRecordVersion = 1
