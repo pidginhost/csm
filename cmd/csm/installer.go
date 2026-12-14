@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/build/packaging"
-	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/auditd"
 	"github.com/pidginhost/csm/internal/challenge"
@@ -25,7 +24,6 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/integrity"
-	"github.com/pidginhost/csm/internal/mailfwd/adapter"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
@@ -71,8 +69,10 @@ type installerOperations struct {
 	restoreShieldOverrides func(statePath string) (int, error)
 	// revertMailIntegrations takes out the forward guard and antispam.
 	revertMailIntegrations func() error
-	// mailPurgeBlocker names mail state only the operator can discard.
-	mailPurgeBlocker func() error
+	// Check for held mail and retained backups before and after the reverts.
+	preflightMailPurge func() error
+	mailPurgeBlocker   func() error
+	purgeMailState     func() error
 }
 
 // challengeMapDir holds the webserver-readable challenge maps.
@@ -115,9 +115,9 @@ func (inst *Installer) ops() installerOperations {
 			return checks.RestoreAllShieldOverrides(context.Background(), statePath)
 		},
 		revertMailIntegrations: revertMailIntegrations,
-		mailPurgeBlocker: func() error {
-			return mailStateBlocksPurge(antispam.ReplacedDir, adapter.QuarantineDir)
-		},
+		preflightMailPurge:     installedMail.preflight,
+		mailPurgeBlocker:       installedMail.blocker,
+		purgeMailState:         installedMail.purge,
 		acquireStateLock: func(statePath string) (func(), error) {
 			lock, err := acquireStoppedDaemonStateLock(statePath)
 			if err != nil {
@@ -173,6 +173,14 @@ func (inst *Installer) ops() installerOperations {
 	ops.revertMailIntegrations = custom.revertMailIntegrations
 	if ops.revertMailIntegrations == nil {
 		ops.revertMailIntegrations = func() error { return nil }
+	}
+	ops.preflightMailPurge = custom.preflightMailPurge
+	if ops.preflightMailPurge == nil {
+		ops.preflightMailPurge = func() error { return nil }
+	}
+	ops.purgeMailState = custom.purgeMailState
+	if ops.purgeMailState == nil {
+		ops.purgeMailState = func() error { return nil }
 	}
 	ops.mailPurgeBlocker = custom.mailPurgeBlocker
 	if ops.mailPurgeBlocker == nil {
@@ -348,20 +356,24 @@ func (inst *Installer) Uninstall(purge bool) error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
 	}
+	if purge {
+		if err := ops.preflightMailPurge(); err != nil {
+			return fmt.Errorf("purge stopped: %w", err)
+		}
+	}
 	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
 		return fmt.Errorf("restoring website prepend settings: %w", err)
 	} else if restored > 0 {
 		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
 	}
-	// The mail workers run this binary, and a purge deletes the state that
-	// holds their lookups and the operator's replaced files.
+	// The mail workers need the installed binary and their lookups.
 	if err := ops.revertMailIntegrations(); err != nil {
-		return fmt.Errorf("reverting mail integrations, nothing removed: %w", err)
+		return fmt.Errorf("reverting mail integrations, CSM kept: %w", err)
 	}
 	fmt.Println("  mail integrations reverted")
 	if purge {
 		if err := ops.mailPurgeBlocker(); err != nil {
-			return fmt.Errorf("purge stopped, nothing removed: %w", err)
+			return fmt.Errorf("purge stopped, CSM kept: %w", err)
 		}
 	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
@@ -373,6 +385,11 @@ func (inst *Installer) Uninstall(purge bool) error {
 		}
 	} else if !os.IsNotExist(statErr) {
 		return fmt.Errorf("inspecting binary: %w", statErr)
+	}
+	if purge {
+		if err := ops.purgeMailState(); err != nil {
+			return fmt.Errorf("purging mail state, CSM kept: %w", err)
+		}
 	}
 	if err := ops.removeCommandLink(inst.CommandPath, inst.BinaryPath); err != nil {
 		return fmt.Errorf("removing command symlink: %w", err)
@@ -489,8 +506,7 @@ func (inst *Installer) Uninstall(purge bool) error {
 		// A remaining peer log snippet tolerates its missing directory, and a
 		// kept one would grow with no daemon left to empty it. Hardening undo
 		// records are of no use without CSM to act on them.
-		targets := append([]string{filepath.Dir(inst.LogPath), filepath.Dir(webserver.PeerLogFile), inst.ConfigDir, checks.HardeningUndoDir}, mailStateDirs...)
-		for _, target := range targets {
+		for _, target := range []string{filepath.Dir(inst.LogPath), filepath.Dir(webserver.PeerLogFile), inst.ConfigDir, checks.HardeningUndoDir} {
 			if target == "" {
 				continue
 			}
