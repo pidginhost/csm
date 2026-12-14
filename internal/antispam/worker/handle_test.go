@@ -18,9 +18,10 @@ import (
 )
 
 type fakeTransactor struct {
-	applied []antispam.Settings
-	removed int
-	result  antispam.Result
+	applied     []antispam.Settings
+	removed     int
+	uninstalled int
+	result      antispam.Result
 }
 
 func (f *fakeTransactor) Apply(s antispam.Settings) antispam.Result {
@@ -30,6 +31,11 @@ func (f *fakeTransactor) Apply(s antispam.Settings) antispam.Result {
 
 func (f *fakeTransactor) Remove() antispam.Result {
 	f.removed++
+	return f.result
+}
+
+func (f *fakeTransactor) Uninstall() antispam.Result {
+	f.uninstalled++
 	return f.result
 }
 
@@ -57,6 +63,14 @@ func TestHandleRunsApplyWithValidatedSettings(t *testing.T) {
 	want := antispam.Settings{DryRun: true, Socket: antispam.DefaultSocket, RejectScore: 15, TagScore: 6}
 	if code != 0 || !result.OK || result.Operation != antispam.OpApply || result.Generation != "g1" ||
 		len(tr.applied) != 1 || !reflect.DeepEqual(tr.applied[0], want) || tr.removed != 0 {
+		t.Fatalf("code=%d result=%+v transactor=%+v", code, result, tr)
+	}
+}
+
+func TestHandleRunsUninstall(t *testing.T) {
+	tr := &fakeTransactor{result: antispam.Result{OK: true}}
+	result, code := run(t, `{"operation":"uninstall"}`, tr, freeLock)
+	if code != 0 || !result.OK || result.Operation != antispam.OpUninstall || tr.uninstalled != 1 || tr.removed != 0 || len(tr.applied) != 0 {
 		t.Fatalf("code=%d result=%+v transactor=%+v", code, result, tr)
 	}
 }

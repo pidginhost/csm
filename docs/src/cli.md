@@ -132,6 +132,8 @@ For a token name beginning with a dash, place `--` before the name in the enroll
 
 `csm uninstall` removes the executable and the CSM-owned service, audit, logrotate, webserver and ModSecurity integrations.
 
+It first removes the forward guard and the antispam integration, and puts back the newest copy of each mail configuration file antispam replaced. If either cannot be removed, uninstall stops before it removes anything and shows why. With `--purge` it also stops while copies of replaced files or held forwarded messages remain, and names their directories.
+
 | Data | Default | With `--purge` |
 |------|---------|----------------|
 | Config, drop-ins, state, logs, signature rules and quarantine data | Preserved | Removed, with all other CSM-owned data |

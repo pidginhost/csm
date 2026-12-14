@@ -20,6 +20,11 @@ func (c *countingTransactor) Remove() antispam.Result {
 	return antispam.Result{OK: true}
 }
 
+func (c *countingTransactor) Uninstall() antispam.Result {
+	c.calls++
+	return antispam.Result{OK: true}
+}
+
 func unlocked(_ []byte, mutate func() error) error { return mutate() }
 
 type antispamRequestReader struct {

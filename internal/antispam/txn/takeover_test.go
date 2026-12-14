@@ -213,3 +213,17 @@ func TestRemoveKeepsBackups(t *testing.T) {
 	}
 	wantBackups(t, f, map[string]string{actionsPath: foreignActions})
 }
+
+// Uninstall leaves no CSM to warn about a kept copy, so it puts the operator's
+// file back on cPanel too.
+func TestUninstallRestoresCopies(t *testing.T) {
+	f := newFake(t)
+	writeTest(t, f.root+actionsPath, foreignActions, 0o644)
+	wantOK(t, f.host().Apply(enforce()))
+	f.reset()
+	wantOK(t, f.host().Uninstall())
+	if got := f.file(actionsPath); got != foreignActions {
+		t.Fatalf("actions.conf = %q", got)
+	}
+	wantBackups(t, f, map[string]string{})
+}
