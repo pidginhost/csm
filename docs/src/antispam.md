@@ -548,6 +548,8 @@ Each retained copy raises one `antispam_file_replaced` warning, in the same chec
 
 Move any settings you still need into a file CSM does not manage, then delete the copy to clear the warning. The warnings describe past replacements, including after antispam is disabled.
 
+`csm uninstall` puts the newest copy back on every mail server, including cPanel. `csm uninstall --purge` stops while older copies remain.
+
 #### When a change fails
 
 - CSM restores your file with its original owner, group and permissions.
