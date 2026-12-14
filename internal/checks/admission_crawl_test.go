@@ -9,6 +9,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 func TestCrawlProtectsForwardedClientDespiteRewrite(t *testing.T) {
@@ -46,44 +47,53 @@ func TestCrawlProtectsAddressesWithoutKeptLines(t *testing.T) {
 // A finding's list can run past the mint limit. The response checks those
 // older addresses against the peer log too, which may only reveal the
 // oldest client's proxy when it is drained. That client never connected
-// itself: one seen both ways would not withhold the subnet.
+// itself: one seen both ways would not withhold the subnet. It withholds
+// the subnet only if no newer address supplies evidence.
 func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
-	t.Cleanup(ResetWebPeersForTest())
-	a, minted := withCrawlAdmission(t)
-	a.executes = true
-	b := withBlocker(t)
-	withChallengeList(t, nil)
-	cfg := liveAutoBlockConfig(t)
-	f := crawlFinding([]string{"198.51.100.0/24"})
-	asn := &asnCrawlASN{ips: make(map[string]scanRecord)}
-	const count = 4*admission.MaxRoots + 3
-	for i := 1; i <= count; i++ {
-		ip := fmt.Sprintf("198.51.100.%d", i)
-		at := f.Timestamp.Add(time.Duration(i-count) * time.Second)
-		asn.ips[ip] = scanRecord{at: at, stream: "domlog", cursor: "crawl-" + ip, kind: admission.AttributionHTTPPeer}
-		if i > 1 {
-			webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
-		}
-	}
-	for ip, r := range asn.ips {
-		f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind})
-	}
-	withHTTPRewrite(t, activeRewrite)
-	drains := 0
-	SetWebPeerDrain(func(time.Duration) bool {
-		drains++
-		webPeers.observe(asn.ips["198.51.100.1"].at, netip.MustParseAddr("198.51.100.1"), PeerProxied)
-		return true
-	})
-	AutoBlockIPs(cfg, []alert.Finding{f})
-	got := a.responses()
-	if len(b.blockedSubnet) != 0 || len(got) != admission.MaxRoots || len(a.refusedVia) != 1 || drains != 1 || len(*minted) != 4*admission.MaxRoots+1 {
-		t.Fatalf("legacy %v, roots %d, refusals %v, drains %d, mints %d", b.blockedSubnet, len(got), a.refusedVia, drains, len(*minted))
-	}
-	for _, call := range got {
-		if !call.preview {
-			t.Fatalf("submitted live block despite proxied client: %+v", call)
-		}
+	for _, direct := range []bool{false, true} {
+		t.Run(fmt.Sprint("direct=", direct), func(t *testing.T) {
+			t.Cleanup(ResetWebPeersForTest())
+			a, minted := withCrawlAdmission(t)
+			a.executes = true
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			cfg := liveAutoBlockConfig(t)
+			f := crawlFinding([]string{"198.51.100.0/24"})
+			asn := &asnCrawlASN{ips: make(map[string]scanRecord)}
+			const count = 4*admission.MaxRoots + 3
+			for i := 1; i <= count; i++ {
+				ip := fmt.Sprintf("198.51.100.%d", i)
+				at := f.Timestamp.Add(time.Duration(i-count) * time.Second)
+				asn.ips[ip] = scanRecord{at: at, stream: "domlog", cursor: "crawl-" + ip, kind: admission.AttributionHTTPPeer}
+				if i > 1 && direct {
+					webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
+				}
+			}
+			for ip, r := range asn.ips {
+				f.SprayConstituents = append(f.SprayConstituents, alert.SprayConstituent{Address: ip, LastSeen: r.at, Observation: r.observation(ProducerDomlogScan), Attribution: r.kind})
+			}
+			withHTTPRewrite(t, activeRewrite)
+			drains := 0
+			SetWebPeerDrain(func(time.Duration) bool {
+				drains++
+				webPeers.observe(asn.ips["198.51.100.1"].at, netip.MustParseAddr("198.51.100.1"), PeerProxied)
+				return true
+			})
+			AutoBlockIPs(cfg, []alert.Finding{f})
+			got := a.responses()
+			roots, refusals := 0, 4*admission.MaxRoots+1
+			if direct {
+				roots, refusals = admission.MaxRoots, 1
+			}
+			if len(b.blockedSubnet) != 0 || len(got) != roots || len(a.refusedVia) != refusals || drains != 1 || len(*minted) != 4*admission.MaxRoots+1 {
+				t.Fatalf("legacy %v, roots %d, refusals %d, drains %d, mints %d", b.blockedSubnet, len(got), len(a.refusedVia), drains, len(*minted))
+			}
+			for _, call := range got {
+				if call.preview {
+					t.Fatalf("previewed %+v, want the direct evidence to block the subnet", call)
+				}
+			}
+		})
 	}
 }
 
@@ -329,10 +339,10 @@ func TestCrawlKeepsThreeIndependentOutsidePicks(t *testing.T) {
 	}
 	checkPicks("scan", f.SprayConstituents)
 	batch := crawlPeerBatch([]alert.Finding{f})
-	candidates, hold := batch.crawlMintCandidates(slices.Clone(f.SprayConstituents), f.Timestamp)
+	candidates, edge, proxied := batch.crawlMintCandidates(slices.Clone(f.SprayConstituents), f.Timestamp)
 	checkPicks("response", candidates)
-	if !hold {
-		t.Fatal("range with protected addresses left to legacy")
+	if !edge || !proxied {
+		t.Fatalf("edge hold %v, proxy hold %v, want both", edge, proxied)
 	}
 }
 
@@ -488,5 +498,125 @@ func TestCrawlPartialForwardedLineOnPeerTimeout(t *testing.T) {
 	AutoBlockIPs(cfg, []alert.Finding{f})
 	if drains != 1 || len(a.responses()) != 0 || len(a.refusedVia) != 2 || !slices.Equal(b.blockedSubnet, f.CIDRs[:1]) {
 		t.Fatalf("drains %d, roots %d, refusals %v, legacy %v", drains, len(a.responses()), a.refusedVia, b.blockedSubnet)
+	}
+}
+
+// A client seen only through a trusted proxy protects its crawl range only
+// when no address in the range supplies evidence. A known edge always
+// protects the range. Crawlers that cannot supply evidence, whether a read
+// timed out or they also came through the proxy, leave the proxied client
+// to protect it.
+func TestCrawlProxiedClientProtectsOnlyRangeWithoutEvidence(t *testing.T) {
+	forwarded := func(_ *testing.T, c *alert.SprayConstituent) {
+		c.Attribution = admission.AttributionTrustedHTTPChain
+	}
+	proxied := func(_ *testing.T, c *alert.SprayConstituent) {
+		webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerProxied)
+	}
+	edge := func(t *testing.T, c *alert.SprayConstituent) {
+		withKnownProxyPrefixes(t, c.Address+"/32")
+	}
+	direct := func(_ *testing.T, c *alert.SprayConstituent) {
+		webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerDirect)
+	}
+	mixed := func(t *testing.T, c *alert.SprayConstituent) {
+		direct(t, c)
+		proxied(t, c)
+	}
+	newestDirect := func(t *testing.T, c *alert.SprayConstituent) {
+		if c.Address == "198.51.100.3" {
+			direct(t, c)
+		}
+	}
+	// An edge also seen as a forwarded client gets no refusal as an edge
+	// from minting; the range check alone protects the range.
+	mixedEdge := func(t *testing.T, c *alert.SprayConstituent) {
+		edge(t, c)
+		c.Attribution = admission.AttributionUnknown
+	}
+	for _, tc := range []struct {
+		name           string
+		oldest, others func(*testing.T, *alert.SprayConstituent)
+		timeout        bool
+		roots          int
+		held           bool
+	}{
+		{"forwarded beside direct crawlers", forwarded, direct, false, 2, false},
+		{"forwarded beside one direct crawler", forwarded, newestDirect, false, 1, false},
+		{"peer log proxied beside direct crawlers", proxied, direct, false, 2, false},
+		{"only proxied clients", forwarded, proxied, false, 0, true},
+		{"edge beside direct crawlers", edge, direct, false, 2, true},
+		{"mixed edge beside direct crawlers", mixedEdge, direct, false, 2, true},
+		{"forwarded beside crawlers a timed-out read left unverified", forwarded, direct, true, 0, true},
+		{"forwarded beside mixed crawlers", forwarded, mixed, false, 0, true},
+	} {
+		for _, executes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/executes=%v", tc.name, executes), func(t *testing.T) {
+				t.Cleanup(ResetWebPeersForTest())
+				withHTTPRewrite(t, activeRewrite)
+				a, _ := withCrawlAdmission(t)
+				a.executes = true
+				if !executes {
+					a.entries = []admission.Entry{admission.EntryScan}
+				}
+				b := withBlocker(t)
+				withChallengeList(t, nil)
+				f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1", "198.51.100.2", "198.51.100.3")
+				tc.oldest(t, &f.SprayConstituents[0])
+				for i := 1; i < len(f.SprayConstituents); i++ {
+					tc.others(t, &f.SprayConstituents[i])
+				}
+				SetWebPeerDrain(func(time.Duration) bool { return !tc.timeout })
+				AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+				var wantLegacy []string
+				if !tc.held && !executes {
+					wantLegacy = f.CIDRs
+				}
+				got := a.responses()
+				if !slices.Equal(b.blockedSubnet, wantLegacy) || len(got) != tc.roots {
+					t.Fatalf("legacy %v, roots %d; want legacy %v, roots %d", b.blockedSubnet, len(got), wantLegacy, tc.roots)
+				}
+				for _, call := range got {
+					if live := !call.preview; live != (executes && !tc.held) {
+						t.Fatalf("response %+v, want live=%v", call, executes && !tc.held)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A reload can name an edge after the range check. Minting then refuses it
+// as an edge, which still protects the range beside crawlers with evidence.
+func TestCrawlEdgeNamedByReloadDuringMintProtectsRange(t *testing.T) {
+	t.Cleanup(ResetWebPeersForTest())
+	withHTTPRewrite(t, activeRewrite)
+	withKnownProxyPrefixes(t)
+	SetASNLookup(func(ip string) (uint, string) {
+		if ip == "198.51.100.1" {
+			return 64497, "Edge"
+		}
+		return 64496, "DocNet"
+	})
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	config.SetActive(&config.Config{})
+	a, _ := withCrawlAdmission(t)
+	b := withBlocker(t)
+	withChallengeList(t, nil)
+	f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1", "198.51.100.2", "198.51.100.3")
+	for _, c := range f.SprayConstituents {
+		webPeers.observe(c.LastSeen, netip.MustParseAddr(c.Address), PeerDirect)
+	}
+	mint := a.mintCrawl
+	a.mintCrawl = func(root alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
+		reload := &config.Config{}
+		reload.Thresholds.HTTPASNCrawlReverseProxyASNs = []uint{64497}
+		config.SetActive(reload)
+		return mint(root, peers...)
+	}
+	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+	if len(b.blockedSubnet) != 0 || len(a.responses()) != 2 || !slices.Equal(a.refusedVia, []admission.Entry{admission.EntryASNCrawl}) {
+		t.Fatalf("legacy %v, roots %d, refusals %v; want the edge to withhold the range", b.blockedSubnet, len(a.responses()), a.refusedVia)
 	}
 }

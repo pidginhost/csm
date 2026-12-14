@@ -716,7 +716,9 @@ func TestASNCrawlConstituentsBoundPerCIDR(t *testing.T) {
 
 // Only a client no line named as its own peer is behind a trusted proxy.
 // An address that also crawled directly refuses without protecting its
-// subnet, or one forwarded request would shield a direct crawl.
+// subnet, or one forwarded request would shield a direct crawl. A
+// forwarded-only client does not protect a subnet whose direct crawlers
+// supply evidence either.
 func TestASNCrawlMixedAddressDoesNotVeto(t *testing.T) {
 	for _, mixed := range []bool{false, true} {
 		t.Run(fmt.Sprint("mixed=", mixed), func(t *testing.T) {
@@ -740,8 +742,8 @@ func TestASNCrawlMixedAddressDoesNotVeto(t *testing.T) {
 			b := withBlocker(t)
 			withChallengeList(t, nil)
 			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
-			if blocked := slices.Equal(b.blockedSubnet, []string{"203.0.113.0/24"}); blocked != mixed || len(b.blockedSubnet) > 1 {
-				t.Fatalf("legacy subnets %v; a mixed address must leave the subnet to legacy, a forwarded-only one must withhold it", b.blockedSubnet)
+			if !slices.Equal(b.blockedSubnet, []string{"203.0.113.0/24"}) {
+				t.Fatalf("legacy subnets %v; direct crawlers with evidence must leave the subnet to legacy", b.blockedSubnet)
 			}
 			if !slices.Equal(a.refusedVia, []admission.Entry{admission.EntryASNCrawl}) {
 				t.Fatalf("refusals through %v, want the forwarded address refused once", a.refusedVia)
