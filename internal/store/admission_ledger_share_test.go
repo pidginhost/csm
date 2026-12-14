@@ -30,6 +30,9 @@ func (f *ledgerFixture) rangeCharges(n uint32, cidr string, lane admission.Lane,
 	f.t.Helper()
 	elapsed := f.ceilingState().Elapsed
 	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		if err := addFeature(tx, featureRangeShare); err != nil {
+			return err
+		}
 		for i := range n {
 			c := f.ledgerCharge(at, first+i, lane, elapsed)
 			c.Range = netip.MustParsePrefix(cidr)
@@ -204,7 +207,7 @@ func TestRangeShareSurvivesRestart(t *testing.T) {
 
 // Work over its share waits on purpose: Critical work deferred as
 // range_share is counted once and raises no notice and no Critical
-// summary. Recording the reason marks the ledger.
+// summary. The charge has already marked the ledger.
 func TestRangeShareNeverNotices(t *testing.T) {
 	f := shareFixture(t)
 	f.begin()
@@ -261,5 +264,204 @@ func TestAdmissionLedgerRangeShareSetsFeature(t *testing.T) {
 	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<10))
 	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
 		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
+	}
+}
+
+func TestRangeShareObserveBatch(t *testing.T) {
+	f := newLedgerFixture(t)
+	if err := f.l.SetCeiling(32); err != nil {
+		t.Fatal(err)
+	}
+	first := f.queuedAt("192.0.2.1")
+	_, second := f.enqueue(f.previewRequest("192.0.2.2", "preview", true))
+	picks := pickLanes(f.schedule(fullSchedule))
+	if bits, _ := f.metaFeatures(); bits&featureRangeShare != 0 {
+		t.Errorf("observe selection set the range share bit: %#x", bits)
+	}
+	if len(picks) != 2 || picks[first] != admission.LaneGeneral || picks[second] != admission.LaneGeneral {
+		t.Fatalf("observe picks %v, want both addresses", picks)
+	}
+	for id, lane := range picks {
+		if _, _, granted, err := f.l.Observe(id, lane, f.wall.Add(time.Hour)); err != nil || !granted {
+			t.Fatalf("observe: %v %v", granted, err)
+		}
+	}
+	charges := f.charges()
+	if bits, _ := f.metaFeatures(); bits&featureRangeShare != 0 || len(charges) != 2 || charges[0].Range.IsValid() || charges[1].Range.IsValid() {
+		t.Fatalf("after observation: features %#x, charges %+v", bits, charges)
+	}
+}
+
+func TestRangeShareWakeUsesThreshold(t *testing.T) {
+	f := liveLedgerFixture(t)
+	if err := f.l.SetCeiling(32); err != nil {
+		t.Fatal(err)
+	}
+	f.l.SetNetblockPolicy(admission.NetblockPolicy{Threshold: 2})
+	f.rangeCharges(1, "203.0.113.0/24", admission.LaneGeneral, f.wall, 1)
+	id := f.queuedAt("203.0.113.10")
+	if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.Equal(f.wall) {
+		t.Fatalf("wake %v %v %v, want now while below threshold", wake, ok, err)
+	}
+	if picks := f.schedule(fullSchedule); len(picks) != 1 || picks[0].ID != id {
+		t.Fatalf("picks below threshold: %v", picks)
+	}
+}
+
+func TestRangeShareCannotHoldHistory(t *testing.T) {
+	f := shareFixture(t)
+	f.rangeCharges(31, "203.0.113.0/24", admission.LaneGeneral, f.wall, 1)
+	first := f.queuedAt("203.0.113.1")
+	f.tickAt(f.wall.Add(time.Second))
+	second := f.queuedAt("203.0.113.222")
+	f.tickAt(f.wall.Add(time.Second))
+	other := f.queuedAt("192.0.2.1")
+	if f.cost(second) <= f.cost(other) {
+		t.Fatal("second block must need more history than the other range")
+	}
+	cost := f.cost(first) + f.cost(other)
+	f.adjustStorage(func(s *admission.StorageState) { s.General.Credit = uint64(cost) * uint64(time.Second) })
+	picks := pickLanes(f.schedule(fullSchedule))
+	if len(picks) != 2 || picks[first] != admission.LaneGeneral || picks[other] != admission.LaneGeneral {
+		t.Fatalf("picks %v, want one from each range despite limited history", picks)
+	}
+	f.wantRangeShare("history contention", second)
+}
+
+func TestRangeShareCannotHoldRotation(t *testing.T) {
+	f, _ := rotationFixture(t)
+	f.tickAt(f.wall.Add(admission.RotationHold))
+	if err := f.l.SetCeiling(32); err != nil {
+		t.Fatal(err)
+	}
+	blocked := f.freshWith("192.0.2.11", admission.SeverityHigh, f.owner("bob"))
+	other := f.freshWith("198.51.100.11", admission.SeverityHigh, f.owner("alice"))
+	if picks := f.schedule(fullSchedule); len(picks) != 1 || picks[0].ID != other {
+		t.Fatalf("picks %v, want the other range to rotate its own slot", picks)
+	}
+	f.wantRangeShare("rotation", blocked)
+	if _, _, granted, err := f.l.Reserve(other, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("rotation: %v %v", granted, err)
+	}
+}
+
+// A selection can still fail an engine check or wait for a verdict.
+// Until a reservation commits, an older reader must still accept the ledger.
+func TestRangeShareOnlyReservationMarksLedger(t *testing.T) {
+	f := liveLedgerFixture(t)
+	if err := f.l.SetCeiling(32); err != nil {
+		t.Fatal(err)
+	}
+	first, second := f.queuedAt("192.0.2.1"), f.queuedAt("192.0.2.2")
+	picks := f.schedule(fullSchedule)
+	if len(picks) != 1 {
+		t.Fatalf("first pass picks %v, want one", picks)
+	}
+	if bits, _ := f.metaFeatures(); bits&featureRangeShare != 0 {
+		t.Fatalf("selection alone marked the ledger: %#x", bits)
+	}
+	if picks[0].ID == second {
+		first, second = second, first
+	}
+	if c := f.candidateOf(second); c.Reason != 0 {
+		t.Fatalf("persisted speculative wait %s", c.Reason)
+	}
+	if _, _, granted, err := f.l.Reserve(first, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("reserve: %v %v", granted, err)
+	}
+	if bits, _ := f.metaFeatures(); bits&featureRangeShare == 0 {
+		t.Fatalf("reservation left features %#x", bits)
+	}
+	if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.Equal(f.wall) {
+		t.Fatalf("wake %v %v %v, want a turn to record the first wait", wake, ok, err)
+	}
+	if picks = f.schedule(fullSchedule); len(picks) != 0 {
+		t.Fatalf("picks after reservation %v", picks)
+	}
+	f.wantRangeShare("after reservation", second)
+	if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.Equal(f.wall.Add(time.Hour)) {
+		t.Fatalf("wake %v %v %v, want release after recording the wait", wake, ok, err)
+	}
+}
+
+func TestRangeShareCannotBeIntroducedByDeferral(t *testing.T) {
+	f := newLedgerFixture(t)
+	id := f.queuedAt("192.0.2.1")
+	before := f.snapshot()
+	_, err := f.l.Defer(id, admission.ReasonRangeShare)
+	wantLedgerReason(t, "deferral before a reservation", err, admission.ReasonInvalid)
+	if !reflect.DeepEqual(f.snapshot(), before) {
+		t.Fatal("deferral before a reservation changed the ledger")
+	}
+}
+
+// The reserved lane can run out of credit on a different range. Its
+// unused share cannot serve the first batch's remaining direct block.
+func TestRangeShareFirstWaitWithEmptyReserve(t *testing.T) {
+	f := liveLedgerFixture(t)
+	if err := f.l.SetCeiling(32); err != nil {
+		t.Fatal(err)
+	}
+	other := f.directAt("198.51.100.1")
+	f.tickAt(f.wall.Add(time.Second))
+	first, second := f.directAt("192.0.2.1"), f.directAt("192.0.2.2")
+	picks := f.schedule(fullSchedule)
+	if len(picks) != 2 || picks[0].ID != other || picks[0].Lane != admission.LaneDirect || picks[1].Lane != admission.LaneGeneral {
+		t.Fatalf("want other range on the reserved lane and one general pick, got %v", picks)
+	}
+	if picks[1].ID == second {
+		second = first
+	}
+	for _, p := range picks {
+		if _, _, granted, err := f.l.Reserve(p.ID, p.Lane, f.wall.Add(time.Hour)); err != nil || !granted {
+			t.Fatalf("reserve %s: %v %v", p.ID, granted, err)
+		}
+	}
+	if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.Equal(f.wall) {
+		t.Fatalf("wake %v %v %v, want to record the general share wait now", wake, ok, err)
+	}
+	if picks := f.schedule(fullSchedule); len(picks) != 0 {
+		t.Fatalf("picks with empty reserve %v", picks)
+	}
+	f.wantRangeShare("empty reserve", second)
+	if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.Equal(f.wall.Add((time.Hour+6)/7)) {
+		t.Fatalf("wake %v %v %v, want next reserved credit", wake, ok, err)
+	}
+}
+
+func TestRangeShareChargeNeedsFeature(t *testing.T) {
+	f := liveLedgerFixture(t)
+	id := f.queuedAt("192.0.2.1")
+	if _, _, granted, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("reserve: %v %v", granted, err)
+	}
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, featureLive))
+	if _, err := OpenAdmissionLedger(f.db, f.reg); err != admission.ErrCorruptRecord {
+		t.Fatalf("opening a ranged charge without its feature: %v", err)
+	}
+}
+
+func TestRangeShareWakeAtFirstReleaseAboveFloor(t *testing.T) {
+	f := liveLedgerFixture(t)
+	if err := f.l.SetCeiling(64); err != nil {
+		t.Fatal(err)
+	}
+	f.l.SetNetblockPolicy(admission.NetblockPolicy{Threshold: 3})
+	start := f.wall
+	f.rangeCharges(1, "203.0.113.0/24", admission.LaneGeneral, start, 1)
+	f.tickAt(start.Add(20 * time.Minute))
+	f.rangeCharges(2, "203.0.113.0/24", admission.LaneGeneral, f.wall, 2)
+	id := f.queuedAt("203.0.113.12")
+	if picks := f.schedule(fullSchedule); len(picks) != 0 {
+		t.Fatalf("picks over threshold %v", picks)
+	}
+	f.wantRangeShare("threshold reached", id)
+	wake, ok, err := f.l.NextWake(nil)
+	if err != nil || !ok || !wake.Equal(start.Add(time.Hour)) {
+		t.Fatalf("wake %v %v %v, want first release", wake, ok, err)
+	}
+	f.tickAt(wake)
+	if picks := f.schedule(fullSchedule); len(picks) != 1 || picks[0].ID != id {
+		t.Fatalf("picks at release %v, want the waiting address", picks)
 	}
 }

@@ -579,3 +579,34 @@ func TestLegacyActionIDsAreDistinct(t *testing.T) {
 		t.Fatalf("attempt %s collides with a legacy charge (%v)", a.ID, err)
 	}
 }
+
+func TestChargeRangeRejectsMalformedPrefix(t *testing.T) {
+	c := testCharge(t, t0, 1, LaneGeneral)
+	c.Range = netip.PrefixFrom(netip.MustParseAddr("192.0.2.1"), 33)
+	_, err := c.MarshalBinary()
+	wantReason(t, "invalid nonzero range", err, ReasonInvalid)
+}
+
+// A reserved pick can exhaust the general share of a saved ceiling turn.
+func TestRangeShareReleasesSavedTurn(t *testing.T) {
+	paid := schedItem("paid", "same", ClassC2, SeverityHigh, time.Hour)
+	paid.Range = netip.MustParsePrefix("192.0.2.0/24")
+	free := challengeItem("free", "same", ClassC2)
+	lim := ScheduleLimits{Members: 2, GeneralBytes: 100, Shares: NewRangeShares(32, 0, nil)}
+	_, st := mustSchedule(t, []ScheduleItem{paid, free}, ScheduleState{}, lim)
+	if st.GeneralHold == nil || st.GeneralHold.ID != paid.ID {
+		t.Fatalf("no saved turn for paid work: %+v", st.GeneralHold)
+	}
+	direct := schedItem("direct", "same", ClassC3, SeverityCritical, 0)
+	direct.Direct, direct.Range = true, paid.Range
+	other := schedItem("other", "same", ClassC2, SeverityHigh, 0)
+	other.Range = netip.MustParsePrefix("198.51.100.0/24")
+	lim.General, lim.Reserved = 1, 1
+	picks, next := mustSchedule(t, []ScheduleItem{paid, direct, other}, st, lim)
+	if len(picks) != 2 || picks[0].ID != direct.ID || picks[1].ID != other.ID || next.GeneralHold != nil {
+		t.Fatalf("picks %v, hold %+v, want direct then other with no hold", picks, next.GeneralHold)
+	}
+	if !lim.Shares.Fits(paid.Range, LaneGeneral) || st.GeneralHold == nil {
+		t.Fatal("scheduler changed its caller's budget or saved turn")
+	}
+}

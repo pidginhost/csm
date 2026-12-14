@@ -242,7 +242,15 @@ func (q *queueTx) flushOutcomes() error {
 		case admission.ReasonCustomerStanding:
 			bits |= featureCustomerStanding
 		case admission.ReasonRangeShare:
-			bits |= featureRangeShare
+			// Only a reservation can introduce this format. Neither an
+			// explicit deferral nor an ingress counter can opt a host in.
+			features, err := loadFeatures(q.tx)
+			if err != nil {
+				return err
+			}
+			if features&featureRangeShare == 0 {
+				return refusal(admission.ReasonInvalid, "range share wait before the first reservation")
+			}
 		}
 	}
 	if bits != 0 {

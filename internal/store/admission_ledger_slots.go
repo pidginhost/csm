@@ -131,15 +131,18 @@ func (q *queueTx) slots() (*admission.SlotLimits, error) {
 // slot, by the partitions it may occupy: general, and reserved too for
 // work eligible for a reserved lane. Such work shares the set with the
 // scopes holding it (active scopes include eligible waiting
-// work); a retry's wait does not end its claim.
-func waitingScopes(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate) map[admission.Partition][]string {
+// work). A retry's wait keeps its claim, but a range that cannot spend
+// on a lane must not crowd other scopes out of that partition.
+func waitingScopes(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, shares admission.RangeShares) map[admission.Partition][]string {
 	out := map[admission.Partition][]string{}
 	for _, it := range items {
 		if demandOf(it, byID[it.ID]).HeldSlots() == 0 {
 			continue
 		}
-		out[admission.PartitionGeneral] = append(out[admission.PartitionGeneral], it.Scope)
-		if reservedLane(it) != 0 {
+		if shares.Fits(it.Range, admission.LaneGeneral) {
+			out[admission.PartitionGeneral] = append(out[admission.PartitionGeneral], it.Scope)
+		}
+		if lane := reservedLane(it); lane != 0 && shares.Fits(it.Range, lane) {
 			out[admission.PartitionReserved] = append(out[admission.PartitionReserved], it.Scope)
 		}
 	}

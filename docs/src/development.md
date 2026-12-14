@@ -1301,9 +1301,9 @@ An executing reservation of an address or service block records the target's sou
 
 - A range's share is the larger of 1/32 of L, rounded up, and the netblock threshold the ledger holds while it executes.
 - Reserved-lane work counts only the range's reserved-lane charges. General-lane work counts all of them.
-- A schedule blocks a lane for work whose range has spent its share there, as it blocks a lane without set room. Such work is never picked and holds no turn. Picks in one pass count toward the share.
+- The scheduler skips work on lanes where its range has spent its share. It holds no turn, history credit or set slot there. Picks in one pass count toward the share.
 - The reservation rechecks the share under its transaction and refuses `range_share`.
-- Unserved work defers in this order: held, `ceiling`, `range_share`, `set_full`, `storage_share`, recovery. A `range_share` deferral never raises a notice and never counts in the Critical summary. Recording it sets the range share feature bit.
+- Unserved work defers in this order: held, `ceiling`, `range_share`, `set_full`, `storage_share`, recovery. A `range_share` deferral never raises a notice and never counts in the Critical summary. Only an executing reservation sets the feature bit. Until the first one commits, the scheduler leaves projected share waits unrecorded.
 - The next wake includes the release of the range's counted charges, by admission time and elapsed time, and no earlier than its lane's ceiling budget.
 
 ### Storage accounting (schema 4)

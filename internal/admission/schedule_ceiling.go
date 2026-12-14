@@ -39,6 +39,10 @@ func (s *scheduler) held(h **CeilingHold, items []ScheduleItem) *ScheduleItem {
 		if it.ID != (*h).ID || s.picked[it.ID] || !it.Ready || !memberOf(int((*h).Ring), it) || it.Scope != (*h).Scope || it.Tier.Severity != severityPattern[(*h).Slot] {
 			continue
 		}
+		if !s.fitsRange(it, (*h).Ring >= ringDirect) {
+			*h = nil
+			return nil
+		}
 		if !it.readyOn((*h).Ring >= ringDirect) {
 			// A blocked lane cannot spend the saved turn, but a later
 			// free slot must restore it ahead of new work.
