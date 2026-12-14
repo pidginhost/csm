@@ -492,6 +492,31 @@ func TestRangeShareWakeAtFirstReleaseAboveFloor(t *testing.T) {
 	}
 }
 
+// Several ranges over their share wake at the first release among them.
+// The range NextWake meets first releases last, so the wake cannot stop at
+// the first range it sees on a lane.
+func TestRangeShareWakeAtEarliestRange(t *testing.T) {
+	f := shareFixture(t)
+	start := f.wall
+	a, b := f.queuedAt("203.0.113.10"), f.queuedAt("198.51.100.10")
+	ranges := map[admission.CandidateID]string{a: "203.0.113.0/24", b: "198.51.100.0/24"}
+	// Queued work is read in candidate key order.
+	early, late := a, b
+	if a < b {
+		early, late = b, a
+	}
+	f.rangeCharges(32, ranges[early], admission.LaneGeneral, start, 1)
+	f.tickAt(start.Add(10 * time.Minute))
+	f.rangeCharges(32, ranges[late], admission.LaneGeneral, f.wall, 33)
+	if picks := f.schedule(fullSchedule); len(picks) != 0 {
+		t.Fatalf("picks over the share: %v", picks)
+	}
+	f.wantRangeShare("both ranges", a, b)
+	if wake, ok, err := f.l.NextWake(nil); err != nil || !ok || !wake.Equal(start.Add(time.Hour)) {
+		t.Fatalf("wake %v %v %v, want the earlier range's release at %v", wake, ok, err, start.Add(time.Hour))
+	}
+}
+
 // A ledger that never went live executes nothing for real: more than one
 // range's share queued from it is all picked and reserved, nothing waits
 // as range_share, no charge names a range and the ledger stays unmarked.

@@ -1446,6 +1446,18 @@ func (l *AdmissionLedger) NextWake(answers map[admission.CandidateID]admission.A
 			return nil
 		}
 		var general, reserved, full bool
+		// Many items share a range and a lane: each (range, lane) release
+		// and each lane's budget walks the charges once per call.
+		type rangeLane struct {
+			rng  netip.Prefix
+			lane admission.Lane
+		}
+		type laneWait struct {
+			d  time.Duration
+			ok bool
+		}
+		shareWaited := map[rangeLane]bool{}
+		budgetWaits := map[admission.Lane]laneWait{}
 		for _, it := range items {
 			// A retry cannot become ready at its backoff while recovery
 			// space is unavailable, nor while it waits on an outside
@@ -1474,13 +1486,19 @@ func (l *AdmissionLedger) NextWake(answers map[admission.CandidateID]admission.A
 						return nil
 					}
 					for _, lane := range []admission.Lane{admission.LaneGeneral, reservedLane(it)} {
-						if lane == 0 || lim.Shares.Fits(rng, lane) {
+						k := rangeLane{rng, lane}
+						if lane == 0 || shareWaited[k] || lim.Shares.Fits(rng, lane) {
 							continue
 						}
+						shareWaited[k] = true
 						share, released := lim.Shares.Until(rng, lane, charges, clock.Now(), ceiling.Elapsed)
-						budget, funded := ceiling.UntilBudget(lane, charges, clock.Now())
-						if released && funded {
-							earliest(clock.Now().Add(max(share, budget)))
+						budget, seen := budgetWaits[lane]
+						if !seen {
+							budget.d, budget.ok = ceiling.UntilBudget(lane, charges, clock.Now())
+							budgetWaits[lane] = budget
+						}
+						if released && budget.ok {
+							earliest(clock.Now().Add(max(share, budget.d)))
 						}
 					}
 				}
