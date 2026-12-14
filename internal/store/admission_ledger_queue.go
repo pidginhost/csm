@@ -422,10 +422,13 @@ func rangeFull() error {
 	return refusal(admission.ReasonQueueOverflow, "the source range holds all the positions its share can serve")
 }
 
-// rangeLimit is how many positions range p may hold; no range has no limit.
-func (q *queueTx) rangeLimit(p netip.Prefix) (int, error) {
+// rangeLimit checks eligibility before a block can displace queued work.
+func (q *queueTx) rangeLimit(c admission.Candidate, p netip.Prefix) (int, error) {
 	if !p.IsValid() {
 		return math.MaxInt, nil
+	}
+	if !q.netblockSupported(c) {
+		return 0, refusal(admission.ReasonDisabled, "the netblock rule does not support the block")
 	}
 	ceiling, err := loadCeilingState(q.tx)
 	if err != nil {
@@ -434,25 +437,23 @@ func (q *queueTx) rangeLimit(p netip.Prefix) (int, error) {
 	return admission.RangeQueueCap(int(ceiling.Limit), q.netblock.Threshold), nil
 }
 
-// rangeRoom gives a preview upgrade x its first range position, as a new
-// block takes one: x already holds its queue position, so at the cap only
-// the range's victim, if it goes before x, ends to make room. Run it
-// before changing the candidate, since a refused arrival commits
-// alongside the rest of its group.
-func (q *queueTx) rangeRoom(x admission.QueueItem) error {
-	if !x.Range.IsValid() {
+// rangeRoom judges an upgrade at its merged rank before changing the
+// preview, since a refused arrival commits alongside the rest of its group.
+func (q *queueTx) rangeRoom(c admission.Candidate, a admission.Assessment) error {
+	p := queueRange(c, q.started)
+	if !p.IsValid() {
 		return nil
 	}
-	limit, err := q.rangeLimit(x.Range)
+	limit, err := q.rangeLimit(c, p)
 	if err != nil {
 		return err
 	}
 	v, err := q.queueView()
-	if err != nil || v.RangeCount(x.Range) < limit {
+	if err != nil || v.RangeCount(p) < limit {
 		return err
 	}
-	victim, ok := v.RangeVictim(x)
-	if !ok {
+	victim, ok := v.RangeVictim(admission.QueueItem{Range: p, Eligible: a.Reserved(), Tier: a.Tier})
+	if !ok || v.RangeCount(p) > limit {
 		return rangeFull()
 	}
 	return q.endByKey(victim.Key, admission.ReasonQueueOverflow)
@@ -469,7 +470,7 @@ func (q *queueTx) insert(id admission.CandidateID, c admission.Candidate, e admi
 	q.seq++
 	it := queueItem(id, c, e, q.started)
 	it.Seq = q.seq
-	limit, err := q.rangeLimit(it.Range)
+	limit, err := q.rangeLimit(c, it.Range)
 	if err != nil {
 		return err
 	}
@@ -499,16 +500,18 @@ func (q *queueTx) insert(id admission.CandidateID, c admission.Candidate, e admi
 // reserved partition and is placed again among general work, where it can
 // displace newer work or, finding no position, end as queue overflow. One
 // that gained eligibility moves to a free reserved position.
-func (q *queueTx) reassess(lc liveCandidate, next admission.QueueEntry) (admission.Candidate, error) {
+func (q *queueTx) reassess(lc liveCandidate, next admission.QueueEntry, seq uint64) (admission.Candidate, error) {
 	v, err := q.queueView()
 	if err != nil {
 		return lc.c, err
 	}
 	next.Partition = lc.entry.Partition
 	v.Remove(string(lc.id))
+	it := queueItem(lc.id, lc.c, next, q.started)
+	it.Seq = seq
 	switch {
 	case lc.entry.Partition == admission.PartitionReserved && !next.Eligible():
-		placed, ok := v.Admit(queueItem(lc.id, lc.c, next, q.started))
+		placed, ok := v.Admit(it)
 		if !ok {
 			lc.entry = next
 			if err = q.refuse(lc, admission.ReasonQueueOverflow, 0); err != nil {
@@ -522,11 +525,11 @@ func (q *queueTx) reassess(lc liveCandidate, next admission.QueueEntry) (admissi
 			}
 		}
 		next.Partition = placed.Partition
-	case next.Eligible() && v.Room(admission.PartitionReserved):
-		next.Partition = admission.PartitionReserved
-		err = v.Add(queueItem(lc.id, lc.c, next, q.started))
 	default:
-		err = v.Add(queueItem(lc.id, lc.c, next, q.started))
+		if next.Eligible() && v.Room(admission.PartitionReserved) {
+			next.Partition, it.Partition = admission.PartitionReserved, admission.PartitionReserved
+		}
+		err = v.Add(it)
 	}
 	if err != nil {
 		return lc.c, err
@@ -592,6 +595,7 @@ func (q *queueTx) revalidate(all bool) error {
 	type assessedCandidate struct {
 		liveCandidate
 		next admission.QueueEntry
+		seq  uint64
 	}
 	var staying, moving []assessedCandidate
 	for _, lc := range live {
@@ -614,18 +618,27 @@ func (q *queueTx) revalidate(all bool) error {
 			continue
 		}
 		next := entryFor(a)
+		// A sweep rebuilds positions from durable records, which lack
+		// this group's tie breaker. Only a preview entering its range
+		// for the first time takes a new place in the group.
+		old, _ := q.view.Item(string(lc.id))
+		seq := old.Seq
+		if !old.Range.IsValid() && queueRange(lc.c, q.started).IsValid() {
+			q.seq++
+			seq = q.seq
+		}
 		if lc.entry.Partition == admission.PartitionReserved && !next.Eligible() {
 			q.view.Remove(string(lc.id))
-			moving = append(moving, assessedCandidate{lc, next})
+			moving = append(moving, assessedCandidate{lc, next, seq})
 		} else {
-			staying = append(staying, assessedCandidate{lc, next})
+			staying = append(staying, assessedCandidate{lc, next, seq})
 		}
 	}
 	// Release invalid work and refresh every retained tier before choosing
 	// victims. Otherwise an older demotion competes with expired occupancy
 	// or yesterday's priority, and can be dropped despite available room.
 	for _, pending := range append(staying, moving...) {
-		if _, err = q.reassess(pending.liveCandidate, pending.next); err != nil {
+		if _, err = q.reassess(pending.liveCandidate, pending.next, pending.seq); err != nil {
 			return err
 		}
 	}
