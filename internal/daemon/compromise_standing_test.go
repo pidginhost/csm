@@ -1,0 +1,197 @@
+package daemon
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/store"
+)
+
+// compromiseOf is a Critical finding of check naming mailbox, read from a log
+// only the mail service writes.
+func compromiseOf(check, mailbox string) alert.Finding {
+	return alert.Finding{Severity: alert.Critical, Check: check, SourceIP: "198.51.100.66", Mailbox: mailbox,
+		Timestamp: time.Now(), Observation: alert.Observation{Producer: string(checks.ProducerMailJournal)}}
+}
+
+// standingFor gives alice@example.com standing on an IPv4 address and an
+// IPv6 /64, and bob@example.com on one address.
+func standingFor(d *Daemon) {
+	now := time.Now()
+	d.knownCustomers.NoteTrusted("203.0.113.10", knownCustomerIMAP, "alice@example.com", now, syslogFed)
+	d.knownCustomers.NoteTrusted("2001:db8:1:2::10", knownCustomerWebmail, "alice@example.com", now, serviceLog)
+	d.knownCustomers.NoteTrusted("203.0.113.20", knownCustomerIMAP, "bob@example.com", now, syslogFed)
+}
+
+func aliceKeepsStanding(t *testing.T, d *Daemon) {
+	t.Helper()
+	mustStanding(t, d.knownCustomers, "203.0.113.10", "alice@example.com")
+	mustStanding(t, d.knownCustomers, "2001:db8:1:2::99", "alice@example.com")
+}
+
+func aliceLostStanding(t *testing.T, d *Daemon) {
+	t.Helper()
+	noStanding(t, d.knownCustomers, "203.0.113.10")
+	noStanding(t, d.knownCustomers, "2001:db8:1:2::99")
+	mustStanding(t, d.knownCustomers, "203.0.113.20", "bob@example.com")
+}
+
+// A confirmed compromise takes standing at once from every address whose
+// last trusted login named the mailbox, so neither the addresses nor their
+// ranges hold back blocks. Other accounts keep theirs, and the addresses
+// stay known customers.
+func TestCompromiseRevokesStanding(t *testing.T) {
+	d := newTestDaemon(t)
+	standingFor(d)
+	// The tracker keeps the logged case of a local part.
+	d.dispatchBatch([]alert.Finding{compromiseOf("mail_account_compromised", "Alice@example.com")})
+
+	aliceLostStanding(t, d)
+	k := d.knownCustomers
+	if got, ok := k.StandingWithin(netip.MustParsePrefix("2001:db8:1::/48")); ok {
+		t.Errorf("alice's /64 still holds back its range for %q", got)
+	}
+	if got, ok := k.StandingWithin(netip.MustParsePrefix("203.0.113.0/24")); !ok || got != "bob@example.com" {
+		t.Errorf("range standing = %q, %v; want bob's", got, ok)
+	}
+	for _, ip := range []string{"203.0.113.10", "2001:db8:1:2::10", "203.0.113.20"} {
+		mustLookup(t, k, ip)
+	}
+}
+
+// cPanel takes alice+example.com as a login for alice@example.com. A
+// compromise found on that form also clears the mailbox's own logins.
+func TestRevokeCoversCPanelLoginForm(t *testing.T) {
+	d := newTestDaemon(t)
+	standingFor(d)
+	d.knownCustomers.NoteTrusted("192.0.2.30", knownCustomerIMAP, "alice+example.com", time.Now(), syslogFed)
+	d.dispatchBatch([]alert.Finding{compromiseOf("mail_account_compromised", "alice+example.com")})
+	aliceLostStanding(t, d)
+	noStanding(t, d.knownCustomers, "192.0.2.30")
+}
+
+func TestRevokeIgnoresOtherChecks(t *testing.T) {
+	d := newTestDaemon(t)
+	standingFor(d)
+	for _, check := range []string{"mail_bruteforce", "email_credential_leak", "email_spam_outbreak", "email_mailbox_response"} {
+		d.dispatchBatch([]alert.Finding{compromiseOf(check, "alice@example.com")})
+	}
+	aliceKeepsStanding(t, d)
+}
+
+// Any local user can write a syslog file, so a compromise read there proves
+// nothing about the mailbox.
+func TestRevokeSkipsWritableLogFindings(t *testing.T) {
+	d := newTestDaemon(t)
+	standingFor(d)
+	for _, check := range []string{"mail_account_compromised", "email_compromised_account", "email_mailbox_compromise", "email_cloud_relay_abuse"} {
+		f := compromiseOf(check, "alice@example.com")
+		f.Observation = alert.Observation{Producer: string(checks.ProducerMailLog)}
+		d.dispatchBatch([]alert.Finding{f})
+	}
+	aliceKeepsStanding(t, d)
+}
+
+// Standing goes on the findings mail response acts on: Critical, or a login
+// after a few failures marked as a sign of compromise.
+func TestRevokeFollowsCompromisePredicate(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		check    string
+		severity alert.Severity
+		sign     bool
+		revokes  bool
+	}{
+		{"High login on a mailbox with standing", "mail_account_compromised", alert.High, false, false},
+		{"High login after a few failures", "mail_account_compromised", alert.High, true, true},
+		{"Critical login after brute force", "mail_account_compromised", alert.Critical, false, true},
+		{"High sender history change", "email_compromised_account", alert.High, false, false},
+		{"Critical sender history change", "email_compromised_account", alert.Critical, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTestDaemon(t)
+			standingFor(d)
+			f := compromiseOf(tc.check, "alice@example.com")
+			f.Severity, f.CompromiseSign = tc.severity, tc.sign
+			d.dispatchBatch([]alert.Finding{f})
+			if tc.revokes {
+				aliceLostStanding(t, d)
+			} else {
+				aliceKeepsStanding(t, d)
+			}
+		})
+	}
+}
+
+// A bare cPanel account or Stalwart account name is no mailbox. Its
+// compromise still clears the standing its own logins earned.
+func TestRevokeBareAccount(t *testing.T) {
+	sources := map[string]func(t *testing.T) []alert.Finding{
+		"bulk mail service login": func(t *testing.T) []alert.Finding {
+			line := `2026-11-09 10:00:00 1vOutA-000001-AB <= news@example.org H=relay.sendinblue.com [203.0.113.43]:4000 P=esmtpsa A=dovecot_login:alice S=1234 T="hello" for rcpt@example.net`
+			return compromiseFindings(parseEximLogLine(line, cloudRelayTestConfig()))
+		},
+		"sender history": func(t *testing.T) []alert.Finding {
+			stubGeo(t, map[string]string{"203.0.113.5": "LK", "198.51.100.7": "IN", "192.0.2.9": "NG"})
+			var got []alert.Finding
+			for i, ip := range []string{"203.0.113.5", "198.51.100.7", "192.0.2.9"} {
+				got = senderProfileObserve(cloudRelayTestConfig(), "alice", ip, []string{"rcpt@example.net"}, senderTestNow.Add(time.Duration(i)*time.Minute))
+			}
+			return compromiseFindings(got)
+		},
+	}
+	for name, source := range sources {
+		t.Run(name, func(t *testing.T) {
+			// Both lines also feed the rate, sender and cloud relay windows.
+			for _, reset := range []func(){resetEmailRateState, resetSenderProfileState, resetCloudRelayState} {
+				reset()
+				t.Cleanup(reset)
+			}
+			withGlobalStore(t, func(_ *store.DB) {
+				d := newTestDaemon(t)
+				now := time.Now()
+				d.knownCustomers.NoteTrusted("203.0.113.30", knownCustomerCpanel, "alice", now, serviceLog)
+				d.knownCustomers.NoteTrusted("203.0.113.31", knownCustomerSMTP, "alice", now, serviceLog)
+				d.knownCustomers.NoteTrusted("203.0.113.20", knownCustomerCpanel, "bob", now, serviceLog)
+				found := source(t)
+				if len(found) != 1 || found[0].Severity != alert.Critical || found[0].Mailbox != "" {
+					t.Fatalf("producer gave %+v; want one Critical finding with no mailbox", found)
+				}
+				d.dispatchBatch(found)
+				noStanding(t, d.knownCustomers, "203.0.113.30")
+				noStanding(t, d.knownCustomers, "203.0.113.31")
+				mustStanding(t, d.knownCustomers, "203.0.113.20", "bob")
+			})
+		})
+	}
+}
+
+// Sends from several rented cloud addresses are answered as a compromise, for
+// a mailbox and for a bare account login.
+func TestRevokeCloudRelayAbuse(t *testing.T) {
+	for _, user := range []string{"alice@example.com", "alice"} {
+		t.Run(user, func(t *testing.T) {
+			resetCloudRelayState()
+			t.Cleanup(resetCloudRelayState)
+			d := newTestDaemon(t)
+			now := time.Now()
+			d.knownCustomers.NoteTrusted("203.0.113.10", knownCustomerSMTP, user, now, serviceLog)
+			d.knownCustomers.NoteTrusted("2001:db8:1:2::10", knownCustomerIMAP, user, now, syslogFed)
+			d.knownCustomers.NoteTrusted("203.0.113.20", knownCustomerSMTP, "bob@example.com", now, serviceLog)
+			var found []alert.Finding
+			for _, ip := range []string{"198.51.100.5", "198.51.100.6", "198.51.100.5"} {
+				found = cloudRelayObserve(cloudRelayTestConfig(), user, ip, "ec2-198-51-100-5.compute.amazonaws.com", senderTestNow)
+			}
+			if len(found) != 1 || found[0].Check != "email_cloud_relay_abuse" {
+				t.Fatalf("cloud relay gave %+v; want one finding", found)
+			}
+			d.dispatchBatch(found)
+			noStanding(t, d.knownCustomers, "203.0.113.10")
+			noStanding(t, d.knownCustomers, "2001:db8:1:2::99")
+			mustStanding(t, d.knownCustomers, "203.0.113.20", "bob@example.com")
+		})
+	}
+}

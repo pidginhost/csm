@@ -316,6 +316,24 @@ func (k *knownCustomers) trimMailGroupLocked(account string) {
 	k.clearMailLocked(oldest.addr, oldest.c)
 }
 
+// Revoke clears the standing of every address whose last trusted login named
+// account and returns how many it cleared. The addresses stay known
+// customers, and the next trusted login earns standing again.
+func (k *knownCustomers) Revoke(account string) int {
+	if k == nil {
+		return 0
+	}
+	account = normalizeSprayMailbox(account)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	held := k.mailGroups[account]
+	n := len(held)
+	for addr := range held {
+		k.clearMailLocked(addr, k.entries[addr])
+	}
+	return n
+}
+
 func (k *knownCustomers) clearMailLocked(addr netip.Addr, c store.KnownCustomer) {
 	k.unlinkMailLocked(addr, c)
 	c.MailAt, c.MailAccount = time.Time{}, ""
@@ -745,6 +763,34 @@ func (d *Daemon) noteFTPCustomers(findings []alert.Finding) {
 		switch f.Check {
 		case "ftp_login", "ftp_login_after_bruteforce":
 			d.knownCustomers.Note(f.SourceIP, knownCustomerFTP, ftpCustomerAccount(f), f.Timestamp, syslogFed)
+		}
+	}
+}
+
+// revokeCompromisedStanding takes customer standing from a mailbox or mail
+// account found compromised: whoever logged in with its stolen password must
+// not hold back blocks of its addresses or their ranges. The findings are the
+// ones mail response acts on, read from a log only the service writes.
+func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
+	for _, f := range findings {
+		switch f.Check {
+		case "mail_account_compromised", "email_compromised_account", "email_mailbox_compromise", "email_cloud_relay_abuse":
+		default:
+			continue
+		}
+		if (f.Severity != alert.Critical && !f.CompromiseSign) || !trustedMailLogin(f.Observation) {
+			continue
+		}
+		account := f.Mailbox
+		if account == "" {
+			account = f.LoginAccount
+		}
+		n := d.knownCustomers.Revoke(account)
+		if mailbox := loginMailbox(account); mailbox != account {
+			n += d.knownCustomers.Revoke(mailbox)
+		}
+		if n > 0 {
+			csmlog.Info("customer standing revoked", "account", account, "check", f.Check, "addresses", n)
 		}
 	}
 }

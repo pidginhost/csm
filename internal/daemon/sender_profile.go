@@ -423,13 +423,14 @@ func senderProfileAtCountry(cfg *config.Config, user, ip, country string, recipi
 
 	mailbox, domain, _ := splitMailAccount(user)
 	return []alert.Finding{{
-		Severity:  severity,
-		Check:     "email_compromised_account",
-		Message:   message,
-		Details:   truncateDaemon(details, 900),
-		Mailbox:   mailbox,
-		Domain:    domain,
-		Timestamp: now,
+		Severity:     severity,
+		Check:        "email_compromised_account",
+		Message:      message,
+		Details:      truncateDaemon(details, 900),
+		Mailbox:      mailbox,
+		Domain:       domain,
+		Timestamp:    now,
+		LoginAccount: user,
 	}}
 }
 

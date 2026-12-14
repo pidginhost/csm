@@ -40,8 +40,8 @@ type pendingFinding struct {
 	ResponseMailLoginFailure bool `json:"response_mail_login_failure,omitempty"`
 	// ResponseBlockTTL keeps a spray block's own length.
 	ResponseBlockTTL time.Duration `json:"response_block_ttl,omitempty"`
-	// ResponseLoginAccount keeps an FTP login's authenticated name for
-	// customer history.
+	// ResponseLoginAccount keeps the authenticated login name that customer
+	// history reads.
 	ResponseLoginAccount string `json:"response_login_account,omitempty"`
 	// A restart must not turn an unexamined snapshot into fresh content evidence.
 	ScanCarryForward bool `json:"scan_carry_forward,omitempty"`

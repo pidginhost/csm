@@ -329,9 +329,10 @@ func cloudRelayObserve(cfg *config.Config, user, ip, ptr string, now time.Time) 
 		SourceIP:  ips[0],
 		Timestamp: now,
 		// Exim's H=... [ip] of the authenticated session.
-		Attribution: admission.AttributionPeer,
-		Mailbox:     mailbox,
-		Domain:      domain,
+		Attribution:  admission.AttributionPeer,
+		Mailbox:      mailbox,
+		Domain:       domain,
+		LoginAccount: user,
 	}}
 }
 

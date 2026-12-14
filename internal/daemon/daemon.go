@@ -1806,6 +1806,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	preserveEscalationResponseProvenance(findings)
 	findings = alert.Deduplicate(findings)
 	d.noteFTPCustomers(findings)
+	d.revokeCompromisedStanding(findings)
 	suppressions := d.store.LoadSuppressions()
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
 	// Suppressed checks do not promise a response, but an already evaluated
