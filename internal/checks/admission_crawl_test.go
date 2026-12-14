@@ -81,11 +81,12 @@ func TestCrawlPeerLogVetoBeyondMintLimit(t *testing.T) {
 			})
 			AutoBlockIPs(cfg, []alert.Finding{f})
 			got := a.responses()
-			roots, refusals := 0, 4*admission.MaxRoots+1
+			// The newest older client is carried as a direct sighting.
+			roots, refusals := 0, 4*admission.MaxRoots+2
 			if direct {
 				roots, refusals = admission.MaxRoots, 1
 			}
-			if len(b.blockedSubnet) != 0 || len(got) != roots || len(a.refusedVia) != refusals || drains != 1 || len(*minted) != 4*admission.MaxRoots+1 {
+			if len(b.blockedSubnet) != 0 || len(got) != roots || len(a.refusedVia) != refusals || drains != 1 || len(*minted) != 4*admission.MaxRoots+2 {
 				t.Fatalf("legacy %v, roots %d, refusals %d, drains %d, mints %d", b.blockedSubnet, len(got), len(a.refusedVia), drains, len(*minted))
 			}
 			for _, call := range got {
@@ -627,5 +628,91 @@ func TestCrawlEdgeNamedByReloadDuringMintProtectsRange(t *testing.T) {
 	AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
 	if len(b.blockedSubnet) != 0 || len(a.responses()) != 2 || !slices.Equal(a.refusedVia, []admission.Entry{admission.EntryASNCrawl}) {
 		t.Fatalf("legacy %v, roots %d, refusals %v; want the edge to withhold the range", b.blockedSubnet, len(a.responses()), a.refusedVia)
+	}
+}
+
+// Clients seen only through a trusted proxy can fill a range's newest
+// addresses after its direct crawlers. The finding still carries the
+// newest address a line showed connecting directly, unless the peer log
+// shows it only behind a proxy, so the clients cannot shield the range.
+func TestCrawlCarriesDirectCrawlerPastProxiedClients(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		crawlers                    int
+		mixed, rewrite, decoy, edge bool
+		carried, held               bool
+	}{
+		{"no direct crawler", 0, false, false, false, false, false, true},
+		{"direct crawlers", 2, false, false, false, false, true, false},
+		{"crawlers seen both ways", 2, true, false, false, false, true, false},
+		{"no direct crawler on a peer-log host", 0, false, true, false, false, false, true},
+		{"direct crawlers on a peer-log host", 2, false, true, false, false, true, false},
+		{"direct crawlers behind clients the peer log shows proxied", 2, false, true, true, false, true, false},
+		{"direct crawlers behind an edge", 2, false, false, false, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(ResetWebPeersForTest())
+			if tc.rewrite {
+				withHTTPRewrite(t, activeRewrite)
+			}
+			a, _ := withCrawlAdmission(t)
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			cfg := liveAutoBlockConfig(t)
+			f := crawlFinding([]string{"198.51.100.0/24"})
+			s := newDomlogStatsAt(f.Timestamp)
+			asn := &asnCrawlASN{ips: map[string]scanRecord{}}
+			n := 0
+			add := func(kind admission.Attribution) (string, time.Time) {
+				n++
+				ip := fmt.Sprintf("198.51.100.%d", n)
+				at := f.Timestamp.Add(time.Duration(n-200) * time.Second)
+				asn.ips[ip] = scanRecord{stream: "domlog", cursor: "crawl-" + ip, at: at, kind: kind}
+				if kind != admission.AttributionHTTPPeer {
+					s.markForwarded(asnCrawlForwardKey("shop"), ip, false)
+				}
+				return ip, at
+			}
+			var newestCrawler string
+			for range tc.crawlers {
+				if tc.mixed {
+					ip, _ := add(admission.AttributionUnknown)
+					if s.seenDirect == nil {
+						s.seenDirect = map[string]bool{}
+					}
+					s.seenDirect[ip] = true
+					newestCrawler = ip
+					continue
+				}
+				ip, at := add(admission.AttributionHTTPPeer)
+				webPeers.observe(at, netip.MustParseAddr(ip), PeerDirect)
+				newestCrawler = ip
+			}
+			if tc.decoy {
+				// Two, so one remains after the proxied pick.
+				for range 2 {
+					ip, at := add(admission.AttributionHTTPPeer)
+					webPeers.observe(at, netip.MustParseAddr(ip), PeerProxied)
+				}
+			}
+			if tc.edge {
+				// A forwarded edge: the scan has every other pick before
+				// it reaches the direct crawlers.
+				ip, _ := add(admission.AttributionUnknown)
+				withKnownProxyPrefixes(t, ip+"/32")
+			}
+			for range 4*admission.MaxRoots + 2 {
+				add(admission.AttributionUnknown)
+			}
+			f.SprayConstituents = s.asnCrawlConstituents("shop", asn, f.CIDRs, cfg)
+			carried := slices.ContainsFunc(f.SprayConstituents, func(c alert.SprayConstituent) bool { return c.Address == newestCrawler })
+			if carried != tc.carried {
+				t.Fatalf("finding carries the newest direct crawler: %v, want %v", carried, tc.carried)
+			}
+			AutoBlockIPs(cfg, []alert.Finding{f})
+			if held := len(b.blockedSubnet) == 0; held != tc.held {
+				t.Fatalf("legacy %v, roots %d, want held=%v", b.blockedSubnet, len(a.responses()), tc.held)
+			}
+		})
 	}
 }

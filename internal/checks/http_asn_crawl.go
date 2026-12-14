@@ -355,7 +355,8 @@ const asnCrawlConstituentsPerCIDR = 4 * admission.MaxRoots
 // for it: the newest ones, and beyond them the newest address of each kind
 // that keeps the whole subnet unblocked. That is a client only a trusted
 // proxy forwarded, a known edge, and a client the peer log already shows
-// behind a proxy.
+// behind a proxy. The newest older address seen connecting itself is kept
+// too, so later proxied clients cannot hide every direct crawler.
 func (s *domlogStats) asnCrawlConstituents(scopeKey string, a *asnCrawlASN, cidrs []string, cfg *config.Config) []alert.SprayConstituent {
 	forwarded := s.forwarded[asnCrawlForwardKey(scopeKey)]
 	var out []alert.SprayConstituent

@@ -89,10 +89,12 @@ func (b *WebPeerBatch) crawlMintCandidates(in []alert.SprayConstituent, seenAt t
 	return selectCrawlConstituents(in, config.Active(), b, seenAt)
 }
 
-// The scan consults the current index only for the extra picks. At
-// response time the batch checks all carried clients after one shared
-// wait. Both callers supply a private slice sorted newest first. The
-// holds report a known edge and a client seen only through a trusted
+// Beyond the newest addresses it keeps the newest of each kind: a known
+// edge, a forwarded-only client, a client the peer log shows only behind
+// a proxy, and an address a line showed connecting itself. The scan
+// consults the current index only for these picks. At response time the
+// batch checks all carried clients after one shared wait. Both callers
+// supply a private slice sorted newest first. The holds report a known edge and a client seen only through a trusted
 // proxy anywhere in the range. direct reports an address that connected
 // to this host itself without supplying evidence: the scan saw it both
 // directly and through a proxy, or the peer index holds a direct visit
@@ -103,14 +105,16 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 		return out, false, false, false
 	}
 	checkPeers := batch.needsWebPeerLog()
-	var edge, chained, proxied bool
+	var edge, chained, proxied, sighted bool
 	for i, c := range in {
 		older := i >= asnCrawlConstituentsPerCIDR
 		if !older && batch == nil {
 			continue
 		}
+		// The scan marks an address seen both ways with no attribution.
+		mixed := c.Attribution == admission.AttributionUnknown
 		var peer crawlPeerResult
-		checkClient := !proxied && c.Attribution == admission.AttributionHTTPPeer
+		checkClient := (!proxied || !sighted) && c.Attribution == admission.AttributionHTTPPeer
 		checkChain := !chained && c.Attribution == admission.AttributionTrustedHTTPChain
 		at := c.Observation.ObservedAt
 		if checkChain && c.LastSeen.After(at) {
@@ -125,17 +129,21 @@ func selectCrawlConstituents(in []alert.SprayConstituent, cfg *config.Config, ba
 				peer = batch.read(client, at, seenAt)
 			}
 		}
+		proxiedOnly := checkClient && peer.verdict == PeerProxied
 		isEdge := !edge && KnownProxyPeer(c.Address, cfg)
 		isChained := checkChain && !peer.mayBeDirect
-		isProxied := checkClient && peer.verdict == PeerProxied
+		isProxied := !proxied && proxiedOnly
+		// A line showed it connecting itself, and the peer log does not
+		// show it only behind a proxy.
+		isSighted := !sighted && (mixed || c.Attribution == admission.AttributionHTTPPeer) && !proxiedOnly
 		edgeHold = edgeHold || isEdge
-		proxyHold = proxyHold || isChained || isProxied
-		// The scan marks an address seen both ways with no attribution.
-		direct = direct || c.Attribution == admission.AttributionUnknown || peer.mayBeDirect
-		if older && (isEdge || isChained || isProxied) {
+		proxyHold = proxyHold || isChained || proxiedOnly
+		direct = direct || mixed || peer.mayBeDirect
+		if older && (isEdge || isChained || isProxied || isSighted) {
 			out = append(out, c)
-			edge, chained, proxied = edge || isEdge, chained || isChained, proxied || isProxied
-			if edge && chained && (proxied || !checkPeers) {
+			edge, chained = edge || isEdge, chained || isChained
+			proxied, sighted = proxied || isProxied, sighted || isSighted
+			if edge && chained && (proxied || !checkPeers) && sighted {
 				break
 			}
 		}
