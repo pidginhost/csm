@@ -72,6 +72,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
 - Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
 - IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
+- Blocks for attacks seen moments earlier are no longer refused as dated in the future while CSM is busy applying other blocks.
 - Turning IPv6 filtering or country blocking off now takes effect with `csm firewall restart`.
 - After rollback, IPv4 subnet changes still work and IPv6 blocks and allows follow the restored settings.
 - Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat an operator block made before upgrading if it still shows as automatic.
