@@ -28,6 +28,12 @@ collect() {
 }
 trap collect EXIT
 
+# Package installs rehash, which rewrites only the integrity hashes in the config.
+operator_config() {
+    awk '/^[^[:space:]#]/ { integrity = ($0 ~ /^integrity:/) }
+         !(integrity && /^  (binary|config|confd)_hash:/)' "$1" | sha256sum
+}
+
 # The baseline is a published, checksum-pinned RPM; the candidate comes from
 # this pipeline before signing/publication. Neither is resolved from a mirror.
 dnf install -y --nogpgcheck "$baseline"
@@ -54,13 +60,13 @@ systemctl start csm.service
 /opt/csm/csm status --json > cpanel-baseline-status.json
 systemctl stop csm.service
 printf 'preserve across package upgrade\n' > /var/lib/csm/state/integration-sentinel
-config_before=$(sha256sum /etc/csm/csm.yaml)
+config_before=$(operator_config /etc/csm/csm.yaml)
 dropin_before=$(sha256sum /etc/csm/conf.d/99-integration.yaml)
 
 # Keep the service running so the RPM upgrade must restart it successfully.
 systemctl start csm.service
 dnf install -y --nogpgcheck "$candidate"
-[[ "$config_before" = "$(sha256sum /etc/csm/csm.yaml)" ]]
+[[ "$config_before" = "$(operator_config /etc/csm/csm.yaml)" ]]
 [[ "$dropin_before" = "$(sha256sum /etc/csm/conf.d/99-integration.yaml)" ]]
 grep -Fxq 'preserve across package upgrade' /var/lib/csm/state/integration-sentinel
 printf '%s  /opt/csm/csm\n' "$expected" | sha256sum --check --status
@@ -68,7 +74,7 @@ systemctl is-active --quiet csm.service
 
 # Exercise the candidate's cPanel installer as well as the RPM upgrade path.
 /opt/csm/csm install --package-mode
-[[ "$config_before" = "$(sha256sum /etc/csm/csm.yaml)" ]]
+[[ "$config_before" = "$(operator_config /etc/csm/csm.yaml)" ]]
 [[ "$dropin_before" = "$(sha256sum /etc/csm/conf.d/99-integration.yaml)" ]]
 /opt/csm/csm rehash
 systemctl restart csm.service
