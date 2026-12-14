@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -642,12 +643,18 @@ func TestRangeShareSpeculativeWakeRunsOnce(t *testing.T) {
 // overflow; any other result fails.
 func (f *ledgerFixture) flood(format string, first, n int) ([]admission.CandidateID, int) {
 	f.t.Helper()
+	return f.floodAt(admission.SeverityCritical, format, first, n)
+}
+
+// floodAt floods as flood does at severity.
+func (f *ledgerFixture) floodAt(severity admission.Severity, format string, first, n int) ([]admission.CandidateID, int) {
+	f.t.Helper()
 	var created []admission.CandidateID
 	refused := 0
 	for start := first; start < first+n; start += 50 {
 		var group []admission.Arrival
 		for i := start; i < min(start+50, first+n); i++ {
-			group = append(group, f.arrival(evidenceSpec{target: fmt.Sprintf(format, i), cursor: fmt.Sprintf("flood=%d", i), severity: admission.SeverityCritical}))
+			group = append(group, f.arrival(evidenceSpec{target: fmt.Sprintf(format, i), cursor: fmt.Sprintf("flood=%d", i), severity: severity}))
 		}
 		for _, res := range f.arrive(group...) {
 			switch reason, _ := admission.ReasonOf(res.Err); {
@@ -740,4 +747,107 @@ func TestRangeShareQueueCapNeedsLiveStart(t *testing.T) {
 	if created, refused := f.flood("2001:db8:1::%x", 1, 129); len(created) != 129 || refused != 0 {
 		t.Fatalf("observe flood created %d and refused %d, want all 129", len(created), refused)
 	}
+}
+
+// capRange fills 2001:db8:1::/64 to its cap of 128 with general blocks at
+// severity. The last one queues a second later: it is the newest.
+func (f *ledgerFixture) capRange(severity admission.Severity) []admission.CandidateID {
+	f.t.Helper()
+	f.begin()
+	ids, _ := f.floodAt(severity, "2001:db8:1::%x", 1, 127)
+	f.tickAt(f.wall.Add(time.Second))
+	newest, _ := f.floodAt(severity, "2001:db8:1::%x", 128, 1)
+	if ids = append(ids, newest...); len(ids) != 128 {
+		f.t.Fatalf("filling the cap created %d, want 128", len(ids))
+	}
+	return ids
+}
+
+// wantEnded checks which of ids ended as queue overflow: only ended.
+func (f *ledgerFixture) wantEnded(ids []admission.CandidateID, ended ...admission.CandidateID) {
+	f.t.Helper()
+	for _, id := range ids {
+		c := f.candidateOf(id)
+		gone := slices.Contains(ended, id)
+		if gone && (c.State != admission.StateDropped || c.Reason != admission.ReasonQueueOverflow) || !gone && c.State != admission.StateQueued {
+			f.t.Fatalf("%s is %s as %q, want ended %t", id, c.State, c.Reason, gone)
+		}
+	}
+}
+
+// A range at its cap keeps its better work: a direct compromise block
+// takes the position of the range's newest general block.
+func TestRangeShareCapDirectDisplacesGeneral(t *testing.T) {
+	f := shareFixture(t)
+	ids := f.capRange(admission.SeverityCritical)
+	direct := f.arrive(f.arrival(evidenceSpec{producer: f.mail, check: "mail_takeover", target: "2001:db8:1::ff00", cursor: "direct", severity: admission.SeverityCritical}))[0]
+	if direct.Err != nil || !direct.Created {
+		t.Fatalf("direct arrival at the cap = %+v", direct)
+	}
+	f.wantEnded(ids, ids[127])
+}
+
+// A higher tier displaces the range's newest lowest-tier block.
+func TestRangeShareCapTierDisplaces(t *testing.T) {
+	f := shareFixture(t)
+	ids := f.capRange(admission.SeverityWarning)
+	if created, _ := f.floodAt(admission.SeverityCritical, "2001:db8:1::%x", 200, 1); len(created) != 1 {
+		t.Fatal("a Critical arrival was refused by Warning work")
+	}
+	f.wantEnded(ids, ids[127])
+}
+
+// Equal work never displaces: the arrival is the newest.
+func TestRangeShareCapEqualRefuses(t *testing.T) {
+	f := shareFixture(t)
+	ids := f.capRange(admission.SeverityHigh)
+	if _, refused := f.floodAt(admission.SeverityHigh, "2001:db8:1::%x", 200, 1); refused != 1 {
+		t.Fatal("an equal arrival was not refused at the cap")
+	}
+	f.wantEnded(ids)
+}
+
+// A block in flight holds its position: the next one goes instead.
+func TestRangeShareCapFixedNeverVictim(t *testing.T) {
+	f := shareFixture(t)
+	ids := f.capRange(admission.SeverityWarning)
+	if _, _, granted, err := f.l.Reserve(ids[127], admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("reserving the newest block: %v %v", granted, err)
+	}
+	if created, _ := f.floodAt(admission.SeverityCritical, "2001:db8:1::%x", 200, 1); len(created) != 1 {
+		t.Fatal("a Critical arrival was refused")
+	}
+	if c := f.candidateOf(ids[127]); c.State.Terminal() {
+		t.Fatalf("the block in flight ended as %s", c.Reason)
+	}
+	queued := ids[:127]
+	var victim admission.CandidateID
+	for _, id := range queued {
+		if f.candidateOf(id).State.Terminal() {
+			victim = id
+		}
+	}
+	if victim == "" {
+		t.Fatal("no queued block gave way")
+	}
+	f.wantEnded(queued, victim)
+}
+
+// A preview upgrade competes for its range position as a new block does:
+// its better roots displace the range's newest weakest block.
+func TestRangeShareCapUpgradeDisplaces(t *testing.T) {
+	f := shareFixture(t)
+	ids := f.capRange(admission.SeverityWarning)
+	preview := f.arrival(evidenceSpec{target: "2001:db8:1::ff00", cursor: "preview", severity: admission.SeverityWarning})
+	preview.Request.Preview = true
+	first := f.arrive(preview)[0]
+	if first.Err != nil || !first.Created {
+		t.Fatalf("preview at the cap = %+v", first)
+	}
+	f.wantEnded(ids)
+	up := f.arrive(f.arrival(evidenceSpec{target: "2001:db8:1::ff00", cursor: "execute", severity: admission.SeverityCritical}))[0]
+	if up.Err != nil || up.Candidate != first.Candidate || f.candidateOf(first.Candidate).Preview {
+		t.Fatalf("upgrade at the cap = %+v", up)
+	}
+	f.wantEnded(ids, ids[127])
 }

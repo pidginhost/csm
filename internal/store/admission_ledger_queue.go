@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"math"
 	"net/netip"
 	"sort"
 	"time"
@@ -416,25 +417,45 @@ func entryFor(a admission.Assessment) admission.QueueEntry {
 	return admission.QueueEntry{Tier: a.Tier, Direct: a.DirectC3, Corroborated: a.Corroborated, NextChange: a.NextChange}
 }
 
-// A preview upgrade takes its first range position just like a new block.
-// Check before changing the candidate, since a refused arrival commits
-// alongside the rest of its group.
-func (q *queueTx) checkRangeRoom(p netip.Prefix) error {
+// rangeFull refuses work its source range has no room for.
+func rangeFull() error {
+	return refusal(admission.ReasonQueueOverflow, "the source range holds all the positions its share can serve")
+}
+
+// rangeLimit is how many positions range p may hold; no range has no limit.
+func (q *queueTx) rangeLimit(p netip.Prefix) (int, error) {
 	if !p.IsValid() {
-		return nil
-	}
-	v, err := q.queueView()
-	if err != nil {
-		return err
+		return math.MaxInt, nil
 	}
 	ceiling, err := loadCeilingState(q.tx)
 	if err != nil {
+		return 0, err
+	}
+	return admission.RangeQueueCap(int(ceiling.Limit), q.netblock.Threshold), nil
+}
+
+// rangeRoom gives a preview upgrade x its first range position, as a new
+// block takes one: x already holds its queue position, so at the cap only
+// the range's victim, if it goes before x, ends to make room. Run it
+// before changing the candidate, since a refused arrival commits
+// alongside the rest of its group.
+func (q *queueTx) rangeRoom(x admission.QueueItem) error {
+	if !x.Range.IsValid() {
+		return nil
+	}
+	limit, err := q.rangeLimit(x.Range)
+	if err != nil {
 		return err
 	}
-	if v.RangeCount(p) >= admission.RangeQueueCap(int(ceiling.Limit), q.netblock.Threshold) {
-		return refusal(admission.ReasonQueueOverflow, "the source range holds all the positions its share can serve")
+	v, err := q.queueView()
+	if err != nil || v.RangeCount(x.Range) < limit {
+		return err
 	}
-	return nil
+	victim, ok := v.RangeVictim(x)
+	if !ok {
+		return rangeFull()
+	}
+	return q.endByKey(victim.Key, admission.ReasonQueueOverflow)
 }
 
 // insert decides a queue position for a new candidate and records its
@@ -448,12 +469,20 @@ func (q *queueTx) insert(id admission.CandidateID, c admission.Candidate, e admi
 	q.seq++
 	it := queueItem(id, c, e, q.started)
 	it.Seq = q.seq
-	if err = q.checkRangeRoom(it.Range); err != nil {
+	limit, err := q.rangeLimit(it.Range)
+	if err != nil {
 		return err
 	}
-	placed, ok := v.Admit(it)
-	if !ok {
+	placed, ok := v.AdmitWithin(it, limit)
+	switch {
+	case !ok && v.RangeCount(it.Range) >= limit:
+		return rangeFull()
+	case !ok:
 		return refusal(admission.ReasonQueueOverflow, "queue has no position for the candidate")
+	case placed.RangeDisplaced:
+		if err = q.endByKey(placed.RangeVictim.Key, admission.ReasonQueueOverflow); err != nil {
+			return err
+		}
 	}
 	if placed.Displaced {
 		if err := q.endByKey(placed.Victim.Key, admission.ReasonQueueOverflow); err != nil {
