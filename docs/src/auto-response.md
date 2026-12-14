@@ -233,7 +233,7 @@ Changing the ceiling:
 
 - Each IPv4 /24 or IPv6 /64 gets a share of 1/32 of the hourly ceiling, rounded up, for single-address blocks. If `netblock_threshold` is higher, the share is that threshold.
 - Work for the reserved part of the ceiling counts only the range's reserved blocks. Other work counts all of them. Weak evidence from a range never delays the block of that range's own direct attack, and one range cannot drain the reserved part either.
-- Work over its range's share waits as `range_share`, with no alert, and never delays another range's work. It can run once enough counted blocks leave the hour and the lane has credit. Critical work that ages out while it waits ends stale and alerts as a ceiling wait does.
+- Work over its range's share waits as `range_share`, with no alert, and gives up its turn so other ranges can proceed. It rejoins the normal rotation once enough counted blocks leave the hour and the lane has credit. Critical work that ages out while it waits ends stale and alerts as a ceiling wait does.
 - The share applies only while admission executes blocks. Observation and previews neither spend the share nor wait for it. Subnet blocks and challenges never count against it. Dry-run forecasts model it and predict `range_share`.
 
 ### PAM blocking

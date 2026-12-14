@@ -252,7 +252,23 @@ func TestAdmissionLedgerRangeShareSetsFeature(t *testing.T) {
 	if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
 		t.Fatal(err)
 	}
+	comparison := f.queuedAt("203.0.113.12")
+	if _, _, granted, err := f.l.Observe(comparison, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil || !granted {
+		t.Fatalf("observe after live start: %v %v", granted, err)
+	}
+	charges = f.charges()
+	if bits, _ := f.metaFeatures(); bits != featureLive || len(charges) != 2 || charges[0].Range.IsValid() || charges[1].Range.IsValid() {
+		t.Fatalf("after a live comparison: features %#x, charges %+v", bits, charges)
+	}
 	reserved := f.queuedAt("203.0.113.11")
+	before := f.snapshot()
+	f.failNext("reserve")
+	if _, _, granted, err := f.l.Reserve(reserved, admission.LaneGeneral, f.wall.Add(time.Hour)); err == nil || granted {
+		t.Fatalf("aborted reservation: %v %v", granted, err)
+	}
+	if bits, _ := f.metaFeatures(); bits != featureLive || !reflect.DeepEqual(before, f.snapshot()) {
+		t.Fatalf("aborted reservation changed the ledger, features %#x", bits)
+	}
 	_, a, granted, err := f.l.Reserve(reserved, admission.LaneGeneral, f.wall.Add(time.Hour))
 	if err != nil || !granted {
 		t.Fatalf("reserve: %v %v", granted, err)
