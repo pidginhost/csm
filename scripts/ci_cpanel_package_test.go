@@ -1,8 +1,6 @@
 package scripts
 
 import (
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,9 +50,8 @@ func TestCPanelConfigCheckIgnoresOnlyIntegrityHashes(t *testing.T) {
 	}
 }
 
-// The upgrade baseline refuses to start with no alert method, so the test
-// config keeps one enabled that cannot deliver off the host.
-func TestCPanelTestConfigKeepsLocalAlertMethod(t *testing.T) {
+// Alerts from the test server must not leave it.
+func TestCPanelTestConfigSendsNoAlerts(t *testing.T) {
 	body, err := os.ReadFile("ci-cpanel-package-test.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -66,28 +63,18 @@ func TestCPanelTestConfigKeepsLocalAlertMethod(t *testing.T) {
 	}
 	var cfg struct {
 		Alerts struct {
-			Email   struct{ Enabled bool }
-			Webhook struct {
-				Enabled bool
-				URL     string
-			}
+			Email   struct{ Enabled *bool }
+			Webhook struct{ Enabled *bool }
 		}
 	}
 	if err = yaml.Unmarshal([]byte(block), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Alerts.Email.Enabled {
-		t.Fatal("test server must not send alert mail")
+	if e := cfg.Alerts.Email.Enabled; e == nil || *e {
+		t.Fatal("test server must switch alert mail off")
 	}
-	if !cfg.Alerts.Webhook.Enabled {
-		t.Fatal("no alert method enabled; the upgrade baseline refuses to start")
-	}
-	u, err := url.Parse(cfg.Alerts.Webhook.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ip := net.ParseIP(u.Hostname()); ip == nil || !ip.IsLoopback() {
-		t.Fatalf("webhook %q leaves the test server", cfg.Alerts.Webhook.URL)
+	if w := cfg.Alerts.Webhook.Enabled; w == nil || *w {
+		t.Fatal("test server must switch the alert webhook off")
 	}
 }
 

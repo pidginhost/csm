@@ -73,7 +73,7 @@ The restored test server starts without CSM. The job then:
 3. Upgrades to the RPM built by the current pipeline.
 4. Checks that configuration, drop-ins and state survive, and that the installed binary has the exact SHA-256 of the current build artifact.
 
-Update the baseline pin deliberately, after reviewing the released RPM and its published SHA-256. Never resolve a moving `latest` package during this test.
+The pin must name the latest release, because that is the version hosts upgrade from. The test suite fails until it does; on a tag pipeline it must name the release before the tag. After each release, verify the RPM's `.sig` against the release key (see [Release signing](release-signing.md)), then pin its URL and SHA-256. Never resolve a moving `latest` package during this test.
 
 ### The candidate on cPanel
 

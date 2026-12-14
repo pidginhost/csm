@@ -332,6 +332,7 @@ To cut a release:
    git push origin main vX.Y.Z
    ```
 3. Wait. The tag pipeline runs integration, publishes packages to the mirror, creates the GitHub release, and uploads every artifact including the fresh `merged-coverage.out`. No manual pipeline clicks needed.
+4. Pin the new release as the cPanel upgrade baseline in `build/integration-upgrade.json`. The test suite fails until you do. See [cPanel release tests](cpanel-release-tests.md#upgrade-from-the-pinned-baseline).
 
 Installs and upgrades on end-user servers come from the GitHub release artifacts or the apt/dnf mirror. The internal GitLab package registry is operational tooling only.
 
