@@ -517,19 +517,21 @@ func TestNetblockFullTableRanksBlocksInsideTheWindow(t *testing.T) {
 	member := func(addr string, at time.Time) admission.NetblockMember {
 		return admission.NetblockMember{Addr: netip.MustParseAddr(addr), Verified: at}
 	}
+	// The weaker record sorts after the stronger one, so neither an equal
+	// rank nor counting every member can pass by the key order.
 	f.putNetblocks(
-		netblockRow{"2001:db8:1::/64", admission.NetblockRecord{Members: []admission.NetblockMember{
-			member("2001:db8:1::1", fresh),
-			member("2001:db8:1::2", old),
-			member("2001:db8:1::3", old.Add(-time.Second)),
-		}}},
 		netblockRow{"2001:db8:2::/64", admission.NetblockRecord{Members: []admission.NetblockMember{
 			member("2001:db8:2::1", fresh),
-			member("2001:db8:2::2", fresh.Add(-time.Second)),
+			member("2001:db8:2::2", old),
+			member("2001:db8:2::3", old.Add(-time.Second)),
+		}}},
+		netblockRow{"2001:db8:1::/64", admission.NetblockRecord{Members: []admission.NetblockMember{
+			member("2001:db8:1::1", fresh),
+			member("2001:db8:1::2", fresh.Add(-time.Second)),
 		}}},
 	)
 	f.verifiedWith("192.0.2.1", admission.SeverityHigh, time.Hour)
-	if keys, want := f.netblockKeys(), []string{"192.0.2.0/24", "2001:db8:2::/64"}; !slices.Equal(keys, want) {
+	if keys, want := f.netblockKeys(), []string{"192.0.2.0/24", "2001:db8:1::/64"}; !slices.Equal(keys, want) {
 		t.Fatalf("table holds %v, want %v: the record with one block inside the window evicted", keys, want)
 	}
 }
