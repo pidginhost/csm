@@ -14,14 +14,14 @@ import (
 
 func replacementFor(stack antispam.MailStack) func(string, fileState, fileState) error {
 	if stack == antispam.StackPostfix {
-		return replacePostfixFile
+		return replacePinnedFile
 	}
 	return replaceFile
 }
 
-// Postfix restores operator content as root. Pin every parent so a rename
+// CSM restores operator content as root. Pin every parent so a rename
 // or symlink swap cannot redirect the restore or its rollback.
-func replacePostfixFile(p string, want, next fileState) error {
+func replacePinnedFile(p string, want, next fileState) error {
 	target, err := safepath.OpenTarget("/", strings.TrimPrefix(p, "/"), false)
 	if err != nil {
 		return err

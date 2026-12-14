@@ -20,7 +20,10 @@ func (h *Host) Remove() antispam.Result {
 
 // Uninstall removes the integration like Remove, and on cPanel also puts back
 // the operator files CSM took over: no CSM remains to warn about a kept copy.
-func (h *Host) Uninstall() antispam.Result {
+func (h Host) Uninstall() antispam.Result {
+	// Restoring private copies needs pinned writes and rollback on both
+	// stacks. Keep that choice local to this transaction.
+	h.replace = replacePinnedFile
 	return h.remove(true)
 }
 

@@ -17,10 +17,11 @@ import (
 // restoredCopy retains the source directory and snapshot through completion
 // and rollback. A pathname alone cannot identify the copy after a rename.
 type restoredCopy struct {
-	path     string
-	target   *safepath.Target
-	saved    fileState
-	consumed bool
+	path        string
+	destination string
+	target      *safepath.Target
+	saved       fileState
+	consumed    bool
 }
 
 // restoreCopies substitutes the operator's newest backup for each selected
@@ -74,7 +75,7 @@ func (t *tx) restoreCopies(changes []change, want func(path string) bool) error 
 		if err != nil {
 			return err
 		}
-		r := &restoredCopy{path: p, target: target}
+		r := &restoredCopy{path: p, target: target, destination: t.h.path(c.target.Path)}
 		t.restored = append(t.restored, r)
 		if same, compareErr := dir.SameFile(target.Parent); compareErr != nil || !same {
 			return fmt.Errorf("operator backup directory %w", errConflict)
@@ -120,11 +121,32 @@ func (r *restoredCopy) consume() error {
 	if err != nil || cur != r.saved {
 		return errors.Join(errConflict, err, held.RenameTo(name, dir, name), syncPinned(dir))
 	}
+	// Reloads can take minutes. Keep the backup if another writer
+	// replaced the restored file in the meantime.
+	if err := r.verifyRestore(); err != nil {
+		return errors.Join(err, held.RenameTo(name, dir, name), syncPinned(dir))
+	}
 	if err := held.Remove(name); err != nil {
 		return errors.Join(err, held.RenameTo(name, dir, name), syncPinned(dir))
 	}
 	r.consumed = true
 	return errors.Join(syncPinned(held), syncPinned(dir))
+}
+
+func (r *restoredCopy) verifyRestore() error {
+	dst, err := safepath.OpenTarget("/", strings.TrimPrefix(r.destination, "/"), false)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	cur, err := readPinned(dst.Parent, dst.Name)
+	if err != nil {
+		return err
+	}
+	if !sameContent(cur, r.saved) {
+		return fmt.Errorf("%s %w", r.destination, errConflict)
+	}
+	return dst.Check()
 }
 
 func (t *tx) consumeRestored() error {

@@ -18,6 +18,11 @@ func (t *tx) roundcube(changes []change) (string, error) {
 		if err := t.write(c); err != nil {
 			return "", err
 		}
+		// A restored operator include has its own settings. Running the
+		// install check could undo the restore and consume its only backup.
+		if c.next.exists && !antispam.ManagedFor(c.target.Kind, c.next.content) {
+			continue
+		}
 		// A failed check is reported, not returned: it never fails the
 		// transaction.
 		uid, gid, idErr := t.h.unprivileged()
