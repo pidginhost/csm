@@ -374,7 +374,9 @@ One account gives standing to at most 64 addresses. Past that, its oldest login 
 
 A compromise takes standing away at once from every address whose last trusted login named the mailbox or account. On cPanel this includes the `user@domain`, `user+domain` and `user%domain` forms of the same mailbox. Stalwart treats these as distinct names.
 
-The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, `email_compromised_account` at Critical when it names an authenticated login, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). This includes a compromise confirmed by combining login or mail filter evidence. A cPanel outgoing mail hold names only a sender, so its `email_compromised_account` finding does not revoke standing. Suppressed findings, customer-writable syslog files and the startup log scan do not either.
+The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, `email_compromised_account` at Critical when it names an authenticated login, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). This includes a compromise confirmed by combining login or mail filter evidence. Suppressed findings, customer-writable syslog files and the startup log scan do not revoke standing.
+
+A cPanel outgoing mail hold names only a sender, so its `email_compromised_account` finding leaves standing intact. On failed or deferred deliveries, CSM reads the hold from the router message and ignores text inside the recipient address.
 
 The addresses stay known customers in block summaries, and the change is saved across restarts. The next trusted login earns standing again. A delayed record of a login from before the compromise can also restore it until the next compromise finding.
 

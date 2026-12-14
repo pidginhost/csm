@@ -324,7 +324,16 @@ func FuzzIsPrivateOrLoopback(f *testing.F) {
 func FuzzMailPermissionLogText(f *testing.F) {
 	f.Add("Domain example.com has an outgoing mail hold")
 	f.Add("Sender user@example.net has an outgoing mail hold")
+	f.Add(`x R=enforce_mail_permissions Sender bob@example.com has an outgoing mail hold`)
 	f.Fuzz(func(t *testing.T, text string) {
+		recipient := strconv.Quote(text) + "@example.org"
+		delivery := "2026-09-08 10:00:00 1abc23-000456-AB ** " + recipient
+		if got := mailPermissionLogText(delivery + " R=virtual_user: Unrouteable address"); got != "" {
+			t.Fatalf("recipient became permission text: %q", got)
+		}
+		if got := mailPermissionLogText(delivery + " R=enforce_mail_permissions defer (-1)"); got != "defer (-1)" {
+			t.Fatalf("recipient changed the router message: %q", got)
+		}
 		for _, prefix := range []string{
 			"2026-09-08 10:00:00 1abc23-000456-AB <= user@example.com H=mail.example.org [203.0.113.5] P=esmtp T=",
 			"2026-09-08 10:00:00 dovecot_login authenticator failed for ",

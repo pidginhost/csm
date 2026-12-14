@@ -781,7 +781,13 @@ func revokesCustomerStanding(f alert.Finding) bool {
 			(f.Observation.Producer == "" && f.LoginAccount == "") {
 			return false
 		}
-	case "email_compromised_account", "email_mailbox_compromise":
+	case "email_compromised_account":
+		// A cPanel outgoing mail hold names only a sender. Authenticated
+		// sends carry the login even when the mailbox is also present.
+		if f.LoginAccount == "" {
+			return false
+		}
+	case "email_mailbox_compromise":
 	default:
 		return false
 	}
@@ -796,9 +802,7 @@ func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
 			continue
 		}
 		account := f.Mailbox
-		// A cPanel mail hold names a sender, which log text can forge. Only
-		// an authenticated login names the account.
-		if account == "" || f.Check == "email_compromised_account" {
+		if account == "" {
 			account = f.LoginAccount
 		}
 		if n := d.knownCustomers.Revoke(account); n > 0 {
