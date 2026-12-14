@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -173,6 +174,10 @@ type Options struct {
 	// in every mode, after Standing; nil withholds nothing. It runs under
 	// the ledger's lock, must not call the ledger and must do no I/O.
 	Collateral admission.CollateralLookup
+	// C2Listed reports whether an address is on the C2 blocklist, whose
+	// blocks never count toward a netblock; nil lists none. It runs under
+	// the ledger's lock, must not call the ledger and must do no I/O.
+	C2Listed func(netip.Addr) bool
 	// Withheld receives the blocks a turn would have executed and withheld
 	// for customer standing, in one call on the owner goroutine after
 	// their endings commit. It must return promptly and must not call back
@@ -565,8 +570,9 @@ func (o *Owner) start() error {
 		l.ObserveRefusals(o.countLaterRefusal)
 		l.SetStanding(o.opts.Standing)
 		l.SetCollateral(o.opts.Collateral)
+		l.SetC2Listed(o.opts.C2Listed)
 	}
-	o.syncPreviews()
+	o.syncIngressPolicy()
 	// An existing ledger records elapsed time under its saved limit before
 	// a new limit applies.
 	reading, err := o.readTick()
@@ -979,6 +985,8 @@ func (o *Owner) drainHeld() (err error) {
 			o.ingress.Release(items)
 			return err
 		}
+		// A claim can derive a range between turns, after engine availability changed.
+		o.syncIngressPolicy()
 		report, err := drainGroupOf(o.ingress, o.ledger, items)
 		if report.Failed != 0 {
 			// Discarded work stays lost even if a later failure in this drain
@@ -1218,7 +1226,7 @@ func (o *Owner) deferBatchGate(selecting bool) error {
 		// A deferral already names why the work waits; relabelling it costs a
 		// write the next served turn undoes. Legacy applies a preview, so no
 		// engine gates it.
-		if c.State != admission.StateQueued || !executesKind(c.Key.Kind) || c.PreviewOnly() || c.Reason != 0 ||
+		if c.State != admission.StateQueued || !executesKind(c.Key.Kind) || c.Preview || c.Reason != 0 ||
 			o.now.Before(c.NotBefore) || answers[id] == admission.AnswerPending || answers[id] == admission.AnswerAllow {
 			continue
 		}
@@ -1261,7 +1269,7 @@ func (o *Owner) serve() error {
 		switch {
 		// A preview-stamped block is legacy's to apply: it is previewed,
 		// never held, whatever the policy says now.
-		case !o.executable() || c.Key.Kind == admission.KindChallenge || c.PreviewOnly():
+		case !o.executable() || c.Key.Kind == admission.KindChallenge || c.Preview:
 			err = o.preview(pick)
 		case o.policyErr != nil:
 			err = o.holdForPolicy(pick)
@@ -1461,8 +1469,15 @@ func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.T
 // countArrival counts the ledger's decision on one drained arrival.
 func (o *Owner) countArrival(a admission.DrainedArrival) {
 	o.countArrivalAt(a, o.now)
-	if a.Result.Claimed != nil && o.opts.Claimed != nil {
-		o.opts.Claimed([]admission.BlockClaim{*a.Result.Claimed})
+	if a.Result.Claimed != nil {
+		// The drain counts the address as refused (already blocked),
+		// even when its claim queued a new range in the same transaction.
+		if o.mayExecute() && o.policy.Netblock.Enabled {
+			o.scheduleDue, o.arrived = true, true
+		}
+		if o.opts.Claimed != nil {
+			o.opts.Claimed([]admission.BlockClaim{*a.Result.Claimed})
+		}
 	}
 }
 
@@ -1496,11 +1511,11 @@ func arrivalRequest(s admission.Submission) (admission.CandidateRequest, error) 
 // It counts nothing: a path may mint a root before it knows it will
 // answer it. Mint takes no owner lock: funnels call it on their own
 // goroutines.
-func (o *Owner) Mint(f alert.Finding) (admission.Evidence, error) {
+func (o *Owner) Mint(f alert.Finding, peers ...*checks.WebPeerBatch) (admission.Evidence, error) {
 	if o.ingress == nil {
 		return admission.Evidence{}, o.startErr
 	}
-	producer, in, err := checks.AdmissionEvidence(f)
+	producer, in, err := checks.AdmissionEvidence(f, peers...)
 	if err != nil {
 		return admission.Evidence{}, err
 	}
@@ -1630,7 +1645,7 @@ func (o *Owner) collectScheduleWithholds(answers map[admission.CandidateID]admis
 		id, _ := c.ID() // The ledger committed this candidate under its ID.
 		if c.Preview {
 			k.preview = o.withheldStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, e.at, e.reason)
-		} else if e.reason == admission.ReasonCustomerStanding && canAlert && !c.PreviewOnly() && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
+		} else if e.reason == admission.ReasonCustomerStanding && canAlert && !c.Preview && executesKind(c.Key.Kind) && answers[id] != admission.AnswerAllow {
 			o.noteWithhold(c, e.account)
 		}
 		o.compare.addLedgerDecisionAt(k, e.at)
@@ -1691,7 +1706,7 @@ func (o *Owner) respond(kind admission.Kind, target string, e admission.Evidence
 		return o.startErr
 	}
 	entry := entryOf(e, via)
-	preview = (preview && executesKind(kind)) || kind.LegacyRange(entry)
+	preview = preview && executesKind(kind)
 	var selected time.Duration
 	if len(ttl) == 1 {
 		selected = ttl[0]
@@ -1793,9 +1808,6 @@ func (o *Owner) refreshStatus() {
 		if o.policy.BlockPaths != nil {
 			entries, flips := o.policy.BlockPaths()
 			for _, e := range entries {
-				if admission.KindBlockSubnet.LegacyRange(e) {
-					continue
-				}
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
 			}
 			// A dry run writes no live preview steps for the gate to match.

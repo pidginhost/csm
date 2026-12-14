@@ -201,9 +201,11 @@ var derivedEntries = []admission.ProducerSpec{
 
 // DerivedEntries returns the derived entries' producer specs. A challenge
 // timeout answers the checks routed to the challenge; central intel and
-// incidents answer the published checks that observe a local attack.
+// incidents answer the published checks that observe a local attack; a
+// netblock range answers the root of any address block it counts, which a
+// subnet summary never is.
 func DerivedEntries() []admission.ProducerSpec {
-	var published, challenged []string
+	var published, challenged, counted []string
 	seen := map[string]bool{}
 	for _, p := range producerTable {
 		for _, check := range p.Spec.Checks {
@@ -217,6 +219,9 @@ func DerivedEntries() []admission.ProducerSpec {
 			if _, pol, ok := AdmissionPolicy(check); ok && pol.Family.LocalAttack() {
 				published = append(published, check)
 			}
+			if ResponsePolicyFor(check).Subnet == 0 {
+				counted = append(counted, check)
+			}
 		}
 	}
 	out := []admission.ProducerSpec{
@@ -224,6 +229,7 @@ func DerivedEntries() []admission.ProducerSpec {
 		{ID: "central", Entry: admission.EntryCentral, Observation: admission.ObservationEventSeq, Checks: slices.Clone(published)},
 		{ID: "incident", Entry: admission.EntryIncident, Observation: admission.ObservationEventSeq, Checks: slices.Clone(published)},
 		{ID: "incident_spray", Entry: admission.EntryIncidentSpray, Observation: admission.ObservationEventSeq, Checks: slices.Clone(published)},
+		{ID: "netblock", Entry: admission.EntryNetblock, Observation: admission.ObservationEventSeq, Checks: counted},
 	}
 	for _, spec := range derivedEntries {
 		spec.Checks = slices.Clone(spec.Checks)

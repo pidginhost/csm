@@ -109,6 +109,26 @@ func TestAutoBlockIPs_NetBlockIgnoresBlocksOutsideWindow(t *testing.T) {
 	}
 }
 
+// Admission counts over at most its history retention, but the legacy counter
+// keeps the configured window, so an upgrade does not count fewer blocks.
+func TestAutoBlockIPs_NetBlockWindowKeepsConfiguredSpan(t *testing.T) {
+	cfg := netblockWindowConfig(t)
+	cfg.AutoResponse.NetBlockWindow = "720h"
+	now := time.Now()
+	setAutoBlockNow(t, now)
+	mustSaveNetblockHistory(t, cfg.StatePath, &netblockHistory{IPs: map[string]time.Time{
+		"198.51.100.10": now.Add(-8 * 24 * time.Hour),
+		"198.51.100.20": now.Add(-8 * 24 * time.Hour),
+	}})
+	blocker := newNetblockBlocker()
+	swapBlocker(t, blocker)
+
+	AutoBlockIPs(cfg, bruteForceFrom("198.51.100.30"))
+	if len(blocker.subnets) != 1 || blocker.subnets[0] != "198.51.100.0/24" {
+		t.Fatalf("subnets = %v, want the /24 blocked: the configured 720h window covers eight days", blocker.subnets)
+	}
+}
+
 // Operator and permanent blocks live only in the firewall, not in the
 // auto-block tracker; they are the strongest evidence and must count.
 func TestAutoBlockIPs_NetBlockCountsLiveOperatorBlocks(t *testing.T) {

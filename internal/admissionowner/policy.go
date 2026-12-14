@@ -39,6 +39,9 @@ type ExecutionPolicy struct {
 	// Long is the rule that gives a repeat offender's next block the long
 	// lifetime.
 	Long admission.LongPolicy
+	// Netblock is the rule that blocks a source range once enough of its
+	// addresses had verified blocks.
+	Netblock admission.NetblockPolicy
 	// AskVerdict asks the callback this policy configures, with the
 	// client's own validation.
 	AskVerdict Asker
@@ -93,7 +96,7 @@ func (p ExecutionPolicy) same(q ExecutionPolicy) bool {
 	return p.Epoch == q.Epoch && p.Observe == q.Observe && p.DryRun == q.DryRun &&
 		p.VerdictEnabled == q.VerdictEnabled && p.VerdictTimeout == q.VerdictTimeout &&
 		p.CeilingLimit == q.CeilingLimit && p.CeilingSource == q.CeilingSource && p.BlockExpiry == q.BlockExpiry &&
-		p.Long == q.Long && slices.Equal(p.ExecutableEntries, q.ExecutableEntries)
+		p.Long == q.Long && p.Netblock == q.Netblock && slices.Equal(p.ExecutableEntries, q.ExecutableEntries)
 }
 
 // executable reports whether the owner runs block picks (Options.Blocks).
@@ -158,7 +161,6 @@ func (o *Owner) refreshPolicy() error {
 		if o.policyErr != before && o.current.Load() != nil {
 			o.publishExecutionHold()
 		}
-		o.syncPreviews()
 		if o.ledger != nil {
 			// Only live execution lengthens blocks or counts them toward one.
 			var long admission.LongPolicy
@@ -172,6 +174,7 @@ func (o *Owner) refreshPolicy() error {
 			scope.entries = o.policy.ExecutableEntries
 		}
 		o.scope.Store(scope)
+		o.syncIngressPolicy()
 	}()
 	if o.opts.Policy == nil {
 		o.policyErr = fmt.Errorf("%w: no policy provider", ErrPolicy)
@@ -225,11 +228,20 @@ func (o *Owner) refreshPolicy() error {
 	return nil
 }
 
-// syncPreviews tells the ledger whether observe previews answer their
-// episodes: they do unless the owner forecasts.
-func (o *Owner) syncPreviews() {
+// syncIngressPolicy also runs when the ledger first opens. Ingress can
+// claim a verified central block before the first scheduling turn.
+func (o *Owner) syncIngressPolicy() {
 	if o.ledger != nil {
 		o.ledger.PreviewsAnswer(!o.forecasting())
+		var netblock admission.NetblockPolicy
+		if o.mayExecute() {
+			netblock = o.policy.Netblock
+			// Use the same routing as legacy, including while the engine starts.
+			if netblock.Enabled {
+				_, netblock.Execute = o.ExecutesBlock(admission.EntryNetblock, 0)
+			}
+		}
+		o.ledger.SetNetblockPolicy(netblock)
 	}
 }
 

@@ -407,7 +407,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		}
 		// Admission checks standing before collateral. Legacy still applies
 		// its own guards when the handoff leaves the range here.
-		if respondSpray(f, cidr) {
+		if respondConstituents(f, cidr, admission.EntryMailSubnet, nil) {
 			continue
 		}
 		if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
@@ -584,6 +584,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 	// already-blocked subnets; dry-run emits notices instead of blocking and
 	// consumes no budget.
 	if sb, ok := blocker.(subnetBlocker); ok {
+		peers := crawlPeerBatch(findings)
 		tempban := parseExpiryWithDefault(cfg.AutoResponse.HTTPASNCrawlTempban, config.DefaultHTTPASNCrawlTempban)
 		for _, f := range findings {
 			work.progress()
@@ -592,13 +593,18 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 			}
 			for _, cidr := range f.CIDRs {
 				work.progress()
+				// As for a mail spray, admission sees the range before
+				// legacy's own guards, so its collateral answer is recorded.
+				if respondConstituents(f, cidr, admission.EntryASNCrawl, peers) {
+					continue
+				}
 				if cidrIntersectsInfra(cidr, cfg.InfraIPs) {
 					continue
 				}
 				if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 					continue
 				}
-				if taken, _ := respond(admission.KindBlockSubnet, f, cidr, admission.EntryASNCrawl); taken || isSubnetAlreadyBlocked(blocker, cidr) {
+				if isSubnetAlreadyBlocked(blocker, cidr) {
 					continue
 				}
 				if !isAutoResponseActive(cfg) {
@@ -898,12 +904,7 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		fmt.Fprintf(os.Stderr, "autoblock: block provenance unavailable, deferring netblock escalation: %v\n", netblockRowsErr)
 	}
 	if cfg.AutoResponse.NetBlock && blocker != nil && netblockRowsErr == nil {
-		// Load fills the default and validation rejects anything lower, so
-		// this only catches a Config assembled in code.
-		threshold := cfg.AutoResponse.NetBlockThreshold
-		if threshold < config.MinBlockEscalationCount {
-			threshold = config.DefaultNetBlockThreshold
-		}
+		threshold := NetBlockThreshold(cfg)
 		subnetExpiry := parseExpiry(cfg.AutoResponse.BlockExpiry)
 		// Count addresses blocked inside the window per subnet (IPv4 /24,
 		// IPv6 /64), not only those blocked right now: a subnet that rotates
@@ -959,7 +960,9 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 					if shouldSkipAutoSubnet(cfg, cidr, exemptLogged) {
 						continue
 					}
-					respondNetblock()
+					if respondNetblock() {
+						continue
+					}
 					if !isAutoResponseActive(cfg) {
 						if !canDryRunBlockSubnet(blocker, cidr) {
 							continue

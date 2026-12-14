@@ -42,7 +42,7 @@ auto_response:
   # max_blocks_per_hour omitted: 50 scan blocks an hour, admission ceiling 1000
   netblock: true              # enable subnet blocking
   netblock_threshold: 3       # IPs from same IPv4 /24 or IPv6 /64 before subnet block; minimum 2
-  netblock_window: "168h"     # blocked IPs count this far back, expired blocks included; omitted defaults to 168h
+  netblock_window: "168h"     # blocked IPs count this far back, expired blocks included; the admission rule counts over at most 168h and `csm doctor` warns past it with netblock on; omitted defaults to 168h
   permblock: true             # lengthen repeat offenders' blocks to 30 days
   permblock_count: 4          # temp blocks before the 30-day block; minimum 2
   permblock_interval: "24h"   # positive counting window; the admission long-block rule counts over at most 168h and `csm doctor` warns past it; omitted defaults to 24h
@@ -108,7 +108,7 @@ IP blocking needs `firewall.enabled: true`. With the firewall off nothing can ap
 
 ### What you see in dry run
 
-With the firewall on and outside observe mode, CSM forecasts eligible address and mail spray range blocks against the hourly ceiling and temporary block capacity. Status, `csm doctor` and the findings history show the forecast, with at most one summary a minute. `csm status --json` and `/api/v1/status` report how many forecast examples are stored. Whether each forecast block would have fitted is shown separately, in the forecast section of the status output.
+With the firewall on and outside observe mode, CSM forecasts eligible address, mail spray range and ASN crawl range blocks against the hourly ceiling and temporary block capacity. Status, `csm doctor` and the findings history show the forecast, with at most one summary a minute. `csm status --json` and `/api/v1/status` report how many forecast examples are stored. Whether each forecast block would have fitted is shown separately, in the forecast section of the status output.
 
 A forecast is not a block. [Dry-run forecasts](#dry-run-forecasts) explains how the forecast models capacity.
 
@@ -168,7 +168,7 @@ With auto-response, `block_ips` and the firewall enabled, these findings can req
 - `block_cpanel_logins` gates cPanel multi-IP logins, API authentication failures, webmail brute force and realtime FTP authentication failures. It also gates webmail challenge routing, because an unanswered challenge can become a block.
 - `mail_account_spray` and `smtp_account_spray` report attacks on a mailbox without requesting an IP block. The corresponding subnet findings, `mail_subnet_spray` and `smtp_subnet_spray`, can request a block of the affected IPv4 /24.
 - A distributed HTTP flood rollup does not block. It describes one targeted vhost, not one source IP. The per-IP findings behind it still block normally.
-- `http_asn_crawl` is handled separately, because one finding can carry several CIDRs. Only Critical findings with confirmed PHP worker saturation can tempban those CIDRs, using `auto_response.http_asn_crawl_tempban`. Dry run and the subnet safety guards still apply.
+- `http_asn_crawl` is handled separately, because one finding can carry several CIDRs. Only Critical findings with confirmed PHP worker saturation can tempban those CIDRs, using `auto_response.http_asn_crawl_tempban`. Dry run and the subnet safety guards still apply. While admission runs, a CDN edge always protects its CIDR. A client behind a trusted proxy protects it only if no address in that CIDR connected directly. See [Subnet blocking](#subnet-blocking).
 - `mail_bruteforce_suspected` and the High forms of `mail_account_compromised` provide no IP block evidence. A separate blockable finding can still block the same source. `mail_bruteforce_suspected` also reports SMTP, IMAP and POP password sprays while spray detection runs in observe mode.
 - Central intelligence and incident blocking act on an address only when a finding names it as an attacker. The remote end of an outbound connection, a customer login, and advisories such as ModSecurity warnings or visitors of a mail-sending script do not count, even when another finding raised the incident's severity. A listed command-and-control server is blocked only by the C2 connection check, when `block_ips` is on.
 
@@ -242,6 +242,8 @@ Only a successful SSH login clears those failures. Failures from other PAM servi
 
 With `netblock: true`, CSM blocks a whole IPv4 /24 or IPv6 /64 when `netblock_threshold` addresses of that range (default 3) were blocked within `netblock_window` (default 7 days).
 
+Admission keeps 7 days of history. With subnet blocking enabled, `csm doctor` warns if the window exceeds 7 days. The legacy counter and subnet history cleanup both use the full configured window.
+
 Addresses that count:
 
 - Every currently blocked address, whatever its age, including operator and permanent blocks.
@@ -261,9 +263,21 @@ CSM reads the spray classification from the firewall state, so a missing or stal
 
 Subnet blocks refuse the default route and any range that covers infrastructure, local host, allowed or port-specific allowed addresses.
 
-When admission runs or previews mail subnet blocks, it checks every address in a spray. If it refuses any address as a known CDN edge or a client behind a trusted proxy, neither path blocks the range. This holds even if other observations supply evidence or admission cannot accept new work. Admission only previews the other evidence. When admission is not running, nothing checks a spray for these addresses and the legacy writer applies the range under its own guards.
+Admission checks each mail spray or ASN crawl subnet before applying, previewing or forecasting a block. A known CDN edge in the finding always protects its subnet from both admission and the legacy writer. In a mail spray subnet, a client behind a trusted proxy has the same effect. Admission can still preview other evidence for the protected subnet.
 
-Admission uses the newest observations that supply evidence, up to the candidate root limit. Refused addresses take no slots. Without evidence or an address refusal, the spray stays with the legacy writer. When the mail subnet entry is preview-only, the legacy writer applies the range unless admission refused an address in it. ASN crawl ranges stay with the legacy writer for now. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
+For ASN crawls, a client seen only through a proxy in `web_server.trusted_proxies` or `challenge.trusted_proxies` protects the subnet only when no address in it connected directly. CSM checks crawl subnets even if admission cannot accept new work. When admission is off, the legacy writer applies its own guards.
+
+For each ASN crawl subnet, CSM keeps the 64 newest addresses. From the remaining addresses it keeps the newest known CDN edge, the newest forwarded-only client, the newest client the web peer log shows only behind a proxy and the newest direct visitor. If none of those older addresses shows a direct visit, CSM can keep an unverified peer in the last slot to check after reading the log.
+
+An address counts as direct if it supplies evidence, if CSM saw it both directly and through a proxy, or if the web peer log shows a direct visit. A mixed address supplies no evidence. An incomplete line can still identify a forwarded client or help match a direct visit.
+
+Where CSM needs the peer log, it checks for direct visits from an hour before the request through two minutes after it. A longer `thresholds.http_asn_crawl_window_min` lets CSM consider older requests. Each request keeps its own time window. Direct visits outside that window do not cancel proxy protection.
+
+All crawl subnets in one automatic blocking cycle share one wait for the log. If the read times out, clients that need verification stay unverified for the rest of that cycle, even across a configuration reload. An unverified address supplies no evidence and does not by itself protect the subnet. Direct visits already seen still count if the reader times out or restarts. If the reader has yet to record any direct visits, a forwarded-only client can keep the subnet unblocked for that cycle.
+
+Admission uses the newest observations that supply evidence, up to the candidate root limit. Refused addresses take no slots. For ranges that pass these checks, the legacy writer handles blocks without evidence and blocks that admission only previews. A range left to legacy during a firewall outage stays a preview when the engine returns. Admission applies one range at a time with the configured block lifetime, capped at the greater of 30 days and `auto_response.block_expiry`. Ranges receive no repeat-offender extension or verdict callback.
+
+While admission runs blocks, it also counts the address blocks it verified itself in each IPv4 /24 or IPv6 /64. It skips central intelligence blocks no local detection claimed, IPv4 mail login spray blocks and `c2_blocklist` addresses. A local detection can claim a central block. The block counts from its original verification time. A claim outside the window cannot trigger a preview. When a range reaches `netblock_threshold` within `netblock_window`, admission previews one subnet block on it, unless a range admission has queued, is applying or holds in force covers it. The legacy writer still applies the subnet block. Ranges the legacy writer applied do not reset admission's count. The preview ends without an alert if the count falls below the threshold or you turn off `netblock` before admission handles it.
 
 Admission checks [customer standing](#customer-standing) first. It withholds a range, or a range preview, as `collateral` if the range overlaps an address or network in `infra_ips` or `firewall.infra_ips`, a DoS-exempt range, an exempt mail provider range, a verified bot range, a built-in CDN edge or a trusted proxy. If the firewall finds an allowed or protected address, admission withholds the range even on the final charged attempt. Customer standing takes precedence over collateral. The hourly comparison counts these refusals, including in dry-run mode. Collateral refusals are silent. A live refusal for customer standing raises a High alert.
 
@@ -275,7 +289,7 @@ Once admission verifies a range, it releases its own blocks of addresses inside 
 
 Admission adds no address block inside an enforced subnet block, operator or automatic, that lasts at least as long. Removing that subnet leaves the address open until CSM detects it again.
 
-An applied range raises one Critical subnet finding, even when subnet history cannot be read or saved. Admission remembers the delivery across restarts. It prunes older ranges on delivery even with subnet escalation off. Subnet escalation also prunes history hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
+An applied range raises one Critical subnet finding, even when subnet history cannot be read or saved. Subnet history records every range admission applies, including ASN crawl ranges, which the legacy ASN crawl writer never recorded. The netblock count looks ranges up by their exact /24 or /64, so only an ASN crawl range of that size stops address blocks that ended before it from counting toward a new netblock block. Admission remembers the delivery across restarts. It prunes older ranges on delivery even with subnet escalation off. Subnet escalation also prunes history hourly. If its file cannot be read, CSM leaves it untouched and counts only active blocks until the file is repaired or removed. Status and `csm doctor` report the failure. Clear, whitelist and flush actions report a failed history cleanup so you can retry.
 
 ### Mail login spray blocks
 
@@ -807,7 +821,7 @@ Command-and-control connection details:
 
 #### Clients behind a proxy
 
-An HTTP finding whose counts or bot-majority decision use forwarded addresses names a client behind a trusted proxy. That includes mixed direct and forwarded traffic. The firewall cannot reach such a client, so the finding is refused as unreachable.
+A single-address HTTP finding whose counts or bot-majority decision use forwarded addresses names a client behind a trusted proxy. That includes mixed direct and forwarded traffic. The firewall cannot reach such a client, so the finding is refused as unreachable.
 
 How CSM reads the forwarded header:
 
@@ -959,8 +973,8 @@ How the forecast models capacity:
 - It fills the temporary block set as live admission will. Of the slots that operator, unknown and subnet blocks leave, a fifth is kept for direct or corroborated attacks. A set without a size limit is modeled as 10000 entries.
 - In forecasts and previews, each new automatic lifetime, challenges included, is capped at `auto_response.block_expiry`. Longer requests are cut and shorter ones stay short.
 - A retry keeps its first absolute expiry, even after you configure a lower cap. Blocking on the older path keeps its own lifetimes.
-- A mail spray range needs two free slots in one partition and one unit of the hourly ceiling. Without those slots its prediction is `set_full`. Only address blocks can replace each other, ask the panel or appear in stored examples.
-- An enclosing forecast range that lasts long enough covers a narrower request without another charge. ASN crawl ranges stay with the legacy writer and consume no forecast capacity.
+- A mail spray or ASN crawl range needs two free slots in one partition and one unit of the hourly ceiling. Without those slots its prediction is `set_full`. Only address blocks can replace each other, ask the panel or appear in stored examples.
+- An enclosing forecast range that lasts long enough covers a narrower request without another charge. An ASN crawl range can be a /16. The ledger's own address blocks inside a forecast range keep their slots, so a forecast beside a wide crawl range can predict `set_full` where live work would find room.
 
 When the modeled set is full:
 

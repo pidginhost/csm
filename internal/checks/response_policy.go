@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -259,6 +260,9 @@ func c2Listed(cfg *config.Config, ip string) bool {
 	}
 	return false
 }
+
+// C2Listed is c2Listed for an admission address.
+func C2Listed(cfg *config.Config, addr netip.Addr) bool { return c2Listed(cfg, addr.String()) }
 
 // IsRetiredThreatScoreFinding reports a finding of local_threat_score, which
 // nothing produces any more: neither the retired score scan nor the

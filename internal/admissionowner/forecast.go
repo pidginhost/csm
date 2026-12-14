@@ -110,7 +110,7 @@ func (o *Owner) forecast() (err error) {
 		}
 		pick := execPick{pick: p, c: c}
 		switch {
-		case executesKind(c.Key.Kind) && !c.Key.Kind.LegacyRange(c.Entry):
+		case executesKind(c.Key.Kind):
 			blocks = append(blocks, pick)
 		case c.Key.Kind == admission.KindChallenge:
 			// Until the ledger starts live the selection passes over a

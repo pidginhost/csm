@@ -109,62 +109,90 @@ func loadLong(tx *bolt.Tx, target admission.Target) (admission.LongRecord, bool)
 	return r, err == nil
 }
 
-// putLong stores target's record. A new address needs room in the table;
-// a full table first deletes every expired record.
+// putLong stores target's record. A full table first deletes every
+// expired record.
 func (q *queueTx) putLong(target admission.Target, r admission.LongRecord) error {
 	data, err := r.MarshalBinary()
 	if err != nil {
 		return err
 	}
-	b := q.tx.Bucket([]byte(admissionLongBucket))
+	return q.putBounded(admissionLongBucket, featureLongBlocks, []byte(target.Key()), data, q.longRoom)
+}
+
+func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
+	return tableRoom(b, longRecordLimit, func(_, v []byte) bool {
+		r, err := admission.UnmarshalLongRecord(v)
+		return err != nil || r.Expired(q.now, q.long)
+	})
+}
+
+// putBounded stores data at key in the bookkeeping table name. Its first
+// record creates the table and sets bit. Only a new key needs room.
+func (q *queueTx) putBounded(name string, bit uint64, key, data []byte, room func(*bolt.Bucket) (bool, error)) error {
+	b := q.tx.Bucket([]byte(name))
 	if b == nil {
-		if err = addFeature(q.tx, featureLongBlocks); err != nil {
+		if err := addFeature(q.tx, bit); err != nil {
 			return err
 		}
-		if b, err = q.tx.CreateBucket([]byte(admissionLongBucket)); err != nil {
+		var err error
+		if b, err = q.tx.CreateBucket([]byte(name)); err != nil {
 			return err
 		}
 	}
-	key := []byte(target.Key())
-	// A nested bucket at the address is a malformed row. Replacing it
-	// uses its existing slot, just like overwriting undecodable bytes.
+	// A nested bucket at the key is a malformed row. Replacing it uses
+	// its existing slot, just like overwriting undecodable bytes.
 	if b.Bucket(key) != nil {
 		if err := b.DeleteBucket(key); err != nil {
 			return err
 		}
 	} else if b.Get(key) == nil {
-		room, roomErr := q.longRoom(b)
-		if roomErr != nil || !room {
-			// shortcut: a table full of live records drops a new address's strike, so it escalates later; move to oldest-first eviction if fleet data shows the table filling.
+		ok, roomErr := room(b)
+		if roomErr != nil || !ok {
+			// shortcut: a long table full of live records drops a new address's strike, so it escalates later; move to oldest-first eviction if fleet data shows the table filling.
 			return roomErr
 		}
 	}
 	return b.Put(key, data)
 }
 
-// longRoom reports whether b can take a new record. It counts with a
-// cursor: Bucket.Stats reads committed pages and misses this
+// tableRoom reports whether b can take a new record under limit. It
+// counts with a cursor: Bucket.Stats reads committed pages and misses this
 // transaction's own writes and deletes.
-func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
-	n := 0
-	c := b.Cursor()
-	for k, _ := c.First(); k != nil; k, _ = c.Next() {
-		n++
-	}
-	if n < longRecordLimit {
+func tableRoom(b *bolt.Bucket, limit int, stale func(k, v []byte) bool) (bool, error) {
+	n := countRows(b)
+	if n < limit {
 		return true, nil
 	}
-	// A record that fails to decode goes with the expired ones.
+	// A nested bucket reads as nil, so a stale test that fails to decode
+	// it deletes it with the undecodable records.
 	var expired [][]byte
 	if err := b.ForEach(func(k, v []byte) error {
-		if r, err := admission.UnmarshalLongRecord(v); err != nil || r.Expired(q.now, q.long) {
+		if stale(k, v) {
 			expired = append(expired, bytes.Clone(k))
 		}
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	for _, k := range expired {
+	if err := deleteRows(b, expired); err != nil {
+		return false, err
+	}
+	return n-len(expired) < limit, nil
+}
+
+// countRows counts b's rows with a cursor.
+func countRows(b *bolt.Bucket) int {
+	n := 0
+	c := b.Cursor()
+	for k, _ := c.First(); k != nil; k, _ = c.Next() {
+		n++
+	}
+	return n
+}
+
+// deleteRows deletes keys from b, a nested bucket at a key included.
+func deleteRows(b *bolt.Bucket, keys [][]byte) error {
+	for _, k := range keys {
 		var err error
 		if b.Bucket(k) != nil {
 			err = b.DeleteBucket(k)
@@ -172,10 +200,10 @@ func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
 			err = b.Delete(k)
 		}
 		if err != nil {
-			return false, err
+			return err
 		}
 	}
-	return n-len(expired) < longRecordLimit, nil
+	return nil
 }
 
 // strike counts a verified block toward its address's long block while

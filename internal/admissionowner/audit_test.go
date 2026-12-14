@@ -47,6 +47,7 @@ func withTestRegistryBasis(t testing.TB, basis admission.Basis) *admission.Produ
 	for _, spec := range []admission.ProducerSpec{
 		{ID: "mail_subnet", Entry: admission.EntryMailSubnet, Observation: admission.ObservationLogCursor, Checks: []string{"ssh_brute"}},
 		{ID: "asn_crawl", Entry: admission.EntryASNCrawl, Observation: admission.ObservationScanPass, Checks: []string{"ssh_brute"}},
+		{ID: "netblock", Entry: admission.EntryNetblock, Observation: admission.ObservationEventSeq, Checks: []string{"ssh_brute"}},
 	} {
 		if _, err = reg.Register(spec); err != nil {
 			t.Fatal(err)

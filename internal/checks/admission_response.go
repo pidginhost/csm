@@ -3,6 +3,7 @@ package checks
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ import (
 type ResponseAdmission interface {
 	// Mint mints the evidence f's own observation supports, aimed at the
 	// address its parser read. It counts nothing.
-	Mint(f alert.Finding) (admission.Evidence, error)
+	Mint(f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error)
 	// Refuse counts a response that could not be answered because f could
 	// not be minted.
 	Refuse(kind admission.Kind, f alert.Finding, via admission.Entry, err error)
@@ -105,12 +106,7 @@ func respondRoot(kind admission.Kind, f alert.Finding, target string, via admiss
 		executes = false
 		ttl = []time.Duration{f.BlockTTL}
 	}
-	// An ASN crawl finding observes no address admission could attribute,
-	// so its range stays with legacy, even through an executable entry.
-	if via == admission.EntryASNCrawl {
-		executes = false
-	}
-	e, err := mintResponse(a, kind, f, via)
+	e, err := mintResponse(a, kind, f, via, nil)
 	if err != nil {
 		return taken(executes, kind, err, nil), false, err
 	}
@@ -120,8 +116,8 @@ func respondRoot(kind admission.Kind, f alert.Finding, target string, via admiss
 
 // Building evidence, including a web peer verdict's wait for the peer
 // log, takes no admission lock and is not the handoff.
-func mintResponse(a ResponseAdmission, kind admission.Kind, f alert.Finding, via admission.Entry) (admission.Evidence, error) {
-	e, err := a.Mint(f)
+func mintResponse(a ResponseAdmission, kind admission.Kind, f alert.Finding, via admission.Entry, peers *WebPeerBatch) (admission.Evidence, error) {
+	e, err := a.Mint(f, peers)
 	if err != nil {
 		defer timeHandoff(time.Now())
 		a.Refuse(kind, f, via, err)
@@ -217,45 +213,60 @@ func writableSpray(f alert.Finding) bool {
 	return false
 }
 
-// respondSpray reports whether legacy must leave the spray's prefix alone.
-// A refusal of an address protects the whole prefix, even if another root
-// gets no answer or admission only previews the range. Otherwise admission
+// respondConstituents reports whether legacy must leave the prefix cidr of
+// a mail spray or ASN crawl alone. It answers through via with each address
+// f counted inside cidr as a root. A known edge protects the whole prefix,
+// even if another root gets no answer or admission only previews the
+// range. So does a client behind a trusted proxy, except in an ASN crawl
+// prefix where another address connected directly. Otherwise admission
 // takes an accepted range or one for which every submitted root got a
-// final answer. With no admission owner nothing checks for an edge, so
-// legacy applies the range under its own guards.
-func respondSpray(f alert.Finding, cidr string) bool {
-	if len(f.SprayConstituents) == 0 {
-		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, admission.EntryMailSubnet)
-		return refusesTarget(mintErr) || taken && mintErr == nil
-	}
+// final answer. A prefix holding no counted address answers with f's own
+// evidence. With no admission owner nothing checks for an edge, so legacy
+// applies the range under its own guards.
+func respondConstituents(f alert.Finding, cidr string, via admission.Entry, peers *WebPeerBatch) bool {
 	a := getResponseAdmission()
 	if a == nil {
 		return false
 	}
-	const kind, via = admission.KindBlockSubnet, admission.EntryMailSubnet
+	constituents := f.SprayConstituents
+	if via == admission.EntryASNCrawl {
+		constituents = constituentsIn(constituents, cidr)
+	} else {
+		// A mail tracker already groups the entire spray by subnet.
+		constituents = slices.Clone(constituents)
+	}
+	if len(constituents) == 0 {
+		taken, _, mintErr := respondRoot(admission.KindBlockSubnet, f, cidr, via)
+		return refusesTarget(mintErr) || taken && mintErr == nil
+	}
+	const kind = admission.KindBlockSubnet
 	live, executes := a.ExecutesBlock(via, f.BlockTTL)
-	constituents := slices.Clone(f.SprayConstituents)
-	slices.SortFunc(constituents, func(a, b alert.SprayConstituent) int {
-		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Address, b.Address)
-	})
+	slices.SortFunc(constituents, newestConstituentFirst)
+	var edge, proxied, direct bool
+	if via == admission.EntryASNCrawl {
+		// One address cannot claim every site the crawl visited.
+		f.Claims = nil
+		constituents, edge, proxied, direct = peers.crawlMintCandidates(constituents, f.Timestamp)
+	}
 	// An older address can veto the range after the candidate fills.
-	// Check the whole spray before any root can authorize a live block.
+	// Check every address before any root can authorize a live block.
 	roots := make([]admission.Evidence, 0, min(len(constituents), admission.MaxRoots))
-	protected := false
 	for _, c := range constituents {
 		root := f
 		root.SourceIP = c.Address
 		root.Observation, root.Attribution = c.Observation, c.Attribution
-		e, err := mintResponse(a, kind, root, via)
+		e, err := mintResponse(a, kind, root, via, peers)
 		if err != nil {
-			protected = protected || refusesTarget(err)
+			cause := admission.CauseOf(err)
+			edge = edge || cause == admission.CauseProxyPeer
+			proxied = proxied || cause == admission.CauseUnreachable
 		} else if len(roots) < admission.MaxRoots {
 			roots = append(roots, e)
 		}
 	}
+	// A crawler that connected to this host itself shares the range.
+	direct = direct || len(roots) > 0
+	protected := edge || proxied && (via != admission.EntryASNCrawl || !direct)
 	accepted, allTaken := false, len(roots) > 0
 	for _, e := range roots {
 		took, ok := respondMinted(a, live, executes && !protected, kind, cidr, e, via)
@@ -263,6 +274,30 @@ func respondSpray(f alert.Finding, cidr string) bool {
 		allTaken = allTaken && took
 	}
 	return protected || accepted || allTaken
+}
+
+// constituentsIn returns the constituents whose address lies inside cidr.
+func constituentsIn(all []alert.SprayConstituent, cidr string) []alert.SprayConstituent {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return nil
+	}
+	var in []alert.SprayConstituent
+	for _, c := range all {
+		if addr, err := netip.ParseAddr(c.Address); err == nil && prefix.Contains(addr.Unmap()) {
+			in = append(in, c)
+		}
+	}
+	return in
+}
+
+// newestConstituentFirst orders constituents by when they were last seen,
+// newest first, then by address.
+func newestConstituentFirst(a, b alert.SprayConstituent) int {
+	if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Address, b.Address)
 }
 
 // respondDerived returns nil when legacy should apply the requested lifetime.
@@ -443,12 +478,20 @@ func submit(a ResponseAdmission, live, executes bool, kind admission.Kind, targe
 	return a.Respond(kind, target, e, via, ttl...)
 }
 
-// respondNetblock hands admission a netblock escalation. It rests on past
-// blocks rather than a root admission could answer, so admission refuses
-// it until range corroboration exists.
-func respondNetblock() {
-	if a := getResponseAdmission(); a != nil {
-		defer timeHandoff(time.Now())
-		_ = a.Respond(admission.KindBlockSubnet, "", admission.Evidence{}, admission.EntryNetblock)
+// respondNetblock hands admission a netblock escalation and reports
+// whether legacy must leave it alone. While admission applies netblock
+// ranges, it derives them from its own verified blocks. Otherwise the
+// escalation rests on past blocks rather than a root admission could
+// answer, so admission refuses it.
+func respondNetblock() bool {
+	a := getResponseAdmission()
+	if a == nil {
+		return false
 	}
+	defer timeHandoff(time.Now())
+	if _, executes := a.ExecutesBlock(admission.EntryNetblock, 0); executes {
+		return true
+	}
+	_ = a.Respond(admission.KindBlockSubnet, "", admission.Evidence{}, admission.EntryNetblock)
+	return false
 }

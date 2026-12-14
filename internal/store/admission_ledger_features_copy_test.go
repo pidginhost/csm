@@ -66,7 +66,7 @@ func TestAdmissionLedgerFeatureReaderCompatibility(t *testing.T) {
 		{"zero", binary.BigEndian.AppendUint64(nil, 0), nil},
 		{"live", binary.BigEndian.AppendUint64(nil, 1), nil},
 		{"central", binary.BigEndian.AppendUint64(nil, 1|featureCentral), nil},
-		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<8), ErrAdmissionSchema},
+		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<9), ErrAdmissionSchema},
 		{"high bit", binary.BigEndian.AppendUint64(nil, 1<<63), ErrAdmissionSchema},
 		{"empty", []byte{}, admission.ErrCorruptRecord},
 		{"malformed", []byte{1}, admission.ErrCorruptRecord},
@@ -144,7 +144,7 @@ func TestAdmissionLedgerFeaturesSurviveCopies(t *testing.T) {
 		open error
 	}{
 		{"live", 1, nil},
-		{"unknown bit", 1 | 1<<8, ErrAdmissionSchema},
+		{"unknown bit", 1 | 1<<9, ErrAdmissionSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLedgerFixture(t)

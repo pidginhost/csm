@@ -90,3 +90,20 @@ func TestDaemonCollateralLookup(t *testing.T) {
 		t.Fatal("built-in Cloudflare ranges missing")
 	})
 }
+
+// The owner's C2 lookup reads c2_blocklist from the live config: a listed
+// server's blocks never count toward a netblock.
+func TestDaemonC2ListedLookup(t *testing.T) {
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	listed := (&Daemon{cfg: &config.Config{}}).admissionOptions(nil).C2Listed
+	if listed == nil {
+		t.Fatal("the owner has no C2 lookup")
+	}
+	config.SetActive(&config.Config{C2Blocklist: []string{"203.0.113.9", "2001:db8::9"}})
+	for addr, want := range map[string]bool{"203.0.113.9": true, "2001:db8::9": true, "203.0.113.8": false} {
+		if got := listed(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("listed(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}

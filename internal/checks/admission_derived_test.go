@@ -110,7 +110,8 @@ func (l *rootedIPList) AddWithRoot(ip, reason string, d time.Duration, findingID
 
 // Each derived entry wraps the roots its path answers: a challenge timeout
 // the challengeable checks, central intel and incidents any check whose
-// address is admissible evidence.
+// address is admissible evidence, a netblock range any check whose address
+// block it counts. A subnet summary never roots an address block.
 func TestDerivedEntriesWrapTheirPathsRoots(t *testing.T) {
 	wraps := map[admission.Entry][]string{}
 	for _, spec := range DerivedEntries() {
@@ -128,6 +129,13 @@ func TestDerivedEntriesWrapTheirPathsRoots(t *testing.T) {
 		for _, check := range []string{"pam_bruteforce", "wp_login_bruteforce", "mail_bruteforce"} {
 			if !slices.Contains(wraps[e], check) {
 				t.Errorf("%s does not wrap %s", e, check)
+			}
+		}
+	}
+	for _, p := range ProducerTable() {
+		for _, check := range p.Spec.Checks {
+			if got, want := slices.Contains(wraps[admission.EntryNetblock], check), ResponsePolicyFor(check).Subnet == 0; got != want {
+				t.Errorf("netblock wraps %s = %v, want %v", check, got, want)
 			}
 		}
 	}
