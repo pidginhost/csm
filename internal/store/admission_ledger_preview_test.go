@@ -151,6 +151,9 @@ func TestAdmissionLedgerPreviewClearsLiveBudgetReasons(t *testing.T) {
 			if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
 				t.Fatal(err)
 			}
+			if reason == admission.ReasonRangeShare {
+				f.markRangeShare()
+			}
 			f.begin()
 			ids := f.criticalArrivals("192.0.2.20", "192.0.2.21", "192.0.2.22")
 			picked, pending, external := ids[0], ids[1], ids[2]

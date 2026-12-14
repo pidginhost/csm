@@ -78,9 +78,7 @@ func TestAdmissionLedgerStartedPreviewWakeAndDeferrals(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/full set=%t", reason, set != nil), func(t *testing.T) {
 				f := newLedgerFixture(t)
 				if reason == admission.ReasonRangeShare {
-					// Only a previous reservation can introduce this reason.
-					f.applied(time.Hour)
-					f.tickAt(f.wall.Add(time.Hour))
+					f.markRangeShare()
 				}
 				f.begin()
 				var ids []admission.CandidateID
