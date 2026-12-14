@@ -893,7 +893,9 @@ With the long-block policy enabled, a verified live address block counts once, e
 
 A first reservation for a long block checks that the policy is still enabled and the address is still due. Long blocks can hold up to a quarter of the known automatic set capacity. A failed attempt releases its slot. A retry keeps its long lifetime and original expiry, even when the cap filled meanwhile.
 
-The first strike sets the ledger feature bit for long blocks. A full table removes expired or unreadable records, then the weakest live records until a tenth of the table is free. Records whose long block is in force or in its renewal period go last. Within each group, records with the fewest strikes inside the current window go first, then those that expire first. A new address always gets its record. A full table makes this pass once per tenth of its size in new addresses.
+The first strike sets the ledger feature bit for long blocks. A new address always gets its record. A full table first removes expired or unreadable records and any record whose key is not a canonical address key. This includes subnet and service keys, even when the record itself is valid.
+
+If less than a tenth of the table is free, the ledger removes the weakest live records to make up the difference. Records whose long block is in force or in its renewal period go last. Within each group, records with the fewest strikes inside the current window go first, then those that expire first. Ties go by key in ascending byte order. The ledger runs this eviction pass at most once per tenth of the table's capacity in new addresses.
 
 The ledger refuses to open if a long candidate or effect lacks the long-block feature bit, or if the two records disagree about the lifetime.
 

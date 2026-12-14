@@ -32,6 +32,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
 - Backups, exports and support bundles omit extra copies of the state database even when renamed or stored in subdirectories.
 - CSM detects backdoor loaders in account shell startup files and removes those lines, there and in user crontabs, keeping a backup.
+- With `auto_response.permblock` enabled, repeat offenders can still qualify for long blocks when many other addresses are blocked or strike history is damaged.
 
 ### Added
 
@@ -75,7 +76,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - After rollback, IPv4 subnet changes still work and IPv6 blocks and allows follow the restored settings.
 - Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat an operator block made before upgrading if it still shows as automatic.
 - Mail spray subnet blocks no longer cover a CDN edge or a trusted proxy's clients while admission only previews them.
-- With `auto_response.permblock` on, repeat offenders still get 30-day blocks when many other addresses are blocked at once.
 
 ## [4.18.0] - 2026-12-06
 
