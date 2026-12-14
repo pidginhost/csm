@@ -145,10 +145,15 @@ func longWeaker(a, b longTenant) int {
 	return a.expires.Compare(b.expires)
 }
 
-// longRoom makes room for a new address (evictRoom). Strikes in a window
-// that passed count as none.
+// longRoom makes room for a new address (evictRoom). Only canonical
+// address keys can ever be found by loadLong. Strikes in a window that
+// passed count as none.
 func (q *queueTx) longRoom(b *bolt.Bucket) error {
-	return evictRoom(b, longRecordLimit, func(_, v []byte) (longTenant, bool) {
+	return evictRoom(b, longRecordLimit, func(k, v []byte) (longTenant, bool) {
+		target, err := admission.ParseTargetKey(string(k), admission.Caps{IPv6: true})
+		if err != nil || admission.ValidateKindTarget(admission.KindBlockIP, target) != nil {
+			return longTenant{}, false
+		}
 		r, err := admission.UnmarshalLongRecord(v)
 		if err != nil || r.Expired(q.now, q.long) {
 			return longTenant{}, false

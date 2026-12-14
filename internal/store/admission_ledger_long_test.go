@@ -667,12 +667,12 @@ func TestLongFullTableKeepsRepeatOffenders(t *testing.T) {
 			t.Fatal("a record whose renewal passed outranked one-strike records")
 		}
 	}
-	got := f.longAddrs()
 	want := []string{repeat.addr, renewing.addr}
-	for i := 160 - (len(got) - 2); i < 160; i++ {
+	// The last insertion starts a new batch, leaving one free slot.
+	for i := 143; i < 160; i++ {
 		want = append(want, fmt.Sprintf("203.0.113.%d", i))
 	}
-	if len(got) < longRecordLimit-1 || !slices.Equal(got, want) {
+	if got := f.longAddrs(); !slices.Equal(got, want) {
 		t.Fatalf("table holds %v, want %v: the lowest one-strike keys evicted", got, want)
 	}
 	f.verifiedWith(repeat.addr, admission.SeverityHigh, 10*time.Minute)
@@ -720,6 +720,45 @@ func TestLongFullTableDeletesStaleRecordsFirst(t *testing.T) {
 	if got, want := f.longAddrs(), append([]string{"192.0.2.1"}, live...); !slices.Equal(got, want) {
 		t.Fatalf("table holds %v, want %v: stale rows gone, every live record kept", got, want)
 	}
+}
+
+// Even a valid renewal cannot be used under a key that no address block
+// can look up. It must not displace a repeat offender.
+func TestLongFullTableDiscardsUnusableKeys(t *testing.T) {
+	f := liveLedgerFixture(t)
+	policy := admission.LongPolicy{Enabled: true, Count: 2, Interval: 24 * time.Hour}
+	f.l.SetLongPolicy(policy)
+	const repeat = "2001:db8::1"
+	r := admission.LongRecord{WindowStart: f.wall, Strikes: 2}
+	f.putLongs(longRow{repeat, r})
+	bad := []string{"ip:invalid", "ip:2001:db8::01", "net:192.0.2.0/24", "svc:192.0.2.1/tcp/22"}
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(admissionLongBucket))
+		data, err := r.Strike(f.wall, policy, f.wall.Add(admission.LongLifetime)).MarshalBinary()
+		if err != nil {
+			return err
+		}
+		for _, k := range bad {
+			if err := b.Put([]byte(k), data); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prev := longRecordLimit
+	longRecordLimit = len(bad) + 1
+	t.Cleanup(func() { longRecordLimit = prev })
+	const next = "192.0.2.2"
+	f.verifiedWith(next, admission.SeverityHigh, time.Hour)
+	if got, want := f.longAddrs(), []string{next, repeat}; !slices.Equal(got, want) {
+		t.Fatalf("table holds %v, want %v", got, want)
+	}
+	f.l.SetOccupants(&admission.SetOccupancy{Limit: 4})
+	id := f.queuedAt(repeat)
+	f.wantLongGrants([]bool{true}, id)
+	f.reserveLong(id)
 }
 
 // Among records with a pending renewal, strikes in a window that passed
