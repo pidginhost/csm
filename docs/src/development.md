@@ -1305,7 +1305,7 @@ An executing reservation of an address or service block on a live ledger records
 - The reservation rechecks the share under its transaction and refuses `range_share`.
 - Unserved work defers in this order: held, `ceiling`, `range_share`, `set_full`, `storage_share`, recovery. A `range_share` deferral never raises a notice and never counts in the Critical summary. Only a live executing reservation sets the feature bit. Until the first one commits, the scheduler leaves projected share waits unrecorded.
 - The next wake includes the release of the range's counted charges, by admission time and elapsed time, and no earlier than its lane's ceiling budget.
-- On a started ledger, a range can hold four shares of queue positions for live single-address blocks across both partitions. At capacity, new blocks and requests to turn previews into live blocks get `queue_overflow`. A refused upgrade leaves the preview intact. Previews, range blocks and challenges hold no range positions.
+- On a started ledger, a range can hold four shares of queue positions for live single-address blocks across both partitions. At capacity, the range's first displaceable position, ineligible before eligible, then lowest tier and newest, ends as `queue_overflow` for a new block or preview upgrade it goes before. An upgrade ranks as the newest arrival at its merged tier. Otherwise the arrival gets `queue_overflow`, and a refused upgrade leaves the preview intact. Positions in flight never make way. Previews, range blocks and challenges hold no range positions.
 
 ### Storage accounting (schema 4)
 
