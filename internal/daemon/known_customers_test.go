@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -750,4 +751,41 @@ func TestKnownCustomersStandingWithin(t *testing.T) {
 	if got, ok := k.StandingWithin(netip.Prefix{}); ok {
 		t.Errorf("invalid prefix has standing %q", got)
 	}
+}
+
+// A revoke is saved: the cleared pair reaches the store, and a reload keeps
+// the known customer without standing.
+func TestRevokePersists(t *testing.T) {
+	d := newTestDaemon(t)
+	k := d.knownCustomers
+	const ip = "203.0.113.10"
+	k.NoteTrusted(ip, knownCustomerIMAP, "alice@example.com", time.Now(), syslogFed)
+	saved, _ := k.Changes()
+	d.dispatchBatch([]alert.Finding{compromiseOf("email_mailbox_compromise", "alice@example.com")})
+	upserts, deletes := k.Changes()
+	if c, ok := upserts[ip]; !ok || c.Kind != knownCustomerIMAP || c.Account != "alice@example.com" ||
+		!c.MailAt.IsZero() || c.MailAccount != "" || c.MailAccountKept || len(deletes) != 0 {
+		t.Fatalf("changes after the revoke = %+v, %v; want the summary without its trusted login", upserts, deletes)
+	}
+	maps.Copy(saved, upserts)
+	restored, _ := knownCustomersAt(time.Now())
+	restored.Load(saved)
+	noStanding(t, restored, ip)
+	if hit := mustLookup(t, restored, ip); hit.Account != "alice@example.com" {
+		t.Errorf("reloaded summary = %+v", hit)
+	}
+}
+
+// After a revoke the next trusted login earns standing again: after a
+// password change that is the customer.
+func TestCleanLoginAfterRevokeEarnsStanding(t *testing.T) {
+	d := newTestDaemon(t)
+	k := d.knownCustomers
+	const ip = "203.0.113.10"
+	now := time.Now()
+	k.NoteTrusted(ip, knownCustomerIMAP, "alice@example.com", now.Add(-time.Hour), syslogFed)
+	d.dispatchBatch([]alert.Finding{compromiseOf("mail_account_compromised", "alice@example.com")})
+	noStanding(t, k, ip)
+	k.NoteTrusted(ip, knownCustomerIMAP, "alice@example.com", now, syslogFed)
+	mustStanding(t, k, ip, "alice@example.com")
 }

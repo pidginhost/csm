@@ -898,13 +898,14 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 	if authUser := extractAuthUser(line); authUser != "" {
 		if service := bulkMailServiceHost(line); service != "" {
 			findings = append(findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "email_compromised_account",
-				Message:  fmt.Sprintf("Compromised email account %s authenticated from bulk mail service %s", authUser, service),
-				Details:  truncateDaemon(line, 300),
-				Mailbox:  mailboxOnly(authUser),
-				Domain:   extractDomainFromEmail(authUser),
-				TenantID: mailAccountOwner(authUser),
+				Severity:     alert.Critical,
+				Check:        "email_compromised_account",
+				Message:      fmt.Sprintf("Compromised email account %s authenticated from bulk mail service %s", authUser, service),
+				Details:      truncateDaemon(line, 300),
+				Mailbox:      mailboxOnly(authUser),
+				Domain:       extractDomainFromEmail(authUser),
+				TenantID:     mailAccountOwner(authUser),
+				LoginAccount: authUser,
 			})
 		}
 	}

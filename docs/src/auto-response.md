@@ -372,6 +372,8 @@ When admission withholds a live block, including a range, CSM raises a High `aut
 
 One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Trusted logins saved before the upgrade count under the account stored with them.
 
+A compromise takes standing away at once from every address whose last trusted login named the mailbox or account. The findings that do this are `email_compromised_account`, `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). A finding read from a syslog file, which any local user can write, takes nothing away, and neither does the startup log scan. The addresses stay known customers in block summaries, and the change is saved across restarts. The next trusted login earns standing again. A delayed record of a login from before the compromise can also restore it until the next compromise finding.
+
 ### Verdict callback (advisory)
 
 With `verdict_callback.enabled: true`, CSM POSTs a signed JSON request to the panel before each automatic block. The panel answers:

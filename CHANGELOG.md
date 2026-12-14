@@ -17,6 +17,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - CSM reports website settings that disable PHP Shield and can restore protection while keeping supported security plugins active.
 - A mail login that follows failed passwords no longer counts as a recent customer login, so it neither withholds blocks nor excuses reputation listings.
+- A mailbox flagged as compromised loses customer standing at once, so its addresses no longer hold back automatic blocks.
 - Stalwart failed-login bans now block addresses whose only recent customer login came over FTP or after failed passwords.
 - A repeat Stalwart failed-login ban can now block a different address in the same customer IPv6 network.
 - On cPanel, scans and file actions skip jailed-shell copies of system files.
