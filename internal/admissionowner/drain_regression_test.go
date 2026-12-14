@@ -3,9 +3,12 @@ package admissionowner
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -365,4 +368,106 @@ func TestOwnerKeepsAdmissionOpenAroundADamagedTarget(t *testing.T) {
 	if err := o.do(o.drain); err != nil || len(queuedCandidates(t, o)) != 4 || o.status().Owner.DamageError == "" {
 		t.Fatalf("a healthy drain cleared the damage cause: %v %+v", err, o.status().Owner)
 	}
+}
+
+// Work between the clock reading and publication, such as a turn executing
+// its blocks, must not hold the ingress behind real time: evidence observed
+// after the reading is not future-dated by the owner's own latency.
+func TestOwnerIngressCountsFromTheClockReading(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	o := f.start(f.options())
+	const slow = 1500 * time.Millisecond
+	original := readSnapshot
+	setOwnerHook(t, o, &readSnapshot, func(l *store.AdmissionLedger) (*admission.QueueSnapshot, error) {
+		time.Sleep(slow)
+		return original(l)
+	})
+	read := f.host.now()
+	if err := o.do(o.tick); err != nil {
+		t.Fatal(err)
+	}
+	if err := submitObservationError(o, p, "192.0.2.12", "offset=1", read.Add(slow)); err != nil {
+		t.Fatalf("evidence observed during publication was refused: %v", err)
+	}
+}
+
+// A retry publishes only the completion snapshot. Like an ordinary drain,
+// it must count the time spent committing the group from its own tick.
+func TestOwnerDrainKeepsTheClockReading(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ordinary", true: "retry"}[retry], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := withTestRegistry(t)
+				groups, _ := withFailingDrains(t)
+				f := newOwnerFixture(t)
+				o := f.start(f.options())
+				submit(t, o, p, "offset=1", f.host.now())
+				if retry {
+					groups.Store(true)
+					if err := o.do(o.drain); err == nil || o.ingress.Health().Admitting {
+						t.Fatal("failed drain did not close admission")
+					}
+					groups.Store(false)
+				}
+				time.Sleep(3 * time.Second)
+				f.host.advance(3 * time.Second)
+				prev := drainGroupOf
+				setOwnerHook(t, o, &drainGroupOf, func(in *admission.Ingress, l *store.AdmissionLedger, items []admission.IngressItem) (admission.DrainReport, error) {
+					time.Sleep(2 * time.Second)
+					f.host.advance(2 * time.Second)
+					return prev(in, l, items)
+				})
+				if err := o.do(o.drain); err != nil {
+					t.Fatal(err)
+				}
+				if len(queuedCandidates(t, o)) != 1 || o.ingress.Len() != 0 {
+					t.Fatal("drain did not commit the first observation")
+				}
+				submitTo(t, o, p, "192.0.2.11", f.host.now())
+				err := submitObservationError(o, p, "192.0.2.12", "offset=1", f.host.now().Add(2*time.Second))
+				if reason, _ := admission.ReasonOf(err); reason != admission.ReasonInvalid {
+					t.Fatalf("future observation after drain: %v", err)
+				}
+			})
+		})
+	}
+}
+
+// Only work after the wall sample counts, even when inventory publishes
+// the same reading again without a tick.
+func TestOwnerIngressUsesTheWallSampleInstant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withTestRegistry(t)
+		f := newOwnerFixture(t)
+		path := filepath.Join(t.TempDir(), "boot_id")
+		if err := os.WriteFile(path, []byte(testBoot), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts := f.options()
+		opts.Clock = func() (admission.ClockReading, error) {
+			r, err := readClock(path, time.Now, func() (time.Duration, error) {
+				time.Sleep(2 * time.Second)
+				host, err := f.host.clock()
+				return host.SinceBoot, err
+			})
+			time.Sleep(2 * time.Second)
+			return r, err
+		}
+		o := f.start(opts)
+		submitTo(t, o, p, "192.0.2.11", time.Now())
+		err := submitObservationError(o, p, "192.0.2.12", "offset=1", time.Now().Add(2*time.Second))
+		if reason, _ := admission.ReasonOf(err); reason != admission.ReasonInvalid {
+			t.Fatalf("future observation after a slow clock read: %v", err)
+		}
+		time.Sleep(2 * time.Second)
+		f.host.set(func(h *fakeHost) { h.inv = admission.InventoryObservation{} })
+		if err := o.do(func() error { o.refreshInventory(); return o.inventoryErr }); err != nil {
+			t.Fatal(err)
+		}
+		if f.host.clockReads() != 1 || !o.ingress.Inventory().Resolve(admission.Claim{Kind: admission.ClaimAccount, Value: "alice"}).IsHost() {
+			t.Fatal("expected a new inventory with the original clock reading")
+		}
+		submitTo(t, o, p, "192.0.2.13", time.Now())
+	})
 }

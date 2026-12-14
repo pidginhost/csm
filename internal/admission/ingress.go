@@ -63,7 +63,12 @@ type IngressCheckpoint struct {
 // QueueSnapshot is an immutable owner publication. Revision orders committed
 // database snapshots; Checkpoint acknowledges only the decisions it contains.
 type QueueSnapshot struct {
-	Now        time.Time
+	Now time.Time
+	// ReadAt is the monotonic instant of the clock reading Now came from.
+	// The ingress advances Now by the time elapsed since then, so work the
+	// owner did between the reading and publication does not hold the
+	// admission time back. Zero counts from publication.
+	ReadAt     time.Time
 	Inventory  *Inventory
 	Items      []QueueItem
 	Cursors    QueueCursors
@@ -125,7 +130,7 @@ type Ingress struct {
 	// closed refuses every later submission and snapshot for good.
 	closed bool
 	// mono reads the monotonic clock. Submissions are judged at the
-	// snapshot's admission time plus the time elapsed since publication.
+	// snapshot's admission time plus the time elapsed since its reading.
 	mono      func() time.Time
 	published time.Time
 	// stoppedAt is when admission last closed, zero while a usable
@@ -235,9 +240,10 @@ func (in *Ingress) Submit(s Submission) error {
 		h.item.selections[s.previewIndex()]++
 		return nil
 	}
-	// An idle owner must not make fresh evidence look future-dated, and
-	// wall-clock steps must not move this time: advance the snapshot's
-	// admission time by elapsed monotonic time only.
+	// Neither an idle owner nor a slow publication may make fresh evidence
+	// look future-dated, and wall-clock steps must not move this time:
+	// advance the snapshot's admission time by the monotonic time elapsed
+	// since its reading.
 	at := in.snap.Now
 	if elapsed := in.mono().Sub(in.published); elapsed > 0 {
 		at = at.Add(elapsed)
@@ -354,6 +360,12 @@ func (in *Ingress) drop(p *pending) {
 	}
 }
 
+// Clock reads the monotonic clock the ingress measures elapsed time on. The
+// owner stamps a snapshot's ReadAt with it.
+func (in *Ingress) Clock() time.Time {
+	return in.mono()
+}
+
 // Publish cannot overwrite newer local decisions or a newer durable snapshot.
 // A new generation uses a new Ingress; retained work never crosses generations.
 func (in *Ingress) Publish(snap *QueueSnapshot) {
@@ -415,7 +427,10 @@ func (in *Ingress) publish(snap *QueueSnapshot) {
 	own := *snap
 	own.Items = append([]QueueItem(nil), snap.Items...)
 	in.setSnapshot(&own)
-	in.revision, in.published = snap.Revision, in.mono()
+	in.revision, in.published = snap.Revision, snap.ReadAt
+	if in.published.IsZero() {
+		in.published = in.mono()
+	}
 	in.rebuild()
 }
 
