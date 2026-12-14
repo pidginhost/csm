@@ -233,30 +233,65 @@ func TestRevokeFollowsCompromisePredicate(t *testing.T) {
 	}
 }
 
-// A cPanel mail hold names a sender, not a login, and a quoted recipient can
-// forge one that names another tenant. Neither takes standing away.
+// The router message follows the whole recipient address. Even a real
+// hold names only a sender and leaves customer standing intact.
 func TestRevokeSkipsMailHold(t *testing.T) {
 	for name, tc := range map[string]struct{ line, sender string }{
 		"router hold":             {`2026-11-09 10:00:00 1vOutA-000001-AB == rcpt@example.net R=enforce_mail_permissions defer (-1): "Sender alice@example.com has an outgoing mail hold"`, "alice@example.com"},
-		"forged quoted recipient": {`2026-11-09 10:00:00 1vInbB-000002-CD ** "x R=enforce_mail_permissions Sender bob@example.com has an outgoing mail hold"@example.org R=virtual_user: Unrouteable address`, "bob@example.com"},
+		"quoted recipient":        {`2026-11-09 10:00:00 1vOutB-000002-CD ** "first last"@example.org R=enforce_mail_permissions "Sender bob@example.com has an outgoing mail hold"`, "bob@example.com"},
+		"forged quoted recipient": {`2026-11-09 10:00:00 1vInbB-000002-CD ** "x R=enforce_mail_permissions Sender bob@example.com has an outgoing mail hold"@example.org R=virtual_user: Unrouteable address`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resetEmailRateState()
 			t.Cleanup(resetEmailRateState)
 			// The hold path dedups and records the hold through the global store.
-			withGlobalStore(t, func(*store.DB) {
-				d := newTestDaemon(t)
-				standingFor(d)
-				found := compromiseFindings(parseEximLogLine(tc.line, cloudRelayTestConfig()))
-				if len(found) != 1 || found[0].Severity != alert.Critical || found[0].Mailbox != tc.sender {
-					t.Fatalf("hold line gave %+v; want one Critical finding naming %s", found, tc.sender)
+			withMailboxStore(t)
+			resetIncidentForTest()
+			t.Cleanup(resetIncidentForTest)
+			d := newTestDaemon(t)
+			standingFor(d)
+			found := compromiseFindings(parseEximLogLine(tc.line, cloudRelayTestConfig()))
+			switch {
+			case tc.sender == "":
+				if len(found) != 0 || recentOutgoingMailHold("example.com") || hasRecentCompromisedFinding("example.com") {
+					t.Errorf("recipient text recorded a hold: %+v", found)
 				}
-				d.dispatchBatch(found)
-				aliceKeepsStanding(t, d)
-				mustStanding(t, d.knownCustomers, "203.0.113.20", "bob@example.com")
-			})
+			case len(found) != 1 || found[0].Severity != alert.Critical || found[0].Mailbox != tc.sender:
+				t.Fatalf("hold line gave %+v; want one Critical finding naming %s", found, tc.sender)
+			case revokesCustomerStanding(found[0]):
+				t.Error("sender-only hold qualified for standing revocation")
+			}
+			d.dispatchBatch(found)
+			aliceKeepsStanding(t, d)
+			mustStanding(t, d.knownCustomers, "203.0.113.20", "bob@example.com")
 		})
 	}
+}
+
+func TestRevokeAuthenticatedMailboxAfterReplay(t *testing.T) {
+	withMailboxStore(t)
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	for _, reset := range []func(){resetEmailRateState, resetSenderProfileState, resetCloudRelayState, authSends.reset} {
+		reset()
+		t.Cleanup(reset)
+	}
+	d := newTestDaemon(t)
+	standingFor(d)
+	d.knownCustomers.NoteTrusted("192.0.2.30", knownCustomerIMAP, "alice+example.com", time.Now(), syslogFed)
+	line := `2026-11-09 10:00:00 1vOutA-000001-AB <= bob@example.com H=bulkmailer.example.org [203.0.113.43]:4000 P=esmtpsa A=dovecot_login:Alice@example.com S=1234 for rcpt@example.net`
+	found := compromiseFindings(parseEximLogLine(line, cloudRelayTestConfig()))
+	if len(found) != 1 || found[0].Mailbox != "Alice@example.com" || found[0].LoginAccount != found[0].Mailbox {
+		t.Fatalf("expected the authenticated mailbox, got %+v", found)
+	}
+	if err := d.store.AppendPendingFindings(found); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.ReplayPendingFindings(d.dispatchBatch); err != nil {
+		t.Fatal(err)
+	}
+	aliceLostStanding(t, d)
+	noStanding(t, d.knownCustomers, "192.0.2.30")
 }
 
 // A bare cPanel account or Stalwart account name is no mailbox. Its
