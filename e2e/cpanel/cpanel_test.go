@@ -68,10 +68,10 @@ func TestCandidateWHMPlugin(t *testing.T) {
 		} `json:"metadata"`
 		Data struct {
 			WHM []struct {
-				Name        string   `json:"name"`
-				URL         string   `json:"url"`
-				DisplayName string   `json:"displayname"`
-				ACLs        []string `json:"acls"`
+				Name        string          `json:"name"`
+				URL         json.RawMessage `json:"url"` // a string, or a list on newer cPanel
+				DisplayName string          `json:"displayname"`
+				ACLs        []string        `json:"acls"`
 			} `json:"whostmgr"`
 		} `json:"data"`
 	}
@@ -85,7 +85,14 @@ func TestCandidateWHMPlugin(t *testing.T) {
 	for _, app := range registered.Data.WHM {
 		if app.Name == "csm" {
 			matched++
-			if app.URL != "/cgi/addon_csm.cgi" || app.DisplayName != "CSM Security Monitor" || !slices.Contains(app.ACLs, "all") {
+			var urls []string
+			if json.Unmarshal(app.URL, &urls) != nil {
+				urls = []string{""}
+				if err = json.Unmarshal(app.URL, &urls[0]); err != nil {
+					t.Fatalf("WHM lists CSM url %s: %v", app.URL, err)
+				}
+			}
+			if !slices.Equal(urls, []string{"/cgi/addon_csm.cgi"}) || app.DisplayName != "CSM Security Monitor" || !slices.Contains(app.ACLs, "all") {
 				t.Fatalf("incorrect registered CSM app: %+v", app)
 			}
 		}
