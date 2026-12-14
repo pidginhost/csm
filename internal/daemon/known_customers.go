@@ -323,13 +323,16 @@ func (k *knownCustomers) Revoke(account string) int {
 	if k == nil {
 		return 0
 	}
-	account = normalizeSprayMailbox(account)
+	// Clear all spellings under one lock so a save cannot split them.
+	names := mailboxLoginNames(account)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	held := k.mailGroups[account]
-	n := len(held)
-	for addr := range held {
-		k.clearMailLocked(addr, k.entries[addr])
+	n := 0
+	for _, name := range names {
+		for addr := range k.mailGroups[name] {
+			k.clearMailLocked(addr, k.entries[addr])
+			n++
+		}
 	}
 	return n
 }
@@ -767,29 +770,36 @@ func (d *Daemon) noteFTPCustomers(findings []alert.Finding) {
 	}
 }
 
-// revokeCompromisedStanding takes customer standing from a mailbox or mail
-// account found compromised: whoever logged in with its stolen password must
-// not hold back blocks of its addresses or their ranges. The findings are the
-// ones mail response acts on, read from a log only the service writes.
+func revokesCustomerStanding(f alert.Finding) bool {
+	switch f.Check {
+	case "mail_account_compromised":
+		return isStolenLogin(f)
+	case "email_cloud_relay_abuse":
+		// The startup scan can lack a record position on an unfinished
+		// line. Only the live relay detector retains the login name.
+		if f.Observation.Producer == string(checks.ProducerEximHistory) ||
+			(f.Observation.Producer == "" && f.LoginAccount == "") {
+			return false
+		}
+	case "email_compromised_account", "email_mailbox_compromise":
+	default:
+		return false
+	}
+	return f.Severity == alert.Critical && trustedMailLogin(f.Observation)
+}
+
+// A login with a compromised password must not hold back a block of the
+// address or its range. Call before admission, even for repeat findings.
 func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
 	for _, f := range findings {
-		switch f.Check {
-		case "mail_account_compromised", "email_compromised_account", "email_mailbox_compromise", "email_cloud_relay_abuse":
-		default:
-			continue
-		}
-		if (f.Severity != alert.Critical && !f.CompromiseSign) || !trustedMailLogin(f.Observation) {
+		if !revokesCustomerStanding(f) {
 			continue
 		}
 		account := f.Mailbox
 		if account == "" {
 			account = f.LoginAccount
 		}
-		n := d.knownCustomers.Revoke(account)
-		if mailbox := loginMailbox(account); mailbox != account {
-			n += d.knownCustomers.Revoke(mailbox)
-		}
-		if n > 0 {
+		if n := d.knownCustomers.Revoke(account); n > 0 {
 			csmlog.Info("customer standing revoked", "account", account, "check", f.Check, "addresses", n)
 		}
 	}

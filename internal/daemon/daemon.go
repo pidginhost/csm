@@ -1806,9 +1806,14 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	preserveEscalationResponseProvenance(findings)
 	findings = alert.Deduplicate(findings)
 	d.noteFTPCustomers(findings)
-	d.revokeCompromisedStanding(findings)
 	suppressions := d.store.LoadSuppressions()
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
+	d.revokeCompromisedStanding(remediableFindings)
+	// Login and redirect evidence can establish another compromise. Apply
+	// it before standing is checked for any block in this batch.
+	mailResponses := stolenLoginResponses(cfg, remediableFindings)
+	mailResponses = append(mailResponses, mailFilterEvidence(cfg, remediableFindings)...)
+	d.revokeCompromisedStanding(filterUnsuppressedFindings(d.store, mailResponses, suppressions))
 	// Suppressed checks do not promise a response, but an already evaluated
 	// response must survive suppression and deduplication of its finding.
 	escalationSources := append([]alert.Finding(nil), filterUnsuppressedFindings(d.store, auditSources, suppressions)...)
@@ -1874,11 +1879,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 			responseFindings = append(responseFindings, freezeFindings...)
 		}
 	}
-	// A Critical login after brute force adds mailbox evidence; an incident
-	// reports the response when independent signs add up.
-	responseFindings = append(responseFindings, stolenLoginResponses(cfg, remediableFindings)...)
-	// A redirect the mail filter audit reports is evidence for its mailbox.
-	responseFindings = append(responseFindings, mailFilterEvidence(cfg, remediableFindings)...)
+	responseFindings = append(responseFindings, mailResponses...)
 	// An account whose mailbox suspensions hit the hourly limit is reported
 	// once, whichever response held a mailbox back.
 	responseFindings = append(responseFindings, drainMailboxCapNotices()...)
