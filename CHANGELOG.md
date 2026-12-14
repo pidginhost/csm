@@ -75,6 +75,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - After rollback, IPv4 subnet changes still work and IPv6 blocks and allows follow the restored settings.
 - Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat an operator block made before upgrading if it still shows as automatic.
 - Mail spray subnet blocks no longer cover a CDN edge or a trusted proxy's clients while admission only previews them.
+- With `auto_response.permblock` on, repeat offenders still get 30-day blocks when many other addresses are blocked at once.
 
 ## [4.18.0] - 2026-12-06
 

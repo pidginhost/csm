@@ -2,7 +2,9 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -109,8 +111,8 @@ func loadLong(tx *bolt.Tx, target admission.Target) (admission.LongRecord, bool)
 	return r, err == nil
 }
 
-// putLong stores target's record. A full table first deletes every
-// expired record.
+// putLong stores target's record. A new address always gets one: a full
+// table makes room first (longRoom).
 func (q *queueTx) putLong(target admission.Target, r admission.LongRecord) error {
 	data, err := r.MarshalBinary()
 	if err != nil {
@@ -119,16 +121,49 @@ func (q *queueTx) putLong(target admission.Target, r admission.LongRecord) error
 	return q.putBounded(admissionLongBucket, featureLongBlocks, []byte(target.Key()), data, q.longRoom)
 }
 
-func (q *queueTx) longRoom(b *bolt.Bucket) (bool, error) {
-	return tableRoom(b, longRecordLimit, func(_, v []byte) bool {
+// longTenant is a live long record's standing when a full table evicts.
+type longTenant struct {
+	renewing bool
+	strikes  int
+	expires  time.Time
+}
+
+// longWeaker orders tenants weakest first: a record without a pending
+// renewal before any record with one, then the fewest strikes inside the
+// current window, then the earliest expiry. A renewal takes a full long
+// block, so it costs far more to make than single strikes.
+func longWeaker(a, b longTenant) int {
+	if a.renewing != b.renewing {
+		if a.renewing {
+			return 1
+		}
+		return -1
+	}
+	if c := cmp.Compare(a.strikes, b.strikes); c != 0 {
+		return c
+	}
+	return a.expires.Compare(b.expires)
+}
+
+// longRoom makes room for a new address (evictRoom). Strikes in a window
+// that passed count as none.
+func (q *queueTx) longRoom(b *bolt.Bucket) error {
+	return evictRoom(b, longRecordLimit, func(_, v []byte) (longTenant, bool) {
 		r, err := admission.UnmarshalLongRecord(v)
-		return err != nil || r.Expired(q.now, q.long)
-	})
+		if err != nil || r.Expired(q.now, q.long) {
+			return longTenant{}, false
+		}
+		t := longTenant{renewing: !r.LongEnd.IsZero() && q.now.Before(r.LongEnd.Add(admission.LongRenewal)), expires: r.ExpiresAt(q.long)}
+		if q.now.Before(r.WindowStart.Add(q.long.Interval)) {
+			t.strikes = r.Strikes
+		}
+		return t, true
+	}, longWeaker)
 }
 
 // putBounded stores data at key in the bookkeeping table name. Its first
 // record creates the table and sets bit. Only a new key needs room.
-func (q *queueTx) putBounded(name string, bit uint64, key, data []byte, room func(*bolt.Bucket) (bool, error)) error {
+func (q *queueTx) putBounded(name string, bit uint64, key, data []byte, room func(*bolt.Bucket) error) error {
 	b := q.tx.Bucket([]byte(name))
 	if b == nil {
 		if err := addFeature(q.tx, bit); err != nil {
@@ -146,38 +181,54 @@ func (q *queueTx) putBounded(name string, bit uint64, key, data []byte, room fun
 			return err
 		}
 	} else if b.Get(key) == nil {
-		ok, roomErr := room(b)
-		if roomErr != nil || !ok {
-			// shortcut: a long table full of live records drops a new address's strike, so it escalates later; move to oldest-first eviction if fleet data shows the table filling.
-			return roomErr
+		if err := room(b); err != nil {
+			return err
 		}
 	}
 	return b.Put(key, data)
 }
 
-// tableRoom reports whether b can take a new record under limit. It
-// counts with a cursor: Bucket.Stats reads committed pages and misses this
+// tenant is a live record's key and standing when a full table evicts.
+type tenant[S any] struct {
+	key      []byte
+	standing S
+}
+
+// evictRoom makes room in b for a new record under limit. A full table
+// keeps the limit minus a tenth: it deletes the records standing rejects,
+// expired or unreadable, then the weakest live ones by weaker, ties broken
+// by key, until that much room is free. So a full table decodes once per
+// tenth of the limit in new records, even when records expire one at a
+// time. Only existing records compete for the remaining slots. It counts
+// with a cursor: Bucket.Stats reads committed pages and misses this
 // transaction's own writes and deletes.
-func tableRoom(b *bolt.Bucket, limit int, stale func(k, v []byte) bool) (bool, error) {
-	n := countRows(b)
-	if n < limit {
-		return true, nil
+func evictRoom[S any](b *bolt.Bucket, limit int, standing func(k, v []byte) (S, bool), weaker func(a, b S) int) error {
+	if countRows(b) < limit {
+		return nil
 	}
-	// A nested bucket reads as nil, so a stale test that fails to decode
-	// it deletes it with the undecodable records.
-	var expired [][]byte
+	// A nested bucket reads as nil, so a standing that fails to decode it
+	// deletes it with the unreadable records.
+	var gone [][]byte
+	var live []tenant[S]
 	if err := b.ForEach(func(k, v []byte) error {
-		if stale(k, v) {
-			expired = append(expired, bytes.Clone(k))
+		if s, ok := standing(k, v); ok {
+			live = append(live, tenant[S]{key: bytes.Clone(k), standing: s})
+		} else {
+			gone = append(gone, bytes.Clone(k))
 		}
 		return nil
 	}); err != nil {
-		return false, err
+		return err
 	}
-	if err := deleteRows(b, expired); err != nil {
-		return false, err
+	if extra := len(live) - (limit - max(limit/10, 1)); extra > 0 {
+		slices.SortFunc(live, func(a, b tenant[S]) int {
+			return cmp.Or(weaker(a.standing, b.standing), bytes.Compare(a.key, b.key))
+		})
+		for _, t := range live[:extra] {
+			gone = append(gone, t.key)
+		}
 	}
-	return n-len(expired) < limit, nil
+	return deleteRows(b, gone)
 }
 
 // countRows counts b's rows with a cursor.
