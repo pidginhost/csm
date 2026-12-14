@@ -126,7 +126,8 @@ func TestAdmissionLedgerRotationsStayWithinTheCeiling(t *testing.T) {
 			}
 			f.fillGeneral(4)
 			var olds []admission.AttemptRecord
-			for _, addr := range []string{"192.0.2.20", "192.0.2.21", "192.0.2.22", "192.0.2.23"} {
+			// Each from its own /64: at this ceiling one range's share is one block.
+			for _, addr := range []string{"2001:db8:20::1", "2001:db8:21::1", "2001:db8:22::1", "2001:db8:23::1"} {
 				f.leaveCeilingCredit(1, 0)
 				olds = append(olds, f.verifiedBy(addr, admission.SeverityHigh, f.owner("bob"), 8*time.Hour))
 			}
@@ -134,7 +135,7 @@ func TestAdmissionLedgerRotationsStayWithinTheCeiling(t *testing.T) {
 			f.leaveCeilingCredit(1, 0)
 			start := f.ceilingState()
 			f.begin()
-			for _, addr := range []string{"192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13"} {
+			for _, addr := range []string{"2001:db8:10::1", "2001:db8:11::1", "2001:db8:12::1", "2001:db8:13::1"} {
 				f.freshWith(addr, admission.SeverityHigh, f.owner("alice"))
 			}
 			// Shares let alice reclaim two of bob's four blocks; the ceiling's one

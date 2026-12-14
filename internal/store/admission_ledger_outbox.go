@@ -236,12 +236,26 @@ func (q *queueTx) flushOutcomes() error {
 	}
 	// Refused arrivals and ingress checkpoints can store the reason only
 	// in counters, without a candidate to mark the ledger.
+	var bits uint64
 	for _, row := range rows {
-		if row.Key.Reason == admission.ReasonCustomerStanding {
-			if err := addFeature(q.tx, featureCustomerStanding); err != nil {
+		switch row.Key.Reason {
+		case admission.ReasonCustomerStanding:
+			bits |= featureCustomerStanding
+		case admission.ReasonRangeShare:
+			// Only a reservation can introduce this format. Neither an
+			// explicit deferral nor an ingress counter can opt a host in.
+			features, err := loadFeatures(q.tx)
+			if err != nil {
 				return err
 			}
-			break
+			if features&featureRangeShare == 0 {
+				return refusal(admission.ReasonInvalid, "range share wait before the first reservation")
+			}
+		}
+	}
+	if bits != 0 {
+		if err := addFeature(q.tx, bits); err != nil {
+			return err
 		}
 	}
 	windows := q.tx.Bucket([]byte(admissionWindowsBucket))

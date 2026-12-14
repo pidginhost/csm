@@ -138,18 +138,21 @@ func TestAdmissionLedgerPreviewKeepsSafetyGates(t *testing.T) {
 	}
 }
 
-// A selection judges no live budget, so a live ceiling or storage-share
-// wait on work it passes over is stale. It clears as a schedule clears a
+// A selection judges no live budget, so a live ceiling, range share or
+// storage-share wait on work it passes over is stale. It clears as a schedule clears a
 // resolved budget reason, on a pick and on a retry in its backoff: one
 // transition, no count and no notice. Pending work and outside reasons
 // keep theirs.
 func TestAdmissionLedgerPreviewClearsLiveBudgetReasons(t *testing.T) {
-	for _, reason := range []admission.Reason{admission.ReasonCeiling, admission.ReasonStorageShare} {
+	for _, reason := range []admission.Reason{admission.ReasonCeiling, admission.ReasonRangeShare, admission.ReasonStorageShare} {
 		t.Run(reason.String(), func(t *testing.T) {
 			f := newLedgerFixture(t)
 			retry, a := f.admitted(time.Hour)
 			if _, _, err := f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
 				t.Fatal(err)
+			}
+			if reason == admission.ReasonRangeShare {
+				f.markRangeShare()
 			}
 			f.begin()
 			ids := f.criticalArrivals("192.0.2.20", "192.0.2.21", "192.0.2.22")

@@ -181,9 +181,10 @@ func TestOwnerForecastStartsFromTheRealCeiling(t *testing.T) {
 	if err := o.do(o.tick); err != nil {
 		t.Fatal(err)
 	}
-	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.12")
+	// From other ranges: at this ceiling one range's share is one block.
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "198.51.100.12")
 	turn(t, o)
-	queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.13")
+	queuedAt(t, o, p, f.host, admission.SeverityHigh, "203.0.113.13")
 	turn(t, o)
 	fc = forecastOf(t, o)
 	if fc.picks[admission.PredictCapacityAdmit] != 1 || fc.picks[admission.PredictCeiling] != 2 || len(fc.entries) != 1 || fc.ceiling.General.Used != 2 {
@@ -445,8 +446,9 @@ func TestOwnerForecastIgnoresLiveBudgets(t *testing.T) {
 	dry := dryPolicy(2)
 	dry.CeilingLimit = 2
 	r.publish(dry)
+	// Each in its own /64: the started ledger caps one range's queued work.
 	for i := range admission.MaxBatchMembers + 1 {
-		queuedAt(t, o, p, f.host, admission.SeverityHigh, fmt.Sprintf("2001:db8::%x", i+1))
+		queuedAt(t, o, p, f.host, admission.SeverityHigh, fmt.Sprintf("2001:db8:%x::1", i+1))
 	}
 	mono.advance(time.Second)
 	if err := o.do(func() error { o.scheduleDue = true; o.schedule(); return o.scheduleErr }); err != nil {
@@ -1139,5 +1141,35 @@ func TestForecastRangeCollateralPredictsRefused(t *testing.T) {
 				t.Fatalf("a collateral range applied %v", applies)
 			}
 		})
+	}
+}
+
+// A forecast models each source range's share of the ceiling with the
+// policy's netblock threshold as its floor: at a ceiling of 64 and a
+// threshold of 3, the fourth single block from one /24 ends as range_share
+// and charges nothing, while a block from another range still passes.
+func TestForecastModelsRangeShare(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	blocks := newFakeBlocks()
+	policy := dryPolicy(1)
+	policy.CeilingLimit = 64
+	policy.Netblock = admission.NetblockPolicy{Threshold: 3, Window: admission.HistoryRetention}
+	o, _, _ := policyOwner(t, f, blocks, policy)
+	for _, addr := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "198.51.100.1", "2001:db8:1::1"} {
+		queuedAt(t, o, p, f.host, admission.SeverityHigh, addr)
+	}
+	turn(t, o)
+	fc := forecastOf(t, o)
+	if fc.picks[admission.PredictCapacityAdmit] != 5 || fc.picks[admission.PredictRangeShare] != 1 || len(fc.entries) != 5 {
+		t.Fatalf("forecast picks %v with %d entries, want 5 admitted and 1 range_share", fc.picks, len(fc.entries))
+	}
+	if used := fc.ceiling.General.Used + fc.ceiling.Reserved.Used; used != 5 {
+		t.Fatalf("forecast ceiling used %d, want 5", used)
+	}
+	for _, addr := range []string{"198.51.100.1", "2001:db8:1::1"} {
+		if _, ok := fc.entries[addr]; !ok {
+			t.Fatalf("forecast entries %v lack %s", fc.entries, addr)
+		}
 	}
 }

@@ -85,6 +85,32 @@ func TestGapNoticeNeverForCustomerStanding(t *testing.T) {
 	}
 }
 
+// Work over its source range's share waits on purpose: no event, tier or
+// mode raises a notice for it, and no notice record can name it.
+func TestGapNoticeNeverForRangeShare(t *testing.T) {
+	tiers := []Tier{{}}
+	for class := ClassC1; class <= ClassC3; class++ {
+		for sev := SeverityWarning; sev <= SeverityCritical; sev++ {
+			tiers = append(tiers, Tier{Class: class, Severity: sev})
+		}
+	}
+	for _, event := range []GapEvent{GapDeferred, GapEnded, GapOutcome} {
+		for _, tier := range tiers {
+			for _, live := range []bool{false, true} {
+				if got := GapNotice(event, ReasonRangeShare, 0, tier, live); got != 0 {
+					t.Errorf("event %d, tier %+v, live %v: %v, want none", event, tier, live, got)
+				}
+			}
+		}
+	}
+	for _, kind := range []NoticeKind{NoticeWithheld, NoticeWithheldWarning, NoticeCapacity} {
+		err := NoticeKey{Kind: kind, Reason: ReasonRangeShare}.validate()
+		if r, ok := ReasonOf(err); !ok || r != ReasonInvalid {
+			t.Errorf("%v key: %v, want an invalid refusal", kind, err)
+		}
+	}
+}
+
 func TestNoticeKeyRefusesCustomerStanding(t *testing.T) {
 	for _, kind := range []NoticeKind{NoticeWithheld, NoticeWithheldWarning} {
 		err := NoticeKey{Kind: kind, Reason: ReasonCustomerStanding}.validate()

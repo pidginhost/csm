@@ -178,7 +178,7 @@ The exact counting rules are in [What the summaries count](#what-the-summaries-c
 
 An owner that runs automatic blocks and forecasts them in dry-run mode also counts `dry_run` decisions. Each one has a `prediction` of what live admission would have done:
 
-`capacity_admit`, `existing_actual`, `existing_shadow`, `ceiling`, `set_full`, `pending_recovery`, `forecast_limited`, `not_modelled`, `capacity_evict`, `capacity_rotate` or `equal_tier_wait`.
+`capacity_admit`, `existing_actual`, `existing_shadow`, `ceiling`, `set_full`, `pending_recovery`, `forecast_limited`, `not_modelled`, `capacity_evict`, `capacity_rotate`, `equal_tier_wait` or `range_share`.
 
 A prediction is not a refusal reason.
 

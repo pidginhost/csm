@@ -17,6 +17,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - CSM reports website settings that disable PHP Shield and can restore protection while keeping supported security plugins active.
 - A mail login that follows failed passwords no longer counts as a recent customer login, so it neither withholds blocks nor excuses reputation listings.
+- A mailbox flagged as compromised loses customer standing at once, so its addresses no longer hold back automatic blocks.
+- Quoted recipient addresses no longer trigger false cPanel mail hold alerts or hide genuine holds.
 - Stalwart failed-login bans now block addresses whose only recent customer login came over FTP or after failed passwords.
 - A repeat Stalwart failed-login ban can now block a different address in the same customer IPv6 network.
 - On cPanel, scans and file actions skip jailed-shell copies of system files.
@@ -50,6 +52,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `finding-stream compare` passes a run or preview flip only when that run's status explicitly reports no lost comparison records.
 - `finding-stream compare` fails a mail spray range block that a live admission run neither previewed nor withheld.
 - Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
+- Single-address blocks run by admission from one /24 or /64 can use only a small share of `auto_response.max_blocks_per_hour`.
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
 - With `auto_response.dry_run` on, forecasts show which mail spray and ASN crawl ranges fit, which are already covered and which are withheld.
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists each confirmed replacement.

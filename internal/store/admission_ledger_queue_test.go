@@ -45,7 +45,8 @@ func (f *ledgerFixture) count(k admission.CountKey) uint64 {
 }
 
 // fill queues n candidates in one transaction, each from its own fresh root
-// shaped by spec and aimed at its own documentation address.
+// shaped by spec and aimed at its own documentation address in its own /64,
+// so no source range share limits them.
 func (f *ledgerFixture) fill(n int, spec evidenceSpec) []admission.CandidateID {
 	f.t.Helper()
 	var ids []admission.CandidateID
@@ -59,7 +60,7 @@ func (f *ledgerFixture) fill(n int, spec evidenceSpec) []admission.CandidateID {
 		for i := 0; i < n; i++ {
 			f.fills++
 			s := spec
-			s.target, s.cursor = fmt.Sprintf("2001:db8::%x", f.fills), fmt.Sprintf("fill=%d", f.fills)
+			s.target, s.cursor = fmt.Sprintf("2001:db8:%x::1", f.fills), fmt.Sprintf("fill=%d", f.fills)
 			e := f.mint(s)
 			if _, err = publishTx(q, f.reg, e); err != nil {
 				return err

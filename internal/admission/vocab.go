@@ -356,6 +356,10 @@ const (
 	// a customer recently used an address in its target for a trusted login.
 	// It withholds, appended after disabled.
 	ReasonCustomerStanding
+	// ReasonRangeShare: the target's source range has spent its share of
+	// the hourly ceiling on single-address blocks. It defers, appended
+	// after customer_standing.
+	ReasonRangeShare
 	reasonEnd
 )
 
@@ -365,7 +369,7 @@ var reasonNames = [...]string{
 	"stale_identity", "existing_effect", "collateral", "breaker",
 	"envelope_no_alternative", "unsupported_containment", "queue_overflow",
 	"stale", "ingress_interruption", "verdict_allow", "disabled",
-	"customer_standing",
+	"customer_standing", "range_share",
 }
 
 func (r Reason) Valid() bool { return r >= ReasonCeiling && r < reasonEnd }
@@ -383,7 +387,7 @@ func (r Reason) RangeGuard() bool { return r == ReasonCollateral || r == ReasonC
 // Disposition returns the group r belongs to.
 func (r Reason) Disposition() Disposition {
 	switch {
-	case r >= ReasonCeiling && r <= ReasonPendingRecovery:
+	case r >= ReasonCeiling && r <= ReasonPendingRecovery, r == ReasonRangeShare:
 		return DispositionDeferred
 	case r >= ReasonProtected && r <= ReasonExistingEffect, r == ReasonVerdictAllow, r == ReasonDisabled:
 		return DispositionRefused

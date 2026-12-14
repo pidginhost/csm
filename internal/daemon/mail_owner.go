@@ -48,15 +48,16 @@ func mailPermissionLogText(line string) string {
 	if !ok {
 		return ""
 	}
-	fields := strings.Fields(rest)
 	if p.MessageID == "" {
+		fields := strings.Fields(rest)
 		if len(fields) >= 2 && (fields[0] == "Sender" || fields[0] == "Domain") {
 			return strings.Join(fields, " ")
 		}
 		return ""
 	}
-	if len(fields) < 4 || (fields[0] != "==" && fields[0] != "**") || fields[2] != "R=enforce_mail_permissions" {
+	router, diagnostic := eximlog.RouterFailure(rest)
+	if router != "enforce_mail_permissions" {
 		return ""
 	}
-	return strings.Join(fields[3:], " ")
+	return strings.Join(strings.Fields(diagnostic), " ")
 }

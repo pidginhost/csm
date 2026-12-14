@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -329,6 +331,53 @@ func TestChargeCodec(t *testing.T) {
 	}
 }
 
+// The share is a thirty-second of the ceiling, rounded up, and never below
+// the netblock threshold, so a range can still earn its netblock.
+func TestRangeShareValue(t *testing.T) {
+	for _, tc := range []struct{ limit, threshold, want int }{
+		{1000, 3, 32}, {40, 3, 3}, {40, 5, 5}, {1000, 0, 32}, {32, 0, 1}, {33, 0, 2},
+	} {
+		if got := RangeShare(tc.limit, tc.threshold); got != tc.want {
+			t.Errorf("RangeShare(%d, %d) = %d, want %d", tc.limit, tc.threshold, got, tc.want)
+		}
+	}
+}
+
+// A charge keeps the source range it counts toward. A charge without one
+// encodes as before, and a range that is not a canonical source range is
+// refused on write and is damage on read.
+func TestChargeRangeCodec(t *testing.T) {
+	plain := testCharge(t, t0, 1, LaneGeneral)
+	if data, err := plain.MarshalBinary(); err != nil || bytes.Contains(data, []byte("range")) {
+		t.Fatalf("a charge without a range: %s %v", data, err)
+	}
+	for _, raw := range []string{"203.0.113.0/24", "2001:db8:1::/64"} {
+		c := testCharge(t, t0, 1, LaneDirect)
+		c.Range = netip.MustParsePrefix(raw)
+		key, _ := c.Key()
+		data, err := c.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, err := UnmarshalCharge(key, data); err != nil || back != c {
+			t.Fatalf("round trip %s: %+v %v", raw, back, err)
+		}
+	}
+	key, _ := plain.Key()
+	for _, raw := range []string{"203.0.113.7/24", "203.0.113.0/25", "2001:db8::/48", "::ffff:203.0.113.0/120"} {
+		c := plain
+		c.Range = netip.MustParsePrefix(raw)
+		_, err := c.MarshalBinary()
+		wantReason(t, raw, err, ReasonInvalid)
+	}
+	for _, raw := range []string{"203.0.113.7/24", "2001:0db8:1::/64", "::ffff:203.0.113.0/120", "203.0.113.0"} {
+		data, _ := sealRecord(chargeRecord{V: chargeVersion, Lane: LaneGeneral, Cost: 1, Elapsed: int64(time.Hour), Range: raw})
+		if _, err := UnmarshalCharge(key, data); !errors.Is(err, ErrCorruptRecord) {
+			t.Errorf("stored range %q: %v", raw, err)
+		}
+	}
+}
+
 // A charge leaves the window only when a full window of wall time and of
 // elapsed time have both passed since it was spent.
 func TestChargeReleasable(t *testing.T) {
@@ -529,5 +578,63 @@ func TestLegacyActionIDsAreDistinct(t *testing.T) {
 	a, err := NewAttempt(cand, 1)
 	if err != nil || seen[a.ID] {
 		t.Fatalf("attempt %s collides with a legacy charge (%v)", a.ID, err)
+	}
+}
+
+func TestChargeRangeRejectsMalformedPrefix(t *testing.T) {
+	c := testCharge(t, t0, 1, LaneGeneral)
+	c.Range = netip.PrefixFrom(netip.MustParseAddr("192.0.2.1"), 33)
+	_, err := c.MarshalBinary()
+	wantReason(t, "invalid nonzero range", err, ReasonInvalid)
+}
+
+// A reserved pick can exhaust the general share of a saved ceiling turn.
+func TestRangeShareReleasesSavedTurn(t *testing.T) {
+	paid := schedItem("paid", "same", ClassC2, SeverityHigh, time.Hour)
+	paid.Range = netip.MustParsePrefix("192.0.2.0/24")
+	free := challengeItem("free", "same", ClassC2)
+	lim := ScheduleLimits{Members: 2, GeneralBytes: 100, Shares: NewRangeShares(32, 0, nil)}
+	_, st := mustSchedule(t, []ScheduleItem{paid, free}, ScheduleState{}, lim)
+	if st.GeneralHold == nil || st.GeneralHold.ID != paid.ID {
+		t.Fatalf("no saved turn for paid work: %+v", st.GeneralHold)
+	}
+	direct := schedItem("direct", "same", ClassC3, SeverityCritical, 0)
+	direct.Direct, direct.Range = true, paid.Range
+	other := schedItem("other", "same", ClassC2, SeverityHigh, 0)
+	other.Range = netip.MustParsePrefix("198.51.100.0/24")
+	lim.General, lim.Reserved = 1, 1
+	picks, next := mustSchedule(t, []ScheduleItem{paid, direct, other}, st, lim)
+	if len(picks) != 2 || picks[0].ID != direct.ID || picks[1].ID != other.ID || next.GeneralHold != nil {
+		t.Fatalf("picks %v, hold %+v, want direct then other with no hold", picks, next.GeneralHold)
+	}
+	if !lim.Shares.Fits(paid.Range, LaneGeneral) || st.GeneralHold == nil {
+		t.Fatal("scheduler changed its caller's budget or saved turn")
+	}
+}
+
+// An over-share head passes its scope's turn to the scope's next item that
+// fits and is never saved as a ceiling hold. A hold saved before its range
+// spent its share is dropped.
+func TestRangeShareHeadPassesItsTurn(t *testing.T) {
+	spent := netip.MustParsePrefix("192.0.2.0/24")
+	over := schedItem("over", "same", ClassC2, SeverityHigh, time.Hour)
+	over.Range = spent
+	next := schedItem("next", "same", ClassC2, SeverityHigh, time.Minute)
+	next.Range = netip.MustParsePrefix("198.51.100.0/24")
+	items := []ScheduleItem{over, next, challengeItem("free", "same", ClassC2)}
+	lim := ScheduleLimits{Members: 1, GeneralBytes: 100, Shares: NewRangeShares(32, 0, nil)}
+	_, st := mustSchedule(t, items, ScheduleState{}, lim)
+	if st.GeneralHold == nil || st.GeneralHold.ID != over.ID {
+		t.Fatalf("hold before the range spent its share: %+v", st.GeneralHold)
+	}
+	lim.Shares = NewRangeShares(32, 0, []Charge{{Range: spent, Lane: LaneGeneral}})
+	lim.General = 1
+	picks, after := mustSchedule(t, items, st, lim)
+	if !reflect.DeepEqual(picked(picks), []string{"next"}) || after.GeneralHold != nil {
+		t.Fatalf("picks %v, hold %+v, want the saved turn to serve next", picked(picks), after.GeneralHold)
+	}
+	lim.General = 0
+	if _, after = mustSchedule(t, items, ScheduleState{}, lim); after.GeneralHold == nil || after.GeneralHold.ID != next.ID {
+		t.Fatalf("hold without credit %+v, want next's turn saved", after.GeneralHold)
 	}
 }

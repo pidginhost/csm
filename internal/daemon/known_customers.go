@@ -316,6 +316,27 @@ func (k *knownCustomers) trimMailGroupLocked(account string) {
 	k.clearMailLocked(oldest.addr, oldest.c)
 }
 
+// Revoke clears the standing of every address whose last trusted login named
+// account and returns how many it cleared. The addresses stay known
+// customers, and the next trusted login earns standing again.
+func (k *knownCustomers) Revoke(account string) int {
+	if k == nil {
+		return 0
+	}
+	// Clear all spellings under one lock so a save cannot split them.
+	names := mailboxLoginNames(account)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	n := 0
+	for _, name := range names {
+		for addr := range k.mailGroups[name] {
+			k.clearMailLocked(addr, k.entries[addr])
+			n++
+		}
+	}
+	return n
+}
+
 func (k *knownCustomers) clearMailLocked(addr netip.Addr, c store.KnownCustomer) {
 	k.unlinkMailLocked(addr, c)
 	c.MailAt, c.MailAccount = time.Time{}, ""
@@ -745,6 +766,47 @@ func (d *Daemon) noteFTPCustomers(findings []alert.Finding) {
 		switch f.Check {
 		case "ftp_login", "ftp_login_after_bruteforce":
 			d.knownCustomers.Note(f.SourceIP, knownCustomerFTP, ftpCustomerAccount(f), f.Timestamp, syslogFed)
+		}
+	}
+}
+
+func revokesCustomerStanding(f alert.Finding) bool {
+	switch f.Check {
+	case "mail_account_compromised":
+		return isStolenLogin(f)
+	case "email_cloud_relay_abuse":
+		// The startup scan can lack a record position on an unfinished
+		// line. Only the live relay detector retains the login name.
+		if f.Observation.Producer == string(checks.ProducerEximHistory) ||
+			(f.Observation.Producer == "" && f.LoginAccount == "") {
+			return false
+		}
+	case "email_compromised_account":
+		// A cPanel outgoing mail hold names only a sender. Authenticated
+		// sends carry the login even when the mailbox is also present.
+		if f.LoginAccount == "" {
+			return false
+		}
+	case "email_mailbox_compromise":
+	default:
+		return false
+	}
+	return f.Severity == alert.Critical && trustedMailLogin(f.Observation)
+}
+
+// A login with a compromised password must not hold back a block of the
+// address or its range. Call before admission, even for repeat findings.
+func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
+	for _, f := range findings {
+		if !revokesCustomerStanding(f) {
+			continue
+		}
+		account := f.Mailbox
+		if account == "" {
+			account = f.LoginAccount
+		}
+		if n := d.knownCustomers.Revoke(account); n > 0 {
+			csmlog.Info("customer standing revoked", "account", account, "check", f.Check, "addresses", n)
 		}
 	}
 }

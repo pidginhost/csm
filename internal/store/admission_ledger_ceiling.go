@@ -1,6 +1,7 @@
 package store
 
 import (
+	"net/netip"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -44,6 +45,12 @@ func putCeilingState(tx *bolt.Tx, s admission.CeilingState) error {
 // they must add up to each lane's recorded usage, and none can have been
 // spent after the ceiling's own elapsed time.
 func loadCeiling(tx *bolt.Tx) (admission.CeilingState, error) {
+	return loadCeilingWithFeatures(tx, knownFeatures)
+}
+
+// Opening checks the stored feature mask. Once open, the ceiling remains
+// independently readable by status even if ledger metadata is lost.
+func loadCeilingWithFeatures(tx *bolt.Tx, bits uint64) (admission.CeilingState, error) {
 	s, err := loadCeilingState(tx)
 	if err != nil {
 		return s, err
@@ -54,7 +61,7 @@ func loadCeiling(tx *bolt.Tx) (admission.CeilingState, error) {
 		if decodeErr != nil {
 			return decodeErr
 		}
-		if c.Elapsed > s.Elapsed {
+		if c.Elapsed > s.Elapsed || (c.Range.IsValid() && bits&featureRangeShare == 0) {
 			return admission.ErrCorruptRecord
 		}
 		if c.Lane == admission.LaneGeneral {
@@ -273,8 +280,10 @@ func laneFits(q *queueTx, lc liveCandidate, lane admission.Lane) error {
 }
 
 // chargeTx spends cost units of lane's ceiling budget for an attempt and
-// records the charge, in the reservation's own transaction.
-func chargeTx(tx *bolt.Tx, now time.Time, action admission.ActionID, lane admission.Lane, cost uint32) error {
+// records the charge, in the reservation's own transaction. A valid rng
+// is the source range the charge spends the share of, rechecked here
+// against threshold because the pick was made in an earlier transaction.
+func chargeTx(tx *bolt.Tx, now time.Time, action admission.ActionID, lane admission.Lane, cost uint32, rng netip.Prefix, threshold int) error {
 	s, err := loadCeilingState(tx)
 	if err != nil {
 		return err
@@ -282,7 +291,20 @@ func chargeTx(tx *bolt.Tx, now time.Time, action admission.ActionID, lane admiss
 	if s, err = s.Charge(lane, cost); err != nil {
 		return err
 	}
-	c := admission.Charge{At: now, Action: action, Lane: lane, Cost: cost, Elapsed: s.Elapsed}
+	c := admission.Charge{At: now, Action: action, Lane: lane, Cost: cost, Elapsed: s.Elapsed, Range: rng}
+	if rng.IsValid() {
+		shares, _, shareErr := rangeShares(tx, s, threshold)
+		if shareErr != nil {
+			return shareErr
+		}
+		if !shares.Fits(rng, lane) {
+			return refusal(admission.ReasonRangeShare, "the source range has spent its share of the ceiling")
+		}
+		// An older build reads a charge's range as damage.
+		if err = addFeature(tx, featureRangeShare); err != nil {
+			return err
+		}
+	}
 	key, err := c.Key()
 	if err != nil {
 		return err
@@ -301,6 +323,17 @@ func chargeTx(tx *bolt.Tx, now time.Time, action admission.ActionID, lane admiss
 		return err
 	}
 	return putCeilingState(tx, s)
+}
+
+// rangeShares is what each source range has spent of its share of
+// ceiling, with the retained charges it counted, in key order.
+// shortcut: one walk of the retained charges (at most MaxCeiling) per call, and NextWake walks them again once per lane and once per over-share (range, lane) pair, each holding at least a share of them; keep a per-range index if a large ceiling shows it in profiles.
+func rangeShares(tx *bolt.Tx, ceiling admission.CeilingState, threshold int) (admission.RangeShares, []admission.Charge, error) {
+	charges, err := loadCharges(tx)
+	if err != nil {
+		return admission.RangeShares{}, nil, err
+	}
+	return admission.NewRangeShares(ceiling.Limit, threshold, charges), charges, nil
 }
 
 // loadCharges is every retained charge in key order, oldest first.

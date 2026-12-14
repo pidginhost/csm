@@ -2,6 +2,8 @@ package admission
 
 import (
 	"fmt"
+	"net/netip"
+	"slices"
 	"sort"
 	"time"
 )
@@ -74,6 +76,8 @@ type QueueItem struct {
 	// Fixed items hold their position but are never displaced: they are in
 	// flight or not yet assessed.
 	Fixed bool
+	// Range is the source range whose share the item spends, or zero.
+	Range netip.Prefix
 }
 
 // newer reports whether a joined the queue after b.
@@ -94,6 +98,32 @@ func goesFirst(a, b QueueItem) bool {
 		return a.Tier.Less(b.Tier)
 	}
 	return a.newer(b)
+}
+
+// A range gives up work the reserved lane cannot serve first.
+func rangeWeaker(a, b QueueItem) bool {
+	if a.Eligible != b.Eligible {
+		return !a.Eligible
+	}
+	return a.Tier.Less(b.Tier)
+}
+
+func rangeGoesFirst(a, b QueueItem) bool {
+	if a.Eligible == b.Eligible && a.Tier == b.Tier {
+		return a.newer(b)
+	}
+	return rangeWeaker(a, b)
+}
+
+// addVictim places it in victims, ordered by first.
+func addVictim(victims []QueueItem, it QueueItem, first func(a, b QueueItem) bool) []QueueItem {
+	i := sort.Search(len(victims), func(i int) bool { return first(it, victims[i]) })
+	return slices.Insert(victims, i, it)
+}
+
+// dropVictim removes the item with key k from victims.
+func dropVictim(victims []QueueItem, k string) []QueueItem {
+	return slices.DeleteFunc(victims, func(it QueueItem) bool { return it.Key == k })
 }
 
 // QueueCursors are the persisted remainder cursors of the two partitions.
@@ -123,11 +153,14 @@ type QueueView struct {
 	limits [partitionEnd]int
 	parts  [partitionEnd]partitionQueue
 	items  map[string]QueueItem
+	ranges map[netip.Prefix]int
+	// rangeVictims are each range's displaceable items, next victim first.
+	rangeVictims map[netip.Prefix][]QueueItem
 }
 
 // NewQueueView returns an empty view with the given cursors.
 func NewQueueView(c QueueCursors) *QueueView {
-	v := &QueueView{items: map[string]QueueItem{}}
+	v := &QueueView{items: map[string]QueueItem{}, ranges: map[netip.Prefix]int{}, rangeVictims: map[netip.Prefix][]QueueItem{}}
 	for p := PartitionGeneral; p < partitionEnd; p++ {
 		v.parts[p].scopes = map[string]*scopeQueue{}
 		v.limits[p] = p.Capacity()
@@ -159,6 +192,9 @@ func (v *QueueView) Count(p Partition) int { return v.parts[p].count }
 // Room reports whether p has a free position.
 func (v *QueueView) Room(p Partition) bool { return v.parts[p].count < v.limits[p] }
 
+// RangeCount is the number of positions held by items of source range p.
+func (v *QueueView) RangeCount(p netip.Prefix) int { return v.ranges[p] }
+
 // Item returns the item with key k.
 func (v *QueueView) Item(k string) (QueueItem, bool) {
 	it, ok := v.items[k]
@@ -182,11 +218,14 @@ func (v *QueueView) Add(it QueueItem) error {
 	}
 	sq.count++
 	pq.count++
+	if it.Range.IsValid() {
+		v.ranges[it.Range]++
+		if !it.Fixed {
+			v.rangeVictims[it.Range] = addVictim(v.rangeVictims[it.Range], it, rangeGoesFirst)
+		}
+	}
 	if !it.Fixed {
-		i := sort.Search(len(sq.victims), func(i int) bool { return goesFirst(it, sq.victims[i]) })
-		sq.victims = append(sq.victims, QueueItem{})
-		copy(sq.victims[i+1:], sq.victims[i:])
-		sq.victims[i] = it
+		sq.victims = addVictim(sq.victims, it, goesFirst)
 	}
 	v.items[it.Key] = it
 	return nil
@@ -203,24 +242,65 @@ func (v *QueueView) Remove(k string) (QueueItem, bool) {
 	sq := pq.scopes[it.Scope]
 	sq.count--
 	pq.count--
-	for i := range sq.victims {
-		if sq.victims[i].Key == k {
-			sq.victims = append(sq.victims[:i], sq.victims[i+1:]...)
-			break
+	if it.Range.IsValid() {
+		if v.ranges[it.Range]--; v.ranges[it.Range] == 0 {
+			delete(v.ranges, it.Range)
+		}
+		if v.rangeVictims[it.Range] = dropVictim(v.rangeVictims[it.Range], k); len(v.rangeVictims[it.Range]) == 0 {
+			delete(v.rangeVictims, it.Range)
 		}
 	}
+	sq.victims = dropVictim(sq.victims, k)
 	if sq.count == 0 {
 		delete(pq.scopes, it.Scope)
 	}
 	return it, true
 }
 
-// Placement is an admission decision: the partition the item joined and
-// the item it displaced, if any.
+// Placement is an admission decision: the partition the item joined, the
+// item it displaced, if any, and the item of its own range it displaced at
+// the range's limit, if any.
 type Placement struct {
-	Partition Partition
-	Displaced bool
-	Victim    QueueItem
+	Partition      Partition
+	Displaced      bool
+	Victim         QueueItem
+	RangeDisplaced bool
+	RangeVictim    QueueItem
+}
+
+// RangeVictim returns the weakest position only for a strictly stronger
+// arrival. Age breaks ties among incumbents, never in favor of an arrival.
+func (v *QueueView) RangeVictim(x QueueItem) (QueueItem, bool) {
+	victims := v.rangeVictims[x.Range]
+	if len(victims) == 0 || !rangeWeaker(victims[0], x) {
+		return QueueItem{}, false
+	}
+	return victims[0], true
+}
+
+// AdmitWithin applies ordinary admission below the range limit. At the
+// limit a replacement must fit without displacing a second item.
+func (v *QueueView) AdmitWithin(x QueueItem, limit int) (Placement, bool) {
+	if !x.Range.IsValid() || v.ranges[x.Range] < limit {
+		return v.Admit(x)
+	}
+	// A lower limit can leave more than one position to free.
+	if v.ranges[x.Range] > limit {
+		return Placement{}, false
+	}
+	victim, ok := v.RangeVictim(x)
+	if !ok || victim.Key == x.Key {
+		return Placement{}, false
+	}
+	v.Remove(victim.Key)
+	p, extra := v.position(x)
+	x.Partition = p
+	if !p.Valid() || extra != nil || v.Add(x) != nil {
+		// The victim left this view just now, so Add cannot fail.
+		_ = v.Add(victim)
+		return Placement{}, false
+	}
+	return Placement{Partition: p, RangeDisplaced: true, RangeVictim: victim}, true
 }
 
 // Admit decides whether x may take a position and records it. x first
@@ -233,33 +313,43 @@ type Placement struct {
 // Each full-partition decision advances that partition's cursor. A refused
 // x changes nothing but the cursors.
 func (v *QueueView) Admit(x QueueItem) (Placement, bool) {
-	order := []Partition{PartitionGeneral}
-	if x.Eligible {
-		order = []Partition{PartitionReserved, PartitionGeneral}
+	p, victim := v.position(x)
+	if !p.Valid() || victim != nil && victim.Key == x.Key {
+		return Placement{}, false
 	}
-	for _, p := range order {
-		if v.Room(p) {
-			return v.place(x, p, nil), true
-		}
-	}
-	for _, p := range order {
-		if victim, ok := v.overflow(x, p); ok {
-			return v.place(x, p, &victim), true
-		}
-	}
-	return Placement{}, false
-}
-
-func (v *QueueView) place(x QueueItem, p Partition, victim *QueueItem) Placement {
 	out := Placement{Partition: p}
 	if victim != nil {
 		v.Remove(victim.Key)
 		out.Displaced, out.Victim = true, *victim
 	}
 	x.Partition = p
-	// x is new to the view and its partition is valid, so Add cannot fail.
-	_ = v.Add(x)
-	return out
+	if err := v.Add(x); err != nil {
+		if victim != nil {
+			_ = v.Add(*victim)
+		}
+		return Placement{}, false
+	}
+	return out, true
+}
+
+// position advances the fairness cursors but leaves occupancy unchanged
+// until the caller accepts the decision.
+func (v *QueueView) position(x QueueItem) (Partition, *QueueItem) {
+	order := []Partition{PartitionGeneral}
+	if x.Eligible {
+		order = []Partition{PartitionReserved, PartitionGeneral}
+	}
+	for _, p := range order {
+		if v.Room(p) {
+			return p, nil
+		}
+	}
+	for _, p := range order {
+		if victim, ok := v.overflow(x, p); ok {
+			return p, &victim
+		}
+	}
+	return 0, nil
 }
 
 // overflow applies the fair-share rules of a full partition to x.

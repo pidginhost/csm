@@ -201,6 +201,14 @@ func (l *AdmissionLedger) enqueueTx(q *queueTx, req admission.CandidateRequest, 
 		return admission.Candidate{}, false, err
 	}
 	cur, err := loadCandidate(tx, id)
+	// Direct Enqueue has no group sweep. Release expired positions before
+	// an upgrade competes for one, then reload in case the sweep ended it.
+	if err == nil && cur.Preview && !req.Preview && q.started && key.Kind == admission.KindBlockIP && q.sweepDue() {
+		if err = q.sweep(); err != nil {
+			return admission.Candidate{}, false, err
+		}
+		cur, err = loadCandidate(tx, id)
+	}
 	switch {
 	case err == nil:
 		return l.coalesceTx(q, cur, ids, req, primary)
@@ -311,7 +319,8 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if err = validateCandidateEntry(l.reg, cur, roots); err != nil {
 		return admission.Candidate{}, false, err
 	}
-	if _, err = admission.Assess(cur.Key.Target, roots, now); err != nil {
+	assessed, err := admission.Assess(cur.Key.Target, roots, now)
+	if err != nil {
 		return admission.Candidate{}, false, err
 	}
 	owner, err := scopeOwner(l.Inventory(), roots)
@@ -331,6 +340,11 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	}
 	if !now.Before(cur.AgeOut) {
 		return admission.Candidate{}, false, refusal(admission.ReasonStale, "candidate aged out of the queue")
+	}
+	if upgrade {
+		if err = q.rangeRoom(cur, assessed); err != nil {
+			return admission.Candidate{}, false, err
+		}
 	}
 	if local {
 		if _, err = q.claimLocal(&cur, req, primary); err != nil {

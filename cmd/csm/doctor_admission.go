@@ -437,7 +437,7 @@ func dryRunRecentWarnings(d *health.AdmissionDryRun) (warnings []string) {
 		warnings = append(warnings, rotatedWarning(n, "forecast blocks"))
 	}
 	var waits []string
-	for _, name := range []string{"ceiling", "set_full", "equal_tier_wait", "pending_recovery", "forecast_limited"} {
+	for _, name := range []string{"ceiling", "range_share", "set_full", "equal_tier_wait", "pending_recovery", "forecast_limited"} {
 		if n := d.LastHour[name]; n > 0 {
 			waits = append(waits, fmt.Sprintf("%d %s", n, name))
 		}

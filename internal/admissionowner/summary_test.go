@@ -138,12 +138,13 @@ func detail(f alert.Finding, key string) string {
 	return ""
 }
 
-// queueMany queues n block picks at distinct addresses.
+// queueMany queues n block picks at distinct addresses, each in its own
+// /64, so no source range share limits them.
 func queueMany(t *testing.T, o *Owner, p *admission.Producer, f *ownerFixture, n, from int) []admission.CandidateID {
 	t.Helper()
 	var ids []admission.CandidateID
 	for i := range n {
-		id, _ := queuedAt(t, o, p, f.host, admission.SeverityHigh, fmt.Sprintf("2001:db8::%x", from+i))
+		id, _ := queuedAt(t, o, p, f.host, admission.SeverityHigh, fmt.Sprintf("2001:db8:%x::1", from+i))
 		ids = append(ids, id)
 	}
 	return ids
