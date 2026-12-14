@@ -20,7 +20,7 @@ func mailFilterEvidence(cfg *config.Config, findings []alert.Finding) []alert.Fi
 		// The audit reports a forward that keeps a copy, with nothing else
 		// corroborating it, as a Warning for review: alone it is what owners
 		// set up themselves, so it is not evidence against the mailbox.
-		if f.Check != "email_filter_exfil" || f.Mailbox == "" || f.Severity < alert.Critical {
+		if f.Check != "email_filter_exfil" || f.Mailbox == "" || f.Severity < alert.Critical || !trustedMailLogin(f.Observation) {
 			continue
 		}
 		dest := checks.MailFilterDestination(f)

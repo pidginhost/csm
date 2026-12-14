@@ -2,6 +2,7 @@ package admission
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"time"
 )
@@ -74,6 +75,8 @@ type ScheduleItem struct {
 	Cost uint32
 	// CeilingCost is the actual block demand; zero still spends a fair turn.
 	CeilingCost uint32
+	// Range is set only for work that spends a source range share.
+	Range netip.Prefix
 	// Bytes is the history a reservation of it charges now, at most
 	// MaxHistoryBytes.
 	Bytes uint32
@@ -112,6 +115,8 @@ type ScheduleLimits struct {
 	// ledger lowers them to what its ceiling can charge now.
 	General  uint32
 	Reserved uint32
+	// Shares counts the retained charges before this pass.
+	Shares RangeShares
 	// Members bounds the picks, 1 to MaxBatchMembers.
 	Members int
 	// GeneralBytes and ReservedBytes are the history bytes each lane may
@@ -263,6 +268,17 @@ type scheduler struct {
 	st     ScheduleState
 	rings  [ringCount]ringMembers
 	picked map[CandidateID]bool
+	shares RangeShares
+}
+
+// Earlier picks can exhaust a range before its next head earns a turn.
+// Check before promising the head any history or recovery budget.
+func (s *scheduler) fitsRange(it *ScheduleItem, reserved bool) bool {
+	lane := LaneGeneral
+	if reserved {
+		lane = LaneDirect
+	}
+	return s.shares.Fits(it.Range, lane)
 }
 
 // head is the member a scope serves next in ring r: the first severity in
@@ -274,7 +290,7 @@ func (s *scheduler) head(r int, scope string) (*ScheduleItem, uint8) {
 	for k := uint8(0); k < patternSlots; k++ {
 		slot := (start + k) % patternSlots
 		for _, it := range bySeverity[severityPattern[slot]] {
-			if !s.picked[it.ID] {
+			if !s.picked[it.ID] && s.fitsRange(it, r >= ringDirect) {
 				return it, slot
 			}
 		}
@@ -370,11 +386,14 @@ func Schedule(items []ScheduleItem, st ScheduleState, lim ScheduleLimits) ([]Pic
 		return nil, st, err
 	}
 	own := append([]ScheduleItem(nil), items...)
-	s := &scheduler{st: st.clone(), rings: buildRings(own), picked: map[CandidateID]bool{}}
+	s := &scheduler{st: st.clone(), rings: buildRings(own), picked: map[CandidateID]bool{}, shares: lim.Shares.Clone()}
 	var picks []Pick
 	take := func(it *ScheduleItem, lane Lane) {
 		lim.RecoveryBytes -= uint64(it.Recovery)
 		s.picked[it.ID] = true
+		if it.Range.IsValid() {
+			s.shares.Take(it.Range, lane)
+		}
 		var eligible Lane
 		switch {
 		case it.Direct:
@@ -400,15 +419,20 @@ func Schedule(items []ScheduleItem, st ScheduleState, lim ScheduleLimits) ([]Pic
 			take(it, lane)
 		}
 	}
-	// A scope keeps its turn only while it has work left in the ring; a
-	// scope that emptied starts afresh, as in deficit round robin.
+	// The last pick can exhaust a range without another call to lane.
+	// In particular, reserved picks can fill the batch before general
+	// work gets a turn. Recheck both promises against the final spend.
+	s.held(&s.st.GeneralHold, own)
+	s.held(&s.st.ReservedHold, own)
+	// A scope keeps its turn only while it has work left within its
+	// share on that lane.
 	var left [ringCount]map[string]bool
 	for r := range left {
 		left[r] = map[string]bool{}
 	}
 	for i := range own {
 		for r := range left {
-			if !s.picked[own[i].ID] && memberOf(r, &own[i]) {
+			if !s.picked[own[i].ID] && memberOf(r, &own[i]) && s.fitsRange(&own[i], r >= ringDirect) {
 				left[r][own[i].Scope] = true
 			}
 		}

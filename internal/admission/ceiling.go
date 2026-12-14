@@ -3,6 +3,9 @@ package admission
 import (
 	"bytes"
 	"encoding/binary"
+	"maps"
+	"math"
+	"net/netip"
 	"time"
 )
 
@@ -367,6 +370,9 @@ type Charge struct {
 	Lane    Lane
 	Cost    uint32
 	Elapsed time.Duration
+	// Range is the source range of a single-address block an executing
+	// reservation charged; invalid for every other charge.
+	Range netip.Prefix
 }
 
 // Releasable reports whether the charge has left the window at admission
@@ -383,6 +389,7 @@ type chargeRecord struct {
 	Lane    Lane   `json:"lane"`
 	Cost    uint32 `json:"cost"`
 	Elapsed int64  `json:"elapsed,omitempty"`
+	Range   string `json:"range,omitempty"`
 }
 
 func (c Charge) record() ([]byte, chargeRecord, error) {
@@ -397,14 +404,20 @@ func (c Charge) record() ([]byte, chargeRecord, error) {
 		return bad("charge has no lane or an invalid cost")
 	case c.Elapsed < 0:
 		return bad("charge elapsed time is negative")
+	case c.Range != (netip.Prefix{}) && SourceRange(c.Range.Addr()) != c.Range:
+		return bad("charge range is not a source range")
 	}
 	if _, err := ParseActionID(string(c.Action)); err != nil {
 		return bad("charge names no action")
 	}
+	rec := chargeRecord{V: chargeVersion, Lane: c.Lane, Cost: c.Cost, Elapsed: int64(c.Elapsed)}
+	if c.Range.IsValid() {
+		rec.Range = c.Range.String()
+	}
 	// Big-endian nanoseconds sort by time, so a walk in key order meets the
 	// oldest charges first.
 	key := binary.BigEndian.AppendUint64(make([]byte, 0, chargeKeyLen), uint64(at))
-	return append(key, c.Action...), chargeRecord{V: chargeVersion, Lane: c.Lane, Cost: c.Cost, Elapsed: int64(c.Elapsed)}, nil
+	return append(key, c.Action...), rec, nil
 }
 
 // Validate checks the charge's invariants.
@@ -442,6 +455,13 @@ func UnmarshalCharge(key, data []byte) (Charge, error) {
 		return Charge{}, ErrCorruptRecord
 	}
 	c := Charge{At: fromNano(int64(at)), Action: ActionID(key[8:]), Lane: rec.Lane, Cost: rec.Cost, Elapsed: time.Duration(rec.Elapsed)}
+	if rec.Range != "" {
+		p, err := netip.ParsePrefix(rec.Range)
+		if err != nil {
+			return Charge{}, ErrCorruptRecord
+		}
+		c.Range = p
+	}
 	again, againRec, err := c.record()
 	if err != nil || !bytes.Equal(again, key) || againRec != rec {
 		return Charge{}, ErrCorruptRecord
@@ -489,4 +509,115 @@ func (s CeilingState) UntilBudget(l Lane, charges []Charge, now time.Time) (time
 		}
 	}
 	return wait, true
+}
+
+// RangeShare is the most units one source range may spend on
+// single-address blocks within the window of a ceiling of limit units: a
+// thirty-second of it, rounded up, and at least threshold, the netblock
+// threshold, so a range can still earn its netblock.
+func RangeShare(limit, threshold int) int {
+	return max((limit+31)/32, threshold)
+}
+
+// RangeQueueCap is how many live single-address blocks of one source range
+// may hold queue positions: a share on each lane for every window queued
+// work may wait, the most the range can be served before its work ages out.
+func RangeQueueCap(limit, threshold int) int {
+	const shares = 2 * int(QueueAgeLimit/CeilingWindow)
+	share := RangeShare(limit, threshold)
+	// The configured netblock threshold has no upper bound.
+	if share > math.MaxInt/shares {
+		return math.MaxInt
+	}
+	return shares * share
+}
+
+// ShareRange is the source range a block of kind k on target t spends the
+// share of: an address or service block's /24 or /64. A range, a promotion
+// and a challenge spend none.
+func ShareRange(k Kind, t Target) (netip.Prefix, bool) {
+	if k != KindBlockIP && k != KindBlockService {
+		return netip.Prefix{}, false
+	}
+	addr, ok := t.Addr()
+	if !ok {
+		return netip.Prefix{}, false
+	}
+	return SourceRange(addr), true
+}
+
+type rangeUse struct{ all, reserved int }
+
+// RangeShares is what each source range has spent of its share within the
+// window, counted from the charges that name a range.
+type RangeShares struct {
+	share int
+	used  map[netip.Prefix]rangeUse
+}
+
+// NewRangeShares counts the retained charges against the share of a
+// ceiling of limit units and the netblock threshold.
+func NewRangeShares(limit uint32, threshold int, charges []Charge) RangeShares {
+	s := RangeShares{share: RangeShare(int(limit), threshold), used: map[netip.Prefix]rangeUse{}}
+	for _, c := range charges {
+		if c.Range.IsValid() {
+			s.Take(c.Range, c.Lane)
+		}
+	}
+	return s
+}
+
+// Fits reports whether range p may spend one more unit on lane l.
+// Work without a source range spends no share.
+// Reserved-lane work counts only the range's reserved-lane spend, so cheap
+// general evidence never delays the block of its own direct compromise;
+// general work counts all of it.
+func (s RangeShares) Fits(p netip.Prefix, l Lane) bool {
+	if !p.IsValid() {
+		return true
+	}
+	u := s.used[p]
+	if l == LaneGeneral {
+		return u.all < s.share
+	}
+	return u.reserved < s.share
+}
+
+// Take counts one unit range p spends on lane l.
+func (s *RangeShares) Take(p netip.Prefix, l Lane) {
+	u := s.used[p]
+	u.all++
+	if l != LaneGeneral {
+		u.reserved++
+	}
+	s.used[p] = u
+}
+
+// Clone is a copy that counts on its own.
+func (s RangeShares) Clone() RangeShares {
+	s.used = maps.Clone(s.used)
+	return s
+}
+
+// Until is how much longer range p waits for room on lane l, given the
+// retained charges in key order, as UntilBudget waits for the ceiling:
+// until enough of its counted charges have left the window, each waiting
+// for every charge before it. false means no release makes room.
+func (s RangeShares) Until(p netip.Prefix, l Lane, charges []Charge, now time.Time, elapsed time.Duration) (time.Duration, bool) {
+	u := s.used[p]
+	need := u.reserved - s.share + 1
+	if l == LaneGeneral {
+		need = u.all - s.share + 1
+	}
+	var wait time.Duration
+	for _, c := range charges {
+		if need <= 0 {
+			break
+		}
+		wait = max(wait, c.At.Add(CeilingWindow).Sub(now), c.Elapsed+CeilingWindow-elapsed)
+		if c.Range == p && (l == LaneGeneral || c.Lane != LaneGeneral) {
+			need--
+		}
+	}
+	return wait, need <= 0
 }

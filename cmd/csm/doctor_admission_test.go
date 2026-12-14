@@ -545,6 +545,17 @@ func TestDoctorWarnsOnRotationsAndEqualTierWaits(t *testing.T) {
 	}
 }
 
+// Forecast waits for a source range's share join the modelled waits.
+func TestDoctorCountsRangeShareWaits(t *testing.T) {
+	at := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	view := dryRunView(at)
+	view.Owner.DryRun.LastHour["range_share"] = 4
+	row, ok := doctorCheckNamed(doctorReportForSnapshot(t, admissionSnapshot(view)), "admission dry-run capacity")
+	if want := "in the last hour live admission would have waited: 4 range_share"; !ok || row.Status != "warn" || !strings.Contains(row.Message, want) {
+		t.Fatalf("capacity row lacks %q: %+v (%v)", want, row, ok)
+	}
+}
+
 // Previews of the last hour that rotated an equal-priority block out warn
 // in the set row, also when the set could not be read, and the fix names
 // rotation.

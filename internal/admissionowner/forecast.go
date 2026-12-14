@@ -202,7 +202,9 @@ func (o *Owner) forecastBlocks(picks []execPick) error {
 	occupancy := adm
 	occupancy.Answers = nil
 	o.shadow.adm = &occupancy
-	o.shadow.share(adm, o.now, waitingOf(picks))
+	o.shadow.threshold = o.policy.Netblock.Threshold
+	shares := admission.NewRangeShares(o.shadow.ceiling.Limit, o.shadow.threshold, o.shadow.charges)
+	o.shadow.share(adm, o.now, waitingOf(picks, shares))
 	for i, p := range picks {
 		check := o.checkLifted(adm.Answers[i].BlockCheck)
 		// Only a pending exact row can yield to an enclosing forecast
@@ -311,10 +313,14 @@ func targetKey(m firewall.BlockMember) string {
 // waitingOf is the scopes of a turn's block picks by the partitions they
 // may occupy, as a live schedule cycle counts its queued block work:
 // general, and reserved too for work with a reserved lane.
-func waitingOf(picks []execPick) map[admission.Partition][]string {
+func waitingOf(picks []execPick, shares admission.RangeShares) map[admission.Partition][]string {
 	out := map[admission.Partition][]string{}
 	for _, p := range picks {
+		rng, _ := admission.ShareRange(p.c.Key.Kind, p.c.Key.Target)
 		for _, lane := range lanesOf(p.pick) {
+			if !shares.Fits(rng, lane) {
+				continue
+			}
 			part := admission.PartitionOf(lane)
 			out[part] = append(out[part], p.c.Scope.Key())
 		}

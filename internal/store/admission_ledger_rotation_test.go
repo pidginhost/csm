@@ -615,7 +615,7 @@ func TestWaitingScopesByPartition(t *testing.T) {
 	}
 	byID := map[admission.CandidateID]liveCandidate{"a": block, "b": block, "c": block, "d": block, "e": subnet}
 	want := map[admission.Partition][]string{admission.PartitionGeneral: {"s1", "s2", "s4"}, admission.PartitionReserved: {"s1"}}
-	if got := waitingScopes(items, byID); !reflect.DeepEqual(got, want) {
+	if got := waitingScopes(items, byID, admission.RangeShares{}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("waiting %+v, want %+v", got, want)
 	}
 }

@@ -229,6 +229,16 @@ Changing the ceiling:
 - A new ceiling never clears recent spend or grants fresh credit. If the blocks of the last hour exceed the new ceiling, admission waits for them to age out.
 - A restart does not grant a fresh hour either. At its first start admission imports the current hour's block count. If that count cannot be read, it starts without saved credit.
 
+#### Source range shares
+
+- Each IPv4 /24 or IPv6 /64 gets a share of 1/32 of the hourly ceiling, rounded up, for single-address blocks. If `netblock_threshold` is higher, the share is that threshold.
+- Work for the reserved part of the ceiling counts only the range's reserved blocks. Other work counts all of them. Weak evidence from a range never delays the block of that range's own direct attack, and one range cannot drain the reserved part either.
+- Work over its range's share waits as `range_share`, with no alert, and gives up its turn so other ranges can proceed. It rejoins the normal rotation once enough counted blocks leave the hour and the lane has credit. Critical work that ages out while it waits ends stale and alerts as a ceiling wait does.
+- The share applies only while admission executes blocks. Observation and previews neither spend the share nor wait for it. Subnet blocks and challenges never count against it. Dry-run forecasts model it and predict `range_share`.
+- Once live admission starts, each range can queue four shares of single-address blocks, even during dry runs. At the limit, a stronger block can replace the range's weakest queued block. Blocks that cannot use the reserved part of the ceiling go first, then the lowest tier, newest first. Blocks in flight keep their positions.
+- A request to turn a queued preview into a live block competes as a new arrival with the combined evidence. At the limit, equal or weaker arrivals get `queue_overflow`. If an upgrade is refused, the preview stays unchanged. Reports for blocks already live can still merge.
+- If a lower limit puts a range over its cap, new blocks and preview upgrades get `queue_overflow` until the queue falls back to the cap.
+
 ### PAM blocking
 
 CSM blocks an address at once when either is true:
@@ -364,6 +374,14 @@ Admission withholds a range block, or counts a range preview as withheld, when a
 When admission withholds a live block, including a range, CSM raises a High `auto_block_withheld_customer` alert. It names the target, the customer account, and the check that requested the block. The alert repeats at most once a day for the same target and account. Different ports or transports identify separate service targets. Dry runs and previews count withheld blocks without raising this alert. A preview alone cannot stop a block applied outside admission.
 
 One account gives standing to at most 64 addresses. Past that, its oldest login loses standing. Trusted logins saved before the upgrade count under the account stored with them.
+
+A compromise takes standing away at once from every address whose last trusted login named the mailbox or account. Except on Stalwart, this includes the `user@domain`, `user+domain` and `user%domain` forms of the same mailbox. Stalwart treats these as distinct names.
+
+The findings that do this are `email_mailbox_compromise` and `email_cloud_relay_abuse` at Critical, `email_compromised_account` at Critical when it names an authenticated login, and `mail_account_compromised` at Critical or when it adds a sign toward [mailbox suspension](#when-a-mailbox-is-suspended). This includes a compromise confirmed by combining login or mail filter evidence, also when the first scan after a restart reads the mail filters. CSM combines that evidence after it applies the blocks of the same round, so such a compromise affects later blocks. Suppressed findings, customer-writable syslog files and the startup log scan do not revoke standing.
+
+A cPanel outgoing mail hold names only a sender, so its `email_compromised_account` finding leaves standing intact. On failed or deferred deliveries, CSM reads the hold from the router message and ignores text inside the recipient address.
+
+The addresses stay known customers in block summaries, and the change is saved across restarts. The next trusted login earns standing again, even while CSM suspends another mailbox in the same round. A delayed record of a login from before the compromise can also restore it until the next compromise finding.
 
 ### Verdict callback (advisory)
 

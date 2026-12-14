@@ -32,9 +32,9 @@ func TestAdmissionLedgerFloodLeavesTheReserveToOtherScopes(t *testing.T) {
 	}
 	direct := f.published(evidenceSpec{producer: f.mail, check: "mail_takeover", target: "192.0.2.11", cursor: "direct", severity: admission.SeverityCritical, owner: alice})
 	_, directID := f.enqueue(f.request("192.0.2.11", direct))
-	local := f.published(evidenceSpec{target: "192.0.2.12", cursor: "local", owner: alice})
-	rep := f.published(evidenceSpec{producer: f.rep, check: "reputation", target: "192.0.2.12", cursor: "rep", owner: alice})
-	_, corrID := f.enqueue(f.request("192.0.2.12", local, rep))
+	local := f.published(evidenceSpec{target: "198.51.100.12", cursor: "local", owner: alice})
+	rep := f.published(evidenceSpec{producer: f.rep, check: "reputation", target: "198.51.100.12", cursor: "rep", owner: alice})
+	_, corrID := f.enqueue(f.request("198.51.100.12", local, rep))
 	if e, err := f.entry(corrID); err != nil || !e.Corroborated || e.Direct {
 		t.Fatalf("fixture: corroborated entry = %+v, %v", e, err)
 	}
@@ -104,9 +104,10 @@ func TestAdmissionLedgerReserveSaturationKeepsEveryScopeTurn(t *testing.T) {
 	for i, account := range accounts {
 		for round := range 2 {
 			for _, direct := range []bool{true, false} {
-				addr := fmt.Sprintf("192.0.2.%d", 10+i*4+round*2)
+				// Each from its own /64, so no source range spends past its share.
+				addr := fmt.Sprintf("2001:db8:%x::1", 10+i*4+round*2)
 				if direct {
-					addr = fmt.Sprintf("192.0.2.%d", 11+i*4+round*2)
+					addr = fmt.Sprintf("2001:db8:%x::1", 11+i*4+round*2)
 				}
 				e := evidenceSpec{target: addr, cursor: addr, owner: f.owner(account)}
 				if direct {

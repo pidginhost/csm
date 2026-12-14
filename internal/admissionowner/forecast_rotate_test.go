@@ -168,7 +168,7 @@ func TestWaitingOfSharesPartitionsByLane(t *testing.T) {
 		admission.PartitionGeneral:  {"host/address", "host/prefix", "host/service"},
 		admission.PartitionReserved: {"host/address", "host/prefix"},
 	}
-	if got := waitingOf(picks); !reflect.DeepEqual(got, want) {
+	if got := waitingOf(picks, admission.RangeShares{}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("waiting = %v, want %v", got, want)
 	}
 }
@@ -496,5 +496,21 @@ func TestShadowRotationAnswersShareTheForecastBound(t *testing.T) {
 	}
 	if got, change := admitRanked(t, s, rank, generalOnly, shadowExpiry, adm); got != admission.PredictCapacityAdmit || change == nil {
 		t.Fatalf("expired answers did not release model capacity: %v %+v", got, change)
+	}
+}
+
+func TestForecastOverShareRangeDoesNotWaitForSlots(t *testing.T) {
+	p := withTestRegistry(t)
+	f := newOwnerFixture(t)
+	policy := dryPolicy(1)
+	policy.CeilingLimit = 32
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), policy)
+	for _, addr := range []string{"192.0.2.1", "192.0.2.2"} {
+		queuedAt(t, o, p, f.host, admission.SeverityHigh, addr)
+		turn(t, o)
+	}
+	fc := forecastOf(t, o)
+	if fc.picks[admission.PredictRangeShare] != 1 || len(fc.waiting) != 0 {
+		t.Fatalf("forecast picks %v, waiting scopes %v, want one range wait and no slot claim", fc.picks, fc.waiting)
 	}
 }

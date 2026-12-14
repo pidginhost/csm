@@ -325,7 +325,7 @@ func (l *AdmissionLedger) QueueSnapshot() (*admission.QueueSnapshot, error) {
 			return txErr
 		}
 		for _, lc := range live {
-			snap.Items = append(snap.Items, queueItem(lc.id, lc.c, lc.entry))
+			snap.Items = append(snap.Items, queueItem(lc.id, lc.c, lc.entry, l.live))
 		}
 		snap.Cursors = q.state.Cursors
 		snap.Revision = tx.ID()

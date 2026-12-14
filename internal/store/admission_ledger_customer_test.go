@@ -36,7 +36,7 @@ func TestAdmissionLedgerCustomerStandingSetsFeature(t *testing.T) {
 	if _, err = OpenAdmissionLedger(f.db, f.reg); err != nil {
 		t.Fatalf("reopen with the customer standing feature: %v", err)
 	}
-	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, before|featureCustomerStanding|1<<9))
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, before|featureCustomerStanding|1<<10))
 	if _, err = OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, ErrAdmissionSchema) {
 		t.Fatalf("opening with an unknown feature = %v, want %v", err, ErrAdmissionSchema)
 	}

@@ -67,7 +67,7 @@ const MaxOutcomeKeys = (int(queueEventEnd-EventRefused)*int(reasonEnd-ReasonCeil
 
 // MaxOutcomeBucketBytes bounds one encoded bucket: every key at its
 // largest count.
-const MaxOutcomeBucketBytes = 34 << 10
+const MaxOutcomeBucketBytes = 36 << 10
 
 // OutcomeCounts are saturating counts by OutcomeKey. The zero value is
 // empty and ready to use.
