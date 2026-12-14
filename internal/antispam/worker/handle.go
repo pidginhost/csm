@@ -17,6 +17,7 @@ import (
 type Transactor interface {
 	Apply(antispam.Settings) antispam.Result
 	Remove() antispam.Result
+	Uninstall() antispam.Result
 }
 
 // Locker runs mutate for request under the shared Exim mutation lock.
@@ -50,9 +51,12 @@ func handle(input io.Reader, t Transactor, lock Locker) antispam.Result {
 	}
 	var result antispam.Result
 	err = lock(data, func() error {
-		if req.Operation == antispam.OpApply {
+		switch req.Operation {
+		case antispam.OpApply:
 			result = t.Apply(settings)
-		} else {
+		case antispam.OpUninstall:
+			result = t.Uninstall()
+		default:
 			result = t.Remove()
 		}
 		return nil

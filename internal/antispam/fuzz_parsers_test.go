@@ -540,7 +540,7 @@ func FuzzDecodeRequest(f *testing.F) {
 			if _, s2, err := DecodeRequest(again); err != nil || !reflect.DeepEqual(s2, s) {
 				t.Fatalf("re-encoded apply: %+v %v", s2, err)
 			}
-		case OpRemove:
+		case OpRemove, OpUninstall:
 			if !reflect.DeepEqual(s, Settings{}) {
 				t.Fatalf("remove carried settings %+v", s)
 			}

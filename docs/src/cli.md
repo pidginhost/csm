@@ -132,9 +132,13 @@ For a token name beginning with a dash, place `--` before the name in the enroll
 
 `csm uninstall` removes the executable and the CSM-owned service, audit, logrotate, webserver and ModSecurity integrations.
 
+Before removing the executable, CSM takes out the forward guard and antispam integration. It restores the newest [mail configuration backups](antispam.md#replaced-files) over files it still owns. It reports copies left for manual recovery. If a mail change fails, the executable stays installed. Earlier changes may already have taken effect.
+
+With `--purge`, CSM first checks for held forwards and backups it cannot restore. It checks again after reverting the mail integrations. If it stops, review the directories it names. Release or delete held messages and move any remaining backups you need before retrying. The shared mail lock and last antispam request stay in place to prevent pending workers from undoing the uninstall.
+
 | Data | Default | With `--purge` |
 |------|---------|----------------|
-| Config, drop-ins, state, logs, signature rules and quarantine data | Preserved | Removed, with all other CSM-owned data |
+| Config, drop-ins, state, logs, signature rules and quarantine data | Preserved | Removed except for the mail worker records above |
 | Operator ModSecurity rules and the ModSecurity user rules file | Never removed | Never removed |
 
 RPM and Debian package removal also keep the ModSecurity user rules file, even when it held only CSM rules. Apache can still load its required include.
