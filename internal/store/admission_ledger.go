@@ -710,7 +710,9 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // featureRangeReplace marks an address block's record a verified range
 // replaced, which an older build would read as corrupt. featureNetblock
 // marks the netblock index's bucket, which an older build refuses as
-// unknown.
+// unknown. featureRangeShare marks a charge that names its source range,
+// or work waiting for a range's share, which an older build would read as
+// corrupt.
 const (
 	featureLive             uint64 = 1 << 0
 	featurePreview          uint64 = 1 << 1
@@ -721,7 +723,8 @@ const (
 	featureRanges           uint64 = 1 << 6
 	featureRangeReplace     uint64 = 1 << 7
 	featureNetblock         uint64 = 1 << 8
-	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace | featureNetblock
+	featureRangeShare       uint64 = 1 << 9
+	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace | featureNetblock | featureRangeShare
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

@@ -37,13 +37,16 @@ const (
 	// holds an equal-tier block that rotation does not give it yet: the
 	// block's hold, the shares or an answered episode stop it.
 	PredictEqualTierWait
+	// PredictRangeShare: its source range has spent its share of the
+	// modelled ceiling on single-address blocks.
+	PredictRangeShare
 	predictionEnd
 )
 
 // PredictionSlots sizes an array indexed by Prediction; slot zero is unused.
 const PredictionSlots = int(predictionEnd)
 
-var predictionNames = [...]string{"", "capacity_admit", "existing_actual", "existing_shadow", "ceiling", "set_full", "pending_recovery", "forecast_limited", "not_modelled", "capacity_evict", "capacity_rotate", "equal_tier_wait"}
+var predictionNames = [...]string{"", "capacity_admit", "existing_actual", "existing_shadow", "ceiling", "set_full", "pending_recovery", "forecast_limited", "not_modelled", "capacity_evict", "capacity_rotate", "equal_tier_wait", "range_share"}
 
 func (p Prediction) Valid() bool { return p >= PredictCapacityAdmit && p < predictionEnd }
 

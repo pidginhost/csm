@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"testing"
@@ -536,7 +537,7 @@ func TestAdmissionLedgerReserveChargesThePickedLane(t *testing.T) {
 	if s.General.Used != 1 || s.General.Units() != before.General.Units()-1 || s.Reserved != before.Reserved {
 		t.Fatalf("charged ceiling = %+v", s)
 	}
-	want := admission.Charge{At: f.wall, Action: a.Attempt.ID, Lane: admission.LaneGeneral, Cost: 1, Elapsed: time.Minute}
+	want := admission.Charge{At: f.wall, Action: a.Attempt.ID, Lane: admission.LaneGeneral, Cost: 1, Elapsed: time.Minute, Range: netip.MustParsePrefix("192.0.2.0/24")}
 	if got := f.charges(); len(got) != 1 || got[0] != want {
 		t.Fatalf("charges = %+v, want %+v", got, want)
 	}
@@ -663,8 +664,8 @@ func TestAdmissionLedgerReserveRefusesBeyondTheCeiling(t *testing.T) {
 	if _, _, _, err := f.l.Reserve(first, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	f.nextGeneration()
-	second := f.queued()
+	// From another range: at this ceiling one range's share is one block.
+	second := f.queuedWith("198.51.100.10", admission.SeverityHigh)
 	before := f.snapshot()
 	_, _, _, err := f.l.Reserve(second, admission.LaneGeneral, f.wall.Add(time.Hour))
 	wantLedgerReason(t, "general lane spent", err, admission.ReasonCeiling)
@@ -750,7 +751,7 @@ func TestAdmissionLedgerScheduleServesWithinTheCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	var direct []admission.CandidateID
-	for i, target := range []string{"192.0.2.11", "192.0.2.12"} {
+	for i, target := range []string{"192.0.2.11", "198.51.100.12"} {
 		root := f.published(evidenceSpec{producer: f.mail, check: "mail_takeover", target: target, cursor: fmt.Sprintf("direct=%d", i), severity: admission.SeverityCritical})
 		_, id := f.enqueue(f.request(target, root))
 		direct = append(direct, id)
@@ -850,8 +851,8 @@ func TestAdmissionLedgerReopenPreservesSpentCredit(t *testing.T) {
 	if _, _, _, err := f.l.Reserve(first, admission.LaneGeneral, f.wall.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	f.nextGeneration()
-	second := f.queued()
+	// From another range: at this ceiling one range's share is one block.
+	second := f.queuedWith("198.51.100.10", admission.SeverityHigh)
 	before := f.ceilingState()
 	f.db = f.copyDatabase()
 	var err error

@@ -142,6 +142,9 @@ type shadow struct {
 	// the turn shares the set.
 	waiting map[admission.Partition][]string
 	cursors admission.QueueCursors
+	// threshold is the policy's netblock threshold, the floor of each
+	// source range's share, read each turn.
+	threshold int
 }
 
 // newShadow starts session id at wall time since from the real ceiling and
@@ -400,12 +403,12 @@ func (s *shadow) limited() bool { return len(s.entries)+len(s.answered) >= forec
 
 // admit decides a ready pick of kind for target key lasting until
 // expires, ranked r, at admission time now, against this turn's snapshot:
-// a full set first, then the modelling bound, then the ceiling on each of
-// lanes in order that has room, the selected lane first. Room is a free
-// slot of the lane's partition or, with none, the first strictly
-// lower-tier block in eviction order, which the block replaces in that
-// block's partition, or else the equal-tier block rotation takes in the
-// lane's partition. A range needs two free slots of one partition and
+// a full set first, then the modelling bound, then the ceiling and the
+// pick's source range share on each of lanes in order that has room, the
+// selected lane first. Room is a free slot of the lane's partition or,
+// with none, the first strictly lower-tier block in eviction order, which
+// the block replaces in that block's partition, or else the equal-tier
+// block rotation takes in the lane's partition. A range needs two free slots of one partition and
 // replaces nothing. A block on a free slot occupies the partition of the
 // lane it is charged on. Only a capacity admission returns a change;
 // nothing is installed until commit. Kinds outside the block model take
@@ -423,6 +426,9 @@ func (s *shadow) admit(key string, kind admission.Kind, expires time.Time, lanes
 	limits, _ := s.limits(adm, now)
 	d := demand(kind, lanes, r)
 	cost := kind.CeilingCost()
+	rng, counted := admission.ShareRange(kind, r.target)
+	shares := admission.NewRangeShares(s.ceiling.Limit, s.threshold, s.charges)
+	overShare := false
 	for _, lane := range lanes {
 		victim, ok := limits.Room(lane, d)
 		if !ok {
@@ -435,6 +441,10 @@ func (s *shadow) admit(key string, kind admission.Kind, expires time.Time, lanes
 		if err != nil {
 			return 0, nil, err
 		}
+		if counted && !shares.Fits(rng, lane) {
+			overShare = true
+			continue
+		}
 		pred, partition := admission.PredictCapacityAdmit, admission.PartitionOf(lane)
 		switch {
 		case victim == (admission.EvictionVictim{}):
@@ -446,8 +456,11 @@ func (s *shadow) admit(key string, kind admission.Kind, expires time.Time, lanes
 		return pred, &shadowChange{
 			key: key, entry: shadowEntry{kind: kind, expires: expires, partition: partition, tier: r.tier, action: r.action, target: r.target,
 				scope: r.scope, applied: now, elapsed: s.ceiling.Elapsed}, next: next,
-			charge: admission.Charge{At: now, Lane: lane, Cost: cost, Elapsed: s.ceiling.Elapsed}, victim: victim,
+			charge: admission.Charge{At: now, Lane: lane, Cost: cost, Elapsed: s.ceiling.Elapsed, Range: rng}, victim: victim,
 		}, nil
+	}
+	if overShare {
+		return admission.PredictRangeShare, nil, nil
 	}
 	return admission.PredictCeiling, nil, nil
 }

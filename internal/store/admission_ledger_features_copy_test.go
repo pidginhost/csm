@@ -66,7 +66,7 @@ func TestAdmissionLedgerFeatureReaderCompatibility(t *testing.T) {
 		{"zero", binary.BigEndian.AppendUint64(nil, 0), nil},
 		{"live", binary.BigEndian.AppendUint64(nil, 1), nil},
 		{"central", binary.BigEndian.AppendUint64(nil, 1|featureCentral), nil},
-		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<9), ErrAdmissionSchema},
+		{"unknown bit", binary.BigEndian.AppendUint64(nil, 1|1<<10), ErrAdmissionSchema},
 		{"high bit", binary.BigEndian.AppendUint64(nil, 1<<63), ErrAdmissionSchema},
 		{"empty", []byte{}, admission.ErrCorruptRecord},
 		{"malformed", []byte{1}, admission.ErrCorruptRecord},
@@ -144,7 +144,7 @@ func TestAdmissionLedgerFeaturesSurviveCopies(t *testing.T) {
 		open error
 	}{
 		{"live", 1, nil},
-		{"unknown bit", 1 | 1<<9, ErrAdmissionSchema},
+		{"unknown bit", 1 | 1<<10, ErrAdmissionSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLedgerFixture(t)
@@ -155,8 +155,8 @@ func TestAdmissionLedgerFeaturesSurviveCopies(t *testing.T) {
 			if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
 				t.Fatal(err)
 			}
-			if raw, found := f.rawFeatures(); !found || !bytes.Equal(raw, binary.BigEndian.AppendUint64(nil, 1)) {
-				t.Fatalf("the live start stored features %x (present %v), want the live bit", raw, found)
+			if raw, found := f.rawFeatures(); !found || !bytes.Equal(raw, binary.BigEndian.AppendUint64(nil, featureLive|featureRangeShare)) {
+				t.Fatalf("the live start stored features %x (present %v), want the live and executed range share bits", raw, found)
 			}
 			want := binary.BigEndian.AppendUint64(nil, tc.bits)
 			f.putMetaFeatures(want)

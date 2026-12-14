@@ -84,6 +84,8 @@ func TestAdmissionLedgerFailedLiveStartChangesNothing(t *testing.T) {
 	published := map[admission.CandidateKey]int{}
 	f.l.ObserveRefusals(func(c admission.Candidate, _ error, _ time.Time) { published[c.Key]++ })
 	before := f.snapshot()
+	// The executed block's charge already marked the ledger.
+	rawBefore, foundBefore := f.rawFeatures()
 	f.failNext("live start")
 	if err := f.l.StartLive(h); err == nil {
 		t.Fatal("injected failure did not abort the live start")
@@ -91,8 +93,8 @@ func TestAdmissionLedgerFailedLiveStartChangesNothing(t *testing.T) {
 	if f.l.LiveStarted() || !reflect.DeepEqual(before, f.snapshot()) || len(published) != 0 {
 		t.Fatalf("a failed live start changed the ledger or reported %d refusals", len(published))
 	}
-	if raw, found := f.rawFeatures(); found {
-		t.Fatalf("a failed live start left features %x", raw)
+	if raw, found := f.rawFeatures(); found != foundBefore || !bytes.Equal(raw, rawBefore) {
+		t.Fatalf("a failed live start left features %x, had %x", raw, rawBefore)
 	}
 	reopened, err := OpenAdmissionLedger(f.db, f.reg)
 	if err != nil {

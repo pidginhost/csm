@@ -389,7 +389,8 @@ func TestAdmissionLedgerSlotWakeWithCreditOnTheFullLane(t *testing.T) {
 				} else {
 					f.leaveCeilingCredit(0, 1)
 				}
-				id := f.directAt("192.0.2.11")
+				// From another range: at this ceiling one range's share is one block.
+				id := f.directAt("198.51.100.11")
 				if picks, err := f.l.Schedule(allSlots, nil); err != nil || len(picks) != 0 {
 					t.Fatalf("split shortages: %+v %v", picks, err)
 				}

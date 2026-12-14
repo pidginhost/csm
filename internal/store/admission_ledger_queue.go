@@ -713,7 +713,11 @@ func (l *AdmissionLedger) scheduleTx(q *queueTx, lim admission.ScheduleLimits, a
 	if err != nil {
 		return nil, err
 	}
-	lim, _, err = q.scheduleLimits(lim)
+	lim, ceiling, err := q.scheduleLimits(lim)
+	if err != nil {
+		return nil, err
+	}
+	shares, _, err := rangeShares(q.tx, ceiling, q.netblock.Threshold)
 	if err != nil {
 		return nil, err
 	}
@@ -742,22 +746,33 @@ func (l *AdmissionLedger) scheduleTx(q *queueTx, lim admission.ScheduleLimits, a
 	}
 	// A pick that fails revalidation ends, and the schedule is computed
 	// again from the stored position without it, so its turn is not spent.
-	// So is the schedule after a pick that earlier picks left no room: work
-	// that finds no room on any lane is not ready to the scheduler.
+	// So is the schedule after a pick that earlier picks left no room, in
+	// the set or in its source range's share: work that finds no room on
+	// any lane is not ready to the scheduler.
 	sched := slotReady(items, byID, slots)
+	shareReady(sched, byID, shares)
 	for {
 		picks, next, schedErr := admission.Schedule(sched, st, limitBySlots(lim, slots))
 		if schedErr != nil {
 			return nil, schedErr
 		}
 		unfit := map[admission.CandidateID]admission.Lane{}
-		room := slots.Clone()
+		room, taken := slots.Clone(), shares.Clone()
 		for _, p := range picks {
 			for _, it := range sched {
-				if it.ID == p.ID {
-					if _, ok := room.Take(p.Lane, demandOf(it, byID[p.ID])); !ok {
-						unfit[p.ID] = p.Lane
-					}
+				if it.ID != p.ID {
+					continue
+				}
+				// An over-share pick takes no slot from the picks after it.
+				rng, counted := shareRangeOf(it, byID[p.ID])
+				if counted && !taken.Fits(rng, p.Lane) {
+					unfit[p.ID] = p.Lane
+					continue
+				}
+				if _, ok := room.Take(p.Lane, demandOf(it, byID[p.ID])); !ok {
+					unfit[p.ID] = p.Lane
+				} else if counted {
+					taken.Take(rng, p.Lane)
 				}
 			}
 		}
@@ -776,7 +791,7 @@ func (l *AdmissionLedger) scheduleTx(q *queueTx, lim admission.ScheduleLimits, a
 			refused[p.ID] = true
 		}
 		if len(refused) == 0 && len(unfit) == 0 {
-			if err = q.deferUnserved(items, byID, picks, lim, slots, answers); err != nil {
+			if err = q.deferUnserved(items, byID, picks, lim, slots, shares, answers); err != nil {
 				return nil, err
 			}
 			return picks, putScheduleState(q.tx, next)
@@ -800,6 +815,7 @@ func (l *AdmissionLedger) scheduleTx(q *queueTx, lim admission.ScheduleLimits, a
 			// Refused picks consumed no room. Reconsider every surviving
 			// lane against the original pool and fair position.
 			sched = slotReady(items, byID, slots)
+			shareReady(sched, byID, shares)
 		}
 	}
 }
@@ -1031,9 +1047,9 @@ func (q *queueTx) checkPreviewStorage(live []liveCandidate) error {
 // schedule records them: work an unresolved attempt holds waits as pending
 // recovery once its retry backoff is over, unless customer standing or
 // collateral withholds it, which ends it. A selection judges no live
-// budget, so it records no other reason, and a live ceiling or storage
-// share wait left on other work is stale: it clears as a schedule clears
-// a resolved one. Pending work keeps its reason.
+// budget, so it records no other reason, and a live ceiling, range share
+// or storage share wait left on other work is stale: it clears as a
+// schedule clears a resolved one. Pending work keeps its reason.
 func (q *queueTx) deferHeld(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, held map[admission.CandidateID]bool, answers map[admission.CandidateID]admission.Answer) error {
 	for _, it := range items {
 		lc := byID[it.ID]
@@ -1053,7 +1069,7 @@ func (q *queueTx) deferHeld(items []admission.ScheduleItem, byID map[admission.C
 			if err := q.deferred(lc.id, &c, lc.entry, admission.ReasonPendingRecovery); err != nil {
 				return err
 			}
-		case c.Reason == admission.ReasonCeiling, c.Reason == admission.ReasonStorageShare:
+		case c.Reason == admission.ReasonCeiling, c.Reason == admission.ReasonRangeShare, c.Reason == admission.ReasonStorageShare:
 			c.Reason = 0
 		default:
 			continue
@@ -1175,21 +1191,21 @@ func (q *queueTx) challengeWake(history *liveHistory, lc liveCandidate, earliest
 }
 
 // deferUnserved records why ready work the schedule left queued waits: its
-// lanes ran out of ceiling budget, of free set slots in the partitions
-// they occupy or of history budget, or its details do not fit the recovery
-// reserve. Work passed over for the member bound or another
-// scope's fair turn waits without a reason, and so does a retry in its
-// backoff. A changed reason is one transition, counted and announced once,
+// lanes ran out of ceiling budget, of its source range's share, of free
+// set slots in the partitions they occupy or of history budget, or its
+// details do not fit the recovery reserve. Work passed over for the member
+// bound or another scope's fair turn waits without a reason, and so does a
+// retry in its backoff. A changed reason is one transition, counted and announced once,
 // as Defer records it. Work this turn would defer with a reason ends
 // instead when customer standing or collateral withholds it; work that
 // waits without a reason is not checked. Pending work keeps its reason,
 // and so does set_full work while the ledger has no set to judge it by:
 // the engine refused it.
-func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, picks []admission.Pick, lim admission.ScheduleLimits, slots *admission.SlotLimits, answers map[admission.CandidateID]admission.Answer) error {
+func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admission.CandidateID]liveCandidate, picks []admission.Pick, lim admission.ScheduleLimits, slots *admission.SlotLimits, shares admission.RangeShares, answers map[admission.CandidateID]admission.Answer) error {
 	picked := make(map[admission.CandidateID]bool, len(picks))
 	general, reserved := lim.General, lim.Reserved
 	generalBytes, reservedBytes := lim.GeneralBytes, lim.ReservedBytes
-	rest := slots.Clone()
+	rest, taken := slots.Clone(), shares.Clone()
 	for _, p := range picks {
 		picked[p.ID] = true
 		if p.Lane == admission.LaneGeneral {
@@ -1200,6 +1216,9 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 		for _, it := range items {
 			if it.ID == p.ID {
 				rest.Take(p.Lane, demandOf(it, byID[p.ID]))
+				if rng, ok := shareRangeOf(it, byID[p.ID]); ok {
+					taken.Take(rng, p.Lane)
+				}
 			}
 		}
 	}
@@ -1217,9 +1236,14 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 		eligible := it.Direct || it.Corroborated
 		generalCeiling := general >= it.CeilingCost
 		reservedCeiling := eligible && reserved >= it.CeilingCost
+		generalShare, reservedShare := generalCeiling, reservedCeiling
+		if rng, ok := shareRangeOf(it, lc); ok {
+			generalShare = generalShare && taken.Fits(rng, admission.LaneGeneral)
+			reservedShare = reservedShare && taken.Fits(rng, admission.LaneDirect)
+		}
 		generalSet, reservedSet := roomOn(rest, it, lc)
-		generalRoom := generalCeiling && generalSet
-		reservedRoom := reservedCeiling && reservedSet
+		generalRoom := generalShare && generalSet
+		reservedRoom := reservedShare && reservedSet
 		held, err := q.heldTarget(lc.c.Key.Target)
 		if err != nil {
 			return err
@@ -1232,6 +1256,8 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 			reason = admission.ReasonPendingRecovery
 		case !generalCeiling && !reservedCeiling:
 			reason = admission.ReasonCeiling
+		case !generalShare && !reservedShare:
+			reason = admission.ReasonRangeShare
 		case !generalRoom && !reservedRoom:
 			reason = admission.ReasonSetFull
 		case (!generalRoom || generalBytes < uint64(it.Bytes)) && (!reservedRoom || reservedBytes < uint64(it.Bytes)):
@@ -1256,7 +1282,7 @@ func (q *queueTx) deferUnserved(items []admission.ScheduleItem, byID map[admissi
 		c := lc.c
 		if reason == 0 {
 			switch c.Reason {
-			case admission.ReasonCeiling, admission.ReasonSetFull, admission.ReasonStorageShare, admission.ReasonPendingRecovery:
+			case admission.ReasonCeiling, admission.ReasonRangeShare, admission.ReasonSetFull, admission.ReasonStorageShare, admission.ReasonPendingRecovery:
 			default:
 				continue
 			}
@@ -1331,9 +1357,10 @@ func (q *queueTx) scheduleItems(live []liveCandidate, room uint64, answers map[a
 
 // NextWake is the earliest admission time at which queued work changes
 // without a new report: a retry wait ends, a queued deadline passes, or
-// ready work gains ceiling budget, a set slot or history budget on a lane
-// it can use. Work waiting for a set slot on either eligible lane wakes
-// at the next future effect expiry or setRecheck, whichever is sooner.
+// ready work gains ceiling budget, room in its source range's share, a set
+// slot or history budget on a lane it can use. Work waiting for a set slot
+// on either eligible lane wakes at the next future effect expiry or
+// setRecheck, whichever is sooner.
 // It is the stored admission time when a schedule would serve ready work
 // already. The engine's timer ticks and schedules then. ok is false when
 // nothing waits. Pending work, as Schedule passes it over, wakes only at
@@ -1372,6 +1399,10 @@ func (l *AdmissionLedger) NextWake(answers map[admission.CandidateID]admission.A
 			}
 		}
 		lim, ceiling, err := q.scheduleLimits(admission.ScheduleLimits{General: admission.MaxCeiling, Reserved: admission.MaxCeiling, Members: admission.MaxBatchMembers})
+		if err != nil {
+			return err
+		}
+		shares, charges, err := rangeShares(tx, ceiling, q.netblock.Threshold)
 		if err != nil {
 			return err
 		}
@@ -1414,6 +1445,20 @@ func (l *AdmissionLedger) NextWake(answers map[admission.CandidateID]admission.A
 				// ceiling or history credit to use its existing room.
 				generalSet, reservedSet := roomOn(slots, it, byID[it.ID])
 				full = full || !generalSet || (reservedLane(it) != 0 && !reservedSet)
+				// Over-share work wakes when its range's counted charges
+				// leave the window and the lane it waits on can charge.
+				if rng, ok := shareRangeOf(it, byID[it.ID]); ok {
+					for _, lane := range []admission.Lane{admission.LaneGeneral, reservedLane(it)} {
+						if lane == 0 || shares.Fits(rng, lane) {
+							continue
+						}
+						share, released := shares.Until(rng, lane, charges, clock.Now(), ceiling.Elapsed)
+						budget, funded := ceiling.UntilBudget(lane, charges, clock.Now())
+						if released && funded {
+							earliest(clock.Now().Add(max(share, budget)))
+						}
+					}
+				}
 			}
 		}
 		if !general {
@@ -1424,8 +1469,9 @@ func (l *AdmissionLedger) NextWake(answers map[admission.CandidateID]admission.A
 			return err
 		}
 		// Work no lane has room for is not ready, so a victim it cannot
-		// take never wakes the owner at once.
+		// take never wakes the owner at once, nor does over-share work.
 		items = slotReady(items, byID, slots)
+		shareReady(items, byID, shares)
 		picks, _, err := admission.Schedule(items, st, limitBySlots(lim, slots))
 		if err != nil {
 			return err
@@ -1448,8 +1494,6 @@ func (l *AdmissionLedger) NextWake(answers map[admission.CandidateID]admission.A
 		if err != nil {
 			return err
 		}
-		// Only a lane without ceiling budget needs the window's charges.
-		var charges []admission.Charge
 		for _, lane := range []admission.Lane{admission.LaneGeneral, admission.LaneDirect} {
 			if lane == admission.LaneDirect && !reserved {
 				continue
@@ -1459,11 +1503,6 @@ func (l *AdmissionLedger) NextWake(answers map[admission.CandidateID]admission.A
 				wait  time.Duration
 			}{{ceiling.Budget(lane), 0}}
 			if ceiling.Budget(lane) == 0 {
-				if charges == nil {
-					if charges, err = loadCharges(tx); err != nil {
-						return err
-					}
-				}
 				if d, ok := ceiling.UntilBudget(lane, charges, clock.Now()); ok {
 					// Every charged ledger member needs one unit. Its next
 					// turn can differ from the challenge borrowing it now.
