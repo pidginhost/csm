@@ -176,6 +176,64 @@ func TestRevokeFromStartupMailFilterIncident(t *testing.T) {
 	mustStanding(t, d.knownCustomers, "203.0.113.20", "bob@example.com")
 }
 
+// A second mailbox can take a minute to suspend. During that time the
+// first incident must already have revoked standing, and a new login to
+// the first mailbox must survive the end of the batch.
+func TestRevokeBeforeNextMailboxResponse(t *testing.T) {
+	for _, source := range []string{"login", "filter", "startup filter"} {
+		t.Run(source, func(t *testing.T) {
+			evidenceCase(t)
+			resetIncidentForTest()
+			t.Cleanup(resetIncidentForTest)
+			d := newTestDaemon(t)
+			d.cfg = eximAutoHoldConfig()
+			const first, second = "real@victim.example", "other@victim.example"
+			const ip, fresh = "192.0.2.30", "192.0.2.31"
+			var findings []alert.Finding
+			for _, mailbox := range []string{first, second} {
+				if source == "login" {
+					f := stolenLogin(mailbox, alert.Critical)
+					f.BruteForced = true
+					findings = append(findings, f)
+					continue
+				}
+				observeMailboxSignal(d.cfg, mailbox, newCountry("DE", time.Now()))
+				f := exfilFinding(t, time.Now().Add(-time.Hour))
+				f.Mailbox = mailbox
+				f.Message = strings.ReplaceAll(f.Message, first, mailbox)
+				f.Details = strings.ReplaceAll(f.Details, first, mailbox)
+				findings = append(findings, f)
+			}
+			d.knownCustomers.NoteTrusted(ip, knownCustomerIMAP, first, time.Now(), syslogFed)
+			calls := stubMailboxActions(t, func(args []string) ([]byte, error) {
+				switch {
+				case reflect.DeepEqual(args, uapiArgs("suspend_login")):
+					if source == "login" {
+						// The login finding acts before the blocks. Give
+						// its resulting incident a new login to revoke.
+						noStanding(t, d.knownCustomers, ip)
+						d.knownCustomers.NoteTrusted(ip, knownCustomerIMAP, first, time.Now(), syslogFed)
+					}
+				case uapiFn(args) == "suspend_login":
+					noStanding(t, d.knownCustomers, ip)
+					d.knownCustomers.NoteTrusted(fresh, knownCustomerIMAP, first, time.Now(), syslogFed)
+				}
+				return uapiOK()
+			})
+			if source == "startup filter" {
+				d.respondToInitialScan(d.cfg, findings)
+			} else {
+				d.dispatchBatch(findings)
+			}
+			if len(*calls) != 4 {
+				t.Fatalf("want two mailbox suspensions, got %v", *calls)
+			}
+			noStanding(t, d.knownCustomers, ip)
+			mustStanding(t, d.knownCustomers, fresh, first)
+		})
+	}
+}
+
 // A rule that mutes the incident a redirect completes also keeps standing,
 // in a batch or in the first scan after a restart.
 func TestRevokeSkipsSuppressedEvidenceIncident(t *testing.T) {
