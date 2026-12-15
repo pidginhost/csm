@@ -268,7 +268,7 @@ func TestAcceptanceExactIntegers(t *testing.T) {
 	if _, _, err := loadAssertions(writeTemp(t, integer("9007199254740992"))); err != nil {
 		t.Fatalf("limit at 2^53: %v", err)
 	}
-	if _, _, err := loadAssertions(writeTemp(t, integer("9007199254740994"))); !errors.Is(err, errAcceptance) {
+	if _, _, err := loadAssertions(writeTemp(t, integer("9007199254740994"))); !errors.Is(err, errAssertions) {
 		t.Fatalf("limit past 2^53: %v", err)
 	}
 	r := acceptanceReport(t)
@@ -316,11 +316,11 @@ func TestLoadAssertionsStrict(t *testing.T) {
 		"tolerated-soundness": strings.Replace(strings.Replace(valid, `"detection_margin"`, `"sketch_exceeded"`, 1),
 			`"units":"ratio","allowed_error":0`, `"units":"count","allowed_error":1`, 1),
 	} {
-		if _, _, err := loadAssertions(writeTemp(t, raw)); !errors.Is(err, errAcceptance) {
-			t.Fatalf("%s: err = %v, want errAcceptance", name, err)
+		if _, _, err := loadAssertions(writeTemp(t, raw)); !errors.Is(err, errAssertions) {
+			t.Fatalf("%s: err = %v, want errAssertions", name, err)
 		}
 	}
-	if _, _, err := loadAssertions(filepath.Join(t.TempDir(), "absent.json")); !errors.Is(err, errAcceptance) {
+	if _, _, err := loadAssertions(filepath.Join(t.TempDir(), "absent.json")); !errors.Is(err, errAssertions) {
 		t.Fatalf("missing file: %v", err)
 	}
 }
@@ -367,7 +367,7 @@ func TestCalibrateAcceptanceExit(t *testing.T) {
 func TestCalibrateAcceptanceControls(t *testing.T) {
 	b := writeBundle(t, bundleOptions{})
 	for name, path := range map[string]string{"invalid": writeTemp(t, emptyAssertions()), "empty flag": ""} {
-		if err := run(append(b.args(t), "--assertions", path), testEnv()); !errors.Is(err, errAcceptance) {
+		if err := run(append(b.args(t), "--assertions", path), testEnv()); !errors.Is(err, errAssertions) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if _, err := os.Lstat(b.out); !errors.Is(err, os.ErrNotExist) {

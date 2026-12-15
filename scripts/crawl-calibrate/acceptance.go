@@ -16,9 +16,14 @@ import (
 	"github.com/pidginhost/csm/internal/crawlreplay"
 )
 
-// errAcceptance refuses an assertions control, or reports, after the
-// report is written, that an assertion failed.
-const errAcceptance cliError = "acceptance failed"
+const (
+	// errAssertions refuses an assertions control that cannot be read,
+	// parsed or validated. No report is written.
+	errAssertions cliError = "assertions are invalid"
+	// errAcceptance reports, after the report is written, that an
+	// assertion failed.
+	errAcceptance cliError = "acceptance failed"
+)
 
 const assertionsVersion = 1
 
@@ -171,13 +176,13 @@ var metrics = func() map[string]metric {
 var requiredMembers = []string{"name", "metric", "run", "statistic", "op", "limit", "min_samples", "allowed_error", "units"}
 
 // loadAssertions reads the assertions control and returns it with the
-// SHA-256 of its bytes. Any problem with it is errAcceptance.
+// SHA-256 of its bytes. Any problem with it is errAssertions.
 func loadAssertions(path string) (assertionsFile, string, error) {
 	raw, err := readControl(path, maxControlBytes)
-	// Bound the file here. Re-encoding a valid document in memory can
-	// expand its strings through JSON escaping.
+	// readControl reads up to one byte past the cap and leaves the size
+	// check to its caller, so a longer file is refused here.
 	if err != nil || len(raw) > maxControlBytes {
-		return assertionsFile{}, "", errAcceptance
+		return assertionsFile{}, "", errAssertions
 	}
 	a, err := parseAssertions(raw)
 	if err != nil {
@@ -196,27 +201,27 @@ func parseAssertions(raw []byte) (assertionsFile, error) {
 	var items []map[string]jsontext.Value
 	if crawlreplay.DecodeStrictJSON(raw, &a) != nil || crawlreplay.DecodeStrictJSON(raw, &top) != nil ||
 		len(top) != 3 || crawlreplay.DecodeStrictJSON(top["assertions"], &items) != nil || len(items) != len(a.Assertions) {
-		return assertionsFile{}, errAcceptance
+		return assertionsFile{}, errAssertions
 	}
 	for i, members := range items {
 		as := a.Assertions[i]
 		for _, name := range requiredMembers {
 			if _, ok := members[name]; !ok {
-				return assertionsFile{}, errAcceptance
+				return assertionsFile{}, errAssertions
 			}
 		}
 		if !validComparisonNumbers(as, members) {
-			return assertionsFile{}, errAcceptance
+			return assertionsFile{}, errAssertions
 		}
 		for name, empty := range map[string]bool{"site": as.Site == "", "cohort": as.Cohort == "", "episode": as.Episode == "",
 			"fixture": as.Fixture == "", "budget": as.Budget == 0} {
 			if _, ok := members[name]; ok && empty {
-				return assertionsFile{}, errAcceptance
+				return assertionsFile{}, errAssertions
 			}
 		}
 	}
 	if validateAssertions(a) != nil {
-		return assertionsFile{}, errAcceptance
+		return assertionsFile{}, errAssertions
 	}
 	return a, nil
 }
@@ -247,12 +252,12 @@ func validComparisonNumbers(a assertion, members map[string]jsontext.Value) bool
 func validateAssertions(a assertionsFile) error {
 	if a.FormatVersion != assertionsVersion || len(a.WorkloadRevision) != 64 || strings.Trim(a.WorkloadRevision, "0123456789abcdef") != "" ||
 		len(a.Assertions) == 0 {
-		return errAcceptance
+		return errAssertions
 	}
 	names := map[string]bool{}
 	for _, as := range a.Assertions {
 		if as.Name == "" || names[as.Name] || checkAssertion(as) != nil {
-			return errAcceptance
+			return errAssertions
 		}
 		names[as.Name] = true
 	}
@@ -273,7 +278,7 @@ func checkAssertion(a assertion) error {
 		m.soundness && a.AllowedError != 0, m.integer && min(x, y) > maxExact-max(x, y),
 		(m.family == byHeadroom) != (a.Budget != 0), a.Budget != 0 && !(a.Budget > 0 && finite(a.Budget)),
 		!m.family.narrows(a), !validNames(a):
-		return errAcceptance
+		return errAssertions
 	}
 	return nil
 }
