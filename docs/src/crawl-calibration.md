@@ -39,6 +39,8 @@ go build -o "$RECORDING_DIR/domlog-stream" ./scripts/domlog-stream
     --manifest "$RECORDING_DIR/host-a.manifest.json"
 ```
 
+Each main pipeline also publishes a signed static Linux amd64 build, `domlog-stream-linux-amd64`, next to the `csm` binary in the package registry. On a host that accepts only CI builds, check its signature with `csm verify-release` before running it.
+
 One conversion writes a bundle: a record stream, a volume stream and a manifest. The inputs are described below: the [inventory](#the-inventory), optional [bot evidence](#bot-evidence) and optional [labels](#labels). Every conversion is held to [conversion limits](#conversion-limits).
 
 Every line goes through the detector's own record parser and request identity rules, with the same canonicalization. Deployed log escaping and proxy semantics still need qualification before real recordings can be trusted.
