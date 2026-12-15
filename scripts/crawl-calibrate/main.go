@@ -36,6 +36,10 @@
 // and restores it in its own run directory, and drains synthetic logs
 // through a budgeted follower model; --profile DIR adds CPU, heap and
 // allocation profiles.
+//
+// With --assertions FILE, a private assertions file frozen with the
+// experiment's digest judges the report. The report, with every check, is
+// written first; any failed check then exits 1.
 package main
 
 import (
@@ -60,7 +64,7 @@ type cliError string
 func (e cliError) Error() string { return string(e) }
 
 const (
-	errUsage             cliError = "usage: crawl-calibrate --experiment FILE --limits FILE --out FILE [--full-bounds DIR [--profile DIR]]"
+	errUsage             cliError = "usage: crawl-calibrate --experiment FILE --limits FILE --out FILE [--full-bounds DIR [--profile DIR]] [--assertions FILE]"
 	errExperiment        cliError = "experiment is invalid"
 	errManifest          cliError = "manifest is missing, not canonical or unsupported"
 	errCoverage          cliError = "a replay needs a coverage proof for every bundle, and each proof must match its manifest"
@@ -187,14 +191,18 @@ type report struct {
 	Silences []siteSilence `json:"silences"`
 	Shape    shapeReport   `json:"shape"`
 	Runs     []runResult   `json:"runs"`
+	// Acceptance holds the assertions' checks, only with --assertions.
+	Acceptance *acceptanceResult `json:"acceptance,omitempty"`
 }
 
-// env is what tests replace: the build stamp the report records.
+// env is what tests replace: the build stamp the report records, and the
+// replay, so a report too hard to produce can be judged.
 type env struct {
-	revision func() crawlreplay.ToolRevision
+	revision  func() crawlreplay.ToolRevision
+	calibrate func(experiment, crawlreplay.ExperimentLimits, crawlreplay.ToolRevision) (report, error)
 }
 
-func defaultEnv() env { return env{revision: readBuildRevision} }
+func defaultEnv() env { return env{revision: readBuildRevision, calibrate: calibrate} }
 
 func readBuildRevision() crawlreplay.ToolRevision {
 	info, ok := debug.ReadBuildInfo()
@@ -226,7 +234,7 @@ func cli(args []string, stderr io.Writer, e env) int {
 func main() { os.Exit(cli(os.Args[1:], os.Stderr, defaultEnv())) }
 
 func run(args []string, e env) error {
-	var path, limitsPath, out, fullBounds, profile string
+	var path, limitsPath, out, fullBounds, profile, assertionsPath string
 	fs := flag.NewFlagSet("crawl-calibrate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&path, "experiment", "", "")
@@ -234,14 +242,17 @@ func run(args []string, e env) error {
 	fs.StringVar(&out, "out", "", "")
 	fs.StringVar(&fullBounds, "full-bounds", "", "")
 	fs.StringVar(&profile, "profile", "", "")
+	fs.StringVar(&assertionsPath, "assertions", "", "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || path == "" || limitsPath == "" || out == "" {
 		return errUsage
 	}
-	var emptyDir bool
+	var emptyDir, judged bool
 	fs.Visit(func(f *flag.Flag) {
 		if (f.Name == "full-bounds" || f.Name == "profile") && f.Value.String() == "" {
 			emptyDir = true
 		}
+		// An empty name is a control that cannot be read, never no control.
+		judged = judged || f.Name == "assertions"
 	})
 	if emptyDir {
 		return errGrid
@@ -261,6 +272,13 @@ func run(args []string, e env) error {
 	if err != nil {
 		return err
 	}
+	var assertions assertionsFile
+	var assertionsSHA256 string
+	if judged {
+		if assertions, assertionsSHA256, err = loadAssertions(assertionsPath); err != nil {
+			return err
+		}
+	}
 	if fullBounds != "" {
 		if x.fullBoundsDir, err = filepath.Abs(fullBounds); err != nil {
 			return errOutput
@@ -277,36 +295,54 @@ func run(args []string, e env) error {
 	if err = preflightMeasurement(x, out); err != nil {
 		return err
 	}
-	c, err := newCalibration(x, l)
+	rep, err := e.calibrate(x, l, tool)
 	if err != nil {
 		return err
 	}
-	c.limitsSHA256 = limitsSHA256
-	for _, b := range x.Bundles {
-		if err = c.lifecycle(b); err != nil {
+	rep.Provenance.LimitsSHA256 = limitsSHA256
+	if judged {
+		if rep.Acceptance, err = judgeWithinLimits(rep, assertions, l); err != nil {
 			return err
 		}
+		rep.Acceptance.AssertionsSHA256 = assertionsSHA256
+	}
+	if err = writeReport(out, rep); err != nil {
+		return err
+	}
+	if rep.Acceptance != nil && !rep.Acceptance.Passed {
+		return errAcceptance
+	}
+	return nil
+}
+
+// calibrate replays an experiment into its report, once run has checked
+// its controls and destinations.
+func calibrate(x experiment, l crawlreplay.ExperimentLimits, tool crawlreplay.ToolRevision) (report, error) {
+	c, err := newCalibration(x, l)
+	if err != nil {
+		return report{}, err
+	}
+	for _, b := range x.Bundles {
+		if err = c.lifecycle(b); err != nil {
+			return report{}, err
+		}
 		if err = c.bundle(b); err != nil {
-			return err
+			return report{}, err
 		}
 	}
 	for _, r := range c.runs {
 		if err = r.addFixtures(x.Fixtures); err != nil {
-			return err
+			return report{}, err
 		}
 	}
 	if x.fullBoundsDir != "" {
 		for i, r := range c.runs {
 			if err = r.measure(x, i); err != nil {
-				return err
+				return report{}, err
 			}
 		}
 	}
-	rep, err := c.report(tool)
-	if err != nil {
-		return err
-	}
-	return writeReport(out, rep)
+	return c.report(tool)
 }
 
 // openInput opens a private input without following a symlink or blocking
@@ -386,10 +422,9 @@ type siteKey struct {
 // calibration accumulates the report while bundles stream through
 // validation. Nothing it holds is written unless every bundle validates.
 type calibration struct {
-	x            experiment
-	limitsSHA256 string
-	input        *crawlreplay.InputBudget
-	ledger       *ledger
+	x      experiment
+	input  *crawlreplay.InputBudget
+	ledger *ledger
 	// keys are the site keys every session holds, retained and retired;
 	// siteKeys counts them per site.
 	keys         map[siteKey]bool
@@ -442,7 +477,7 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 			if entryErr != nil {
 				return nil, errLimits
 			}
-			peak = max(peak, entries)
+			peak = max(peak, entries+fixtureTruthEntries)
 			n, workErr := crawlreplay.FixtureWork(f, g.workload())
 			if workErr != nil {
 				return nil, errLimits
@@ -1030,7 +1065,7 @@ func (c *calibration) finishBundle(m crawlreplay.Manifest, sites []crawlreplay.B
 
 func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 	rep := report{Window: c.x.Window, Sites: len(c.sites), Coverage: c.coverage, Silences: c.silences, Provenance: provenance{
-		ExperimentSHA256: c.x.digest, LimitsSHA256: c.limitsSHA256, Calibrator: tool, StreamVersion: crawlreplay.StreamVersion,
+		ExperimentSHA256: c.x.digest, Calibrator: tool, StreamVersion: crawlreplay.StreamVersion,
 		IdentityVersion: c.x.IdentityVersion, SaltFingerprint: c.salt, Coverage: coverageUnqualified, Bundles: c.bundles,
 	}}
 	if c.certified {
@@ -1198,17 +1233,26 @@ func newRunResult(g gridRun) runResult {
 	return runResult{Run: g, ScopeLevels: map[uint8]int{}, MaxActive: map[uint8]int{}, Keys: map[uint8]int{}, Fixtures: []fixtureResult{}}
 }
 
-// addFixtures replays the synthetic fixtures cold, scored by suggestion.
-// Their work was reserved before the first bundle.
+// fixtureTruthEntries is a fixture's truth table: its episode and one key.
+const fixtureTruthEntries = 2
+
+// addFixtures replays the synthetic fixtures cold, each scored against its
+// attack L1 key. Their work was reserved before the first bundle.
 func (r *runState) addFixtures(fixtures []crawlreplay.Fixture) error {
 	for _, f := range fixtures {
 		entries, err := crawlreplay.FixtureEntries(f, r.result.Run.workload())
-		if err != nil || r.ledger.hold(entries) != nil {
+		if err != nil || r.ledger.hold(entries+fixtureTruthEntries) != nil {
 			return errLimits
 		}
-		rep, err := crawlreplay.EvaluateSite(f.Site(), r.result.Run.Params,
-			crawlreplay.Options{Sketch: r.result.Run.Sketch, Shuffle: r.result.Run.Shuffle})
-		r.ledger.release(entries)
+		site := f.Site()
+		truth, err := fixtureTruth(f, site)
+		if err != nil {
+			r.ledger.release(entries + fixtureTruthEntries)
+			return err
+		}
+		rep, err := crawlreplay.EvaluateSite(site, r.result.Run.Params,
+			crawlreplay.Options{Sketch: r.result.Run.Sketch, Shuffle: r.result.Run.Shuffle, Truth: truth})
+		r.ledger.release(entries + fixtureTruthEntries)
 		if err != nil {
 			return gridError(err)
 		}
@@ -1224,6 +1268,18 @@ func (r *runState) addFixtures(fixtures []crawlreplay.Fixture) error {
 		r.result.Fixtures = append(r.result.Fixtures, fr)
 	}
 	return nil
+}
+
+// fixtureTruth names the L1 key the fixture's attack records feed as the
+// only key whose finding detects it, so an ancestor finding never does.
+func fixtureTruth(f crawlreplay.Fixture, site crawlreplay.Site) ([]crawlreplay.EpisodeTruth, error) {
+	for i := range site.Records {
+		r := &site.Records[i]
+		if keys := crawlreplay.SessionKeys(r); r.Episode == f.Name && len(keys) == 3 && keys[2].Level == 1 {
+			return []crawlreplay.EpisodeTruth{{Episode: f.Name, Label: r.Label, Site: r.Site, Keys: keys[2:]}}, nil
+		}
+	}
+	return nil, errGrid
 }
 
 type shapeTrackers map[string]*crawlreplay.ShapeTracker

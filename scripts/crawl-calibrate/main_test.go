@@ -32,7 +32,7 @@ func calibratorTool() crawlreplay.ToolRevision {
 	return crawlreplay.ToolRevision{Revision: strings.Repeat("d", 40), GoVersion: "go-test"}
 }
 
-func testEnv() env { return env{revision: calibratorTool} }
+func testEnv() env { return env{revision: calibratorTool, calibrate: calibrate} }
 
 type bundle struct {
 	dir, manifest, records, volume, coverage, out string
