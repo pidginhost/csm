@@ -5,10 +5,13 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +87,147 @@ func newFixture(t *testing.T, lines map[string]string, gzipped map[string]bool) 
 
 func (f fixture) args() []string {
 	return append(append([]string{"convert", "--salt-file", f.salt}, registryArgs(f.registry)...), "--inventory", f.inventory, "--labels", f.labels,
-		"--bot-evidence", f.evidence, "--out", f.out, "--volume-out", f.volume, "--manifest", f.manifest)
+		"--bot-evidence", f.evidence, "--out", f.out, "--volume-out", f.volume, "--manifest", f.manifest, "--limits", testLimitsFile)
+}
+
+// testLimitsFile is the synthetic limits file both commands share.
+const testLimitsFile = "../crawl-calibrate/testdata/limits.json"
+
+func testLimits(tb testing.TB) crawlreplay.ExperimentLimits {
+	tb.Helper()
+	raw, err := os.ReadFile(testLimitsFile)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	l, err := crawlreplay.ParseLimits(raw)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return l
+}
+
+// testLedger is a fresh conversion ledger under the shared limits.
+func testLedger(tb testing.TB) *ledger {
+	tb.Helper()
+	g, err := newLedger(testLimits(tb))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return g
+}
+
+// editedLimits writes a private copy of the shared limits after edit and
+// returns its path.
+func editedLimits(t *testing.T, edit func(map[string]any)) string {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(mustRead(t, testLimitsFile), &m); err != nil {
+		t.Fatal(err)
+	}
+	edit(m)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "limits.json")
+	if err = os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// argsWithLimits is args with the limits pair naming an edited private copy.
+func (f fixture) argsWithLimits(t *testing.T, edit func(fixture, map[string]any)) []string {
+	t.Helper()
+	args := f.args()
+	args[slices.Index(args, "--limits")+1] = editedLimits(t, func(m map[string]any) { edit(f, m) })
+	return args
+}
+
+// withoutFlag drops flag and its value.
+func withoutFlag(args []string, flag string) []string {
+	at := slices.Index(args, flag)
+	return append(args[:at:at], args[at+2:]...)
+}
+
+// assertNoOutputs is what TestConvertRefusalsWriteNothing ends with: a
+// refusal publishes nothing, leaves no staging file and saves no registry
+// for a salt that had none.
+func assertNoOutputs(t *testing.T, f fixture) {
+	t.Helper()
+	assertUnpublished(t, f)
+	if _, err := os.Lstat(f.registry); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal saved a registry: %v", err)
+	}
+}
+
+// assertUnpublished checks that no final output or staging file remains.
+func assertUnpublished(t *testing.T, f fixture) {
+	t.Helper()
+	for _, p := range []string{f.out, f.volume, f.manifest} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("refusal left %s: %v", filepath.Base(p), err)
+		}
+	}
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".domlog-stream-") {
+			t.Fatalf("refusal left %s", e.Name())
+		}
+	}
+}
+
+// inputSizes lists every present input but the limits file by path: its
+// size on disk and after decompression, gzip known by its magic. The salt
+// is only stat'ed.
+func inputSizes(t *testing.T, f fixture) map[string][2]int64 {
+	t.Helper()
+	info, err := os.Stat(f.salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[string][2]int64{f.salt: {info.Size(), info.Size()}}
+	inv, err := parseInventory(mustRead(t, f.inventory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{f.inventory, f.labels, f.evidence}
+	if _, err = os.Lstat(f.registry); err == nil {
+		paths = append(paths, f.registry)
+	}
+	for _, s := range inv.Sites {
+		paths = append(paths, s.Logs...)
+	}
+	for _, p := range paths {
+		raw := mustRead(t, p)
+		inflated := int64(len(raw))
+		if len(raw) > 1 && raw[0] == 0x1f && raw[1] == 0x8b {
+			inflated = int64(len(readGz(t, p)))
+		}
+		sizes[p] = [2]int64{int64(len(raw)), inflated}
+	}
+	return sizes
+}
+
+func largestOnDisk(t *testing.T, f fixture) int64 {
+	t.Helper()
+	var n int64
+	for _, s := range inputSizes(t, f) {
+		n = max(n, s[0])
+	}
+	return n
+}
+
+func largestInflated(t *testing.T, f fixture) int64 {
+	t.Helper()
+	var n int64
+	for _, s := range inputSizes(t, f) {
+		n = max(n, s[1])
+	}
+	return n
 }
 
 // registryArgs names the registry for a salt the test wrote itself, and
@@ -314,14 +457,164 @@ func TestConvertRefusalsWriteNothing(t *testing.T) {
 	if err := run(f.args(), io.Discard, testEnv()); !errors.Is(err, errInput) {
 		t.Fatalf("missing log: %v", err)
 	}
-	entries, err := os.ReadDir(f.dir)
+	assertNoOutputs(t, f)
+}
+
+func TestConvertEnforcesLimits(t *testing.T) {
+	logs, gz := defaultLogs()
+	if len(logs) != 3 || logs["shop.example"] == "" {
+		t.Fatal("want three inputs for two inventory sites")
+	}
+	logs["shop.example"], gz["shop.example"] = strings.Repeat(logs["shop.example"], 2_000), true // compresses far below its size
+	control := newFixture(t, logs, gz)
+	if int64(len(logs["shop.example"])) <= largestOnDisk(t, control)+1 {
+		t.Fatal("inflated test would not cross cap")
+	}
+	if err := run(control.args(), io.Discard, testEnv()); err != nil {
+		t.Fatal(err)
+	}
+	// Only the inflated shop log crosses the per-file cap of "inflated".
+	shop := filepath.Join(control.dir, "shop.example")
+	for path, size := range inputSizes(t, control) {
+		if path != shop && size[1] > largestOnDisk(t, control)+1 {
+			t.Fatalf("%s would cross the inflated cap too", filepath.Base(path))
+		}
+	}
+	for name, edit := range map[string]func(f fixture, m map[string]any){
+		"inflated": func(f fixture, m map[string]any) { m["max_input_bytes"] = largestOnDisk(t, f) + 1 },
+		"total":    func(f fixture, m map[string]any) { m["max_total_input_bytes"] = largestInflated(t, f) },
+		"rows":     func(_ fixture, m map[string]any) { m["max_rows"] = 1 },
+		"records":  func(_ fixture, m map[string]any) { m["max_site_records"] = 1 },
+		"sites":    func(_ fixture, m map[string]any) { m["max_sites"] = 1 },
+		"entries":  func(_ fixture, m map[string]any) { m["max_entries"] = 1 },
+		"coverage": func(_ fixture, m map[string]any) { m["max_coverage_minutes"] = 60 }, // the period is one day
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, logs, gz)
+			if err := run(f.argsWithLimits(t, edit), io.Discard, testEnv()); !errors.Is(err, errLimits) {
+				t.Fatalf("err = %v, want errLimits", err)
+			}
+			assertNoOutputs(t, f) // the check TestConvertRefusalsWriteNothing ends with, extracted
+		})
+	}
+
+	// A cap that fails while logs are read, with a new episode pending,
+	// leaves the registry an earlier bundle saved byte for byte.
+	before := mustRead(t, control.registry)
+	late := control
+	late.out, late.volume, late.manifest, late.labels = control.out+".late", control.volume+".late", control.manifest+".late", control.labels+".late"
+	if err := os.WriteFile(late.labels, bytes.ReplaceAll(mustRead(t, control.labels), []byte(`"e1"`), []byte(`"e2"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(late.argsWithLimits(t, func(_ fixture, m map[string]any) { m["max_site_records"] = 1 }), io.Discard, testEnv()); !errors.Is(err, errLimits) {
+		t.Fatalf("late cap: err = %v, want errLimits", err)
+	}
+	if !bytes.Equal(before, mustRead(t, control.registry)) {
+		t.Fatal("a late cap failure changed the existing registry")
+	}
+	assertUnpublished(t, late)
+}
+
+// TestConvertLimitBoundaries holds each cap the fixture can meet exactly,
+// with a saved registry among the inputs: the need passes and one less is
+// refused. A total one byte short of each input, in read order, is a limits
+// refusal whichever helper reads that input.
+func TestConvertLimitBoundaries(t *testing.T) {
+	logs, gz := defaultLogs()
+	control := newFixture(t, logs, gz)
+	_, _, m := convertOK(t, control)
+	sizes := inputSizes(t, control)
+	var total, rows, records int64
+	for _, size := range sizes {
+		total += size[1]
+	}
+	for _, o := range m.Outputs {
+		rows += o.Rows
+	}
+	for _, s := range m.Sites {
+		records = max(records, s.Records)
+	}
+	try := func(name string, limit int64) error {
+		f, suffix := control, fmt.Sprintf(".%s-%d", name, limit)
+		f.out, f.volume, f.manifest = control.out+suffix, control.volume+suffix, control.manifest+suffix
+		return run(f.argsWithLimits(t, func(_ fixture, m map[string]any) { m[name] = limit }), io.Discard, testEnv())
+	}
+	for name, need := range map[string]int64{
+		"max_input_bytes": largestInflated(t, control), "max_total_input_bytes": total, "max_rows": rows,
+		"max_site_records": records, "max_sites": int64(len(m.Sites)), "max_coverage_minutes": m.Period.To - m.Period.From + 1,
+	} {
+		if err := try(name, need); err != nil {
+			t.Errorf("%s = %d, the need: %v", name, need, err)
+		}
+		if err := try(name, need-1); !errors.Is(err, errLimits) {
+			t.Errorf("%s = %d, one less than needed: err = %v, want errLimits", name, need-1, err)
+		}
+	}
+	inv, err := parseInventory(mustRead(t, control.inventory))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".domlog-stream-") || e.Name() == "records.jsonl.gz" || e.Name() == "manifest.json" {
-			t.Fatalf("refusal left %s", e.Name())
+	order := []string{control.salt, control.registry, control.inventory, control.labels, control.evidence}
+	for _, s := range inv.Sites {
+		order = append(order, s.Logs...)
+	}
+	if len(order) != len(sizes) {
+		t.Fatalf("read order names %d inputs, fixture has %d", len(order), len(sizes))
+	}
+	var read int64
+	for _, p := range order {
+		read += sizes[p][1]
+		if err := try("max_total_input_bytes", read-1); !errors.Is(err, errLimits) {
+			t.Errorf("total one byte short of %s: err = %v, want errLimits", filepath.Base(p), err)
 		}
+	}
+}
+
+// TestEntriesChargedBeforeGrowth refuses a collision-set entry, untimed
+// ranges and registry additions past max_entries without keeping them.
+func TestEntriesChargedBeforeGrowth(t *testing.T) {
+	l := testLimits(t)
+	l.MaxEntries = 1
+	tight := func() *ledger {
+		g, err := newLedger(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	ps := newPseudonyms(nil, nil, tight())
+	for _, v := range []string{"a", "a"} {
+		if _, _, err := ps.name("crawl-key", []byte(v), 8); err != nil {
+			t.Fatalf("one pseudonym, issued again: %v", err)
+		}
+	}
+	if _, _, err := ps.name("crawl-key", []byte("b"), 8); !errors.Is(err, errLimits) || len(ps.seen["crawl-key"]) != 1 {
+		t.Fatalf("second pseudonym: err = %v, kept %d", err, len(ps.seen["crawl-key"]))
+	}
+	u := &untimedRun{g: tight(), counts: [lostCategories]int64{lostRejected: 1, lostIncomplete: 1}}
+	var sm crawlreplay.SiteManifest
+	if err := u.close(&sm, 0); !errors.Is(err, errLimits) || len(sm.Untimed) != 0 {
+		t.Fatalf("two untimed ranges: err = %v, kept %d", err, len(sm.Untimed))
+	}
+	r, err := openRegistry(osFS{}, testRegistryPath(t.TempDir()), "0123456789ab", tight())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	err = r.add(map[string]string{"acct-aaaaaa": strings.Repeat("a", 64), "acct-bbbbbb": strings.Repeat("b", 64)})
+	if !errors.Is(err, errLimits) || len(r.Names) != 0 {
+		t.Fatalf("two registry additions: err = %v, kept %d", err, len(r.Names))
+	}
+}
+
+func TestConvertRequiresLimits(t *testing.T) {
+	logs, gz := defaultLogs()
+	f := newFixture(t, logs, gz)
+	if err := run(withoutFlag(f.args(), "--limits"), io.Discard, testEnv()); !errors.Is(err, errUsage) {
+		t.Fatalf("err = %v, want errUsage", err)
+	}
+	if err := run(f.argsWithLimits(t, func(_ fixture, m map[string]any) { m["max_rows"] = 0 }), io.Discard, testEnv()); !errors.Is(err, errLimits) {
+		t.Fatalf("zero limit: err = %v, want errLimits", err)
 	}
 }
 
@@ -369,18 +662,21 @@ func TestInventoryAndLabelValidation(t *testing.T) {
 func TestSaltMustBePrivate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "salt")
-	if err := os.WriteFile(path, bytes.Repeat([]byte{1}, 32), 0o644); err != nil {
+	if err := os.WriteFile(path, bytes.Repeat([]byte{1}, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadOrCreateSalt(osFS{}, path); !errors.Is(err, errSaltUnsafe) {
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadOrCreateSalt(osFS{}, path, testLedger(t)); !errors.Is(err, errSaltUnsafe) {
 		t.Fatalf("world-readable salt: %v", err)
 	}
 	created := filepath.Join(dir, "new", "salt")
-	salt, isNew, err := loadOrCreateSalt(osFS{}, created)
+	salt, isNew, err := loadOrCreateSalt(osFS{}, created, testLedger(t))
 	if err != nil || len(salt) != 32 || !isNew {
 		t.Fatalf("create: new %v, %v", isNew, err)
 	}
-	again, isNew, err := loadOrCreateSalt(osFS{}, created)
+	again, isNew, err := loadOrCreateSalt(osFS{}, created, testLedger(t))
 	if err != nil || isNew || !bytes.Equal(again, salt) {
 		t.Fatalf("reload: new %v, %v", isNew, err)
 	}
@@ -446,7 +742,7 @@ func TestConvertWriteFailureDoesNotLeak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newConverter(osFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil), testNow)
+	c := newConverter(osFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil, testLedger(t)), testNow)
 	_, _, _, err = c.convertSite(inv.Sites[0], failingPrivateWriter{})
 	if !errors.Is(err, errOutputs) || strings.Contains(err.Error(), "example.com") {
 		t.Fatalf("write refusal = %v, want fixed output error", err)

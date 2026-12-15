@@ -174,18 +174,43 @@ func (p *CoverageProof) Validate() error {
 				return proofError("excluded")
 			}
 		}
-		for i, w := range s.Rejects {
+		for _, w := range s.Rejects {
 			if !waivable[w.Category] || !preApplication[w.Evidence] || w.Lines < 1 || w.From < 1 || w.To < w.From {
 				return proofError("rejects")
 			}
-			for _, other := range s.Rejects[:i] {
-				if other.Category == w.Category && other.From <= w.To && w.From <= other.To {
-					return proofError("rejects")
-				}
+		}
+		// Sorted by category and start, two waivers of one category
+		// overlap only if some adjacent pair does.
+		waivers := sortedWaivers(s.Rejects)
+		for i := 1; i < len(waivers); i++ {
+			if prev, w := waivers[i-1], waivers[i]; prev.Category == w.Category && w.From <= prev.To {
+				return proofError("rejects")
 			}
 		}
 	}
 	return nil
+}
+
+// sortedWaivers copies waivers ordered by category, then start.
+func sortedWaivers(rejects []RejectWaiver) []RejectWaiver {
+	out := slices.Clone(rejects)
+	slices.SortFunc(out, func(a, b RejectWaiver) int {
+		return cmp.Or(cmp.Compare(a.Category, b.Category), cmp.Compare(a.From, b.From))
+	})
+	return out
+}
+
+// waiverFor returns the index of the waiver of category in sorted that
+// contains every minute of b, or -1. Waivers of one category are disjoint,
+// so only the first one ending at or after b.From can.
+func waiverFor(sorted []RejectWaiver, category string, b Span) int {
+	i, _ := slices.BinarySearchFunc(sorted, RejectWaiver{Category: category, To: b.From}, func(w, target RejectWaiver) int {
+		return cmp.Or(cmp.Compare(w.Category, target.Category), cmp.Compare(w.To, target.To))
+	})
+	if i < len(sorted) && sorted[i].Category == category && sorted[i].From <= b.From && b.To <= sorted[i].To {
+		return i
+	}
+	return -1
 }
 
 // BundleInput is a decoded manifest, an optional proof and the two outputs.
@@ -194,6 +219,9 @@ type BundleInput struct {
 	Proof    *CoverageProof // nil: coverage is unqualified
 	Volume   io.Reader
 	Records  io.Reader
+	// Budget, when set, counts both outputs after decompression and holds
+	// the bundle's declared and streamed sizes to its limits.
+	Budget *InputBudget
 }
 
 // BundleVisitor receives a bundle's contents as ValidateBundle checks them:
@@ -202,9 +230,12 @@ type BundleInput struct {
 // returns an error, which it can do after the last callback.
 // Sites receives an owned copy, independent of validation and return values.
 type BundleVisitor struct {
-	Volume func(Volume) error
-	Sites  func([]BundleSite) error
-	Record func(Record) error
+	// BeforeRow reserves work and validator entries before a decoded
+	// volume or record row can grow any maps.
+	BeforeRow func() error
+	Volume    func(Volume) error
+	Sites     func([]BundleSite) error
+	Record    func(Record) error
 }
 
 // BundleSite is one validated site. Extent is the observed first and last
@@ -225,15 +256,31 @@ type BundleSite struct {
 // ValidateBundle checks a bundle against its manifest and, when present,
 // the coverage proof bound to that manifest, reading each output once. It
 // returns every manifest site, including sites without records. Errors
-// wrap ErrManifest, ErrProof, ErrBundle, ErrRecord or ErrDecode and name
-// fields only.
+// wrap ErrManifest, ErrProof, ErrBundle, ErrRecord, ErrDecode or, with a
+// budget, ErrLimits, and name fields only. A budget refusal wins over the
+// decoder or visitor error it caused.
 func ValidateBundle(in BundleInput, identityVersion int, v BundleVisitor) ([]BundleSite, error) {
-	c, err := newBundleCheck(in.Manifest, in.Proof, identityVersion)
+	sites, err := validateBundle(in, identityVersion, v)
+	if in.Budget != nil && in.Budget.Err() != nil {
+		return nil, in.Budget.Err()
+	}
+	return sites, err
+}
+
+func validateBundle(in BundleInput, identityVersion int, v BundleVisitor) ([]BundleSite, error) {
+	c, err := newBundleCheck(in.Manifest, in.Proof, identityVersion, in.Budget)
 	if err != nil {
 		return nil, err
 	}
+	c.beforeRow = v.BeforeRow
+	counted := func(r io.Reader) io.Reader {
+		if in.Budget == nil {
+			return r
+		}
+		return in.Budget.Reader(r)
+	}
 	volume, err := ReadBundleFile(in.Volume, func(r io.Reader) error {
-		return ReadVolume(r, func(row Volume) error {
+		return ReadVolume(counted(r), func(row Volume) error {
 			if rowErr := c.volume(row); rowErr != nil {
 				return rowErr
 			}
@@ -256,7 +303,7 @@ func ValidateBundle(in BundleInput, identityVersion int, v BundleVisitor) ([]Bun
 		}
 	}
 	records, err := ReadBundleFile(in.Records, func(r io.Reader) error {
-		return ReadRecords(r, func(rec Record) error {
+		return ReadRecords(counted(r), func(rec Record) error {
 			if rowErr := c.record(rec); rowErr != nil {
 				return rowErr
 			}
@@ -320,21 +367,36 @@ type inputState struct {
 }
 
 type bundleCheck struct {
-	m        Manifest
-	episodes map[string]bool // declared episode pseudonym -> seen in a record
-	proof    *CoverageProof
-	sites    map[string]*siteState
-	volumes  map[siteMinute]bool
-	l1Parent map[string]string
-	l2Site   map[string]string
-	current  *siteState
-	vRows    int64
-	rRows    int64
+	beforeRow func() error
+	limits    *ExperimentLimits // nil without a budget
+	m         Manifest
+	episodes  map[string]bool // declared episode pseudonym -> seen in a record
+	proof     *CoverageProof
+	sites     map[string]*siteState
+	volumes   map[siteMinute]bool
+	l1Parent  map[string]string
+	l2Site    map[string]string
+	current   *siteState
+	vRows     int64
+	rRows     int64
 }
 
 func bundleError(field string) error { return fmt.Errorf("%w: %s", ErrBundle, field) }
 
-func newBundleCheck(m Manifest, proof *CoverageProof, identityVersion int) (*bundleCheck, error) {
+func newBundleCheck(m Manifest, proof *CoverageProof, identityVersion int, budget *InputBudget) (*bundleCheck, error) {
+	if budget != nil {
+		if budget.Err() != nil {
+			return nil, budget.Err()
+		}
+		if err := budget.l.CheckManifest(m); err != nil {
+			return nil, err
+		}
+		if proof != nil {
+			if err := budget.l.CheckProof(proof); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// Exported fields can change after decoding. Rebind the canonical bytes
 	// and take an owned snapshot before callbacks can touch the caller's data.
 	raw, err := EncodeManifest(m)
@@ -354,6 +416,9 @@ func newBundleCheck(m Manifest, proof *CoverageProof, identityVersion int) (*bun
 	}
 	c := &bundleCheck{m: m, proof: proof, sites: map[string]*siteState{}, volumes: map[siteMinute]bool{},
 		l1Parent: map[string]string{}, l2Site: map[string]string{}, episodes: map[string]bool{}}
+	if budget != nil {
+		c.limits = &budget.l
+	}
 	for _, id := range m.Identities {
 		if strings.HasPrefix(id.Pseudonym, "e-") {
 			c.episodes[id.Pseudonym] = false
@@ -443,6 +508,9 @@ func (c *bundleCheck) placed(s *siteState, minute int64) bool {
 }
 
 func (c *bundleCheck) volume(v Volume) error {
+	if err := c.row(nil); err != nil {
+		return err
+	}
 	s := c.sites[v.Site]
 	key := siteMinute{v.Site, v.Minute}
 	switch {
@@ -457,6 +525,9 @@ func (c *bundleCheck) volume(v Volume) error {
 	c.vRows++
 	var ok bool
 	if s.volumeBytes, ok = checkedSum(s.volumeBytes, v.Bytes); !ok {
+		if c.limits != nil {
+			return overflow("volume bytes")
+		}
 		return bundleError("volume bytes")
 	}
 	s.volumeLines[v.Minute] = v.Lines
@@ -469,6 +540,9 @@ func (c *bundleCheck) record(r Record) error {
 	s := c.sites[r.Site]
 	if s == nil {
 		return bundleError("record site")
+	}
+	if err := c.row(s); err != nil {
+		return err
 	}
 	if s != c.current {
 		if c.current != nil {
@@ -485,7 +559,7 @@ func (c *bundleCheck) record(r Record) error {
 		return bundleError("account")
 	case r.BotProof != "" && c.m.BotEvidence == nil:
 		return bundleError("bot evidence")
-	case r.Episode != "" && !c.declared(r.Episode):
+	case r.Episode != "" && !c.declaredEpisode(r.Episode):
 		return bundleError("episode identity")
 	case r.Seq <= s.seq, r.Seq > s.m.Lines, r.File < s.file, r.File >= len(s.inputs):
 		return bundleError("file order")
@@ -537,7 +611,106 @@ func sameExtent(a, b *Span) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-func (c *bundleCheck) declared(episode string) bool {
+// CheckMinuteEnd checks that the exclusive end of an inclusive Unix
+// minute is representable in seconds.
+func CheckMinuteEnd(to int64) error {
+	if to >= math.MaxInt64/60 {
+		return overflow("minute end")
+	}
+	return nil
+}
+
+// CheckProof checks time bounds before the proof is tiled or any
+// output opened. Proofs without a budget retain their full minute range.
+func (l ExperimentLimits) CheckProof(p *CoverageProof) error {
+	if len(p.Sites) > l.MaxSites {
+		return exceeds("max_sites", "proof sites")
+	}
+	for _, site := range p.Sites {
+		for _, span := range site.Spans {
+			if err := CheckMinuteEnd(span.To); err != nil {
+				return err
+			}
+		}
+		for _, exclusion := range site.Excluded {
+			if err := CheckMinuteEnd(exclusion.To); err != nil {
+				return err
+			}
+		}
+		for _, waiver := range site.Rejects {
+			if err := CheckMinuteEnd(waiver.To); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// CheckManifest holds the manifest's declared sizes to the limits before any
+// output is read: its period, its sites, its rows and each site's records.
+func (l ExperimentLimits) CheckManifest(m Manifest) error {
+	period := m.Period
+	minutes, ok := checkedSum(period.To-period.From, 1)
+	if !ok {
+		return overflow("period minutes")
+	}
+	if minutes > l.MaxCoverageMinutes {
+		return exceeds("max_coverage_minutes", "period minutes")
+	}
+	if err := CheckMinuteEnd(period.To); err != nil {
+		return err
+	}
+	if len(m.Sites) > l.MaxSites {
+		return exceeds("max_sites", "manifest sites")
+	}
+	var rows, volumes, records int64
+	for _, o := range m.Outputs {
+		if o.Kind == "volume" {
+			volumes = o.Rows
+		}
+		if rows, ok = checkedSum(rows, o.Rows); !ok {
+			return overflow("manifest rows")
+		}
+	}
+	if rows > l.MaxRows {
+		return exceeds("max_rows", "manifest rows")
+	}
+	for _, sm := range m.Sites {
+		if records, ok = checkedSum(records, sm.Records); !ok {
+			return overflow("site records")
+		}
+		if sm.Records > l.MaxSiteRecords {
+			return exceeds("max_site_records", "manifest records")
+		}
+	}
+	declared, ok := checkedSum(records, volumes)
+	if !ok {
+		return overflow("manifest rows")
+	}
+	if declared > l.MaxRows {
+		return exceeds("max_rows", "site records and volume")
+	}
+	return nil
+}
+
+// row holds one more streamed row, of site s when it is a record, to the
+// limits before any validator map grows for it.
+func (c *bundleCheck) row(s *siteState) error {
+	if c.limits != nil {
+		if c.vRows+c.rRows >= c.limits.MaxRows {
+			return exceeds("max_rows", "rows")
+		}
+		if s != nil && s.records >= c.limits.MaxSiteRecords {
+			return exceeds("max_site_records", "records")
+		}
+	}
+	if c.beforeRow != nil {
+		return c.beforeRow()
+	}
+	return nil
+}
+
+func (c *bundleCheck) declaredEpisode(episode string) bool {
 	if _, ok := c.episodes[episode]; !ok {
 		return false
 	}
@@ -634,31 +807,28 @@ func (c *bundleCheck) coverage(s *siteState) ([]Span, map[string]int64, error) {
 	for _, e := range s.proof.Excluded {
 		excluded[e.Reason] += e.To - e.From + 1
 	}
-	waived := map[int64]bool{}
-	var cut []Span
-	for _, w := range s.proof.Rejects {
-		var lines int64
-		switch w.Category {
-		case LossNoTarget:
-			for m, n := range s.volumeNoTarget {
-				if n > 0 && m >= w.From && m <= w.To {
-					lines += n
-					waived[m] = true
-				}
-			}
-		case LossOversized:
-			for _, u := range s.m.Untimed {
-				if b, ok := bracket(u, period, late); ok && u.Category == LossOversized && b.From >= w.From && b.To <= w.To {
-					lines += u.Lines
-				}
-			}
+	// Each loss belongs to at most one waiver, found by binary search; a
+	// waiver keeps its minutes only if its lines sum exactly.
+	waivers := sortedWaivers(s.proof.Rejects)
+	lines := make([]int64, len(waivers))
+	waive := func(i int, n int64) error {
+		var ok bool
+		if lines[i], ok = checkedSum(lines[i], n); !ok {
+			return proofError("rejects")
 		}
-		if lines != w.Lines {
-			return nil, nil, proofError("rejects")
-		}
+		return nil
 	}
+	var cut []Span
 	for m, n := range s.volumeNoTarget {
-		if (n > 0 && !waived[m]) || s.volumeUnbound[m] > 0 {
+		waiver := -1
+		if n > 0 {
+			if waiver = waiverFor(waivers, LossNoTarget, Span{From: m, To: m}); waiver >= 0 {
+				if err := waive(waiver, n); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+		if (n > 0 && waiver < 0) || s.volumeUnbound[m] > 0 {
 			cut = append(cut, Span{From: m, To: m})
 		}
 	}
@@ -667,12 +837,21 @@ func (c *bundleCheck) coverage(s *siteState) ([]Span, map[string]int64, error) {
 		if !ok {
 			continue
 		}
-		covered := false
-		for _, w := range s.proof.Rejects {
-			covered = covered || (u.Category == LossOversized && w.Category == LossOversized && b.From >= w.From && b.To <= w.To)
+		waiver := -1
+		if u.Category == LossOversized {
+			waiver = waiverFor(waivers, LossOversized, b)
 		}
-		if !covered {
+		if waiver < 0 {
 			cut = append(cut, b)
+			continue
+		}
+		if err := waive(waiver, u.Lines); err != nil {
+			return nil, nil, err
+		}
+	}
+	for i, w := range waivers {
+		if lines[i] != w.Lines {
+			return nil, nil, proofError("rejects")
 		}
 	}
 	coverage := subtract(s.proof.Spans, cut)
@@ -718,16 +897,31 @@ func floorMinute(sec int64) int64 {
 	return sec / 60
 }
 
-// subtract removes every minute of cut from sorted disjoint spans.
+// subtract removes every minute of cut from sorted disjoint spans. The
+// cuts are merged in a sorted copy and walked once with a forward cursor;
+// a cut reaching past one span stays in place for the next.
 func subtract(spans, cut []Span) []Span {
-	slices.SortFunc(cut, func(a, b Span) int { return cmp.Compare(a.From, b.From) })
+	cuts := slices.Clone(cut)
+	slices.SortFunc(cuts, func(a, b Span) int { return cmp.Compare(a.From, b.From) })
+	merged := cuts[:0]
+	for _, c := range cuts {
+		if n := len(merged); n > 0 && c.From <= merged[n-1].To {
+			merged[n-1].To = max(merged[n-1].To, c.To)
+			continue
+		}
+		merged = append(merged, c)
+	}
 	var out []Span
+	next := 0
 spansLoop:
 	for _, s := range spans {
+		for next < len(merged) && merged[next].To < s.From {
+			next++
+		}
 		from := s.From
-		for _, c := range cut {
-			if c.To < from || c.From > s.To {
-				continue
+		for _, c := range merged[next:] {
+			if c.From > s.To {
+				break
 			}
 			if c.From > from {
 				out = append(out, Span{From: from, To: c.From - 1})
@@ -739,9 +933,7 @@ spansLoop:
 			}
 			from = c.To + 1
 		}
-		if from <= s.To {
-			out = append(out, Span{From: from, To: s.To})
-		}
+		out = append(out, Span{From: from, To: s.To})
 	}
 	return out
 }

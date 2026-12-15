@@ -40,6 +40,12 @@ func runInventory(t *testing.T, dir, inventory string) error {
 // sharing the directory's salt and identity registry with other bundles.
 func convertBundle(t *testing.T, dir, bundle, inventory string, e env) error {
 	t.Helper()
+	return convertBundleLimited(t, dir, bundle, inventory, testLimitsFile, e)
+}
+
+// convertBundleLimited is convertBundle under the limits file at limits.
+func convertBundleLimited(t *testing.T, dir, bundle, inventory, limits string, e env) error {
+	t.Helper()
 	salt, inv := filepath.Join(dir, "salt"), filepath.Join(dir, bundle+".inventory.json")
 	if _, err := os.Stat(salt); err != nil {
 		if err = os.WriteFile(salt, bytes.Repeat([]byte{0x42}, 32), 0o600); err != nil {
@@ -51,7 +57,7 @@ func convertBundle(t *testing.T, dir, bundle, inventory string, e env) error {
 	}
 	return run(append(append([]string{"convert", "--salt-file", salt}, registryArgs(testRegistryPath(dir))...), "--inventory", inv,
 		"--out", filepath.Join(dir, bundle+".records.jsonl.gz"), "--volume-out", filepath.Join(dir, bundle+".volume.jsonl.gz"),
-		"--manifest", filepath.Join(dir, bundle+".manifest.json")), io.Discard, e)
+		"--manifest", filepath.Join(dir, bundle+".manifest.json"), "--limits", limits), io.Discard, e)
 }
 
 // prefixDigest gives every value of one pseudonym kind the same leading
@@ -202,7 +208,8 @@ func TestInventoryIdentityAndCollisionRefusal(t *testing.T) {
 			}
 			out := t.TempDir()
 			args := append([]string{"convert", "--salt-file", filepath.Join(dir, "salt"), "--registry", registry, "--inventory", inv,
-				"--out", filepath.Join(out, "r.jsonl.gz"), "--volume-out", filepath.Join(out, "v.jsonl.gz"), "--manifest", filepath.Join(out, "m.json")}, extra...)
+				"--out", filepath.Join(out, "r.jsonl.gz"), "--volume-out", filepath.Join(out, "v.jsonl.gz"), "--manifest", filepath.Join(out, "m.json"),
+				"--limits", testLimitsFile}, extra...)
 			return run(args, io.Discard, testEnv())
 		}
 		existingSalt := func(t *testing.T) string {
@@ -217,7 +224,7 @@ func TestInventoryIdentityAndCollisionRefusal(t *testing.T) {
 			if err := convert(t, dir, ""); err != nil {
 				t.Fatal(err)
 			}
-			salt, err := readSalt(osFS{}, filepath.Join(dir, "salt"))
+			salt, err := readSalt(osFS{}, filepath.Join(dir, "salt"), testLedger(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -250,7 +257,10 @@ func TestInventoryIdentityAndCollisionRefusal(t *testing.T) {
 	t.Run("registry must belong to the salt and stay private", func(t *testing.T) {
 		for name, prepare := range map[string]func(t *testing.T, registry string){
 			"world readable": func(t *testing.T, registry string) {
-				if err := os.WriteFile(registry, []byte(`{"format_version":1,"salt_fingerprint":"`+saltFingerprint(bytes.Repeat([]byte{0x42}, 32))+`","names":{}}`), 0o644); err != nil {
+				if err := os.WriteFile(registry, []byte(`{"format_version":1,"salt_fingerprint":"`+saltFingerprint(bytes.Repeat([]byte{0x42}, 32))+`","names":{}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(registry, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -308,7 +318,8 @@ func TestInventoryIdentityAndCollisionRefusal(t *testing.T) {
 			}
 			sites = append(sites, `{"name":"`+name+`","account":"acct`+twoDigits(i)+`","aliases":["`+name+`"],"logs":["`+path+`"]}`)
 		}
-		if err := convertBundle(t, dir, "r", period+`"sites":[`+strings.Join(sites, ",")+`]}`, testEnv()); err != nil {
+		limits := editedLimits(t, func(m map[string]any) { m["max_sites"] = len(sites) })
+		if err := convertBundleLimited(t, dir, "r", period+`"sites":[`+strings.Join(sites, ",")+`]}`, limits, testEnv()); err != nil {
 			t.Fatal(err)
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, "r.manifest.json"))
@@ -342,7 +353,7 @@ func TestInventoryIdentityAndCollisionRefusal(t *testing.T) {
 			if !ok {
 				t.Fatal("fixture did not parse")
 			}
-			c := newConverter(osFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil), testNow)
+			c := newConverter(osFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil, testLedger(t)), testNow)
 			sm := crawlreplay.SiteManifest{Labels: map[string]int64{}}
 			if row, _, _ := c.row(inv.Sites[0], &sm, rec, 0, 1); row.Referer != want {
 				t.Errorf("aliases %s: Referer class %d, want %d", aliases, row.Referer, want)
@@ -408,7 +419,7 @@ func TestInputSnapshotsMustBeStable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := newConverter(osFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil), testNow)
+		c := newConverter(osFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil, testLedger(t)), testNow)
 		if _, _, _, err := c.convertSite(inv.Sites[0], io.Discard); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
 		}
@@ -417,7 +428,7 @@ func TestInputSnapshotsMustBeStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newConverter(changingFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil), testNow)
+	c := newConverter(changingFS{}, inv, nil, newPseudonyms(bytes.Repeat([]byte{0x42}, 32), nil, testLedger(t)), testNow)
 	if _, _, _, err := c.convertSite(inv.Sites[0], io.Discard); !errors.Is(err, errInputIdentity) {
 		t.Fatalf("copy that changed while read: err = %v, want errInputIdentity", err)
 	}
@@ -433,7 +444,7 @@ func TestInputSnapshotRefusesRestoredMtime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newConverter(osFS{}, nil, nil, newPseudonyms(nil, nil), testNow)
+	c := newConverter(osFS{}, nil, nil, newPseudonyms(nil, nil, testLedger(t)), testNow)
 	changed := false
 	err = c.readInput(path, &crawlreplay.Input{}, func(logLine) error {
 		if changed {
@@ -505,7 +516,7 @@ func TestInputSnapshotBoundsGrowingRead(t *testing.T) {
 	}
 	defer w.Close()
 	fsys := &appendingFS{writer: w}
-	c := newConverter(fsys, nil, nil, newPseudonyms(nil, nil), testNow)
+	c := newConverter(fsys, nil, nil, newPseudonyms(nil, nil, testLedger(t)), testNow)
 	err = c.readInput(path, &crawlreplay.Input{}, func(logLine) error { return nil })
 	if !errors.Is(err, errInputIdentity) {
 		t.Fatalf("growing copy: err=%v, want errInputIdentity", err)
@@ -522,7 +533,7 @@ func TestCollisionUsesWholeDigest(t *testing.T) {
 				var d [sha256.Size]byte
 				d[len(d)-1] = value[0]
 				return d
-			})
+			}, testLedger(t))
 			n := 8
 			if kind == "domain" || kind == "account" {
 				n = 3
@@ -571,7 +582,8 @@ func TestCrossBundleIdentityKinds(t *testing.T) {
 					}
 				}
 				return run(append(append([]string{"convert", "--salt-file", salt}, registryArgs(testRegistryPath(dir))...), "--inventory", inv, "--labels", labels,
-					"--out", filepath.Join(dir, bundle+".records.jsonl.gz"), "--volume-out", filepath.Join(dir, bundle+".volume.jsonl.gz"), "--manifest", filepath.Join(dir, bundle+".manifest.json")), io.Discard, e)
+					"--out", filepath.Join(dir, bundle+".records.jsonl.gz"), "--volume-out", filepath.Join(dir, bundle+".volume.jsonl.gz"), "--manifest", filepath.Join(dir, bundle+".manifest.json"),
+					"--limits", testLimitsFile), io.Discard, e)
 			}
 			writeLog("192.0.2.10", "GET /c/?filter_a=1 HTTP/1.1")
 			if err := convert("first", "acct1", "first"); err != nil {
@@ -645,7 +657,7 @@ func TestRegistryHoldsSiteAccountAndEpisodeNames(t *testing.T) {
 func TestRegistryLockSurvivesReplacement(t *testing.T) {
 	path := testRegistryPath(t.TempDir())
 	fingerprint := saltFingerprint(bytes.Repeat([]byte{0x42}, 32))
-	first, err := openRegistry(osFS{}, path, fingerprint)
+	first, err := openRegistry(osFS{}, path, fingerprint, testLedger(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +669,7 @@ func TestRegistryLockSurvivesReplacement(t *testing.T) {
 	if err = first.save(); err != nil {
 		t.Fatal(err)
 	}
-	second, err := openRegistry(osFS{}, path, fingerprint)
+	second, err := openRegistry(osFS{}, path, fingerprint, testLedger(t))
 	if err == nil {
 		second.close()
 		t.Fatal("registry replacement released the conversion lock")
@@ -666,7 +678,7 @@ func TestRegistryLockSurvivesReplacement(t *testing.T) {
 		t.Fatalf("second conversion: %v", err)
 	}
 	first.close()
-	third, err := openRegistry(osFS{}, path, fingerprint)
+	third, err := openRegistry(osFS{}, path, fingerprint, testLedger(t))
 	if err != nil {
 		t.Fatal(err)
 	}

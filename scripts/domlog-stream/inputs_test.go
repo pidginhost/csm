@@ -127,13 +127,13 @@ func (replacingFS) OpenFile(name string, flag int, perm os.FileMode) (file, erro
 func TestRegistryLockRecheckedAfterLocking(t *testing.T) {
 	path := testRegistryPath(t.TempDir())
 	fingerprint := saltFingerprint([]byte(strings.Repeat("B", 32)))
-	if r, err := openRegistry(replacingFS{}, path, fingerprint); !errors.Is(err, errRegistry) {
+	if r, err := openRegistry(replacingFS{}, path, fingerprint, testLedger(t)); !errors.Is(err, errRegistry) {
 		if r != nil {
 			r.close()
 		}
 		t.Fatalf("lock replaced before locking: %v, want errRegistry", err)
 	}
-	r, err := openRegistry(osFS{}, path, fingerprint)
+	r, err := openRegistry(osFS{}, path, fingerprint, testLedger(t))
 	if err != nil {
 		t.Fatalf("an unreplaced lock must still work: %v", err)
 	}

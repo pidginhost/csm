@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"path/filepath"
 
 	"github.com/pidginhost/csm/internal/crawlid"
@@ -32,13 +33,23 @@ type experiment struct {
 	Bundles         []experimentBundle         `json:"bundles"`
 	Truth           []crawlreplay.EpisodeTruth `json:"truth"`
 
-	digest string
+	digest  string
+	entries int64
+	// fullBoundsDir and profileDir are the measurement flags' absolute
+	// directories, empty without them.
+	fullBoundsDir, profileDir string
 }
 
 type gridRun struct {
 	Params  crawlreplay.Params        `json:"params"`
 	Sketch  *crawlreplay.SketchParams `json:"sketch,omitempty"`
 	Shuffle uint64                    `json:"shuffle,omitempty"`
+	// Detail declares the detailed key state the run plans for; the
+	// limits hold it to the key and site caps.
+	Detail *crawlreplay.DetailBounds `json:"detail,omitempty"`
+	// FullBounds sizes the run's synthetic full-bounds measurement, which
+	// only --full-bounds runs.
+	FullBounds *fullBoundsRun `json:"full_bounds,omitempty"`
 }
 
 // experimentBundle names one bundle's files, relative to the experiment
@@ -51,6 +62,17 @@ type experimentBundle struct {
 	Role     string             `json:"role"`
 	Score    []crawlreplay.Span `json:"score,omitempty"`
 	States   []experimentState  `json:"states"`
+	// RestoreBefore and EvictBefore apply to every session before a later
+	// bundle: a snapshot restored under the same configuration, then the
+	// eviction of each listed key's detail.
+	RestoreBefore bool       `json:"restore_before,omitempty"`
+	EvictBefore   []eviction `json:"evict_before,omitempty"`
+}
+
+// eviction names one key whose detail every session drops.
+type eviction struct {
+	Site string            `json:"site"`
+	Key  crawlreplay.KeyID `json:"key"`
 }
 
 // experimentState declares a learning state over inclusive minutes for one
@@ -64,14 +86,22 @@ type experimentState struct {
 }
 
 // loadExperiment reads the experiment file once, in its closed form, and
-// checks everything that needs no bundle: versions, parameter sets, roles,
-// scoring spans and the shape of state declarations.
-func loadExperiment(path string) (experiment, error) {
-	raw, err := readInput(path)
-	if err != nil {
+// checks everything that needs no bundle: versions, parameter sets and
+// fixtures against the limits, roles, scoring spans and the shape of state
+// declarations.
+func loadExperiment(path string, l crawlreplay.ExperimentLimits) (experiment, error) {
+	raw, err := readControl(path, maxControlBytes)
+	if err != nil || len(raw) > maxControlBytes {
 		return experiment{}, errExperiment
 	}
-	var x experiment
+	elements, err := countElements(raw, l.MaxEntries, "runs", l.MaxRuns)
+	if err != nil {
+		if errors.Is(err, errLimits) {
+			return experiment{}, errLimits
+		}
+		return experiment{}, errExperiment
+	}
+	x := experiment{entries: elements}
 	if err = crawlreplay.DecodeStrictJSON(raw, &x); err != nil {
 		return experiment{}, errExperiment
 	}
@@ -85,15 +115,16 @@ func loadExperiment(path string) (experiment, error) {
 	if crawlreplay.ValidateTruth(x.Truth) != nil {
 		return experiment{}, errTruth
 	}
-	for _, r := range x.Runs {
-		if r.Params.Validate() != nil || (r.Sketch != nil && (r.Sketch.M <= r.Params.K || r.Sketch.H < r.Params.D+r.Params.K)) {
-			return experiment{}, errGrid
+	// Parameter domains stay grid errors; caps and overflow, checked
+	// before any comparison could wrap, are limit refusals.
+	if err = l.Validate(workloadOf(x)); err != nil {
+		if errors.Is(err, crawlreplay.ErrLimits) {
+			return experiment{}, errLimits
 		}
+		return experiment{}, errGrid
 	}
-	for _, f := range x.Fixtures {
-		if f.Validate() != nil {
-			return experiment{}, errGrid
-		}
+	if int64(x.Window) > l.MaxCoverageMinutes {
+		return experiment{}, errLimits
 	}
 	dir := filepath.Dir(path)
 	for i := range x.Bundles {
@@ -116,14 +147,30 @@ func loadExperiment(path string) (experiment, error) {
 			if s.From <= 0 || s.To < s.From || (j > 0 && s.From <= b.Score[j-1].To) {
 				return experiment{}, errExperiment
 			}
+			if crawlreplay.CheckMinuteEnd(s.To) != nil || s.To-b.Score[0].From >= l.MaxCoverageMinutes {
+				return experiment{}, errLimits
+			}
 		}
 		for _, st := range b.States {
 			if st.From <= 0 || st.To < st.From || (st.Site != "" && !crawlreplay.ValidSite(st.Site)) || (st.Key != nil && st.Site == "") {
 				return experiment{}, errExperiment
 			}
+			if crawlreplay.CheckMinuteEnd(st.To) != nil || st.To-st.From >= l.MaxCoverageMinutes {
+				return experiment{}, errLimits
+			}
 		}
 		if len(x.Runs) > 0 && b.Coverage == "" {
 			return experiment{}, errCoverage
+		}
+		if (b.RestoreBefore || len(b.EvictBefore) > 0) && (i == 0 || len(x.Runs) == 0) {
+			return experiment{}, errExperiment
+		}
+		targets := map[eviction]bool{}
+		for _, ev := range b.EvictBefore {
+			if !crawlreplay.ValidSite(ev.Site) || targets[ev] {
+				return experiment{}, errExperiment
+			}
+			targets[ev] = true
 		}
 	}
 	return x, nil

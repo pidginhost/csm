@@ -194,6 +194,9 @@ func readRows[T row](r io.Reader, fn func(T) error) error {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
+			if errors.Is(err, ErrLimits) {
+				return err
+			}
 			return fmt.Errorf("row %d: %w", n, ErrDecode)
 		}
 		var v T

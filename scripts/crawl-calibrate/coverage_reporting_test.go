@@ -174,12 +174,12 @@ func TestCalibrationLatenessIncludesExcludedRecords(t *testing.T) {
 		{name: "all records excluded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := newCalibration(experiment{Window: 1})
+			c, err := newCalibration(experiment{Window: 1}, testLimits(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			c.begin(experimentBundle{Coverage: "proof"})
-			if err := c.bundleSites([]crawlreplay.BundleSite{{Site: attackSite, Coverage: tc.coverage}}); err != nil {
+			if err = c.bundleSites([]crawlreplay.BundleSite{{Site: attackSite, Coverage: tc.coverage}}); err != nil {
 				t.Fatal(err)
 			}
 			// File 0 has a three-minute inversion. File 1 starts with an
@@ -190,14 +190,17 @@ func TestCalibrationLatenessIncludesExcludedRecords(t *testing.T) {
 				if i == 2 {
 					r.File = 1
 				}
-				if err := c.record(r); err != nil {
+				if err = c.record(r); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := c.flush(); err != nil {
+			if err = c.flush(); err != nil {
 				t.Fatal(err)
 			}
-			sh := c.shapes.report()
+			sh, err := c.shapes.report()
+			if err != nil {
+				t.Fatal(err)
+			}
 			if want := (crawlreplay.Quantiles{N: 3, P50: 0, P99: 180, Max: 180}); sh.Lateness != want {
 				t.Errorf("lateness = %+v, want %+v", sh.Lateness, want)
 			}

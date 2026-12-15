@@ -390,6 +390,13 @@ func TestSubtractBoundaryLoss(t *testing.T) {
 	}
 }
 
+func TestBudgetedCoverageCuts(t *testing.T) {
+	got := subtract([]Span{{From: 1, To: 5}, {From: 8, To: 12}}, []Span{{From: 10, To: 10}, {From: 3, To: 8}, {From: 4, To: 9}})
+	if !slices.Equal(got, []Span{{From: 1, To: 2}, {From: 11, To: 12}}) {
+		t.Fatalf("cuts = %+v", got)
+	}
+}
+
 func TestBundleRejectsChangedProof(t *testing.T) {
 	f := buildBundle(t, bundleStages{})
 	raw, err := json.Marshal(wholeProof(t, f))

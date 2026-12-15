@@ -1,0 +1,15 @@
+{
+  "max_input_bytes": 67108864,
+  "max_total_input_bytes": 268435456,
+  "max_rows": 1000000,
+  "max_site_records": 1000000,
+  "max_sites": 16,
+  "max_keys": 256,
+  "max_coverage_minutes": 100000,
+  "max_fixture_rows": 1000000,
+  "max_runs": 4,
+  "max_report_events": 1000,
+  "max_state_bytes": 1073741824,
+  "max_entries": 16000000,
+  "max_work_units": 68719476736
+}

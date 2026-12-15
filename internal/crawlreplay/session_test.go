@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -1036,5 +1037,52 @@ func TestAncestorDeclarationsFreezeDescendants(t *testing.T) {
 				t.Fatalf("child slot %+v after %+v, want learning %t", got, trained, tc.learns)
 			}
 		})
+	}
+}
+
+// TestSessionKeys pins the derivation the calibrator's key cap counts with:
+// nil for a record the session skips, and for the rest exactly the keys the
+// session then holds.
+func TestSessionKeys(t *testing.T) {
+	s := NewSynth(testSite, 1)
+	m := fixtureStart
+	expensive := s.Pool(Traffic{From: m, To: m, PerMinute: 2, L2: SynthKey(1), L1: SynthKey(2)}, 2)
+	dynamic := s.Pool(Traffic{From: m, To: m, PerMinute: 2}, 2)
+	other := s.Pool(Traffic{From: m, To: m, PerMinute: 1}, 1)
+	for i := range other {
+		other[i].Class = ClassOther
+	}
+	infra := s.Pool(Traffic{From: m, To: m, PerMinute: 1, L2: SynthKey(5), L1: SynthKey(6)}, 1)
+	for i := range infra {
+		infra[i].Infra = true
+	}
+	for _, r := range slices.Concat(other, infra) {
+		if keys := SessionKeys(&r); keys != nil {
+			t.Fatalf("skipped record keys %v, want nil", keys)
+		}
+	}
+	if got, want := SessionKeys(&expensive[0]), []KeyID{{Level: 3}, {Level: 2, Key: SynthKey(1)},
+		{Level: 1, Key: SynthKey(2), Parent: SynthKey(1)}}; !slices.Equal(got, want) {
+		t.Fatalf("expensive record keys %v, want %v", got, want)
+	}
+	if got := SessionKeys(&dynamic[0]); !slices.Equal(got, []KeyID{{Level: 3}}) {
+		t.Fatalf("dynamic record keys %v, want the site key", got)
+	}
+
+	recs := slices.Concat(expensive, dynamic, other, infra)
+	derived := map[KeyID]bool{}
+	for i := range recs {
+		for _, id := range SessionKeys(&recs[i]) {
+			derived[id] = true
+		}
+	}
+	session := mustSession(t, SessionConfig{Params: fixtureParams()})
+	feedTicks(t, session, segment(testSite, recs, nil, Span{From: m, To: m}))
+	held := map[KeyID]bool{}
+	for id := range session.sites[testSite].keys {
+		held[id] = true
+	}
+	if !maps.Equal(held, derived) {
+		t.Fatalf("session holds %v, SessionKeys derives %v", held, derived)
 	}
 }
