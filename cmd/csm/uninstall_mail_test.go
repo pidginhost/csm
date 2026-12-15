@@ -58,6 +58,9 @@ func TestUninstallKeepsMailStateWithoutPurge(t *testing.T) {
 
 func TestUninstallStopsBeforeRemovalWhenMailCannotBeReverted(t *testing.T) {
 	for name, set := range map[string]func(*installerOperations){
+		"preflight fails": func(o *installerOperations) {
+			o.preflightMailPurge = func() error { return errors.New("1 replaced copy") }
+		},
 		"revert fails": func(o *installerOperations) {
 			o.revertMailIntegrations = func() error { return errors.New("rspamd check failed") }
 		},
@@ -79,8 +82,13 @@ func TestUninstallStopsBeforeRemovalWhenMailCannotBeReverted(t *testing.T) {
 			inst.operations.mailPurgeBlocker = func() error { return nil }
 			inst.operations.purgeMailState = func() error { events = append(events, "purge mail"); return nil }
 			set(inst.operations)
-			if err := inst.Uninstall(true); err == nil || len(events) != 0 {
+			err := inst.Uninstall(true)
+			if err == nil || len(events) != 0 {
 				t.Fatalf("err=%v events=%v", err, events)
+			}
+			// Uninstall stopped the daemon before it stopped itself.
+			if !strings.Contains(err.Error(), "systemctl start csm") {
+				t.Fatalf("err = %v, want how to restart the stopped daemon", err)
 			}
 		})
 	}

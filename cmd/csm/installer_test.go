@@ -193,8 +193,8 @@ func TestUninstallFailsOnGenuineImmutableClearError(t *testing.T) {
 		},
 	}
 	err := inst.Uninstall(false)
-	if err == nil || !strings.Contains(err.Error(), "clearing binary immutable flag") {
-		t.Fatalf("Uninstall error = %v, want immutable-clear failure", err)
+	if err == nil || !strings.Contains(err.Error(), "clearing binary immutable flag") || !strings.Contains(err.Error(), "systemctl start csm") {
+		t.Fatalf("Uninstall error = %v, want immutable-clear failure and how to restart", err)
 	}
 	if removed {
 		t.Fatal("uninstall removed files after a genuine immutable-clear failure")
@@ -850,8 +850,8 @@ func TestInstallerUninstallRefusesDeletionWhileDaemonStillLive(t *testing.T) {
 	}
 
 	err := inst.Uninstall(false)
-	if err == nil || !strings.Contains(err.Error(), "still running") {
-		t.Fatalf("Uninstall error = %v, want daemon still running", err)
+	if err == nil || !strings.Contains(err.Error(), "still running") || strings.Contains(err.Error(), "systemctl start") {
+		t.Fatalf("Uninstall error = %v, want daemon still running without a restart hint", err)
 	}
 	if removed {
 		t.Fatal("uninstall removed files while daemon was still live")
