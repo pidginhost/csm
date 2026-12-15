@@ -104,11 +104,13 @@ type DetailBounds struct {
 	K2 int `json:"k2"`
 }
 
-// WorkloadRun is one parameter set as the limits see it.
+// WorkloadRun is one parameter set as the limits see it. Measurement,
+// when set, adds one synthetic full-bounds measurement of the run.
 type WorkloadRun struct {
-	Params Params
-	Sketch *SketchParams
-	Detail *DetailBounds
+	Params      Params
+	Sketch      *SketchParams
+	Detail      *DetailBounds
+	Measurement *MeasurementBounds
 }
 
 // Workload is everything an experiment replays besides its bundles.
@@ -150,6 +152,9 @@ func (r WorkloadRun) validate() error {
 	}
 	if d := r.Detail; d != nil && (d.S < 1 || d.K1 < 1 || d.K2 < 1) {
 		return ErrParams
+	}
+	if m := r.Measurement; m != nil {
+		return m.validate(r)
 	}
 	return nil
 }
@@ -223,6 +228,12 @@ func (l ExperimentLimits) keyBytes(r WorkloadRun) (int64, error) {
 			return 0, exceeds("max_keys", "detail keys")
 		}
 	}
+	return packedKeyBytes(r)
+}
+
+// packedKeyBytes is the packed state of one key of run r: its exact
+// window totals and profile and, with a sketch, its summaries.
+func packedKeyBytes(r WorkloadRun) (int64, error) {
 	perKey, ok := exactKeyBytes(r.Params.W)
 	if !ok {
 		return 0, overflow("state bytes")
@@ -420,9 +431,9 @@ func FixtureEntries(f Fixture, r WorkloadRun) (int64, error) {
 // Validate refuses a workload whose settings or derived sizes pass the
 // limits, before anything is allocated for it. It checks the limits, the
 // run count, every run's and fixture's domain (ErrParams, ErrFixture),
-// then each run's sizes, each fixture's times and sizes, the packed state
-// all sessions reserve and the fixtures' total work. Caps and overflow
-// return a *LimitError.
+// then each run's sizes and measurement, each fixture's times and sizes,
+// the packed state all sessions reserve and the measurements' and
+// fixtures' total work. Caps and overflow return a *LimitError.
 func (l ExperimentLimits) Validate(w Workload) error {
 	if err := l.Check(); err != nil {
 		return err
@@ -446,8 +457,9 @@ func (l ExperimentLimits) Validate(w Workload) error {
 		names[f.Name] = true
 	}
 	// Every run's sessions live through the whole experiment, each with up
-	// to max_keys keys; one fixture replay at a time adds its own keys.
-	var state, largest int64
+	// to max_keys keys; one fixture replay at a time adds its own keys, and
+	// one measurement at a time its two sessions and checkpoint copies.
+	var state, largest, measured, measureWork int64
 	for _, r := range w.Runs {
 		perKey, err := l.keyBytes(r)
 		if err != nil {
@@ -461,6 +473,20 @@ func (l ExperimentLimits) Validate(w Workload) error {
 			return overflow("state bytes")
 		}
 		largest = max(largest, perKey)
+		if r.Measurement != nil {
+			plan, err := l.checkMeasurement(r)
+			if err != nil {
+				return err
+			}
+			measured = max(measured, plan.bytes)
+			if measureWork, ok = checkedSum(measureWork, plan.work); !ok {
+				return overflow("work units")
+			}
+		}
+	}
+	state, ok := checkedSum(state, measured)
+	if !ok {
+		return overflow("state bytes")
 	}
 	for _, f := range w.Fixtures {
 		if _, err := l.checkFixture(f); err != nil {
@@ -479,7 +505,10 @@ func (l ExperimentLimits) Validate(w Workload) error {
 	if state > l.MaxStateBytes {
 		return exceeds("max_state_bytes", "state bytes")
 	}
-	var work int64
+	work := measureWork
+	if work > l.MaxWorkUnits {
+		return exceeds("max_work_units", "measurements")
+	}
 	for _, r := range w.Runs {
 		for _, f := range w.Fixtures {
 			entries, err := FixtureEntries(f, r)

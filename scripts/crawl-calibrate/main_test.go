@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/crawlreplay"
 )
@@ -222,6 +223,18 @@ func (b bundle) experiment() experiment {
 		Bundles: []experimentBundle{b.entry(roleScoring)},
 		Truth:   []crawlreplay.EpisodeTruth{{Episode: attackEpisode, Label: crawlreplay.LabelAttack, Site: attackSite, Keys: attackKeys}},
 	}
+}
+
+// fullExperiment adds a synthetic measured configuration to the bundle's
+// run: two inventory sites, one detailed with two L1 keys under one L2, 20
+// measured minutes after a week of history, one retired ID, 300 requests
+// per leaf, and a read budget of 4096 bytes per file and 6144 per tick.
+func fullExperiment(b bundle) experiment {
+	x := b.experiment()
+	x.Runs[0].Detail = &crawlreplay.DetailBounds{S: 1, K1: 2, K2: 1}
+	x.Runs[0].FullBounds = &fullBoundsRun{Inventory: 2, Minutes: 20, Retired: 1, RetentionMinutes: 10080, PerKey: 300, Seed: 9,
+		ReadBudget: crawlreplay.ReadBudget{PerFileBytes: 4096, PerTickBytes: 6144, PerFile: time.Minute, PerTick: 2 * time.Minute}}
+	return x
 }
 
 // with writes x beside the bundle and returns arguments that replay it.

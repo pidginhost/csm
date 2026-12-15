@@ -35,6 +35,9 @@ type experiment struct {
 
 	digest  string
 	entries int64
+	// fullBoundsDir and profileDir are the measurement flags' absolute
+	// directories, empty without them.
+	fullBoundsDir, profileDir string
 }
 
 type gridRun struct {
@@ -44,6 +47,9 @@ type gridRun struct {
 	// Detail declares the detailed key state the run plans for; the
 	// limits hold it to the key and site caps.
 	Detail *crawlreplay.DetailBounds `json:"detail,omitempty"`
+	// FullBounds sizes the run's synthetic full-bounds measurement, which
+	// only --full-bounds runs.
+	FullBounds *fullBoundsRun `json:"full_bounds,omitempty"`
 }
 
 // experimentBundle names one bundle's files, relative to the experiment
