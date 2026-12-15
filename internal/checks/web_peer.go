@@ -443,6 +443,11 @@ func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResul
 	defer x.mu.Unlock()
 	client = client.Unmap()
 	result := crawlPeerResult{verdict: x.verdictLocked(client, at)}
+	// A dropped relayed line may have been a proxy visit, and a proxy
+	// visit holds a range: dropping it must not release one.
+	if result.verdict == PeerUnknown && x.dropped.since(client, at.Add(-webPeerWindow)) {
+		result.verdict = PeerProxied
+	}
 	if seen := x.direct[client]; seen != nil {
 		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
 		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, func(r peerRun) bool {
