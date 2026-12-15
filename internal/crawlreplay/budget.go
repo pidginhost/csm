@@ -193,6 +193,15 @@ func (l ExperimentLimits) keyBytes(r WorkloadRun) (int64, error) {
 		if _, err := composeWork(r); err != nil {
 			return 0, err
 		}
+		// Adjacent bundles can each supply a full site's records to
+		// one minute. Each of the K upper bounds may count the window.
+		window, ok := mulInt64(int64(r.Params.W), l.MaxSiteRecords)
+		if !ok {
+			return 0, overflow("window count")
+		}
+		if _, ok = mulInt64(int64(r.Params.K), window); !ok {
+			return 0, overflow("k*window count")
+		}
 	}
 	if d := r.Detail; d != nil {
 		perSite, ok := checkedSum(int64(d.K1), int64(d.K2))
@@ -341,8 +350,8 @@ func SegmentWork(r WorkloadRun, rows, minutes, keys int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Space-Saving insertions scan up to M counters per key.
-	inserts, ok := mulInt64(int64(r.Sketch.M), 3)
+	// A replacement scans M counters and inserting a hash shifts up to H entries.
+	inserts, ok := sumProducts([2]int64{int64(r.Sketch.M), 3}, [2]int64{int64(r.Sketch.H), 3})
 	if !ok {
 		return 0, overflow("work units")
 	}
@@ -368,11 +377,44 @@ func FixtureWork(f Fixture, r WorkloadRun) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	total, ok := checkedSum(rows, replay)
+	total, ok := checkedSum(rows, replay, int64(f.Pool), int64(f.PaddingSources))
 	if !ok {
 		return 0, overflow("work units")
 	}
 	return total, nil
+}
+
+// FixtureEntries bounds the temporary entries of a single cold replay.
+// Generation holds a pool or padding sources alongside generated rows.
+// Replay holds records, buckets, onset minutes, per-key minute and window
+// bindings, and (for paired sessions) pending decisions and transitions.
+func FixtureEntries(f Fixture, r WorkloadRun) (int64, error) {
+	rows, err := fixtureRows(f)
+	if err != nil {
+		return 0, err
+	}
+	minutes, ok := checkedSum(int64(f.Train), int64(f.Minutes))
+	if !ok {
+		return 0, overflow("fixture end")
+	}
+	if r.Sketch != nil {
+		if _, ok = mulInt64(int64(r.Params.K), rows); !ok {
+			return 0, overflow("k*fixture rows")
+		}
+	}
+	generation, ok := sumProducts([2]int64{rows, 2}, [2]int64{int64(max(f.Pool, f.PaddingSources)), 1})
+	if !ok {
+		return 0, overflow("fixture entries")
+	}
+	sessions, pending := int64(1), int64(0)
+	if r.Sketch != nil {
+		sessions, pending = 2, 2*fixtureKeys
+	}
+	replay, ok := sumProducts([2]int64{rows, 3 + 6*sessions}, [2]int64{minutes, pending + fixtureKeys})
+	if !ok {
+		return 0, overflow("fixture entries")
+	}
+	return max(generation, replay), nil
 }
 
 // Validate refuses a workload whose settings or derived sizes pass the
@@ -440,6 +482,13 @@ func (l ExperimentLimits) Validate(w Workload) error {
 	var work int64
 	for _, r := range w.Runs {
 		for _, f := range w.Fixtures {
+			entries, err := FixtureEntries(f, r)
+			if err != nil {
+				return err
+			}
+			if entries > l.MaxEntries {
+				return exceeds("max_entries", "fixture entries")
+			}
 			n, err := FixtureWork(f, r)
 			if err != nil {
 				return err
@@ -448,10 +497,10 @@ func (l ExperimentLimits) Validate(w Workload) error {
 			if work, ok = checkedSum(work, n); !ok {
 				return overflow("work units")
 			}
+			if work > l.MaxWorkUnits {
+				return exceeds("max_work_units", "fixtures")
+			}
 		}
-	}
-	if work > l.MaxWorkUnits {
-		return exceeds("max_work_units", "fixtures")
 	}
 	return nil
 }
@@ -522,6 +571,9 @@ func (r *budgetReader) Read(p []byte) (int, error) {
 	if b.err != nil {
 		return 0, b.err
 	}
+	if len(p) == 0 {
+		return 0, nil
+	}
 	file, total := b.l.MaxInputBytes-r.read, b.l.MaxTotalInputBytes-b.total
 	allow := min(file, total)
 	if allow <= 0 {
@@ -537,7 +589,7 @@ func (r *budgetReader) Read(p []byte) (int, error) {
 		return 0, b.err
 	}
 	if int64(len(p)) > allow {
-		p = p[:allow]
+		p = p[:allow:allow]
 	}
 	n, err := r.r.Read(p)
 	r.read += int64(n)

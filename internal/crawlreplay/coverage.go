@@ -230,9 +230,12 @@ type BundleInput struct {
 // returns an error, which it can do after the last callback.
 // Sites receives an owned copy, independent of validation and return values.
 type BundleVisitor struct {
-	Volume func(Volume) error
-	Sites  func([]BundleSite) error
-	Record func(Record) error
+	// BeforeRow reserves work and validator entries before a decoded
+	// volume or record row can grow any maps.
+	BeforeRow func() error
+	Volume    func(Volume) error
+	Sites     func([]BundleSite) error
+	Record    func(Record) error
 }
 
 // BundleSite is one validated site. Extent is the observed first and last
@@ -258,7 +261,7 @@ type BundleSite struct {
 // decoder or visitor error it caused.
 func ValidateBundle(in BundleInput, identityVersion int, v BundleVisitor) ([]BundleSite, error) {
 	sites, err := validateBundle(in, identityVersion, v)
-	if err != nil && in.Budget != nil && in.Budget.Err() != nil {
+	if in.Budget != nil && in.Budget.Err() != nil {
 		return nil, in.Budget.Err()
 	}
 	return sites, err
@@ -269,6 +272,7 @@ func validateBundle(in BundleInput, identityVersion int, v BundleVisitor) ([]Bun
 	if err != nil {
 		return nil, err
 	}
+	c.beforeRow = v.BeforeRow
 	counted := func(r io.Reader) io.Reader {
 		if in.Budget == nil {
 			return r
@@ -363,22 +367,36 @@ type inputState struct {
 }
 
 type bundleCheck struct {
-	limits   *ExperimentLimits // nil without a budget
-	m        Manifest
-	episodes map[string]bool // declared episode pseudonym -> seen in a record
-	proof    *CoverageProof
-	sites    map[string]*siteState
-	volumes  map[siteMinute]bool
-	l1Parent map[string]string
-	l2Site   map[string]string
-	current  *siteState
-	vRows    int64
-	rRows    int64
+	beforeRow func() error
+	limits    *ExperimentLimits // nil without a budget
+	m         Manifest
+	episodes  map[string]bool // declared episode pseudonym -> seen in a record
+	proof     *CoverageProof
+	sites     map[string]*siteState
+	volumes   map[siteMinute]bool
+	l1Parent  map[string]string
+	l2Site    map[string]string
+	current   *siteState
+	vRows     int64
+	rRows     int64
 }
 
 func bundleError(field string) error { return fmt.Errorf("%w: %s", ErrBundle, field) }
 
 func newBundleCheck(m Manifest, proof *CoverageProof, identityVersion int, budget *InputBudget) (*bundleCheck, error) {
+	if budget != nil {
+		if budget.Err() != nil {
+			return nil, budget.Err()
+		}
+		if err := budget.l.CheckManifest(m); err != nil {
+			return nil, err
+		}
+		if proof != nil {
+			if err := budget.l.CheckProof(proof); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// Exported fields can change after decoding. Rebind the canonical bytes
 	// and take an owned snapshot before callbacks can touch the caller's data.
 	raw, err := EncodeManifest(m)
@@ -400,9 +418,6 @@ func newBundleCheck(m Manifest, proof *CoverageProof, identityVersion int, budge
 		l1Parent: map[string]string{}, l2Site: map[string]string{}, episodes: map[string]bool{}}
 	if budget != nil {
 		c.limits = &budget.l
-		if err := c.declared(); err != nil {
-			return nil, err
-		}
 	}
 	for _, id := range m.Identities {
 		if strings.HasPrefix(id.Pseudonym, "e-") {
@@ -510,6 +525,9 @@ func (c *bundleCheck) volume(v Volume) error {
 	c.vRows++
 	var ok bool
 	if s.volumeBytes, ok = checkedSum(s.volumeBytes, v.Bytes); !ok {
+		if c.limits != nil {
+			return overflow("volume bytes")
+		}
 		return bundleError("volume bytes")
 	}
 	s.volumeLines[v.Minute] = v.Lines
@@ -593,10 +611,45 @@ func sameExtent(a, b *Span) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-// declared holds the manifest's declared sizes to the limits before any
+// CheckMinuteEnd checks that the exclusive end of an inclusive Unix
+// minute is representable in seconds.
+func CheckMinuteEnd(to int64) error {
+	if to >= math.MaxInt64/60 {
+		return overflow("minute end")
+	}
+	return nil
+}
+
+// CheckProof checks time bounds before the proof is tiled or any
+// output opened. Proofs without a budget retain their full minute range.
+func (l ExperimentLimits) CheckProof(p *CoverageProof) error {
+	if len(p.Sites) > l.MaxSites {
+		return exceeds("max_sites", "proof sites")
+	}
+	for _, site := range p.Sites {
+		for _, span := range site.Spans {
+			if err := CheckMinuteEnd(span.To); err != nil {
+				return err
+			}
+		}
+		for _, exclusion := range site.Excluded {
+			if err := CheckMinuteEnd(exclusion.To); err != nil {
+				return err
+			}
+		}
+		for _, waiver := range site.Rejects {
+			if err := CheckMinuteEnd(waiver.To); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// CheckManifest holds the manifest's declared sizes to the limits before any
 // output is read: its period, its sites, its rows and each site's records.
-func (c *bundleCheck) declared() error {
-	l, period := c.limits, c.m.Period
+func (l ExperimentLimits) CheckManifest(m Manifest) error {
+	period := m.Period
 	minutes, ok := checkedSum(period.To-period.From, 1)
 	if !ok {
 		return overflow("period minutes")
@@ -604,19 +657,17 @@ func (c *bundleCheck) declared() error {
 	if minutes > l.MaxCoverageMinutes {
 		return exceeds("max_coverage_minutes", "period minutes")
 	}
-	// Minutes become seconds and successors later: both must exist.
-	end, ok := checkedSum(period.To, 1)
-	if ok {
-		_, ok = mulInt64(end, 60)
+	if err := CheckMinuteEnd(period.To); err != nil {
+		return err
 	}
-	if !ok {
-		return overflow("period end")
-	}
-	if len(c.m.Sites) > l.MaxSites {
+	if len(m.Sites) > l.MaxSites {
 		return exceeds("max_sites", "manifest sites")
 	}
-	var rows int64
-	for _, o := range c.m.Outputs {
+	var rows, volumes, records int64
+	for _, o := range m.Outputs {
+		if o.Kind == "volume" {
+			volumes = o.Rows
+		}
 		if rows, ok = checkedSum(rows, o.Rows); !ok {
 			return overflow("manifest rows")
 		}
@@ -624,10 +675,20 @@ func (c *bundleCheck) declared() error {
 	if rows > l.MaxRows {
 		return exceeds("max_rows", "manifest rows")
 	}
-	for _, sm := range c.m.Sites {
+	for _, sm := range m.Sites {
+		if records, ok = checkedSum(records, sm.Records); !ok {
+			return overflow("site records")
+		}
 		if sm.Records > l.MaxSiteRecords {
 			return exceeds("max_site_records", "manifest records")
 		}
+	}
+	declared, ok := checkedSum(records, volumes)
+	if !ok {
+		return overflow("manifest rows")
+	}
+	if declared > l.MaxRows {
+		return exceeds("max_rows", "site records and volume")
 	}
 	return nil
 }
@@ -635,14 +696,16 @@ func (c *bundleCheck) declared() error {
 // row holds one more streamed row, of site s when it is a record, to the
 // limits before any validator map grows for it.
 func (c *bundleCheck) row(s *siteState) error {
-	if c.limits == nil {
-		return nil
+	if c.limits != nil {
+		if c.vRows+c.rRows >= c.limits.MaxRows {
+			return exceeds("max_rows", "rows")
+		}
+		if s != nil && s.records >= c.limits.MaxSiteRecords {
+			return exceeds("max_site_records", "records")
+		}
 	}
-	if c.vRows+c.rRows >= c.limits.MaxRows {
-		return exceeds("max_rows", "rows")
-	}
-	if s != nil && s.records >= c.limits.MaxSiteRecords {
-		return exceeds("max_site_records", "records")
+	if c.beforeRow != nil {
+		return c.beforeRow()
 	}
 	return nil
 }

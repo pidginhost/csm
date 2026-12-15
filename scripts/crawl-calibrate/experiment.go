@@ -33,7 +33,8 @@ type experiment struct {
 	Bundles         []experimentBundle         `json:"bundles"`
 	Truth           []crawlreplay.EpisodeTruth `json:"truth"`
 
-	digest string
+	digest  string
+	entries int64
 }
 
 type gridRun struct {
@@ -76,7 +77,14 @@ func loadExperiment(path string, l crawlreplay.ExperimentLimits) (experiment, er
 	if err != nil || len(raw) > maxControlBytes {
 		return experiment{}, errExperiment
 	}
-	var x experiment
+	elements, err := countElements(raw, l.MaxEntries, "runs", l.MaxRuns)
+	if err != nil {
+		if errors.Is(err, errLimits) {
+			return experiment{}, errLimits
+		}
+		return experiment{}, errExperiment
+	}
+	x := experiment{entries: elements}
 	if err = crawlreplay.DecodeStrictJSON(raw, &x); err != nil {
 		return experiment{}, errExperiment
 	}
@@ -122,10 +130,16 @@ func loadExperiment(path string, l crawlreplay.ExperimentLimits) (experiment, er
 			if s.From <= 0 || s.To < s.From || (j > 0 && s.From <= b.Score[j-1].To) {
 				return experiment{}, errExperiment
 			}
+			if crawlreplay.CheckMinuteEnd(s.To) != nil || s.To-b.Score[0].From >= l.MaxCoverageMinutes {
+				return experiment{}, errLimits
+			}
 		}
 		for _, st := range b.States {
 			if st.From <= 0 || st.To < st.From || (st.Site != "" && !crawlreplay.ValidSite(st.Site)) || (st.Key != nil && st.Site == "") {
 				return experiment{}, errExperiment
+			}
+			if crawlreplay.CheckMinuteEnd(st.To) != nil || st.To-st.From >= l.MaxCoverageMinutes {
+				return experiment{}, errLimits
 			}
 		}
 		if len(x.Runs) > 0 && b.Coverage == "" {

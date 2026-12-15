@@ -241,7 +241,10 @@ func (sc *Scorer) Observe(site string, records []Record, score []Span) error {
 			}
 		}
 		o.t, o.counted = merged.t, merged.counted
-		o.minutes = append(o.minutes, minutes[es]...)
+		// Retain only distinct minutes, even for a burst of requests
+		// at the same onset. Segment order need not be chronological.
+		slices.Sort(minutes[es])
+		o.minutes = append(o.minutes, slices.Compact(minutes[es])...)
 		slices.Sort(o.minutes)
 		o.minutes = slices.Compact(o.minutes)
 	}
@@ -338,15 +341,21 @@ func (sc *Scorer) Tick(t Tick) {
 	if !t.Scored {
 		return
 	}
+	// A non-finite decision cannot establish a miss or contribute to
+	// the judged denominator. Keep coverage and request counts, and
+	// still process any independent complete findings on this tick.
+	judgable := incompleteIn(t) == 0
 	// Declared scoring spans can include coverage gaps. Only a delivered
 	// scored tick proves that its minute was actually replayed.
-	spans := sc.scored[t.Site]
-	if n := len(spans); n > 0 && spans[n-1].To == t.Minute-1 {
-		spans[n-1].To = t.Minute
-	} else {
-		spans = append(spans, Span{From: t.Minute, To: t.Minute})
+	if judgable {
+		spans := sc.scored[t.Site]
+		if n := len(spans); n > 0 && spans[n-1].To == t.Minute-1 {
+			spans[n-1].To = t.Minute
+		} else {
+			spans = append(spans, Span{From: t.Minute, To: t.Minute})
+		}
+		sc.scored[t.Site] = spans
 	}
-	sc.scored[t.Site] = spans
 	if started {
 		for _, a := range t.Prior {
 			if a.Since < t.Minute {
@@ -361,7 +370,7 @@ func (sc *Scorer) Tick(t Tick) {
 		sc.days[day] = d
 	}
 	d.Minutes++
-	if t.Complete {
+	if t.Complete && judgable {
 		d.Judged++
 	}
 	for label, n := range t.Requests {
@@ -589,11 +598,12 @@ func NewPairing() *Pairing {
 func (pr *Pairing) Exact(t Tick) {
 	sm := siteMinute{t.Site, t.Minute}
 	for _, e := range t.Evaluations {
-		if e.Anomalous {
+		if e.Anomalous || e.Incomplete {
 			if pr.anomalous[sm] == nil {
 				pr.anomalous[sm] = map[KeyID]bool{}
 			}
-			pr.anomalous[sm][e.Key] = true
+			// A present false value marks unknown exact evidence.
+			pr.anomalous[sm][e.Key] = !e.Incomplete
 		}
 	}
 	for _, ev := range t.Events {
@@ -606,9 +616,13 @@ func (pr *Pairing) Sketch(t Tick) {
 	sm := siteMinute{t.Site, t.Minute}
 	exact := pr.anomalous[sm]
 	delete(pr.anomalous, sm)
+	var unknown map[KeyID]bool
 	for _, e := range t.Evaluations {
-		if e.Incomplete {
-			// Neither a bound nor a decision: not lost, extra or exceeded.
+		if decision, present := exact[e.Key]; e.Incomplete || (present && !decision) {
+			if unknown == nil {
+				unknown = map[KeyID]bool{}
+			}
+			unknown[e.Key] = true
 			delete(exact, e.Key)
 			continue
 		}
@@ -625,13 +639,27 @@ func (pr *Pairing) Sketch(t Tick) {
 		}
 		delete(exact, e.Key)
 	}
-	pr.acc.LostDecisions += int64(len(exact))
+	pr.acc.LostDecisions += decisions(exact)
+	active := map[KeyID]bool{}
+	for _, a := range t.Active {
+		active[a.Key] = true
+	}
 	for _, key := range pr.transitions[sm] {
-		if !slices.ContainsFunc(t.Active, func(a ActiveFinding) bool { return a.Key == key }) {
+		if !unknown[key] && !active[key] {
 			pr.acc.LostFindings++
 		}
 	}
 	delete(pr.transitions, sm)
+}
+
+func decisions(keys map[KeyID]bool) int64 {
+	var n int64
+	for _, anomalous := range keys {
+		if anomalous {
+			n++
+		}
+	}
+	return n
 }
 
 // Accuracy returns the comparison so far; exact decisions no sketch tick
@@ -639,7 +667,7 @@ func (pr *Pairing) Sketch(t Tick) {
 func (pr *Pairing) Accuracy() SketchAccuracy {
 	acc := pr.acc
 	for _, keys := range pr.anomalous {
-		acc.LostDecisions += int64(len(keys))
+		acc.LostDecisions += decisions(keys)
 	}
 	for _, keys := range pr.transitions {
 		acc.LostFindings += int64(len(keys))

@@ -29,6 +29,9 @@ func SummarizeCountsChecked(hist map[int64]int64) (Quantiles, error) {
 	values := make([]int64, 0, len(hist))
 	var n int64
 	for v, c := range hist {
+		if c < 0 {
+			return Quantiles{}, overflow("histogram count")
+		}
 		if c > 0 {
 			values = append(values, v)
 			var ok bool
@@ -39,6 +42,9 @@ func SummarizeCountsChecked(hist map[int64]int64) (Quantiles, error) {
 	}
 	if n == 0 {
 		return Quantiles{}, nil
+	}
+	if n > math.MaxInt {
+		return Quantiles{}, overflow("histogram size")
 	}
 	slices.Sort(values)
 	rank := func(p int64) float64 {
@@ -92,37 +98,52 @@ func SummarizeVolume(rows []Volume) HostVolume {
 // must be chronological and disjoint and contain every row. A nil list
 // uses the full observed extent, as SummarizeVolume does.
 func SummarizeVolumePeriods(rows []Volume, periods []Span) HostVolume {
+	v, _ := SummarizeVolumePeriodsChecked(rows, periods)
+	return v
+}
+
+// SummarizeVolumePeriodsChecked refuses overflowing per-minute totals
+// before converting the integer samples to report values.
+func SummarizeVolumePeriodsChecked(rows []Volume, periods []Span) (HostVolume, error) {
 	if len(rows) == 0 {
-		return HostVolume{}
+		return HostVolume{}, nil
 	}
-	lines, bytes := map[int64]float64{}, map[int64]float64{}
+	lines, bytes := map[int64]int64{}, map[int64]int64{}
 	type siteMinute struct {
 		site   string
 		minute int64
 	}
-	siteLines := map[siteMinute]float64{}
+	siteLines := map[siteMinute]int64{}
 	first, last := rows[0].Minute, rows[0].Minute
 	for _, v := range rows {
-		lines[v.Minute] += float64(v.Lines)
-		bytes[v.Minute] += float64(v.Bytes)
-		siteLines[siteMinute{v.Site, v.Minute}] += float64(v.Lines)
+		var ok bool
+		if lines[v.Minute], ok = checkedSum(lines[v.Minute], v.Lines); !ok {
+			return HostVolume{}, overflow("volume lines")
+		}
+		if bytes[v.Minute], ok = checkedSum(bytes[v.Minute], v.Bytes); !ok {
+			return HostVolume{}, overflow("volume bytes")
+		}
+		siteLines[siteMinute{v.Site, v.Minute}] += v.Lines // bounded by host lines
 		first, last = min(first, v.Minute), max(last, v.Minute)
 	}
 	site := make([]float64, 0, len(siteLines))
 	for _, n := range siteLines {
-		site = append(site, n)
+		site = append(site, float64(n))
 	}
 	var l, b []float64
 	if periods == nil {
 		periods = []Span{{From: first, To: last}}
 	}
 	for _, period := range periods {
+		if err := CheckMinuteEnd(period.To); err != nil {
+			return HostVolume{}, err
+		}
 		for m := max(first, period.From); m <= min(last, period.To); m++ {
-			l = append(l, lines[m])
-			b = append(b, bytes[m])
+			l = append(l, float64(lines[m]))
+			b = append(b, float64(bytes[m]))
 		}
 	}
-	return HostVolume{LinesPerMinute: Summarize(l), BytesPerMinute: Summarize(b), SiteLinesPerMinute: Summarize(site)}
+	return HostVolume{LinesPerMinute: Summarize(l), BytesPerMinute: Summarize(b), SiteLinesPerMinute: Summarize(site)}, nil
 }
 
 // LongestSilence returns the longest run of minutes in span with no logged
@@ -264,6 +285,24 @@ func (s *ShapeTracker) minute(m int64, records []Record) {
 		s.shape.WindowBindings = append(s.shape.WindowBindings, float64(len(s.bindCounts)))
 	}
 	s.last = m
+}
+
+// WindowEntries counts the retained records and binding index.
+func (s *ShapeTracker) WindowEntries() int64 {
+	n := int64(len(s.bindCounts))
+	for _, records := range s.window {
+		n += int64(len(records))
+	}
+	return n
+}
+
+// SampleCount counts retained samples without copying the diagnostics.
+func (s *ShapeTracker) SampleCount() int64 {
+	n := int64(len(s.shape.Lateness)) + int64(len(s.shape.WindowBindings))
+	for level := uint8(1); level <= 3; level++ {
+		n += int64(len(s.shape.WindowKeys[level])) + int64(len(s.shape.NewKeys[level]))
+	}
+	return n
 }
 
 // Report returns diagnostics independent of later additions to the tracker.
