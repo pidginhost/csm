@@ -113,6 +113,41 @@ func TestPaddingEnvelope(t *testing.T) {
 	}
 }
 
+func TestEnvelopeSingleMinute(t *testing.T) {
+	p := fixtureParams()
+	p.W = 1
+	f := Fixture{Name: "short", Train: 1, Background: 2, Pool: 5, Minutes: 1, PerMinute: 600, Q: 1,
+		PaddingSources: p.K, PaddingPerSource: 2}
+	for _, mode := range envelopeModes {
+		f.Churn = mode != "fixed"
+		r := runEnvelope(t, p, nil, f, mode, "logged")
+		if !r.episode.Detected || len(r.windows) != 1 || r.windows[0].Total != 640 {
+			t.Fatalf("%s: detection=%v windows=%+v", mode, r.episode.Detected, r.windows)
+		}
+	}
+}
+
+func TestEnvelopeRejectsIncompleteTraining(t *testing.T) {
+	p := fixtureParams()
+	p.W, p.R, p.Baseline = 1, 1e308, BaselineParams{Alpha: 1, MinObs: 1, FloorPerMin: 1e-308}
+	f := Fixture{Name: "overflow", Train: 2, Background: 2, Pool: 5, Minutes: 1, PerMinute: 600, Q: 1}
+	if err := f.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// The cold attack key can still detect, but the trained background
+	// makes R times the expectation overflow on the second tick.
+	for _, sk := range []*SketchParams{nil, {M: 64, H: 128}} {
+		var seen int
+		err := feedEnvelope(t, normalSegment(f.Site()), SessionConfig{Params: p, Sketch: sk}, func(Tick) error {
+			seen++
+			return nil
+		})
+		if err == nil || seen != 1 {
+			t.Fatalf("got %d usable ticks and error %v, want refusal on the second tick", seen, err)
+		}
+	}
+}
+
 // supersetLoads reports whether every attack minute of next holds at least
 // the requests prev's bindings sent in that minute.
 func supersetLoads(prev, next []map[string]int64) bool {
@@ -152,33 +187,33 @@ func runEnvelope(t *testing.T, p Params, sketch *SketchParams, f Fixture, mode, 
 	if !slices.Equal(site.Records[:len(base)], base) || len(heavy) != f.Minutes*f.PaddingSources*f.PaddingPerSource {
 		t.Fatalf("%s %s: padding changed the base traffic", f.Name, mode)
 	}
-	switch mode {
-	case "fixed", "churn":
-		if len(heavy) == 0 {
-			break
+	// Check the generated sources before folding any into light clients.
+	// A one-minute attack has no second set to compare against.
+	if mode != "fixed" && mode != "churn" && mode != "existing" {
+		t.Fatalf("unknown padding mode %q", mode)
+	}
+	if len(heavy) > 0 {
+		sets := make([]map[string]int, f.Minutes)
+		for i := range sets {
+			sets[i] = map[string]int{}
 		}
-		first, last := map[string]bool{}, map[string]bool{}
 		for _, r := range heavy {
-			switch r.T / 60 {
-			case onset:
-				first[r.Binding] = true
-			case end:
-				last[r.Binding] = true
+			sets[r.T/60-onset][r.Binding]++
+		}
+		seen := map[string]bool{}
+		for i, sources := range sets {
+			if len(sources) != f.PaddingSources || (mode == "fixed" && !maps.Equal(sources, sets[0])) {
+				t.Fatalf("%s %s: wrong heavy set at minute %d", f.Name, mode, i)
+			}
+			for b, count := range sources {
+				if count != f.PaddingPerSource || (mode != "fixed" && seen[b]) {
+					t.Fatalf("%s %s: wrong heavy load or churn at minute %d", f.Name, mode, i)
+				}
+				seen[b] = true
 			}
 		}
-		shared, want := 0, 0
-		for b := range first {
-			if last[b] {
-				shared++
-			}
-		}
-		if mode == "fixed" {
-			want = f.PaddingSources
-		}
-		if len(first) != f.PaddingSources || len(last) != f.PaddingSources || shared != want {
-			t.Fatalf("%s %s: first and last heavy sets share %d of %d/%d", f.Name, mode, shared, len(first), len(last))
-		}
-	case "existing":
+	}
+	if mode == "existing" && len(heavy) > 0 {
 		// Each heavy identity of a minute becomes one of that minute's
 		// first light clients and keeps all its requests.
 		hosts := map[int64][]string{}
@@ -205,8 +240,6 @@ func runEnvelope(t *testing.T, p Params, sketch *SketchParams, f Fixture, mode, 
 			}
 			r.Binding = to
 		}
-	default:
-		t.Fatalf("unknown padding mode %q", mode)
 	}
 	loads := make([]map[string]int64, f.Minutes)
 	for i := range loads {
@@ -311,11 +344,8 @@ func runEnvelope(t *testing.T, p Params, sketch *SketchParams, f Fixture, mode, 
 	var pair *Pairing
 	if sketch != nil {
 		pair = NewPairing()
-		exact := mustSession(t, SessionConfig{Params: p, Shuffle: shuffle})
-		if err = exact.Feed(seg, func(tk Tick) error {
-			if tk.Scored {
-				pair.Exact(tk)
-			}
+		if err = feedEnvelope(t, seg, SessionConfig{Params: p, Shuffle: shuffle}, func(tk Tick) error {
+			pair.Exact(tk)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -323,12 +353,12 @@ func runEnvelope(t *testing.T, p Params, sketch *SketchParams, f Fixture, mode, 
 	}
 	run := envelopeRun{loads: loads}
 	from := onset + int64(p.W) - 1
-	err = mustSession(t, SessionConfig{Params: p, Sketch: sketch, Shuffle: shuffle}).Feed(seg, func(tk Tick) error {
+	err = feedEnvelope(t, seg, SessionConfig{Params: p, Sketch: sketch, Shuffle: shuffle}, func(tk Tick) error {
 		scorer.Tick(tk)
-		if pair != nil && tk.Scored {
+		if pair != nil {
 			pair.Sketch(tk)
 		}
-		if tk.Minute < from {
+		if tk.Minute < onset {
 			return nil
 		}
 		var found []Evaluation
@@ -337,7 +367,13 @@ func runEnvelope(t *testing.T, p Params, sketch *SketchParams, f Fixture, mode, 
 				found = append(found, e)
 			}
 		}
-		if len(found) != 1 || tk.Minute != from+int64(len(run.windows)) {
+		if len(found) != 1 {
+			return fmt.Errorf("minute %d: %d attack evaluations", tk.Minute, len(found))
+		}
+		if tk.Minute < from {
+			return nil
+		}
+		if tk.Minute != from+int64(len(run.windows)) {
 			return fmt.Errorf("minute %d: %d attack evaluations after %d windows", tk.Minute, len(found), len(run.windows))
 		}
 		run.windows = append(run.windows, found[0])
@@ -345,6 +381,9 @@ func runEnvelope(t *testing.T, p Params, sketch *SketchParams, f Fixture, mode, 
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if from+int64(len(run.windows)) != end+1 {
+		t.Fatalf("%s: missing attack windows through minute %d", f.Name, end)
 	}
 	rep := scorer.Report()
 	if len(rep.Episodes) != 1 || rep.Episodes[0].Episode != f.Name || rep.Episodes[0].Site != fixtureSiteName {
@@ -355,4 +394,27 @@ func runEnvelope(t *testing.T, p Params, sketch *SketchParams, f Fixture, mode, 
 		run.acc = pair.Accuracy()
 	}
 	return run
+}
+
+// Pairing omits unknown decisions. Reject them before either session
+// contributes evidence, including training and partial attack windows.
+func feedEnvelope(t *testing.T, seg ReplaySegment, cfg SessionConfig, visit func(Tick) error) error {
+	t.Helper()
+	span := seg.Coverage[0]
+	next := span.From
+	err := mustSession(t, cfg).Feed(seg, func(tk Tick) error {
+		complete := next-span.From+1 >= int64(cfg.Params.W)
+		if tk.Site != seg.Site || tk.Minute != next || !tk.Scored || tk.Complete != complete || incompleteIn(tk) != 0 {
+			return fmt.Errorf("coverage: missing or incomplete evidence at minute %d", next)
+		}
+		next++
+		return visit(tk)
+	})
+	if err != nil {
+		return err
+	}
+	if next != span.To+1 {
+		return fmt.Errorf("coverage: expected ticks through minute %d, got through %d", span.To, next-1)
+	}
+	return nil
 }
