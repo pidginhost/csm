@@ -193,6 +193,8 @@ type report struct {
 	Runs     []runResult   `json:"runs"`
 	// Acceptance holds the assertions' checks, only with --assertions.
 	Acceptance *acceptanceResult `json:"acceptance,omitempty"`
+	// Acceptance starts while the report's entries are still held.
+	usage ledger
 }
 
 // env is what tests replace: the build stamp the report records, and the
@@ -295,7 +297,14 @@ func run(args []string, e env) error {
 	if err = preflightMeasurement(x, out); err != nil {
 		return err
 	}
-	rep, err := e.calibrate(x, l, tool)
+	// The assertions stay in memory during replay. Leave their entries
+	// available for judgeWithinLimits to charge alongside the report.
+	replayLimits := l
+	replayLimits.MaxEntries -= int64(len(assertions.Assertions))
+	if replayLimits.MaxEntries <= 0 {
+		return errLimits
+	}
+	rep, err := e.calibrate(x, replayLimits, tool)
 	if err != nil {
 		return err
 	}
@@ -1127,6 +1136,7 @@ func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 		}
 		rep.Runs = append(rep.Runs, r.result)
 	}
+	rep.usage = *c.ledger
 	return rep, nil
 }
 

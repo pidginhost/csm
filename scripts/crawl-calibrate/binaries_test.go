@@ -26,6 +26,9 @@ func TestExperimentBinaries(t *testing.T) {
 	if root == "" || os.Getenv("CRAWL_VERIFY_SHA") == "" {
 		t.Fatal("missing verification location or revision")
 	}
+	// Both commands change directory before executing their binary.
+	root = absolute(t, root)
+	t.Setenv("CRAWL_VERIFY_DIR", root)
 	dir, err := os.MkdirTemp(root, "evidence-")
 	if err != nil {
 		t.Fatal(err)
@@ -76,10 +79,8 @@ func binaryExperiment(t *testing.T, dir string) (string, string, string) {
 		"--salt-file", filepath.Join(dir, "salt"), "--inventory", inventoryPath, "--labels", filepath.Join(src, "labels.json"),
 		"--bot-evidence", filepath.Join(src, "bots.json"), "--out", records, "--volume-out", volume, "--manifest", manifest)
 	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stderr, &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("converter: %v: %s", err, stderr.String())
+		t.Fatal("converter failed")
 	}
 	raw := mustRead(t, manifest)
 	m, err := crawlreplay.DecodeManifest(raw)
@@ -176,8 +177,8 @@ func runBinary(t *testing.T, x, path, dir string) (int, report) {
 	switch {
 	case stdout.Len() != 0:
 		t.Fatal("calibrator wrote to stdout")
-	case code == 0 && stderr.Len() != 0, code == 1 && stderr.String() != "crawl-calibrate: "+string(errAcceptance)+"\n", code > 1:
-		t.Fatalf("exit %d: %q", code, stderr.String())
+	case code == 0 && stderr.Len() != 0, code == 1 && stderr.String() != "crawl-calibrate: "+string(errAcceptance)+"\n", code < 0 || code > 1:
+		t.Fatalf("unexpected calibrator exit or stderr (exit %d)", code)
 	}
 	sha := os.Getenv("CRAWL_VERIFY_SHA")
 	r := readReport(t, out)

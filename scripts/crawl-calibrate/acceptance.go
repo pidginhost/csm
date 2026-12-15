@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"math"
+	"math/big"
 	"math/bits"
 	"reflect"
 	"slices"
@@ -140,7 +141,7 @@ var metrics = func() map[string]metric {
 		"eligible_rate": {family: byKey, units: "requests/min", numerator: "window requests", denominator: "window minutes", quantiles: true},
 		"ramp_rate": {family: byKey, units: "requests/min", numerator: "rise in window requests per minute over a judged previous minute",
 			denominator: "1", quantiles: true},
-		"per_binding_frequency": {family: byKey, units: "requests", numerator: "requests of one binding in the peak window", denominator: "1", quantiles: true},
+		"per_binding_frequency": {family: byKey, units: "requests", numerator: "requests of one binding in the peak window", denominator: "1", quantiles: true, integer: true},
 		"slot_observations":     {family: bySlot, units: "observations", numerator: "minutes the slot learned", denominator: "1", integer: true},
 		"slot_age_minutes":      {family: bySlot, units: "min", numerator: "minutes since the slot last learned", denominator: "1", integer: true},
 		"certified_coverage":    {family: byReport, units: "bool", numerator: "1 when every bundle has a proof", denominator: "1", integer: true},
@@ -173,7 +174,9 @@ var requiredMembers = []string{"name", "metric", "run", "statistic", "op", "limi
 // SHA-256 of its bytes. Any problem with it is errAcceptance.
 func loadAssertions(path string) (assertionsFile, string, error) {
 	raw, err := readControl(path, maxControlBytes)
-	if err != nil {
+	// Bound the file here. Re-encoding a valid document in memory can
+	// expand its strings through JSON escaping.
+	if err != nil || len(raw) > maxControlBytes {
 		return assertionsFile{}, "", errAcceptance
 	}
 	a, err := parseAssertions(raw)
@@ -191,7 +194,7 @@ func parseAssertions(raw []byte) (assertionsFile, error) {
 	var a assertionsFile
 	var top map[string]jsontext.Value
 	var items []map[string]jsontext.Value
-	if len(raw) > maxControlBytes || crawlreplay.DecodeStrictJSON(raw, &a) != nil || crawlreplay.DecodeStrictJSON(raw, &top) != nil ||
+	if crawlreplay.DecodeStrictJSON(raw, &a) != nil || crawlreplay.DecodeStrictJSON(raw, &top) != nil ||
 		len(top) != 3 || crawlreplay.DecodeStrictJSON(top["assertions"], &items) != nil || len(items) != len(a.Assertions) {
 		return assertionsFile{}, errAcceptance
 	}
@@ -201,6 +204,9 @@ func parseAssertions(raw []byte) (assertionsFile, error) {
 			if _, ok := members[name]; !ok {
 				return assertionsFile{}, errAcceptance
 			}
+		}
+		if !validComparisonNumbers(as, members) {
+			return assertionsFile{}, errAcceptance
 		}
 		for name, empty := range map[string]bool{"site": as.Site == "", "cohort": as.Cohort == "", "episode": as.Episode == "",
 			"fixture": as.Fixture == "", "budget": as.Budget == 0} {
@@ -213,6 +219,29 @@ func parseAssertions(raw []byte) (assertionsFile, error) {
 		return assertionsFile{}, errAcceptance
 	}
 	return a, nil
+}
+
+// Decoding can round a nonzero number to zero, or an out-of-range
+// integer back to 2^53. Consult the original decimals at those boundaries.
+func validComparisonNumbers(a assertion, members map[string]jsontext.Value) bool {
+	for name, v := range map[string]float64{"limit": a.Limit, "allowed_error": a.AllowedError} {
+		if v == 0 {
+			significand, _, _ := strings.Cut(strings.ToLower(string(members[name])), "e")
+			if strings.ContainsAny(significand, "123456789") {
+				return false
+			}
+		}
+	}
+	if !metrics[a.Metric].integer || math.Abs(a.Limit)+a.AllowedError != maxExact {
+		return true
+	}
+	limit, ok := new(big.Rat).SetString(string(members["limit"]))
+	tolerance, valid := new(big.Rat).SetString(string(members["allowed_error"]))
+	if !ok || !valid {
+		return false
+	}
+	limit.Abs(limit)
+	return limit.Add(limit, tolerance).Cmp(big.NewRat(maxExact, 1)) <= 0
 }
 
 func validateAssertions(a assertionsFile) error {
@@ -235,10 +264,13 @@ func validateAssertions(a assertionsFile) error {
 func checkAssertion(a assertion) error {
 	m, ok := metrics[a.Metric]
 	low, high := a.Limit-a.AllowedError, a.Limit+a.AllowedError
+	// Subtract the larger magnitude first. Adding the two can round
+	// maxExact+1 back to maxExact even for exact inputs.
+	x, y := math.Abs(a.Limit), a.AllowedError
 	switch {
 	case !ok, a.Run < 0, m.family == byReport && a.Run != 0, a.MinSamples < 1, a.Units != m.units, a.Op != "<=" && a.Op != ">=",
 		!m.allows(a.Statistic), !finite(a.Limit), !finite(a.AllowedError), a.AllowedError < 0, !finite(low), !finite(high),
-		m.soundness && a.AllowedError != 0, m.integer && (low < -maxExact || high > maxExact),
+		m.soundness && a.AllowedError != 0, m.integer && min(x, y) > maxExact-max(x, y),
 		(m.family == byHeadroom) != (a.Budget != 0), a.Budget != 0 && !(a.Budget > 0 && finite(a.Budget)),
 		!m.family.narrows(a), !validNames(a):
 		return errAcceptance
@@ -320,24 +352,31 @@ func evaluateAcceptance(r report, a assertionsFile) acceptanceResult {
 	return res
 }
 
-// judgeWithinLimits evaluates the assertions under their own allowance of
-// the limits. Before anything expands, each report item an assertion can
-// scan is charged as work for visiting, judging and sorting it, and held as
-// the check, failure and sample it can keep.
+// judgeWithinLimits continues the replay ledger. Reserve work for visiting,
+// judging and sorting each item, and space for its check, failure and sample.
 func judgeWithinLimits(r report, a assertionsFile, l crawlreplay.ExperimentLimits) (*acceptanceResult, error) {
-	g := &ledger{l: l}
-	var items int64
-	for _, as := range a.Assertions {
-		var ok bool
-		if items, ok = checkedAdd(items, scanItems(r, as)); !ok {
-			return nil, errLimits
-		}
-	}
-	if err := g.chargeAll([2]int64{items, 2 + int64(bits.Len64(uint64(items)))}); err != nil {
+	g := r.usage
+	g.l = l
+	// A mismatched revision produces a single failure without scanning
+	// any report item.
+	if _, err := g.holdAll([2]int64{int64(len(a.Assertions)), 1}, [2]int64{1, 1}); err != nil {
 		return nil, err
 	}
-	// The assertions stay held, and a revision mismatch is one more failure.
-	if _, err := g.holdAll([2]int64{items, 3}, [2]int64{int64(len(a.Assertions)), 1}, [2]int64{1, 1}); err != nil {
+	var items int64
+	if a.WorkloadRevision == r.Provenance.ExperimentSHA256 {
+		for _, as := range a.Assertions {
+			var ok bool
+			if items, ok = checkedAdd(items, scanItems(r, as)); !ok {
+				return nil, errLimits
+			}
+		}
+		if err := g.chargeAll([2]int64{items, 2 + int64(bits.Len64(uint64(items)))}); err != nil {
+			return nil, err
+		}
+		if _, err := g.holdAll([2]int64{items, 3}); err != nil {
+			return nil, err
+		}
+	} else if err := g.charge(int64(len(a.Assertions))); err != nil {
 		return nil, err
 	}
 	res := evaluateAcceptance(r, a)
@@ -358,13 +397,11 @@ func scanItems(r report, a assertion) int64 {
 	case byFixture:
 		return 1 + int64(len(run.Fixtures))
 	case bySiteDay:
-		return 1 + int64(len(run.Scoring.SiteDays))
+		return 1 + int64(len(r.SiteVolumes)) + int64(len(run.Scoring.SiteDays))
 	case byKey, bySlot:
-		n := int64(1)
-		for _, k := range run.KeyReports {
-			n += 1 + 168 + int64(len(k.Slots))
-		}
-		return n
+		// Reports always have 168 slots. Bound the scan without first
+		// walking the whole grid once per assertion outside the ledger.
+		return 1 + int64(len(run.KeyReports))*(1+168+168)
 	}
 	return 1
 }
@@ -465,7 +502,7 @@ func scopes(r report, a assertion, m metric) []scoped {
 			out = append(out, scoped{"fixture=" + f.Fixture, ev})
 		}
 	case bySiteDay:
-		out = highEvents(run.Scoring.SiteDays, a.Site)
+		out = highEvents(r.SiteVolumes, run.Scoring.SiteDays, a.Site)
 	case byKey, bySlot:
 		for _, k := range run.KeyReports {
 			if !match(a.Site, k.Site) || (a.Key != nil && *a.Key != k.Key) || !inCohort(a.Cohort, k) {
@@ -546,8 +583,15 @@ func sketchEvidence(metric string, acc *crawlreplay.SketchAccuracy) evidence {
 
 // highEvents is one scope per site: one sample per UTC day with scored
 // minutes. A matched site without such a day holds no sample.
-func highEvents(days []crawlreplay.SiteDay, site string) []scoped {
+func highEvents(sites []crawlreplay.SiteVolume, days []crawlreplay.SiteDay, site string) []scoped {
 	bySite := map[string]*evidence{}
+	// The scorer only creates a day on the first scored tick. Site
+	// volumes also include sites with no usable scoring minutes.
+	for _, s := range sites {
+		if match(site, s.Site) {
+			bySite[s.Site] = &evidence{}
+		}
+	}
 	for _, d := range days {
 		if !match(site, d.Site) {
 			continue
@@ -631,8 +675,8 @@ func resourceEvidence(m metric, a assertion, s *crawlreplay.ResourceSample) evid
 		return one(v, ok)
 	}
 	ratio := a.Budget / v
-	if !finite(ratio) {
-		return evidence{reason: reasonFailed}
+	if !finite(ratio) || ratio == 0 {
+		return evidence{measured: &v, reason: reasonFailed}
 	}
 	return evidence{samples: []float64{ratio}, measured: &v}
 }
@@ -647,11 +691,8 @@ func judge(a assertion, ev evidence) (*float64, int, string) {
 	if ev.q != nil {
 		n = ev.q.N
 	}
-	switch {
-	case n <= 0:
+	if n <= 0 {
 		return nil, 0, reasonZero
-	case n < a.MinSamples:
-		return nil, n, reasonTooFew
 	}
 	var v float64
 	switch {
@@ -676,14 +717,18 @@ func judge(a assertion, ev evidence) (*float64, int, string) {
 	default:
 		return nil, n, reasonFailed
 	}
-	if !finite(v) || slices.ContainsFunc(ev.samples, func(s float64) bool { return !finite(s) }) {
+	m := metrics[a.Metric]
+	if !finite(v) || m.integer && math.Abs(v) > maxExact || slices.ContainsFunc(ev.samples, func(s float64) bool { return !finite(s) }) {
 		return nil, n, reasonFailed
+	}
+	if n < a.MinSamples {
+		return &v, n, reasonTooFew
 	}
 	pass := v <= a.Limit+a.AllowedError
 	if a.Op == ">=" {
 		pass = v >= a.Limit-a.AllowedError
 	}
-	if !pass {
+	if !pass || m.soundness && v != 0 {
 		return &v, n, reasonFailed
 	}
 	return &v, n, ""
