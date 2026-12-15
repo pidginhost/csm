@@ -129,23 +129,173 @@ func TestWebPeerVerdictMixedIsProxied(t *testing.T) {
 	}
 }
 
-func TestWebPeerIndexOverflowIsUnknown(t *testing.T) {
+// A full index drops the client whose newest line is oldest. Losing a
+// direct line only leaves that client unverified; the others keep theirs.
+func TestWebPeerIndexOverflowDropsOldestDirectClient(t *testing.T) {
 	withWebPeers(t, 2)
 	cfg := &config.Config{}
 	t0 := time.Unix(1795200000, 0)
-	first := netip.MustParseAddr("203.0.113.30")
-	for _, c := range []netip.Addr{first, netip.MustParseAddr("203.0.113.31"), netip.MustParseAddr("203.0.113.32")} {
-		ObserveWebPeer(t0, c, c, cfg)
+	clients := []netip.Addr{
+		netip.MustParseAddr("203.0.113.30"),
+		netip.MustParseAddr("203.0.113.31"),
+		netip.MustParseAddr("203.0.113.32"),
 	}
-	for _, at := range []time.Duration{0, time.Minute, time.Hour} {
-		if got := WebPeerVerdict(first, t0.Add(at)); got != PeerUnknown {
-			t.Errorf("after an overflow, verdict at +%v = %v, want unknown", at, got)
+	for i, c := range clients {
+		ObserveWebPeer(t0.Add(time.Duration(i)*time.Second), c, c, cfg)
+	}
+	if got := WebPeerVerdict(clients[0], t0); got != PeerUnknown {
+		t.Errorf("the dropped client = %v, want unknown", got)
+	}
+	for i, c := range clients[1:] {
+		if got := WebPeerVerdict(c, t0.Add(time.Duration(i+1)*time.Second)); got != PeerDirect {
+			t.Errorf("a kept client %v = %v, want direct", c, got)
 		}
 	}
-	later := t0.Add(time.Hour + 2*time.Minute)
-	ObserveWebPeer(later, first, first, cfg)
-	if got := WebPeerVerdict(first, later); got != PeerDirect {
-		t.Errorf("a full window after the overflow, verdict = %v, want direct", got)
+	later := t0.Add(time.Minute)
+	ObserveWebPeer(later, clients[0], clients[0], cfg)
+	if got := WebPeerVerdict(clients[0], later); got != PeerDirect {
+		t.Errorf("the dropped client's next line = %v, want direct", got)
+	}
+}
+
+// Eviction compares clients from separate parts of the index. Once a full
+// index churns, a flood half its size reaches few of the newest clients:
+// eight random picks lose about one in two hundred, neighbouring slots
+// about one in twenty-five.
+func TestWebPeerEvictionSparesFreshClients(t *testing.T) {
+	const size, fresh = 50000, 1000
+	withWebPeers(t, size)
+	t0 := time.Unix(1795200000, 0)
+	addr := func(i int) netip.Addr {
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 12: byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i)})
+	}
+	churned := size + size/2
+	for i := range churned + fresh + size/2 {
+		webPeers.observe(t0.Add(time.Duration(i)*time.Millisecond), addr(i), PeerDirect)
+	}
+	lost := 0
+	for i := churned; i < churned+fresh; i++ {
+		if webPeers.direct[addr(i)] == nil {
+			lost++
+		}
+	}
+	if lost >= 20 {
+		t.Fatalf("a flood of %d evicted %d of the %d newest clients", size/2, lost, fresh)
+	}
+}
+
+// Addresses an attacker owns, such as a whole IPv6 /64, must not push out
+// another client's relayed lines or leave every verdict unknown.
+func TestWebPeerDirectFloodKeepsOtherEvidence(t *testing.T) {
+	withWebPeers(t, 4)
+	cfg := &config.Config{}
+	t0 := time.Unix(1795200000, 0)
+	victim := netip.MustParseAddr("203.0.113.40")
+	ObserveWebPeer(t0, netip.MustParseAddr("198.51.100.9"), victim, cfg)
+	attacker := netip.MustParseAddr("203.0.113.41")
+	late := t0.Add(30 * time.Second)
+	for i := range 20 {
+		a := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(i)})
+		ObserveWebPeer(t0.Add(time.Duration(i)*time.Second), a, a, cfg)
+	}
+	ObserveWebPeer(late, attacker, attacker, cfg)
+	ObserveWebPeer(t0, victim, victim, cfg)
+	if got := WebPeerVerdict(victim, t0); got != PeerForged {
+		t.Errorf("forged line after a direct flood = %v, want forged", got)
+	}
+	if got := WebPeerVerdict(attacker, late); got != PeerDirect {
+		t.Errorf("a live direct client after the flood = %v, want direct", got)
+	}
+	if len(webPeers.direct) > webPeerMaxClients || len(webPeers.relayed) > webPeerMaxClients {
+		t.Fatal("client bound exceeded")
+	}
+}
+
+// A relayed line can name any address. When one is dropped to make room,
+// its address must not read direct in any window that line covered, and
+// clients it never named keep their verdicts.
+func TestWebPeerRelayedFloodKeepsDroppedEvidence(t *testing.T) {
+	withWebPeers(t, 4)
+	cfg := &config.Config{}
+	cfg.WebServer.TrustedProxies = []string{"198.51.100.200"}
+	proxy := netip.MustParseAddr("198.51.100.200")
+	t0 := time.Unix(1795200000, 0)
+	victim := netip.MustParseAddr("203.0.113.40")
+	ObserveWebPeer(t0, netip.MustParseAddr("198.51.100.9"), victim, cfg)
+	for i := range 20 {
+		c := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(i)})
+		ObserveWebPeer(t0.Add(time.Duration(i+1)*time.Second), proxy, c, cfg)
+	}
+	if _, kept := webPeers.relayed[victim]; kept {
+		t.Fatal("the oldest relayed client was not the one dropped")
+	}
+	if len(webPeers.relayed) > webPeerMaxClients {
+		t.Fatal("client bound exceeded")
+	}
+	for _, at := range []time.Time{t0, t0.Add(webPeerWindow)} {
+		ObserveWebPeer(at, victim, victim, cfg)
+		if got := WebPeerVerdict(victim, at); got != PeerUnknown {
+			t.Fatalf("dropped forged evidence read %v at %v, want unknown", got, at)
+		}
+	}
+	bystander := netip.MustParseAddr("203.0.113.41")
+	ObserveWebPeer(t0, bystander, bystander, cfg)
+	if got := WebPeerVerdict(bystander, t0); got != PeerDirect {
+		t.Fatalf("a client no dropped line named = %v, want direct", got)
+	}
+	later := t0.Add(webPeerWindow + webPeerLossEpoch + webPeerSkew)
+	ObserveWebPeer(later, victim, victim, cfg)
+	if got := WebPeerVerdict(victim, later); got != PeerDirect {
+		t.Fatalf("once the dropped evidence left the window = %v, want direct", got)
+	}
+}
+
+// Dropped evidence older than the loss filters keep still marks the
+// windows it covered, for every client.
+func TestWebPeerDroppedEvidenceOutlivesItsFilter(t *testing.T) {
+	withWebPeers(t, 1)
+	cfg := &config.Config{}
+	t0 := time.Unix(1795200000, 0)
+	forger := netip.MustParseAddr("198.51.100.9")
+	victim := netip.MustParseAddr("203.0.113.40")
+	ObserveWebPeer(t0, forger, victim, cfg)
+	ring := webPeerLossEpoch * webPeerLossEpochs
+	for i, c := range []string{"203.0.113.41", "203.0.113.42"} {
+		ObserveWebPeer(t0.Add(time.Duration(i+1)*ring), forger, netip.MustParseAddr(c), cfg)
+	}
+	ObserveWebPeer(t0, victim, victim, cfg)
+	if got := WebPeerVerdict(victim, t0); got != PeerUnknown {
+		t.Fatalf("evidence past the filters read %v, want unknown", got)
+	}
+}
+
+// A line stamped at the very start of Unix time has no filter of its own.
+func TestWebPeerDroppedEvidenceAtEpochStart(t *testing.T) {
+	withWebPeers(t, 1)
+	cfg := &config.Config{}
+	forger := netip.MustParseAddr("198.51.100.9")
+	victim := netip.MustParseAddr("203.0.113.40")
+	ObserveWebPeer(time.Unix(1, 0), forger, victim, cfg)
+	ObserveWebPeer(time.Unix(2, 0), forger, netip.MustParseAddr("203.0.113.41"), cfg)
+	ObserveWebPeer(time.Unix(1, 0), victim, victim, cfg)
+	if got := WebPeerVerdict(victim, time.Unix(1, 0)); got != PeerUnknown {
+		t.Fatalf("dropped evidence at the epoch start read %v, want unknown", got)
+	}
+}
+
+// A late line can drop evidence older than every filter still kept.
+func TestWebPeerDroppedEvidenceOlderThanFilters(t *testing.T) {
+	withWebPeers(t, 1)
+	cfg := &config.Config{}
+	t0 := time.Unix(1795200000, 0)
+	forger := netip.MustParseAddr("198.51.100.9")
+	victim := netip.MustParseAddr("203.0.113.40")
+	ObserveWebPeer(t0.Add(webPeerLossEpoch*webPeerLossEpochs), forger, netip.MustParseAddr("203.0.113.41"), cfg)
+	ObserveWebPeer(t0, forger, victim, cfg)
+	ObserveWebPeer(t0.Add(time.Second), forger, netip.MustParseAddr("203.0.113.42"), cfg)
+	ObserveWebPeer(t0, victim, victim, cfg)
+	if got := WebPeerVerdict(victim, t0); got != PeerUnknown {
+		t.Fatalf("evidence older than the filters read %v, want unknown", got)
 	}
 }
 
@@ -192,7 +342,7 @@ func TestWebPeerVerdictPrunedEvidence(t *testing.T) {
 	for range webPeerPruneEvery - 1 {
 		x.observe(t0.Add(3*time.Hour), other, PeerDirect)
 	}
-	if _, retained := x.clients[client]; retained {
+	if _, retained := x.relayed[client]; retained {
 		t.Fatal("expired client was not pruned")
 	}
 	x.observe(t0, client, PeerDirect)
@@ -341,30 +491,28 @@ func TestWebPeerVerdictKnownProxy(t *testing.T) {
 	}
 }
 
+// Lines arrive out of order. When an older line makes room, the dropped
+// client's newest line still counts.
 func TestWebPeerIndexOverflowOutOfOrder(t *testing.T) {
-	withWebPeers(t, 2)
+	withWebPeers(t, 1)
 	t0 := time.Unix(1795200000, 0)
 	clients := []netip.Addr{
 		netip.MustParseAddr("203.0.113.30"),
 		netip.MustParseAddr("203.0.113.31"),
-		netip.MustParseAddr("203.0.113.32"),
 	}
 	newest := t0.Add(2 * time.Hour)
 	webPeers.observe(newest, clients[0], PeerForged)
-	webPeers.observe(t0, clients[1], PeerDirect)
-	webPeers.observe(t0, clients[2], PeerDirect)
-	for _, client := range clients {
-		webPeers.observe(newest, client, PeerDirect)
-		for _, at := range []time.Time{t0, newest, newest.Add(webPeerWindow)} {
-			if got := WebPeerVerdict(client, at); got != PeerUnknown {
-				t.Fatalf("overflow allowed %v for %v at %v", got, client, at)
-			}
-		}
-		if len(webPeers.clients) > webPeerMaxClients {
-			t.Fatal("client bound exceeded")
+	webPeers.observe(t0, clients[1], PeerForged)
+	if len(webPeers.relayed) > webPeerMaxClients {
+		t.Fatal("client bound exceeded")
+	}
+	webPeers.observe(newest, clients[0], PeerDirect)
+	for _, at := range []time.Time{newest, newest.Add(webPeerWindow)} {
+		if got := WebPeerVerdict(clients[0], at); got != PeerUnknown {
+			t.Fatalf("overflow allowed %v for %v at %v", got, clients[0], at)
 		}
 	}
-	later := newest.Add(webPeerWindow + time.Nanosecond)
+	later := newest.Add(webPeerWindow + webPeerLossEpoch + time.Nanosecond)
 	webPeers.observe(later, clients[0], PeerDirect)
 	if got := WebPeerVerdict(clients[0], later); got != PeerDirect {
 		t.Fatalf("after the lost evidence expires = %v, want direct", got)
@@ -387,6 +535,74 @@ func TestWebPeerVerdictBusyIndexStaysUsable(t *testing.T) {
 	}
 	if got := x.verdict(target, t0.Add(2*time.Hour)); got != PeerDirect {
 		t.Fatalf("a direct client judged ten minutes behind the newest line = %v, want direct", got)
+	}
+}
+
+// Pruning drops only what it prunes. A pruned direct line marks nothing,
+// and pruned relayed lines stay with their own address, so a late crawl
+// check still sees an unrelated client as proxied.
+func TestWebPeerPruningIsLocal(t *testing.T) {
+	for _, class := range []PeerVerdict{PeerDirect, PeerProxied, PeerForged} {
+		t.Run(class.String(), func(t *testing.T) {
+			x := newWebPeerIndex()
+			at := time.Unix(1795200000, 0)
+			old := netip.MustParseAddr("192.0.2.1")
+			other := netip.MustParseAddr("192.0.2.2")
+			x.observe(at, old, class)
+			x.observe(at.Add(time.Minute), other, PeerProxied)
+			x.observe(at.Add(webPeerRetention+time.Second), other, PeerDirect)
+			x.pruneLocked()
+			if x.direct[old] != nil || x.relayed[old] != nil {
+				t.Fatal("expired client retained")
+			}
+			if got := x.verdict(other, at.Add(time.Minute)); got != PeerProxied {
+				t.Errorf("unrelated proxy after pruning = %v", got)
+			}
+			x.observe(at, old, PeerDirect)
+			want := PeerUnknown
+			if class == PeerDirect {
+				want = PeerDirect
+			}
+			if got := x.verdict(old, at); got != want {
+				t.Errorf("delayed direct line after pruning %v = %v, want %v", class, got, want)
+			}
+		})
+	}
+}
+
+// Evicted and pruned relayed lines are at most a retention old, plus a
+// sweep interval and a partial filter: the filters must still hold them.
+func TestWebPeerLossFiltersOutlastRetention(t *testing.T) {
+	if webPeerLossEpoch*webPeerLossEpochs <= webPeerRetention+webPeerPruneInterval+webPeerLossEpoch {
+		t.Fatal("loss filters expire before retention drops a client")
+	}
+}
+
+// A sweep reads every client, so a busy host sweeps at most once per
+// minute of log time.
+func TestWebPeerPruneOncePerMinute(t *testing.T) {
+	x := newWebPeerIndex()
+	t0 := time.Unix(1795200000, 0)
+	busy := netip.MustParseAddr("203.0.113.50")
+	expired := netip.MustParseAddr("203.0.113.51")
+	now := t0.Add(3 * time.Hour)
+	sweep := func(at time.Time) {
+		x.observe(t0, expired, PeerDirect)
+		for x.observed%webPeerPruneEvery != 0 {
+			x.observe(at, busy, PeerDirect)
+		}
+	}
+	sweep(now)
+	if _, kept := x.direct[expired]; kept {
+		t.Fatal("the first sweep kept an expired client")
+	}
+	sweep(now.Add(30 * time.Second))
+	if _, kept := x.direct[expired]; !kept {
+		t.Fatal("swept twice within a minute of log time")
+	}
+	sweep(now.Add(time.Minute))
+	if _, kept := x.direct[expired]; kept {
+		t.Fatal("no sweep a minute later")
 	}
 }
 
