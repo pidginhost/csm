@@ -11,7 +11,7 @@ Pseudonymous recordings are still private.
 
 ## Status: synthetic data only
 
-**The tools are for synthetic data only.** This revision validates bundles and certified coverage, holds every experiment to operator limits and replays it through chronological sessions. Executable acceptance gates are not yet implemented.
+**The tools are for synthetic data only.** This revision validates bundles and certified coverage, holds every experiment to operator limits, replays it through chronological sessions and judges the report against private acceptance assertions. Those gates have run on synthetic data only.
 
 Until those contracts pass their tests and independent review, do not:
 
@@ -571,7 +571,7 @@ Each distribution gives its sample count and nearest-rank p50, p99 and max. The 
 
 With a sketch, the report also lists an independent exact session's outcomes, lost or extra decisions and lost findings. Beside them it shows how far the bounds fall below the exact values of the same window. These sketch comparisons use only scored minutes. Both sessions still learn from training and other unscored minutes.
 
-Fixtures add synthetic attacks from clients that send one, three or twenty requests each, with optional padding and churn. Each fixture is replayed on its own, without the history learned from the bundles, and is scored by the suggested class, not by a truth entry.
+Fixtures add synthetic attacks from clients that send one, three or twenty requests each, with optional padding and churn. Each fixture is replayed on its own, without the history learned from the bundles. Its truth is its own attack L1 key, so a finding at an ancestor key never detects it.
 
 ## Measuring full-bounds cost
 
@@ -657,6 +657,120 @@ Before opening any bundle, the tool reserves the synthetic logs for all runs aga
 
 A measurement that fails writes no report. What it already wrote stays; remove it before measuring again. Without a process resource source on the system, the message is `resource measurement is unavailable on this system`. Any other measurement failure says `resource measurement failed or is incomplete`. Examples are a load that cannot fill the state, a read past its deadline, a read exercise that stalls, an empty profile, or a restore that does not match.
 
+## Acceptance assertions
+
+`--assertions FILE` judges the report against a private assertions file, frozen with the experiment before any held-out run:
+
+```bash
+"$RECORDING_DIR/crawl-calibrate" --experiment "$RECORDING_DIR/experiment.json" \
+    --limits "$RECORDING_DIR/limits.json" --out "$RECORDING_DIR/experiment.report.json" \
+    --assertions "$RECORDING_DIR/assertions.json"
+```
+
+### The assertions file
+
+Like the experiment, the assertions file must be a regular file in its exact JSON form, at most 1 MiB:
+
+```json
+{"format_version": 1,
+ "workload_revision": "<SHA-256 of the experiment file>",
+ "assertions": [
+   {"name": "attack-detected", "metric": "episode_detected", "run": 0,
+    "site": "dom-0a1b2c.example", "episode": "e-0123456789abcdef",
+    "statistic": "value", "op": ">=", "limit": 1, "min_samples": 1,
+    "allowed_error": 0, "units": "bool"},
+   {"name": "coverage", "metric": "certified_coverage", "run": 0,
+    "statistic": "value", "op": ">=", "limit": 1, "min_samples": 1,
+    "allowed_error": 0, "units": "bool"}
+ ]}
+```
+
+`workload_revision` is the lowercase SHA-256 hex of the experiment file's exact bytes, as `sha256sum` prints it.
+
+| Member | Rule |
+|--------|------|
+| `name` | Required, nonempty and unique in the file. |
+| `metric` | Required, one of the metrics below. |
+| `run` | Required, a zero-based index into `runs`. `certified_coverage` uses 0. |
+| `site`, `key`, `cohort`, `slot`, `episode`, `fixture` | Optional selectors, only where the metric takes them. `cohort` is `cold`, `trained`, `evicted` or `restored`; `slot` is 0 to 167. |
+| `budget` | Required by `headroom_` metrics and refused on the others. Finite and positive. |
+| `statistic` | `value`, `min`, `p50`, `p99` or `max`, as the metric allows. |
+| `op` | `<=` or `>=`. |
+| `limit` | Required and finite. |
+| `min_samples` | Required, at least 1. |
+| `allowed_error` | Required, finite and at least 0. |
+| `units` | Required, the metric's units. |
+
+A required member must be present even when its value is zero. Only selectors and `budget` may be omitted, and a present one may not be empty or zero. The tool refuses unknown members, duplicates, nulls, trailing data and an empty list. It refuses a selector the metric does not take, a site, key, episode or fixture name the replay would not accept, other units or statistics, and a limit plus or minus its tolerance that is not finite. The file is checked before any bundle is opened. A refusal writes no report, and its message is fixed: `acceptance failed`.
+
+### Metrics
+
+| Metric | Scope and selectors | Sample | Units |
+|--------|---------------------|--------|-------|
+| `episode_detected` | Each scored episode, by `site` and `episode`. | 1 when detected, 0 when missed. An absent or unscored episode adds none. | `bool` |
+| `detection_delay_seconds` | The same. | The delay of a detected episode. | `s` |
+| `detection_margin` | The same. | The lesser of A1 and A2 at detection. | `ratio` |
+| `fixture_detected`, `fixture_delay_seconds`, `fixture_margin` | Each fixture, by `fixture`. | As for episodes. | `bool`, `s`, `ratio` |
+| `fixture_sketch_exceeded`, `fixture_sketch_lost_decisions`, `fixture_sketch_lost_findings` | Each fixture, by `fixture`. | The fixture's own sketch comparison. | `count` |
+| `sketch_exceeded`, `sketch_lost_decisions`, `sketch_lost_findings` | The run. | The run's sketch comparison. | `count` |
+| `high_events_per_day` | Each site, by `site`. | For each UTC day with scored minutes, 1440 times its uncredited transitions over its scored minutes. | `events/day` |
+| `trained_slots` | Each key report, by `site`, `key` and `cohort`. | The trusted slots. | `slots` |
+| `top_k_share`, `eligible_rate`, `ramp_rate`, `per_binding_frequency` | The same. | The key's stored `top_k_share`, `rate`, `ramp` or `peak_frequencies`. | `ratio`, `requests/min`, `requests/min`, `requests` |
+| `slot_observations`, `slot_age_minutes` | Each slot of each key report, by `site`, `key`, `cohort` and `slot`. | The slot's observations, or its age once observed. | `observations`, `min` |
+| `certified_coverage` | The report, as run 0 even without runs. | 1 when every bundle has a proof. | `bool` |
+| `full_bounds_<field>` | The run. | That field of the run's `full_bounds`. | `s`, `bytes` or `count` |
+| `headroom_<field>` | The run. | `budget` divided by that field. | `ratio` |
+
+`<field>` is any `full_bounds` field. Fields ending in `_seconds` are in `s`, those ending in `_bytes` in `bytes`, the rest in `count`.
+
+`high_events_per_day` is an uncredited High rate pending review: it counts transitions no truth entry credits, which a review may still find correct. Each check records its metric's numerator and denominator.
+
+### How checks are judged
+
+- An omitted `site`, `key`, `episode`, `slot` or `fixture` selects every matching item. Each item is judged alone and named in its scope. An omitted `cohort` takes every key once.
+- A scope reads `site=<site>`, then `/key=<level>:<parent>:<key>`, then `/slot=<n>` or `/episode=<id>`. Fixtures read `fixture=<name>` and run figures `run=<index>`.
+- A run index past `runs`, or selectors that match nothing, fail as `missing_scope`. So does a slot missing from a key report. A present slot with zero observations is a sample.
+- A matched scope without samples fails as `zero_samples`. Fewer samples than `min_samples` fail as `too_few_samples`. Both come before any comparison.
+- `min` and `max` use the raw samples, `p50` and `p99` their nearest rank. `value` needs a metric with one sample per scope. Stored distributions allow only `p50`, `p99` and `max` and count their stored N, never a percentile of percentiles.
+- A comparison includes its limit. `allowed_error` widens it only in the permissive direction and never turns missing evidence into a pass. `sketch_exceeded` and `fixture_sketch_exceeded` refuse a tolerance: a bound above the exact value is unsound.
+- Integer metrics refuse a sample or a limit beyond 2^53, where float64 stops being exact.
+- An episode whose status and detected flag disagree fails. So does a trusted slot without enough observations, a positive mean or a learned minute.
+- `full_bounds_` and `headroom_` need a complete valid sample, or fail as `missing_resources`. A headroom that is not finite fails. Each headroom check keeps its budget and the measured value. It belongs to the run and its key reports, never to one key.
+- Coverage that is not certified fails `certified_coverage` as `unsupported_coverage`.
+
+| Reason | Meaning |
+|--------|---------|
+| `workload_mismatch` | The assertions name another experiment. |
+| `missing_scope` | The run, a selector or a slot matched nothing. |
+| `zero_samples` | A matched scope holds no sample. |
+| `too_few_samples` | It holds fewer than `min_samples`. |
+| `missing_resources` | The run has no complete measurement. |
+| `unsupported_coverage` | The report rests on uncertified coverage. |
+| `failed` | The comparison failed, or the evidence contradicts itself. |
+
+### The acceptance report
+
+With `--assertions`, the report gains `acceptance`: the assertions file's SHA-256, the workload revision, `passed`, every check and every failure. A check keeps its assertion, scope, numerator, denominator, observed statistic, sample count, outcome and reason, and the measured value of a headroom. Checks follow the file's assertion order, then their scope as a string. Without `--assertions` the report has no `acceptance` member.
+
+A well-formed `workload_revision` that is not the experiment's digest still writes the report. It holds one `workload_mismatch` failure with scope `workload` and no checks.
+
+### Exit status
+
+| Exit | When |
+|------|------|
+| 0 | The report is written and every check passed, or no assertions were given. |
+| 1 | A refusal, with its fixed message and no report. Or the report is written, a check failed, and the message is `acceptance failed`. |
+
+A write failure wins: its message is `report cannot be written or already exists`. An existing report is never overwritten.
+
+### Acceptance limits
+
+Before any assertion expands, the tool holds the expansion to its own allowance of the limits, apart from the replay's. Every report item an assertion can scan counts once. These are each episode, fixture, site day and key report, and for key metrics each listed slot and all 168 slot positions, plus one for the assertion's own scope. Each item holds three entries against `max_entries`, for the check, failure and sample it can keep. It also costs work against `max_work_units` for visiting, judging and sorting it. Past either cap, the run ends without a report.
+
+### Freezing assertions
+
+Write the assertions once the experiment is final and before any held-out run. The workload revision binds them to the experiment's bytes, and the report records the SHA-256 of the assertions file. A change to either file after that shows in the report. Keep the experiment, limits and assertions digests with the report in the private ledger.
+
 ## What a replay does not prove
 
 A replay is a hypothesis about the detector, not a record of what the host did. Logs hold completed requests, not offered load, backend harm or queued work. The parser is only as good as the server's log escaping.
@@ -680,6 +794,24 @@ Warm seasonal profiles require history and observations for every enabled season
 Review every transition per site, key and day. Majority labels are a summary, not the definition of a correct finding or permission to ignore mixed traffic.
 
 After qualification, chosen values and their evidence go to a private calibration ledger. Full-bound resource measurements and a private ledger approval are required before production implementation. The production components must repeat these measurements with their own allocations and I/O.
+
+### Qualification gates
+
+Two build-tagged tests guard qualification. Neither runs in the default test suite. Each fails rather than skips when its input is missing.
+
+`TestQualifiedPaddingEnvelope` in `internal/crawlreplay` replays the padding envelope named by `CRAWL_ENVELOPE_FILE`. The envelope is a private JSON file with frozen limits, parameters, sketch seeds, the attack rate, the padding of each load up to the qualified maximum, the minimum margin and the detection deadline. The test replays every q, padding mode, arrival order and load, exact and with each sketch. It requires detection by the attack L1 key within the deadline and the minimum margin at detection and in every anomalous window. It also requires complete windows, no lost decisions and no sketch bound above the exact value. The envelope file is private and is never committed.
+
+```bash
+CRAWL_ENVELOPE_FILE="$RECORDING_DIR/envelope.json"     go test -tags qualification -count=1 -run '^TestQualifiedPaddingEnvelope$' ./internal/crawlreplay
+```
+
+`TestExperimentBinaries` in `scripts/crawl-calibrate` runs both commands built from one clean revision. `CRAWL_VERIFY_DIR` holds the binaries and `CRAWL_VERIFY_SHA` names the revision. The converter turns the synthetic round-trip logs into a fresh bundle under a new salt. The calibrator replays it twice with a full-bounds measurement and profiles: once with assertions that pass, once with an impossible one. The test checks both exit statuses and both reports, their file modes, revisions and digests. Its evidence stays under `CRAWL_VERIFY_DIR`.
+
+```bash
+export CRAWL_VERIFY_DIR="$(mktemp -d)" CRAWL_VERIFY_SHA="$(git rev-parse HEAD)"
+go build -buildvcs=true -o "$CRAWL_VERIFY_DIR/" ./scripts/domlog-stream ./scripts/crawl-calibrate
+go test -tags qualification -count=1 -run '^TestExperimentBinaries$' ./scripts/crawl-calibrate
+```
 
 ## Details
 
