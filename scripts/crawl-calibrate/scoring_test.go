@@ -181,8 +181,8 @@ func TestCalibrateChargesCertifiedVolume(t *testing.T) {
 	c.sites[attackSite] = true
 	c.usable[attackSite] = []crawlreplay.Span{{From: 100, To: 119}}
 	c.volumes = []crawlreplay.Volume{{Site: attackSite, Minute: 105, Lines: 3, Bytes: 300}}
-	// 20 usable minutes and one row over one site: 20*4 + 1*2 work units,
-	// 20*8 + 1*2 entries.
+	// Even the pooled and host distributions alone need four samples
+	// per minute, before the site's own summaries and sort scratch.
 	work, held := g.work, g.entries
 	g.l.MaxWorkUnits = work + 81
 	if _, err = c.report(calibratorTool()); !errors.Is(err, errLimits) || g.entries != held {

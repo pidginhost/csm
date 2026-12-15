@@ -64,11 +64,11 @@ func NewKeyReporter(w int) *KeyReporter {
 // Tick takes one tick of a site, in minute order. Unscored ticks and
 // incomplete evaluations contribute nothing.
 func (r *KeyReporter) Tick(t Tick) {
-	if !t.Scored {
+	if !t.Complete || !t.Scored {
 		return
 	}
 	for _, e := range t.Evaluations {
-		if e.Incomplete {
+		if e.Incomplete || !finite(e.Expected) {
 			continue
 		}
 		id := siteKeyID{t.Site, e.Key}
