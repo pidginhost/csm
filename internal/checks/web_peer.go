@@ -273,8 +273,9 @@ type webPeerIndex struct {
 	relayed map[netip.Addr]*relayedSeen
 	// dropped names the clients whose relayed lines made room for others.
 	dropped relayLoss
-	// lostThrough covers discarded clients, including pruning. Delayed
-	// lines must not recreate a client as direct after its other classes vanish.
+	// lostThrough covers lines the reader lost and dropped relayed lines
+	// no filter could hold. Delayed lines must not recreate a client as
+	// direct after its other classes vanish.
 	lostThrough time.Time
 	newest      time.Time
 	prunedAt    time.Time
@@ -386,14 +387,16 @@ func (x *webPeerIndex) noteLossLocked(at time.Time) {
 func (x *webPeerIndex) pruneLocked() {
 	cutoff := x.newest.Add(-webPeerRetention)
 	for c, s := range x.direct {
+		// Without its direct lines a client only reads unknown.
 		if s.direct.last.Before(cutoff) {
-			x.noteLossLocked(s.direct.last)
 			delete(x.direct, c)
 		}
 	}
 	for c, s := range x.relayed {
 		if at := s.newest(); at.Before(cutoff) {
-			x.noteLossLocked(at)
+			// A global mark would also turn other clients' proxy
+			// lines unknown, and unknown holds no crawl range.
+			x.noteLossLocked(x.dropped.add(c, at))
 			delete(x.relayed, c)
 		}
 	}

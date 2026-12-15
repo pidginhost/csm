@@ -512,6 +512,46 @@ func TestWebPeerVerdictBusyIndexStaysUsable(t *testing.T) {
 	}
 }
 
+// Pruning drops only what it prunes. A pruned direct line marks nothing,
+// and pruned relayed lines stay with their own address, so a late crawl
+// check still sees an unrelated client as proxied.
+func TestWebPeerPruningIsLocal(t *testing.T) {
+	for _, class := range []PeerVerdict{PeerDirect, PeerProxied, PeerForged} {
+		t.Run(class.String(), func(t *testing.T) {
+			x := newWebPeerIndex()
+			at := time.Unix(1795200000, 0)
+			old := netip.MustParseAddr("192.0.2.1")
+			other := netip.MustParseAddr("192.0.2.2")
+			x.observe(at, old, class)
+			x.observe(at.Add(time.Minute), other, PeerProxied)
+			x.observe(at.Add(webPeerRetention+time.Second), other, PeerDirect)
+			x.pruneLocked()
+			if x.direct[old] != nil || x.relayed[old] != nil {
+				t.Fatal("expired client retained")
+			}
+			if got := x.verdict(other, at.Add(time.Minute)); got != PeerProxied {
+				t.Errorf("unrelated proxy after pruning = %v", got)
+			}
+			x.observe(at, old, PeerDirect)
+			want := PeerUnknown
+			if class == PeerDirect {
+				want = PeerDirect
+			}
+			if got := x.verdict(old, at); got != want {
+				t.Errorf("delayed direct line after pruning %v = %v, want %v", class, got, want)
+			}
+		})
+	}
+}
+
+// Evicted and pruned relayed lines are at most a retention old, plus a
+// sweep interval and a partial filter: the filters must still hold them.
+func TestWebPeerLossFiltersOutlastRetention(t *testing.T) {
+	if webPeerLossEpoch*webPeerLossEpochs <= webPeerRetention+webPeerPruneInterval+webPeerLossEpoch {
+		t.Fatal("loss filters expire before retention drops a client")
+	}
+}
+
 // A sweep reads every client, so a busy host sweeps at most once per
 // minute of log time.
 func TestWebPeerPruneOncePerMinute(t *testing.T) {
