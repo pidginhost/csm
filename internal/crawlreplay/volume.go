@@ -105,13 +105,20 @@ type SiteVolume struct {
 // zero; a row outside its site's certified minutes is ignored. Overflowing
 // sums are refused with ErrLimits.
 func SummarizeVolumeCertified(rows []Volume, certified map[string][]Span) (HostVolume, error) {
+	host, _, err := SummarizeVolumeCertifiedBySite(rows, certified)
+	return host, err
+}
+
+// SummarizeVolumeCertifiedBySite also returns each site's distributions in
+// site order. A site with no certified spans has empty distributions.
+func SummarizeVolumeCertifiedBySite(rows []Volume, certified map[string][]Span) (HostVolume, []SiteVolume, error) {
 	for _, spans := range certified {
 		for i, s := range spans {
 			if err := CheckMinuteEnd(s.To); err != nil {
-				return HostVolume{}, err
+				return HostVolume{}, nil, err
 			}
 			if s.From <= 0 || s.To < s.From || (i > 0 && s.From <= spans[i-1].To) {
-				return HostVolume{}, ErrSite
+				return HostVolume{}, nil, ErrSite
 			}
 		}
 	}
@@ -123,35 +130,40 @@ func SummarizeVolumeCertified(rows []Volume, certified map[string][]Span) (HostV
 		k := siteMinute{v.Site, v.Minute}
 		var ok bool
 		if lines[k], ok = checkedSum(lines[k], v.Lines); !ok {
-			return HostVolume{}, overflow("volume lines")
+			return HostVolume{}, nil, overflow("volume lines")
 		}
 		if bytes[k], ok = checkedSum(bytes[k], v.Bytes); !ok {
-			return HostVolume{}, overflow("volume bytes")
+			return HostVolume{}, nil, overflow("volume bytes")
 		}
 	}
 	hostLines, hostBytes := map[int64]int64{}, map[int64]int64{}
 	var siteLines, siteBytes []float64
-	for site, spans := range certified {
-		for _, span := range spans {
+	sites := make([]SiteVolume, 0, len(certified))
+	for _, site := range slices.Sorted(maps.Keys(certified)) {
+		start := len(siteLines)
+		for _, span := range certified[site] {
 			for m := span.From; m <= span.To; m++ {
 				l, b := lines[siteMinute{site, m}], bytes[siteMinute{site, m}]
 				siteLines, siteBytes = append(siteLines, float64(l)), append(siteBytes, float64(b))
 				var ok bool
 				if hostLines[m], ok = checkedSum(hostLines[m], l); !ok {
-					return HostVolume{}, overflow("volume lines")
+					return HostVolume{}, nil, overflow("volume lines")
 				}
 				if hostBytes[m], ok = checkedSum(hostBytes[m], b); !ok {
-					return HostVolume{}, overflow("volume bytes")
+					return HostVolume{}, nil, overflow("volume bytes")
 				}
 			}
 		}
+		// Each site's samples are contiguous in the pooled distributions.
+		sites = append(sites, SiteVolume{Site: site, LinesPerMinute: Summarize(siteLines[start:]),
+			BytesPerMinute: Summarize(siteBytes[start:])})
 	}
 	host, hostB := make([]float64, 0, len(hostLines)), make([]float64, 0, len(hostLines))
 	for m, l := range hostLines {
 		host, hostB = append(host, float64(l)), append(hostB, float64(hostBytes[m]))
 	}
 	return HostVolume{LinesPerMinute: Summarize(host), BytesPerMinute: Summarize(hostB),
-		SiteLinesPerMinute: Summarize(siteLines), SiteBytesPerMinute: Summarize(siteBytes)}, nil
+		SiteLinesPerMinute: Summarize(siteLines), SiteBytesPerMinute: Summarize(siteBytes)}, sites, nil
 }
 
 // SummarizeVolume aggregates volume rows across sites.

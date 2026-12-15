@@ -39,7 +39,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -445,6 +444,15 @@ func (c *calibration) lifecycle(b experimentBundle) error {
 	if !b.RestoreBefore && len(b.EvictBefore) == 0 {
 		return nil
 	}
+	held := int64(len(b.EvictBefore))
+	if err := c.ledger.hold(held); err != nil {
+		return err
+	}
+	defer c.ledger.release(held)
+	affected := make(map[string]bool)
+	for _, ev := range b.EvictBefore {
+		affected[ev.Site] = true
+	}
 	for _, r := range c.runs {
 		next, err := c.renew(r.session, r.config, b)
 		if err != nil {
@@ -458,6 +466,10 @@ func (c *calibration) lifecycle(b experimentBundle) error {
 			r.exact = next
 		}
 	}
+	// An evicted site may never appear in another bundle.
+	for site := range affected {
+		c.releaseWindows(site)
+	}
 	return nil
 }
 
@@ -468,8 +480,9 @@ func (c *calibration) renew(s *crawlreplay.ReplaySession, cfg crawlreplay.Sessio
 		// The snapshot bytes, their decoded form and the restored state
 		// coexist; each entry is written, read and rebuilt.
 		n := s.SnapshotEntries()
-		if err := c.ledger.chargeAll([2]int64{n, 3}); err != nil {
-			return nil, err
+		validation, err := s.RestoreValidationWork()
+		if err != nil || c.ledger.chargeAll([2]int64{n, 3}, [2]int64{validation, 1}) != nil {
+			return nil, errLimits
 		}
 		held, err := c.ledger.holdAll([2]int64{n, 3})
 		if err != nil {
@@ -626,8 +639,9 @@ func (c *calibration) reserveBundle(b experimentBundle, m crawlreplay.Manifest) 
 	if err := c.ledger.chargeAll([2]int64{count, int64(len(b.States))}, [2]int64{count, 2}); err != nil {
 		return err
 	}
+	// Each site has an identity in both the site and usable span indexes.
 	// Each bundle contributes provenance, coverage and silence samples.
-	if _, err := c.ledger.holdAll([2]int64{sites, 1}, [2]int64{identities, 1}, [2]int64{count, 2}, [2]int64{1, 1}); err != nil {
+	if _, err := c.ledger.holdAll([2]int64{sites, 2}, [2]int64{identities, 1}, [2]int64{count, 2}, [2]int64{1, 1}); err != nil {
 		return err
 	}
 	c.prepaid = rows
@@ -675,6 +689,9 @@ func (c *calibration) volume(v crawlreplay.Volume) error {
 // coverage, or, without a proof, its observed extent for diagnostics only.
 func (c *calibration) bundleSites(sites []crawlreplay.BundleSite) error {
 	for _, s := range sites {
+		if !c.sites[s.Site] && c.spec.Coverage == "" {
+			c.usable[s.Site] = nil
+		}
 		c.sites[s.Site] = true
 		switch {
 		case c.spec.Coverage != "":
@@ -777,6 +794,14 @@ func (c *calibration) replaySite(name string, records []crawlreplay.Record) erro
 }
 
 func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record) error {
+	// A tick can use bindings carried from the previous segment plus
+	// three levels per new row. Feed builds the histograms before the
+	// callback, including on training ticks.
+	held, err := r.ledger.holdAll([2]int64{r.session.WindowEntries(seg.Site), 1}, [2]int64{int64(len(seg.Records)), 3})
+	if err != nil {
+		return err
+	}
+	defer r.ledger.release(held)
 	if err := r.scorer.Observe(seg.Site, all, seg.Score); err != nil {
 		return err
 	}
@@ -812,8 +837,8 @@ func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record)
 	})
 }
 
-// observe hands a scored tick to the key reporter. It holds the tick's
-// histograms and everything the reporter could add for each evaluation (a
+// observe hands a scored tick to the key reporter. It holds
+// everything the reporter could add for each evaluation (a
 // key, a rate and ramp bucket, a share and a peak copy), then keeps only
 // what the reporter retained.
 func (r *runState) observe(t crawlreplay.Tick) error {
@@ -824,7 +849,7 @@ func (r *runState) observe(t crawlreplay.Tick) error {
 	for _, e := range t.Evaluations {
 		freq += int64(len(e.Frequencies))
 	}
-	upper, err := r.ledger.holdAll([2]int64{freq, 2}, [2]int64{int64(len(t.Evaluations)), 4})
+	upper, err := r.ledger.holdAll([2]int64{freq, 1}, [2]int64{int64(len(t.Evaluations)), 4})
 	if err != nil {
 		return err
 	}
@@ -932,6 +957,13 @@ func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 	if c.certified {
 		rep.Provenance.Coverage = coverageCertified
 	}
+	// Site distributions stay in the report while the other summaries
+	// are built, including empty rows for sites that lack proof.
+	held := int64(len(c.sites))
+	if err := c.ledger.hold(held); err != nil {
+		return report{}, err
+	}
+	defer func() { c.ledger.release(held) }()
 	var err error
 	if rep.Volume, rep.SiteVolumes, err = c.certifiedVolume(); err != nil {
 		return report{}, err
@@ -966,8 +998,6 @@ func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 		return report{}, err
 	}
 	rep.Runs = []runResult{}
-	var held int64
-	defer func() { c.ledger.release(held) }()
 	for _, r := range c.runs {
 		r.result.Scoring = r.scorer.Report()
 		if r.exact != nil {
@@ -1021,31 +1051,22 @@ func (c *calibration) certifiedVolume() (crawlreplay.HostVolume, []crawlreplay.S
 			return empty, nil, errLimits
 		}
 	}
-	sites := slices.Sorted(maps.Keys(c.sites))
+	sites := int64(len(c.sites))
 	rows := int64(len(c.volumes))
-	// Each usable site-minute is a line and a byte sample for its site and
-	// for at most one host minute; each site's summary rescans every row.
-	samples, ok := sumProducts([2]int64{usable, 4}, [2]int64{rows, int64(len(sites)) + 1})
-	if !ok || c.ledger.charge(samples) != nil {
+	// Lines and bytes go into the pooled and individual site summaries
+	// and at most one host minute. Rows are accumulated only once.
+	if err := c.ledger.chargeAll([2]int64{usable, 6}, [2]int64{rows, 1}, [2]int64{sites, 1}); err != nil {
 		return empty, nil, errLimits
 	}
-	// Sums by site-minute and by minute, the samples and one sorted copy.
-	scratch, err := c.ledger.holdAll([2]int64{usable, 8}, [2]int64{rows, 2})
+	// Sums by site-minute and by minute, samples, sort scratch and site names.
+	scratch, err := c.ledger.holdAll([2]int64{usable, 8}, [2]int64{rows, 2}, [2]int64{sites, 1})
 	if err != nil {
 		return empty, nil, err
 	}
 	defer c.ledger.release(scratch)
-	host, err := crawlreplay.SummarizeVolumeCertified(c.volumes, c.usable)
+	host, out, err := crawlreplay.SummarizeVolumeCertifiedBySite(c.volumes, c.usable)
 	if err != nil {
 		return empty, nil, errLimits
-	}
-	out := make([]crawlreplay.SiteVolume, 0, len(sites))
-	for _, site := range sites {
-		var v crawlreplay.HostVolume
-		if v, err = crawlreplay.SummarizeVolumeCertified(c.volumes, map[string][]crawlreplay.Span{site: c.usable[site]}); err != nil {
-			return empty, nil, errLimits
-		}
-		out = append(out, crawlreplay.SiteVolume{Site: site, LinesPerMinute: v.LinesPerMinute, BytesPerMinute: v.BytesPerMinute})
 	}
 	return host, out, nil
 }
@@ -1068,9 +1089,9 @@ func (c *calibration) volumeReport() (crawlreplay.HostVolume, error) {
 			return empty, errLimits
 		}
 	}
-	// Two host samples per minute and one per site row. Reserve the
+	// Two host samples per minute and two per site row. Reserve the
 	// aggregate maps, sample slices and the copy used for sorting.
-	samples, ok := sumProducts([2]int64{periodMinutes, 2}, [2]int64{int64(len(c.volumes)), 1})
+	samples, ok := sumProducts([2]int64{periodMinutes, 2}, [2]int64{int64(len(c.volumes)), 2})
 	if !ok || c.ledger.charge(samples) != nil {
 		return empty, errLimits
 	}

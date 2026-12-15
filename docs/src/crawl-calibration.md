@@ -326,7 +326,7 @@ A later bundle may declare lifecycle steps that run before it is replayed:
                   "key": {"level": 1, "key": "k-1111111111111111", "parent": "k-0123456789abcdef"}}]
 ```
 
-Every session of every run, including a sketch run's exact partner, is snapshotted and restored under its own configuration, then drops the detail of each listed key. Both steps need parameter sets and are refused on the first bundle. Targets must be unique and name a site pseudonym. A session that refuses the restore or an eviction is a grid error: for example a site key, a key the session does not hold or a key with an active finding. Scorers and key reports carry on across the boundary. The steps exercise the restored and evicted cohorts on synthetic data. No external snapshot can be supplied.
+Each step is optional and applies to every run, including a sketch run's exact partner. If requested, each session restores its own snapshot under the same configuration before dropping the detail of any listed keys. Both steps need parameter sets and are refused on the first bundle. Targets must be unique and name a site pseudonym. A session that refuses the restore or an eviction is a grid error. Examples include a site key, a key the session does not hold or a key with an active finding. Scorers and key reports carry on across the boundary. The steps exercise the restored and evicted cohorts on synthetic data. No external snapshot can be supplied.
 
 ### The limits file
 
@@ -368,7 +368,9 @@ Work units estimate replay operations. Each row costs its bucketing and, at each
 
 The tool reserves fixture work, including client generation, before reading any bundle. It checks the largest fixture against the entry budget then checks each fixture again alongside retained bundle data before generating it.
 
-The entry budget covers the experiment, truth tables, identities, sites, keys, diagnostic samples, state declarations, episode minutes, volume rows, usable spans, finding details and the samples key reports keep. Temporary reservations cover metadata copies, validator maps, record copies, window histograms, pending comparisons, snapshots taken before a restore and report calculations. The tool reserves upper bounds before each replay. Window entries still in use stay charged across bundles until they expire.
+The entry budget covers the experiment, truth tables, identities, sites, keys, diagnostic samples, state declarations, episode minutes, volume rows, usable spans, finding details and the samples key reports keep. Temporary reservations cover metadata copies, validator maps, record copies, pending comparisons and report calculations. The tool reserves space for window histograms before training and scoring. Window entries stay charged across bundles until they expire or are evicted.
+
+Restores reserve space for the snapshot and rebuilt windows, and work for checking state declarations and sketch summaries. Volume reports count both lines and bytes for host, pooled site and individual site distributions. Each site's summary occupies a report entry even when it has no usable minutes.
 
 #### When an experiment is refused
 
