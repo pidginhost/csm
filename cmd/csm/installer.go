@@ -336,6 +336,57 @@ func (inst *Installer) Install() error {
 	return nil
 }
 
+// Until the service unit is removed, an interrupted uninstall can still
+// leave a daemon the operator can start again.
+func (inst *Installer) removeService(ops installerOperations, purge bool) error {
+	if purge {
+		if err := ops.preflightMailPurge(); err != nil {
+			return fmt.Errorf("purge stopped: %w", err)
+		}
+	}
+	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
+		return fmt.Errorf("restoring website prepend settings: %w", err)
+	} else if restored > 0 {
+		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
+	}
+	// The mail workers need the installed binary and their lookups.
+	if err := ops.revertMailIntegrations(); err != nil {
+		return fmt.Errorf("reverting mail integrations: %w", err)
+	}
+	fmt.Println("  mail integrations reverted")
+	if purge {
+		if err := ops.mailPurgeBlocker(); err != nil {
+			return fmt.Errorf("purge stopped: %w", err)
+		}
+	}
+	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
+		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
+			if !errors.Is(immutableErr, errImmutableUnsupported) {
+				return fmt.Errorf("clearing binary immutable flag: %w", immutableErr)
+			}
+			fmt.Printf("  Warning: binary immutable flag not cleared: %v\n", immutableErr)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("inspecting binary: %w", statErr)
+	}
+	if purge {
+		if err := ops.purgeMailState(); err != nil {
+			return fmt.Errorf("purging mail state: %w", err)
+		}
+	}
+	if err := ops.removeCommandLink(inst.CommandPath, inst.BinaryPath); err != nil {
+		return fmt.Errorf("removing command symlink: %w", err)
+	}
+
+	// Stop and remove systemd units (including legacy timers from older
+	// installs; the daemon now schedules tier scans internally).
+	for _, name := range []string{"csm.timer", "csm-critical.timer", "csm-deep.timer"} {
+		_ = ops.runCommand("systemctl", "stop", name)
+		_ = ops.runCommand("systemctl", "disable", name)
+	}
+	return removeInstallerPath(ops.remove, systemdUnitPath)
+}
+
 func (inst *Installer) Uninstall(purge bool) error {
 	fmt.Println("=== Continuous Security Monitor - Uninstall ===")
 	ops := inst.ops()
@@ -344,7 +395,7 @@ func (inst *Installer) Uninstall(purge bool) error {
 		return fmt.Errorf("uninstall must be run as root")
 	}
 
-	_ = ops.runCommand("systemctl", "stop", "csm.service")
+	stopErr := ops.runCommand("systemctl", "stop", "csm.service")
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service is still running; refusing to remove files")
 	}
@@ -356,52 +407,19 @@ func (inst *Installer) Uninstall(purge bool) error {
 	if ops.daemonLive() {
 		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
 	}
-	if purge {
-		if err := ops.preflightMailPurge(); err != nil {
-			return stoppedAndKept(fmt.Errorf("purge stopped: %w", err))
+	if err := inst.removeService(ops, purge); err != nil {
+		// A retry after partial removal can find no unit or executable
+		// even when the daemon is no longer running.
+		if stopErr != nil {
+			return fmt.Errorf("%w. Could not stop csm.service (%v). Check its status before restarting", err, stopErr)
 		}
-	}
-	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
-		return stoppedAndKept(fmt.Errorf("restoring website prepend settings: %w", err))
-	} else if restored > 0 {
-		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
-	}
-	// The mail workers need the installed binary and their lookups.
-	if err := ops.revertMailIntegrations(); err != nil {
-		return stoppedAndKept(fmt.Errorf("reverting mail integrations: %w", err))
-	}
-	fmt.Println("  mail integrations reverted")
-	if purge {
-		if err := ops.mailPurgeBlocker(); err != nil {
-			return stoppedAndKept(fmt.Errorf("purge stopped: %w", err))
+		info, statErr := os.Stat(inst.BinaryPath)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return fmt.Errorf("%w. CSM is stopped. Check the executable at %s before restarting", err, inst.BinaryPath)
 		}
+		return fmt.Errorf("%w. CSM is stopped. To start it again, run systemctl start csm", err)
 	}
-	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
-		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
-			if !errors.Is(immutableErr, errImmutableUnsupported) {
-				return stoppedAndKept(fmt.Errorf("clearing binary immutable flag: %w", immutableErr))
-			}
-			fmt.Printf("  Warning: binary immutable flag not cleared: %v\n", immutableErr)
-		}
-	} else if !os.IsNotExist(statErr) {
-		return stoppedAndKept(fmt.Errorf("inspecting binary: %w", statErr))
-	}
-	if purge {
-		if err := ops.purgeMailState(); err != nil {
-			return stoppedAndKept(fmt.Errorf("purging mail state: %w", err))
-		}
-	}
-	if err := ops.removeCommandLink(inst.CommandPath, inst.BinaryPath); err != nil {
-		return stoppedAndKept(fmt.Errorf("removing command symlink: %w", err))
-	}
-
-	// Stop and remove systemd units (including legacy timers from older
-	// installs; the daemon now schedules tier scans internally).
-	for _, name := range []string{"csm.timer", "csm-critical.timer", "csm-deep.timer"} {
-		_ = ops.runCommand("systemctl", "stop", name)
-		_ = ops.runCommand("systemctl", "disable", name)
-	}
-	for _, name := range []string{"csm.service", "csm.timer", "csm-critical.service", "csm-critical.timer", "csm-deep.service", "csm-deep.timer"} {
+	for _, name := range []string{"csm.timer", "csm-critical.service", "csm-critical.timer", "csm-deep.service", "csm-deep.timer"} {
 		if err := removeInstallerPath(ops.remove, "/etc/systemd/system/"+name); err != nil {
 			return err
 		}
@@ -531,12 +549,6 @@ func (inst *Installer) Uninstall(purge bool) error {
 
 	fmt.Println("Uninstall complete")
 	return nil
-}
-
-// stoppedAndKept reports a failure that leaves CSM installed after uninstall
-// stopped its daemon, which stays stopped until the operator starts it.
-func stoppedAndKept(err error) error {
-	return fmt.Errorf("%w; CSM is still installed but stopped, start it again with systemctl start csm", err)
 }
 
 func purgeStateDirContents(statePath string, removeAll func(string) error) error {
