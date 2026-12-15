@@ -926,3 +926,53 @@ func TestCrawlCarriesDirectCrawlerPastProxiedClients(t *testing.T) {
 		})
 	}
 }
+
+// A proxy line that made room for others still holds a crawl range: it
+// may be the only sign that the range rests on forwarded addresses. A
+// dropped line cannot say whether a proxy or a forging peer wrote it, so
+// a dropped forged line holds too. Direct visits and unsettled reads keep
+// their usual rules.
+func TestCrawlDroppedRelayedLineHoldsRange(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		class                            PeerVerdict
+		direct, forwarded, timeout, hold bool
+	}{
+		{name: "dropped proxy", class: PeerProxied, hold: true},
+		{name: "dropped forgery", class: PeerForged, hold: true},
+		{name: "dropped proxy beside direct", class: PeerProxied, direct: true},
+		{name: "dropped proxy on failed read", class: PeerProxied, timeout: true},
+		{name: "dropped direct beside proxy", class: PeerDirect, hold: true},
+		{name: "dropped direct beside forward", class: PeerDirect, forwarded: true, hold: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withWebPeers(t, 1)
+			withHTTPRewrite(t, activeRewrite)
+			a, _ := withCrawlAdmission(t)
+			b := withBlocker(t)
+			withChallengeList(t, nil)
+			f := crawlFinding([]string{"198.51.100.0/24"}, "198.51.100.1")
+			c := &f.SprayConstituents[0]
+			client := netip.MustParseAddr(c.Address)
+			if tc.forwarded {
+				c.Attribution = admission.AttributionTrustedHTTPChain
+			} else if tc.class == PeerDirect {
+				webPeers.observe(c.LastSeen, client, PeerProxied)
+			}
+			if tc.direct {
+				webPeers.observe(c.LastSeen, client, PeerDirect)
+			}
+			webPeers.observe(c.LastSeen, client, tc.class)
+			webPeers.observe(f.Timestamp, netip.MustParseAddr("203.0.113.1"), tc.class)
+			SetWebPeerDrain(func(time.Duration) bool { return !tc.timeout })
+			AutoBlockIPs(liveAutoBlockConfig(t), []alert.Finding{f})
+			var want []string
+			if !tc.hold {
+				want = f.CIDRs
+			}
+			if !slices.Equal(b.blockedSubnet, want) || len(a.responses()) != 0 || len(a.refusedVia) != 1 {
+				t.Fatalf("legacy %v, roots %d, refusals %v, want legacy %v and one refusal", b.blockedSubnet, len(a.responses()), a.refusedVia, want)
+			}
+		})
+	}
+}
