@@ -134,6 +134,8 @@ For a token name beginning with a dash, place `--` before the name in the enroll
 
 Before removing the executable, CSM takes out the forward guard and antispam integration. It restores the newest [mail configuration backups](antispam.md#replaced-files) over files it still owns. It reports copies left for manual recovery. If a mail change fails, the executable stays installed. Earlier changes may already have taken effect.
 
+Uninstall stops CSM first. If it fails before removing the service unit, the error says whether to run `systemctl start csm` or to check the service or executable first.
+
 With `--purge`, CSM first checks for held forwards and backups it cannot restore. It checks again after reverting the mail integrations. If it stops, review the directories it names. Release or delete held messages and move any remaining backups you need before retrying. The shared mail lock and last antispam request stay in place to prevent pending workers from undoing the uninstall.
 
 | Data | Default | With `--purge` |

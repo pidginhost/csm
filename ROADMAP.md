@@ -675,6 +675,21 @@ where ModSecurity runs without the CSM rules.
 
 **Size:** M.
 
+### CSM does not start with SELinux enforcing
+
+**Problem:** on a stock AlmaLinux 9 host with SELinux enforcing, the daemon
+fails its namespace setup on the `/etc/audit` writable path and never starts
+(status 226/NAMESPACE). This was seen with a binary install; the package path
+is unchecked. The integration job never
+starts the service on its AlmaLinux 9 host, so the test suite passes anyway.
+
+**Acceptance:** the daemon starts and stays active from the package on
+AlmaLinux 9 with SELinux enforcing and on Ubuntu 24.04 with AppArmor, without
+weakening the unit's sandbox; the integration job starts the service on each
+host and fails when it is not active.
+
+**Size:** M.
+
 ## Priority 6 -- operability and validation
 
 ### Job model for every long-running operation
@@ -719,6 +734,22 @@ have not been reproduced.
 is reported by doctor with the entry named; a missing source alone is not.
 
 **Size:** S.
+
+### Package removal leaves mail integrations applied
+
+**Problem:** `csm uninstall` reverts the forward guard and antispam
+integration and restores replaced mail files, but removing the RPM or Debian
+package does not. The rspamd files, Exim hooks and forward guard stay applied
+after the binary their workers run is gone, and the replaced originals stay
+under CSM's state directory.
+
+**Acceptance:** a full package removal reverts each applied mail integration
+through the same path as `csm uninstall` before the binary is removed; a
+revert that fails stops the removal with the reason shown; upgrades leave the
+integrations alone; tested with the RPM on Exim with rspamd and the Debian
+package on Postfix.
+
+**Size:** M.
 
 ### Fleet validation evidence
 

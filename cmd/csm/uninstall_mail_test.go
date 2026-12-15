@@ -57,20 +57,24 @@ func TestUninstallKeepsMailStateWithoutPurge(t *testing.T) {
 }
 
 func TestUninstallStopsBeforeRemovalWhenMailCannotBeReverted(t *testing.T) {
+	blocker := errors.New("mail cleanup blocked")
 	for name, set := range map[string]func(*installerOperations){
+		"preflight fails": func(o *installerOperations) {
+			o.preflightMailPurge = func() error { return blocker }
+		},
 		"revert fails": func(o *installerOperations) {
-			o.revertMailIntegrations = func() error { return errors.New("rspamd check failed") }
+			o.revertMailIntegrations = func() error { return blocker }
 		},
 		"late delivery": func(o *installerOperations) {
-			o.purgeMailState = func() error { return errors.New("mail arrived") }
+			o.purgeMailState = func() error { return blocker }
 		},
 		"purge blocked": func(o *installerOperations) {
-			o.mailPurgeBlocker = func() error { return errors.New("2 held messages") }
+			o.mailPurgeBlocker = func() error { return blocker }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var events []string
-			inst := uninstallRecorder(&events, func() error { return nil })
+			inst := uninstallWithExecutable(t, &events)
 			inst.operations.removeCommandLink = func(string, string) error {
 				events = append(events, "unlink")
 				return nil
@@ -79,8 +83,12 @@ func TestUninstallStopsBeforeRemovalWhenMailCannotBeReverted(t *testing.T) {
 			inst.operations.mailPurgeBlocker = func() error { return nil }
 			inst.operations.purgeMailState = func() error { events = append(events, "purge mail"); return nil }
 			set(inst.operations)
-			if err := inst.Uninstall(true); err == nil || len(events) != 0 {
+			err := inst.Uninstall(true)
+			if !errors.Is(err, blocker) || len(events) != 0 {
 				t.Fatalf("err=%v events=%v", err, events)
+			}
+			if !strings.Contains(err.Error(), "systemctl start csm") {
+				t.Fatalf("err = %v, want how to restart the stopped daemon", err)
 			}
 		})
 	}
