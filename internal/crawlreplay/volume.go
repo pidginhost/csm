@@ -299,7 +299,7 @@ func (s *ShapeTracker) Add(site Site) {
 			latest[r.File] = r.T
 			s.shape.Lateness[0]++
 		}
-		if r.Class != ClassOther && !r.Infra {
+		if SessionKeys(&r) != nil {
 			byMinute[r.T/60] = append(byMinute[r.T/60], r)
 		}
 	}

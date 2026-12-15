@@ -218,7 +218,7 @@ func (sc *Scorer) Observe(site string, records []Record, score []Span) error {
 			return ErrTruth
 		}
 		labels[r.Episode] = r.Label
-		counted := r.Class != ClassOther && !r.Infra
+		counted := SessionKeys(&r) != nil
 		onsets[es] = earlierOnset(onsets[es], onset{t: r.T, counted: counted})
 		if counted {
 			minutes[es] = append(minutes[es], r.T/60)
