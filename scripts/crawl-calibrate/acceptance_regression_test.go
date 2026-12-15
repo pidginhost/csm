@@ -191,15 +191,23 @@ func TestAcceptanceCLIRefusals(t *testing.T) {
 	args := b.args(t)
 	e := testEnv()
 	e.calibrate = func(x experiment, _ crawlreplay.ExperimentLimits, _ crawlreplay.ToolRevision) (report, error) {
-		t.Fatal("replayed with unreadable assertions")
+		t.Fatal("replayed with invalid assertions")
 		return report{}, nil
 	}
 	var stderr strings.Builder
-	if cli(append(args, "--assertions", b.dir), &stderr, e) != 1 || stderr.String() != "crawl-calibrate: "+string(errAssertions)+"\n" {
-		t.Fatal("unexpected refusal for nonregular assertions")
-	}
-	if _, err := os.Lstat(b.out); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("unreadable assertions left a report")
+	for name, path := range map[string]string{
+		"empty flag": "",
+		"nonregular": b.dir,
+		"malformed":  writeTemp(t, "{"),
+		"invalid":    writeTemp(t, emptyAssertions()),
+	} {
+		stderr.Reset()
+		if code := cli(append(args, "--assertions", path), &stderr, e); code != 1 || stderr.String() != "crawl-calibrate: assertions are invalid\n" {
+			t.Errorf("%s: unexpected assertions refusal (exit %d)", name, code)
+		}
+		if _, err := os.Lstat(b.out); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: invalid assertions left a report", name)
+		}
 	}
 
 	// The output parent does not exist. The initial Lstat succeeds

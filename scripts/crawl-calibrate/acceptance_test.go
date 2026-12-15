@@ -332,7 +332,7 @@ func TestCalibrateAcceptanceExit(t *testing.T) {
 	path := writeAssertions(t, args[1], never)
 	args = append(args, "--assertions", path)
 	var stderr strings.Builder
-	if code := cli(args, &stderr, testEnv()); code != 1 || !strings.Contains(stderr.String(), string(errAcceptance)) {
+	if code := cli(args, &stderr, testEnv()); code != 1 || stderr.String() != "crawl-calibrate: acceptance failed\n" {
 		t.Fatalf("exit = %d, stderr %q, want 1 and the acceptance error", code, stderr.String())
 	}
 	rep := readReport(t, b.out)
