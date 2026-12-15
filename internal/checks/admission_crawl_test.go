@@ -419,7 +419,7 @@ func TestCrawlLateVisitJoinsRunsWithinHistoryLimit(t *testing.T) {
 	for i := 4; i <= 100; i++ {
 		x.observe(at.Add(time.Duration(i)*70*time.Minute), client, PeerDirect)
 	}
-	if got := len(x.clients[client].crawlDirect); got != 3 {
+	if got := len(x.direct[client].crawlDirect); got != 3 {
 		t.Fatalf("kept %d disjoint runs, want three for the default crawl window", got)
 	}
 	if got := x.crawlPeer(client, at); got.mayBeDirect {
