@@ -9,6 +9,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+## [4.19.0] - 2026-12-16
+
 ### Highlights
 
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one. On package installs, run `csm install --php-shield-only`.
