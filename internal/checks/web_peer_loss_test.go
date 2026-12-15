@@ -119,3 +119,21 @@ func TestWebPeerLossFiltersAllocateOnDemand(t *testing.T) {
 		client, other = other, client
 	}
 }
+
+// A filter answers for its newest loss, not its first: a window that
+// starts between two losses must still find the later one.
+func TestWebPeerLossFilterKeepsNewestLoss(t *testing.T) {
+	withWebPeers(t, 1)
+	start := time.Unix(1800000000, 0)
+	first := netip.MustParseAddr("192.0.2.1")
+	forged := netip.MustParseAddr("192.0.2.2")
+	next := netip.MustParseAddr("192.0.2.3")
+	webPeers.observe(start.Add(time.Second), first, PeerProxied)
+	webPeers.observe(start.Add(10*time.Minute), forged, PeerForged)
+	webPeers.observe(start.Add(11*time.Minute), next, PeerProxied)
+	at := start.Add(10*time.Minute + webPeerWindow)
+	webPeers.observe(at, forged, PeerDirect)
+	if got := WebPeerVerdict(forged, at); got != PeerUnknown {
+		t.Fatalf("forged client after a later loss in the same filter = %v, want unknown", got)
+	}
+}
