@@ -72,8 +72,13 @@ func keyOrder(a, b KeyID) int {
 	return cmp.Or(cmp.Compare(b.Level, a.Level), cmp.Compare(a.Parent, b.Parent), cmp.Compare(a.Key, b.Key))
 }
 
-// keysOf lists every level a record contributes to, broadest first.
-func keysOf(r *Record) []KeyID {
+// SessionKeys lists every key a record feeds in a replay session, broadest
+// first, or nil for a record the session skips. Anything that sizes session
+// state, such as the calibrator's key cap, must derive keys with it.
+func SessionKeys(r *Record) []KeyID {
+	if r.Class == ClassOther || r.Infra {
+		return nil
+	}
 	keys := []KeyID{{Level: 3}}
 	if r.Class == ClassExpensive {
 		keys = append(keys, KeyID{Level: 2, Key: r.L2}, KeyID{Level: 1, Key: r.L1, Parent: r.L2})
