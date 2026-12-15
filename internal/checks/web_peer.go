@@ -273,15 +273,13 @@ type webPeerIndex struct {
 	// never pushes out the other's evidence.
 	direct  map[netip.Addr]*directSeen
 	relayed map[netip.Addr]*relayedSeen
-	// dropped names the clients whose relayed lines made room for others.
+	// dropped covers relayed lines lost to eviction or pruning.
 	dropped relayLoss
-	// lostThrough covers lines the reader lost and dropped relayed lines
-	// no filter could hold. Delayed lines must not recreate a client as
-	// direct after its other classes vanish.
-	lostThrough time.Time
-	newest      time.Time
-	prunedAt    time.Time
-	observed    int
+	// A gap in the reader alone cannot establish a proxy visit.
+	readerLostThrough time.Time
+	newest            time.Time
+	prunedAt          time.Time
+	observed          int
 }
 
 func newWebPeerIndex() *webPeerIndex {
@@ -340,7 +338,7 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 		if len(x.relayed) >= webPeerMaxClients {
 			// Without them a forged client could read direct: remember it.
 			gone, s := evictOldest(x.relayed, (*relayedSeen).newest)
-			x.noteLossLocked(x.dropped.add(gone, s.newest()))
+			x.dropped.add(gone, s.newest())
 		}
 		seen = &relayedSeen{}
 		x.relayed[client] = seen
@@ -388,12 +386,6 @@ func evictOldest[V any](m map[netip.Addr]V, newest func(V) time.Time) (netip.Add
 	return victim, seen
 }
 
-func (x *webPeerIndex) noteLossLocked(at time.Time) {
-	if at.After(x.lostThrough) {
-		x.lostThrough = at
-	}
-}
-
 // pruneLocked forgets clients no line named within the retention of the
 // newest line.
 func (x *webPeerIndex) pruneLocked() {
@@ -406,9 +398,7 @@ func (x *webPeerIndex) pruneLocked() {
 	}
 	for c, s := range x.relayed {
 		if at := s.newest(); at.Before(cutoff) {
-			// A global mark would also turn other clients' proxy
-			// lines unknown, and unknown holds no crawl range.
-			x.noteLossLocked(x.dropped.add(c, at))
+			x.dropped.add(c, at)
 			delete(x.relayed, c)
 		}
 	}
@@ -424,18 +414,21 @@ func WebPeerVerdict(client netip.Addr, at time.Time) PeerVerdict {
 func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.verdictLocked(client, at)
+	return x.verdictLocked(client, at, PeerUnknown)
 }
 
-func (x *webPeerIndex) verdictLocked(client netip.Addr, at time.Time) PeerVerdict {
+func (x *webPeerIndex) verdictLocked(client netip.Addr, at time.Time, onRelayLoss PeerVerdict) PeerVerdict {
 	from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
-	if !x.lostThrough.IsZero() && !from.After(x.lostThrough) || x.dropped.since(client, from) {
+	r := x.relayed[client]
+	runLost := r != nil && !r.lostThrough.IsZero() && !from.After(r.lostThrough)
+	if runLost || x.dropped.since(client, from) {
+		return onRelayLoss
+	}
+	if !x.readerLostThrough.IsZero() && !from.After(x.readerLostThrough) {
 		return PeerUnknown
 	}
-	if r := x.relayed[client]; r != nil {
+	if r != nil {
 		switch {
-		case !r.lostThrough.IsZero() && !from.After(r.lostThrough):
-			return PeerUnknown
 		case r.forged.within(from, to):
 			return PeerForged
 		case r.proxied.within(from, to):
@@ -457,12 +450,9 @@ func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResul
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	client = client.Unmap()
-	result := crawlPeerResult{verdict: x.verdictLocked(client, at)}
 	// A dropped relayed line may have been a proxy visit, and a proxy
 	// visit holds a range: dropping it must not release one.
-	if result.verdict == PeerUnknown && x.dropped.since(client, at.Add(-webPeerWindow)) {
-		result.verdict = PeerProxied
-	}
+	result := crawlPeerResult{verdict: x.verdictLocked(client, at, PeerProxied)}
 	if seen := x.direct[client]; seen != nil {
 		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
 		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, func(r peerRun) bool {
@@ -570,8 +560,8 @@ func (x *webPeerIndex) markLoss(at time.Time) {
 	if x.newest.After(at) {
 		at = x.newest
 	}
-	if at.After(x.lostThrough) {
-		x.lostThrough = at
+	if at.After(x.readerLostThrough) {
+		x.readerLostThrough = at
 	}
 }
 
@@ -603,34 +593,37 @@ func ResetWebPeersForTest() func() {
 // filter may also name a client it never held, which then reads unknown,
 // but it never misses one it holds.
 type relayLoss struct {
-	seed  maphash.Seed
-	epoch [webPeerLossEpochs]int64
-	bits  [webPeerLossEpochs][]uint64
+	seed    maphash.Seed
+	through [webPeerLossEpochs]time.Time
+	bits    [webPeerLossEpochs][]uint64
+	// After a slot is reused we can no longer rule out any client for
+	// windows reaching the last loss in the discarded filter.
+	lostThrough time.Time
 }
 
-func lossEpoch(at time.Time) int64 { return at.UnixNano() / int64(webPeerLossEpoch) }
+func lossEpoch(at time.Time) int64 { return at.Unix() / int64(webPeerLossEpoch/time.Second) }
 
-func lossEpochEnd(epoch int64) time.Time { return time.Unix(0, (epoch+1)*int64(webPeerLossEpoch)) }
-
-// add records that client lost relayed lines up to through. When no
-// filter can hold that, it returns the time every client must read as
-// lost through instead.
-func (l *relayLoss) add(client netip.Addr, through time.Time) (lost time.Time) {
+func (l *relayLoss) add(client netip.Addr, through time.Time) {
 	e := lossEpoch(through)
 	i := max(e, 0) % webPeerLossEpochs
-	switch held := l.epoch[i]; {
+	switch held := lossEpoch(l.through[i]); {
 	case e <= 0 || held > e:
-		return through
-	case held < e:
-		if held != 0 {
-			lost = lossEpochEnd(held)
+		if through.After(l.lostThrough) {
+			l.lostThrough = through
 		}
-		l.epoch[i] = e
+		return
+	case held < e:
+		if l.through[i].After(l.lostThrough) {
+			l.lostThrough = l.through[i]
+		}
 		if l.bits[i] == nil {
 			l.bits[i] = make([]uint64, webPeerLossBits/64)
 		} else {
 			clear(l.bits[i])
 		}
+	}
+	if through.After(l.through[i]) {
+		l.through[i] = through
 	}
 	h := maphash.Comparable(l.seed, client)
 	step := h>>32 | 1
@@ -639,16 +632,18 @@ func (l *relayLoss) add(client netip.Addr, through time.Time) (lost time.Time) {
 		l.bits[i][b/64] |= 1 << (b % 64)
 		h += step
 	}
-	return lost
 }
 
 // since reports whether client may have lost relayed lines at or after from.
 func (l *relayLoss) since(client netip.Addr, from time.Time) bool {
-	first := lossEpoch(from)
+	if !l.lostThrough.IsZero() && !from.After(l.lostThrough) {
+		return true
+	}
 	var h0, step uint64
 	hashed := false
-	for i, e := range l.epoch {
-		if e == 0 || e < first {
+	for i := range l.through {
+		through := l.through[i]
+		if through.IsZero() || through.Before(from) {
 			continue
 		}
 		if !hashed {
