@@ -313,6 +313,17 @@ func (c *calibration) reserveSite(name string, records, restricted []crawlreplay
 		if err = g.chargeAll([2]int64{work, 1}, [2]int64{all, run.sessions()}); err != nil {
 			return 0, err
 		}
+		// The deciding session builds each window's binding histogram,
+		// another W scans per row at each of its three keys, which the
+		// reporter reads and may copy as a peak. It visits every judged
+		// key-minute once.
+		histograms, fits := sumProducts([2]int64{rows, int64(run.Params.W)})
+		if !fits {
+			return 0, errLimits
+		}
+		if err = g.chargeAll([2]int64{histograms, 9}, [2]int64{covered, keys}); err != nil {
+			return 0, err
+		}
 		if r.pairing != nil && len(c.spec.Score) > 0 {
 			// Only one run has pending decisions and transitions at once.
 			pending = min(covered, minutes(c.spec.Score))

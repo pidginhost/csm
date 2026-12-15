@@ -318,6 +318,16 @@ Without parameter sets the report holds only volume, silence and shape diagnosti
 
 Each run may also declare `"detail": {"s": 4, "k1": 16, "k2": 8}`: S detailed sites with K1 L1 and K2 L2 keys each. The limits hold it to the site and key caps.
 
+A later bundle may declare lifecycle steps that run before it is replayed:
+
+```json
+"restore_before": true,
+"evict_before": [{"site": "dom-0a1b2c.example",
+                  "key": {"level": 1, "key": "k-1111111111111111", "parent": "k-0123456789abcdef"}}]
+```
+
+Every session of every run, including a sketch run's exact partner, is snapshotted and restored under its own configuration, then drops the detail of each listed key. Both steps need parameter sets and are refused on the first bundle. Targets must be unique and name a site pseudonym. A session that refuses the restore or an eviction is a grid error: for example a site key, a key the session does not hold or a key with an active finding. Scorers and key reports carry on across the boundary. The steps exercise the restored and evicted cohorts on synthetic data. No external snapshot can be supplied.
+
 ### The limits file
 
 Every replay needs a limits file. It caps what one experiment may read, hold and compute. Like the experiment, it must be a regular file in its exact JSON form, at most 64 KiB. Every field is required and must be a positive integer:
@@ -358,7 +368,7 @@ Work units estimate replay operations. Each row costs its bucketing and, at each
 
 The tool reserves fixture work, including client generation, before reading any bundle. It checks the largest fixture against the entry budget then checks each fixture again alongside retained bundle data before generating it.
 
-The entry budget covers the experiment, truth tables, identities, sites, keys, diagnostic samples, state declarations, episode minutes, volume rows and finding details. Temporary reservations cover metadata copies, validator maps, record copies, pending comparisons and report calculations. The tool reserves upper bounds before each replay. Window entries still in use stay charged across bundles until they expire.
+The entry budget covers the experiment, truth tables, identities, sites, keys, diagnostic samples, state declarations, episode minutes, volume rows, usable spans, finding details and the samples key reports keep. Temporary reservations cover metadata copies, validator maps, record copies, window histograms, pending comparisons, snapshots taken before a restore and report calculations. The tool reserves upper bounds before each replay. Window entries still in use stay charged across bundles until they expire.
 
 #### When an experiment is refused
 
@@ -516,10 +526,19 @@ The report records its provenance:
 
 ### Diagnostics
 
-Per bundle and site the report records certified and covered minutes, excluded minutes by reason and every line count. It also holds:
+Per bundle and site the report records certified and covered minutes, excluded minutes by reason, every line count and unplaced bytes. Excluded minutes are counted, not listed. `usable` lists the minutes a replay may use: the certified spans left after unknown loss, none without a proof. `unknown_minutes` is the rest of the bundle period, so the period and the usable spans give the unknown intervals. The report-wide `unplaced_bytes` sums the per-site values.
 
-- host lines and bytes per minute over the observed extent within the recording periods. Gaps between bundles contribute no zero-traffic samples.
-- line counts for nonempty site-minutes,
+`volume` counts lines and bytes per minute over usable minutes only. A usable minute without a logged line counts as zero, at the start, middle or end of a span alike:
+
+- host samples: one per minute any site may use, summing the sites that may use it,
+- site samples: one per site and usable minute.
+
+`site_volumes` gives each site's own distribution over its usable minutes. Lines logged in other minutes are left out, and a bundle without a proof adds no samples.
+
+`observed_volume` keeps the unqualified diagnostic: host lines and bytes per minute over the observed extent within the recording periods, and site samples only for site-minutes with lines. Gaps between bundles contribute no zero-traffic samples.
+
+The report also holds:
+
 - in-file timestamp disorder across all validated records, including excluded minutes,
 - how many patterns and clients are active per window.
 
@@ -535,6 +554,18 @@ For every parameter set the report lists:
 - per site and UTC day: the scored and judged minutes, requests by label, transitions and credited transitions,
 - each truth episode's outcome, detection delay, margins and scope match,
 - key and client peaks over scored minutes.
+
+Key reports list every key the deciding session holds at the end, by site and key, including keys never judged in a scored minute:
+
+- `slots`: all 168 UTC hour-of-week slots of the final baseline. Each gives its observations, its last learned minute and that minute's age at the site's last replayed minute, its mean in requests per minute, and whether a window judged then would trust it. Trust needs a key old enough, enough observations and a positive mean. An idle key's slots include the silent normal minutes it would learn when its traffic returns.
+- cohorts: `trained` when any slot is trusted, else `cold`. `evicted` marks detail that was evicted and came back. `restored` marks a baseline kept from a restored snapshot and neither invalidated nor evicted since. A key can be evicted or restored and also cold or trained.
+- `judged`: the key's complete, scored and finite windows.
+- `rate`: window requests per minute.
+- `ramp`: the rise of that rate from the previous minute, in requests per minute, when both minutes were judged. A fall counts as zero. No sample spans a gap or precedes the first judged window.
+- `top_k_share`: the share of bound window requests the K largest bindings hold, over windows with bound requests. Requests without a binding are left out.
+- `peak_window` and `peak_frequencies`: the earliest minute of the largest window total, and its requests per binding, one sample per binding.
+
+Each distribution gives its sample count and nearest-rank p50, p99 and max. The samples use exact window counts, even when a sketch decides. Cohort flags and slots describe the final baselines; the samples cover all scored evidence, including windows judged before a restore or eviction.
 
 With a sketch, the report also lists an independent exact session's outcomes, lost or extra decisions and lost findings. Beside them it shows how far the bounds fall below the exact values of the same window. These sketch comparisons use only scored minutes. Both sessions still learn from training and other unscored minutes.
 

@@ -3,6 +3,7 @@ package crawlreplay
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -54,6 +55,9 @@ type SessionConfig struct {
 	Sketch          *SketchParams // nil decides with exact residuals
 	Shuffle         uint64        // nonzero permutes arrivals within each minute
 	IdentityVersion int           // the key and binding pseudonym contract
+	// Frequencies adds each evaluation's exact per-binding histogram. It
+	// changes no state, so a snapshot neither records nor needs it.
+	Frequencies bool
 }
 
 func (c SessionConfig) validate() error {
@@ -150,6 +154,9 @@ type keyState struct {
 	from    int64
 	active  bool
 	finding *finding
+	// restored marks a baseline kept from a snapshot. It lives only in
+	// memory, so snapshots stay deterministic.
+	restored bool
 }
 
 type finding struct {
@@ -391,14 +398,18 @@ func (s *ReplaySession) key(site *siteSession, id KeyID, m int64) *keyState {
 // foldIdle learns the covered minutes in normal state a key had no traffic
 // in, before minute until. Uncovered and frozen minutes are passed over.
 func (site *siteSession) foldIdle(ks *keyState, id KeyID, until int64) {
+	site.learnIdle(ks.baseline, id, ks.learnedTo, until)
+	ks.learnedTo = max(ks.learnedTo, until-1)
+}
+
+func (site *siteSession) learnIdle(b *Baseline, id KeyID, learnedTo, until int64) {
 	for _, span := range site.covered {
-		for m := max(ks.learnedTo+1, span.From); m <= min(until-1, span.To); m++ {
+		for m := max(learnedTo+1, span.From); m <= min(until-1, span.To); m++ {
 			if site.state(id, m) == StateNormal {
-				ks.baseline.Observe(m, 0)
+				b.Observe(m, 0)
 			}
 		}
 	}
-	ks.learnedTo = max(ks.learnedTo, until-1)
 }
 
 func (s *ReplaySession) minute(name string, site *siteSession, m int64, records []*Record, scored bool) (Tick, error) {
@@ -533,6 +544,12 @@ func (s *ReplaySession) evaluate(ks *keyState, id KeyID, m int64) Evaluation {
 	p := s.cfg.Params
 	e := Evaluation{Key: id, Total: ks.window.Total(), Expensive: ks.window.Expensive(), Bindings: int64(len(ks.window.bindings)), Labels: ks.window.Labels()}
 	e.ExactResidual, e.ExactDistinct = ks.window.Residual(p.K)
+	if s.cfg.Frequencies {
+		e.Frequencies = map[int64]int64{}
+		for _, n := range ks.window.bindings {
+			e.Frequencies[n]++
+		}
+	}
 	expect := ks.baseline.expected
 	if ks.finding != nil {
 		expect = ks.finding.pin.expected
@@ -574,6 +591,38 @@ func (s *ReplaySession) event(name string, site *siteSession, e Evaluation, scop
 	return FindingEvent{Site: name, Key: e.Key, Minute: m, Total: e.Total, Expensive: e.Expensive, Expected: e.Expected,
 		Exact: Margin{A1: exactA1, A2: exactA2}, Bound: Margin{A1: a1, A2: a2}, Scope: scope, Labels: e.Labels,
 		CoveredFrom: site.coveredFrom, Trusted: e.Trusted}
+}
+
+// KeyStats describes one key's baseline at its site's latest processed
+// minute: Trained when some slot is trusted then, Evicted when its detail
+// was evicted and reintroduced, Restored when its baseline was kept from a
+// snapshot and neither invalidated nor evicted since.
+type KeyStats struct {
+	Site                       string
+	Key                        KeyID
+	Trained, Evicted, Restored bool
+	Slots                      [168]SlotState
+}
+
+// KeyStats lists every key the session holds, by site and key order. An
+// idle key's slots include the silent normal minutes it would learn when its
+// traffic returns; the session itself is unchanged.
+func (s *ReplaySession) KeyStats() []KeyStats {
+	var out []KeyStats
+	for _, name := range slices.Sorted(maps.Keys(s.sites)) {
+		site := s.sites[name]
+		for _, id := range slices.SortedFunc(maps.Keys(site.keys), keyOrder) {
+			ks := site.keys[id]
+			b := *ks.baseline
+			site.learnIdle(&b, id, ks.learnedTo, site.processedTo+1)
+			st := KeyStats{Site: name, Key: id, Evicted: ks.from != 0, Restored: ks.restored, Slots: b.SlotStates(site.processedTo)}
+			for _, sl := range st.Slots {
+				st.Trained = st.Trained || sl.Trusted
+			}
+			out = append(out, st)
+		}
+	}
+	return out
 }
 
 // WindowEntries counts the binding and label tables that live past a

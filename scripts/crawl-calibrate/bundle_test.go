@@ -73,6 +73,14 @@ func TestConverterCalibratorRoundTrip(t *testing.T) {
 	if s.CertifiedMinutes != 18 || s.CoveredMinutes != 18 || s.Excluded[crawlreplay.ExcludedLivenessUnknown] != 2 {
 		t.Fatalf("shop coverage = %+v", s)
 	}
+	// Usable minutes are the covered ones; the rest of each 20-minute
+	// period is unknown.
+	if minutes(a.Usable)+minutes(s.Usable) != 34 || a.UnknownMinutes != 4 || s.UnknownMinutes != 2 {
+		t.Fatalf("usable %+v %+v, unknown %d %d", a.Usable, s.Usable, a.UnknownMinutes, s.UnknownMinutes)
+	}
+	if rep.UnplacedBytes <= 0 || rep.UnplacedBytes != a.UnplacedBytes+s.UnplacedBytes {
+		t.Fatalf("unplaced bytes %d, sites %d and %d", rep.UnplacedBytes, a.UnplacedBytes, s.UnplacedBytes)
+	}
 	if len(rep.Runs) != 2 || len(rep.Runs[0].Scoring.Episodes) != 1 || !rep.Runs[0].Scoring.Episodes[0].Detected ||
 		rep.Runs[0].Scoring.Episodes[0].Site != "dom-a01dff.example" {
 		t.Fatalf("runs = %+v", rep.Runs)
@@ -120,6 +128,17 @@ func TestCalibrateValidatesWithoutGrid(t *testing.T) {
 	if rep.Provenance.Coverage != coverageUnqualified || rep.Provenance.Bundles[0].ProofSHA256 != "" || len(rep.Runs) != 0 ||
 		rep.Coverage[0].CertifiedMinutes != 0 || rep.Coverage[0].Extent == nil || len(rep.Silences) != 2 {
 		t.Fatalf("unqualified report = %+v", rep)
+	}
+	// Without a proof no minute is certified; the observed extent stays a
+	// separate diagnostic.
+	if rep.Volume != (crawlreplay.HostVolume{}) || len(rep.Coverage[0].Usable) != 0 || rep.Coverage[0].UnknownMinutes != 80 ||
+		rep.ObservedVolume == nil || rep.ObservedVolume.LinesPerMinute.N == 0 || rep.ObservedVolume.SiteLinesPerMinute.N == 0 {
+		t.Fatalf("certified %+v, observed %+v, coverage %+v", rep.Volume, rep.ObservedVolume, rep.Coverage[0])
+	}
+	for _, v := range rep.SiteVolumes {
+		if v.LinesPerMinute.N != 0 || v.BytesPerMinute.N != 0 {
+			t.Fatalf("uncertified site volume %+v", v)
+		}
 	}
 	bad := writeBundle(t, bundleOptions{})
 	m, err := crawlreplay.DecodeManifest(mustRead(t, bad.manifest))

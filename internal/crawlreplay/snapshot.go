@@ -124,6 +124,33 @@ func (s *ReplaySession) Snapshot() ([]byte, error) {
 	return json.Marshal(snap)
 }
 
+// SnapshotEntries bounds the entries Snapshot writes and Restore rebuilds,
+// so a caller can reserve both before either runs: every site's spans,
+// declarations and retired keys, and every key's slots, pinned slots, minute
+// counts and sketch summaries.
+func (s *ReplaySession) SnapshotEntries() int64 {
+	var n int64
+	for _, site := range s.sites {
+		n += 1 + int64(len(site.covered)+len(site.siteStates)+len(site.retired))
+		for _, spans := range site.keyStates {
+			n += int64(len(spans))
+		}
+		for _, ks := range site.keys {
+			n += 1 + 168
+			if ks.finding != nil {
+				n += 1 + 168
+			}
+			for _, mc := range ks.minutes {
+				n += 1 + int64(len(mc.bindings)+len(mc.labels))
+			}
+			for _, sk := range ks.sketches {
+				n += 1 + int64(len(sk.ss.entries)+len(sk.hs.hashes))
+			}
+		}
+	}
+	return n
+}
+
 func snapshotSlots(slots *[168]slot) []slotSnapshot {
 	out := []slotSnapshot{}
 	for i, sl := range slots {
@@ -207,6 +234,9 @@ func Restore(raw []byte, cfg SessionConfig) (*ReplaySession, Invalidation, error
 				site.windowFrom = site.processedTo + 1
 			}
 			site.restart()
+		}
+		for _, ks := range site.keys {
+			ks.restored = !inv.Baselines
 		}
 		if inv.Baselines {
 			for _, ks := range site.keys {

@@ -101,6 +101,9 @@ type Evaluation struct {
 	ExactAnomalous bool             `json:"exact_anomalous"`
 	Trusted        bool             `json:"trusted"` // some window minute used a trained slot, not the floor
 	Labels         map[string]int64 `json:"labels"`
+	// Frequencies, when the session asks for them, maps requests per
+	// binding to the number of bindings with that many in the exact window.
+	Frequencies map[int64]int64 `json:"frequencies,omitempty"`
 	// Incomplete marks a sum, product or ratio that is not a finite number:
 	// the window is unknown evidence, neither anomalous nor normal, and
 	// Expected is capped at the largest finite value.

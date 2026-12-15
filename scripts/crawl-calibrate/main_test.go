@@ -301,6 +301,33 @@ func TestCalibrateReport(t *testing.T) {
 			t.Fatalf("quiet site day %+v", d)
 		}
 	}
+	type siteKey struct {
+		site string
+		key  crawlreplay.KeyID
+	}
+	var got []siteKey
+	for _, k := range r.KeyReports {
+		got = append(got, siteKey{k.Site, k.Key})
+	}
+	want := []siteKey{{attackSite, crawlreplay.KeyID{Level: 3}}, {attackSite, crawlreplay.KeyID{Level: 2, Key: synthKey(1)}},
+		{attackSite, crawlreplay.KeyID{Level: 1, Key: synthKey(2), Parent: synthKey(1)}},
+		{attackSite, crawlreplay.KeyID{Level: 1, Key: synthKey(3), Parent: synthKey(1)}}, {quietSite, crawlreplay.KeyID{Level: 3}}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("key reports %+v, want %+v", got, want)
+	}
+	// Two sites certified for all 80 minutes: every site-minute is a sample.
+	if rep.Volume.SiteLinesPerMinute.N != 160 || rep.Volume.SiteBytesPerMinute.N != 160 || len(rep.SiteVolumes) != 2 {
+		t.Fatalf("certified volume %+v by site %+v", rep.Volume, rep.SiteVolumes)
+	}
+	var unplaced, usable, unknown int64
+	for _, sc := range rep.Coverage {
+		unplaced += sc.UnplacedBytes
+		usable += minutes(sc.Usable)
+		unknown += sc.UnknownMinutes
+	}
+	if rep.UnplacedBytes != unplaced || usable != 160 || unknown != 0 {
+		t.Fatalf("unplaced %d of %d, usable %d, unknown %d", rep.UnplacedBytes, unplaced, usable, unknown)
+	}
 }
 
 func TestCalibrateSilenceAcrossCoverageSpans(t *testing.T) {

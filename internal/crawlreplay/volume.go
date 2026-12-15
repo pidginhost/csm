@@ -79,14 +79,79 @@ func Summarize(sample []float64) Quantiles {
 	return Quantiles{N: len(s), P50: rank(50), P99: rank(99), Max: s[len(s)-1]}
 }
 
-// HostVolume summarizes logged lines and bytes per minute over every
-// minute from the earliest to the latest volume row; a minute no site
-// logged counts as zero. SummarizeVolumePeriods restricts that extent to
-// the supplied recording periods.
+// HostVolume summarizes logged lines and bytes per minute for the host and
+// per site-minute. SummarizeVolume and SummarizeVolumePeriods sample every
+// host minute of the observed extent, a minute no site logged as zero, and
+// only the site-minutes with lines. SummarizeVolumeCertified samples only
+// certified minutes, silent ones as zeros, for the host and every site.
 type HostVolume struct {
 	LinesPerMinute     Quantiles `json:"lines_per_minute"`
 	BytesPerMinute     Quantiles `json:"bytes_per_minute"`
-	SiteLinesPerMinute Quantiles `json:"site_lines_per_minute"` // site-minutes with lines
+	SiteLinesPerMinute Quantiles `json:"site_lines_per_minute"`
+	SiteBytesPerMinute Quantiles `json:"site_bytes_per_minute"`
+}
+
+// SiteVolume is one site's logged lines and bytes per certified minute.
+type SiteVolume struct {
+	Site           string    `json:"site"`
+	LinesPerMinute Quantiles `json:"lines_per_minute"`
+	BytesPerMinute Quantiles `json:"bytes_per_minute"`
+}
+
+// SummarizeVolumeCertified aggregates volume over each site's certified
+// minutes, which must be chronological and disjoint: one host sample for
+// every minute some site certifies, summing those sites, and one site sample
+// for every site and certified minute. A certified minute without a row is a
+// zero; a row outside its site's certified minutes is ignored. Overflowing
+// sums are refused with ErrLimits.
+func SummarizeVolumeCertified(rows []Volume, certified map[string][]Span) (HostVolume, error) {
+	for _, spans := range certified {
+		for i, s := range spans {
+			if err := CheckMinuteEnd(s.To); err != nil {
+				return HostVolume{}, err
+			}
+			if s.From <= 0 || s.To < s.From || (i > 0 && s.From <= spans[i-1].To) {
+				return HostVolume{}, ErrSite
+			}
+		}
+	}
+	lines, bytes := map[siteMinute]int64{}, map[siteMinute]int64{}
+	for _, v := range rows {
+		if !inSpans(certified[v.Site], v.Minute) {
+			continue
+		}
+		k := siteMinute{v.Site, v.Minute}
+		var ok bool
+		if lines[k], ok = checkedSum(lines[k], v.Lines); !ok {
+			return HostVolume{}, overflow("volume lines")
+		}
+		if bytes[k], ok = checkedSum(bytes[k], v.Bytes); !ok {
+			return HostVolume{}, overflow("volume bytes")
+		}
+	}
+	hostLines, hostBytes := map[int64]int64{}, map[int64]int64{}
+	var siteLines, siteBytes []float64
+	for site, spans := range certified {
+		for _, span := range spans {
+			for m := span.From; m <= span.To; m++ {
+				l, b := lines[siteMinute{site, m}], bytes[siteMinute{site, m}]
+				siteLines, siteBytes = append(siteLines, float64(l)), append(siteBytes, float64(b))
+				var ok bool
+				if hostLines[m], ok = checkedSum(hostLines[m], l); !ok {
+					return HostVolume{}, overflow("volume lines")
+				}
+				if hostBytes[m], ok = checkedSum(hostBytes[m], b); !ok {
+					return HostVolume{}, overflow("volume bytes")
+				}
+			}
+		}
+	}
+	host, hostB := make([]float64, 0, len(hostLines)), make([]float64, 0, len(hostLines))
+	for m, l := range hostLines {
+		host, hostB = append(host, float64(l)), append(hostB, float64(hostBytes[m]))
+	}
+	return HostVolume{LinesPerMinute: Summarize(host), BytesPerMinute: Summarize(hostB),
+		SiteLinesPerMinute: Summarize(siteLines), SiteBytesPerMinute: Summarize(siteBytes)}, nil
 }
 
 // SummarizeVolume aggregates volume rows across sites.
@@ -113,7 +178,7 @@ func SummarizeVolumePeriodsChecked(rows []Volume, periods []Span) (HostVolume, e
 		site   string
 		minute int64
 	}
-	siteLines := map[siteMinute]int64{}
+	siteLines, siteBytes := map[siteMinute]int64{}, map[siteMinute]int64{}
 	first, last := rows[0].Minute, rows[0].Minute
 	for _, v := range rows {
 		var ok bool
@@ -124,11 +189,12 @@ func SummarizeVolumePeriodsChecked(rows []Volume, periods []Span) (HostVolume, e
 			return HostVolume{}, overflow("volume bytes")
 		}
 		siteLines[siteMinute{v.Site, v.Minute}] += v.Lines // bounded by host lines
+		siteBytes[siteMinute{v.Site, v.Minute}] += v.Bytes // and bytes
 		first, last = min(first, v.Minute), max(last, v.Minute)
 	}
-	site := make([]float64, 0, len(siteLines))
-	for _, n := range siteLines {
-		site = append(site, float64(n))
+	site, siteB := make([]float64, 0, len(siteLines)), make([]float64, 0, len(siteLines))
+	for k, n := range siteLines {
+		site, siteB = append(site, float64(n)), append(siteB, float64(siteBytes[k]))
 	}
 	var l, b []float64
 	if periods == nil {
@@ -143,7 +209,8 @@ func SummarizeVolumePeriodsChecked(rows []Volume, periods []Span) (HostVolume, e
 			b = append(b, float64(bytes[m]))
 		}
 	}
-	return HostVolume{LinesPerMinute: Summarize(l), BytesPerMinute: Summarize(b), SiteLinesPerMinute: Summarize(site)}, nil
+	return HostVolume{LinesPerMinute: Summarize(l), BytesPerMinute: Summarize(b), SiteLinesPerMinute: Summarize(site),
+		SiteBytesPerMinute: Summarize(siteB)}, nil
 }
 
 // LongestSilence returns the longest run of minutes in span with no logged
