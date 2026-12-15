@@ -215,11 +215,7 @@ func (c *calibration) reserveSite(name string, records, restricted []crawlreplay
 		return 0, err
 	}
 	for i := range restricted {
-		rec := &restricted[i]
-		if rec.Class == crawlreplay.ClassOther || rec.Infra {
-			continue
-		}
-		for _, id := range eligibleKeys(rec) {
+		for _, id := range crawlreplay.SessionKeys(&restricted[i]) {
 			k := siteKey{name, id}
 			if c.keys[k] {
 				continue

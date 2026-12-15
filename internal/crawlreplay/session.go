@@ -316,7 +316,7 @@ func bucketSite(name string, records []Record, coverage []Span, shuffle uint64) 
 		if r.Validate() != nil || r.Site != name || !inSpans(coverage, r.T/60) {
 			return nil, ErrSite
 		}
-		if r.Class == ClassOther || r.Infra {
+		if SessionKeys(r) == nil {
 			continue
 		}
 		buckets[r.T/60] = append(buckets[r.T/60], r)
@@ -419,7 +419,7 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 		if s.cfg.Sketch != nil && r.Binding != "" {
 			h = s.cfg.Sketch.hash(r.Binding)
 		}
-		for _, id := range keysOf(r) {
+		for _, id := range SessionKeys(r) {
 			ks := s.key(site, id, m)
 			mc := ks.minutes[m]
 			if mc == nil {

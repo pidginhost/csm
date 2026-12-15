@@ -245,7 +245,7 @@ func (s *ShapeTracker) minute(m int64, records []Record) {
 		}
 	}
 	for _, r := range records {
-		for _, id := range keysOf(&r) {
+		for _, id := range SessionKeys(&r) {
 			s.keyCounts[id]++
 			if !s.firstSeen[id] {
 				s.firstSeen[id] = true
@@ -262,7 +262,7 @@ func (s *ShapeTracker) minute(m int64, records []Record) {
 	}
 	old := m - int64(s.w)
 	for _, r := range s.window[old] {
-		for _, id := range keysOf(&r) {
+		for _, id := range SessionKeys(&r) {
 			if s.keyCounts[id]--; s.keyCounts[id] == 0 {
 				delete(s.keyCounts, id)
 			}

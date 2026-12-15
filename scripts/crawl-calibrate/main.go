@@ -685,15 +685,6 @@ func (c *calibration) replaySite(name string, records []crawlreplay.Record) erro
 	return nil
 }
 
-// eligibleKeys are the keys an eligible record creates in a session.
-func eligibleKeys(r *crawlreplay.Record) []crawlreplay.KeyID {
-	keys := []crawlreplay.KeyID{{Level: 3}}
-	if r.Class == crawlreplay.ClassExpensive {
-		keys = append(keys, crawlreplay.KeyID{Level: 2, Key: r.L2}, crawlreplay.KeyID{Level: 1, Key: r.L1, Parent: r.L2})
-	}
-	return keys
-}
-
 func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record) error {
 	if err := r.scorer.Observe(seg.Site, all, seg.Score); err != nil {
 		return err

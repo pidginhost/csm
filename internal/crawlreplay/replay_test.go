@@ -561,7 +561,7 @@ func TestReplayScopeBasisExpiresWithTraffic(t *testing.T) {
 				for _, e := range tk.Evaluations {
 					var total, expensive int64
 					for _, r := range records {
-						if r.T/60 < tk.Minute-int64(p.W)+1 || r.T/60 > tk.Minute || !slices.Contains(keysOf(&r), e.Key) {
+						if r.T/60 < tk.Minute-int64(p.W)+1 || r.T/60 > tk.Minute || !slices.Contains(SessionKeys(&r), e.Key) {
 							continue
 						}
 						total++
