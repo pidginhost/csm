@@ -275,7 +275,7 @@ func (c *calibration) reserveSite(name string, records, restricted []crawlreplay
 			}
 			c.onsets[es] = true
 		}
-		if r.Class == crawlreplay.ClassOther || r.Infra {
+		if crawlreplay.SessionKeys(&r) == nil {
 			continue
 		}
 		em := episodeMinute{r.Episode, r.T / 60}
