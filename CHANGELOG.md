@@ -9,81 +9,105 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Highlights
+
+- Hosting accounts can no longer switch PHP Shield off; only root can exempt one. On package installs, run `csm install --php-shield-only`.
+- Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
+- Web UI logins can require a code from an authenticator app, enrolled per admin token on the server.
+- WordPress comments and reviews carrying script payloads are now refused, and comment floods are detected and answered.
+- CSM detects backdoor loaders in account shell startup files and removes them, keeping a backup.
+- On cPanel, web attack detection now also reads plain-HTTP site traffic. Busy hosts may need a higher site log limit in Settings.
+- New installs open SSH port 22 in the default firewall port list, so turning the firewall on no longer cuts SSH.
+- `csm uninstall` removes mail integrations and restores your mail settings, including Roundcube.
+
 ### Security
 
-- In every admission mode, ASN crawl blocks skip subnets with a CDN edge or with clients behind `web_server.trusted_proxies` or `challenge.trusted_proxies` and no direct visits.
-- PHP Shield changes restart affected PHP-FPM services, request a LiteSpeed PHP restart and report when a manual restart is needed.
 - CSM is now built with Go 1.27.5, which fixes memory and CPU exhaustion flaws in web form, upload and JSON handling.
 - Hosting accounts can no longer switch PHP Shield off; only root can exempt one, and the Shield then reports what it would have blocked. On package installs, run `csm install --php-shield-only`.
 - CSM reports website settings that disable PHP Shield and can restore protection while keeping supported security plugins active.
+- Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
+- CSM detects backdoor loaders in account shell startup files and removes those lines, there and in user crontabs, keeping a backup.
+- WordPress comments and reviews carrying script payloads are now refused.
+- CSM detects WordPress comment and review floods and can challenge or temporarily block the sending address.
+- On cPanel, web attack detection and WordPress loopback warnings now also read plain-HTTP site traffic. Busy hosts may need a higher site log limit in Settings.
+- Database scans now catch more disguised forms of character-code script obfuscation.
+- On cPanel, scans and file actions no longer reach system files through jailed-shell directories.
 - A mail login that follows failed passwords no longer counts as a recent customer login, so it neither withholds blocks nor excuses reputation listings.
 - A mailbox flagged as compromised loses customer standing at once, so its addresses no longer hold back automatic blocks.
-- Quoted recipient addresses no longer trigger false cPanel mail hold alerts or hide genuine holds.
 - Stalwart failed-login bans now block addresses whose only recent customer login came over FTP or after failed passwords.
 - A repeat Stalwart failed-login ban can now block a different address in the same customer IPv6 network.
-- On cPanel, scans and file actions skip jailed-shell copies of system files.
-- WordPress comments and reviews carrying script payloads are now refused; repeated non-browser submissions count toward automatic blocking.
-- CSM detects WordPress comment and review floods and can challenge or temporarily block the sending address.
-- Database scans now catch more disguised forms of character-code script obfuscation.
-- On cPanel, web attack detection and WordPress loopback warnings now also read plain-HTTP site traffic. Busy hosts may need a higher site log limit in Settings.
-- Local detections keep their normal response and timeout block when central intelligence challenges the same address.
-- A challenge for a local attack now still ends in a block on timeout when the same address also posed as an unverified bot.
-- Firewall validation warns when the passive FTP range exposes a restricted port to the public.
-- The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
-- Blocked addresses are now also dropped on traffic the server forwards, such as ports published by containers.
-- Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
-- Backups, exports and support bundles omit extra copies of the state database even when renamed or stored in subdirectories.
-- CSM detects backdoor loaders in account shell startup files and removes those lines, there and in user crontabs, keeping a backup.
+- A challenge for a local attack now still ends in a block on timeout when central intelligence or a bot check challenged the same address.
 - With `auto_response.permblock` on, repeat offenders still get long blocks when many other addresses have been blocked.
-- On hosts with the CSM web peer log, address floods no longer get proxied crawler subnets blocked, and only sustained proxied floods can stop direct attacker blocks.
+- ASN crawl blocks no longer cover CDN edges or visitors behind trusted proxies, and address floods can no longer aim them at proxied crawlers.
+- Quoted recipient addresses no longer trigger false cPanel mail hold alerts or hide genuine holds.
+- Antispam refuses to reload Exim when the rebuilt configuration would skip spam scanning or ignore an account's spam settings.
+- Firewall validation warns when the passive FTP range exposes a restricted port to the public.
+- Backups, exports and support bundles omit extra copies of the state database even when renamed or stored in subdirectories.
 
 ### Added
 
-- The docs now publish the format 2 central protocol and its test vectors, ahead of CSM support.
-- The README and docs now compare CSM with Imunify360, BitNinja, CSF, Fail2ban with ClamAV, and CrowdSec, including where CSM is weaker.
 - Web UI logins can require a code from an authenticator app; enroll each admin token on the server with `csm webui mfa enroll`.
 - Status now names the automatic block paths still previewed beside the legacy writer, so each can be judged before admission runs it.
 - The unban API lists every subnet block that kept or released the address.
+- The docs now compare CSM with Imunify360, BitNinja, CSF, Fail2ban with ClamAV, and CrowdSec, including where CSM is weaker.
+- The docs now publish the format 2 central protocol and its test vectors, ahead of CSM support.
 
 ### Changed
 
-- Blocks based on central intelligence alone keep their normal lifetime and count toward repeat-offender and subnet blocks only after a local detection requests the block.
 - New installs open SSH port 22 in the default firewall port list, so turning the firewall on no longer cuts SSH.
-- Spam learning now also runs on rspamd 4.3.
-- `finding-stream compare` passes a run or preview flip only when that run's status explicitly reports no lost comparison records.
-- `finding-stream compare` fails a mail spray range block that a live admission run neither previewed nor withheld.
+- PHP Shield changes restart affected PHP-FPM services, request a LiteSpeed PHP restart and report when a manual restart is needed.
+- Blocks based on central intelligence alone keep their normal lifetime and count toward repeat-offender and subnet blocks only after a local detection requests the block.
 - Automatic blocks run by admission that rest only on outside intelligence are now withheld for addresses with a recent customer login, and a High alert names the account.
-- Single-address blocks run by admission from one /24 or /64 can use only a small share of `auto_response.max_blocks_per_hour`.
+- While admission enforces blocks, one /24 or /64 can no longer use up the hourly automatic block limit.
 - Range blocks run by admission skip ranges holding infrastructure, allowed addresses, trusted proxies, CDN edges or verified bots.
-- With `auto_response.dry_run` on, forecasts show which mail spray and ASN crawl ranges fit, which are already covered and which are withheld.
 - Automatic range blocks replace covered address blocks that expire no later, and the action log lists each confirmed replacement.
+- Addresses covered by a longer subnet block no longer get their own admission block, so removing the subnet reopens them until detected again.
+- With `auto_response.dry_run` on, forecasts show which mail spray and ASN crawl ranges fit, which are already covered and which are withheld.
+- With `netblock` on, live admission now previews netblock subnet blocks while the legacy writer still applies them.
 - With subnet blocking on, `csm doctor` warns when `netblock_window` is longer than the 7 days admission counts over.
-- Admission skips address blocks covered by a subnet block that lasts at least as long, so removing the subnet can leave those addresses open until detected again.
-- With `netblock` on, live admission now previews netblock subnet blocks while the legacy writer still applies them, and `finding-stream compare` matches the two.
+- Spam learning now also runs on rspamd 4.3.
 
 ### Fixed
+
+#### Automatic response
+
+- Fewer automatic blocks are lost when a scan finds many attackers at once.
+- Automatic blocks queued as CSM shuts down stay queued for the next start.
+- IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
+- Blocks for attacks seen moments earlier are no longer refused as dated in the future while CSM is busy queuing or applying other blocks.
+- Mail spray subnet blocks no longer cover a CDN edge or a trusted proxy's clients while admission only previews them.
+
+#### Firewall
+
+- Firewall changes made from the CLI or Web UI now show where they came from, even with a custom reason or after an undo.
+- The firewall check no longer reports a confirmation-window rollback as an outside change, and still catches real outside edits.
+- After rollback, IPv4 subnet changes still work and IPv6 blocks and allows follow the restored settings.
+- Turning IPv6 filtering or country blocking off now takes effect with `csm firewall restart`.
+- Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat an operator block made before upgrading if it still shows as automatic.
+- The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
+
+#### Findings
+
+- WordPress login, XML-RPC and user enumeration alerts no longer repeat every scan for attacks that stopped hours ago.
+- Pages whose own script spells out an ampersand, quote or line break no longer raise a database injection finding.
+
+#### ModSecurity
+
+- On cPanel, ModSecurity findings now show the hosting account that owns the site, so account history search finds them.
+- On LiteSpeed, each ModSecurity match now counts once toward automatic blocking and no longer adds a second finding without its client or site.
+- A ModSecurity finding without an identifiable client no longer implicates the requested site in an account compromise.
+
+#### Antispam
+
+- Antispam can now be installed and updated on cPanel hosts with SRS turned on.
+- Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
+- Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
+
+#### Uninstall
 
 - `csm uninstall` removes mail integrations and restores your mail settings, including Roundcube.
 - `csm uninstall --purge` stops if held forwards or mail configuration backups still need your attention.
 - If uninstall fails before removing the service, CSM tells you how to restart it or what to check first.
-- Fewer automatic blocks are lost when a scan finds many attackers at once.
-- Automatic blocks queued as CSM shuts down stay queued for the next start.
-- WordPress login, XML-RPC and user enumeration alerts no longer repeat every scan for attacks that stopped hours ago.
-- Firewall changes made from the CLI or Web UI now show where they came from, even with a custom reason or after an undo.
-- On cPanel, ModSecurity findings now show the hosting account that owns the site, so account history search finds them.
-- On LiteSpeed, each ModSecurity match now counts once toward automatic blocking and no longer adds a second finding without its client or site.
-- A ModSecurity finding without an identifiable client no longer implicates the requested site in an account compromise.
-- Pages whose own script spells out an ampersand, quote or line break no longer raise a database injection finding.
-- The SSH lockout warning no longer misses an SSH port that no allowed source can actually reach.
-- Antispam can now be installed and updated on cPanel hosts with SRS turned on.
-- Spam learning no longer warns that its audit is overdue while learning is off or just after it resumes.
-- Spam learning no longer stalls on a learned message whose score rspamd can no longer check.
-- IP reputation blocks are no longer refused as invalid when a later scan sees the same access again.
-- Blocks for attacks seen moments earlier are no longer refused as dated in the future while CSM is busy queuing or applying other blocks.
-- Turning IPv6 filtering or country blocking off now takes effect with `csm firewall restart`.
-- After rollback, IPv4 subnet changes still work and IPv6 blocks and allows follow the restored settings.
-- Operator subnet blocks replace automatic blocks of the same range and keep the longer remaining lifetime. Repeat an operator block made before upgrading if it still shows as automatic.
-- Mail spray subnet blocks no longer cover a CDN edge or a trusted proxy's clients while admission only previews them.
 
 ## [4.18.0] - 2026-12-06
 
