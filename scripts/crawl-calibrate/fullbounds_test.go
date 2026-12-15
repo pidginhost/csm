@@ -230,9 +230,30 @@ func TestMeasurementReservesReadWork(t *testing.T) {
 	}
 }
 
+// Only a system without a resource source says so. Every other measurement
+// failure, here a load too small to pin a key, says the measurement failed.
+func TestCalibrateMeasurementFailed(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	x := fullExperiment(b)
+	x.Runs[0].Params.R = 1000 // far above what per_key fresh clients add
+	err := run(append(b.with(t, x), "--full-bounds", t.TempDir()), testEnv())
+	if !errors.Is(err, errMeasurementFailed) {
+		t.Fatalf("unpinned load: %v", err)
+	}
+	if _, err = os.Lstat(b.out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed measurement wrote a report")
+	}
+	if measurementError(crawlreplay.ErrNoResourceSource) != errMeasurement {
+		t.Fatal("missing resource source not named")
+	}
+	if measurementError(fmt.Errorf("%w: restore", crawlreplay.ErrMeasurement)) != errMeasurementFailed {
+		t.Fatal("failed restore named as a missing resource source")
+	}
+}
+
 func TestProfileRejectsEmptyOutput(t *testing.T) {
 	g := ledger{l: testLimits(t)}
-	if err := g.writeProfile(filepath.Join(t.TempDir(), "test.pprof"), func(io.Writer) error { return nil }); !errors.Is(err, errMeasurement) {
+	if err := g.writeProfile(filepath.Join(t.TempDir(), "test.pprof"), func(io.Writer) error { return nil }); !errors.Is(err, errMeasurementFailed) {
 		t.Fatalf("empty profile: %v", err)
 	}
 }

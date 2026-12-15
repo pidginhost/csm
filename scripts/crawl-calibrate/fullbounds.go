@@ -134,13 +134,16 @@ func preflightMeasurement(x experiment, out string) error {
 	return nil
 }
 
-// measurementError maps a measurement failure to its refusal.
+// measurementError maps a measurement failure to its refusal. Only a
+// system without a resource source is named unavailable.
 func measurementError(err error) error {
 	switch {
 	case errors.Is(err, crawlreplay.ErrLimits):
 		return errLimits
-	case errors.Is(err, crawlreplay.ErrMeasurement):
+	case errors.Is(err, crawlreplay.ErrNoResourceSource):
 		return errMeasurement
+	case errors.Is(err, crawlreplay.ErrMeasurement):
+		return errMeasurementFailed
 	case errors.Is(err, crawlreplay.ErrParams):
 		return errGrid
 	}
@@ -200,7 +203,7 @@ func (r *runState) profiled(x experiment, i int, fn func() error) error {
 	}
 	err := r.ledger.writeProfile(profilePath(x, "cpu", i), func(w io.Writer) error {
 		if err := pprof.StartCPUProfile(w); err != nil {
-			return errMeasurement
+			return errMeasurementFailed
 		}
 		defer pprof.StopCPUProfile()
 		if err := fn(); err != nil {
@@ -246,7 +249,7 @@ func (g *ledger) writeProfile(path string, fill func(io.Writer) error) error {
 	case err == nil && w.err != nil:
 		err = errOutput
 	case err == nil && w.left == limit:
-		err = errMeasurement
+		err = errMeasurementFailed
 	}
 	if err == nil && f.Sync() != nil {
 		err = errOutput
@@ -332,7 +335,7 @@ func (r *runState) drain(dir string, f *fullBoundsRun) ([]crawlreplay.BudgetTick
 			return nil, measurementError(err)
 		}
 		if tk.Total == 0 || len(tk.Rotated) > 0 {
-			return nil, errMeasurement
+			return nil, errMeasurementFailed
 		}
 		turns -= int64(len(tk.Read))
 		read += tk.Total
@@ -341,7 +344,7 @@ func (r *runState) drain(dir string, f *fullBoundsRun) ([]crawlreplay.BudgetTick
 	r.ledger.release(2 * turns)
 	for _, file := range files {
 		if src.next[file.Path] != readFileBytes {
-			return nil, errMeasurement
+			return nil, errMeasurementFailed
 		}
 	}
 	return ticks, nil
