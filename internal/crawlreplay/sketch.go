@@ -145,16 +145,22 @@ type sketchWindow struct {
 	LD    int64            // max(0, S - K)
 }
 
-// composeSketches composes W minute summaries into the conservative
-// residual bounds. The union is recomputed from whole minutes;
-// nothing is subtracted or recompressed.
-func composeSketches(minutes []*keySketch, k, h int) sketchWindow {
+// composeSketchesChecked composes W minute summaries into the conservative
+// residual bounds. The union is recomputed from whole minutes; nothing is
+// subtracted or recompressed. A sum that overflows is refused with
+// ErrLimits: such a window has no bound to decide on.
+func composeSketchesChecked(minutes []*keySketch, k, h int) (sketchWindow, error) {
 	w := sketchWindow{Upper: map[string]int64{}}
 	floors := make([]int64, len(minutes))
+	var ok bool
 	for j, ks := range minutes {
-		w.N += ks.bound
 		floors[j] = ks.ss.floor()
-		w.B += floors[j]
+		if w.N, ok = checkedSum(w.N, ks.bound); !ok {
+			return sketchWindow{}, overflow("sketch window")
+		}
+		if w.B, ok = checkedSum(w.B, floors[j]); !ok {
+			return sketchWindow{}, overflow("sketch window")
+		}
 		for _, e := range ks.ss.entries {
 			w.Upper[e.binding] = 0
 		}
@@ -164,11 +170,13 @@ func composeSketches(minutes []*keySketch, k, h int) sketchWindow {
 		for _, e := range ks.ss.entries {
 			present[e.binding] = e.count
 		}
-		for binding := range w.Upper {
-			if c, ok := present[binding]; ok {
-				w.Upper[binding] += c
-			} else {
-				w.Upper[binding] += floors[j]
+		for binding, u := range w.Upper {
+			add := floors[j]
+			if c, found := present[binding]; found {
+				add = c
+			}
+			if w.Upper[binding], ok = checkedSum(u, add); !ok {
+				return sketchWindow{}, overflow("sketch window")
 			}
 		}
 	}
@@ -181,7 +189,9 @@ func composeSketches(minutes []*keySketch, k, h int) sketchWindow {
 	}
 	slices.Sort(us)
 	for i := len(us) - 1; i >= len(us)-k; i-- {
-		w.Top += us[i]
+		if w.Top, ok = checkedSum(w.Top, us[i]); !ok {
+			return sketchWindow{}, overflow("sketch window")
+		}
 	}
 	var union []uint64
 	for _, ks := range minutes {
@@ -191,7 +201,7 @@ func composeSketches(minutes []*keySketch, k, h int) sketchWindow {
 	union = slices.Compact(union)
 	w.S = min(len(union), h)
 	w.LN, w.LD = max(0, w.N-w.Top), int64(max(0, w.S-k))
-	return w
+	return w, nil
 }
 
 // sketchState is a minute summary as a snapshot stores it.

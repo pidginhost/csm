@@ -23,7 +23,7 @@ var updateGolden = flag.Bool("update", false, "rewrite the round-trip golden rep
 const roundTrip = "../domlog-stream/testdata/roundtrip"
 
 func roundTripArgs(out string) []string {
-	return []string{"--experiment", "testdata/roundtrip-experiment.json", "--out", out}
+	return []string{"--experiment", "testdata/roundtrip-experiment.json", "--out", out, "--limits", testLimitsFile}
 }
 
 // TestConverterCalibratorRoundTrip replays the converter's golden bundle
@@ -51,9 +51,10 @@ func TestConverterCalibratorRoundTrip(t *testing.T) {
 	sum := sha256.Sum256(mustRead(t, roundTrip+"/manifest.json"))
 	proof := sha256.Sum256(mustRead(t, "testdata/roundtrip-coverage.json"))
 	experimentSum := sha256.Sum256(mustRead(t, "testdata/roundtrip-experiment.json"))
+	limitsSum := sha256.Sum256(mustRead(t, testLimitsFile))
 	p := rep.Provenance
-	if p.ExperimentSHA256 != hex.EncodeToString(experimentSum[:]) || p.Coverage != coverageCertified || p.Calibrator != calibratorTool() ||
-		len(p.Bundles) != 1 {
+	if p.ExperimentSHA256 != hex.EncodeToString(experimentSum[:]) || p.LimitsSHA256 != hex.EncodeToString(limitsSum[:]) ||
+		p.Coverage != coverageCertified || p.Calibrator != calibratorTool() || len(p.Bundles) != 1 {
 		t.Fatalf("provenance = %+v", p)
 	}
 	if bp := p.Bundles[0]; bp.ManifestSHA256 != hex.EncodeToString(sum[:]) || bp.ProofSHA256 != hex.EncodeToString(proof[:]) ||
@@ -171,14 +172,14 @@ func TestCalibrateInputsMustBeRegularFiles(t *testing.T) {
 	if err := os.Symlink(args[1], experimentLink); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"--experiment", experimentLink, "--out", b.out}, testEnv()); !errors.Is(err, errExperiment) {
+	if err := run([]string{"--experiment", experimentLink, "--out", b.out, "--limits", testLimitsFile}, testEnv()); !errors.Is(err, errExperiment) {
 		t.Fatalf("symlinked experiment: %v", err)
 	}
 	experimentFIFO := filepath.Join(b.dir, "experiment.fifo")
 	if err := syscall.Mkfifo(experimentFIFO, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"--experiment", experimentFIFO, "--out", b.out}, testEnv()); !errors.Is(err, errExperiment) {
+	if err := run([]string{"--experiment", experimentFIFO, "--out", b.out, "--limits", testLimitsFile}, testEnv()); !errors.Is(err, errExperiment) {
 		t.Fatalf("FIFO experiment: %v", err)
 	}
 }

@@ -11,7 +11,7 @@ import (
 func replayScored(t *testing.T, g gridRun, truth []crawlreplay.EpisodeTruth, span crawlreplay.Span,
 	sites []string, records map[string][]crawlreplay.Record, coverage map[string][]crawlreplay.Span) report {
 	t.Helper()
-	c, err := newCalibration(experiment{Window: 1, Runs: []gridRun{g}, Truth: truth})
+	c, err := newCalibration(experiment{Window: 1, Runs: []gridRun{g}, Truth: truth}, testLimits(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,11 @@ func replayScored(t *testing.T, g gridRun, truth []crawlreplay.EpisodeTruth, spa
 			t.Fatal(err)
 		}
 	}
-	return c.report(calibratorTool())
+	rep, err := c.report(calibratorTool())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
 }
 
 func siteTruth(episode string, sites ...string) []crawlreplay.EpisodeTruth {

@@ -46,10 +46,13 @@ func (f Fixture) Validate() error {
 // fixtureSiteName is the fixed pseudonym of every synthetic site.
 const fixtureSiteName = "dom-000000.example"
 
-// Site builds the fixture's records, starting at a fixed minute so a
-// fixture always lands on the same hour-of-week slots.
+// fixtureFirstMinute is where every fixture starts, so a fixture always
+// lands on the same hour-of-week slots and its times can be checked first.
+const fixtureFirstMinute = int64(29_833_000)
+
+// Site builds the fixture's records from fixtureFirstMinute.
 func (f Fixture) Site() Site {
-	const start = int64(29_833_000)
+	start := fixtureFirstMinute
 	s := NewSynth(fixtureSiteName, f.Seed)
 	parent, background, attack := SynthKey(1), SynthKey(2), SynthKey(3)
 	end := start + int64(f.Train+f.Minutes) - 1

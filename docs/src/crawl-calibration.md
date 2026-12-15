@@ -11,7 +11,7 @@ Pseudonymous recordings are still private.
 
 ## Status: synthetic data only
 
-**The tools are for synthetic data only.** This revision validates bundles and certified coverage and replays them through chronological sessions. Bounded experiments with executable acceptance limits are not yet implemented.
+**The tools are for synthetic data only.** This revision validates bundles and certified coverage, holds every experiment to operator limits and replays it through chronological sessions. Executable acceptance gates are not yet implemented.
 
 Until those contracts pass their tests and independent review, do not:
 
@@ -257,7 +257,7 @@ The first and last timed lines describe an observed extent, not proof of complet
 ```bash
 go build -o "$RECORDING_DIR/crawl-calibrate" ./scripts/crawl-calibrate
 "$RECORDING_DIR/crawl-calibrate" --experiment "$RECORDING_DIR/experiment.json" \
-    --out "$RECORDING_DIR/experiment.report.json"
+    --limits "$RECORDING_DIR/limits.json" --out "$RECORDING_DIR/experiment.report.json"
 ```
 
 ### The experiment file
@@ -295,6 +295,60 @@ The experiment file lists the bundles in chronological order, the parameter sets
 ```
 
 Without parameter sets the report holds only volume, silence and shape diagnostics. State declarations and truth definitions are validated even without runs.
+
+Each run may also declare `"detail": {"s": 4, "k1": 16, "k2": 8}`: S detailed sites with K1 L1 and K2 L2 keys each. The limits hold it to the site and key caps.
+
+### The limits file
+
+Every replay needs a limits file. It caps what one experiment may read, hold and compute. Like the experiment, it must be a regular file in its exact JSON form, at most 64 KiB. Every field is required and must be a positive integer:
+
+```json
+{"max_input_bytes": 67108864, "max_total_input_bytes": 268435456,
+ "max_rows": 1000000, "max_site_records": 1000000, "max_sites": 16, "max_keys": 256,
+ "max_coverage_minutes": 100000, "max_fixture_rows": 1000000, "max_runs": 4,
+ "max_report_events": 1000, "max_state_bytes": 1073741824,
+ "max_entries": 16000000, "max_work_units": 68719476736}
+```
+
+| Field | Caps |
+|-------|------|
+| `max_input_bytes` | One bundle file, in bytes after decompression. |
+| `max_total_input_bytes` | All bundle files of the experiment, in bytes after decompression. |
+| `max_rows` | Record plus volume rows of one bundle. |
+| `max_site_records` | Records of one site in one bundle. |
+| `max_sites` | Distinct sites across all bundles. |
+| `max_keys` | Distinct site keys one session holds, including site keys and evicted ones. |
+| `max_coverage_minutes` | Minutes of one bundle period, and the diagnostic window. |
+| `max_fixture_rows` | Rows one fixture generates. |
+| `max_runs` | Parameter sets. |
+| `max_report_events` | Finding events in the report, across all runs and both sessions of a sketch run. |
+| `max_state_bytes` | Packed state reserved for all sessions at once. |
+| `max_entries` | Metadata entries held at once. |
+| `max_work_units` | Replay work across all bundles, runs and fixtures. |
+
+Rows and bytes alone do not bound the work. Quiet minutes, keys and runs multiply it, so each has its own cap.
+
+The report records the SHA-256 of the limits file.
+
+#### How state and work are counted
+
+Each run reserves `max_keys` keys in each of its sessions. A key holds its hour-of-week profile and its window totals. With a sketch it also holds the footprint estimate, and the run keeps an independent exact session. One fixture replay at a time adds its four keys.
+
+Work units estimate replay operations. Each row costs its bucketing and, at each of its keys, entering and leaving a window and W residual scans. Each covered minute of each key costs W expectations and, with a sketch, the composition of W summaries. Diagnostics, scorers, rows read and report samples are counted too. Fixture work is reserved before the first bundle is read.
+
+Metadata entries are held while what they count lives. Identities, sites, keys, diagnostic samples, state declarations, episode minutes and retained volume rows stay held for the whole experiment. Manifest and proof array elements, validator maps, records of the site being replayed, window bindings and pending paired ticks are held until they are dropped.
+
+#### When an experiment is refused
+
+The limits are checked before anything they bound is read or allocated:
+
+1. An unreadable or malformed limits file is refused before the experiment is read.
+2. Before any bundle is opened, the experiment's parameter sets and fixtures are checked. A parameter outside its domain is a grid error. A cap that is passed or arithmetic that would overflow is a limits refusal.
+3. Each manifest's period, sites, rows and site records are checked before its outputs are read.
+4. While bundles stream, every read, row, key, entry, work reservation and finding event is checked before it is taken.
+5. An evaluation whose numbers are not finite is unknown evidence. The replay is refused rather than report it.
+
+A limits refusal writes no report. Its message is fixed: `experiment exceeds its limits`.
 
 ### Rules for bundles
 
@@ -434,7 +488,7 @@ Relevant anomalous windows keep their margins even when an already active findin
 
 The report records its provenance:
 
-- the experiment and calibrator digests,
+- the experiment, limits and calibrator digests,
 - the salt fingerprint,
 - per bundle, its role and scoring spans, manifest and proof digests, converter revision, period and bot evidence.
 
