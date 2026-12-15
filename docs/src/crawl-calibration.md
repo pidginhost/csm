@@ -625,7 +625,7 @@ The tool writes the session to `run-<index>/full-bounds.snapshot` in the measure
 
 Every field must be positive and finite, or the measurement fails. Work counts each record's key updates plus the summary entries each evaluation visits. `resources` gives p50, p99 and max over the measured minutes of minute seconds, lag seconds, records and work.
 
-Heap samples are taken at setup, after the history, after every measured minute, with the checkpoint in memory and with both sessions resident. Each sample covers the whole process, including every run's replay sessions, which stay live while measurements run. Peak RSS covers everything the process did before, including earlier runs. For comparable numbers, measure one candidate per process.
+Heap samples are taken at setup, after the history, after every measured minute, with the checkpoint in memory and with both sessions resident. Each sample covers the whole process, including every run's replay sessions, which stay live while measurements run. Peak RSS covers everything the process did before, including earlier runs. For comparable numbers, measure one candidate per process. `--profile` changes the sample: CPU profiling inflates `cpu_seconds` and `wall_seconds`, and the heap and allocation profiles cover the whole process. Profiled and unprofiled samples are not comparable.
 
 ### The read exercise
 
@@ -805,7 +805,8 @@ Two build-tagged tests guard qualification. Neither runs in the default test sui
 `TestQualifiedPaddingEnvelope` in `internal/crawlreplay` replays the padding envelope named by `CRAWL_ENVELOPE_FILE`. The envelope is a private JSON file with frozen limits, parameters, sketch seeds, the attack rate, the padding of each load up to the qualified maximum, the minimum margin and the detection deadline. The test replays every q, padding mode, arrival order and load, exact and with each sketch. It requires detection by the attack L1 key within the deadline and the minimum margin at detection and in every anomalous window. It also requires complete windows, no lost decisions and no sketch bound above the exact value. The envelope file is private and is never committed.
 
 ```bash
-CRAWL_ENVELOPE_FILE="$RECORDING_DIR/envelope.json"     go test -tags qualification -count=1 -run '^TestQualifiedPaddingEnvelope$' ./internal/crawlreplay
+CRAWL_ENVELOPE_FILE="$RECORDING_DIR/envelope.json" \
+    go test -tags qualification -count=1 -run '^TestQualifiedPaddingEnvelope$' ./internal/crawlreplay
 ```
 
 `TestExperimentBinaries` in `scripts/crawl-calibrate` runs both commands built from one clean revision. `CRAWL_VERIFY_DIR` holds the binaries and `CRAWL_VERIFY_SHA` names the revision. The converter turns the synthetic round-trip logs into a fresh bundle under a new salt. The calibrator replays it twice with a full-bounds measurement and profiles: once with assertions that pass, once with an impossible one. The test checks both exit statuses and both reports, their file modes, revisions and digests. Its evidence stays under `CRAWL_VERIFY_DIR`.
