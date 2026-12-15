@@ -358,41 +358,41 @@ func (inst *Installer) Uninstall(purge bool) error {
 	}
 	if purge {
 		if err := ops.preflightMailPurge(); err != nil {
-			return fmt.Errorf("purge stopped: %w", err)
+			return stoppedAndKept(fmt.Errorf("purge stopped: %w", err))
 		}
 	}
 	if restored, err := ops.restoreShieldOverrides(inst.StatePath); err != nil {
-		return fmt.Errorf("restoring website prepend settings: %w", err)
+		return stoppedAndKept(fmt.Errorf("restoring website prepend settings: %w", err))
 	} else if restored > 0 {
 		fmt.Printf("  %d per-directory PHP prepend setting line(s) restored\n", restored)
 	}
 	// The mail workers need the installed binary and their lookups.
 	if err := ops.revertMailIntegrations(); err != nil {
-		return fmt.Errorf("reverting mail integrations, CSM kept: %w", err)
+		return stoppedAndKept(fmt.Errorf("reverting mail integrations: %w", err))
 	}
 	fmt.Println("  mail integrations reverted")
 	if purge {
 		if err := ops.mailPurgeBlocker(); err != nil {
-			return fmt.Errorf("purge stopped, CSM kept: %w", err)
+			return stoppedAndKept(fmt.Errorf("purge stopped: %w", err))
 		}
 	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
 		if immutableErr := ops.setImmutable(inst.BinaryPath, false); immutableErr != nil {
 			if !errors.Is(immutableErr, errImmutableUnsupported) {
-				return fmt.Errorf("clearing binary immutable flag: %w", immutableErr)
+				return stoppedAndKept(fmt.Errorf("clearing binary immutable flag: %w", immutableErr))
 			}
 			fmt.Printf("  Warning: binary immutable flag not cleared: %v\n", immutableErr)
 		}
 	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("inspecting binary: %w", statErr)
+		return stoppedAndKept(fmt.Errorf("inspecting binary: %w", statErr))
 	}
 	if purge {
 		if err := ops.purgeMailState(); err != nil {
-			return fmt.Errorf("purging mail state, CSM kept: %w", err)
+			return stoppedAndKept(fmt.Errorf("purging mail state: %w", err))
 		}
 	}
 	if err := ops.removeCommandLink(inst.CommandPath, inst.BinaryPath); err != nil {
-		return fmt.Errorf("removing command symlink: %w", err)
+		return stoppedAndKept(fmt.Errorf("removing command symlink: %w", err))
 	}
 
 	// Stop and remove systemd units (including legacy timers from older
@@ -531,6 +531,12 @@ func (inst *Installer) Uninstall(purge bool) error {
 
 	fmt.Println("Uninstall complete")
 	return nil
+}
+
+// stoppedAndKept reports a failure that leaves CSM installed after uninstall
+// stopped its daemon, which stays stopped until the operator starts it.
+func stoppedAndKept(err error) error {
+	return fmt.Errorf("%w; CSM is still installed but stopped, start it again with systemctl start csm", err)
 }
 
 func purgeStateDirContents(statePath string, removeAll func(string) error) error {
