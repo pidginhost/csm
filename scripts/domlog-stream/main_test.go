@@ -662,7 +662,10 @@ func TestInventoryAndLabelValidation(t *testing.T) {
 func TestSaltMustBePrivate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "salt")
-	if err := os.WriteFile(path, bytes.Repeat([]byte{1}, 32), 0o644); err != nil {
+	if err := os.WriteFile(path, bytes.Repeat([]byte{1}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := loadOrCreateSalt(osFS{}, path, testLedger(t)); !errors.Is(err, errSaltUnsafe) {

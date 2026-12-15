@@ -87,9 +87,11 @@ Every conversion needs `--limits FILE`: the same [limits file](#the-limits-file)
 | `max_coverage_minutes` | Minutes of the inventory period. |
 | `max_rows` | Record plus volume rows written. |
 | `max_site_records` | Records of one site. |
-| `max_entries` | Pseudonyms kept for collision checks, untimed-loss ranges and names added to the identity registry. |
+| `max_entries` | Array elements in the inventory, labels and bot evidence, registry names, log identities, distinct pseudonyms and untimed-loss ranges. |
 
-The site and period caps are checked before any log is opened. Bytes are counted as they are read, and rows and entries before they are written or kept. A refusal publishes nothing and leaves the identity registry as it was. Its message is fixed: `input exceeds its limits`. The bundle does not record the limits file.
+The converter counts nested array elements, including aliases, log paths and label prefixes. Each log counts once for its file identity and once more for its content digest if nonempty. The registry counts both existing and newly added names. Issuing the same pseudonym again costs no extra entry.
+
+The converter checks the site and period caps before opening logs. It counts log bytes after checking for gzip and before buffering lines. A limits refusal reports `input exceeds its limits`, publishes nothing and leaves the identity registry unchanged. The bundle does not record the limits file.
 
 ## The inventory
 
@@ -118,7 +120,7 @@ The inventory names the recording period, each site's verified identity and its 
 
 ### File form
 
-The inventory, labels and bot evidence files must be regular files, not symlinks, devices or FIFOs. They must be in their exact JSON form: every member spelled exactly and given once, no null values and nothing after the document.
+The limits, inventory, labels and bot evidence files must be regular files, not symlinks, devices or FIFOs. They must be in their exact JSON form: every member spelled exactly and given once, no null values and nothing after the document.
 
 ### Aliases and Referers
 

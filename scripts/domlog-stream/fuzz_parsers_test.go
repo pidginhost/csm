@@ -116,3 +116,38 @@ func FuzzParseBotEvidence(f *testing.F) {
 		}
 	})
 }
+
+func FuzzConvertMetadata(f *testing.F) {
+	f.Add([]byte(`{"sites":[{"aliases":["a","b"],"logs":["x"]}]}`))
+	f.Add([]byte(`{"names":{"a":"x","b":"y"}}`))
+	f.Add([]byte(twoSites("copies")))
+	f.Add([]byte(period + `"sites":[{"name":"a.example","account":"a","aliases":["a.example"],"logs":["x"]}]}`))
+	f.Add([]byte(`{"sites":[`))
+	l := testLimits(f)
+	l.MaxSites, l.MaxEntries = 1, 8
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		g, err := newLedger(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = g.reserveMetadata(raw, errInventory)
+		if g.entries < 0 || g.entries > l.MaxEntries || (err != nil && err != errInventory && err != errLimits) {
+			t.Fatalf("entries=%d, error=%v", g.entries, err)
+		}
+		inv, parseErr := parseInventory(raw)
+		if parseErr != nil {
+			return
+		}
+		entries := len(inv.Sites) + len(inv.TrustedProxies) + len(inv.Infrastructure)
+		for _, site := range inv.Sites {
+			entries += len(site.Aliases) + len(site.Logs)
+		}
+		if len(inv.Sites) > l.MaxSites || int64(entries) > l.MaxEntries {
+			if err != errLimits {
+				t.Fatalf("inventory exceeds limits: %v", err)
+			}
+		} else if err != nil || g.entries != int64(entries) {
+			t.Fatalf("want %d entries, got %d: %v", entries, g.entries, err)
+		}
+	})
+}

@@ -257,7 +257,10 @@ func TestInventoryIdentityAndCollisionRefusal(t *testing.T) {
 	t.Run("registry must belong to the salt and stay private", func(t *testing.T) {
 		for name, prepare := range map[string]func(t *testing.T, registry string){
 			"world readable": func(t *testing.T, registry string) {
-				if err := os.WriteFile(registry, []byte(`{"format_version":1,"salt_fingerprint":"`+saltFingerprint(bytes.Repeat([]byte{0x42}, 32))+`","names":{}}`), 0o644); err != nil {
+				if err := os.WriteFile(registry, []byte(`{"format_version":1,"salt_fingerprint":"`+saltFingerprint(bytes.Repeat([]byte{0x42}, 32))+`","names":{}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(registry, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			},

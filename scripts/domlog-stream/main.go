@@ -168,16 +168,15 @@ func run(args []string, stdout io.Writer, e env) error {
 	case !reg.existed && !created && !o.newRegistry:
 		return errRegistryMissing
 	}
-	invBytes, err := readFile(e.fs, o.inventory, g.input.Reader)
+	invBytes, err := g.readMetadata(e.fs, o.inventory, errInventory)
 	if err != nil {
-		return g.refused(errInventory)
+		return err
 	}
 	inv, err := parseInventory(invBytes)
 	if err != nil {
 		return err
 	}
-	// Both bound everything after them, so refuse before any log is opened.
-	if period := inv.Period.span(); len(inv.Sites) > g.l.MaxSites || period.To-period.From+1 > g.l.MaxCoverageMinutes {
+	if period := inv.Period.span(); period.To-period.From+1 > g.l.MaxCoverageMinutes {
 		return errLimits
 	}
 	// A period that has not ended yet cannot have been collected.
@@ -190,9 +189,9 @@ func run(args []string, stdout io.Writer, e env) error {
 	}
 	var labels []labelRule
 	if o.labels != "" {
-		b, readErr := readFile(e.fs, o.labels, g.input.Reader)
+		b, readErr := g.readMetadata(e.fs, o.labels, errLabels)
 		if readErr != nil {
-			return g.refused(errLabels)
+			return readErr
 		}
 		if labels, err = parseLabels(b, inv); err != nil {
 			return err
@@ -203,9 +202,9 @@ func run(args []string, stdout io.Writer, e env) error {
 	ps := newPseudonyms(salt, e.digest, g)
 	c := newConverter(e.fs, inv, labels, ps, now)
 	if o.bots != "" {
-		b, readErr := readFile(e.fs, o.bots, g.input.Reader)
+		b, readErr := g.readMetadata(e.fs, o.bots, errBotEvidence)
 		if readErr != nil {
-			return g.refused(errBotEvidence)
+			return readErr
 		}
 		if c.bots, err = parseBotEvidence(b); err != nil {
 			return err
