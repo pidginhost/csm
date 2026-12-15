@@ -1417,7 +1417,9 @@ Any verdict whose one-hour window reaches a gap is unknown. This includes verdic
 - an unreadable line
 - a line stamped more than five minutes ahead of the clock
 
-CSM remembers a limited number of recent addresses, with separate limits for direct lines and for proxied or forged lines. When one is full, CSM forgets an address whose newest line is among the oldest. Forgetting direct lines only leaves that address unverified. An address that loses proxied or forged lines reads unknown for the hour those lines covered. While new proxied or forged addresses keep arriving fast enough to fill the limit, and for an hour after, a share of other addresses reads unknown too. The share grows with the rate of new addresses.
+CSM keeps separate address limits for direct visits and for proxied or forged visits. At either limit, CSM samples addresses and forgets the one that visited least recently. Losing a direct visit can leave that address unverified. Losing a proxied or forged visit leaves the address unknown for any check that covers the visit. A sustained flood of new proxied or forged addresses can leave other addresses unknown during the flood and for an hour afterward. The faster new addresses arrive, the more clients this affects.
+
+After a successful read, [ASN crawl checks](auto-response.md#subnet-blocking) treat a lost proxied or forged visit as a possible proxy visit. CSM withholds the subnet block unless a crawler in that subnet visited directly. If a check is so late that CSM no longer knows which addresses lost visits, it takes the same precaution for every address whose check reaches that loss. A gap in the log alone gives no such protection.
 
 Web findings keep the responses they get without the peer log. Unchanged files can be reopened without invalidating verdicts.
 
