@@ -512,6 +512,34 @@ func TestWebPeerVerdictBusyIndexStaysUsable(t *testing.T) {
 	}
 }
 
+// A sweep reads every client, so a busy host sweeps at most once per
+// minute of log time.
+func TestWebPeerPruneOncePerMinute(t *testing.T) {
+	x := newWebPeerIndex()
+	t0 := time.Unix(1795200000, 0)
+	busy := netip.MustParseAddr("203.0.113.50")
+	expired := netip.MustParseAddr("203.0.113.51")
+	now := t0.Add(3 * time.Hour)
+	sweep := func(at time.Time) {
+		x.observe(t0, expired, PeerDirect)
+		for x.observed%webPeerPruneEvery != 0 {
+			x.observe(at, busy, PeerDirect)
+		}
+	}
+	sweep(now)
+	if _, kept := x.direct[expired]; kept {
+		t.Fatal("the first sweep kept an expired client")
+	}
+	sweep(now.Add(30 * time.Second))
+	if _, kept := x.direct[expired]; !kept {
+		t.Fatal("swept twice within a minute of log time")
+	}
+	sweep(now.Add(time.Minute))
+	if _, kept := x.direct[expired]; kept {
+		t.Fatal("no sweep a minute later")
+	}
+}
+
 // A reader that started late or a log that was truncated or rotated may
 // have lost lines: a verdict whose window reaches that point is unknown,
 // and a later window is judged normally.
