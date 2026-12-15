@@ -28,7 +28,7 @@ func TestPaddingEnvelope(t *testing.T) {
 	p := fixtureParams()
 	sk := &SketchParams{M: 64, H: 128, Seed: 11}
 	const n, deadline, minMargin = 600, 20 * 60, 1.2
-	// Measured under -race: four chains at once peak near 750 MB and finish the grid as fast as twelve.
+	// Measured under -race: four chains at once keep the peak near 750 MB.
 	running := make(chan struct{}, 4)
 	for qi, q := range envelopeQ {
 		floorN, floorD := int64(n*p.W-p.K*q), int64(n*p.W/q-p.K)
