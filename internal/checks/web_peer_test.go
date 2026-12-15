@@ -158,6 +158,32 @@ func TestWebPeerIndexOverflowDropsOldestDirectClient(t *testing.T) {
 	}
 }
 
+// Eviction compares clients from separate parts of the index. Once a full
+// index churns, a flood half its size reaches few of the newest clients:
+// eight random picks lose about one in two hundred, neighbouring slots
+// about one in twenty-five.
+func TestWebPeerEvictionSparesFreshClients(t *testing.T) {
+	const size, fresh = 50000, 1000
+	withWebPeers(t, size)
+	t0 := time.Unix(1795200000, 0)
+	addr := func(i int) netip.Addr {
+		return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 12: byte(i >> 24), byte(i >> 16), byte(i >> 8), byte(i)})
+	}
+	churned := size + size/2
+	for i := range churned + fresh + size/2 {
+		webPeers.observe(t0.Add(time.Duration(i)*time.Millisecond), addr(i), PeerDirect)
+	}
+	lost := 0
+	for i := churned; i < churned+fresh; i++ {
+		if webPeers.direct[addr(i)] == nil {
+			lost++
+		}
+	}
+	if lost >= 20 {
+		t.Fatalf("a flood of %d evicted %d of the %d newest clients", size/2, lost, fresh)
+	}
+}
+
 // Addresses an attacker owns, such as a whole IPv6 /64, must not push out
 // another client's relayed lines or leave every verdict unknown.
 func TestWebPeerDirectFloodKeepsOtherEvidence(t *testing.T) {
