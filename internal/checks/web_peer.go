@@ -56,8 +56,10 @@ const (
 	// reaches a live verdict window, and the loss mark it leaves only covers
 	// findings judged over a window late.
 	webPeerRetention = 2 * webPeerWindow
-	// webPeerPruneEvery amortizes pruning over observations.
-	webPeerPruneEvery = 4096
+	// webPeerPruneEvery amortizes pruning over observations, and
+	// webPeerPruneInterval bounds how often a busy host sweeps every client.
+	webPeerPruneEvery    = 4096
+	webPeerPruneInterval = time.Minute
 	// webPeerMaxLine bounds the line a parser reads.
 	webPeerMaxLine = 512
 	// webPeerSettle is how long after a finding's line was read the web
@@ -275,6 +277,7 @@ type webPeerIndex struct {
 	// lines must not recreate a client as direct after its other classes vanish.
 	lostThrough time.Time
 	newest      time.Time
+	prunedAt    time.Time
 	observed    int
 }
 
@@ -311,8 +314,9 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 		x.newest = at
 	}
 	x.observed++
-	if x.observed%webPeerPruneEvery == 0 {
+	if x.observed%webPeerPruneEvery == 0 && x.newest.Sub(x.prunedAt) >= webPeerPruneInterval {
 		x.pruneLocked()
+		x.prunedAt = x.newest
 	}
 	if class == PeerDirect {
 		seen := x.direct[client]
