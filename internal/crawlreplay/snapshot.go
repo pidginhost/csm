@@ -124,6 +124,76 @@ func (s *ReplaySession) Snapshot() ([]byte, error) {
 	return json.Marshal(snap)
 }
 
+// SnapshotEntries bounds the entries Snapshot writes and Restore rebuilds,
+// so a caller can reserve both before either runs: every site's spans,
+// declarations and retired keys, and every key's slots, pinned slots, minute
+// counts, rebuilt window counts and sketch summaries.
+func (s *ReplaySession) SnapshotEntries() int64 {
+	var n int64
+	for _, site := range s.sites {
+		n += 1 + int64(len(site.covered)+len(site.siteStates)+len(site.retired))
+		for _, spans := range site.keyStates {
+			n += int64(len(spans))
+		}
+		for _, ks := range site.keys {
+			n += 1 + 168 + int64(len(ks.window.bindings)+len(ks.window.labels))
+			if ks.finding != nil {
+				n += 1 + 168
+			}
+			for _, mc := range ks.minutes {
+				n += 1 + int64(len(mc.bindings)+len(mc.labels))
+			}
+			for _, sk := range ks.sketches {
+				// Restore also allocates the counter index at full capacity.
+				n += 1 + int64(len(sk.ss.entries)+len(sk.hs.hashes)+sk.ss.m)
+			}
+		}
+	}
+	return n
+}
+
+// RestoreValidationWork bounds the extra comparisons and hash movements
+// in Restore beyond the linear cost of copying the snapshot entries.
+func (s *ReplaySession) RestoreValidationWork() (int64, error) {
+	var work int64
+	// restoreSite compares each declaration with every earlier one
+	// for the same scope.
+	addScope := func(spans []StateSpan) bool {
+		n := int64(len(spans))
+		pairs, ok := mulInt64(n, max(0, n-1))
+		if !ok {
+			return false
+		}
+		work, ok = checkedSum(work, pairs/2)
+		return ok
+	}
+	for _, site := range s.sites {
+		if !addScope(site.siteStates) {
+			return 0, overflow("restore states")
+		}
+		for _, spans := range site.keyStates {
+			if !addScope(spans) {
+				return 0, overflow("restore states")
+			}
+		}
+		for _, ks := range site.active {
+			for m, sk := range ks.sketches {
+				// Each binding can shift the bottom-H witness. Each
+				// missing counter also triggers a scan for the floor.
+				bindings := int64(len(ks.minutes[m].bindings))
+				counters := int64(len(sk.ss.entries))
+				var ok bool
+				work, ok = sumProducts([2]int64{work, 1}, [2]int64{bindings, min(bindings, int64(sk.hs.h))},
+					[2]int64{bindings - counters, counters})
+				if !ok {
+					return 0, overflow("restore sketch")
+				}
+			}
+		}
+	}
+	return work, nil
+}
+
 func snapshotSlots(slots *[168]slot) []slotSnapshot {
 	out := []slotSnapshot{}
 	for i, sl := range slots {
@@ -207,6 +277,9 @@ func Restore(raw []byte, cfg SessionConfig) (*ReplaySession, Invalidation, error
 				site.windowFrom = site.processedTo + 1
 			}
 			site.restart()
+		}
+		for _, ks := range site.keys {
+			ks.restored = !inv.Baselines
 		}
 		if inv.Baselines {
 			for _, ks := range site.keys {

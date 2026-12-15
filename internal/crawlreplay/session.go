@@ -3,6 +3,8 @@ package crawlreplay
 import (
 	"cmp"
 	"errors"
+	"maps"
+	"math"
 	"math/rand/v2"
 	"slices"
 )
@@ -53,14 +55,24 @@ type SessionConfig struct {
 	Sketch          *SketchParams // nil decides with exact residuals
 	Shuffle         uint64        // nonzero permutes arrivals within each minute
 	IdentityVersion int           // the key and binding pseudonym contract
+	// Frequencies adds each evaluation's exact per-binding histogram. It
+	// changes no state, so a snapshot neither records nor needs it.
+	Frequencies bool
 }
 
 func (c SessionConfig) validate() error {
-	if err := c.Params.Validate(); err != nil {
+	if err := (WorkloadRun{Params: c.Params, Sketch: c.Sketch}).validate(); err != nil {
 		return err
 	}
-	if c.Sketch != nil && (c.Sketch.M <= c.Params.K || c.Sketch.H < c.Params.D+c.Params.K) {
-		return ErrParams
+	if c.Sketch != nil {
+		if _, err := composeWork(WorkloadRun{Params: c.Params, Sketch: c.Sketch}); err != nil {
+			return err
+		}
+		if _, ok := FootprintChecked(c.Params, *c.Sketch); !ok {
+			return overflow("state bytes")
+		}
+	} else if _, ok := exactKeyBytes(c.Params.W); !ok {
+		return overflow("state bytes")
 	}
 	if c.IdentityVersion < 0 {
 		return ErrParams
@@ -142,6 +154,9 @@ type keyState struct {
 	from    int64
 	active  bool
 	finding *finding
+	// restored marks a baseline kept from a snapshot. It lives only in
+	// memory, so snapshots stay deterministic.
+	restored bool
 }
 
 type finding struct {
@@ -204,7 +219,10 @@ func (s *ReplaySession) Feed(seg ReplaySegment, fn func(Tick) error) error {
 	s.broken = true
 	for _, span := range seg.Coverage {
 		for m := span.From; m <= span.To; m++ {
-			tick := s.minute(seg.Site, site, m, buckets[m], inSpans(seg.Score, m))
+			tick, err := s.minute(seg.Site, site, m, buckets[m], inSpans(seg.Score, m))
+			if err != nil {
+				return err
+			}
 			if err := fn(tick); err != nil {
 				return err
 			}
@@ -224,6 +242,9 @@ func checkSegment(seg ReplaySegment, site *siteSession) error {
 		return ErrSession
 	}
 	for i, sp := range seg.Score {
+		if err := CheckMinuteEnd(sp.To); err != nil {
+			return err
+		}
 		if sp.From <= 0 || sp.To < sp.From || (i > 0 && sp.From <= seg.Score[i-1].To) {
 			return ErrSession
 		}
@@ -234,6 +255,9 @@ func checkSegment(seg ReplaySegment, site *siteSession) error {
 	}
 	siteScope := KeyID{}
 	for _, st := range seg.States {
+		if err := CheckMinuteEnd(st.To); err != nil {
+			return err
+		}
 		if !learningStates[st.State] || st.From <= processedTo || st.To < st.From {
 			return ErrSession
 		}
@@ -244,12 +268,15 @@ func checkSegment(seg ReplaySegment, site *siteSession) error {
 			}
 			scope = *st.Key
 		}
-		for _, other := range byScope[scope] {
-			if st.From <= other.To && other.From <= st.To {
+		byScope[scope] = append(byScope[scope], st)
+	}
+	for _, spans := range byScope {
+		slices.SortFunc(spans, func(a, b StateSpan) int { return cmp.Compare(a.From, b.From) })
+		for i := 1; i < len(spans); i++ {
+			if spans[i].From <= spans[i-1].To {
 				return ErrSession
 			}
 		}
-		byScope[scope] = append(byScope[scope], st)
 	}
 	return nil
 }
@@ -283,6 +310,9 @@ func inSpans(spans []Span, m int64) bool {
 // eligible ones by minute in logged order, before anything is replayed.
 func bucketSite(name string, records []Record, coverage []Span, shuffle uint64) (map[int64][]*Record, error) {
 	for i, s := range coverage {
+		if err := CheckMinuteEnd(s.To); err != nil {
+			return nil, err
+		}
 		if s.From <= 0 || s.To < s.From || (i > 0 && s.From <= coverage[i-1].To) {
 			return nil, ErrSite
 		}
@@ -293,7 +323,7 @@ func bucketSite(name string, records []Record, coverage []Span, shuffle uint64) 
 		if r.Validate() != nil || r.Site != name || !inSpans(coverage, r.T/60) {
 			return nil, ErrSite
 		}
-		if r.Class == ClassOther || r.Infra {
+		if SessionKeys(r) == nil {
 			continue
 		}
 		buckets[r.T/60] = append(buckets[r.T/60], r)
@@ -368,17 +398,21 @@ func (s *ReplaySession) key(site *siteSession, id KeyID, m int64) *keyState {
 // foldIdle learns the covered minutes in normal state a key had no traffic
 // in, before minute until. Uncovered and frozen minutes are passed over.
 func (site *siteSession) foldIdle(ks *keyState, id KeyID, until int64) {
-	for _, span := range site.covered {
-		for m := max(ks.learnedTo+1, span.From); m <= min(until-1, span.To); m++ {
-			if site.state(id, m) == StateNormal {
-				ks.baseline.Observe(m, 0)
-			}
-		}
-	}
+	site.learnIdle(ks.baseline, id, ks.learnedTo, until)
 	ks.learnedTo = max(ks.learnedTo, until-1)
 }
 
-func (s *ReplaySession) minute(name string, site *siteSession, m int64, records []*Record, scored bool) Tick {
+func (site *siteSession) learnIdle(b *Baseline, id KeyID, learnedTo, until int64) {
+	for _, span := range site.covered {
+		for m := max(learnedTo+1, span.From); m <= min(until-1, span.To); m++ {
+			if site.state(id, m) == StateNormal {
+				b.Observe(m, 0)
+			}
+		}
+	}
+}
+
+func (s *ReplaySession) minute(name string, site *siteSession, m int64, records []*Record, scored bool) (Tick, error) {
 	p := s.cfg.Params
 	if site.processedTo == 0 || m != site.processedTo+1 {
 		site.coveredFrom, site.windowFrom = m, m
@@ -396,7 +430,7 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 		if s.cfg.Sketch != nil && r.Binding != "" {
 			h = s.cfg.Sketch.hash(r.Binding)
 		}
-		for _, id := range keysOf(r) {
+		for _, id := range SessionKeys(r) {
 			ks := s.key(site, id, m)
 			mc := ks.minutes[m]
 			if mc == nil {
@@ -417,14 +451,20 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 	ids := make([]KeyID, 0, len(site.active))
 	for id, ks := range site.active {
 		ids = append(ids, id)
-		if mc := ks.minutes[m]; mc != nil {
-			ks.window.apply(mc, 1)
-		}
 		if mc := ks.minutes[m-int64(p.W)]; mc != nil {
 			ks.window.apply(mc, -1)
 			delete(ks.minutes, m-int64(p.W))
 		}
 		delete(ks.sketches, m-int64(p.W))
+		if mc := ks.minutes[m]; mc != nil {
+			// A minute is bounded by the segment slice. A restored window
+			// can already hold MaxInt64 requests. Expire first, then check
+			// the total, which also bounds every binding and label count.
+			if _, ok := checkedSum(ks.window.Total(), mc.total); !ok {
+				return Tick{}, overflow("window total")
+			}
+			ks.window.apply(mc, 1)
+		}
 	}
 	slices.SortFunc(ids, keyOrder)
 	tick := Tick{Site: name, Minute: m, Complete: m-site.windowFrom+1 >= int64(p.W), Scored: scored, Requests: requests}
@@ -446,10 +486,26 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 			tick.Evaluations = append(tick.Evaluations, s.evaluate(ks, id, m))
 		}
 	}
+	// Incomplete evidence is unknown: it widens no scope, starts or clears
+	// no finding and trains nothing.
+	var incomplete map[KeyID]bool
+	for _, e := range tick.Evaluations {
+		if e.Incomplete {
+			unknown = append(unknown, e.Key)
+			if incomplete == nil {
+				incomplete = map[KeyID]bool{}
+			}
+			incomplete[e.Key] = true
+		}
+	}
 	tick.Scope = selectScope(tick.Evaluations, p.C, unknown)
 	for _, e := range tick.Evaluations {
 		ks := site.active[e.Key]
 		switch {
+		case e.Incomplete:
+			if ks.finding != nil {
+				ks.finding.uncertain = true
+			}
 		case e.Anomalous && ks.finding == nil:
 			ks.finding = &finding{since: m, pin: ks.baseline.Pin(m)}
 			tick.Events = append(tick.Events, s.event(name, site, e, tick.Scope, m))
@@ -469,7 +525,7 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 		if mc := ks.minutes[m]; mc != nil {
 			total = mc.total
 		}
-		if ks.finding == nil && (judged[id] || total == 0) && site.state(id, m) == StateNormal {
+		if ks.finding == nil && !incomplete[id] && (judged[id] || total == 0) && site.state(id, m) == StateNormal {
 			ks.baseline.Observe(m, total)
 		}
 		ks.learnedTo = m
@@ -481,13 +537,19 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 		}
 	}
 	site.processedTo = m
-	return tick
+	return tick, nil
 }
 
 func (s *ReplaySession) evaluate(ks *keyState, id KeyID, m int64) Evaluation {
 	p := s.cfg.Params
 	e := Evaluation{Key: id, Total: ks.window.Total(), Expensive: ks.window.Expensive(), Bindings: int64(len(ks.window.bindings)), Labels: ks.window.Labels()}
 	e.ExactResidual, e.ExactDistinct = ks.window.Residual(p.K)
+	if s.cfg.Frequencies {
+		e.Frequencies = map[int64]int64{}
+		for _, n := range ks.window.bindings {
+			e.Frequencies[n]++
+		}
+	}
 	expect := ks.baseline.expected
 	if ks.finding != nil {
 		expect = ks.finding.pin.expected
@@ -499,6 +561,8 @@ func (s *ReplaySession) evaluate(ks *keyState, id KeyID, m int64) Evaluation {
 	}
 	e.ExactAnomalous = p.anomalous(e.ExactResidual, e.ExactDistinct, e.Expected)
 	e.Residual, e.Distinct, e.Anomalous = e.ExactResidual, e.ExactDistinct, e.ExactAnomalous
+	a1, _ := p.Margins(e.ExactResidual, e.ExactDistinct, e.Expected)
+	e.Incomplete = math.IsNaN(a1)
 	if s.cfg.Sketch != nil {
 		minutes := make([]*keySketch, 0, p.W)
 		for j := m - int64(p.W) + 1; j <= m; j++ {
@@ -506,10 +570,17 @@ func (s *ReplaySession) evaluate(ks *keyState, id KeyID, m int64) Evaluation {
 				minutes = append(minutes, sk)
 			}
 		}
-		bounds := composeSketches(minutes, p.K, s.cfg.Sketch.H)
+		bounds, err := composeSketchesChecked(minutes, p.K, s.cfg.Sketch.H)
 		e.Residual, e.Distinct = bounds.LN, bounds.LD
+		a1, _ = p.Margins(e.Residual, e.Distinct, e.Expected)
+		e.Incomplete = e.Incomplete || err != nil || math.IsNaN(a1)
 		e.Anomalous = p.anomalous(e.Residual, e.Distinct, e.Expected)
 	}
+	if e.Incomplete {
+		e.Anomalous, e.ExactAnomalous = false, false
+	}
+	// The report serializes Expected; JSON has no infinity.
+	e.Expected = min(e.Expected, math.MaxFloat64)
 	return e
 }
 
@@ -520,6 +591,55 @@ func (s *ReplaySession) event(name string, site *siteSession, e Evaluation, scop
 	return FindingEvent{Site: name, Key: e.Key, Minute: m, Total: e.Total, Expensive: e.Expensive, Expected: e.Expected,
 		Exact: Margin{A1: exactA1, A2: exactA2}, Bound: Margin{A1: a1, A2: a2}, Scope: scope, Labels: e.Labels,
 		CoveredFrom: site.coveredFrom, Trusted: e.Trusted}
+}
+
+// KeyStats describes one key's baseline at its site's latest processed
+// minute: Trained when some slot is trusted then, Evicted when its detail
+// was evicted and reintroduced, Restored when its baseline was kept from a
+// snapshot and neither invalidated nor evicted since.
+type KeyStats struct {
+	Site                       string
+	Key                        KeyID
+	Trained, Evicted, Restored bool
+	Slots                      [168]SlotState
+}
+
+// KeyStats lists every key the session holds, by site and key order. An
+// idle key's slots include the silent normal minutes it would learn when its
+// traffic returns; the session itself is unchanged.
+func (s *ReplaySession) KeyStats() []KeyStats {
+	var out []KeyStats
+	for _, name := range slices.Sorted(maps.Keys(s.sites)) {
+		site := s.sites[name]
+		for _, id := range slices.SortedFunc(maps.Keys(site.keys), keyOrder) {
+			ks := site.keys[id]
+			b := *ks.baseline
+			site.learnIdle(&b, id, ks.learnedTo, site.processedTo+1)
+			st := KeyStats{Site: name, Key: id, Evicted: ks.from != 0, Restored: ks.restored, Slots: b.SlotStates(site.processedTo)}
+			for _, sl := range st.Slots {
+				st.Trained = st.Trained || sl.Trusted
+			}
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// WindowEntries counts the binding and label tables that live past a
+// segment, including the individual minutes needed to expire them.
+func (s *ReplaySession) WindowEntries(name string) int64 {
+	site := s.sites[name]
+	if site == nil {
+		return 0
+	}
+	var n int64
+	for _, ks := range site.active {
+		n += int64(len(ks.window.bindings) + len(ks.window.labels))
+		for _, mc := range ks.minutes {
+			n += int64(len(mc.bindings) + len(mc.labels))
+		}
+	}
+	return n
 }
 
 // Evict drops a key's detail as a bounded detector would: its baseline,

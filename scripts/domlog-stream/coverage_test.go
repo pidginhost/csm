@@ -67,7 +67,7 @@ func convertLogs(t *testing.T, logs []synthLog, evidence string) converted {
 		}
 	}
 	args := append(append([]string{"convert", "--salt-file", f.salt}, registryArgs(testRegistryPath(dir))...), "--inventory", f.inventory,
-		"--out", f.out, "--volume-out", f.volume, "--manifest", f.manifest)
+		"--out", f.out, "--volume-out", f.volume, "--manifest", f.manifest, "--limits", testLimitsFile)
 	if evidence != "" {
 		path := filepath.Join(dir, "bots.json")
 		if err := os.WriteFile(path, []byte(evidence), 0o600); err != nil {

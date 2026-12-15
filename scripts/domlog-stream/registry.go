@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,6 +31,7 @@ type identityRegistry struct {
 	lock    file
 	syncDir func(string) error
 	existed bool
+	g       *ledger
 }
 
 var registeredName = regexp.MustCompile(`^(?:dom-[0-9a-f]{6}\.example|acct-[0-9a-f]{6}|e-[0-9a-f]{16})$`)
@@ -77,7 +79,7 @@ func registryParent(fsys fileSystem, path string) (string, error) {
 
 // openRegistry locks the registry against concurrent conversions and reads
 // it, creating an empty one for a salt used for the first time.
-func openRegistry(fsys fileSystem, path, fingerprint string) (*identityRegistry, error) {
+func openRegistry(fsys fileSystem, path, fingerprint string, g *ledger) (*identityRegistry, error) {
 	lock, err := fsys.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, errRegistry
@@ -98,7 +100,7 @@ func openRegistry(fsys fileSystem, path, fingerprint string) (*identityRegistry,
 		lock.Close()
 		return nil, errRegistry
 	}
-	r := &identityRegistry{FormatVersion: 1, SaltFingerprint: fingerprint, Names: map[string]string{}, fs: fsys, path: path, lock: lock}
+	r := &identityRegistry{FormatVersion: 1, SaltFingerprint: fingerprint, Names: map[string]string{}, fs: fsys, path: path, lock: lock, g: g}
 	r.syncDir = func(dir string) error { return syncDirectory(fsys, dir) }
 	f, err := fsys.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -114,12 +116,18 @@ func openRegistry(fsys fileSystem, path, fingerprint string) (*identityRegistry,
 		r.close()
 		return nil, errRegistry
 	}
-	b, readErr := io.ReadAll(f)
+	b, readErr := io.ReadAll(g.input.Reader(f))
 	closeErr := f.Close()
+	if readErr != nil || closeErr != nil {
+		r.close()
+		return nil, g.refused(errRegistry)
+	}
+	if err := g.reserveMetadata(b, errRegistry); err != nil {
+		r.close()
+		return nil, err
+	}
 	var stored identityRegistry
-	switch {
-	case readErr != nil, closeErr != nil,
-		crawlreplay.DecodeStrictJSON(b, &stored) != nil, stored.FormatVersion != 1, stored.SaltFingerprint != fingerprint, stored.Names == nil:
+	if crawlreplay.DecodeStrictJSON(b, &stored) != nil || stored.FormatVersion != 1 || stored.SaltFingerprint != fingerprint || stored.Names == nil {
 		r.close()
 		return nil, errRegistry
 	}
@@ -139,17 +147,23 @@ func openRegistry(fsys fileSystem, path, fingerprint string) (*identityRegistry,
 }
 
 // add records issued pseudonyms; a pseudonym already issued for a
-// different digest is a collision between two names.
+// different digest is a collision between two names. It checks and
+// charges every new name before it records any.
 func (r *identityRegistry) add(named map[string]string) error {
+	var added int64
 	for name, digest := range named {
 		old, ok := r.Names[name]
 		if ok && old != digest {
 			return errCollision
 		}
 		if !ok {
-			r.Names[name] = digest
+			added++
 		}
 	}
+	if err := r.g.hold(added); err != nil {
+		return err
+	}
+	maps.Copy(r.Names, named)
 	return nil
 }
 

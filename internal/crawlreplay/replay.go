@@ -72,8 +72,13 @@ func keyOrder(a, b KeyID) int {
 	return cmp.Or(cmp.Compare(b.Level, a.Level), cmp.Compare(a.Parent, b.Parent), cmp.Compare(a.Key, b.Key))
 }
 
-// keysOf lists every level a record contributes to, broadest first.
-func keysOf(r *Record) []KeyID {
+// SessionKeys lists every key a record feeds in a replay session, broadest
+// first, or nil for a record the session skips. Anything that sizes session
+// state, such as the calibrator's key cap, must derive keys with it.
+func SessionKeys(r *Record) []KeyID {
+	if r.Class == ClassOther || r.Infra {
+		return nil
+	}
 	keys := []KeyID{{Level: 3}}
 	if r.Class == ClassExpensive {
 		keys = append(keys, KeyID{Level: 2, Key: r.L2}, KeyID{Level: 1, Key: r.L1, Parent: r.L2})
@@ -96,14 +101,28 @@ type Evaluation struct {
 	ExactAnomalous bool             `json:"exact_anomalous"`
 	Trusted        bool             `json:"trusted"` // some window minute used a trained slot, not the floor
 	Labels         map[string]int64 `json:"labels"`
+	// Frequencies, when the session asks for them, maps requests per
+	// binding to the number of bindings with that many in the exact window.
+	Frequencies map[int64]int64 `json:"frequencies,omitempty"`
+	// Incomplete marks a sum, product or ratio that is not a finite number:
+	// the window is unknown evidence, neither anomalous nor normal, and
+	// Expected is capped at the largest finite value.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // Margins are how far a window is past A1 and A2; both at least 1 means
-// anomalous.
+// anomalous. Both are NaN when the requirement or either ratio is not a
+// finite number, which no comparison mistakes for a decision.
 func (p Params) Margins(residual, distinct int64, expected float64) (a1, a2 float64) {
 	need := max(p.R*expected, p.F*float64(p.W))
-	return float64(residual) / need, float64(distinct) / float64(p.D)
+	a1, a2 = float64(residual)/need, float64(distinct)/float64(p.D)
+	if !finite(need) || !finite(a1) || !finite(a2) {
+		return math.NaN(), math.NaN()
+	}
+	return a1, a2
 }
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func (p Params) anomalous(residual, distinct int64, expected float64) bool {
 	a1, a2 := p.Margins(residual, distinct, expected)

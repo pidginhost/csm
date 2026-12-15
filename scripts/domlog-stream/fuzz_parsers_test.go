@@ -35,6 +35,7 @@ func FuzzConvertLine(f *testing.F) {
 		f.Fatal(err)
 	}
 	site := inv.Sites[0]
+	limits := testLimits(f)
 	f.Fuzz(func(t *testing.T, line string) {
 		rec, ok := checks.ParseCrawlLogLine(line, []string{"example.com"})
 		if !ok || !rec.TimeOK || rec.Time.Unix() <= 0 {
@@ -42,7 +43,11 @@ func FuzzConvertLine(f *testing.F) {
 		}
 		// Each input is a new conversion; collision state must not accumulate
 		// every identity from earlier fuzz inputs for the worker's lifetime.
-		c := newConverter(osFS{}, inv, labels, newPseudonyms(bytes.Repeat([]byte{7}, 32), nil), testNow)
+		g, err := newLedger(limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := newConverter(osFS{}, inv, labels, newPseudonyms(bytes.Repeat([]byte{7}, 32), nil, g), testNow)
 		c.bots = evidence
 		sm := crawlreplay.SiteManifest{Site: "dom-000000.example", Account: "acct-000000", Labels: map[string]int64{}}
 		row, _, err := c.row(site, &sm, rec, 0, 1)
@@ -108,6 +113,41 @@ func FuzzParseBotEvidence(f *testing.F) {
 			for _, p := range proofs {
 				check(bot, p.addr)
 			}
+		}
+	})
+}
+
+func FuzzConvertMetadata(f *testing.F) {
+	f.Add([]byte(`{"sites":[{"aliases":["a","b"],"logs":["x"]}]}`))
+	f.Add([]byte(`{"names":{"a":"x","b":"y"}}`))
+	f.Add([]byte(twoSites("copies")))
+	f.Add([]byte(period + `"sites":[{"name":"a.example","account":"a","aliases":["a.example"],"logs":["x"]}]}`))
+	f.Add([]byte(`{"sites":[`))
+	l := testLimits(f)
+	l.MaxSites, l.MaxEntries = 1, 8
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		g, err := newLedger(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = g.reserveMetadata(raw, errInventory)
+		if g.entries < 0 || g.entries > l.MaxEntries || (err != nil && err != errInventory && err != errLimits) {
+			t.Fatalf("entries=%d, error=%v", g.entries, err)
+		}
+		inv, parseErr := parseInventory(raw)
+		if parseErr != nil {
+			return
+		}
+		entries := len(inv.Sites) + len(inv.TrustedProxies) + len(inv.Infrastructure)
+		for _, site := range inv.Sites {
+			entries += len(site.Aliases) + len(site.Logs)
+		}
+		if len(inv.Sites) > l.MaxSites || int64(entries) > l.MaxEntries {
+			if err != errLimits {
+				t.Fatalf("inventory exceeds limits: %v", err)
+			}
+		} else if err != nil || g.entries != int64(entries) {
+			t.Fatalf("want %d entries, got %d: %v", entries, g.entries, err)
 		}
 	})
 }

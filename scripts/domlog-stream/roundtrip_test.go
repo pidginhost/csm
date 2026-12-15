@@ -33,7 +33,8 @@ func TestConverterCalibratorRoundTrip(t *testing.T) {
 	}
 	args := []string{"convert", "--salt-file", salt, "--registry", testRegistryPath(out), "--new-registry",
 		"--inventory", roundTrip + "/inventory.json", "--labels", roundTrip + "/labels.json", "--bot-evidence", roundTrip + "/bots.json",
-		"--out", filepath.Join(out, "records.jsonl"), "--volume-out", filepath.Join(out, "volume.jsonl"), "--manifest", filepath.Join(out, "manifest.json")}
+		"--out", filepath.Join(out, "records.jsonl"), "--volume-out", filepath.Join(out, "volume.jsonl"), "--manifest", filepath.Join(out, "manifest.json"),
+		"--limits", testLimitsFile}
 	if err := run(args, &bytes.Buffer{}, testEnv()); err != nil {
 		t.Fatal(err)
 	}

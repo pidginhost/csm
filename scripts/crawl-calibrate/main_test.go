@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/crawlreplay"
 )
@@ -31,7 +32,7 @@ func calibratorTool() crawlreplay.ToolRevision {
 	return crawlreplay.ToolRevision{Revision: strings.Repeat("d", 40), GoVersion: "go-test"}
 }
 
-func testEnv() env { return env{revision: calibratorTool} }
+func testEnv() env { return env{revision: calibratorTool, calibrate: calibrate} }
 
 type bundle struct {
 	dir, manifest, records, volume, coverage, out string
@@ -224,6 +225,18 @@ func (b bundle) experiment() experiment {
 	}
 }
 
+// fullExperiment adds a synthetic measured configuration to the bundle's
+// run: two inventory sites, one detailed with two L1 keys under one L2, 20
+// measured minutes after a week of history, one retired ID, 300 requests
+// per leaf, and a read budget of 4096 bytes per file and 6144 per tick.
+func fullExperiment(b bundle) experiment {
+	x := b.experiment()
+	x.Runs[0].Detail = &crawlreplay.DetailBounds{S: 1, K1: 2, K2: 1}
+	x.Runs[0].FullBounds = &fullBoundsRun{Inventory: 2, Minutes: 20, Retired: 1, RetentionMinutes: 10080, PerKey: 300, Seed: 9,
+		ReadBudget: crawlreplay.ReadBudget{PerFileBytes: 4096, PerTickBytes: 6144, PerFile: time.Minute, PerTick: 2 * time.Minute}}
+	return x
+}
+
 // with writes x beside the bundle and returns arguments that replay it.
 func (b bundle) with(t *testing.T, x experiment) []string {
 	t.Helper()
@@ -244,7 +257,7 @@ func (b bundle) withRaw(t *testing.T, raw []byte) []string {
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"--experiment", f.Name(), "--out", b.out}
+	return []string{"--experiment", f.Name(), "--out", b.out, "--limits", testLimitsFile}
 }
 
 func (b bundle) args(t *testing.T) []string { return b.with(t, b.experiment()) }
@@ -300,6 +313,33 @@ func TestCalibrateReport(t *testing.T) {
 		if d.Site == quietSite && (d.Events != 0 || d.Requests[crawlreplay.LabelHealthy] == 0) {
 			t.Fatalf("quiet site day %+v", d)
 		}
+	}
+	type siteKey struct {
+		site string
+		key  crawlreplay.KeyID
+	}
+	var got []siteKey
+	for _, k := range r.KeyReports {
+		got = append(got, siteKey{k.Site, k.Key})
+	}
+	want := []siteKey{{attackSite, crawlreplay.KeyID{Level: 3}}, {attackSite, crawlreplay.KeyID{Level: 2, Key: synthKey(1)}},
+		{attackSite, crawlreplay.KeyID{Level: 1, Key: synthKey(2), Parent: synthKey(1)}},
+		{attackSite, crawlreplay.KeyID{Level: 1, Key: synthKey(3), Parent: synthKey(1)}}, {quietSite, crawlreplay.KeyID{Level: 3}}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("key reports %+v, want %+v", got, want)
+	}
+	// Two sites certified for all 80 minutes: every site-minute is a sample.
+	if rep.Volume.SiteLinesPerMinute.N != 160 || rep.Volume.SiteBytesPerMinute.N != 160 || len(rep.SiteVolumes) != 2 {
+		t.Fatalf("certified volume %+v by site %+v", rep.Volume, rep.SiteVolumes)
+	}
+	var unplaced, usable, unknown int64
+	for _, sc := range rep.Coverage {
+		unplaced += sc.UnplacedBytes
+		usable += minutes(sc.Usable)
+		unknown += sc.UnknownMinutes
+	}
+	if rep.UnplacedBytes != unplaced || usable != 160 || unknown != 0 {
+		t.Fatalf("unplaced %d of %d, usable %d, unknown %d", rep.UnplacedBytes, unplaced, usable, unknown)
 	}
 }
 

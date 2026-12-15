@@ -27,9 +27,10 @@ func TestRegistryRejectsFIFOWithoutReading(t *testing.T) {
 	if _, err := writer.WriteString(sentinel); err != nil {
 		t.Fatal(err)
 	}
+	g := testLedger(t)
 	done := make(chan error, 1)
 	go func() {
-		r, err := openRegistry(osFS{}, path, "0123456789ab")
+		r, err := openRegistry(osFS{}, path, "0123456789ab", g)
 		if r != nil {
 			r.close()
 		}
@@ -69,7 +70,7 @@ func TestRegistryRejectsUnsafeLock(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r, err := openRegistry(osFS{}, path, "0123456789ab")
+			r, err := openRegistry(osFS{}, path, "0123456789ab", testLedger(t))
 			if r != nil {
 				r.close()
 			}
@@ -88,7 +89,7 @@ func TestRegistryRequiresDigestPrefix(t *testing.T) {
 			if err := os.WriteFile(path, raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			r, err := openRegistry(osFS{}, path, "0123456789ab")
+			r, err := openRegistry(osFS{}, path, "0123456789ab", testLedger(t))
 			if r != nil {
 				r.close()
 			}
@@ -106,7 +107,7 @@ func TestRegistrySaveRequiresDirectorySync(t *testing.T) {
 	for _, syncFails := range []bool{false, true} {
 		t.Run(strconv.FormatBool(syncFails), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "registry.json")
-			r, err := openRegistry(osFS{}, path, "0123456789ab")
+			r, err := openRegistry(osFS{}, path, "0123456789ab", testLedger(t))
 			if err != nil {
 				t.Fatal(err)
 			}
