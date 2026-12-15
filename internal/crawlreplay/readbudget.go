@@ -139,21 +139,22 @@ func NewBudgetRunner(b ReadBudget, now func() time.Time, src BudgetSource) (*Bud
 var errOverrun = fmt.Errorf("%w: a read overran its deadline", ErrMeasurement)
 
 type budgetAccount struct {
-	name  string
-	files []BudgetFile
+	name       string
+	files      []BudgetFile
+	next, left int
 }
 
 // groupFiles orders accounts and their sites as the inventory lists them.
-// Every field is required and every site appears once.
+// Every field is required. Sites and paths must be unique.
 func groupFiles(files []BudgetFile) ([]budgetAccount, error) {
 	var accounts []budgetAccount
 	index := map[string]int{}
-	sites := map[string]bool{}
+	sites, paths := map[string]bool{}, map[string]bool{}
 	for _, f := range files {
-		if f.Account == "" || f.Site == "" || f.Path == "" || sites[f.Site] {
+		if f.Account == "" || f.Site == "" || f.Path == "" || sites[f.Site] || paths[f.Path] {
 			return nil, ErrParams
 		}
-		sites[f.Site] = true
+		sites[f.Site], paths[f.Path] = true, true
 		i, ok := index[f.Account]
 		if !ok {
 			i = len(accounts)
@@ -181,38 +182,49 @@ func position[T any](list []T, name func(T) string, want string) int {
 // returned. A call that returns after its deadline is recorded as it
 // happened and fails the tick with ErrMeasurement.
 func (r *BudgetRunner) Tick(files []BudgetFile) (BudgetTick, error) {
+	start := r.now()
 	accounts, err := groupFiles(files)
 	if err != nil {
 		return BudgetTick{}, err
 	}
-	start := r.now()
 	end := start.Add(r.b.PerTick)
 	tk := BudgetTick{Read: map[string]int64{}, Spent: map[string]time.Duration{}}
-	served := make(map[string]bool, len(files))
-	a := position(accounts, func(x budgetAccount) string { return x.name }, r.account)
-	for pending := len(files); pending > 0 && tk.Total < r.b.PerTickBytes && r.now().Before(end); a = (a + 1) % len(accounts) {
-		acct := accounts[a]
-		site := func(f BudgetFile) string { return f.Site }
-		first := position(acct.files, site, r.cursor[acct.name])
-		var f BudgetFile
-		found := false
-		for i := range acct.files {
-			if c := acct.files[(first+i)%len(acct.files)]; !served[c.Site] {
-				f, found = c, true
-				break
+	// Only accounts with turns left enter the next round. Resolve each
+	// cursor once so even a skewed inventory takes linear work per tick.
+	first := position(accounts, func(x budgetAccount) string { return x.name }, r.account)
+	round := make([]int, len(accounts))
+	for i := range accounts {
+		a := &accounts[i]
+		a.next = position(a.files, func(f BudgetFile) string { return f.Site }, r.cursor[a.name])
+		a.left = len(a.files)
+		round[i] = (first + i) % len(accounts)
+	}
+ticks:
+	for len(round) > 0 && r.now().Before(end) {
+		next := round[:0]
+		for _, i := range round {
+			acct := &accounts[i]
+			f := acct.files[acct.next]
+			begin := r.now()
+			if !begin.Before(end) {
+				break ticks
+			}
+			acct.next = (acct.next + 1) % len(acct.files)
+			r.cursor[acct.name] = acct.files[acct.next].Site
+			r.account = accounts[(i+1)%len(accounts)].name
+			if err := r.turn(f, &tk, begin, end); err != nil {
+				tk.Elapsed = r.now().Sub(start)
+				return tk, err
+			}
+			if tk.Total == r.b.PerTickBytes {
+				break ticks
+			}
+			acct.left--
+			if acct.left > 0 {
+				next = append(next, i)
 			}
 		}
-		if !found {
-			continue
-		}
-		served[f.Site] = true
-		pending--
-		r.cursor[acct.name] = acct.files[(position(acct.files, site, f.Site)+1)%len(acct.files)].Site
-		r.account = accounts[(a+1)%len(accounts)].name
-		if err := r.turn(f, &tk, end); err != nil {
-			tk.Elapsed = r.now().Sub(start)
-			return tk, err
-		}
+		round = next
 	}
 	tk.Elapsed = r.now().Sub(start)
 	if tk.Elapsed > r.b.PerTick {
@@ -235,8 +247,7 @@ type budgetCall struct {
 // bounded by the bytes left to the file and the tick and by the scratch
 // buffer, until a cap, the size the stat reported, a stall or the end of
 // the file. Its deadline is the earlier of the file's and the tick's.
-func (r *BudgetRunner) turn(f BudgetFile, tk *BudgetTick, tickEnd time.Time) error {
-	begin := r.now()
+func (r *BudgetRunner) turn(f BudgetFile, tk *BudgetTick, begin, tickEnd time.Time) error {
 	deadline := begin.Add(r.b.PerFile)
 	if tickEnd.Before(deadline) {
 		deadline = tickEnd
@@ -265,14 +276,15 @@ func (r *BudgetRunner) turn(f BudgetFile, tk *BudgetTick, tickEnd time.Time) err
 	if st == nil {
 		st = &budgetFile{identity: stat.identity}
 		r.files[f.Site] = st
-	} else if st.identity != stat.identity || stat.size < st.offset {
+	} else if st.identity != stat.identity || stat.size < st.size {
 		tk.Rotated = append(tk.Rotated, f.Site)
 		*st = budgetFile{identity: stat.identity}
 	}
 	st.size = stat.size
+	limit := stat.size
 	var moved int64
-	for moved < r.b.PerFileBytes && tk.Total < r.b.PerTickBytes && st.offset < st.size && r.now().Before(deadline) {
-		want := min(r.b.PerFileBytes-moved, r.b.PerTickBytes-tk.Total, int64(len(r.scratch)), st.size-st.offset)
+	for moved < r.b.PerFileBytes && tk.Total < r.b.PerTickBytes && st.offset < limit && r.now().Before(deadline) {
+		want := min(r.b.PerFileBytes-moved, r.b.PerTickBytes-tk.Total, int64(len(r.scratch)), limit-st.offset)
 		c := call(st.offset, r.scratch[:want])
 		if c.n < 0 || int64(c.n) > want {
 			return ErrMeasurement
@@ -284,16 +296,20 @@ func (r *BudgetRunner) turn(f BudgetFile, tk *BudgetTick, tickEnd time.Time) err
 		switch {
 		case c.late:
 			return errOverrun
-		case c.identity != st.identity || c.size < st.offset:
+		case c.err != nil && !errors.Is(c.err, context.DeadlineExceeded) && !errors.Is(c.err, io.EOF):
+			return c.err
+		case c.size < 0:
+			return ErrMeasurement
+		case c.identity != st.identity || c.size < st.size:
 			// Replaced or shrunk during the read: the bytes moved count,
 			// but the file starts again from zero.
 			tk.Rotated = append(tk.Rotated, f.Site)
 			*st = budgetFile{identity: c.identity, size: c.size}
 			return nil
-		case errors.Is(c.err, context.DeadlineExceeded), errors.Is(c.err, io.EOF), c.err == nil && c.n == 0:
+		}
+		st.size = c.size
+		if c.n == 0 || errors.Is(c.err, io.EOF) || errors.Is(c.err, context.DeadlineExceeded) {
 			return nil
-		case c.err != nil:
-			return c.err
 		}
 	}
 	return nil

@@ -460,6 +460,7 @@ func (l ExperimentLimits) Validate(w Workload) error {
 	// to max_keys keys; one fixture replay at a time adds its own keys, and
 	// one measurement at a time its two sessions and checkpoint copies.
 	var state, largest, measured, measureWork int64
+	var logBytes, retained, temporary int64
 	for _, r := range w.Runs {
 		perKey, err := l.keyBytes(r)
 		if err != nil {
@@ -477,6 +478,21 @@ func (l ExperimentLimits) Validate(w Workload) error {
 			plan, err := l.checkMeasurement(r)
 			if err != nil {
 				return err
+			}
+			if plan.read.Bytes > 0 {
+				if MeasurementLogBytes > l.MaxInputBytes {
+					return exceeds("max_input_bytes", "synthetic log")
+				}
+				if logBytes, ok = checkedSum(logBytes, plan.read.Bytes); !ok || logBytes > l.MaxTotalInputBytes {
+					return exceeds("max_total_input_bytes", "synthetic logs")
+				}
+				if retained, ok = checkedSum(retained, plan.read.Entries); !ok {
+					return overflow("read entries")
+				}
+			}
+			temporary = max(temporary, plan.entries)
+			if retained > l.MaxEntries-temporary {
+				return exceeds("max_entries", "measurement and read entries")
 			}
 			measured = max(measured, plan.bytes)
 			if measureWork, ok = checkedSum(measureWork, plan.work); !ok {

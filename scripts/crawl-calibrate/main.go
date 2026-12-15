@@ -236,6 +236,15 @@ func run(args []string, e env) error {
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || path == "" || limitsPath == "" || out == "" {
 		return errUsage
 	}
+	var emptyDir bool
+	fs.Visit(func(f *flag.Flag) {
+		if (f.Name == "full-bounds" || f.Name == "profile") && f.Value.String() == "" {
+			emptyDir = true
+		}
+	})
+	if emptyDir {
+		return errGrid
+	}
 	tool := e.revision()
 	if !tool.Clean() {
 		return errDirtyBuild
@@ -264,7 +273,7 @@ func run(args []string, e env) error {
 	if err = checkMeasurement(x); err != nil {
 		return err
 	}
-	if err = preflightMeasurement(x, l); err != nil {
+	if err = preflightMeasurement(x, out); err != nil {
 		return err
 	}
 	c, err := newCalibration(x, l)
@@ -349,6 +358,7 @@ func (c *calibration) readMetadata(path string) ([]byte, int64, error) {
 // runState is one parameter set's sessions and scorers across all bundles.
 type runState struct {
 	ledger      *ledger
+	readPlan    crawlreplay.ReadPlan
 	result      runResult
 	config      crawlreplay.SessionConfig // the deciding session's
 	session     *crawlreplay.ReplaySession
@@ -411,12 +421,9 @@ type calibration struct {
 }
 
 func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration, error) {
-	input, err := crawlreplay.NewInputBudget(l)
-	if err != nil {
-		return nil, errLimits
-	}
+	var err error
 	c := &calibration{x: x, certified: true, identity: map[string]string{}, sites: map[string]bool{},
-		shapes: shapeTrackers{}, input: input, ledger: &ledger{l: l}, keys: map[siteKey]bool{}, siteKeys: map[string]int64{}}
+		shapes: shapeTrackers{}, ledger: &ledger{l: l}, keys: map[siteKey]bool{}, siteKeys: map[string]int64{}}
 	c.windows = map[string]int64{}
 	c.onsets = map[episodeSite]bool{}
 	c.usable = map[string][]crawlreplay.Span{}
@@ -444,8 +451,11 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 			}
 		}
 	}
-	// So are measurements, one at a time.
+	// Synthetic logs share the experiment's input budget with the bundles.
+	inputLimits := l
 	for _, g := range x.Runs {
+		r := &runState{ledger: c.ledger, result: newRunResult(g)}
+		c.runs = append(c.runs, r)
 		if g.FullBounds == nil {
 			continue
 		}
@@ -454,16 +464,32 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 			return nil, gridError(costErr)
 		}
 		peak = max(peak, entries)
+		r.readPlan, err = g.FullBounds.ReadBudget.Plan(g.FullBounds.Inventory)
+		if err != nil {
+			return nil, gridError(err)
+		}
+		if readFileBytes > l.MaxInputBytes || r.readPlan.Bytes > inputLimits.MaxTotalInputBytes {
+			return nil, errLimits
+		}
+		inputLimits.MaxTotalInputBytes -= r.readPlan.Bytes
+		if err = c.ledger.hold(r.readPlan.Entries); err != nil {
+			return nil, err
+		}
 		if err = c.ledger.charge(work); err != nil {
 			return nil, err
 		}
 	}
+	if c.input, err = crawlreplay.NewInputBudget(inputLimits); err != nil {
+		return nil, errLimits
+	}
 	if peak > l.MaxEntries-c.ledger.entries {
 		return nil, errLimits
 	}
-	for _, g := range x.Runs {
-		r := &runState{ledger: c.ledger, result: newRunResult(g), keys: map[siteKey]bool{}, reporter: crawlreplay.NewKeyReporter(g.Params.W),
-			config: crawlreplay.SessionConfig{Params: g.Params, Sketch: g.Sketch, Shuffle: g.Shuffle, IdentityVersion: x.IdentityVersion, Frequencies: true}}
+	for _, r := range c.runs {
+		g := r.result.Run
+		r.keys = map[siteKey]bool{}
+		r.reporter = crawlreplay.NewKeyReporter(g.Params.W)
+		r.config = crawlreplay.SessionConfig{Params: g.Params, Sketch: g.Sketch, Shuffle: g.Shuffle, IdentityVersion: x.IdentityVersion, Frequencies: true}
 		if g.Sketch != nil {
 			footprint, ok := crawlreplay.FootprintChecked(g.Params, *g.Sketch)
 			if !ok {
@@ -486,7 +512,6 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 			}
 			r.pairing = crawlreplay.NewPairing()
 		}
-		c.runs = append(c.runs, r)
 	}
 	return c, nil
 }

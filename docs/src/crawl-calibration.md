@@ -342,8 +342,8 @@ Every replay needs a limits file. It caps what one experiment may read, hold and
 
 | Field | Caps |
 |-------|------|
-| `max_input_bytes` | One bundle file, in bytes after decompression. |
-| `max_total_input_bytes` | All bundle files of the experiment, in bytes after decompression. |
+| `max_input_bytes` | One decompressed bundle file, synthetic log or profile. |
+| `max_total_input_bytes` | All decompressed bundle files and synthetic logs across all runs. |
 | `max_rows` | Record plus volume rows of one bundle. |
 | `max_site_records` | Records of one site in one bundle. |
 | `max_sites` | Distinct sites across all bundles. |
@@ -593,7 +593,7 @@ With `--full-bounds`, every run needs a sketch, `detail` and `full_bounds`. Dura
                                 "per_file": 60000000000, "per_tick": 120000000000}}
 ```
 
-Without `--full-bounds`, a run with `full_bounds` and the `--profile` flag are grid errors.
+Both flags need nonempty directory names. Without `--full-bounds`, either a run with `full_bounds` or the `--profile` flag is a grid error.
 
 ### What the measurement replays
 
@@ -601,7 +601,7 @@ The measurement builds `inventory` synthetic sites. The first `s` are detailed, 
 
 1. A prelude on the first site. It cycles `retired` temporary L1 keys, one minute each, and evicts each one. It then evicts one live L1 key, which the history brings back. This models a retention cut: older history is left out. The tool checks that only the site key and its parent remain, with one more retired ID than `retired`.
 2. `retention_minutes` of normal history, starting on an hour. Each site has one client. Each minute it sends one request per L1 key, or one queryless request on a site without detail. A key learns nothing until its first complete window. After it, the history must teach every hour-of-week slot at least `min_obs` times. `retention_minutes` must also reach `min_age`.
-3. `minutes` measured minutes. Each L1 key, and each site without detail, gets `per_key` requests from fresh clients. The first of these minutes raises a finding on every key, pinned to its trained profile.
+3. `minutes` measured minutes. Each L1 key, and each site without detail, gets `per_key` requests from fresh clients. Every key must raise a finding in the first high minute and keep that pin throughout measurement. A later finding would include high traffic in the training history.
 
 At the end every live key must hold W full minute summaries, all 168 slots, an active finding and its full pin. The checkpoint must hold `retired` retired IDs and the one reintroduced key. If the load cannot fill that state, the measurement fails.
 
@@ -633,14 +633,15 @@ After the measurement, the tool writes one synthetic log of 10000 bytes per inve
 
 - Each tick serves one site per account per round and gives each file at most one turn.
 - A turn stops at the file's byte or time cap; a tick stops at its own.
-- A stall ends a file's turn without blocking the others.
+- A stall ends a file's turn without blocking the others. Partial reads still count.
+- A replacement or decrease in file size resets the offset, even when the file is still longer than the offset.
 - The account and site cursors carry over to the next tick.
 
 `read_ticks` lists each tick's bytes and time by site pseudonym, its total and its elapsed time, in nanoseconds. Every tick must make progress, no file may rotate, and every log must be read once, in order, to its end. A read that returns after its deadline fails the measurement. These ticks are scheduler evidence on synthetic files, not follower evidence from a host. They are kept apart from checkpoint I/O.
 
 ### Directories and limits
 
-Both directories must exist, be reached without a symlink, belong to the user running the tool and be writable by nobody else. Nothing a run would create may exist yet: `run-<index>` in the measurement directory, and `cpu-<index>.pprof`, `heap-<index>.pprof` and `allocs-<index>.pprof` in the profile directory. The index is the run's zero-based position. The tool checks all of this before reading any bundle. It creates run directories at mode 0700 and every file at mode 0600, never over an existing path. A profile longer than `max_input_bytes` is a limits refusal.
+Create both directories before running the tool. They must belong to you, allow you to write and enter, and deny writes by others. Use paths without symlinks for both directories and the report. Choose a separate report name in an existing directory. Nothing a run would create may exist yet: `run-<index>` in the measurement directory, and `cpu-<index>.pprof`, `heap-<index>.pprof` and `allocs-<index>.pprof` in the profile directory. The index is the run's zero-based position. The tool checks all of this before reading any bundle. It creates run directories at mode 0700 and every file at mode 0600, never over an existing path. An empty profile fails the measurement. Each profile must fit `max_input_bytes` and the remaining work allowance.
 
 The limits hold every measurement before anything runs:
 
@@ -649,10 +650,10 @@ The limits hold every measurement before anything runs:
 - Its prelude, history and measured minutes count against `max_coverage_minutes`.
 - One site's measured minute counts against `max_site_records`, the whole inventory's against `max_rows`.
 - Its two sessions and two checkpoint copies count against `max_state_bytes`, on top of the runs' own reservation.
-- Three session copies of entries count against `max_entries`.
+- Three session copies, raw minute samples, sorting space and read results count against `max_entries`.
 - Its replay, checkpoint and restore count against `max_work_units`.
 
-The read exercise charges each tick's bytes and turns as work. Its logs count against `max_input_bytes` and `max_total_input_bytes`.
+Before opening any bundle, the tool reserves the synthetic logs for all runs against the same input allowance as the bundles. It charges work for each byte written and read and each inventory scan. It reserves the minimum ticks and site turns implied by the byte caps, then checks any extra work and report entries before each tick.
 
 A measurement that fails writes no report. What it already wrote stays; remove it before measuring again. Without a process resource source on the system, the message is `resource measurement is unavailable on this system`.
 

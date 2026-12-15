@@ -107,6 +107,34 @@ type MeasurementBounds struct {
 	ReadBudget                                            ReadBudget
 }
 
+// MeasurementLogBytes is the size of one synthetic log.
+const MeasurementLogBytes = 10_000
+
+// ReadPlan reserves the minimum ticks and site turns needed to drain the
+// synthetic logs. The caller charges additional ticks and turns at runtime.
+type ReadPlan struct {
+	Bytes, Ticks, Turns, Entries int64
+}
+
+// Plan sizes the read exercise for one inventory. Each log needs a turn
+// for every file-sized chunk and all logs share the tick byte cap.
+func (b ReadBudget) Plan(inventory int) (ReadPlan, error) {
+	if b.validate() != nil || inventory < 1 {
+		return ReadPlan{}, ErrParams
+	}
+	if inventory > maxInventory {
+		return ReadPlan{}, overflow("inventory sites")
+	}
+	// The site namespace bounds even one turn and one tick per byte.
+	n := int64(inventory)
+	total := n * MeasurementLogBytes
+	perFile := 1 + (MeasurementLogBytes-1)/min(b.PerFileBytes, b.PerTickBytes)
+	ticks := max(perFile, 1+(total-1)/b.PerTickBytes)
+	turns := n * perFile
+	// The sample, series, tick list and both per-site maps survive the run.
+	return ReadPlan{Bytes: total, Ticks: ticks, Turns: turns, Entries: 2 + ticks + 2*turns}, nil
+}
+
 // maxInventory is the six hexadecimal digits of a site pseudonym.
 const maxInventory = 1 << 24
 
@@ -174,6 +202,7 @@ type measurementPlan struct {
 	raw      int64 // checkpoint bytes
 	bytes    int64 // packed state of two sessions and two checkpoint copies
 	work     int64 // work units, cumulative
+	read     ReadPlan
 }
 
 // chain is checked nonnegative arithmetic that remembers any overflow.
@@ -213,7 +242,8 @@ func planMeasurement(r WorkloadRun) (measurementPlan, error) {
 	p.snapshot = c.add(c.mul(4, inv), rt, 1, c.mul(p.live, c.add(340, c.mul(kept, perMinute))),
 		c.mul(c.mul(2, kept), bindings))
 	samples := c.mul(4, n)
-	p.entries = c.add(c.mul(3, p.snapshot), c.mul(2, p.rows), samples, 8)
+	// Summarize sorts one copy alongside the four raw series.
+	p.entries = c.add(c.mul(3, p.snapshot), c.mul(2, p.rows), samples, n, 8)
 	minuteBytes := c.add(jsonMinute, jsonCount, jsonSketch, c.mul(m, jsonCounter), c.mul(hs, jsonHash))
 	p.raw = c.add(jsonHeader, c.mul(inv, jsonSite+2*jsonSpan), c.mul(c.add(rt, 1), jsonKeyID),
 		c.mul(p.live, jsonKey+2*168*jsonSlot), c.mul(c.mul(p.live, kept), minuteBytes),
@@ -227,8 +257,8 @@ func planMeasurement(r WorkloadRun) (measurementPlan, error) {
 	}
 	p.bytes = c.add(c.mul(c.mul(2, p.live), perKey), c.mul(2, p.raw))
 	segment := func(rows, keys int64) int64 {
-		v, err := SegmentWork(r, rows, 1, keys)
-		c.ok = c.ok && err == nil
+		v, segmentErr := SegmentWork(r, rows, 1, keys)
+		c.ok = c.ok && segmentErr == nil
 		return v
 	}
 	detailKeys := c.add(1, k1, k2)
@@ -243,6 +273,14 @@ func planMeasurement(r WorkloadRun) (measurementPlan, error) {
 	// compare; restore also moves hashes and scans counters per binding.
 	checkpoint := c.add(c.mul(7, p.snapshot), c.mul(c.mul(kept, c.add(hs, m)), bindings))
 	p.work = c.add(prelude, history, measured, generated, counted, checkpoint, c.mul(2*168, p.live), c.mul(2, samples), 8)
+	if b.ReadBudget != (ReadBudget{}) {
+		p.read, err = b.ReadBudget.Plan(b.Inventory)
+		if err != nil {
+			return measurementPlan{}, err
+		}
+		// Generate and transfer each byte once, scan the inventory per tick.
+		p.work = c.add(p.work, c.mul(2, p.read.Bytes), c.mul(inv, p.read.Ticks))
+	}
 	if !c.ok {
 		return measurementPlan{}, overflow("measurement work")
 	}
@@ -325,8 +363,9 @@ func measurementFirst(b MeasurementBounds) (int64, error) {
 	return after / 60 * 60, nil
 }
 
-// MeasurementCost is the work units a measured run charges and the
-// entries it holds at once, for a caller that keeps its own ledger.
+// MeasurementCost returns the work including the planned reads and the
+// temporary entries of the measurement. ReadPlan.Entries stays in the
+// report and is reserved separately across runs.
 func MeasurementCost(r WorkloadRun) (work, entries int64, err error) {
 	if r.Measurement == nil {
 		return 0, 0, ErrParams
@@ -378,26 +417,42 @@ func MeasureFullBounds(cfg FullBoundsConfig) (ResourceSample, ResourceSeries, er
 	if err != nil {
 		return ResourceSample{}, ResourceSeries{}, err
 	}
-	path := filepath.Join(cfg.Dir, snapshotName)
-	if fi, err := os.Stat(cfg.Dir); err != nil {
-		return ResourceSample{}, ResourceSeries{}, err
-	} else if !fi.IsDir() {
-		return ResourceSample{}, ResourceSeries{}, &os.PathError{Op: "measure", Path: cfg.Dir, Err: ErrParams}
-	}
-	if _, err := os.Lstat(path); err == nil {
-		return ResourceSample{}, ResourceSeries{}, &os.PathError{Op: "create", Path: path, Err: os.ErrExist}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
 		return ResourceSample{}, ResourceSeries{}, err
 	}
-	m := &measurement{cfg: cfg, plan: plan, path: path}
-	return m.run()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ResourceSample{}, ResourceSeries{}, err
+	}
+	if resolved != dir {
+		return ResourceSample{}, ResourceSeries{}, ErrParams
+	}
+	// Keep the checked directory open across the replay. A rename must
+	// not redirect the checkpoint between preflight and creation.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ResourceSample{}, ResourceSeries{}, err
+	}
+	if _, err = root.Lstat(snapshotName); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			err = &os.PathError{Op: "create", Path: filepath.Join(dir, snapshotName), Err: os.ErrExist}
+		}
+		return ResourceSample{}, ResourceSeries{}, errors.Join(err, root.Close())
+	}
+	m := &measurement{cfg: cfg, plan: plan, root: root}
+	sample, series, err := m.run()
+	if closeErr := root.Close(); closeErr != nil {
+		return ResourceSample{}, ResourceSeries{}, errors.Join(err, closeErr)
+	}
+	return sample, series, err
 }
 
 // measurement is one MeasureFullBounds run in progress.
 type measurement struct {
 	cfg     FullBoundsConfig
 	plan    measurementPlan
-	path    string
+	root    *os.Root
 	session *ReplaySession
 	sites   []string
 	gens    []*Synth
@@ -488,6 +543,16 @@ func (m *measurement) feed(site int, minute int64, records []Record, states []St
 			}
 		}
 		if tick != nil {
+			// A later pin would include high traffic in the trained baseline.
+			first := m.plan.first + int64(m.cfg.RetentionMinutes)
+			if len(t.Active) != len(t.Evaluations) {
+				return measurementError("pinned keys")
+			}
+			for _, finding := range t.Active {
+				if finding.Since != first {
+					return measurementError("pin minute")
+				}
+			}
 			tick(t)
 		}
 		return nil
@@ -597,6 +662,9 @@ func (m *measurement) measured() (ResourceSeries, error) {
 			}
 		}
 		elapsed := time.Since(begin).Seconds()
+		if elapsed <= 0 {
+			return ResourceSeries{}, measurementError("minute_seconds")
+		}
 		// Releases are one minute apart: the backlog left at the next
 		// release carries over.
 		lag = max(0, lag-60) + elapsed
@@ -615,6 +683,9 @@ func (m *measurement) measured() (ResourceSeries, error) {
 					}
 				}
 			}
+		}
+		if keys != m.plan.live || rows != m.plan.rows || units <= 0 {
+			return ResourceSeries{}, measurementError("minute workload")
 		}
 		seconds, lags = append(seconds, elapsed), append(lags, lag)
 		records, work = append(records, float64(rows)), append(work, float64(units))
@@ -669,6 +740,8 @@ func (m *measurement) checkpoint() error {
 		return measurementError("restore invalidated state")
 	}
 	m.heapNow()
+	// Release the readback buffer before allocating the second snapshot.
+	runtime.KeepAlive(read)
 	again, err := restored.Snapshot()
 	if err != nil {
 		return fmt.Errorf("%w: resnapshot: %w", ErrMeasurement, err)
@@ -692,10 +765,6 @@ func (m *measurement) checkpoint() error {
 		}
 		m.sample.RestoredKeys++
 	}
-	// Both sessions and every copy stay live through the last sample.
-	runtime.KeepAlive(raw)
-	runtime.KeepAlive(read)
-	runtime.KeepAlive(restored)
 	return nil
 }
 
@@ -703,7 +772,7 @@ func (m *measurement) checkpoint() error {
 // returns it after a complete write, sync and close.
 func (m *measurement) write(raw []byte) (os.FileInfo, error) {
 	begin := time.Now()
-	f, err := os.OpenFile(m.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := m.root.OpenFile(snapshotName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -732,25 +801,29 @@ func (m *measurement) write(raw []byte) (os.FileInfo, error) {
 // readBack reads the checkpoint the measurement wrote, at most its planned
 // size, from the same file.
 func (m *measurement) readBack(written os.FileInfo) ([]byte, error) {
-	f, err := os.Open(m.path)
+	current, err := m.root.Lstat(snapshotName)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !os.SameFile(fi, written) {
+	if !os.SameFile(current, written) {
 		return nil, measurementError("checkpoint replaced")
 	}
-	read, err := io.ReadAll(io.LimitReader(f, m.plan.raw+1))
-	m.sample.ReadBytes = int64(len(read))
+	f, err := m.root.Open(snapshotName)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(read)) > m.plan.raw {
-		return nil, exceeds("max_state_bytes", "checkpoint bytes")
+	fi, err := f.Stat()
+	if err == nil && (!os.SameFile(fi, written) || fi.Size() != m.sample.CheckpointBytes) {
+		err = measurementError("checkpoint changed")
+	}
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	read := make([]byte, m.sample.CheckpointBytes)
+	n, err := io.ReadFull(f, read)
+	m.sample.ReadBytes = int64(n)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, fmt.Errorf("%w: checkpoint read: %w", ErrMeasurement, err)
 	}
 	return read, nil
 }

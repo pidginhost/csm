@@ -31,7 +31,7 @@ type fullBoundsRun struct {
 
 // readFileBytes is the length of every synthetic log the read exercise
 // drains.
-const readFileBytes = 10_000
+const readFileBytes = crawlreplay.MeasurementLogBytes
 
 // checkMeasurement holds the measurement flags to the experiment: a
 // measurement needs runs, each with a sketch, detail and a complete read
@@ -66,8 +66,12 @@ func checkMeasurement(x experiment) error {
 // and nobody else can write to. Everything a measurement creates in it is
 // private: run directories 0700, files 0600, each created exclusively.
 func ownDir(path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return errOutput
+	}
 	fi, err := os.Lstat(path)
-	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o022 != 0 {
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o022 != 0 || fi.Mode().Perm()&0o300 != 0o300 {
 		return errOutput
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int64(st.Uid) != int64(os.Getuid()) {
@@ -94,10 +98,18 @@ func profilePath(x experiment, kind string, i int) string {
 
 // preflightMeasurement checks every destination before any work: owned
 // directories nobody else writes to, nothing a run would create already
-// there, and synthetic logs within the input caps.
-func preflightMeasurement(x experiment, l crawlreplay.ExperimentLimits) error {
+// there, and a distinct report path with an existing parent.
+func preflightMeasurement(x experiment, out string) error {
 	if x.fullBoundsDir == "" {
 		return nil
+	}
+	report, err := filepath.Abs(out)
+	if err != nil {
+		return errOutput
+	}
+	parent := filepath.Dir(report)
+	if resolved, err := filepath.EvalSymlinks(parent); err != nil || resolved != parent {
+		return errOutput
 	}
 	if err := ownDir(x.fullBoundsDir); err != nil {
 		return err
@@ -107,20 +119,16 @@ func preflightMeasurement(x experiment, l crawlreplay.ExperimentLimits) error {
 			return err
 		}
 	}
-	for i, g := range x.Runs {
-		if err := absent(runDir(x, i)); err != nil {
-			return err
+	for i := range x.Runs {
+		if dir := runDir(x, i); dir == report || absent(dir) != nil {
+			return errOutput
 		}
 		if x.profileDir != "" {
 			for _, kind := range []string{"cpu", "heap", "allocs"} {
-				if err := absent(profilePath(x, kind, i)); err != nil {
-					return err
+				if path := profilePath(x, kind, i); path == report || absent(path) != nil {
+					return errOutput
 				}
 			}
-		}
-		total, ok := sumProducts([2]int64{int64(g.FullBounds.Inventory), readFileBytes})
-		if readFileBytes > l.MaxInputBytes || !ok || total > l.MaxTotalInputBytes {
-			return errLimits
 		}
 	}
 	return nil
@@ -153,9 +161,9 @@ func (r *runState) measure(x experiment, i int) error {
 	if err = r.ledger.hold(entries); err != nil {
 		return err
 	}
-	defer r.ledger.release(entries)
 	dir := runDir(x, i)
 	if err = os.Mkdir(dir, 0o700); err != nil {
+		r.ledger.release(entries)
 		return errOutput
 	}
 	cfg := crawlreplay.FullBoundsConfig{Params: g.Params, Sketch: *g.Sketch, Detail: *g.Detail, Limits: r.ledger.l,
@@ -168,6 +176,7 @@ func (r *runState) measure(x experiment, i int) error {
 		sample, series, merr = crawlreplay.MeasureFullBounds(cfg)
 		return merr
 	})
+	r.ledger.release(entries)
 	if err != nil {
 		return err
 	}
@@ -189,8 +198,7 @@ func (r *runState) profiled(x experiment, i int, fn func() error) error {
 		}
 		return nil
 	}
-	limit := r.ledger.l.MaxInputBytes
-	err := writeProfile(profilePath(x, "cpu", i), limit, func(w io.Writer) error {
+	err := r.ledger.writeProfile(profilePath(x, "cpu", i), func(w io.Writer) error {
 		if err := pprof.StartCPUProfile(w); err != nil {
 			return errMeasurement
 		}
@@ -205,7 +213,7 @@ func (r *runState) profiled(x experiment, i int, fn func() error) error {
 	}
 	runtime.GC()
 	for _, kind := range []string{"heap", "allocs"} {
-		err = writeProfile(profilePath(x, kind, i), limit, func(w io.Writer) error {
+		err = r.ledger.writeProfile(profilePath(x, kind, i), func(w io.Writer) error {
 			if werr := pprof.Lookup(kind).WriteTo(w, 0); werr != nil {
 				return errOutput
 			}
@@ -220,18 +228,25 @@ func (r *runState) profiled(x experiment, i int, fn func() error) error {
 
 // writeProfile creates a private profile, never over an existing path,
 // lets fill write at most limit bytes to it, then syncs and closes it.
-func writeProfile(path string, limit int64, fill func(io.Writer) error) error {
+func (g *ledger) writeProfile(path string, fill func(io.Writer) error) error {
+	limit := min(g.l.MaxInputBytes, g.l.MaxWorkUnits-g.work)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- operator-chosen private directory, checked before work
 	if err != nil {
 		return errOutput
 	}
 	w := &cappedWriter{w: f, left: limit}
+	// StopCPUProfile waits for its writer before fill returns.
 	err = fill(w)
+	if err == nil {
+		err = g.charge(limit - w.left)
+	}
 	switch {
 	case w.over && (err == nil || errors.Is(err, errOutput)):
 		err = errLimits
 	case err == nil && w.err != nil:
 		err = errOutput
+	case err == nil && w.left == limit:
+		err = errMeasurement
 	}
 	if err == nil && f.Sync() != nil {
 		err = errOutput
@@ -274,33 +289,44 @@ func (c *cappedWriter) Write(p []byte) (int, error) {
 // fails on a tick without progress while data is pending, on a rotation,
 // and unless every log was read once, in order, to its end.
 func (r *runState) drain(dir string, f *fullBoundsRun) ([]crawlreplay.BudgetTick, error) {
+	n := int64(f.Inventory)
+	// Files, cursors, offsets, account groups, indexes and round scratch
+	// are bounded by the inventory, independent of the number of reads.
+	transient, err := r.ledger.holdAll([2]int64{n, 10})
+	if err != nil {
+		return nil, err
+	}
+	defer r.ledger.release(transient)
 	content := bytes.Repeat([]byte("synthetic log line\n"), readFileBytes/19+1)[:readFileBytes]
 	files := make([]crawlreplay.BudgetFile, 0, f.Inventory)
 	for i := range f.Inventory {
 		site := fmt.Sprintf("dom-%06x.example", i)
 		path := filepath.Join(dir, site+".log")
-		if err := writeLog(path, content); err != nil {
+		if err = writeLog(path, content); err != nil {
 			return nil, err
 		}
 		files = append(files, crawlreplay.BudgetFile{Account: fmt.Sprintf("acct-%06x", i), Site: site, Path: path})
 	}
-	// The inventory and the recorded reads live until the logs are checked.
-	transient, err := r.ledger.holdAll([2]int64{int64(len(files)), 2})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { r.ledger.release(transient) }()
-	src := &fileSource{reads: map[string][][2]int64{}}
+	src := &fileSource{next: map[string]int64{}}
 	runner, err := crawlreplay.NewBudgetRunner(f.ReadBudget, time.Now, src)
 	if err != nil {
 		return nil, errGrid
 	}
-	total, ok := sumProducts([2]int64{int64(f.Inventory), readFileBytes})
-	if !ok {
-		return nil, errLimits
-	}
+	prepaid, turns := r.readPlan.Ticks, r.readPlan.Turns
 	var ticks []crawlreplay.BudgetTick
-	for read := int64(0); read < total; {
+	for read := int64(0); read < n*readFileBytes; {
+		if prepaid > 0 {
+			prepaid--
+		} else if r.ledger.charge(n) != nil || r.ledger.hold(1) != nil {
+			return nil, errLimits
+		}
+		// A tick can visit every file, including those already at EOF.
+		if turns < n {
+			if err := r.ledger.hold(2 * (n - turns)); err != nil {
+				return nil, err
+			}
+			turns = n
+		}
 		tk, err := runner.Tick(files)
 		if err != nil {
 			return nil, measurementError(err)
@@ -308,23 +334,13 @@ func (r *runState) drain(dir string, f *fullBoundsRun) ([]crawlreplay.BudgetTick
 		if tk.Total == 0 || len(tk.Rotated) > 0 {
 			return nil, errMeasurement
 		}
-		if err = r.ledger.chargeAll([2]int64{tk.Total, 1}, [2]int64{int64(len(files)), 1}); err != nil {
-			return nil, err
-		}
-		// The tick stays in the report; its reads stay recorded.
-		if _, err = r.ledger.holdAll([2]int64{int64(len(tk.Read) + len(tk.Spent) + len(tk.Rotated)), 1}, [2]int64{1, 1}); err != nil {
-			return nil, err
-		}
-		n, err := r.ledger.holdAll([2]int64{int64(len(tk.Read)), 1})
-		if err != nil {
-			return nil, err
-		}
-		transient += n
+		turns -= int64(len(tk.Read))
 		read += tk.Total
 		ticks = append(ticks, tk)
 	}
+	r.ledger.release(2 * turns)
 	for _, file := range files {
-		if !src.contiguous(file.Path, readFileBytes) {
+		if src.next[file.Path] != readFileBytes {
 			return nil, errMeasurement
 		}
 	}
@@ -345,10 +361,10 @@ func writeLog(path string, content []byte) error {
 }
 
 // fileSource reads regular files for the budget runner, opening each file
-// per call as a follower reopening a rotated log would. A file's identity
-// is its device and inode. It records every read that moved data.
+// per call as a follower reopening a rotated log would. Keep only the
+// next expected offset so checking contiguity needs one entry per file.
 type fileSource struct {
-	reads map[string][][2]int64
+	next map[string]int64
 }
 
 func (s *fileSource) ReadAt(path string, offset int64, p []byte, deadline time.Time) (string, int64, int, error) {
@@ -362,7 +378,7 @@ func (s *fileSource) ReadAt(path string, offset int64, p []byte, deadline time.T
 		return "", 0, 0, err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
+	if !ok || fi.Size() != readFileBytes {
 		return "", 0, 0, crawlreplay.ErrMeasurement
 	}
 	identity := fmt.Sprintf("%d:%d", st.Dev, st.Ino)
@@ -372,22 +388,14 @@ func (s *fileSource) ReadAt(path string, offset int64, p []byte, deadline time.T
 	if !time.Now().Before(deadline) {
 		return identity, fi.Size(), 0, context.DeadlineExceeded
 	}
+	if offset != s.next[path] {
+		return identity, fi.Size(), 0, crawlreplay.ErrMeasurement
+	}
 	n, err := f.ReadAt(p, offset)
-	if n > 0 {
-		s.reads[path] = append(s.reads[path], [2]int64{offset, int64(n)})
+	s.next[path] += int64(n)
+	after, statErr := os.Lstat(path)
+	if statErr != nil || !os.SameFile(fi, after) || after.Size() != fi.Size() {
+		return identity, fi.Size(), n, crawlreplay.ErrMeasurement
 	}
 	return identity, fi.Size(), n, err
-}
-
-// contiguous reports that the reads of path covered its first n bytes in
-// order, without gap or overlap.
-func (s *fileSource) contiguous(path string, n int64) bool {
-	var next int64
-	for _, r := range s.reads[path] {
-		if r[0] != next {
-			return false
-		}
-		next += r[1]
-	}
-	return next == n
 }
