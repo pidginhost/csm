@@ -118,12 +118,16 @@ func openRegistry(fsys fileSystem, path, fingerprint string, g *ledger) (*identi
 	}
 	b, readErr := io.ReadAll(g.input.Reader(f))
 	closeErr := f.Close()
-	var stored identityRegistry
-	switch {
-	case readErr != nil, closeErr != nil:
+	if readErr != nil || closeErr != nil {
 		r.close()
 		return nil, g.refused(errRegistry)
-	case crawlreplay.DecodeStrictJSON(b, &stored) != nil, stored.FormatVersion != 1, stored.SaltFingerprint != fingerprint, stored.Names == nil:
+	}
+	if err := g.reserveMetadata(b, errRegistry); err != nil {
+		r.close()
+		return nil, err
+	}
+	var stored identityRegistry
+	if crawlreplay.DecodeStrictJSON(b, &stored) != nil || stored.FormatVersion != 1 || stored.SaltFingerprint != fingerprint || stored.Names == nil {
 		r.close()
 		return nil, errRegistry
 	}

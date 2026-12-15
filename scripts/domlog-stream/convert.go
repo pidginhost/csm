@@ -73,10 +73,6 @@ func (p *pseudonyms) name(kind string, value []byte, n int) (string, string, err
 		prefix = prefix<<8 | uint64(b)
 	}
 	seen := p.seen[kind]
-	if seen == nil {
-		seen = map[uint64][sha256.Size]byte{}
-		p.seen[kind] = seen
-	}
 	old, ok := seen[prefix]
 	if ok && old != d {
 		return "", "", errCollision
@@ -85,33 +81,38 @@ func (p *pseudonyms) name(kind string, value []byte, n int) (string, string, err
 		if err := p.g.hold(1); err != nil {
 			return "", "", err
 		}
+		if seen == nil {
+			seen = map[uint64][sha256.Size]byte{}
+			p.seen[kind] = seen
+		}
 		seen[prefix] = d
 	}
 	return hex.EncodeToString(d[:n]), hex.EncodeToString(d[:]), nil
 }
 
-func (p *pseudonyms) site(name string) (string, error) {
-	h, full, err := p.name("domain", []byte(strings.ToLower(name)), 3)
-	out := "dom-" + h + ".example"
+func (p *pseudonyms) issue(kind, value string, n int, prefix, suffix string) (string, error) {
+	h, full, err := p.name(kind, []byte(value), n)
+	if err != nil {
+		return "", err
+	}
+	out := prefix + h + suffix
 	p.named[out] = full
-	return out, err
+	return out, nil
+}
+
+func (p *pseudonyms) site(name string) (string, error) {
+	return p.issue("domain", strings.ToLower(name), 3, "dom-", ".example")
 }
 
 func (p *pseudonyms) account(name string) (string, error) {
-	h, full, err := p.name("account", []byte(strings.ToLower(name)), 3)
-	out := "acct-" + h
-	p.named[out] = full
-	return out, err
+	return p.issue("account", strings.ToLower(name), 3, "acct-", "")
 }
 
 func (p *pseudonyms) episode(name string) (string, error) {
 	if name == "" {
 		return "", nil
 	}
-	h, full, err := p.name("crawl-episode", []byte(name), 8)
-	out := "e-" + h
-	p.named[out] = full
-	return out, err
+	return p.issue("crawl-episode", name, 8, "e-", "")
 }
 
 func (p *pseudonyms) binding(b crawlid.Binding) (string, error) {
@@ -297,10 +298,6 @@ func (c *converter) convertSite(s inventorySite, records io.Writer) ([]crawlrepl
 				sm.UnplacedBytes += l.size
 				return nil
 			}
-			row, noTarget, rowErr := c.row(s, &sm, rec, ordinal, seq)
-			if rowErr != nil {
-				return rowErr
-			}
 			if sm.Records >= c.g.l.MaxSiteRecords {
 				return errLimits
 			}
@@ -315,6 +312,10 @@ func (c *converter) convertSite(s inventorySite, records io.Writer) ([]crawlrepl
 				}
 				v = &crawlreplay.Volume{Site: sm.Site, Minute: minute}
 				volume[minute] = v
+			}
+			row, noTarget, rowErr := c.row(s, &sm, rec, ordinal, seq)
+			if rowErr != nil {
+				return rowErr
 			}
 			v.Lines++
 			v.Bytes += l.size
@@ -380,6 +381,9 @@ func (c *converter) readInput(path string, in *crawlreplay.Input, fn func(logLin
 			return fail(errInputIdentity)
 		}
 	}
+	if err = c.g.hold(1); err != nil {
+		return fail(err)
+	}
 	c.files = append(c.files, before)
 	raw := sha256.New()
 	// A live writer must not move EOF away indefinitely. Read only the
@@ -405,6 +409,9 @@ func (c *converter) readInput(path string, in *crawlreplay.Input, fn func(logLin
 	if in.ContentBytes > 0 {
 		if c.content[in.ContentSHA256] {
 			return errInputIdentity
+		}
+		if err = c.g.hold(1); err != nil {
+			return err
 		}
 		c.content[in.ContentSHA256] = true
 	}
@@ -572,9 +579,11 @@ func (c *contentReader) Read(p []byte) (int, error) {
 // logReader transparently decompresses gzip copies. wrap bounds the
 // plain or decompressed bytes before they are hashed, counted or buffered.
 func logReader(r io.Reader, wrap func(io.Reader) io.Reader) (*bufio.Reader, *contentReader, error) {
-	br := bufio.NewReaderSize(r, maxLine+2)
+	// Peek fills its buffer. Only the magic bytes may be fetched before
+	// the budget is in place on a plain copy.
+	br := bufio.NewReaderSize(io.LimitReader(r, 2), 2)
 	content := &contentReader{h: sha256.New()}
-	var stream io.Reader = br
+	stream := io.MultiReader(br, r)
 	head, err := br.Peek(2)
 	if err != nil && !errors.Is(err, io.EOF) {
 		// bufio clears the error it reports, so ignoring it here would let
@@ -582,7 +591,7 @@ func logReader(r io.Reader, wrap func(io.Reader) io.Reader) (*bufio.Reader, *con
 		return nil, nil, err
 	}
 	if len(head) == 2 && head[0] == 0x1f && head[1] == 0x8b {
-		gz, gzErr := gzip.NewReader(br)
+		gz, gzErr := gzip.NewReader(stream)
 		if gzErr != nil {
 			return nil, nil, gzErr
 		}
