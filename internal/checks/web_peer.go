@@ -354,9 +354,9 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 	}
 }
 
-// evictOldest removes the client whose newest line is oldest among the
-// first few a range yields. Each range starts at a random point, so a
-// flood displaces older lines before the live clients around it.
+// evictOldest removes the client whose newest line is oldest among a few
+// picked at random, or among all of a small map. One range yields
+// neighbouring slots, so each pick starts its own range at a random point.
 func evictOldest[V any](m map[netip.Addr]V, newest func(V) time.Time) (netip.Addr, V) {
 	var (
 		victim netip.Addr
@@ -364,12 +364,22 @@ func evictOldest[V any](m map[netip.Addr]V, newest func(V) time.Time) (netip.Add
 		oldest time.Time
 		n      int
 	)
-	for c, s := range m {
+	consider := func(c netip.Addr, s V) {
 		if t := newest(s); n == 0 || t.Before(oldest) {
 			victim, seen, oldest = c, s, t
 		}
-		if n++; n == webPeerEvictSample {
-			break
+		n++
+	}
+	if len(m) <= webPeerEvictSample {
+		for c, s := range m {
+			consider(c, s)
+		}
+	} else {
+		for range webPeerEvictSample {
+			for c, s := range m {
+				consider(c, s)
+				break
+			}
 		}
 	}
 	delete(m, victim)
