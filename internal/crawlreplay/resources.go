@@ -17,6 +17,10 @@ import (
 // was sized for.
 var ErrMeasurement = errors.New("crawlreplay: measurement incomplete")
 
+// ErrNoResourceSource reports a system without a process resource source.
+// It is an ErrMeasurement.
+var ErrNoResourceSource = fmt.Errorf("%w: no process resource source", ErrMeasurement)
+
 func measurementError(name string) error { return fmt.Errorf("%w: %s", ErrMeasurement, name) }
 
 // ResourceSample is one full-bounds measurement. Times are seconds, sizes
@@ -501,6 +505,7 @@ func (m *measurement) run() (ResourceSample, ResourceSeries, error) {
 		// #nosec G115 -- a nonnegative index below the inventory.
 		m.gens = append(m.gens, NewSynth(site, m.cfg.Seed+uint64(i)))
 	}
+	m.heapNow() // at setup, with the session and generators live
 	if err = m.prelude(); err != nil {
 		return ResourceSample{}, ResourceSeries{}, err
 	}

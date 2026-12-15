@@ -60,19 +60,20 @@ type cliError string
 func (e cliError) Error() string { return string(e) }
 
 const (
-	errUsage       cliError = "usage: crawl-calibrate --experiment FILE --limits FILE --out FILE [--full-bounds DIR [--profile DIR]]"
-	errExperiment  cliError = "experiment is invalid"
-	errManifest    cliError = "manifest is missing, not canonical or unsupported"
-	errCoverage    cliError = "a replay needs a coverage proof for every bundle, and each proof must match its manifest"
-	errBundle      cliError = "bundle files or rows do not match the manifest"
-	errSequence    cliError = "bundles must share one salt and follow one another in time"
-	errIdentity    cliError = "bundles disagree on an identity digest: their registries forked or were restored"
-	errTruth       cliError = "episode truth is invalid or disagrees with the labeled records"
-	errGrid        cliError = "grid is invalid"
-	errLimits      cliError = "experiment exceeds its limits"
-	errOutput      cliError = "report cannot be written or already exists"
-	errDirtyBuild  cliError = "tool revision unknown or modified: build from a clean checkout with go build"
-	errMeasurement cliError = "resource measurement is unavailable on this system"
+	errUsage             cliError = "usage: crawl-calibrate --experiment FILE --limits FILE --out FILE [--full-bounds DIR [--profile DIR]]"
+	errExperiment        cliError = "experiment is invalid"
+	errManifest          cliError = "manifest is missing, not canonical or unsupported"
+	errCoverage          cliError = "a replay needs a coverage proof for every bundle, and each proof must match its manifest"
+	errBundle            cliError = "bundle files or rows do not match the manifest"
+	errSequence          cliError = "bundles must share one salt and follow one another in time"
+	errIdentity          cliError = "bundles disagree on an identity digest: their registries forked or were restored"
+	errTruth             cliError = "episode truth is invalid or disagrees with the labeled records"
+	errGrid              cliError = "grid is invalid"
+	errLimits            cliError = "experiment exceeds its limits"
+	errOutput            cliError = "report cannot be written or already exists"
+	errDirtyBuild        cliError = "tool revision unknown or modified: build from a clean checkout with go build"
+	errMeasurement       cliError = "resource measurement is unavailable on this system"
+	errMeasurementFailed cliError = "resource measurement failed or is incomplete"
 )
 
 // Coverage kinds a report can rest on.

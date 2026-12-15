@@ -618,14 +618,14 @@ The tool writes the session to `run-<index>/full-bounds.snapshot` in the measure
 | `max_lag_seconds` | The largest completion lag. Each measured minute is released one minute after the previous one. Its lag is the backlog left at its release plus its own replay time. This is not log lateness. |
 | `checkpoint_write_seconds`, `restore_seconds` | Writing, syncing and closing the checkpoint; restoring it. |
 | `peak_rss_bytes` | The process high-water resident set. |
-| `peak_heap_bytes`, `total_alloc_bytes` | The largest sampled live heap, and the bytes allocated during the measurement. |
+| `peak_heap_bytes`, `total_alloc_bytes` | The largest sampled live heap of the process, and the bytes allocated during the measurement. |
 | `checkpoint_bytes`, `write_bytes`, `read_bytes` | The checkpoint's size, and the bytes written to and read from disk. |
 | `ticks`, `peak_keys`, `peak_records`, `peak_work` | Site minutes replayed, and the most live keys, records and work units in one measured minute. |
 | `pinned_keys`, `retired_keys`, `restored_keys`, `reintroduced_keys`, `full_key_minutes`, `populated_slots` | The state the checkpoint held. |
 
 Every field must be positive and finite, or the measurement fails. Work counts each record's key updates plus the summary entries each evaluation visits. `resources` gives p50, p99 and max over the measured minutes of minute seconds, lag seconds, records and work.
 
-Heap samples are taken after the history, after every measured minute, with the checkpoint in memory and with both sessions resident. Peak RSS covers everything the process did before, including earlier runs. For comparable numbers, measure one candidate per process.
+Heap samples are taken at setup, after the history, after every measured minute, with the checkpoint in memory and with both sessions resident. Each sample covers the whole process, including every run's replay sessions, which stay live while measurements run. Peak RSS covers everything the process did before, including earlier runs. For comparable numbers, measure one candidate per process.
 
 ### The read exercise
 
@@ -655,7 +655,7 @@ The limits hold every measurement before anything runs:
 
 Before opening any bundle, the tool reserves the synthetic logs for all runs against the same input allowance as the bundles. It charges work for each byte written and read and each inventory scan. It reserves the minimum ticks and site turns implied by the byte caps, then checks any extra work and report entries before each tick.
 
-A measurement that fails writes no report. What it already wrote stays; remove it before measuring again. Without a process resource source on the system, the message is `resource measurement is unavailable on this system`.
+A measurement that fails writes no report. What it already wrote stays; remove it before measuring again. Without a process resource source on the system, the message is `resource measurement is unavailable on this system`. Any other measurement failure says `resource measurement failed or is incomplete`. Examples are a load that cannot fill the state, a read past its deadline, a read exercise that stalls, an empty profile, or a restore that does not match.
 
 ## What a replay does not prove
 

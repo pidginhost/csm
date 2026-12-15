@@ -41,6 +41,17 @@ func TestFullBoundsPreflight(t *testing.T) {
 	}
 }
 
+// A system without a resource source is a measurement failure of its own
+// kind, so a caller can name it apart from a failed measurement.
+func TestNoResourceSourceIsMeasurement(t *testing.T) {
+	if !errors.Is(ErrNoResourceSource, ErrMeasurement) {
+		t.Fatal("no resource source is not a measurement error")
+	}
+	if errors.Is(measurementError("pinned keys"), ErrNoResourceSource) {
+		t.Fatal("a failed measurement reads as a missing resource source")
+	}
+}
+
 func TestMeasurementRejectsZeroSamples(t *testing.T) {
 	full := validSample() // every field non-zero
 	if err := full.Validate(); err != nil {
