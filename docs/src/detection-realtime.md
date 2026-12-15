@@ -1417,7 +1417,7 @@ Any verdict whose one-hour window reaches a gap is unknown. This includes verdic
 - an unreadable line
 - a line stamped more than five minutes ahead of the clock
 
-CSM remembers a limited number of recent addresses, with separate limits for direct lines and for proxied or forged lines. When one is full, CSM forgets an address whose newest line is among the oldest. An address that loses proxied or forged lines this way reads unknown for the hour those lines covered, and a small share of other addresses may read unknown with it. Every other address keeps its verdict.
+CSM remembers a limited number of recent addresses, with separate limits for direct lines and for proxied or forged lines. When one is full, CSM forgets an address whose newest line is among the oldest. Forgetting direct lines only leaves that address unverified. An address that loses proxied or forged lines reads unknown for the hour those lines covered. While new proxied or forged addresses keep arriving fast enough to fill the limit, and for an hour after, a share of other addresses reads unknown too. The share grows with the rate of new addresses.
 
 Web findings keep the responses they get without the peer log. Unchanged files can be reopened without invalidating verdicts.
 

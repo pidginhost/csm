@@ -35,7 +35,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Backups, exports and support bundles omit extra copies of the state database even when renamed or stored in subdirectories.
 - CSM detects backdoor loaders in account shell startup files and removes those lines, there and in user crontabs, keeping a backup.
 - With `auto_response.permblock` on, repeat offenders still get long blocks when many other addresses have been blocked.
-- Requests from very many addresses can no longer stop CSM from blocking direct web attackers for an hour on hosts with the CSM web peer log.
+- On hosts with the CSM web peer log, only a sustained high-rate flood through a proxy can now stop CSM from blocking direct web attackers.
 
 ### Added
 

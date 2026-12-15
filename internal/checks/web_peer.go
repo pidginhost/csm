@@ -73,7 +73,9 @@ const (
 	webPeerEvictSample = 8
 	// Dropped relayed lines are remembered per quarter window of the newest
 	// one, in filters that outlast retention. Each holds about 870000
-	// addresses before one in a hundred others reads unknown with them.
+	// addresses before one in a hundred others reads unknown with them,
+	// and a verdict reads about five: a sustained flood past that rate
+	// leaves a growing share of verdicts unknown.
 	webPeerLossEpoch  = webPeerWindow / 4
 	webPeerLossEpochs = 12
 	webPeerLossBits   = 1 << 23
