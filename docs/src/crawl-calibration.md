@@ -30,6 +30,7 @@ Real-data collection and conversion then require separate operator approval.
 # Set WINDOW_MINUTES from the synthetic grid; do not reuse a real recording salt.
 go build -o "$RECORDING_DIR/domlog-stream" ./scripts/domlog-stream
 "$RECORDING_DIR/domlog-stream" convert \
+    --limits "$RECORDING_DIR/limits.json" \
     --salt-file "$RECORDING_DIR/synthetic-salt" \
     --inventory "$RECORDING_DIR/inventory.json" --labels "$RECORDING_DIR/labels.json" \
     --bot-evidence "$RECORDING_DIR/bots.json" \
@@ -38,7 +39,7 @@ go build -o "$RECORDING_DIR/domlog-stream" ./scripts/domlog-stream
     --manifest "$RECORDING_DIR/host-a.manifest.json"
 ```
 
-One conversion writes a bundle: a record stream, a volume stream and a manifest. The inputs are described below: the [inventory](#the-inventory), optional [bot evidence](#bot-evidence) and optional [labels](#labels).
+One conversion writes a bundle: a record stream, a volume stream and a manifest. The inputs are described below: the [inventory](#the-inventory), optional [bot evidence](#bot-evidence) and optional [labels](#labels). Every conversion is held to [conversion limits](#conversion-limits).
 
 Every line goes through the detector's own record parser and request identity rules, with the same canonicalization. Deployed log escaping and proxy semantics still need qualification before real recordings can be trusted.
 
@@ -73,6 +74,22 @@ Sites and accounts use the same pseudonyms as [recorded finding streams](finding
 ### The volume stream
 
 A volume stream counts lines and bytes per site and minute, including lines without a usable target or client.
+
+### Conversion limits
+
+Every conversion needs `--limits FILE`: the same [limits file](#the-limits-file) a replay reads, so one file serves both tools. Every field is still required. The converter applies these:
+
+| Field | Caps in a conversion |
+|-------|----------------------|
+| `max_input_bytes` | Each file read: an existing salt, the inventory, labels, bot evidence, the identity registry and each log copy, in bytes after decompression. |
+| `max_total_input_bytes` | All of those files together. |
+| `max_sites` | Sites in the inventory. |
+| `max_coverage_minutes` | Minutes of the inventory period. |
+| `max_rows` | Record plus volume rows written. |
+| `max_site_records` | Records of one site. |
+| `max_entries` | Pseudonyms kept for collision checks, untimed-loss ranges and names added to the identity registry. |
+
+The site and period caps are checked before any log is opened. Bytes are counted as they are read, and rows and entries before they are written or kept. A refusal publishes nothing and leaves the identity registry as it was. Its message is fixed: `input exceeds its limits`. The bundle does not record the limits file.
 
 ## The inventory
 
@@ -211,6 +228,7 @@ Back up the salt, registry and persistent `.lock` file together, and restore the
 ### What the converter refuses
 
 - The tool refuses to run from an unknown or modified build.
+- It refuses input past its [conversion limits](#conversion-limits).
 - It refuses to replace an existing output.
 - It publishes nothing unless every log was read.
 - A second path or hard link to a copy already read is refused.

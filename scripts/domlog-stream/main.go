@@ -1,10 +1,11 @@
 // Command domlog-stream turns local copies of a host's domlogs into an
 // anonymized record stream for crawl-detector calibration.
 //
-//	domlog-stream convert --salt-file SALT [--registry FILE] \
-//	    [--new-registry] --inventory inventory.json [--labels labels.json] \
-//	    [--bot-evidence bots.json] --out records.jsonl.gz \
-//	    --volume-out volume.jsonl.gz --manifest manifest.json
+//	domlog-stream convert --limits limits.json --salt-file SALT \
+//	    [--registry FILE] [--new-registry] --inventory inventory.json \
+//	    [--labels labels.json] [--bot-evidence bots.json] \
+//	    --out records.jsonl.gz --volume-out volume.jsonl.gz \
+//	    --manifest manifest.json
 //
 // Every line is parsed by the crawl detector's own record parser and
 // canonicalized by its identity contract. Records keep logged time and
@@ -22,11 +23,13 @@
 // episode pseudonym the salt has issued across bundles. A run that creates
 // the salt starts its registry; a salt that already exists without one
 // needs --new-registry once, and a lost registry stops conversion rather
-// than start over. Collection is a read-only copy of the logs; nothing
-// here runs on the monitored host.
+// than start over. The limits file, shared with crawl-calibrate, caps the
+// bytes read, sites, period, rows and entries of a conversion. Collection
+// is a read-only copy of the logs; nothing here runs on the monitored host.
 package main
 
 import (
+	"cmp"
 	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
@@ -56,7 +59,7 @@ type cliError string
 func (e cliError) Error() string { return string(e) }
 
 const (
-	errUsage           cliError = "usage: domlog-stream convert --salt-file SALT [--registry FILE] [--new-registry] --inventory FILE [--labels FILE] [--bot-evidence FILE] --out FILE --volume-out FILE --manifest FILE"
+	errUsage           cliError = "usage: domlog-stream convert --limits FILE --salt-file SALT [--registry FILE] [--new-registry] --inventory FILE [--labels FILE] [--bot-evidence FILE] --out FILE --volume-out FILE --manifest FILE"
 	errInventory       cliError = "inventory is invalid"
 	errLabels          cliError = "labels are invalid"
 	errInput           cliError = "a log copy could not be read"
@@ -70,6 +73,7 @@ const (
 	errRegistryPlace   cliError = "identity registry must be registry-<salt SHA-256>.json in the salt's directory"
 	errRegistryMissing cliError = "identity registry is missing for an existing salt; restore it, or pass --new-registry if this salt never had one"
 	errBotEvidence     cliError = "bot evidence is invalid"
+	errLimits          cliError = "input exceeds its limits"
 )
 
 func readBuildRevision() crawlreplay.ToolRevision {
@@ -102,8 +106,8 @@ type env struct {
 func defaultEnv() env { return env{fs: osFS{}, now: time.Now, revision: readBuildRevision} }
 
 type options struct {
-	salt, registry, inventory, labels, bots, out, volumeOut, manifest string
-	newRegistry                                                       bool
+	limits, salt, registry, inventory, labels, bots, out, volumeOut, manifest string
+	newRegistry                                                               bool
 }
 
 // run is the testable entry point.
@@ -114,6 +118,7 @@ func run(args []string, stdout io.Writer, e env) error {
 	var o options
 	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	fs.StringVar(&o.limits, "limits", "", "")
 	fs.StringVar(&o.salt, "salt-file", "", "")
 	fs.StringVar(&o.registry, "registry", "", "")
 	fs.BoolVar(&o.newRegistry, "new-registry", false, "")
@@ -123,7 +128,7 @@ func run(args []string, stdout io.Writer, e env) error {
 	fs.StringVar(&o.out, "out", "", "")
 	fs.StringVar(&o.volumeOut, "volume-out", "", "")
 	fs.StringVar(&o.manifest, "manifest", "", "")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 ||
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || o.limits == "" ||
 		o.salt == "" || o.inventory == "" || o.out == "" || o.volumeOut == "" || o.manifest == "" {
 		return errUsage
 	}
@@ -138,7 +143,11 @@ func run(args []string, stdout io.Writer, e env) error {
 			return errOutputs
 		}
 	}
-	salt, created, err := loadOrCreateSalt(e.fs, o.salt)
+	g, err := loadLimits(e.fs, o.limits)
+	if err != nil {
+		return err
+	}
+	salt, created, err := loadOrCreateSalt(e.fs, o.salt, g)
 	if err != nil {
 		return err
 	}
@@ -146,7 +155,7 @@ func run(args []string, stdout io.Writer, e env) error {
 	if err != nil {
 		return err
 	}
-	reg, err := openRegistry(e.fs, o.registry, saltFingerprint(salt))
+	reg, err := openRegistry(e.fs, o.registry, saltFingerprint(salt), g)
 	if err != nil {
 		return err
 	}
@@ -159,13 +168,17 @@ func run(args []string, stdout io.Writer, e env) error {
 	case !reg.existed && !created && !o.newRegistry:
 		return errRegistryMissing
 	}
-	invBytes, err := readFile(e.fs, o.inventory)
+	invBytes, err := readFile(e.fs, o.inventory, g.input.Reader)
 	if err != nil {
-		return errInventory
+		return g.refused(errInventory)
 	}
 	inv, err := parseInventory(invBytes)
 	if err != nil {
 		return err
+	}
+	// Both bound everything after them, so refuse before any log is opened.
+	if period := inv.Period.span(); len(inv.Sites) > g.l.MaxSites || period.To-period.From+1 > g.l.MaxCoverageMinutes {
+		return errLimits
 	}
 	// A period that has not ended yet cannot have been collected.
 	if inv.Period.To.After(now) {
@@ -177,9 +190,9 @@ func run(args []string, stdout io.Writer, e env) error {
 	}
 	var labels []labelRule
 	if o.labels != "" {
-		b, readErr := readFile(e.fs, o.labels)
+		b, readErr := readFile(e.fs, o.labels, g.input.Reader)
 		if readErr != nil {
-			return errLabels
+			return g.refused(errLabels)
 		}
 		if labels, err = parseLabels(b, inv); err != nil {
 			return err
@@ -187,12 +200,12 @@ func run(args []string, stdout io.Writer, e env) error {
 		d := digestOf(b)
 		m.Labels = &d
 	}
-	ps := newPseudonyms(salt, e.digest)
+	ps := newPseudonyms(salt, e.digest, g)
 	c := newConverter(e.fs, inv, labels, ps, now)
 	if o.bots != "" {
-		b, readErr := readFile(e.fs, o.bots)
+		b, readErr := readFile(e.fs, o.bots, g.input.Reader)
 		if readErr != nil {
-			return errBotEvidence
+			return g.refused(errBotEvidence)
 		}
 		if c.bots, err = parseBotEvidence(b); err != nil {
 			return err
@@ -204,8 +217,8 @@ func run(args []string, stdout io.Writer, e env) error {
 	for _, s := range inv.Sites {
 		_, siteErr := ps.site(s.Name)
 		_, accountErr := ps.account(s.Account)
-		if errors.Join(siteErr, accountErr) != nil {
-			return errCollision
+		if err = cmp.Or(siteErr, accountErr); err != nil {
+			return err
 		}
 	}
 	if err = reg.add(ps.named); err != nil {
@@ -404,10 +417,24 @@ func saltFingerprint(salt []byte) string {
 	return hex.EncodeToString(sum[:6])
 }
 
+// loadLimits reads the limits file, at most one byte past its cap, and
+// starts the conversion's ledger. Any problem with it is a limits refusal.
+func loadLimits(fsys fileSystem, path string) (*ledger, error) {
+	raw, err := readFile(fsys, path, func(r io.Reader) io.Reader { return io.LimitReader(r, crawlreplay.MaxLimitsFileBytes+1) })
+	if err != nil {
+		return nil, errLimits
+	}
+	l, err := crawlreplay.ParseLimits(raw)
+	if err != nil {
+		return nil, errLimits
+	}
+	return newLedger(l)
+}
+
 // loadOrCreateSalt reads the salt, creating it when absent; created
 // reports a salt this run made.
-func loadOrCreateSalt(fsys fileSystem, path string) (salt []byte, created bool, err error) {
-	salt, err = readSalt(fsys, path)
+func loadOrCreateSalt(fsys fileSystem, path string, g *ledger) (salt []byte, created bool, err error) {
+	salt, err = readSalt(fsys, path, g)
 	if !errors.Is(err, os.ErrNotExist) {
 		return salt, false, err
 	}
@@ -420,7 +447,7 @@ func loadOrCreateSalt(fsys fileSystem, path string) (salt []byte, created bool, 
 	}
 	f, err := fsys.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		salt, err = readSalt(fsys, path)
+		salt, err = readSalt(fsys, path, g)
 		return salt, false, err
 	}
 	if err != nil {
@@ -433,7 +460,7 @@ func loadOrCreateSalt(fsys fileSystem, path string) (salt []byte, created bool, 
 	return salt, true, nil
 }
 
-func readSalt(fsys fileSystem, path string) ([]byte, error) {
+func readSalt(fsys fileSystem, path string, g *ledger) ([]byte, error) {
 	// Refuse a symlink, and never block opening a FIFO.
 	f, err := fsys.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -447,9 +474,9 @@ func readSalt(fsys fileSystem, path string) ([]byte, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return nil, errSaltUnsafe
 	}
-	b, err := io.ReadAll(f)
+	b, err := io.ReadAll(g.input.Reader(f))
 	if err != nil {
-		return nil, errSaltUnsafe
+		return nil, g.refused(errSaltUnsafe)
 	}
 	if len(b) < 32 {
 		return nil, errSaltShort

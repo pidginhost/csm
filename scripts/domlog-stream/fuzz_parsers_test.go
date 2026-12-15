@@ -35,6 +35,7 @@ func FuzzConvertLine(f *testing.F) {
 		f.Fatal(err)
 	}
 	site := inv.Sites[0]
+	limits := testLimits(f)
 	f.Fuzz(func(t *testing.T, line string) {
 		rec, ok := checks.ParseCrawlLogLine(line, []string{"example.com"})
 		if !ok || !rec.TimeOK || rec.Time.Unix() <= 0 {
@@ -42,7 +43,11 @@ func FuzzConvertLine(f *testing.F) {
 		}
 		// Each input is a new conversion; collision state must not accumulate
 		// every identity from earlier fuzz inputs for the worker's lifetime.
-		c := newConverter(osFS{}, inv, labels, newPseudonyms(bytes.Repeat([]byte{7}, 32), nil), testNow)
+		g, err := newLedger(limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := newConverter(osFS{}, inv, labels, newPseudonyms(bytes.Repeat([]byte{7}, 32), nil, g), testNow)
 		c.bots = evidence
 		sm := crawlreplay.SiteManifest{Site: "dom-000000.example", Account: "acct-000000", Labels: map[string]int64{}}
 		row, _, err := c.row(site, &sm, rec, 0, 1)
