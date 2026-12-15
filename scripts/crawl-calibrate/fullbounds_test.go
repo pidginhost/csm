@@ -5,11 +5,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/crawlreplay"
 )
@@ -157,5 +159,135 @@ func TestCalibrateFullBoundsPreflight(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(measure, "run-0")); c.name != "existing run" && err == nil {
 			t.Fatalf("%s started measuring", c.name)
 		}
+	}
+}
+
+func TestMeasurementPreflightPaths(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	x := fullExperiment(b)
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "private")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := ownDir(filepath.Join(link, "private")); !errors.Is(err, errOutput) {
+		t.Errorf("linked ancestor: %v", err)
+	}
+	// A missing bundle distinguishes preflight refusal from a late error.
+	x.Bundles[0].Manifest = filepath.Join(parent, "absent")
+	for _, name := range []string{"run-0", "run-0/full-bounds.snapshot", "heap-0.pprof"} {
+		b.out = filepath.Join(dir, name)
+		if err := run(append(b.with(t, x), "--full-bounds", dir, "--profile", dir), testEnv()); !errors.Is(err, errOutput) {
+			t.Errorf("output collision %s: %v", name, err)
+		}
+	}
+}
+
+func TestMeasurementInputReservation(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	x := fullExperiment(b)
+	x.Runs = append(x.Runs, x.Runs[0])
+	l := testLimits(t)
+	total := int64(4*readFileBytes) + bundleBytes(t, b)
+	for _, limit := range []int64{total, total - 1, 4*readFileBytes - 1} {
+		l.MaxTotalInputBytes = limit
+		c, err := newCalibration(x, l)
+		if err == nil {
+			err = c.bundle(x.Bundles[0])
+		}
+		if limit == total && err != nil || limit < total && !errors.Is(err, errLimits) {
+			t.Errorf("total input cap %d: %v", limit, err)
+		}
+	}
+}
+
+func TestMeasurementReservesReadWork(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	x := fullExperiment(b)
+	x.Fixtures = nil
+	x.Runs[0].FullBounds.ReadBudget.PerTickBytes = 1
+	l := testLimits(t)
+	stateOnly := x.Runs[0].workload()
+	stateOnly.Measurement.ReadBudget = crawlreplay.ReadBudget{}
+	work, _, err := crawlreplay.MeasurementCost(stateOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One control, then each byte is written, read and needs its own
+	// tick over both files.
+	x.Truth = nil
+	l.MaxWorkUnits = 1 + work + 2*readFileBytes*4
+	if _, err = newCalibration(x, l); err != nil {
+		t.Fatalf("at work cap: %v", err)
+	}
+	l.MaxWorkUnits--
+	if _, err = newCalibration(x, l); !errors.Is(err, errLimits) {
+		t.Fatalf("unreserved read work: %v", err)
+	}
+}
+
+func TestProfileRejectsEmptyOutput(t *testing.T) {
+	g := ledger{l: testLimits(t)}
+	if err := g.writeProfile(filepath.Join(t.TempDir(), "test.pprof"), func(io.Writer) error { return nil }); !errors.Is(err, errMeasurement) {
+		t.Fatalf("empty profile: %v", err)
+	}
+}
+
+func TestMeasurementReservesTickEntries(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	x := fullExperiment(b)
+	x.Fixtures = nil
+	x.Truth = nil
+	x.Runs[0].FullBounds.ReadBudget.PerTickBytes = 1
+	l := testLimits(t)
+	_, entries, err := crawlreplay.MeasurementCost(x.Runs[0].workload())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simultaneous measurement and report entries from an earlier run.
+	x.Runs = append(x.Runs, x.Runs[0])
+	// Two controls and two runs each holding a sample, a series and
+	// one tick with two map entries per byte.
+	l.MaxEntries = entries + 2 + 2*(2+2*readFileBytes*3)
+	if _, err = newCalibration(x, l); err != nil {
+		t.Fatalf("at entry cap: %v", err)
+	}
+	l.MaxEntries--
+	if _, err = newCalibration(x, l); !errors.Is(err, errLimits) {
+		t.Fatalf("unreserved tick entries: %v", err)
+	}
+}
+
+func TestProfileWorkLimit(t *testing.T) {
+	l := testLimits(t)
+	l.MaxWorkUnits = 1
+	r := runState{ledger: &ledger{l: l}}
+	if err := r.profiled(experiment{profileDir: t.TempDir()}, 0, func() error { return nil }); !errors.Is(err, errLimits) {
+		t.Fatalf("profile work: %v", err)
+	}
+}
+
+func TestMeasurementRejectsEmptyFlags(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	for _, flag := range []string{"--profile=", "--full-bounds="} {
+		b.out = filepath.Join(t.TempDir(), "out.json")
+		if err := run(append(b.args(t), flag), testEnv()); !errors.Is(err, errGrid) {
+			t.Errorf("accepted %s: %v", flag, err)
+		}
+	}
+}
+
+func TestSyntheticLogSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "synthetic.log")
+	if err := writeLog(path, make([]byte, readFileBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	src := fileSource{}
+	if _, _, _, err := src.ReadAt(path, 0, nil, time.Time{}); !errors.Is(err, crawlreplay.ErrMeasurement) {
+		t.Fatalf("changed file size: %v", err)
 	}
 }

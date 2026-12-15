@@ -325,3 +325,120 @@ func TestBudgetJSON(t *testing.T) {
 		t.Fatalf("tick back: %+v %v", tb, err)
 	}
 }
+
+type budgetReadFunc func(string, int64, []byte, time.Time) (string, int64, int, error)
+
+func (fn budgetReadFunc) ReadAt(path string, offset int64, p []byte, deadline time.Time) (string, int64, int, error) {
+	return fn(path, offset, p, deadline)
+}
+
+func TestBudgetRunnerShrinkAboveOffset(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		clock := newFakeClock()
+		fs := newFakeFiles(clock)
+		files := budgetFiles("a/s")
+		fs.Write("a/s", 100)
+		src := budgetReadFunc(func(path string, off int64, p []byte, deadline time.Time) (string, int64, int, error) {
+			id, size, n, err := fs.ReadAt(path, off, p, deadline)
+			if during && n > 0 && size == 100 {
+				fs.Truncate(path, 80)
+				size = 80
+			}
+			return id, size, n, err
+		})
+		r, err := NewBudgetRunner(ReadBudget{10, 10, time.Second, time.Second}, clock.Now, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := r.Tick(files)
+		if err != nil || first.Total != 10 {
+			t.Fatalf("first: %+v %v", first, err)
+		}
+		if !during {
+			fs.Truncate("a/s", 80)
+		}
+		second, err := r.Tick(files)
+		if err != nil || second.Total != 10 || !fs.Contiguous("a/s", 10) || !slices.Equal(append(first.Rotated, second.Rotated...), []string{"s"}) {
+			t.Errorf("during=%v: %+v then %+v, reads %v, err %v", during, first, second, fs.files["a/s"].reads, err)
+		}
+	}
+}
+
+func TestBudgetRunnerPartialRead(t *testing.T) {
+	for _, stop := range []error{io.EOF, context.DeadlineExceeded, os.ErrPermission} {
+		clock := newFakeClock()
+		var offsets []int64
+		src := budgetReadFunc(func(_ string, off int64, p []byte, deadline time.Time) (string, int64, int, error) {
+			if len(p) == 0 {
+				return "file", 100, 0, nil
+			}
+			offsets = append(offsets, off)
+			if stop == os.ErrPermission {
+				return "", 0, 3, stop
+			}
+			if stop == context.DeadlineExceeded {
+				clock.t = deadline
+			}
+			return "file", 100, 3, stop
+		})
+		r, err := NewBudgetRunner(ReadBudget{10, 10, time.Second, time.Second}, clock.Now, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := budgetFiles("a/s")
+		tk, err := r.Tick(files)
+		if tk.Total != 3 || tk.Read["s"] != 3 {
+			t.Fatalf("partial %v: %+v", stop, tk)
+		}
+		if stop == os.ErrPermission {
+			if !errors.Is(err, stop) {
+				t.Fatalf("lost source error: %+v %v", tk, err)
+			}
+			continue
+		}
+		if err != nil || stop == context.DeadlineExceeded && tk.Spent["s"] != time.Second {
+			t.Fatalf("stop %v: %+v %v", stop, tk, err)
+		}
+		if _, err = r.Tick(files); err != nil || !slices.Equal(offsets, []int64{0, 3}) {
+			t.Fatalf("resume: %v %v", offsets, err)
+		}
+	}
+}
+
+func TestBudgetRunnerStopsBeforeStat(t *testing.T) {
+	clock := newFakeClock()
+	calls := 0
+	now := func() time.Time {
+		calls++
+		if calls == 3 {
+			clock.t = clock.t.Add(time.Second)
+		}
+		return clock.Now()
+	}
+	src := budgetReadFunc(func(string, int64, []byte, time.Time) (string, int64, int, error) {
+		t.Fatal("started metadata at the tick deadline")
+		return "", 0, 0, nil
+	})
+	r, err := NewBudgetRunner(ReadBudget{10, 10, time.Second, time.Second}, now, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := r.Tick(budgetFiles("a/s"))
+	if err != nil || tk.Elapsed != time.Second || len(tk.Read) != 0 {
+		t.Fatalf("tick: %+v %v", tk, err)
+	}
+}
+
+func TestBudgetRunnerRefusesRepeatedPath(t *testing.T) {
+	clock := newFakeClock()
+	fs := newFakeFiles(clock)
+	fs.Write("a/s", 100)
+	r, err := NewBudgetRunner(ReadBudget{10, 20, time.Second, time.Second}, clock.Now, fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []BudgetFile{{"a", "s", "a/s"}, {"b", "t", "a/s"}}
+	if _, err = r.Tick(files); !errors.Is(err, ErrParams) || len(fs.files["a/s"].reads) != 0 {
+		t.Fatalf("repeated path: %v", err)
+	}
+}

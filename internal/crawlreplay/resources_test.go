@@ -120,3 +120,84 @@ func TestFullBoundsRefusesBeforeWork(t *testing.T) {
 		}
 	}
 }
+
+// A second high minute can raise a finding even when the first one trained
+// the baseline. Such a run never measured the requested pinned workload.
+func TestMeasurementRequiresImmediatePin(t *testing.T) {
+	cfg := fullBoundsConfig(t.TempDir())
+	cfg.Inventory, cfg.Detail = 1, DetailBounds{S: 1, K1: 1, K2: 1}
+	cfg.Params.W, cfg.Params.F = 2, 130
+	cfg.RetentionMinutes, cfg.Minutes = 2, 2
+	s, err := NewReplaySession(SessionConfig{Params: cfg.Params, Sketch: &cfg.Sketch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := measurement{cfg: cfg, plan: measurementPlan{first: fixtureFirstMinute, live: 3, rows: 300}, session: s, sites: []string{testSite}, gens: []*Synth{NewSynth(testSite, cfg.Seed)}}
+	if err = m.history(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.measured(); !errors.Is(err, ErrMeasurement) || s.sites[testSite].processedTo != fixtureFirstMinute+2 {
+		t.Fatalf("expected refusal on the first high minute: %v", err)
+	}
+}
+
+func TestMeasurementReservesSummaryScratch(t *testing.T) {
+	r := measuredWorkload().Runs[0]
+	r.Measurement.Minutes = 2_000_000
+	_, entries, err := MeasurementCost(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Summarize sorts a copy while all four raw series are still live.
+	if entries < 5*int64(r.Measurement.Minutes) {
+		t.Fatalf("only %d entries for samples and scratch", entries)
+	}
+}
+
+func TestMeasurementRejectsLinkedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, snapshotName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := MeasureFullBounds(fullBoundsConfig(link)); !errors.Is(err, ErrParams) {
+		t.Fatalf("followed directory link: %v", err)
+	}
+}
+
+func TestWorkloadIncludesReadExercise(t *testing.T) {
+	w := measuredWorkload()
+	l := testLimits()
+	plain := cloneWorkload(w)
+	plain.Runs[0].Measurement.ReadBudget = ReadBudget{}
+	work, _, err := MeasurementCost(plain.Runs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.MaxWorkUnits = work
+	if err = l.Validate(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Validate(w); !errors.Is(err, ErrLimits) {
+		t.Errorf("accepted read exercise without work: %v", err)
+	}
+	l = testLimits()
+	w.Runs = append(w.Runs, w.Runs[0])
+	l.MaxInputBytes = 10000
+	l.MaxTotalInputBytes = 2 * 6 * 10000
+	if err = l.Validate(w); err != nil {
+		t.Fatalf("at cap: %v", err)
+	}
+	l.MaxTotalInputBytes--
+	if err = l.Validate(w); !errors.Is(err, ErrLimits) {
+		t.Errorf("accepted excess log bytes across runs: %v", err)
+	}
+	l.MaxTotalInputBytes++
+	l.MaxInputBytes--
+	if err = l.Validate(w); !errors.Is(err, ErrLimits) {
+		t.Errorf("accepted oversized log: %v", err)
+	}
+}
