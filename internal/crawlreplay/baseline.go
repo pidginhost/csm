@@ -95,6 +95,35 @@ func (b *Baseline) Observe(m, total int64) bool {
 	return true
 }
 
+// SlotState is one hour-of-week slot of a key's profile as reported at a
+// minute: its observations, latest learned minute and age then (nil when
+// never observed), learned mean, and whether a window judged then would use
+// it rather than the floor.
+type SlotState struct {
+	Slot         int     `json:"slot"`
+	Observations int     `json:"observations"`
+	LastLearned  int64   `json:"last_learned"`
+	AgeMinutes   *int64  `json:"age_minutes,omitempty"`
+	Mean         float64 `json:"mean"`
+	Trusted      bool    `json:"trusted"`
+}
+
+// SlotStates reports every slot at minute at, the site's latest processed
+// minute, with the trust rules Expected applies to a minute judged then.
+func (b *Baseline) SlotStates(at int64) [168]SlotState {
+	var out [168]SlotState
+	for i := range b.slots {
+		s := &b.slots[i]
+		out[i] = SlotState{Slot: i, Observations: s.obs, Mean: s.mean}
+		if s.obs > 0 {
+			age := at - s.last
+			out[i].LastLearned, out[i].AgeMinutes = s.last, &age
+		}
+		_, out[i].Trusted = expected(b.p, b.first, at, s)
+	}
+	return out
+}
+
 // Profile is a baseline pinned when an episode begins: its slots
 // and trust as they were then, so neither later learning nor the key coming
 // of age during the episode moves the expectation it is judged against.

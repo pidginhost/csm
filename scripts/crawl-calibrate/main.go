@@ -18,10 +18,11 @@
 // are judged against history learned only from earlier minutes, with
 // windows running on across adjacent bundles. The report records the
 // experiment's and every bundle's provenance, per-bundle coverage and line
-// counts, load and key churn, and for every run the scored High
-// transitions, per-site and per-day denominators, episode outcomes against
-// the truth, findings already active when scoring began and, with a sketch,
-// how an independent exact session's decisions compare. Sites appear only
+// counts, volume over usable minutes, load and key churn, and for every run
+// the scored High transitions, per-site and per-day denominators, episode
+// outcomes against the truth, findings already active when scoring began,
+// each key's seasonal profile and concentration and, with a sketch, how an
+// independent exact session's decisions compare. Sites appear only
 // as pseudonyms. A replay is a hypothesis about the detector; its numbers
 // feed a private review and approve no setting.
 //
@@ -38,6 +39,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -93,6 +95,9 @@ type runResult struct {
 	MaxBindings int64                       `json:"max_bindings"` // most distinct bindings in one key's window
 	Sketch      *crawlreplay.SketchAccuracy `json:"sketch,omitempty"`
 	Fixtures    []fixtureResult             `json:"fixtures"`
+	// KeyReports hold every key of the deciding session: cohort flags and
+	// slots of its final baseline, samples of all its scored windows.
+	KeyReports []crawlreplay.KeyReport `json:"key_reports"`
 }
 
 type shapeReport struct {
@@ -144,14 +149,24 @@ type siteCoverage struct {
 	Excluded         map[string]int64  `json:"excluded,omitempty"`
 	Lines            map[string]int64  `json:"lines"`
 	UnplacedBytes    int64             `json:"unplaced_bytes"`
+	// Usable are the certified minutes left after unknown loss, none
+	// without a proof; the rest of the bundle period is unknown.
+	Usable         []crawlreplay.Span `json:"usable"`
+	UnknownMinutes int64              `json:"unknown_minutes"`
 }
 
 type report struct {
-	Provenance provenance             `json:"provenance"`
-	Window     int                    `json:"window"`
-	Sites      int                    `json:"sites"`
-	Coverage   []siteCoverage         `json:"coverage"`
-	Volume     crawlreplay.HostVolume `json:"volume"`
+	Provenance provenance     `json:"provenance"`
+	Window     int            `json:"window"`
+	Sites      int            `json:"sites"`
+	Coverage   []siteCoverage `json:"coverage"`
+	// Volume samples only usable minutes, silent ones as zeros: the host
+	// over their union, sites over their own. ObservedVolume is the
+	// unqualified observed extent within the bundle periods.
+	Volume         crawlreplay.HostVolume   `json:"volume"`
+	ObservedVolume *crawlreplay.HostVolume  `json:"observed_volume,omitempty"`
+	SiteVolumes    []crawlreplay.SiteVolume `json:"site_volumes"`
+	UnplacedBytes  int64                    `json:"unplaced_bytes"` // sum of coverage unplaced bytes
 	// Silences is each bundle site's longest run without a logged line
 	// within the minutes the report rests on, longest first. Without a
 	// proof that is the observed extent, and silence there proves nothing.
@@ -227,6 +242,9 @@ func run(args []string, e env) error {
 	}
 	c.limitsSHA256 = limitsSHA256
 	for _, b := range x.Bundles {
+		if err = c.lifecycle(b); err != nil {
+			return err
+		}
 		if err = c.bundle(b); err != nil {
 			return err
 		}
@@ -294,12 +312,21 @@ func (c *calibration) readMetadata(path string) ([]byte, int64, error) {
 type runState struct {
 	ledger      *ledger
 	result      runResult
+	config      crawlreplay.SessionConfig // the deciding session's
 	session     *crawlreplay.ReplaySession
 	scorer      *crawlreplay.Scorer
+	reporter    *crawlreplay.KeyReporter   // fed by the deciding session
 	exact       *crawlreplay.ReplaySession // with a sketch: the independent exact session
 	exactScorer *crawlreplay.Scorer
 	pairing     *crawlreplay.Pairing
 	keys        map[siteKey]bool
+}
+
+// exactConfig is the configuration of the independent exact session.
+func (r *runState) exactConfig() crawlreplay.SessionConfig {
+	cfg := r.config
+	cfg.Sketch, cfg.Frequencies = nil, false
+	return cfg
 }
 
 type siteKey struct {
@@ -328,6 +355,7 @@ type calibration struct {
 	identity     map[string]string // pseudonym -> digest across bundles
 	sites        map[string]bool
 	volumes      []crawlreplay.Volume
+	usable       map[string][]crawlreplay.Span // usable minutes of every bundle, by site
 	shapes       shapeTrackers
 	coverage     []siteCoverage
 	silences     []siteSilence
@@ -353,6 +381,7 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 		shapes: shapeTrackers{}, input: input, ledger: &ledger{l: l}, keys: map[siteKey]bool{}, siteKeys: map[string]int64{}}
 	c.windows = map[string]int64{}
 	c.onsets = map[episodeSite]bool{}
+	c.usable = map[string][]crawlreplay.Span{}
 	for _, g := range x.Runs {
 		c.sessions += g.sessions()
 	}
@@ -381,7 +410,8 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 		return nil, errLimits
 	}
 	for _, g := range x.Runs {
-		r := &runState{ledger: c.ledger, result: newRunResult(g), keys: map[siteKey]bool{}}
+		r := &runState{ledger: c.ledger, result: newRunResult(g), keys: map[siteKey]bool{}, reporter: crawlreplay.NewKeyReporter(g.Params.W),
+			config: crawlreplay.SessionConfig{Params: g.Params, Sketch: g.Sketch, Shuffle: g.Shuffle, IdentityVersion: x.IdentityVersion, Frequencies: true}}
 		if g.Sketch != nil {
 			footprint, ok := crawlreplay.FootprintChecked(g.Params, *g.Sketch)
 			if !ok {
@@ -389,16 +419,14 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 			}
 			r.result.FootprintBytes = footprint
 		}
-		if r.session, err = crawlreplay.NewReplaySession(crawlreplay.SessionConfig{Params: g.Params, Sketch: g.Sketch,
-			Shuffle: g.Shuffle, IdentityVersion: x.IdentityVersion}); err != nil {
+		if r.session, err = crawlreplay.NewReplaySession(r.config); err != nil {
 			return nil, gridError(err)
 		}
 		if r.scorer, err = crawlreplay.NewScorer(g.Params, x.Truth); err != nil {
 			return nil, errTruth
 		}
 		if g.Sketch != nil {
-			if r.exact, err = crawlreplay.NewReplaySession(crawlreplay.SessionConfig{Params: g.Params, Shuffle: g.Shuffle,
-				IdentityVersion: x.IdentityVersion}); err != nil {
+			if r.exact, err = crawlreplay.NewReplaySession(r.exactConfig()); err != nil {
 				return nil, gridError(err)
 			}
 			if r.exactScorer, err = crawlreplay.NewScorer(g.Params, x.Truth); err != nil {
@@ -409,6 +437,64 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 		c.runs = append(c.runs, r)
 	}
 	return c, nil
+}
+
+// lifecycle restores and evicts, before a later bundle, in every deciding
+// and paired session alike. Scorers and reporters carry on unchanged.
+func (c *calibration) lifecycle(b experimentBundle) error {
+	if !b.RestoreBefore && len(b.EvictBefore) == 0 {
+		return nil
+	}
+	for _, r := range c.runs {
+		next, err := c.renew(r.session, r.config, b)
+		if err != nil {
+			return err
+		}
+		r.session = next
+		if r.exact != nil {
+			if next, err = c.renew(r.exact, r.exactConfig(), b); err != nil {
+				return err
+			}
+			r.exact = next
+		}
+	}
+	return nil
+}
+
+// renew restores a snapshot of s under its own configuration, then evicts
+// the declared detail. A session that refuses either is a grid error.
+func (c *calibration) renew(s *crawlreplay.ReplaySession, cfg crawlreplay.SessionConfig, b experimentBundle) (*crawlreplay.ReplaySession, error) {
+	if b.RestoreBefore {
+		// The snapshot bytes, their decoded form and the restored state
+		// coexist; each entry is written, read and rebuilt.
+		n := s.SnapshotEntries()
+		if err := c.ledger.chargeAll([2]int64{n, 3}); err != nil {
+			return nil, err
+		}
+		held, err := c.ledger.holdAll([2]int64{n, 3})
+		if err != nil {
+			return nil, err
+		}
+		defer c.ledger.release(held)
+		raw, err := s.Snapshot()
+		if err != nil {
+			return nil, errGrid
+		}
+		restored, inv, err := crawlreplay.Restore(raw, cfg)
+		if err != nil || inv != (crawlreplay.Invalidation{}) {
+			return nil, errGrid
+		}
+		s = restored
+	}
+	if err := c.ledger.charge(int64(len(b.EvictBefore))); err != nil {
+		return nil, err
+	}
+	for _, ev := range b.EvictBefore {
+		if s.Evict(ev.Site, ev.Key) != nil {
+			return nil, errGrid
+		}
+	}
+	return s, nil
 }
 
 // bundle validates one bundle and replays its sites through every run.
@@ -592,7 +678,12 @@ func (c *calibration) bundleSites(sites []crawlreplay.BundleSite) error {
 		c.sites[s.Site] = true
 		switch {
 		case c.spec.Coverage != "":
+			// The usable spans stay for coverage and certified volume.
+			if _, err := c.ledger.holdAll([2]int64{int64(len(s.Coverage)), 2}); err != nil {
+				return err
+			}
 			c.minutes[s.Site] = s.Coverage
+			c.usable[s.Site] = append(c.usable[s.Site], s.Coverage...)
 		case s.Extent != nil:
 			c.minutes[s.Site] = []crawlreplay.Span{*s.Extent}
 		}
@@ -717,8 +808,30 @@ func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record)
 		if t.Scored {
 			r.count(t)
 		}
-		return nil
+		return r.observe(t)
 	})
+}
+
+// observe hands a scored tick to the key reporter. It holds the tick's
+// histograms and everything the reporter could add for each evaluation (a
+// key, a rate and ramp bucket, a share and a peak copy), then keeps only
+// what the reporter retained.
+func (r *runState) observe(t crawlreplay.Tick) error {
+	if !t.Scored {
+		return nil
+	}
+	var freq int64
+	for _, e := range t.Evaluations {
+		freq += int64(len(e.Frequencies))
+	}
+	upper, err := r.ledger.holdAll([2]int64{freq, 2}, [2]int64{int64(len(t.Evaluations)), 4})
+	if err != nil {
+		return err
+	}
+	before := r.reporter.Entries()
+	r.reporter.Tick(t)
+	r.ledger.release(upper - (r.reporter.Entries() - before))
+	return nil
 }
 
 // admit refuses a tick before a scorer takes it: an incomplete evaluation
@@ -784,6 +897,11 @@ func (c *calibration) finishBundle(m crawlreplay.Manifest, sites []crawlreplay.B
 			"infrastructure": sm.Infrastructure,
 		}}
 		sc.CertifiedMinutes, sc.CoveredMinutes = minutes(s.Certified), minutes(s.Coverage)
+		sc.Usable = []crawlreplay.Span{}
+		if c.spec.Coverage != "" {
+			sc.Usable = append(sc.Usable, s.Coverage...)
+		}
+		sc.UnknownMinutes = minutes([]crawlreplay.Span{m.Period}) - minutes(sc.Usable)
 		c.coverage = append(c.coverage, sc)
 		logged := c.logged[s.Site]
 		slices.Sort(logged)
@@ -815,8 +933,21 @@ func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 		rep.Provenance.Coverage = coverageCertified
 	}
 	var err error
-	if rep.Volume, err = c.volumeReport(); err != nil {
+	if rep.Volume, rep.SiteVolumes, err = c.certifiedVolume(); err != nil {
 		return report{}, err
+	}
+	if len(c.volumes) > 0 {
+		var observed crawlreplay.HostVolume
+		if observed, err = c.volumeReport(); err != nil {
+			return report{}, err
+		}
+		rep.ObservedVolume = &observed
+	}
+	for _, sc := range c.coverage {
+		var ok bool
+		if rep.UnplacedBytes, ok = checkedAdd(rep.UnplacedBytes, sc.UnplacedBytes); !ok {
+			return report{}, errLimits
+		}
 	}
 	slices.SortStableFunc(rep.Silences, func(a, b siteSilence) int {
 		return cmp.Or(cmp.Compare(b.Minutes, a.Minutes), cmp.Compare(a.Bundle, b.Bundle), cmp.Compare(a.Site, b.Site))
@@ -835,6 +966,8 @@ func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 		return report{}, err
 	}
 	rep.Runs = []runResult{}
+	var held int64
+	defer func() { c.ledger.release(held) }()
 	for _, r := range c.runs {
 		r.result.Scoring = r.scorer.Report()
 		if r.exact != nil {
@@ -842,9 +975,79 @@ func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 			acc := r.pairing.Accuracy()
 			r.result.Exact, r.result.Sketch = &exact, &acc
 		}
+		var n int64
+		n, err = r.keyReports(int64(len(c.keys)))
+		held += n
+		if err != nil {
+			return report{}, err
+		}
 		rep.Runs = append(rep.Runs, r.result)
 	}
 	return rep, nil
+}
+
+// keyReports joins the reporter's samples to the deciding session's final
+// key states, for at most keys keys. It returns the entries the reports
+// hold; the key states, baseline copies and sort scratch are held only
+// while the reports are built. Folding an idle key's silent minutes spends
+// key-minutes the segments already charged and the session never used.
+func (r *runState) keyReports(keys int64) (int64, error) {
+	const perKey = 168 + 8 // slots, identity and summaries
+	samples := r.reporter.Entries()
+	if err := r.ledger.chargeAll([2]int64{keys, 3 * perKey}, [2]int64{samples, 1}); err != nil {
+		return 0, err
+	}
+	held, err := r.ledger.holdAll([2]int64{keys, perKey})
+	if err != nil {
+		return 0, err
+	}
+	scratch, err := r.ledger.holdAll([2]int64{keys, 2 * perKey}, [2]int64{samples, 1})
+	if err != nil {
+		return held, err
+	}
+	r.result.KeyReports = r.reporter.Report(r.session.KeyStats())
+	r.ledger.release(scratch)
+	return held, nil
+}
+
+// certifiedVolume summarizes volume over every bundle's usable minutes: the
+// host over their union, then each site, in site order.
+func (c *calibration) certifiedVolume() (crawlreplay.HostVolume, []crawlreplay.SiteVolume, error) {
+	var empty crawlreplay.HostVolume
+	var usable int64
+	for _, spans := range c.usable {
+		var ok bool
+		if usable, ok = checkedAdd(usable, minutes(spans)); !ok {
+			return empty, nil, errLimits
+		}
+	}
+	sites := slices.Sorted(maps.Keys(c.sites))
+	rows := int64(len(c.volumes))
+	// Each usable site-minute is a line and a byte sample for its site and
+	// for at most one host minute; each site's summary rescans every row.
+	samples, ok := sumProducts([2]int64{usable, 4}, [2]int64{rows, int64(len(sites)) + 1})
+	if !ok || c.ledger.charge(samples) != nil {
+		return empty, nil, errLimits
+	}
+	// Sums by site-minute and by minute, the samples and one sorted copy.
+	scratch, err := c.ledger.holdAll([2]int64{usable, 8}, [2]int64{rows, 2})
+	if err != nil {
+		return empty, nil, err
+	}
+	defer c.ledger.release(scratch)
+	host, err := crawlreplay.SummarizeVolumeCertified(c.volumes, c.usable)
+	if err != nil {
+		return empty, nil, errLimits
+	}
+	out := make([]crawlreplay.SiteVolume, 0, len(sites))
+	for _, site := range sites {
+		var v crawlreplay.HostVolume
+		if v, err = crawlreplay.SummarizeVolumeCertified(c.volumes, map[string][]crawlreplay.Span{site: c.usable[site]}); err != nil {
+			return empty, nil, errLimits
+		}
+		out = append(out, crawlreplay.SiteVolume{Site: site, LinesPerMinute: v.LinesPerMinute, BytesPerMinute: v.BytesPerMinute})
+	}
+	return host, out, nil
 }
 
 func (c *calibration) volumeReport() (crawlreplay.HostVolume, error) {

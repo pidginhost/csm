@@ -53,6 +53,7 @@ func TestSummarizeVolumeCombinesSiteMinuteRows(t *testing.T) {
 		LinesPerMinute:     Quantiles{N: 4, P50: 0, P99: 12, Max: 12},
 		BytesPerMinute:     Quantiles{N: 4, P50: 0, P99: 1200, Max: 1200},
 		SiteLinesPerMinute: Quantiles{N: 3, P50: 6, P99: 6, Max: 6},
+		SiteBytesPerMinute: Quantiles{N: 3, P50: 600, P99: 600, Max: 600},
 	}
 	if got := SummarizeVolume(rows); got != want {
 		t.Fatalf("volume = %+v, want %+v", got, want)

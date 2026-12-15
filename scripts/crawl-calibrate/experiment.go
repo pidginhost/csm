@@ -56,6 +56,17 @@ type experimentBundle struct {
 	Role     string             `json:"role"`
 	Score    []crawlreplay.Span `json:"score,omitempty"`
 	States   []experimentState  `json:"states"`
+	// RestoreBefore and EvictBefore apply to every session before a later
+	// bundle: a snapshot restored under the same configuration, then the
+	// eviction of each listed key's detail.
+	RestoreBefore bool       `json:"restore_before,omitempty"`
+	EvictBefore   []eviction `json:"evict_before,omitempty"`
+}
+
+// eviction names one key whose detail every session drops.
+type eviction struct {
+	Site string            `json:"site"`
+	Key  crawlreplay.KeyID `json:"key"`
 }
 
 // experimentState declares a learning state over inclusive minutes for one
@@ -144,6 +155,16 @@ func loadExperiment(path string, l crawlreplay.ExperimentLimits) (experiment, er
 		}
 		if len(x.Runs) > 0 && b.Coverage == "" {
 			return experiment{}, errCoverage
+		}
+		if (b.RestoreBefore || len(b.EvictBefore) > 0) && (i == 0 || len(x.Runs) == 0) {
+			return experiment{}, errExperiment
+		}
+		targets := map[eviction]bool{}
+		for _, ev := range b.EvictBefore {
+			if !crawlreplay.ValidSite(ev.Site) || targets[ev] {
+				return experiment{}, errExperiment
+			}
+			targets[ev] = true
 		}
 	}
 	return x, nil
