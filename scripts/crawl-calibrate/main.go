@@ -30,6 +30,12 @@
 // events, packed state, metadata entries and work. The experiment is held
 // to it before any bundle is opened and again while bundles stream; a run
 // past any cap ends without a report.
+//
+// With --full-bounds DIR, every run also measures what replaying a
+// synthetic inventory at its full detail costs this process, checkpoints
+// and restores it in its own run directory, and drains synthetic logs
+// through a budgeted follower model; --profile DIR adds CPU, heap and
+// allocation profiles.
 package main
 
 import (
@@ -40,6 +46,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"syscall"
@@ -53,18 +60,19 @@ type cliError string
 func (e cliError) Error() string { return string(e) }
 
 const (
-	errUsage      cliError = "usage: crawl-calibrate --experiment FILE --limits FILE --out FILE"
-	errExperiment cliError = "experiment is invalid"
-	errManifest   cliError = "manifest is missing, not canonical or unsupported"
-	errCoverage   cliError = "a replay needs a coverage proof for every bundle, and each proof must match its manifest"
-	errBundle     cliError = "bundle files or rows do not match the manifest"
-	errSequence   cliError = "bundles must share one salt and follow one another in time"
-	errIdentity   cliError = "bundles disagree on an identity digest: their registries forked or were restored"
-	errTruth      cliError = "episode truth is invalid or disagrees with the labeled records"
-	errGrid       cliError = "grid is invalid"
-	errLimits     cliError = "experiment exceeds its limits"
-	errOutput     cliError = "report cannot be written or already exists"
-	errDirtyBuild cliError = "tool revision unknown or modified: build from a clean checkout with go build"
+	errUsage       cliError = "usage: crawl-calibrate --experiment FILE --limits FILE --out FILE [--full-bounds DIR [--profile DIR]]"
+	errExperiment  cliError = "experiment is invalid"
+	errManifest    cliError = "manifest is missing, not canonical or unsupported"
+	errCoverage    cliError = "a replay needs a coverage proof for every bundle, and each proof must match its manifest"
+	errBundle      cliError = "bundle files or rows do not match the manifest"
+	errSequence    cliError = "bundles must share one salt and follow one another in time"
+	errIdentity    cliError = "bundles disagree on an identity digest: their registries forked or were restored"
+	errTruth       cliError = "episode truth is invalid or disagrees with the labeled records"
+	errGrid        cliError = "grid is invalid"
+	errLimits      cliError = "experiment exceeds its limits"
+	errOutput      cliError = "report cannot be written or already exists"
+	errDirtyBuild  cliError = "tool revision unknown or modified: build from a clean checkout with go build"
+	errMeasurement cliError = "resource measurement is unavailable on this system"
 )
 
 // Coverage kinds a report can rest on.
@@ -97,6 +105,12 @@ type runResult struct {
 	// KeyReports hold every key of the deciding session: cohort flags and
 	// slots of its final baseline, samples of all its scored windows.
 	KeyReports []crawlreplay.KeyReport `json:"key_reports"`
+	// FullBounds, Resources and ReadTicks are the run's synthetic
+	// measurement under --full-bounds: its resource sample, per-minute
+	// series and the read exercise's ticks by site.
+	FullBounds *crawlreplay.ResourceSample `json:"full_bounds,omitempty"`
+	Resources  *crawlreplay.ResourceSeries `json:"resources,omitempty"`
+	ReadTicks  []crawlreplay.BudgetTick    `json:"read_ticks,omitempty"`
 }
 
 type shapeReport struct {
@@ -211,12 +225,14 @@ func cli(args []string, stderr io.Writer, e env) int {
 func main() { os.Exit(cli(os.Args[1:], os.Stderr, defaultEnv())) }
 
 func run(args []string, e env) error {
-	var path, limitsPath, out string
+	var path, limitsPath, out, fullBounds, profile string
 	fs := flag.NewFlagSet("crawl-calibrate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&path, "experiment", "", "")
 	fs.StringVar(&limitsPath, "limits", "", "")
 	fs.StringVar(&out, "out", "", "")
+	fs.StringVar(&fullBounds, "full-bounds", "", "")
+	fs.StringVar(&profile, "profile", "", "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || path == "" || limitsPath == "" || out == "" {
 		return errUsage
 	}
@@ -235,6 +251,22 @@ func run(args []string, e env) error {
 	if err != nil {
 		return err
 	}
+	if fullBounds != "" {
+		if x.fullBoundsDir, err = filepath.Abs(fullBounds); err != nil {
+			return errOutput
+		}
+	}
+	if profile != "" {
+		if x.profileDir, err = filepath.Abs(profile); err != nil {
+			return errOutput
+		}
+	}
+	if err = checkMeasurement(x); err != nil {
+		return err
+	}
+	if err = preflightMeasurement(x, l); err != nil {
+		return err
+	}
 	c, err := newCalibration(x, l)
 	if err != nil {
 		return err
@@ -251,6 +283,13 @@ func run(args []string, e env) error {
 	for _, r := range c.runs {
 		if err = r.addFixtures(x.Fixtures); err != nil {
 			return err
+		}
+	}
+	if x.fullBoundsDir != "" {
+		for i, r := range c.runs {
+			if err = r.measure(x, i); err != nil {
+				return err
+			}
 		}
 	}
 	rep, err := c.report(tool)
@@ -403,6 +442,20 @@ func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration,
 			if err = c.ledger.charge(n); err != nil {
 				return nil, err
 			}
+		}
+	}
+	// So are measurements, one at a time.
+	for _, g := range x.Runs {
+		if g.FullBounds == nil {
+			continue
+		}
+		work, entries, costErr := crawlreplay.MeasurementCost(g.workload())
+		if costErr != nil {
+			return nil, gridError(costErr)
+		}
+		peak = max(peak, entries)
+		if err = c.ledger.charge(work); err != nil {
+			return nil, err
 		}
 	}
 	if peak > l.MaxEntries-c.ledger.entries {

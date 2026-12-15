@@ -354,7 +354,7 @@ Every replay needs a limits file. It caps what one experiment may read, hold and
 | `max_report_events` | Finding events in the report, across all runs and both sessions of a sketch run. |
 | `max_state_bytes` | Packed state reserved for all sessions at once. |
 | `max_entries` | Metadata entries held at once. |
-| `max_work_units` | Replay work across all bundles, runs and fixtures. |
+| `max_work_units` | Replay work across all bundles, runs, fixtures and measurements. |
 
 Rows and bytes alone do not bound the work. Quiet minutes, keys and runs multiply it, so each has its own cap.
 
@@ -572,6 +572,89 @@ Each distribution gives its sample count and nearest-rank p50, p99 and max. The 
 With a sketch, the report also lists an independent exact session's outcomes, lost or extra decisions and lost findings. Beside them it shows how far the bounds fall below the exact values of the same window. These sketch comparisons use only scored minutes. Both sessions still learn from training and other unscored minutes.
 
 Fixtures add synthetic attacks from clients that send one, three or twenty requests each, with optional padding and churn. Each fixture is replayed on its own, without the history learned from the bundles, and is scored by the suggested class, not by a truth entry.
+
+## Measuring full-bounds cost
+
+`--full-bounds DIR` adds a synthetic measurement of every run at its full declared detail. `--profile DIR` also writes CPU, heap and allocation profiles of each measurement:
+
+```bash
+"$RECORDING_DIR/crawl-calibrate" --experiment "$RECORDING_DIR/experiment.json" \
+    --limits "$RECORDING_DIR/limits.json" --out "$RECORDING_DIR/experiment.report.json" \
+    --full-bounds "$RECORDING_DIR/bounds" --profile "$RECORDING_DIR/profiles"
+```
+
+With `--full-bounds`, every run needs a sketch, `detail` and `full_bounds`. Durations are in nanoseconds:
+
+```json
+"detail": {"s": 1, "k1": 2, "k2": 1},
+"full_bounds": {"inventory": 2, "minutes": 20, "retired": 1, "retention_minutes": 10080,
+                "per_key": 300, "seed": 9,
+                "read_budget": {"per_file_bytes": 4096, "per_tick_bytes": 6144,
+                                "per_file": 60000000000, "per_tick": 120000000000}}
+```
+
+Without `--full-bounds`, a run with `full_bounds` and the `--profile` flag are grid errors.
+
+### What the measurement replays
+
+The measurement builds `inventory` synthetic sites. The first `s` are detailed, each with `k1` L1 keys spread evenly over `k2` L2 keys. One session with the run's parameters and sketch replays three phases:
+
+1. A prelude on the first site. It cycles `retired` temporary L1 keys, one minute each, and evicts each one. It then evicts one live L1 key, which the history brings back. This models a retention cut: older history is left out. The tool checks that only the site key and its parent remain, with one more retired ID than `retired`.
+2. `retention_minutes` of normal history, starting on an hour. Each site has one client. Each minute it sends one request per L1 key, or one queryless request on a site without detail. A key learns nothing until its first complete window. After it, the history must teach every hour-of-week slot at least `min_obs` times. `retention_minutes` must also reach `min_age`.
+3. `minutes` measured minutes. Each L1 key, and each site without detail, gets `per_key` requests from fresh clients. The first of these minutes raises a finding on every key, pinned to its trained profile.
+
+At the end every live key must hold W full minute summaries, all 168 slots, an active finding and its full pin. The checkpoint must hold `retired` retired IDs and the one reintroduced key. If the load cannot fill that state, the measurement fails.
+
+`minutes` must be at least W. `per_key` must exceed the sketch's M and H, so every summary fills. `k2` must not exceed `k1`, so every L2 key has a leaf.
+
+### What is measured
+
+The tool writes the session to `run-<index>/full-bounds.snapshot` in the measurement directory. It reads the file back from disk and checks the state it holds. It then restores it, which must invalidate nothing, and checks that the restored session serializes to the same bytes. The report's `full_bounds` holds one sample per run:
+
+| Field | Meaning |
+|-------|---------|
+| `wall_seconds`, `cpu_seconds` | Wall time and combined process user and system CPU over the whole measurement. |
+| `max_minute_seconds` | The longest replay of one measured minute. |
+| `max_lag_seconds` | The largest completion lag. Each measured minute is released one minute after the previous one. Its lag is the backlog left at its release plus its own replay time. This is not log lateness. |
+| `checkpoint_write_seconds`, `restore_seconds` | Writing, syncing and closing the checkpoint; restoring it. |
+| `peak_rss_bytes` | The process high-water resident set. |
+| `peak_heap_bytes`, `total_alloc_bytes` | The largest sampled live heap, and the bytes allocated during the measurement. |
+| `checkpoint_bytes`, `write_bytes`, `read_bytes` | The checkpoint's size, and the bytes written to and read from disk. |
+| `ticks`, `peak_keys`, `peak_records`, `peak_work` | Site minutes replayed, and the most live keys, records and work units in one measured minute. |
+| `pinned_keys`, `retired_keys`, `restored_keys`, `reintroduced_keys`, `full_key_minutes`, `populated_slots` | The state the checkpoint held. |
+
+Every field must be positive and finite, or the measurement fails. Work counts each record's key updates plus the summary entries each evaluation visits. `resources` gives p50, p99 and max over the measured minutes of minute seconds, lag seconds, records and work.
+
+Heap samples are taken after the history, after every measured minute, with the checkpoint in memory and with both sessions resident. Peak RSS covers everything the process did before, including earlier runs. For comparable numbers, measure one candidate per process.
+
+### The read exercise
+
+After the measurement, the tool writes one synthetic log of 10000 bytes per inventory site into the run directory, each site in its own account. It drains them through a budgeted model of a log follower:
+
+- Each tick serves one site per account per round and gives each file at most one turn.
+- A turn stops at the file's byte or time cap; a tick stops at its own.
+- A stall ends a file's turn without blocking the others.
+- The account and site cursors carry over to the next tick.
+
+`read_ticks` lists each tick's bytes and time by site pseudonym, its total and its elapsed time, in nanoseconds. Every tick must make progress, no file may rotate, and every log must be read once, in order, to its end. A read that returns after its deadline fails the measurement. These ticks are scheduler evidence on synthetic files, not follower evidence from a host. They are kept apart from checkpoint I/O.
+
+### Directories and limits
+
+Both directories must exist, be reached without a symlink, belong to the user running the tool and be writable by nobody else. Nothing a run would create may exist yet: `run-<index>` in the measurement directory, and `cpu-<index>.pprof`, `heap-<index>.pprof` and `allocs-<index>.pprof` in the profile directory. The index is the run's zero-based position. The tool checks all of this before reading any bundle. It creates run directories at mode 0700 and every file at mode 0600, never over an existing path. A profile longer than `max_input_bytes` is a limits refusal.
+
+The limits hold every measurement before anything runs:
+
+- Its sites count against `max_sites` and the site pseudonym space.
+- Its live keys plus retired IDs count against `max_keys`.
+- Its prelude, history and measured minutes count against `max_coverage_minutes`.
+- One site's measured minute counts against `max_site_records`, the whole inventory's against `max_rows`.
+- Its two sessions and two checkpoint copies count against `max_state_bytes`, on top of the runs' own reservation.
+- Three session copies of entries count against `max_entries`.
+- Its replay, checkpoint and restore count against `max_work_units`.
+
+The read exercise charges each tick's bytes and turns as work. Its logs count against `max_input_bytes` and `max_total_input_bytes`.
+
+A measurement that fails writes no report. What it already wrote stays; remove it before measuring again. Without a process resource source on the system, the message is `resource measurement is unavailable on this system`.
 
 ## What a replay does not prove
 

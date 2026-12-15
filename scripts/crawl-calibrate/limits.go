@@ -56,7 +56,12 @@ func workloadOf(x experiment) crawlreplay.Workload {
 }
 
 func (g gridRun) workload() crawlreplay.WorkloadRun {
-	return crawlreplay.WorkloadRun{Params: g.Params, Sketch: g.Sketch, Detail: g.Detail}
+	w := crawlreplay.WorkloadRun{Params: g.Params, Sketch: g.Sketch, Detail: g.Detail}
+	if f := g.FullBounds; f != nil {
+		w.Measurement = &crawlreplay.MeasurementBounds{Inventory: f.Inventory, Minutes: f.Minutes, Retired: f.Retired,
+			RetentionMinutes: f.RetentionMinutes, PerKey: f.PerKey, ReadBudget: f.ReadBudget}
+	}
+	return w
 }
 
 // sessions is how many sessions, and scorers, the run keeps: the deciding

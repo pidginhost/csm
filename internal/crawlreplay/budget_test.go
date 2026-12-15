@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testLimits() ExperimentLimits {
@@ -30,8 +31,146 @@ func cloneWorkload(w Workload) Workload {
 			detail := *d
 			out.Runs[i].Detail = &detail
 		}
+		if m := out.Runs[i].Measurement; m != nil {
+			bounds := *m
+			out.Runs[i].Measurement = &bounds
+		}
 	}
 	return out
+}
+
+// measuredWorkload is the synthetic measured run of TestFullBoundsPreflight.
+func measuredWorkload() Workload {
+	return Workload{Runs: []WorkloadRun{{Params: fixtureParams(), Sketch: &SketchParams{M: 64, H: 128, Seed: 5},
+		Detail: &DetailBounds{S: 3, K1: 4, K2: 2},
+		Measurement: &MeasurementBounds{Inventory: 6, Minutes: 20, Retired: 3, RetentionMinutes: 10080, PerKey: 300,
+			ReadBudget: ReadBudget{PerFileBytes: 4000, PerTickBytes: 6000, PerFile: time.Second, PerTick: time.Minute}}}}}
+}
+
+// Every cap a measured run needs holds at its exact requirement and refuses
+// one less, naming itself; every size at its largest value is a limit
+// refusal before anything runs.
+func TestMeasurementLimits(t *testing.T) {
+	w := measuredWorkload()
+	set := map[string]func(*ExperimentLimits, int64){
+		"max_sites":            func(l *ExperimentLimits, v int64) { l.MaxSites = int(v) },
+		"max_keys":             func(l *ExperimentLimits, v int64) { l.MaxKeys = v },
+		"max_coverage_minutes": func(l *ExperimentLimits, v int64) { l.MaxCoverageMinutes = v },
+		"max_site_records":     func(l *ExperimentLimits, v int64) { l.MaxSiteRecords = v },
+		"max_rows":             func(l *ExperimentLimits, v int64) { l.MaxRows = v },
+		"max_state_bytes":      func(l *ExperimentLimits, v int64) { l.MaxStateBytes = v },
+		"max_entries":          func(l *ExperimentLimits, v int64) { l.MaxEntries = v },
+		"max_work_units":       func(l *ExperimentLimits, v int64) { l.MaxWorkUnits = v },
+	}
+	// The structural requirements: six sites; 24 live keys and 3 retired;
+	// 4 prelude, 10080 history and 20 measured minutes; 300 requests on
+	// each of 4 L1 keys; 3*1200+3*300 requests in one minute.
+	exact := map[string]int64{"max_sites": 6, "max_keys": 27, "max_coverage_minutes": 10104, "max_site_records": 1200, "max_rows": 4500}
+	base := testLimits()
+	for name, apply := range set {
+		passes := func(v int64) error {
+			l := base
+			apply(&l, v)
+			return l.Validate(w)
+		}
+		// The test limits hold; search down from them.
+		lo, hi := int64(1), limitsJSON(base)[name].(json.Number)
+		top, err := hi.Int64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := passes(top); err != nil {
+			t.Fatalf("%s: test limits refused: %v", name, err)
+		}
+		for lo < top {
+			if mid := lo + (top-lo)/2; passes(mid) == nil {
+				top = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		var le *LimitError
+		if err := passes(lo - 1); !errors.As(err, &le) || le.Limit != name {
+			t.Fatalf("%s: one past the requirement %d: %v", name, lo, err)
+		}
+		if want, ok := exact[name]; ok && lo != want {
+			t.Fatalf("%s: requirement %d, want %d", name, lo, want)
+		}
+	}
+	// Caps that do not scale the experiment's own reservation are lifted,
+	// so each size reaches the measurement's own checks.
+	wide := testLimits()
+	wide.MaxSites, wide.MaxCoverageMinutes, wide.MaxRows = math.MaxInt, math.MaxInt64, math.MaxInt64
+	wide.MaxStateBytes, wide.MaxEntries, wide.MaxWorkUnits = math.MaxInt64, math.MaxInt64, math.MaxInt64
+	if err := wide.Validate(w); err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string]func(*MeasurementBounds){
+		"inventory": func(b *MeasurementBounds) { b.Inventory = math.MaxInt },
+		"minutes":   func(b *MeasurementBounds) { b.Minutes = math.MaxInt },
+		"retired":   func(b *MeasurementBounds) { b.Retired = math.MaxInt },
+		"retention": func(b *MeasurementBounds) { b.RetentionMinutes = math.MaxInt },
+		"per key":   func(b *MeasurementBounds) { b.PerKey = math.MaxInt },
+	} {
+		big := cloneWorkload(w)
+		edit(big.Runs[0].Measurement)
+		if err := wide.Validate(big); !errors.Is(err, ErrLimits) {
+			t.Fatalf("%s at its largest: %v", name, err)
+		}
+	}
+	// Site pseudonyms have six hexadecimal digits: the largest inventory
+	// reaches its row cap, one more site is refused first.
+	l := wide
+	l.MaxKeys, l.MaxRows = 1<<25, testLimits().MaxRows
+	for inventory, limit := range map[int]string{1 << 24: "max_rows", 1<<24 + 1: "overflow"} {
+		big := cloneWorkload(w)
+		big.Runs[0].Measurement.Inventory = inventory
+		var le *LimitError
+		if err := l.Validate(big); !errors.As(err, &le) || le.Limit != limit {
+			t.Fatalf("inventory %d: %v, want %s", inventory, err, limit)
+		}
+	}
+	for name, edit := range map[string]func(*WorkloadRun){
+		"no sketch":     func(r *WorkloadRun) { r.Sketch = nil },
+		"no detail":     func(r *WorkloadRun) { r.Detail = nil },
+		"partial reads": func(r *WorkloadRun) { r.Measurement.ReadBudget.PerTick = 0 },
+		"negative read": func(r *WorkloadRun) { r.Measurement.ReadBudget.PerFileBytes = -1 },
+		"no inventory":  func(r *WorkloadRun) { r.Measurement.Inventory = 0 },
+	} {
+		bad := cloneWorkload(w)
+		edit(&bad.Runs[0])
+		if err := testLimits().Validate(bad); !errors.Is(err, ErrParams) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	// A measured run reserves its two sessions and checkpoint buffers on
+	// top of the experiment's own reservation, and its work alongside the
+	// fixtures'.
+	plain := cloneWorkload(w)
+	plain.Runs[0].Measurement = nil
+	fixture := Fixture{Name: "q1", Train: 60, Background: 2, Pool: 5, Minutes: 20, PerMinute: 300, Q: 1}
+	plain.Fixtures, w.Fixtures = []Fixture{fixture}, []Fixture{fixture}
+	fixtureWork, err := FixtureWork(fixture, plain.Runs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, entries, err := MeasurementCost(w.Runs[0])
+	if err != nil || work <= 0 || entries <= 0 {
+		t.Fatalf("cost %d work, %d entries: %v", work, entries, err)
+	}
+	l = testLimits()
+	l.MaxWorkUnits = fixtureWork + work
+	if err := l.Validate(w); err != nil {
+		t.Fatalf("fixture and measurement work at the cap: %v", err)
+	}
+	l.MaxWorkUnits--
+	var le *LimitError
+	if err := l.Validate(w); !errors.As(err, &le) || le.Limit != "max_work_units" {
+		t.Fatalf("combined work: %v", err)
+	}
+	if err := l.Validate(plain); err != nil {
+		t.Fatalf("fixture work alone: %v", err)
+	}
 }
 
 // limitsJSON maps every limit to its value under the type's own JSON names.
