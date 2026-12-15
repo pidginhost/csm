@@ -38,18 +38,20 @@ const maxLine = 64 << 10
 // binding pseudonyms are 64 bits and stay out of it: a registry of every
 // client and pattern would grow with all traffic ever converted.
 type pseudonyms struct {
+	g      *ledger
 	digest func(kind string, value []byte) [sha256.Size]byte
 	seen   map[string]map[uint64][sha256.Size]byte
 	named  map[string]string // issued site, account and episode pseudonym -> full digest
 }
 
-// newPseudonyms derives with HMAC-SHA256 under salt unless digest is set.
-func newPseudonyms(salt []byte, digest func(string, []byte) [sha256.Size]byte) *pseudonyms {
+// newPseudonyms derives with HMAC-SHA256 under salt unless digest is set,
+// charging every pseudonym it keeps to g.
+func newPseudonyms(salt []byte, digest func(string, []byte) [sha256.Size]byte, g *ledger) *pseudonyms {
 	if digest == nil {
 		key := append([]byte(nil), salt...)
 		digest = func(kind string, value []byte) [sha256.Size]byte { return saltedDigest(key, kind, value) }
 	}
-	return &pseudonyms{digest: digest, seen: map[string]map[uint64][sha256.Size]byte{}, named: map[string]string{}}
+	return &pseudonyms{g: g, digest: digest, seen: map[string]map[uint64][sha256.Size]byte{}, named: map[string]string{}}
 }
 
 func saltedDigest(salt []byte, kind string, value []byte) [sha256.Size]byte {
@@ -75,10 +77,16 @@ func (p *pseudonyms) name(kind string, value []byte, n int) (string, string, err
 		seen = map[uint64][sha256.Size]byte{}
 		p.seen[kind] = seen
 	}
-	if old, ok := seen[prefix]; ok && old != d {
+	old, ok := seen[prefix]
+	if ok && old != d {
 		return "", "", errCollision
 	}
-	seen[prefix] = d
+	if !ok {
+		if err := p.g.hold(1); err != nil {
+			return "", "", err
+		}
+		seen[prefix] = d
+	}
 	return hex.EncodeToString(d[:n]), hex.EncodeToString(d[:]), nil
 }
 
@@ -117,6 +125,7 @@ func (p *pseudonyms) key(k crawlid.Key) (string, error) {
 }
 
 type converter struct {
+	g      *ledger // the conversion's limits, shared with its pseudonyms
 	inv    *inventory
 	labels []labelRule
 	ps     *pseudonyms
@@ -130,7 +139,51 @@ type converter struct {
 }
 
 func newConverter(fsys fileSystem, inv *inventory, labels []labelRule, ps *pseudonyms, now time.Time) *converter {
-	return &converter{inv: inv, labels: labels, ps: ps, fs: fsys, now: now, content: map[string]bool{}}
+	return &converter{g: ps.g, inv: inv, labels: labels, ps: ps, fs: fsys, now: now, content: map[string]bool{}}
+}
+
+// ledger holds one conversion to its limits: the bytes it reads, the
+// record and volume rows it writes and the metadata entries it keeps.
+type ledger struct {
+	l       crawlreplay.ExperimentLimits
+	input   *crawlreplay.InputBudget
+	rows    int64
+	entries int64
+}
+
+func newLedger(l crawlreplay.ExperimentLimits) (*ledger, error) {
+	input, err := crawlreplay.NewInputBudget(l)
+	if err != nil {
+		return nil, errLimits
+	}
+	return &ledger{l: l, input: input}, nil
+}
+
+// hold charges n entries before a structure grows by them.
+func (g *ledger) hold(n int64) error {
+	if n > g.l.MaxEntries-g.entries {
+		return errLimits
+	}
+	g.entries += n
+	return nil
+}
+
+// row charges one record or volume row before it is written or kept.
+func (g *ledger) row() error {
+	if g.rows >= g.l.MaxRows {
+		return errLimits
+	}
+	g.rows++
+	return nil
+}
+
+// refused is fallback for a failed read, or errLimits when the input
+// budget refused it: the budget's error is sticky, so check it first.
+func (g *ledger) refused(fallback error) error {
+	if g.input.Err() != nil {
+		return errLimits
+	}
+	return fallback
 }
 
 // Lost-line categories without a usable time, in the manifest's order.
@@ -153,14 +206,24 @@ func lostCounter(sm *crawlreplay.SiteManifest, category int) *int64 {
 // untimedRun gathers one input's lines without a usable time since its last
 // timed line.
 type untimedRun struct {
+	g      *ledger
 	input  int
 	after  int64
 	counts [lostCategories]int64
 }
 
 // close records the gathered lines as lying between the last timed line
-// and before (0 at the end of the input).
-func (u *untimedRun) close(sm *crawlreplay.SiteManifest, before int64) {
+// and before (0 at the end of the input), charging the ranges first.
+func (u *untimedRun) close(sm *crawlreplay.SiteManifest, before int64) error {
+	var ranges int64
+	for _, n := range u.counts {
+		if n > 0 {
+			ranges++
+		}
+	}
+	if err := u.g.hold(ranges); err != nil {
+		return err
+	}
 	for i, n := range u.counts {
 		if n > 0 {
 			sm.Untimed = append(sm.Untimed, crawlreplay.UntimedLoss{Input: u.input, Category: lostNames[i], After: u.after, Before: before, Lines: n})
@@ -168,6 +231,7 @@ func (u *untimedRun) close(sm *crawlreplay.SiteManifest, before int64) {
 	}
 	u.counts = [lostCategories]int64{}
 	u.after = before
+	return nil
 }
 
 // convertSite streams one site's logs into record rows and returns its
@@ -176,8 +240,8 @@ func (u *untimedRun) close(sm *crawlreplay.SiteManifest, before int64) {
 func (c *converter) convertSite(s inventorySite, records io.Writer) ([]crawlreplay.Volume, crawlreplay.SiteManifest, []crawlreplay.Input, error) {
 	site, siteErr := c.ps.site(s.Name)
 	account, accountErr := c.ps.account(s.Account)
-	if err := errors.Join(siteErr, accountErr); err != nil {
-		return nil, crawlreplay.SiteManifest{}, nil, errCollision
+	if err := cmp.Or(siteErr, accountErr); err != nil {
+		return nil, crawlreplay.SiteManifest{}, nil, err
 	}
 	sm := crawlreplay.SiteManifest{Site: site, Account: account, Labels: map[string]int64{}, Untimed: []crawlreplay.UntimedLoss{}}
 	from, to := c.inv.Period.From.Unix(), c.inv.Period.To.Unix()
@@ -185,7 +249,7 @@ func (c *converter) convertSite(s inventorySite, records io.Writer) ([]crawlrepl
 	var inputs []crawlreplay.Input
 	var seq int64
 	for ordinal, path := range s.Logs {
-		run := &untimedRun{input: ordinal}
+		run := &untimedRun{g: c.g, input: ordinal}
 		var latest int64
 		in := crawlreplay.Input{Site: sm.Site, Ordinal: ordinal}
 		err := c.readInput(path, &in, func(l logLine) error {
@@ -220,7 +284,9 @@ func (c *converter) convertSite(s inventorySite, records io.Writer) ([]crawlrepl
 			// Any valid time bounds the untimed lines before it, even one
 			// outside the period.
 			t := rec.Time.Unix()
-			run.close(&sm, t)
+			if err := run.close(&sm, t); err != nil {
+				return err
+			}
 			if t < latest {
 				in.DisorderSeconds = max(in.DisorderSeconds, latest-t)
 			} else {
@@ -235,9 +301,18 @@ func (c *converter) convertSite(s inventorySite, records io.Writer) ([]crawlrepl
 			if rowErr != nil {
 				return rowErr
 			}
+			if sm.Records >= c.g.l.MaxSiteRecords {
+				return errLimits
+			}
+			if err := c.g.row(); err != nil {
+				return err
+			}
 			minute := t / 60
 			v := volume[minute]
 			if v == nil {
+				if err := c.g.row(); err != nil {
+					return err
+				}
 				v = &crawlreplay.Volume{Site: sm.Site, Minute: minute}
 				volume[minute] = v
 			}
@@ -258,10 +333,12 @@ func (c *converter) convertSite(s inventorySite, records io.Writer) ([]crawlrepl
 			}
 			return nil
 		})
+		if err == nil {
+			err = run.close(&sm, 0)
+		}
 		if err != nil {
 			return nil, crawlreplay.SiteManifest{}, nil, err
 		}
-		run.close(&sm, 0)
 		inputs = append(inputs, in)
 	}
 	rows := make([]crawlreplay.Volume, 0, len(volume))
@@ -308,12 +385,12 @@ func (c *converter) readInput(path string, in *crawlreplay.Input, fn func(logLin
 	// A live writer must not move EOF away indefinitely. Read only the
 	// size we opened, then refuse any change to that snapshot.
 	counted := &countingReader{r: io.TeeReader(io.LimitReader(f, before.Size()), raw)}
-	lines, content, err := logReader(counted)
+	lines, content, err := logReader(counted, c.g.input.Reader)
 	if err != nil {
 		return fail(errInput)
 	}
 	if err = eachLine(lines, fn); err != nil {
-		return fail(err)
+		return fail(c.g.refused(err))
 	}
 	after, statErr := f.Stat()
 	if closeErr := f.Close(); statErr != nil || closeErr != nil {
@@ -376,8 +453,8 @@ func (c *converter) row(s inventorySite, sm *crawlreplay.SiteManifest, rec check
 				keys := crawlid.KeysFor([]byte(s.Name), class, t)
 				l2, l2Err := c.ps.key(keys[1])
 				l1, l1Err := c.ps.key(keys[2])
-				if keyErr := errors.Join(l2Err, l1Err); keyErr != nil {
-					return crawlreplay.Record{}, false, errCollision
+				if keyErr := cmp.Or(l2Err, l1Err); keyErr != nil {
+					return crawlreplay.Record{}, false, keyErr
 				}
 				row.Class, row.L2, row.L1 = crawlreplay.ClassExpensive, l2, l1
 			case class.Dynamic:
@@ -492,10 +569,12 @@ func (c *contentReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// logReader transparently decompresses gzip copies.
-func logReader(r io.Reader) (*bufio.Reader, *contentReader, error) {
+// logReader transparently decompresses gzip copies. wrap bounds the
+// plain or decompressed bytes before they are hashed, counted or buffered.
+func logReader(r io.Reader, wrap func(io.Reader) io.Reader) (*bufio.Reader, *contentReader, error) {
 	br := bufio.NewReaderSize(r, maxLine+2)
-	content := &contentReader{r: br, h: sha256.New()}
+	content := &contentReader{h: sha256.New()}
+	var stream io.Reader = br
 	head, err := br.Peek(2)
 	if err != nil && !errors.Is(err, io.EOF) {
 		// bufio clears the error it reports, so ignoring it here would let
@@ -507,8 +586,9 @@ func logReader(r io.Reader) (*bufio.Reader, *contentReader, error) {
 		if gzErr != nil {
 			return nil, nil, gzErr
 		}
-		content.r = gz
+		stream = gz
 	}
+	content.r = wrap(stream)
 	return bufio.NewReaderSize(content, maxLine+2), content, nil
 }
 
