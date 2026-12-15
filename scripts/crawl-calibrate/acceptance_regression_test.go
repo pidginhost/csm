@@ -119,7 +119,7 @@ func TestAcceptanceRejectsRoundedControls(t *testing.T) {
 		`"allowed_error":9007199254740992`, `"allowed_error":-1e-500`, `"limit":1e-500`} {
 		raw := strings.Replace(oneAssertion(field), `"detection_margin"`, `"sketch_lost_findings"`, 1)
 		raw = strings.Replace(raw, `"units":"ratio"`, `"units":"count"`, 1)
-		if _, err := parseAssertions([]byte(raw)); !errors.Is(err, errAcceptance) {
+		if _, err := parseAssertions([]byte(raw)); !errors.Is(err, errAssertions) {
 			t.Errorf("accepted %s", field)
 		}
 	}
@@ -166,7 +166,7 @@ func TestAcceptanceRejectsInexactFrequency(t *testing.T) {
 		t.Fatalf("out-of-range count: %+v", f)
 	}
 	a.Limit = maxExact + 2
-	if err := validateAssertions(assertionsOf(a)); !errors.Is(err, errAcceptance) {
+	if err := validateAssertions(assertionsOf(a)); !errors.Is(err, errAssertions) {
 		t.Fatal("accepted out-of-range count limit")
 	}
 }
@@ -195,7 +195,7 @@ func TestAcceptanceCLIRefusals(t *testing.T) {
 		return report{}, nil
 	}
 	var stderr strings.Builder
-	if cli(append(args, "--assertions", b.dir), &stderr, e) != 1 || stderr.String() != "crawl-calibrate: "+string(errAcceptance)+"\n" {
+	if cli(append(args, "--assertions", b.dir), &stderr, e) != 1 || stderr.String() != "crawl-calibrate: "+string(errAssertions)+"\n" {
 		t.Fatal("unexpected refusal for nonregular assertions")
 	}
 	if _, err := os.Lstat(b.out); !errors.Is(err, os.ErrNotExist) {
@@ -233,7 +233,7 @@ func TestAcceptanceControlSizeAndEscaping(t *testing.T) {
 	if err != nil || len(encoded) <= maxControlBytes {
 		t.Fatal("expected escaping to expand the document")
 	}
-	if _, _, err = loadAssertions(writeTemp(t, string(encoded))); !errors.Is(err, errAcceptance) {
+	if _, _, err = loadAssertions(writeTemp(t, string(encoded))); !errors.Is(err, errAssertions) {
 		t.Fatal("read an oversized file")
 	}
 	b, err := parseAssertions(encoded)
@@ -245,7 +245,7 @@ func TestAcceptanceControlSizeAndEscaping(t *testing.T) {
 func TestAcceptanceIntegerToleranceBoundary(t *testing.T) {
 	a := assertion{Name: "limit", Metric: "sketch_lost_decisions", Statistic: "value", Op: "<=", Limit: maxExact,
 		AllowedError: 1, MinSamples: 1, Units: "count"}
-	if err := validateAssertions(assertionsOf(a)); !errors.Is(err, errAcceptance) {
+	if err := validateAssertions(assertionsOf(a)); !errors.Is(err, errAssertions) {
 		t.Fatal("accepted a tolerance beyond the exact range")
 	}
 	a.Limit--

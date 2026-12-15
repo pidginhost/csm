@@ -9,7 +9,7 @@ import (
 )
 
 // FuzzParseAssertions holds the assertions parser to its closed form: any
-// input is accepted or refused with errAcceptance, and an accepted file
+// input is accepted or refused with errAssertions, and an accepted file
 // re-encodes to a document the strict parser reads back unchanged.
 func FuzzParseAssertions(f *testing.F) {
 	valid := oneAssertion(`"run":0`)
@@ -22,8 +22,8 @@ func FuzzParseAssertions(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		a, err := parseAssertions(raw)
 		if err != nil {
-			if !errors.Is(err, errAcceptance) {
-				t.Fatalf("refusal %v is not errAcceptance", err)
+			if !errors.Is(err, errAssertions) {
+				t.Fatalf("refusal %v is not errAssertions", err)
 			}
 			return
 		}

@@ -701,7 +701,7 @@ Like the experiment, the assertions file must be a regular file in its exact JSO
 | `allowed_error` | Required, finite and at least 0. |
 | `units` | Required, the metric's units. |
 
-A required member must be present even when its value is zero. Only selectors and `budget` may be omitted. Selectors cannot be empty. Slot zero is valid. The tool refuses unknown members, duplicates, nulls, trailing data and an empty list. It refuses unsupported selectors, names, units and statistics. Limits and tolerances must stay finite when added or subtracted. A nonzero limit or tolerance that rounds to zero is invalid. The tool checks the file before opening any bundle. A refusal writes no report and prints `acceptance failed`.
+A required member must be present even when its value is zero. Only selectors and `budget` may be omitted. Selectors cannot be empty. Slot zero is valid. The tool refuses unknown members, duplicates, nulls, trailing data and an empty list. It refuses unsupported selectors, names, units and statistics. Limits and tolerances must stay finite when added or subtracted. A nonzero limit or tolerance that rounds to zero is invalid. The tool checks the file before opening any bundle. A refusal, including an empty `--assertions` name, writes no report and prints `assertions are invalid`.
 
 ### Metrics
 
@@ -760,7 +760,7 @@ A well-formed `workload_revision` that is not the experiment's digest still writ
 | Exit | When |
 |------|------|
 | 0 | The report is written and every check passed, or no assertions were given. |
-| 1 | A refusal, with its fixed message and no report. Or the report is written, a check failed, and the message is `acceptance failed`. |
+| 1 | A refusal, with its fixed message and no report. An unreadable or invalid assertions file prints `assertions are invalid`. Or the report is written, a check failed, and the message is `acceptance failed`. |
 
 A write failure wins: its message is `report cannot be written or already exists`. An existing report is never overwritten.
 
