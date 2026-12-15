@@ -354,7 +354,7 @@ Every replay needs a limits file. It caps what one experiment may read, hold and
 | `max_report_events` | Finding events in the report, across all runs and both sessions of a sketch run. |
 | `max_state_bytes` | Packed state reserved for all sessions at once. |
 | `max_entries` | Metadata entries held at once. |
-| `max_work_units` | Replay work across all bundles, runs, fixtures and measurements. |
+| `max_work_units` | Work across all bundles, runs, fixtures, measurements and acceptance checks. |
 
 Rows and bytes alone do not bound the work. Quiet minutes, keys and runs multiply it, so each has its own cap.
 
@@ -701,7 +701,7 @@ Like the experiment, the assertions file must be a regular file in its exact JSO
 | `allowed_error` | Required, finite and at least 0. |
 | `units` | Required, the metric's units. |
 
-A required member must be present even when its value is zero. Only selectors and `budget` may be omitted, and a present one may not be empty or zero. The tool refuses unknown members, duplicates, nulls, trailing data and an empty list. It refuses a selector the metric does not take, a site, key, episode or fixture name the replay would not accept, other units or statistics, and a limit plus or minus its tolerance that is not finite. The file is checked before any bundle is opened. A refusal writes no report, and its message is fixed: `acceptance failed`.
+A required member must be present even when its value is zero. Only selectors and `budget` may be omitted. Selectors cannot be empty. Slot zero is valid. The tool refuses unknown members, duplicates, nulls, trailing data and an empty list. It refuses unsupported selectors, names, units and statistics. Limits and tolerances must stay finite when added or subtracted. A nonzero limit or tolerance that rounds to zero is invalid. The tool checks the file before opening any bundle. A refusal writes no report and prints `acceptance failed`.
 
 ### Metrics
 
@@ -730,12 +730,13 @@ A required member must be present even when its value is zero. Only selectors an
 - An omitted `site`, `key`, `episode`, `slot` or `fixture` selects every matching item. Each item is judged alone and named in its scope. An omitted `cohort` takes every key once.
 - A scope reads `site=<site>`, then `/key=<level>:<parent>:<key>`, then `/slot=<n>` or `/episode=<id>`. Fixtures read `fixture=<name>` and run figures `run=<index>`.
 - A run index past `runs`, or selectors that match nothing, fail as `missing_scope`. So does a slot missing from a key report. A present slot with zero observations is a sample.
-- A matched scope without samples fails as `zero_samples`. Fewer samples than `min_samples` fail as `too_few_samples`. Both come before any comparison.
+- A matched scope without samples fails as `zero_samples`. This includes a site with no scored minutes in a daily rate check. Fewer samples than `min_samples` fail as `too_few_samples`. The report keeps the observed statistic but skips the comparison.
+- Use a separate `episode_detected` or `fixture_detected` check for each required outcome. Delay and margin have no samples for a miss.
 - `min` and `max` use the raw samples, `p50` and `p99` their nearest rank. `value` needs a metric with one sample per scope. Stored distributions allow only `p50`, `p99` and `max` and count their stored N, never a percentile of percentiles.
-- A comparison includes its limit. `allowed_error` widens it only in the permissive direction and never turns missing evidence into a pass. `sketch_exceeded` and `fixture_sketch_exceeded` refuse a tolerance: a bound above the exact value is unsound.
-- Integer metrics refuse a sample or a limit beyond 2^53, where float64 stops being exact.
+- A comparison includes its limit. `allowed_error` widens it only in the permissive direction and never turns missing evidence into a pass. `sketch_exceeded` and `fixture_sketch_exceeded` require zero tolerance. Any bound above the exact value fails these checks regardless of the limit.
+- Integer metrics, including per-binding request counts, refuse samples and limits outside the exact range from -2^53 to 2^53. The limit must stay in range with its tolerance.
 - An episode whose status and detected flag disagree fails. So does a trusted slot without enough observations, a positive mean or a learned minute.
-- `full_bounds_` and `headroom_` need a complete valid sample, or fail as `missing_resources`. A headroom that is not finite fails. Each headroom check keeps its budget and the measured value. It belongs to the run and its key reports, never to one key.
+- `full_bounds_` and `headroom_` need a complete valid sample, or fail as `missing_resources`. A headroom ratio that overflows or rounds to zero fails. Each headroom check keeps its budget and the measured value. It belongs to the run and its key reports, never to one key.
 - Coverage that is not certified fails `certified_coverage` as `unsupported_coverage`.
 
 | Reason | Meaning |
@@ -765,7 +766,9 @@ A write failure wins: its message is `report cannot be written or already exists
 
 ### Acceptance limits
 
-Before any assertion expands, the tool holds the expansion to its own allowance of the limits, apart from the replay's. Every report item an assertion can scan counts once. These are each episode, fixture, site day and key report, and for key metrics each listed slot and all 168 slot positions, plus one for the assertion's own scope. Each item holds three entries against `max_entries`, for the check, failure and sample it can keep. It also costs work against `max_work_units` for visiting, judging and sorting it. Past either cap, the run ends without a report.
+Acceptance shares `max_entries` and `max_work_units` with replay. The assertions occupy one entry each during replay. Before expanding them, the tool reserves space alongside the report and charges work for visiting, judging and sorting the results. A workload mismatch reserves one failure and skips expansion.
+
+Each assertion counts its own scope and the report items it can scan. These include episodes, fixtures, sites and site days, or key reports with their stored slots and all 168 slot positions. Each item reserves three entries for a check, a failure and a sample. Exceeding either cap ends the run without a report.
 
 ### Freezing assertions
 
