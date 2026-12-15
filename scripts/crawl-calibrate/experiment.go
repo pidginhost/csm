@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"path/filepath"
 
 	"github.com/pidginhost/csm/internal/crawlid"
@@ -39,6 +40,9 @@ type gridRun struct {
 	Params  crawlreplay.Params        `json:"params"`
 	Sketch  *crawlreplay.SketchParams `json:"sketch,omitempty"`
 	Shuffle uint64                    `json:"shuffle,omitempty"`
+	// Detail declares the detailed key state the run plans for; the
+	// limits hold it to the key and site caps.
+	Detail *crawlreplay.DetailBounds `json:"detail,omitempty"`
 }
 
 // experimentBundle names one bundle's files, relative to the experiment
@@ -64,11 +68,12 @@ type experimentState struct {
 }
 
 // loadExperiment reads the experiment file once, in its closed form, and
-// checks everything that needs no bundle: versions, parameter sets, roles,
-// scoring spans and the shape of state declarations.
-func loadExperiment(path string) (experiment, error) {
-	raw, err := readInput(path)
-	if err != nil {
+// checks everything that needs no bundle: versions, parameter sets and
+// fixtures against the limits, roles, scoring spans and the shape of state
+// declarations.
+func loadExperiment(path string, l crawlreplay.ExperimentLimits) (experiment, error) {
+	raw, err := readControl(path, maxControlBytes)
+	if err != nil || len(raw) > maxControlBytes {
 		return experiment{}, errExperiment
 	}
 	var x experiment
@@ -85,15 +90,16 @@ func loadExperiment(path string) (experiment, error) {
 	if crawlreplay.ValidateTruth(x.Truth) != nil {
 		return experiment{}, errTruth
 	}
-	for _, r := range x.Runs {
-		if r.Params.Validate() != nil || (r.Sketch != nil && (r.Sketch.M <= r.Params.K || r.Sketch.H < r.Params.D+r.Params.K)) {
-			return experiment{}, errGrid
+	// Parameter domains stay grid errors; caps and overflow, checked
+	// before any comparison could wrap, are limit refusals.
+	if err = l.Validate(workloadOf(x)); err != nil {
+		if errors.Is(err, crawlreplay.ErrLimits) {
+			return experiment{}, errLimits
 		}
+		return experiment{}, errGrid
 	}
-	for _, f := range x.Fixtures {
-		if f.Validate() != nil {
-			return experiment{}, errGrid
-		}
+	if int64(x.Window) > l.MaxCoverageMinutes {
+		return experiment{}, errLimits
 	}
 	dir := filepath.Dir(path)
 	for i := range x.Bundles {

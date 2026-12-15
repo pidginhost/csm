@@ -244,7 +244,7 @@ func (b bundle) withRaw(t *testing.T, raw []byte) []string {
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"--experiment", f.Name(), "--out", b.out}
+	return []string{"--experiment", f.Name(), "--out", b.out, "--limits", testLimitsFile}
 }
 
 func (b bundle) args(t *testing.T) []string { return b.with(t, b.experiment()) }

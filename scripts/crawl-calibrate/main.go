@@ -1,7 +1,7 @@
 // Command crawl-calibrate replays a private experiment through replay
 // sessions of the exact crawl-detector models into an aggregate report.
 //
-//	crawl-calibrate --experiment experiment.json --out report.json
+//	crawl-calibrate --experiment experiment.json --limits limits.json --out report.json
 //
 // The experiment lists domlog-stream bundles in chronological order, each
 // with its coverage proof, a training or scoring role and the learning
@@ -24,6 +24,11 @@
 // how an independent exact session's decisions compare. Sites appear only
 // as pseudonyms. A replay is a hypothesis about the detector; its numbers
 // feed a private review and approve no setting.
+//
+// The limits file caps input bytes, rows, sites, keys, minutes, runs,
+// events, packed state, metadata entries and work. The experiment is held
+// to it before any bundle is opened and again while bundles stream; a run
+// past any cap ends without a report.
 package main
 
 import (
@@ -47,7 +52,7 @@ type cliError string
 func (e cliError) Error() string { return string(e) }
 
 const (
-	errUsage      cliError = "usage: crawl-calibrate --experiment FILE --out FILE"
+	errUsage      cliError = "usage: crawl-calibrate --experiment FILE --limits FILE --out FILE"
 	errExperiment cliError = "experiment is invalid"
 	errManifest   cliError = "manifest is missing, not canonical or unsupported"
 	errCoverage   cliError = "a replay needs a coverage proof for every bundle, and each proof must match its manifest"
@@ -56,6 +61,7 @@ const (
 	errIdentity   cliError = "bundles disagree on an identity digest: their registries forked or were restored"
 	errTruth      cliError = "episode truth is invalid or disagrees with the labeled records"
 	errGrid       cliError = "grid is invalid"
+	errLimits     cliError = "experiment exceeds its limits"
 	errOutput     cliError = "report cannot be written or already exists"
 	errDirtyBuild cliError = "tool revision unknown or modified: build from a clean checkout with go build"
 )
@@ -119,6 +125,7 @@ type bundleProvenance struct {
 // the shared salt and identity contract, and every bundle.
 type provenance struct {
 	ExperimentSHA256 string                   `json:"experiment_sha256"`
+	LimitsSHA256     string                   `json:"limits_sha256"`
 	Calibrator       crawlreplay.ToolRevision `json:"calibrator"`
 	StreamVersion    int                      `json:"stream_version"`
 	IdentityVersion  int                      `json:"identity_version"`
@@ -190,12 +197,13 @@ func cli(args []string, stderr io.Writer, e env) int {
 func main() { os.Exit(cli(os.Args[1:], os.Stderr, defaultEnv())) }
 
 func run(args []string, e env) error {
-	var path, out string
+	var path, limitsPath, out string
 	fs := flag.NewFlagSet("crawl-calibrate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&path, "experiment", "", "")
+	fs.StringVar(&limitsPath, "limits", "", "")
 	fs.StringVar(&out, "out", "", "")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || path == "" || out == "" {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || path == "" || limitsPath == "" || out == "" {
 		return errUsage
 	}
 	tool := e.revision()
@@ -205,14 +213,19 @@ func run(args []string, e env) error {
 	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
 		return errOutput
 	}
-	x, err := loadExperiment(path)
+	l, limitsSHA256, err := loadLimits(limitsPath)
 	if err != nil {
 		return err
 	}
-	c, err := newCalibration(x)
+	x, err := loadExperiment(path, l)
 	if err != nil {
 		return err
 	}
+	c, err := newCalibration(x, l)
+	if err != nil {
+		return err
+	}
+	c.limitsSHA256 = limitsSHA256
 	for _, b := range x.Bundles {
 		if err = c.bundle(b); err != nil {
 			return err
@@ -220,10 +233,14 @@ func run(args []string, e env) error {
 	}
 	for _, r := range c.runs {
 		if err = r.addFixtures(x.Fixtures); err != nil {
-			return errGrid
+			return err
 		}
 	}
-	return writeReport(out, c.report(tool))
+	rep, err := c.report(tool)
+	if err != nil {
+		return err
+	}
+	return writeReport(out, rep)
 }
 
 // openInput opens a private input without following a symlink or blocking
@@ -241,20 +258,36 @@ func openInput(path string) (*os.File, error) {
 	return f, nil
 }
 
-func readInput(path string) ([]byte, error) {
+// readMetadata reads a bundle's manifest or proof through the input
+// budget. A budget refusal is errLimits; any other failure is errBundle.
+func (c *calibration) readMetadata(path string) ([]byte, int64, error) {
 	f, err := openInput(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	b, readErr := io.ReadAll(f)
-	if closeErr := f.Close(); readErr != nil || closeErr != nil {
-		return nil, errBundle
+	raw, readErr := io.ReadAll(c.input.Reader(f))
+	closeErr := f.Close()
+	switch {
+	case c.input.Err() != nil:
+		return nil, 0, errLimits
+	case readErr != nil || closeErr != nil:
+		return nil, 0, errBundle
 	}
-	return b, nil
+	// Count the document's array elements before decoding allocates them;
+	// they stay held while the bundle is read.
+	elements, err := countElements(raw)
+	if err != nil {
+		return nil, 0, errBundle
+	}
+	if err = c.ledger.hold(elements); err != nil {
+		return nil, 0, err
+	}
+	return raw, elements, nil
 }
 
 // runState is one parameter set's sessions and scorers across all bundles.
 type runState struct {
+	ledger      *ledger
 	result      runResult
 	session     *crawlreplay.ReplaySession
 	scorer      *crawlreplay.Scorer
@@ -272,7 +305,14 @@ type siteKey struct {
 // calibration accumulates the report while bundles stream through
 // validation. Nothing it holds is written unless every bundle validates.
 type calibration struct {
-	x         experiment
+	x            experiment
+	limitsSHA256 string
+	input        *crawlreplay.InputBudget
+	ledger       *ledger
+	// keys are the site keys every session holds, retained and retired;
+	// siteKeys counts them per site.
+	keys      map[siteKey]bool
+	siteKeys  map[string]int64
 	salt      string
 	lastTo    int64
 	certified bool
@@ -291,17 +331,40 @@ type calibration struct {
 	logged   map[string][]int64
 	current  []crawlreplay.Record
 	replayed map[string]bool
+	held     int64 // entries released when the bundle ends
 }
 
-func newCalibration(x experiment) (*calibration, error) {
+func newCalibration(x experiment, l crawlreplay.ExperimentLimits) (*calibration, error) {
+	input, err := crawlreplay.NewInputBudget(l)
+	if err != nil {
+		return nil, errLimits
+	}
 	c := &calibration{x: x, certified: true, identity: map[string]string{}, sites: map[string]bool{},
-		shapes: shapeTrackers{}}
+		shapes: shapeTrackers{}, input: input, ledger: &ledger{l: l}, keys: map[siteKey]bool{}, siteKeys: map[string]int64{}}
+	// Fixture replays are known products: reserve them before any bundle.
 	for _, g := range x.Runs {
-		r := &runState{result: newRunResult(g), keys: map[siteKey]bool{}}
-		var err error
+		for _, f := range x.Fixtures {
+			n, workErr := crawlreplay.FixtureWork(f, g.workload())
+			if workErr != nil {
+				return nil, errLimits
+			}
+			if err = c.ledger.charge(n); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, g := range x.Runs {
+		r := &runState{ledger: c.ledger, result: newRunResult(g), keys: map[siteKey]bool{}}
+		if g.Sketch != nil {
+			footprint, ok := crawlreplay.FootprintChecked(g.Params, *g.Sketch)
+			if !ok {
+				return nil, errLimits
+			}
+			r.result.FootprintBytes = footprint
+		}
 		if r.session, err = crawlreplay.NewReplaySession(crawlreplay.SessionConfig{Params: g.Params, Sketch: g.Sketch,
 			Shuffle: g.Shuffle, IdentityVersion: x.IdentityVersion}); err != nil {
-			return nil, errGrid
+			return nil, gridError(err)
 		}
 		if r.scorer, err = crawlreplay.NewScorer(g.Params, x.Truth); err != nil {
 			return nil, errTruth
@@ -309,7 +372,7 @@ func newCalibration(x experiment) (*calibration, error) {
 		if g.Sketch != nil {
 			if r.exact, err = crawlreplay.NewReplaySession(crawlreplay.SessionConfig{Params: g.Params, Shuffle: g.Shuffle,
 				IdentityVersion: x.IdentityVersion}); err != nil {
-				return nil, errGrid
+				return nil, gridError(err)
 			}
 			if r.exactScorer, err = crawlreplay.NewScorer(g.Params, x.Truth); err != nil {
 				return nil, errTruth
@@ -323,10 +386,16 @@ func newCalibration(x experiment) (*calibration, error) {
 
 // bundle validates one bundle and replays its sites through every run.
 func (c *calibration) bundle(b experimentBundle) error {
-	raw, err := readInput(b.Manifest)
+	c.held = 0
+	defer func() { c.ledger.release(c.held) }()
+	raw, elements, err := c.readMetadata(b.Manifest)
+	if errors.Is(err, errLimits) {
+		return errLimits
+	}
 	if err != nil {
 		return errManifest
 	}
+	c.held += elements
 	m, err := crawlreplay.DecodeManifest(raw)
 	if err != nil {
 		return errManifest
@@ -340,6 +409,9 @@ func (c *calibration) bundle(b experimentBundle) error {
 	if err = checkBundle(b, m); err != nil {
 		return err
 	}
+	if err = c.reserveBundle(m); err != nil {
+		return err
+	}
 	for _, id := range m.Identities {
 		if d, ok := c.identity[id.Pseudonym]; ok && d != id.Digest {
 			return errIdentity
@@ -350,10 +422,14 @@ func (c *calibration) bundle(b experimentBundle) error {
 		BotEvidence: m.BotEvidence, Coverage: coverageUnqualified}
 	var proof *crawlreplay.CoverageProof
 	if b.Coverage != "" {
-		pb, readErr := readInput(b.Coverage)
+		pb, elements, readErr := c.readMetadata(b.Coverage)
+		if errors.Is(readErr, errLimits) {
+			return errLimits
+		}
 		if readErr != nil {
 			return errCoverage
 		}
+		c.held += elements
 		if proof, err = crawlreplay.DecodeCoverageProof(pb); err != nil {
 			return errCoverage
 		}
@@ -372,8 +448,8 @@ func (c *calibration) bundle(b experimentBundle) error {
 	}
 	defer recordsFile.Close()
 	c.begin(b)
-	sites, err := crawlreplay.ValidateBundle(crawlreplay.BundleInput{Manifest: m, Proof: proof, Volume: volumeFile, Records: recordsFile},
-		c.x.IdentityVersion, crawlreplay.BundleVisitor{Volume: c.volume, Sites: c.bundleSites, Record: c.record})
+	sites, err := crawlreplay.ValidateBundle(crawlreplay.BundleInput{Manifest: m, Proof: proof, Volume: volumeFile, Records: recordsFile,
+		Budget: c.input}, c.x.IdentityVersion, crawlreplay.BundleVisitor{Volume: c.volume, Sites: c.bundleSites, Record: c.record})
 	if err == nil {
 		err = c.flush()
 	}
@@ -381,6 +457,8 @@ func (c *calibration) bundle(b experimentBundle) error {
 		err = c.quietSites(sites)
 	}
 	switch {
+	case errors.Is(err, errLimits), errors.Is(err, crawlreplay.ErrLimits):
+		return errLimits
 	case errors.Is(err, crawlreplay.ErrProof):
 		return errCoverage
 	case errors.Is(err, crawlreplay.ErrManifest):
@@ -397,13 +475,56 @@ func (c *calibration) bundle(b experimentBundle) error {
 	return nil
 }
 
+// reserveBundle holds a decoded manifest to the limits before any output
+// is read: the sites it adds to the experiment, its identities, its
+// declared rows as work and the validator maps those rows can grow.
+func (c *calibration) reserveBundle(m crawlreplay.Manifest) error {
+	var sites, identities, rows int64
+	for _, s := range m.Sites {
+		if !c.sites[s.Site] {
+			sites++
+		}
+	}
+	if int64(len(c.sites))+sites > int64(c.ledger.l.MaxSites) {
+		return errLimits
+	}
+	for _, id := range m.Identities {
+		if _, ok := c.identity[id.Pseudonym]; !ok {
+			identities++
+		}
+	}
+	for _, o := range m.Outputs {
+		var ok bool
+		if rows, ok = checkedAdd(rows, o.Rows); !ok {
+			return errLimits
+		}
+	}
+	if err := c.ledger.charge(rows); err != nil {
+		return err
+	}
+	if _, err := c.ledger.holdAll([2]int64{sites, 1}, [2]int64{identities, 1}); err != nil {
+		return err
+	}
+	if err := c.ledger.hold(rows); err != nil {
+		return err
+	}
+	c.held += rows
+	return nil
+}
+
 // begin starts reading one bundle.
 func (c *calibration) begin(b experimentBundle) {
 	c.spec, c.index, c.minutes, c.logged, c.current, c.replayed = b, len(c.bundles), map[string][]crawlreplay.Span{},
 		map[string][]int64{}, nil, map[string]bool{}
 }
 
+// volume keeps a volume row for the report and its minute for this
+// bundle's silences.
 func (c *calibration) volume(v crawlreplay.Volume) error {
+	if err := c.ledger.hold(2); err != nil {
+		return err
+	}
+	c.held++
 	c.volumes = append(c.volumes, v)
 	c.logged[v.Site] = append(c.logged[v.Site], v.Minute)
 	return nil
@@ -430,6 +551,9 @@ func (c *calibration) record(r crawlreplay.Record) error {
 			return err
 		}
 	}
+	if err := c.ledger.hold(1); err != nil {
+		return err
+	}
 	c.current = append(c.current, r)
 	return nil
 }
@@ -439,6 +563,7 @@ func (c *calibration) flush() error {
 		return nil
 	}
 	err := c.replaySite(c.current[0].Site, c.current)
+	c.ledger.release(int64(len(c.current)))
 	c.current = nil
 	return err
 }
@@ -462,6 +587,12 @@ func (c *calibration) quietSites(sites []crawlreplay.BundleSite) error {
 func (c *calibration) replaySite(name string, records []crawlreplay.Record) error {
 	c.replayed[name] = true
 	cov := c.minutes[name]
+	restricted := crawlreplay.RestrictToCoverage(records, cov)
+	held, err := c.reserveSite(name, records, restricted, cov)
+	defer c.ledger.release(held)
+	if err != nil {
+		return err
+	}
 	// Timestamp disorder describes the source stream; excluded minutes
 	// must not hide it.
 	tracker := c.shapes[name]
@@ -473,7 +604,7 @@ func (c *calibration) replaySite(name string, records []crawlreplay.Record) erro
 	if len(c.runs) == 0 {
 		return nil
 	}
-	seg := crawlreplay.ReplaySegment{Site: name, Records: crawlreplay.RestrictToCoverage(records, cov), Coverage: cov,
+	seg := crawlreplay.ReplaySegment{Site: name, Records: restricted, Coverage: cov,
 		Score: c.spec.Score, States: statesFor(c.spec, name)}
 	for _, r := range c.runs {
 		if err := r.feed(seg, records); err != nil {
@@ -481,6 +612,98 @@ func (c *calibration) replaySite(name string, records []crawlreplay.Record) erro
 		}
 	}
 	return nil
+}
+
+// reserveSite holds one site segment to the limits before its diagnostics
+// or replay start. New eligible keys count against every session's key cap.
+// Work covers the diagnostics and, per run, both scorers and sessions.
+// Retained entries are the new keys, diagnostic samples, state
+// declarations and episode minutes; transient ones, released with the
+// returned count, are the covered records, window bindings and pending
+// paired ticks.
+func (c *calibration) reserveSite(name string, records, restricted []crawlreplay.Record, cov []crawlreplay.Span) (int64, error) {
+	fresh := map[siteKey]bool{}
+	episodes := map[string]map[int64]bool{}
+	for i := range restricted {
+		r := &restricted[i]
+		if r.Class == crawlreplay.ClassOther || r.Infra {
+			continue
+		}
+		for _, id := range eligibleKeys(r) {
+			if k := (siteKey{name, id}); !c.keys[k] {
+				fresh[k] = true
+			}
+		}
+	}
+	for _, r := range records {
+		if r.Episode != "" && r.Class != crawlreplay.ClassOther && !r.Infra {
+			if episodes[r.Episode] == nil {
+				episodes[r.Episode] = map[int64]bool{}
+			}
+			episodes[r.Episode][r.T/60] = true
+		}
+	}
+	if int64(len(c.keys))+int64(len(fresh)) > c.ledger.l.MaxKeys {
+		return 0, errLimits
+	}
+	keys := c.siteKeys[name] + int64(len(fresh))
+	covered, rows, all := minutes(cov), int64(len(restricted)), int64(len(records))
+	var episodeMinutes int64
+	for _, m := range episodes {
+		episodeMinutes += int64(len(m))
+	}
+	// Diagnostics read every record and scan the window's keys each
+	// covered minute, keeping at most seven samples per minute.
+	if err := c.ledger.chargeAll([2]int64{all, 1}, [2]int64{covered, keys + 1}); err != nil {
+		return 0, err
+	}
+	if _, err := c.ledger.holdAll([2]int64{int64(len(fresh)), 1}, [2]int64{covered, 7}); err != nil {
+		return 0, err
+	}
+	for k := range fresh {
+		c.keys[k] = true
+	}
+	c.siteKeys[name] = keys
+	held, err := c.ledger.holdAll([2]int64{rows, 1})
+	if err != nil {
+		return held, err
+	}
+	states := int64(len(statesFor(c.spec, name)) + len(c.spec.Score))
+	for _, r := range c.runs {
+		g := r.result.Run
+		n := g.sessions()
+		work, err := crawlreplay.SegmentWork(g.workload(), rows, covered, keys)
+		if err != nil {
+			return held, errLimits
+		}
+		if err = c.ledger.chargeAll([2]int64{work, 1}, [2]int64{all, n}); err != nil {
+			return held, err
+		}
+		if _, err = c.ledger.holdAll([2]int64{states, n}, [2]int64{episodeMinutes, n}); err != nil {
+			return held, err
+		}
+		// Each record's bindings sit in up to three key windows per session;
+		// an exact session's ticks wait for the sketch session's.
+		pending := int64(0)
+		if r.pairing != nil {
+			pending = covered
+		}
+		transient, err := c.ledger.holdAll([2]int64{rows, 3 * n}, [2]int64{pending, keys})
+		held += transient
+		if err != nil {
+			return held, err
+		}
+	}
+	return held, nil
+}
+
+// eligibleKeys are the keys an eligible record creates in a session.
+func eligibleKeys(r *crawlreplay.Record) []crawlreplay.KeyID {
+	keys := []crawlreplay.KeyID{{Level: 3}}
+	if r.Class == crawlreplay.ClassExpensive {
+		keys = append(keys, crawlreplay.KeyID{Level: 2, Key: r.L2}, crawlreplay.KeyID{Level: 1, Key: r.L1, Parent: r.L2})
+	}
+	return keys
 }
 
 func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record) error {
@@ -492,6 +715,9 @@ func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record)
 			return err
 		}
 		if err := r.exact.Feed(seg, func(t crawlreplay.Tick) error {
+			if err := r.admit(t); err != nil {
+				return err
+			}
 			if t.Scored {
 				r.pairing.Exact(t)
 			}
@@ -502,6 +728,9 @@ func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record)
 		}
 	}
 	return r.session.Feed(seg, func(t crawlreplay.Tick) error {
+		if err := r.admit(t); err != nil {
+			return err
+		}
 		r.scorer.Tick(t)
 		if r.pairing != nil && t.Scored {
 			r.pairing.Sketch(t)
@@ -511,6 +740,21 @@ func (r *runState) feed(seg crawlreplay.ReplaySegment, all []crawlreplay.Record)
 		}
 		return nil
 	})
+}
+
+// admit refuses a tick before a scorer takes it: an incomplete evaluation
+// is unknown evidence no report may rest on, and a scored tick's events
+// count against the report's event cap.
+func (r *runState) admit(t crawlreplay.Tick) error {
+	for _, e := range t.Evaluations {
+		if e.Incomplete {
+			return errLimits
+		}
+	}
+	if t.Scored {
+		return r.ledger.event(len(t.Events))
+	}
+	return nil
 }
 
 // count adds one scored tick to the run's load figures.
@@ -566,23 +810,40 @@ func (c *calibration) finishBundle(m crawlreplay.Manifest, sites []crawlreplay.B
 	}
 }
 
-func (c *calibration) report(tool crawlreplay.ToolRevision) report {
+func (c *calibration) report(tool crawlreplay.ToolRevision) (report, error) {
 	rep := report{Window: c.x.Window, Sites: len(c.sites), Coverage: c.coverage, Silences: c.silences, Provenance: provenance{
-		ExperimentSHA256: c.x.digest, Calibrator: tool, StreamVersion: crawlreplay.StreamVersion, IdentityVersion: c.x.IdentityVersion,
-		SaltFingerprint: c.salt, Coverage: coverageUnqualified, Bundles: c.bundles,
+		ExperimentSHA256: c.x.digest, LimitsSHA256: c.limitsSHA256, Calibrator: tool, StreamVersion: crawlreplay.StreamVersion,
+		IdentityVersion: c.x.IdentityVersion, SaltFingerprint: c.salt, Coverage: coverageUnqualified, Bundles: c.bundles,
 	}}
 	if c.certified {
 		rep.Provenance.Coverage = coverageCertified
 	}
 	periods := make([]crawlreplay.Span, 0, len(c.bundles))
+	var periodMinutes int64
 	for _, b := range c.bundles {
 		periods = append(periods, b.Period)
+		var ok bool
+		if periodMinutes, ok = checkedAdd(periodMinutes, minutes([]crawlreplay.Span{b.Period})); !ok {
+			return report{}, errLimits
+		}
+	}
+	// The volume summary samples every period minute twice and every
+	// site-minute once; it holds them until it returns.
+	samples, err := c.ledger.holdAll([2]int64{periodMinutes, 2}, [2]int64{int64(len(c.volumes)), 1})
+	if err != nil {
+		return report{}, err
+	}
+	defer c.ledger.release(samples)
+	if err = c.ledger.charge(samples); err != nil {
+		return report{}, err
 	}
 	rep.Volume = crawlreplay.SummarizeVolumePeriods(c.volumes, periods)
 	slices.SortStableFunc(rep.Silences, func(a, b siteSilence) int {
 		return cmp.Or(cmp.Compare(b.Minutes, a.Minutes), cmp.Compare(a.Bundle, b.Bundle), cmp.Compare(a.Site, b.Site))
 	})
-	rep.Shape = c.shapes.report()
+	if rep.Shape, err = c.shapes.report(); err != nil {
+		return report{}, err
+	}
 	rep.Runs = []runResult{}
 	for _, r := range c.runs {
 		r.result.Scoring = r.scorer.Report()
@@ -593,7 +854,7 @@ func (c *calibration) report(tool crawlreplay.ToolRevision) report {
 		}
 		rep.Runs = append(rep.Runs, r.result)
 	}
-	return rep
+	return rep, nil
 }
 
 func minutes(spans []crawlreplay.Span) int64 {
@@ -605,20 +866,20 @@ func minutes(spans []crawlreplay.Span) int64 {
 }
 
 func newRunResult(g gridRun) runResult {
-	r := runResult{Run: g, ScopeLevels: map[uint8]int{}, MaxActive: map[uint8]int{}, Keys: map[uint8]int{}, Fixtures: []fixtureResult{}}
-	if g.Sketch != nil {
-		r.FootprintBytes = crawlreplay.Footprint(g.Params, *g.Sketch)
-	}
-	return r
+	return runResult{Run: g, ScopeLevels: map[uint8]int{}, MaxActive: map[uint8]int{}, Keys: map[uint8]int{}, Fixtures: []fixtureResult{}}
 }
 
 // addFixtures replays the synthetic fixtures cold, scored by suggestion.
+// Their work was reserved before the first bundle.
 func (r *runState) addFixtures(fixtures []crawlreplay.Fixture) error {
 	for _, f := range fixtures {
 		rep, err := crawlreplay.EvaluateSite(f.Site(), r.result.Run.Params,
 			crawlreplay.Options{Sketch: r.result.Run.Sketch, Shuffle: r.result.Run.Shuffle})
 		if err != nil {
-			return err
+			return gridError(err)
+		}
+		if rep.Incomplete > 0 {
+			return errLimits
 		}
 		fr := fixtureResult{Fixture: f.Name, Sketch: rep.Sketch}
 		for _, ep := range rep.Episodes {
@@ -633,7 +894,7 @@ func (r *runState) addFixtures(fixtures []crawlreplay.Fixture) error {
 
 type shapeTrackers map[string]*crawlreplay.ShapeTracker
 
-func (s shapeTrackers) report() shapeReport {
+func (s shapeTrackers) report() (shapeReport, error) {
 	all := &shapeAccumulator{lateness: map[int64]int64{}, keys: map[uint8][]float64{}, newKeys: map[uint8][]float64{}}
 	for _, tracker := range s {
 		all.add(tracker.Report())
@@ -645,11 +906,14 @@ type shapeAccumulator struct {
 	lateness      map[int64]int64
 	bindings      []float64
 	keys, newKeys map[uint8][]float64
+	overflow      bool // a merged lateness count overflowed
 }
 
 func (s *shapeAccumulator) add(sh crawlreplay.SiteShape) {
 	for v, n := range sh.Lateness {
-		s.lateness[v] += n
+		total, ok := checkedAdd(s.lateness[v], n)
+		s.overflow = s.overflow || !ok
+		s.lateness[v] = total
 	}
 	s.bindings = append(s.bindings, sh.WindowBindings...)
 	for level, v := range sh.WindowKeys {
@@ -660,8 +924,12 @@ func (s *shapeAccumulator) add(sh crawlreplay.SiteShape) {
 	}
 }
 
-func (s *shapeAccumulator) report() shapeReport {
-	out := shapeReport{Lateness: crawlreplay.SummarizeCounts(s.lateness), WindowBindings: crawlreplay.Summarize(s.bindings),
+func (s *shapeAccumulator) report() (shapeReport, error) {
+	lateness, err := crawlreplay.SummarizeCountsChecked(s.lateness)
+	if err != nil || s.overflow {
+		return shapeReport{}, errLimits
+	}
+	out := shapeReport{Lateness: lateness, WindowBindings: crawlreplay.Summarize(s.bindings),
 		WindowKeys: map[uint8]crawlreplay.Quantiles{}, NewKeysPerHour: map[uint8]crawlreplay.Quantiles{}}
 	for level, v := range s.keys {
 		out.WindowKeys[level] = crawlreplay.Summarize(v)
@@ -669,7 +937,7 @@ func (s *shapeAccumulator) report() shapeReport {
 	for level, v := range s.newKeys {
 		out.NewKeysPerHour[level] = crawlreplay.Summarize(v)
 	}
-	return out
+	return out, nil
 }
 
 func writeReport(path string, rep report) error {

@@ -16,31 +16,49 @@ type Quantiles struct {
 }
 
 // SummarizeCounts computes nearest-rank quantiles of a histogram that maps
-// each integer value to how often it occurred.
+// each integer value to how often it occurred. A histogram whose total
+// overflows summarizes as empty; SummarizeCountsChecked refuses it.
 func SummarizeCounts(hist map[int64]int64) Quantiles {
+	q, _ := SummarizeCountsChecked(hist)
+	return q
+}
+
+// SummarizeCountsChecked is SummarizeCounts, refusing a histogram whose
+// total overflows with ErrLimits.
+func SummarizeCountsChecked(hist map[int64]int64) (Quantiles, error) {
 	values := make([]int64, 0, len(hist))
 	var n int64
 	for v, c := range hist {
 		if c > 0 {
 			values = append(values, v)
-			n += c
+			var ok bool
+			if n, ok = checkedSum(n, c); !ok {
+				return Quantiles{}, overflow("histogram total")
+			}
 		}
 	}
 	if n == 0 {
-		return Quantiles{}
+		return Quantiles{}, nil
 	}
 	slices.Sort(values)
-	rank := func(q float64) float64 {
-		target := max(1, int64(math.Ceil(q*float64(n))))
+	rank := func(p int64) float64 {
+		target := nearestRank(n, p)
 		var seen int64
 		for _, v := range values {
+			// seen stays below target <= n, so it cannot overflow.
 			if seen += hist[v]; seen >= target {
 				return float64(v)
 			}
 		}
 		return float64(values[len(values)-1])
 	}
-	return Quantiles{N: int(n), P50: rank(0.50), P99: rank(0.99), Max: float64(values[len(values)-1])}
+	return Quantiles{N: int(n), P50: rank(50), P99: rank(99), Max: float64(values[len(values)-1])}, nil
+}
+
+// nearestRank is the 1-based nearest rank ceil(p*n/100) for a positive
+// sample size n and percent p in [1,100], without multiplying n.
+func nearestRank(n, p int64) int64 {
+	return n - (n/100*(100-p) + n%100*(100-p)/100)
 }
 
 // Summarize computes nearest-rank quantiles; an empty sample is all zero.
@@ -50,8 +68,9 @@ func Summarize(sample []float64) Quantiles {
 	}
 	s := slices.Clone(sample)
 	slices.Sort(s)
-	rank := func(q float64) float64 { return s[max(0, int(math.Ceil(q*float64(len(s))))-1)] }
-	return Quantiles{N: len(s), P50: rank(0.50), P99: rank(0.99), Max: s[len(s)-1]}
+	n := int64(len(s))
+	rank := func(p int64) float64 { return s[nearestRank(n, p)-1] }
+	return Quantiles{N: len(s), P50: rank(50), P99: rank(99), Max: s[len(s)-1]}
 }
 
 // HostVolume summarizes logged lines and bytes per minute over every
@@ -260,13 +279,40 @@ func (s *ShapeTracker) Report() SiteShape {
 	return out
 }
 
+// profileBytes is one key's hour-of-week profile: 168 slots of a mean and
+// a count.
+const profileBytes = 168 * (8 + 8)
+
 // Footprint estimates the retained bytes of one key's detector state: the
 // hour-of-week profile plus W minutes of summaries with m counters and h
 // hashes. It is a sizing aid for K1, K2 and S, not a measurement of
-// production code, which must be measured against this estimate.
+// production code, which must be measured against this estimate. A size
+// that overflows is math.MaxInt64; FootprintChecked reports it.
 func Footprint(p Params, s SketchParams) int64 {
+	if n, ok := FootprintChecked(p, s); ok {
+		return n
+	}
+	return math.MaxInt64
+}
+
+// FootprintChecked is Footprint, reporting overflow instead of saturating.
+func FootprintChecked(p Params, s SketchParams) (int64, bool) {
 	const bindingBytes = 1 + 8 // family byte and the IPv6 /64, the larger form
-	profile := int64(168 * (8 + 8))
-	perMinute := int64(s.M)*(bindingBytes+8+8) + int64(s.H)*8 + 8
-	return profile + int64(p.W)*perMinute
+	counters, ok := mulInt64(int64(s.M), bindingBytes+8+8)
+	if !ok {
+		return 0, false
+	}
+	hashes, ok := mulInt64(int64(s.H), 8)
+	if !ok {
+		return 0, false
+	}
+	perMinute, ok := checkedSum(counters, hashes, 8)
+	if !ok {
+		return 0, false
+	}
+	window, ok := mulInt64(int64(p.W), perMinute)
+	if !ok {
+		return 0, false
+	}
+	return checkedSum(profileBytes, window)
 }

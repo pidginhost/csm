@@ -3,6 +3,7 @@ package crawlreplay
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -43,6 +44,38 @@ func FuzzDecodeManifest(f *testing.F) {
 		}
 		if got := outputOf("", raw, 0).SHA256; m.Digest() != got {
 			t.Fatal("manifest digest differs from accepted bytes")
+		}
+	})
+}
+
+func FuzzParseLimits(f *testing.F) {
+	valid, err := json.Marshal(testLimits())
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(valid)
+	f.Add(append([]byte(`{"max_rows":1,`), valid[1:]...))
+	f.Add([]byte(`{"max_rows":null}`))
+	f.Add(append(valid, bytes.Repeat([]byte(" "), MaxLimitsFileBytes)...))
+	f.Add(valid[:len(valid)/2])
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		l, err := ParseLimits(raw)
+		if err != nil {
+			if !errors.Is(err, ErrLimits) {
+				t.Fatalf("refusal does not wrap ErrLimits: %v", err)
+			}
+			return
+		}
+		if err = l.Check(); err != nil {
+			t.Fatalf("accepted limits fail Check: %v", err)
+		}
+		encoded, err := json.Marshal(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := ParseLimits(encoded)
+		if err != nil || again != l {
+			t.Fatalf("accepted limits do not round trip: %+v %v", again, err)
 		}
 	})
 }

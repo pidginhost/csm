@@ -35,8 +35,12 @@ func TestCalibrateShapeSurvivesBundleBoundaries(t *testing.T) {
 			}
 			want := &shapeAccumulator{lateness: map[int64]int64{}, keys: map[uint8][]float64{}, newKeys: map[uint8][]float64{}}
 			want.add(crawlreplay.ShapeSite(crawlreplay.Site{Records: records, Coverage: spans}, x.Window))
-			if got := readReport(t, last.out).Shape; !reflect.DeepEqual(got, want.report()) {
-				t.Fatalf("split shape = %+v, want %+v", got, want.report())
+			wantShape, err := want.report()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readReport(t, last.out).Shape; !reflect.DeepEqual(got, wantShape) {
+				t.Fatalf("split shape = %+v, want %+v", got, wantShape)
 			}
 		})
 	}
@@ -73,7 +77,7 @@ func TestCalibrateSketchAccuracyUsesOnlyScoredTicks(t *testing.T) {
 	p := crawlreplay.Params{W: 5, R: 3, F: 1, K: 1, D: 4, C: 80,
 		Baseline: crawlreplay.BaselineParams{Alpha: 0.5, MinObs: 1, FloorPerMin: 1}}
 	sk := &crawlreplay.SketchParams{M: 4, H: 8, Hash: func(string) uint64 { return 0 }}
-	c, err := newCalibration(experiment{Window: 1, Runs: []gridRun{{Params: p, Sketch: sk}}, Truth: siteTruth("e1", attackSite)})
+	c, err := newCalibration(experiment{Window: 1, Runs: []gridRun{{Params: p, Sketch: sk}}, Truth: siteTruth("e1", attackSite)}, testLimits(t))
 	if err != nil {
 		t.Fatal(err)
 	}

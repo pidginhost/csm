@@ -368,6 +368,9 @@ func (sc *Scorer) Tick(t Tick) {
 		d.Requests[label] += n
 	}
 	for _, e := range t.Evaluations {
+		if e.Incomplete {
+			continue // unknown evidence has no margin to score
+		}
 		a1, a2 := sc.p.Margins(e.Residual, e.Distinct, e.Expected)
 		margin := Margin{A1: a1, A2: a2}
 		for _, es := range episodes {
@@ -490,6 +493,17 @@ func (sc *Scorer) Report() Scoring {
 	return out
 }
 
+// incompleteIn counts a tick's incomplete evaluations.
+func incompleteIn(t Tick) int64 {
+	var n int64
+	for _, e := range t.Evaluations {
+		if e.Incomplete {
+			n++
+		}
+	}
+	return n
+}
+
 func cloneFindingEvent(e FindingEvent) FindingEvent {
 	e.Labels = maps.Clone(e.Labels)
 	e.Scope = cloneScope(e.Scope)
@@ -593,6 +607,11 @@ func (pr *Pairing) Sketch(t Tick) {
 	exact := pr.anomalous[sm]
 	delete(pr.anomalous, sm)
 	for _, e := range t.Evaluations {
+		if e.Incomplete {
+			// Neither a bound nor a decision: not lost, extra or exceeded.
+			delete(exact, e.Key)
+			continue
+		}
 		pr.acc.MaxResidualError = max(pr.acc.MaxResidualError, e.ExactResidual-e.Residual)
 		pr.acc.MaxDistinctError = max(pr.acc.MaxDistinctError, e.ExactDistinct-e.Distinct)
 		if e.Residual > e.ExactResidual || e.Distinct > e.ExactDistinct {
@@ -645,6 +664,9 @@ type Report struct {
 	Keys           map[uint8]int   `json:"keys"`         // distinct keys seen, per level
 	MaxBindings    int64           `json:"max_bindings"` // most distinct bindings in one key's window
 	Sketch         *SketchAccuracy `json:"sketch,omitempty"`
+	// Incomplete counts evaluations of either session whose numbers were
+	// not finite; any makes the report unusable as evidence.
+	Incomplete int64 `json:"incomplete,omitempty"`
 }
 
 // EvaluateSite replays one site cold, every covered minute scored and in
@@ -669,7 +691,11 @@ func EvaluateSite(site Site, p Params, o Options) (Report, error) {
 			return Report{}, err
 		}
 		pairing = NewPairing()
-		if err = exact.Feed(seg, func(t Tick) error { pairing.Exact(t); return nil }); err != nil {
+		if err = exact.Feed(seg, func(t Tick) error {
+			rep.Incomplete += incompleteIn(t)
+			pairing.Exact(t)
+			return nil
+		}); err != nil {
 			return Report{}, err
 		}
 	}
@@ -679,6 +705,7 @@ func EvaluateSite(site Site, p Params, o Options) (Report, error) {
 	}
 	seen := map[KeyID]bool{}
 	err = s.Feed(seg, func(t Tick) error {
+		rep.Incomplete += incompleteIn(t)
 		scorer.Tick(t)
 		if pairing != nil {
 			pairing.Sketch(t)

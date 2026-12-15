@@ -3,6 +3,7 @@ package crawlreplay
 import (
 	"cmp"
 	"errors"
+	"math"
 	"math/rand/v2"
 	"slices"
 )
@@ -56,11 +57,8 @@ type SessionConfig struct {
 }
 
 func (c SessionConfig) validate() error {
-	if err := c.Params.Validate(); err != nil {
+	if err := (WorkloadRun{Params: c.Params, Sketch: c.Sketch}).validate(); err != nil {
 		return err
-	}
-	if c.Sketch != nil && (c.Sketch.M <= c.Params.K || c.Sketch.H < c.Params.D+c.Params.K) {
-		return ErrParams
 	}
 	if c.IdentityVersion < 0 {
 		return ErrParams
@@ -446,10 +444,26 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 			tick.Evaluations = append(tick.Evaluations, s.evaluate(ks, id, m))
 		}
 	}
+	// Incomplete evidence is unknown: it widens no scope, starts or clears
+	// no finding and trains nothing.
+	var incomplete map[KeyID]bool
+	for _, e := range tick.Evaluations {
+		if e.Incomplete {
+			unknown = append(unknown, e.Key)
+			if incomplete == nil {
+				incomplete = map[KeyID]bool{}
+			}
+			incomplete[e.Key] = true
+		}
+	}
 	tick.Scope = selectScope(tick.Evaluations, p.C, unknown)
 	for _, e := range tick.Evaluations {
 		ks := site.active[e.Key]
 		switch {
+		case e.Incomplete:
+			if ks.finding != nil {
+				ks.finding.uncertain = true
+			}
 		case e.Anomalous && ks.finding == nil:
 			ks.finding = &finding{since: m, pin: ks.baseline.Pin(m)}
 			tick.Events = append(tick.Events, s.event(name, site, e, tick.Scope, m))
@@ -469,7 +483,7 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 		if mc := ks.minutes[m]; mc != nil {
 			total = mc.total
 		}
-		if ks.finding == nil && (judged[id] || total == 0) && site.state(id, m) == StateNormal {
+		if ks.finding == nil && !incomplete[id] && (judged[id] || total == 0) && site.state(id, m) == StateNormal {
 			ks.baseline.Observe(m, total)
 		}
 		ks.learnedTo = m
@@ -499,6 +513,8 @@ func (s *ReplaySession) evaluate(ks *keyState, id KeyID, m int64) Evaluation {
 	}
 	e.ExactAnomalous = p.anomalous(e.ExactResidual, e.ExactDistinct, e.Expected)
 	e.Residual, e.Distinct, e.Anomalous = e.ExactResidual, e.ExactDistinct, e.ExactAnomalous
+	a1, _ := p.Margins(e.ExactResidual, e.ExactDistinct, e.Expected)
+	e.Incomplete = math.IsNaN(a1)
 	if s.cfg.Sketch != nil {
 		minutes := make([]*keySketch, 0, p.W)
 		for j := m - int64(p.W) + 1; j <= m; j++ {
@@ -506,10 +522,17 @@ func (s *ReplaySession) evaluate(ks *keyState, id KeyID, m int64) Evaluation {
 				minutes = append(minutes, sk)
 			}
 		}
-		bounds := composeSketches(minutes, p.K, s.cfg.Sketch.H)
+		bounds, err := composeSketchesChecked(minutes, p.K, s.cfg.Sketch.H)
 		e.Residual, e.Distinct = bounds.LN, bounds.LD
+		a1, _ = p.Margins(e.Residual, e.Distinct, e.Expected)
+		e.Incomplete = e.Incomplete || err != nil || math.IsNaN(a1)
 		e.Anomalous = p.anomalous(e.Residual, e.Distinct, e.Expected)
 	}
+	if e.Incomplete {
+		e.Anomalous, e.ExactAnomalous = false, false
+	}
+	// The report serializes Expected; JSON has no infinity.
+	e.Expected = min(e.Expected, math.MaxFloat64)
 	return e
 }
 

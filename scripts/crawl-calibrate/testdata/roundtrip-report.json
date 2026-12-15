@@ -1,6 +1,7 @@
 {
   "provenance": {
     "experiment_sha256": "466cdb962d2b2f62be0ad64358ef9e61cabff6b32a6ad1f6f9eba26a4fce0adc",
+    "limits_sha256": "7f897e24efbcc5d3cf47b491858b22e66902e225755c061e98d3fa821256edc1",
     "calibrator": {
       "revision": "dddddddddddddddddddddddddddddddddddddddd",
       "dirty": false,
