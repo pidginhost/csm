@@ -336,26 +336,9 @@ func (inst *Installer) Install() error {
 	return nil
 }
 
-func (inst *Installer) Uninstall(purge bool) error {
-	fmt.Println("=== Continuous Security Monitor - Uninstall ===")
-	ops := inst.ops()
-
-	if ops.getuid() != 0 {
-		return fmt.Errorf("uninstall must be run as root")
-	}
-
-	_ = ops.runCommand("systemctl", "stop", "csm.service")
-	if ops.daemonLive() {
-		return fmt.Errorf("csm.service is still running; refusing to remove files")
-	}
-	releaseStateLock, lockErr := ops.acquireStateLock(inst.StatePath)
-	if lockErr != nil {
-		return fmt.Errorf("csm.service state lock is held; refusing to remove files: %w", lockErr)
-	}
-	defer releaseStateLock()
-	if ops.daemonLive() {
-		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
-	}
+// Until the service unit is removed, an interrupted uninstall can still
+// leave a daemon the operator can start again.
+func (inst *Installer) removeService(ops installerOperations, purge bool) error {
 	if purge {
 		if err := ops.preflightMailPurge(); err != nil {
 			return fmt.Errorf("purge stopped: %w", err)
@@ -368,12 +351,12 @@ func (inst *Installer) Uninstall(purge bool) error {
 	}
 	// The mail workers need the installed binary and their lookups.
 	if err := ops.revertMailIntegrations(); err != nil {
-		return fmt.Errorf("reverting mail integrations, CSM kept: %w", err)
+		return fmt.Errorf("reverting mail integrations: %w", err)
 	}
 	fmt.Println("  mail integrations reverted")
 	if purge {
 		if err := ops.mailPurgeBlocker(); err != nil {
-			return fmt.Errorf("purge stopped, CSM kept: %w", err)
+			return fmt.Errorf("purge stopped: %w", err)
 		}
 	}
 	if _, statErr := os.Stat(inst.BinaryPath); statErr == nil {
@@ -388,7 +371,7 @@ func (inst *Installer) Uninstall(purge bool) error {
 	}
 	if purge {
 		if err := ops.purgeMailState(); err != nil {
-			return fmt.Errorf("purging mail state, CSM kept: %w", err)
+			return fmt.Errorf("purging mail state: %w", err)
 		}
 	}
 	if err := ops.removeCommandLink(inst.CommandPath, inst.BinaryPath); err != nil {
@@ -401,7 +384,42 @@ func (inst *Installer) Uninstall(purge bool) error {
 		_ = ops.runCommand("systemctl", "stop", name)
 		_ = ops.runCommand("systemctl", "disable", name)
 	}
-	for _, name := range []string{"csm.service", "csm.timer", "csm-critical.service", "csm-critical.timer", "csm-deep.service", "csm-deep.timer"} {
+	return removeInstallerPath(ops.remove, systemdUnitPath)
+}
+
+func (inst *Installer) Uninstall(purge bool) error {
+	fmt.Println("=== Continuous Security Monitor - Uninstall ===")
+	ops := inst.ops()
+
+	if ops.getuid() != 0 {
+		return fmt.Errorf("uninstall must be run as root")
+	}
+
+	stopErr := ops.runCommand("systemctl", "stop", "csm.service")
+	if ops.daemonLive() {
+		return fmt.Errorf("csm.service is still running; refusing to remove files")
+	}
+	releaseStateLock, lockErr := ops.acquireStateLock(inst.StatePath)
+	if lockErr != nil {
+		return fmt.Errorf("csm.service state lock is held; refusing to remove files: %w", lockErr)
+	}
+	defer releaseStateLock()
+	if ops.daemonLive() {
+		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
+	}
+	if err := inst.removeService(ops, purge); err != nil {
+		// A retry after partial removal can find no unit or executable
+		// even when the daemon is no longer running.
+		if stopErr != nil {
+			return fmt.Errorf("%w. Could not stop csm.service (%v). Check its status before restarting", err, stopErr)
+		}
+		info, statErr := os.Stat(inst.BinaryPath)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return fmt.Errorf("%w. CSM is stopped. Check the executable at %s before restarting", err, inst.BinaryPath)
+		}
+		return fmt.Errorf("%w. CSM is stopped. To start it again, run systemctl start csm", err)
+	}
+	for _, name := range []string{"csm.timer", "csm-critical.service", "csm-critical.timer", "csm-deep.service", "csm-deep.timer"} {
 		if err := removeInstallerPath(ops.remove, "/etc/systemd/system/"+name); err != nil {
 			return err
 		}
