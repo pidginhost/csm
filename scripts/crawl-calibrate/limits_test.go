@@ -249,3 +249,234 @@ func TestCumulativeLimits(t *testing.T) {
 		t.Fatal("unexpected report")
 	}
 }
+
+func TestLimitsBeforeFileOpen(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	missing := filepath.Join(b.dir, "absent")
+	for name, edit := range map[string]func(*experiment, *crawlreplay.ExperimentLimits){
+		"period": func(x *experiment, l *crawlreplay.ExperimentLimits) {
+			l.MaxCoverageMinutes = 79
+			x.Bundles[0].Coverage = missing
+		},
+		"rows": func(x *experiment, l *crawlreplay.ExperimentLimits) { l.MaxRows = 4399; x.Bundles[0].Volume = missing },
+		"records": func(x *experiment, l *crawlreplay.ExperimentLimits) {
+			l.MaxSiteRecords = 4159
+			x.Bundles[0].Records = missing
+		},
+		"score": func(x *experiment, _ *crawlreplay.ExperimentLimits) {
+			x.Bundles[0].Score[0].To = math.MaxInt64
+			x.Bundles[0].Manifest = missing
+		},
+		"state": func(x *experiment, _ *crawlreplay.ExperimentLimits) {
+			x.Bundles[0].States[0].To = math.MaxInt64
+			x.Bundles[0].Manifest = missing
+		},
+		"controls": func(x *experiment, l *crawlreplay.ExperimentLimits) {
+			x.Fixtures = []crawlreplay.Fixture{}
+			l.MaxEntries = 3
+			x.Bundles[0].Manifest = missing
+		},
+		"fixture": func(x *experiment, l *crawlreplay.ExperimentLimits) {
+			l.MaxEntries = 5000
+			x.Bundles[0].Manifest = missing
+		},
+		"truth copies": func(x *experiment, l *crawlreplay.ExperimentLimits) {
+			x.Fixtures = []crawlreplay.Fixture{}
+			x.Runs = append(x.Runs, x.Runs[0], x.Runs[0], x.Runs[0])
+			l.MaxEntries = 20
+			x.Bundles[0].Manifest = missing
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, l := b.experiment(), testLimits(t)
+			edit(&x, &l)
+			args := b.with(t, x)
+			args[5] = filepath.Join(t.TempDir(), "limits.json")
+			raw, err := json.Marshal(l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(args[5], raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = run(args, testEnv()); !errors.Is(err, errLimits) {
+				t.Fatalf("got %v, want limits before file open", err)
+			}
+			if _, err = os.Stat(b.out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("unexpected report")
+			}
+		})
+	}
+}
+
+func TestLimitsRetainWindowEntries(t *testing.T) {
+	l := testLimits(t)
+	c, err := newCalibration(experiment{Window: 2}, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for minute := int64(1); minute <= 3; minute++ {
+		c.begin(experimentBundle{Coverage: "proof"})
+		c.minutes[attackSite] = []crawlreplay.Span{{From: minute, To: minute}}
+		var rows []crawlreplay.Record
+		if minute == 1 {
+			rows = crawlreplay.NewSynth(attackSite, 1).Rotating(crawlreplay.Traffic{From: minute, To: minute, PerMinute: 100}, 1)
+		}
+		if err = c.replaySite(attackSite, rows); err != nil {
+			t.Fatal(err)
+		}
+		if minute < 3 && c.ledger.entries < 100 {
+			t.Errorf("minute %d retained bindings charged as %d", minute, c.ledger.entries)
+		}
+		if minute == 3 && c.ledger.entries >= 100 {
+			t.Errorf("expired window still held %d", c.ledger.entries)
+		}
+	}
+}
+
+func TestLimitsHostVolumeOverflow(t *testing.T) {
+	c, err := newCalibration(experiment{Window: 1}, testLimits(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.volumes = []crawlreplay.Volume{{Site: attackSite, Minute: 1, Lines: 1, Bytes: math.MaxInt64}, {Site: quietSite, Minute: 1, Lines: 1, Bytes: 1}}
+	c.bundles = []bundleProvenance{{Period: crawlreplay.Span{From: 1, To: 1}}}
+	if _, err = c.report(calibratorTool()); !errors.Is(err, errLimits) {
+		t.Fatalf("host byte total overflow: %v", err)
+	}
+}
+
+func TestLimitsScoreAndReportSamples(t *testing.T) {
+	x := (bundle{}).experiment()
+	x.Fixtures = nil
+	c, err := newCalibration(x, testLimits(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.ledger
+	g.l.MaxEntries = g.entries + 1
+	tick := crawlreplay.Tick{Scored: true, Events: []crawlreplay.FindingEvent{{Scope: crawlreplay.Scope{Keys: attackKeys}}}}
+	if err = c.runs[0].admit(tick); !errors.Is(err, errLimits) {
+		t.Errorf("event details not reserved: %v", err)
+	}
+	g.l.MaxEntries = testLimits(t).MaxEntries
+	c.begin(experimentBundle{Coverage: "proof"})
+	c.minutes[attackSite] = []crawlreplay.Span{{From: 1, To: 20}}
+	if err = c.replaySite(attackSite, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.l.MaxWorkUnits = g.work
+	if _, err = c.report(calibratorTool()); !errors.Is(err, errLimits) {
+		t.Errorf("unbudgeted shape report: %v", err)
+	}
+}
+
+func TestLimitsStreamBeyondDeclarations(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	rewrite(t, b, func(m *crawlreplay.Manifest) {
+		for i := range m.Outputs {
+			m.Outputs[i].Rows = 0
+		}
+	})
+	x := b.experiment()
+	x.Fixtures = []crawlreplay.Fixture{}
+	x.Runs = []gridRun{}
+	x.Bundles[0].Coverage = ""
+	l := testLimits(t)
+	l.MaxWorkUnits = 50
+	c, err := newCalibration(x, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.bundle(x.Bundles[0]); !errors.Is(err, errLimits) {
+		t.Fatalf("work refusal %v", err)
+	}
+	if len(c.volumes) > 50 {
+		t.Fatalf("processed %d undeclared volume rows before refusal", len(c.volumes))
+	}
+}
+
+func TestLimitsCheckProofBeforeOutputs(t *testing.T) {
+	b := writeBundle(t, bundleOptions{spans: func(p crawlreplay.Span) ([]crawlreplay.Span, []crawlreplay.Exclusion) {
+		return []crawlreplay.Span{{From: p.From, To: math.MaxInt64}}, nil
+	}})
+	x := b.experiment()
+	x.Bundles[0].Volume = filepath.Join(b.dir, "absent")
+	if err := run(b.with(t, x), testEnv()); !errors.Is(err, errLimits) {
+		t.Fatalf("proof precedence: %v", err)
+	}
+}
+
+func TestLimitsScoreStateDuration(t *testing.T) {
+	b := writeBundle(t, bundleOptions{})
+	for _, field := range []string{"score", "state"} {
+		x := b.experiment()
+		x.Bundles[0].Manifest = filepath.Join(b.dir, "absent")
+		if field == "score" {
+			x.Bundles[0].Score[0].To += testLimits(t).MaxCoverageMinutes
+		} else {
+			x.Bundles[0].States[0].To += testLimits(t).MaxCoverageMinutes
+		}
+		if err := run(b.with(t, x), testEnv()); !errors.Is(err, errLimits) {
+			t.Errorf("%s: %v", field, err)
+		}
+	}
+}
+
+func TestLimitsBoundScorerExpansion(t *testing.T) {
+	x := (bundle{}).experiment()
+	x.Fixtures = nil
+	x.Runs[0].Sketch = nil
+	x.Runs[0].Params.W = 1
+	for i := uint64(1); i <= 50; i++ {
+		x.Truth = append(x.Truth, siteTruth("e"+crawlreplay.SynthKey(i), attackSite)...)
+	}
+	l := testLimits(t)
+	c, err := newCalibration(x, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.begin(experimentBundle{Coverage: "proof", Score: []crawlreplay.Span{{From: 1, To: 100}}})
+	c.minutes[attackSite] = c.spec.Score
+	var rows []crawlreplay.Record
+	s := crawlreplay.NewSynth(attackSite, 1)
+	for i := uint64(1); i <= 50; i++ {
+		rows = append(rows, s.Rotating(crawlreplay.Traffic{From: 1, To: 100, PerMinute: 1, L1: crawlreplay.SynthKey(i), L2: crawlreplay.SynthKey(100), Label: crawlreplay.LabelAttack, Episode: "e" + crawlreplay.SynthKey(i)}, 1)...)
+	}
+	// The scorer can visit each episode for each active key on every tick.
+	c.ledger.l.MaxWorkUnits = 160000
+	if err = c.replaySite(attackSite, rows); !errors.Is(err, errLimits) {
+		t.Errorf("scorer expansion: %v", err)
+	}
+}
+
+func TestLimitsArrayPass(t *testing.T) {
+	raw := []byte(`{"sites":[{"spans":[1,2]},{}],"other":[1,2,3]}`)
+	if n, err := countElements(raw, 7, "sites", 2); err != nil || n != 7 {
+		t.Fatalf("inclusive total = %d, %v", n, err)
+	}
+	for _, tc := range [][2]int{{6, 2}, {7, 1}} {
+		if _, err := countElements(raw, int64(tc[0]), "sites", tc[1]); !errors.Is(err, errLimits) {
+			t.Errorf("caps %v: %v", tc, err)
+		}
+	}
+}
+
+func TestLimitsReportReleasesScratch(t *testing.T) {
+	c, err := newCalibration(experiment{Window: 1}, testLimits(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.begin(experimentBundle{Coverage: "proof"})
+	c.minutes[attackSite] = []crawlreplay.Span{{From: 1, To: 20}}
+	if err = c.replaySite(attackSite, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := c.ledger.entries
+	if _, err = c.report(calibratorTool()); err != nil {
+		t.Fatal(err)
+	}
+	if after := c.ledger.entries; after != before {
+		t.Errorf("entries before report %d, after %d", before, after)
+	}
+}

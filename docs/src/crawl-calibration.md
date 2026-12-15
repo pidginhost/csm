@@ -262,7 +262,7 @@ go build -o "$RECORDING_DIR/crawl-calibrate" ./scripts/crawl-calibrate
 
 ### The experiment file
 
-The experiment file lists the bundles in chronological order, the parameter sets to replay and the truth of every scored episode. Paths are relative to the experiment file's directory unless absolute. Like the inventory, it must be a regular file in its exact JSON form:
+The experiment file lists the bundles in chronological order, the parameter sets to replay and the truth of every scored episode. Paths are relative to the experiment file's directory unless absolute. The experiment must be a regular file in its exact JSON form, at most 1 MiB.
 
 ```json
 {
@@ -334,19 +334,21 @@ The report records the SHA-256 of the limits file.
 
 Each run reserves `max_keys` keys in each of its sessions. A key holds its hour-of-week profile and its window totals. With a sketch it also holds the footprint estimate, and the run keeps an independent exact session. One fixture replay at a time adds its four keys.
 
-Work units estimate replay operations. Each row costs its bucketing and, at each of its keys, entering and leaving a window and W residual scans. Each covered minute of each key costs W expectations and, with a sketch, the composition of W summaries. Diagnostics, scorers, rows read and report samples are counted too. Fixture work is reserved before the first bundle is read.
+Work units estimate replay operations. Each row costs its bucketing and, at each of its keys, entering and leaving a window and W residual scans. Each covered minute of each key costs W expectations and, with a sketch, the composition of W summaries. Sketch updates include scanning counters and moving hashes. The estimate also covers metadata, diagnostics, episode comparisons and report samples.
 
-Metadata entries are held while what they count lives. Identities, sites, keys, diagnostic samples, state declarations, episode minutes and retained volume rows stay held for the whole experiment. Manifest and proof array elements, validator maps, records of the site being replayed, window bindings and pending paired ticks are held until they are dropped.
+The tool reserves fixture work, including client generation, before reading any bundle. It checks the largest fixture against the entry budget then checks each fixture again alongside retained bundle data before generating it.
+
+The entry budget covers the experiment, truth tables, identities, sites, keys, diagnostic samples, state declarations, episode minutes, volume rows and finding details. Temporary reservations cover metadata copies, validator maps, record copies, pending comparisons and report calculations. The tool reserves upper bounds before each replay. Window entries still in use stay charged across bundles until they expire.
 
 #### When an experiment is refused
 
 The limits are checked before anything they bound is read or allocated:
 
 1. An unreadable or malformed limits file is refused before the experiment is read.
-2. Before any bundle is opened, the experiment's parameter sets and fixtures are checked. A parameter outside its domain is a grid error. A cap that is passed or arithmetic that would overflow is a limits refusal.
-3. Each manifest's period, sites, rows and site records are checked before its outputs are read.
-4. While bundles stream, every read, row, key, entry, work reservation and finding event is checked before it is taken.
-5. An evaluation whose numbers are not finite is unknown evidence. The replay is refused rather than report it.
+2. Before opening any bundle, the tool checks the parameter sets, fixtures, scoring spans and learning states. A parameter outside its domain is a grid error. Exceeding a cap or overflowing a calculation is a limits refusal.
+3. The tool checks each manifest's period, sites, rows and site records before opening the proof. It checks proof times before opening either stream.
+4. The tool checks actual bytes and rows independently of declared totals. A byte limit takes precedence over a decoding error caused by the interrupted read.
+5. An evaluation with a non-finite result leaves an active finding uncertain. It cannot start or clear a finding, train a baseline or count as a judged minute. Calibration stops without a report.
 
 A limits refusal writes no report. Its message is fixed: `experiment exceeds its limits`.
 

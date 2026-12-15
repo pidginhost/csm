@@ -162,20 +162,199 @@ func sumProducts(terms ...[2]int64) (int64, bool) {
 
 // countElements counts the array elements in a JSON document with a
 // streaming token pass, before decoding allocates them.
-func countElements(raw []byte) (int64, error) {
+func countElements(raw []byte, remaining int64, field string, limit int) (int64, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw))
 	var n int64
+	var limited bool
 	for {
-		if depth := dec.StackDepth(); depth > 0 {
-			if kind, _ := dec.StackIndex(depth); kind == '[' && dec.PeekKind() != ']' && dec.PeekKind() != 0 {
-				n++
+		depth := dec.StackDepth()
+		kind, index := dec.StackIndex(depth)
+		if kind == '[' && dec.PeekKind() != ']' && dec.PeekKind() != 0 {
+			if n >= remaining || (depth == 2 && limited && index >= int64(limit)) {
+				return 0, errLimits
 			}
+			n++
 		}
-		if _, err := dec.ReadToken(); err != nil {
+		tok, err := dec.ReadToken()
+		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return n, nil
 			}
 			return 0, err
 		}
+		if depth == 1 && kind == '{' && index%2 == 0 && tok.Kind() == '"' {
+			limited = tok.String() == field
+		}
 	}
+}
+
+type episodeSite struct{ site, episode string }
+
+// reserveControls counts the decoded controls, scorer-owned truth tables
+// and per-run results before creating sessions or opening any bundle.
+func (c *calibration) reserveControls() error {
+	truth := int64(len(c.x.Truth))
+	for _, tr := range c.x.Truth {
+		truth += int64(len(tr.Keys))
+	}
+	runs := int64(len(c.x.Runs))
+	terms := [][2]int64{{truth, c.sessions}, {int64(len(c.x.Truth)), c.sessions}, {int64(len(c.x.Fixtures)), runs}, {runs, 1}}
+	if err := c.ledger.chargeAll(terms...); err != nil {
+		return err
+	}
+	_, err := c.ledger.holdAll(append(terms, [2]int64{c.x.entries, 1})...)
+	return err
+}
+
+// reserveSite accounts for keys as they arrive, before growing any key
+// index. All sessions see the same eligible records and key identities.
+func (c *calibration) reserveSite(name string, records, restricted []crawlreplay.Record, cov []crawlreplay.Span) (int64, error) {
+	g := c.ledger
+	all, rows, covered := int64(len(records)), int64(len(restricted)), minutes(cov)
+	if err := g.chargeAll([2]int64{all, 1}, [2]int64{rows, 1}); err != nil {
+		return 0, err
+	}
+	for i := range restricted {
+		rec := &restricted[i]
+		if rec.Class == crawlreplay.ClassOther || rec.Infra {
+			continue
+		}
+		for _, id := range eligibleKeys(rec) {
+			k := siteKey{name, id}
+			if c.keys[k] {
+				continue
+			}
+			if int64(len(c.keys)) >= g.l.MaxKeys {
+				return 0, errLimits
+			}
+			// Identity, diagnostic first-seen index and run key counts.
+			if err := g.hold(2 + int64(len(c.runs))); err != nil {
+				return 0, err
+			}
+			c.keys[k] = true
+			c.siteKeys[name]++
+		}
+	}
+	keys := c.siteKeys[name]
+	if err := g.chargeAll([2]int64{covered, keys + 1}); err != nil {
+		return 0, err
+	}
+	// Lateness has at most one new bucket per row. The other
+	// diagnostics add at most seven samples per minute.
+	if _, err := g.holdAll([2]int64{all, 1}, [2]int64{covered, 7}); err != nil {
+		return 0, err
+	}
+	// Each row can add a record and a binding to the diagnostic
+	// window, plus minute and aggregate binding and label counts
+	// at three levels in each session.
+	window, windowErr := g.holdAll([2]int64{rows, 2 + 12*c.sessions})
+	if windowErr != nil {
+		return 0, windowErr
+	}
+	c.windows[name] += window
+	if c.sessions == 0 {
+		return 0, nil
+	}
+
+	// Even an ineligible record may establish a fallback onset. Count
+	// the distinct episode minutes before Observe retains them.
+	type episodeMinute struct {
+		episode string
+		minute  int64
+	}
+	seen := map[episodeMinute]bool{}
+	for _, r := range records {
+		if r.Episode == "" {
+			continue
+		}
+		es := episodeSite{name, r.Episode}
+		if !c.onsets[es] {
+			if err := g.hold(1 + 2*c.sessions); err != nil {
+				return 0, err
+			}
+			c.onsets[es] = true
+		}
+		if r.Class == crawlreplay.ClassOther || r.Infra {
+			continue
+		}
+		em := episodeMinute{r.Episode, r.T / 60}
+		if !seen[em] {
+			if err := g.hold(c.sessions); err != nil {
+				return 0, err
+			}
+			seen[em] = true
+		}
+	}
+	states := int64(len(c.spec.Score) + len(cov))
+	for _, st := range c.spec.States {
+		if st.Site == "" || st.Site == name {
+			states++
+		}
+	}
+	// Each scoring interval or coverage break can begin a scored
+	// interval with active keys. Bound those starts and UTC day rows.
+	var days, starts int64
+	if len(c.spec.Score) > 0 {
+		for _, span := range cov {
+			days += span.To/1440 - span.From/1440 + 1
+		}
+		starts = min(covered, int64(len(c.spec.Score)+len(cov)-1))
+	}
+	perSession, ok := sumProducts([2]int64{states, 1}, [2]int64{days, 2}, [2]int64{starts, keys})
+	if !ok {
+		return 0, errLimits
+	}
+	if _, err := g.holdAll([2]int64{perSession, c.sessions}); err != nil {
+		return 0, err
+	}
+	var pending int64
+	for _, r := range c.runs {
+		run := r.result.Run
+		work, err := crawlreplay.SegmentWork(run.workload(), rows, covered, keys)
+		if err != nil {
+			return 0, errLimits
+		}
+		if err = g.chargeAll([2]int64{work, 1}, [2]int64{all, run.sessions()}); err != nil {
+			return 0, err
+		}
+		if r.pairing != nil && len(c.spec.Score) > 0 {
+			// Only one run has pending decisions and transitions at once.
+			pending = min(covered, minutes(c.spec.Score))
+		}
+	}
+	// Scorers visit known onsets on every tick, including training.
+	scans, ok := sumProducts([2]int64{covered, c.sessions})
+	if !ok {
+		return 0, errLimits
+	}
+	// Each evaluation and each transition can check every truth key
+	// at the site. Onsets without truth still take a lookup.
+	comparisons := int64(len(c.onsets))
+	for _, tr := range c.x.Truth {
+		if tr.Site == name && c.onsets[episodeSite{name, tr.Episode}] {
+			comparisons += int64(len(tr.Keys))
+		}
+	}
+	visits, ok := sumProducts([2]int64{scans, keys})
+	if !ok {
+		return 0, errLimits
+	}
+	if err := g.chargeAll([2]int64{scans, int64(len(c.onsets))}, [2]int64{visits, comparisons}); err != nil {
+		return 0, err
+	}
+	return g.holdAll([2]int64{pending, 2 * keys}, [2]int64{all, 1})
+}
+
+// releaseWindows keeps the actual surviving entries charged across
+// bundles until the corresponding windows expire or coverage breaks.
+func (c *calibration) releaseWindows(name string) {
+	n := c.shapes[name].WindowEntries()
+	for _, r := range c.runs {
+		n += r.session.WindowEntries(name)
+		if r.exact != nil {
+			n += r.exact.WindowEntries(name)
+		}
+	}
+	c.ledger.release(c.windows[name] - n)
+	c.windows[name] = n
 }

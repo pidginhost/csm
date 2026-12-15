@@ -307,3 +307,158 @@ func TestBundleBudgetStreamRefusals(t *testing.T) {
 		t.Fatalf("cut row: %v, want max_input_bytes", err)
 	}
 }
+
+func TestLimitsBeforeReplay(t *testing.T) {
+	p := fixtureParams()
+	sketch := &SketchParams{M: 64, H: 128}
+	r := WorkloadRun{Params: p, Sketch: sketch}
+	f := Fixture{Name: "small", Background: 1, Pool: 100000, Minutes: 1, PerMinute: 1, Q: 1}
+	for name, tc := range map[string]struct {
+		edit func(*ExperimentLimits, *Fixture)
+		want string
+	}{
+		"top":            {func(l *ExperimentLimits, _ *Fixture) { l.MaxSiteRecords = math.MaxInt64 / int64(p.W) }, "overflow"},
+		"pool work":      {func(l *ExperimentLimits, _ *Fixture) { l.MaxWorkUnits = 90000 }, "max_work_units"},
+		"window entries": {func(l *ExperimentLimits, f *Fixture) { f.PerMinute, f.Pool, l.MaxEntries = 100, 1, 200 }, "max_entries"},
+		"paired minutes": {func(l *ExperimentLimits, f *Fixture) { f.Pool, f.Train, l.MaxEntries = 1, 100, 250 }, "max_entries"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, fixture := testLimits(), f
+			tc.edit(&l, &fixture)
+			err := l.Validate(Workload{Runs: []WorkloadRun{r}, Fixtures: []Fixture{fixture}})
+			var le *LimitError
+			if !errors.As(err, &le) || le.Limit != tc.want {
+				t.Fatalf("got %v, want %s", err, tc.want)
+			}
+		})
+	}
+	// Inserting a hash may shift every bottom-H entry.
+	work, err := SegmentWork(r, 1000, 1, 1)
+	if err != nil || work < 3*1000*int64(sketch.M+sketch.H) {
+		t.Fatalf("insert work %d, %v", work, err)
+	}
+}
+
+func TestBudgetZeroReadAndStickyDecode(t *testing.T) {
+	l := testLimits()
+	l.MaxInputBytes = 1
+	b, err := NewInputBudget(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.NewReader("abc")
+	r := b.Reader(src)
+	if _, err = r.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if n, readErr := r.Read(nil); n != 0 || readErr != nil || src.Len() != 2 {
+		t.Errorf("empty read %d %v remaining %d", n, readErr, src.Len())
+	}
+	err = ReadVolume(r, func(Volume) error { t.Fatal("unexpected row"); return nil })
+	if !errors.Is(err, ErrLimits) || !errors.Is(b.Err(), ErrLimits) || src.Len() != 1 {
+		t.Fatalf("decode = %v, remaining %d", err, src.Len())
+	}
+}
+
+func TestIncompleteCannotScore(t *testing.T) {
+	p := fixtureParams()
+	p.W, p.F, p.Baseline.FloorPerMin = 1, math.SmallestNonzeroFloat64, math.SmallestNonzeroFloat64
+	site := Fixture{Name: "unknown", Minutes: 1, PerMinute: 100, Q: 1}.Site()
+	rep, err := EvaluateSite(site, p, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Incomplete != 3 || len(rep.Events) != 0 || len(rep.Episodes) != 1 || rep.Episodes[0].Status != OutcomeUnscored ||
+		len(rep.SiteDays) != 1 || rep.SiteDays[0].Judged != 0 {
+		t.Errorf("unknown evidence scored as %+v", rep)
+	}
+	if _, err := json.Marshal(rep); err != nil {
+		t.Fatal(err)
+	}
+	id := KeyID{Level: 3}
+	unknown := Tick{Minute: 1, Evaluations: []Evaluation{{Key: id, Incomplete: true}}}
+	positive := Tick{Minute: 1, Evaluations: []Evaluation{{Key: id, Anomalous: true}}, Events: []FindingEvent{{Key: id}}}
+	for _, pair := range [][2]Tick{{unknown, positive}, {positive, unknown}} {
+		pr := NewPairing()
+		pr.Exact(pair[0])
+		pr.Sketch(pair[1])
+		if got := pr.Accuracy(); got != (SketchAccuracy{}) {
+			t.Errorf("unknown comparison %+v", got)
+		}
+	}
+}
+
+func TestReplayArithmeticRefusal(t *testing.T) {
+	cfg := SessionConfig{Params: fixtureParams()}
+	s := mustSession(t, cfg)
+	span := Span{From: math.MaxInt64 / 60, To: math.MaxInt64 / 60}
+	err := s.Feed(ReplaySegment{Site: testSite, Coverage: []Span{span}}, func(Tick) error { return ErrSite })
+	if !errors.Is(err, ErrLimits) {
+		t.Errorf("scoring end overflow: %v", err)
+	}
+	cfg.Sketch = &SketchParams{M: math.MaxInt, H: 128}
+	if _, err = NewReplaySession(cfg); !errors.Is(err, ErrLimits) {
+		t.Errorf("sketch capacity overflow: %v", err)
+	}
+
+	s = mustSession(t, SessionConfig{Params: fixtureParams()})
+	rows := NewSynth(testSite, 1).Pool(Traffic{From: 1, To: 2, PerMinute: 1}, 1)
+	feedTicks(t, s, segment(testSite, rows, nil, Span{From: 1, To: 1}))
+	// A restored aggregate can fill the count even with one retained binding.
+	key := s.sites[testSite].keys[KeyID{Level: 3}]
+	key.window.total = math.MaxInt64
+	err = s.Feed(segment(testSite, rows, nil, Span{From: 2, To: 2}), func(Tick) error { return ErrSite })
+	if !errors.Is(err, ErrLimits) {
+		t.Errorf("window sum overflow: %v", err)
+	}
+}
+
+func TestLimitsProofAndDeclaredCounts(t *testing.T) {
+	f := buildBundle(t, bundleStages{})
+	m, err := DecodeManifest(f.raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := wholeProof(t, f)
+	proof.Sites[0].Spans[0].To = math.MaxInt64
+	b, err := NewInputBudget(testLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ValidateBundle(BundleInput{Manifest: m, Proof: proof, Budget: b}, 1, BundleVisitor{}); !errors.Is(err, ErrLimits) {
+		t.Errorf("proof end: %v", err)
+	}
+	if _, err = SummarizeCountsChecked(map[int64]int64{1: -1}); !errors.Is(err, ErrLimits) {
+		t.Errorf("negative count: %v", err)
+	}
+}
+
+func TestLimitsStreamStopsAtInclusiveRowCap(t *testing.T) {
+	// Understate only the volume output. The site totals still agree
+	// with the declared record count, so this must reach the stream.
+	f := buildBundle(t, bundleStages{manifest: func(m *Manifest) { m.Outputs[1].Rows-- }})
+	m, err := DecodeManifest(f.raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := testLimits()
+	l.MaxRows = m.Outputs[0].Rows + m.Outputs[1].Rows
+	b, err := NewInputBudget(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, accepted int64
+	_, err = ValidateBundle(BundleInput{Manifest: m, Volume: bytes.NewReader(f.volume), Records: bytes.NewReader(f.records), Budget: b}, 1, BundleVisitor{
+		BeforeRow: func() error { before++; return nil }, Volume: func(Volume) error { accepted++; return nil }, Record: func(Record) error { accepted++; return nil },
+	})
+	if !errors.Is(err, ErrLimits) || before != l.MaxRows || accepted != l.MaxRows {
+		t.Fatalf("before %d accepted %d cap %d: %v", before, accepted, l.MaxRows, err)
+	}
+}
+
+func TestLimitsColdWindowEntries(t *testing.T) {
+	s := mustSession(t, SessionConfig{Params: fixtureParams()})
+	if n := s.WindowEntries(testSite); n != 0 {
+		t.Errorf("cold window entries: %d", n)
+	}
+}

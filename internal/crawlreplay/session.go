@@ -60,6 +60,16 @@ func (c SessionConfig) validate() error {
 	if err := (WorkloadRun{Params: c.Params, Sketch: c.Sketch}).validate(); err != nil {
 		return err
 	}
+	if c.Sketch != nil {
+		if _, err := composeWork(WorkloadRun{Params: c.Params, Sketch: c.Sketch}); err != nil {
+			return err
+		}
+		if _, ok := FootprintChecked(c.Params, *c.Sketch); !ok {
+			return overflow("state bytes")
+		}
+	} else if _, ok := exactKeyBytes(c.Params.W); !ok {
+		return overflow("state bytes")
+	}
 	if c.IdentityVersion < 0 {
 		return ErrParams
 	}
@@ -202,7 +212,10 @@ func (s *ReplaySession) Feed(seg ReplaySegment, fn func(Tick) error) error {
 	s.broken = true
 	for _, span := range seg.Coverage {
 		for m := span.From; m <= span.To; m++ {
-			tick := s.minute(seg.Site, site, m, buckets[m], inSpans(seg.Score, m))
+			tick, err := s.minute(seg.Site, site, m, buckets[m], inSpans(seg.Score, m))
+			if err != nil {
+				return err
+			}
 			if err := fn(tick); err != nil {
 				return err
 			}
@@ -222,6 +235,9 @@ func checkSegment(seg ReplaySegment, site *siteSession) error {
 		return ErrSession
 	}
 	for i, sp := range seg.Score {
+		if err := CheckMinuteEnd(sp.To); err != nil {
+			return err
+		}
 		if sp.From <= 0 || sp.To < sp.From || (i > 0 && sp.From <= seg.Score[i-1].To) {
 			return ErrSession
 		}
@@ -232,6 +248,9 @@ func checkSegment(seg ReplaySegment, site *siteSession) error {
 	}
 	siteScope := KeyID{}
 	for _, st := range seg.States {
+		if err := CheckMinuteEnd(st.To); err != nil {
+			return err
+		}
 		if !learningStates[st.State] || st.From <= processedTo || st.To < st.From {
 			return ErrSession
 		}
@@ -242,12 +261,15 @@ func checkSegment(seg ReplaySegment, site *siteSession) error {
 			}
 			scope = *st.Key
 		}
-		for _, other := range byScope[scope] {
-			if st.From <= other.To && other.From <= st.To {
+		byScope[scope] = append(byScope[scope], st)
+	}
+	for _, spans := range byScope {
+		slices.SortFunc(spans, func(a, b StateSpan) int { return cmp.Compare(a.From, b.From) })
+		for i := 1; i < len(spans); i++ {
+			if spans[i].From <= spans[i-1].To {
 				return ErrSession
 			}
 		}
-		byScope[scope] = append(byScope[scope], st)
 	}
 	return nil
 }
@@ -281,6 +303,9 @@ func inSpans(spans []Span, m int64) bool {
 // eligible ones by minute in logged order, before anything is replayed.
 func bucketSite(name string, records []Record, coverage []Span, shuffle uint64) (map[int64][]*Record, error) {
 	for i, s := range coverage {
+		if err := CheckMinuteEnd(s.To); err != nil {
+			return nil, err
+		}
 		if s.From <= 0 || s.To < s.From || (i > 0 && s.From <= coverage[i-1].To) {
 			return nil, ErrSite
 		}
@@ -376,7 +401,7 @@ func (site *siteSession) foldIdle(ks *keyState, id KeyID, until int64) {
 	ks.learnedTo = max(ks.learnedTo, until-1)
 }
 
-func (s *ReplaySession) minute(name string, site *siteSession, m int64, records []*Record, scored bool) Tick {
+func (s *ReplaySession) minute(name string, site *siteSession, m int64, records []*Record, scored bool) (Tick, error) {
 	p := s.cfg.Params
 	if site.processedTo == 0 || m != site.processedTo+1 {
 		site.coveredFrom, site.windowFrom = m, m
@@ -415,14 +440,20 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 	ids := make([]KeyID, 0, len(site.active))
 	for id, ks := range site.active {
 		ids = append(ids, id)
-		if mc := ks.minutes[m]; mc != nil {
-			ks.window.apply(mc, 1)
-		}
 		if mc := ks.minutes[m-int64(p.W)]; mc != nil {
 			ks.window.apply(mc, -1)
 			delete(ks.minutes, m-int64(p.W))
 		}
 		delete(ks.sketches, m-int64(p.W))
+		if mc := ks.minutes[m]; mc != nil {
+			// A minute is bounded by the segment slice. A restored window
+			// can already hold MaxInt64 requests. Expire first, then check
+			// the total, which also bounds every binding and label count.
+			if _, ok := checkedSum(ks.window.Total(), mc.total); !ok {
+				return Tick{}, overflow("window total")
+			}
+			ks.window.apply(mc, 1)
+		}
 	}
 	slices.SortFunc(ids, keyOrder)
 	tick := Tick{Site: name, Minute: m, Complete: m-site.windowFrom+1 >= int64(p.W), Scored: scored, Requests: requests}
@@ -495,7 +526,7 @@ func (s *ReplaySession) minute(name string, site *siteSession, m int64, records 
 		}
 	}
 	site.processedTo = m
-	return tick
+	return tick, nil
 }
 
 func (s *ReplaySession) evaluate(ks *keyState, id KeyID, m int64) Evaluation {
@@ -543,6 +574,23 @@ func (s *ReplaySession) event(name string, site *siteSession, e Evaluation, scop
 	return FindingEvent{Site: name, Key: e.Key, Minute: m, Total: e.Total, Expensive: e.Expensive, Expected: e.Expected,
 		Exact: Margin{A1: exactA1, A2: exactA2}, Bound: Margin{A1: a1, A2: a2}, Scope: scope, Labels: e.Labels,
 		CoveredFrom: site.coveredFrom, Trusted: e.Trusted}
+}
+
+// WindowEntries counts the binding and label tables that live past a
+// segment, including the individual minutes needed to expire them.
+func (s *ReplaySession) WindowEntries(name string) int64 {
+	site := s.sites[name]
+	if site == nil {
+		return 0
+	}
+	var n int64
+	for _, ks := range site.active {
+		n += int64(len(ks.window.bindings) + len(ks.window.labels))
+		for _, mc := range ks.minutes {
+			n += int64(len(mc.bindings) + len(mc.labels))
+		}
+	}
+	return n
 }
 
 // Evict drops a key's detail as a bounded detector would: its baseline,
