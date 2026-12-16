@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Fixed
+
+- CSM no longer reports a critical response as withheld when an address it already answered shows up again in the same logs.
+
 ## [4.19.0] - 2026-12-16
 
 ### Highlights

@@ -1361,11 +1361,13 @@ A response gap is an automatic response that was withheld. Gaps are recorded in 
 
 Records may use only a fixed share of the reserve. A key is due for delivery at most once an hour, and a summary once a minute, after acknowledged delivery.
 
-Two cases have their own rules:
+Three cases have their own rules:
 
 An applied block whose root is a Critical outbound destination (`c2_connection`) raises a Critical partial-containment record, reason `unsupported_containment` with outcome `applied`. The input-chain drop stops replies from the address, but outbound-only traffic to it still leaves. Its response ran, so it is not counted in the Critical summary or the doctor's gap row.
 
 A protected or allowlisted address keeps its withheld notice when the firewall refuses it before reservation or at the final attempt to apply the block. Neither refusal advances the Critical summary. The attempted block still follows the usual failure accounting and retry limit.
+
+A live ledger only records some work, such as challenges, and ends it as a dry run. A scan that repeats the same evidence is then refused as `stale` and counted, but raises no notice, because nothing was withheld.
 
 #### Preview and live notice modes
 
