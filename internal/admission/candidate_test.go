@@ -569,6 +569,15 @@ func TestCandidateCentralMarkRoundTrips(t *testing.T) {
 			c.Key.Kind, c.Scope.Effect, c.Central = KindChallenge, EffectChallenge, CentralOnly
 		}, false},
 		{"central long", func(c *Candidate) { verified(c); c.Long, c.Central = true, CentralOnly }, false},
+		{"preview claimed", func(c *Candidate) { c.Entry, c.PreviewClaimed = EntryCentral, true }, true},
+		{"preview claimed verified", func(c *Candidate) { verified(c); c.Entry, c.PreviewClaimed = EntryCentral, true }, true},
+		{"preview claimed local", func(c *Candidate) { c.PreviewClaimed = true }, false},
+		{"preview claimed central-only", func(c *Candidate) { c.Entry, c.PreviewClaimed, c.Central = EntryCentral, true, CentralOnly }, false},
+		{"preview claimed preview", func(c *Candidate) { c.Entry, c.PreviewClaimed, c.Preview = EntryCentral, true, true }, false},
+		{"preview claimed long", func(c *Candidate) { verified(c); c.Entry, c.PreviewClaimed, c.Long = EntryCentral, true, true }, false},
+		{"preview claimed challenge", func(c *Candidate) {
+			c.Key.Kind, c.Scope.Effect, c.Entry, c.PreviewClaimed = KindChallenge, EffectChallenge, EntryCentral, true
+		}, false},
 	} {
 		cand := queuedCandidate(t)
 		c.mutate(&cand)
@@ -586,7 +595,7 @@ func TestCandidateCentralMarkRoundTrips(t *testing.T) {
 		}
 	}
 	data, err := queuedCandidate(t).MarshalBinary()
-	if err != nil || bytes.Contains(data, []byte(`"central"`)) {
+	if err != nil || bytes.Contains(data, []byte(`"central"`)) || bytes.Contains(data, []byte(`"preview_claimed"`)) {
 		t.Fatalf("a local candidate encodes %q, %v; want no central mark", data, err)
 	}
 	if back, err := UnmarshalCandidate(data); err != nil || back.Central != 0 {

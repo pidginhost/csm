@@ -31,10 +31,14 @@ func testRoots(t *testing.T) func(alert.Finding) PreparedRoot {
 		if err != nil {
 			t.Fatal(err)
 		}
+		observed := f.Timestamp
+		if observed.IsZero() {
+			observed = time.Unix(1_700_000_000, 0)
+		}
 		e, err := p.Mint(admission.EvidenceInput{
 			Check: f.Check, FindingID: alert.FindingID(f), Severity: admission.SeverityHigh, Target: tg, Attribution: admission.AttributionHTTPPeer,
 			Observation: admission.ObservationRef{Stream: "access", Cursor: alert.FindingID(f), Version: 1},
-			ObservedAt:  time.Unix(1_700_000_000, 0).UTC(), Parser: admission.ParserRef{Name: "access_log", Version: 1},
+			ObservedAt:  observed.UTC(), Parser: admission.ParserRef{Name: "access_log", Version: 1},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -121,6 +125,64 @@ func TestRestoredIncidentWaitsForAFreshRoot(t *testing.T) {
 	fresh.Timestamp = now
 	if len(got) != 1 || !got[0].Equal(roots(fresh).Evidence) {
 		t.Fatalf("roots = %+v; want the fresh finding's root", got)
+	}
+}
+
+// A repeat block waits for address evidence admission still accepts. An
+// expired root requests nothing and latches nothing, whatever finding
+// brought the address back; the next attesting finding is answered.
+func TestRepeatBlockWaitsForUnexpiredEvidence(t *testing.T) {
+	type request struct {
+		ttl time.Duration
+		id  string
+	}
+	for _, tc := range []struct {
+		name  string
+		after time.Duration
+		want  bool
+	}{
+		{"inside freshness", admission.RootFreshness - time.Minute, true},
+		{"at expiry", admission.RootFreshness, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []request
+			c := NewCorrelator(CorrelatorConfig{
+				OpenThreshold:   1,
+				AddressEvidence: func(check string, _ alert.Severity) bool { return check == "modsec_csm_block_escalation" },
+				AutoBlock:       IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical", BlockExpiry: time.Hour},
+				Root:            testRoots(t),
+				OnIncidentBlock: func(_, _ string, ttl time.Duration, id string, _ PreparedRoot) bool {
+					got = append(got, request{ttl, id})
+					return true
+				},
+			})
+			start := time.Unix(1_700_000_000, 0)
+			now := start
+			c.now = func() time.Time { return now }
+			first := attestingFinding("modsec_csm_block_escalation", alert.Critical, 1)
+			id := feed(t, c, &now, first)
+			first.Timestamp = now
+			if len(got) != 1 || got[0] != (request{time.Hour, alert.FindingID(first)}) {
+				t.Fatalf("first block = %+v", got)
+			}
+			now = now.Add(tc.after - 1*time.Second)
+			feed(t, c, &now, attestingFinding("wp_login_bruteforce", alert.High, 2))
+			if requested := len(got) == 2; requested != tc.want {
+				t.Fatalf("%s after the evidence: requests %+v", now.Sub(first.Timestamp), got)
+			}
+			if tc.want {
+				return
+			}
+			if inc, _ := c.Get(id); inc.AutoBlock.Count != 1 {
+				t.Fatalf("ladder latched without a block: %+v", inc.AutoBlock)
+			}
+			fresh := attestingFinding("modsec_csm_block_escalation", alert.High, 3)
+			feed(t, c, &now, fresh)
+			fresh.Timestamp = now
+			if len(got) != 2 || got[1] != (request{admission.IncidentSecondLifetime, alert.FindingID(fresh)}) {
+				t.Fatalf("repeat block = %+v, want 7 days for the fresh finding", got)
+			}
+		})
 	}
 }
 

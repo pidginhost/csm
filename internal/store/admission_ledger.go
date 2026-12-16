@@ -166,6 +166,10 @@ type AdmissionLedger struct {
 
 	inv atomic.Pointer[ledgerInventory]
 
+	// lifetime is the configured lifetime of a candidate that selects
+	// none; nil while the owner has installed no lookup. Guarded by mu.
+	lifetime func(admission.Candidate) time.Duration
+
 	// previewsEnd is set while observe previews do not answer their
 	// episodes: a forecasting owner sets it.
 	previewsEnd atomic.Bool
@@ -716,7 +720,8 @@ func (l *AdmissionLedger) AmbiguousDomains() int { return l.inv.Load().ambiguous
 // marks the netblock index's bucket, which an older build refuses as
 // unknown. featureRangeShare marks a charge that names its source range,
 // or work waiting for a range's share, which an older build would read as
-// corrupt.
+// corrupt. featurePreviewClaim marks a central block only local previews
+// claimed, whose mark an older build would read as corrupt.
 const (
 	featureLive             uint64 = 1 << 0
 	featurePreview          uint64 = 1 << 1
@@ -728,7 +733,8 @@ const (
 	featureRangeReplace     uint64 = 1 << 7
 	featureNetblock         uint64 = 1 << 8
 	featureRangeShare       uint64 = 1 << 9
-	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace | featureNetblock | featureRangeShare
+	featurePreviewClaim     uint64 = 1 << 10
+	knownFeatures                  = featureLive | featurePreview | featureDrain | featureLongBlocks | featureCentral | featureCustomerStanding | featureRanges | featureRangeReplace | featureNetblock | featureRangeShare | featurePreviewClaim
 )
 
 // loadFeatures reads the feature bits, zero when none are recorded. A bit

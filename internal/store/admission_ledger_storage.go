@@ -140,9 +140,9 @@ func upgradeLedgerToSchemaFour(tx *bolt.Tx) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		// Schema 3 predates central marks. Check before pruning can
+		// Schema 3 predates both marks. Check before pruning can
 		// discard an ending that the open-time proof would reject.
-		if c.Central != 0 {
+		if c.Central != 0 || c.PreviewClaimed {
 			return admission.ErrCorruptRecord
 		}
 		id, _ := c.ID()

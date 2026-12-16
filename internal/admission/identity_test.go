@@ -202,5 +202,14 @@ func TestPreviewActionIDsAreDistinct(t *testing.T) {
 		if err != nil || seen[a.ID] {
 			t.Fatalf("attempt %s collides with a preview step (%v)", a.ID, err)
 		}
+		for _, finding := range []string{"0123456789abcdef", "fedcba9876543210"} {
+			for _, flip := range PreviewFlips() {
+				merged := MergedPreviewActionID(cand, finding, flip)
+				if _, err = ParseActionID(string(merged)); err != nil || seen[merged] || merged == a.ID {
+					t.Fatalf("merged preview ID %q of %s is malformed or repeated: %v", merged, cand, err)
+				}
+				seen[merged] = true
+			}
+		}
 	}
 }

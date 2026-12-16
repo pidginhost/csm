@@ -177,6 +177,14 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 
 The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
+Merged requests share one queued response. Each distinct finding and preview label keeps its own lifetime. The live comparison waits through holds and retries for a final decision.
+
+- A completed attempt, a preview or a block that appeared while the request waited writes an `observe` step. A request that arrives after the block is in place counts as refused.
+- Customer standing writes a `refused` step, as described below.
+- Any other refusal adds one refusal to the hourly count under the preview's label.
+
+A dry-run forecast writes no live step. Pending previews use bounded memory. If they exceed that space or their outcome cannot be read, status marks the comparison incomplete. A restart discards pending steps and begins a new run.
+
 A live owner that withholds a stamped IP block preview because a customer recently logged in from the target writes a step with result `refused` when a flip names the preview. That step names its preview label and keeps its refusal reason, `customer_standing`, a fixed reason name. A withheld IP block preview that no flip names writes no step. Only its hourly refusal count records it.
 
 A range preview's steps carry no preview label. The owner writes a `refused` step for a stamped range withheld for collateral, customer standing or unavailable firewall support. Older builds of the tool refuse a recording that holds a refused range step.

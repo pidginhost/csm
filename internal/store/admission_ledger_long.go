@@ -88,7 +88,7 @@ func longSlots(tx *bolt.Tx, set *admission.SetOccupancy) (int, error) {
 }
 
 func longDue(tx *bolt.Tx, c admission.Candidate, now time.Time, policy admission.LongPolicy) bool {
-	if !policy.Enabled || c.State != admission.StateQueued || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview || c.Central != 0 {
+	if !policy.Enabled || c.State != admission.StateQueued || c.Attempts != 0 || c.Key.Kind != admission.KindBlockIP || c.Preview || c.Central != 0 || c.PreviewClaimed {
 		return false
 	}
 	r, found := loadLong(tx, c.Key.Target)

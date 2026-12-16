@@ -202,3 +202,95 @@ func TestExecutionReplacesPreviewPolicy(t *testing.T) {
 		t.Fatalf("reopening upgraded candidate: %v", err)
 	}
 }
+
+// Merged executable requests keep the longest lifetime, named by the
+// request that asked for it. A zero lifetime is the configured one.
+func TestLongestExecutableRequestSetsTheLifetime(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name          string
+		configured    time.Duration
+		first, second time.Duration
+		takes         bool
+	}{
+		{"longer than configured", day, 0, 7 * day, true},
+		{"shorter than configured", 14 * day, 0, 7 * day, false},
+		{"configured is longer", 2 * day, day, 0, true},
+		{"configured is shorter", day, 7 * day, 0, false},
+		{"equal", day, 0, day, false},
+		{"longer than selected", day, 7 * day, 30 * day, true},
+		{"no configured lifetime", 0, 0, 7 * day, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			if tc.configured > 0 {
+				f.l.SetLifetime(func(admission.Candidate) time.Duration { return tc.configured })
+			}
+			first := f.previewRequest("192.0.2.20", "first", false)
+			first.PreviewTTL = tc.first
+			before, id := f.enqueue(first)
+			root := f.mint(evidenceSpec{target: "192.0.2.20", finding: "00000000000000ab", cursor: "second"})
+			if _, err := f.l.PublishEvidence(root); err != nil {
+				t.Fatal(err)
+			}
+			second := f.request("192.0.2.20", root.ID())
+			second.Entry, second.PreviewTTL = admission.EntryChallengeTimeout, tc.second
+			if _, created, err := f.l.Enqueue(second); err != nil || created {
+				t.Fatalf("merge = created %t, %v", created, err)
+			}
+			want := before
+			if tc.takes {
+				want.Entry, want.PreviewTTL, want.FindingID = second.Entry, tc.second, root.FindingID()
+			}
+			got := f.candidateOf(id)
+			if got.Entry != want.Entry || got.PreviewTTL != want.PreviewTTL || got.FindingID != want.FindingID || got.Preview || len(got.Roots) != 2 ||
+				!got.FirstQueued.Equal(before.FirstQueued) || !got.AgeOut.Equal(before.AgeOut) {
+				t.Fatalf("merged = %+v, want entry %s, lifetime %s, finding %s", got, want.Entry, want.PreviewTTL, want.FindingID)
+			}
+			if _, err := OpenAdmissionLedger(f.db, f.reg); err != nil {
+				t.Fatalf("reopening: %v", err)
+			}
+		})
+	}
+}
+
+// What a merge may not lengthen: an executable block by a preview, whose
+// lifetime legacy applies; a local block by central intelligence, whose
+// entry earns no range evidence; and an attempted block, whose expiry its
+// first attempt fixed.
+func TestMergeKeepsTheLifetimeItMayNotLengthen(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	for _, name := range []string{"preview", "central", "attempted"} {
+		t.Run(name, func(t *testing.T) {
+			f := liveLedgerFixture(t)
+			f.l.SetLifetime(func(admission.Candidate) time.Duration { return 24 * time.Hour })
+			_, id := f.enqueue(f.previewRequest("192.0.2.21", "first", false))
+			req := f.previewRequest("192.0.2.21", "second", name == "preview")
+			switch name {
+			case "preview":
+				req.Entry = admission.EntryChallengeTimeout
+			case "central":
+				req = f.centralRequest("192.0.2.21", "second")
+			case "attempted":
+				_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(24*time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, _, err = f.l.Execute(a.Attempt.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionFailed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req.PreviewTTL = week
+			before := f.candidateOf(id)
+			if _, _, err := f.l.Enqueue(req); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.candidateOf(id); got.PreviewTTL != 0 || got.Entry != before.Entry || got.FindingID != before.FindingID || !got.ExpiresAt.Equal(before.ExpiresAt) {
+				t.Fatalf("merged = %+v, want the policy of %+v", got, before)
+			}
+		})
+	}
+}

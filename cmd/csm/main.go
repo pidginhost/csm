@@ -863,17 +863,10 @@ func statusJSONFailure(err error) (stub bool, exitCode int) {
 	return false, 1
 }
 
-// statusJSON is the `status --json` document: the health snapshot plus a
-// status field that tells a live daemon from the offline stub.
-type statusJSON struct {
-	Status string `json:"status"`
-	*health.Snapshot
-}
-
 func writeStatusJSON(w io.Writer, snap *health.Snapshot, status string) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(statusJSON{Status: status, Snapshot: snap})
+	_ = enc.Encode(health.StatusDocument{Status: status, Snapshot: snap})
 }
 
 func hostnameLite() string {

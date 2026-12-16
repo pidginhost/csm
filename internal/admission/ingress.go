@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -88,6 +89,10 @@ type IngressItem struct {
 	ReportsOnly bool
 	// selections retains each original label across execution upgrades.
 	selections      [len(previewShapes)]uint64
+	previews        [len(previewShapes)][]PreviewSelection
+	lost            [len(previewShapes)]uint64
+	lifetimes       blockLifetimes
+	decision        ArrivalResult
 	primaryReported bool
 	key             string
 }
@@ -102,12 +107,14 @@ type IngressStats struct {
 }
 
 type pending struct {
-	item       IngressItem
-	pos        QueueItem
-	taken      bool
-	ackReports int
-	ackDropped uint32
-	ackPreview bool
+	item         IngressItem
+	pos          QueueItem
+	taken        bool
+	ackReports   int
+	ackDropped   uint32
+	ackPreview   bool
+	ackLifetimes blockLifetimes
+	ackPreviews  [len(previewShapes)]int
 }
 
 // Ingress holds at most IngressPositions items per partition. Stored work
@@ -236,8 +243,7 @@ func (in *Ingress) Submit(s Submission) error {
 			h.item.Submission.Preview = false
 			h.item.Submission.PreviewTTL = s.PreviewTTL
 		}
-		h.item.Selected++
-		h.item.selections[s.previewIndex()]++
+		h.item.selectRequest(s)
 		return nil
 	}
 	// Neither an idle owner nor a slow publication may make fresh evidence
@@ -256,8 +262,8 @@ func (in *Ingress) Submit(s Submission) error {
 	if in.snap.Inventory == nil || !in.snap.Inventory.Current(scope.Owner) {
 		scope.Owner, eligible = HostOwner(), false
 	}
-	p := &pending{item: IngressItem{Submission: s, Selected: 1, key: fmt.Sprintf("in:%020d", in.seq)}}
-	p.item.selections[s.previewIndex()] = 1
+	p := &pending{item: IngressItem{Submission: s, key: fmt.Sprintf("in:%020d", in.seq)}}
+	p.item.selectRequest(s)
 	p.pos = QueueItem{Key: p.item.key, Scope: scope.Key(), Tier: a.Tier, Eligible: eligible, Queued: in.snap.Now, Seq: in.seq}
 	placed, ok := in.view.Admit(p.pos)
 	in.cursors = in.view.Cursors()
@@ -277,6 +283,60 @@ func (in *Ingress) Submit(s Submission) error {
 	in.stats.Accepted++
 	in.signalPressure(p.pos.Partition)
 	return nil
+}
+
+// A zero lifetime follows policy at drain time. Keep that choice and
+// the longest explicit request apart until the owner reads the policy.
+type blockLifetimes struct {
+	configured bool
+	longest    time.Duration
+}
+
+// PreviewSelection keeps the finding and lifetime of a labeled request
+// even when another submission supplies the block's policy.
+type PreviewSelection struct {
+	Finding  string
+	Lifetime time.Duration
+}
+
+func (it *IngressItem) selectRequest(s Submission) {
+	i := s.previewIndex()
+	it.Selected++
+	it.selections[i]++
+	if !s.Preview && s.Kind.Block() {
+		it.lifetimes.configured = it.lifetimes.configured || s.PreviewTTL == 0
+		it.lifetimes.longest = max(it.lifetimes.longest, s.PreviewTTL)
+	}
+	if i == 0 || s.Kind != KindBlockIP {
+		return
+	}
+	for _, prev := range it.previews[i] {
+		if prev.Finding == s.Evidence.FindingID() {
+			return
+		}
+	}
+	if len(it.previews[i]) >= 1+MaxReportLinks {
+		it.lost[i]++
+		return
+	}
+	it.previews[i] = append(it.previews[i], PreviewSelection{s.Evidence.FindingID(), s.PreviewTTL})
+}
+
+// SelectLifetime resolves executable duplicates on the owner's frozen
+// copy. A tie keeps the first choice, including a configured lifetime.
+func (it *IngressItem) SelectLifetime(expiry func(Candidate) time.Duration) {
+	s := &it.Submission
+	if it.ReportsOnly || s.Preview || it.lifetimes.longest == 0 {
+		return
+	}
+	longest := it.lifetimes.longest
+	if it.lifetimes.configured {
+		c := Candidate{Key: CandidateKey{Kind: s.Kind, Target: s.Target}, Entry: s.entry(), Check: s.Evidence.Check(), FindingID: s.Evidence.FindingID()}
+		if d := expiry(c); d > longest || d == longest && s.PreviewTTL == 0 {
+			longest = 0
+		}
+	}
+	s.PreviewTTL = longest
 }
 
 // signalPressure wakes the owner once half of a partition's transfer space
@@ -482,7 +542,10 @@ func (in *Ingress) Take(n int) []IngressItem {
 		it := p.item
 		// If execution arrived after the preview was taken, the ledger
 		// still needs the upgraded request even with identical evidence.
-		it.ReportsOnly = it.primaryReported && p.ackPreview == it.Submission.Preview
+		it.ReportsOnly = it.primaryReported && p.ackPreview == it.Submission.Preview && p.ackLifetimes == it.lifetimes
+		for i, n := range p.ackPreviews {
+			it.previews[i] = slices.Clone(it.previews[i][n:])
+		}
 		it.Reports = append([]string(nil), p.item.Reports[p.ackReports:]...)
 		it.Dropped = p.item.Dropped - p.ackDropped
 		out = append(out, it)
@@ -516,8 +579,12 @@ func (in *Ingress) Complete(items []IngressItem, revision int, snap *QueueSnapsh
 			p.item.Selected -= it.Selected
 			for i, n := range it.selections {
 				p.item.selections[i] -= n
+				p.ackPreviews[i] += len(it.previews[i])
+				p.item.lost[i] -= it.lost[i]
 			}
 			p.ackPreview = it.Submission.Preview
+			p.ackLifetimes = it.lifetimes
+			p.item.decision = it.decision
 			if p.ackReports < len(p.item.Reports) || p.ackDropped < p.item.Dropped || p.item.Selected != 0 {
 				p.taken = false
 			} else {
@@ -579,10 +646,12 @@ type DrainReport struct{ Queued, Coalesced, Refused, Failed int }
 
 // DrainedArrival counts selections with the same preview label and ledger decision.
 type DrainedArrival struct {
-	Submission Submission
-	Preview    string
-	Result     ArrivalResult
-	Selected   uint64
+	Submission   Submission
+	Preview      string
+	Previews     []PreviewSelection
+	LostPreviews uint64
+	Result       ArrivalResult
+	Selected     uint64
 }
 
 func (it IngressItem) report(observer func(DrainedArrival), result ArrivalResult) {
@@ -600,7 +669,8 @@ func (it IngressItem) report(observer func(DrainedArrival), result ArrivalResult
 			if i == primary {
 				result.Claimed = claimed
 			}
-			observer(DrainedArrival{Submission: it.Submission, Preview: previewShapes[i].name, Result: result, Selected: n})
+			observer(DrainedArrival{Submission: it.Submission, Preview: previewShapes[i].name,
+				Previews: it.previews[i], LostPreviews: it.lost[i], Result: result, Selected: n})
 		}
 	}
 }
@@ -708,6 +778,12 @@ func (in *Ingress) DrainTaken(l Ledger, items []IngressItem, request func(Submis
 		default:
 			report.Coalesced++
 		}
+		// A reports-only write returns no candidate. Its selections share
+		// the original decision, without repeating creation or a claim.
+		if done[i].ReportsOnly && r.Err == nil {
+			r = done[i].decision
+		}
+		done[i].decision = ArrivalResult{Candidate: r.Candidate, Err: r.Err}
 		done[i].report(in.arrived, r)
 	}
 	snap, err := l.QueueSnapshot()
