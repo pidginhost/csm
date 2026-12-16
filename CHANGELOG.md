@@ -29,6 +29,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - CSM no longer repeats the same skipped subnet message in its log every few seconds.
 - Stopping CSM no longer logs a Web UI error.
 - Clean PHP cache files in an account's private CageFS temporary folder no longer raise critical alerts. Malicious files there still do.
+- Malicious scripts, phishing pages and phishing kits in `.config` folders now raise an alert as soon as they are written.
 - A timed firewall rollback now restores only CSM's own rules and no longer disturbs Docker's published ports or other tools' rules.
 - CSM no longer reports a successful firewall rollback when the saved snapshot is empty.
 - `csm status --json` now lists enabled mail spray, ASN crawl and netblock range previews, and the comparison report checks their coverage.
