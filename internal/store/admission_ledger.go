@@ -166,6 +166,10 @@ type AdmissionLedger struct {
 
 	inv atomic.Pointer[ledgerInventory]
 
+	// lifetime is the configured lifetime of a candidate that selects
+	// none; nil while the owner has installed no lookup. Guarded by mu.
+	lifetime func(admission.Candidate) time.Duration
+
 	// previewsEnd is set while observe previews do not answer their
 	// episodes: a forecasting owner sets it.
 	previewsEnd atomic.Bool
