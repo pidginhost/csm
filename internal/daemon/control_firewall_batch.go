@@ -802,28 +802,32 @@ func applyFirewallRollbackFile(rollbackFile string) (resultErr error) {
 	return nil
 }
 
-// A window can outlive an upgrade. Convert its whole-ruleset snapshot
-// atomically so a retry after a failed restore is scoped too.
+// A window can outlive an upgrade from a version that saved every table.
+// Narrow its snapshot to CSM's own. One that cannot be narrowed is restored
+// as saved: without the rollback the operator can stay locked out, and nft
+// changes nothing when a file is malformed.
 func scopeFirewallRollback(path string) error {
 	raw, err := os.ReadFile(path) // #nosec G304 -- CSM-owned rollback snapshot.
 	if err != nil {
 		return err
 	}
-	if table, ok := bytes.CutPrefix(raw, []byte(firewallTableReset)); ok {
-		if len(table) == 0 {
-			return nil
-		}
-		return checkFirewallTable(table)
-	}
-	dump, ok := bytes.CutPrefix(raw, []byte("flush ruleset\n"))
-	if !ok {
-		return fmt.Errorf("unknown firewall rollback format")
+	dump, old := bytes.CutPrefix(raw, []byte("flush ruleset\n"))
+	if !old {
+		return nil
 	}
 	table, err := rollbackTable(dump)
-	if err != nil {
-		return err
+	if err == nil {
+		err = writeScopedRollback(path, firewallRollbackPayload(table))
 	}
-	return atomicio.AtomicWrite(path, 0600, firewallRollbackPayload(table))
+	if err != nil {
+		csmlog.Warn("firewall rollback restores every table on the host", "err", err)
+	}
+	return nil
+}
+
+// writeScopedRollback replaces the saved snapshot; tests make it fail.
+var writeScopedRollback = func(path string, payload []byte) error {
+	return atomicio.AtomicWrite(path, 0600, payload)
 }
 
 // nft prints table declarations and their closing braces at column zero.
