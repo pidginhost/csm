@@ -56,12 +56,19 @@ func TestLocalPreviewClaimsCentralBlockWithoutLengtheningIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := liveLedgerFixture(t)
 			f.dueBlocks(addr)
-			central := f.centralRequest(addr, "central-due")
-			requests := tc.asked(central, f.request(addr, central.Primary))
-			_, id := f.enqueue(requests[0])
-			for _, req := range requests[1:] {
-				if _, created, err := f.l.Enqueue(req); err != nil || created {
-					t.Fatalf("merge: created %v, %v", created, err)
+			// LiftCentral looks up the verified generation through its episode.
+			f.begin()
+			central := f.centralArrivalOf(addr, "central-due")
+			local := central.Request
+			local.Entry = 0
+			var id admission.CandidateID
+			for i, req := range tc.asked(central.Request, local) {
+				r := f.arrive(admission.Arrival{Request: req, Evidence: central.Evidence})[0]
+				if i == 0 {
+					id = r.Candidate
+				}
+				if r.Err != nil || r.Created != (i == 0) || r.Candidate != id {
+					t.Fatalf("arrival %d: %+v", i, r)
 				}
 			}
 			for range 2 {
@@ -97,6 +104,11 @@ func TestLocalPreviewClaimsCentralBlockWithoutLengtheningIt(t *testing.T) {
 			if _, _, err = f.l.Finish(a.Attempt.ID, admission.DispositionApplied); err != nil {
 				t.Fatal(err)
 			}
+			episode, _ := f.episodeAt(addr)
+			line, ok := episode.Line(admission.KindBlockIP)
+			if !ok || line.Candidate != id || line.VerifiedGeneration != line.Generation {
+				t.Fatalf("withdrawal cannot find the verified block: %+v", line)
+			}
 			if h, ok, err := f.l.LiftCentral(f.target(addr)); err != nil || ok {
 				t.Fatalf("withdrawal lifted a block a local detection asked for: %+v, %v", h, err)
 			}
@@ -124,6 +136,16 @@ func TestPreviewClaimOfCentralPreviewStoresNoMark(t *testing.T) {
 		if bits, _ := f.metaFeatures(); bits&featurePreviewClaim != 0 || f.candidateOf(id).PreviewClaimed {
 			t.Fatalf("a preview stored the claim mark: features %#x, %+v", bits, f.candidateOf(id))
 		}
+		local.Preview = false
+		for _, req := range []admission.CandidateRequest{local, central} {
+			c, created, err := f.l.Enqueue(req)
+			if err != nil || created || c.Preview || c.Central != 0 || c.PreviewClaimed {
+				t.Fatalf("local execution with central preview = %+v, created %t, %v", c, created, err)
+			}
+		}
+		if bits, _ := f.metaFeatures(); bits&featurePreviewClaim != 0 {
+			t.Fatalf("a central preview alone required the claim feature: %#x", bits)
+		}
 	}
 }
 
@@ -150,6 +172,7 @@ func TestPreviewClaimOfRetryKeepsItsCharge(t *testing.T) {
 	const addr = "192.0.2.60"
 	central := f.centralRequest(addr, "central")
 	_, id := f.enqueue(central)
+	cost := f.cost(id)
 	_, a, _, err := f.l.Reserve(id, admission.LaneGeneral, f.wall.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -169,6 +192,44 @@ func TestPreviewClaimOfRetryKeepsItsCharge(t *testing.T) {
 		t.Fatalf("claimed retry = %+v, want a local block without the mark", c)
 	}
 	f.reopen()
+	if h, found := f.historyEntry(id); !found || h.Charged() != cost || f.cost(id) > cost {
+		t.Fatalf("late claim changed the initial charge of %d: %+v", cost, h)
+	}
+}
+
+// A local executable request after the first reservation cannot change
+// the lifetime or the history charge of a preview-claimed block.
+func TestPreviewClaimSurvivesRetry(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	const addr = "192.0.2.61"
+	central := f.centralArrivalOf(addr, "central")
+	local := f.arrival(evidenceSpec{target: addr, cursor: "local"})
+	local.Request.Preview = true
+	results := f.arrive(central, local)
+	id := results[0].Candidate
+	if results[0].Err != nil || !results[0].Created || results[1].Err != nil || results[1].Created || results[1].Candidate != id {
+		t.Fatalf("group did not merge: %+v", results)
+	}
+	cost := f.cost(id)
+	expiry := f.wall.Add(time.Hour)
+	f.finishArrival(id, expiry, admission.DispositionFailed)
+	local.Request.Preview = false
+	local.Request.PreviewTTL = 2 * time.Hour
+	wantLedgerReason(t, "retry", f.arrive(local)[0].Err, admission.ReasonExistingEffect)
+	f.reopen()
+	c := f.candidateOf(id)
+	if c.State != admission.StateQueued || c.Attempts != 1 || !c.PreviewClaimed || c.Central != 0 || !c.ExpiresAt.Equal(expiry) {
+		t.Fatalf("retry changed the claimed block: %+v", c)
+	}
+	f.longPolicyOn()
+	f.tickAt(c.NotBefore)
+	f.finishArrival(id, expiry, admission.DispositionApplied)
+	f.wantStrikes(addr, 1)
+	f.reopen()
+	if h, found := f.historyEntry(id); !found || h.Charged() != cost || f.cost(id) != cost {
+		t.Fatalf("retried history = %+v, want the initial charge of %d", h, cost)
+	}
 }
 
 func TestMergeComparesIncomingPrimary(t *testing.T) {
