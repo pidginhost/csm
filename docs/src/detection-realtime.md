@@ -291,8 +291,8 @@ The Debian 12 and 13 and Ubuntu 24.04 and 26.04 packages are set up this way. Al
 
 CSM keeps unverified addresses in alerts. They do not trigger blocks, challenges, incident escalation, reputation scores or shared abuse reports. CSM treats addresses as unverified in these cases.
 
-- HAProxy takes the client address from somewhere else with `accept-proxy`, `expect-proxy`, `accept-netscaler-cip`, `expect-netscaler-cip` or `set-src`.
-- HAProxy uses a log relay, a log profile or a custom format with an ambiguous client address.
+- haproxy takes the client address from somewhere else with `accept-proxy`, `expect-proxy`, `accept-netscaler-cip`, `expect-netscaler-cip` or `set-src`.
+- haproxy uses a log relay, a log profile or a custom format with an ambiguous client address.
 - CSM cannot read the full configuration or resolve a variable that could supply one of these settings.
 
 These settings apply to the whole host. `csm doctor` names the setting with its file and line. After editing the configuration, reload haproxy. CSM checks that the worker that logged each request started after the last edit. Requests from older or unidentified workers only alert. CSM needs no restart.

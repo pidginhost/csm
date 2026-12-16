@@ -173,6 +173,7 @@ func DetectHAProxy() HAProxyHost {
 			host.Rewrite = rewrite
 			return host
 		}
+		// #nosec G703 -- a configuration path haproxy's root process names.
 		if info, err := os.Stat(path); err != nil {
 			host.Rewrite = "haproxy configuration changed during read"
 			return host
@@ -216,6 +217,7 @@ func (h *HAProxyHost) configFiles(args []string) (files []string, problem string
 		if !filepath.IsAbs(path) {
 			return files, "haproxy's configuration path " + path + " is relative"
 		}
+		// #nosec G703 -- a configuration path haproxy's root process names.
 		info, err := os.Stat(path)
 		if err != nil {
 			return files, fmt.Sprintf("haproxy configuration not readable: %v", err)
