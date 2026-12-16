@@ -1,6 +1,9 @@
 package daemon
 
-import "github.com/pidginhost/csm/internal/alert"
+import (
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+)
 
 // sensitiveWrites folds the writes one process makes to one file. The first
 // is evaluated at once, the rest once per flush against the file as it then
@@ -11,21 +14,20 @@ import "github.com/pidginhost/csm/internal/alert"
 type sensitiveWrites map[SensitiveFileEvent]*sensitiveWrite
 
 type sensitiveWrite struct {
-	last    alert.Finding // last one sent; zero before one is
-	pending bool          // wrote since the last evaluation
-	folded  bool          // wrote more than once
+	last    checks.SensitiveWrite // last finding sent or retained for delivery
+	pending bool                  // wrote since the last evaluation
 }
 
 // sensitiveEvaluate sends a finding for the write ev unless it repeats last,
-// and returns the last one sent. settled marks a writer that has paused.
-type sensitiveEvaluate func(ev SensitiveFileEvent, last alert.Finding, settled bool) alert.Finding
+// and returns the last one accepted. settled marks a writer that has paused.
+type sensitiveEvaluate func(ev SensitiveFileEvent, last checks.SensitiveWrite, settled bool) checks.SensitiveWrite
 
 func (w sensitiveWrites) add(ev SensitiveFileEvent, evaluate sensitiveEvaluate) {
 	if cur, ok := w[ev]; ok {
 		cur.pending = true
 		return
 	}
-	w[ev] = &sensitiveWrite{last: evaluate(ev, alert.Finding{}, false)}
+	w[ev] = &sensitiveWrite{last: evaluate(ev, checks.SensitiveWrite{}, false)}
 }
 
 // flush evaluates the writers that wrote since the last flush. It settles and
@@ -33,21 +35,22 @@ func (w sensitiveWrites) add(ev SensitiveFileEvent, evaluate sensitiveEvaluate) 
 func (w sensitiveWrites) flush(evaluate sensitiveEvaluate) {
 	for ev, cur := range w {
 		if cur.pending {
-			cur.pending, cur.folded = false, true
+			cur.pending = false
 			cur.last = evaluate(ev, cur.last, false)
 			continue
 		}
-		if cur.folded {
-			evaluate(ev, cur.last, true)
-		}
+		// file_permission precedes the write, even for a single event.
+		evaluate(ev, cur.last, true)
 		delete(w, ev)
 	}
 }
 
 // settle finishes every writer now.
 func (w sensitiveWrites) settle(evaluate sensitiveEvaluate) {
-	w.flush(evaluate)
-	w.flush(evaluate)
+	for ev, cur := range w {
+		evaluate(ev, cur.last, true)
+		delete(w, ev)
+	}
 }
 
 // sensitiveWriteRepeats reports that f adds nothing to last, the finding

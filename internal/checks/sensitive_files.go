@@ -107,21 +107,36 @@ func EvaluateSensitiveFileWrite(path string, uid, pid uint32, comm string) (aler
 // Keeping those two observations together prevents a concurrent rename from
 // making the finding describe or suppress different content.
 func EvaluateSensitiveFileWriteSnapshot(path string, uid, pid uint32, comm string, content []byte, contentKnown bool) (alert.Finding, bool) {
+	write, emit := EvaluateSensitiveFileRewrite(SensitiveWrite{}, path, uid, pid, comm, content, contentKnown)
+	return write.Finding, emit
+}
+
+// SensitiveWrite keeps the writer's proven ancestry separate from temporary
+// reasons for a lower severity, such as a recent package transaction.
+type SensitiveWrite struct {
+	alert.Finding
+	pid            uint32
+	comm, ancestry string
+}
+
+// EvaluateSensitiveFileRewrite scores each snapshot independently. After a
+// writer exits only its ancestry can be reused, and only for known content.
+func EvaluateSensitiveFileRewrite(prior SensitiveWrite, path string, uid, pid uint32, comm string, content []byte, contentKnown bool) (SensitiveWrite, bool) {
 	kind := classifySensitive(path)
 	if kind == "" {
-		return alert.Finding{}, false
+		return SensitiveWrite{}, false
 	}
 	// Suppress writes CSM itself just performed (e.g. installing a per-user
 	// wp-cron). Content-bound: a tamper layered on top changes the hash and
 	// is still reported.
 	if contentKnown && isExpectedSelfWrite(path, content) {
-		return alert.Finding{}, false
+		return SensitiveWrite{}, false
 	}
 	// Durable complement to the TTL-bounded self-write ledger: a user crontab
 	// holding only CSM-installed WP-Cron jobs is CSM's own managed block, not
 	// attacker persistence, even after a restart cleared the ledger.
 	if suppressedAsManagedWPCron(path, content) {
-		return alert.Finding{}, false
+		return SensitiveWrite{}, false
 	}
 	sev := alert.High
 	if uid != 0 {
@@ -136,22 +151,13 @@ func EvaluateSensitiveFileWriteSnapshot(path string, uid, pid uint32, comm strin
 		FilePath:  path,
 		Timestamp: now,
 	}
-	f = rescoreSensitive(f, kind, content, pid, false, now)
-	f.DedupKey = sensitiveWriteIdentity(path, kind, uid, f.Severity, content, contentKnown)
-	return f, true
-}
-
-// EvaluateSensitiveFileRewrite evaluates a later write of the process whose
-// earlier write to path produced prior. That process may have exited, so a
-// demotion its ancestry earned is kept unless the new content rules it out.
-func EvaluateSensitiveFileRewrite(prior alert.Finding, path string, uid, pid uint32, comm string, content []byte, contentKnown bool) (alert.Finding, bool) {
-	f, emit := EvaluateSensitiveFileWriteSnapshot(path, uid, pid, comm, content, contentKnown)
-	kind := classifySensitive(path)
-	if emit && prior.Check != "" && prior.Severity == alert.Warning && f.Severity == alert.High && !sensitiveContentVetoes(kind, content) {
-		f.Severity, f.Details = prior.Severity, prior.Details
-		f.DedupKey = sensitiveWriteIdentity(path, kind, uid, f.Severity, content, contentKnown)
+	w := SensitiveWrite{pid: pid, comm: comm}
+	if contentKnown && prior.FilePath == path && prior.pid == pid && prior.comm == comm && prior.Severity == alert.Warning {
+		w.ancestry = prior.ancestry
 	}
-	return f, emit
+	w.Finding = w.rescore(f, kind, content, false, now)
+	w.DedupKey = sensitiveWriteIdentity(path, kind, uid, w.Severity, content, contentKnown)
+	return w, true
 }
 
 // sensitiveWriteIdentity names a write finding. PID and comm differ on every
