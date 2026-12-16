@@ -1614,11 +1614,12 @@ func (c *Correlator) triggerIncidentBlockLocked(inc *Incident, ip string, now ti
 
 // requestBlockLocked marks inc as having a block in flight in pending and
 // returns the callback that asks onBlock for it, or nil when the previous
-// block has not lapsed, a request is already in flight, or the attesting
-// finding was not seen by this process while roots are minted. Caller holds c.mu
-// and must invoke the callback after unlocking. action is appended only when
-// onBlock reports a live block request, so a declined attempt can retry on a
-// later finding once the in-flight marker is cleared.
+// block has not lapsed, a request is already in flight, or, while roots are
+// minted, the attesting finding was not seen by this process or its root
+// expired. Caller holds c.mu and must invoke the callback after unlocking.
+// action is appended only when onBlock reports a live block request, so a
+// declined attempt can retry on a later finding once the in-flight marker
+// is cleared.
 func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time, pending map[string]bool, expiry time.Duration, reason, action string, onBlock func(ip, reason string, ttl time.Duration, findingID string, root PreparedRoot) bool) func() {
 	if !inc.AutoBlock.lapsed(now) {
 		return nil
@@ -1629,10 +1630,11 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 	if _, ok := c.pendingSprayBlocks[inc.ID]; ok {
 		return nil
 	}
-	// A restored attestation has no root from this process. Wait for a
-	// fresh one: no request and no latch, so the next finding retries.
+	// A restored attestation has no root from this process, and admission
+	// refuses an expired one. Wait for a fresh one: no request and no
+	// latch, so the next finding retries.
 	findingID, root, fresh := c.attesting(inc, ip)
-	if !fresh {
+	if !fresh || root.Check() != "" && !now.Before(root.ObservedAt().Add(admission.RootFreshness)) {
 		return nil
 	}
 	pending[inc.ID] = true

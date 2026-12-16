@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Changed
+
+- Repeat incident blocks now cite attack evidence from the last two hours and wait for it when only weaker activity brings an address back.
+
 ### Fixed
 
 - The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.

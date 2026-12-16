@@ -331,6 +331,8 @@ An incident can request a block more than once. CSM requests a new block wheneve
 
 The 30-day block is re-requested each time it lapses while the incident stays active. A ladder from an older build that holds a permanent block keeps it. Concurrent findings still collapse into one firewall call. A declined or dry-run request is not recorded, so it can retry.
 
+A finding that identifies the address as a threat supports a request for two hours. When only weaker activity brings the address back later, the next block waits for a new such finding.
+
 ### Lifetimes under admission
 
 The lifetimes in the table are what the older blocking path applies. Admission follows its own rules:
