@@ -157,6 +157,8 @@ type Incident struct {
 	// RemoteIPEvidenceProducer is the reader that stamped that finding.
 	RemoteIPEvidenceProducer string      `json:"remote_ip_evidence_producer,omitempty"`
 	RemoteIPVerdict          rootVerdict `json:"remote_ip_verdict,omitzero"`
+	// Without a root provider, trimming must not renew this evidence.
+	evidenceUntil time.Time
 }
 
 // AutoBlockState is the escalation ladder's memory for one incident. Count is
@@ -297,9 +299,8 @@ type IncidentEvent struct {
 	// refusal for the block it may lead to; never stored. It is a pointer
 	// because timelines are copied on every read: most events carry none.
 	root *PreparedRoot
-	// fresh marks an attesting event this process ingested; never stored.
-	// A restored event carries no root, so its rung waits for a fresh one.
-	fresh bool
+	// Observation deadline, never stored.
+	freshUntil time.Time
 }
 
 // PreparedRoot retains the attesting finding's evidence, or its mint

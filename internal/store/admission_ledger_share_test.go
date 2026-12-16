@@ -289,7 +289,7 @@ func TestAdmissionLedgerRangeShareSetsFeature(t *testing.T) {
 		t.Fatalf("after a reservation: features %#x, %d ranged charges", bits, ranged)
 	}
 	f.reopen()
-	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<10))
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<11))
 	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
 		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
 	}

@@ -80,11 +80,29 @@ func TestAdmissionLedgerCentralPreviewIsMarked(t *testing.T) {
 }
 
 func TestAdmissionLedgerUpgradeChecksCentralMarkBeforePruning(t *testing.T) {
+	t.Run("central only", func(t *testing.T) { checkUpgradeBeforePruning(t, false) })
+	t.Run("preview claim", func(t *testing.T) { checkUpgradeBeforePruning(t, true) })
+}
+
+func checkUpgradeBeforePruning(t *testing.T, claimed bool) {
+	t.Helper()
 	f := newLedgerFixture(t)
-	_, id := f.enqueue(f.centralRequest("192.0.2.34", "oldest"))
+	const addr = "192.0.2.34"
+	central := f.centralRequest(addr, "oldest")
+	_, id := f.enqueue(central)
+	if claimed {
+		local := f.request(addr, central.Primary)
+		local.Preview = true
+		if _, _, err := f.l.Enqueue(local); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ended, err := f.l.Terminate(id, admission.ReasonProtected)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ended.PreviewClaimed != claimed {
+		t.Fatalf("unexpected ownership before upgrade: %+v", ended)
 	}
 	f.schemaThree()
 	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, 0))
@@ -92,7 +110,7 @@ func TestAdmissionLedgerUpgradeChecksCentralMarkBeforePruning(t *testing.T) {
 	// would discard it to make room for the newer endings.
 	if err = f.db.bolt.Update(func(tx *bolt.Tx) error {
 		c := ended
-		c.Central, c.Entry = 0, admission.EntryScan
+		c.Central, c.Entry, c.PreviewClaimed = 0, admission.EntryScan, false
 		c.FirstQueued = c.FirstQueued.Add(time.Nanosecond)
 		for range admission.MaxEndedCandidates {
 			c.Key.Generation++
@@ -106,7 +124,7 @@ func TestAdmissionLedgerUpgradeChecksCentralMarkBeforePruning(t *testing.T) {
 	}
 	before := f.snapshot()
 	if _, err = OpenAdmissionLedger(f.db, f.reg); !errors.Is(err, admission.ErrCorruptRecord) {
-		t.Fatalf("upgrade with a central mark missing its bit = %v", err)
+		t.Fatalf("upgrade with an unsupported ownership mark = %v", err)
 	}
 	if !maps.Equal(before, f.snapshot()) {
 		t.Fatal("refused upgrade changed the ledger")

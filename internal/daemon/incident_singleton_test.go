@@ -585,7 +585,7 @@ func incidentHasAction(inc incident.Incident, action string) bool {
 
 func feedSpray(t *testing.T, c *incident.Correlator, ip string, count int) {
 	t.Helper()
-	now := time.Unix(1_700_000_000, 0)
+	now := time.Now().Add(-time.Duration(count) * time.Minute)
 	for i := 0; i < count; i++ {
 		_, _, err := c.OnFinding(alert.Finding{
 			// Address evidence: a spray of raw failures alone never blocks.

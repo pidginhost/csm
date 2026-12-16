@@ -26,7 +26,7 @@ func flipStatusFile(t *testing.T, run uint64, entries, flips []string) string {
 		return strings.Join(quoted, ",")
 	}
 	p := filepath.Join(t.TempDir(), "status.json")
-	body := fmt.Sprintf(`{"snapshot":{"admission":{"ledger":{"ingress":{"generation":%d}},"owner":{"block_entries":[%s],"preview_flips":[%s],"dry_run":{"comparison_incomplete":false}}}}}`+"\n", run, quote(entries), quote(flips))
+	body := fmt.Sprintf(`{"admission":{"ledger":{"ingress":{"generation":%d}},"owner":{"block_entries":[%s],"preview_flips":[%s],"dry_run":{"comparison_incomplete":false}}}}`+"\n", run, quote(entries), quote(flips))
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

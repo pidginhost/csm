@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,20 +10,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/health"
 )
 
-// statusFile writes a csm status --json snapshot taken during run, whose
-// owner expects entries.
+// statusFile writes the csm status --json document of run, whose owner
+// expects entries.
 func statusFile(t *testing.T, run uint64, entries ...string) string {
 	t.Helper()
-	quoted := make([]string, len(entries))
-	for i, e := range entries {
-		quoted[i] = `"` + e + `"`
+	return writeStatusFile(t, run, &health.AdmissionOwner{BlockEntries: entries, DryRun: &health.AdmissionDryRun{}})
+}
+
+// writeStatusFile encodes the type the command prints, so a change of its
+// shape reaches compare's reader.
+func writeStatusFile(t *testing.T, run uint64, owner *health.AdmissionOwner) string {
+	t.Helper()
+	ledger := &admission.LedgerStatus{}
+	ledger.Ingress.Generation = run
+	data, err := json.MarshalIndent(health.StatusDocument{Status: "running", Snapshot: &health.Snapshot{
+		StartedAt: compareTS, Admission: &health.AdmissionStatus{Ledger: ledger, Owner: owner},
+	}}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
 	}
 	p := filepath.Join(t.TempDir(), "status.json")
-	body := fmt.Sprintf(`{"snapshot":{"started_at":"2026-09-08T09:00:00Z","admission":{"ledger":{"ingress":{"generation":%d,"open":true}},"owner":{"executing":false,"block_entries":[%s],"dry_run":{"comparison_incomplete":false}}}}}`+"\n", run, strings.Join(quoted, ","))
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(p, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -337,15 +350,16 @@ func TestCompareGateRefusesUnmarkedRunsAndMissingStatus(t *testing.T) {
 func TestCompareStatusFileIsChecked(t *testing.T) {
 	findings, actions := gateRun(2, 3, 0, 48*time.Hour)
 	dir := t.TempDir()
-	const valid = `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["scan"],"dry_run":{"comparison_incomplete":false}}}}}`
+	const valid = `{"status":"running","admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["scan"],"dry_run":{"comparison_incomplete":false}}}}`
 	for name, body := range map[string]string{
-		"unknown entry":  `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["permblock"]}}}}`,
-		"free text":      `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["customer.example"]}}}}`,
-		"no owner":       `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":2}}}}}`,
-		"no run":         `{"snapshot":{"admission":{"owner":{"block_entries":["scan"]}}}}`,
-		"run zero":       `{"snapshot":{"admission":{"ledger":{"ingress":{"generation":0}},"owner":{"block_entries":["scan"]}}}}`,
-		"no admission":   `{"snapshot":{}}`,
-		"malformed json": `{"snapshot":`,
+		"unknown entry":  `{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["permblock"]}}}`,
+		"free text":      `{"admission":{"ledger":{"ingress":{"generation":2}},"owner":{"block_entries":["customer.example"]}}}`,
+		"no owner":       `{"admission":{"ledger":{"ingress":{"generation":2}}}}`,
+		"no run":         `{"admission":{"owner":{"block_entries":["scan"]}}}`,
+		"run zero":       `{"admission":{"ledger":{"ingress":{"generation":0}},"owner":{"block_entries":["scan"]}}}`,
+		"offline stub":   `{"status":"offline"}`,
+		"wrapped":        `{"snapshot":` + valid + `}`,
+		"malformed json": `{"admission":`,
 		"trailing data":  valid + ` {}`,
 		"oversize":       valid + strings.Repeat(" ", 64<<20),
 	} {

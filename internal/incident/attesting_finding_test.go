@@ -179,7 +179,7 @@ func TestSprayBlockNamesTheAttestingFinding(t *testing.T) {
 		ID: "spray", Kind: KindCredentialSpray, Status: StatusOpen, Severity: alert.High,
 		CorrelationKey: &Key{RemoteIP: "192.0.2.77"},
 		Timeline: []IncidentEvent{
-			{Kind: "finding", Check: "pam_bruteforce", Severity: "HIGH", RemoteIP: "192.0.2.77", FindingID: "0123456789abcdef"},
+			{Kind: "finding", Time: time.Now(), Check: "pam_bruteforce", Severity: "HIGH", RemoteIP: "192.0.2.77", FindingID: "0123456789abcdef"},
 			{Kind: "finding", Check: "wp_login_bruteforce", Severity: "HIGH", RemoteIP: "192.0.2.77", FindingID: "fedcba9876543210"},
 		},
 	}

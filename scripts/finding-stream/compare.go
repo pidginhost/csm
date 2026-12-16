@@ -349,8 +349,8 @@ type compareStatus struct {
 	executing bool
 }
 
-// readStatus reads one status snapshot of at most maxStatusBytes. It reads
-// nothing else from the file and repeats none of it in an error.
+// readStatus reads one health.StatusDocument of at most maxStatusBytes. It
+// reads nothing else from the file and repeats none of it in an error.
 func readStatus(path string) (*compareStatus, error) {
 	f, err := os.Open(path) // #nosec G304 -- operator-supplied local input
 	if err != nil {
@@ -362,23 +362,21 @@ func readStatus(path string) (*compareStatus, error) {
 		return nil, errCompareStatus
 	}
 	var doc struct {
-		Snapshot struct {
-			Admission *struct {
-				Ledger *struct {
-					Ingress struct {
-						Generation uint64 `json:"generation"`
-					} `json:"ingress"`
-				} `json:"ledger"`
-				Owner *struct {
-					Executing    bool     `json:"executing"`
-					BlockEntries []string `json:"block_entries"`
-					PreviewFlips []string `json:"preview_flips"`
-					DryRun       struct {
-						ComparisonIncomplete *bool `json:"comparison_incomplete"`
-					} `json:"dry_run"`
-				} `json:"owner"`
-			} `json:"admission"`
-		} `json:"snapshot"`
+		Admission *struct {
+			Ledger *struct {
+				Ingress struct {
+					Generation uint64 `json:"generation"`
+				} `json:"ingress"`
+			} `json:"ledger"`
+			Owner *struct {
+				Executing    bool     `json:"executing"`
+				BlockEntries []string `json:"block_entries"`
+				PreviewFlips []string `json:"preview_flips"`
+				DryRun       struct {
+					ComparisonIncomplete *bool `json:"comparison_incomplete"`
+				} `json:"dry_run"`
+			} `json:"owner"`
+		} `json:"admission"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err = dec.Decode(&doc); err != nil {
@@ -387,7 +385,7 @@ func readStatus(path string) (*compareStatus, error) {
 	if _, err = dec.Token(); err != io.EOF {
 		return nil, errCompareStatus
 	}
-	a := doc.Snapshot.Admission
+	a := doc.Admission
 	if a == nil || a.Ledger == nil || a.Ledger.Ingress.Generation == 0 || a.Owner == nil {
 		return nil, errCompareStatus
 	}

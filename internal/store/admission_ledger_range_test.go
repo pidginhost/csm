@@ -76,7 +76,7 @@ func TestAdmissionLedgerRangeEffectSetsFeature(t *testing.T) {
 		t.Fatalf("features %#x after a verified range, want the range bit", bits)
 	}
 	f.reopen()
-	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<10))
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<11))
 	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
 		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
 	}
