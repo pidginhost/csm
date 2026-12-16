@@ -188,3 +188,60 @@ func TestKernelRollbackLeavesOtherTablesAlone(t *testing.T) {
 		t.Fatalf("CSM's table was not restored: err=%v", err)
 	}
 }
+
+// The saved and live tables can independently be absent. Exercise the
+// reset on an empty namespace and when a candidate created the table.
+func TestKernelRollbackMissingTable(t *testing.T) {
+	isolatedNetns(t)
+	path := os.Getenv("PATH")
+	_, _, rollback, _, _ := setupFirewallDeadmanState(t)
+	t.Setenv("PATH", path)
+	conn, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := &nftables.Table{Name: "csm", Family: nftables.TableFamilyINet}
+	snapshot := func() {
+		t.Helper()
+		if err := writeFirewallRollbackFile(rollback); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore := func(wantPresent bool) {
+		t.Helper()
+		firewallDeadmanMu.Lock()
+		err := restoreFirewallKernel(rollback)
+		firewallDeadmanMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tables, err := conn.ListTables()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantPresent {
+			if len(tables) != 1 || tables[0].Name != table.Name || tables[0].Family != table.Family {
+				t.Fatal("rollback did not recreate inet csm")
+			}
+		} else if len(tables) != 0 {
+			t.Fatal("rollback left a table in an initially empty namespace")
+		}
+	}
+	snapshot()
+	restore(false)
+	conn.AddTable(table)
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	restore(false)
+	conn.AddTable(table)
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot()
+	conn.DelTable(table)
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	restore(true)
+}

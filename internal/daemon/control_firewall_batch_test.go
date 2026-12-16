@@ -81,6 +81,71 @@ func TestWriteFirewallRollbackFileRefusesAFailedListing(t *testing.T) {
 	}
 }
 
+func TestFirewallSnapshotRejectsInconsistentListings(t *testing.T) {
+	for _, tc := range []struct{ name, tables, dump string }{
+		{"incomplete inventory", "table inet\n", ""},
+		{"disappeared", "table inet csm\n", ""},
+		{"wrong table", "table inet csm\n", "table inet csm_chal {\n}\n"},
+		{"truncated", "table inet csm\n", "table inet csm {\n\tchain input {\n\t}\n"},
+		{"additional table", "table inet csm\n", "table inet csm {\n}\ntable ip nat {\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, confirm, rollback, legacy, _ := setupFirewallDeadmanState(t)
+			t.Setenv("NFT_TABLES_TEXT", tc.tables)
+			t.Setenv("NFT_LIST_TEXT", tc.dump)
+			err := applyFirewallDeadman(confirm, rollback, legacy, time.Minute, func() error {
+				t.Error("applied a candidate without a usable snapshot")
+				return nil
+			})
+			if err == nil {
+				t.Fatal("accepted inconsistent nft listings")
+			}
+			requirePathMissing(t, confirm)
+			requirePathMissing(t, rollback)
+		})
+	}
+}
+
+func TestRecoverFirewallScopesOldSnapshot(t *testing.T) {
+	const others = "table ip csm {\n}\ntable inet csm_chal {\n}\n"
+	const own = "table inet csm {\n\tchain input {\n\t\ttcp dport { 22, 443 } accept comment \"}\"\n\t}\n}\n"
+	for _, tc := range []struct{ name, dump, want string }{
+		{"present", others + own + "table ip nat {\n}\n", ownTableReset + own},
+		{"spacing", "table inet  csm {\n}\n", ownTableReset + "table inet  csm {\n}\n"},
+		{"absent", others, ownTableReset},
+		{"incomplete", others + "table inet csm {\n\tchain input {\n\t}\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+			t.Setenv("NFT_RESTORE_CONTENT", seen+".nft")
+			writeTestFile(t, confirm, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
+			writeTestFile(t, rollback, "flush ruleset\n"+tc.dump)
+			d.recoverFirewallApplyConfirmed()
+			if tc.want == "" {
+				requirePathMissing(t, seen)
+				requirePathExists(t, confirm)
+				requireFileContent(t, rollback, "flush ruleset\n"+tc.dump)
+				return
+			}
+			requireFileContent(t, seen+".nft", tc.want)
+			requirePathMissing(t, confirm)
+			requirePathMissing(t, rollback)
+		})
+	}
+}
+
+func TestRestoreFirewallRejectsUnscopedCommands(t *testing.T) {
+	_, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+	writeTestFile(t, confirm, "pending")
+	writeTestFile(t, rollback, ownTableReset+"table inet csm {\n}\nflush ruleset\n")
+	if err := restoreFirewallRollback(confirm, rollback, []byte("pending")); err == nil {
+		t.Fatal("accepted additional commands after the CSM table")
+	}
+	requirePathMissing(t, seen)
+	requirePathExists(t, confirm)
+	requirePathExists(t, rollback)
+}
+
 func TestRestoreFirewallRollbackKeepsMarkersWhenNftFails(t *testing.T) {
 	installFakeNft(t)
 	t.Setenv("NFT_RESTORE_FAIL", "1")
@@ -534,6 +599,10 @@ if [ "$1" = "list" ] && [ "$2" = "$NFT_LIST_FAIL" ]; then
 	exit 1
 fi
 if [ "$*" = "list tables" ]; then
+	if [ -n "$NFT_TABLES_TEXT" ]; then
+		printf '%s' "$NFT_TABLES_TEXT"
+		exit 0
+	fi
 	echo "table ip nat"
 	echo "table inet csm_chal"
 	if [ -n "$NFT_LIST_TEXT" ]; then
@@ -541,7 +610,7 @@ if [ "$*" = "list tables" ]; then
 	fi
 	exit 0
 fi
-if [ -n "$NFT_LIST_TEXT" ] && [ "$*" = "list table inet csm" ]; then
+if [ "$*" = "list table inet csm" ]; then
 	printf '%s' "$NFT_LIST_TEXT"
 	exit 0
 fi
@@ -550,6 +619,9 @@ if [ -n "$NFT_TABLE_TEXT" ] && [ "$*" = "-s -t list table inet csm" ]; then
 	exit 0
 fi
 if [ "$1" = "-f" ]; then
+	if [ -n "$NFT_RESTORE_CONTENT" ]; then
+		while IFS= read -r line; do printf '%s\n' "$line"; done < "$2" > "$NFT_RESTORE_CONTENT"
+	fi
 	if [ -n "$NFT_RESTORE_SEEN" ]; then
 		printf '%s\n' "$2" > "$NFT_RESTORE_SEEN"
 	fi
