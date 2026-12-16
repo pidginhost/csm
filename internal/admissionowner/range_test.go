@@ -511,8 +511,8 @@ func TestOwnerAppliesExecutableASNCrawlRange(t *testing.T) {
 	t.Cleanup(func() { checks.SetHTTPRewrite(prev) })
 	o, f, blocks, legacy, _ := rangeOwner(t, func(p *ExecutionPolicy) {
 		p.ExecutableEntries = append(p.ExecutableEntries, admission.EntryASNCrawl)
-		p.BlockPaths = func() ([]admission.Entry, []string) {
-			return []admission.Entry{admission.EntryScan, admission.EntryASNCrawl}, nil
+		p.BlockPaths = func() ([]admission.Entry, []string, []admission.Entry) {
+			return []admission.Entry{admission.EntryScan, admission.EntryASNCrawl}, nil, nil
 		}
 	})
 	if live, executes := o.ExecutesBlock(admission.EntryASNCrawl, 0); !live || !executes {

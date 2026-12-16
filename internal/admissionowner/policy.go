@@ -51,9 +51,10 @@ type ExecutionPolicy struct {
 	// under the ledger write transaction: consume roots synchronously,
 	// never retain the loader or call back into the ledger.
 	Allows func(c admission.Candidate, roots func() []admission.Evidence) bool
-	// BlockPaths reads the executable entries and preview flips together
-	// for status. A nil callback lists none.
-	BlockPaths func() ([]admission.Entry, []string)
+	// BlockPaths reads the executable entries, the preview flips and the
+	// previewed range entries together for status. A nil callback lists
+	// none.
+	BlockPaths func() (entries []admission.Entry, flips []string, previewed []admission.Entry)
 	// ExecutableEntries is the rollout list of entries whose automatic IP
 	// blocks admission runs, whatever the configuration switches; the live
 	// flip extends it. Allows still refuses a block whose switch is off,

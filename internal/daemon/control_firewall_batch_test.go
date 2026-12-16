@@ -16,7 +16,10 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
-func TestWriteFirewallRollbackFileCapturesEmptyRuleset(t *testing.T) {
+// ownTableReset drops CSM's table whether or not it exists when the file loads.
+const ownTableReset = "add table inet csm\ndelete table inet csm\n"
+
+func TestWriteFirewallRollbackFileWithoutOwnTable(t *testing.T) {
 	installFakeNft(t)
 
 	rollbackFile := filepath.Join(t.TempDir(), "rollback.nft")
@@ -28,8 +31,8 @@ func TestWriteFirewallRollbackFileCapturesEmptyRuleset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read rollback file: %v", err)
 	}
-	if string(got) != "flush ruleset\n" {
-		t.Fatalf("rollback file = %q, want empty-ruleset flush", got)
+	if string(got) != ownTableReset {
+		t.Fatalf("rollback file = %q, want only the removal of CSM's table", got)
 	}
 	info, err := os.Stat(rollbackFile)
 	if err != nil {
@@ -40,9 +43,11 @@ func TestWriteFirewallRollbackFileCapturesEmptyRuleset(t *testing.T) {
 	}
 }
 
-func TestWriteFirewallRollbackFileStoresNftDumpWithoutShellWrapper(t *testing.T) {
+// Other tools own the other tables on the host, so a rollback that named
+// them would undo changes CSM never made. The dump is data, never shell.
+func TestWriteFirewallRollbackFileHoldsOnlyOwnTable(t *testing.T) {
 	installFakeNft(t)
-	dump := "table inet csm { # NFTEOF; $(touch /tmp/pwn)\n}\n"
+	dump := "table inet csm { # NFTEOF; $(touch /tmp/pwn)\n}"
 	t.Setenv("NFT_LIST_TEXT", dump)
 
 	rollbackFile := filepath.Join(t.TempDir(), "rollback.nft")
@@ -54,16 +59,138 @@ func TestWriteFirewallRollbackFileStoresNftDumpWithoutShellWrapper(t *testing.T)
 	if err != nil {
 		t.Fatalf("read rollback file: %v", err)
 	}
-	text := string(got)
-	if !strings.HasPrefix(text, "flush ruleset\n") {
-		t.Fatalf("rollback file missing flush prefix: %q", text)
+	if want := ownTableReset + dump + "\n"; string(got) != want {
+		t.Fatalf("rollback file = %q, want %q", got, want)
 	}
-	if !strings.Contains(text, dump) {
-		t.Fatalf("rollback file missing nft dump: %q", text)
+}
+
+// A listing that fails is not an absent table: a file that only removes the
+// table would leave the host without its rules after a rollback.
+func TestWriteFirewallRollbackFileRefusesAFailedListing(t *testing.T) {
+	for _, listing := range []string{"tables", "table"} {
+		t.Run(listing, func(t *testing.T) {
+			installFakeNft(t)
+			t.Setenv("NFT_LIST_TEXT", "table inet csm {\n}\n")
+			t.Setenv("NFT_LIST_FAIL", listing)
+			rollbackFile := filepath.Join(t.TempDir(), "rollback.nft")
+			if err := writeFirewallRollbackFile(rollbackFile); err == nil {
+				t.Fatal("a failed listing produced a rollback file")
+			}
+			requirePathMissing(t, rollbackFile)
+		})
 	}
-	if strings.Contains(text, "#!/bin/bash") || strings.Contains(text, "nft -f - <<") {
-		t.Fatalf("rollback file contains shell wrapper material: %q", text)
+}
+
+func TestFirewallSnapshotRejectsInconsistentListings(t *testing.T) {
+	for _, tc := range []struct{ name, tables, dump string }{
+		{"incomplete inventory", "table inet\n", ""},
+		{"truncated name", "table ip nat\ntable inet cs", ""},
+		{"disappeared", "table inet csm\n", ""},
+		{"wrong table", "table inet csm\n", "table inet csm_chal {\n}\n"},
+		{"truncated", "table inet csm\n", "table inet csm {\n\tchain input {\n\t}\n"},
+		{"additional table", "table inet csm\n", "table inet csm {\n}\ntable ip nat {\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, confirm, rollback, legacy, _ := setupFirewallDeadmanState(t)
+			t.Setenv("NFT_TABLES_TEXT", tc.tables)
+			t.Setenv("NFT_LIST_TEXT", tc.dump)
+			err := applyFirewallDeadman(confirm, rollback, legacy, time.Minute, func() error {
+				t.Error("applied a candidate without a usable snapshot")
+				return nil
+			})
+			if err == nil {
+				t.Fatal("accepted inconsistent nft listings")
+			}
+			requirePathMissing(t, confirm)
+			requirePathMissing(t, rollback)
+		})
 	}
+}
+
+func TestRecoverFirewallScopesOldSnapshot(t *testing.T) {
+	const others = "table ip csm {\n}\ntable inet csm_chal {\n}\n"
+	const own = "table inet csm {\n\tchain input {\n\t\ttcp dport { 22, 443 } accept comment \"}\"\n\t}\n}\n"
+	const multiline = "table ip other {\n\tchain c {\n\t\taccept comment \"a\n}\nb\"\n\t}\n}\n"
+	for _, tc := range []struct{ name, dump, want string }{
+		{"present", others + own + "table ip nat {\n}\n", ownTableReset + own},
+		{"spacing", "table inet  csm {\n}\n", ownTableReset + "table inet  csm {\n}\n"},
+		{"absent", others, ownTableReset},
+		{"multiline comment", multiline + own, ownTableReset + own},
+		{"not narrowed", "table ip other {}\n" + own, "flush ruleset\ntable ip other {}\n" + own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+			t.Setenv("NFT_RESTORE_CONTENT", seen+".nft")
+			writeTestFile(t, confirm, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
+			writeTestFile(t, rollback, "flush ruleset\n"+tc.dump)
+			d.recoverFirewallApplyConfirmed()
+			requireFileContent(t, seen+".nft", tc.want)
+			requirePathMissing(t, confirm)
+			requirePathMissing(t, rollback)
+		})
+	}
+}
+
+func TestRestoreFirewallRequiresSnapshotHeader(t *testing.T) {
+	for _, contents := range []string{"", "# no rules\n", "add table inet csm\n", "flush ruleset"} {
+		t.Run(contents, func(t *testing.T) {
+			_, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+			writeTestFile(t, confirm, "pending")
+			writeTestFile(t, rollback, contents)
+			writeTestFile(t, firewallStateSnapshotPath(rollback), "saved")
+			writeTestFile(t, firewallStateFileFor(rollback), "current")
+			if err := restoreFirewallRollback(confirm, rollback, []byte("pending")); err == nil {
+				t.Fatal("an incomplete snapshot settled the window")
+			}
+			requirePathMissing(t, seen)
+			requireFileContent(t, confirm, "pending")
+			requireFileContent(t, rollback, contents)
+			requireFileContent(t, firewallStateFileFor(rollback), "current")
+			requireFileContent(t, firewallStateSnapshotPath(rollback), "saved")
+		})
+	}
+}
+
+func TestFirewallSnapshotMultilineComment(t *testing.T) {
+	_, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+	const dump = "table inet csm {\n\tchain c {\n\t\taccept comment \"a\n}\ntable inet other {\nb\"\n\t}\n}\n"
+	t.Setenv("NFT_LIST_TEXT", dump)
+	t.Setenv("NFT_RESTORE_CONTENT", seen+".nft")
+	if err := writeFirewallRollbackFile(rollback); err != nil {
+		t.Fatal(err)
+	}
+	requireFileContent(t, rollback, ownTableReset+dump)
+	writeTestFile(t, confirm, "pending")
+	if err := restoreFirewallRollback(confirm, rollback, []byte("pending")); err != nil {
+		t.Fatal(err)
+	}
+	requireFileContent(t, seen+".nft", ownTableReset+dump)
+}
+
+// Scoping an old snapshot must work without rewriting it, even on a retry.
+func TestRestoreFirewallScopesWithoutRewriting(t *testing.T) {
+	_, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
+	const own = "table inet csm {\n}\n"
+	const original = "flush ruleset\ntable ip nat {\n}\n" + own
+	writeTestFile(t, confirm, "pending")
+	writeTestFile(t, rollback, original)
+	t.Setenv("NFT_RESTORE_CONTENT", seen+".nft")
+	t.Setenv("NFT_RESTORE_FAIL", "1")
+	if err := restoreFirewallRollback(confirm, rollback, []byte("pending")); err == nil {
+		t.Fatal("expected nft failure")
+	}
+	requireFileContent(t, seen+".nft", ownTableReset+own)
+	requireFileContent(t, rollback, original)
+	requireFileContent(t, confirm, "pending")
+	t.Setenv("NFT_RESTORE_FAIL", "0")
+	t.Setenv("NFT_RESTORE_CONTENT", seen+".retry")
+	if err := restoreFirewallRollback(confirm, rollback, []byte("pending")); err != nil {
+		t.Fatalf("rollback refused: %v", err)
+	}
+	requireFileContent(t, seen, "-\n")
+	requireFileContent(t, seen+".retry", ownTableReset+own)
+	requirePathMissing(t, confirm)
+	requirePathMissing(t, rollback)
 }
 
 func TestRestoreFirewallRollbackKeepsMarkersWhenNftFails(t *testing.T) {
@@ -97,7 +224,9 @@ func TestRestoreFirewallRollbackRemovesMarkersAfterNftSuccess(t *testing.T) {
 	seenFile := filepath.Join(dir, "seen")
 	t.Setenv("NFT_RESTORE_SEEN", seenFile)
 	writeTestFile(t, confirmFile, "pending")
-	writeTestFile(t, rollbackFile, "flush ruleset\n")
+	// nft accepts this compact declaration even though rollbackTable
+	// expects the closing brace on its own line.
+	writeTestFile(t, rollbackFile, ownTableReset+"table inet csm {}\n")
 	writeTestFile(t, legacyRollbackFile, "#!/bin/sh\n")
 
 	if err := restoreFirewallRollback(confirmFile, rollbackFile, []byte("pending")); err != nil {
@@ -187,6 +316,7 @@ func setupFirewallDeadmanState(t *testing.T) (d *Daemon, confirmFile, rollbackFi
 
 func TestRecoverFirewallApplyConfirmedExpiredRestoresPreviousRuleset(t *testing.T) {
 	d, confirmFile, rollbackFile, legacyRollbackFile, seenFile := setupFirewallDeadmanState(t)
+	t.Setenv("NFT_RESTORE_CONTENT", seenFile+".nft")
 	writeTestFile(t, confirmFile, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
 	writeTestFile(t, rollbackFile, "flush ruleset\n")
 	writeTestFile(t, legacyRollbackFile, "#!/bin/sh\n")
@@ -197,9 +327,10 @@ func TestRecoverFirewallApplyConfirmedExpiredRestoresPreviousRuleset(t *testing.
 	if err != nil {
 		t.Fatalf("expired window was not rolled back: %v", err)
 	}
-	if strings.TrimSpace(string(got)) != rollbackFile {
-		t.Fatalf("nft restored %q, want %q", strings.TrimSpace(string(got)), rollbackFile)
+	if strings.TrimSpace(string(got)) != "-" {
+		t.Fatalf("nft restored %q, want standard input", got)
 	}
+	requireFileContent(t, seenFile+".nft", ownTableReset)
 	requirePathMissing(t, confirmFile)
 	requirePathMissing(t, rollbackFile)
 	requirePathMissing(t, legacyRollbackFile)
@@ -514,10 +645,24 @@ func installFakeNft(t *testing.T) {
 	binDir := t.TempDir()
 	nftPath := filepath.Join(binDir, "nft")
 	script := `#!/bin/sh
-if [ "$1" = "list" ] && [ "$2" = "ruleset" ]; then
-	if [ -n "$NFT_LIST_TEXT" ]; then
-		printf '%s' "$NFT_LIST_TEXT"
+if [ "$1" = "list" ] && [ "$2" = "$NFT_LIST_FAIL" ]; then
+	echo "listing failed" >&2
+	exit 1
+fi
+if [ "$*" = "list tables" ]; then
+	if [ -n "$NFT_TABLES_TEXT" ]; then
+		printf '%s' "$NFT_TABLES_TEXT"
+		exit 0
 	fi
+	echo "table ip nat"
+	echo "table inet csm_chal"
+	if [ -n "$NFT_LIST_TEXT" ]; then
+		echo "table inet csm"
+	fi
+	exit 0
+fi
+if [ "$*" = "list table inet csm" ]; then
+	printf '%s' "$NFT_LIST_TEXT"
 	exit 0
 fi
 if [ -n "$NFT_TABLE_TEXT" ] && [ "$*" = "-s -t list table inet csm" ]; then
@@ -525,6 +670,10 @@ if [ -n "$NFT_TABLE_TEXT" ] && [ "$*" = "-s -t list table inet csm" ]; then
 	exit 0
 fi
 if [ "$1" = "-f" ]; then
+	if [ "$2" != "-" ]; then
+		exec < "$2" || exit 1
+	fi
+	while IFS= read -r line; do printf '%s\n' "$line"; done > "${NFT_RESTORE_CONTENT:-/dev/null}"
 	if [ -n "$NFT_RESTORE_SEEN" ]; then
 		printf '%s\n' "$2" > "$NFT_RESTORE_SEEN"
 	fi

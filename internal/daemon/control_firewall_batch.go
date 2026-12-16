@@ -652,21 +652,68 @@ func firewallRollbackFiles(statePath string) (confirmFile, rollbackFile, legacyR
 		filepath.Join(firewallDir, "rollback.sh")
 }
 
+// Adding first makes deletion work even if the table vanished during the
+// window. Keep both commands and the saved table in one nft transaction.
+const firewallTableReset = "add table inet csm\ndelete table inet csm\n"
+
+// captureFirewallTable returns nft text that puts CSM's table back as it is
+// now, or removes it when there is none. An apply changes no other table, and
+// the others belong to tools that track their own rules: container runtimes,
+// iptables, the challenge port gate. A rollback must not rewrite them.
+func captureFirewallTable() ([]byte, error) {
+	tables, err := exec.Command("nft", "list", "tables").Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing tables: %w", err)
+	}
+	present := false
+	for line := range strings.Lines(string(tables)) {
+		fields := strings.Fields(line)
+		// A partial last name could be the start of "csm".
+		if !strings.HasSuffix(line, "\n") || len(fields) < 3 || fields[0] != "table" {
+			return nil, fmt.Errorf("unexpected nft table listing")
+		}
+		if fields[1] == "inet" && fields[2] == "csm" {
+			present = true
+		}
+	}
+	if !present {
+		return []byte(firewallTableReset), nil
+	}
+	// Only the inventory can establish absence. If the table disappears
+	// between commands, abort the apply even if nft exits successfully.
+	dump, err := exec.Command("nft", "list", "table", "inet", "csm").Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing the csm table: %w", err)
+	}
+	if err := checkFirewallTable(dump); err != nil {
+		return nil, err
+	}
+	return firewallRollbackPayload(dump), nil
+}
+
+func firewallRollbackPayload(table []byte) []byte {
+	payload := append([]byte(firewallTableReset), table...)
+	if payload[len(payload)-1] != '\n' {
+		payload = append(payload, '\n')
+	}
+	return payload
+}
+
+func checkFirewallTable(dump []byte) error {
+	table, err := rollbackTable(dump)
+	if err != nil {
+		return err
+	}
+	if table == nil || !bytes.Equal(dump, table) {
+		return fmt.Errorf("expected a single inet csm table from nft")
+	}
+	return nil
+}
+
 func writeFirewallRollbackFile(rollbackFile string) error {
-	// #nosec G204 -- "nft list ruleset" is literal.
-	nftDump, err := exec.Command("nft", "list", "ruleset").Output()
+	payload, err := captureFirewallTable()
 	if err != nil {
 		return fmt.Errorf("capturing rollback ruleset: %w", err)
-	}
-
-	// The dump is nft syntax, so store it as data consumed by nft -f.
-	// An empty live ruleset still needs a rollback file; flush ruleset
-	// restores that state.
-	payload := make([]byte, 0, len("flush ruleset\n")+len(nftDump)+1)
-	payload = append(payload, "flush ruleset\n"...)
-	payload = append(payload, nftDump...)
-	if len(nftDump) > 0 && nftDump[len(nftDump)-1] != '\n' {
-		payload = append(payload, '\n')
 	}
 
 	// #nosec G306 -- root-only state dir; this is data, not an executable.
@@ -729,14 +776,16 @@ func applyFirewallRollbackFile(rollbackFile string) (resultErr error) {
 		actionlog.Write(rec)
 	}()
 
-	if _, err := os.Stat(rollbackFile); err != nil {
+	cmd, err := firewallRollbackCommand(rollbackFile)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("rollback ruleset missing")
 		}
 		return fmt.Errorf("checking rollback ruleset: %w", err)
 	}
 
-	if err := restoreFirewallKernel(rollbackFile); err != nil {
+	rec.Command = cmd.Args
+	if err = restoreFirewallKernel(rollbackFile, cmd); err != nil {
 		return err
 	}
 	rec.Result = actionlog.Applied
@@ -756,10 +805,87 @@ func applyFirewallRollbackFile(rollbackFile string) (resultErr error) {
 	return nil
 }
 
-func restoreFirewallKernel(rollbackFile string) error {
+// Both snapshot formats start with fixed commands, even on an empty host.
+// nft accepts an empty file as a successful no-op, which would disarm the
+// timer with the candidate still live. Leave parsing the saved rules to nft.
+func firewallRollbackCommand(path string) (*exec.Cmd, error) {
+	raw, err := os.ReadFile(path) // #nosec G304 -- CSM-owned rollback snapshot.
+	if err != nil {
+		return nil, err
+	}
+	// #nosec G204 -- nft is hardcoded; path is the CSM-owned snapshot.
+	saved := exec.Command("nft", "-f", path)
+	if bytes.HasPrefix(raw, []byte(firewallTableReset)) {
+		return saved, nil
+	}
+
+	// An upgrade can interrupt a window that saved every table. Stream
+	// only CSM's table so even a full disk leaves the original for retry.
+	// If we cannot isolate it, prefer restoring access to losing rollback.
+	dump, old := bytes.CutPrefix(raw, []byte("flush ruleset\n"))
+	if !old {
+		return nil, fmt.Errorf("missing firewall rollback header")
+	}
+	table, err := rollbackTable(dump)
+	if err != nil {
+		csmlog.Warn("firewall rollback restores every table on the host", "err", err)
+		return saved, nil
+	}
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = bytes.NewReader(firewallRollbackPayload(table))
+	return cmd, nil
+}
+
+// nft prints table declarations and their closing braces at column zero.
+// Counting braces would also count set literals and quoted comments.
+func rollbackTable(dump []byte) ([]byte, error) {
+	var own []byte
+	for len(dump) > 0 {
+		header, body, _ := bytes.Cut(dump, []byte("\n"))
+		if len(header) == 0 || header[0] == '#' {
+			dump = body
+			continue
+		}
+		declaration, _, _ := bytes.Cut(header, []byte("#"))
+		fields := strings.Fields(string(declaration))
+		if len(fields) != 4 || fields[0] != "table" || fields[3] != "{" {
+			return nil, fmt.Errorf("invalid nft table header")
+		}
+		start := dump
+		dump = body
+		quoted := false
+		for {
+			if len(dump) == 0 || (!quoted && bytes.HasPrefix(dump, []byte("table "))) {
+				return nil, fmt.Errorf("incomplete nft table")
+			}
+			line, rest, _ := bytes.Cut(dump, []byte("\n"))
+			dump = rest
+			if !quoted && bytes.Equal(line, []byte("}")) {
+				break
+			}
+			// nft prints embedded newlines literally in quoted comments.
+			for _, ch := range line {
+				if ch == '#' && !quoted {
+					break
+				}
+				if ch == '"' {
+					quoted = !quoted
+				}
+			}
+		}
+		if fields[1] == "inet" && fields[2] == "csm" {
+			if own != nil {
+				return nil, fmt.Errorf("duplicate inet csm table")
+			}
+			own = start[:len(start)-len(dump)]
+		}
+	}
+	return own, nil
+}
+
+func restoreFirewallKernel(rollbackFile string, cmd *exec.Cmd) error {
 	restore := func() error {
-		// #nosec G204 -- nft is hardcoded; rollbackFile is a CSM-written path.
-		out, err := exec.Command("nft", "-f", rollbackFile).CombinedOutput()
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			if detail := bytes.TrimSpace(out); len(detail) > 0 {
 				return fmt.Errorf("restoring rollback ruleset: %w: %s", err, detail)
