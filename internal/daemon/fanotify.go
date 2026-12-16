@@ -1865,7 +1865,8 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// (more specific) rather than executable_in_tmp_realtime.
 	// Uses unix.Fstat on the event fd (not os.Stat by path) for TOCTOU
 	// safety: an attacker cannot chmod -x or swap the file after the event.
-	if strings.Contains(path, "/.config/") {
+	inConfigDir := strings.Contains(path, "/.config/")
+	if inConfigDir {
 		var cfgStat unix.Stat_t
 		if err := unix.Fstat(event.fd, &cfgStat); err == nil {
 			isDir := cfgStat.Mode&unix.S_IFMT == unix.S_IFDIR
@@ -1875,8 +1876,8 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 					fmt.Sprintf("Size: %d", cfgStat.Size), path, procInfo)
 			}
 		}
-		// Neither hosted images nor cached PHP depend on the execute bit.
-		if !imageInHostedTree && !cageTemp {
+		// Neither hosted images nor PHP source depend on the execute bit.
+		if !imageInHostedTree && !isPHPSourceExtension(nameLower) {
 			return
 		}
 	}
@@ -1884,7 +1885,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// Executables in /tmp or /dev/shm - detect dropped malware/miners
 	// Uses unix.Fstat on event fd for TOCTOU safety (attacker can't chmod -x after event)
 	if underTempRoot(path) {
-		fm.checkTmpExecutable(event, procInfo)
+		if !inConfigDir {
+			fm.checkTmpExecutable(event, procInfo)
+		}
 		// Hosted images still need payload checks when the configured root
 		// lives in a temporary directory, as do PHP source files anywhere.
 		if !isPHPSourceExtension(nameLower) && !imageInHostedTree {
