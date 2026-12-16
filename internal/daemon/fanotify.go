@@ -1876,10 +1876,6 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 					fmt.Sprintf("Size: %d", cfgStat.Size), path, procInfo)
 			}
 		}
-		// Neither hosted images nor PHP source depend on the execute bit.
-		if !imageInHostedTree && !isPHPSourceExtension(nameLower) {
-			return
-		}
 	}
 
 	// Executables in /tmp or /dev/shm - detect dropped malware/miners

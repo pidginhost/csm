@@ -20,7 +20,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - PHP in uploads, languages and upgrade directories.
 - PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories).
 - CSM scans PHP in an account's private CageFS temporary directory (`~/.cagefs/tmp`) by content, as in `/tmp`. Clean caches stay quiet even when they mirror a WordPress directory layout. Any other sensitive directory in the path still makes the finding Critical.
-- Executable drops in `.config`. PHP there is also scanned by content, whether or not it is executable.
+- Executable drops in `.config`. Files there also get the content checks that apply in any other directory.
 - `.htaccess` injection and tampering: auto_prepend, eval/base64 handlers, CGI execution remaps and ModSecurity disablement. Handler abuse keeps its own finding name. These findings never quarantine the file. Automatic cleaning waits for a deep scan and requires `auto_response.clean_htaccess`.
 - `.user.ini` tampering and `php.ini` tampering under configured or detected web roots.
 - Obfuscated PHP (encoded, packed, concatenated).
