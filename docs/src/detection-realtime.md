@@ -230,6 +230,7 @@ CSM tails auth, access, and mail logs in real time. It chooses the exact file pa
 | Auth log | All | SSH logins and failures. See [Auth log source](#auth-log-source) |
 | Exim mainlog (`/var/log/exim_mainlog`) | cPanel; non-cPanel when the file exists | Mail anomalies, queue issues, SMTP brute force, probe abuse, and cloud relay abuse |
 | Apache/LiteSpeed/Nginx access log | All | WordPress brute force (wp-login.php, xmlrpc.php), real-time. See [Web access log selection](#web-access-log-selection) |
+| haproxy log (journal) | Hosts running the packaged haproxy | WordPress, XML-RPC and admin panel brute force, real-time. See [haproxy log source](#haproxy-log-source) |
 | Mail log (platform file or journal) | All hosts with Postfix/Dovecot logs | IMAP/POP3/ManageSieve account compromise and mail brute-force; SMTP brute force on Postfix hosts with Dovecot. See [Mail log source](#mail-log-source) |
 | FTP log | All with journald, otherwise cPanel only | FTP logins and failures. See [FTP logins and blocking](#ftp-logins-and-blocking) |
 | ModSecurity error log | All (if ModSec installed) | WAF blocks and attacks. Auto-discovered from the detected web server |
@@ -261,6 +262,56 @@ Each consumer picks from the candidates in its own way:
 | Realtime watcher | The first existing log at startup. If none exists, it retries every candidate in order until one can be opened, then watches that path until restart |
 | Periodic WordPress check | The first candidate with lines. It excludes that log's symlink aliases from the per-vhost scan. Other candidates can still be scanned when a per-vhost glob matches them |
 | Reputation collection | All listed web logs, with addresses deduplicated. The cPanel log remains a separate source for panel checks |
+
+`csm doctor` warns when the log the realtime watcher picks holds no request CSM can read. CSM reads the combined log format with the client address first.
+
+### haproxy log source
+
+On a load balancer, login attacks on the web servers behind it appear in haproxy's log. CSM reads that log from the journal and applies the same login brute-force checks as for a web server's access log. It needs no setting, and haproxy can run next to a web server on the same host.
+
+CSM needs all of this:
+
+- haproxy runs in `haproxy.service`, the packaged service.
+- haproxy logs through the system log socket, `/dev/log`, and syslog goes through journald. Only entries sent by root or the `haproxy` user from that service count.
+- HTTP frontends use `option httplog`, `option httpslog` or `option httplog clf`. CSM reads the default local format, raw messages and RFC 5424 messages with empty structured data.
+
+The Debian 12 and 13 and Ubuntu 24.04 and 26.04 packages are set up this way. AlmaLinux and other RHEL-family packages log to `127.0.0.1` instead. To change that:
+
+1. In `/etc/haproxy/haproxy.cfg`, replace the `log 127.0.0.1 local2` line in the `global` section with `log /dev/log local2`.
+2. Create the place where haproxy's chroot will see the socket. With SELinux enforcing, haproxy does not start without it:
+
+   ```bash
+   mkdir -p /var/lib/haproxy/dev
+   touch /var/lib/haproxy/dev/log
+   ```
+
+3. Run `systemctl edit haproxy` and add:
+
+   ```ini
+   [Service]
+   BindReadOnlyPaths=/dev/log:/var/lib/haproxy/dev/log
+   ```
+
+4. Run `systemctl restart haproxy`, send a request through it, then run `csm doctor`.
+
+#### When haproxy findings only alert
+
+CSM keeps unverified addresses in alerts. They do not trigger blocks, challenges, incident escalation, reputation scores or shared abuse reports. CSM treats addresses as unverified in these cases.
+
+- haproxy takes the client address from somewhere else with `accept-proxy`, `expect-proxy`, `accept-netscaler-cip`, `expect-netscaler-cip` or `set-src`.
+- haproxy uses a log relay, a log profile or a custom format with an ambiguous client address.
+- CSM cannot read the full configuration or resolve a variable that could supply one of these settings.
+
+These settings apply to the whole host. `csm doctor` names the setting with its file and line. After editing the configuration, reload haproxy. CSM checks that the worker that logged each request started after the last edit. Requests from older or unidentified workers only alert. CSM needs no restart.
+
+Trusted proxies, infrastructure addresses and known CDN edges are protected as they are for a web server.
+
+#### What CSM does not see through haproxy
+
+- haproxy in a container or in another service. `csm doctor` warns about it.
+- Frontends in TCP mode, which log no request.
+- Scanner, request flood and crawl checks. haproxy logs no user agent by default, so a search engine could look like a flood.
+- Entries journald drops on a busy load balancer. `csm doctor` warns about it. Set `LogRateLimitIntervalSec=0` in a systemd override for `haproxy.service` to keep them all. On systemd before 240, as on AlmaLinux 8, raise `RateLimitBurst` in `/etc/systemd/journald.conf` instead.
 
 ### FTP logins and blocking
 

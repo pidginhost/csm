@@ -23,13 +23,13 @@ func writableLogFinding(producer admission.ProducerID) alert.Finding {
 // A syslog file any local user can write is not evidence of who connected:
 // its findings alert, and neither admission nor the older path blocks them.
 func TestWritableLogFindingNeverBlocks(t *testing.T) {
-	for _, p := range []admission.ProducerID{ProducerSSHLog, ProducerSSHLoginScan, ProducerMailLog, ProducerFTPLog, ProducerFTPScan} {
+	for _, p := range []admission.ProducerID{ProducerSSHLog, ProducerSSHLoginScan, ProducerMailLog, ProducerFTPLog, ProducerFTPScan, ProducerHAProxyRewritten} {
 		if !ProducerWritableLog(p) {
-			t.Errorf("%s reads a syslog file a local user can write", p)
+			t.Errorf("%s reads an address someone else can choose", p)
 		}
 	}
 	for _, p := range []admission.ProducerID{ProducerSSHJournal, ProducerMailJournal, ProducerFTPJournal, ProducerPAMSocket,
-		ProducerEximLog, ProducerStalwartLog, ProducerAccessLog, ProducerCpanelAccessLog} {
+		ProducerEximLog, ProducerStalwartLog, ProducerAccessLog, ProducerCpanelAccessLog, ProducerHAProxyJournal} {
 		if ProducerWritableLog(p) {
 			t.Errorf("%s reads lines only a service writes", p)
 		}
@@ -304,6 +304,9 @@ func TestUnverifiedAddress(t *testing.T) {
 		{"smtp_bruteforce", string(ProducerEximLog), false},
 		{"ftp_bruteforce", string(ProducerFTPScan), true},
 		{"wp_login_bruteforce", "", false},
+		{"wp_login_bruteforce", string(ProducerAccessLog), false},
+		{"wp_login_bruteforce", string(ProducerHAProxyJournal), false},
+		{"wp_login_bruteforce", string(ProducerHAProxyRewritten), true},
 		{"modsec_csm_block_escalation", string(ProducerModSecLog), false},
 	} {
 		if got := UnverifiedAddress(tc.check, tc.producer); got != tc.want {

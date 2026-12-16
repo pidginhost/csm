@@ -41,8 +41,8 @@ func JournalUsable() bool {
 		if err != nil || filepath.Base(strings.TrimSuffix(target, " (deleted)")) != "systemd-journald" {
 			continue
 		}
-		root, err := rootProcess(proc)
-		if unit, uerr := processUnit(proc); err != nil || !root || uerr != nil || unit != "systemd-journald.service" {
+		root, err := RootProcess(proc)
+		if unit, uerr := ProcessUnit(proc); err != nil || !root || uerr != nil || unit != "systemd-journald.service" {
 			continue
 		}
 		fds, _ := filepath.Glob(filepath.Join(proc, "fd", "*"))
@@ -130,7 +130,7 @@ func mailUnitsCovered(units []string) bool {
 		// their own executable's path and can make it unreadable. A process
 		// that exits mid-read decides nothing; a read that fails otherwise
 		// keeps auto on the file.
-		root, err := rootProcess(proc)
+		root, err := RootProcess(proc)
 		if err != nil {
 			if processGone(err) {
 				continue
@@ -151,7 +151,7 @@ func mailUnitsCovered(units []string) bool {
 		if name != "master" && name != "dovecot" {
 			continue
 		}
-		unit, err := processUnit(proc)
+		unit, err := ProcessUnit(proc)
 		if err != nil {
 			if processGone(err) {
 				continue
@@ -172,7 +172,9 @@ func mailUnitsCovered(units []string) bool {
 	return true
 }
 
-func rootProcess(proc string) (bool, error) {
+// RootProcess reports whether the process whose /proc directory is proc runs
+// as root.
+func RootProcess(proc string) (bool, error) {
 	// #nosec G304 -- procfs status of a numeric process directory under the probe root.
 	status, err := os.ReadFile(filepath.Join(proc, "status"))
 	if err != nil {
@@ -187,7 +189,8 @@ func rootProcess(proc string) (bool, error) {
 	return false, errors.New("process status has no Uid")
 }
 
-func processUnit(proc string) (string, error) {
+// ProcessUnit is the systemd service that process runs in, empty when none.
+func ProcessUnit(proc string) (string, error) {
 	// #nosec G304 -- procfs cgroup of a numeric process directory under the probe root.
 	data, err := os.ReadFile(filepath.Join(proc, "cgroup"))
 	if err != nil {

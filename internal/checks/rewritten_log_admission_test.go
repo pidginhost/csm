@@ -162,6 +162,15 @@ func TestAdmissionEvidenceRefusesRewrittenLogs(t *testing.T) {
 			f.Observation.Producer = string(tc.producer)
 			requireKnownProxyGateOutcome(t, f, tc.want)
 		}
+		// haproxy logs its own peer: the web server behind it decides
+		// nothing about that address.
+		for _, check := range []string{"wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce"} {
+			f := httpPeerFinding("203.0.113.9")
+			f.Check, f.Observation.Producer = check, string(ProducerHAProxyJournal)
+			requireKnownProxyGateOutcome(t, f, 0)
+			f.Observation.Producer = string(ProducerHAProxyRewritten)
+			requireKnownProxyGateOutcome(t, f, admission.CauseWritableLog)
+		}
 	}
 	// A cPanel finding from a known edge is a proxy edge, never a rewritten
 	// web log.

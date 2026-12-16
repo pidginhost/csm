@@ -57,7 +57,7 @@ type accessLogTracker struct {
 }
 
 // accessLogTrackers holds per-IP state. sync.Map for concurrent handler access.
-var accessLogTrackers sync.Map // key: IP string → value: *accessLogTracker
+var accessLogTrackers sync.Map // key: source + IP string → value: *accessLogTracker
 
 // accessLogTrackerCount approximates the live entry count in
 // accessLogTrackers. sync.Map exposes no Len(); maintaining a side
@@ -99,6 +99,21 @@ func discoverAccessLogPath() string {
 	return ""
 }
 
+// WatchedAccessLog is the web access log the daemon watches, empty when no
+// candidate exists.
+func WatchedAccessLog() string { return discoverAccessLogPath() }
+
+// AccessLogLineReadable reports whether the access log handler can read the
+// client and request of line.
+func AccessLogLineReadable(line string) bool {
+	raw, method, _, ok := accessLogIPMethodPath(line)
+	if !ok || method == "" || method == "-" {
+		return false
+	}
+	addr, err := netip.ParseAddr(raw)
+	return err == nil && addr.Zone() == ""
+}
+
 // parseAccessLogBruteForce is the LogLineHandler for the Apache/LiteSpeed
 // Combined Log Format access log. It parses each line, tracks per-IP POST
 // counts to wp-login.php and xmlrpc.php, and emits findings when thresholds
@@ -124,6 +139,14 @@ func parseAccessLogBruteForceForLog(line string, cfg *config.Config, central boo
 	if !ok {
 		return nil
 	}
+	return webLoginFindings("", raw, method, path, cfg, central)
+}
+
+// webLoginFindings counts one logged request toward its client's login brute
+// force totals and reports those that reach a threshold. Each log counts
+// under its own source: a request a proxy passed to a web server on the same
+// host is in both logs and is still one attempt.
+func webLoginFindings(source, raw, method, path string, cfg *config.Config, central bool) []alert.Finding {
 	// The web server writes the peer as a bare address; act only on its
 	// canonical form, so a block names what the firewall matches.
 	peer, err := netip.ParseAddr(raw)
@@ -166,7 +189,7 @@ func parseAccessLogBruteForceForLog(line string, cfg *config.Config, central boo
 	}
 
 	now := time.Now()
-	tracker := loadAccessLogTracker(ip, now)
+	tracker := loadAccessLogTracker(source+ip, now)
 	defer tracker.mu.Unlock()
 
 	tracker.lastSeen = now
