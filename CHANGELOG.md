@@ -24,6 +24,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.
 - When several block requests for one address wait together, the block now lasts as long as the longest request.
 - The admission preview now records a longer block requested while another block for the same address is waiting.
+- An incident whose queued block is never applied now asks for the same block again when the attack continues.
 - CSM no longer reports a critical response as withheld when an address it already answered shows up again in the same logs.
 - A process that writes a system file in many small steps now raises a few alerts instead of thousands, and no longer crowds out alerts about other files.
 - Alerts about changed system files are now kept and sent later when CSM is too busy to send them at once.
