@@ -9,14 +9,11 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
-### Security
-
-- Alerts for rapid system file changes now reflect the finished content and its severity, even when delivery is delayed.
-
 ### Fixed
 
-- Repeated scans no longer trigger false critical alerts about withheld challenges or block previews.
+- CSM no longer reports a critical response as withheld when an address it already answered shows up again in the same logs.
 - A process that writes a system file in many small steps now raises a few alerts instead of thousands, and no longer crowds out alerts about other files.
+- Alerts about changed system files are now kept and sent later when CSM is too busy to send them at once.
 - CSM no longer repeats the same skipped subnet message in its log every few seconds.
 - Stopping CSM no longer logs a Web UI error.
 
