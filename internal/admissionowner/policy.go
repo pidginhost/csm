@@ -233,6 +233,11 @@ func (o *Owner) refreshPolicy() error {
 func (o *Owner) syncIngressPolicy() {
 	if o.ledger != nil {
 		o.ledger.PreviewsAnswer(!o.forecasting())
+		lifetime := o.opts.Expiry
+		if o.executable() {
+			lifetime = o.policy.Expiry
+		}
+		o.ledger.SetLifetime(lifetime)
 		var netblock admission.NetblockPolicy
 		if o.mayExecute() {
 			netblock = o.policy.Netblock

@@ -139,7 +139,8 @@ func (l *AdmissionLedger) EnqueueGroup(arrivals []admission.Arrival, checkpoint 
 				}
 				// A refused arrival names no stored candidate: its
 				// notice has its own check and family, and no example.
-				if kind := admission.GapNotice(admission.GapEnded, reason, 0, tier, false); kind != 0 {
+				var repeat dryRunRepeat
+				if kind := admission.GapNotice(admission.GapEnded, reason, 0, tier, false); kind != 0 && !errors.As(arriveErr, &repeat) {
 					key := admission.NoticeKey{Kind: kind, Reason: reason, Check: a.Evidence.Check(), Effect: a.Request.Kind.Effect()}
 					if txErr = q.raise(key, "", 0); txErr != nil {
 						return txErr

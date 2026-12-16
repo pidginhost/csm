@@ -320,6 +320,9 @@ type Owner struct {
 	// refusal callback. Keep those committed endings until the ledger
 	// unlocks.
 	scheduledWithholds []scheduledWithhold
+	// mergedPreviews holds each accepted address preview until its candidate
+	// is decided. Only the owner goroutine uses it.
+	mergedPreviews map[admission.CandidateID][]mergedPreview
 	// withheld collects the turn's alerts from scheduling and reservation.
 	withheld []Withhold
 	// nextBatch is when the next block batch may start and nextTurn when an
@@ -830,6 +833,7 @@ func (o *Owner) Reload() error {
 }
 
 func (o *Owner) reloadCeiling() error {
+	defer o.settlePreviews()
 	limit, source := o.ceilingConfig()
 	if err := o.ledger.SetCeiling(limit); err != nil {
 		return fmt.Errorf("setting the ceiling: %w", err)
@@ -991,7 +995,11 @@ func (o *Owner) drainHeld() (err error) {
 		}
 		// A claim can derive a range between turns, after engine availability changed.
 		o.syncIngressPolicy()
+		for i := range items {
+			items[i].SelectLifetime(o.expiry)
+		}
 		report, err := drainGroupOf(o.ingress, o.ledger, items)
+		o.settlePreviews()
 		if report.Failed != 0 {
 			// Discarded work stays lost even if a later failure in this drain
 			// recovers, so its damage signal outlives the drain hold.
@@ -1069,6 +1077,7 @@ func (o *Owner) turn() error { return o.runTurn(true) }
 // the queue stays due for a later turn.
 func (o *Owner) runTurn(selecting bool) error {
 	defer o.deliverWithheld()
+	defer o.settlePreviews()
 	// The next selection's deadline runs from the turn's start, so the
 	// turn's own durable writes cannot push it past the schedule ticker.
 	turnStart := monoNow()
@@ -1407,10 +1416,15 @@ func (o *Owner) previewStep(p execPick, ended admission.Candidate, at time.Time)
 	if err != nil {
 		expires = o.expiryOf(c, at)
 	}
+	return stepRecord(c, admission.PreviewActionID(p.pick.ID), p.pick.Lane, ended.Transitions, at, expires)
+}
+
+// stepRecord is the observe step of preview c.
+func stepRecord(c admission.Candidate, action admission.ActionID, lane admission.Lane, version uint32, at, expires time.Time) actionlog.Record {
 	return actionlog.Record{
 		Timestamp: at, Op: "respond.block_ip", Action: c.Key.Kind.String(), Actor: actionlog.Daemon,
-		FindingID: c.FindingID, ActionID: string(admission.PreviewActionID(p.pick.ID)), ActionVersion: uint64(ended.Transitions),
-		Target: c.Key.Target.Key(), Reason: p.pick.Lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
+		FindingID: c.FindingID, ActionID: string(action), ActionVersion: uint64(version),
+		Target: c.Key.Target.Key(), Reason: lane.String() + " lane, expires " + expires.UTC().Format(time.RFC3339),
 		Result: decisionObserve, Preview: admission.StampedPreviewFlip(c.Entry, c.PreviewTTL),
 	}
 }
@@ -1473,6 +1487,7 @@ func (o *Owner) capExpiry(c admission.Candidate, now, expires time.Time) (time.T
 // countArrival counts the ledger's decision on one drained arrival.
 func (o *Owner) countArrival(a admission.DrainedArrival) {
 	o.countArrivalAt(a, o.now)
+	o.trackPreview(a)
 	if a.Result.Claimed != nil {
 		// The drain counts the address as refused (already blocked),
 		// even when its claim queued a new range in the same transaction.
@@ -1579,7 +1594,9 @@ func PreviewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
 }
 
 func (o *Owner) livePreview(flip string) string {
-	if flip != "" && o.scopeIsLive(o.scope.Load()) {
+	// The funnel already stamped this preview while the engine was
+	// present. An outage at drain time cannot undo that decision.
+	if s := o.scope.Load(); flip != "" && s != nil && s.live {
 		return flip
 	}
 	return ""

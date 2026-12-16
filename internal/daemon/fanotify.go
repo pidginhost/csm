@@ -1344,22 +1344,39 @@ var sensitivePHPDirs = []string{"/.ssh/", "/.cpanel/", "/.gnupg/", "/.cagefs/"}
 // directories named mail, so only the one directly in an account home counts.
 const accountMailDir = "/mail/"
 
+// cageTempDir is where CageFS keeps the directory an account sees as /tmp.
+// Applications cache compiled PHP there, so its content decides, as in /tmp.
+const cageTempDir = "/.cagefs/tmp/"
+
 // sensitivePHPDir returns the directory that makes PHP at path Critical on
 // location alone, or "" when there is none.
 func (fm *FileMonitor) sensitivePHPDir(path string) string {
+	dir, _ := fm.phpLocation(path)
+	return dir
+}
+
+// Only the account's own CageFS temp component loses its location signal.
+// Sensitive directories on either side still take precedence.
+func (fm *FileMonitor) phpLocation(path string) (sensitive string, cageTemp bool) {
+	path = filepath.Clean(path)
+	judged := path
+	if home, rest, ok := strings.Cut(path, cageTempDir); ok && fm.isAccountHome(home) {
+		judged = home + "/" + rest
+		cageTemp = true
+	}
 	for _, dir := range sensitivePHPDirs {
-		if strings.Contains(path, dir) {
-			return dir
+		if strings.Contains(judged, dir) {
+			return dir, false
 		}
 	}
-	path = filepath.Clean(path)
+	// A mail directory inside the cache is not the account's mail store.
 	for i := 0; ; {
 		idx := strings.Index(path[i:], accountMailDir)
 		if idx < 0 {
-			return ""
+			return "", cageTemp
 		}
 		if fm.isAccountHome(path[:i+idx]) {
-			return accountMailDir
+			return accountMailDir, false
 		}
 		i += idx + 1
 	}
@@ -1787,8 +1804,11 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	}
 
 	// Location-based severity escalation: PHP in dirs that should NEVER have PHP
+	var cageTemp bool
 	if isPHPExtension(nameLower) {
-		if sensitive := fm.sensitivePHPDir(path); sensitive != "" {
+		var sensitive string
+		sensitive, cageTemp = fm.phpLocation(path)
+		if sensitive != "" {
 			fm.sendAlertWithPath(alert.Critical, "php_in_sensitive_dir_realtime",
 				fmt.Sprintf("PHP file in critical directory: %s", path),
 				fmt.Sprintf("PHP should never exist in %s - likely webshell or backdoor", sensitive), path, procInfo)
@@ -1855,7 +1875,8 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 					fmt.Sprintf("Size: %d", cfgStat.Size), path, procInfo)
 			}
 		}
-		if !imageInHostedTree {
+		// Neither hosted images nor cached PHP depend on the execute bit.
+		if !imageInHostedTree && !cageTemp {
 			return
 		}
 	}
@@ -1899,6 +1920,10 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		} else {
 			if fm.checkPHPContent(event.fd, path, procInfo) {
 				markDropperContentSuspicious()
+				return
+			}
+			// A cache can mirror the site's layout without serving uploads.
+			if cageTemp {
 				return
 			}
 			// Content-shape gate: file whose reachable code is
@@ -1959,10 +1984,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		if fm.checkPHPContent(event.fd, path, procInfo) {
 			markDropperContentSuspicious()
 		} else {
-			// Every staged file reaches content analysis first. Its original
-			// digest then decides the path-only warning, even for inert files
-			// absent from the official manifest.
-			if fm.handleStagedPackageFile(path, wpVerdict, procInfo) {
+			// Keep package verification even when a loose cache file
+			// would not warrant a location warning.
+			if fm.handleStagedPackageFile(path, wpVerdict, procInfo) || cageTemp {
 				return
 			}
 			// Translation caches and comment-only stubs require a stable,

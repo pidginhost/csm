@@ -268,10 +268,11 @@ func AutoBlockIPs(cfg *config.Config, findings []alert.Finding) []alert.Finding 
 		liveBlocked, useLiveBlocked = liveBlockedSnapshot(blocker)
 	}
 
-	// exemptLogged deduplicates per-cycle log lines for DoS-exempt CIDR skips
-	// so each suppressed subnet is logged once per AutoBlockIPs call, not once
-	// per finding or per IP in the netblock counting sweep.
+	// exemptLogged holds the exempt subnets this call left alone. The netblock
+	// sweep meets the same ones every few seconds, so a subnet the previous
+	// call also left alone is not logged again.
 	exemptLogged := make(map[string]struct{})
+	defer func() { exemptSubnetsLogged = exemptLogged }()
 
 	var actions []alert.Finding
 	answeredSubnets := make(map[string]bool)
@@ -1622,18 +1623,23 @@ func overlapsDOSExempt(ipnet *net.IPNet, nets []*net.IPNet) bool {
 	return false
 }
 
+// exemptSubnetsLogged is the exemptLogged of the previous AutoBlockIPs call,
+// guarded by blockStateMu.
+var exemptSubnetsLogged map[string]struct{}
+
 // shouldSkipAutoSubnet reports whether the auto-block path must suppress a
 // BlockSubnet call for cidr because it intersects a DoS-exempt operator range
-// or a verified-bot range. Logs once per CIDR per cycle (via the logged dedupe
-// map) at stderr info level with the reason. Returns true when the block must
-// be suppressed. Manual operator subnet denies bypass this function entirely.
+// or a verified-bot range. It logs the reason unless this call or the previous
+// one already did. Manual operator subnet denies bypass this function entirely.
 func shouldSkipAutoSubnet(cfg *config.Config, cidr string, logged map[string]struct{}) bool {
 	reason := autoSubnetExemptReason(cidr, dosExemptNets(cfg))
 	if reason == "" {
 		return false
 	}
-	if _, already := logged[cidr]; !already {
-		logged[cidr] = struct{}{}
+	_, already := logged[cidr]
+	_, before := exemptSubnetsLogged[cidr]
+	logged[cidr] = struct{}{}
+	if !already && !before {
 		fmt.Fprintf(os.Stderr, "auto-block: skipping subnet %s (%s)\n", cidr, reason)
 	}
 	return true
