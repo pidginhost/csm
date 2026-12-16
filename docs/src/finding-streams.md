@@ -261,14 +261,16 @@ Older unstamped finding rows still supply their identifiers and checks for joins
 
 ### The status file
 
-`--status` takes the host's `csm status --json` output, taken at the end of the run being judged. Four fields affect the comparison.
+`--status` takes the host's `csm status --json` output at the end of the run being judged. Compare reads these fields.
 
 - the ledger's ingress `generation`, which names that run,
 - the admission owner's `block_entries`,
+- the admission owner's `preview_entries`,
 - the admission owner's `preview_flips`,
+- the admission owner's `executing` flag,
 - the admission owner's `dry_run.comparison_incomplete`.
 
-An entry or flip name outside the known list refuses the file.
+Compare rejects unknown entry and flip names. Only range entries are valid in `preview_entries`. Older snapshots without this field still use `block_entries` alone for entry coverage.
 
 ### Runs and windows
 
@@ -285,7 +287,7 @@ Each run's part of the report ends with a gate verdict. Only the run that the st
 - No preview flip the status lists fails. See [Preview flips](#preview-flips).
 - The totals of Invalid refusals and of queue overflow refusals are both zero.
 - The status file explicitly reports `comparison_incomplete` as `false` for the run. If the value is missing or null, the gate fails and reports that the loss state is unknown.
-- Three blocks are matched for every entry the status lists. This includes mail spray and ASN crawl ranges when admission runs them.
+- Three blocks are matched for every entry in `block_entries` or `preview_entries`. This includes mail spray, ASN crawl and netblock ranges.
 - Three blocks are matched for every scan check that blocked, even if a later configuration change removes scan blocking from the status.
 
 The two three-block conditions have a time limit, and two cases never pass:
@@ -564,7 +566,7 @@ Spray blocks match through their own entries:
 
 Matching can reassign compatible decisions when their windows overlap. Each step explains at most one legacy row across all runs.
 
-Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. An observe step matches it and counts toward the flip's three blocks. A step the owner withheld for customer standing explains it within the same time bounds but adds no coverage. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for executable entries.
+Each legacy block of a judged flip needs a live preview step with the same flip, finding, response kind and target. An observe step matches it and counts toward the flip's three blocks. A step the owner withheld for customer standing explains it within the same time bounds but adds no coverage. A matching refusal summary supplies the reason for a failure. Coalesced summaries carry no finding or target and provide coverage only for entries that accept hourly counts.
 
 Observed steps and coalesced decisions are matched first, then withheld steps, then refusals. Designed refusals are the attribution, policy and customer standing refusals listed under [Which refusals count as explained](#which-refusals-count-as-explained). They explain discrepancies but do not satisfy coverage.
 
