@@ -102,6 +102,12 @@ func cronHasDangerTokens(content []byte) bool {
 	return len(MatchCrontabPatternsDeep(string(content), nil)) > 0
 }
 
+// sensitiveContentVetoes reports content whose severity no writer's
+// provenance lowers.
+func sensitiveContentVetoes(class string, content []byte) bool {
+	return class == "cron" && len(content) > 0 && cronHasDangerTokens(content)
+}
+
 // rescoreSensitive returns f with severity adjusted per provenance signals:
 //   - package-manager activity inside pkgWindowDefault demotes High to Warning
 //   - AncestryProvenance(pid) naming a trusted component demotes High to Warning
@@ -115,8 +121,7 @@ func rescoreSensitive(f alert.Finding, class string, content []byte, pid uint32,
 	if f.Severity != alert.High {
 		return f
 	}
-	veto := class == "cron" && len(content) > 0 && cronHasDangerTokens(content)
-	if veto {
+	if sensitiveContentVetoes(class, content) {
 		return f
 	}
 	var reason string

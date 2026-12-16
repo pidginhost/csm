@@ -137,16 +137,34 @@ func EvaluateSensitiveFileWriteSnapshot(path string, uid, pid uint32, comm strin
 		Timestamp: now,
 	}
 	f = rescoreSensitive(f, kind, content, pid, false, now)
-	// PID and comm differ on every write; the file, its writer and the
-	// severity do not. Severity stays in the identity so a write demoted by
-	// provenance cannot hide a later undemoted one. The refresh diff skips
-	// content already reported live, so known content is part of it too: a
-	// second change to the same file is a new alert.
-	f.DedupKey = fmt.Sprintf("path=%q class=%s uid=%d severity=%s", path, kind, uid, f.Severity)
-	if contentKnown {
-		f.DedupKey += fmt.Sprintf(" content=%x", sha256.Sum256(content))
-	}
+	f.DedupKey = sensitiveWriteIdentity(path, kind, uid, f.Severity, content, contentKnown)
 	return f, true
+}
+
+// EvaluateSensitiveFileRewrite evaluates a later write of the process whose
+// earlier write to path produced prior. That process may have exited, so a
+// demotion its ancestry earned is kept unless the new content rules it out.
+func EvaluateSensitiveFileRewrite(prior alert.Finding, path string, uid, pid uint32, comm string, content []byte, contentKnown bool) (alert.Finding, bool) {
+	f, emit := EvaluateSensitiveFileWriteSnapshot(path, uid, pid, comm, content, contentKnown)
+	kind := classifySensitive(path)
+	if emit && prior.Check != "" && prior.Severity == alert.Warning && f.Severity == alert.High && !sensitiveContentVetoes(kind, content) {
+		f.Severity, f.Details = prior.Severity, prior.Details
+		f.DedupKey = sensitiveWriteIdentity(path, kind, uid, f.Severity, content, contentKnown)
+	}
+	return f, emit
+}
+
+// sensitiveWriteIdentity names a write finding. PID and comm differ on every
+// write; the file, its writer and the severity do not. Severity stays in the
+// identity so a write demoted by provenance cannot hide a later undemoted
+// one. The refresh diff skips content already reported live, so known content
+// is part of it too: a second change to the same file is a new alert.
+func sensitiveWriteIdentity(path, kind string, uid uint32, severity alert.Severity, content []byte, contentKnown bool) string {
+	key := fmt.Sprintf("path=%q class=%s uid=%d severity=%s", path, kind, uid, severity)
+	if contentKnown {
+		key += fmt.Sprintf(" content=%x", sha256.Sum256(content))
+	}
+	return key
 }
 
 // EvaluateSensitiveFileAppearance returns a finding when a path no previous

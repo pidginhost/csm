@@ -1743,6 +1743,10 @@ When the LSM hook has already delivered a finding for a write, the refresh does 
 - retries a refresh finding if the alert queue was full
 - always evaluates the bytes it read for its digest, not a later read
 
+#### A file written in many steps
+
+A process's first write to a file is evaluated at once. While it keeps writing, the file is evaluated again every second. A new finding follows when the severity or the evidence changes, and once more with the finished content when the process pauses.
+
 #### Proving control-panel ancestry
 
 Control-panel ancestry is read from the executable a parent process actually runs, not from the name it reports. The executable must be a root-owned file inside the panel's own directory that no other user can write.
