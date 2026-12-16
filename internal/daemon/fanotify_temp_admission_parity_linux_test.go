@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ func TestTempRootAdmissionPreservesAnalyzerFindings(t *testing.T) {
 				mode              os.FileMode
 				severity          alert.Severity
 				cron, fifo, image bool
+				configExec        bool
 				// accountRoot makes the test directory an account root, so
 				// alice/ below it is an account home with a mail store.
 				accountRoot bool
@@ -47,8 +49,11 @@ func TestTempRootAdmissionPreservesAnalyzerFindings(t *testing.T) {
 				{name: ".user.ini", body: "disable_functions = \n", check: "php_config_realtime"},
 				{name: "php.ini", body: "disable_functions = \n", check: "php_config_realtime"},
 				{name: ".config/worker", mode: 0o755, check: "executable_in_config_realtime"},
+				{name: ".config/source.PHPS", body: "<?php echo 'EVIL_MARKER_A'; ?>", check: "signature_match_realtime", severity: alert.High},
+				{name: ".config/script.php", body: "<?php echo 'EVIL_MARKER_A'; ?>", mode: 0o755, check: "signature_match_realtime", severity: alert.High, configExec: true},
 				{name: "picture.PNG", body: string(testPNG(t)) + remoteFetchPayload, check: "php_in_image_realtime", image: true},
 				{name: ".config/picture.PNG", body: string(testPNG(t)) + remoteFetchPayload, check: "php_in_image_realtime", image: true},
+				{name: ".config/executable.PNG", body: string(testPNG(t)) + remoteFetchPayload, mode: 0o755, check: "php_in_image_realtime", image: true, configExec: true},
 			} {
 				for _, staged := range []bool{false, true} {
 					name := tc.name
@@ -144,6 +149,9 @@ func TestTempRootAdmissionPreservesAnalyzerFindings(t *testing.T) {
 								}
 								if matched != 1 {
 									t.Fatalf("findings = %+v, want exactly one %s %s at %s", got, severity, tc.check, path)
+								}
+								if tc.configExec && (len(got) != 2 || !slices.Contains(got, findingKey{"executable_in_config_realtime", alert.Critical, path})) {
+									t.Fatalf("findings = %+v, want only the content and .config executable findings", got)
 								}
 								if route == "direct" {
 									direct = got

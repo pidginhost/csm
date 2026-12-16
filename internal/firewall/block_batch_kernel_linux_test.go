@@ -146,6 +146,9 @@ func TestKernelBlockBatchUnverifiedRowsStayOutOfTheKernel(t *testing.T) {
 	}
 
 	again := []BlockMember{kernelBlockMember("act_c", "203.0.113.21", time.Hour), kernelBlockMember("act_d", "203.0.113.22", time.Hour)}
+	// A later expiry is not covered by the held block, so a stalled run
+	// would be refused for that instead.
+	again[0].ExpiresAt = members[1].ExpiresAt
 	if results, err := e.ApplyBlockBatch(again); err != nil || effects(results) != "failed/existing_effect applied/" {
 		t.Fatalf("second batch = %s, %v", effects(results), err)
 	}
