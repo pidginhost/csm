@@ -912,7 +912,7 @@ A write drops members older than the 7-day history, and a read counts only those
 
 A new block candidate whose entry is central intelligence carries the central mark, previews included, and sets the central feature bit. A marked candidate is never long, and only a verified one can record that its block was lifted. The ledger refuses to open if a marked candidate lacks the bit.
 
-A marked block earns no long-block strike and never takes the long lifetime. A local request for the address clears the mark, previews included, even when it adds no root or the block is already in flight or verified. When an earlier verified block answers an observation from before its removal, the claim belongs to that block even if a later generation is queued. On a live ledger, a verified claim counts toward the long-block policy and ingress reports it once across merged previews and executable requests.
+A marked block earns no long-block strike and never takes the long lifetime. A local request clears the mark, even without adding a root. Before the first reservation, only an executable local request can claim an executable central block. A local preview can claim a central preview, but upgrading it to central execution restores the mark. Local previews can still claim in-flight and verified blocks. When an earlier verified block answers an observation from before its removal, the claim belongs to that block even if a later generation is queued. On a live ledger, a verified claim counts toward the long-block policy and ingress reports it once across merged previews and executable requests.
 
 The first reservation pays for the mark. Recording a lift takes the same space, and clearing the mark fits within the original charge. When upgrading an old ledger, admission checks for unsupported marks before it discards old endings.
 
@@ -1145,7 +1145,7 @@ Evidence is immutable once published. Later reports of the same observation are 
 | Differs only in its owner, because the inventory changed between the two mints | Refused as a stale identity. |
 | Differs in its owner and any other field, including the finding | The record is invalid. |
 
-A candidate takes its entry, check and finding link from its primary evidence. It coalesces repeated requests without refreshing its queue age. Before its first attempt, an executable candidate takes the entry, check, finding link and lifetime of a coalesced executable request that asks for a longer block. A preview or a central request never lengthens a local block. It moves from queued through reserved and executing to one outcome.
+A candidate takes its entry, check and finding link from its primary evidence. It coalesces repeated requests without refreshing its queue age. Before its first attempt, an executable block takes the entry, check, finding link and lifetime of a coalesced executable request that asks for a longer block. A preview or a central request never lengthens a local block. It moves from queued through reserved and executing to one outcome.
 
 - A proven failure may requeue after a backoff, with at most three attempts in total.
 - An unknown outcome never retries.
@@ -1260,7 +1260,7 @@ Detectors hand work to a nonblocking ingress. The ingress applies the same fair 
 - Each successful tick pairs the admission time with the monotonic instant of the wall sample. The ledger keeps that pair in memory for all snapshots, including drain completions and inventory refreshes.
 - Ingress advances the snapshot's admission time by the elapsed time since the sample. This counts work before publication and excludes delays before the sample.
 - Durable victims remain counted until commit.
-- Reports arriving during a drain remain held for the next commit. If a duplicate requests execution of a queued preview, that commit also clears the preview stamp. It counts only new reports.
+- Reports arriving during a drain remain held for the next commit. The next commit also applies an execution upgrade or a longer executable lifetime. Reports alone keep the original decision and never repeat a claim.
 - Ingress cursor progress and loss counts are checkpointed even when only refusals occurred. Publication cannot overwrite later memory decisions.
 - The owner persists held items in groups.
 - An ingress generation that ends without a clean close is recorded as interrupted, since its unpersisted items cannot be counted.
@@ -2244,6 +2244,7 @@ After the live start a preview takes nothing from the budgets that live work nee
 
 - Such a preview ends as a dry run does, with no attempt, slot, ceiling charge or history.
 - A stamped preview writes one step to the comparison row buffer, named by `admission.PreviewActionID`. An address step refused for customer standing keeps the same flip as its hourly refusal count, even after a mode change or restart. It is written only when a flip names the preview; otherwise only the unlabeled refusal count records the withhold.
+- For merged address previews, the owner keeps one step per distinct finding and flip until the shared response ends. It holds up to the report limit plus the original finding per flip in ingress and up to the root limit per candidate after the drain. Overflow or an unreadable outcome marks the comparison incomplete.
 - A range preview has no flip. Every withhold of a stamped range writes one unlabeled refused step, including a forecast whose firewall cannot contain the range. An observed range writes its step only after the live start. A dry-run observe ending, or one before the live start, writes no step.
 - The comparison requires a step for a mail spray range block in the run named by an executing owner's status. Only an observation, collateral or customer standing explains it there. Other runs keep the hourly entry counts. A collateral refusal explains its own mail spray, ASN crawl or netblock range. A netblock escalation matches a range step on its prefix rooted in a check the entry accepts. A customer standing step and its hourly count explain only one range.
 - An observed preview leaves its episode open, so the next observation is previewed again. The comparison counts it as observed.
@@ -2555,7 +2556,7 @@ A first attempt uses the selected lifetime or the configured response lifetime, 
 - A policy whose `auto_response.block_expiry` is not positive is refused.
 - Retries keep that absolute expiry.
 
-A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Later reports keep the first executable lifetime. A request without a selected lifetime uses the configured expiry.
+A queued preview that receives an executable request takes that request's entry, check, finding and lifetime. Before reservation, a longer executable local block replaces those fields. A tie keeps the earlier choice. A request without a selected lifetime uses the configured expiry.
 
 #### Coalescing and entry bindings
 

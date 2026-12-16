@@ -833,6 +833,7 @@ func (o *Owner) Reload() error {
 }
 
 func (o *Owner) reloadCeiling() error {
+	defer o.settlePreviews()
 	limit, source := o.ceilingConfig()
 	if err := o.ledger.SetCeiling(limit); err != nil {
 		return fmt.Errorf("setting the ceiling: %w", err)
@@ -994,7 +995,11 @@ func (o *Owner) drainHeld() (err error) {
 		}
 		// A claim can derive a range between turns, after engine availability changed.
 		o.syncIngressPolicy()
+		for i := range items {
+			items[i].SelectLifetime(o.expiry)
+		}
 		report, err := drainGroupOf(o.ingress, o.ledger, items)
+		o.settlePreviews()
 		if report.Failed != 0 {
 			// Discarded work stays lost even if a later failure in this drain
 			// recovers, so its damage signal outlives the drain hold.
@@ -1589,7 +1594,9 @@ func PreviewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
 }
 
 func (o *Owner) livePreview(flip string) string {
-	if flip != "" && o.scopeIsLive(o.scope.Load()) {
+	// The funnel already stamped this preview while the engine was
+	// present. An outage at drain time cannot undo that decision.
+	if s := o.scope.Load(); flip != "" && s != nil && s.live {
 		return flip
 	}
 	return ""
