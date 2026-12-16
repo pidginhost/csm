@@ -375,6 +375,13 @@ func stagedPackageName(slug string, pkg wpStagedPackage) string {
 // unverifiable release again is a repeat, not a new condition. Incomplete
 // headers cannot identify a release, so those warnings stay upload-specific.
 func (fm *FileMonitor) alertStagedPackage(pkg wpStagedPackage, info stagedPackageInfo, reason, procInfo string) {
+	// Without a release header, a mirrored cache layout alone is not
+	// evidence of an update. File checksum mismatches report separately.
+	if info.identity.Version == "" {
+		if _, cageTemp := fm.phpLocation(pkg.dir); cageTemp {
+			return
+		}
+	}
 	what := stagedPackageWhat(info, pkg)
 	state := "new install"
 	if info.installed {

@@ -62,7 +62,8 @@ if [[ -n "${CI:-}" ]]; then
         echo "private corpus pin must be one line of 40 lowercase hex digits" >&2
         exit 1
     fi
-    private=$(mktemp -d)
+    # macOS mktemp ignores TMPDIR unless the template names it.
+    private=$(mktemp -d "${TMPDIR:-/tmp}/attack-corpus.XXXXXX")
     private=$(cd "$private" && pwd -P)
     case "$private/" in
         "$(pwd -P)/"*|"$output/"*)

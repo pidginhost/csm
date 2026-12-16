@@ -20,7 +20,12 @@ import (
 	bpfprog "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/state"
 )
+
+// sensitiveWriteFlush is how often a process that keeps writing one watched
+// file is evaluated again, and how long it must pause to be done with it.
+const sensitiveWriteFlush = time.Second
 
 type sensitiveFileBPF struct {
 	objs    *bpfprog.SensitiveFileObjects
@@ -29,6 +34,8 @@ type sensitiveFileBPF struct {
 	alertCh chan<- alert.Finding
 	cfg     *config.Config
 	count   atomic.Uint64
+	store   *state.Store
+	pending []sensitiveReport
 
 	// paths resolves a ringbuf event's dev+inode back to a watchset path.
 	// digests tracks per-path content identity across refreshes; it is keyed
@@ -117,10 +124,23 @@ func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
 		}
 	}
 
-	// Hashing reads every watchset file, so it happens outside the lock. Only
-	// this method writes s.digests, and its only callers are the startup path and
-	// Run's select loop. Refreshes therefore cannot overlap, and
-	// NextSensitiveDigests never mutates the captured map.
+	digests := s.refreshDigests(present, reportNew)
+	s.mu.Lock()
+	for id := range s.paths {
+		if _, ok := next[id]; !ok {
+			key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+			_ = s.objs.Watched.Delete(&key)
+		}
+	}
+	s.paths = next
+	s.digests = digests
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[string]checks.SensitiveFileState {
+	// Startup and the event loop serialize all digest changes. Hashing reads
+	// every watchset file, so it happens outside the lock.
 	s.mu.RLock()
 	prevDigests := s.digests
 	s.mu.RUnlock()
@@ -140,7 +160,7 @@ func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
 		newFindings = checks.DiffSensitiveWatchset(prevDigests, digests, contents, liveReported)
 	}
 	for _, f := range newFindings {
-		if s.emitFinding(f) {
+		if !s.pendingChange(f.FilePath, digests[f.FilePath]) && s.emitFinding(f) {
 			continue
 		}
 		// Do not absorb a finding that never reached the alert pipeline. Keeping
@@ -151,18 +171,7 @@ func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
 			delete(digests, f.FilePath)
 		}
 	}
-
-	s.mu.Lock()
-	for id := range s.paths {
-		if _, ok := next[id]; !ok {
-			key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-			_ = s.objs.Watched.Delete(&key)
-		}
-	}
-	s.paths = next
-	s.digests = digests
-	s.mu.Unlock()
-	return nil
+	return digests
 }
 
 func (s *sensitiveFileBPF) Mode() string       { return "bpf" }
@@ -186,10 +195,17 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 	refresh := time.NewTicker(s.refreshInterval())
 	defer refresh.Stop()
 
+	writes := sensitiveWrites{}
+	flush := time.NewTicker(sensitiveWriteFlush)
+	defer flush.Stop()
+	defer s.finishWrites(writes)
+
+	// Cancellation closes the reader. Consume its buffered events through
+	// channel close before settling, or the last write can still be queued.
 	for {
 		select {
-		case <-ctx.Done():
-			return
+		case <-flush.C:
+			s.flushWrites(writes)
 		case err, ok := <-errorsCh:
 			if !ok {
 				errorsCh = nil
@@ -197,6 +213,10 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 			}
 			emitBPFReaderError(s.alertCh, "sensitive-file", err)
 		case <-refresh.C:
+			// Report finished writes first, or the refresh diff reports the
+			// same content again as an unseen change.
+			s.retryWrites()
+			writes.settle(s.reportWrite)
 			if err := s.refreshWatchset(true); err != nil {
 				csmlog.Warn("sensitive_file bpf: watchset refresh failed", "err", err)
 			}
@@ -206,43 +226,156 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 			}
 			work.Process(func(ev SensitiveFileEvent) {
 				s.count.Add(1)
-				eventID := fileid{Dev: ev.Dev, Ino: ev.Ino}
-				s.mu.RLock()
-				path := s.paths[eventID]
-				s.mu.RUnlock()
-				if path == "" {
-					// Inode was just unwatched; skip rather than emit a path-less finding.
-					return
-				}
-				matchesBefore := sensitivePathMatchesFileID(path, eventID)
-				state, contents := checks.NextSensitiveDigests(nil, []string{path})
-				matchesAfter := sensitivePathMatchesFileID(path, eventID)
-				content, contentKnown := contents[path]
-				stableEventPath := matchesBefore && matchesAfter
-				if !stableEventPath {
-					// The event belongs to an inode that is no longer at this path.
-					// Evaluate without content-based suppression, and do not let
-					// replacement bytes suppress the path-based refresh finding.
-					content = nil
-					contentKnown = false
-				}
-				finding, emit := checks.EvaluateSensitiveFileWriteSnapshot(path, ev.UID, ev.PID, ev.Comm, content, contentKnown)
-				if !emit {
-					return
-				}
-				if !s.emitFinding(finding) {
-					return
-				}
-				reportedState := state[path]
-				if !stableEventPath || reportedState.ContentDigest == "" || reportedState.PathIdentity == "" {
-					return
-				}
-				s.mu.Lock()
-				s.liveReported[path] = reportedState
-				s.mu.Unlock()
+				writes.add(ev, s.reportWrite)
 			})
 		}
 	}
+}
+
+// reportWrite evaluates the write ev against the file as it is now and sends
+// a finding unless it repeats last. It is a sensitiveEvaluate.
+func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.SensitiveWrite, settled bool) checks.SensitiveWrite {
+	eventID := fileid{Dev: ev.Dev, Ino: ev.Ino}
+	s.mu.RLock()
+	path := s.paths[eventID]
+	s.mu.RUnlock()
+	if path == "" {
+		// Inode was just unwatched; skip rather than emit a path-less finding.
+		return last
+	}
+	matchesBefore := sensitivePathMatchesFileID(path, eventID)
+	state, contents := checks.NextSensitiveDigests(nil, []string{path})
+	matchesAfter := sensitivePathMatchesFileID(path, eventID)
+	content, contentKnown := contents[path]
+	stableEventPath := matchesBefore && matchesAfter
+	if !stableEventPath {
+		if settled {
+			// A replacement needs its own path-based finding even when
+			// shutdown prevents the next scheduled refresh.
+			s.reportReplacement(path)
+		}
+		if last.Check != "" {
+			return last
+		}
+		// The event belongs to an inode that is no longer at this path.
+		// Evaluate without content-based suppression, and do not let
+		// replacement bytes suppress the path-based refresh finding.
+		content = nil
+		contentKnown = false
+	}
+	write, emit := checks.EvaluateSensitiveFileRewrite(last, path, ev.UID, ev.PID, ev.Comm, content, contentKnown)
+	if !emit || sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
+		return last
+	}
+	report := sensitiveReport{finding: write.Finding}
+	if stableEventPath {
+		report.snapshot = state[path]
+	}
+	s.offerWrite(report)
+	return write
+}
+
+func (s *sensitiveFileBPF) reportReplacement(path string) {
+	prev := s.digests[path]
+	current, contents := checks.NextSensitiveDigests(s.digests, []string{path})
+	if current[path].PathIdentity == "" || s.pendingChange(path, current[path]) {
+		return
+	}
+	for _, f := range checks.DiffSensitiveWatchset(s.digests, current, contents, s.liveReported) {
+		s.offerWrite(sensitiveReport{finding: f, snapshot: current[path], replaceFrom: &prev})
+	}
+}
+
+// Leave the baseline unchanged while the matching report awaits delivery.
+// A live write alone cannot stand in for the appearance of a new path.
+func (s *sensitiveFileBPF) pendingChange(path string, snapshot checks.SensitiveFileState) bool {
+	_, known := s.digests[path]
+	for i := range s.pending {
+		r := &s.pending[i]
+		if r.finding.FilePath == path && r.snapshot == snapshot && (known || r.replaceFrom != nil) {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep the exact finding and state together across backpressure. Re-reading
+// the path on retry could report a later file under the original writer.
+type sensitiveReport struct {
+	finding     alert.Finding
+	snapshot    checks.SensitiveFileState
+	replaceFrom *checks.SensitiveFileState
+}
+
+func (s *sensitiveFileBPF) sendWrite(r sensitiveReport) bool {
+	if !alert.TryEnqueueRetained(s.alertCh, r.finding) {
+		return false
+	}
+	path := r.finding.FilePath
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.replaceFrom != nil {
+		// A retry may outlive the baseline it was compared against.
+		if s.digests[path] == *r.replaceFrom {
+			s.digests[path] = r.snapshot
+			delete(s.liveReported, path)
+		}
+	} else if r.snapshot.ContentDigest != "" && r.snapshot.PathIdentity != "" {
+		s.liveReported[path] = r.snapshot
+	}
+	return true
+}
+
+func (s *sensitiveFileBPF) offerWrite(r sensitiveReport) {
+	s.retryWrites()
+	if len(s.pending) == 0 && s.sendWrite(r) {
+		return
+	}
+	// Bound retry memory by the existing ingest capacity. If the dispatcher
+	// stays blocked, use the same persistent replay as at shutdown.
+	if len(s.pending) >= max(1, cap(s.alertCh)) {
+		s.parkWrites()
+	}
+	s.pending = append(s.pending, r)
+}
+
+func (s *sensitiveFileBPF) retryWrites() {
+	for len(s.pending) != 0 && s.sendWrite(s.pending[0]) {
+		s.pending[0] = sensitiveReport{}
+		s.pending = s.pending[1:]
+	}
+}
+
+func (s *sensitiveFileBPF) flushWrites(writes sensitiveWrites) {
+	s.retryWrites()
+	writes.flush(s.reportWrite)
+}
+
+func (s *sensitiveFileBPF) finishWrites(writes sensitiveWrites) {
+	writes.settle(s.reportWrite)
+	s.retryWrites()
+	s.parkWrites()
+}
+
+func (s *sensitiveFileBPF) parkWrites() {
+	if len(s.pending) == 0 {
+		return
+	}
+	batch := make([]alert.Finding, len(s.pending))
+	for i, r := range s.pending {
+		batch[i] = r.finding
+	}
+	s.pending = nil
+	if s.store != nil {
+		s.store.AppendHistory(batch)
+		if err := s.store.AppendPendingFindings(batch); err == nil {
+			return
+		} else {
+			csmlog.Warn("sensitive_file bpf: cannot park findings", "err", err)
+		}
+	}
+	alert.RecordQueueLoss(s.alertCh, uint64(len(batch)))
+	csmlog.Warn("sensitive_file bpf: alert channel full, lost findings", "count", len(batch))
 }
 
 func sensitivePathMatchesFileID(path string, want fileid) bool {

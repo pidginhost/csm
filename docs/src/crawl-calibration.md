@@ -293,7 +293,7 @@ The experiment file lists the bundles in chronological order, the parameter sets
   "window": 10,
   "runs": [
     {"params": {"w": 10, "r": 3, "f": 5, "k": 20, "d": 50, "c": 80,
-                "baseline": {"alpha": 0.1, "min_obs": 1, "min_age": 10080, "floor_per_min": 1}},
+                "baseline": {"alpha": 0.02, "min_obs": 1, "min_age": 10080, "floor_per_min": 1}},
      "sketch": {"m": 64, "h": 128, "seed": 7}}
   ],
   "fixtures": [],
@@ -315,6 +315,8 @@ The experiment file lists the bundles in chronological order, the parameter sets
   ]
 }
 ```
+
+`alpha` is the weight of each new minute in the baseline. Keep it small: with a large one the baseline follows a slow ramp and hides it.
 
 Without parameter sets the report holds only volume, silence and shape diagnostics. State declarations and truth definitions are validated even without runs.
 

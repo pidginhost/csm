@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -614,7 +615,12 @@ func (s *Server) Start() error {
 	obs.Go("webui-cert-renewal", func() { s.renewCertLoop(certPath, keyPath) })
 
 	fmt.Fprintf(os.Stderr, "WebUI listening on https://%s\n", s.cfg.WebUI.Listen)
-	return s.httpSrv.ListenAndServeTLS("", "")
+	// Shutdown ends the listener with ErrServerClosed; only other errors are
+	// failures.
+	if err := s.httpSrv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 // renewCertLoop checks the generated certificate daily and renews it before
