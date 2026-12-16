@@ -101,7 +101,7 @@ Exit status 3 means the scan did not cover everything:
 | `csm uninstall [--purge]` | Remove the executable and CSM-owned integrations. Config and data are kept unless you add `--purge`. See [Uninstall](#uninstall). |
 | `csm baseline` | Full server scan via the daemon, records current state for change tracking. Required on first install. See [Baseline](#baseline). |
 | `csm rehash` | Re-record the binary, `csm.yaml` and conf.d hashes without scanning. See [Rehash](#rehash). |
-| `csm status` | Show current state, last run, active findings, and automation rollout state. Add `--json` for the full health snapshot (watchers, severity counts, store health, blocklist size, capabilities, version, hashes, automation). |
+| `csm status` | Show current state, last run, active findings, automation rollout state, and which automatic block paths admission runs or still only previews. Add `--json` for the full health snapshot (watchers, severity counts, store health, blocklist size, capabilities, version, hashes, automation). |
 | `csm verify-release <key.pem> <file.sig> <file>` | Verify a release artifact's Ed25519 signature without OpenSSL; the supported verification path on EL8 and CloudLinux 8. |
 | `csm systemd-roots` | Print a validated systemd drop-in granting write access to configured account trees and further cPanel home partitions; see [custom account roots](custom-account-roots.md). |
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |

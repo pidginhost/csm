@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Added
+
+- `csm status` now shows which automatic block paths admission runs and which it still only previews beside legacy blocking.
+
 ### Changed
 
 - Incident and spray blocks now wait for fresh attack evidence, including when a previous block expires.
