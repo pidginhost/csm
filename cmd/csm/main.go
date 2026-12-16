@@ -814,6 +814,7 @@ func printStatusHuman(s control.StatusResult) {
 			fmt.Printf("mode:             %s\n", s.Snapshot.Mode)
 		}
 		printAutomationStatusHuman(s.Snapshot.Automation)
+		printAdmissionStatusHuman(s.Snapshot.Admission)
 		printWPVerificationHuman(s.Snapshot.WordPressVerification)
 	}
 }
@@ -841,6 +842,35 @@ func printAutomationStatusHuman(a health.AutomationStatus) {
 			a.LastAction.Check,
 			a.LastAction.Timestamp.UTC().Format(time.RFC3339),
 			a.LastAction.Message)
+	}
+}
+
+// printAdmissionStatusHuman says whether admission runs automatic blocks,
+// which paths it runs, and which it still previews while legacy blocking
+// applies them. A daemon without a ledger owner prints nothing.
+func printAdmissionStatusHuman(a *health.AdmissionStatus) {
+	if a == nil || a.Owner == nil {
+		return
+	}
+	o := a.Owner
+	switch {
+	case o.Error != "":
+		fmt.Println("admission:        not running; csm doctor names the cause")
+		return
+	case !o.Executing:
+		fmt.Println("admission:        previews only; existing blocking is unaffected")
+		return
+	}
+	runs := "none"
+	if len(o.BlockEntries) > 0 {
+		runs = strings.Join(o.BlockEntries, ", ")
+	}
+	if o.ExecutionHeld != "" {
+		runs += "; blocks held, csm doctor names the cause"
+	}
+	fmt.Printf("admission:        runs %s\n", runs)
+	if previewed := slices.Concat(o.PreviewFlips, o.PreviewEntries); len(previewed) > 0 {
+		fmt.Printf("admission preview: %s (legacy blocking applies these)\n", strings.Join(previewed, ", "))
 	}
 }
 
