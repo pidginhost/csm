@@ -153,7 +153,7 @@ func TestAdmissionLedgerNetblockSetsFeature(t *testing.T) {
 	}
 	f.reopen()
 	f.wantNetblock("after a reopen", "203.0.113.0/24", "203.0.113.2")
-	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<10))
+	f.putMetaFeatures(binary.BigEndian.AppendUint64(nil, bits|1<<11))
 	if _, err := OpenAdmissionLedger(f.db, f.reg); err != ErrAdmissionSchema {
 		t.Fatalf("a newer feature bit: %v, want %v", err, ErrAdmissionSchema)
 	}

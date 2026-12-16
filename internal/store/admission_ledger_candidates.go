@@ -46,6 +46,9 @@ func candidateFeatures(c admission.Candidate) uint64 {
 	if c.Key.Kind == admission.KindBlockSubnet && (c.Preview || (c.State == admission.StateWithheld && c.Attempts == admission.MaxAttempts)) {
 		bits |= featureRanges
 	}
+	if c.PreviewClaimed {
+		bits |= featurePreviewClaim
+	}
 	return bits
 }
 
@@ -350,8 +353,15 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 			return admission.Candidate{}, false, err
 		}
 	}
+	claimed := previewClaimed(cur, req, local, upgrade)
 	if local {
 		if _, err = q.claimLocal(&cur, req, primary); err != nil {
+			return admission.Candidate{}, false, err
+		}
+	}
+	if claimed != cur.PreviewClaimed {
+		cur.PreviewClaimed = claimed
+		if err = putCandidate(tx, cur); err != nil {
 			return admission.Candidate{}, false, err
 		}
 	}
@@ -399,6 +409,25 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	}
 	stored, err := loadCandidate(tx, id)
 	return stored, false, err
+}
+
+// previewClaimed reports whether only local previews claim queued block cur
+// from central intelligence once req joins it. cur already has req's policy
+// but not yet its claim. The first attempt fixes the lifetime, so the answer
+// stays as it is after one.
+func previewClaimed(cur admission.Candidate, req admission.CandidateRequest, local, upgrade bool) bool {
+	switch {
+	case cur.Attempts != 0:
+		return cur.PreviewClaimed
+	case local && !req.Preview:
+		return false
+	case local:
+		return cur.PreviewClaimed || (!cur.Preview && cur.Central == admission.CentralOnly)
+	case upgrade:
+		// Every request before an upgrade was a preview.
+		return cur.Key.Kind == admission.KindBlockIP && cur.Central == 0
+	}
+	return cur.PreviewClaimed
 }
 
 // outlasts reports that req asks for a longer lifetime than queued
