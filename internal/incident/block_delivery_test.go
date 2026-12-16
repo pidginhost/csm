@@ -211,3 +211,21 @@ func TestFirstBlockInFlightKeepsIncidentAfterQuietInterval(t *testing.T) {
 		t.Fatalf("in-flight request forked: %d incidents, requests %v", x.c.OpenCount(), x.ttls)
 	}
 }
+
+// A block keeps at most MaxRoots findings and drops the rest, so a full one
+// cannot show that it left this request out. Many findings from one attacker
+// must not keep its ladder from moving.
+func TestFullBlockAnswersARequestItCannotName(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0)
+	r := BlockRequest{Root: "ev_mine", IP: "192.0.2.10", TTL: time.Hour, At: at}
+	b := AppliedBlock{IP: r.IP, At: at, ExpiresAt: at.Add(time.Hour)}
+	for i := range admission.MaxRoots {
+		if b.answers(r) {
+			t.Fatalf("a block naming %d other findings answered the request", i)
+		}
+		b.Roots = append(b.Roots, admission.EvidenceID("ev_"+string(rune('a'+i))))
+	}
+	if !b.answers(r) {
+		t.Fatal("a full block did not answer the request")
+	}
+}
