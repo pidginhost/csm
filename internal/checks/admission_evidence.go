@@ -20,7 +20,11 @@ import (
 func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.ProducerID, admission.EvidenceInput, error) {
 	producer := admission.ProducerID(f.Observation.Producer)
 	if ProducerWritableLog(producer) {
-		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseWritableLog, Detail: "the address came from a log line any local user can write"}
+		detail := "the address came from a log line any local user can write"
+		if producer == ProducerHAProxyRewritten {
+			detail = "haproxy may replace the client address it logs"
+		}
+		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseWritableLog, Detail: detail}
 	}
 	// A known CDN or website-firewall edge carries every visitor behind it:
 	// blocking it as one of them is never an automatic response, whatever
@@ -31,12 +35,13 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 	// When the web server may replace the logged address, only the peer log
 	// can verify it. An unknown state is treated the same way.
 	// nginx that only takes an address a CDN edge or a trusted proxy vouched
-	// for needs no peer log.
+	// for needs no peer log, and neither does haproxy: the web server's
+	// settings say nothing about the address haproxy itself logged.
 	var batch *WebPeerBatch
 	if len(peers) != 0 {
 		batch = peers[0]
 	}
-	if (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && batch.needsWebPeerLog() {
+	if producer != ProducerHAProxyJournal && (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && batch.needsWebPeerLog() {
 		if err := rewrittenPeerRefusal(f, producer, batch); err != nil {
 			return "", admission.EvidenceInput{}, err
 		}

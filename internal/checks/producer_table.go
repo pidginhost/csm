@@ -17,27 +17,31 @@ type ProducerEntry struct {
 
 // Producer IDs the readers name when they stamp an observation.
 const (
-	ProducerSSHLog          admission.ProducerID = "sshd_log"
-	ProducerSSHJournal      admission.ProducerID = "sshd_journal"
-	ProducerSSHLoginScan    admission.ProducerID = "ssh_login_scan"
-	ProducerPAMSocket       admission.ProducerID = "pam_socket"
-	ProducerFTPLog          admission.ProducerID = "ftp_log"
-	ProducerFTPScan         admission.ProducerID = "ftp_scan"
-	ProducerFTPJournal      admission.ProducerID = "ftp_journal"
-	ProducerEximLog         admission.ProducerID = "exim_log"
-	ProducerEximHistory     admission.ProducerID = "exim_history"
-	ProducerMailLog         admission.ProducerID = "mail_log"
-	ProducerMailJournal     admission.ProducerID = "mail_journal"
-	ProducerStalwartLog     admission.ProducerID = "stalwart_log"
-	ProducerAccessLog       admission.ProducerID = "access_log"
-	ProducerDomlogScan      admission.ProducerID = "domlog_scan"
-	ProducerModSecLog       admission.ProducerID = "modsec_log"
-	ProducerModSecAuditScan admission.ProducerID = "modsec_audit_scan"
-	ProducerCpanelAccessLog admission.ProducerID = "cpanel_access_log"
-	ProducerCpanelScan      admission.ProducerID = "cpanel_access_scan"
-	ProducerReputationScan  admission.ProducerID = "reputation_scan"
-	ProducerConnectionScan  admission.ProducerID = "connection_scan"
-	ProducerPHPRelaySpool   admission.ProducerID = "php_relay_spool"
+	ProducerSSHLog         admission.ProducerID = "sshd_log"
+	ProducerSSHJournal     admission.ProducerID = "sshd_journal"
+	ProducerSSHLoginScan   admission.ProducerID = "ssh_login_scan"
+	ProducerPAMSocket      admission.ProducerID = "pam_socket"
+	ProducerFTPLog         admission.ProducerID = "ftp_log"
+	ProducerFTPScan        admission.ProducerID = "ftp_scan"
+	ProducerFTPJournal     admission.ProducerID = "ftp_journal"
+	ProducerEximLog        admission.ProducerID = "exim_log"
+	ProducerEximHistory    admission.ProducerID = "exim_history"
+	ProducerMailLog        admission.ProducerID = "mail_log"
+	ProducerMailJournal    admission.ProducerID = "mail_journal"
+	ProducerStalwartLog    admission.ProducerID = "stalwart_log"
+	ProducerAccessLog      admission.ProducerID = "access_log"
+	ProducerDomlogScan     admission.ProducerID = "domlog_scan"
+	ProducerHAProxyJournal admission.ProducerID = "haproxy_journal"
+	// ProducerHAProxyRewritten is haproxy's journal while its configuration
+	// replaces the client address it logs, or could not be read.
+	ProducerHAProxyRewritten admission.ProducerID = "haproxy_rewritten"
+	ProducerModSecLog        admission.ProducerID = "modsec_log"
+	ProducerModSecAuditScan  admission.ProducerID = "modsec_audit_scan"
+	ProducerCpanelAccessLog  admission.ProducerID = "cpanel_access_log"
+	ProducerCpanelScan       admission.ProducerID = "cpanel_access_scan"
+	ProducerReputationScan   admission.ProducerID = "reputation_scan"
+	ProducerConnectionScan   admission.ProducerID = "connection_scan"
+	ProducerPHPRelaySpool    admission.ProducerID = "php_relay_spool"
 )
 
 // The attribution kinds each producer's parsers read addresses by.
@@ -104,6 +108,12 @@ var producerTable = []ProducerEntry{
 	{admission.ProducerSpec{ID: ProducerAccessLog, Entry: admission.EntryScan, Observation: admission.ObservationLogCursor,
 		Checks: []string{"wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce"}, Attribution: mintsHTTPPeer},
 		admission.ParserRef{Name: "access_log", Version: 1}},
+	{admission.ProducerSpec{ID: ProducerHAProxyJournal, Entry: admission.EntryScan, Observation: admission.ObservationLogCursor,
+		Checks: []string{"wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce"}, Attribution: mintsHTTPPeer},
+		admission.ParserRef{Name: "haproxy", Version: 1}},
+	{admission.ProducerSpec{ID: ProducerHAProxyRewritten, Entry: admission.EntryScan, Observation: admission.ObservationLogCursor,
+		Checks: []string{"wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce"}},
+		admission.ParserRef{Name: "haproxy", Version: 1}},
 	{admission.ProducerSpec{ID: ProducerDomlogScan, Entry: admission.EntryScan, Observation: admission.ObservationScanPass,
 		Checks: []string{"wp_login_bruteforce", "xmlrpc_abuse", "wp_user_enumeration", "wp_comment_flood", "http_request_flood", "http_ua_spoof",
 			"http_scanner_profile", "http_claimed_bot_unverified", "http_asn_crawl"},
@@ -138,12 +148,16 @@ var producerTable = []ProducerEntry{
 // writableLogProducers read syslog files. Any local user can write a line
 // there under any program name, so a line names no one who connected: their
 // findings alert and never block, and their successes are not logins.
+// haproxy's rewritten log belongs here too: whoever sends the header or
+// PROXY line chooses the address.
 var writableLogProducers = map[admission.ProducerID]bool{
 	ProducerSSHLog: true, ProducerSSHLoginScan: true, ProducerMailLog: true, ProducerFTPLog: true, ProducerFTPScan: true,
+	ProducerHAProxyRewritten: true,
 }
 
-// ProducerWritableLog reports whether p reads a syslog file a local user can
-// write.
+// ProducerWritableLog reports whether p reads addresses someone other than
+// the client can choose: a syslog file a local user can write, or haproxy's
+// rewritten log.
 func ProducerWritableLog(p admission.ProducerID) bool { return writableLogProducers[p] }
 
 // UnpositionedObservation names a line read without its position: nothing,
@@ -171,7 +185,8 @@ func UnverifiedAddress(check, producer string) bool {
 	// otherwise a renamed syslog check regains authority after restore.
 	check = config.CanonicalCheckName(check)
 	for _, p := range producerTable {
-		if writableLogProducers[p.Spec.ID] && slices.Contains(p.Spec.Checks, check) {
+		// haproxy's log was never read before findings named a producer.
+		if p.Spec.ID != ProducerHAProxyRewritten && writableLogProducers[p.Spec.ID] && slices.Contains(p.Spec.Checks, check) {
 			return true
 		}
 	}

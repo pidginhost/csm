@@ -121,7 +121,9 @@ func TestProducerTableDeclaresExactAttribution(t *testing.T) {
 		ProducerMailLog: 0, ProducerStalwartLog: peer, ProducerCpanelAccessLog: peer, ProducerCpanelScan: peer,
 		ProducerSSHJournal: peer, ProducerMailJournal: peer, ProducerFTPJournal: peer,
 		ProducerAccessLog: http, ProducerDomlogScan: chain, ProducerModSecLog: http,
-		ProducerModSecAuditScan: http,
+		ProducerModSecAuditScan: http, ProducerHAProxyJournal: http,
+		// The address haproxy logged is not the one that connected.
+		ProducerHAProxyRewritten: 0,
 		// A header any local account writes names the client: no kind.
 		ProducerPHPRelaySpool:  0,
 		ProducerReputationScan: admission.Attributions(admission.AttributionDerived),

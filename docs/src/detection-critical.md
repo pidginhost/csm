@@ -296,7 +296,7 @@ The default cPanel scan skips directories, special files, and numbered or compre
 These plain Linux equivalents still provide coverage:
 
 - `mail_queue` runs on any host where Exim is installed and is skipped when there is no Exim queue.
-- Access log brute-force detection (`wp_login_bruteforce`, `xmlrpc_abuse`) runs against the detected web server's access log, `/var/log/nginx/access.log` or `/var/log/httpd/access_log`. WordPress brute-force alerts still fire on non-cPanel hosts. They rely on the live log watcher rather than per-domain domlog scanning.
+- Access log brute-force detection (`wp_login_bruteforce`, `xmlrpc_abuse`) runs against the detected web server's access log, `/var/log/nginx/access.log` or `/var/log/httpd/access_log`. WordPress brute-force alerts still fire on non-cPanel hosts. They rely on the live log watcher rather than per-domain domlog scanning. Load balancers are covered through [haproxy's log](detection-realtime.md#haproxy-log-source).
 - `modsec_audit` runs on any host with ModSecurity installed.
 - `ssh_logins`, SSH brute force, PAM listener, firewall, kernel modules, RPM/DEB integrity, and threat intelligence all run on every supported platform.
 

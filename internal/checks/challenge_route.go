@@ -174,9 +174,10 @@ func ChallengeThenBlock(cfg *config.Config, findings []alert.Finding) (challenge
 }
 
 // A challenge timeout can block, so local routing must honor the same
-// authentication opt-in as direct blocking.
+// authentication opt-in as direct blocking. An address haproxy took from
+// someone else is not the visitor's to answer for.
 func eligibleLocalChallenge(cfg *config.Config, f alert.Finding) bool {
-	return !f.AutoIPResponseEvaluated && CheckResponseEnabled(cfg, f.Check) &&
+	return !f.AutoIPResponseEvaluated && f.Observation.Producer != string(ProducerHAProxyRewritten) && CheckResponseEnabled(cfg, f.Check) &&
 		(ResponsePolicyFor(f.Check).Block != BlockWithCpanelLogins || cfg.AutoResponse.BlockCpanelLogins) &&
 		!isHardBlockCheck(f.Check) && challengeRoutesFinding(cfg, f)
 }

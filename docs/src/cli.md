@@ -232,6 +232,14 @@ On Postfix hosts with Dovecot, this line warns when:
 - Dovecot logs their passwords;
 - its settings cannot be read.
 
+#### `web access log`
+
+Doctor warns when the web access log CSM watches holds no request it can read. Login attacks in such a log are not seen.
+
+#### `haproxy log`
+
+This line appears on hosts where haproxy runs. It warns when CSM cannot see the requests haproxy handles, or sees them without being able to block their senders. Log entries older than the last change to haproxy's configuration are ignored, so after a fix doctor warns until haproxy handles a new request. See [haproxy log source](detection-realtime.md#haproxy-log-source).
+
 #### `alert email relay`
 
 With email alerts on, doctor connects to `alerts.email.smtp` under the TLS rules alert delivery uses, then quits without sending mail. When the relay cannot be reached or fails those rules, doctor names the failed step and suggests a fix. It omits relay reply text and malformed addresses. A relay outage produces a warning and an upgrade can proceed.

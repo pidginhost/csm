@@ -88,7 +88,7 @@ func (d *Daemon) startAbuseReporting() func() {
 	consumer := newAbuseReportConsumer(stopCh, abuseReportQueueSize(max), abuseReportDrainEvery, spooler.Enqueue, spooler.DrainOnce)
 	d.registerQueueSource("abuse_reporting", abuseReportQueues{ingress: consumer, spool: spool})
 	alert.SetReportHook(func(f alert.Finding) {
-		if r, ok := gate.Consider(f); ok {
+		if r, ok := abuseReportFor(gate, f); ok {
 			consumer.enqueue(r)
 		}
 	})
@@ -106,6 +106,15 @@ func (d *Daemon) startAbuseReporting() func() {
 		}()
 		consumer.run()
 	}
+}
+
+// abuseReportFor returns the report gate allows for f. Other hosts act on a
+// report, so it never names an address haproxy took from someone else.
+func abuseReportFor(gate reporting.Gate, f alert.Finding) (reporting.Report, bool) {
+	if f.Observation.Producer == string(checks.ProducerHAProxyRewritten) {
+		return reporting.Report{}, false
+	}
+	return gate.Consider(f)
 }
 
 type abuseReportQueues struct {

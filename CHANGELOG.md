@@ -12,6 +12,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Added
 
 - `csm status` now shows which automatic block paths admission runs, which it only previews or forecasts, and when admission is held.
+- CSM now detects and blocks WordPress, XML-RPC and admin panel login attacks that pass through haproxy. `csm doctor` says what to change when it cannot see them.
+- `csm doctor` now warns when the web access log holds no request CSM can read.
 
 ### Changed
 
