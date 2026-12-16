@@ -16,6 +16,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Alerts about changed system files are now kept and sent later when CSM is too busy to send them at once.
 - CSM no longer repeats the same skipped subnet message in its log every few seconds.
 - Stopping CSM no longer logs a Web UI error.
+- Clean PHP cache files in an account's private CageFS temporary folder no longer raise critical alerts. Malicious files there still do.
 
 ## [4.19.0] - 2026-12-16
 

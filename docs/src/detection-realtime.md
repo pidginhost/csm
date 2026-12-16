@@ -18,7 +18,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - Webshell creation (PHP files in web directories).
 - Self-deleting droppers: a PHP or executable file created under a document root and unlinked within `thresholds.dropper_unlink_ttl_sec` (default 300s). This is the loader technique that creates a rogue admin and then erases itself before any scan. See [Self-deleting droppers](#self-deleting-droppers).
 - PHP in uploads, languages and upgrade directories.
-- PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories).
+- PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories). PHP in an account's CageFS temporary directory, `~/.cagefs/tmp`, is judged by its content, as in `/tmp`.
 - Executable drops in `.config`.
 - `.htaccess` injection and tampering: auto_prepend, eval/base64 handlers, CGI execution remaps and ModSecurity disablement. Handler abuse keeps its own finding name. These findings never quarantine the file. Automatic cleaning waits for a deep scan and requires `auto_response.clean_htaccess`.
 - `.user.ini` tampering and `php.ini` tampering under configured or detected web roots.
