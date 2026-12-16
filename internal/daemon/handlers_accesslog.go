@@ -106,12 +106,12 @@ func WatchedAccessLog() string { return discoverAccessLogPath() }
 // AccessLogLineReadable reports whether the access log handler can read the
 // client and request of line.
 func AccessLogLineReadable(line string) bool {
-	raw, _, _, ok := accessLogIPMethodPath(line)
-	if !ok || !strings.Contains(line, `] "`) {
+	raw, method, _, ok := accessLogIPMethodPath(line)
+	if !ok || method == "" || method == "-" {
 		return false
 	}
-	_, err := netip.ParseAddr(raw)
-	return err == nil
+	addr, err := netip.ParseAddr(raw)
+	return err == nil && addr.Zone() == ""
 }
 
 // parseAccessLogBruteForce is the LogLineHandler for the Apache/LiteSpeed

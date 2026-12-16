@@ -21,6 +21,9 @@ const haproxyServiceCgroup = "0::/system.slice/haproxy.service\n"
 func haproxyProcs(t *testing.T, procs ...haproxyProc) {
 	t.Helper()
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "uptime"), []byte("60.00 0.00\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range procs {
 		dir := filepath.Join(root, fmt.Sprint(p.pid))
 		if err := os.Mkdir(dir, 0o755); err != nil {
@@ -30,6 +33,7 @@ func haproxyProcs(t *testing.T, procs ...haproxyProc) {
 			t.Fatal(err)
 		}
 		for name, body := range map[string]string{
+			"stat":    fmt.Sprintf("%d (haproxy) S %s6200\n", p.pid, strings.Repeat("0 ", 18)),
 			"status":  fmt.Sprintf("Name:\thaproxy\nUid:\t%d\t%d\t%d\t%d\n", p.uid, p.uid, p.uid, p.uid),
 			"cgroup":  p.cgroup,
 			"cmdline": strings.Join(p.args, "\x00") + "\x00",

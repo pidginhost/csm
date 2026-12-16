@@ -273,7 +273,7 @@ CSM needs all of this:
 
 - haproxy runs in `haproxy.service`, the packaged service.
 - haproxy logs through the system log socket, `/dev/log`, and syslog goes through journald. Only entries sent by root or the `haproxy` user from that service count.
-- HTTP frontends use `option httplog`, `option httpslog` or `option httplog clf`.
+- HTTP frontends use `option httplog`, `option httpslog` or `option httplog clf`. CSM reads the default local format, raw messages and RFC 5424 messages with empty structured data.
 
 The Debian 12 and 13 and Ubuntu 24.04 and 26.04 packages are set up this way. AlmaLinux and other RHEL-family packages log to `127.0.0.1` instead. To change that:
 
@@ -289,13 +289,13 @@ The Debian 12 and 13 and Ubuntu 24.04 and 26.04 packages are set up this way. Al
 
 #### When haproxy findings only alert
 
-A block needs the address that connected to this host. CSM does not block, challenge, score as an attacker or report to a shared abuse database any address in haproxy's log while haproxy's configuration:
+CSM keeps unverified addresses in alerts. They do not trigger blocks, challenges, incident escalation, reputation scores or shared abuse reports. CSM treats addresses as unverified in these cases.
 
-- takes the client address from somewhere else, with `accept-proxy`, `expect-proxy`, `accept-netscaler-cip` or `set-src`;
-- has a custom log format that does not start with the client address, or a log profile;
-- cannot be read in full, or uses an environment variable where one of these settings could stand.
+- HAProxy takes the client address from somewhere else with `accept-proxy`, `expect-proxy`, `accept-netscaler-cip`, `expect-netscaler-cip` or `set-src`.
+- HAProxy uses a log relay, a log profile or a custom format with an ambiguous client address.
+- CSM cannot read the full configuration or resolve a variable that could supply one of these settings.
 
-This applies to the whole host, also when only one frontend has the setting. `csm doctor` names the setting with its file and line. CSM checks the configuration again while attacks arrive, so it needs no restart after a change.
+These settings apply to the whole host. `csm doctor` names the setting with its file and line. After editing the configuration, reload haproxy. CSM checks that the worker that logged each request started after the last edit. Requests from older or unidentified workers only alert. CSM needs no restart.
 
 Trusted proxies, infrastructure addresses and known CDN edges are protected as they are for a web server.
 

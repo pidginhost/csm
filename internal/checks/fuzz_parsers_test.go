@@ -1891,6 +1891,7 @@ func FuzzShieldOverrideRanges(f *testing.F) {
 }
 
 func FuzzHAProxyRequest(f *testing.F) {
+	f.Add(`1 2026-12-16T20:00:00Z - edge 1 - - 192.0.2.1:123 [time] web "GET / HTTP/1.1"`)
 	f.Add(`198.51.100.7:40112 [16/Dec/2026:20:00:00.123] web app/srv1 0/0/1/2/3 200 5 - - ---- 1/1/0/0/0 0/0 "POST /wp-login.php HTTP/1.1"`)
 	f.Add(`2001:db8::7 - - [16/Dec/2026:20:00:00 +0000] "GET / HTTP/1.1" 200 5`)
 	f.Add(`Connect from 198.51.100.7:40112 to 192.0.2.1:80 (web/HTTP)`)
@@ -1899,13 +1900,42 @@ func FuzzHAProxyRequest(f *testing.F) {
 		if !ok {
 			return
 		}
-		first, _, _ := strings.Cut(message, " ")
-		if addr, err := netip.ParseAddr(first); err == nil && addr.Unmap() == client {
-			return
+		payload := message
+		if strings.HasPrefix(message, "1 ") {
+			fields := strings.SplitN(message, " ", 8)
+			if len(fields) != 8 || fields[5] != "-" || fields[6] != "-" {
+				t.Fatalf("unrecognized envelope %q", message)
+			}
+			payload = fields[7]
 		}
-		addr, err := netip.ParseAddr(first[:max(0, strings.LastIndexByte(first, ':'))])
+		first, rest, _ := strings.Cut(payload, " ")
+		if !strings.HasPrefix(rest, "- - [") {
+			first = first[:max(0, strings.LastIndexByte(first, ':'))]
+		}
+		addr, err := netip.ParseAddr(first)
 		if err != nil || addr.Unmap() != client || method == "" {
 			t.Fatalf("read %v %q from %q", client, method, message)
+		}
+	})
+}
+
+func FuzzHAProxyWords(f *testing.F) {
+	f.Add("accept-proxy")
+	f.Add("set-src")
+	f.Add(" \t#\\\"'$")
+	f.Fuzz(func(t *testing.T, word string) {
+		if len(word) > 4096 || strings.IndexByte(word, 0) >= 0 {
+			return
+		}
+		var line strings.Builder
+		line.WriteString(`bind :80 "`)
+		for _, b := range []byte(word) {
+			fmt.Fprintf(&line, `\x%02x`, b)
+		}
+		line.WriteString(`" # comment`)
+		words, ok := haproxyWords(line.String())
+		if !ok || len(words) != 3 || words[2].text != word || words[2].env {
+			t.Fatalf("decoded %q as %+v", word, words)
 		}
 	})
 }

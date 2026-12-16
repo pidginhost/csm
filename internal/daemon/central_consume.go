@@ -175,7 +175,8 @@ func (d *Daemon) planCentralAction(store *reporting.CentralStore, action reporti
 	// challenged or blocked for one of them.
 	ip := f.SourceIP
 	cfg := d.currentCfg()
-	if ip == "" || !checks.CheckResponseEnabled(cfg, f.Check) || !checks.AddressEvidence(f.Check, f.Severity) || checks.IsTrustedProxy(ip, cfg) {
+	if ip == "" || f.Observation.Producer == string(checks.ProducerHAProxyRewritten) ||
+		!checks.CheckResponseEnabled(cfg, f.Check) || !checks.AddressEvidence(f.Check, f.Severity) || checks.IsTrustedProxy(ip, cfg) {
 		return centralQueuedAction{}, false
 	}
 	entry, found := store.Lookup(ip)

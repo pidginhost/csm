@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/checks"
@@ -50,7 +51,10 @@ var doctorHAProxy = func() haproxyView {
 		}
 	}
 	units, senders := checks.HAProxyJournal()
-	v.lines, v.err = maillog.ReadJournalTail(units, nil, senders(), haproxyDoctorEntries)
+	rules := senders()
+	lines, err := maillog.ReadJournalTail(units, nil, rules, haproxyDoctorEntries)
+	v.err = err
+	v.readEntries(lines, rules)
 	// Not being able to tell is no reason to warn about dropped entries.
 	if notes, err := maillog.ReadJournalTail(nil, []string{"systemd-journald"}, nil, haproxyDoctorEntries); err == nil {
 		v.dropped = haproxyEntriesDropped(notes, time.Now())
@@ -58,12 +62,32 @@ var doctorHAProxy = func() haproxyView {
 	return v
 }
 
+// readEntries applies the same sender checks as the live reader. The
+// latest readable request tells us whether the current worker is known.
+func (v *haproxyView) readEntries(lines []maillog.Line, rules []maillog.SenderRule) {
+	for _, l := range lines {
+		if maillog.TrustedLine(l, rules) {
+			v.lines = append(v.lines, l)
+		}
+	}
+	for i := len(v.lines) - 1; i >= 0; i-- {
+		l := v.lines[i]
+		if _, _, _, ok := checks.HAProxyRequest(l.Message); ok && !l.Position.ObservedAt.Before(v.changed) {
+			v.host.Rewrite = v.host.RewriteFor(l)
+			break
+		}
+	}
+}
+
 // haproxyEntriesDropped reports whether journald says it dropped haproxy
 // entries in the last day. Only its own notes have the driver transport.
 func haproxyEntriesDropped(notes []maillog.Line, now time.Time) bool {
 	for _, n := range notes {
-		if n.Transport == "driver" && strings.Contains(n.Message, "Suppressed ") && strings.HasSuffix(n.Message, "haproxy.service") &&
-			now.Sub(n.Position.ObservedAt) <= 24*time.Hour {
+		age := now.Sub(n.Position.ObservedAt)
+		if n.Transport != "driver" || age < 0 || age > 24*time.Hour || !strings.Contains(n.Message, "Suppressed ") {
+			continue
+		}
+		if strings.HasSuffix(n.Message, " haproxy.service") || strings.HasSuffix(n.Message, "/haproxy.service") {
 			return true
 		}
 	}
@@ -157,7 +181,7 @@ func accessLogDoctorChecks(path string) []DoctorCheck {
 // fileTail returns the last size bytes of the file at path.
 func fileTail(path string, size int64) (string, error) {
 	// #nosec G304 -- the access log web_server.access_logs or platform detection names.
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
@@ -169,15 +193,19 @@ func fileTail(path string, size int64) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
-	start := max(0, info.Size()-size)
-	data, err := io.ReadAll(io.NewSectionReader(f, start, size))
+	start := max(0, info.Size()-size-1)
+	data, err := io.ReadAll(io.NewSectionReader(f, start, size+1))
 	if err != nil {
 		return "", err
 	}
 	text := string(data)
-	if start > 0 {
-		// The first line is cut off.
-		_, text, _ = strings.Cut(text, "\n")
+	if int64(len(data)) > size {
+		// The extra byte tells us whether the window starts at a line
+		// boundary. A single oversized line is not an empty log.
+		if _, rest, found := strings.Cut(text, "\n"); found && rest != "" {
+			return rest, nil
+		}
+		text = text[1:]
 	}
 	return text, nil
 }
