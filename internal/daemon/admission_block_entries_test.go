@@ -162,6 +162,10 @@ func TestAdmissionPreviewEntriesFollowTheConfig(t *testing.T) {
 		{"netblock off", on, []admission.Entry{crawl, mail}},
 		{"netblock on", on + netblock, []admission.Entry{nb, crawl, mail}},
 		{"crawl detector off", on + netblock + "thresholds:\n  http_asn_crawl_min_ips: 0\n", []admission.Entry{nb, mail}},
+		{"crawl disabled", on + "disabled_checks: [http_asn_crawl]\n", []admission.Entry{mail}},
+		{"runner disabled", on + "disabled_checks: [wp_bruteforce]\n", []admission.Entry{mail}},
+		{"shared runner disabled", on + netblock + "disabled_checks: [http_scanner_profile]\n", []admission.Entry{nb, mail}},
+		{"email muted", on + "alerts:\n  email:\n    disabled_checks: [http_asn_crawl]\n", []admission.Entry{crawl, mail}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := config.LoadBytes([]byte(tc.yaml))
@@ -190,5 +194,10 @@ func TestExecutableRangeEntryIsNotPreviewed(t *testing.T) {
 	}
 	if !slices.Equal(previewed, []admission.Entry{admission.EntryMailSubnet}) {
 		t.Fatalf("previewed entries = %v, want only mail_subnet", previewed)
+	}
+	cfg.Thresholds.HTTPASNCrawlMinIPs = 0
+	entries, _, previewed = admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry))
+	if !slices.Equal(entries, []admission.Entry{admission.EntryScan}) || !slices.Equal(previewed, []admission.Entry{admission.EntryMailSubnet}) {
+		t.Fatalf("disabled crawl should appear in neither list, got block %v, preview %v", entries, previewed)
 	}
 }

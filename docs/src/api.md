@@ -449,13 +449,13 @@ When configured with the firewall engine, the owner reports the block paths allo
 - `central_day`: a locally corroborated central block, which lasts a day, when `auto_response.block_expiry` is shorter.
 - `mail_login_spray`: an enforce mode mail login spray block, at any length.
 
-`preview_entries` names the range entries admission previews while legacy blocking applies their blocks during live execution. Like `preview_flips`, it is present only while admission executes.
+`preview_entries` names the range entries admission previews while legacy blocking applies their blocks during live execution. Status omits it during a dry run or when no ranges qualify. The `status.admission.preview_entries.v1` capability advertises support even when the list is absent.
 
 - `mail_subnet`: a mail or SMTP password spray block of one /24.
-- `asn_crawl`: an ASN crawl range block, unless `thresholds.http_asn_crawl_min_ips` is 0.
+- `asn_crawl`: an ASN crawl range block, unless `thresholds.http_asn_crawl_min_ips` is 0 or `disabled_checks` turns off the shared `wp_bruteforce` scan.
 - `netblock`: a netblock subnet block, when `auto_response.netblock` is on.
 
-The comparison gate judges these ranges with their entries, not as preview flips. See [Range blocks](finding-streams.md#range-blocks).
+The comparison gate checks coverage for each listed range under its entry. See [Range blocks](finding-streams.md#range-blocks).
 
 `import` counts at least until an hour after its `at`. When the count could not be read, at the first start or when execution began, `import` names why. A committed read error survives startup retries.
 

@@ -71,6 +71,7 @@ func Capabilities() []string {
 		"detect.java_spawned_shell.v1",
 		"webui.mfa.totp.v1", // optional authenticator-app code for admin browser logins, webui.require_mfa
 		"detect.wp_comment_flood.v1",
+		"status.admission.preview_entries.v1",
 	}
 	if firewall.Supported() {
 		caps = append(caps,

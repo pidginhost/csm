@@ -209,6 +209,9 @@ func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []adm
 		return nil, nil, nil
 	}
 	served := admissionServedChecks()
+	if !checks.ASNCrawlDetectorEnabled(cfg) {
+		delete(served, admission.EntryASNCrawl)
+	}
 	addPreview := func(e admission.Entry, lifetime time.Duration) bool {
 		flip := admissionowner.PreviewFlip(e, lifetime, lease)
 		if flip != "" {
@@ -248,9 +251,6 @@ func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []adm
 	}
 	for e := admission.EntryScan; e.Valid(); e++ {
 		if !e.Range() || slices.Contains(admissionExecutableEntries, e) {
-			continue
-		}
-		if e == admission.EntryASNCrawl && !checks.ASNCrawlDetectorEnabled(cfg) {
 			continue
 		}
 		if slices.ContainsFunc(served[e], func(check string) bool {
