@@ -11,13 +11,14 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Changed
 
-- A repeat incident block now waits for fresh attack evidence when only weaker activity brings an address back.
+- Incident and spray blocks now wait for fresh attack evidence, including when a previous block expires.
 
 ### Fixed
 
 - The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.
-- When several block requests for one address wait together, the block now lasts as long as the longest request.
-- The admission preview now records a longer block requested while another block for the same address is waiting.
+- Queued blocks keep the longest applicable request, even when several requests come from the same finding.
+- A preview no longer lengthens a block requested by central intelligence.
+- Merged previews keep their findings and lifetimes, report final refusals after retries, and flag incomplete comparisons.
 
 ## [4.19.0] - 2026-12-16
 

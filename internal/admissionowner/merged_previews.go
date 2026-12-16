@@ -35,54 +35,79 @@ func (o *Owner) trackPreview(a admission.DrainedArrival) {
 		return
 	}
 	s := a.Submission
-	m := mergedPreview{flip: flip, entry: entryOf(s.Evidence, s.Via), check: s.Evidence.Check(), finding: s.Evidence.FindingID(), lifetime: s.PreviewTTL}
-	// Requests merged in the ingress leave only one request's lifetime.
-	if admission.StampedPreviewFlip(m.entry, m.lifetime) != flip {
-		m.lifetime = admission.PreviewFlipLifetime(flip)
+	id := a.Result.Candidate
+	held := o.mergedPreviews[id]
+	o.losePreviews(a.LostPreviews)
+	for _, selection := range a.Previews {
+		if slices.ContainsFunc(held, func(h mergedPreview) bool { return h.flip == flip && h.finding == selection.Finding }) {
+			continue
+		}
+		// Once the roots fill, further arrivals can still coalesce until
+		// age-out. Bound their comparison data independently of volume.
+		if len(held) >= admission.MaxRoots {
+			o.losePreviews(1)
+			continue
+		}
+		if o.mergedPreviews == nil {
+			o.mergedPreviews = map[admission.CandidateID][]mergedPreview{}
+		}
+		held = append(held, mergedPreview{flip: flip, entry: entryOf(s.Evidence, s.Via), check: s.Evidence.Check(), finding: selection.Finding, lifetime: selection.Lifetime})
+		o.mergedPreviews[id] = held
 	}
-	held := o.mergedPreviews[a.Result.Candidate]
-	if slices.ContainsFunc(held, func(h mergedPreview) bool { return h.flip == m.flip && h.finding == m.finding }) {
-		return
-	}
-	if o.mergedPreviews == nil {
-		o.mergedPreviews = map[admission.CandidateID][]mergedPreview{}
-	}
-	o.mergedPreviews[a.Result.Candidate] = append(held, m)
 }
 
-// settlePreviews records the outcome of each held preview whose candidate
-// is decided. An attempt shows admission would have placed the block.
+func (o *Owner) losePreviews(n uint64) {
+	if n != 0 {
+		o.compare.mu.Lock()
+		saturatingAdd(&o.compare.dropped, n)
+		o.compare.mu.Unlock()
+	}
+}
+
+// A proven failure can requeue and then meet a refusal. Wait for the
+// terminal decision, even if a first attempt has already been charged.
 func (o *Owner) settlePreviews() {
 	for id, held := range o.mergedPreviews {
 		c, err := o.ledger.Candidate(id)
-		if err == nil && (c.State == admission.StateQueued && c.Attempts == 0 || c.State == admission.StateReserved || c.State == admission.StateExecuting) {
+		if err == nil && !c.State.Terminal() {
 			continue
 		}
 		delete(o.mergedPreviews, id)
+		if err != nil {
+			// A missing decision is comparison loss, never a refusal.
+			o.losePreviews(uint64(len(held)))
+			continue
+		}
+		// A live attempt may finish just before the turn installs a
+		// dry-run policy. Only a forecast has no live step to record.
+		if o.forecasting() && c.State == admission.StateDryRun {
+			continue
+		}
 		for _, m := range held {
-			if o.livePreview(m.flip) == "" || err == nil && m.ownedBy(c) {
+			if m.ownedBy(c) {
 				continue
 			}
-			o.settlePreview(id, c, m, err)
+			o.settlePreview(id, c, m)
 		}
 	}
 }
 
-func (o *Owner) settlePreview(id admission.CandidateID, c admission.Candidate, m mergedPreview, err error) {
+func (o *Owner) settlePreview(id admission.CandidateID, c admission.Candidate, m mergedPreview) {
 	k := compareKey{entry: m.entry, check: m.check, kind: admission.KindBlockIP, decision: decisionObserve, preview: m.flip}
-	switch {
-	case err != nil:
-		k.decision, k.reason, k.cause = decisionRefused, reasonOf(err), admission.CauseOf(err)
-	case c.Reason != admission.ReasonExistingEffect && (c.State == admission.StateRefused || c.State == admission.StateWithheld || c.State == admission.StateDropped):
+	if c.Reason != admission.ReasonExistingEffect && (c.State == admission.StateRefused || c.State == admission.StateWithheld || c.State == admission.StateDropped) {
 		// A block that appeared while the candidate waited is the one
 		// legacy placed for the preview: it refuses nothing.
 		k.decision, k.reason = decisionRefused, c.Reason
+		// As for the primary preview, a standing refusal keeps its
+		// stamped step and label across a switch to forecasting.
+		if o.forecasting() && k.reason != admission.ReasonCustomerStanding {
+			k.preview = ""
+		}
 	}
 	if k.decision == decisionObserve || k.reason == admission.ReasonCustomerStanding {
-		ended := c
 		c.Entry, c.PreviewTTL, c.FindingID, c.Attempts = m.entry, m.lifetime, m.finding, 0
-		step := stepRecord(c, admission.MergedPreviewActionID(id, m.finding, m.flip), admission.LaneGeneral, ended.Transitions, o.now, o.expiryOf(c, o.now))
-		step.Preview = m.flip
+		step := o.previewStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, o.now)
+		step.ActionID = string(admission.MergedPreviewActionID(id, m.finding, m.flip))
 		if k.decision == decisionRefused {
 			step.Result, step.Error = actionlog.Refused, k.reason.String()
 		}
