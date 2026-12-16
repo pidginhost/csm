@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Fixed
+
+- The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.
+
 ## [4.19.0] - 2026-12-16
 
 ### Highlights
