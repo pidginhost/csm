@@ -195,7 +195,7 @@ An `attribution` refusal also names its `cause`.
 | `proxy_peer` | The address is a known CDN or website-firewall edge, which carries many visitors. This applies even when a forwarded client header names it. |
 | `rewritten_log` | The web server replaced the logged client address, or CSM could not read its configuration, so the connecting peer is unknown. |
 | `forged_client` | The web peer log shows the request came from a peer that is neither the address nor a trusted proxy. That peer chose the address. |
-| `writable_log` | The address came from an SSH, mail or FTP line read from a syslog file. Any local user can write such a file under any program name. |
+| `writable_log` | The address came from an SSH, mail or FTP line read from a syslog file. Any local user can write such a file under any program name. Also used for a haproxy request while haproxy [may replace the client address it logs](detection-realtime.md#when-haproxy-findings-only-alert). |
 
 For an HTTP finding, `proxy_peer` is named before `rewritten_log`, and `rewritten_log` before `no_observation`.
 

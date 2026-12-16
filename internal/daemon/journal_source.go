@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,8 +30,11 @@ type journalSource struct {
 	// identifiers also select entries, for instance units of a template.
 	identifiers []string
 	rules       []maillog.SenderRule
-	producer    admission.ProducerID
-	handler     LogLineHandler
+	// senders, when set, replaces rules for a service whose user can appear
+	// while the daemon runs.
+	senders  func() []maillog.SenderRule
+	producer admission.ProducerID
+	handler  LogLineHandler
 	// session, when set, takes the entries its rules accept and rules do
 	// not: lines the service wrote under a user's uid. That user can forge
 	// one, so its producer must only alert.
@@ -202,6 +206,61 @@ func (d *Daemon) handleFTPJournalLine(line string, cfg *config.Config) []alert.F
 	return findings
 }
 
+// haproxyJournalSource reads the requests the packaged haproxy logs.
+func haproxyJournalSource() journalSource {
+	units, senders := checks.HAProxyJournal()
+	return journalSource{
+		name:     "haproxy_journal",
+		units:    units,
+		senders:  senders,
+		producer: checks.ProducerHAProxyJournal,
+		handler:  haproxyLoginHandler(checks.ProducerHAProxyJournal),
+	}
+}
+
+// haproxyLoginHandler counts login attempts under the producer reading them,
+// so a replaced address adds nothing to one that connected.
+func haproxyLoginHandler(producer admission.ProducerID) LogLineHandler {
+	source := string(producer) + " "
+	return func(line string, cfg *config.Config) []alert.Finding {
+		client, method, uri, ok := checks.HAProxyRequest(line)
+		if !ok {
+			return nil
+		}
+		return webLoginFindings(source, client.String(), method, uri, cfg, false)
+	}
+}
+
+// haproxyRewriteEvery bounds how often haproxy's configuration is read under
+// a flood of login attempts.
+const haproxyRewriteEvery = 10 * time.Second
+
+// haproxyRewrite names the setting that can replace the client address
+// haproxy logs, or why that is unknown; empty when the logged address is the
+// one that connected. A variable for tests.
+var haproxyRewrite = newHAProxyRewrite(checks.DetectHAProxy, time.Now)
+
+func newHAProxyRewrite(probe func() checks.HAProxyHost, now func() time.Time) func() string {
+	var (
+		mu      sync.Mutex
+		next    time.Time
+		rewrite string
+	)
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if at := now(); !at.Before(next) {
+			next = at.Add(haproxyRewriteEvery)
+			host := probe()
+			rewrite = host.Rewrite
+			if !host.Running {
+				rewrite = "the running haproxy was not found"
+			}
+		}
+		return rewrite
+	}
+}
+
 // startJournalSource follows src's units from the journal tail.
 func (d *Daemon) startJournalSource(src journalSource) {
 	d.MarkWatcher(src.name, false)
@@ -238,7 +297,11 @@ func (d *Daemon) startJournalSource(src journalSource) {
 // to src's session handler under its producer; any other entry is dropped,
 // which is not a delivery failure.
 func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool {
-	if !maillog.TrustedLine(line, src.rules) {
+	rules := src.rules
+	if src.senders != nil {
+		rules = src.senders()
+	}
+	if !maillog.TrustedLine(line, rules) {
 		if src.session == nil || !maillog.TrustedLine(line, src.session.rules) {
 			return true
 		}
@@ -250,6 +313,18 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 		src.producer = checks.ProducerFTPLog
 		src.handler = parseFTPLogLine
 	}
+	var rewrite string
+	if src.producer == checks.ProducerHAProxyJournal {
+		// A load balancer logs every request; only a login attempt is worth
+		// a look at haproxy's configuration.
+		if !strings.Contains(line.Message, "POST") {
+			return true
+		}
+		if rewrite = haproxyRewrite(); rewrite != "" {
+			src.producer = checks.ProducerHAProxyRewritten
+			src.handler = haproxyLoginHandler(src.producer)
+		}
+	}
 	return d.dispatchLogLine(src.producer, line, func(msg string, _ alert.Observation, cfg *config.Config) []alert.Finding {
 		findings := src.handler(msg, cfg)
 		for i := range findings {
@@ -257,6 +332,12 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 				// Root FTP entries must not share notification history with
 				// user-uid entries or file alerts saved before journal use.
 				findings[i].DedupKey = "journal:" + findings[i].Key()
+			}
+			if src.producer == checks.ProducerHAProxyRewritten {
+				// An address someone else chose must not use up the alert
+				// for one that connected.
+				findings[i].DedupKey = "haproxy-rewritten:" + findings[i].Key()
+				findings[i].Details += "\nNot blocked: haproxy may replace the client address it logs (" + rewrite + ")"
 			}
 			if findings[i].Check == "ssh_login_unknown_ip" && line.Position.Cursor != "" {
 				// PIDs and client ports can be reused; the journal cursor

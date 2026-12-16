@@ -372,10 +372,11 @@ func NewForTest(records map[string]*IPRecord) *DB {
 // RecordFinding records an attack event from a finding.
 // Fire-and-forget: never blocks, never panics.
 func (db *DB) RecordFinding(f alert.Finding) {
-	// FTP file lines and resolving-mode journal entries can name an
-	// attacker-chosen address. Alert history retains them, but local
-	// reputation must not turn them into evidence against that address.
-	if f.Observation.Producer == "ftp_log" || f.Observation.Producer == "ftp_scan" {
+	// FTP file lines, resolving-mode journal entries and haproxy's rewritten
+	// log can name an attacker-chosen address. Alert history retains them, but
+	// local reputation must not turn them into evidence against that address.
+	switch f.Observation.Producer {
+	case "ftp_log", "ftp_scan", "haproxy_rewritten":
 		return
 	}
 	attackType, ok := AttackTypeFor(f.Check)

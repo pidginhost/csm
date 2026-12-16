@@ -2492,6 +2492,7 @@ func (d *Daemon) startLogWatchers() {
 	if d.syslogFromJournal {
 		d.startJournalSource(sshJournal)
 		d.startJournalSource(d.ftpJournalSource())
+		d.startJournalSource(haproxyJournalSource())
 	}
 	if hostInfo.IsCPanel() {
 		d.wg.Add(1)

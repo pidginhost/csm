@@ -1889,3 +1889,23 @@ func FuzzShieldOverrideRanges(f *testing.F) {
 		}
 	})
 }
+
+func FuzzHAProxyRequest(f *testing.F) {
+	f.Add(`198.51.100.7:40112 [16/Dec/2026:20:00:00.123] web app/srv1 0/0/1/2/3 200 5 - - ---- 1/1/0/0/0 0/0 "POST /wp-login.php HTTP/1.1"`)
+	f.Add(`2001:db8::7 - - [16/Dec/2026:20:00:00 +0000] "GET / HTTP/1.1" 200 5`)
+	f.Add(`Connect from 198.51.100.7:40112 to 192.0.2.1:80 (web/HTTP)`)
+	f.Fuzz(func(t *testing.T, message string) {
+		client, method, _, ok := HAProxyRequest("2026-12-16T20:00:00Z haproxy[1]: " + message)
+		if !ok {
+			return
+		}
+		first, _, _ := strings.Cut(message, " ")
+		if addr, err := netip.ParseAddr(first); err == nil && addr.Unmap() == client {
+			return
+		}
+		addr, err := netip.ParseAddr(first[:max(0, strings.LastIndexByte(first, ':'))])
+		if err != nil || addr.Unmap() != client || method == "" {
+			t.Fatalf("read %v %q from %q", client, method, message)
+		}
+	})
+}
