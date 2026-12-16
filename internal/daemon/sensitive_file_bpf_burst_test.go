@@ -153,7 +153,7 @@ func TestSensitiveFileBPFShutdownParksBlockedFinalWrite(t *testing.T) {
 	writes := sensitiveWrites{}
 	writes.add(ev, s.reportWrite)
 	writes.add(ev, s.reportWrite)
-	if err := os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
+	if err = os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	final, _ := checks.NextSensitiveDigests(nil, []string{path})
