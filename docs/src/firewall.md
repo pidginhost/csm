@@ -194,7 +194,7 @@ Backup and store export omit this transient state, so restoring an archive canno
 
 `csm firewall apply-confirmed <minutes>` applies the firewall settings from disk and starts a rollback timer. `csm firewall confirm` accepts the current ruleset and engine configuration and cancels that timer.
 
-If the timer runs out, CSM rolls back. CSM restores the ruleset and saved blocks from the start of the window, then restores the engine configuration. The firewall check uses the baseline from the last successful apply before the window opened. Outside edits still trigger a finding. If the window has no saved baseline, reapply the firewall to restore integrity monitoring.
+If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rules that belong to other tools, such as the ports Docker publishes, are left as they are. The firewall check uses the baseline from the last successful apply before the window opened. Outside edits still trigger a finding. If the window has no saved baseline, reapply the firewall to restore integrity monitoring.
 
 After rollback, IPv4 subnet changes still work even if the rollback turned IPv6 filtering off. IPv6 address and subnet blocks, allows and DoS exemptions follow the restored ruleset. If CSM cannot list the restored sets, it logs a warning. Reapply the intended configuration to restore IPv6 updates.
 

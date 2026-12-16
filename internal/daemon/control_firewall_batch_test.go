@@ -16,7 +16,10 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 )
 
-func TestWriteFirewallRollbackFileCapturesEmptyRuleset(t *testing.T) {
+// ownTableReset drops CSM's table whether or not it exists when the file loads.
+const ownTableReset = "add table inet csm\ndelete table inet csm\n"
+
+func TestWriteFirewallRollbackFileWithoutOwnTable(t *testing.T) {
 	installFakeNft(t)
 
 	rollbackFile := filepath.Join(t.TempDir(), "rollback.nft")
@@ -28,8 +31,8 @@ func TestWriteFirewallRollbackFileCapturesEmptyRuleset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read rollback file: %v", err)
 	}
-	if string(got) != "flush ruleset\n" {
-		t.Fatalf("rollback file = %q, want empty-ruleset flush", got)
+	if string(got) != ownTableReset {
+		t.Fatalf("rollback file = %q, want only the removal of CSM's table", got)
 	}
 	info, err := os.Stat(rollbackFile)
 	if err != nil {
@@ -40,9 +43,11 @@ func TestWriteFirewallRollbackFileCapturesEmptyRuleset(t *testing.T) {
 	}
 }
 
-func TestWriteFirewallRollbackFileStoresNftDumpWithoutShellWrapper(t *testing.T) {
+// Other tools own the other tables on the host, so a rollback that named
+// them would undo changes CSM never made. The dump is data, never shell.
+func TestWriteFirewallRollbackFileHoldsOnlyOwnTable(t *testing.T) {
 	installFakeNft(t)
-	dump := "table inet csm { # NFTEOF; $(touch /tmp/pwn)\n}\n"
+	dump := "table inet csm { # NFTEOF; $(touch /tmp/pwn)\n}"
 	t.Setenv("NFT_LIST_TEXT", dump)
 
 	rollbackFile := filepath.Join(t.TempDir(), "rollback.nft")
@@ -54,15 +59,25 @@ func TestWriteFirewallRollbackFileStoresNftDumpWithoutShellWrapper(t *testing.T)
 	if err != nil {
 		t.Fatalf("read rollback file: %v", err)
 	}
-	text := string(got)
-	if !strings.HasPrefix(text, "flush ruleset\n") {
-		t.Fatalf("rollback file missing flush prefix: %q", text)
+	if want := ownTableReset + dump + "\n"; string(got) != want {
+		t.Fatalf("rollback file = %q, want %q", got, want)
 	}
-	if !strings.Contains(text, dump) {
-		t.Fatalf("rollback file missing nft dump: %q", text)
-	}
-	if strings.Contains(text, "#!/bin/bash") || strings.Contains(text, "nft -f - <<") {
-		t.Fatalf("rollback file contains shell wrapper material: %q", text)
+}
+
+// A listing that fails is not an absent table: a file that only removes the
+// table would leave the host without its rules after a rollback.
+func TestWriteFirewallRollbackFileRefusesAFailedListing(t *testing.T) {
+	for _, listing := range []string{"tables", "table"} {
+		t.Run(listing, func(t *testing.T) {
+			installFakeNft(t)
+			t.Setenv("NFT_LIST_TEXT", "table inet csm {\n}\n")
+			t.Setenv("NFT_LIST_FAIL", listing)
+			rollbackFile := filepath.Join(t.TempDir(), "rollback.nft")
+			if err := writeFirewallRollbackFile(rollbackFile); err == nil {
+				t.Fatal("a failed listing produced a rollback file")
+			}
+			requirePathMissing(t, rollbackFile)
+		})
 	}
 }
 
@@ -514,10 +529,20 @@ func installFakeNft(t *testing.T) {
 	binDir := t.TempDir()
 	nftPath := filepath.Join(binDir, "nft")
 	script := `#!/bin/sh
-if [ "$1" = "list" ] && [ "$2" = "ruleset" ]; then
+if [ "$1" = "list" ] && [ "$2" = "$NFT_LIST_FAIL" ]; then
+	echo "listing failed" >&2
+	exit 1
+fi
+if [ "$*" = "list tables" ]; then
+	echo "table ip nat"
+	echo "table inet csm_chal"
 	if [ -n "$NFT_LIST_TEXT" ]; then
-		printf '%s' "$NFT_LIST_TEXT"
+		echo "table inet csm"
 	fi
+	exit 0
+fi
+if [ -n "$NFT_LIST_TEXT" ] && [ "$*" = "list table inet csm" ]; then
+	printf '%s' "$NFT_LIST_TEXT"
 	exit 0
 fi
 if [ -n "$NFT_TABLE_TEXT" ] && [ "$*" = "-s -t list table inet csm" ]; then
