@@ -21,9 +21,9 @@ func TestC2IncidentIsNoAttackerEvidence(t *testing.T) {
 			OpenThreshold:   1,
 			AutoBlock:       incident.IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
 			AddressEvidence: AddressEvidence,
-			OnIncidentBlock: func(ip, _ string, _ time.Duration, _ string, _ incident.PreparedRoot) bool {
+			OnIncidentBlock: func(ip, _ string, _ time.Duration, _ string, _ incident.PreparedRoot) incident.BlockAnswer {
 				blocked = append(blocked, ip)
-				return true
+				return incident.BlockLive
 			},
 		})
 		var id string

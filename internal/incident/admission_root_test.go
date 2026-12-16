@@ -58,9 +58,9 @@ func TestIncidentBlockCarriesItsAttestingRoot(t *testing.T) {
 		AddressEvidence: func(check string, _ alert.Severity) bool { return check == "modsec_csm_block_escalation" },
 		AutoBlock:       IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
 		Root:            roots,
-		OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, root PreparedRoot) bool {
+		OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, root PreparedRoot) BlockAnswer {
 			got = append(got, root)
-			return true
+			return BlockLive
 		},
 	})
 	now := time.Unix(1_700_000_000, 0)
@@ -106,9 +106,9 @@ func TestRestoredIncidentWaitsForAFreshRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.AutoBlock = IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"}
-	cfg.OnIncidentBlock = func(_, _ string, _ time.Duration, _ string, root PreparedRoot) bool {
+	cfg.OnIncidentBlock = func(_, _ string, _ time.Duration, _ string, root PreparedRoot) BlockAnswer {
 		got = append(got, root)
-		return true
+		return BlockLive
 	}
 	second := NewCorrelator(cfg)
 	second.now = func() time.Time { return now }
@@ -151,9 +151,9 @@ func TestRepeatBlockWaitsForUnexpiredEvidence(t *testing.T) {
 				AddressEvidence: func(check string, _ alert.Severity) bool { return check == "modsec_csm_block_escalation" },
 				AutoBlock:       IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical", BlockExpiry: time.Hour},
 				Root:            testRoots(t),
-				OnIncidentBlock: func(_, _ string, ttl time.Duration, id string, _ PreparedRoot) bool {
+				OnIncidentBlock: func(_, _ string, ttl time.Duration, id string, _ PreparedRoot) BlockAnswer {
 					got = append(got, request{ttl, id})
-					return true
+					return BlockLive
 				},
 			})
 			start := time.Unix(1_700_000_000, 0)
@@ -199,12 +199,12 @@ func TestIncidentRootUsesTheAttributedAddress(t *testing.T) {
 			}
 			return roots(f)
 		},
-		OnIncidentBlock: func(ip, _ string, _ time.Duration, _ string, root PreparedRoot) bool {
+		OnIncidentBlock: func(ip, _ string, _ time.Duration, _ string, root PreparedRoot) BlockAnswer {
 			if ip != "192.0.2.81" {
 				t.Fatalf("legacy target=%q", ip)
 			}
 			got = append(got, root)
-			return true
+			return BlockLive
 		},
 	})
 	now := time.Unix(1_700_000_000, 0)
@@ -246,8 +246,11 @@ func TestWritableLogIncidentEvidenceSurvivesRestoreAndTrim(t *testing.T) {
 					}
 					return PreparedRoot{Finding: f, Err: &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseWritableLog}}
 				},
-				AutoBlock:       IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
-				OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool { calls++; return false },
+				AutoBlock: IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
+				OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
+					calls++
+					return BlockDeclined
+				},
 			}
 			c := NewCorrelator(cfg)
 			now := time.Unix(1_700_000_000, 0)

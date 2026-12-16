@@ -14,9 +14,9 @@ func attestingCorrelator(t *testing.T, captured *[]string) (*Correlator, *time.T
 		OpenThreshold:   1,
 		AddressEvidence: func(check string, _ alert.Severity) bool { return check == "modsec_csm_block_escalation" },
 		AutoBlock:       IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
-		OnIncidentBlock: func(_, _ string, _ time.Duration, id string, _ PreparedRoot) bool {
+		OnIncidentBlock: func(_, _ string, _ time.Duration, id string, _ PreparedRoot) BlockAnswer {
 			*captured = append(*captured, id)
-			return true
+			return BlockLive
 		},
 	})
 	now := time.Unix(1_700_000_000, 0)
@@ -170,9 +170,9 @@ func TestSprayBlockNamesTheAttestingFinding(t *testing.T) {
 		SpraySuppression: SpraySuppressionConfig{
 			Enabled: true, DistinctMailboxes: 2, BlockAtSeverity: "high",
 		},
-		OnSprayBlock: func(_, _ string, _ time.Duration, id string, _ PreparedRoot) bool {
+		OnSprayBlock: func(_, _ string, _ time.Duration, id string, _ PreparedRoot) BlockAnswer {
 			ids = append(ids, id)
-			return true
+			return BlockLive
 		},
 	})
 	inc := &Incident{

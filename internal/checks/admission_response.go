@@ -323,7 +323,7 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 		// guard so the correlator can latch a request to a protected address.
 		if err := req.finalRefusal(cfg); err != nil {
 			a.Refuse(admission.KindBlockIP, req.refusalFinding(), req.Entry, err)
-			return ErrBlockTakenByAdmission
+			return ErrBlockRefusedOnEvidence
 		}
 	}
 	// A configured proxy is protected even without an admission owner.
@@ -347,6 +347,9 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	if req.RootErr != nil {
 		a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
 		if taken(executes, admission.KindBlockIP, req.RootErr, nil) {
+			if reason, _ := admission.ReasonOf(req.RootErr); reason == admission.ReasonAttribution {
+				return ErrBlockRefusedOnEvidence
+			}
 			return ErrBlockTakenByAdmission
 		}
 	} else {

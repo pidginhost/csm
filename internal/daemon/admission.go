@@ -77,7 +77,7 @@ func (d *Daemon) admissionOptions(db *store.DB) admissionowner.Options {
 		LegacySpend:    checks.LegacyBlockSpend,
 		LegacyHandover: checks.LegacyHandover,
 		WriteAudit:     actionlog.WriteDurableBatch,
-		Applied:        d.consumeAppliedBlocks,
+		Applied:        d.deliverAppliedBlocks,
 		Deliver:        d.deliverAdmissionNotices,
 		Blocks:         blocks,
 		EngineStarting: func() bool { return !d.firewallStarted.Load() },

@@ -17,7 +17,7 @@ func TestExpiredAttestationCannotLatchBlock(t *testing.T) {
 				now := time.Unix(1_700_000_000, 0)
 				roots := testRoots(t)
 				calls := 0
-				block := func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool { calls++; return true }
+				block := func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer { calls++; return BlockLive }
 				const check = "modsec_csm_block_escalation"
 				cfg := CorrelatorConfig{
 					OpenThreshold: 1, AddressEvidence: func(name string, _ alert.Severity) bool { return name == check },
@@ -70,7 +70,7 @@ func TestAttestationExpiresDuringIncidentPersist(t *testing.T) {
 		OpenThreshold: 1, AddressEvidence: attestEveryCheck, Root: testRoots(t),
 		AutoBlock:       IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
 		Persist:         func(Incident) error { now = now.Add(time.Second); return nil },
-		OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool { calls++; return true },
+		OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer { calls++; return BlockLive },
 	})
 	c.now = func() time.Time { return now }
 	f := attestingFinding("modsec_csm_block_escalation", alert.Critical, 1)

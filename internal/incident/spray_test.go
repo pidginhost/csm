@@ -403,24 +403,24 @@ type blockCapture struct {
 	}
 }
 
-func (b *blockCapture) record(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) bool {
+func (b *blockCapture) record(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls = append(b.calls, struct {
 		IP, Reason string
 		TTL        time.Duration
 	}{ip, reason, ttl})
-	return true
+	return BlockLive
 }
 
-func (b *blockCapture) recordSkipped(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) bool {
+func (b *blockCapture) recordSkipped(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls = append(b.calls, struct {
 		IP, Reason string
 		TTL        time.Duration
 	}{ip, reason, ttl})
-	return false
+	return BlockDeclined
 }
 
 func (b *blockCapture) len() int {
@@ -484,12 +484,12 @@ func TestSprayBlockCallbackRunsAfterCorrelatorUnlock(t *testing.T) {
 	c = NewCorrelator(CorrelatorConfig{
 		AddressEvidence:  attestEveryCheck,
 		SpraySuppression: cfg,
-		OnSprayBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool {
+		OnSprayBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 			if got := c.OpenCount(); got != 1 {
 				t.Errorf("OpenCount from block callback = %d, want 1", got)
 			}
 			close(called)
-			return true
+			return BlockLive
 		},
 	})
 	c.openThreshold = 1
@@ -528,14 +528,14 @@ func TestSprayBlockCoalescesConcurrentCallback(t *testing.T) {
 	c := NewCorrelator(CorrelatorConfig{
 		AddressEvidence:  attestEveryCheck,
 		SpraySuppression: cfg,
-		OnSprayBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool {
+		OnSprayBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 			if calls.Add(1) == 1 {
 				close(firstEntered)
 				<-releaseFirst
-				return true
+				return BlockLive
 			}
 			duplicate <- struct{}{}
-			return true
+			return BlockLive
 		},
 	})
 	c.openThreshold = 1
@@ -624,12 +624,12 @@ func TestSprayBlockReleasesPendingSlotOnPanic(t *testing.T) {
 	c := NewCorrelator(CorrelatorConfig{
 		AddressEvidence:  attestEveryCheck,
 		SpraySuppression: cfg,
-		OnSprayBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool {
+		OnSprayBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 			calls++
 			if calls == 1 {
 				panic("simulated spray block panic")
 			}
-			return true
+			return BlockLive
 		},
 	})
 	c.openThreshold = 1
