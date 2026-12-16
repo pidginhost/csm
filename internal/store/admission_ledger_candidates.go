@@ -46,6 +46,9 @@ func candidateFeatures(c admission.Candidate) uint64 {
 	if c.Key.Kind == admission.KindBlockSubnet && (c.Preview || (c.State == admission.StateWithheld && c.Attempts == admission.MaxAttempts)) {
 		bits |= featureRanges
 	}
+	if c.PreviewClaimed {
+		bits |= featurePreviewClaim
+	}
 	return bits
 }
 
@@ -272,7 +275,8 @@ func centralMark(kind admission.Kind, entry admission.Entry) admission.CentralMa
 // both assess for the target; queue age and age-out never move. An
 // in-flight candidate's roots are frozen, so it only acknowledges roots it
 // already holds. A queued candidate stays a preview only while every
-// arrival is one.
+// arrival is one, and an executable one takes the policy of the request
+// asking for the longest block.
 func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []admission.EvidenceID, req admission.CandidateRequest, primary admission.Evidence) (admission.Candidate, bool, error) {
 	tx, now := q.tx, q.now
 	if cur.State.Terminal() {
@@ -301,11 +305,14 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	if _, err = scopeOwner(l.Inventory(), supplied); err != nil {
 		return admission.Candidate{}, false, err
 	}
-	// Only the first executable request sets the policy for the block legacy
-	// skipped. Keep its roots even when earlier previews filled the candidate.
+	// Keep the executable request's roots even when previews filled the candidate.
 	upgrade := cur.State == admission.StateQueued && cur.Preview && !req.Preview
+	// The first attempt fixes the expiry. A preview must not lengthen a block
+	// legacy still applies, nor central intelligence a local block.
+	longer := cur.State == admission.StateQueued && cur.Attempts == 0 && !cur.Preview && !req.Preview &&
+		cur.Key.Kind.Block() && !centralArrival(req, primary) && l.outlasts(req, primary, cur)
 	var merged []admission.EvidenceID
-	if upgrade {
+	if upgrade || longer {
 		cur.Preview, cur.PreviewTTL = false, req.PreviewTTL
 		cur.Entry, cur.Check, cur.FindingID = req.Entry, primary.Check(), primary.FindingID()
 		merged = mergeRoots(ids, cur.Roots)
@@ -346,12 +353,19 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 			return admission.Candidate{}, false, err
 		}
 	}
+	claimed := previewClaimed(cur, req, local, upgrade)
 	if local {
 		if _, err = q.claimLocal(&cur, req, primary); err != nil {
 			return admission.Candidate{}, false, err
 		}
 	}
-	if !upgrade && slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner {
+	if claimed != cur.PreviewClaimed {
+		cur.PreviewClaimed = claimed
+		if err = putCandidate(tx, cur); err != nil {
+			return admission.Candidate{}, false, err
+		}
+	}
+	if !upgrade && !longer && slices.Equal(merged, cur.Roots) && owner == cur.Scope.Owner {
 		return cur, false, nil
 	}
 	id, _ := cur.ID()
@@ -395,6 +409,52 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	}
 	stored, err := loadCandidate(tx, id)
 	return stored, false, err
+}
+
+// previewClaimed reports whether only local previews claim queued block cur
+// from central intelligence once req joins it. cur already has req's policy
+// but not yet its claim. The first attempt fixes the lifetime, so the answer
+// stays as it is after one.
+func previewClaimed(cur admission.Candidate, req admission.CandidateRequest, local, upgrade bool) bool {
+	switch {
+	case cur.Attempts != 0:
+		return cur.PreviewClaimed
+	case local && !req.Preview:
+		return false
+	case local:
+		return cur.PreviewClaimed || (!cur.Preview && cur.Central == admission.CentralOnly)
+	case upgrade:
+		// Every request before an upgrade was a preview.
+		return cur.Key.Kind == admission.KindBlockIP && cur.Central == 0
+	}
+	return cur.PreviewClaimed
+}
+
+// outlasts reports that req asks for a longer lifetime than queued
+// candidate c has. The caller holds mu.
+func (l *AdmissionLedger) outlasts(req admission.CandidateRequest, primary admission.Evidence, c admission.Candidate) bool {
+	if l.lifetime == nil {
+		return false
+	}
+	last := func(c admission.Candidate) time.Duration {
+		if c.PreviewTTL > 0 {
+			return c.PreviewTTL
+		}
+		return l.lifetime(c)
+	}
+	asked := c
+	asked.Entry, asked.PreviewTTL = req.Entry, req.PreviewTTL
+	asked.Check, asked.FindingID = primary.Check(), primary.FindingID()
+	return last(asked) > last(c)
+}
+
+// SetLifetime installs the configured lifetime of a candidate that selects
+// none, so merged requests can be compared. The lookup runs under mu.
+// It must use immutable policy and never call back into the ledger.
+func (l *AdmissionLedger) SetLifetime(lifetime func(admission.Candidate) time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lifetime = lifetime
 }
 
 func loadRoots(tx *bolt.Tx, reg *admission.Registry, ids []admission.EvidenceID) ([]admission.Evidence, error) {

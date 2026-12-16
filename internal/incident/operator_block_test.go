@@ -32,7 +32,7 @@ func TestOperatorBlockValidatesIncidentAddress(t *testing.T) {
 				t.Fatalf("RecordOperatorBlock error = %v, valid = %v", err, tc.valid)
 			}
 			after, _ := c.Get("inc_test")
-			unchanged := cmp.Equal(before, after, cmp.AllowUnexported(IncidentEvent{}),
+			unchanged := cmp.Equal(before, after, cmp.AllowUnexported(Incident{}, IncidentEvent{}),
 				cmp.Comparer(func(a, b time.Time) bool { return reflect.DeepEqual(a, b) }),
 				cmp.Comparer(func(a, b PreparedRoot) bool {
 					return a.Equal(b.Evidence) && reflect.DeepEqual(a.Finding, b.Finding) && a.Err == b.Err

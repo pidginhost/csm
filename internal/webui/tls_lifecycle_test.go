@@ -96,6 +96,21 @@ func TestCertificateRenewalLoopStopsOnShutdown(t *testing.T) {
 	}
 }
 
+// A requested stop is not a listener failure, and the daemon logs what Start
+// returns as an error.
+func TestStartReturnsNilAfterShutdown(t *testing.T) {
+	s := newTestServer(t, randomBrowserCredential())
+	path := filepath.Join(t.TempDir(), "service.pem")
+	writeCombinedPEM(t, path)
+	s.cfg.WebUI.TLSCert, s.cfg.WebUI.TLSKey = path, path
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start after a requested stop = %v, want nil", err)
+	}
+}
+
 func TestDailyTLSRenewalDoesNotRecreateMissingFiles(t *testing.T) {
 	for _, missing := range []string{"certificate", "key"} {
 		t.Run(missing, func(t *testing.T) {
