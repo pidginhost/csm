@@ -310,3 +310,9 @@ func TestWPCommentFloodCapability(t *testing.T) {
 		t.Error("WordPress comment flood detection capability missing")
 	}
 }
+
+func TestAdmissionPreviewEntriesCapability(t *testing.T) {
+	if !contains(Capabilities(), "status.admission.preview_entries.v1") {
+		t.Error("missing admission preview entries capability")
+	}
+}
