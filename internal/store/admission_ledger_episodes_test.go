@@ -645,6 +645,83 @@ func TestAdmissionLedgerAnswersAnAttemptedEpisode(t *testing.T) {
 	}
 }
 
+// A live ledger only records a challenge; legacy routing sends it. A
+// periodic scan repeats the same evidence while it is fresh, and that repeat
+// is refused as stale. Nothing was withheld, so it is no Critical gap.
+func TestAdmissionLedgerRepeatOfADryRunIsNoGap(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.begin()
+	if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
+		t.Fatal(err)
+	}
+	seen := f.arrival(evidenceSpec{cursor: "offset=1", severity: admission.SeverityCritical})
+	seen.Request.Kind = admission.KindChallenge
+	first := f.arrive(seen)[0]
+	if first.Err != nil {
+		t.Fatal(first.Err)
+	}
+	if _, _, err := f.l.EndDryRun(first.Candidate); err != nil {
+		t.Fatal(err)
+	}
+	f.tickAt(ledgerT0.Add(10 * time.Minute))
+	wantLedgerReason(t, "repeat", f.arrive(seen)[0].Err, admission.ReasonStale)
+	if n := f.refusals(admission.ReasonStale); n != 1 {
+		t.Fatalf("stale refusals = %d, want the repeat counted", n)
+	}
+	if gap := f.l.Status().Notices.LastCriticalGap; !gap.IsZero() {
+		t.Fatalf("the repeat was reported as a gap at %v: %+v", gap, f.notices())
+	}
+	// Newer evidence is new work, as before.
+	if next := f.arrive(func() admission.Arrival {
+		a := f.arrival(evidenceSpec{cursor: "offset=2", severity: admission.SeverityCritical})
+		a.Request.Kind = admission.KindChallenge
+		return a
+	}())[0]; next.Err != nil || !next.Created {
+		t.Fatalf("newer evidence = %+v", next)
+	}
+}
+
+// Every other stale refusal of Critical work stays a gap: a challenge that
+// ended without its decision, and an executable block that repeats evidence
+// a dry run consumed.
+func TestAdmissionLedgerStaleArrivalStaysAGap(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind admission.Kind
+		end  func(*ledgerFixture, admission.CandidateID) error
+	}{
+		{"withheld challenge", admission.KindChallenge, func(f *ledgerFixture, id admission.CandidateID) error {
+			_, err := f.l.Terminate(id, admission.ReasonDisabled)
+			return err
+		}},
+		{"block after a dry run", admission.KindBlockIP, func(f *ledgerFixture, id admission.CandidateID) error {
+			_, _, err := f.l.EndDryRun(id)
+			return err
+		}},
+	} {
+		f := newLedgerFixture(t)
+		f.begin()
+		if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
+			t.Fatal(err)
+		}
+		seen := f.arrival(evidenceSpec{cursor: "offset=1", severity: admission.SeverityCritical})
+		seen.Request.Kind = tc.kind
+		first := f.arrive(seen)[0]
+		if first.Err != nil {
+			t.Fatal(first.Err)
+		}
+		if err := tc.end(f, first.Candidate); err != nil {
+			t.Fatal(err)
+		}
+		f.tickAt(ledgerT0.Add(10 * time.Minute))
+		wantLedgerReason(t, tc.name, f.arrive(seen)[0].Err, admission.ReasonStale)
+		key := admission.NoticeKey{Kind: admission.NoticeWithheld, Reason: admission.ReasonStale, Check: "ssh_brute", Effect: tc.kind.Effect()}
+		if r := f.notices()[key]; r.Count != 1 {
+			t.Fatalf("%s: notices = %+v", tc.name, f.notices())
+		}
+	}
+}
+
 func TestAdmissionLedgerExistingEpisodeDrainReport(t *testing.T) {
 	f := newLedgerFixture(t)
 	f.begin()
