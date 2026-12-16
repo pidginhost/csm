@@ -113,44 +113,51 @@ func (e *incidentEngine) LeaseNow() time.Time                              { ret
 func (e *incidentEngine) MarkBlockActionsUnverified([]string) (int, error) { return 0, nil }
 func (e *incidentEngine) ProbeBlockState() error                           { return nil }
 
+// startIncidentOwner runs the real owner over engine with the incident
+// correlator wired to it, as a started daemon has them.
+func startIncidentOwner(t *testing.T, engine *incidentEngine, expiry string) (*Daemon, *incident.Correlator) {
+	t.Helper()
+	dir := t.TempDir()
+	db, restore := openTestBoltStore(t, dir)
+	t.Cleanup(restore)
+	st, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	prev := config.Active()
+	t.Cleanup(func() { config.SetActive(prev) })
+	t.Cleanup(checks.SetGlobalThreatDBForTest(dir))
+	cfg := publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n  dry_run: false\n  block_expiry: "+expiry+"\nincidents:\n  auto_block:\n    enabled: true\n    block_at_severity: critical\n")
+	cfg.StatePath = dir
+	d := New(cfg, st, nil, "")
+	d.firewallStarted.Store(true)
+	opts := d.admissionOptions(db)
+	started := time.Now()
+	opts.Clock = func() (admission.ClockReading, error) {
+		return admission.ClockReading{Wall: time.Now(), BootID: "0f5e3c2a-1b4d-4e6f-8a9b-0c1d2e3f4a5b", SinceBoot: time.Hour + time.Since(started)}, nil
+	}
+	opts.Inventory = func() (admission.InventoryObservation, error) {
+		return admission.InventoryObservation{Accounts: []string{"alice"}, Incarnations: map[string]string{"alice": "startdate:1"}}, nil
+	}
+	opts.WriteAudit = func([]actionlog.Record) error { return nil }
+	opts.Blocks = func() admissionowner.BlockEngine { return engine }
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	d.startAdmissionWith(opts)
+	t.Cleanup(d.stopAdmission)
+	SetIncidentConfigSource(func() *config.Config { return cfg })
+	SetIncidentSprayBlocker(d.applyIncidentBlock)
+	return d, IncidentCorrelator()
+}
+
 // Through the real owner, an incident's ladder moves when its block applies
 // and stays put when admission accepts the block and then refuses it.
 func TestIncidentLadderFollowsTheAdmissionOutcome(t *testing.T) {
 	for _, refuse := range []bool{false, true} {
 		t.Run(map[bool]string{false: "applied", true: "refused"}[refuse], func(t *testing.T) {
-			dir := t.TempDir()
-			db, restore := openTestBoltStore(t, dir)
-			defer restore()
-			st, err := state.Open(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = st.Close() }()
-			prev := config.Active()
-			t.Cleanup(func() { config.SetActive(prev) })
-			t.Cleanup(checks.SetGlobalThreatDBForTest(dir))
-			cfg := publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n  dry_run: false\nincidents:\n  auto_block:\n    enabled: true\n    block_at_severity: critical\n")
-			cfg.StatePath = dir
-			d := New(cfg, st, nil, "")
-			d.firewallStarted.Store(true)
 			engine := &incidentEngine{refuse: refuse}
-			opts := d.admissionOptions(db)
-			started := time.Now()
-			opts.Clock = func() (admission.ClockReading, error) {
-				return admission.ClockReading{Wall: time.Now(), BootID: "0f5e3c2a-1b4d-4e6f-8a9b-0c1d2e3f4a5b", SinceBoot: time.Hour + time.Since(started)}, nil
-			}
-			opts.Inventory = func() (admission.InventoryObservation, error) {
-				return admission.InventoryObservation{Accounts: []string{"alice"}, Incarnations: map[string]string{"alice": "startdate:1"}}, nil
-			}
-			opts.WriteAudit = func([]actionlog.Record) error { return nil }
-			opts.Blocks = func() admissionowner.BlockEngine { return engine }
-			resetIncidentForTest()
-			t.Cleanup(resetIncidentForTest)
-			d.startAdmissionWith(opts)
-			defer d.stopAdmission()
-			SetIncidentConfigSource(func() *config.Config { return cfg })
-			SetIncidentSprayBlocker(d.applyIncidentBlock)
-			c := IncidentCorrelator()
+			d, c := startIncidentOwner(t, engine, "24h")
 
 			at := time.Now().UTC()
 			id, _, err := c.OnFinding(alert.Finding{
@@ -194,5 +201,80 @@ func TestIncidentLadderFollowsTheAdmissionOutcome(t *testing.T) {
 				t.Fatalf("ladder %+v, request %+v, want the applied block %+v", inc.AutoBlock, inc.BlockRequest, engine.applied)
 			}
 		})
+	}
+}
+
+// setRefuse switches the engine between refusing and applying.
+func (e *incidentEngine) setRefuse(refuse bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.refuse = refuse
+}
+
+// A week-long block that admission accepts and then refuses is asked for
+// again at the same length, and the same owner applies the retry. A longer
+// step follows only a block that applied.
+func TestRefusedWeekBlockIsRetriedAtTheSameStep(t *testing.T) {
+	const week, ip = 7 * 24 * time.Hour, "203.0.113.83"
+	engine := &incidentEngine{refuse: true}
+	d, c := startIncidentOwner(t, engine, "168h")
+	find := func(cursor string) string {
+		t.Helper()
+		at := time.Now().UTC()
+		id, _, err := c.OnFinding(alert.Finding{
+			Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
+			Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: cursor, ObservedAt: at},
+			Attribution: admission.AttributionHTTPPeer,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: incidents %+v, owner %+v", what, c.Snapshot(), d.AdmissionStatus().Owner)
+			}
+		}
+	}
+	queued := func() int {
+		q := d.AdmissionStatus().Ledger.Queue
+		return int(q.Queued + q.Reserved + q.Executing + q.Retrying)
+	}
+
+	// The first block has lapsed; a new finding is due the week.
+	c.Restore([]incident.Incident{{
+		ID: "inc_week", Kind: incident.KindWebAttack, Status: incident.StatusOpen, Severity: alert.Critical,
+		CorrelationKey: &incident.Key{RemoteIP: ip}, CreatedAt: time.Now().Add(-25 * time.Hour), UpdatedAt: time.Now(),
+		AutoBlock: incident.AutoBlockState{Count: 1, LastAt: time.Now().Add(-25 * time.Hour), ExpiresAt: time.Now().Add(-time.Hour)},
+	}})
+	if id := find("offset=1"); id != "inc_week" {
+		t.Fatalf("finding joined %s", id)
+	}
+	wait("admission never judged the first request", func() bool {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return engine.asked > 0
+	})
+	wait("the refused request stayed queued", func() bool { d.reloadAdmission(); return queued() == 0 })
+	inc, _ := c.Get("inc_week")
+	if inc.AutoBlock.Count != 1 || inc.BlockRequest.TTL != week {
+		t.Fatalf("refused week: ladder %+v, request %+v", inc.AutoBlock, inc.BlockRequest)
+	}
+
+	// Past the hold the address attacks again, and nothing covers it now.
+	engine.setRefuse(false)
+	inc.BlockRequest.At = inc.BlockRequest.At.Add(-2 * time.Minute)
+	c.Restore([]incident.Incident{inc})
+	find("offset=2")
+	wait("the retry never applied", func() bool { got, _ := c.Get("inc_week"); return got.AutoBlock.Count == 2 })
+	d.stopAdmission()
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	inc, _ = c.Get("inc_week")
+	if len(engine.applied) != 1 || !inc.AutoBlock.ExpiresAt.Equal(engine.applied[0].ExpiresAt) || inc.AutoBlock.ExpiresAt.Sub(inc.AutoBlock.LastAt) < week-time.Minute {
+		t.Fatalf("ladder %+v, applied %+v", inc.AutoBlock, engine.applied)
 	}
 }
