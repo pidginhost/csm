@@ -1827,13 +1827,16 @@ func (o *Owner) refreshStatus() {
 	if o.executable() {
 		s.Owner.Verdict = o.verdictStatus()
 		if o.policy.BlockPaths != nil {
-			entries, flips := o.policy.BlockPaths()
+			entries, flips, previewed := o.policy.BlockPaths()
 			for _, e := range entries {
 				s.Owner.BlockEntries = append(s.Owner.BlockEntries, e.String())
 			}
 			// A dry run writes no live preview steps for the gate to match.
 			if o.executing() {
 				s.Owner.PreviewFlips = slices.Clone(flips)
+				for _, e := range previewed {
+					s.Owner.PreviewEntries = append(s.Owner.PreviewEntries, e.String())
+				}
 			}
 		}
 	}
