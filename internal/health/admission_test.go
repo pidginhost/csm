@@ -29,7 +29,7 @@ func TestBuildOwnsAdmissionSnapshot(t *testing.T) {
 			Notices: admission.NoticesStatus{Records: []admission.NoticeStatusRow{{Count: 6}}},
 		},
 		Ingress: &admission.IngressHealth{Admitting: true},
-		Owner:   &AdmissionOwner{CeilingSource: "default", Import: &AdmissionImport{Units: 7}, BlockEntries: []string{"scan", "incident"}, PreviewFlips: []string{"incident_7d", "long"}},
+		Owner:   &AdmissionOwner{CeilingSource: "default", Import: &AdmissionImport{Units: 7}, BlockEntries: []string{"scan", "incident"}, PreviewFlips: []string{"incident_7d", "long"}, PreviewEntries: []string{"netblock", "mail_subnet"}},
 	}
 	class, at := "timeout", time.Unix(50, 0).UTC()
 	status.Owner.Verdict = &AdmissionVerdict{Pending: 8, LastError: &class, LastErrorAt: &at}
@@ -51,6 +51,7 @@ func TestBuildOwnsAdmissionSnapshot(t *testing.T) {
 	status.Owner.Import.Units++
 	status.Owner.BlockEntries[0] = "central"
 	status.Owner.PreviewFlips[0] = "central_day"
+	status.Owner.PreviewEntries[0] = "asn_crawl"
 	status.Owner.Set.General.Used++
 	status.Owner.Verdict.Pending++
 	*status.Owner.Verdict.LastError = "transport"
@@ -147,6 +148,25 @@ func TestAdmissionOwnerPreviewFlipsJSON(t *testing.T) {
 		t.Fatalf("round trip = %q, %v", back.PreviewFlips, err)
 	}
 	if data, err = json.Marshal(AdmissionOwner{}); err != nil || strings.Contains(string(data), "preview_flips") {
+		t.Fatalf("empty owner JSON = %s, %v", data, err)
+	}
+}
+
+// The owner names its previewed range entries under preview_entries and
+// leaves the key out when it names none.
+func TestAdmissionOwnerPreviewEntriesJSON(t *testing.T) {
+	data, err := json.Marshal(AdmissionOwner{PreviewEntries: []string{"netblock", "mail_subnet"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"preview_entries":["netblock","mail_subnet"]`) {
+		t.Fatalf("owner JSON = %s", data)
+	}
+	var back AdmissionOwner
+	if err = json.Unmarshal(data, &back); err != nil || !reflect.DeepEqual(back.PreviewEntries, []string{"netblock", "mail_subnet"}) {
+		t.Fatalf("round trip = %q, %v", back.PreviewEntries, err)
+	}
+	if data, err = json.Marshal(AdmissionOwner{}); err != nil || strings.Contains(string(data), "preview_entries") {
 		t.Fatalf("empty owner JSON = %s, %v", data, err)
 	}
 }
