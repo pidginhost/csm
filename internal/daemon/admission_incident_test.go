@@ -1,0 +1,198 @@
+package daemon
+
+import (
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/admission"
+	"github.com/pidginhost/csm/internal/admissionowner"
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/incident"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+// withIncidentsReady is the incident tracking a started daemon has.
+func withIncidentsReady(t *testing.T) {
+	t.Helper()
+	previous := incidentsReady.Swap(incident.NewCorrelator(incident.CorrelatorConfig{}))
+	t.Cleanup(func() { incidentsReady.Store(previous) })
+}
+
+// Admission starts before the incident correlator. Its applied blocks wait in
+// the outbox, and delivering one never builds the correlator early: that
+// would leave it without a firewall for good.
+func TestAppliedBlocksWaitForTheIncidentCorrelator(t *testing.T) {
+	resetIncidentForTest()
+	t.Cleanup(resetIncidentForTest)
+	opts := New(&config.Config{StatePath: t.TempDir()}, nil, nil, "").admissionOptions(nil)
+	row := appliedRow(t, "8", "203.0.113.48", time.Now().Add(time.Hour))
+	if err := opts.Applied([]admission.AuditRow{row}); !errors.Is(err, errIncidentsStarting) {
+		t.Fatalf("delivery before the correlator exists = %v", err)
+	}
+	if incidentCorrelator != nil {
+		t.Fatal("a delivery built the incident correlator")
+	}
+	c := IncidentCorrelator()
+	if incidentsReady.Load() != c {
+		t.Fatal("the built correlator receives no applied blocks")
+	}
+}
+
+// incidentEngine applies every block, or refuses each one because the
+// firewall already holds the address.
+type incidentEngine struct {
+	refuse  bool
+	mu      sync.Mutex
+	asked   int
+	applied []firewall.BlockMember
+}
+
+func (e *incidentEngine) refusal() (firewall.BlockRefusal, firewall.ExistingBlock) {
+	if !e.refuse {
+		return "", firewall.ExistingBlock{}
+	}
+	return firewall.BlockRefusedExisting, firewall.ExistingBlock{ID: "eff_00112233445566778899aabbccddeeff", ExpiresAt: time.Now().Add(time.Hour)}
+}
+
+func (e *incidentEngine) CheckBlockBatchEffects(m []firewall.BlockMember) ([]firewall.BlockCheck, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.asked += len(m)
+	out := make([]firewall.BlockCheck, len(m))
+	for i := range m {
+		out[i].Refusal, out[i].Existing = e.refusal()
+	}
+	return out, nil
+}
+
+func (e *incidentEngine) BlockAdmissionSnapshot(m []firewall.BlockMember, _ []string) (firewall.BlockAdmission, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.asked += len(m)
+	out := firewall.BlockAdmission{Answers: make([]firewall.BlockAnswer, len(m))}
+	for i := range m {
+		out.Answers[i] = firewall.BlockAnswer{Action: m[i].Action, IP: m[i].IP, Net: m[i].Net}
+		out.Answers[i].Refusal, out.Answers[i].Existing = e.refusal()
+	}
+	return out, nil
+}
+
+func (e *incidentEngine) ApplyBlockBatch(m []firewall.BlockMember) ([]firewall.BlockResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.applied = append(e.applied, m...)
+	out := make([]firewall.BlockResult, len(m))
+	for i := range out {
+		out[i].Effect = firewall.BlockApplied
+	}
+	return out, nil
+}
+
+func (e *incidentEngine) RetireBlockActions(a []firewall.BlockAction) ([]bool, error) {
+	return make([]bool, len(a)), nil
+}
+
+func (e *incidentEngine) HeldBlockActions(a []firewall.BlockAction) ([]bool, error) {
+	out := make([]bool, len(a))
+	for i := range out {
+		out[i] = true
+	}
+	return out, nil
+}
+
+func (e *incidentEngine) LiftBlockActions(a []firewall.BlockAction, _ string) ([]bool, error) {
+	return make([]bool, len(a)), nil
+}
+func (e *incidentEngine) LeaseNow() time.Time                              { return time.Now() }
+func (e *incidentEngine) MarkBlockActionsUnverified([]string) (int, error) { return 0, nil }
+func (e *incidentEngine) ProbeBlockState() error                           { return nil }
+
+// Through the real owner, an incident's ladder moves when its block applies
+// and stays put when admission accepts the block and then refuses it.
+func TestIncidentLadderFollowsTheAdmissionOutcome(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		t.Run(map[bool]string{false: "applied", true: "refused"}[refuse], func(t *testing.T) {
+			dir := t.TempDir()
+			db, restore := openTestBoltStore(t, dir)
+			defer restore()
+			st, err := state.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			prev := config.Active()
+			t.Cleanup(func() { config.SetActive(prev) })
+			t.Cleanup(checks.SetGlobalThreatDBForTest(dir))
+			cfg := publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n  dry_run: false\nincidents:\n  auto_block:\n    enabled: true\n    block_at_severity: critical\n")
+			cfg.StatePath = dir
+			d := New(cfg, st, nil, "")
+			d.firewallStarted.Store(true)
+			engine := &incidentEngine{refuse: refuse}
+			opts := d.admissionOptions(db)
+			started := time.Now()
+			opts.Clock = func() (admission.ClockReading, error) {
+				return admission.ClockReading{Wall: time.Now(), BootID: "0f5e3c2a-1b4d-4e6f-8a9b-0c1d2e3f4a5b", SinceBoot: time.Hour + time.Since(started)}, nil
+			}
+			opts.Inventory = func() (admission.InventoryObservation, error) {
+				return admission.InventoryObservation{Accounts: []string{"alice"}, Incarnations: map[string]string{"alice": "startdate:1"}}, nil
+			}
+			opts.WriteAudit = func([]actionlog.Record) error { return nil }
+			opts.Blocks = func() admissionowner.BlockEngine { return engine }
+			resetIncidentForTest()
+			t.Cleanup(resetIncidentForTest)
+			d.startAdmissionWith(opts)
+			defer d.stopAdmission()
+			SetIncidentConfigSource(func() *config.Config { return cfg })
+			SetIncidentSprayBlocker(d.applyIncidentBlock)
+			c := IncidentCorrelator()
+
+			at := time.Now().UTC()
+			id, _, err := c.OnFinding(alert.Finding{
+				Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: "203.0.113.82", Timestamp: at,
+				Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
+				Attribution: admission.AttributionHTTPPeer,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inc, _ := c.Get(id); inc.BlockRequest.IP != "203.0.113.82" && inc.AutoBlock.Count == 0 {
+				t.Fatalf("no block was left to admission: %+v, owner %+v", inc, d.AdmissionStatus().Owner)
+			}
+			settled := func() bool {
+				inc, _ := c.Get(id)
+				if !refuse {
+					return inc.AutoBlock.Count == 1
+				}
+				engine.mu.Lock()
+				defer engine.mu.Unlock()
+				return engine.asked > 0
+			}
+			for deadline := time.Now().Add(20 * time.Second); !settled(); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					inc, _ := c.Get(id)
+					t.Fatalf("admission never settled the block: %+v %+v, status %+v", inc.AutoBlock, inc.BlockRequest, d.AdmissionStatus().Owner)
+				}
+			}
+			// Stopping ends the turn in progress and its deliveries.
+			d.stopAdmission()
+			inc, _ := c.Get(id)
+			engine.mu.Lock()
+			defer engine.mu.Unlock()
+			if refuse {
+				if inc.AutoBlock != (incident.AutoBlockState{}) || inc.BlockRequest.IP == "" || len(engine.applied) != 0 {
+					t.Fatalf("refused block moved the ladder: %+v, request %+v, applied %+v", inc.AutoBlock, inc.BlockRequest, engine.applied)
+				}
+				return
+			}
+			if len(engine.applied) != 1 || inc.AutoBlock.Count != 1 || !inc.AutoBlock.ExpiresAt.Equal(engine.applied[0].ExpiresAt) || inc.BlockRequest != (incident.BlockRequest{}) {
+				t.Fatalf("ladder %+v, request %+v, want the applied block %+v", inc.AutoBlock, inc.BlockRequest, engine.applied)
+			}
+		})
+	}
+}

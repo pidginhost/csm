@@ -233,11 +233,13 @@ Before a spray incident opens, a gap longer than the merge window resets the tar
 
 Once `spray_suppression.dry_run` is false, setting `block_at_severity` hands the source IP to the firewall as soon as the spray detector trips at the chosen tier. The hand-off also requires `auto_response.enabled` and `auto_response.block_ips`. The firewall still honors `auto_response.dry_run`, so a dry-run host logs the would-be block without applying nftables rules.
 
-To latch an incident is to record that a live block request was accepted. Later findings then request no further block while that block lasts.
+To latch an incident is to record that its block request is settled. Later findings then request no further block until the requested duration ends.
 
 | Case | What CSM does |
 |------|---------------|
-| A live request is accepted | Records a `credential_spray_block_requested` action on the incident timeline. |
+| The block is applied | Latches the incident and records a `credential_spray_block_requested` action on its timeline. |
+| The block is queued | Waits for the result. If the block is not applied, a finding at least a minute later asks for the same duration again. |
+| The address evidence rules out a block for good | Latches the incident and records the same action, but places no block. Later findings do not repeat the request. |
 | The outcome is not live (dry-run, verdict-allow, already blocked), or the attempt fails | Does not latch the incident, so a later finding can retry after blocking is live again. |
 | Several findings arrive for the same incident at once | They share one in-flight firewall call. |
 | The spray incident is resolved or dismissed | Makes no new block decision. |
@@ -263,7 +265,9 @@ The gate trips when an incident of a kind listed in `kinds` (any non-spray kind 
 
 | Case | What CSM does |
 |------|---------------|
-| A live request is accepted | Records `incident_block_requested`. |
+| The block is applied | Latches the incident and records `incident_block_requested`. |
+| The block is queued | Waits for the result. If the block is not applied, a finding at least a minute later asks for the same duration again. |
+| The address evidence rules out a block for good | Latches the incident and records the same action, but places no block. Later findings do not repeat the request. |
 | The outcome is not live (dry-run, verdict-allow, already blocked) | Does not latch the incident. |
 | The incident has multiple source IPs | Leaves it for manual review. |
 | A long-running incident's timeline was truncated and the source IP is not part of the incident key | Auto-block stays off, because the remaining visible timeline may not contain every source IP. |

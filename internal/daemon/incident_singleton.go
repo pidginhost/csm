@@ -27,7 +27,8 @@ var (
 	// before IncidentCorrelator() is first invoked. The bool reports
 	// whether nftables was actually mutated; dry-run, already-blocked,
 	// and verdict-allow outcomes return false so incident timelines do
-	// not record a live block that never landed.
+	// not record a live block that never landed. ErrBlockTakenByAdmission
+	// leaves the outcome to deliverAppliedBlocks.
 	// nil means "no blocker wired" (early startup or unit tests); the
 	// singleton then skips wiring OnSprayBlock and the spray detector
 	// stays detection-only even with BlockAtSeverity set.
@@ -96,8 +97,7 @@ func IncidentCorrelator() *incident.Correlator {
 		var spray incident.SpraySuppressionConfig
 		var autoBlock incident.IncidentAutoBlockConfig
 		var whitelisted func(string) bool
-		var onSprayBlock func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool
-		var onIncidentBlock func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool
+		var onSprayBlock, onIncidentBlock func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) incident.BlockAnswer
 		if cfg := globalCfgForIncidents(); cfg != nil {
 			spray = incident.SpraySuppressionFromConfig(cfg)
 			// Only wire the firewall hand-off when block-on-spray is
@@ -107,25 +107,31 @@ func IncidentCorrelator() *incident.Correlator {
 			// the singleton.
 			if spray.BlockAtSeverity != "" && incidentSprayBlocker != nil {
 				blocker := incidentSprayBlocker
-				onSprayBlock = func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool {
+				onSprayBlock = func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) incident.BlockAnswer {
 					liveCfg := globalCfgForIncidents()
 					if liveCfg == nil || !liveCfg.AutoResponse.Enabled || !liveCfg.AutoResponse.BlockIPs {
-						return false
+						return incident.BlockDeclined
 					}
 					// ttl comes from the correlator's escalation ladder, which
 					// never asks for a permanent block.
 					live, err := blocker(ip, sprayBlockReasonPrefix+reason, ttl, findingID, root, admission.EntryIncidentSpray)
+					if errors.Is(err, checks.ErrBlockTakenByAdmission) {
+						return incident.BlockPending
+					}
 					if err != nil {
 						if live && errors.Is(err, firewall.ErrActionAuditPending) {
 							csmlog.Warn("credential_spray block audit delivery pending", "ip", ip, "err", err)
-							return true
+							return incident.BlockLive
 						}
 						if !isProtectedIPRefusal(err) && !errors.Is(err, checks.ErrAutoBlockDisabled) {
 							csmlog.Warn("credential_spray block failed", "ip", ip, "err", err)
 						}
-						return false
+						return incident.BlockDeclined
 					}
-					return live
+					if !live {
+						return incident.BlockDeclined
+					}
+					return incident.BlockLive
 				}
 			}
 			// Generic incident-driven auto-block. Reuses the same firewall
@@ -144,16 +150,19 @@ func IncidentCorrelator() *incident.Correlator {
 			}
 			if autoBlock.Enabled && autoBlock.BlockAtSeverity != "" && incidentSprayBlocker != nil {
 				blocker := incidentSprayBlocker
-				onIncidentBlock = func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) bool {
+				onIncidentBlock = func(ip, reason string, ttl time.Duration, findingID string, root incident.PreparedRoot) incident.BlockAnswer {
 					liveCfg := globalCfgForIncidents()
 					if liveCfg == nil || !liveCfg.AutoResponse.Enabled || !liveCfg.AutoResponse.BlockIPs {
-						return false
+						return incident.BlockDeclined
 					}
 					live, err := blocker(ip, incidentReasonPrefix+reason, ttl, findingID, root, admission.EntryIncident)
+					if errors.Is(err, checks.ErrBlockTakenByAdmission) {
+						return incident.BlockPending
+					}
 					if err != nil {
 						if live && errors.Is(err, firewall.ErrActionAuditPending) {
 							csmlog.Warn("incident auto-block audit delivery pending", "ip", ip, "err", err)
-							return true
+							return incident.BlockLive
 						}
 						// Own-interface / infra IPs are intentionally never
 						// blockable; the incident still opened, so the operator is
@@ -163,9 +172,12 @@ func IncidentCorrelator() *incident.Correlator {
 						if !isProtectedIPRefusal(err) && !errors.Is(err, checks.ErrAutoBlockDisabled) {
 							csmlog.Warn("incident auto-block failed", "ip", ip, "err", err)
 						}
-						return false
+						return incident.BlockDeclined
 					}
-					return live
+					if !live {
+						return incident.BlockDeclined
+					}
+					return incident.BlockLive
 				}
 			}
 			// Whitelist accessor: reputation.whitelist from the live config
@@ -212,6 +224,7 @@ func IncidentCorrelator() *incident.Correlator {
 				incidentCorrelator.Restore(list)
 			}
 		}
+		incidentsReady.Store(incidentCorrelator)
 		incident.RegisterMetrics(incidentRegistry(), incidentCorrelator)
 		incidentRetentionCancel = startIncidentRetentionLoop(incidentCorrelator)
 		// Auto-close runs on its own hourly ticker so the daily retention
@@ -457,6 +470,7 @@ func resetIncidentForTestWithThreshold(threshold int) {
 		incidentAutoCloseCancel = nil
 	}
 	incidentCorrelator = nil
+	incidentsReady.Store(nil)
 	incidentOnce = sync.Once{}
 	incidentRegistry = metrics.NewRegistry
 	globalCfgForIncidents = func() *config.Config { return nil }

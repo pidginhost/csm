@@ -9,7 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 )
 
-func blockLifecycleCorrelator(t *testing.T, spray bool, callback func(string, string, time.Duration, string, PreparedRoot) bool) (*Correlator, alert.Finding) {
+func blockLifecycleCorrelator(t *testing.T, spray bool, callback func(string, string, time.Duration, string, PreparedRoot) BlockAnswer) (*Correlator, alert.Finding) {
 	t.Helper()
 	now := time.Unix(1_700_000_000, 0)
 	kind, check := KindWebAttack, "modsec_csm_block_escalation"
@@ -25,9 +25,9 @@ func blockLifecycleCorrelator(t *testing.T, spray bool, callback func(string, st
 		cfg.SpraySuppression = sprayTestConfig(true, false)
 		cfg.SpraySuppression.BlockAtSeverity = "high"
 		cfg.OnSprayBlock = callback
-		cfg.OnIncidentBlock = func(string, string, time.Duration, string, PreparedRoot) bool {
+		cfg.OnIncidentBlock = func(string, string, time.Duration, string, PreparedRoot) BlockAnswer {
 			t.Error("spray reached generic block path")
-			return false
+			return BlockDeclined
 		}
 	}
 	c := NewCorrelator(cfg)
@@ -47,8 +47,8 @@ func TestLapsedBlockCoalescesAndDeclinedCallbackKeepsRung(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var mu sync.Mutex
 			var calls []time.Duration
-			live := false
-			c, f := blockLifecycleCorrelator(t, spray, func(_, _ string, ttl time.Duration, _ string, _ PreparedRoot) bool {
+			answer := BlockDeclined
+			c, f := blockLifecycleCorrelator(t, spray, func(_, _ string, ttl time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 				mu.Lock()
 				calls = append(calls, ttl)
 				first := len(calls) == 1
@@ -57,7 +57,7 @@ func TestLapsedBlockCoalescesAndDeclinedCallbackKeepsRung(t *testing.T) {
 					close(entered)
 					<-release
 				}
-				return live
+				return answer
 			})
 			done := make(chan struct{})
 			go func() { defer close(done); _, _, _ = c.OnFinding(f) }()
@@ -73,7 +73,7 @@ func TestLapsedBlockCoalescesAndDeclinedCallbackKeepsRung(t *testing.T) {
 			if len(calls) != 1 || calls[0] != 7*24*time.Hour || inc.AutoBlock.Count != 1 {
 				t.Fatalf("declined/coalesced block: calls=%v state=%+v", calls, inc.AutoBlock)
 			}
-			live = true
+			answer = BlockLive
 			_, _, _ = c.OnFinding(f)
 			_, _, _ = c.OnFinding(f)
 			inc, _ = c.Get("inc_ladder")
@@ -90,9 +90,9 @@ func TestReblockReasonNamesTheAttempt(t *testing.T) {
 	for _, spray := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generic", true: "spray"}[spray], func(t *testing.T) {
 			var reason string
-			c, f := blockLifecycleCorrelator(t, spray, func(_, r string, _ time.Duration, _ string, _ PreparedRoot) bool {
+			c, f := blockLifecycleCorrelator(t, spray, func(_, r string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 				reason = r
-				return true
+				return BlockLive
 			})
 			_, _, _ = c.OnFinding(f)
 			if !strings.HasSuffix(reason, "; block 2 after the previous one lapsed") {
@@ -108,9 +108,9 @@ func TestPreparedBlockIsDroppedWhenItsIncidentChangedFirst(t *testing.T) {
 	for _, spray := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generic", true: "spray"}[spray], func(t *testing.T) {
 			called := false
-			c, _ := blockLifecycleCorrelator(t, spray, func(string, string, time.Duration, string, PreparedRoot) bool {
+			c, _ := blockLifecycleCorrelator(t, spray, func(string, string, time.Duration, string, PreparedRoot) BlockAnswer {
 				called = true
-				return true
+				return BlockLive
 			})
 			c.mu.Lock()
 			inc := c.incidents["inc_ladder"]
@@ -140,10 +140,10 @@ func TestPendingBlockCannotOverwriteOperatorOrClosedState(t *testing.T) {
 		for _, change := range []string{"operator", "close", "reopen", "reopen-first", "restore"} {
 			t.Run(map[bool]string{false: "generic", true: "spray"}[spray]+"/"+change, func(t *testing.T) {
 				entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-				c, f := blockLifecycleCorrelator(t, spray, func(string, string, time.Duration, string, PreparedRoot) bool {
+				c, f := blockLifecycleCorrelator(t, spray, func(string, string, time.Duration, string, PreparedRoot) BlockAnswer {
 					close(entered)
 					<-release
-					return true
+					return BlockLive
 				})
 				if change == "reopen-first" {
 					inc, _ := c.Get("inc_ladder")
@@ -227,10 +227,10 @@ func TestSprayPromotionSharesPendingBlockGuard(t *testing.T) {
 		AddressEvidence:  attestEveryCheck,
 		SpraySuppression: cfg,
 		AutoBlock:        IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "high"},
-		OnIncidentBlock: func(string, string, time.Duration, string, PreparedRoot) bool {
+		OnIncidentBlock: func(string, string, time.Duration, string, PreparedRoot) BlockAnswer {
 			close(entered)
 			<-release
-			return true
+			return BlockLive
 		},
 		OnSprayBlock: sprayCalls.record,
 	})

@@ -15,9 +15,9 @@ func TestLoginUpgradeRestoredSSHIncidentRemainsBlockable(t *testing.T) {
 		},
 		OpenThreshold: 1,
 		AutoBlock:     IncidentAutoBlockConfig{BlockAtSeverity: "critical"},
-		OnIncidentBlock: func(_, _ string, _ time.Duration, id string, _ PreparedRoot) bool {
+		OnIncidentBlock: func(_, _ string, _ time.Duration, id string, _ PreparedRoot) BlockAnswer {
 			ids = append(ids, id)
-			return true
+			return BlockLive
 		},
 	}
 	now := time.Now()

@@ -58,6 +58,7 @@ func TestAdmissionHandsAppliedBlocksToLegacyConsumers(t *testing.T) {
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
 	d := New(cfg, st, nil, "")
 	opts := d.admissionOptions(nil)
+	withIncidentsReady(t)
 	stop, served := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(served)

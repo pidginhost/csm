@@ -3769,8 +3769,9 @@ func (d *Daemon) applyIncidentBlock(ip, reason string, timeout time.Duration, fi
 		RootErr:      root.Err,
 	})
 	d.recordAppliedBlocks(res.Findings)
-	// A block admission takes is requested: the correlator latches it once.
-	if errors.Is(err, checks.ErrBlockTakenByAdmission) {
+	// Evidence that rules the address out settles the request: the correlator
+	// latches it once instead of having it refused on every merge.
+	if errors.Is(err, checks.ErrBlockRefusedOnEvidence) {
 		return true, nil
 	}
 	live := res.Outcome == firewall.BlockOutcomeLive && (err == nil || errors.Is(err, firewall.ErrActionAuditPending))

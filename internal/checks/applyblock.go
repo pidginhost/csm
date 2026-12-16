@@ -88,6 +88,11 @@ var ErrAutoBlockDisabled = errors.New("automatic IP blocking is disabled")
 // It does not promise that admission applied or will apply it.
 var ErrBlockTakenByAdmission = errors.New("block left to admission")
 
+// ErrBlockRefusedOnEvidence is the taken block admission refused for what its
+// evidence says of the address. It can never apply, whereas any other taken
+// block may, or a later request for it may.
+var ErrBlockRefusedOnEvidence = fmt.Errorf("%w: refused on its evidence", ErrBlockTakenByAdmission)
+
 // errBlockAdmitted is the taken block admission accepted to apply.
 var errBlockAdmitted = fmt.Errorf("%w: accepted", ErrBlockTakenByAdmission)
 
