@@ -58,3 +58,41 @@ func TestScanForPhishingReachesKitUnderCoreDirectories(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckPhishingInHostedConfigDir(t *testing.T) {
+	root := t.TempDir()
+	withAccountHomeRoots(t, root)
+	dir := filepath.Join(root, "alice", "public_html", ".config", "app")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(dir, "login.html")
+	log := filepath.Join(dir, "results.txt")
+	archive := filepath.Join(dir, "office365-login.zip")
+	if err := os.WriteFile(page, []byte(officePhishHTML+strings.Repeat(" ", 3500)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte(strings.Repeat("user@example.org:sample\n", 20)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kitZipWithFiller(t, archive, 0)
+	findings := CheckPhishing(t.Context(), &config.Config{}, nil)
+	for _, want := range []struct {
+		path, check string
+		severity    alert.Severity
+	}{
+		{page, "phishing_page", alert.Critical},
+		{log, "phishing_credential_log", alert.Critical},
+		{archive, "phishing_kit_archive", alert.High},
+	} {
+		count := 0
+		for _, f := range findings {
+			if f.FilePath == want.path && f.Check == want.check && f.Severity == want.severity {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("got %d %s findings for %s, want one at %v", count, want.check, want.path, want.severity)
+		}
+	}
+}

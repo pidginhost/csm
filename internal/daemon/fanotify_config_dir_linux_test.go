@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -61,6 +62,7 @@ func TestFilesInConfigDirAreScanned(t *testing.T) {
 		{"phishing page", "/home/alice/public_html/.config/login.html", phishingBody, 0o644, []string{"phishing_realtime"}},
 		{"phishing kit archive", "/home/alice/public_html/.config/office365-login.zip", "PK\x03\x04", 0o644, []string{"phishing_kit_realtime"}},
 		{"harvested logins", "/home/alice/public_html/.config/results.txt", strings.Repeat("user@example.com:password\n", 20), 0o644, []string{"credential_log_realtime"}},
+		{"hosted image", "/home/alice/public_html/.config/icon.PNG", string(testPNG(t)) + remoteFetchPayload, 0o644, []string{"php_in_image_realtime"}},
 		{"clean script", "/home/alice/.config/app/run.sh", "#!/bin/sh\necho ok\n", 0o644, nil},
 		{"clean page", "/home/alice/public_html/.config/index.html", "<html><body>ok</body></html>", 0o644, nil},
 		{"clean PHP", "/home/alice/public_html/.config/settings.php", clean, 0o644, nil},
@@ -83,5 +85,34 @@ func TestFilesInConfigDirAreScanned(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConfigDirInheritedPHPHandler(t *testing.T) {
+	root := eventFilterDir(t)
+	dir := filepath.Join(root, ".config")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".htaccess"), []byte("AddHandler application/x-httpd-php .custom\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	useRealtimeRules(t, strings.ReplaceAll(realtimeHighRule, ".php", ".custom"))
+	fm := newDropperWiringTestMonitor(root, time.Minute)
+	ch := make(chan alert.Finding, 8)
+	fm.alertCh = ch
+	fm.docRootPatterns = []string{root}
+	path := filepath.Join(dir, "page.custom")
+	if err := os.WriteFile(path, []byte("<?php echo 'EVIL_MARKER_A'; ?>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	event, admit := fm.classifyEvent(path, openRawFd(t, path))
+	if !admit || !event.phpExecutable {
+		t.Fatal("configured PHP handler was not recognized")
+	}
+	fm.analyzeFile(event)
+	got := drainFindings(ch)
+	if len(got) != 1 || got[0].Check != "signature_match_realtime" || got[0].Severity != alert.High || got[0].FilePath != path {
+		t.Fatalf("findings = %+v, want the PHP signature match", got)
 	}
 }
