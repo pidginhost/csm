@@ -214,20 +214,6 @@ func haproxyJournalSource() journalSource {
 		units:    units,
 		senders:  senders,
 		producer: checks.ProducerHAProxyJournal,
-		handler:  haproxyLoginHandler(checks.ProducerHAProxyJournal),
-	}
-}
-
-// haproxyLoginHandler counts login attempts under the producer reading them,
-// so a replaced address adds nothing to one that connected.
-func haproxyLoginHandler(producer admission.ProducerID) LogLineHandler {
-	source := string(producer) + " "
-	return func(line string, cfg *config.Config) []alert.Finding {
-		client, method, uri, ok := checks.HAProxyRequest(line)
-		if !ok {
-			return nil
-		}
-		return webLoginFindings(source, client.String(), method, uri, cfg, false)
 	}
 }
 
@@ -240,24 +226,21 @@ const haproxyRewriteEvery = 10 * time.Second
 // one that connected. A variable for tests.
 var haproxyRewrite = newHAProxyRewrite(checks.DetectHAProxy, time.Now)
 
-func newHAProxyRewrite(probe func() checks.HAProxyHost, now func() time.Time) func() string {
+func newHAProxyRewrite(probe func() checks.HAProxyHost, now func() time.Time) func(maillog.Line) string {
 	var (
-		mu      sync.Mutex
-		next    time.Time
-		rewrite string
+		mu   sync.Mutex
+		next time.Time
+		host checks.HAProxyHost
 	)
-	return func() string {
+	return func(line maillog.Line) string {
 		mu.Lock()
-		defer mu.Unlock()
 		if at := now(); !at.Before(next) {
 			next = at.Add(haproxyRewriteEvery)
-			host := probe()
-			rewrite = host.Rewrite
-			if !host.Running {
-				rewrite = "the running haproxy was not found"
-			}
+			host = probe()
 		}
-		return rewrite
+		snapshot := host
+		mu.Unlock()
+		return snapshot.RewriteFor(line)
 	}
 }
 
@@ -317,12 +300,20 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 	if src.producer == checks.ProducerHAProxyJournal {
 		// A load balancer logs every request; only a login attempt is worth
 		// a look at haproxy's configuration.
-		if !strings.Contains(line.Message, "POST") {
+		if !strings.Contains(line.Message, `"POST `) {
 			return true
 		}
-		if rewrite = haproxyRewrite(); rewrite != "" {
+		client, method, uri, ok := checks.HAProxyRequest(line.Message)
+		if !ok || method != "POST" {
+			return true
+		}
+		if rewrite = haproxyRewrite(line); rewrite != "" {
 			src.producer = checks.ProducerHAProxyRewritten
-			src.handler = haproxyLoginHandler(src.producer)
+		}
+		// Keep replaced and direct addresses in separate counters.
+		source := string(src.producer) + " "
+		src.handler = func(_ string, cfg *config.Config) []alert.Finding {
+			return webLoginFindings(source, client.String(), method, uri, cfg, false)
 		}
 	}
 	return d.dispatchLogLine(src.producer, line, func(msg string, _ alert.Observation, cfg *config.Config) []alert.Finding {

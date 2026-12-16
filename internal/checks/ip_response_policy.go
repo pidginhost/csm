@@ -29,7 +29,7 @@ func init() {
 // Cloudflare-covered address does not answer web traffic; the class split
 // applies that with the firewall's ranges, read once per batch.
 func IPResponseAnswersFinding(cfg *config.Config, f alert.Finding, blocked bool) bool {
-	if correlationReasonOf(f.Check) != reasonAttackerSide {
+	if f.Observation.Producer == string(ProducerHAProxyRewritten) || correlationReasonOf(f.Check) != reasonAttackerSide {
 		return false
 	}
 	switch f.Check {

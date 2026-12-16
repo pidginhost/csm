@@ -18,7 +18,7 @@ func setHAProxyRewrite(t *testing.T, rewrite string) (probes *int) {
 	previous := haproxyRewrite
 	t.Cleanup(func() { haproxyRewrite = previous })
 	probes = new(int)
-	haproxyRewrite = func() string { *probes++; return rewrite }
+	haproxyRewrite = func(maillog.Line) string { *probes++; return rewrite }
 	return probes
 }
 
@@ -159,7 +159,7 @@ func TestHAProxyJournalIgnoresOtherRequestsCheaply(t *testing.T) {
 	probes := setHAProxyRewrite(t, "")
 	resetAccessLogTrackerState()
 	t.Cleanup(resetAccessLogTrackerState)
-	line := haproxyEntry("haproxy.service", "0", "syslog", "203.0.113.9", "GET /wp-login.php")
+	line := haproxyEntry("haproxy.service", "0", "syslog", "203.0.113.9", "GET /wp-login.php?word=POST")
 	if got := haproxyFindings(t, &config.Config{}, line, 50); len(got) != 0 || *probes != 0 {
 		t.Fatalf("%d findings and %d configuration reads for GET requests", len(got), *probes)
 	}
@@ -173,17 +173,17 @@ func TestHAProxyRewriteIsReread(t *testing.T) {
 		return checks.HAProxyHost{Running: true, Rewrite: fmt.Sprint("read ", reads)}
 	}, func() time.Time { return now })
 	for range 2 {
-		if got := rewrite(); got != "read 1" {
+		if got := rewrite(maillog.Line{}); got != "read 1" {
 			t.Fatalf("within the interval: %s", got)
 		}
 	}
 	now = now.Add(haproxyRewriteEvery)
-	if got := rewrite(); got != "read 2" {
+	if got := rewrite(maillog.Line{}); got != "read 2" {
 		t.Fatalf("after the interval: %s", got)
 	}
 	// The entry came from haproxy, so a probe that finds none failed.
 	gone := newHAProxyRewrite(func() checks.HAProxyHost { return checks.HAProxyHost{} }, time.Now)
-	if gone() == "" {
+	if gone(maillog.Line{}) == "" {
 		t.Fatal("trusted the address of a haproxy that was not found")
 	}
 }

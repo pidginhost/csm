@@ -86,14 +86,17 @@ func HAProxyRequest(line string) (client netip.Addr, method, uri string, ok bool
 	}
 	// haproxy encodes quotes in captured headers, so the first quote opens
 	// the request. A long request can lose its closing one.
-	_, request, ok := strings.Cut(rest, `"`)
-	if !ok {
+	prefix, request, ok := strings.Cut(rest, `"`)
+	if !ok || !strings.HasSuffix(prefix, " ") || strings.LastIndexByte(prefix, '{') > strings.LastIndexByte(prefix, '}') {
 		return netip.Addr{}, "", "", false
 	}
 	request, _, _ = strings.Cut(request, `"`)
 	method, request, _ = strings.Cut(request, " ")
 	uri, _, _ = strings.Cut(request, " ")
-	return client.Unmap(), method, uri, method != ""
+	if method == "" || (uri == "" && method != "<BADREQ>") {
+		return netip.Addr{}, "", "", false
+	}
+	return client.Unmap(), method, uri, true
 }
 
 // HAProxyUnreadHTTP reports whether line is what an HTTP frontend without
@@ -107,10 +110,34 @@ func HAProxyUnreadHTTP(line string) bool {
 // line. A line without the program name is refused: its first ": " would be
 // text a client wrote.
 func haproxyMessage(line string) (string, bool) {
-	_, rest, _ := strings.Cut(line, " ")
-	program, message, ok := strings.Cut(rest, " ")
-	if !ok || !strings.HasSuffix(program, "]:") {
+	stamp, rest, _ := strings.Cut(line, " ")
+	if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
 		return "", false
+	}
+	program, message, ok := strings.Cut(rest, " ")
+	tag, okTag := strings.CutSuffix(program, "]:")
+	bracket := strings.LastIndexByte(tag, '[')
+	if !ok || !okTag || bracket <= 0 {
+		return "", false
+	}
+	if _, err := strconv.ParseUint(tag[bracket+1:], 10, 32); err != nil {
+		return "", false
+	}
+	// journald removes the priority but keeps the RFC 5424 envelope.
+	// Accept only haproxy's fixed layout with empty MSGID and structured
+	// data. Searching for the end of arbitrary fields could shift the peer.
+	if strings.HasPrefix(message, "1 ") {
+		fields := strings.SplitN(message, " ", 8)
+		if len(fields) != 8 || fields[2] == "" || fields[3] == "" || fields[5] != "-" || fields[6] != "-" {
+			return "", false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, fields[1]); err != nil {
+			return "", false
+		}
+		if _, err := strconv.ParseUint(fields[4], 10, 32); err != nil {
+			return "", false
+		}
+		message = fields[7]
 	}
 	return message, true
 }

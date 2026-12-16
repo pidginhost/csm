@@ -14,8 +14,9 @@ import (
 type Line struct {
 	Source string // "file" | "journal"
 	Unit   string // e.g., "postfix", "dovecot" (empty when from a file)
-	// UID is the sending process's uid as journald recorded it, and
-	// Transport how the entry reached journald (journal only).
+	// PID and UID come from journald, never the sender's SYSLOG_PID.
+	// Transport is how the entry reached journald.
+	PID       string
 	UID       string
 	Transport string
 	// Exe is the sending process's executable as journald recorded it.
