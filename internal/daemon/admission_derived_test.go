@@ -252,7 +252,8 @@ func TestIncidentCorrelatorHandsItsBlocksTheirRootsAndEntries(t *testing.T) {
 				return true, nil
 			})
 			c := IncidentCorrelator()
-			at := time.Unix(1_700_000_000, 0).UTC()
+			// The correlator reads the wall clock; older evidence has expired.
+			at := time.Now().Add(-5 * time.Minute).UTC()
 			findings := []alert.Finding{{
 				Check: "modsec_csm_block_escalation", Severity: alert.Critical, SourceIP: "192.0.2.81", Timestamp: at,
 				Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: "modsec", Cursor: "offset=1", ObservedAt: at},
