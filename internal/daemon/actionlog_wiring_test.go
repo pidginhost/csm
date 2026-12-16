@@ -171,13 +171,17 @@ func captureActionRecords(t *testing.T) *actionRecords {
 }
 
 func TestRollbackActionsIncludeKernelSuccessBeforeStateFailure(t *testing.T) {
-	for _, phase := range []string{"success", "nft", "state", "missing"} {
+	for _, phase := range []string{"success", "legacy", "nft", "state", "missing"} {
 		t.Run(phase, func(t *testing.T) {
 			sink := captureActionRecords(t)
 			installFakeNft(t)
 			path := filepath.Join(t.TempDir(), "rollback.nft")
-			if phase != "missing" {
+			source := path
+			if phase == "legacy" {
 				writeTestFile(t, path, "flush ruleset\n")
+				source = "-"
+			} else if phase != "missing" {
+				writeTestFile(t, path, ownTableReset)
 			}
 			if phase == "nft" {
 				t.Setenv("NFT_RESTORE_FAIL", "1")
@@ -188,7 +192,8 @@ func TestRollbackActionsIncludeKernelSuccessBeforeStateFailure(t *testing.T) {
 				}
 			}
 			err := applyFirewallRollbackFile(path)
-			if (err != nil) != (phase != "success") {
+			wantError := phase != "success" && phase != "legacy"
+			if (err != nil) != wantError {
 				t.Fatalf("error=%v phase=%s", err, phase)
 			}
 			if len(sink.records) != 1 {
@@ -199,10 +204,10 @@ func TestRollbackActionsIncludeKernelSuccessBeforeStateFailure(t *testing.T) {
 			if phase == "nft" || phase == "missing" {
 				want = actionlog.Failed
 			}
-			if r.Result != want || r.Op != "operate.manual_firewall" || len(r.Command) != 3 || r.Command[2] != path {
+			if r.Result != want || r.Op != "operate.manual_firewall" || r.Target != path || len(r.Command) != 3 || r.Command[2] != source {
 				t.Fatalf("record=%+v", r)
 			}
-			if phase != "success" && strings.TrimSpace(r.Error) == "" {
+			if wantError && strings.TrimSpace(r.Error) == "" {
 				t.Fatal("error omitted")
 			}
 		})
