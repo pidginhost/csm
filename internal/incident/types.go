@@ -7,6 +7,7 @@ package incident
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -146,6 +147,8 @@ type Incident struct {
 	// BlockRequest is the block admission holds for this incident. It is kept
 	// across a restart, as the block can apply after one.
 	BlockRequest BlockRequest `json:"block_request,omitzero"`
+	// EarlierBlockRequests keeps retries eligible for delayed audit delivery.
+	EarlierBlockRequests []BlockRequest `json:"earlier_block_requests,omitempty"`
 	// RemoteIPEvidence records that a finding whose address is attacker
 	// evidence named the correlation key's remote IP. Like CompoundFlags it
 	// survives timeline trimming, which may drop that finding's event.
@@ -183,9 +186,10 @@ const blockRequestHold = time.Minute
 
 // BlockRequest is a block left to admission whose outcome is not known.
 type BlockRequest struct {
-	IP  string        `json:"ip,omitempty"`
-	TTL time.Duration `json:"ttl,omitempty"`
-	At  time.Time     `json:"at,omitzero"`
+	Root admission.EvidenceID `json:"root,omitempty"`
+	IP   string               `json:"ip,omitempty"`
+	TTL  time.Duration        `json:"ttl,omitempty"`
+	At   time.Time            `json:"at,omitzero"`
 	// Action and Details are the timeline entry the applied block earns.
 	Action  string `json:"action,omitempty"`
 	Details string `json:"details,omitempty"`
@@ -198,18 +202,24 @@ func (r BlockRequest) held(now time.Time) bool {
 
 // AppliedBlock is an address block admission verified in the firewall.
 type AppliedBlock struct {
+	Roots         []admission.EvidenceID
 	IP            string
 	At, ExpiresAt time.Time
 }
 
-// answers reports whether b serves request r. Merged requests share one
-// block, so it need not be this incident's own, but one that ends well before
-// r would leaves r unserved. The shared block's expiry is set at its first
-// attempt, which can precede r by as long as a request stays queued.
+// A merged block can have another primary finding, but must include the
+// request's evidence. Compare expiry to the request, not the outcome time:
+// admission retries keep the expiry fixed at their first attempt.
 func (b AppliedBlock) answers(r BlockRequest) bool {
-	return r.IP != "" && normalizeIncidentRemoteIP(b.IP) == r.IP &&
-		b.ExpiresAt.After(r.At.Add(max(0, r.TTL-admission.QueueAgeLimit))) &&
-		!b.At.After(r.At.Add(admission.QueueAgeLimit+blockRequestHold))
+	if r.IP == "" || normalizeIncidentRemoteIP(b.IP) != r.IP ||
+		b.At.Before(r.At) || b.At.After(r.At.Add(admission.QueueAgeLimit+blockRequestHold)) ||
+		!b.ExpiresAt.After(b.At) || b.ExpiresAt.Before(r.At.Add(r.TTL)) {
+		return false
+	}
+	if r.Root == "" {
+		return len(b.Roots) == 0
+	}
+	return slices.Contains(b.Roots, r.Root)
 }
 
 // AutoBlockState is the escalation ladder's memory for one incident. Count is

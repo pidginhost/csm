@@ -347,10 +347,7 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 	if req.RootErr != nil {
 		a.Refuse(admission.KindBlockIP, req.RootFinding, req.Entry, req.RootErr)
 		if taken(executes, admission.KindBlockIP, req.RootErr, nil) {
-			if reason, _ := admission.ReasonOf(req.RootErr); reason == admission.ReasonAttribution {
-				return ErrBlockRefusedOnEvidence
-			}
-			return ErrBlockTakenByAdmission
+			return takenRefusal(req.RootErr)
 		}
 	} else {
 		err := submit(a, live, executes, admission.KindBlockIP, req.IP, req.Root, req.Entry, req.TTL)
@@ -358,7 +355,7 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 		case err == nil && executes:
 			return errBlockAdmitted
 		case taken(executes, admission.KindBlockIP, nil, err):
-			return ErrBlockTakenByAdmission
+			return takenRefusal(err)
 		}
 	}
 	// An executing owner that could not take the block leaves it to legacy.
@@ -366,6 +363,15 @@ func respondDerived(req ApplyBlockRequest, cfg *config.Config) error {
 		return ErrAutoBlockDisabled
 	}
 	return nil
+}
+
+// Attribution can fail either while minting or when the ingress binds the
+// target. Submission already counted its own refusal.
+func takenRefusal(err error) error {
+	if reason, _ := admission.ReasonOf(err); reason == admission.ReasonAttribution {
+		return ErrBlockRefusedOnEvidence
+	}
+	return ErrBlockTakenByAdmission
 }
 
 func (req ApplyBlockRequest) finalRefusal(cfg *config.Config) error {

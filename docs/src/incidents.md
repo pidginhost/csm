@@ -77,7 +77,7 @@ The threshold suppresses one-shot scanner noise, such as a single modsec deny fr
 
 ### Correlation window
 
-The correlation window, which this page also calls the merge window, is 15 minutes. Findings for the same key that arrive outside the window start a new incident. The window is a named constant in the code and has no config key.
+The correlation window, which this page also calls the merge window, is 15 minutes. Findings for the same key that arrive outside the window normally start a new incident. An active incident with a pending or previous block keeps its escalation history across quiet periods. The window is a named constant in the code and has no config key.
 
 The stored incident includes the full correlation key, including the process PID/UID and the remote IP when those are the only available dimensions. Active incidents therefore keep merging after a daemon restart.
 
@@ -233,13 +233,15 @@ Before a spray incident opens, a gap longer than the merge window resets the tar
 
 Once `spray_suppression.dry_run` is false, setting `block_at_severity` hands the source IP to the firewall as soon as the spray detector trips at the chosen tier. The hand-off also requires `auto_response.enabled` and `auto_response.block_ips`. The firewall still honors `auto_response.dry_run`, so a dry-run host logs the would-be block without applying nftables rules.
 
-To latch an incident is to record that its block request is settled. Later findings then request no further block until the requested duration ends.
+To latch an incident is to record that its block request is settled. For a live block, later findings wait until the actual block expires.
+
+For both spray and generic incidents, a queued block counts once when it covers the requested duration and matches the evidence from a pending request. A delayed result can still count after a retry or restart. Closing the incident or recording an operator block clears pending requests.
 
 | Case | What CSM does |
 |------|---------------|
 | The block is applied | Latches the incident and records a `credential_spray_block_requested` action on its timeline. |
 | The block is queued | Waits for the result. If the block is not applied, a finding at least a minute later asks for the same duration again. |
-| The address evidence rules out a block for good | Latches the incident and records the same action, but places no block. Later findings do not repeat the request. |
+| The address evidence rules out a block for good | Latches the incident and records the same action, but places no block. Later findings wait for the requested duration. |
 | The outcome is not live (dry-run, verdict-allow, already blocked), or the attempt fails | Does not latch the incident, so a later finding can retry after blocking is live again. |
 | Several findings arrive for the same incident at once | They share one in-flight firewall call. |
 | The spray incident is resolved or dismissed | Makes no new block decision. |
@@ -267,7 +269,7 @@ The gate trips when an incident of a kind listed in `kinds` (any non-spray kind 
 |------|---------------|
 | The block is applied | Latches the incident and records `incident_block_requested`. |
 | The block is queued | Waits for the result. If the block is not applied, a finding at least a minute later asks for the same duration again. |
-| The address evidence rules out a block for good | Latches the incident and records the same action, but places no block. Later findings do not repeat the request. |
+| The address evidence rules out a block for good | Latches the incident and records the same action, but places no block. Later findings wait for the requested duration. |
 | The outcome is not live (dry-run, verdict-allow, already blocked) | Does not latch the incident. |
 | The incident has multiple source IPs | Leaves it for manual review. |
 | A long-running incident's timeline was truncated and the source IP is not part of the incident key | Auto-block stays off, because the remaining visible timeline may not contain every source IP. |
