@@ -2068,6 +2068,12 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		fm.checkCGIBackdoor(event.fd, path, procInfo)
 		return
 	}
+
+	// Every .config file is admitted for content, which takes a custom PHP
+	// extension out of the dropper-only route that would have scanned it.
+	if event.phpExecutable && fm.checkPHPContent(event.fd, path, procInfo) {
+		markDropperContentSuspicious()
+	}
 }
 
 // checkTmpExecutable is independent of configuration syntax: a shell can
