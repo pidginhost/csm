@@ -108,7 +108,7 @@ func TestIncidentLongBlockAfterRestore(t *testing.T) {
 			fresh.Timestamp = time.Now()
 			fresh.Observation.ObservedAt = fresh.Timestamp
 			fresh.Observation.Cursor = "offset=10"
-			settings.OnIncidentBlock = func(ip, reason string, ttl time.Duration, fid string, root incident.PreparedRoot) bool {
+			settings.OnIncidentBlock = func(ip, reason string, ttl time.Duration, fid string, root incident.PreparedRoot) incident.BlockAnswer {
 				requests++
 				if got := admission.CauseOf(root.Err); got != tc.cause {
 					t.Fatalf("fresh refusal = %s, want %s", got, tc.cause)
@@ -120,7 +120,10 @@ func TestIncidentLongBlockAfterRestore(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return taken
+				if !taken {
+					return incident.BlockDeclined
+				}
+				return incident.BlockLive
 			}
 			c = incident.NewCorrelator(settings)
 			c.Restore([]incident.Incident{stored})

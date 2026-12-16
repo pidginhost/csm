@@ -9,9 +9,9 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 )
 
-func (b *blockCapture) recordOK(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) bool {
+func (b *blockCapture) recordOK(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 	b.record(ip, reason, ttl, "", PreparedRoot{})
-	return true
+	return BlockLive
 }
 
 func TestAutoBlockFiresOnCriticalIncidentWithRemoteIP(t *testing.T) {
@@ -662,7 +662,7 @@ func TestAutoBlockHonorsCanIncidentBlockGate(t *testing.T) {
 
 func TestAutoBlockRetriesWhenCallbackReportsNoLiveBlock(t *testing.T) {
 	var cap blockCapture
-	live := false
+	answer := BlockDeclined
 	c := NewCorrelator(CorrelatorConfig{
 		AddressEvidence: registryEvidence,
 		OpenThreshold:   1,
@@ -670,9 +670,9 @@ func TestAutoBlockRetriesWhenCallbackReportsNoLiveBlock(t *testing.T) {
 			Enabled:         true,
 			BlockAtSeverity: "critical",
 		},
-		OnIncidentBlock: func(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) bool {
+		OnIncidentBlock: func(ip, reason string, ttl time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 			cap.record(ip, reason, ttl, "", PreparedRoot{})
-			return live
+			return answer
 		},
 	})
 	now := time.Unix(1_700_000_000, 0)
@@ -699,7 +699,7 @@ func TestAutoBlockRetriesWhenCallbackReportsNoLiveBlock(t *testing.T) {
 		t.Fatal("dry-run callback latched incident_block_requested")
 	}
 
-	live = true
+	answer = BlockLive
 	f2 := alert.Finding{
 		Check:     "modsec_csm_block_escalation",
 		Severity:  alert.Critical,
@@ -830,12 +830,12 @@ func TestAutoBlockSkipsTruncatedTimelineWithoutRemoteIPKey(t *testing.T) {
 // the auto-block path offline for the entire incident's lifetime.
 func TestAutoBlockReleasesPendingSlotOnPanic(t *testing.T) {
 	calls := 0
-	cb := func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool {
+	cb := func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 		calls++
 		if calls == 1 {
 			panic("simulated firewall panic")
 		}
-		return true
+		return BlockLive
 	}
 	c := NewCorrelator(CorrelatorConfig{
 		AddressEvidence: registryEvidence,

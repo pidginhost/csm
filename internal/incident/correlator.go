@@ -91,15 +91,15 @@ type CorrelatorConfig struct {
 	// correlator mutex is released so firewall or verdict latency does
 	// not stall incident ingestion. nil disables the hand-off; the spray
 	// super-incident still opens and escalates, but no firewall action
-	// fires. The return value reports whether the firewall actually
-	// recorded the block: false means dry-run, transient failure, or an
-	// upstream gate refused, and the audit "credential_spray_block_requested"
-	// action is not appended in that case so operators cannot mistake a
+	// fires. BlockLive means the request is settled. BlockDeclined means
+	// dry-run, transient failure, or an upstream gate refused. The audit
+	// "credential_spray_block_requested" action is appended for a live
+	// block or once a pending one applies, so operators cannot mistake a
 	// declined request for an enforced block. findingID identifies the latest
 	// eligible source observation, or is empty for an older unlinked timeline.
 	// root retains that observation's evidence or mint refusal; the zero
 	// value means the incident kept none (restored incidents keep none).
-	OnSprayBlock func(ip, reason string, ttl time.Duration, findingID string, root PreparedRoot) bool
+	OnSprayBlock func(ip, reason string, ttl time.Duration, findingID string, root PreparedRoot) BlockAnswer
 
 	// AutoBlock turns on the generic incident-driven firewall hand-off
 	// for non-spray kinds. Independent of SpraySuppression; applies when
@@ -128,13 +128,14 @@ type CorrelatorConfig struct {
 	UnverifiedAddress func(check, producer string) bool
 
 	// OnIncidentBlock fires when the generic auto-block gate trips. The
-	// callback runs after the correlator mutex is released and returns
-	// true only when a live block request was accepted. Dry-run,
-	// disabled, and failed attempts must return false so the correlator
-	// can retry on the next finding instead of permanently latching the
-	// incident. nil disables the path even when AutoBlock is configured.
+	// callback runs after the correlator mutex is released and answers
+	// BlockLive only when the request is settled. Dry-run, disabled, and
+	// failed attempts must answer BlockDeclined so the correlator can
+	// retry on the next finding instead of latching the incident, and a
+	// block left to admission BlockPending. nil disables the path even when
+	// AutoBlock is configured.
 	// findingID and root carry the same source attribution as OnSprayBlock.
-	OnIncidentBlock func(ip, reason string, ttl time.Duration, findingID string, root PreparedRoot) bool
+	OnIncidentBlock func(ip, reason string, ttl time.Duration, findingID string, root PreparedRoot) BlockAnswer
 
 	// Root prepares the finding's admission evidence and keeps a failed
 	// mint with its finding until a later block can count that refusal.
@@ -202,10 +203,11 @@ type Correlator struct {
 	incidents   map[string]*Incident
 	byKey       map[string]string
 	pending     map[string]pendingFinding
-	// A false pending value keeps the in-flight slot occupied but discards
+	// A nil pending value keeps the in-flight slot occupied but discards
 	// its result after an incident closes, even if it is reopened meanwhile.
-	pendingSprayBlocks    map[string]bool
-	pendingIncidentBlocks map[string]bool
+	pendingSprayBlocks    map[string]*blockCall
+	pendingIncidentBlocks map[string]*blockCall
+	blockSaves            map[string]*queuedPersist
 	openThreshold         int
 	now                   func() time.Time
 	counters              counters
@@ -237,8 +239,9 @@ func NewCorrelator(cfg CorrelatorConfig) *Correlator {
 		incidents:             map[string]*Incident{},
 		byKey:                 map[string]string{},
 		pending:               map[string]pendingFinding{},
-		pendingSprayBlocks:    map[string]bool{},
-		pendingIncidentBlocks: map[string]bool{},
+		pendingSprayBlocks:    map[string]*blockCall{},
+		pendingIncidentBlocks: map[string]*blockCall{},
+		blockSaves:            map[string]*queuedPersist{},
 		openThreshold:         threshold,
 		now:                   time.Now,
 		lastPersistAt:         map[string]time.Time{},
@@ -349,7 +352,8 @@ func (c *Correlator) OnFinding(f alert.Finding) (string, bool, error) {
 	if id, ok := c.byKey[keyStr]; ok {
 		// A quiet interval must not erase an active incident's block ladder.
 		// Only closing the incident ends that episode, including after restore.
-		if inc, exists := c.incidents[id]; exists && (now.Sub(inc.UpdatedAt) <= incidentMergeWindow || inc.AutoBlock.Count > 0) {
+		if inc := c.incidents[id]; inc != nil && (now.Sub(inc.UpdatedAt) <= incidentMergeWindow ||
+			inc.AutoBlock.Count > 0 || inc.BlockRequest.IP != "" || c.blockCallLocked(inc) != nil) {
 			c.mergeLocked(inc, f, now, true)
 			delete(c.pending, keyStr)
 			if cb := c.maybeBlockIncidentLocked(inc, now, "merge"); cb != nil {
@@ -1027,6 +1031,7 @@ func (c *Correlator) RecordOperatorBlock(id, ip string, ttl time.Duration) error
 		if inc.AutoBlock.lapsed(now) {
 			count++
 		}
+		c.resetAutoBlockLocked(inc)
 		inc.AutoBlock = AutoBlockState{Count: count, LastAt: now}
 		if ttl > 0 {
 			inc.AutoBlock.ExpiresAt = now.Add(ttl)
@@ -1053,11 +1058,12 @@ func (c *Correlator) RecordOperatorBlock(id, ip string, ttl time.Duration) error
 // running for this episode without releasing its concurrency guard early.
 func (c *Correlator) resetAutoBlockLocked(inc *Incident) {
 	inc.AutoBlock = AutoBlockState{}
+	inc.clearBlockRequests()
 	if _, ok := c.pendingSprayBlocks[inc.ID]; ok {
-		c.pendingSprayBlocks[inc.ID] = false
+		c.pendingSprayBlocks[inc.ID] = nil
 	}
 	if _, ok := c.pendingIncidentBlocks[inc.ID]; ok {
-		c.pendingIncidentBlocks[inc.ID] = false
+		c.pendingIncidentBlocks[inc.ID] = nil
 	}
 }
 
@@ -1381,6 +1387,7 @@ func (c *Correlator) Restore(incidents []Incident) {
 	defer c.mu.Unlock()
 	for i := range incidents {
 		inc := incidents[i]
+		inc.EarlierBlockRequests = slices.Clone(inc.EarlierBlockRequests)
 		// An in-memory snapshot can carry another correlator's roots.
 		// Disk snapshots have none and need no extra timeline allocation.
 		if slices.ContainsFunc(inc.Timeline, func(ev IncidentEvent) bool { return !ev.freshUntil.IsZero() }) {
@@ -1449,6 +1456,7 @@ func incidentKey(inc Incident) (Key, bool) {
 
 func cloneIncident(in Incident) Incident {
 	out := in
+	out.EarlierBlockRequests = slices.Clone(in.EarlierBlockRequests)
 	out.Findings = append([]string(nil), in.Findings...)
 	out.Timeline = append([]IncidentEvent(nil), in.Timeline...)
 	out.Actions = append([]IncidentAction(nil), in.Actions...)
@@ -1611,9 +1619,9 @@ func (c *Correlator) incidentBlockAllowed() bool {
 // triggerIncidentBlockLocked is the per-incident emit point for the
 // generic auto-block path. It marks the incident as in-flight, returns
 // the deferred callback, then appends "incident_block_requested" only
-// when the callback reports a live block request. Dry-run attempts are
-// intentionally not latched so a later finding can retry after the
-// operator disables dry-run.
+// when the callback reports a live block or a pending one applies.
+// Dry-run attempts are intentionally not latched so a later finding can
+// retry after the operator disables dry-run.
 func (c *Correlator) triggerIncidentBlockLocked(inc *Incident, ip string, now time.Time, why string) func() {
 	if inc == nil || c.cfg.OnIncidentBlock == nil {
 		return nil
@@ -1625,13 +1633,13 @@ func (c *Correlator) triggerIncidentBlockLocked(inc *Incident, ip string, now ti
 
 // requestBlockLocked marks inc as having a block in flight in pending and
 // returns the callback that asks onBlock for it, or nil when the previous
-// block has not lapsed, a request is already in flight, or the attestation
-// is no longer fresh. Caller holds c.mu and invokes the callback after unlocking.
-// action is appended only when onBlock reports a live block request, so a
-// declined attempt can retry on a later finding once the in-flight marker
-// is cleared.
-func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time, pending map[string]bool, expiry time.Duration, reason, action string, onBlock func(ip, reason string, ttl time.Duration, findingID string, root PreparedRoot) bool) func() {
-	if !inc.AutoBlock.lapsed(now) {
+// block has not lapsed, a request is in flight or was just left to admission,
+// or the attestation is no longer fresh. Caller holds c.mu and invokes the
+// callback after unlocking. action is appended and the ladder moves only for
+// a live block: a declined attempt can retry on a later finding once the
+// in-flight marker is cleared, and a pending one waits for BlocksApplied.
+func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time, pending map[string]*blockCall, expiry time.Duration, reason, action string, onBlock func(ip, reason string, ttl time.Duration, findingID string, root PreparedRoot) BlockAnswer) func() {
+	if !inc.AutoBlock.lapsed(now) || inc.BlockRequest.held(now) {
 		return nil
 	}
 	if _, ok := c.pendingIncidentBlocks[inc.ID]; ok {
@@ -1647,7 +1655,8 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 	if !now.Before(until) {
 		return nil
 	}
-	pending[inc.ID] = true
+	call := &blockCall{inc: inc}
+	pending[inc.ID] = call
 	prior := inc.AutoBlock
 	incidentID := inc.ID
 	attempt := inc.AutoBlock.Count + 1
@@ -1655,47 +1664,44 @@ func (c *Correlator) requestBlockLocked(inc *Incident, ip string, now time.Time,
 	if attempt > 1 {
 		reason += "; block " + strconv.Itoa(attempt) + " after the previous one lapsed"
 	}
+	request := BlockRequest{
+		IP: normalizeIncidentRemoteIP(ip), TTL: ttl,
+		Action: action, Details: ip + " " + reason + " " + blockDurationLabel(ttl),
+	}
+	if root.Check() != "" {
+		request.Root = root.ID()
+	}
+	valid := func() bool {
+		return pending[incidentID] == call && c.incidents[incidentID] == inc &&
+			incidentStatusActive(inc.Status) && inc.AutoBlock == prior
+	}
 	return func() {
-		var live bool
-		callbackReturned := false
-		// The in-flight slot must clear even if onBlock panics. Otherwise,
-		// later findings keep seeing the incident as already in flight and
-		// skip the auto-block path for the rest of the incident lifetime.
+		answer := BlockDeclined
+		// Release the slot even on panic. Only an accepted hand-off can
+		// publish its request or consume a result that arrived early.
 		defer func() {
 			c.mu.Lock()
-			defer c.mu.Unlock()
-			valid := pending[incidentID]
+			current := valid()
 			delete(pending, incidentID)
-			if !valid || !callbackReturned || !live {
-				return
+			var save *queuedPersist
+			if current {
+				save = c.finishBlockLocked(inc, call, answer)
 			}
-			current, ok := c.incidents[incidentID]
-			if !ok || current != inc || !incidentStatusActive(current.Status) || current.AutoBlock != prior {
-				return
+			c.mu.Unlock()
+			if save != nil {
+				c.saveBlocks([]*queuedPersist{save})
 			}
-			current.AutoBlock = AutoBlockState{Count: attempt, LastAt: now}
-			if ttl > 0 {
-				current.AutoBlock.ExpiresAt = now.Add(ttl)
-			}
-			current.Actions = append(current.Actions, IncidentAction{
-				Time:    now,
-				Action:  action,
-				Result:  "ok",
-				Details: ip + " " + reason + " " + blockDurationLabel(ttl),
-			})
-			c.markPersistedLocked(incidentID, c.now())
-			c.persistLocked(*current)
 		}()
 		c.mu.Lock()
 		// Persistence drops the lock and can outlast the remaining freshness.
-		valid := pending[incidentID] && c.incidents[incidentID] == inc && incidentStatusActive(inc.Status) && inc.AutoBlock == prior &&
-			c.now().Before(until)
-		c.mu.Unlock()
-		if !valid {
+		request.At = c.now()
+		if !valid() || !request.At.Before(until) {
+			c.mu.Unlock()
 			return
 		}
-		live = onBlock(ip, reason, ttl, findingID, root)
-		callbackReturned = true
+		call.request = request
+		c.mu.Unlock()
+		answer = onBlock(ip, reason, ttl, findingID, root)
 	}
 }
 

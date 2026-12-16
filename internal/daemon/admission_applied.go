@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -13,11 +14,38 @@ import (
 	"github.com/pidginhost/csm/internal/attackdb"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/incident"
 	"github.com/pidginhost/csm/internal/store"
 )
 
 // loadAppliedState lets tests act between the state read and the threat write.
 var loadAppliedState = firewall.LoadState
+
+// incidentsReady is the correlator once it exists. Admission starts first and
+// must not build it: without the firewall it would never block.
+var incidentsReady atomic.Pointer[incident.Correlator]
+
+var errIncidentsStarting = errors.New("incident tracking is still starting")
+
+// deliverAppliedBlocks hands verified blocks to their consumers. Incidents
+// settle from the rows themselves, as a lifted block still counts as placed.
+// Until they can, the outbox keeps the rows.
+func (d *Daemon) deliverAppliedBlocks(rows []admission.AuditRow) error {
+	c := incidentsReady.Load()
+	if c == nil {
+		return errIncidentsStarting
+	}
+	var blocks []incident.AppliedBlock
+	for _, r := range rows {
+		if addr, ok := r.Target.Addr(); ok {
+			blocks = append(blocks, incident.AppliedBlock{IP: addr.String(), Roots: r.Roots, At: r.At, ExpiresAt: r.ExpiresAt})
+		}
+	}
+	if !c.BlocksApplied(blocks) {
+		return errors.New("incident block settlement pending")
+	}
+	return d.consumeAppliedBlocks(rows)
+}
 
 // consumeAppliedBlocks consumes verified outcomes before their audit ack.
 // A failed state read is not proof of removal; leave the outbox pending.
