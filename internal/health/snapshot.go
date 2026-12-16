@@ -7,6 +7,13 @@ import (
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
+// StatusDocument is the `csm status --json` document: the health snapshot's
+// fields beside a status that tells a live daemon from the offline stub.
+type StatusDocument struct {
+	Status string `json:"status"`
+	*Snapshot
+}
+
 // Snapshot is the unified machine-readable health view assembled from the
 // running daemon (or, on a cold lookup, from on-disk state). It is the
 // single source of truth for /api/v1/status, csm status --json, csm doctor,

@@ -111,7 +111,8 @@ func TestIncidentExclusionPinGateRefusesEachExcludedCheck(t *testing.T) {
 // observes the gate and not a disarmed correlator.
 func TestIncidentExclusionPinGateBlocksAnAttestedAddress(t *testing.T) {
 	blocked := incidentExclusionPinConfig(t)
-	at := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+	// The correlator runs on the wall clock and expired evidence blocks nothing.
+	at := time.Now().Add(-5 * time.Minute).UTC()
 	// Stamped by a reader the daemon trusts: an unstamped finding of a check
 	// a syslog file producer also emits attests nothing.
 	f := alert.Finding{Check: "mail_account_compromised", Severity: alert.Critical, SourceIP: "198.51.100.30", Timestamp: at,

@@ -185,6 +185,18 @@ func PreviewActionID(c CandidateID) ActionID {
 	return ActionID("act_" + hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
+// MergedPreviewActionID names the step of a preview that candidate c
+// absorbed: the previewed block of one finding under one flip.
+func MergedPreviewActionID(c CandidateID, finding, flip string) ActionID {
+	h := sha256.New()
+	writeField(h, []byte{identityVersion})
+	writeField(h, []byte("merged_preview"))
+	writeField(h, []byte(c))
+	writeField(h, []byte(finding))
+	writeField(h, []byte(flip))
+	return ActionID("act_" + hex.EncodeToString(h.Sum(nil)[:16]))
+}
+
 // NewAttempt derives attempt seq of c. Sequences start at 1.
 func NewAttempt(c CandidateID, seq uint32) (Attempt, error) {
 	if _, err := ParseCandidateID(string(c)); err != nil {
