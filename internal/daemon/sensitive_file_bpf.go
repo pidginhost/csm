@@ -22,6 +22,10 @@ import (
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
+// sensitiveWriteFlush is how often a process that keeps writing one watched
+// file is evaluated again, and how long it must pause to be done with it.
+const sensitiveWriteFlush = time.Second
+
 type sensitiveFileBPF struct {
 	objs    *bpfprog.SensitiveFileObjects
 	link    io.Closer
@@ -186,10 +190,17 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 	refresh := time.NewTicker(s.refreshInterval())
 	defer refresh.Stop()
 
+	writes := sensitiveWrites{}
+	flush := time.NewTicker(sensitiveWriteFlush)
+	defer flush.Stop()
+	defer func() { writes.settle(s.reportWrite) }()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-flush.C:
+			writes.flush(s.reportWrite)
 		case err, ok := <-errorsCh:
 			if !ok {
 				errorsCh = nil
@@ -197,6 +208,9 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 			}
 			emitBPFReaderError(s.alertCh, "sensitive-file", err)
 		case <-refresh.C:
+			// Report finished writes first, or the refresh diff reports the
+			// same content again as an unseen change.
+			writes.settle(s.reportWrite)
 			if err := s.refreshWatchset(true); err != nil {
 				csmlog.Warn("sensitive_file bpf: watchset refresh failed", "err", err)
 			}
@@ -206,43 +220,45 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 			}
 			work.Process(func(ev SensitiveFileEvent) {
 				s.count.Add(1)
-				eventID := fileid{Dev: ev.Dev, Ino: ev.Ino}
-				s.mu.RLock()
-				path := s.paths[eventID]
-				s.mu.RUnlock()
-				if path == "" {
-					// Inode was just unwatched; skip rather than emit a path-less finding.
-					return
-				}
-				matchesBefore := sensitivePathMatchesFileID(path, eventID)
-				state, contents := checks.NextSensitiveDigests(nil, []string{path})
-				matchesAfter := sensitivePathMatchesFileID(path, eventID)
-				content, contentKnown := contents[path]
-				stableEventPath := matchesBefore && matchesAfter
-				if !stableEventPath {
-					// The event belongs to an inode that is no longer at this path.
-					// Evaluate without content-based suppression, and do not let
-					// replacement bytes suppress the path-based refresh finding.
-					content = nil
-					contentKnown = false
-				}
-				finding, emit := checks.EvaluateSensitiveFileWriteSnapshot(path, ev.UID, ev.PID, ev.Comm, content, contentKnown)
-				if !emit {
-					return
-				}
-				if !s.emitFinding(finding) {
-					return
-				}
-				reportedState := state[path]
-				if !stableEventPath || reportedState.ContentDigest == "" || reportedState.PathIdentity == "" {
-					return
-				}
-				s.mu.Lock()
-				s.liveReported[path] = reportedState
-				s.mu.Unlock()
+				writes.add(ev, s.reportWrite)
 			})
 		}
 	}
+}
+
+// reportWrite evaluates the write ev against the file as it is now and sends
+// a finding unless it repeats last. It is a sensitiveEvaluate.
+func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last alert.Finding, settled bool) alert.Finding {
+	eventID := fileid{Dev: ev.Dev, Ino: ev.Ino}
+	s.mu.RLock()
+	path := s.paths[eventID]
+	s.mu.RUnlock()
+	if path == "" {
+		// Inode was just unwatched; skip rather than emit a path-less finding.
+		return last
+	}
+	matchesBefore := sensitivePathMatchesFileID(path, eventID)
+	state, contents := checks.NextSensitiveDigests(nil, []string{path})
+	matchesAfter := sensitivePathMatchesFileID(path, eventID)
+	content, contentKnown := contents[path]
+	stableEventPath := matchesBefore && matchesAfter
+	if !stableEventPath {
+		// The event belongs to an inode that is no longer at this path.
+		// Evaluate without content-based suppression, and do not let
+		// replacement bytes suppress the path-based refresh finding.
+		content = nil
+		contentKnown = false
+	}
+	finding, emit := checks.EvaluateSensitiveFileRewrite(last, path, ev.UID, ev.PID, ev.Comm, content, contentKnown)
+	if !emit || sensitiveWriteRepeats(last, finding, settled) || !s.emitFinding(finding) {
+		return last
+	}
+	if reportedState := state[path]; stableEventPath && reportedState.ContentDigest != "" && reportedState.PathIdentity != "" {
+		s.mu.Lock()
+		s.liveReported[path] = reportedState
+		s.mu.Unlock()
+	}
+	return finding
 }
 
 func sensitivePathMatchesFileID(path string, want fileid) bool {
