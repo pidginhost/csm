@@ -1145,7 +1145,7 @@ Evidence is immutable once published. Later reports of the same observation are 
 | Differs only in its owner, because the inventory changed between the two mints | Refused as a stale identity. |
 | Differs in its owner and any other field, including the finding | The record is invalid. |
 
-A candidate takes its entry, check and finding link from its primary evidence. It coalesces repeated requests without refreshing its queue age. It moves from queued through reserved and executing to one outcome.
+A candidate takes its entry, check and finding link from its primary evidence. It coalesces repeated requests without refreshing its queue age. Before its first attempt, an executable candidate takes the entry, check, finding link and lifetime of a coalesced executable request that asks for a longer block. A preview or a central request never lengthens a local block. It moves from queued through reserved and executing to one outcome.
 
 - A proven failure may requeue after a backoff, with at most three attempts in total.
 - An unknown outcome never retries.

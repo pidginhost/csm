@@ -68,6 +68,16 @@ func PreviewFlipMatchesEntry(flip, entry string) bool {
 	return false
 }
 
+// PreviewFlipLifetime is the lifetime flip names, zero when it names none.
+func PreviewFlipLifetime(flip string) time.Duration {
+	for _, shape := range previewShapes[1:] {
+		if shape.name == flip {
+			return shape.lifetime
+		}
+	}
+	return 0
+}
+
 // PreviewFlips lists every preview flip.
 func PreviewFlips() []string {
 	names := make([]string, 0, len(previewShapes)-1)
