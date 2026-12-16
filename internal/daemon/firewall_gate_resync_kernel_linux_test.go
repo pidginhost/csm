@@ -200,7 +200,7 @@ func TestKernelRollbackAcrossUpgrade(t *testing.T) {
 	}
 	conn.AddTable(&nftables.Table{Name: "csm_chal", Family: nftables.TableFamilyINet})
 	conn.AddTable(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet})
-	if err := conn.Flush(); err != nil {
+	if err = conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, confirm, "pending")
@@ -212,7 +212,7 @@ func TestKernelRollbackAcrossUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ListChain(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet}, "saved"); err != nil {
+	if _, err = conn.ListChain(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet}, "saved"); err != nil {
 		t.Fatal(err)
 	}
 	tables, err := conn.ListTables()
