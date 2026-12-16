@@ -16,9 +16,9 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Fixed
 
 - The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.
-- Queued blocks keep the longest applicable request, even when several requests come from the same finding.
+- When several block requests for one address wait together, the block now lasts as long as the longest request.
 - A preview no longer lengthens a block requested by central intelligence.
-- Merged previews keep their findings and lifetimes, report final refusals after retries, and flag incomplete comparisons.
+- The admission preview now records a longer block requested while another block for the same address is waiting.
 
 ## [4.19.0] - 2026-12-16
 
