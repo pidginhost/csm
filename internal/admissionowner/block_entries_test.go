@@ -18,10 +18,10 @@ func TestOwnerStatusNamesItsBlockEntries(t *testing.T) {
 	var mu sync.Mutex
 	entries := []admission.Entry{admission.EntryScan, admission.EntryIncident}
 	p := dryPolicy(1)
-	p.BlockPaths = func() ([]admission.Entry, []string) {
+	p.BlockPaths = func() ([]admission.Entry, []string, []admission.Entry) {
 		mu.Lock()
 		defer mu.Unlock()
-		return slices.Clone(entries), nil
+		return slices.Clone(entries), nil, nil
 	}
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	if got := o.status().Owner.BlockEntries; !slices.Equal(got, []string{"scan", "incident"}) {
@@ -51,10 +51,10 @@ func TestOwnerStatusNamesItsPreviewFlips(t *testing.T) {
 	var mu sync.Mutex
 	flips := []string{admission.FlipIncident7d, admission.FlipLong}
 	p := validPolicy(1)
-	p.BlockPaths = func() ([]admission.Entry, []string) {
+	p.BlockPaths = func() ([]admission.Entry, []string, []admission.Entry) {
 		mu.Lock()
 		defer mu.Unlock()
-		return nil, slices.Clone(flips)
+		return nil, slices.Clone(flips), nil
 	}
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	if got := o.status().Owner.PreviewFlips; !slices.Equal(got, []string{"incident_7d", "long"}) {
@@ -85,7 +85,7 @@ func TestPublishedOwnerStatusOwnsPreviewFlips(t *testing.T) {
 	f := newOwnerFixture(t)
 	flips := []string{admission.FlipLong}
 	p := validPolicy(1)
-	p.BlockPaths = func() ([]admission.Entry, []string) { return nil, flips }
+	p.BlockPaths = func() ([]admission.Entry, []string, []admission.Entry) { return nil, flips, nil }
 	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 	if err := o.do(func() error {
 		o.refreshStatus()
@@ -96,5 +96,44 @@ func TestPublishedOwnerStatusOwnsPreviewFlips(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Status names the range entries the configuration leaves to legacy, read
+// at each refresh, only while admission executes: a dry run and an owner
+// without the firewall engine preview every block, so neither names any.
+func TestOwnerStatusNamesItsPreviewEntries(t *testing.T) {
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	var mu sync.Mutex
+	previewed := []admission.Entry{admission.EntryNetblock, admission.EntryMailSubnet}
+	p := validPolicy(1)
+	p.BlockPaths = func() ([]admission.Entry, []string, []admission.Entry) {
+		mu.Lock()
+		defer mu.Unlock()
+		return nil, nil, slices.Clone(previewed)
+	}
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
+	if got := o.status().Owner.PreviewEntries; !slices.Equal(got, []string{"netblock", "mail_subnet"}) {
+		t.Fatalf("preview entries = %q, want netblock and mail_subnet", got)
+	}
+	mu.Lock()
+	previewed = []admission.Entry{admission.EntryASNCrawl}
+	mu.Unlock()
+	if got := o.status().Owner.PreviewEntries; !slices.Equal(got, []string{"asn_crawl"}) {
+		t.Fatalf("preview entries after a config change = %q, want asn_crawl", got)
+	}
+	o.Stop()
+	dry := dryPolicy(1)
+	dry.BlockPaths = p.BlockPaths
+	o, _, _ = policyOwner(t, f, newFakeBlocks(), dry)
+	if got := o.status().Owner.PreviewEntries; got != nil {
+		t.Fatalf("a dry run names preview entries %q", got)
+	}
+	preview := previewOptions(f)
+	preview.Policy = func() ExecutionPolicy { return p }
+	o.Stop()
+	if got := f.start(preview).status().Owner.PreviewEntries; got != nil {
+		t.Fatalf("an owner without the engine names %q", got)
 	}
 }
