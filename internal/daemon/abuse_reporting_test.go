@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -251,5 +253,22 @@ func TestAbuseReportLoopAcceptsReportsAfterDaemonStop(t *testing.T) {
 	defer func() { _ = spool.Close() }()
 	if got := spool.Len(); got != 1 {
 		t.Fatalf("spool queued reports = %d, want 1", got)
+	}
+}
+
+// Every host using the shared abuse database can act on a report. An address
+// haproxy took from a header or PROXY line is whatever its sender wrote.
+func TestRewrittenHAProxyAddressIsNotReported(t *testing.T) {
+	gate := reporting.Gate{Enabled: classSet([]string{"bruteforce"})}
+	for producer, want := range map[admission.ProducerID]bool{
+		checks.ProducerAccessLog: true, checks.ProducerHAProxyJournal: true, checks.ProducerHAProxyRewritten: false,
+	} {
+		f := alert.Finding{
+			Severity: alert.Critical, Check: "wp_login_bruteforce", SourceIP: "203.0.113.5", Timestamp: time.Now(),
+			Observation: alert.Observation{Producer: string(producer)},
+		}
+		if r, ok := abuseReportFor(gate, f); ok != want {
+			t.Errorf("%s: report %+v, %v, want %v", producer, r, ok, want)
+		}
 	}
 }

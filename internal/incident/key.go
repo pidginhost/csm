@@ -63,7 +63,9 @@ func KeyFor(f alert.Finding) Key {
 	if alert.IsModSecLogFinding(f.Check) && strings.TrimSpace(f.SourceIP) == "" {
 		return Key{}
 	}
-	if excludedFromIncidents(f.Check) {
+	// A rewritten address cannot join or raise the severity of a direct
+	// peer's incident, even if another finding already attests that peer.
+	if f.Observation.Producer == "haproxy_rewritten" || excludedFromIncidents(f.Check) {
 		return Key{}
 	}
 	switch ClassifyKind(f) {

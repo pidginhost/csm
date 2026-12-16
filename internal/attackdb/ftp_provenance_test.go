@@ -24,3 +24,14 @@ func TestUnverifiedFTPDoesNotFeedAttackState(t *testing.T) {
 		}
 	}
 }
+
+// The address in haproxy's rewritten log is one its sender chose.
+func TestRewrittenHAProxyAddressDoesNotFeedAttackState(t *testing.T) {
+	for producer, want := range map[string]bool{"haproxy_journal": true, "haproxy_rewritten": false} {
+		db := NewForTest(nil)
+		db.RecordFinding(alert.Finding{Check: "wp_login_bruteforce", SourceIP: "198.51.100.7", Observation: alert.Observation{Producer: producer}})
+		if got := db.LookupIP("198.51.100.7") != nil; got != want {
+			t.Errorf("%s: recorded %v, want %v", producer, got, want)
+		}
+	}
+}

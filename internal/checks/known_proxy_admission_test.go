@@ -161,6 +161,7 @@ func TestAdmissionEvidenceRefusesEveryHTTPProducer(t *testing.T) {
 		{ProducerDomlogScan, "wp_login_bruteforce"},
 		{ProducerModSecLog, "modsec_block_escalation"},
 		{ProducerModSecAuditScan, "waf_attack_blocked"},
+		{ProducerHAProxyJournal, "wp_login_bruteforce"},
 	} {
 		t.Run(string(tc.producer), func(t *testing.T) {
 			f := httpPeerFinding("198.51.100.7")
