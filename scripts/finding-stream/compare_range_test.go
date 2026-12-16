@@ -249,3 +249,34 @@ func TestCompareReadsExecutableMailSubnetEntry(t *testing.T) {
 		t.Fatalf("missing mail subnet coverage floor:\n%s", report)
 	}
 }
+
+func TestComparePreviewEntriesCountTowardCoverage(t *testing.T) {
+	status := ownerMode(t, flipStatusFile(t, 2, []string{"scan"}, nil), true, false)
+	rewriteStatus(t, status, `"owner":{`, `"owner":{"preview_entries":["mail_subnet","asn_crawl","netblock"],`)
+	findings, actions := gateRun(2, 3, 0, 48*time.Hour)
+	fid := "fid-" + strings.Repeat("a", 32)
+	findings = append(findings, rangeFinding(fid))
+	actions = append(actions, rangeBlock(fid, 5*time.Minute), rangeStep(fid, 6*time.Minute, ""))
+	report := compareGate(t, findings, actions, status)
+	for _, want := range []string{
+		"  scan pam_bruteforce: 3 legacy, 3 matched: pass\n",
+		"  mail_subnet: 1 legacy, 1 matched: short\n",
+		"  asn_crawl: 0 legacy, 0 matched: short\n",
+		"  netblock: 0 legacy, 0 matched: short\n",
+		"gate: FAIL: coverage short until 168h0m0s\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %q:\n%s", want, report)
+		}
+	}
+}
+
+func TestCompareRejectsInvalidPreviewEntries(t *testing.T) {
+	for _, name := range []string{"scan", "long", "unknown"} {
+		status := ownerMode(t, flipStatusFile(t, 2, nil, nil), true, false)
+		rewriteStatus(t, status, `"owner":{`, `"owner":{"preview_entries":["`+name+`"],`)
+		if _, err := readStatus(status); err != errCompareStatus {
+			t.Errorf("preview entry %q: got %v, want invalid status", name, err)
+		}
+	}
+}
