@@ -12,7 +12,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Fixed
 
 - A timed firewall rollback now restores only CSM's own rules and no longer disturbs Docker's published ports or other tools' rules.
-- CSM refuses a timed firewall change if it cannot save the current rules for rollback.
 
 ## [4.19.0] - 2026-12-16
 

@@ -196,7 +196,7 @@ Backup and store export omit this transient state, so restoring an archive canno
 
 If CSM finds its firewall table but cannot save a complete copy, it stops before applying the change. If the table was absent, rollback removes the table created by the change.
 
-If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched even if you upgrade CSM during the window.
+If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched.
 
 The firewall check uses the baseline from the last successful apply before the window opened. Outside edits still trigger a finding. If the window has no saved baseline, reapply the firewall to restore integrity monitoring.
 

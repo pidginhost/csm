@@ -113,7 +113,8 @@ func TestRecoverFirewallScopesOldSnapshot(t *testing.T) {
 		{"present", others + own + "table ip nat {\n}\n", ownTableReset + own},
 		{"spacing", "table inet  csm {\n}\n", ownTableReset + "table inet  csm {\n}\n"},
 		{"absent", others, ownTableReset},
-		{"incomplete", others + "table inet csm {\n\tchain input {\n\t}\n", ""},
+		{"not narrowed", "table ip other {\n\tchain c {\n\t\taccept comment \"a\n}\nb\"\n\t}\n}\n" + own,
+			"flush ruleset\ntable ip other {\n\tchain c {\n\t\taccept comment \"a\n}\nb\"\n\t}\n}\n" + own},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
@@ -121,12 +122,6 @@ func TestRecoverFirewallScopesOldSnapshot(t *testing.T) {
 			writeTestFile(t, confirm, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
 			writeTestFile(t, rollback, "flush ruleset\n"+tc.dump)
 			d.recoverFirewallApplyConfirmed()
-			if tc.want == "" {
-				requirePathMissing(t, seen)
-				requirePathExists(t, confirm)
-				requireFileContent(t, rollback, "flush ruleset\n"+tc.dump)
-				return
-			}
 			requireFileContent(t, seen+".nft", tc.want)
 			requirePathMissing(t, confirm)
 			requirePathMissing(t, rollback)
@@ -134,16 +129,20 @@ func TestRecoverFirewallScopesOldSnapshot(t *testing.T) {
 	}
 }
 
-func TestRestoreFirewallRejectsUnscopedCommands(t *testing.T) {
+// A full or read-only disk must not cost the operator the rollback: the old
+// snapshot still restores access, if over every table.
+func TestRestoreFirewallSurvivesAFailedRewrite(t *testing.T) {
 	_, confirm, rollback, _, seen := setupFirewallDeadmanState(t)
 	writeTestFile(t, confirm, "pending")
-	writeTestFile(t, rollback, ownTableReset+"table inet csm {\n}\nflush ruleset\n")
-	if err := restoreFirewallRollback(confirm, rollback, []byte("pending")); err == nil {
-		t.Fatal("accepted additional commands after the CSM table")
+	writeTestFile(t, rollback, "flush ruleset\ntable inet csm {\n}\n")
+	saved := writeScopedRollback
+	t.Cleanup(func() { writeScopedRollback = saved })
+	writeScopedRollback = func(string, []byte) error { return errors.New("no space left on device") }
+	if err := restoreFirewallRollback(confirm, rollback, []byte("pending")); err != nil {
+		t.Fatalf("rollback refused: %v", err)
 	}
-	requirePathMissing(t, seen)
-	requirePathExists(t, confirm)
-	requirePathExists(t, rollback)
+	requirePathExists(t, seen)
+	requirePathMissing(t, confirm)
 }
 
 func TestRestoreFirewallRollbackKeepsMarkersWhenNftFails(t *testing.T) {
