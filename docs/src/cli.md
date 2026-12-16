@@ -165,6 +165,12 @@ Run it once after you edit restart-required config, change a drop-in by hand, or
 
 Unknown arguments are refused rather than ignored.
 
+### Admission in status
+
+`csm status` lists the automatic blocks admission runs and the ones it previews while legacy blocking handles them. Older daemons may not report range previews. In that case, status marks them as unavailable.
+
+With `auto_response.dry_run` enabled, an active forecast predicts blocks without applying them. If admission reports an interruption, run `csm doctor` for the cause. See [admission owner fields](api.md#owner-the-state-of-the-ledger-owner) for the path names.
+
 ### Privileges
 
 `csm privileges` reads nothing from the host, so it answers "what would this do to my server" before installing. See [capability matrix](capability-matrix.md).
