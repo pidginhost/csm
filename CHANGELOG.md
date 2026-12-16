@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Security
+
+- CSM keeps critical PHP alerts for sensitive directories and reports malicious PHP throughout an account's private CageFS temporary folder.
+
 ### Fixed
 
 - CSM no longer reports a critical response as withheld when an address it already answered shows up again in the same logs.

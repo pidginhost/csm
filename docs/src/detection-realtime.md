@@ -18,7 +18,8 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - Webshell creation (PHP files in web directories).
 - Self-deleting droppers: a PHP or executable file created under a document root and unlinked within `thresholds.dropper_unlink_ttl_sec` (default 300s). This is the loader technique that creates a rogue admin and then erases itself before any scan. See [Self-deleting droppers](#self-deleting-droppers).
 - PHP in uploads, languages and upgrade directories.
-- PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories). PHP in an account's CageFS temporary directory, `~/.cagefs/tmp`, is judged by its content, as in `/tmp`.
+- PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories).
+- CSM scans PHP in an account's private CageFS temporary directory (`~/.cagefs/tmp`) by content, as in `/tmp`. Clean caches stay quiet even when they mirror a WordPress directory layout. Any other sensitive directory in the path still makes the finding Critical.
 - Executable drops in `.config`.
 - `.htaccess` injection and tampering: auto_prepend, eval/base64 handlers, CGI execution remaps and ModSecurity disablement. Handler abuse keeps its own finding name. These findings never quarantine the file. Automatic cleaning waits for a deep scan and requires `auto_response.clean_htaccess`.
 - `.user.ini` tampering and `php.ini` tampering under configured or detected web roots.
@@ -1679,7 +1680,7 @@ WordPress picks a new staging directory for every upload. Once the package type 
 
 Uploading the same declared release to the same site again is a repeat. It is emailed again only after 24 hours without a report, and history follows the normal 24-hour reminder. This groups checksum-availability warnings. It does not establish that the package contents are unchanged or safe.
 
-- Incomplete headers keep an upload-specific warning.
+- Incomplete headers keep an upload-specific warning. In private CageFS temporary storage, CSM waits for a release header and stays quiet if none arrives. It still reports checksum mismatches.
 - A later change of type, version or reason can raise a new warning in the same directory.
 - Per-file checksum warnings repeat across uploads only when their package identity, relative path and complete digest match.
 - Files that could not be hashed keep their upload-specific warning.
@@ -1687,7 +1688,7 @@ Uploading the same declared release to the same site again is a repeat. It is em
 
 ### PHP in sensitive WordPress directories
 
-Location warnings for PHP in sensitive WordPress directories are suppressed only for recognized inert content, including comment-only stubs and literal translation or version data. PHP attributes are executable syntax, not comments, and do not qualify a file for that suppression. Content scans still run.
+In an account's private CageFS temporary directory, WordPress directory names alone do not trigger PHP warnings. Elsewhere, CSM suppresses location warnings for recognized inert content, including comment-only stubs and literal translation or version data. PHP attributes are executable syntax and do not qualify a file for that suppression. Content scans still run.
 
 ### Head and tail scan windows
 
