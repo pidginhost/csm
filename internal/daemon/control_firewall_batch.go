@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -652,21 +653,35 @@ func firewallRollbackFiles(statePath string) (confirmFile, rollbackFile, legacyR
 		filepath.Join(firewallDir, "rollback.sh")
 }
 
+// captureFirewallTable returns nft text that puts CSM's table back as it is
+// now, or removes it when there is none. An apply changes no other table, and
+// the others belong to tools that track their own rules: container runtimes,
+// iptables, the challenge port gate. A rollback must not rewrite them.
+func captureFirewallTable() ([]byte, error) {
+	tables, err := exec.Command("nft", "list", "tables").Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing tables: %w", err)
+	}
+	// nft fails on deleting an absent table, so add it first.
+	payload := []byte("add table inet csm\ndelete table inet csm\n")
+	if !slices.Contains(strings.Split(string(tables), "\n"), "table inet csm") {
+		return payload, nil
+	}
+	dump, err := exec.Command("nft", "list", "table", "inet", "csm").Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing the csm table: %w", err)
+	}
+	payload = append(payload, dump...)
+	if !bytes.HasSuffix(payload, []byte("\n")) {
+		payload = append(payload, '\n')
+	}
+	return payload, nil
+}
+
 func writeFirewallRollbackFile(rollbackFile string) error {
-	// #nosec G204 -- "nft list ruleset" is literal.
-	nftDump, err := exec.Command("nft", "list", "ruleset").Output()
+	payload, err := captureFirewallTable()
 	if err != nil {
 		return fmt.Errorf("capturing rollback ruleset: %w", err)
-	}
-
-	// The dump is nft syntax, so store it as data consumed by nft -f.
-	// An empty live ruleset still needs a rollback file; flush ruleset
-	// restores that state.
-	payload := make([]byte, 0, len("flush ruleset\n")+len(nftDump)+1)
-	payload = append(payload, "flush ruleset\n"...)
-	payload = append(payload, nftDump...)
-	if len(nftDump) > 0 && nftDump[len(nftDump)-1] != '\n' {
-		payload = append(payload, '\n')
 	}
 
 	// #nosec G306 -- root-only state dir; this is data, not an executable.

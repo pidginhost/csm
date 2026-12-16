@@ -739,19 +739,19 @@ func TestKernelBlockBatchRefusesABrokenGate(t *testing.T) {
 	})
 }
 
-// The apply-confirmed rollback reloads "flush ruleset" plus a full
-// "nft list ruleset" dump. The gate's jump and regular chain must survive
-// that round trip, and the engine must keep working on the reloaded table.
+// The apply-confirmed rollback reloads an nft dump of the csm table. The
+// gate's jump and regular chain must survive that round trip, and the engine
+// must keep working on the reloaded table.
 func TestKernelGateSurvivesRulesetReload(t *testing.T) {
 	b := newGateBed(t)
 	e := gateKernelEngine(t, gateKernelConfig())
 	gateKernelBlock(t, e, "203.0.113.10")
-	dump, err := exec.Command("nft", "list", "ruleset").Output()
+	dump, err := exec.Command("nft", "list", "table", "inet", "csm").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Same payload as the daemon's rollback file.
-	payload := append([]byte("flush ruleset\n"), dump...)
+	payload := append([]byte("add table inet csm\ndelete table inet csm\n"), dump...)
 	if len(dump) > 0 && dump[len(dump)-1] != '\n' {
 		payload = append(payload, '\n')
 	}
@@ -775,7 +775,7 @@ func TestKernelGateSurvivesRulesetReload(t *testing.T) {
 	// #nosec G204 -- nft is literal; the path is the test's own temp file.
 	out, err := exec.Command("nft", "-f", rollback).CombinedOutput()
 	if err != nil {
-		t.Fatalf("nft -f of the ruleset dump: %v: %s", err, out)
+		t.Fatalf("nft -f of the table dump: %v: %s", err, out)
 	}
 	if err = e.ResyncBlockGate(); err != nil {
 		t.Fatal(err)

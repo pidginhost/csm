@@ -4,11 +4,13 @@ package daemon
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
 
 	"github.com/pidginhost/csm/internal/firewall"
 )
@@ -115,5 +117,74 @@ func TestKernelConfirmationWindowRestoresIntegrityBaseline(t *testing.T) {
 				t.Fatalf("restore err=%v saved baseline retained=%v dump restored=%v outside edit=%v", err, after.Applied == before.Applied, after.Current == dumped.Current, edited)
 			}
 		})
+	}
+}
+
+// Container runtimes keep their port mappings in their own tables. A
+// rollback must leave those alone, including what changed inside the window.
+func TestKernelRollbackLeavesOtherTablesAlone(t *testing.T) {
+	isolatedNetns(t)
+	path := os.Getenv("PATH")
+	unproven := false
+	d, _, _ := gatedFirewall(t, &unproven)
+	t.Setenv("PATH", path)
+	d.startFirewallUsing(firewallStartupOps{newEngine: firewall.NewEngine, apply: (*firewall.Engine).Apply})
+	if d.fwEngine == nil {
+		t.Fatal("engine did not start")
+	}
+	conn, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := conn.AddTable(&nftables.Table{Name: "nat", Family: nftables.TableFamilyIPv4})
+	chain := conn.AddChain(&nftables.Chain{Name: "DOCKER", Table: table})
+	publish := func(name string) {
+		conn.AddRule(&nftables.Rule{Table: table, Chain: chain, UserData: []byte(name), Exprs: []expr.Any{&expr.Counter{}}})
+		if err = conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A handle changes when a rule is recreated, so equal handles mean the
+	// table was never touched.
+	published := func() map[string]uint64 {
+		rules, listErr := conn.GetRules(table, chain)
+		if listErr != nil {
+			t.Fatal(listErr)
+		}
+		handles := make(map[string]uint64, len(rules))
+		for _, rule := range rules {
+			handles[string(rule.UserData)] = rule.Handle
+		}
+		return handles
+	}
+	publish("before the window")
+	before := d.fwEngine.AppliedRuleset()
+
+	d.cfg.ConfigFile = filepath.Join(t.TempDir(), "csm.yaml")
+	writeTestFile(t, d.cfg.ConfigFile, "firewall:\n  enabled: true\n  tcp_in: [8443]\n")
+	c := &ControlListener{d: d}
+	if _, err = c.handleFirewallApplyConfirmed(nil); err != nil {
+		t.Fatal(err)
+	}
+	publish("inside the window")
+	want := published()
+	if len(want) != 2 {
+		t.Fatalf("published rules = %v, want two", want)
+	}
+
+	confirm, rollback, _ := firewallRollbackFiles(d.cfg.StatePath)
+	marker := mustRead(t, confirm)
+	firewallDeadmanMu.Lock()
+	err = restoreFirewallRollback(confirm, rollback, marker)
+	firewallDeadmanMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := published(); !maps.Equal(got, want) {
+		t.Fatalf("other table after the rollback = %v, want %v", got, want)
+	}
+	after, err := d.fwEngine.RulesetSnapshot()
+	if err != nil || after.Current != before {
+		t.Fatalf("CSM's table was not restored: err=%v", err)
 	}
 }
