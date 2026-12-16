@@ -34,7 +34,7 @@ func TestAdmissionBlockEntriesFollowTheConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry)); !slices.Equal(got, tc.want) {
+			if got, _, _ := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry)); !slices.Equal(got, tc.want) {
 				t.Fatalf("entries = %v, want %v", got, tc.want)
 			}
 		})
@@ -54,7 +54,7 @@ func TestExecutionPolicyExecutesSwitchedOffEntries(t *testing.T) {
 	if !slices.Equal(p.ExecutableEntries, all) {
 		t.Fatalf("executable entries = %v, want %v", p.ExecutableEntries, all)
 	}
-	if got, _ := p.BlockPaths(); !slices.Equal(got, []admission.Entry{admission.EntryScan}) {
+	if got, _, _ := p.BlockPaths(); !slices.Equal(got, []admission.Entry{admission.EntryScan}) {
 		t.Fatalf("block entries = %v, want only the scan entry", got)
 	}
 }
@@ -95,13 +95,13 @@ func TestAdmissionPreviewFlipsFollowTheConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, got := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry)); !slices.Equal(got, tc.want) {
+			if _, got, _ := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry)); !slices.Equal(got, tc.want) {
 				t.Fatalf("flips = %v, want %v", got, tc.want)
 			}
 		})
 	}
-	if entries, got := admissionBlockPaths(nil, 0); entries != nil || got != nil {
-		t.Fatalf("no config names entries %v, flips %v", entries, got)
+	if entries, got, previewed := admissionBlockPaths(nil, 0); entries != nil || got != nil || previewed != nil {
+		t.Fatalf("no config names entries %v, flips %v, previewed entries %v", entries, got, previewed)
 	}
 }
 
@@ -113,11 +113,11 @@ func TestExecutionPolicyNamesPreviewFlips(t *testing.T) {
 	d := &Daemon{}
 	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\nthresholds:\n  mail_spray_mode: enforce\n")
 	p := d.executionPolicy()
-	if _, got := p.BlockPaths(); !slices.Equal(got, []string{"mail_login_spray"}) {
+	if _, got, _ := p.BlockPaths(); !slices.Equal(got, []string{"mail_login_spray"}) {
 		t.Fatalf("preview flips = %v, want mail_login_spray", got)
 	}
 	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n")
-	if _, got := p.BlockPaths(); got != nil {
+	if _, got, _ := p.BlockPaths(); got != nil {
 		t.Fatalf("preview flips after a reload = %v, want none", got)
 	}
 }
@@ -133,13 +133,62 @@ func TestStatusBlockPathsUseInstalledLease(t *testing.T) {
 	publishTestConfig(t, on+"  block_expiry: 24h\n")
 	p := d.executionPolicy()
 	publishTestConfig(t, on+"  block_expiry: 12h\n"+central)
-	entries, flips := p.BlockPaths()
+	entries, flips, _ := p.BlockPaths()
 	if !slices.Contains(entries, admission.EntryCentral) || len(flips) != 0 {
 		t.Fatalf("installed day lease: entries %v, flips %v", entries, flips)
 	}
 	p = d.executionPolicy()
-	entries, flips = p.BlockPaths()
+	entries, flips, _ = p.BlockPaths()
 	if slices.Contains(entries, admission.EntryCentral) || !slices.Equal(flips, []string{admission.FlipCentralDay}) {
 		t.Fatalf("new half-day lease: entries %v, flips %v", entries, flips)
+	}
+}
+
+// Range entries admission does not run stay with legacy blocking, and a
+// live owner previews them: mail spray subnets, ASN crawl ranges and, with
+// netblock on, netblock ranges. Each follows the switches its legacy path
+// tests. An explicit zero crawl minimum turns the crawl detector off, so no
+// crawl range reaches admission.
+func TestAdmissionPreviewEntriesFollowTheConfig(t *testing.T) {
+	const on = "auto_response:\n  enabled: true\n  block_ips: true\n"
+	const netblock = "  netblock: true\n"
+	mail, crawl, nb := admission.EntryMailSubnet, admission.EntryASNCrawl, admission.EntryNetblock
+	for _, tc := range []struct {
+		name, yaml string
+		want       []admission.Entry
+	}{
+		{"auto response off", "auto_response:\n  enabled: false\n  block_ips: true\n" + netblock, nil},
+		{"no ip blocks", "auto_response:\n  enabled: true\n" + netblock, nil},
+		{"netblock off", on, []admission.Entry{crawl, mail}},
+		{"netblock on", on + netblock, []admission.Entry{nb, crawl, mail}},
+		{"crawl detector off", on + netblock + "thresholds:\n  http_asn_crawl_min_ips: 0\n", []admission.Entry{nb, mail}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.LoadBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, got := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry)); !slices.Equal(got, tc.want) {
+				t.Fatalf("previewed entries = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A range entry admission runs is a block entry, never a previewed one.
+func TestExecutableRangeEntryIsNotPreviewed(t *testing.T) {
+	prev := admissionExecutableEntries
+	admissionExecutableEntries = append(slices.Clone(prev), admission.EntryASNCrawl)
+	t.Cleanup(func() { admissionExecutableEntries = prev })
+	cfg, err := config.LoadBytes([]byte("auto_response:\n  enabled: true\n  block_ips: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _, previewed := admissionBlockPaths(cfg, parseBlockExpiry(cfg.AutoResponse.BlockExpiry))
+	if !slices.Equal(entries, []admission.Entry{admission.EntryScan, admission.EntryASNCrawl}) {
+		t.Fatalf("block entries = %v, want scan and asn_crawl", entries)
+	}
+	if !slices.Equal(previewed, []admission.Entry{admission.EntryMailSubnet}) {
+		t.Fatalf("previewed entries = %v, want only mail_subnet", previewed)
 	}
 }

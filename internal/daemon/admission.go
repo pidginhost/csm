@@ -188,7 +188,7 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 			live := config.Active()
 			return checks.AutomaticResponseAllowed(live, c.Key.Kind, c.Entry, c.Check) && !checks.BlocksAProxy(live, c, roots)
 		},
-		BlockPaths: func() ([]admission.Entry, []string) {
+		BlockPaths: func() ([]admission.Entry, []string, []admission.Entry) {
 			return admissionBlockPaths(config.Active(), lease)
 		},
 		ExecutableEntries: admissionExecutableEntries,
@@ -200,11 +200,13 @@ func (d *Daemon) executionPolicy() admissionowner.ExecutionPolicy {
 // switched-off block is taken and refused, never applied by legacy.
 var admissionExecutableEntries = []admission.Entry{admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident, admission.EntryIncidentSpray, admission.EntryCentral}
 
-// admissionBlockPaths reads the live switches once for both lists. The
-// installed lease governs routing until the owner accepts a new policy.
-func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []admission.Entry, flips []string) {
+// admissionBlockPaths reads the live switches once for all three lists.
+// The installed lease governs routing until the owner accepts a new
+// policy. A range entry admission does not run is legacy's to apply, so a
+// live owner previews it.
+func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []admission.Entry, flips []string, previewed []admission.Entry) {
 	if cfg == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	served := admissionServedChecks()
 	addPreview := func(e admission.Entry, lifetime time.Duration) bool {
@@ -244,8 +246,21 @@ func admissionBlockPaths(cfg *config.Config, lease time.Duration) (entries []adm
 		}
 		entries = append(entries, e)
 	}
+	for e := admission.EntryScan; e.Valid(); e++ {
+		if !e.Range() || slices.Contains(admissionExecutableEntries, e) {
+			continue
+		}
+		if e == admission.EntryASNCrawl && !checks.ASNCrawlDetectorEnabled(cfg) {
+			continue
+		}
+		if slices.ContainsFunc(served[e], func(check string) bool {
+			return checks.AutomaticResponseAllowed(cfg, admission.KindBlockSubnet, e, check)
+		}) {
+			previewed = append(previewed, e)
+		}
+	}
 	slices.Sort(flips)
-	return entries, slices.Compact(flips)
+	return entries, slices.Compact(flips), previewed
 }
 
 // admissionServedChecks maps each entry to the checks it serves.

@@ -95,11 +95,17 @@ type asnCrawlScope struct {
 	scopeExpensive int
 }
 
+// ASNCrawlDetectorEnabled reports whether cfg runs the ASN crawl detector.
+// An explicit zero minimum of source addresses turns it off.
+func ASNCrawlDetectorEnabled(cfg *config.Config) bool {
+	return cfg != nil && cfg.Thresholds.HTTPASNCrawlMinIPs > 0
+}
+
 // observeASNCrawl counts rec, read from ip, toward its ASN. r is the line
 // that names rec, and direct is false when a trusted proxy forwarded it.
 func (s *domlogStats) observeASNCrawl(ip string, rec accessLogRecord, cfg *config.Config, r scanRecord, direct bool) {
-	if cfg == nil || cfg.Thresholds.HTTPASNCrawlMinIPs <= 0 {
-		return // detector disabled
+	if !ASNCrawlDetectorEnabled(cfg) {
+		return
 	}
 	if rec.Domain == "" {
 		// Central access logs (and malformed paths) carry no domain/account,
@@ -271,7 +277,7 @@ func asnCrawlSaturated(account string, workers map[string][]string, cfg *config.
 // passes all stage-1 gates. When an accounted scope is PHP-pool saturated the
 // severity is escalated to Critical (stage 2).
 func (s *domlogStats) emitASNCrawl(cfg *config.Config) []alert.Finding {
-	if cfg == nil || cfg.Thresholds.HTTPASNCrawlMinIPs <= 0 || s.asnCrawl == nil {
+	if !ASNCrawlDetectorEnabled(cfg) || s.asnCrawl == nil {
 		return nil
 	}
 	th := cfg.Thresholds
