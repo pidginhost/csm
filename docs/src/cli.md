@@ -101,7 +101,7 @@ Exit status 3 means the scan did not cover everything:
 | `csm uninstall [--purge]` | Remove the executable and CSM-owned integrations. Config and data are kept unless you add `--purge`. See [Uninstall](#uninstall). |
 | `csm baseline` | Full server scan via the daemon, records current state for change tracking. Required on first install. See [Baseline](#baseline). |
 | `csm rehash` | Re-record the binary, `csm.yaml` and conf.d hashes without scanning. See [Rehash](#rehash). |
-| `csm status` | Show current state, last run, active findings, and automation rollout state. Add `--json` for the full health snapshot (watchers, severity counts, store health, blocklist size, capabilities, version, hashes, automation). |
+| `csm status` | Show current state, last run, active findings, automation rollout state, and which automatic block paths admission runs or still only previews. Add `--json` for the full health snapshot (watchers, severity counts, store health, blocklist size, capabilities, version, hashes, automation). |
 | `csm verify-release <key.pem> <file.sig> <file>` | Verify a release artifact's Ed25519 signature without OpenSSL; the supported verification path on EL8 and CloudLinux 8. |
 | `csm systemd-roots` | Print a validated systemd drop-in granting write access to configured account trees and further cPanel home partitions; see [custom account roots](custom-account-roots.md). |
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |
@@ -164,6 +164,12 @@ Run it once after you edit restart-required config, change a drop-in by hand, or
 `csm rehash --fragment <file>` re-records hashes only when the named conf.d files are the only change. See [conf.d drop-ins](configuration.md#confd-drop-ins) for its exit codes.
 
 Unknown arguments are refused rather than ignored.
+
+### Admission in status
+
+`csm status` lists the automatic blocks admission runs and the ones it previews while legacy blocking handles them. Older daemons may not report range previews. In that case, status marks them as unavailable.
+
+With `auto_response.dry_run` enabled, an active forecast predicts blocks without applying them. If admission reports an interruption, run `csm doctor` for the cause. See [admission owner fields](api.md#owner-the-state-of-the-ledger-owner) for the path names.
 
 ### Privileges
 

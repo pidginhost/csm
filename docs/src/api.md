@@ -421,6 +421,7 @@ The ledger owner is the daemon component that works through the ledger in turns.
 | `retirement_held_by` | What keeps unknown outcomes from retiring while the ledger holds some. |
 | `block_entries` | The entries whose automatic IP blocks admission may run on this host. |
 | `preview_flips` | The automatic block paths admission would preview and leave to legacy blocking during live execution. |
+| `preview_entries` | The range blocks admission would preview and leave to legacy blocking during live execution. |
 | `tick_error` | Why the last clock reading, or the live start, failed. |
 | `ceiling_source` | Where the ceiling came from: `default`, `configured` or `clamped`. |
 | `import` | The legacy hourly count imported at the first start. |
@@ -447,6 +448,14 @@ When configured with the firewall engine, the owner reports the block paths allo
 - `long`: the 30-day third and subsequent blocks of the same incidents, when they are longer than `auto_response.block_expiry`.
 - `central_day`: a locally corroborated central block, which lasts a day, when `auto_response.block_expiry` is shorter.
 - `mail_login_spray`: an enforce mode mail login spray block, at any length.
+
+`preview_entries` names the range entries admission previews while legacy blocking applies their blocks during live execution. Status omits it during a dry run or when no ranges qualify. The `status.admission.preview_entries.v1` capability advertises support even when the list is absent.
+
+- `mail_subnet`: a mail or SMTP password spray block of one /24.
+- `asn_crawl`: an ASN crawl range block, unless `thresholds.http_asn_crawl_min_ips` is 0 or `disabled_checks` turns off the shared `wp_bruteforce` scan.
+- `netblock`: a netblock subnet block, when `auto_response.netblock` is on.
+
+The comparison gate checks coverage for each listed range under its entry. See [Range blocks](finding-streams.md#range-blocks).
 
 `import` counts at least until an hour after its `at`. When the count could not be read, at the first start or when execution began, `import` names why. A committed read error survives startup retries.
 

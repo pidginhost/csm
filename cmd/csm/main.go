@@ -814,6 +814,7 @@ func printStatusHuman(s control.StatusResult) {
 			fmt.Printf("mode:             %s\n", s.Snapshot.Mode)
 		}
 		printAutomationStatusHuman(s.Snapshot.Automation)
+		printAdmissionStatusHuman(s.Snapshot)
 		printWPVerificationHuman(s.Snapshot.WordPressVerification)
 	}
 }
@@ -842,6 +843,74 @@ func printAutomationStatusHuman(a health.AutomationStatus) {
 			a.LastAction.Timestamp.UTC().Format(time.RFC3339),
 			a.LastAction.Message)
 	}
+}
+
+// printAdmissionStatusHuman says whether admission runs automatic blocks,
+// which paths it runs, and which it still previews while legacy blocking
+// applies them. A daemon without a ledger owner prints nothing.
+func printAdmissionStatusHuman(s *health.Snapshot) {
+	a := s.Admission
+	if a == nil || a.Owner == nil {
+		return
+	}
+	o := a.Owner
+	if o.Error != "" {
+		fmt.Println("admission:        not running; csm doctor names the cause")
+		return
+	}
+	fmt.Printf("admission:        %s\n", admissionModeHuman(a))
+	if !o.Executing {
+		return
+	}
+	if previewed := slices.Concat(o.PreviewFlips, o.PreviewEntries); len(previewed) > 0 {
+		fmt.Printf("admission preview: %s (legacy blocking applies these)\n", strings.Join(previewed, ", "))
+	}
+	// An empty list is omitted on the wire, just as on older daemons.
+	if len(o.PreviewEntries) == 0 && !slices.Contains(s.Capabilities, "status.admission.preview_entries.v1") {
+		fmt.Println("admission ranges: range previews not reported by this daemon")
+	}
+}
+
+func admissionModeHuman(a *health.AdmissionStatus) string {
+	const doctor = ", csm doctor names the cause"
+	o := a.Owner
+	paths := strings.Join(o.BlockEntries, ", ")
+	if paths == "" {
+		paths = "none"
+	}
+
+	var issue string
+	switch {
+	case o.ExecutionHeld != "":
+		if o.Executing {
+			return "runs " + paths + "; blocks held" + doctor
+		}
+		return "execution held" + doctor
+	case o.TickError != "":
+		issue = "clock failed"
+	case o.ClockDegraded:
+		issue = "clock degraded"
+	case o.TurnError != "":
+		issue = "last turn failed"
+	case a.Ingress != nil && !a.Ingress.Admitting:
+		issue = "refusing new responses"
+	}
+	if issue != "" {
+		if o.Executing {
+			return "configured for " + paths + "; " + issue + doctor
+		}
+		return issue + doctor
+	}
+	if o.Executing {
+		return "runs " + paths
+	}
+	if o.DryRun != nil && o.DryRun.Active {
+		if o.DryRun.ForecastError != nil {
+			return "dry run; forecast held" + doctor
+		}
+		return "dry run; forecasts only"
+	}
+	return "previews only; existing blocking is unaffected"
 }
 
 func emitOfflineSnapshot() {

@@ -9,6 +9,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Added
+
+- `csm status` now shows which automatic block paths admission runs, which it only previews or forecasts, and when admission is held.
+
 ### Changed
 
 - Incident and spray blocks now wait for fresh attack evidence, including when a previous block expires.
@@ -24,6 +28,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - CSM no longer repeats the same skipped subnet message in its log every few seconds.
 - Stopping CSM no longer logs a Web UI error.
 - Clean PHP cache files in an account's private CageFS temporary folder no longer raise critical alerts. Malicious files there still do.
+- `csm status --json` now lists enabled mail spray, ASN crawl and netblock range previews, and the comparison report checks their coverage.
 
 ## [4.19.0] - 2026-12-16
 
