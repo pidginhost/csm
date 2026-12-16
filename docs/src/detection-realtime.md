@@ -278,14 +278,21 @@ CSM needs all of this:
 The Debian 12 and 13 and Ubuntu 24.04 and 26.04 packages are set up this way. AlmaLinux and other RHEL-family packages log to `127.0.0.1` instead. To change that:
 
 1. In `/etc/haproxy/haproxy.cfg`, replace the `log 127.0.0.1 local2` line in the `global` section with `log /dev/log local2`.
-2. Run `systemctl edit haproxy` and add the following, which makes the socket reachable inside haproxy's chroot:
+2. Create the place where haproxy's chroot will see the socket. With SELinux enforcing, haproxy does not start without it:
+
+   ```bash
+   mkdir -p /var/lib/haproxy/dev
+   touch /var/lib/haproxy/dev/log
+   ```
+
+3. Run `systemctl edit haproxy` and add:
 
    ```ini
    [Service]
    BindReadOnlyPaths=/dev/log:/var/lib/haproxy/dev/log
    ```
 
-3. Run `systemctl restart haproxy`, send a request through it, then run `csm doctor`.
+4. Run `systemctl restart haproxy`, send a request through it, then run `csm doctor`.
 
 #### When haproxy findings only alert
 
