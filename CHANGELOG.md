@@ -11,7 +11,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Added
 
-- `csm status` now distinguishes automatic blocks from previews and dry-run forecasts, flags interruptions and tells you when range previews are unavailable.
+- `csm status` now shows which automatic block paths admission runs, which it only previews or forecasts, and when admission is held.
 
 ### Changed
 
