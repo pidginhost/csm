@@ -12,9 +12,13 @@ import (
 // StartSensitiveFileMonitor starts the live sensitive-file write monitor chosen by
 // detection.sensitive_files_backend; see startLiveBackend for the choices.
 func StartSensitiveFileMonitor(alertCh chan<- alert.Finding, cfg *config.Config, store *state.Store) bpf.Backend {
-	return startLiveBackend("sensitive_files", cfg.Detection.SensitiveFilesBackend, alertCh,
+	backend := startLiveBackend("sensitive_files", cfg.Detection.SensitiveFilesBackend, alertCh,
 		func() (bpf.Backend, error) { return tryStartSensitiveFileBPFFn(context.Background(), alertCh, cfg) },
 		func() bpf.Backend { return newSensitiveFilePoller(cfg, store, alertCh) })
+	if live, ok := backend.(*sensitiveFileBPF); ok {
+		live.store = store
+	}
+	return backend
 }
 
 var tryStartSensitiveFileBPFFn = tryStartSensitiveFileBPF

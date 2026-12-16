@@ -2553,6 +2553,28 @@ func TestNetblock_SkipsVerifiedBotSubnet(t *testing.T) {
 	}
 }
 
+// The sweep judges every subnet again in each cycle, seconds apart. A range it
+// keeps leaving alone is logged when that starts, not once per cycle.
+func TestNetblock_LogsAnExemptSubnetOnceWhileItStaysExempt(t *testing.T) {
+	cfg := netblockWindowConfig(t)
+	blocker := newNetblockBlocker()
+	swapBlocker(t, blocker)
+	captureStderr(t, func() { AutoBlockIPs(cfg, nil) }) // no exempt range left from another test
+	bots := []string{"66.249.66.1", "66.249.66.2", "66.249.66.3"}
+	cycle := func() int {
+		return strings.Count(captureStderr(t, func() { AutoBlockIPs(cfg, nil) }), "skipping subnet 66.249.66.0/24 (verified_bot_range)")
+	}
+	for _, ip := range bots {
+		blocker.live[ip] = struct{}{}
+	}
+	if first, second, third := cycle(), cycle(), cycle(); first != 1 || second != 0 || third != 0 {
+		t.Fatalf("log lines per cycle = %d, %d, %d, want 1, 0, 0", first, second, third)
+	}
+	if len(blocker.subnets) != 0 {
+		t.Fatalf("an exempt range was blocked: %v", blocker.subnets)
+	}
+}
+
 // TestPruneExemptAutoSubnetsVerifiedBot pins that the startup prune also
 // lifts auto-response subnet blocks that cover a published crawler range,
 // and still leaves operator blocks and unrelated subnets alone.
