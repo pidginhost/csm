@@ -48,7 +48,7 @@ const (
 	errCompareWrite    cliError = "comparison output failed"
 	errCompareCount    cliError = "comparison count overflow"
 	errCompareConflict cliError = "conflicting action identity in comparison evidence"
-	errCompareStatus   cliError = "status file does not name the admission owner's run, block entries and preview flips"
+	errCompareStatus   cliError = "invalid admission run, block entries, preview entries or preview flips in status file"
 )
 
 const (
@@ -65,9 +65,18 @@ const (
 	compareFlipMinWindow = 72 * time.Hour
 )
 
-// blockEntries are the entries whose automatic blocks admission runs,
-// the only ones a status file may expect.
-var blockEntries = map[string]bool{"scan": true, "challenge_timeout": true, "incident": true, "incident_spray": true, "central": true, "mail_subnet": true, "asn_crawl": true, "netblock": true}
+// Only entries that compare can match to a legacy writer may be expected.
+var blockEntries = func() map[string]admission.Entry {
+	entries := make(map[string]admission.Entry)
+	for _, e := range []admission.Entry{
+		admission.EntryScan, admission.EntryChallengeTimeout, admission.EntryIncident,
+		admission.EntryIncidentSpray, admission.EntryCentral, admission.EntryMailSubnet,
+		admission.EntryASNCrawl, admission.EntryNetblock,
+	} {
+		entries[e.String()] = e
+	}
+	return entries
+}()
 
 // legacyAutomatic are the reason kinds of the legacy automatic block paths.
 var legacyAutomatic = map[string]bool{
@@ -336,8 +345,8 @@ func compare(args []string, stdout io.Writer) error {
 
 // compareStatus is what a csm status --json snapshot tells compare: the
 // run it was taken in, the ledger's ingress generation that the run's
-// summaries carry as their epoch, the entries whose automatic IP blocks
-// the admission owner may run, the preview flips it previews, sorted, and
+// summaries carry as their epoch, the executable and previewed entries
+// expected for coverage, the sorted preview flips, and
 // whether the run lost a comparison row or reports no loss state.
 type compareStatus struct {
 	run        uint64
@@ -369,10 +378,11 @@ func readStatus(path string) (*compareStatus, error) {
 				} `json:"ingress"`
 			} `json:"ledger"`
 			Owner *struct {
-				Executing    bool     `json:"executing"`
-				BlockEntries []string `json:"block_entries"`
-				PreviewFlips []string `json:"preview_flips"`
-				DryRun       struct {
+				Executing      bool     `json:"executing"`
+				BlockEntries   []string `json:"block_entries"`
+				PreviewEntries []string `json:"preview_entries"`
+				PreviewFlips   []string `json:"preview_flips"`
+				DryRun         struct {
 					ComparisonIncomplete *bool `json:"comparison_incomplete"`
 				} `json:"dry_run"`
 			} `json:"owner"`
@@ -396,7 +406,15 @@ func readStatus(path string) (*compareStatus, error) {
 		executing:  a.Owner.Executing,
 	}
 	for _, e := range a.Owner.BlockEntries {
-		if !blockEntries[e] {
+		if !blockEntries[e].Valid() {
+			return nil, errCompareStatus
+		}
+		if !slices.Contains(status.entries, e) {
+			status.entries = append(status.entries, e)
+		}
+	}
+	for _, e := range a.Owner.PreviewEntries {
+		if !blockEntries[e].Range() {
 			return nil, errCompareStatus
 		}
 		if !slices.Contains(status.entries, e) {
