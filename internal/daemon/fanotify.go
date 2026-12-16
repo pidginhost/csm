@@ -1344,15 +1344,23 @@ var sensitivePHPDirs = []string{"/.ssh/", "/.cpanel/", "/.gnupg/", "/.cagefs/"}
 // directories named mail, so only the one directly in an account home counts.
 const accountMailDir = "/mail/"
 
+// cageTempDir is where CageFS keeps the directory an account sees as /tmp.
+// Applications cache compiled PHP there, so its content decides, as in /tmp.
+const cageTempDir = "/.cagefs/tmp/"
+
 // sensitivePHPDir returns the directory that makes PHP at path Critical on
 // location alone, or "" when there is none.
 func (fm *FileMonitor) sensitivePHPDir(path string) string {
+	path = filepath.Clean(path)
+	judged := path
+	if home, rest, ok := strings.Cut(path, cageTempDir); ok && fm.isAccountHome(home) {
+		judged = "/" + rest
+	}
 	for _, dir := range sensitivePHPDirs {
-		if strings.Contains(path, dir) {
+		if strings.Contains(judged, dir) {
 			return dir
 		}
 	}
-	path = filepath.Clean(path)
 	for i := 0; ; {
 		idx := strings.Index(path[i:], accountMailDir)
 		if idx < 0 {
