@@ -118,6 +118,11 @@ func sensitiveContentVetoes(class string, content []byte) bool {
 // content and pid are optional (nil / 0). class is "" for non-classified
 // findings. now is injected for deterministic testing.
 func rescoreSensitive(f alert.Finding, class string, content []byte, pid uint32, scheduleOnly bool, now time.Time) alert.Finding {
+	w := SensitiveWrite{pid: pid}
+	return w.rescore(f, class, content, scheduleOnly, now)
+}
+
+func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, scheduleOnly bool, now time.Time) alert.Finding {
 	if f.Severity != alert.High {
 		return f
 	}
@@ -127,8 +132,13 @@ func rescoreSensitive(f alert.Finding, class string, content []byte, pid uint32,
 	var reason string
 	if pkgManagerWindow(now, pkgWindowDefault) {
 		reason = "package manager active within window"
-	} else if pid != 0 && AncestryProvenance != nil {
-		reason = AncestryProvenance(pid)
+	} else if w.pid != 0 {
+		if AncestryProvenance != nil {
+			if current := AncestryProvenance(w.pid); current != "" {
+				w.ancestry = current
+			}
+		}
+		reason = w.ancestry
 	}
 	// The writer evidence above needs a pid or a package transaction in the
 	// last two minutes. The scheduled cron.d diff and the watchset refresh

@@ -1745,7 +1745,11 @@ When the LSM hook has already delivered a finding for a write, the refresh does 
 
 #### A file written in many steps
 
-A process's first write to a file is evaluated at once. While it keeps writing, the file is evaluated again every second. A new finding follows when the severity or the evidence changes, and once more with the finished content when the process pauses.
+CSM evaluates the first write immediately and checks again every second while the process keeps writing. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes.
+
+The final check can use the same writer's proven ancestry after it exits. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
+
+If the alert queue fills, CSM retries the captured finding. It saves outstanding findings for replay at the next start if the retry queue fills or CSM stops.
 
 #### Proving control-panel ancestry
 

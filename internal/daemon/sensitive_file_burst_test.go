@@ -5,13 +5,14 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 // A process that writes one file in thousands of pieces is evaluated at its
 // first write, once per flush while it goes on, and once when it pauses.
 func TestSensitiveWritesFoldOneProcessesBurst(t *testing.T) {
 	var settled []bool
-	evaluate := func(_ SensitiveFileEvent, last alert.Finding, done bool) alert.Finding {
+	evaluate := func(_ SensitiveFileEvent, last checks.SensitiveWrite, done bool) checks.SensitiveWrite {
 		settled = append(settled, done)
 		last.PID++
 		return last
@@ -32,16 +33,16 @@ func TestSensitiveWritesFoldOneProcessesBurst(t *testing.T) {
 	if !slices.Equal(settled, []bool{false, false, true}) || len(w) != 0 {
 		t.Fatalf("after a pause: %v, %d writers kept", settled, len(w))
 	}
-	// The next write is evaluated at once, and one write has nothing to settle.
+	// Even a lone event can precede the actual write.
 	w.add(burst, evaluate)
 	w.flush(evaluate)
-	if len(settled) != 4 || len(w) != 0 {
+	if !slices.Equal(settled[3:], []bool{false, true}) || len(w) != 0 {
 		t.Fatalf("a single write: %v, %d writers kept", settled, len(w))
 	}
 	w.add(burst, evaluate)
 	w.add(burst, evaluate)
 	w.settle(evaluate)
-	if len(settled) != 7 || !settled[6] || len(w) != 0 {
+	if !slices.Equal(settled[5:], []bool{false, true}) || len(w) != 0 {
 		t.Fatalf("settling at once: %v, %d writers kept", settled, len(w))
 	}
 }
@@ -49,7 +50,7 @@ func TestSensitiveWritesFoldOneProcessesBurst(t *testing.T) {
 // One writer's burst never delays another file, process or user.
 func TestSensitiveWritesKeepOtherWritersApart(t *testing.T) {
 	n := 0
-	evaluate := func(_ SensitiveFileEvent, last alert.Finding, _ bool) alert.Finding { n++; return last }
+	evaluate := func(_ SensitiveFileEvent, last checks.SensitiveWrite, _ bool) checks.SensitiveWrite { n++; return last }
 	w := sensitiveWrites{}
 	base := SensitiveFileEvent{PID: 41, Dev: 1, Ino: 7, Comm: "sh"}
 	file, pid, uid := base, base, base

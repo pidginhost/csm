@@ -219,6 +219,21 @@ type dryRunRepeat struct{ error }
 
 func (r dryRunRepeat) Unwrap() error { return r.error }
 
+// A stale timestamp alone does not identify a repeat. Several observations
+// can share one timestamp, and a candidate can contain coalesced requests.
+func repeatsDryRun(req admission.CandidateRequest, ids []admission.EvidenceID, answer admission.Candidate) bool {
+	recordOnly := req.Kind == admission.KindChallenge || req.Preview && answer.Preview
+	if !recordOnly || answer.State != admission.StateDryRun {
+		return false
+	}
+	for _, id := range ids {
+		if !slices.Contains(answer.Roots, id) {
+			return false
+		}
+	}
+	return true
+}
+
 // placeTx assigns an arrival its episode and generation from the target's
 // episode row and queues or coalesces it. The row changes only
 // when the arrival is queued or coalesced, or when it is refused because
@@ -285,8 +300,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 	clock.Degraded = l.degraded
 	choice, err := admission.Place(at, states, req.Kind, e.ObservedAt(), clock, q.takeEpisode)
 	if err != nil {
-		executes := !req.Preview && (req.Kind == admission.KindBlockIP || req.Kind == admission.KindBlockSubnet)
-		if reason, _ := admission.ReasonOf(err); reason == admission.ReasonStale && !executes && answer.State == admission.StateDryRun {
+		if reason, _ := admission.ReasonOf(err); reason == admission.ReasonStale && q.started && repeatsDryRun(req, ids, answer) {
 			err = dryRunRepeat{err}
 		}
 		return "", false, nil, err

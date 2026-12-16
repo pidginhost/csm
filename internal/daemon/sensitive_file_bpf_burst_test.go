@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // A cron file written in thousands of pieces gives the first write and the
@@ -52,5 +53,179 @@ func TestSensitiveFileBPFReportsABurstTwice(t *testing.T) {
 	state, _ := checks.NextSensitiveDigests(nil, []string{path})
 	if first.DedupKey == last.DedupKey || !strings.Contains(last.DedupKey, "content=") || s.liveReported[path] != state[path] {
 		t.Fatalf("the last finding does not carry the finished file: %q, %+v", last.DedupKey, s.liveReported[path])
+	}
+}
+
+func sensitiveBurstFixture(t *testing.T, capacity int) (*sensitiveFileBPF, SensitiveFileEvent, chan alert.Finding, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cron.d", "job")
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("# initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	id := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
+	alerts := make(chan alert.Finding, capacity)
+	initial, _ := checks.NextSensitiveDigests(nil, []string{path})
+	s := &sensitiveFileBPF{alertCh: alerts, paths: map[fileid]string{id: path}, digests: initial, liveReported: map[string]checks.SensitiveFileState{}}
+	return s, SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino, Comm: "writer"}, alerts, path
+}
+
+func TestSensitiveFileBPFSettlesPreWriteEvent(t *testing.T) {
+	s, ev, alerts, path := sensitiveBurstFixture(t, 3)
+	writes := sensitiveWrites{}
+	// file_permission can arrive before the first write reaches the file.
+	writes.add(ev, s.reportWrite)
+	if err := os.WriteFile(path, []byte("# finished\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes.settle(s.reportWrite)
+	final, _ := checks.NextSensitiveDigests(nil, []string{path})
+	if len(alerts) != 2 || s.liveReported[path] != final[path] {
+		t.Fatalf("got %d alerts, final state delivered = %v", len(alerts), s.liveReported[path] == final[path])
+	}
+}
+
+func TestSensitiveFileBPFSettlesReplacementSeparately(t *testing.T) {
+	s, ev, alerts, path := sensitiveBurstFixture(t, 5)
+	writes := sensitiveWrites{}
+	writes.add(ev, s.reportWrite)
+	writes.add(ev, s.reportWrite)
+	if err := os.WriteFile(path+".new", []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	writes.settle(s.reportWrite)
+	final, contents := checks.NextSensitiveDigests(nil, []string{path})
+	changes := 0
+	for len(alerts) != 0 {
+		f := <-alerts
+		if strings.Contains(f.Message, "Content changed") && f.Severity == alert.High && !strings.Contains(f.Details, "PID:") {
+			changes++
+		}
+	}
+	if changes != 1 || s.liveReported[path] == final[path] || len(checks.DiffSensitiveWatchset(s.digests, final, contents, s.liveReported)) != 0 {
+		t.Fatalf("replacement reports = %d, live state = %+v, baseline = %+v", changes, s.liveReported[path], s.digests[path])
+	}
+}
+
+func TestSensitiveFileBPFRetriesSettledSnapshot(t *testing.T) {
+	s, ev, alerts, path := sensitiveBurstFixture(t, 1)
+	writes := sensitiveWrites{}
+	writes.add(ev, s.reportWrite)
+	writes.add(ev, s.reportWrite)
+	if err := os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	final, _ := checks.NextSensitiveDigests(nil, []string{path})
+	writes.settle(s.reportWrite)
+	if len(alerts) != 1 || s.liveReported[path] == final[path] {
+		t.Fatal("a full channel acknowledged the final state")
+	}
+	<-alerts
+	if err := os.WriteFile(path, []byte("# changed again\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.flushWrites(writes)
+	if len(alerts) != 1 || s.liveReported[path] != final[path] {
+		t.Fatal("settled state was not retried")
+	}
+	if f := <-alerts; f.Severity != alert.High || !strings.Contains(f.DedupKey, final[path].ContentDigest) {
+		t.Fatalf("wrong retry: %+v", f)
+	}
+}
+
+func TestSensitiveFileBPFShutdownParksBlockedFinalWrite(t *testing.T) {
+	s, ev, alerts, path := sensitiveBurstFixture(t, 1)
+	store, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	s.store = store
+	writes := sensitiveWrites{}
+	writes.add(ev, s.reportWrite)
+	writes.add(ev, s.reportWrite)
+	if err := os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	final, _ := checks.NextSensitiveDigests(nil, []string{path})
+	s.finishWrites(writes)
+	parked, err := store.TakePendingFindings()
+	if err != nil || len(parked) != 1 || len(alerts) != 1 || len(writes) != 0 {
+		t.Fatalf("parked = %d, alerts = %d, active = %d, err = %v", len(parked), len(alerts), len(writes), err)
+	}
+	if parked[0].Severity != alert.High || !strings.Contains(parked[0].DedupKey, final[path].ContentDigest) {
+		t.Fatalf("wrong pending finding: %+v", parked[0])
+	}
+}
+
+func TestSensitiveFileBPFRefreshBeforeReplacementRetry(t *testing.T) {
+	s, ev, alerts, path := sensitiveBurstFixture(t, 1)
+	writes := sensitiveWrites{}
+	writes.add(ev, s.reportWrite)
+	writes.add(ev, s.reportWrite)
+	if err := os.WriteFile(path+".new", []byte("# replacement\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	writes.settle(s.reportWrite)
+	if len(s.pending) != 1 || len(alerts) != 1 {
+		t.Fatalf("pending = %d, alerts = %d", len(s.pending), len(alerts))
+	}
+	// A later refresh has already adopted another version of this path.
+	if err := os.WriteFile(path, []byte("# refreshed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.digests, _ = checks.NextSensitiveDigests(s.digests, []string{path})
+	refreshed := s.digests[path]
+	<-alerts
+	s.flushWrites(writes)
+	if len(alerts) != 1 || s.digests[path] != refreshed || len(s.pending) != 0 {
+		t.Fatal("retry must deliver the replacement without rolling back a later refresh")
+	}
+}
+
+func TestSensitiveFileBPFRefreshBetweenFlushes(t *testing.T) {
+	s, ev, alerts, path := sensitiveBurstFixture(t, 3)
+	writes := sensitiveWrites{}
+	writes.add(ev, s.reportWrite)
+	writes.add(ev, s.reportWrite)
+	s.flushWrites(writes)
+	if err := os.WriteFile(path, []byte("# final before refresh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes.settle(s.reportWrite)
+	s.digests = s.refreshDigests([]string{path}, true)
+	current, _ := checks.NextSensitiveDigests(nil, []string{path})
+	if len(alerts) != 2 || s.digests[path] != current[path] || len(s.liveReported) != 0 {
+		t.Fatalf("alerts = %d, baseline = %+v, live = %+v", len(alerts), s.digests[path], s.liveReported)
+	}
+	// A later write on the same inode still needs its own final check.
+	writes.add(ev, s.reportWrite)
+	if err := os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes.settle(s.reportWrite)
+	previous := s.digests[path]
+	<-alerts
+	s.digests = s.refreshDigests([]string{path}, true)
+	if len(alerts) != 2 || len(s.pending) != 1 || s.digests[path] != previous {
+		t.Fatal("refresh duplicated or acknowledged an undelivered write")
+	}
+	s.flushWrites(writes)
+	s.digests = s.refreshDigests([]string{path}, true)
+	current, _ = checks.NextSensitiveDigests(nil, []string{path})
+	if len(alerts) != 3 || len(s.pending) != 0 || s.digests[path] != current[path] {
+		t.Fatal("refresh did not adopt the delivered write")
 	}
 }
