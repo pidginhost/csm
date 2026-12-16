@@ -1367,7 +1367,7 @@ An applied block whose root is a Critical outbound destination (`c2_connection`)
 
 A protected or allowlisted address keeps its withheld notice when the firewall refuses it before reservation or at the final attempt to apply the block. Neither refusal advances the Critical summary. The attempted block still follows the usual failure accounting and retry limit.
 
-A live ledger records challenges and block previews as dry runs. A stale repeat raises no notice only when the dry run already included all its evidence. The ledger still counts the refusal. New evidence at the same time and refused executable blocks keep their notices.
+A live ledger records challenges and block previews as dry runs. The response itself runs outside the ledger, so a later arrival refused as `stale` after such a dry run is counted but raises no notice. Refused executable blocks keep their notices.
 
 #### Preview and live notice modes
 
