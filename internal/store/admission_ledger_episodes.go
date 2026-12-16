@@ -213,25 +213,17 @@ func (q *queueTx) takeEpisode() (admission.EpisodeID, error) {
 }
 
 // dryRunRepeat is a stale refusal of work the ledger only records, whose
-// line already ended as a dry run. That ending withheld nothing, so a scan
-// repeating its evidence is refused and counted but raises no notice.
+// line already ended as a dry run. The response runs outside the ledger, so
+// the refusal is counted but withheld nothing and raises no notice.
 type dryRunRepeat struct{ error }
 
 func (r dryRunRepeat) Unwrap() error { return r.error }
 
-// A stale timestamp alone does not identify a repeat. Several observations
-// can share one timestamp, and a candidate can contain coalesced requests.
-func repeatsDryRun(req admission.CandidateRequest, ids []admission.EvidenceID, answer admission.Candidate) bool {
-	recordOnly := req.Kind == admission.KindChallenge || req.Preview && answer.Preview
-	if !recordOnly || answer.State != admission.StateDryRun {
-		return false
-	}
-	for _, id := range ids {
-		if !slices.Contains(answer.Roots, id) {
-			return false
-		}
-	}
-	return true
+// repeatsDryRun reports that a stale req asks for work answer already
+// recorded. The evidence need not be answer's own: an address can trip two
+// checks, and each scan repeats the older one after the newer answered.
+func repeatsDryRun(req admission.CandidateRequest, answer admission.Candidate) bool {
+	return answer.State == admission.StateDryRun && (req.Kind == admission.KindChallenge || req.Preview && answer.Preview)
 }
 
 // placeTx assigns an arrival its episode and generation from the target's
@@ -300,7 +292,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 	clock.Degraded = l.degraded
 	choice, err := admission.Place(at, states, req.Kind, e.ObservedAt(), clock, q.takeEpisode)
 	if err != nil {
-		if reason, _ := admission.ReasonOf(err); reason == admission.ReasonStale && q.started && repeatsDryRun(req, ids, answer) {
+		if reason, _ := admission.ReasonOf(err); reason == admission.ReasonStale && q.started && repeatsDryRun(req, answer) {
 			err = dryRunRepeat{err}
 		}
 		return "", false, nil, err

@@ -2,19 +2,21 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
 )
 
-func TestAdmissionLedgerDryRunRepeatNeedsTheSameEvidence(t *testing.T) {
+// Only recorded work loses its notice, whatever evidence the repeat carries.
+func TestAdmissionLedgerDryRunRepeatIsRecordOnlyWork(t *testing.T) {
 	for _, tc := range []struct {
 		name                                              string
 		kind                                              admission.Kind
 		preview, repeatPreview, different, extra, wantGap bool
 	}{
 		{name: "same challenge", kind: admission.KindChallenge},
-		{name: "other observation at same time", kind: admission.KindChallenge, different: true, wantGap: true},
-		{name: "new support", kind: admission.KindChallenge, extra: true, wantGap: true},
+		{name: "other observation at same time", kind: admission.KindChallenge, different: true},
+		{name: "new support", kind: admission.KindChallenge, extra: true},
 		{name: "address preview", kind: admission.KindBlockIP, preview: true, repeatPreview: true},
 		{name: "range preview", kind: admission.KindBlockSubnet, preview: true, repeatPreview: true},
 		{name: "live address after preview", kind: admission.KindBlockIP, preview: true, wantGap: true},
@@ -70,5 +72,35 @@ func TestAdmissionLedgerDryRunRepeatNeedsTheSameEvidence(t *testing.T) {
 				t.Fatalf("notices = %d, critical gap = %v, want gap = %v", count, gap, tc.wantGap)
 			}
 		})
+	}
+}
+
+// One address can trip two checks. When the attack on one goes on, its newer
+// dry run answers the line, and each scan still repeats the other's old
+// observation. That address was already answered, so nothing is withheld.
+func TestAdmissionLedgerDryRunRepeatOfAnEarlierCheck(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.begin()
+	if err := f.l.StartLive(admission.LegacyHandover{}); err != nil {
+		t.Fatal(err)
+	}
+	challenge := func(cursor string, age time.Duration) admission.Arrival {
+		a := f.arrival(evidenceSpec{cursor: cursor, age: age, severity: admission.SeverityCritical})
+		a.Request.Kind = admission.KindChallenge
+		return a
+	}
+	old := challenge("offset=1", time.Minute)
+	for _, a := range []admission.Arrival{old, challenge("offset=2", 0)} {
+		got := f.arrive(a)[0]
+		if got.Err != nil || !got.Created {
+			t.Fatalf("arrival = %+v", got)
+		}
+		if _, _, err := f.l.EndDryRun(got.Candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantLedgerReason(t, "repeat", f.arrive(old)[0].Err, admission.ReasonStale)
+	if gap := f.l.Status().Notices.LastCriticalGap; !gap.IsZero() {
+		t.Fatalf("the repeat was reported as a gap: %+v", f.notices())
 	}
 }
