@@ -77,10 +77,10 @@ func TestRestoredSprayWaitsForItsOwnAttestation(t *testing.T) {
 	cfg.Root = func(f alert.Finding) PreparedRoot { return PreparedRoot{Finding: f, Err: refusal} }
 	var requests []string
 	var last PreparedRoot
-	cfg.OnSprayBlock = func(_, _ string, _ time.Duration, findingID string, root PreparedRoot) bool {
+	cfg.OnSprayBlock = func(_, _ string, _ time.Duration, findingID string, root PreparedRoot) BlockAnswer {
 		requests = append(requests, findingID)
 		last = root
-		return true
+		return BlockLive
 	}
 	second := NewCorrelator(cfg)
 	second.Restore(snapshot)
