@@ -341,7 +341,7 @@ The lifetimes in the table are what the older blocking path applies. Admission f
 - Lifetimes longer than `auto_response.block_expiry` stay with the older path while admission previews them.
 - An unknown outcome that outlasts `auto_response.block_expiry` is checked once that time has passed since the block was reserved, and frees its slot when nothing of it remains. Shortening the lease brings this check forward. If the firewall still holds the block, recovery checks again at its original expiry.
 - When a block might have evicted another admission block, early retirement releases only the new block's slot. The earlier block stays claimed until its own expiry.
-- When several requests for one address wait together, the block lasts as long as the longest request admission applies. A preview never lengthens the block, including a block requested by central intelligence.
+- When several requests for one address wait together, the block lasts as long as the longest request admission applies. A request it only previews never lengthens the block.
 - A retry keeps an earlier attempt's absolute expiry, even after the cap is lowered.
 - It does not turn a non-positive lifetime into a permanent block.
 - The older path never lengthens a block that admission applied while it stands.

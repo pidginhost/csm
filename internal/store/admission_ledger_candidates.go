@@ -309,11 +309,6 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 	longer := cur.State == admission.StateQueued && cur.Attempts == 0 && !cur.Preview && !req.Preview &&
 		cur.Key.Kind.Block() && !centralArrival(req, primary) && l.outlasts(req, primary, cur)
 	var merged []admission.EvidenceID
-	if upgrade {
-		// A local preview may have claimed a central preview. Only an
-		// executable local request may enable a long first reservation.
-		cur.Central = centralMark(req.Kind, req.Entry)
-	}
 	if upgrade || longer {
 		cur.Preview, cur.PreviewTTL = false, req.PreviewTTL
 		cur.Entry, cur.Check, cur.FindingID = req.Entry, primary.Check(), primary.FindingID()
@@ -355,7 +350,7 @@ func (l *AdmissionLedger) coalesceTx(q *queueTx, cur admission.Candidate, ids []
 			return admission.Candidate{}, false, err
 		}
 	}
-	if local && (!req.Preview || cur.Preview || cur.Attempts != 0) {
+	if local {
 		if _, err = q.claimLocal(&cur, req, primary); err != nil {
 			return admission.Candidate{}, false, err
 		}
