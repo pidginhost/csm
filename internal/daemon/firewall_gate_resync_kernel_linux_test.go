@@ -189,6 +189,46 @@ func TestKernelRollbackLeavesOtherTablesAlone(t *testing.T) {
 	}
 }
 
+func TestKernelRollbackAcrossUpgrade(t *testing.T) {
+	isolatedNetns(t)
+	path := os.Getenv("PATH")
+	_, confirm, rollback, _, _ := setupFirewallDeadmanState(t)
+	t.Setenv("PATH", path)
+	conn, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.AddTable(&nftables.Table{Name: "csm_chal", Family: nftables.TableFamilyINet})
+	conn.AddTable(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet})
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, confirm, "pending")
+	writeTestFile(t, rollback, "flush ruleset\ntable ip other {\n}\n"+
+		"table inet csm {\n\tchain saved {\n\t\taccept comment \"a\n}\nb\"\n\t}\n}\n")
+	firewallDeadmanMu.Lock()
+	err = restoreFirewallRollback(confirm, rollback, []byte("pending"))
+	firewallDeadmanMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ListChain(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet}, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := conn.ListTables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]nftables.TableFamily)
+	for _, table := range tables {
+		got[table.Name] = table.Family
+	}
+	want := map[string]nftables.TableFamily{"csm": nftables.TableFamilyINet, "csm_chal": nftables.TableFamilyINet}
+	if len(tables) != len(want) || !maps.Equal(got, want) {
+		t.Fatalf("tables after rollback = %v, want %v", got, want)
+	}
+}
+
 // The saved and live tables can independently be absent. Exercise the
 // reset on an empty namespace and when a candidate created the table.
 func TestKernelRollbackMissingTable(t *testing.T) {
@@ -209,8 +249,12 @@ func TestKernelRollbackMissingTable(t *testing.T) {
 	}
 	restore := func(wantPresent bool) {
 		t.Helper()
+		cmd, err := firewallRollbackCommand(rollback)
+		if err != nil {
+			t.Fatal(err)
+		}
 		firewallDeadmanMu.Lock()
-		err := restoreFirewallKernel(rollback)
+		err = restoreFirewallKernel(rollback, cmd)
 		firewallDeadmanMu.Unlock()
 		if err != nil {
 			t.Fatal(err)
