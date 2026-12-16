@@ -32,9 +32,9 @@ func TestRestoredIncidentRevalidatesItsAddressEvidence(t *testing.T) {
 					return check == "modsec_csm_block_escalation" && sev == alert.Critical
 				},
 				AutoBlock: IncidentAutoBlockConfig{Enabled: true, BlockAtSeverity: "critical"},
-				OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool {
+				OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 					calls++
-					return true
+					return BlockLive
 				},
 			}
 			inc := Incident{

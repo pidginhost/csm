@@ -17,17 +17,23 @@ import (
 	"github.com/pidginhost/csm/internal/reporting"
 )
 
-// An incident block admission takes counts as requested, so the correlator
-// latches it once instead of asking again on every merge, and no legacy
-// block is applied.
-func TestIncidentBlockAdmissionTakesIsRequested(t *testing.T) {
+// An incident block admission accepts is only pending: admission can still
+// refuse it, so it is not reported live, and no legacy block is applied. One
+// refused on its evidence can never apply and settles the request.
+func TestIncidentBlockAdmissionTakesIsPending(t *testing.T) {
 	cfg, b := applyWiringSetup(t)
 	a := withRecordingAdmission(t)
 	a.executes = true
 	d := New(cfg, nil, nil, "")
-	requested, err := d.applyIncidentBlock("203.0.113.98", "CSM incident: brute force", time.Hour, "fid", incident.PreparedRoot{}, admission.EntryIncident)
-	if !requested || err != nil || len(b.calls) != 0 {
-		t.Fatalf("applyIncidentBlock = %v, %v, legacy calls %+v; want requested with no legacy block", requested, err, b.calls)
+	live, err := d.applyIncidentBlock("203.0.113.98", "CSM incident: brute force", time.Hour, "fid", incident.PreparedRoot{}, admission.EntryIncident)
+	if live || !errors.Is(err, checks.ErrBlockTakenByAdmission) || len(b.calls) != 0 {
+		t.Fatalf("applyIncidentBlock = %v, %v, legacy calls %+v; want pending with no legacy block", live, err, b.calls)
+	}
+	f := observedBruteForce("203.0.113.98")
+	f.Attribution = admission.AttributionTrustedHTTPChain
+	live, err = d.applyIncidentBlock("203.0.113.98", "CSM incident: brute force", time.Hour, "fid", incident.PreparedRoot{Finding: f}, admission.EntryIncident)
+	if !live || err != nil || len(b.calls) != 0 {
+		t.Fatalf("applyIncidentBlock = %v, %v, legacy calls %+v; want the evidence refusal settled", live, err, b.calls)
 	}
 }
 

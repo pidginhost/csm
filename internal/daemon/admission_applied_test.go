@@ -73,6 +73,7 @@ func TestAdmissionRecordsAppliedBlocks(t *testing.T) {
 
 	d := New(&config.Config{StatePath: dir}, nil, nil, "")
 	opts := d.admissionOptions(nil)
+	withIncidentsReady(t)
 	if opts.Applied == nil {
 		t.Fatal("production hands applied blocks to no one")
 	}
@@ -326,6 +327,7 @@ func TestAppliedPrefixRowMarksLegacyState(t *testing.T) {
 	cfg.AutoResponse.Enabled, cfg.AutoResponse.BlockIPs = true, true
 	d := New(cfg, st, nil, "")
 	opts := d.admissionOptions(nil)
+	withIncidentsReady(t)
 	stop, served := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(served)

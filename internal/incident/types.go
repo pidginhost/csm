@@ -7,6 +7,7 @@ package incident
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,6 +144,11 @@ type Incident struct {
 	// saying "already blocked" did not, so an attack that outlasted its
 	// expiry was never blocked again.
 	AutoBlock AutoBlockState `json:"auto_block,omitzero"`
+	// BlockRequest is the block admission holds for this incident. It is kept
+	// across a restart, as the block can apply after one.
+	BlockRequest BlockRequest `json:"block_request,omitzero"`
+	// EarlierBlockRequests keeps retries eligible for delayed audit delivery.
+	EarlierBlockRequests []BlockRequest `json:"earlier_block_requests,omitempty"`
 	// RemoteIPEvidence records that a finding whose address is attacker
 	// evidence named the correlation key's remote IP. Like CompoundFlags it
 	// survives timeline trimming, which may drop that finding's event.
@@ -161,8 +167,64 @@ type Incident struct {
 	evidenceUntil time.Time
 }
 
+// BlockAnswer is what the firewall hand-off did with a block request.
+type BlockAnswer uint8
+
+const (
+	// BlockDeclined blocked nothing: a later finding asks again.
+	BlockDeclined BlockAnswer = iota
+	// BlockLive settled the request for its whole lifetime.
+	BlockLive
+	// BlockPending left the request to admission, which can still refuse it.
+	// Only a block reported through BlocksApplied counts.
+	BlockPending
+)
+
+// blockRequestHold is how long an incident waits before it asks admission for
+// the same block again. A repeat joins a request still waiting there.
+const blockRequestHold = time.Minute
+
+// BlockRequest is a block left to admission whose outcome is not known.
+type BlockRequest struct {
+	Root admission.EvidenceID `json:"root,omitempty"`
+	IP   string               `json:"ip,omitempty"`
+	TTL  time.Duration        `json:"ttl,omitempty"`
+	At   time.Time            `json:"at,omitzero"`
+	// Action and Details are the timeline entry the applied block earns.
+	Action  string `json:"action,omitempty"`
+	Details string `json:"details,omitempty"`
+}
+
+func (r BlockRequest) held(now time.Time) bool {
+	age := now.Sub(r.At)
+	return r.IP != "" && age >= 0 && age < blockRequestHold
+}
+
+// AppliedBlock is an address block admission verified in the firewall.
+type AppliedBlock struct {
+	Roots         []admission.EvidenceID
+	IP            string
+	At, ExpiresAt time.Time
+}
+
+// A merged block can have another primary finding, but must include the
+// request's evidence. Compare expiry to the request, not the outcome time:
+// admission retries keep the expiry fixed at their first attempt.
+func (b AppliedBlock) answers(r BlockRequest) bool {
+	if r.IP == "" || normalizeIncidentRemoteIP(b.IP) != r.IP ||
+		b.At.Before(r.At) || b.At.After(r.At.Add(admission.QueueAgeLimit+blockRequestHold)) ||
+		!b.ExpiresAt.After(b.At) || b.ExpiresAt.Before(r.At.Add(r.TTL)) {
+		return false
+	}
+	if r.Root == "" {
+		return len(b.Roots) == 0
+	}
+	// A full block has dropped the findings merged past its limit.
+	return len(b.Roots) >= admission.MaxRoots || slices.Contains(b.Roots, r.Root)
+}
+
 // AutoBlockState is the escalation ladder's memory for one incident. Count is
-// how many blocks the hand-off has requested and ExpiresAt when the most
+// how many blocks the hand-off has placed and ExpiresAt when the most
 // recent one lapses. A zero ExpiresAt with a nonzero Count is a permanent
 // block from an operator or an older build, and nothing re-requests it. Reset
 // when the incident leaves an active status, so a later recurrence starts

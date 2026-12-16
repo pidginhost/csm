@@ -20,9 +20,9 @@ func TestCorrelatorIgnoresPostureFindings(t *testing.T) {
 					Enabled:         true,
 					BlockAtSeverity: "critical",
 				},
-				OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) bool {
+				OnIncidentBlock: func(_, _ string, _ time.Duration, _ string, _ PreparedRoot) BlockAnswer {
 					blockCalls++
-					return true
+					return BlockLive
 				},
 			})
 			f := alert.Finding{
