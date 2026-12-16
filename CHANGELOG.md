@@ -9,10 +9,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
-### Security
-
-- A delayed or unrelated block for the same address no longer stops an incident from requesting its own block.
-
 ### Changed
 
 - Incident and spray blocks now wait for fresh attack evidence, including when a previous block expires.

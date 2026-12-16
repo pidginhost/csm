@@ -219,7 +219,8 @@ func (b AppliedBlock) answers(r BlockRequest) bool {
 	if r.Root == "" {
 		return len(b.Roots) == 0
 	}
-	return slices.Contains(b.Roots, r.Root)
+	// A full block has dropped the findings merged past its limit.
+	return len(b.Roots) >= admission.MaxRoots || slices.Contains(b.Roots, r.Root)
 }
 
 // AutoBlockState is the escalation ladder's memory for one incident. Count is
