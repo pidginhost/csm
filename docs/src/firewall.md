@@ -194,9 +194,11 @@ Backup and store export omit this transient state, so restoring an archive canno
 
 `csm firewall apply-confirmed <minutes>` applies the firewall settings from disk and starts a rollback timer. `csm firewall confirm` accepts the current ruleset and engine configuration and cancels that timer.
 
-If CSM finds its firewall table but cannot save a complete copy, it stops before applying the change. If the table was absent, rollback removes the table created by the change.
+CSM stops before applying the change if it cannot list the tables or save a complete copy of its own table. If the table was absent, rollback removes the table created by the change.
 
 If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched.
+
+An older version may have saved every table. If CSM cannot isolate its table after an upgrade, it logs a warning and loads the original snapshot to recover access. This can undo changes to other tables. An empty or incomplete snapshot header leaves the window pending for inspection.
 
 The firewall check uses the baseline from the last successful apply before the window opened. Outside edits still trigger a finding. If the window has no saved baseline, reapply the firewall to restore integrity monitoring.
 
