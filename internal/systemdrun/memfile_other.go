@@ -11,5 +11,13 @@ func memoryFile() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f, os.Remove(f.Name())
+	return unlinkStdio(f)
+}
+
+func unlinkStdio(f *os.File) (*os.File, error) {
+	if err := os.Remove(f.Name()); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }

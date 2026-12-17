@@ -3,6 +3,7 @@ package systemdrun
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -23,8 +24,7 @@ func RunCmd(cmd *exec.Cmd) error {
 	}
 	stdio, err := fileStdio(cmd)
 	if err != nil {
-		// Pipes still work wherever no policy refuses them.
-		return cmd.Run()
+		return err
 	}
 	defer stdio.close()
 	// Past this point the input may be partly read, so a failure is final.
@@ -41,22 +41,70 @@ func RunCmd(cmd *exec.Cmd) error {
 // Output is RunCmd returning the command's standard output. As with
 // exec.Cmd.Output, an ExitError carries standard error unless cmd captures it.
 func Output(cmd *exec.Cmd) ([]byte, error) {
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	capture := cmd.Stderr == nil
-	if capture {
-		cmd.Stderr = &stderr
+	if filepath.Base(cmd.Path) != "systemd-run" {
+		return cmd.Output()
 	}
-	err := RunCmd(cmd)
+	if cmd.Stdout != nil {
+		return nil, errors.New("exec: Stdout already set")
+	}
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if cmd.Stderr != nil {
+		err := RunCmd(cmd)
+		return stdout.Bytes(), err
+	}
+	// Only read diagnostics on failure. Copying the whole file into a
+	// buffer would defeat exec.Output's bound even for successful helpers.
+	stderr, err := memoryFile()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stderr.Close() }()
+	cmd.Stderr = stderr
+	err = RunCmd(cmd)
 	var exit *exec.ExitError
-	if capture && errors.As(err, &exit) {
-		exit.Stderr = stderr.Bytes()
+	if errors.As(err, &exit) {
+		var readErr error
+		exit.Stderr, readErr = exitDiagnostics(stderr)
+		if readErr != nil {
+			return stdout.Bytes(), errors.Join(err, readErr)
+		}
 	}
 	return stdout.Bytes(), err
 }
 
+// Match exec.Cmd.Output's prefix and suffix without moving the unit's offset.
+func exitDiagnostics(f *os.File) ([]byte, error) {
+	const keep = 32 << 10
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size <= 2*keep {
+		return io.ReadAll(io.NewSectionReader(f, 0, size))
+	}
+	msg := fmt.Sprintf("\n... omitting %d bytes ...\n", size-2*keep)
+	buf := make([]byte, 2*keep+len(msg))
+	if _, err = f.ReadAt(buf[:keep], 0); err != nil {
+		return nil, err
+	}
+	copy(buf[keep:], msg)
+	_, err = f.ReadAt(buf[keep+len(msg):], size-keep)
+	return buf, err
+}
+
 // CombinedOutput is RunCmd returning standard output and standard error.
 func CombinedOutput(cmd *exec.Cmd) ([]byte, error) {
+	if filepath.Base(cmd.Path) != "systemd-run" {
+		return cmd.CombinedOutput()
+	}
+	if cmd.Stdout != nil {
+		return nil, errors.New("exec: Stdout already set")
+	}
+	if cmd.Stderr != nil {
+		return nil, errors.New("exec: Stderr already set")
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := RunCmd(cmd)
@@ -78,23 +126,38 @@ type stdioFiles struct {
 // fileStdio replaces cmd's readers and writers with files. On error cmd is
 // left as it was, with its input unread.
 func fileStdio(cmd *exec.Cmd) (_ *stdioFiles, err error) {
+	// Explicit pipes are *os.File too. Copying one synchronously could
+	// block forever on a peer waiting for the command to start.
+	for _, stream := range []any{cmd.Stdin, cmd.Stdout, cmd.Stderr} {
+		if f, ok := stream.(*os.File); ok {
+			info, statErr := f.Stat()
+			if statErr != nil {
+				return nil, statErr
+			}
+			if info.Mode()&os.ModeNamedPipe != 0 {
+				return nil, errors.New("systemdrun: cannot pass a pipe to systemd-run")
+			}
+		}
+	}
 	s := &stdioFiles{}
 	defer func() {
 		if err != nil {
 			s.close()
 		}
 	}()
-	stdin, stdout, stderr := cmd.Stdin, cmd.Stdout, cmd.Stderr
-	if stdout, err = s.output(cmd.Stdout); err != nil {
+	stdout, err := s.output(cmd.Stdout)
+	if err != nil {
 		return nil, err
 	}
+	var stderr io.Writer
 	if needsFile(cmd.Stderr) && sameWriter(cmd.Stderr, cmd.Stdout) {
 		// One file keeps the two streams in the order they were written.
 		stderr = stdout
 	} else if stderr, err = s.output(cmd.Stderr); err != nil {
 		return nil, err
 	}
-	if needsFile(cmd.Stdin) {
+	stdin := cmd.Stdin
+	if needsFile(stdin) {
 		if s.input, err = s.newFile(); err != nil {
 			return nil, err
 		}

@@ -54,6 +54,66 @@ func TestOutputKeepsExitStatusAndStderr(t *testing.T) {
 	}
 }
 
+func TestOutputBoundsExitDiagnostics(t *testing.T) {
+	const body = "printf start >&2; head -c 100000 /dev/zero >&2; printf end >&2; exit 7"
+	diagnostics := func(out []byte, err error) []byte {
+		t.Helper()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 7 || len(out) != 0 {
+			t.Fatalf("stdout size=%d err=%v", len(out), err)
+		}
+		return exit.Stderr
+	}
+	want := diagnostics(exec.Command("sh", "-c", body).Output())
+	for _, cmd := range []*exec.Cmd{exec.Command("sh", "-c", body), fakeSystemdRun(t, body)} {
+		got := diagnostics(Output(cmd))
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s: got %d bytes, want exec.Output's %d bytes including both ends", cmd.Path, len(got), len(want))
+		}
+	}
+}
+
+func TestOutputRejectsConfiguredStreamsBeforeStart(t *testing.T) {
+	for _, tc := range []struct {
+		run    func(*exec.Cmd) ([]byte, error)
+		stream string
+	}{{Output, "Stdout"}, {CombinedOutput, "Stdout"}, {CombinedOutput, "Stderr"}} {
+		cmd := fakeSystemdRun(t, "exit 0")
+		var buf bytes.Buffer
+		if tc.stream == "Stdout" {
+			cmd.Stdout = &buf
+		} else {
+			cmd.Stderr = &buf
+		}
+		if _, err := tc.run(cmd); err == nil || !strings.Contains(err.Error(), tc.stream) || cmd.Process != nil {
+			t.Errorf("configured %s: err=%v started=%t", tc.stream, err, cmd.Process != nil)
+		}
+	}
+}
+
+func TestRunCmdRejectsExplicitPipes(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	for _, stream := range []string{"stdin", "stdout", "stderr"} {
+		cmd := fakeSystemdRun(t, "exit 0")
+		switch stream {
+		case "stdin":
+			cmd.Stdin = r
+		case "stdout":
+			cmd.Stdout = w
+		case "stderr":
+			cmd.Stderr = w
+		}
+		if err := RunCmd(cmd); err == nil || cmd.Process != nil {
+			t.Errorf("%s pipe: err=%v started=%t", stream, err, cmd.Process != nil)
+		}
+	}
+}
+
 type failingReader struct{ sent bool }
 
 func (r *failingReader) Read(p []byte) (int, error) {
