@@ -93,7 +93,7 @@ var (
 	eximRun      = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		// #nosec G204 -- name is either the resolved systemd-run path or Exim,
 		// and args contain fixed flags plus validated Exim message IDs.
-		return exec.CommandContext(ctx, name, args...).Output()
+		return systemdrun.Output(exec.CommandContext(ctx, name, args...))
 	}
 )
 

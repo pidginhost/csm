@@ -62,4 +62,13 @@ systemctl is-active --quiet csm.service || { echo "ERROR: csm.service is not act
 restarts=$(systemctl show csm.service -p NRestarts --value)
 [[ "$restarts" = 0 ]] || { echo "ERROR: csm.service restarted $restarts times" >&2; exit 1; }
 /opt/csm/csm status > /dev/null
+# The daemon hands every config save to a helper service, with the new config
+# on its stdin. An access control that refuses that leaves settings read-only.
+/opt/csm/csm baseline --confirm
+# Refused helpers and scan workers leave the daemon active but not scanning.
+if journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show csm.service -p InvocationID --value)" --no-pager -o cat |
+    grep -F 'Failed to start transient service unit'; then
+    echo "ERROR: the daemon could not start its helper services" >&2
+    exit 1
+fi
 echo "CSM_SERVICE_START_PASS $1"

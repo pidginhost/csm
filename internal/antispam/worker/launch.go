@@ -87,7 +87,7 @@ func Run(ctx context.Context, req antispam.Request) (antispam.Result, error) {
 		stdout := cappedBuffer{limit: maxResultBytes}
 		stderr := cappedBuffer{limit: maxStderr}
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err := cmd.Run()
+		err := systemdrun.RunCmd(cmd)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				err = ctxErr

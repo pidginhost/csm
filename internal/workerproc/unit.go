@@ -218,7 +218,7 @@ func startUnit(ctx context.Context, cfg UnitConfig, h *unitHooks) (*unitProcess,
 	if err := h.configureSlice(startCtx, unitSlice(cfg.Prefix)); err != nil {
 		return nil, fmt.Errorf("configure worker slice: %w", err)
 	}
-	conn, childFile, err := workerSocket()
+	conn, childFile, err := systemdrun.Socket()
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +233,8 @@ func startUnit(ctx context.Context, cfg UnitConfig, h *unitHooks) (*unitProcess,
 	// Not CommandContext: ending the request must not kill the worker.
 	cmd := exec.Command(name, args...) // #nosec G204 -- systemd-run with fixed flags and the daemon's own binary.
 	// The worker's output is untrusted: it reaches the log quoted and capped.
-	stderrR, stderrW, err := os.Pipe()
+	// A socket, like its stdio: see systemdrun.RunCmd on pipes and SELinux.
+	stderrR, stderrW, err := systemdrun.Socket()
 	if err != nil {
 		_ = childFile.Close()
 		_ = conn.Close()
