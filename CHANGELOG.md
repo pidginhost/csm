@@ -37,6 +37,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `csm status --json` now lists enabled mail spray, ASN crawl and netblock range previews, and the comparison report checks their coverage.
 - FTP password attacks stay blocked when a cPanel update writes the FTP server settings again without changing them.
 - CSM now starts and scans on AlmaLinux, Rocky Linux and RHEL 9 and 10 with SELinux enforcing.
+- Starting the firewall for the first time no longer freezes SSH sessions that are already open.
 
 ## [4.19.0] - 2026-12-16
 
