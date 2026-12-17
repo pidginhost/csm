@@ -10,7 +10,6 @@ The daemon can write these configuration directories when they exist:
 
 | Directory | Runtime writer |
 | --- | --- |
-| `/etc/audit` | CSM audit rules and `augenrules` generated configuration |
 | `/etc/modprobe.d` | Repair of an existing, opted-in AF_ALG mitigation marker |
 | `/etc/apache2/conf.d` | cPanel Apache/LiteSpeed challenge snippet, virtual patches, and default overrides |
 | `/etc/apache2/conf-enabled` | Debian Apache challenge snippet |
@@ -35,6 +34,10 @@ A custom ModSecurity override location needs a drop-in that grants only its pare
 ### What the daemon cannot write
 
 The daemon cannot write arbitrary files directly under `/etc`, SSH configuration, account databases, or systemd unit files.
+
+The daemon also cannot write `/etc/audit`. At startup it compares its audit rules with the installed file. If they differ, it runs `csm audit-rules-deploy` in a short-lived service that writes the file and runs `augenrules --load`.
+
+The SELinux policy on RHEL 8, 9 and 10 and their rebuilds does not let systemd make `/etc/audit` writable for one service. Do not add it to `ReadWritePaths=` in a drop-in: with SELinux enforcing, CSM then fails to start with `226/NAMESPACE`.
 
 Two AF_ALG changes happen outside the daemon's own write access:
 

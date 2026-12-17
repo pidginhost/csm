@@ -62,6 +62,36 @@ func TestDeployWritesRulesAndReloads(t *testing.T) {
 	}
 }
 
+func TestEnsureDeployedDeploysOnlyOnDrift(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm.rules")
+	deploys := 0
+	deploy := func() error { deploys++; return nil }
+
+	if redeployed, err := ensureDeployed(path, rules, deploy); err != nil || !redeployed || deploys != 1 {
+		t.Fatalf("missing rules: redeployed=%v err=%v deploys=%d", redeployed, err, deploys)
+	}
+	if err := os.WriteFile(path, []byte("# older rules\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if redeployed, err := ensureDeployed(path, rules, deploy); err != nil || !redeployed || deploys != 2 {
+		t.Fatalf("drifted rules: redeployed=%v err=%v deploys=%d", redeployed, err, deploys)
+	}
+	if err := os.WriteFile(path, []byte(rules), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if redeployed, err := ensureDeployed(path, rules, deploy); err != nil || redeployed || deploys != 2 {
+		t.Fatalf("current rules: redeployed=%v err=%v deploys=%d", redeployed, err, deploys)
+	}
+}
+
+func TestEnsureDeployedReportsDeployFailure(t *testing.T) {
+	want := errors.New("deploy failed")
+	redeployed, err := ensureDeployed(filepath.Join(t.TempDir(), "csm.rules"), rules, func() error { return want })
+	if redeployed || !errors.Is(err, want) {
+		t.Fatalf("redeployed=%v err=%v, want the deploy failure", redeployed, err)
+	}
+}
+
 func TestRemoveMissingRulesSucceedsWithoutAugenrules(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.rules")
 	runCalled := false
