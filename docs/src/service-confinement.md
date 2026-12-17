@@ -112,6 +112,8 @@ A scope unit is unsuitable for this work because it inherits the calling process
 
 `systemd-run` hands a helper's input and output to systemd over the system bus. With SELinux enforcing, the policy on RHEL 9 and 10 and their rebuilds refuses pipes there, and the helper then never starts. CSM therefore uses memory-backed files for helpers and sockets for the workers below.
 
+The RHEL 8 policy refuses sockets instead. With SELinux enforcing there, CSM starts and its helpers work, but expect the scan workers not to start. CloudLinux 8 and cPanel hosts normally run with SELinux off and are not affected.
+
 If CSM cannot prepare those files, it stops that launch before starting `systemd-run`. A helper never receives a partially copied request.
 
 ## Parse worker units
