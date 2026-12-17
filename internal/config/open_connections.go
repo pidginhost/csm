@@ -234,16 +234,18 @@ func (p *connPolicy) loadState(state *firewall.FirewallState) {
 	}
 }
 
-// inboundRefusal returns the relevant setting, or "firewall" for a saved
-// block that changing a public port list cannot lift.
+// inboundRefusal returns the setting that refuses a new connection from ip to
+// a local port, or "" when the connection is accepted or ip is blocked.
 func (p *connPolicy) inboundRefusal(ip netip.Addr, localPort uint16) string {
 	port := int(localPort)
 	if ip.Is6() && !p.fw.IPv6 || p.infra.contains(ip) || p.onPort[port].contains(ip) ||
 		(port == 80 || port == 443) && p.cloudflare.contains(ip) {
 		return ""
 	}
+	// A block is deliberate, and a blocked peer's sockets stay open until
+	// they time out: reporting them would warn on every host under attack.
 	if p.blocked[ip] || p.subnets.contains(ip) {
-		return "firewall"
+		return ""
 	}
 	if p.allowed[ip] || p.portAllowed[netip.AddrPortFrom(ip, localPort)] {
 		return ""
@@ -397,11 +399,7 @@ func probeOpenConnections(cfg *Config) []ValidationResult {
 				summary + " open connections the firewall policy would refuse"})
 			break
 		}
-		field := "firewall"
-		if g.key != "firewall" {
-			field += "." + g.key
-		}
-		results = append(results, ValidationResult{"warn", field, openConnectionMessage(g, counts[g], slices.Collect(maps.Keys(peers[g])))})
+		results = append(results, ValidationResult{"warn", "firewall." + g.key, openConnectionMessage(g, counts[g], slices.Collect(maps.Keys(peers[g])))})
 	}
 	return results
 }
@@ -424,8 +422,6 @@ func openConnectionMessage(g connGroup, count int, peers []netip.Addr) string {
 	}
 	const refused = ". The firewall refuses new connections. "
 	switch {
-	case g.key == "firewall":
-		return fmt.Sprintf("%s to port %d from %s, but a saved address or subnet block refuses new connections. Review the block.", open, g.port, list)
 	case g.key == "country_block":
 		return fmt.Sprintf("%s to port %d from %s, but country_block refuses new connections. Review the country policy.", open, g.port, list)
 	case g.key == "restricted_tcp":

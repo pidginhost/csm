@@ -426,7 +426,7 @@ The check runs in `csm doctor`, `csm validate --deep` and the Web UI firewall sa
 
 CSM infers direction from the local listeners in each Linux TCP table. IPv4 clients on dual-stack listeners use IPv4 policy. Without a matching listener, CSM treats the connection as outgoing. A passive FTP transfer is an exception when the same addresses have a control session on port 21 or 990 and the local data port is open to that client. A closed listener or a custom FTP control port can make direction ambiguous.
 
-If a warning names an address, subnet or country block, review that block before changing port lists. Opening the public port alone cannot override it. The check uses saved state and local country files in [firewall order](#allowlist-precedence). It does not predict rate limits.
+A warning that names `country_block` cannot be fixed by opening the port: review the country policy. A peer under a saved address or subnet block is never listed. The block is deliberate, and its connections stay open until they time out. The check uses saved state and local country files in [firewall order](#allowlist-precedence). It does not predict rate limits.
 
 What the check takes into account:
 

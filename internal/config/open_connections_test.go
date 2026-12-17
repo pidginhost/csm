@@ -587,15 +587,50 @@ func TestOpenConnectionsInboundOrder(t *testing.T) {
 	cfg.Firewall.DynDNSHosts = []string{"office.example.com"}
 	writeFirewallState(t, cfg, "state.json", `{"allowed":[{"ip":"198.51.100.7","source":"dyndns"}]}`)
 	wantNoWarning(t, cfg)
-	writeFirewallState(t, cfg, "state.json", `{"allowed":[{"ip":"198.51.100.7","source":"dyndns"}],"blocked_nets":[{"cidr":"198.51.100.0/24"}]}`)
-	wantOneWarning(t, cfg, "firewall", "port 8080", "block")
-	writeFirewallState(t, cfg, "state.json", `{"blocked":[{"ip":"198.51.100.7"}],"port_allowed":[{"ip":"198.51.100.7","port":8080}]}`)
-	wantOneWarning(t, cfg, "firewall", "port 8080", "block")
 	cfg.Firewall.TCPInAllow = []firewall.InAllowRule{{Port: 8080, Sources: []string{"198.51.100.7"}}}
 	wantNoWarning(t, cfg)
 	cfg.Firewall.TCPInAllow = nil
 	cfg.InfraIPs = []string{"198.51.100.7"}
 	wantNoWarning(t, cfg)
+}
+
+// A blocked peer's sockets stay open until they time out. The block is
+// deliberate, so it is never reported, whatever the port policy says.
+func TestOpenConnectionsBlockedPeerIsNotReported(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		tcpIn       []int
+	}{
+		{"address block on an open port", `{"blocked":[{"ip":"198.51.100.7"}]}`, []int{8080}},
+		{"address block on a closed port", `{"blocked":[{"ip":"198.51.100.7"}]}`, []int{22}},
+		{"subnet block on an open port", `{"blocked_nets":[{"cidr":"198.51.100.0/24"}]}`, []int{8080}},
+		{"subnet block on a closed port", `{"blocked_nets":[{"cidr":"198.51.100.0/24"}]}`, []int{22}},
+		{"blocked country as well", `{"blocked":[{"ip":"198.51.100.7"}]}`, []int{8080}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useTCPTable(t, proxyClient...)
+			cfg := openConnConfig(t)
+			cfg.Firewall.TCPIn = tc.tcpIn
+			cfg.Firewall.CountryBlock = []string{"US"}
+			cfg.Firewall.CountryDBPath = t.TempDir()
+			if err := os.WriteFile(filepath.Join(cfg.Firewall.CountryDBPath, "US.cidr"), []byte("198.51.100.0/24\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeFirewallState(t, cfg, "state.json", tc.state)
+			wantNoWarning(t, cfg)
+		})
+	}
+}
+
+// Another peer on the same closed port is still reported next to a blocked one.
+func TestOpenConnectionsBlockedPeerDoesNotHideOthers(t *testing.T) {
+	useTCPTable(t, append(append([]testSocket{}, proxyClient...), open("192.0.2.10:8080", "203.0.113.4:51000"))...)
+	cfg := openConnConfig(t)
+	writeFirewallState(t, cfg, "state.json", `{"blocked":[{"ip":"198.51.100.7"}]}`)
+	got := openConnWarnings(cfg)
+	if len(got) != 1 || !strings.Contains(got[0].Message, "203.0.113.4") || strings.Contains(got[0].Message, "198.51.100.7") {
+		t.Fatalf("want one warning naming only the peer that is not blocked, got %v", got)
+	}
 }
 
 func TestOpenConnectionsCloudflareFamilies(t *testing.T) {
