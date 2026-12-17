@@ -19,10 +19,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - Incident and spray blocks now wait for fresh attack evidence, including when a previous block expires.
 
-### Security
-
-- FTP blocking continues after cPanel rewrites unchanged settings and pauses if CSM cannot confirm the running server loaded them.
-
 ### Fixed
 
 - The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.
@@ -39,6 +35,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - A timed firewall rollback now restores only CSM's own rules and no longer disturbs Docker's published ports or other tools' rules.
 - CSM no longer reports a successful firewall rollback when the saved snapshot is empty.
 - `csm status --json` now lists enabled mail spray, ASN crawl and netblock range previews, and the comparison report checks their coverage.
+- FTP password attacks stay blocked when a cPanel update writes the FTP server settings again without changing them.
 
 ## [4.19.0] - 2026-12-16
 
