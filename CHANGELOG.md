@@ -9,11 +9,27 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Highlights
+
+- CSM now starts and scans on AlmaLinux, Rocky Linux and RHEL 9 and 10 with SELinux enforcing.
+- Starting the firewall for the first time no longer freezes SSH sessions that are already open.
+- A timed firewall rollback now restores only CSM's own rules and no longer disturbs Docker's published ports or other tools' rules.
+- CSM now detects and blocks login attacks on sites behind haproxy. Run `csm doctor` to see whether your haproxy log needs changes.
+- Malicious scripts, phishing pages and phishing kits in `.config` folders now raise an alert as soon as they are written.
+- FTP password attacks stay blocked after cPanel updates.
+- `csm validate` now warns about `infra_ips` entries CSM cannot use. Check yours after upgrading.
+
+### Security
+
+- Malicious scripts, phishing pages and phishing kits in `.config` folders now raise an alert as soon as they are written.
+- FTP password attacks stay blocked when a cPanel update writes the FTP server settings again without changing them.
+- A process that writes a system file in many small steps now raises a few alerts instead of thousands, and no longer crowds out alerts about other files.
+
 ### Added
 
-- `csm status` now shows which automatic block paths admission runs, which it only previews or forecasts, and when admission is held.
 - CSM now detects and blocks WordPress, XML-RPC and admin panel login attacks that pass through haproxy. `csm doctor` says what to change when it cannot see them.
 - `csm doctor` now warns when the web access log holds no request CSM can read.
+- `csm status` now shows which automatic block paths admission runs, which it only previews or forecasts, and when admission is held.
 
 ### Changed
 
@@ -21,25 +37,33 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.
-- When several block requests for one address wait together, the block now lasts as long as the longest request.
-- The admission preview now records a longer block requested while another block for the same address is waiting.
-- An incident whose queued block is never applied now asks for the same block again when the attack continues.
-- CSM no longer reports a critical response as withheld when an address it already answered shows up again in the same logs.
-- A process that writes a system file in many small steps now raises a few alerts instead of thousands, and no longer crowds out alerts about other files.
-- Alerts about changed system files are now kept and sent later when CSM is too busy to send them at once.
-- CSM no longer repeats the same skipped subnet message in its log every few seconds.
+#### Platform
+
+- CSM now starts and scans on AlmaLinux, Rocky Linux and RHEL 9 and 10 with SELinux enforcing.
 - Stopping CSM no longer logs a Web UI error.
-- Clean PHP cache files in an account's private CageFS temporary folder no longer raise critical alerts. Malicious files there still do.
-- Malicious scripts, phishing pages and phishing kits in `.config` folders now raise an alert as soon as they are written.
+
+#### Firewall
+
+- Starting the firewall for the first time no longer freezes SSH sessions that are already open.
 - A timed firewall rollback now restores only CSM's own rules and no longer disturbs Docker's published ports or other tools' rules.
 - CSM no longer reports a successful firewall rollback when the saved snapshot is empty.
-- `csm status --json` now lists enabled mail spray, ASN crawl and netblock range previews, and the comparison report checks their coverage.
-- FTP password attacks stay blocked when a cPanel update writes the FTP server settings again without changing them.
-- CSM now starts and scans on AlmaLinux, Rocky Linux and RHEL 9 and 10 with SELinux enforcing.
-- Starting the firewall for the first time no longer freezes SSH sessions that are already open.
 - `csm validate` now warns about `infra_ips` entries that are not an address, range or hostname. Settings refuses to save them.
 - Invalid infrastructure addresses no longer hide SSH and web UI lockout warnings.
+
+#### Automatic response
+
+- When several block requests for one address wait together, the block now lasts as long as the longest request.
+- An incident whose queued block is never applied now asks for the same block again when the attack continues.
+- The admission preview now records a longer block requested while another block for the same address is waiting.
+- The admission preview comparison now accepts the output of `csm status --json`; it used to refuse every real status file.
+- `csm status --json` now lists enabled mail spray, ASN crawl and netblock range previews, and the comparison report checks their coverage.
+- CSM no longer repeats the same skipped subnet message in its log every few seconds.
+
+#### Findings and alerts
+
+- Clean PHP cache files in an account's private CageFS temporary folder no longer raise critical alerts. Malicious files there still do.
+- CSM no longer reports a critical response as withheld when an address it already answered shows up again in the same logs.
+- Alerts about changed system files are now kept and sent later when CSM is too busy to send them at once.
 
 ## [4.19.0] - 2026-12-16
 
