@@ -14,8 +14,9 @@ import (
 )
 
 // readTUNTCP returns the next TCP segment this host sends out of fd from
-// port sport, or nil if none appears in time.
-func readTUNTCP(t *testing.T, fd int, sport uint16, wait time.Duration) []byte {
+// port sport to dst, or nil if none appears in time. Both sessions use the
+// same ports, and a retransmission from the other family may arrive first.
+func readTUNTCP(t *testing.T, fd int, sport uint16, dst net.IP, wait time.Duration) []byte {
 	t.Helper()
 	buf := make([]byte, 2048)
 	for deadline := time.Now().Add(wait); ; {
@@ -34,12 +35,17 @@ func readTUNTCP(t *testing.T, fd int, sport uint16, wait time.Duration) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		proto, segment := buf[9], buf[20:n]
-		if buf[0]>>4 == 6 {
-			proto, segment = buf[6], buf[40:n]
+		var offset int
+		switch {
+		case n >= 20 && buf[0]>>4 == 4 && buf[9] == unix.IPPROTO_TCP && dst.Equal(net.IP(buf[16:20])):
+			offset = int(buf[0]&0xf) * 4
+		case n >= 40 && buf[0]>>4 == 6 && buf[6] == unix.IPPROTO_TCP && dst.Equal(net.IP(buf[24:40])):
+			offset = 40
+		default:
+			continue
 		}
-		if proto == unix.IPPROTO_TCP && binary.BigEndian.Uint16(segment) == sport {
-			return append([]byte(nil), segment...)
+		if offset >= 20 && n >= offset+20 && binary.BigEndian.Uint16(buf[offset:]) == sport {
+			return buf[offset:n]
 		}
 	}
 }
@@ -66,6 +72,7 @@ func TestKernelFirstApplyKeepsOpenConnections(t *testing.T) {
 
 	type session struct {
 		name string
+		peer net.IP
 		conn net.Conn
 	}
 	var sessions []session
@@ -79,8 +86,9 @@ func TestKernelFirstApplyKeepsOpenConnections(t *testing.T) {
 		}
 		defer func() { _ = listener.Close() }()
 		sendClientTCP(t, client, tc.client, tc.host, 40100, 22, 1, 0, tcpSYN)
-		synAck := readTUNTCP(t, client, 22, 2*time.Second)
-		if synAck == nil {
+		peer := net.ParseIP(tc.client)
+		synAck := readTUNTCP(t, client, 22, peer, 2*time.Second)
+		if synAck == nil || synAck[13]&(tcpSYN|tcpACK) != tcpSYN|tcpACK {
 			t.Fatalf("%s: no SYN-ACK", tc.name)
 		}
 		sendClientTCP(t, client, tc.client, tc.host, 40100, 22, 2, binary.BigEndian.Uint32(synAck[4:])+1, tcpACK)
@@ -92,17 +100,25 @@ func TestKernelFirstApplyKeepsOpenConnections(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = conn.Close() }()
-		sessions = append(sessions, session{tc.name, conn})
+		sessions = append(sessions, session{tc.name, peer, conn})
 	}
 
-	gateKernelEngine(t, &FirewallConfig{Enabled: true, IPv6: true, TCPIn: []int{22}, TCPOut: []int{443}})
+	gateKernelEngine(t, &FirewallConfig{
+		Enabled: true, IPv6: true, TCPIn: []int{22}, TCPOut: []int{443},
+		InfraIPs: []string{"203.0.113.30"},
+	})
 
 	for _, s := range sessions {
-		if _, err := s.conn.Write([]byte("output")); err != nil {
+		if _, err := s.conn.Write([]byte(s.name)); err != nil {
 			t.Fatal(err)
 		}
-		segment := readTUNTCP(t, client, 22, 2*time.Second)
-		if segment == nil || string(segment[int(segment[12]>>4)*4:]) != "output" {
+		segment := readTUNTCP(t, client, 22, s.peer, 2*time.Second)
+		if segment == nil {
+			t.Errorf("%s: no output from the open session", s.name)
+			continue
+		}
+		header := int(segment[12]>>4) * 4
+		if header < 20 || header > len(segment) || string(segment[header:]) != s.name {
 			t.Errorf("%s: the open session's next packet did not leave the host: %x", s.name, segment)
 		}
 	}

@@ -387,7 +387,7 @@ A port opened by the passive FTP range or to a usable source in `tcp_in_allow` d
 
 ### Restricted port reachable from nowhere
 
-CSM warns when a `restricted_tcp` entry also appears in an effective public TCP allow list, but no `infra_ips` are configured.
+CSM warns when a `restricted_tcp` entry also appears in an effective public TCP allow list, but no usable `infra_ips` are configured.
 
 The restricted list filters ports from `tcp_in` and `tcp6_in`. Infrastructure addresses and usable `tcp_in_allow` sources can still connect. CSM warns separately if the passive FTP range opens a restricted port to the public.
 
@@ -412,7 +412,7 @@ The check reads the sshd configuration as follows:
 
 `tcp_out` is default-drop as well and ends in a TCP reset. A host whose policy omits a port it dials does not lock an operator out. It goes silent: every heartbeat, finding delivery or intel lookup fails at once with "connection refused". That reads like the far end being down, while the host looks healthy locally.
 
-Connections that are already open when the firewall first starts keep working. The kernel tracks connections only once a firewall needs it, so CSM accepts the first outgoing packet of an older TCP connection on any port. New connections still need a listed port, and `smtp_block` still applies. An older connection this host opened itself resumes once this host sends something on it.
+If connection tracking starts with the firewall, CSM lets an open TCP session send data on any port. This keeps SSH sessions waiting for command output alive. New connections still need a listed port, and `smtp_block` still applies. Inbound policy stays the same. An older connection this host opened may have to wait until this host sends data.
 
 The same validation pass therefore warns when an enabled firewall's outbound policy would refuse a connection the daemon itself needs. It checks three groups of ports.
 
@@ -497,7 +497,9 @@ The status page and `csm doctor` read the locked ports from the running daemon a
 
 Hostnames listed in top-level `infra_ips` or `firewall.infra_ips` are resolved every 5 minutes. Their current addresses feed the guard that keeps infrastructure addresses out of automatic blocks.
 
-An entry that is not an address, a CIDR range or a hostname, such as `/32`, protects nothing. `csm validate`, `csm doctor` and daemon startup warn about it. The Settings page refuses to save one in the top-level `infra_ips`.
+Use an address, a CIDR range or a hostname. A hostname can end in a numeric label. Entries such as `/32` and `192.0.2.1-9` protect nothing and do not count as access to restricted ports in lockout checks.
+
+`csm validate`, `csm doctor` and daemon startup warn about invalid entries. Settings refuses invalid entries in the top-level `infra_ips` list. An invalid `firewall.infra_ips` entry only raises a warning when you save firewall settings.
 
 If a hostname stops resolving, the daemon keeps the last known addresses protected. It raises one `infra_ips_unresolvable` Warning when a lookup fails more than 10 minutes after the last success. If no lookup has succeeded, it counts from the first failure. On recovery, the daemon protects the returned addresses and can warn again on a later outage.
 
