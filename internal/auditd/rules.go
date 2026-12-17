@@ -19,6 +19,10 @@ func runCommand(name string, args ...string) error {
 
 const rulesPath = "/etc/audit/rules.d/csm.rules"
 
+// DeployCommand is the csm subcommand that runs Deploy for the daemon, whose
+// own sandbox cannot write /etc/audit.
+const DeployCommand = "audit-rules-deploy"
+
 const rules = `## Continuous Security Monitor - auditd rules
 
 # Password/auth file changes
@@ -105,23 +109,28 @@ func deployRules(path, content string, run commandRunner) error {
 }
 
 // EnsureDeployed compares the on-disk rules file to the rules for this host
-// and re-runs Deploy if they differ. Used by the daemon at
+// and calls deploy if they differ. Used by the daemon at
 // startup so a CSM upgrade that ships new auditd rules does not silently
 // remain inactive when the package postinstall did not invoke Deploy.
 //
 // Returns (redeployed, err): redeployed=true when the file was updated,
 // false when it already matched. err is non-nil only when an unexpected
 // I/O failure occurred; a missing rules file is treated as "drift" and
-// triggers Deploy.
-func EnsureDeployed() (bool, error) {
-	current, err := os.ReadFile(rulesPath)
-	if err == nil && string(current) == hostRules() {
+// triggers deploy.
+func EnsureDeployed(deploy func() error) (bool, error) {
+	return ensureDeployed(rulesPath, hostRules(), deploy)
+}
+
+func ensureDeployed(path, want string, deploy func() error) (bool, error) {
+	// #nosec G304 -- production passes the fixed rulesPath.
+	current, err := os.ReadFile(path)
+	if err == nil && string(current) == want {
 		return false, nil
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	if err := Deploy(); err != nil {
+	if err := deploy(); err != nil {
 		return false, err
 	}
 	return true, nil

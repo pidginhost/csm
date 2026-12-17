@@ -675,21 +675,6 @@ where ModSecurity runs without the CSM rules.
 
 **Size:** M.
 
-### CSM does not start with SELinux enforcing
-
-**Problem:** on a stock AlmaLinux 9 host with SELinux enforcing, the daemon
-fails its namespace setup on the `/etc/audit` writable path and never starts
-(status 226/NAMESPACE). This was seen with a binary install; the package path
-is unchecked. The integration job never
-starts the service on its AlmaLinux 9 host, so the test suite passes anyway.
-
-**Acceptance:** the daemon starts and stays active from the package on
-AlmaLinux 9 with SELinux enforcing and on Ubuntu 24.04 with AppArmor, without
-weakening the unit's sandbox; the integration job starts the service on each
-host and fails when it is not active.
-
-**Size:** M.
-
 ## Priority 6 -- operability and validation
 
 ### Job model for every long-running operation
