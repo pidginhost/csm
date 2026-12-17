@@ -507,7 +507,7 @@ func runBuildEximConfCommand(ctx context.Context, systemdRunPath string, run com
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	// #nosec G204 -- argv is built from fixed constants and the resolved
 	// systemd-run path; no attacker-controlled input.
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return systemdrun.CombinedOutput(exec.CommandContext(ctx, name, args...))
 }
 
 func commandFailure(name string, output []byte, err error) error {

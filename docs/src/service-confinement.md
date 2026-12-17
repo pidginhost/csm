@@ -10,7 +10,6 @@ The daemon can write these configuration directories when they exist:
 
 | Directory | Runtime writer |
 | --- | --- |
-| `/etc/audit` | CSM audit rules and `augenrules` generated configuration |
 | `/etc/modprobe.d` | Repair of an existing, opted-in AF_ALG mitigation marker |
 | `/etc/apache2/conf.d` | cPanel Apache/LiteSpeed challenge snippet, virtual patches, and default overrides |
 | `/etc/apache2/conf-enabled` | Debian Apache challenge snippet |
@@ -35,6 +34,10 @@ A custom ModSecurity override location needs a drop-in that grants only its pare
 ### What the daemon cannot write
 
 The daemon cannot write arbitrary files directly under `/etc`, SSH configuration, account databases, or systemd unit files.
+
+The daemon also cannot write `/etc/audit`. At startup it compares its audit rules with the installed file. If they differ, it runs `csm audit-rules-deploy` in a short-lived service that writes the file and runs `augenrules --load`.
+
+The SELinux policy on RHEL 8, 9 and 10 and their rebuilds does not let systemd make `/etc/audit` writable for one service. Do not add it to `ReadWritePaths=` in a drop-in: with SELinux enforcing, CSM then fails to start with `226/NAMESPACE`.
 
 Two AF_ALG changes happen outside the daemon's own write access:
 
@@ -86,7 +89,7 @@ systemd 239 (EL8, CloudLinux 8) does not know `ProtectHostname`, `ProtectKernelL
 
 Newer systemd receives the full unit, identical to the packaged one.
 
-A binary-swap upgrade keeps the existing unit. Run `csm install` to regenerate it.
+If you replace only the binary, run `csm rehash` before restarting CSM. It updates the integrity hashes and regenerates the service unit. `csm install` also regenerates the unit.
 
 ## Exim transactions
 
@@ -104,6 +107,14 @@ An exclusive process lock rejects overlapping config transactions without modify
 CSM's fixed Exim queue and query commands also run in transient services. If the systemd bus is unavailable, CSM runs the command directly, once. That run happens inside `csm.service`, so restricted writes fail and are reported.
 
 A scope unit is unsuitable for this work because it inherits the calling process's sandbox.
+
+### Input and output of helper services
+
+`systemd-run` hands a helper's input and output to systemd over the system bus. With SELinux enforcing, the policy on RHEL 9 and 10 and their rebuilds refuses pipes there, and the helper then never starts. CSM therefore uses memory-backed files for helpers and sockets for the workers below.
+
+The RHEL 8 policy refuses sockets instead. With SELinux enforcing there, CSM starts and its helpers work, but expect the scan workers not to start. CloudLinux 8 and cPanel hosts normally run with SELinux off and are not affected.
+
+If CSM cannot prepare those files, it stops that launch before starting `systemd-run`. A helper never receives a partially copied request.
 
 ## Parse worker units
 
@@ -267,7 +278,7 @@ Without cgroup v2 swap accounting, the watchdog also checks that swap stays off 
 
 ### Worker log output
 
-A worker's standard error reaches the daemon's log through a pipe, never directly.
+A worker's standard error reaches the daemon's log through a separate Unix socket.
 
 - Each line is cut to 512 bytes and quoted, so control characters and newlines cannot forge log lines.
 - At most 256 lines or 64 KiB of log entries are logged per worker unit. After that one "further output dropped" line is logged and the rest is discarded.

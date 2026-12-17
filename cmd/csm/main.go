@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/auditd"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
@@ -115,6 +116,8 @@ func main() {
 		runParseWorker(os.Args[2:])
 	case integrity.ConfigWriteCommand:
 		os.Exit(runConfigWrite(os.Stdin, os.Stderr))
+	case auditd.DeployCommand:
+		os.Exit(runAuditRulesDeploy(auditd.Deploy, os.Stderr))
 	case "install":
 		runInstall()
 	case "uninstall":

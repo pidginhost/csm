@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/systemdrun"
 	"golang.org/x/sys/unix"
 )
 
@@ -96,7 +97,7 @@ func TestReadFrameOnTruncatedBody(t *testing.T) {
 
 func socketPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	t.Helper()
-	fds, err := socketpair()
+	fds, err := systemdrun.Socketpair()
 	if err != nil {
 		t.Fatal(err)
 	}

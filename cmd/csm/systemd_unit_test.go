@@ -70,7 +70,6 @@ func TestSystemdServiceUnitKeepsDaemonRuntimeAccess(t *testing.T) {
 		// Tolerate-absent: FHS installs never create /opt/csm/state, and an
 		// unprefixed grant fails systemd's namespace setup.
 		"-/opt/csm/state",
-		"-/etc/audit",
 		"-/etc/modprobe.d",
 		"/var/log/csm",
 		"-/var/log/csm-php-shield",
