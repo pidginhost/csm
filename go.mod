@@ -19,11 +19,11 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/tdewolff/parse/v2 v2.25.0
 	go.etcd.io/bbolt v1.5.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
-	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
+	golang.org/x/text v0.45.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
