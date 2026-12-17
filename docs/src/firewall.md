@@ -497,6 +497,8 @@ The status page and `csm doctor` read the locked ports from the running daemon a
 
 Hostnames listed in top-level `infra_ips` or `firewall.infra_ips` are resolved every 5 minutes. Their current addresses feed the guard that keeps infrastructure addresses out of automatic blocks.
 
+An entry that is not an address, a CIDR range or a hostname, such as `/32`, protects nothing. `csm validate`, `csm doctor` and daemon startup warn about it. The Settings page refuses to save one in the top-level `infra_ips`.
+
 If a hostname stops resolving, the daemon keeps the last known addresses protected. It raises one `infra_ips_unresolvable` Warning when a lookup fails more than 10 minutes after the last success. If no lookup has succeeded, it counts from the first failure. On recovery, the daemon protects the returned addresses and can warn again on a later outage.
 
 ## DoS-exempt ranges

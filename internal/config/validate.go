@@ -60,6 +60,10 @@ func Validate(cfg *Config) []ValidationResult {
 	}
 
 	results = append(results, phpShieldExemptAccountResults(cfg, "warn")...)
+	results = append(results, infraIPEntryResults("warn", "infra_ips", cfg.InfraIPs)...)
+	if cfg.Firewall != nil {
+		results = append(results, infraIPEntryResults("warn", "firewall.infra_ips", cfg.Firewall.InfraIPs)...)
+	}
 
 	if cfg.ObserveMode() {
 		results = append(results, ValidationResult{"ok", "mode", "observe (CSM does not change host state on this host)"})
@@ -1684,6 +1688,8 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" && len(cfg.GeoIP.Editions) > 0 {
 			return probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)
 		}
+	case "infra_ips":
+		return infraIPEntryResults("error", "infra_ips", cfg.InfraIPs)
 	case "firewall":
 		return probeSSHLockout(cfg)
 	case "php_shield":
@@ -1695,6 +1701,46 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		return unusableTrustedProxyResults("error", "challenge.trusted_proxies", cfg.Challenge.TrustedProxies)
 	}
 	return nil
+}
+
+// infraIPEntryResults reports entries that can never match an address. CSM
+// skips them, so the host they were meant to protect can be blocked. Load only
+// warns, so a config an older release accepted still starts; Settings save
+// refuses. firewall.infra_ips is not in the Settings page, so it only warns: an
+// error would block every other firewall edit there.
+func infraIPEntryResults(level, field string, entries []string) []ValidationResult {
+	var results []ValidationResult
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" || validHostname(entry) {
+			continue
+		}
+		if _, err := firewall.ParseOutAllowDst(entry); err != nil {
+			results = append(results, ValidationResult{level, field, fmt.Sprintf("%q is not an IP address, CIDR range or hostname, so it protects nothing", entry)})
+		}
+	}
+	return results
+}
+
+// validHostname reports whether name can be looked up in DNS. An all-digit
+// last label is a mistyped address, never a host.
+func validHostname(name string) bool {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range []byte(label) {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
 // phpShieldExemptAccountResults reports names that cannot be a hosting
