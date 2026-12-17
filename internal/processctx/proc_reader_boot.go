@@ -29,6 +29,21 @@ func (r *ProcReader) bootTime() (time.Time, bool) {
 	return c.t, c.ok
 }
 
+// StartIdentity pairs the kernel boot ID with the process start offset.
+// Subtract the same cached btime that ReadStartedAt added. Another reader
+// can see a different whole second for the same boot.
+func (r *ProcReader) StartIdentity(started time.Time) (bootID string, offset time.Duration) {
+	boot, ok := r.bootTime()
+	if !ok || started.Before(boot) {
+		return "", 0
+	}
+	data, err := os.ReadFile(filepath.Join(r.root, "sys/kernel/random/boot_id")) // #nosec G304 -- fixed kernel path under the proc root
+	if err != nil {
+		return "", 0
+	}
+	return strings.TrimSpace(string(data)), started.Sub(boot)
+}
+
 func readBootTime(statPath string) (time.Time, bool) {
 	// #nosec G304 -- statPath is procReader.root + "stat"; root is operator-pinned.
 	data, err := os.ReadFile(statPath)

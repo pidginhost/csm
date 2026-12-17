@@ -109,7 +109,7 @@ func newFTPNumericPeerProbe(probe func() ([]string, []string)) func() bool {
 
 // pureFTPDServerFresh reports whether a pure-ftpd server runs and read what
 // configs hold now. A variable for tests.
-var pureFTPDServerFresh = newPureFTPDFreshness(func() (int, time.Time, bool) {
+var pureFTPDServerFresh = newPureFTPDFreshness(processctx.NewProcReader("/proc", time.Second), func() (int, time.Time, bool) {
 	return processctx.EarliestRootStart("/proc", platform.PureFTPDBinaries(), platform.PureFTPDServerTitle)
 }, func(pid int) (time.Time, bool) {
 	return processctx.NewProcReader("/proc", time.Second).ReadRootServerStart(pid, platform.PureFTPDBinaries(), platform.PureFTPDServerTitle)
@@ -139,10 +139,11 @@ const pureFTPDRescanEvery = 10 * time.Second
 // of entries must not rescan /proc. Until a scan finds a server, it answers
 // no. What a server read is also kept at recordPath, when it names a file, for
 // CSM's next run.
-func newPureFTPDFreshness(scan func() (int, time.Time, bool), startedAt func(pid int) (time.Time, bool), now func() time.Time, recordPath func() string) func(configs []string) bool {
+func newPureFTPDFreshness(proc *processctx.ProcReader, scan func() (int, time.Time, bool), startedAt func(pid int) (time.Time, bool), now func() time.Time, recordPath func() string) func(configs []string) bool {
 	var (
 		record   platform.PureFTPDRecord
-		loaded   bool
+		loaded   string
+		retryAt  time.Time
 		mu       sync.Mutex
 		pid      int
 		started  time.Time
@@ -162,23 +163,30 @@ func newPureFTPDFreshness(scan func() (int, time.Time, bool), startedAt func(pid
 			var found bool
 			if pid, started, found = scan(); !found {
 				pid = 0
-			} else if at, alive := startedAt(pid); !alive || !at.Equal(started) {
-				pid = 0
 			}
 		}
 		if pid == 0 {
 			return false
 		}
 		path := recordPath()
-		if !loaded && path != "" {
-			record, loaded = platform.LoadPureFTPDRecord(path), true
+		if loaded != path {
+			record, loaded = platform.LoadPureFTPDRecord(path), path
+			retryAt = time.Time{}
 		}
 		// A scan may take long enough for a source to change or disappear.
-		latest, ok := platform.PureFTPDReadConfig(record, pid, started, configs)
-		if latest != record {
+		latest, ok := platform.PureFTPDReadConfig(record, proc, pid, started, configs)
+		if at, alive := startedAt(pid); !alive || !at.Equal(started) {
+			pid = 0
+			return false
+		}
+		// Keep the proof in memory on a failed write, but retry so doctor
+		// can use it once storage recovers. Bound retries on busy servers.
+		if latest != record || !retryAt.IsZero() && !now().Before(retryAt) {
 			record = latest
+			retryAt = time.Time{}
 			if path != "" {
 				if err := atomicio.AtomicWriteJSON(path, 0o600, record); err != nil {
+					retryAt = now().Add(pureFTPDRescanEvery)
 					csmlog.Warn("cannot save which configuration pure-ftpd read; a rewrite of it after CSM restarts makes FTP failures only alert", "err", err)
 				}
 			}

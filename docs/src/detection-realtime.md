@@ -1876,9 +1876,9 @@ FTP failures only alert in each of these cases:
 
 To tell whether the running server read the current configuration, CSM compares the start of the oldest root pure-ftpd process with each source's last change. That process must be the standalone server, not a connection worker. Process identity and configuration are rechecked before approval, and process table scans remain rate-limited. The daemon log warns once when FTP failures start to only alert because the server has not read its configuration or no standalone server is running.
 
-CSM also remembers a hash of the configuration that the running server read. A cPanel update can write the same configuration again without restarting pure-ftpd. FTP failures can then still block, also after CSM restarts. Any other change to a source needs a pure-ftpd restart. CSM can only remember what it saw: if the rewrite comes before CSM has checked the running server, restart pure-ftpd once.
+CSM remembers the configuration for that specific server process. If cPanel writes the same files again, FTP failures can still trigger blocks, even after CSM restarts. If pure-ftpd started with different settings, restart it after restoring the files. If CSM first checks the server after a rewrite, restart pure-ftpd once.
 
-When all sources enable `DontResolve` and a standalone server is confirmed, `csm doctor` asks for a restart if the server has not read its current configuration.
+When all sources enable `DontResolve` and a standalone server is confirmed, `csm doctor` reads the daemon's record and asks for a restart if it cannot confirm the current configuration.
 
 Without `DontResolve yes`, a journal login cannot inherit earlier brute-force history. FTP file findings remain alert-only and do not build attack scores, regardless of this setting.
 

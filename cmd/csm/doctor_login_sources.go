@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -83,7 +84,9 @@ func pureFTPDPeerGaps(statePath string) (missing []string, restart bool) {
 	if !running {
 		return nil, false
 	}
-	_, ok := platform.PureFTPDReadConfig(platform.LoadPureFTPDRecord(platform.PureFTPDRecordPath(statePath)), pid, started, configs)
+	proc := processctx.NewProcReader("/proc", time.Second)
+	record := platform.LoadPureFTPDRecord(platform.PureFTPDRecordPath(statePath))
+	_, ok := platform.PureFTPDReadConfig(record, proc, pid, started, configs)
 	return nil, !ok
 }
 
