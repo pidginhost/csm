@@ -412,6 +412,8 @@ The check reads the sshd configuration as follows:
 
 `tcp_out` is default-drop as well and ends in a TCP reset. A host whose policy omits a port it dials does not lock an operator out. It goes silent: every heartbeat, finding delivery or intel lookup fails at once with "connection refused". That reads like the far end being down, while the host looks healthy locally.
 
+Connections that are already open when the firewall first starts keep working. The kernel tracks connections only once a firewall needs it, so CSM accepts the first outgoing packet of an older TCP connection on any port. New connections still need a listed port, and `smtp_block` still applies. An older connection this host opened itself resumes once this host sends something on it.
+
 The same validation pass therefore warns when an enabled firewall's outbound policy would refuse a connection the daemon itself needs. It checks three groups of ports.
 
 #### Configured outbound endpoints

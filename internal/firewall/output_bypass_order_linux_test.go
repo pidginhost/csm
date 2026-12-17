@@ -100,3 +100,19 @@ func TestOutputFamilyBypassesPreserveSMTPPrecedence(t *testing.T) {
 		})
 	}
 }
+
+// Mail already flowing when the firewall starts still answers to smtp_block.
+func TestOpenConnectionAcceptFollowsSMTPDrop(t *testing.T) {
+	conn, captured := nftConnCapturingRules(t)
+	e := &Engine{cfg: &FirewallConfig{TCPOut: []int{443}, SMTPBlock: true, SMTPPorts: []int{25}}, conn: conn}
+	e.table = conn.AddTable(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet})
+	e.createOutputChain()
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	drop := outputRuleIndex(*captured, captureOutputRuleData(t, smtpDropRuleExprsForTest(25)))
+	accept := outputRuleIndex(*captured, captureOutputRuleData(t, openConnectionRuleExprs()))
+	if drop < 0 || accept <= drop {
+		t.Fatalf("SMTP drop=%d, open connection accept=%d; the accept must follow", drop, accept)
+	}
+}
