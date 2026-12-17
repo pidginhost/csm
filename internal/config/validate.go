@@ -934,7 +934,8 @@ func hasEffectiveInfraIPs(cfg *Config) bool {
 	if cfg.Firewall != nil {
 		firewallInfra = cfg.Firewall.InfraIPs
 	}
-	return len(firewall.MergeInfraIPs(cfg.InfraIPs, firewallInfra)) > 0
+	v4, v6 := infraSourceFamilies(firewall.MergeInfraIPs(cfg.InfraIPs, firewallInfra))
+	return v4 || v6
 }
 
 // validateWarnings checks for non-fatal configuration issues.
@@ -987,17 +988,15 @@ func validateWarnings(cfg *Config) []ValidationResult {
 		}
 	}
 
-	// The firewall trims blank entries while merging the two config sections.
-	// Validation must use that same effective list or placeholders can hide a
-	// lockout warning even though they create no kernel accept rule.
+	// A placeholder or malformed entry cannot provide a way back in.
 	hasInfra := hasEffectiveInfraIPs(cfg)
 	if !hasInfra {
-		results = append(results, ValidationResult{"warn", "infra_ips", "no infra_ips configured in either top-level or firewall section"})
+		results = append(results, ValidationResult{"warn", "infra_ips", "no usable infra_ips configured in either top-level or firewall section"})
 	}
 
 	// Firewall enabled but no infra IPs (lockout risk)
 	if cfg.Firewall != nil && cfg.Firewall.Enabled && !hasInfra {
-		results = append(results, ValidationResult{"warn", "firewall", "firewall enabled but no infra_ips configured - risk of lockout"})
+		results = append(results, ValidationResult{"warn", "firewall", "firewall enabled but no usable infra_ips configured - risk of lockout"})
 	}
 
 	return results
@@ -1461,9 +1460,9 @@ func firewallLockoutResults(cfg *Config) []ValidationResult {
 	}
 	if len(unreachable) > 0 {
 		ports, _ := portPhrase(unreachable)
-		msg := fmt.Sprintf("restricted_tcp filters %s out of the public allow list and no infra_ips are configured", ports)
+		msg := fmt.Sprintf("restricted_tcp filters %s out of the public allow list and no usable infra_ips are configured", ports)
 		if cfg.WebUI.Enabled && portKnown && containsPort(unreachable, port) {
-			msg = fmt.Sprintf("web UI port %d is in restricted_tcp but no infra_ips are configured, so the web UI is reachable from nowhere", port)
+			msg = fmt.Sprintf("web UI port %d is in restricted_tcp but no usable infra_ips are configured, so the web UI is reachable from nowhere", port)
 		}
 		results = append(results, ValidationResult{"warn", "firewall.restricted_tcp", msg})
 	}
@@ -1552,7 +1551,7 @@ func infraSourceFamilies(entries []string) (v4, v6 bool) {
 	for _, entry := range entries {
 		network, err := firewall.ParseOutAllowDst(entry)
 		if err != nil {
-			if !strings.ContainsAny(entry, "/:") {
+			if validHostname(entry) {
 				return true, true
 			}
 			continue
@@ -1722,8 +1721,8 @@ func infraIPEntryResults(level, field string, entries []string) []ValidationResu
 	return results
 }
 
-// validHostname reports whether name can be looked up in DNS. An all-digit
-// last label is a mistyped address, never a host.
+// A resolver can look up names with a numeric final label. Keep dotted
+// numbers and numeric address ranges out of the hostname fallback.
 func validHostname(name string) bool {
 	name = strings.TrimSuffix(name, ".")
 	if name == "" || len(name) > 253 {
@@ -1740,7 +1739,10 @@ func validHostname(name string) bool {
 			}
 		}
 	}
-	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+	if len(labels) == 1 {
+		return strings.Trim(name, "0123456789") != ""
+	}
+	return strings.Trim(name, "0123456789.-") != ""
 }
 
 // phpShieldExemptAccountResults reports names that cannot be a hosting
