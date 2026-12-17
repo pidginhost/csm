@@ -1654,8 +1654,9 @@ func ValidateDeep(cfg *Config) []ValidationResult {
 		results = append(results, probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)...)
 	}
 
-	// SSH reachability under the configured firewall policy
+	// SSH reachability and open connections under the configured firewall policy
 	results = append(results, probeSSHLockout(cfg)...)
+	results = append(results, probeOpenConnections(cfg)...)
 
 	return results
 }
@@ -1690,7 +1691,7 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 	case "infra_ips":
 		return infraIPEntryResults("error", "infra_ips", cfg.InfraIPs)
 	case "firewall":
-		return probeSSHLockout(cfg)
+		return append(probeSSHLockout(cfg), probeOpenConnections(cfg)...)
 	case "php_shield":
 		return phpShieldExemptAccountResults(cfg, "error")
 	case "challenge":

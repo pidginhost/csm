@@ -3,8 +3,6 @@ package stalwartapi
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/netutil"
 )
 
 // stalwartServiceUsers are the accounts Stalwart's packages run it as.
@@ -179,11 +179,11 @@ func stalwartPeerOwner(r io.Reader, local, remote netip.AddrPort) (uint32, bool,
 		if len(f) < 10 || f[3] != "01" {
 			continue
 		}
-		server, err := procSocketAddress(f[1])
+		server, err := netutil.ParseProcSocketAddress(f[1])
 		if err != nil {
 			return 0, false, err
 		}
-		client, err := procSocketAddress(f[2])
+		client, err := netutil.ParseProcSocketAddress(f[2])
 		if err != nil {
 			return 0, false, err
 		}
@@ -205,26 +205,4 @@ func stalwartPeerOwner(r io.Reader, local, remote netip.AddrPort) (uint32, bool,
 		return uint32(uid), true, nil
 	}
 	return 0, false, sc.Err()
-}
-
-func procSocketAddress(raw string) (netip.AddrPort, error) {
-	host, port, ok := strings.Cut(raw, ":")
-	if !ok {
-		return netip.AddrPort{}, errors.New("invalid socket address")
-	}
-	b, err := hex.DecodeString(host)
-	if err != nil || (len(b) != 4 && len(b) != 16) {
-		return netip.AddrPort{}, errors.New("invalid socket address")
-	}
-	// procfs renders each native-endian 32-bit word as hexadecimal.
-	for i := 0; i < len(b); i += 4 {
-		word := binary.BigEndian.Uint32(b[i : i+4])
-		binary.NativeEndian.PutUint32(b[i:i+4], word)
-	}
-	ip, _ := netip.AddrFromSlice(b)
-	p, err := strconv.ParseUint(port, 16, 16)
-	if err != nil {
-		return netip.AddrPort{}, errors.New("invalid socket port")
-	}
-	return netip.AddrPortFrom(ip.Unmap(), uint16(p)), nil
 }

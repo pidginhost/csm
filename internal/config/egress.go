@@ -173,19 +173,7 @@ func firewallEgressResults(cfg *Config) []ValidationResult {
 		return nil
 	}
 
-	// Mirror the engine: the output chain is accept-all unless some outbound
-	// list is set; IPv4 is accepted wholesale when only IPv6 lists are set;
-	// IPv6 is accepted wholesale unless it is managed.
-	tcp6Out := fw.TCP6Out
-	if len(tcp6Out) == 0 {
-		tcp6Out = fw.TCPOut
-	}
-	udp6Out := fw.UDP6Out
-	if len(udp6Out) == 0 {
-		udp6Out = fw.UDPOut
-	}
-	ipv4Filtered := len(fw.TCPOut) > 0 || len(fw.UDPOut) > 0
-	ipv6Filtered := fw.IPv6 && (ipv4Filtered || len(tcp6Out) > 0 || len(udp6Out) > 0)
+	ipv4Filtered, ipv6Filtered, tcp6Out := egressFilter(fw)
 	if !ipv4Filtered && !ipv6Filtered {
 		return nil
 	}
@@ -248,6 +236,24 @@ func firewallEgressResults(cfg *Config) []ValidationResult {
 		}
 	}
 	return results
+}
+
+// egressFilter mirrors the engine's output chain: it accepts everything
+// unless some outbound list is set, accepts IPv4 wholesale when only IPv6
+// lists are set, and accepts IPv6 wholesale unless IPv6 is managed. tcp6Out
+// is the effective IPv6 TCP list.
+func egressFilter(fw *firewall.FirewallConfig) (ipv4Filtered, ipv6Filtered bool, tcp6Out []int) {
+	tcp6Out = fw.TCP6Out
+	if len(tcp6Out) == 0 {
+		tcp6Out = fw.TCPOut
+	}
+	udp6Out := fw.UDP6Out
+	if len(udp6Out) == 0 {
+		udp6Out = fw.UDPOut
+	}
+	ipv4Filtered = len(fw.TCPOut) > 0 || len(fw.UDPOut) > 0
+	ipv6Filtered = fw.IPv6 && (ipv4Filtered || len(tcp6Out) > 0 || len(udp6Out) > 0)
+	return ipv4Filtered, ipv6Filtered, tcp6Out
 }
 
 // outAllowReachesAnyDst reports whether a tcp_out_allow rule opens the port to

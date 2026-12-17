@@ -377,7 +377,7 @@ The block API accepts an optional `incident_id`.
 
 Config validation warns when an enabled firewall would cut off the management plane. These are warnings and never block a save or a start. Fronting the Web UI with a reverse proxy or reaching it over a VPN are legitimate reasons to leave the port out of `tcp_in`.
 
-`csm doctor`, daemon startup and the Web UI save path all run the Web UI port and restricted port checks below. The Web UI returns each warning once. The sshd check runs in fewer places; see its section.
+`csm doctor`, daemon startup and the Web UI save path all run the Web UI port and restricted port checks below. The Web UI returns each warning once. The sshd and open connection checks run in fewer places; see their sections.
 
 ### Web UI port not open
 
@@ -407,6 +407,32 @@ The check reads the sshd configuration as follows:
 - `AddressFamily` and `ListenAddress` limit the check to the IP families sshd exposes.
 - Loopback-only listeners do not count, because the inbound firewall always accepts loopback traffic.
 - Hosts with no sshd config get no warning.
+
+### Connections open now
+
+CSM warns when a TCP connection that is open on the host would be refused as a new connection under the configured policy. This covers what the config cannot name: the listen ports of a proxy such as haproxy, a container that reaches a service on the host, and the ports this host dials on its backends.
+
+Each warning names one port, the number of open connections and up to three peers. The key to edit depends on the direction:
+
+| Open connection | Open the port in | Or, for chosen addresses only |
+|---|---|---|
+| A client to a port on this host | `tcp_in`, or `tcp6_in` when it is set | `tcp_in_allow` |
+| A client to a port in `restricted_tcp` | | `infra_ips` or `tcp_in_allow` |
+| This host to another host | `tcp_out`, or `tcp6_out` when it is set | `tcp_out_allow` |
+
+For a container that reaches a service on the host, list the container network as a source in `tcp_in_allow`.
+
+The check runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save. Run it before the first firewall start, while the host carries traffic. It sees only the connections open at that moment: an idle host gets no warning, and a short health check is easy to miss. Once the firewall enforces the policy, no refused connection is left and the check is silent.
+
+What the check takes into account:
+
+- Saved allows count: `csm firewall allow` and `allow-port` entries, the addresses resolved for hostnames in `infra_ips` and `dyndns_hosts`, and the Cloudflare ranges on ports 80 and 443 while Cloudflare is enabled.
+- A hostname in `infra_ips` counts only through its saved addresses. Before the first firewall start there are none, so a peer covered only by a hostname is still listed.
+- Traffic between two addresses of this host is skipped, because the firewall accepts the loopback device.
+- IPv6 connections are skipped while `firewall.ipv6` is off.
+- Outbound mail ports under `smtp_block` are skipped, because that policy is decided per user.
+- A port published by a container is forwarded past the port lists, so its clients are not listed.
+- UDP is not checked.
 
 ### Egress
 
@@ -448,7 +474,7 @@ Every port under `firewall.required_tcp_out` is checked. That list is a declarat
 
 The check runs against the merged `tcp_out`, so any config layer that permits the port satisfies the declaration.
 
-This catches the daemon's own egress and whatever has been declared. It does not see what an arbitrary third-party process on the host dials. An agent that ships its own conf.d fragment should declare its ports under `required_tcp_out` there.
+This catches the daemon's own egress and whatever has been declared. What another process on the host dials is reported only while its connection is open; see [Connections open now](#connections-open-now). An agent that ships its own conf.d fragment should declare its ports under `required_tcp_out` there.
 
 #### Mail ports under `smtp_block`
 
