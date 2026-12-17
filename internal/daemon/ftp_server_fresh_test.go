@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/processctx"
 )
 
 // setFTPServerFresh fixes whether the running pure-ftpd started after its
@@ -16,6 +20,23 @@ func setFTPServerFresh(t *testing.T, fresh bool) {
 	old := pureFTPDServerFresh
 	pureFTPDServerFresh = func([]string) bool { return fresh }
 	t.Cleanup(func() { pureFTPDServerFresh = old })
+}
+
+func ftpProc(t *testing.T, bootID string, drift int) *processctx.ProcReader {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, "sys/kernel/random/boot_id")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(bootID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stat := fmt.Sprintf("btime %d\n", 1700000000+drift)
+	if err := os.WriteFile(filepath.Join(root, "stat"), []byte(stat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return processctx.NewProcReader(root, time.Second)
 }
 
 func noFTPRecord() string { return "" }
@@ -61,7 +82,7 @@ func TestPureFTPDFreshness(t *testing.T) {
 	running := server{10, changed.Add(time.Hour)}
 	scans := 0
 	alive := map[int]time.Time{10: running.started}
-	fresh := newPureFTPDFreshness(func() (int, time.Time, bool) {
+	fresh := newPureFTPDFreshness(ftpProc(t, "boot", 0), func() (int, time.Time, bool) {
 		scans++
 		return running.pid, running.started, running.pid != 0
 	}, func(pid int) (time.Time, bool) {
@@ -119,7 +140,7 @@ func TestPureFTPDFreshnessChangeDuringScan(t *testing.T) {
 	}
 	started := time.Now().Add(time.Hour)
 	scans := 0
-	fresh := newPureFTPDFreshness(func() (int, time.Time, bool) {
+	fresh := newPureFTPDFreshness(ftpProc(t, "boot", 0), func() (int, time.Time, bool) {
 		scans++
 		later := started.Add(time.Hour)
 		if err := os.Chtimes(conf, later, later); err != nil {
@@ -141,7 +162,7 @@ func TestPureFTPDFreshnessValidatesScannedProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now().Add(time.Hour)
-	fresh := newPureFTPDFreshness(func() (int, time.Time, bool) { return 10, started, true },
+	fresh := newPureFTPDFreshness(ftpProc(t, "boot", 0), func() (int, time.Time, bool) { return 10, started, true },
 		func(int) (time.Time, bool) { return time.Time{}, false }, time.Now, noFTPRecord)
 	if fresh([]string{conf}) {
 		t.Fatal("a process that exited during the scan was approved")
@@ -171,7 +192,7 @@ func TestPureFTPDFreshnessConcurrentSourceChanges(t *testing.T) {
 	}
 	started := time.Now().Add(time.Hour)
 	scans := 0
-	fresh := newPureFTPDFreshness(func() (int, time.Time, bool) {
+	fresh := newPureFTPDFreshness(ftpProc(t, "boot", 0), func() (int, time.Time, bool) {
 		scans++
 		return 10, started, true
 	}, func(int) (time.Time, bool) { return started, true }, time.Now, noFTPRecord)
@@ -224,18 +245,19 @@ func TestPureFTPDFreshnessUnchangedRewrite(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	daemon := func(pid int, started time.Time, record string) func([]string) bool {
-		return newPureFTPDFreshness(func() (int, time.Time, bool) { return pid, started, true },
+	daemon := func(proc *processctx.ProcReader, pid int, started time.Time, record string) func([]string) bool {
+		return newPureFTPDFreshness(proc, func() (int, time.Time, bool) { return pid, started, true },
 			func(int) (time.Time, bool) { return started, true }, time.Now, func() string { return record })
 	}
+	proc := ftpProc(t, "boot", 0)
 	later := started.Add(time.Hour)
 
 	write(original, later)
-	if daemon(10, started, record)([]string{conf}) {
+	if daemon(proc, 10, started, record)([]string{conf}) {
 		t.Fatal("a server never seen with this configuration was trusted")
 	}
 	write(original, started.Add(-time.Minute))
-	fresh := daemon(10, started, record)
+	fresh := daemon(proc, 10, started, record)
 	if !fresh([]string{conf}) {
 		t.Fatal("a server started after its configuration was rejected")
 	}
@@ -243,14 +265,23 @@ func TestPureFTPDFreshnessUnchangedRewrite(t *testing.T) {
 	if !fresh([]string{conf}) {
 		t.Fatal("rewriting the same configuration stopped FTP blocking")
 	}
-	restarted := daemon(10, started, record)
+	restarted := daemon(proc, 10, started, record)
 	if !restarted([]string{conf}) {
 		t.Fatal("restarting CSM after an unchanged rewrite stopped FTP blocking")
 	}
 
 	// Another CSM process can read the same start up to a second apart.
-	if !daemon(10, started.Add(time.Second), record)([]string{conf}) {
+	if !daemon(ftpProc(t, "boot", 1), 10, started.Add(time.Second), record)([]string{conf}) {
 		t.Fatal("a clock correction between two CSM runs stopped FTP blocking")
+	}
+
+	// A replacement can start with DNS enabled before the original file
+	// returns. Even a quick reuse of its predecessor's pid needs new proof.
+	write("DontResolve no\n", started.Add(10*time.Millisecond))
+	replacement := daemon(proc, 10, started.Add(20*time.Millisecond), record)
+	write(original, later)
+	if replacement([]string{conf}) {
+		t.Fatal("a replacement server inherited its predecessor's configuration")
 	}
 
 	write("DontResolve yes\nMaxClientsNumber 5\n", later)
@@ -263,10 +294,13 @@ func TestPureFTPDFreshnessUnchangedRewrite(t *testing.T) {
 	}
 
 	for name, other := range map[string]func([]string) bool{
-		"another pid":         daemon(11, started, record),
-		"another start":       daemon(10, started.Add(time.Minute), record),
-		"no record":           daemon(10, started, filepath.Join(dir, "missing.json")),
-		"nowhere to remember": daemon(10, started, ""),
+		"another boot":               daemon(ftpProc(t, "other", 0), 10, started, record),
+		"unknown boot":               daemon(ftpProc(t, "", 0), 10, started, record),
+		"another tick at one second": daemon(proc, 10, started.Add(time.Second), record),
+		"another pid":                daemon(proc, 11, started, record),
+		"another start":              daemon(proc, 10, started.Add(time.Minute), record),
+		"no record":                  daemon(proc, 10, started, filepath.Join(dir, "missing.json")),
+		"nowhere to remember":        daemon(proc, 10, started, ""),
 	} {
 		if other([]string{conf}) {
 			t.Errorf("%s: a server not proven to have read the configuration was trusted", name)
@@ -275,7 +309,81 @@ func TestPureFTPDFreshnessUnchangedRewrite(t *testing.T) {
 	if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if daemon(10, started, record)([]string{conf}) {
+	if daemon(proc, 10, started, record)([]string{conf}) {
 		t.Fatal("a damaged record was trusted")
+	}
+}
+
+func TestPureFTPDFreshnessKeepsOriginalSources(t *testing.T) {
+	dir := t.TempDir()
+	configs := []string{filepath.Join(dir, "first.conf"), filepath.Join(dir, "second.conf")}
+	for _, conf := range configs {
+		if err := os.WriteFile(conf, []byte("DontResolve yes\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	started := time.Now().Add(time.Hour)
+	fresh := newPureFTPDFreshness(ftpProc(t, "boot", 0), func() (int, time.Time, bool) { return 10, started, true },
+		func(int) (time.Time, bool) { return started, true }, time.Now, noFTPRecord)
+	if !fresh(configs) {
+		t.Fatal("initial configuration rejected")
+	}
+	if fresh(configs[:1]) {
+		t.Fatal("an older remaining source replaced the known configuration")
+	}
+	if !fresh(configs) {
+		t.Fatal("original configuration lost")
+	}
+}
+
+func TestPureFTPDFreshnessDisabledDuringScan(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "pure-ftpd.conf")
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(conf, []byte("DontResolve "+value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("yes")
+	started := time.Now().Add(time.Hour)
+	fresh := newPureFTPDFreshness(ftpProc(t, "boot", 0), func() (int, time.Time, bool) {
+		write("no")
+		return 10, started, true
+	}, func(int) (time.Time, bool) { return started, true }, time.Now, noFTPRecord)
+	if fresh([]string{conf}) {
+		t.Fatal("a disabled setting was recorded during the scan")
+	}
+}
+
+func TestPureFTPDFreshnessRetriesRecord(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "pure-ftpd.conf")
+	if err := os.WriteFile(conf, []byte("DontResolve yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock := &staticClock{t: time.Now()}
+	started := clock.Now().Add(time.Hour)
+	record := filepath.Join(dir, "state", "record.json")
+	fresh := newPureFTPDFreshness(ftpProc(t, "boot", 0), func() (int, time.Time, bool) { return 10, started, true },
+		func(int) (time.Time, bool) { return started, true }, clock.Now, func() string { return record })
+	if !fresh([]string{conf}) {
+		t.Fatal("a temporary save failure rejected a fresh server")
+	}
+	if err := os.Mkdir(filepath.Dir(record), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	later := started.Add(time.Minute)
+	if err := os.Chtimes(conf, later, later); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(pureFTPDRescanEvery)
+	if !fresh([]string{conf}) {
+		t.Fatal("lost proof after an unchanged rewrite")
+	}
+	// Doctor reads the saved proof with its own view of the boot time.
+	saved := platform.LoadPureFTPDRecord(record)
+	got, ok := platform.PureFTPDReadConfig(saved, ftpProc(t, "boot", -1), 10, started.Add(-time.Second), []string{conf})
+	if !ok || got != saved {
+		t.Fatal("doctor could not confirm the saved configuration after recovery")
 	}
 }

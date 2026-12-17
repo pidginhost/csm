@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/processctx"
 )
 
 // pure-ftpd reads cPanel's or the packaged configuration file; Debian's
@@ -33,16 +35,14 @@ func PureFTPDDontResolve() (configs, missing []string) {
 			continue
 		}
 		configs = append(configs, path)
-		data, err := os.ReadFile(path) // #nosec G304 -- fixed pure-ftpd configuration paths
-		if err != nil || !pureFTPDConfEnables(string(data), "DontResolve") {
+		if _, enabled := pureFTPDSource(path); !enabled {
 			missing = append(missing, path)
 		}
 	}
 	if _, err := os.Lstat(pureFTPDOptionDir); !errors.Is(err, fs.ErrNotExist) {
 		path := filepath.Join(pureFTPDOptionDir, "DontResolve")
 		configs = append(configs, path)
-		data, err := os.ReadFile(path) // #nosec G304 -- fixed pure-ftpd configuration path
-		if err != nil || !pureFTPDOptionEnabled(string(data)) {
+		if _, enabled := pureFTPDSource(path); !enabled {
 			missing = append(missing, path)
 		}
 	}
@@ -50,6 +50,18 @@ func PureFTPDDontResolve() (configs, missing []string) {
 		missing = []string{"pure-ftpd's configuration"}
 	}
 	return configs, missing
+}
+
+// Check the same bytes we hash. A scan can overlap a configuration edit.
+func pureFTPDSource(path string) ([]byte, bool) {
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed pure-ftpd configuration paths
+	if err != nil {
+		return nil, false
+	}
+	if path == filepath.Join(pureFTPDOptionDir, "DontResolve") {
+		return data, pureFTPDOptionEnabled(string(data))
+	}
+	return data, pureFTPDConfEnables(string(data), "DontResolve")
 }
 
 // PureFTPDConfigChanged returns when the newest configuration source last
@@ -79,10 +91,10 @@ func PureFTPDConfigChanged(configs []string) (changed time.Time, ok bool) {
 // have read: it started after every source last changed. The server never
 // reads it again, so the record holds for the life of that process.
 type PureFTPDRecord struct {
-	PID int `json:"pid"`
-	// StartedMS is the process start in Unix milliseconds.
-	StartedMS int64  `json:"started_ms"`
-	SHA256    string `json:"config_sha256"`
+	PID         int           `json:"pid"`
+	BootID      string        `json:"boot_id"`
+	StartOffset time.Duration `json:"start_offset_ns"`
+	SHA256      string        `json:"config_sha256"`
 }
 
 // PureFTPDRecordPath is where the daemon keeps the record, so that its next
@@ -109,7 +121,7 @@ func LoadPureFTPDRecord(path string) PureFTPDRecord {
 // what configs hold now. Either they have not changed since it started, or rec
 // shows that it read the same content: cPanel's update writes the file again
 // without restarting the server. It returns the record to keep.
-func PureFTPDReadConfig(rec PureFTPDRecord, pid int, started time.Time, configs []string) (PureFTPDRecord, bool) {
+func PureFTPDReadConfig(rec PureFTPDRecord, proc *processctx.ProcReader, pid int, started time.Time, configs []string) (PureFTPDRecord, bool) {
 	// Content first: a change after this read then shows in the change time.
 	sum, ok := pureFTPDConfigSum(configs)
 	if !ok {
@@ -119,23 +131,29 @@ func PureFTPDReadConfig(rec PureFTPDRecord, pid int, started time.Time, configs 
 	if !ok {
 		return rec, false
 	}
-	now := PureFTPDRecord{PID: pid, StartedMS: started.UnixMilli(), SHA256: sum}
-	if started.After(changed) {
-		return now, true
+	bootID, offset := proc.StartIdentity(started)
+	if bootID == "" {
+		// Without a boot identity only the timestamps can prove freshness.
+		return rec, started.After(changed)
 	}
-	// The kernel derives the boot time from the clock, so another CSM process
-	// can read the same start up to a second apart.
-	drift := now.StartedMS - rec.StartedMS
-	return rec, rec.PID == pid && rec.SHA256 == sum && -1000 <= drift && drift <= 1000
+	if rec.PID == pid && rec.BootID == bootID && rec.StartOffset == offset {
+		// Removing a source can leave only old files. Never replace the
+		// known configuration of a process that reads it just once.
+		return rec, rec.SHA256 == sum
+	}
+	if !started.After(changed) {
+		return rec, false
+	}
+	return PureFTPDRecord{PID: pid, BootID: bootID, StartOffset: offset, SHA256: sum}, true
 }
 
 // pureFTPDConfigSum hashes every source with its path. ok is false with no
-// source or one that cannot be read.
+// source or one that does not confirm DontResolve.
 func pureFTPDConfigSum(configs []string) (sum string, ok bool) {
 	h := sha256.New()
 	for _, path := range configs {
-		data, err := os.ReadFile(path) // #nosec G304 -- fixed pure-ftpd configuration paths
-		if err != nil {
+		data, enabled := pureFTPDSource(path)
+		if !enabled {
 			return "", false
 		}
 		fmt.Fprintf(h, "%q %d\n", path, len(data))
