@@ -1651,6 +1651,8 @@ func (e *Engine) createOutputChain() {
 		}
 	}
 
+	e.conn.AddRule(&nftables.Rule{Table: e.table, Chain: e.chainOut, Exprs: openConnectionRuleExprs()})
+
 	// REJECT outbound TCP with RST (faster failure than silent DROP)
 	// UDP still silently drops via chain policy.
 	e.conn.AddRule(&nftables.Rule{
@@ -1662,6 +1664,29 @@ func (e *Engine) createOutputChain() {
 			&expr.Reject{Type: 1}, // NFT_REJECT_TCP_RST
 		},
 	})
+}
+
+// openConnectionRuleExprs accepts the first tracked packet of a TCP connection
+// that is already open: ct state new, SYN clear. Tracking starts with the first
+// ruleset, so without this the reject below resets every older connection this
+// host speaks first on, the operator's SSH session included. Opening a
+// connection takes a SYN, so new ones still need an allowed port.
+func openConnectionRuleExprs() []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+		&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+		&expr.Bitwise{
+			SourceRegister: 1, DestRegister: 1, Len: 4,
+			Mask: binaryutil.NativeEndian.PutUint32(expr.CtStateBitNEW),
+			Xor:  binaryutil.NativeEndian.PutUint32(0),
+		},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(0)},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 13, Len: 1},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 1, Mask: []byte{0x02}, Xor: []byte{0}},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{0}},
+		&expr.Verdict{Kind: expr.VerdictAccept},
+	}
 }
 
 // --- Helper methods ---

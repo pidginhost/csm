@@ -60,6 +60,10 @@ func Validate(cfg *Config) []ValidationResult {
 	}
 
 	results = append(results, phpShieldExemptAccountResults(cfg, "warn")...)
+	results = append(results, infraIPEntryResults("warn", "infra_ips", cfg.InfraIPs)...)
+	if cfg.Firewall != nil {
+		results = append(results, infraIPEntryResults("warn", "firewall.infra_ips", cfg.Firewall.InfraIPs)...)
+	}
 
 	if cfg.ObserveMode() {
 		results = append(results, ValidationResult{"ok", "mode", "observe (CSM does not change host state on this host)"})
@@ -930,7 +934,8 @@ func hasEffectiveInfraIPs(cfg *Config) bool {
 	if cfg.Firewall != nil {
 		firewallInfra = cfg.Firewall.InfraIPs
 	}
-	return len(firewall.MergeInfraIPs(cfg.InfraIPs, firewallInfra)) > 0
+	v4, v6 := infraSourceFamilies(firewall.MergeInfraIPs(cfg.InfraIPs, firewallInfra))
+	return v4 || v6
 }
 
 // validateWarnings checks for non-fatal configuration issues.
@@ -983,17 +988,15 @@ func validateWarnings(cfg *Config) []ValidationResult {
 		}
 	}
 
-	// The firewall trims blank entries while merging the two config sections.
-	// Validation must use that same effective list or placeholders can hide a
-	// lockout warning even though they create no kernel accept rule.
+	// A placeholder or malformed entry cannot provide a way back in.
 	hasInfra := hasEffectiveInfraIPs(cfg)
 	if !hasInfra {
-		results = append(results, ValidationResult{"warn", "infra_ips", "no infra_ips configured in either top-level or firewall section"})
+		results = append(results, ValidationResult{"warn", "infra_ips", "no usable infra_ips configured in either top-level or firewall section"})
 	}
 
 	// Firewall enabled but no infra IPs (lockout risk)
 	if cfg.Firewall != nil && cfg.Firewall.Enabled && !hasInfra {
-		results = append(results, ValidationResult{"warn", "firewall", "firewall enabled but no infra_ips configured - risk of lockout"})
+		results = append(results, ValidationResult{"warn", "firewall", "firewall enabled but no usable infra_ips configured - risk of lockout"})
 	}
 
 	return results
@@ -1457,9 +1460,9 @@ func firewallLockoutResults(cfg *Config) []ValidationResult {
 	}
 	if len(unreachable) > 0 {
 		ports, _ := portPhrase(unreachable)
-		msg := fmt.Sprintf("restricted_tcp filters %s out of the public allow list and no infra_ips are configured", ports)
+		msg := fmt.Sprintf("restricted_tcp filters %s out of the public allow list and no usable infra_ips are configured", ports)
 		if cfg.WebUI.Enabled && portKnown && containsPort(unreachable, port) {
-			msg = fmt.Sprintf("web UI port %d is in restricted_tcp but no infra_ips are configured, so the web UI is reachable from nowhere", port)
+			msg = fmt.Sprintf("web UI port %d is in restricted_tcp but no usable infra_ips are configured, so the web UI is reachable from nowhere", port)
 		}
 		results = append(results, ValidationResult{"warn", "firewall.restricted_tcp", msg})
 	}
@@ -1548,7 +1551,7 @@ func infraSourceFamilies(entries []string) (v4, v6 bool) {
 	for _, entry := range entries {
 		network, err := firewall.ParseOutAllowDst(entry)
 		if err != nil {
-			if !strings.ContainsAny(entry, "/:") {
+			if validHostname(entry) {
 				return true, true
 			}
 			continue
@@ -1684,6 +1687,8 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" && len(cfg.GeoIP.Editions) > 0 {
 			return probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)
 		}
+	case "infra_ips":
+		return infraIPEntryResults("error", "infra_ips", cfg.InfraIPs)
 	case "firewall":
 		return probeSSHLockout(cfg)
 	case "php_shield":
@@ -1695,6 +1700,49 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		return unusableTrustedProxyResults("error", "challenge.trusted_proxies", cfg.Challenge.TrustedProxies)
 	}
 	return nil
+}
+
+// infraIPEntryResults reports entries that can never match an address. CSM
+// skips them, so the host they were meant to protect can be blocked. Load only
+// warns, so a config an older release accepted still starts; Settings save
+// refuses. firewall.infra_ips is not in the Settings page, so it only warns: an
+// error would block every other firewall edit there.
+func infraIPEntryResults(level, field string, entries []string) []ValidationResult {
+	var results []ValidationResult
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" || validHostname(entry) {
+			continue
+		}
+		if _, err := firewall.ParseOutAllowDst(entry); err != nil {
+			results = append(results, ValidationResult{level, field, fmt.Sprintf("%q is not an IP address, CIDR range or hostname, so it protects nothing", entry)})
+		}
+	}
+	return results
+}
+
+// A resolver can look up names with a numeric final label. Keep dotted
+// numbers and numeric address ranges out of the hostname fallback.
+func validHostname(name string) bool {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range []byte(label) {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+				return false
+			}
+		}
+	}
+	if len(labels) == 1 {
+		return strings.Trim(name, "0123456789") != ""
+	}
+	return strings.Trim(name, "0123456789.-") != ""
 }
 
 // phpShieldExemptAccountResults reports names that cannot be a hosting
