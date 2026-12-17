@@ -496,3 +496,179 @@ func TestValidateDeepIncludesOpenConnections(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenConnectionsListenerTable(t *testing.T) {
+	for _, tc := range []struct {
+		name, listener, local, remote string
+	}{
+		{"IPv4 listener and IPv6 dial", "0.0.0.0:45678", "[2001:db8::10]:45678", "[2001:db8::20]:30080"},
+		{"IPv6 listener and IPv4 dial", "[::]:45678", "192.0.2.10:45678", "192.0.2.20:30080"},
+		{"IPv4 listener and mapped dial", "192.0.2.10:45678", "[::ffff:192.0.2.10]:45678", "[::ffff:192.0.2.20]:30080"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useTCPTable(t, listening(tc.listener), open(tc.local, tc.remote))
+			cfg := openConnConfig(t)
+			cfg.Firewall.IPv6 = true
+			cfg.Firewall.TCPIn = append(cfg.Firewall.TCPIn, 45678)
+			wantOneWarning(t, cfg, "firewall.tcp_out", "port 30080")
+			cfg.Firewall.TCPIn = nil
+			cfg.Firewall.TCPOut = []int{30080}
+			wantNoWarning(t, cfg)
+		})
+	}
+}
+
+func TestOpenConnectionsDialToServedPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name, listener, local string
+	}{
+		{"infra client", "192.0.2.10:443", "192.0.2.10:45678"},
+		{"web client with overlapping ephemeral port", "192.0.2.10:443", "192.0.2.10:50000"},
+		{"FTP on a different address", "192.0.2.11:21", "192.0.2.10:50000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useTCPTable(t, listening(tc.listener), open(tc.listener, "198.51.100.7:51000"), open(tc.local, "198.51.100.7:30080"))
+			cfg := openConnConfig(t)
+			cfg.InfraIPs = []string{"198.51.100.7"}
+			cfg.Firewall.PassiveFTPStart, cfg.Firewall.PassiveFTPEnd = 49152, 65534
+			wantOneWarning(t, cfg, "firewall.tcp_out", "port 30080")
+		})
+	}
+}
+
+func TestOpenConnectionsFTPSMappedClient(t *testing.T) {
+	useTCPTable(t, listening("[::]:990"), open("[::ffff:192.0.2.10]:990", "[::ffff:198.51.100.7]:51000"),
+		open("192.0.2.10:50000", "198.51.100.7:61522"))
+	cfg := openConnConfig(t)
+	cfg.Firewall.TCPIn = []int{990}
+	cfg.Firewall.PassiveFTPStart, cfg.Firewall.PassiveFTPEnd = 50000, 50001
+	wantNoWarning(t, cfg)
+}
+
+func TestOpenConnectionsRestrictedOutsidePublicList(t *testing.T) {
+	useTCPTable(t, proxyClient...)
+	cfg := openConnConfig(t)
+	cfg.Firewall.RestrictedTCP = []int{8080}
+	wantOneWarning(t, cfg, "firewall.restricted_tcp", "port 8080", "tcp_in_allow")
+	cfg.Firewall.PassiveFTPStart, cfg.Firewall.PassiveFTPEnd = 8079, 8080
+	wantNoWarning(t, cfg)
+}
+
+func TestOpenConnectionsSavedAllowsMatchRestoredSets(t *testing.T) {
+	useTCPTable(t, proxyClient...)
+	for _, state := range []string{
+		`{"allowed":[{"ip":"198.51.100.0/24"}]}`,
+		`{"port_allowed":[{"ip":"198.51.100.7","port":0}]}`,
+		`{"port_allowed":[{"ip":"198.51.100.0/24","port":8080}]}`,
+	} {
+		cfg := openConnConfig(t)
+		writeFirewallState(t, cfg, "state.json", state)
+		wantOneWarning(t, cfg, "firewall.tcp_in", "port 8080")
+	}
+	cfg := openConnConfig(t)
+	// The engine seeds the whole-address set from every allowed row.
+	writeFirewallState(t, cfg, "state.json", `{"allowed":[{"ip":"198.51.100.7","port":22}]}`)
+	wantNoWarning(t, cfg)
+}
+
+func TestOpenConnectionsInboundOrder(t *testing.T) {
+	useTCPTable(t, proxyClient...)
+	cfg := openConnConfig(t)
+	cfg.Firewall.TCPIn = []int{8080}
+	cfg.Firewall.CountryBlock = []string{"us"}
+	cfg.Firewall.CountryDBPath = t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg.Firewall.CountryDBPath, "US.cidr"), []byte("198.51.100.0/24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantOneWarning(t, cfg, "firewall.country_block", "port 8080", "198.51.100.7")
+	writeFirewallState(t, cfg, "state.json", `{"port_allowed":[{"ip":"198.51.100.7","port":8080}]}`)
+	wantNoWarning(t, cfg)
+	cfg.InfraIPs = []string{"office.example.com"}
+	cfg.Firewall.DynDNSHosts = []string{"office.example.com"}
+	writeFirewallState(t, cfg, "state.json", `{"allowed":[{"ip":"198.51.100.7","source":"dyndns"}]}`)
+	wantNoWarning(t, cfg)
+	writeFirewallState(t, cfg, "state.json", `{"allowed":[{"ip":"198.51.100.7","source":"dyndns"}],"blocked_nets":[{"cidr":"198.51.100.0/24"}]}`)
+	wantOneWarning(t, cfg, "firewall", "port 8080", "block")
+	writeFirewallState(t, cfg, "state.json", `{"blocked":[{"ip":"198.51.100.7"}],"port_allowed":[{"ip":"198.51.100.7","port":8080}]}`)
+	wantOneWarning(t, cfg, "firewall", "port 8080", "block")
+	cfg.Firewall.TCPInAllow = []firewall.InAllowRule{{Port: 8080, Sources: []string{"198.51.100.7"}}}
+	wantNoWarning(t, cfg)
+	cfg.Firewall.TCPInAllow = nil
+	cfg.InfraIPs = []string{"198.51.100.7"}
+	wantNoWarning(t, cfg)
+}
+
+func TestOpenConnectionsCloudflareFamilies(t *testing.T) {
+	useTCPTable(t, listening("[::]:80"), open("[2001:db8::10]:80", "[2001:db8:1::7]:51000"))
+	cfg := openConnConfig(t)
+	cfg.Cloudflare.Enabled = true
+	cfg.Firewall.IPv6 = true
+	cfg.Firewall.TCP6In = []int{22}
+	for _, cache := range []string{"# ipv4\n2001:db8:1::/64\n", "# ipv6\n2001:db8:1::7\n"} {
+		writeFirewallState(t, cfg, "cf_whitelist.txt", cache)
+		wantOneWarning(t, cfg, "firewall.tcp6_in", "port 80")
+	}
+	writeFirewallState(t, cfg, "state.json", `{"blocked":[{"ip":"2001:db8:1::7"}]}`)
+	writeFirewallState(t, cfg, "cf_whitelist.txt", "# ipv6\n2001:db8:1::/64\n")
+	wantNoWarning(t, cfg)
+}
+
+func TestOpenConnectionsSummaryCountsDistinctPorts(t *testing.T) {
+	var sockets []testSocket
+	for i := range maxOpenConnectionWarnings {
+		sockets = append(sockets, open(fmt.Sprintf("192.0.2.10:%d", 45000+i), fmt.Sprintf("192.0.2.20:%d", 30000+i)))
+	}
+	sockets = append(sockets, open("192.0.2.10:46000", "192.0.2.20:31000"), open("[2001:db8::10]:46000", "[2001:db8::20]:31000"))
+	useTCPTable(t, sockets...)
+	cfg := openConnConfig(t)
+	cfg.Firewall.IPv6 = true
+	cfg.Firewall.TCP6Out = []int{443}
+	got := openConnWarnings(cfg)
+	if len(got) != maxOpenConnectionWarnings+1 || !strings.Contains(got[maxOpenConnectionWarnings].Message, "1 more port has") {
+		t.Fatalf("want one omitted port for both families, got %v", got)
+	}
+}
+
+func TestOpenConnectionsIgnoreInvalidRows(t *testing.T) {
+	useTCPTable(t, backendDial...)
+	bad := "1: " + procAddr(t, "192.0.2.10:45678") + " " + procAddr(t, "192.0.2.20:0") + " 01\n"
+	if err := os.WriteFile(filepath.Join(procNetPath, "tcp6"), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantOneWarning(t, openConnConfig(t), "firewall.tcp_out", "port 30080")
+}
+
+func TestOpenConnectionsCountryUsesEngineStateDirectory(t *testing.T) {
+	useTCPTable(t, listening("[::]:443"), open("[2001:db8::10]:443", "[2001:db8:1::7]:51000"))
+	cfg := openConnConfig(t)
+	cfg.Firewall.IPv6 = true
+	cfg.Firewall.CountryBlock = []string{"US"}
+	dir := filepath.Join(cfg.StatePath, "firewall", "geoip")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "US.cidr6"), []byte("2001:db8:1::/64\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantOneWarning(t, cfg, "firewall.country_block", "port 443", "2001:db8:1::7")
+	cfg.Firewall.IPv6 = false
+	wantNoWarning(t, cfg)
+}
+
+func TestOpenConnectionsFTPDataAllowedPerPort(t *testing.T) {
+	useTCPTable(t, listening("192.0.2.10:21"), open("192.0.2.10:21", "198.51.100.7:51000"),
+		open("192.0.2.10:50000", "198.51.100.7:61522"))
+	cfg := openConnConfig(t)
+	cfg.Firewall.TCPIn = []int{21, 50000}
+	wantNoWarning(t, cfg)
+	cfg.Firewall.TCPIn = []int{21}
+	cfg.Firewall.TCPInAllow = []firewall.InAllowRule{{Port: 50000, Sources: []string{"198.51.100.7"}}}
+	wantNoWarning(t, cfg)
+}
+
+func TestOpenConnectionsMappedWildcardDoesNotServeNativeIPv6(t *testing.T) {
+	useTCPTable(t, listening("[::ffff:0.0.0.0]:45678"), open("[2001:db8::10]:45678", "[2001:db8::20]:30080"))
+	cfg := openConnConfig(t)
+	cfg.Firewall.IPv6 = true
+	wantOneWarning(t, cfg, "firewall.tcp_out", "port 30080")
+}

@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bufio"
 	"cmp"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -32,108 +34,233 @@ const maxOpenConnectionWarnings = 10
 
 type tcpSocket struct {
 	local, remote netip.AddrPort
-	listen        bool
+	inbound       bool
 }
 
-// readTCPSockets returns the listening and established TCP sockets of this
-// network namespace. A table that cannot be read contributes nothing.
-func readTCPSockets() []tcpSocket {
+// A mapped IPv4 socket belongs to the tcp6 listener table even though the
+// firewall applies IPv4 policy. Match listeners before combining the tables.
+func readTCPTable(name string) []tcpSocket {
+	// #nosec G304 -- fixed file names under /proc/net.
+	f, err := os.Open(filepath.Join(procNetPath, name))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	wildcard := make(map[uint16]bool)
+	mappedOnly := make(map[uint16]bool)
+	bound := make(map[netip.AddrPort]bool)
 	var sockets []tcpSocket
-	for _, name := range []string{"tcp", "tcp6"} {
-		// #nosec G304 -- fixed file names under /proc/net.
-		data, err := os.ReadFile(filepath.Join(procNetPath, name))
-		if err != nil {
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 4 || (fields[3] != "01" && fields[3] != "0A") {
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			f := strings.Fields(line)
-			if len(f) < 4 || (f[3] != "01" && f[3] != "0A") { // established, listening
-				continue
-			}
-			local, err := netutil.ParseProcSocketAddress(f[1])
-			if err != nil {
-				continue
-			}
-			remote, err := netutil.ParseProcSocketAddress(f[2])
-			if err != nil {
-				continue
-			}
-			sockets = append(sockets, tcpSocket{local: local, remote: remote, listen: f[3] == "0A"})
+		local, err := netutil.ParseProcSocketAddress(fields[1])
+		if err != nil || local.Port() == 0 {
+			continue
 		}
+		if fields[3] == "0A" {
+			switch {
+			case name == "tcp6" && local.Addr() == netip.IPv4Unspecified():
+				mappedOnly[local.Port()] = true
+			case local.Addr().IsUnspecified():
+				wildcard[local.Port()] = true
+			default:
+				bound[local] = true
+			}
+			continue
+		}
+		remote, err := netutil.ParseProcSocketAddress(fields[2])
+		if err != nil || remote.Port() == 0 || remote.Addr().IsUnspecified() || local.Addr().Is4() != remote.Addr().Is4() {
+			continue
+		}
+		sockets = append(sockets, tcpSocket{local: local, remote: remote})
+	}
+	if scanner.Err() != nil {
+		return nil
+	}
+	for i, s := range sockets {
+		sockets[i].inbound = wildcard[s.local.Port()] || bound[s.local] ||
+			s.local.Addr().Is4() && mappedOnly[s.local.Port()]
 	}
 	return sockets
 }
 
-// connPolicy answers what the engine's input and output chains do with a new
-// TCP connection. It mirrors createInputChain and createOutputChain.
-type connPolicy struct {
-	fw      *firewall.FirewallConfig
-	anyPort []*net.IPNet         // sources accepted on every port
-	onPort  map[int][]*net.IPNet // sources accepted on one port
+// Index by prefix length so checking a peer does not scan every range in
+// the country database or saved subnet list.
+type connPrefixes map[int]map[netip.Prefix]bool
+
+func (set connPrefixes) add(network *net.IPNet) {
+	addr, _ := netip.AddrFromSlice(network.IP)
+	ones, _ := network.Mask.Size()
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+		ones -= 96
+	}
+	prefix, _ := addr.Prefix(ones)
+	if set[ones] == nil {
+		set[ones] = make(map[netip.Prefix]bool)
+	}
+	set[ones][prefix] = true
 }
 
-func newConnPolicy(cfg *Config) *connPolicy {
-	p := &connPolicy{fw: EffectiveFirewallConfig(cfg), onPort: make(map[int][]*net.IPNet)}
-	add := func(port int, entry string) {
-		network, err := firewall.ParseOutAllowDst(strings.TrimSpace(entry))
-		if err != nil {
-			return // a hostname; its addresses are in the saved allows
-		}
-		if port == 0 {
-			p.anyPort = append(p.anyPort, network)
-		} else {
-			p.onPort[port] = append(p.onPort[port], network)
-		}
-	}
-	for _, entry := range p.fw.InfraIPs {
-		add(0, entry)
-	}
-	for _, r := range p.fw.TCPInAllow {
-		p.onPort[r.Port] = append(p.onPort[r.Port], r.Networks(p.fw.IPv6)...)
-	}
-
-	// Saved allows carry `csm firewall allow` and the addresses resolved for
-	// infra and DynDNS hostnames. An unreadable file restores none of them.
-	if state, err := firewall.LoadState(cfg.StatePath); err == nil {
-		for _, a := range state.Allowed {
-			add(a.Port, a.IP)
-		}
-		for _, a := range state.PortAllowed {
-			if a.Proto != "udp" {
-				add(a.Port, a.IP)
-			}
-		}
-	}
-	if cfg.Cloudflare.Enabled {
-		v4, v6 := firewall.LoadCFState(cfg.StatePath)
-		for _, entry := range append(v4, v6...) {
-			add(80, entry)
-			add(443, entry)
-		}
-	}
-	return p
-}
-
-func containsIP(networks []*net.IPNet, ip net.IP) bool {
-	for _, network := range networks {
-		if network.Contains(ip) {
+func (set connPrefixes) contains(ip netip.Addr) bool {
+	for bits, prefixes := range set {
+		if prefix, err := ip.Prefix(bits); err == nil && prefixes[prefix] {
 			return true
 		}
 	}
 	return false
 }
 
-// inboundAccepts reports whether a new connection from ip to a local port
-// passes the input chain.
-func (p *connPolicy) inboundAccepts(ip net.IP, port int) bool {
-	ipv6 := ip.To4() == nil
-	if ipv6 && !p.fw.IPv6 {
-		return true
+// Country files and Cloudflare cache sections accept CIDRs of their own
+// family only. A bare address is valid in infra_ips but not in these lists.
+func (set connPrefixes) addCIDR(raw string, ipv6 bool) {
+	if !strings.Contains(raw, "/") {
+		return
 	}
-	if containsIP(p.anyPort, ip) || containsIP(p.onPort[port], ip) {
-		return true
+	network, err := firewall.ParseOutAllowDst(raw)
+	if err == nil && (network.IP.To4() == nil) == ipv6 {
+		set.add(network)
 	}
-	return publicTCPPortOpen(p.fw, port, p.inPorts(ipv6))
+}
+
+func (set connPrefixes) loadCountry(path string, ipv6 bool) {
+	// #nosec G304 -- validated country code under the configured country directory.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		set.addCIDR(strings.TrimSpace(line), ipv6)
+	}
+}
+
+// connPolicy follows the input chain's verdict order for a new connection.
+type connPolicy struct {
+	fw                *firewall.FirewallConfig
+	infra, cloudflare connPrefixes
+	onPort            map[int]connPrefixes
+	blocked           map[netip.Addr]bool
+	subnets           connPrefixes
+	allowed           map[netip.Addr]bool
+	portAllowed       map[netip.AddrPort]bool
+	countries         connPrefixes
+}
+
+func newConnPolicy(cfg *Config) *connPolicy {
+	p := &connPolicy{
+		fw:          EffectiveFirewallConfig(cfg),
+		infra:       make(connPrefixes),
+		cloudflare:  make(connPrefixes),
+		onPort:      make(map[int]connPrefixes),
+		blocked:     make(map[netip.Addr]bool),
+		subnets:     make(connPrefixes),
+		allowed:     make(map[netip.Addr]bool),
+		portAllowed: make(map[netip.AddrPort]bool),
+		countries:   make(connPrefixes),
+	}
+	for _, entry := range p.fw.InfraIPs {
+		if network, err := firewall.ParseOutAllowDst(entry); err == nil {
+			p.infra.add(network)
+		}
+	}
+	for _, r := range p.fw.TCPInAllow {
+		if p.onPort[r.Port] == nil {
+			p.onPort[r.Port] = make(connPrefixes)
+		}
+		for _, network := range r.Networks(p.fw.IPv6) {
+			p.onPort[r.Port].add(network)
+		}
+	}
+	if cfg.Cloudflare.Enabled {
+		v4, v6 := firewall.LoadCFState(cfg.StatePath)
+		for _, cidr := range v4 {
+			p.cloudflare.addCIDR(cidr, false)
+		}
+		for _, cidr := range v6 {
+			p.cloudflare.addCIDR(cidr, true)
+		}
+	}
+	if state, err := firewall.LoadState(cfg.StatePath); err == nil {
+		p.loadState(state)
+	}
+	// NewEngine roots its state under the firewall subdirectory.
+	dir := firewall.CountryDBDir(p.fw, filepath.Join(cfg.StatePath, "firewall"))
+	for _, code := range p.fw.CountryBlock {
+		if !validCountryCode(code) {
+			continue
+		}
+		base := filepath.Join(dir, strings.ToUpper(code))
+		p.countries.loadCountry(base+".cidr", false)
+		if p.fw.IPv6 {
+			p.countries.loadCountry(base+".cidr6", true)
+		}
+	}
+	return p
+}
+
+func (p *connPolicy) loadState(state *firewall.FirewallState) {
+	for _, b := range state.Blocked {
+		if ip, err := netip.ParseAddr(b.IP); err == nil {
+			p.blocked[ip.Unmap()] = true
+		}
+	}
+	for _, b := range state.BlockedNet {
+		_, network, err := net.ParseCIDR(b.CIDR)
+		if err != nil {
+			continue
+		}
+		if ones, _ := network.Mask.Size(); ones == 0 {
+			continue // the engine never restores a default route
+		}
+		p.subnets.add(network)
+	}
+	// The engine seeds the address set without a port, including resolved
+	// infra and DynDNS hosts. Only PortAllowed creates port-specific rules.
+	for _, a := range state.Allowed {
+		if ip, err := netip.ParseAddr(a.IP); err == nil {
+			p.allowed[ip.Unmap()] = true
+		}
+	}
+	for _, a := range state.PortAllowed {
+		if a.Proto == "udp" || a.Port < 1 || a.Port > 65535 {
+			continue
+		}
+		if ip, err := netip.ParseAddr(a.IP); err == nil {
+			p.portAllowed[netip.AddrPortFrom(ip.Unmap(), uint16(a.Port))] = true
+		}
+	}
+}
+
+// inboundRefusal returns the relevant setting, or "firewall" for a saved
+// block that changing a public port list cannot lift.
+func (p *connPolicy) inboundRefusal(ip netip.Addr, localPort uint16) string {
+	port := int(localPort)
+	if ip.Is6() && !p.fw.IPv6 || p.infra.contains(ip) || p.onPort[port].contains(ip) ||
+		(port == 80 || port == 443) && p.cloudflare.contains(ip) {
+		return ""
+	}
+	if p.blocked[ip] || p.subnets.contains(ip) {
+		return "firewall"
+	}
+	if p.allowed[ip] || p.portAllowed[netip.AddrPortFrom(ip, localPort)] {
+		return ""
+	}
+	if p.countries.contains(ip) {
+		return "country_block"
+	}
+	if publicTCPPortOpen(p.fw, port, p.inPorts(ip.Is6())) {
+		return ""
+	}
+	if containsPort(p.fw.RestrictedTCP, port) {
+		return "restricted_tcp"
+	}
+	if ip.Is6() && len(p.fw.TCP6In) > 0 {
+		return "tcp6_in"
+	}
+	return "tcp_in"
 }
 
 func (p *connPolicy) inPorts(ipv6 bool) []int {
@@ -179,51 +306,38 @@ type connGroup struct {
 // cannot name: a proxy's listen ports, a container reaching a host service,
 // this host dialing its backends.
 //
-// It reads the host, so it is a deep probe like probeSSHLockout. A host whose
-// firewall already enforces the same policy has no such connection.
+// An existing connection can outlive the policy that let it open.
 func probeOpenConnections(cfg *Config) []ValidationResult {
 	if cfg.Firewall == nil || !cfg.Firewall.Enabled {
 		return nil
 	}
-	sockets := readTCPSockets()
+	sockets := append(readTCPTable("tcp"), readTCPTable("tcp6")...)
 	if len(sockets) == 0 {
 		return nil
 	}
 
-	wildcard := make(map[uint16]bool)
-	bound := make(map[netip.AddrPort]bool)
+	// Passive data listeners close after accept. A web client at the same
+	// peer, or a control session on another interface, is not FTP evidence.
+	type ftpPair struct{ local, peer netip.Addr }
+	ftp := make(map[ftpPair]bool)
 	for _, s := range sockets {
-		if !s.listen {
-			continue
-		}
-		if s.local.Addr().IsUnspecified() {
-			wildcard[s.local.Port()] = true
-		} else {
-			bound[s.local] = true
-		}
-	}
-	served := func(s tcpSocket) bool { return wildcard[s.local.Port()] || bound[s.local] }
-	clients := make(map[netip.Addr]bool)
-	for _, s := range sockets {
-		if !s.listen && served(s) {
-			clients[s.remote.Addr()] = true
+		if s.inbound && (s.local.Port() == 21 || s.local.Port() == 990) {
+			ftp[ftpPair{s.local.Addr(), s.remote.Addr()}] = true
 		}
 	}
 
 	policy := newConnPolicy(cfg)
 	fw := policy.fw
 	counts := make(map[connGroup]int)
-	peers := make(map[connGroup][]netip.Addr)
+	peers := make(map[connGroup]map[netip.Addr]bool)
 	record := func(g connGroup, peer netip.Addr) {
 		counts[g]++
-		if !slices.Contains(peers[g], peer) {
-			peers[g] = append(peers[g], peer)
+		if peers[g] == nil {
+			peers[g] = make(map[netip.Addr]bool)
 		}
+		peers[g][peer] = true
 	}
 	for _, s := range sockets {
-		if s.listen {
-			continue
-		}
 		peer := s.remote.Addr()
 		ip := net.IP(peer.AsSlice())
 		// Traffic between two addresses of this host crosses the loopback
@@ -233,21 +347,15 @@ func probeOpenConnections(cfg *Config) []ValidationResult {
 		}
 		ipv6 := peer.Is6()
 		localPort, remotePort := int(s.local.Port()), int(s.remote.Port())
+		ftpClient := ftp[ftpPair{s.local.Addr(), peer}]
 		switch {
-		case served(s):
-			if policy.inboundAccepts(ip, localPort) {
-				continue
+		case s.inbound || ftpClient && inPassiveFTPRange(fw, localPort):
+			if key := policy.inboundRefusal(peer, s.local.Port()); key != "" {
+				record(connGroup{inbound: true, port: localPort, key: key}, peer)
 			}
-			key := "tcp_in"
-			if containsPort(policy.inPorts(ipv6), localPort) {
-				key = "restricted_tcp"
-			} else if ipv6 && len(fw.TCP6In) > 0 {
-				key = "tcp6_in"
-			}
-			record(connGroup{inbound: true, port: localPort, key: key}, peer)
-		case clients[peer] && policy.inboundAccepts(ip, localPort):
-			// A data connection of a served client (passive FTP) has no
-			// listener left. It is not a dial to the client's random port.
+		case ftpClient && policy.inboundRefusal(peer, s.local.Port()) == "":
+			// Operators can allow the data port separately from the passive range.
+			continue
 		case policy.outboundRefuses(ip, remotePort):
 			key := "tcp_out"
 			if ipv6 && len(fw.TCP6Out) > 0 {
@@ -274,11 +382,26 @@ func probeOpenConnections(cfg *Config) []ValidationResult {
 	var results []ValidationResult
 	for i, g := range groups {
 		if i == maxOpenConnectionWarnings {
+			// A port may have different reasons or settings for each family.
+			var omitted int
+			for j := i; j < len(groups); j++ {
+				if j == i || groups[j].port != groups[j-1].port || groups[j].inbound != groups[j-1].inbound {
+					omitted++
+				}
+			}
+			summary := fmt.Sprintf("%d more ports have", omitted)
+			if omitted == 1 {
+				summary = "1 more port has"
+			}
 			results = append(results, ValidationResult{"warn", "firewall",
-				fmt.Sprintf("%d more ports have open connections the firewall policy would refuse", len(groups)-i)})
+				summary + " open connections the firewall policy would refuse"})
 			break
 		}
-		results = append(results, ValidationResult{"warn", "firewall." + g.key, openConnectionMessage(g, counts[g], peers[g])})
+		field := "firewall"
+		if g.key != "firewall" {
+			field += "." + g.key
+		}
+		results = append(results, ValidationResult{"warn", field, openConnectionMessage(g, counts[g], slices.Collect(maps.Keys(peers[g])))})
 	}
 	return results
 }
@@ -299,10 +422,14 @@ func openConnectionMessage(g connGroup, count int, peers []netip.Addr) string {
 	if count != 1 {
 		open = fmt.Sprintf("%d connections are open", count)
 	}
-	const refused = "; the firewall refuses the next ones. "
+	const refused = ". The firewall refuses new connections. "
 	switch {
+	case g.key == "firewall":
+		return fmt.Sprintf("%s to port %d from %s, but a saved address or subnet block refuses new connections. Review the block.", open, g.port, list)
+	case g.key == "country_block":
+		return fmt.Sprintf("%s to port %d from %s, but country_block refuses new connections. Review the country policy.", open, g.port, list)
 	case g.key == "restricted_tcp":
-		return fmt.Sprintf("%s to port %d from %s, but restricted_tcp limits the port to infra_ips%sAdd the sources to infra_ips or tcp_in_allow.",
+		return fmt.Sprintf("%s to port %d from %s, but restricted_tcp excludes the port from public access%sCheck tcp_in_allow or infra_ips.",
 			open, g.port, list, refused)
 	case g.inbound:
 		return fmt.Sprintf("%s to port %d from %s, but %s does not allow the port%sList it there, or in tcp_in_allow for chosen sources.",
