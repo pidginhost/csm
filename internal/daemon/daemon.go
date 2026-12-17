@@ -2423,6 +2423,9 @@ func (d *Daemon) heartbeat() {
 		case <-ticker.C:
 			alert.SendHeartbeat(d.currentCfg())
 			d.hijackDetector.Cleanup()
+			if d.syslogFromJournal {
+				rememberPureFTPDConfig()
+			}
 			// Failed startup can leave only the recovery boundary available.
 			// Settle pending outcomes before attempting cleanup mutations.
 			recoverFirewallActions(d.fwActions)
@@ -2491,6 +2494,7 @@ func (d *Daemon) startLogWatchers() {
 	logFiles := d.fixedLogSpecs(hostInfo, d.handleEximLine, watchExim)
 	if d.syslogFromJournal {
 		d.startJournalSource(sshJournal)
+		rememberPureFTPDConfig()
 		d.startJournalSource(d.ftpJournalSource())
 		d.startJournalSource(haproxyJournalSource())
 	}

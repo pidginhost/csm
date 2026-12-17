@@ -1871,12 +1871,14 @@ FTP failures only alert in each of these cases:
 - `DontResolve` is not enabled in every configuration source present.
 - A source is unreadable, including a broken symlink.
 - A server is installed with no known configuration.
-- The running server started before any configuration source last changed, even when a rewrite left the setting as it was.
+- The running server started before a configuration source last changed, and CSM cannot confirm that it read the same content.
 - There are only inetd sessions, the process is unreadable, or the configuration is uncertain.
 
-To tell whether the running server started before a configuration change, CSM compares the start of the oldest root pure-ftpd process with each source's last change. That process must be the standalone server, not a connection worker. Process identity and configuration are rechecked before approval, and process table scans remain rate-limited. The daemon log warns once when FTP failures start to only alert because the server is older than its configuration or no standalone server is running.
+To tell whether the running server read the current configuration, CSM compares the start of the oldest root pure-ftpd process with each source's last change. That process must be the standalone server, not a connection worker. Process identity and configuration are rechecked before approval, and process table scans remain rate-limited. The daemon log warns once when FTP failures start to only alert because the server has not read its configuration or no standalone server is running.
 
-When all sources enable `DontResolve` and a standalone server is confirmed, `csm doctor` asks for a restart if its configuration is newer.
+CSM remembers the configuration for that specific server process. If cPanel writes the same files again, FTP failures can still trigger blocks, even after CSM restarts. If pure-ftpd started with different settings, restart it after restoring the files. If CSM first checks the server after a rewrite, restart pure-ftpd once.
+
+When all sources enable `DontResolve` and a standalone server is confirmed, `csm doctor` reads the daemon's record and asks for a restart if it cannot confirm the current configuration.
 
 Without `DontResolve yes`, a journal login cannot inherit earlier brute-force history. FTP file findings remain alert-only and do not build attack scores, regardless of this setting.
 

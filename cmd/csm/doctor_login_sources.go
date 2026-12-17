@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -13,7 +14,7 @@ import (
 // Source selection is not a liveness check: watcher health reports failures
 // opening or following the selected source, including Stalwart's own log.
 // ftpMissing names pure-ftpd configuration sources that leave DontResolve
-// off, and ftpRestart reports a running server older than its
+// off, and ftpRestart reports a running server that has not read its current
 // configuration; FTP failures then only alert.
 func loginSourcesDoctorCheck(syslogJournal bool, cfg *config.Config, mta platform.MTAKind, platformDefaultFile string, ftpMissing []string, ftpRestart bool) DoctorCheck {
 	c := DoctorCheck{Name: "login sources", Status: "ok"}
@@ -73,15 +74,20 @@ func loginSourcesDoctorCheck(syslogJournal bool, cfg *config.Config, mta platfor
 
 // pureFTPDPeerGaps names the pure-ftpd configuration sources without
 // DontResolve. When every source sets it, restart reports a running server
-// that started before they last changed and so may still resolve names.
-func pureFTPDPeerGaps() (missing []string, restart bool) {
+// that has not read them as they are now and so may still resolve names.
+func pureFTPDPeerGaps(statePath string) (missing []string, restart bool) {
 	configs, missing := platform.PureFTPDDontResolve()
 	if len(configs) == 0 || len(missing) > 0 {
 		return missing, false
 	}
-	_, started, running := processctx.EarliestRootStart("/proc", platform.PureFTPDBinaries(), platform.PureFTPDServerTitle)
-	changed, ok := platform.PureFTPDConfigChanged(configs)
-	return nil, running && (!ok || !started.After(changed))
+	pid, started, running := processctx.EarliestRootStart("/proc", platform.PureFTPDBinaries(), platform.PureFTPDServerTitle)
+	if !running {
+		return nil, false
+	}
+	proc := processctx.NewProcReader("/proc", time.Second)
+	record := platform.LoadPureFTPDRecord(platform.PureFTPDRecordPath(statePath))
+	_, ok := platform.PureFTPDReadConfig(record, proc, pid, started, configs)
+	return nil, !ok
 }
 
 // joinServices names services as "A", "A and B" or "A, B and C".
