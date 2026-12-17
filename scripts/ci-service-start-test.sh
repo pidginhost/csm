@@ -22,8 +22,7 @@ dropin=/etc/csm/conf.d/99-service-start.yaml
 finish() {
     local status=$?
     if [[ "$status" -ne 0 ]]; then
-        systemctl status csm.service --no-pager || true
-        journalctl -u csm.service --no-pager -n 100 || true
+        systemctl show csm.service -p ActiveState -p Result -p ExecMainStatus -p NRestarts || true
     fi
     systemctl stop csm.service || status=1
     rm -f -- "$dropin" || status=1
@@ -46,15 +45,16 @@ updates:
   check_enabled: false
 CONFIG
 /opt/csm/csm rehash
+# The installer already deployed the current rules. Introduce harmless drift
+# so startup must run the helper even on a fresh package install.
+rules=/etc/audit/rules.d/csm.rules
+[[ -f "$rules" ]] || { echo "ERROR: missing audit rules" >&2; exit 1; }
+printf '\n# service start test\n' >> "$rules"
 systemctl start csm.service
 
-# Only the daemon's copy of the audit rules has this key, so it proves that
-# the refresh outside the daemon's sandbox works too.
-for _ in $(seq 1 30); do
-    grep -q csm_af_alg_socket /etc/audit/rules.d/csm.rules && break
-    sleep 1
-done
-grep -q csm_af_alg_socket /etc/audit/rules.d/csm.rules || { echo "ERROR: the daemon did not refresh its audit rules" >&2; exit 1; }
+# Startup integrations finish before the daemon signals readiness.
+awk '/^# service start test$/ { stale=1 } /csm_af_alg_socket/ { found=1 }
+     END { exit (stale || !found) }' "$rules" || { echo "ERROR: the daemon did not refresh its audit rules" >&2; exit 1; }
 
 # Longer than RestartSec, so a crash loop shows as a restart.
 sleep 20
@@ -65,10 +65,15 @@ restarts=$(systemctl show csm.service -p NRestarts --value)
 # The daemon hands every config save to a helper service, with the new config
 # on its stdin. An access control that refuses that leaves settings read-only.
 /opt/csm/csm baseline --confirm
-# Refused helpers and scan workers leave the daemon active but not scanning.
-if journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show csm.service -p InvocationID --value)" --no-pager -o cat |
-    grep -F 'Failed to start transient service unit'; then
-    echo "ERROR: the daemon could not start its helper services" >&2
+# A failed reload leaves an updated file too. Require the success record
+# from this invocation and keep raw journal messages out of the job log.
+invocation=$(systemctl show csm.service -p InvocationID --value)
+[[ -n "$invocation" ]] || { echo "ERROR: missing service invocation ID" >&2; exit 1; }
+if ! journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat |
+    awk '/auditd rules redeployed/ { loaded=1 }
+         /Failed to start transient service unit/ { failed=1 }
+         END { exit (!loaded || failed) }'; then
+    echo "ERROR: cannot confirm audit reload and helper startup" >&2
     exit 1
 fi
 echo "CSM_SERVICE_START_PASS $1"

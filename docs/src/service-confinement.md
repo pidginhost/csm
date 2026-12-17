@@ -89,7 +89,7 @@ systemd 239 (EL8, CloudLinux 8) does not know `ProtectHostname`, `ProtectKernelL
 
 Newer systemd receives the full unit, identical to the packaged one.
 
-A binary-swap upgrade keeps the existing unit. Run `csm install` to regenerate it.
+If you replace only the binary, run `csm rehash` before restarting CSM. It updates the integrity hashes and regenerates the service unit. `csm install` also regenerates the unit.
 
 ## Exim transactions
 
@@ -111,6 +111,8 @@ A scope unit is unsuitable for this work because it inherits the calling process
 ### Input and output of helper services
 
 `systemd-run` hands a helper's input and output to systemd over the system bus. With SELinux enforcing, the policy on RHEL 9 and 10 and their rebuilds refuses pipes there, and the helper then never starts. CSM therefore uses memory-backed files for helpers and sockets for the workers below.
+
+If CSM cannot prepare those files, it stops that launch before starting `systemd-run`. A helper never receives a partially copied request.
 
 ## Parse worker units
 
@@ -274,7 +276,7 @@ Without cgroup v2 swap accounting, the watchdog also checks that swap stays off 
 
 ### Worker log output
 
-A worker's standard error reaches the daemon's log through a pipe, never directly.
+A worker's standard error reaches the daemon's log through a separate Unix socket.
 
 - Each line is cut to 512 bytes and quoted, so control characters and newlines cannot forge log lines.
 - At most 256 lines or 64 KiB of log entries are logged per worker unit. After that one "further output dropped" line is logged and the rest is discarded.
