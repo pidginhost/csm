@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/systemdrun"
 )
 
 // cmdTimeout bounds one external command. A variable so a test can exercise
@@ -94,7 +96,7 @@ func runCmdReal(name string, args ...string) ([]byte, error) {
 	defer cancel()
 
 	// #nosec G204 -- see package-level trust note above.
-	out, err := exec.CommandContext(ctx, resolveSystemCommand(name), args...).Output()
+	out, err := systemdrun.Output(exec.CommandContext(ctx, resolveSystemCommand(name), args...))
 	if ctx.Err() == context.DeadlineExceeded {
 		fmt.Fprintf(os.Stderr, "Command timed out: %s %v\n", name, args)
 		return nil, nil
@@ -107,7 +109,7 @@ func runCmdAllowNonZeroReal(name string, args ...string) ([]byte, error) {
 	defer cancel()
 
 	// #nosec G204 -- see package-level trust note above.
-	out, err := exec.CommandContext(ctx, resolveSystemCommand(name), args...).Output()
+	out, err := systemdrun.Output(exec.CommandContext(ctx, resolveSystemCommand(name), args...))
 	if ctx.Err() == context.DeadlineExceeded {
 		fmt.Fprintf(os.Stderr, "Command timed out: %s %v\n", name, args)
 		return nil, nil
@@ -134,7 +136,7 @@ func runCmdCombinedContextReal(parent context.Context, name string, args ...stri
 	defer cancel()
 
 	// #nosec G204 -- see package-level trust note above.
-	out, err := exec.CommandContext(ctx, resolveSystemCommand(name), args...).CombinedOutput()
+	out, err := systemdrun.CombinedOutput(exec.CommandContext(ctx, resolveSystemCommand(name), args...))
 	if ctx.Err() == context.DeadlineExceeded {
 		fmt.Fprintf(os.Stderr, "Command timed out: %s %v\n", name, args)
 		return nil, context.DeadlineExceeded
@@ -156,7 +158,7 @@ func runCmdStdoutContextReal(parent context.Context, name string, args ...string
 	defer cancel()
 
 	// #nosec G204 -- see package-level trust note above.
-	out, err := exec.CommandContext(ctx, resolveSystemCommand(name), args...).Output()
+	out, err := systemdrun.Output(exec.CommandContext(ctx, resolveSystemCommand(name), args...))
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, context.DeadlineExceeded
 	}
@@ -173,7 +175,7 @@ func runCmdWithEnvReal(name string, args []string, extraEnv ...string) ([]byte, 
 	// #nosec G204 -- see package-level trust note above.
 	cmd := exec.CommandContext(ctx, resolveSystemCommand(name), args...)
 	cmd.Env = append(os.Environ(), extraEnv...)
-	out, err := cmd.Output()
+	out, err := systemdrun.Output(cmd)
 	if ctx.Err() == context.DeadlineExceeded {
 		fmt.Fprintf(os.Stderr, "Command timed out: %s\n", name)
 		return nil, nil

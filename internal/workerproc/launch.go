@@ -7,7 +7,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"syscall"
+
+	"github.com/pidginhost/csm/internal/systemdrun"
 )
 
 // Process is a started worker.
@@ -37,7 +38,7 @@ func ExecLauncher(command string, args, env []string) Launcher {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		conn, childFile, err := workerSocket()
+		conn, childFile, err := systemdrun.Socket()
 		if err != nil {
 			return nil, err
 		}
@@ -76,38 +77,4 @@ func (p *execProcess) Kill() error {
 		return err
 	}
 	return nil
-}
-
-// workerSocket returns the parent's connection and the child's end of a new
-// socket pair. The caller closes childFile once the child has it.
-func workerSocket() (*net.UnixConn, *os.File, error) {
-	pair, err := socketpair()
-	if err != nil {
-		return nil, nil, fmt.Errorf("workerproc: socketpair: %w", err)
-	}
-	parentFile := os.NewFile(uintptr(pair[0]), "worker-parent")
-	childFile := os.NewFile(uintptr(pair[1]), "worker-child")
-	c, err := net.FileConn(parentFile)
-	_ = parentFile.Close()
-	if err != nil {
-		_ = childFile.Close()
-		return nil, nil, fmt.Errorf("workerproc: worker socket: %w", err)
-	}
-	return c.(*net.UnixConn), childFile, nil
-}
-
-// socketpair returns a close-on-exec Unix stream pair. Holding ForkLock keeps
-// a concurrent exec from inheriting the descriptors before they are marked;
-// SOCK_CLOEXEC would do this atomically, but it does not exist on every
-// platform the packages are built on.
-func socketpair() ([2]int, error) {
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	if err != nil {
-		return [2]int{}, err
-	}
-	syscall.CloseOnExec(pair[0])
-	syscall.CloseOnExec(pair[1])
-	return pair, nil
 }

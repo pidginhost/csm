@@ -266,7 +266,7 @@ var (
 	eximLookPath = exec.LookPath
 	eximRun      = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		// #nosec G204 -- name is the resolved systemd-run path or the fixed Exim command.
-		return exec.CommandContext(ctx, name, args...).Output()
+		return systemdrun.Output(exec.CommandContext(ctx, name, args...))
 	}
 )
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/systemdrun"
 )
 
 // apacheHandler covers cPanel + plain Apache. cPanel ships `apachectl`
@@ -94,5 +95,5 @@ func (realCmdRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	// #nosec G204 -- name + args come from the installer's static handler
 	// definitions (apachectl/apache2ctl/nginx/lswsctrl + verbs). No
 	// user-controlled strings reach this path.
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return systemdrun.CombinedOutput(exec.CommandContext(ctx, name, args...))
 }

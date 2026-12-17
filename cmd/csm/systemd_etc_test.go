@@ -7,8 +7,9 @@ import (
 
 func TestSystemdServiceLimitsConfigurationWrites(t *testing.T) {
 	// /etc/csm is not here: config saves run in csm config-write's own unit.
+	// /etc/audit is not here: the stock RHEL-family SELinux policy forbids
+	// systemd to mount over it, so a grant keeps the service from starting.
 	allowed := map[string]bool{
-		"/etc/audit":                true,
 		"/etc/modprobe.d":           true,
 		"/etc/apache2/conf.d":       true,
 		"/etc/apache2/conf-enabled": true,

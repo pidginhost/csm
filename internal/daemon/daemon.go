@@ -4260,7 +4260,7 @@ func (d *Daemon) reloadSignatures() {
 // The startup integrations are indirected so the observe-mode gate around them
 // can be tested without a host to write to or a web server to reload.
 var (
-	ensureAuditdRules     = auditd.EnsureDeployed
+	ensureAuditdRules     = func() (bool, error) { return auditd.EnsureDeployed(deployAuditRules) }
 	deployHostConfigs     = deployConfigs
 	reconcileModSecReload = (*checks.ModSecReloadReconciler).Reconcile
 )

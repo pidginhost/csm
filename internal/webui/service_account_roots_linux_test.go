@@ -237,12 +237,12 @@ func quarantineAndRestore(t *testing.T, server *Server, dir string, uid, gid int
 }
 
 func testServiceConfigurationWrites(t *testing.T) {
-	for _, path := range []string{"/etc/csm-audit-unrelated", "/etc/exim.conf.local"} {
+	for _, path := range []string{"/etc/csm-audit-unrelated", "/etc/exim.conf.local", "/etc/audit/rules.d/csm.rules"} {
 		if err := os.WriteFile(path, []byte("unexpected write"), 0600); !errors.Is(err, syscall.EROFS) {
 			t.Fatalf("unrelated configuration write %s: %v", path, err)
 		}
 	}
-	for _, dir := range []string{"/etc/audit/rules.d", "/etc/modprobe.d", "/etc/apache2/conf.d/modsec", "/etc/apache2/conf-enabled", "/etc/httpd/conf.d", "/etc/nginx/conf.d", "/usr/local/lsws/conf/templates"} {
+	for _, dir := range []string{"/etc/modprobe.d", "/etc/apache2/conf.d/modsec", "/etc/apache2/conf-enabled", "/etc/httpd/conf.d", "/etc/nginx/conf.d", "/usr/local/lsws/conf/templates"} {
 		file, err := os.CreateTemp(dir, "csm-test-*")
 		if err != nil {
 			t.Fatal(err)

@@ -2,8 +2,6 @@ package workerproc
 
 import (
 	"errors"
-	"fmt"
-	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,10 +17,15 @@ func TestUnitWorkerStderrClosesWithUnit(t *testing.T) {
 	var logs logCapture
 	cfg.Log = logs.logf
 	p := launchUnit(t, cfg)
-	writer, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/2", p.PID()), os.O_WRONLY, 0)
-	if err != nil {
+	// The worker passes its own stderr back: a socket has no path to open.
+	if err := SendFrame(p.Conn(), Frame{Op: "stderr"}, nil, 1<<20); err != nil {
 		t.Fatal(err)
 	}
+	reply, files, err := ReceiveFrame(p.Conn(), Limits{MaxFrameBytes: 1 << 20, MaxFDs: 1})
+	if err != nil || reply.Error != "" || len(files) != 1 {
+		t.Fatalf("worker stderr: reply=%+v files=%d err=%v", reply, len(files), err)
+	}
+	writer := files[0]
 	defer writer.Close()
 	if _, err := writer.WriteString("before exit\n"); err != nil {
 		t.Fatal(err)
@@ -45,11 +48,11 @@ func TestUnitWorkerStderrClosesWithUnit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("unit did not finish while its stderr writer stayed open")
 	}
-	// POLLERR on a pipe writer means every reader has closed. This also
+	// POLLHUP on a stream socket means the reader has closed. This also
 	// proves cleanup without writing extra bytes into the diagnostic stream.
-	fds := []unix.PollFd{{Fd: int32(writer.Fd()), Events: unix.POLLERR}} // #nosec G115 -- Linux descriptors fit in int32.
+	fds := []unix.PollFd{{Fd: int32(writer.Fd()), Events: unix.POLLHUP}} // #nosec G115 -- Linux descriptors fit in int32.
 	deadline = time.Now().Add(5 * time.Second)
-	for fds[0].Revents&unix.POLLERR == 0 {
+	for fds[0].Revents&unix.POLLHUP == 0 {
 		if _, err := unix.Poll(fds, 20); err != nil && !errors.Is(err, unix.EINTR) {
 			t.Fatal(err)
 		}

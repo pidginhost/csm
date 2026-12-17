@@ -68,7 +68,10 @@ ReadWritePaths=/opt/csm/rules -/opt/csm/shield -/home /tmp /var/tmp -/dev/shm
 # Configuration writes stay within managed subsystem directories. Exim's
 # atomic config update and rebuild run together in a fixed-purpose transient
 # service; the daemon does not need write access to the whole /etc directory.
-ReadWritePaths=-/etc/audit -/etc/modprobe.d
+# /etc/audit must stay out: the stock RHEL-family SELinux policy forbids
+# systemd to mount over it, and the service then fails with 226/NAMESPACE.
+# Audit rules are deployed by a transient service too.
+ReadWritePaths=-/etc/modprobe.d
 ReadWritePaths=-/etc/apache2/conf.d -/etc/apache2/conf-enabled -/etc/httpd/conf.d -/etc/nginx/conf.d
 ReadWritePaths=-/usr/local/apache/conf -/usr/local/lsws/conf/templates
 ReadWritePaths=-/usr/local/cpanel/whostmgr/docroot/cgi -/var/cpanel

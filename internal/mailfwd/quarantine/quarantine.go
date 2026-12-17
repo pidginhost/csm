@@ -675,5 +675,5 @@ func runWithInput(ctx context.Context, input []byte, name string, args ...string
 	// addresses follow fixed flags, the recipient after --.
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = bytes.NewReader(input)
-	return cmd.Output()
+	return systemdrun.Output(cmd)
 }

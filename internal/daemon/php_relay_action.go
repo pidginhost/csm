@@ -186,7 +186,7 @@ var (
 		// is captured.
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		err := cmd.Run()
+		err := systemdrun.RunCmd(cmd)
 		return stderr.Bytes(), err
 	}
 )
