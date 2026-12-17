@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/systemdrun"
 )
 
 // The fake has already completed hello. Mutations here model what the
@@ -189,7 +191,7 @@ func TestUnitWatchdogRejectsUnreadableUsage(t *testing.T) {
 }
 
 func TestUnitStartCancellationInterruptsHello(t *testing.T) {
-	conn, childFile, err := workerSocket()
+	conn, childFile, err := systemdrun.Socket()
 	if err != nil {
 		t.Fatal(err)
 	}

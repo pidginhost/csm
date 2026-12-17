@@ -180,7 +180,7 @@ func RunWorkerCommand(ctx context.Context, input []byte, name string, args ...st
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := systemdrun.Output(cmd)
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return out, fmt.Errorf("%w: %s", err, firstLines(msg, 3))

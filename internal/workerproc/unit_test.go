@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/systemdrun"
 )
 
 // unitFake records what the fake systemd hooks were asked to do.
@@ -239,7 +241,7 @@ func TestUnitLauncherMainPIDFailure(t *testing.T) {
 }
 
 func TestUnitProcessKillDoesNotBlock(t *testing.T) {
-	conn, childFile, err := workerSocket()
+	conn, childFile, err := systemdrun.Socket()
 	if err != nil {
 		t.Fatal(err)
 	}

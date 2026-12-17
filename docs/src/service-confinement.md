@@ -108,6 +108,10 @@ CSM's fixed Exim queue and query commands also run in transient services. If the
 
 A scope unit is unsuitable for this work because it inherits the calling process's sandbox.
 
+### Input and output of helper services
+
+`systemd-run` hands a helper's input and output to systemd over the system bus. With SELinux enforcing, the policy on RHEL 9 and 10 and their rebuilds refuses pipes there, and the helper then never starts. CSM therefore uses memory-backed files for helpers and sockets for the workers below.
+
 ## Parse worker units
 
 The daemon hands two parsing jobs to separate workers:

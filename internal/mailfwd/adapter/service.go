@@ -139,7 +139,7 @@ func runEximMutation(request eximMutation) error {
 		// #nosec G204 -- command is this executable with a fixed helper subcommand, or systemd-run with fixed flags.
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Stdin = bytes.NewReader(body)
-		return cmd.CombinedOutput()
+		return systemdrun.CombinedOutput(cmd)
 	}
 	return executeEximMutation(ctx, binary, exec.LookPath, run)
 }

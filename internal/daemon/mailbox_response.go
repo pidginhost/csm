@@ -43,7 +43,7 @@ func uapiCommand(ctx context.Context, name string, args ...string) ([]byte, erro
 	// Killing the command need not close pipes inherited by children.
 	// Bound the drain too, so those children cannot stall the log watcher.
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := systemdrun.Output(cmd)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
 		err = fmt.Errorf("%w: %s", err, truncateDaemon(strings.TrimSpace(string(exitErr.Stderr)), 200))

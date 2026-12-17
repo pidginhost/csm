@@ -67,6 +67,13 @@ func runUnitHelper(args []string) int {
 		if req.Op == OpHello {
 			return HelloReply(protocol), nil
 		}
+		if req.Op == "stderr" {
+			fd, dupErr := syscall.Dup(2)
+			if dupErr != nil {
+				return Frame{Error: dupErr.Error()}, nil
+			}
+			return Frame{Payload: json.RawMessage(`{}`)}, []*os.File{os.NewFile(uintptr(fd), "stderr")}
+		}
 		op, ok := unitHelperOps[req.Op]
 		if !ok {
 			return Frame{Error: "unknown op " + req.Op}, nil
