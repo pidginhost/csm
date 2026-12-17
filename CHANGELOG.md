@@ -35,6 +35,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - A timed firewall rollback now restores only CSM's own rules and no longer disturbs Docker's published ports or other tools' rules.
 - CSM no longer reports a successful firewall rollback when the saved snapshot is empty.
 - `csm status --json` now lists enabled mail spray, ASN crawl and netblock range previews, and the comparison report checks their coverage.
+- FTP password attacks stay blocked when a cPanel update writes the FTP server settings again without changing them.
 
 ## [4.19.0] - 2026-12-16
 

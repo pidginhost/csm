@@ -18,6 +18,8 @@ func setFTPServerFresh(t *testing.T, fresh bool) {
 	t.Cleanup(func() { pureFTPDServerFresh = old })
 }
 
+func noFTPRecord() string { return "" }
+
 // pure-ftpd reads DontResolve only when it starts. A server started before
 // its configuration last changed may still resolve names whatever the file
 // says now, so its root failures only alert, and the daemon says so once.
@@ -65,7 +67,7 @@ func TestPureFTPDFreshness(t *testing.T) {
 	}, func(pid int) (time.Time, bool) {
 		at, ok := alive[pid]
 		return at, ok
-	}, clock.Now)
+	}, clock.Now, noFTPRecord)
 
 	if first, again := fresh([]string{conf}), fresh([]string{conf}); !first || !again {
 		t.Fatal("a server started after the configuration was rejected")
@@ -124,7 +126,7 @@ func TestPureFTPDFreshnessChangeDuringScan(t *testing.T) {
 			t.Fatal(err)
 		}
 		return 10, started, true
-	}, func(int) (time.Time, bool) { return started, true }, time.Now)
+	}, func(int) (time.Time, bool) { return started, true }, time.Now, noFTPRecord)
 	if fresh([]string{conf}) {
 		t.Fatal("a configuration changed during the scan was approved")
 	}
@@ -140,7 +142,7 @@ func TestPureFTPDFreshnessValidatesScannedProcess(t *testing.T) {
 	}
 	started := time.Now().Add(time.Hour)
 	fresh := newPureFTPDFreshness(func() (int, time.Time, bool) { return 10, started, true },
-		func(int) (time.Time, bool) { return time.Time{}, false }, time.Now)
+		func(int) (time.Time, bool) { return time.Time{}, false }, time.Now, noFTPRecord)
 	if fresh([]string{conf}) {
 		t.Fatal("a process that exited during the scan was approved")
 	}
@@ -172,7 +174,7 @@ func TestPureFTPDFreshnessConcurrentSourceChanges(t *testing.T) {
 	fresh := newPureFTPDFreshness(func() (int, time.Time, bool) {
 		scans++
 		return 10, started, true
-	}, func(int) (time.Time, bool) { return started, true }, time.Now)
+	}, func(int) (time.Time, bool) { return started, true }, time.Now, noFTPRecord)
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Go(func() {
@@ -187,6 +189,9 @@ func TestPureFTPDFreshnessConcurrentSourceChanges(t *testing.T) {
 	}
 	// Equality must fail closed: whole-second boot time cannot prove that
 	// this process began after the source changed.
+	if err := os.WriteFile(conf, []byte("DontResolve yes\nMaxClientsNumber 5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, changed := range []time.Time{started, started.Add(time.Second)} {
 		if err := os.Chtimes(conf, changed, changed); err != nil {
 			t.Fatal(err)
@@ -197,5 +202,80 @@ func TestPureFTPDFreshnessConcurrentSourceChanges(t *testing.T) {
 	}
 	if scans != 1 {
 		t.Fatalf("source changes caused %d scans, want 1", scans)
+	}
+}
+
+// cPanel's update writes pure-ftpd's configuration again without restarting
+// the server. The server still runs what it read at its start, so an
+// unchanged rewrite keeps it trusted, also after CSM itself restarts. Any
+// other content, or another server process, has to be proven again.
+func TestPureFTPDFreshnessUnchangedRewrite(t *testing.T) {
+	const original = "DontResolve yes\n"
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "pure-ftpd.conf")
+	record := filepath.Join(dir, "record.json")
+	started := time.Now().Add(time.Hour)
+	write := func(body string, at time.Time) {
+		t.Helper()
+		if err := os.WriteFile(conf, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(conf, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon := func(pid int, started time.Time, record string) func([]string) bool {
+		return newPureFTPDFreshness(func() (int, time.Time, bool) { return pid, started, true },
+			func(int) (time.Time, bool) { return started, true }, time.Now, func() string { return record })
+	}
+	later := started.Add(time.Hour)
+
+	write(original, later)
+	if daemon(10, started, record)([]string{conf}) {
+		t.Fatal("a server never seen with this configuration was trusted")
+	}
+	write(original, started.Add(-time.Minute))
+	fresh := daemon(10, started, record)
+	if !fresh([]string{conf}) {
+		t.Fatal("a server started after its configuration was rejected")
+	}
+	write(original, later)
+	if !fresh([]string{conf}) {
+		t.Fatal("rewriting the same configuration stopped FTP blocking")
+	}
+	restarted := daemon(10, started, record)
+	if !restarted([]string{conf}) {
+		t.Fatal("restarting CSM after an unchanged rewrite stopped FTP blocking")
+	}
+
+	// Another CSM process can read the same start up to a second apart.
+	if !daemon(10, started.Add(time.Second), record)([]string{conf}) {
+		t.Fatal("a clock correction between two CSM runs stopped FTP blocking")
+	}
+
+	write("DontResolve yes\nMaxClientsNumber 5\n", later)
+	if fresh([]string{conf}) || restarted([]string{conf}) {
+		t.Fatal("a configuration the server never read was trusted")
+	}
+	write(original, later)
+	if !fresh([]string{conf}) || !restarted([]string{conf}) {
+		t.Fatal("the configuration the server read was rejected once restored")
+	}
+
+	for name, other := range map[string]func([]string) bool{
+		"another pid":         daemon(11, started, record),
+		"another start":       daemon(10, started.Add(time.Minute), record),
+		"no record":           daemon(10, started, filepath.Join(dir, "missing.json")),
+		"nowhere to remember": daemon(10, started, ""),
+	} {
+		if other([]string{conf}) {
+			t.Errorf("%s: a server not proven to have read the configuration was trusted", name)
+		}
+	}
+	if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if daemon(10, started, record)([]string{conf}) {
+		t.Fatal("a damaged record was trusted")
 	}
 }

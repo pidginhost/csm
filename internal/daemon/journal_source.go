@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -72,8 +73,8 @@ var ftpJournal = journalSource{
 }
 
 // pureFTPDNumericPeers reports whether every known configuration source
-// disables DNS and the running server started after they last changed. A
-// variable for tests.
+// disables DNS and the running server read them as they are now. A variable
+// for tests.
 var pureFTPDNumericPeers = newFTPNumericPeerProbe(platform.PureFTPDDontResolve)
 
 func newFTPNumericPeerProbe(probe func() ([]string, []string)) func() bool {
@@ -86,8 +87,8 @@ func newFTPNumericPeerProbe(probe func() ([]string, []string)) func() bool {
 			stale.Store(false)
 			return false
 		}
-		// pure-ftpd reads DontResolve only when it starts: a server older
-		// than its configuration may still log reverse DNS names.
+		// pure-ftpd reads DontResolve only when it starts: a server that has
+		// not read this configuration may still log reverse DNS names.
 		if !pureFTPDServerFresh(configs) {
 			if !stale.Swap(true) {
 				csmlog.Warn("pure-ftpd started before its configuration last changed or is not running; FTP failures only alert until it restarts")
@@ -106,13 +107,27 @@ func newFTPNumericPeerProbe(probe func() ([]string, []string)) func() bool {
 	}
 }
 
-// pureFTPDServerFresh reports whether a pure-ftpd server runs and started
-// after configs last changed. A variable for tests.
+// pureFTPDServerFresh reports whether a pure-ftpd server runs and read what
+// configs hold now. A variable for tests.
 var pureFTPDServerFresh = newPureFTPDFreshness(func() (int, time.Time, bool) {
 	return processctx.EarliestRootStart("/proc", platform.PureFTPDBinaries(), platform.PureFTPDServerTitle)
 }, func(pid int) (time.Time, bool) {
 	return processctx.NewProcReader("/proc", time.Second).ReadRootServerStart(pid, platform.PureFTPDBinaries(), platform.PureFTPDServerTitle)
-}, time.Now)
+}, time.Now, func() string {
+	if cfg := config.Active(); cfg != nil {
+		return platform.PureFTPDRecordPath(cfg.StatePath)
+	}
+	return ""
+})
+
+// rememberPureFTPDConfig records what the running server read while that can
+// still be proven. A quiet server may log nothing between its start and the
+// next rewrite of its configuration.
+func rememberPureFTPDConfig() {
+	if configs, missing := platform.PureFTPDDontResolve(); len(configs) > 0 && len(missing) == 0 {
+		pureFTPDServerFresh(configs)
+	}
+}
 
 // pureFTPDRescanEvery bounds process table scans while no remembered server
 // runs, as under inetd, where each connection is a new process.
@@ -122,9 +137,12 @@ const pureFTPDRescanEvery = 10 * time.Second
 // process table only once the server process it remembers is gone, and at
 // most once per pureFTPDRescanEvery: each FTP journal entry asks, and a flood
 // of entries must not rescan /proc. Until a scan finds a server, it answers
-// no.
-func newPureFTPDFreshness(scan func() (int, time.Time, bool), startedAt func(pid int) (time.Time, bool), now func() time.Time) func(configs []string) bool {
+// no. What a server read is also kept at recordPath, when it names a file, for
+// CSM's next run.
+func newPureFTPDFreshness(scan func() (int, time.Time, bool), startedAt func(pid int) (time.Time, bool), now func() time.Time, recordPath func() string) func(configs []string) bool {
 	var (
+		record   platform.PureFTPDRecord
+		loaded   bool
 		mu       sync.Mutex
 		pid      int
 		started  time.Time
@@ -151,9 +169,21 @@ func newPureFTPDFreshness(scan func() (int, time.Time, bool), startedAt func(pid
 		if pid == 0 {
 			return false
 		}
+		path := recordPath()
+		if !loaded && path != "" {
+			record, loaded = platform.LoadPureFTPDRecord(path), true
+		}
 		// A scan may take long enough for a source to change or disappear.
-		changed, ok := platform.PureFTPDConfigChanged(configs)
-		return ok && started.After(changed)
+		latest, ok := platform.PureFTPDReadConfig(record, pid, started, configs)
+		if latest != record {
+			record = latest
+			if path != "" {
+				if err := atomicio.AtomicWriteJSON(path, 0o600, record); err != nil {
+					csmlog.Warn("cannot save which configuration pure-ftpd read; a rewrite of it after CSM restarts makes FTP failures only alert", "err", err)
+				}
+			}
+		}
+		return ok
 	}
 }
 
