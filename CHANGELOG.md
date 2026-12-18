@@ -13,10 +13,6 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - `csm doctor`, `csm validate --deep` and the Web UI firewall save now warn when the firewall policy would refuse connections that are open on the host.
 
-### Fixed
-
-- The roadmap now distinguishes automatic blocks that CSM previews from those it enforces through admission.
-
 ## [4.20.0] - 2026-12-17
 
 ### Highlights
