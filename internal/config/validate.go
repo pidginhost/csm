@@ -1704,7 +1704,8 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 }
 
 // infraIPEntryResults reports entries that can never match an address. CSM
-// skips them, so the host they were meant to protect can be blocked. Load only
+// skips them, so the host they were meant to protect can be blocked. It also
+// reports an entry that matches a whole address family. Load only
 // warns, so a config an older release accepted still starts; Settings save
 // refuses. firewall.infra_ips is not in the Settings page, so it only warns: an
 // error would block every other firewall edit there.
@@ -1715,8 +1716,17 @@ func infraIPEntryResults(level, field string, entries []string) []ValidationResu
 		if entry == "" || validHostname(entry) {
 			continue
 		}
-		if _, err := firewall.ParseOutAllowDst(entry); err != nil {
+		network, err := firewall.ParseOutAllowDst(entry)
+		if err != nil {
 			results = append(results, ValidationResult{level, field, fmt.Sprintf("%q is not an IP address, CIDR range or hostname, so it protects nothing", entry)})
+			continue
+		}
+		if ones, _ := network.Mask.Size(); ones == 0 {
+			family := "IPv4"
+			if network.IP.To4() == nil {
+				family = "IPv6"
+			}
+			results = append(results, ValidationResult{level, field, fmt.Sprintf("%q covers every %s address, so CSM can block none of them and the firewall accepts them on every port", entry, family)})
 		}
 	}
 	return results

@@ -54,7 +54,9 @@ func (e *Engine) actionGeneration() (uint32, error) {
 	return 0, errors.New("missing nftables generation evidence")
 }
 func (e *Engine) prepareRulesetEvidence(a *FirewallAction) error {
+	before := loadedModules()
 	generation, err := e.actionGeneration()
+	moduleUse{}.record(e.statePath, before)
 	if err != nil {
 		return err
 	}

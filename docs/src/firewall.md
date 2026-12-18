@@ -422,7 +422,7 @@ Each warning names one port, the number of open connections and up to three peer
 
 For a container that reaches a service on the host, list the container network as a source in `tcp_in_allow`.
 
-The check runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save. Run it before the first firewall start, while the host carries traffic. It sees only connections open at that moment. An idle host gets no warning, and a short health check is easy to miss. A session opened before a policy change can still work even when it cannot reconnect.
+The check runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save. Run it before the first firewall start, while the host carries traffic. It sees only connections open at that moment. Short connections can go unnoticed. For idle services see [HAProxy ports](#haproxy-ports). A session opened before a policy change can still work even when it cannot reconnect.
 
 CSM infers direction from the local listeners in each Linux TCP table. IPv4 clients on dual-stack listeners use IPv4 policy. Without a matching listener, CSM treats the connection as outgoing. A passive FTP transfer is an exception when the same addresses have a control session on port 21 or 990 and the local data port is open to that client. A closed listener or a custom FTP control port can make direction ambiguous.
 
@@ -437,6 +437,17 @@ What the check takes into account:
 - Outbound mail ports under `smtp_block` are skipped, because that policy is decided per user.
 - A port published by a container is forwarded past the port lists, so its clients are not listed.
 - UDP is not checked.
+
+### HAProxy ports
+
+For a running packaged `haproxy.service`, the same checks read the configuration files named by the root process. They can warn even before the first client connects. They skip containers and other units. The files on disk may differ from the running configuration until HAProxy reloads.
+
+- A `bind` warning names a listening port missing from `tcp_in` or `tcp6_in`. CSM skips deliberately private ports in `restricted_tcp` and ports with a source rule for a listening family, including saved TCP port permissions and Cloudflare web access.
+- A `server` or `server-template` warning names a backend port missing from `tcp_out` or `tcp6_out`. A literal address is checked against `tcp_out_allow`. CSM does not resolve hostnames. For names it accepts any matching destination rule or open port in a possible managed family. A family prefix such as `tcp6@` limits the check to that family.
+
+IPv6 wildcard listeners follow the host default unless the bind specifies `v4v6` or `v6only`. A warning about an open connection takes precedence for the same port and direction.
+
+CSM skips loopback, Unix sockets, UDP, disabled sections and servers, conditional branches, addresses that depend on environment variables and bind ranges wider than 64 ports. It checks fixed forwarding ports only. A server without a port inherits the client's port. The `port` option on a server or `default-server` selects a check port.
 
 ### Egress
 
@@ -478,7 +489,7 @@ Every port under `firewall.required_tcp_out` is checked. That list is a declarat
 
 The check runs against the merged `tcp_out`, so any config layer that permits the port satisfies the declaration.
 
-This catches the daemon's own egress and whatever has been declared. What another process on the host dials is reported only while its connection is open; see [Connections open now](#connections-open-now). An agent that ships its own conf.d fragment should declare its ports under `required_tcp_out` there.
+This catches the daemon's own egress and whatever has been declared. For other processes see [Connections open now](#connections-open-now) and [HAProxy ports](#haproxy-ports). An agent that ships its own conf.d fragment should declare its ports under `required_tcp_out` there.
 
 #### Mail ports under `smtp_block`
 
@@ -528,6 +539,8 @@ The status page and `csm doctor` read the locked ports from the running daemon a
 Hostnames listed in top-level `infra_ips` or `firewall.infra_ips` are resolved every 5 minutes. Their current addresses feed the guard that keeps infrastructure addresses out of automatic blocks.
 
 Use an address, a CIDR range or a hostname. A hostname can end in a numeric label. Entries such as `/32` and `192.0.2.1-9` protect nothing and do not count as access to restricted ports in lockout checks.
+
+A range of prefix length 0, such as `0.0.0.0/0` or `::/0`, covers every address of its family. No address in it can be blocked and the firewall accepts all of them on every port, so CSM treats such an entry like an invalid one.
 
 `csm validate`, `csm doctor` and daemon startup warn about invalid entries. Settings refuses invalid entries in the top-level `infra_ips` list. An invalid `firewall.infra_ips` entry only raises a warning when you save firewall settings.
 

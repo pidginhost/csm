@@ -60,6 +60,25 @@ var suspiciousCmdlinePatterns = []string{
 	"reverse", "nc -e", "ncat -e",
 }
 
+// The executable link still identifies a running file after unlink. Only
+// offer a root-relative lookup for a clean, absolute pathname. An exec
+// event can carry a relative name, and the process may have changed cwd.
+func foreignRootNote(pid int, path string) string {
+	host, err := osFS.Readlink("/proc/1/ns/mnt")
+	if err != nil {
+		return ""
+	}
+	ns, err := osFS.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", pid))
+	if err != nil || ns == host {
+		return ""
+	}
+	note := fmt.Sprintf(", process has its own mount namespace, running executable: /proc/%d/exe", pid)
+	if filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.HasSuffix(path, " (deleted)") {
+		note += fmt.Sprintf(", path under process root: /proc/%d/root%s", pid, path)
+	}
+	return note
+}
+
 // EvaluateExec returns findings for a single execve event observed by the
 // BPF live backend. Inputs are the (UID, PID, comm, exe, parentComm)
 // tuple the kernel hook collects. It stamps the detection time because these
@@ -108,7 +127,7 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 				Severity:  alert.High,
 				Check:     "suspicious_process",
 				Message:   fmt.Sprintf("Process running from suspicious path: %s", exe),
-				Details:   fmt.Sprintf("PID: %d, UID: %d, comm: %s, parent: %s", pid, uid, comm, parentComm),
+				Details:   fmt.Sprintf("PID: %d, UID: %d, comm: %s, parent: %s", pid, uid, comm, parentComm) + foreignRootNote(pidInt, exe),
 				PID:       pidInt,
 				Timestamp: detectedAt,
 			})
@@ -254,7 +273,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Check:     "suspicious_process",
 					Message:   fmt.Sprintf("Process running from suspicious path: %s", exe),
 					Timestamp: time.Now(),
-					Details:   fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr),
+					Details:   fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr) + foreignRootNote(pidInt, exe),
 					PID:       pidInt,
 				})
 				break

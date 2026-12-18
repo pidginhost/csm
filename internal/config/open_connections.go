@@ -275,7 +275,11 @@ func (p *connPolicy) inPorts(ipv6 bool) []int {
 // outboundRefuses reports whether a new connection from this host to ip on
 // port is rejected by the output chain.
 func (p *connPolicy) outboundRefuses(ip net.IP, port int) bool {
-	ipv6 := ip.To4() == nil
+	return p.outboundFamilyRefuses(ip, port, ip.To4() == nil)
+}
+
+// For an unresolved destination, any matching rule in the family may allow it.
+func (p *connPolicy) outboundFamilyRefuses(ip net.IP, port int, ipv6 bool) bool {
 	ipv4Filtered, ipv6Filtered, tcp6Out := egressFilter(p.fw)
 	if (ipv6 && !ipv6Filtered) || (!ipv6 && !ipv4Filtered) {
 		return false
@@ -285,7 +289,7 @@ func (p *connPolicy) outboundRefuses(ip net.IP, port int) bool {
 		return false
 	}
 	for _, r := range p.fw.TCPOutAllow {
-		if network := outAllowNetworkForPort(p.fw, r, port, ipv6); network != nil && network.Contains(ip) {
+		if network := outAllowNetworkForPort(p.fw, r, port, ipv6); network != nil && (ip == nil || network.Contains(ip)) {
 			return false
 		}
 	}
@@ -308,13 +312,18 @@ type connGroup struct {
 // cannot name: a proxy's listen ports, a container reaching a host service,
 // this host dialing its backends.
 //
-// An existing connection can outlive the policy that let it open.
+// An existing connection can outlive the policy that let it open. A reverse
+// proxy without traffic is judged by the ports its configuration names.
 func probeOpenConnections(cfg *Config) []ValidationResult {
 	if cfg.Firewall == nil || !cfg.Firewall.Enabled {
 		return nil
 	}
 	sockets := append(readTCPTable("tcp"), readTCPTable("tcp6")...)
-	if len(sockets) == 0 {
+	var proxy ProxyPorts
+	if proxyPortsProbe != nil {
+		proxy = proxyPortsProbe()
+	}
+	if len(sockets) == 0 && len(proxy.Listen) == 0 && len(proxy.Backends) == 0 {
 		return nil
 	}
 
@@ -401,7 +410,8 @@ func probeOpenConnections(cfg *Config) []ValidationResult {
 		}
 		results = append(results, ValidationResult{"warn", "firewall." + g.key, openConnectionMessage(g, counts[g], slices.Collect(maps.Keys(peers[g])))})
 	}
-	return results
+	named := groups[:min(len(groups), maxOpenConnectionWarnings)]
+	return append(results, proxyPortResults(policy, proxy, named)...)
 }
 
 func openConnectionMessage(g connGroup, count int, peers []netip.Addr) string {

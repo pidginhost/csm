@@ -63,7 +63,7 @@ var realtimeOnlyRules = map[string]string{
 	"php_dropper_gist":                "Rename, not a gap: php_dropper_github_gist requires the gist URL plus eval( or call_user_func, and this rule now carries the same condition. The former bare-URL form fired on library tests that download gist fixtures",
 	"php_eval_decode_chain":           "Rename, not a gap: php_eval_base64_chain is the same nested-decoder regex, verified on a gzuncompress arm the first sample did not use",
 	"php_hex_string_obfuscation":      "Tier 2: silent on both samples; no realistic benign control establishes whether generated binary parsers can satisfy its concatenation shape. Validate against real code before porting",
-	"php_open_basedir_bypass":         "Tier 2: silent on both samples, yet fires on a hosting support plugin's server diagnostics screen. Redesign before porting",
+	"php_open_basedir_bypass":         "Tier 2: redesigned to require open_basedir set to a relative parent beside a chdir to one, so a diagnostics screen and a test runner stay silent. Not yet measured on the clean corpus or the live sample; measure before porting",
 	"php_open_basedir_override":       "Rename, not a gap: the same open_basedir reset already ships as exploit_open_basedir_escape",
 	"spam_base64_links":               "Tier 2: redesigned to require a literal that decodes to an off-site link, so inline SVG logos and tracking pixels stay silent. Not yet measured on the clean corpus or the live sample; measure before porting",
 	"spam_comment_injector":           "Tier 2: 15 port-induced live hits on WordPress core .js; also already a live realtime false positive on core comment handling",

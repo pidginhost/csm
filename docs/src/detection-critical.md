@@ -14,7 +14,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | Check | Description |
 |-------|-------------|
 | `fake_kernel_threads` | Non-root processes masquerading as kernel threads (rootkit indicator) |
-| `suspicious_processes` | Reverse shells, interactive shells, GSocket, suspicious executables |
+| `suspicious_processes` | Reverse shells, interactive shells, GSocket, suspicious executables. For a suspicious path in a separate mount namespace, inspect `/proc/PID/exe` while the process runs. This link also works for a deleted executable. |
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
@@ -22,7 +22,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | `php_processes` | PHP process execution, working dirs, environment variables |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
 | `uid0_accounts` | Unauthorized root (UID 0) accounts |
-| `kernel_modules` | Kernel module loading (post-baseline). High, with one Warning case. See [Kernel module severity](#kernel-module-severity). |
+| `kernel_modules` | Kernel module loading (post-baseline). High, with two Warning cases. See [Kernel module severity](#kernel-module-severity). |
 | `af_alg_socket_use` | AF_ALG socket use that may indicate Copy Fail exploit activity |
 | `kernel_mitigation` | A kernel CVE mitigation from the [catalog](cve-mitigations.md#kernel-mitigation-catalog) refused or reported an exploit precondition |
 | `unexplained_root` | A process holds root that no legitimate route granted, or the kernel tried to start a helper from a user-controlled file. See [Unexplained root](cve-mitigations.md#unexplained-root). |
@@ -101,7 +101,12 @@ The `bpf.execution.java_child` queue health row counts starts lost before inspec
 
 ### Kernel module severity
 
-`kernel_modules` findings are High, with one exception. `af_alg` and `algif_hash`, which upgrades load on demand, are a Warning when a package was installed or updated since the previous scan. Every other module stays High, `algif_aead` (Copy Fail) included.
+`kernel_modules` findings are High, with two exceptions:
+
+- `af_alg` and `algif_hash`, which upgrades load on demand, are a Warning when a package was installed or updated since the previous scan.
+- A firewall dependency is a Warning only if it appeared during the operation that needed it, including a verified rollback. CSM checks that the same module is still loaded on the same boot.
+
+Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warning does not silence a later load outside the firewall operation.
 
 ## SSH & Access
 
@@ -120,7 +125,7 @@ The `bpf.execution.java_child` queue health row counts starts lost before inspec
 | Check | Description |
 |-------|-------------|
 | `outbound_connections` | Root-level outbound to non-infra IPs (C2, backdoor ports) |
-| `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts). |
+| `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
 | `dns_connections` | DNS exfiltration and suspicious queries |
 | `firewall` | Firewall status and rule integrity |
@@ -133,6 +138,12 @@ The `bpf.execution.java_child` queue health row counts starts lost before inspec
 - The system accounts for chrony or ntpsec, on TCP 4460 (NTS key exchange).
 
 Hosting accounts with those names are still reported.
+
+### Container networks
+
+A process in a container is checked like any other. One case is left out of `user_outbound`: a private connection between containers on a local bridge, such as a database container on the same Docker network. Both the container and the host must have a direct route to the address. CSM also checks that the container is attached to that host bridge and that the bridge has virtual Ethernet ports only.
+
+Public addresses, gateway routes and ambiguous routes remain subject to the usual checks. The same applies when the process has a separate user namespace or CSM cannot verify the bridge.
 
 ### Bad ASN egress
 

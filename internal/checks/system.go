@@ -15,6 +15,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
@@ -23,7 +24,7 @@ import (
 // CheckKernelModules compares loaded kernel modules against baseline.
 // All modules present at baseline time are considered known.
 // Only modules loaded AFTER baseline trigger alerts.
-func CheckKernelModules(ctx context.Context, _ *config.Config, store *state.Store) []alert.Finding {
+func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
 	modules := loadModuleList()
@@ -46,13 +47,16 @@ func CheckKernelModules(ctx context.Context, _ *config.Config, store *state.Stor
 
 	now := time.Now()
 	pkgActive := filesModifiedSince(kmodPkgTransactionFiles, kmodPkgCutoff(store, now))
+	ownFirewall := firewallOwnModules(cfg.StatePath)
 	store.SetRaw(kmodLastScanKey, now.UTC().Format(time.RFC3339Nano))
 
 	// Check for modules not seen at baseline
 	for _, mod := range modules {
 		key := "_kmod:" + mod
-		_, known := store.GetRaw(key)
-		if !known {
+		// A firewall warning belongs to one module instance. Once the
+		// evidence expires, a load under the same name needs its own review.
+		previous, known := store.GetRaw(key)
+		if !known || previous == "firewall" && !ownFirewall[mod] {
 			f := alert.Finding{
 				Severity: alert.High,
 				Check:    "kernel_module",
@@ -63,9 +67,14 @@ func CheckKernelModules(ctx context.Context, _ *config.Config, store *state.Stor
 				f.Severity = alert.Warning
 				f.Details += " [demoted: package manager active since the previous module scan]"
 			}
+			status := "new"
+			if ownFirewall[mod] {
+				status = "firewall"
+				f.Severity = alert.Warning
+				f.Details += " [demoted: loaded while CSM installed its own firewall rules]"
+			}
 			findings = append(findings, f)
-			// Store it so we don't re-alert
-			store.SetRaw(key, "new")
+			store.SetRaw(key, status)
 		}
 	}
 
@@ -101,6 +110,11 @@ var kmodUpgradeModules = map[string]bool{
 	"af_alg":     true,
 	"algif_hash": true,
 }
+
+// firewallOwnModules lists the packet filter modules the kernel loaded while
+// CSM installed its own ruleset, ten or so at the first firewall start. A
+// variable so tests can stand in for the firewall's saved list.
+var firewallOwnModules = firewall.OwnModules
 
 // kmodPkgCutoff returns the start of the interval in which a newly listed
 // module was loaded: the previous scan, clamped to kmodPkgWindowMax, or

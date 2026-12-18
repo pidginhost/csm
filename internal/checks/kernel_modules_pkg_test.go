@@ -178,3 +178,86 @@ func TestCheckKernelModulesOnlyUpgradeModulesAreDemoted(t *testing.T) {
 		})
 	}
 }
+
+// ownFirewallModules makes the firewall report these modules as loaded for
+// its own rules.
+func ownFirewallModules(t *testing.T, names ...string) {
+	t.Helper()
+	previous := firewallOwnModules
+	t.Cleanup(func() { firewallOwnModules = previous })
+	firewallOwnModules = func(string) map[string]bool {
+		own := make(map[string]bool)
+		for _, name := range names {
+			own[name] = true
+		}
+		return own
+	}
+}
+
+// Loading CSM's own firewall rules makes the kernel load the packet filter
+// modules they use. Those are not an intrusion.
+func TestCheckKernelModulesOwnFirewallModulesAreWarning(t *testing.T) {
+	ownFirewallModules(t, "nft_ct", "nf_conntrack")
+	for _, mod := range []string{"nft_ct", "nf_conntrack"} {
+		findings := kmodScenario(t, mod, 10*time.Minute, -1)
+		if len(findings) != 1 || findings[0].Severity != alert.Warning {
+			t.Fatalf("%s: want one Warning, got %+v", mod, findings)
+		}
+		if !strings.Contains(findings[0].Details, "firewall") {
+			t.Errorf("%s: details do not name the demotion: %q", mod, findings[0].Details)
+		}
+	}
+}
+
+// A packet filter module CSM's rules did not bring in stays High, and so
+// does every module when the firewall never loaded anything.
+func TestCheckKernelModulesOtherModulesStayHighBesideOwnFirewall(t *testing.T) {
+	ownFirewallModules(t, "nft_ct")
+	for _, mod := range []string{"nft_compat", "nf_tables", "rootkit", "algif_aead"} {
+		findings := kmodScenario(t, mod, 10*time.Minute, -1)
+		if len(findings) != 1 || findings[0].Severity != alert.High {
+			t.Fatalf("%s: want one High finding, got %+v", mod, findings)
+		}
+	}
+	ownFirewallModules(t)
+	if findings := kmodScenario(t, "nft_ct", 10*time.Minute, -1); len(findings) != 1 || findings[0].Severity != alert.High {
+		t.Fatalf("nft_ct without a firewall load: want one High finding, got %+v", findings)
+	}
+}
+
+func TestFirewallWarningDoesNotHideLaterModule(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "modules")
+	if err := os.WriteFile(path, []byte("nft_ct 16384 0 - Live\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, &mockOS{open: func(name string) (*os.File, error) {
+		if name != "/proc/modules" {
+			return nil, os.ErrNotExist
+		}
+		return os.Open(path)
+	}})
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	store.SetRaw("_kmod_baseline_set", "true")
+	scan := func() []alert.Finding {
+		return CheckKernelModules(context.Background(), &config.Config{StatePath: dir}, store)
+	}
+	ownFirewallModules(t, "nft_ct")
+	if f := scan(); len(f) != 1 || f[0].Severity != alert.Warning {
+		t.Fatalf("firewall load: %+v", f)
+	}
+	if f := scan(); len(f) != 0 {
+		t.Fatalf("repeated warning: %+v", f)
+	}
+	ownFirewallModules(t)
+	if f := scan(); len(f) != 1 || f[0].Severity != alert.High {
+		t.Fatalf("replacement outside firewall load: %+v", f)
+	}
+	if f := scan(); len(f) != 0 {
+		t.Fatalf("repeated replacement: %+v", f)
+	}
+}
