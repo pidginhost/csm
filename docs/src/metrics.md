@@ -466,4 +466,4 @@ Persisting counters across restarts would require writing to bbolt on every incr
 
 - Per-account labels on any metric. Deliberately off: shared-hosting deployments with 1000+ cPanel users would blow out Prometheus cardinality.
 - Fanotify inline auto-response actions (the quarantine-while-seeing-the-write path in `fanotify.go`). The periodic `csm_auto_response_actions_total` does not count those. A follow-up may split the metric or add a `source` label.
-- bbolt per-bucket size breakdown, `csm_store_used_bytes`, and `csm_store_last_compact_ts`. Deferred to the online-compaction follow-up of the retention work (see `ROADMAP.md`).
+- `ROADMAP.md` tracks bbolt per-bucket size and compaction cost under storage measurements. CSM also lacks `csm_store_used_bytes` and `csm_store_last_compact_ts`.

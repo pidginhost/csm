@@ -60,13 +60,15 @@ check either way.
 
 ## Priority 1 -- protection that fails silently
 
-### An account can switch PHP Shield off unseen
+### An account can override PHP Shield
 
 **Problem:** PHP Shield loads through `auto_prepend_file` in a PHP ini file.
-A per-directory setting in `.htaccess` or `.user.ini` that replaces it now
-raises `php_shield_override`, is switched off automatically, and shows in the
-Web UI and `csm doctor`. Between the write and the response, the account's
-PHP still runs without the Shield.
+A per-directory setting in `.htaccess` or `.user.ini` that replaces it
+raises `php_shield_override` and shows in the Web UI and `csm doctor`.
+Automatic cleanup requires PHP Shield, `auto_response.enabled` and
+`auto_response.clean_htaccess` outside observe mode. The cleanup option is
+off by default. While the override is in effect, PHP in the affected
+directory can run without the Shield.
 
 **Acceptance:** where the PHP handler allows it, the prepend value is pinned
 so an account cannot replace it at all.
@@ -79,27 +81,29 @@ None of these should be closed by raising a threshold or excluding a path.
 
 ### Range and long blocks outside admission
 
-**Problem:** admission executes scan, challenge-timeout, incident, incident
-spray and central blocks that fit within `block_expiry`. Longer blocks are
-previewed there and still applied by the older per-path code: an incident's
-7-day and 30-day rungs, mail login spray blocks, and central day blocks
-where `block_expiry` is shorter than a day. Status lists each as a preview
-flip, and each moves to execution in its own change that cites a passing
-live comparison run. Netblock, ASN crawl and mail subnet range blocks are
-applied only by the older code: the admission executor runs single
-addresses, and netblock escalation is refused for lack of range evidence.
-The older repeat-offender rule still lengthens blocks to 30 days beside
-admission's own, each counting its own window, and the older path still
-applies a block admission could not answer. When many addresses from one
-range pile up, admission should block the range as one entry after
-collateral checks instead of spending its ceiling per address.
+**Problem:** admission executes single-address blocks from scans, challenge
+timeouts, incidents, incident spray and central intelligence. It previews
+incident and incident spray escalations and central day blocks when they
+exceed `block_expiry`. It always previews mail login spray blocks.
+
+Admission derives netblock candidates from verified address blocks. It
+checks those ranges, ASN crawl ranges and mail subnets for collateral and
+limits each range's share of the ceiling for single addresses. Only a
+verified range block can replace member blocks that expire no later than
+the range. All three range paths still run in preview. During live
+execution, status lists the enabled preview paths and ranges.
+
+The older code applies previewed blocks under its own checks. It can also
+apply a block when admission cannot answer. The older repeat-offender rule
+still lengthens blocks to 30 days alongside admission's own rule. Each
+counts its own window.
 
 **Acceptance:** every automatic IP block, single address or range, is
 admitted, executed and recorded by the ledger, with the ceiling, fair shares
-and refusals applied; each preview flip moves to execution on a passing live
-comparison run; a range entry passes the collateral checks before it
-replaces its member blocks; one repeat-offender rule remains and no older
-path still writes a block.
+and refusals applied. Each preview path and range entry moves to execution
+in a separate change citing a passing live comparison run. A range must
+pass collateral checks before it replaces member blocks. One repeat-offender
+rule remains and no older path still writes a block.
 
 **Size:** L.
 
@@ -122,10 +126,12 @@ Design: [auto-response safety model](docs/src/design/auto-response-safety-model.
 
 **Problem:** file responses share persistent budgets, failure pauses and
 identity revalidation, and the risk tier table in `internal/privops` has a
-completeness test. Automatic single-address IP blocks pass through the
-admission ledger. With `auto_response.dry_run` false and the firewall enabled
-outside observe mode it applies them within its ceiling and the temporary
-set; in dry run it forecasts occupancy, priority eviction, equal-priority
+completeness test. Automatic IP block requests go to admission. With the
+firewall enabled outside observe mode and `auto_response.dry_run` false,
+admission enforces its ceiling and temporary set limits on the blocks it
+executes. The older code still handles
+[range and long blocks outside admission](#range-and-long-blocks-outside-admission).
+In dry run admission forecasts occupancy, priority eviction, equal-priority
 rotation and per-scope shares. Mailbox suspensions have a per-account hourly
 cap. Other response families have no shared limits or failure pause, not
 every action has a rollback and identity proof, and the reputation escalation
@@ -147,18 +153,20 @@ Design: [durable action lifecycle](docs/src/design/durable-action-lifecycle.md).
 inventory's tier 2 to 4 operations; the rest leave only a daemon log line,
 and a JSONL outcome cannot tell a refused request from a
 mutation applied just before a crash. The durable firewall action service
-exists behind engine injection. The admission ledger records each automatic
-IP response's intent before execution, settles attempts left by a crash and
-holds blocks from unresolved attempts out of the kernel at startup. Its
-block executor (per-member batch checks, kernel readback, proof of an
-existing block) runs those blocks on hosts outside dry run. Reader cutover,
-migration, restore and operator recovery interfaces remain open.
+exists behind engine injection. The admission ledger records intent for
+the blocks it executes, settles attempts left by a crash and holds blocks
+from unresolved attempts out of the kernel at startup. Its executor checks
+each batch member and reads back kernel state to verify new and existing
+blocks. The daemon does not attach the firewall action service, so
+`csm firewall actions` and its `resolve` command report it inactive.
+Production activation, reader cutover, migration and restore remain open.
 
 **Acceptance:** every tier 2 to 4 operation maps to the lifecycle from every
 entry point and the coverage test proves it; faults injected around intent
 commit, mutation, outcome commit and audit delivery recover through
-reconciliation, refusal and safe undo; `csm action show <id>` and typed undo
-exist.
+reconciliation, refusal and safe undo; `csm action show <id>` covers every
+tier 2 to 4 operation, not only admission IP blocks, and typed undo runs from
+the CLI.
 
 **Size:** L.
 
@@ -213,8 +221,12 @@ property written from either still reports.
 
 **Problem:** multi-string rules match across libraries bundled in one PHAR;
 `network_socks_proxy` fired on a vendored developer tool inside a supported
-CMS. Decision needed: bounded offset windows, or an explicit treatment of
-`.phar`, `.zip` and `.jar` containers now scanned as flat blobs.
+CMS. The signature scanners skip a compressed archive when both its
+extension and its header identify it as one. They scan `.phar` files as
+flat blobs. The YAML rules for archive loaders, visitor IP loggers and
+obfuscated hook injectors use `regex_pairs` to bound the distance between
+matches. Decide whether to bound matches across this rule class or scan
+PHAR members separately.
 
 **Acceptance:** the vendored tool stops matching, a real single-file proxy
 still matches, and the fix applies to the rule class.
@@ -223,9 +235,10 @@ still matches, and the fix applies to the rule class.
 
 ### Clean corpus growth and per-detector false-positive tracking
 
-**Problem:** the corpus is pinned WordPress packages only; Joomla, Drupal and
-OpenCart pins are ready and `pending` in the manifest, Magento and PrestaShop
-are not. The corpus then needs real-world content (common plugins, page
+**Problem:** the corpus pins WordPress, WooCommerce and Elementor only.
+Joomla, Drupal, OpenCart, PrestaShop and Magento are `pending` in the
+manifest; PrestaShop and Magento also lack an archive inventory and licence
+evidence. The corpus then needs real-world content (common plugins, page
 builders, premium themes, admin tools) under a consent and scrubbing procedure. See
 [the corpus gate](docs/src/clean-corpus.md).
 
@@ -237,8 +250,10 @@ disabled, never allowlisted; defaults are recalibrated from the numbers.
 
 ### Detection quality metrics per release
 
-**Problem:** release evidence records package hashes, upgrade results and
-cPanel coverage, nothing about detection.
+**Problem:** attack-corpus replay failures and clean corpus regressions
+already block a release. Tag pipelines keep per-sample and per-rule reports
+as CI artifacts. Releases lack a published comparison with the previous tag
+and a limit on false positives per site per day.
 
 **Acceptance:** every tag records sites and samples tested, detection rate,
 false positives per site and day, actions exercised and rolled back,
@@ -265,8 +280,8 @@ stage is done. Remaining stages, each shippable alone: the helper for
 firewall, then signals and quarantine, then privileged writes, then
 descriptor passing for fanotify and BPF, then dropping capabilities in the
 main process. Privileged writes have started: the daemon can no longer write
-its configuration directory, and configuration saves and hardening undo
-records go through fixed-purpose root helpers.
+its configuration directory, and configuration saves, hardening fixes and
+their undo records go through fixed-purpose root helpers.
 
 **Acceptance:** the main process holds no capability it does not use; an RPC
 request cannot escape its path, user, process or firewall scope, including
@@ -280,10 +295,11 @@ sitting.
 ### Unprivileged Web UI and API process
 
 **Problem:** the HTTPS listener (TLS, login, sessions, request parsing, the
-event stream and the MCP endpoint) is the only part of CSM reachable from
-the network, and it runs inside the root daemon. A bug in it reads any file
-the daemon can read and reaches every action directly. The helper limits
-what the main process can do; it does not take the listener out of it.
+event stream and the MCP endpoint) runs inside the root daemon. With
+`challenge.enabled` on and a firewall engine available, the daemon also
+serves challenge pages over TCP or a Unix socket. A compromise of either
+server can expose any file or action available to the daemon. The helper
+limits what the main process can do. Both listeners still run inside it.
 
 **Acceptance:** the listener runs as its own service with a dynamic user,
 no capabilities and no read access to account homes or CSM state; it holds
@@ -297,10 +313,11 @@ valid admin session, under the helper's budgets.
 
 ### Remote content parsed outside the root process
 
-**Problem:** threat-intelligence and reputation replies, verified-bot range
-feeds, GeoIP databases and rule downloads are fetched and parsed in the root
-process, so a hostile or hijacked upstream reaches root parsers. YARA-X,
-PHP and archive parsing already run in unprivileged workers.
+**Problem:** threat-intelligence and reputation replies, verified-bot and
+Cloudflare range lists, central list pulls, GeoIP databases and rule
+downloads are fetched and parsed in the root process. A hostile or hijacked
+upstream reaches root parsers. Unprivileged workers already handle YARA-X
+scans, PHP taint analysis, ZIP listings and mail attachment extraction.
 
 **Acceptance:** every remote response body is parsed in a worker with no
 capabilities, no writable paths and no access to CSM state, which returns
@@ -402,26 +419,29 @@ bug becomes a fixture before its fix.
 
 **Size:** M.
 
-### Cross-account correlation identity gaps
+### Coordinated attacks count only Critical findings
 
 **Problem:** attribution loss is visible in `csm doctor` (see
-[incidents](docs/src/incidents.md#cross-account-correlation-of-findings)),
-but a per-domain mail aggregate stays unattributed unless every arrival
-proves one authenticated mailbox or user, mailbox identities outside cPanel
-are unresolved, and the Critical-only aggregate never combines corroborating
-High findings. Replay through `scripts/correlation-calibrate` showed the
-account count was not the lever; bounding by first-observation time was.
+[incidents](docs/src/incidents.md#cross-account-correlation-of-findings)).
+`coordinated_attack` counts only Critical findings. A corroborating High
+finding on another account adds nothing to that count. The separate
+`cross_account_malware` aggregate counts the same malware check across
+accounts at any severity. Replay through `scripts/correlation-calibrate`
+showed that limiting the age of the first observation mattered more than
+changing the account count.
 
-**Acceptance:** a verified single-submitter mail aggregate carries its owner
-and a mixed one stays unattributed; a non-cPanel mailbox identity resolves
-or is reported by doctor; widening beyond Critical cites a calibration run.
+**Acceptance:** widening `coordinated_attack` beyond Critical cites a
+calibration run. Clean recordings still produce no coordinated attacks.
 
-**Size:** M.
+**Size:** S.
 
 ### Observation, finding, incident and action identity
 
-**Problem:** event sources, findings, incidents and action records have no
-shared provenance contract for replay and sequence joins.
+**Problem:** action records can carry finding and incident IDs. Findings
+distinguish first observation from report time. Log watchers can identify
+a record by stream and cursor, but the finding audit log keeps only the
+producer from that reference. Replay lacks a common way to trace a finding
+to a log line or file event. Firewall audit rows also lack an action ID.
 
 **Acceptance:** observations join findings, incidents and actions through
 stable identifiers in the attack corpus replay format; event time, first
@@ -472,8 +492,11 @@ Re-check still act on each layer's finding.
 
 ### Spray correlation ingesting HTTP signals
 
-**Problem:** the HTTP abuse checks correlate under the WordPress brute-force
-group but do not feed the account-spray signal set, which is mail-only.
+**Problem:** the default credential-spray checks cover mail and PAM logins.
+`incidents.spray_suppression.per_check` can select other checks, but the
+detector counts distinct targets per source and has no HTTP request target
+key. HTTP abuse checks already group traffic by vhost and ASN. Those groups
+do not correlate login attempts across sources by request target.
 
 **Acceptance:** the HTTP checks join the spray set with a request-target
 identity dimension, and recorded traffic shows a distributed low-rate
@@ -485,12 +508,18 @@ campaign correlating without raising per-source false positives.
 
 **Problem:** the direction is authenticated outbound ingest and panel-side
 correlation over the existing webhook and export contracts, with no peer
-mesh or inbound endpoint; the protocol and the correlation are open.
+mesh or inbound endpoint. The
+[fleet correlation contract](docs/src/fleet-correlation-contract.md) defines
+ordered delivery, counted loss of refused records and the panel-side rule.
+The webhook signs each delivery attempt with the current secret. The host
+reports its own name and hosts can share a secret. The payload has no
+schema version, nonce or key ID. The contract leaves replay protection
+and coordinated key rotation open.
 
-**Acceptance:** host and tenant identity, schema versioning, deduplication,
-replay handling, credential rotation, bounded retries and visible delivery
-loss are defined; a compromised host cannot submit as another; a rejecting
-panel never stops local protection.
+**Acceptance:** each host signs with its own key. The panel checks the
+schema version and counts each signed nonce once per host. Retries reuse
+the original nonce. Keys rotate without losing findings. A compromised host
+cannot submit as another. A rejecting panel never stops local protection.
 
 **Size:** L.
 
@@ -501,9 +530,9 @@ panel never stops local protection.
 **Problem:** neither rule set fires on `assert` with a fragmented name on
 request input, on `base64_decode` assembled from fragments into `eval`, or
 on a `chr()`-built callable invoked on request input, including a callable
-decoded from a digit string three digits per character; the self-test bundle
-records them as gaps, and identifier reconstruction rules produce
-false-positive floods, so this is detector work with a corpus result.
+decoded from a digit string three digits per character. The self-test bundle
+records the three gaps but lacks a sample of the digit-string variant.
+Identifier reconstruction rules produce too many false positives.
 
 **Acceptance:** each shape is detected by at least one engine with no new
 clean-corpus finding, and the recorded gap in `internal/selftest` is cleared
@@ -570,9 +599,6 @@ scanner rspamd calls, a match rejects the message, and a scanner timeout or
 outage follows the configured fail mode within rspamd's own timeout; an
 integration test against real Postfix and rspamd rejects an EICAR attachment
 and a YARA test sample end to end.
-
-**Depends on:** the Postfix antispam integration's scope rule and scan
-records.
 
 **Size:** M.
 
@@ -651,7 +677,7 @@ attack in. This is the largest gap in the
    inside the budget on every supported PHP version.
 
 **Depends on:**
-[an account can switch PHP Shield off unseen](#an-account-can-switch-php-shield-off-unseen).
+[an account can override PHP Shield](#an-account-can-override-php-shield).
 
 **Size:** L.
 
@@ -679,10 +705,13 @@ where ModSecurity runs without the CSM rules.
 
 ### Job model for every long-running operation
 
-**Problem:** scans run as persisted jobs, but database cleanup, store export
-and import, rule and GeoIP updates, batch quarantine and virtual patching
-still hold a privileged HTTP request open and run unwatched after a
-disconnect.
+**Problem:** the scan jobs API persists job status. The `scan-account`
+endpoint, bulk fixes and bulk quarantine deletes run inside HTTP requests.
+A delete can continue after the client disconnects. `csm store export`
+holds a control-socket call open. Store import runs with the daemon
+stopped. It runs in the CLI process, as do `db-clean`, `update-rules`,
+`update-geoip` and `virtual-patch`. These operations have no job ID to
+check after a disconnect or restart.
 
 **Acceptance:** every operation over a few seconds returns a job id and
 reports through the scan endpoints; cancellation is supported where safe and
@@ -706,19 +735,6 @@ and replays the attack corpus through realtime analysis on the host; the
 evidence records which layouts were covered.
 
 **Size:** M.
-
-### Validate CageFS mount points
-
-**Problem:** `csm doctor` checks the PHP Shield event directory mount only.
-A mount-point entry whose source is missing is normal: a stock CloudLinux 8
-cPanel host lists entries for software it does not run, and `cagefsctl`
-prints nothing about them. The `cagefsctl` errors this item was opened for
-have not been reproduced.
-
-**Acceptance:** a reproduced `cagefsctl` error caused by a mount-point entry
-is reported by doctor with the entry named; a missing source alone is not.
-
-**Size:** S.
 
 ### Package removal leaves mail integrations applied
 
@@ -768,15 +784,20 @@ queue has a stated cap; a named degraded mode builds on
 
 ### Storage measurements and domain contracts
 
-**Problem:** `internal/store.DB` hides its bbolt handle, but transaction
-instrumentation and domain conformance coverage are missing; consumer-owned
-interfaces start with firewall state and actions, and HTTP output, network
-calls, scans and host commands stay outside transactions.
+**Problem:** `internal/store.DB` hides its bbolt handle. Firewall snapshot
+and durable action writes share metrics for writer wait, transaction time
+and commit failures. Read timing covers snapshot reads. The daemon has yet
+to activate this lifecycle and the metrics page omits these measurements.
+CSM exports database size but lacks compaction cost and per-bucket size.
+Firewall state and action tests exercise the bbolt implementation. A
+reusable suite for each storage contract is missing.
 
-**Acceptance:** write wait, transaction and read duration, commit failures,
-database size and compaction cost are exposed with bounded labels;
-contention, slow readers and failed writes show in repeatable workloads;
-conformance tests cover each migrated path.
+**Acceptance:** every store domain exposes write wait, transaction and read
+duration and commit failures with bounded labels. CSM exports compaction
+cost and per-bucket size. The metrics page lists all these measurements.
+Repeatable workloads show contention, slow readers and failed writes.
+Conformance tests cover each migrated path through consumer-owned interfaces.
+HTTP output, network calls, scans and host commands stay outside transactions.
 
 **Size:** M.
 
