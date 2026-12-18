@@ -22,13 +22,23 @@ type ProxyPorts struct {
 type ProxyListen struct {
 	Port       int
 	IPv4, IPv6 bool
+	ByName     bool // a hostname with no family prefix
 }
 
 // ProxyBackend is one address the proxy forwards to. Host is an IP address
 // or a name.
 type ProxyBackend struct {
-	Host string
-	Port int
+	Host    string
+	Port    int
+	Network string // "tcp4" or "tcp6" when a hostname is pinned to one family
+}
+
+// ProxyHostname validates a non-literal proxy address without resolving it.
+func ProxyHostname(host string) (string, bool) {
+	if !validHostname(host) || egressLoopbackHost(host) {
+		return "", false
+	}
+	return strings.ToLower(host), true
 }
 
 // proxyPortsProbe reads the host's reverse proxy. The program sets it at
@@ -47,14 +57,10 @@ func SetProxyPortsProbe(probe func() ProxyPorts) func() {
 // policy refuses. An idle proxy has no open connection to judge, which is
 // its state when the firewall is first switched on. reported holds the ports
 // an open-connection warning already names.
-func proxyPortResults(policy *connPolicy, reported map[connGroup]int) []ValidationResult {
-	if proxyPortsProbe == nil {
-		return nil
-	}
-	proxy := proxyPortsProbe()
+func proxyPortResults(policy *connPolicy, proxy ProxyPorts, reported []connGroup) []ValidationResult {
 	fw := policy.fw
 	named := func(inbound bool, port int) bool {
-		for g := range reported {
+		for _, g := range reported {
 			if g.inbound == inbound && g.port == port {
 				return true
 			}
@@ -65,6 +71,16 @@ func proxyPortResults(policy *connPolicy, reported map[connGroup]int) []Validati
 	var results []ValidationResult
 	seen := make(map[connGroup]bool)
 	for _, l := range proxy.Listen {
+		if named(true, l.Port) || policy.proxyPortScoped(l) {
+			continue
+		}
+		// When only a name is known, either family may serve the port.
+		if l.ByName && !l.IPv4 && !l.IPv6 {
+			if fw.IPv6 && publicTCPPortOpen(fw, l.Port, policy.inPorts(true)) {
+				continue
+			}
+			l.IPv4 = true
+		}
 		for _, ipv6 := range []bool{false, true} {
 			if ipv6 && (!l.IPv6 || !fw.IPv6) || !ipv6 && !l.IPv4 {
 				continue
@@ -73,9 +89,7 @@ func proxyPortResults(policy *connPolicy, reported map[connGroup]int) []Validati
 			if ipv6 && len(fw.TCP6In) > 0 {
 				g.key = "tcp6_in"
 			}
-			// restricted_tcp is the operator keeping the port private.
-			if publicTCPPortOpen(fw, l.Port, policy.inPorts(ipv6)) || containsPort(fw.RestrictedTCP, l.Port) ||
-				inAllowScopedOn(fw, l.Port, !ipv6, ipv6) || named(true, l.Port) || seen[g] {
+			if seen[g] || publicTCPPortOpen(fw, l.Port, policy.inPorts(ipv6)) {
 				continue
 			}
 			seen[g] = true
@@ -94,14 +108,26 @@ func proxyPortResults(policy *connPolicy, reported map[connGroup]int) []Validati
 		case named(false, b.Port):
 			continue
 		case ip != nil:
-			if local, _ := netutil.IsHostLocal(ip); local || !policy.outboundRefuses(ip, b.Port) {
+			if local, known := netutil.IsHostLocal(ip); !known || local || !policy.outboundRefuses(ip, b.Port) {
 				continue
 			}
 			if ip.To4() == nil && len(fw.TCP6Out) > 0 {
 				g.key = "tcp6_out"
 			}
-		case strings.EqualFold(b.Host, "localhost") || !policy.outboundPortRefused(b.Port):
+		case egressLoopbackHost(b.Host):
 			continue
+		default:
+			if b.Network != "tcp6" && !policy.outboundFamilyRefuses(nil, b.Port, false) {
+				continue
+			}
+			if b.Network == "tcp6" || b.Network != "tcp4" && fw.IPv6 {
+				if !policy.outboundFamilyRefuses(nil, b.Port, true) {
+					continue
+				}
+				if b.Network == "tcp6" && len(fw.TCP6Out) > 0 {
+					g.key = "tcp6_out"
+				}
+			}
 		}
 		if hosts[g] == nil {
 			order = append(order, g)
@@ -123,18 +149,27 @@ func proxyPortResults(policy *connPolicy, reported map[connGroup]int) []Validati
 	return results
 }
 
-// outboundPortRefused judges a backend known only by name. Its address
-// cannot be matched against a destination rule, so any rule for the port
-// leaves it alone.
-func (p *connPolicy) outboundPortRefused(port int) bool {
-	ipv4Filtered, _, _ := egressFilter(p.fw)
-	if !ipv4Filtered || containsPort(p.fw.TCPOut, port) || p.fw.SMTPBlock && containsPort(p.fw.SMTPPorts, port) {
-		return false
+// A source restriction on either listening family can be intentional. As
+// for SSH, do not recommend making a deliberately private port public.
+func (p *connPolicy) proxyPortScoped(l ProxyListen) bool {
+	v4, v6 := l.IPv4 || l.ByName, (l.IPv6 || l.ByName) && p.fw.IPv6
+	if containsPort(p.fw.RestrictedTCP, l.Port) || inAllowScopedOn(p.fw, l.Port, v4, v6) {
+		return true
 	}
-	for _, r := range p.fw.TCPOutAllow {
-		if port >= r.PortStart && port <= r.PortEnd {
-			return false
+	listens := func(ipv6 bool) bool { return ipv6 && v6 || !ipv6 && v4 }
+	for peer := range p.portAllowed {
+		if int(peer.Port()) == l.Port && listens(peer.Addr().Is6()) {
+			return true
 		}
 	}
-	return true
+	if l.Port == 80 || l.Port == 443 {
+		for _, prefixes := range p.cloudflare {
+			for prefix := range prefixes {
+				if listens(prefix.Addr().Is6()) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

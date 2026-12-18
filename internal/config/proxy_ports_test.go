@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -138,5 +139,75 @@ func TestProxyPortsAlreadyReportedByOpenConnections(t *testing.T) {
 
 func TestProxyProbeUnset(t *testing.T) {
 	t.Cleanup(SetProxyPortsProbe(nil))
+	wantNoWarning(t, openConnConfig(t))
+}
+
+func TestProxyScopedListeners(t *testing.T) {
+	useProxy(t, []ProxyListen{{Port: 8443, IPv4: true, IPv6: true}}, nil)
+	cfg := openConnConfig(t)
+	cfg.Firewall.IPv6 = true
+	cfg.Firewall.TCPInAllow = []firewall.InAllowRule{{Port: 8443, Sources: []string{"198.51.100.7"}}}
+	wantNoWarning(t, cfg)
+
+	cfg.Firewall.TCPInAllow = nil
+	writeFirewallState(t, cfg, "state.json", `{"port_allowed":[{"ip":"198.51.100.7","port":8443,"proto":"tcp"}]}`)
+	wantNoWarning(t, cfg)
+
+	useProxy(t, []ProxyListen{{Port: 8443, IPv6: true}}, nil)
+	wantOneWarning(t, cfg, "firewall.tcp_in", "port 8443")
+}
+
+func TestProxyCloudflareListener(t *testing.T) {
+	useProxy(t, []ProxyListen{{Port: 443, IPv4: true}}, nil)
+	cfg := openConnConfig(t)
+	cfg.Firewall.TCPIn = []int{22}
+	cfg.Cloudflare.Enabled = true
+	writeFirewallState(t, cfg, "cf_whitelist.txt", "# ipv4\n198.51.100.0/24\n")
+	wantNoWarning(t, cfg)
+	writeFirewallState(t, cfg, "cf_whitelist.txt", "# ipv6\n2001:db8::/64\n")
+	wantOneWarning(t, cfg, "firewall.tcp_in", "port 443")
+}
+
+func TestProxyBackendFamilyPolicy(t *testing.T) {
+	useProxy(t, nil, []ProxyBackend{
+		{Host: "app.example.com", Port: 30080},
+		{Host: "localhost.", Port: 30081},
+		{Host: "2001:db8::1", Port: 30080},
+		{Host: "198.51.100.1", Port: 25},
+		{Host: "mail.example.com", Port: 25},
+	})
+	cfg := openConnConfig(t)
+	cfg.Firewall.SMTPBlock = true
+	cfg.Firewall.SMTPPorts = []int{25}
+	cfg.Firewall.IPv6 = true
+	cfg.Firewall.TCP6Out = []int{30080}
+	wantNoWarning(t, cfg)
+
+	cfg.Firewall.TCP6Out = []int{443}
+	cfg.Firewall.TCPOutAllow = []firewall.OutAllowRule{{Dst: "2001:db8::/64", PortStart: 30080, PortEnd: 30080}}
+	wantNoWarning(t, cfg)
+	cfg.Firewall.IPv6 = false
+	wantOneWarning(t, cfg, "firewall.tcp_out", "app.example.com")
+}
+
+func TestProxyPortOmittedFromOpenConnectionSummary(t *testing.T) {
+	var sockets []testSocket
+	for i := 0; i <= maxOpenConnectionWarnings; i++ {
+		sockets = append(sockets, open(fmt.Sprintf("192.0.2.10:%d", 45000+i), fmt.Sprintf("198.51.100.7:%d", 30000+i)))
+	}
+	useTCPTable(t, sockets...)
+	port := 30000 + maxOpenConnectionWarnings
+	useProxy(t, nil, []ProxyBackend{{Host: "198.51.100.7", Port: port}})
+	got := openConnWarnings(openConnConfig(t))
+	if len(got) != maxOpenConnectionWarnings+2 || !strings.Contains(got[len(got)-1].Message, fmt.Sprintf("haproxy sends to port %d ", port)) {
+		t.Errorf("summary did not name the proxy port, want its warning: %v", got)
+	}
+}
+
+func TestProxyBackendUnknownLocalAddresses(t *testing.T) {
+	useProxy(t, nil, []ProxyBackend{{Host: "192.0.2.10", Port: 30080}})
+	t.Cleanup(netutil.SetHostAddressLookup(func() ([]net.IP, error) {
+		return nil, fmt.Errorf("interface lookup failed")
+	}))
 	wantNoWarning(t, openConnConfig(t))
 }
