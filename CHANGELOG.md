@@ -15,7 +15,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- `csm uninstall` and package removal now clear PHP Shield settings across cPanel, CloudLinux and LiteSpeed and report cleanup failures.
+- `csm uninstall` no longer leaves PHP sites failing, and package removal now also takes PHP Shield out of CloudLinux and LiteSpeed PHP.
 
 ## [4.20.0] - 2026-12-17
 
