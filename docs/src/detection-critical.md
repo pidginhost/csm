@@ -139,7 +139,7 @@ Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warn
 
 Hosting accounts with those names are still reported.
 
-The `haproxy` system account is also exempt for backends configured in the running packaged service. A `server` or `server-template` line must give a literal IP address and a fixed port. CSM does not resolve backend names. If a configuration file is unreadable or newer than every running worker, the usual checks apply.
+The `haproxy` system account is also exempt for backends configured in the running packaged service. A `server` or `server-template` line must give a literal IP address and a fixed port. CSM does not resolve backend names. If a configuration file is unreadable, the usual checks apply. An edit takes effect here once the service has reloaded.
 
 ### Container networks
 

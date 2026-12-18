@@ -24,8 +24,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - `csm uninstall` no longer leaves PHP sites failing, and package removal now also takes PHP Shield out of CloudLinux and LiteSpeed PHP.
 - Delayed web crawl checks now recognize direct visits from clients that also used a proxy.
-- Connections to local containers no longer raise outbound alerts when CSM can verify the container network.
-- HAProxy connections to known backends no longer raise outbound alerts, while destinations added only in pending edits remain subject to checks.
+- Connections to containers on the same host no longer raise outbound connection alerts.
+- HAProxy connections to its configured backends no longer raise outbound connection alerts.
 - Starting the CSM firewall no longer raises High alerts for the kernel modules its own rules load. They are now Warnings.
 - The PHP test runner in container images and diagnostics screens that read `open_basedir` no longer raise an `open_basedir` bypass alert. The real bypass is now detected.
 - An alert about a program running from `/tmp` inside a container or jail now says how to find the program from the host.

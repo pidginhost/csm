@@ -33,26 +33,28 @@ func HAProxyPorts() config.ProxyPorts {
 	return haproxyConfigPorts(text.String())
 }
 
-// An edit on disk is not evidence that the running service uses it.
-// All fragments matter: a missing one can change inherited defaults.
-func runningHAProxyPorts() config.ProxyPorts {
+// runningHAProxyPorts reads what the running service was started with.
+// All fragments matter: a missing one can change inherited defaults. An edit
+// on disk is not evidence that the service uses it, so until a worker newer
+// than the files exists the answer is unknown and known is false.
+func runningHAProxyPorts() (ports config.ProxyPorts, known bool) {
 	host := findHAProxy()
 	if !host.Running || host.Rewrite != "" {
-		return config.ProxyPorts{}
+		return config.ProxyPorts{}, true
 	}
 	var text strings.Builder
 	for _, path := range host.Configs {
 		before, err := osFS.Stat(path)
 		if err != nil {
-			return config.ProxyPorts{}
+			return config.ProxyPorts{}, true
 		}
 		data, err := readSensitiveRegularFile(path)
 		if err != nil {
-			return config.ProxyPorts{}
+			return config.ProxyPorts{}, true
 		}
 		info, err := osFS.Stat(path)
 		if err != nil || !sameFileSnapshot(before, info) {
-			return config.ProxyPorts{}
+			return config.ProxyPorts{}, false
 		}
 		if info.ModTime().After(host.changed) {
 			host.changed = info.ModTime()
@@ -62,9 +64,9 @@ func runningHAProxyPorts() config.ProxyPorts {
 	}
 	host.retainCurrentWorkers()
 	if len(host.workers) == 0 {
-		return config.ProxyPorts{}
+		return config.ProxyPorts{}, false
 	}
-	return haproxyConfigPorts(text.String())
+	return haproxyConfigPorts(text.String()), true
 }
 
 var (
@@ -106,13 +108,18 @@ func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
 		return hit
 	}
 	b.loading = make(chan struct{})
+	set := b.set
 	b.Unlock()
 
-	set := make(map[netip.AddrPort]bool)
-	for _, backend := range haproxyPortsRead().Backends {
-		ip, err := netip.ParseAddr(backend.Host)
-		if err == nil && ip.Zone() == "" && backend.Port > 0 && backend.Port <= 65535 {
-			set[netip.AddrPortFrom(ip.Unmap(), uint16(backend.Port))] = true
+	// With an edit waiting for a reload, the service still runs what was
+	// read before, so that answer stands.
+	if ports, known := haproxyPortsRead(); known {
+		set = make(map[netip.AddrPort]bool)
+		for _, backend := range ports.Backends {
+			ip, err := netip.ParseAddr(backend.Host)
+			if err == nil && ip.Zone() == "" && backend.Port > 0 && backend.Port <= 65535 {
+				set[netip.AddrPortFrom(ip.Unmap(), uint16(backend.Port))] = true
+			}
 		}
 	}
 	b.Lock()

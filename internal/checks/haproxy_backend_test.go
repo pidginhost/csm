@@ -17,9 +17,9 @@ func TestEvaluateConnectionHAProxyBackend(t *testing.T) {
 	now := time.Unix(1000, 0)
 	backends := []config.ProxyBackend{{Host: "203.0.113.20", Port: 30080}, {Host: "2001:db8::20", Port: 30080}, {Host: "app.example", Port: 30443}}
 	reads := 0
-	stubHAProxyBackends(t, func() config.ProxyPorts {
+	stubHAProxyBackends(t, func() (config.ProxyPorts, bool) {
 		reads++
-		return config.ProxyPorts{Backends: backends}
+		return config.ProxyPorts{Backends: backends}, true
 	}, func() time.Time { return now })
 
 	reported := func(uid uint32, user, dst string, port uint16) bool {
@@ -69,7 +69,7 @@ func TestEvaluateConnectionHAProxyBackend(t *testing.T) {
 	}
 }
 
-func stubHAProxyBackends(t *testing.T, read func() config.ProxyPorts, clock func() time.Time) {
+func stubHAProxyBackends(t *testing.T, read func() (config.ProxyPorts, bool), clock func() time.Time) {
 	t.Helper()
 	b := &haproxyBackends
 	previousRead, previousClock := haproxyPortsRead, haproxyClock
@@ -111,8 +111,9 @@ backend app
 	if haproxyBackend(109, "haproxy", net.ParseIP("192.0.2.2"), 30080) {
 		t.Error("configuration edited after startup excused a connection")
 	}
-	if haproxyBackend(109, "haproxy", ip, 30080) {
-		t.Error("expired backend still exempt")
+	// The service has not reloaded: it still dials what it started with.
+	if !haproxyBackend(109, "haproxy", ip, 30080) {
+		t.Error("backend of the running service reported while an edit waits for a reload")
 	}
 	past := time.Now().Add(-time.Hour)
 	if err := os.Chtimes(path, past, past); err != nil {
@@ -121,6 +122,9 @@ backend app
 	now = now.Add(5 * time.Second)
 	if !haproxyBackend(109, "haproxy", net.ParseIP("192.0.2.2"), 30080) {
 		t.Fatal("new running configuration not picked up")
+	}
+	if haproxyBackend(109, "haproxy", ip, 30080) {
+		t.Error("backend removed by the reload still exempt")
 	}
 	haproxyProcs(t)
 	now = now.Add(time.Minute)
@@ -132,7 +136,7 @@ backend app
 func TestHAProxyBackendConcurrentRefresh(t *testing.T) {
 	now := time.Now()
 	reads := 0
-	stubHAProxyBackends(t, func() config.ProxyPorts {
+	stubHAProxyBackends(t, func() (config.ProxyPorts, bool) {
 		if reads == 0 {
 			if !haproxyBackends.TryLock() {
 				t.Error("cache locked during process and file reads")
@@ -141,7 +145,7 @@ func TestHAProxyBackendConcurrentRefresh(t *testing.T) {
 			}
 		}
 		reads++
-		return config.ProxyPorts{Backends: []config.ProxyBackend{{Host: "192.0.2.1", Port: 30080}}}
+		return config.ProxyPorts{Backends: []config.ProxyBackend{{Host: "192.0.2.1", Port: 30080}}}, true
 	}, func() time.Time { return now })
 	ip := net.ParseIP("192.0.2.1")
 	if !haproxyBackend(109, "haproxy", ip, 30080) {
