@@ -11,7 +11,7 @@ import (
 )
 
 // handleMetrics serves Prometheus text exposition from the process
-// default metrics registry. ROADMAP item 4.
+// default metrics registry.
 //
 // Auth policy (checked in isMetricsAuthenticated):
 //

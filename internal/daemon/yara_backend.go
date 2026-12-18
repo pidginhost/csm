@@ -28,7 +28,7 @@ var yaraMetricsOnce sync.Once
 
 // yaraWorkerOn reports whether the daemon should run YARA-X in a
 // supervised child process. The field is a *bool tri-state: nil means
-// "use system default" (true, per ROADMAP item 2 follow-up), *true is
+// "use system default" (true), *true is
 // explicit opt-in, *false is explicit opt-out.
 //
 // A nil cfg falls back to false so a pathological caller does not

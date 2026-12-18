@@ -348,8 +348,8 @@ func TestCheckIPReputationRspamdEmitsWhenAbuseErrors(t *testing.T) {
 // --- CheckIPReputation: AbuseIPDB returns 429 → quota exhausted -----
 
 func TestCheckIPReputationQuotaExhaustedStopsLookups(t *testing.T) {
-	// AbuseIPDB queries fan out up to maxQueriesPerCycle in parallel
-	// (roadmap item 7.2). Three pending IPs may all see a 429 before
+	// AbuseIPDB queries fan out up to maxQueriesPerCycle in parallel.
+	// Three pending IPs may all see a 429 before
 	// any worker sets the in-cycle quota flag, but the per-cycle cap
 	// still bounds the total. The atomic counter is required because
 	// the handler is now hit concurrently.
@@ -379,7 +379,7 @@ func TestCheckIPReputationQuotaExhaustedStopsLookups(t *testing.T) {
 // --- CheckIPReputation: respects per-cycle query limit --------------
 
 func TestCheckIPReputationRespectsPerCycleLimit(t *testing.T) {
-	// AbuseIPDB queries now run in parallel (roadmap item 7.2), so the
+	// AbuseIPDB queries run in parallel, so the
 	// test handler must use an atomic counter; a plain int++ would
 	// trigger the race detector once two workers hit the server.
 	var calls atomic.Int64

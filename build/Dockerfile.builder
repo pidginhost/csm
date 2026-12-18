@@ -1,6 +1,5 @@
 # CSM Builder Image -- Go + glibc + pre-compiled YARA-X static
 # library + clang/libbpf for bpf2go-generated kernel programs.
-# ARM64 is phase 2 of ROADMAP.md item 1.
 #
 # Base: AlmaLinux 8 (glibc 2.28). This is the oldest modern cPanel
 # host we support — CloudLinux 8 / AlmaLinux 8 / RHEL 8 all ship
@@ -13,8 +12,8 @@
 # cause: fighting a musl-static + source-libunwind + Rust C-ABI
 # combination that upstream YARA-X does not test. Moving to glibc-
 # dynamic matches the toolchain upstream exercises and removes a
-# whole class of link/runtime compatibility issues. See
-# ROADMAP.md item 1 for the full decision record.
+# whole class of link/runtime compatibility issues. The decision is
+# recorded in docs/changelog/2.x.md.
 #
 # Build:
 #   docker build -f build/Dockerfile.builder -t csm/builder:glibc-2.28 .

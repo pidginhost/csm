@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 )
 
-// Hot-reload policy (ROADMAP item 7).
+// Hot-reload policy.
 //
 // Each top-level field of Config carries an optional `hotreload`
 // struct tag:

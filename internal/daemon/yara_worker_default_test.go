@@ -8,7 +8,7 @@ import (
 
 // yaraWorkerOn is the helper that decides whether to spin up the
 // supervised YARA-X child process. Defaulting to true when the operator
-// leaves the field unset is the ROADMAP item 2 follow-up: every host
+// leaves the field unset means every host
 // that upgrades past this flip gets crash-isolated YARA-X without
 // editing csm.yaml, and anyone who explicitly opts out with
 // `yara_worker_enabled: false` keeps the old in-process path.
