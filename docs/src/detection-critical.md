@@ -120,7 +120,7 @@ The `bpf.execution.java_child` queue health row counts starts lost before inspec
 | Check | Description |
 |-------|-------------|
 | `outbound_connections` | Root-level outbound to non-infra IPs (C2, backdoor ports) |
-| `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts). |
+| `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
 | `dns_connections` | DNS exfiltration and suspicious queries |
 | `firewall` | Firewall status and rule integrity |
@@ -133,6 +133,12 @@ The `bpf.execution.java_child` queue health row counts starts lost before inspec
 - The system accounts for chrony or ntpsec, on TCP 4460 (NTS key exchange).
 
 Hosting accounts with those names are still reported.
+
+### Container networks
+
+A process in a container is checked like any other. One case is left out: a connection to a private address on a network attached to the container itself, such as a database container on the same Docker network. That traffic never leaves the host.
+
+A destination behind the container's gateway is still reported, and so is a public address on a directly attached network.
 
 ### Bad ASN egress
 
