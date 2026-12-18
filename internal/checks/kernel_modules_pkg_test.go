@@ -224,3 +224,40 @@ func TestCheckKernelModulesOtherModulesStayHighBesideOwnFirewall(t *testing.T) {
 		t.Fatalf("nft_ct without a firewall load: want one High finding, got %+v", findings)
 	}
 }
+
+func TestFirewallWarningDoesNotHideLaterModule(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "modules")
+	if err := os.WriteFile(path, []byte("nft_ct 16384 0 - Live\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, &mockOS{open: func(name string) (*os.File, error) {
+		if name != "/proc/modules" {
+			return nil, os.ErrNotExist
+		}
+		return os.Open(path)
+	}})
+	store, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	store.SetRaw("_kmod_baseline_set", "true")
+	scan := func() []alert.Finding {
+		return CheckKernelModules(context.Background(), &config.Config{StatePath: dir}, store)
+	}
+	ownFirewallModules(t, "nft_ct")
+	if f := scan(); len(f) != 1 || f[0].Severity != alert.Warning {
+		t.Fatalf("firewall load: %+v", f)
+	}
+	if f := scan(); len(f) != 0 {
+		t.Fatalf("repeated warning: %+v", f)
+	}
+	ownFirewallModules(t)
+	if f := scan(); len(f) != 1 || f[0].Severity != alert.High {
+		t.Fatalf("replacement outside firewall load: %+v", f)
+	}
+	if f := scan(); len(f) != 0 {
+		t.Fatalf("repeated replacement: %+v", f)
+	}
+}

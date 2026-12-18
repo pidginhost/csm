@@ -43,11 +43,11 @@ func TestSuspiciousPathFindingNamesForeignRoot(t *testing.T) {
 		},
 	})
 
-	check := func(name string, findings []alert.Finding, want map[int]string) {
+	check := func(name string, findings []alert.Finding, want map[int]string, count int) {
 		t.Helper()
 		seen := 0
 		for _, f := range findings {
-			if !strings.HasPrefix(f.Message, "Process running from suspicious path: /tmp/payload") {
+			if f.Message != "Process running from suspicious path: /tmp/payload" {
 				continue
 			}
 			seen++
@@ -59,14 +59,35 @@ func TestSuspiciousPathFindingNamesForeignRoot(t *testing.T) {
 				t.Errorf("%s pid %d: details do not give %s: %q", name, f.PID, root, f.Details)
 			}
 		}
-		if seen == 0 {
-			t.Errorf("%s: no suspicious path finding", name)
+		if seen != count {
+			t.Errorf("%s: got %d suspicious path findings, want %d", name, seen, count)
 		}
 	}
 
 	want := map[int]string{500: "/proc/500/root/tmp/payload"}
-	check("periodic", CheckSuspiciousProcesses(context.Background(), &config.Config{}, nil), want)
+	check("periodic", CheckSuspiciousProcesses(context.Background(), &config.Config{}, nil), want, 3)
 	for _, pid := range []uint32{500, 600, 700} {
-		check("live", EvaluateExec(1001, pid, "payload", "/tmp/payload", "sh"), want)
+		check("live", EvaluateExec(1001, pid, "payload", "/tmp/payload", "sh"), want, 1)
+	}
+}
+
+func TestForeignRootExecutableDetails(t *testing.T) {
+	withMockOS(t, &mockOS{readlink: func(name string) (string, error) {
+		switch name {
+		case "/proc/1/ns/mnt":
+			return "mnt:[1]", nil
+		case "/proc/500/ns/mnt":
+			return "mnt:[2]", nil
+		}
+		return "", os.ErrNotExist
+	}})
+	for _, exe := range []string{"./tmp/program", "/tmp/program (deleted)", "/tmp/../../program"} {
+		got := EvaluateExec(1001, 500, "program", exe, "sh")
+		if len(got) != 1 || got[0].Message != "Process running from suspicious path: "+exe {
+			t.Fatalf("%q: changed finding identity", exe)
+		}
+		if !strings.Contains(got[0].Details, "/proc/500/exe") || strings.Contains(got[0].Details, "/proc/500/root") {
+			t.Errorf("%q: misleading host path: %s", exe, got[0].Details)
+		}
 	}
 }

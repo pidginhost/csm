@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/google/nftables"
@@ -35,8 +36,19 @@ func (e *Engine) AppliedRuleset() string {
 func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreErr, monitorErr error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	before := loadedModules()
 	if err := restore(); err != nil {
 		return err, nil
+	}
+	// The saved rules can differ from the current configuration.
+	var added map[string]uint64
+	if baseline != "" {
+		use := moduleUse{
+			rules: true, limit: strings.Contains(baseline, "limit rate "),
+			log: strings.Contains(baseline, "log prefix "), count: strings.Contains(baseline, "ct count "),
+			reject: strings.Contains(baseline, "reject with "),
+		}
+		added = use.added(before)
 	}
 	e.lockedLocalPorts, e.lockedLocalUIDs = nil, nil
 	e.appliedRuleset = baseline
@@ -48,6 +60,8 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 		err = errors.New("no integrity baseline saved for this window")
 	case baseline != current:
 		err = errors.New("restored rules differ from the saved integrity baseline")
+	default:
+		saveModuleEvidence(e.statePath, added)
 	}
 	return nil, errors.Join(err, e.resyncBlockGateLocked(), e.resyncIPv6SetsLocked())
 }

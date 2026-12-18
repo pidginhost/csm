@@ -683,11 +683,6 @@ func (e *Engine) Apply() (resultErr error) {
 	return e.applyRulesetLocked("")
 }
 func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
-	// The kernel loads packet filter modules for these rules, also when the
-	// load fails part way. Remember which, for the kernel module check.
-	modulesBefore := loadedModules()
-	defer func() { recordOwnModules(e.statePath, modulesBefore) }()
-
 	// Compute the elements to seed each set from persisted state
 	// BEFORE touching nft. Pure computation; if state.json is
 	// missing or malformed the slices stay empty and the new table
@@ -720,7 +715,9 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	// A listing that fails must abort: AddTable is create-only, so without
 	// the delete every rule below would be appended a second time to the
 	// live chains (doubled meters, halved rate limits).
+	before := loadedModules()
 	tables, err := e.listTablesFn()()
+	moduleUse{}.record(e.statePath, before)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errTableListing, err)
 	}
@@ -774,8 +771,17 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	}
 
 	// Apply atomically - if this fails, nftables keeps whatever was running before
-	if err := e.conn.Flush(); err != nil {
-		return fmt.Errorf("applying ruleset: %w", err)
+	use := moduleUse{
+		rules: true, log: e.cfg.LogDropped, count: e.cfg.ConnLimit > 0,
+		limit: e.cfg.LogDropped || e.cfg.SYNFloodProtection || e.cfg.ConnRateLimit > 0 ||
+			e.cfg.UDPFlood && e.cfg.UDPFloodRate > 0 || portFloodNeedsMeter(e.cfg.PortFlood),
+		reject: len(e.pendingLocalUIDs) > 0 || *e.chainOut.Policy == nftables.ChainPolicyDrop,
+	}
+	before = loadedModules()
+	flushErr := e.conn.Flush()
+	use.record(e.statePath, before)
+	if flushErr != nil {
+		return fmt.Errorf("applying ruleset: %w", flushErr)
 	}
 	e.lockedLocalPorts = configuredLockPorts(e.cfg)
 	e.lockedLocalUIDs = e.pendingLocalUIDs

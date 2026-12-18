@@ -60,9 +60,9 @@ var suspiciousCmdlinePatterns = []string{
 	"reverse", "nc -e", "ncat -e",
 }
 
-// foreignRootNote says where path really is when pid has a mount namespace
-// of its own, as in a container or a jail. The path was read from that
-// process, so the same path on the host is another file.
+// The executable link still identifies a running file after unlink. Only
+// offer a root-relative lookup for a clean, absolute pathname. An exec
+// event can carry a relative name, and the process may have changed cwd.
 func foreignRootNote(pid int, path string) string {
 	host, err := osFS.Readlink("/proc/1/ns/mnt")
 	if err != nil {
@@ -72,7 +72,11 @@ func foreignRootNote(pid int, path string) string {
 	if err != nil || ns == host {
 		return ""
 	}
-	return fmt.Sprintf(", path is inside the process's own mount namespace (container or jail); from the host: /proc/%d/root%s", pid, strings.TrimSuffix(path, " (deleted)"))
+	note := fmt.Sprintf(", process has its own mount namespace, running executable: /proc/%d/exe", pid)
+	if filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.HasSuffix(path, " (deleted)") {
+		note += fmt.Sprintf(", path under process root: /proc/%d/root%s", pid, path)
+	}
+	return note
 }
 
 // EvaluateExec returns findings for a single execve event observed by the

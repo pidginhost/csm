@@ -53,8 +53,10 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 	// Check for modules not seen at baseline
 	for _, mod := range modules {
 		key := "_kmod:" + mod
-		_, known := store.GetRaw(key)
-		if !known {
+		// A firewall warning belongs to one module instance. Once the
+		// evidence expires, a load under the same name needs its own review.
+		previous, known := store.GetRaw(key)
+		if !known || previous == "firewall" && !ownFirewall[mod] {
 			f := alert.Finding{
 				Severity: alert.High,
 				Check:    "kernel_module",
@@ -65,13 +67,14 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 				f.Severity = alert.Warning
 				f.Details += " [demoted: package manager active since the previous module scan]"
 			}
+			status := "new"
 			if ownFirewall[mod] {
+				status = "firewall"
 				f.Severity = alert.Warning
 				f.Details += " [demoted: loaded while CSM installed its own firewall rules]"
 			}
 			findings = append(findings, f)
-			// Store it so we don't re-alert
-			store.SetRaw(key, "new")
+			store.SetRaw(key, status)
 		}
 	}
 

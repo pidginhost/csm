@@ -24,6 +24,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - `.htaccess` injection and tampering: auto_prepend, eval/base64 handlers, CGI execution remaps and ModSecurity disablement. Handler abuse keeps its own finding name. These findings never quarantine the file. Automatic cleaning waits for a deep scan and requires `auto_response.clean_htaccess`.
 - `.user.ini` tampering and `php.ini` tampering under configured or detected web roots.
 - Obfuscated PHP (encoded, packed, concatenated).
+- PHP attempts to escape `open_basedir` restrictions by walking up parent directories. Reading the setting alone does not trigger this alert.
 - Fragmented base64 evasion (`$a="base"; $b="64_decode"`, where the function name is split across variables).
 - Concatenation payloads (hundreds of `$z .= "xxxx"` lines with eval at the end).
 - Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first and last 32KB. Periodic PHP content analysis scans a larger head window plus the tail.

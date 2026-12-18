@@ -14,7 +14,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | Check | Description |
 |-------|-------------|
 | `fake_kernel_threads` | Non-root processes masquerading as kernel threads (rootkit indicator) |
-| `suspicious_processes` | Reverse shells, interactive shells, GSocket, suspicious executables. For a process in a container or a jail, the finding also gives the path as seen from the host. |
+| `suspicious_processes` | Reverse shells, interactive shells, GSocket, suspicious executables. For a suspicious path in a separate mount namespace, inspect `/proc/PID/exe` while the process runs. This link also works for a deleted executable. |
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
@@ -104,9 +104,9 @@ The `bpf.execution.java_child` queue health row counts starts lost before inspec
 `kernel_modules` findings are High, with two exceptions:
 
 - `af_alg` and `algif_hash`, which upgrades load on demand, are a Warning when a package was installed or updated since the previous scan.
-- A packet filter module (`nf_*`, `nft_*`, `nfnetlink` or `libcrc32c`) is a Warning when it appeared while CSM was installing its own firewall rules. The kernel loads these for the rules, mostly at the first firewall start.
+- A firewall dependency is a Warning only if it appeared during the operation that needed it, including a verified rollback. CSM checks that the same module is still loaded on the same boot.
 
-Every other module stays High, `algif_aead` (Copy Fail) included. So does a packet filter module that appears at any other time, and any other module that appears while the rules are installed.
+Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warning does not silence a later load outside the firewall operation.
 
 ## SSH & Access
 
@@ -141,9 +141,9 @@ Hosting accounts with those names are still reported.
 
 ### Container networks
 
-A process in a container is checked like any other. One case is left out: a connection to a private address on a network attached to the container itself, such as a database container on the same Docker network. That traffic never leaves the host.
+The live monitor can omit a private connection between containers on a local bridge from `user_outbound`. Both the container and the host must have a direct route. CSM checks that the container has one network interface besides loopback and that the host bridge connects it through virtual Ethernet ports only.
 
-A destination behind the container's gateway is still reported, and so is a public address on a directly attached network.
+Public addresses, gateway routes and ambiguous routes remain subject to the usual checks. The same applies when the process has a separate user namespace or CSM cannot verify the bridge.
 
 ### Bad ASN egress
 

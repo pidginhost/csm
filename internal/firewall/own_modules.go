@@ -2,82 +2,140 @@ package firewall
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/atomicio"
 )
 
 const ownModulesFile = "own_modules.json"
 
-// procModulesPath is a variable so tests can point at a fixture.
 var procModulesPath = "/proc/modules"
 
-// OwnModules lists the kernel modules that appeared while CSM loaded its own
-// ruleset. The kernel module check reports those at a lower severity. The
-// list is kept on disk because the daemon can restart between the load and
-// the next module scan.
+// A name can recur after a reboot or unload. Keep the kernel object's
+// identity across daemon restarts, never just a permanent list of names.
+type moduleEvidence struct {
+	Boot   string            `json:"boot"`
+	Inodes map[string]uint64 `json:"inodes"`
+}
+
+var moduleBoot = func() string {
+	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+var moduleInode = func(name string) uint64 {
+	var st unix.Stat_t
+	if unix.Stat(filepath.Join("/sys/module", name), &st) != nil {
+		return 0
+	}
+	return st.Ino
+}
+
+// Only the expressions in this transaction can explain a module. Listing
+// tables and reading the generation do not install expressions.
+type moduleUse struct {
+	rules, limit, log, count, reject bool
+}
+
+func (u moduleUse) needs(name string) bool {
+	switch name {
+	case "nf_tables", "nfnetlink", "libcrc32c":
+		return true
+	case "nft_ct", "nf_conntrack", "nf_defrag_ipv4", "nf_defrag_ipv6":
+		return u.rules
+	case "nft_limit":
+		return u.limit
+	case "nft_log", "nf_log_syslog", "nf_log_ipv4", "nf_log_ipv6":
+		return u.log
+	case "nft_connlimit", "nf_conncount":
+		return u.count
+	case "nft_reject", "nft_reject_inet", "nf_reject_ipv4", "nf_reject_ipv6":
+		return u.reject
+	}
+	return false
+}
+
+func currentEvidence(dir string) moduleEvidence {
+	var saved moduleEvidence
+	boot := moduleBoot()
+	data, err := os.ReadFile(filepath.Join(dir, ownModulesFile)) // #nosec G304 -- fixed file in the firewall state directory
+	if boot == "" || err != nil || json.Unmarshal(data, &saved) != nil || saved.Boot != boot || saved.Inodes == nil {
+		return moduleEvidence{Boot: boot, Inodes: make(map[string]uint64)}
+	}
+	all := moduleUse{rules: true, limit: true, log: true, count: true, reject: true}
+	for name, ino := range saved.Inodes {
+		if !all.needs(name) || ino == 0 || moduleInode(name) != ino {
+			delete(saved.Inodes, name)
+		}
+	}
+	return saved
+}
+
+// OwnModules returns only the still-loaded instances observed during
+// installation of CSM's own rules.
 func OwnModules(statePath string) map[string]bool {
-	var names []string
-	data, err := os.ReadFile(filepath.Join(statePath, "firewall", ownModulesFile)) // #nosec G304 -- fixed name under CSM's state directory
-	if err != nil || json.Unmarshal(data, &names) != nil {
+	if statePath == "" {
 		return nil
 	}
-	own := make(map[string]bool, len(names))
-	for _, name := range names {
-		// The file is CSM's own, but never let it excuse anything else.
-		if packetFilterModule(name) {
-			own[name] = true
-		}
+	own := make(map[string]bool)
+	for name := range currentEvidence(filepath.Join(statePath, "firewall")).Inodes {
+		own[name] = true
 	}
 	return own
 }
 
-// packetFilterModule reports whether the kernel can load mod for an nftables
-// ruleset.
-func packetFilterModule(mod string) bool {
-	return mod == "libcrc32c" || mod == "nfnetlink" ||
-		strings.HasPrefix(mod, "nf_") || strings.HasPrefix(mod, "nft_") || strings.HasPrefix(mod, "nfnetlink_")
-}
-
-func loadedModules() []string {
+func loadedModules() map[string]bool {
 	data, err := os.ReadFile(procModulesPath) // #nosec G304 -- fixed kernel table, replaced only by tests
 	if err != nil {
 		return nil
 	}
-	var names []string
+	names := make(map[string]bool)
 	for _, line := range strings.Split(string(data), "\n") {
 		if fields := strings.Fields(line); len(fields) > 0 {
-			names = append(names, fields[0])
+			names[fields[0]] = true
 		}
 	}
 	return names
 }
 
-// recordOwnModules saves the packet filter modules loaded since before was
-// read. firewallDir is the engine's own state directory. Only names the
-// kernel loads for nftables rules are kept, so another module loaded at the
-// same moment is still reported in full.
-func recordOwnModules(firewallDir string, before []string) {
+func (u moduleUse) added(before map[string]bool) map[string]uint64 {
 	if before == nil {
-		return // the module list was unreadable, so nothing can be attributed
+		return nil
 	}
-	var names []string
-	for _, mod := range loadedModules() {
-		if packetFilterModule(mod) && !slices.Contains(before, mod) {
-			names = append(names, mod)
+	added := make(map[string]uint64)
+	for mod := range loadedModules() {
+		if !before[mod] && u.needs(mod) {
+			if ino := moduleInode(mod); ino != 0 {
+				added[mod] = ino
+			}
 		}
 	}
-	if len(names) == 0 {
+	return added
+}
+
+func (u moduleUse) record(dir string, before map[string]bool) {
+	saveModuleEvidence(dir, u.added(before))
+}
+
+func saveModuleEvidence(dir string, added map[string]uint64) {
+	if len(added) == 0 || dir == "" {
 		return
 	}
-	for name := range OwnModules(filepath.Dir(firewallDir)) {
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
+	saved := currentEvidence(dir)
+	if saved.Boot == "" {
+		return
 	}
-	slices.Sort(names)
-	_ = atomicio.AtomicWriteJSON(filepath.Join(firewallDir, ownModulesFile), 0o600, names)
+	maps.Copy(saved.Inodes, added)
+	if err := atomicio.AtomicWriteJSON(filepath.Join(dir, ownModulesFile), 0o600, saved); err != nil {
+		fmt.Fprintf(os.Stderr, "firewall: recording kernel modules: %v\n", err)
+	}
 }
