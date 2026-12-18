@@ -38,9 +38,6 @@ func rdnsCache() *checks.RDNSCache {
 	return directSMTPRDNSCache
 }
 
-// containerNetworkPeer is a variable so tests can stand in for /proc.
-var containerNetworkPeer = checks.ContainerNetworkPeer
-
 // evaluateConnectionEvent runs every per-event detector and returns the
 // findings that should be emitted. Pure-ish: no alertCh access, and the
 // only IO is a /proc read for a connection about to be reported. Caller
@@ -96,7 +93,7 @@ func evaluateConnectionEvent(cfg *config.Config, mta platform.MTAIdents, ev Conn
 	// Pre-existing user_outbound_connection detector. SMTP destinations
 	// are filtered out by checks.safeRemotePorts inside this evaluator,
 	// so it does not double-fire for a 25/465/587 connect.
-	if f, ok := checks.EvaluateConnection(cfg, ev.UID, ev.DstIP, ev.DstPort, 0, protoFromFamily(ev.Family), user); ok && !containerNetworkPeer(ev.PID, ev.DstIP) {
+	if f, ok := checks.EvaluateConnection(cfg, ev.UID, ev.DstIP, ev.DstPort, 0, protoFromFamily(ev.Family), user); ok {
 		f.Timestamp = now
 		out = append(out, f)
 	}

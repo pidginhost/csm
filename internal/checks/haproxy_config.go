@@ -110,6 +110,31 @@ func (overrides haproxyOverrides) peerFormat(w haproxyWord) bool {
 // its root process was started with. Detection is by process, not package, so
 // a haproxy in a container is seen too.
 func DetectHAProxy() HAProxyHost {
+	host := findHAProxy()
+	if !host.Running {
+		return host
+	}
+	overrides := make(haproxyOverrides)
+	for _, path := range host.Configs {
+		if rewrite := overrides.fileRewrite(path); rewrite != "" {
+			host.Rewrite = rewrite
+			return host
+		}
+		// #nosec G703 -- a configuration path haproxy's root process names.
+		if info, err := os.Stat(path); err != nil {
+			host.Rewrite = "haproxy configuration changed during read"
+			return host
+		} else if info.ModTime().After(host.changed) {
+			host.changed = info.ModTime()
+		}
+	}
+	host.retainCurrentWorkers()
+	return host
+}
+
+// findHAProxy discovers service processes and configuration paths without
+// applying the separate rules for trusting client addresses in logs.
+func findHAProxy() HAProxyHost {
 	host := HAProxyHost{workers: make(map[int]time.Duration), boot: haproxyBootTime()}
 	root, unread := false, ""
 	procs, _ := filepath.Glob(filepath.Join(haproxyProcPath, "[0-9]*"))
@@ -167,20 +192,10 @@ func DetectHAProxy() HAProxyHost {
 	case unread != "":
 		host.Rewrite = unread
 	}
-	overrides := make(haproxyOverrides)
-	for _, path := range host.Configs {
-		if rewrite := overrides.fileRewrite(path); rewrite != "" {
-			host.Rewrite = rewrite
-			return host
-		}
-		// #nosec G703 -- a configuration path haproxy's root process names.
-		if info, err := os.Stat(path); err != nil {
-			host.Rewrite = "haproxy configuration changed during read"
-			return host
-		} else if info.ModTime().After(host.changed) {
-			host.changed = info.ModTime()
-		}
-	}
+	return host
+}
+
+func (host *HAProxyHost) retainCurrentWorkers() {
 	for pid, start := range host.workers {
 		if !host.boot.Add(start).After(host.changed) {
 			delete(host.workers, pid)
@@ -189,7 +204,6 @@ func DetectHAProxy() HAProxyHost {
 	if len(host.workers) == 0 && host.Rewrite == "" {
 		host.Rewrite = "no haproxy process is known to have started after the configuration last changed"
 	}
-	return host
 }
 
 // configFiles lists the files haproxy loads for args: each -f file or

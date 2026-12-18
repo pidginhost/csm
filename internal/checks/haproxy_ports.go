@@ -1,10 +1,13 @@
 package checks
 
 import (
+	"net"
 	"net/netip"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -16,7 +19,7 @@ const haproxyMaxBindRange = 64
 // backends it dials, for the firewall checks. A haproxy that is not running,
 // or runs in a container, gives nothing.
 func HAProxyPorts() config.ProxyPorts {
-	host := DetectHAProxy()
+	host := findHAProxy()
 	if !host.Running {
 		return config.ProxyPorts{}
 	}
@@ -28,6 +31,102 @@ func HAProxyPorts() config.ProxyPorts {
 		}
 	}
 	return haproxyConfigPorts(text.String())
+}
+
+// runningHAProxyPorts reads what the running service was started with.
+// All fragments matter: a missing one can change inherited defaults. An edit
+// on disk is not evidence that the service uses it, so until a worker newer
+// than the files exists the answer is unknown and known is false.
+func runningHAProxyPorts() (ports config.ProxyPorts, known bool) {
+	host := findHAProxy()
+	if !host.Running || host.Rewrite != "" {
+		return config.ProxyPorts{}, true
+	}
+	var text strings.Builder
+	for _, path := range host.Configs {
+		before, err := osFS.Stat(path)
+		if err != nil {
+			return config.ProxyPorts{}, true
+		}
+		data, err := readSensitiveRegularFile(path)
+		if err != nil {
+			return config.ProxyPorts{}, true
+		}
+		info, err := osFS.Stat(path)
+		if err != nil || !sameFileSnapshot(before, info) {
+			return config.ProxyPorts{}, false
+		}
+		if info.ModTime().After(host.changed) {
+			host.changed = info.ModTime()
+		}
+		text.Write(data)
+		text.WriteByte('\n')
+	}
+	host.retainCurrentWorkers()
+	if len(host.workers) == 0 {
+		return config.ProxyPorts{}, false
+	}
+	return haproxyConfigPorts(text.String()), true
+}
+
+var (
+	haproxyPortsRead = runningHAProxyPorts
+	haproxyBackends  struct {
+		sync.Mutex
+		read    time.Time
+		set     map[netip.AddrPort]bool
+		refresh sync.Mutex // one process scan at a time, cache lock not held
+	}
+)
+
+// haproxyBackend reports whether the packaged haproxy is configured to send
+// to ip on port. A proxy dials the ports its operator chose, so those
+// connections are not an account phoning home. A hosting account that
+// happens to share the name is not the service.
+func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if uid >= 1000 || user != "haproxy" || !ok {
+		return false
+	}
+	key := netip.AddrPortFrom(addr.Unmap(), port)
+	b := &haproxyBackends
+	// A hit stays usable for a minute. A miss reads the configuration
+	// again, since a reload can add a backend, but not for every connection.
+	cached := func() (hit, fresh bool) {
+		b.Lock()
+		defer b.Unlock()
+		age := haproxyClock().Sub(b.read)
+		hit = b.set[key]
+		return hit, b.set != nil && age < time.Minute && (hit || age < 5*time.Second)
+	}
+	if hit, fresh := cached(); fresh {
+		return hit
+	}
+	b.refresh.Lock()
+	defer b.refresh.Unlock()
+	// Another caller may have read it while this one waited.
+	if hit, fresh := cached(); fresh {
+		return hit
+	}
+	b.Lock()
+	set := b.set
+	b.Unlock()
+
+	// With an edit waiting for a reload, the service still runs what was
+	// read before, so that answer stands.
+	if ports, known := haproxyPortsRead(); known {
+		set = make(map[netip.AddrPort]bool)
+		for _, backend := range ports.Backends {
+			ip, err := netip.ParseAddr(backend.Host)
+			if err == nil && ip.Zone() == "" && backend.Port > 0 && backend.Port <= 65535 {
+				set[netip.AddrPortFrom(ip.Unmap(), uint16(backend.Port))] = true
+			}
+		}
+	}
+	b.Lock()
+	b.read, b.set = haproxyClock(), set
+	b.Unlock()
+	return set[key]
 }
 
 // haproxyConfigPorts lists the bind and server addresses in a haproxy

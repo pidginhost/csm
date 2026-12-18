@@ -4,72 +4,141 @@ package checks
 
 import (
 	"encoding/binary"
+	"sync"
 	"time"
 
 	"github.com/mdlayher/netlink"
-	"github.com/mdlayher/netlink/nlenc"
 	"golang.org/x/sys/unix"
 )
 
-// Ask the host kernel which namespace each bridge port leads to. No
-// namespace switch is needed, even under systemd RestrictNamespaces.
-var containerBridge = func(pid uint32, bridge string) bool {
+// The periodic scan asks once per open socket, so one link dump serves a
+// few seconds of questions.
+var bridgeCache struct {
+	sync.Mutex
+	read  time.Time
+	names map[string]bool
+}
+
+// containerBridge reports whether the named interface is a bridge that
+// connects containers and nothing else.
+var containerBridge = func(bridge string) bool {
+	c := &bridgeCache
+	c.Lock()
+	defer c.Unlock()
+	if time.Since(c.read) > 5*time.Second {
+		c.names, c.read = readLocalBridges(), time.Now()
+	}
+	return c.names[bridge]
+}
+
+func readLocalBridges() map[string]bool {
 	conn, err := netlink.Dial(unix.NETLINK_ROUTE, nil)
 	if err != nil {
-		return false
+		return nil
 	}
 	defer func() { _ = conn.Close() }()
 	if conn.SetDeadline(time.Now().Add(100*time.Millisecond)) != nil {
-		return false
+		return nil
 	}
-	links, err := conn.Execute(netlink.Message{
+	request, err := conn.Send(netlink.Message{
 		Header: netlink.Header{Type: unix.RTM_GETLINK, Flags: netlink.Request | netlink.Dump},
 		Data:   make([]byte, unix.SizeofIfInfomsg),
 	})
 	if err != nil {
-		return false
+		return nil
 	}
-	attr, err := netlink.MarshalAttributes([]netlink.Attribute{{Type: unix.NETNSA_PID, Data: nlenc.Uint32Bytes(pid)}})
+	// Conn.Receive strips NLMSG_DONE, which can carry the only indication
+	// that the dump was interrupted. Keep the socket deadline and check
+	// the terminal message before trusting any of the links.
+	raw, err := conn.SyscallConn()
 	if err != nil {
-		return false
+		return nil
 	}
-	replies, err := conn.Execute(netlink.Message{
-		Header: netlink.Header{Type: unix.RTM_GETNSID, Flags: netlink.Request},
-		Data:   append([]byte{unix.AF_UNSPEC, 0, 0, 0}, attr...),
-	})
-	if err != nil || len(replies) != 1 || replies[0].Header.Type != unix.RTM_NEWNSID || len(replies[0].Data) < 4 {
-		return false
-	}
-	ad, err := netlink.NewAttributeDecoder(replies[0].Data[4:])
-	if err != nil {
-		return false
-	}
-	id := int32(-1)
-	for ad.Next() {
-		if ad.Type() == unix.NETNSA_NSID {
-			id = ad.Int32()
+	links := linkDump(request, func() []byte {
+		buf := make([]byte, 64<<10)
+		var n, flags int
+		var from unix.Sockaddr
+		var recvErr error
+		err := raw.Read(func(fd uintptr) bool {
+			n, _, flags, from, recvErr = unix.Recvmsg(int(fd), buf, nil, 0)
+			return recvErr != unix.EAGAIN
+		})
+		sender, ok := from.(*unix.SockaddrNetlink)
+		if err != nil || recvErr != nil || !ok || sender.Pid != 0 || flags&unix.MSG_TRUNC != 0 {
+			return nil
 		}
+		return buf[:n]
+	})
+	if links == nil {
+		return nil
 	}
-	return ad.Err() == nil && id >= 0 && localBridge(links, bridge, id)
+	return localBridges(links)
 }
 
-func localBridge(links []netlink.Message, bridge string, id int32) bool {
-	type ports struct{ attached, neighbour, uplink bool }
+func linkDump(request netlink.Message, receive func() []byte) []netlink.Message {
+	var links []netlink.Message
+	for packet := receive(); len(packet) > 0; packet = receive() {
+		for len(packet) > 0 {
+			var msg netlink.Message
+			if msg.UnmarshalBinary(packet) != nil || netlink.Validate(request, []netlink.Message{msg}) != nil ||
+				msg.Header.Flags&(netlink.Multi|netlink.DumpInterrupted) != netlink.Multi {
+				return nil
+			}
+			packet = packet[msg.Header.Length:]
+			switch msg.Header.Type {
+			case unix.RTM_NEWLINK:
+				links = append(links, msg)
+			case netlink.Done:
+				if len(packet) != 0 || len(msg.Data) != 4 || binary.NativeEndian.Uint32(msg.Data) != 0 {
+					return nil
+				}
+				return links
+			default:
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+// localBridges names the bridges whose every port is a virtual Ethernet
+// pair with its other end in another namespace. A physical or tunnel port,
+// or a pair that stays in this namespace, could carry the traffic elsewhere.
+func localBridges(links []netlink.Message) map[string]bool {
+	type ports struct{ any, elsewhere bool }
 	members := make(map[uint32]ports)
-	var index uint32
+	bridges := make(map[uint32]string)
+	indices := make(map[uint32]bool)
+	names := make(map[string]bool)
 	for _, msg := range links {
 		if msg.Header.Type != unix.RTM_NEWLINK || msg.Header.Flags&netlink.DumpInterrupted != 0 || len(msg.Data) < unix.SizeofIfInfomsg {
-			return false
+			return nil
 		}
+		index := binary.NativeEndian.Uint32(msg.Data[4:8])
+		if index == 0 || indices[index] {
+			return nil
+		}
+		indices[index] = true
 		ad, err := netlink.NewAttributeDecoder(msg.Data[unix.SizeofIfInfomsg:])
 		if err != nil {
-			return false
+			return nil
 		}
 		var name, kind string
 		var master uint32
 		peer := int32(-1)
+		seen := make(map[uint16]bool)
 		for ad.Next() {
-			switch ad.Type() {
+			attr := ad.Type()
+			switch attr {
+			case unix.IFLA_IFNAME, unix.IFLA_MASTER, unix.IFLA_LINK_NETNSID, unix.IFLA_LINKINFO:
+				if seen[attr] {
+					return nil
+				}
+				seen[attr] = true
+			default:
+				continue
+			}
+			switch attr {
 			case unix.IFLA_IFNAME:
 				name = ad.String()
 			case unix.IFLA_MASTER:
@@ -77,9 +146,14 @@ func localBridge(links []netlink.Message, bridge string, id int32) bool {
 			case unix.IFLA_LINK_NETNSID:
 				peer = ad.Int32()
 			case unix.IFLA_LINKINFO:
+				seenKind := false
 				ad.Nested(func(info *netlink.AttributeDecoder) error {
 					for info.Next() {
 						if info.Type() == unix.IFLA_INFO_KIND {
+							if seenKind {
+								return unix.EINVAL
+							}
+							seenKind = true
 							kind = info.String()
 						}
 					}
@@ -87,20 +161,26 @@ func localBridge(links []netlink.Message, bridge string, id int32) bool {
 				})
 			}
 		}
-		if ad.Err() != nil {
-			return false
+		if ad.Err() != nil || name == "" || names[name] {
+			return nil
 		}
-		if name == bridge && kind == "bridge" && master == 0 {
-			index = binary.NativeEndian.Uint32(msg.Data[4:8])
+		names[name] = true
+		if master == 0 {
+			if kind == "bridge" {
+				bridges[index] = name
+			}
+			continue
 		}
-		if master != 0 {
-			p := members[master]
-			p.uplink = p.uplink || kind != "veth" || peer < 0
-			p.attached = p.attached || peer == id
-			p.neighbour = p.neighbour || peer != id
-			members[master] = p
+		p := members[master]
+		p.any = true
+		p.elsewhere = p.elsewhere || kind != "veth" || peer < 0
+		members[master] = p
+	}
+	local := make(map[string]bool)
+	for index, name := range bridges {
+		if p := members[index]; p.any && !p.elsewhere {
+			local[name] = true
 		}
 	}
-	p := members[index]
-	return index != 0 && p.attached && p.neighbour && !p.uplink
+	return local
 }
