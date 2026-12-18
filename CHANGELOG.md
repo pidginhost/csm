@@ -13,9 +13,14 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - `csm doctor`, `csm validate --deep` and the Web UI firewall save now warn when the firewall policy would refuse connections that are open on the host.
 
+### Security
+
+- CSM no longer treats a client as direct when a forged or proxied visit falls on the verification window's boundary.
+- CSM can block slow web login attacks even when the client returns before the scan.
+
 ### Fixed
 
-- Slow web login attacks no longer escape a block on servers that use the web peer log.
+- Delayed web crawl checks now recognize direct visits from clients that also used a proxy.
 
 ## [4.20.0] - 2026-12-17
 

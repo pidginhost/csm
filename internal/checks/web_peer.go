@@ -425,7 +425,10 @@ func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 }
 
 func (x *webPeerIndex) verdictLocked(client netip.Addr, at time.Time, onRelayLoss PeerVerdict) PeerVerdict {
-	from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
+	// Peer lines have whole seconds. A finer error log timestamp must
+	// not exclude a relay or its loss marker in the first covered second.
+	request := at.Truncate(time.Second)
+	from, to := request.Add(-webPeerWindow), at.Add(webPeerSkew)
 	r := x.relayed[client]
 	runLost := r != nil && !r.lostThrough.IsZero() && !from.After(r.lostThrough)
 	if runLost || x.dropped.since(client, from) {
@@ -442,7 +445,7 @@ func (x *webPeerIndex) verdictLocked(client netip.Addr, at time.Time, onRelayLos
 			return PeerProxied
 		}
 	}
-	own := func(r peerRun) bool { return r.within(at.Truncate(time.Second), to) }
+	own := func(r peerRun) bool { return r.within(request, to) }
 	if d := x.direct[client]; d != nil && slices.ContainsFunc(d.direct, own) {
 		// Direct lines before the request cannot vouch for it: its own peer
 		// line, or a later direct one, must have been read. Peer lines carry
@@ -463,9 +466,10 @@ func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResul
 	result := crawlPeerResult{verdict: x.verdictLocked(client, at, PeerProxied)}
 	if seen := x.direct[client]; seen != nil {
 		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
-		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, func(r peerRun) bool {
-			return r.within(from, to)
-		})
+		// Widely spaced visits can exhaust the crawl history while the
+		// shorter runs still prove a direct visit in this window.
+		inWindow := func(r peerRun) bool { return r.within(from, to) }
+		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, inWindow) || slices.ContainsFunc(seen.direct, inWindow)
 		if result.mayBeDirect && result.verdict == PeerProxied {
 			result.verdict = PeerUnknown
 		}
