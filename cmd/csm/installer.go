@@ -101,7 +101,7 @@ func (inst *Installer) ops() installerOperations {
 		runCommand:                 func(name string, args ...string) error { return exec.Command(name, args...).Run() },
 		remove:                     os.Remove,
 		removeAll:                  os.RemoveAll,
-		glob:                       filepath.Glob,
+		glob:                       globShieldIni,
 		setImmutable:               setBinaryImmutable,
 		removeCommandLink:          removeCommandSymlink,
 		deployAuditd:               auditd.Deploy,
@@ -486,18 +486,36 @@ func (inst *Installer) Uninstall(purge bool) error {
 		fmt.Printf("  challenge maps kept at %s until the remaining snippet is removed\n", challengeMapDir)
 	}
 
-	// Remove PHP Shield
+	// Discover all paths before unlinking anything. PHP installations can
+	// share a scan directory, but each master names its own path.
+	var shieldInis []string
+	for _, dirGlob := range phpShieldIniDirGlobs {
+		inis, err := ops.glob(filepath.Join(dirGlob, phpshield.IniName))
+		if err != nil {
+			return fmt.Errorf("finding PHP Shield configuration: %w", err)
+		}
+		shieldInis = append(shieldInis, inis...)
+	}
+	var shieldDirs []string
+	var removeErr error
+	for _, p := range shieldInis {
+		if err := removeInstallerPath(ops.remove, p); err != nil {
+			removeErr = errors.Join(removeErr, err)
+			continue
+		}
+		shieldDirs = append(shieldDirs, filepath.Dir(p))
+	}
+	// A retry cannot discover settings already removed. Restart those
+	// workers now, even when another setting forced us to keep the script.
+	restartErr := inst.restartShieldPHP(shieldDirs)
+	if removeErr != nil {
+		return errors.Join(removeErr, restartErr)
+	}
+	if restartErr != nil {
+		fmt.Printf("  Warning: PHP still loading the Shield fails every request until restarted: %v\n", restartErr)
+	}
 	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath, phpShieldPreludeListPath} {
 		if err := removeInstallerPath(ops.remove, target); err != nil {
-			return err
-		}
-	}
-	iniGlob, err := ops.glob("/opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini")
-	if err != nil {
-		return fmt.Errorf("finding PHP Shield configuration: %w", err)
-	}
-	for _, p := range iniGlob {
-		if err := removeInstallerPath(ops.remove, p); err != nil {
 			return err
 		}
 	}
@@ -1528,6 +1546,46 @@ func ensurePHPShieldDirectory(path string, mode os.FileMode) error {
 	}
 	// #nosec G302 -- fixed root-owned runtime directory mode.
 	return os.Chmod(path, mode)
+}
+
+// filepath.Glob hides I/O errors. Uninstall must keep the script if it
+// cannot tell whether a PHP version still has a setting that loads it.
+func globShieldIni(pattern string) ([]string, error) {
+	// Only the PHP version component varies in phpshield.IniDirGlobs.
+	candidates := []string{pattern}
+	if i := strings.IndexAny(pattern, "*?["); i >= 0 {
+		root, _ := filepath.Split(pattern[:i])
+		version, rest, _ := strings.Cut(pattern[len(root):], "/")
+		entries, err := os.ReadDir(root)
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		candidates = nil
+		for _, entry := range entries {
+			match, err := filepath.Match(version, entry.Name())
+			if err != nil {
+				return nil, err
+			}
+			if match {
+				candidates = append(candidates, filepath.Join(root, entry.Name(), rest))
+			}
+		}
+	}
+	var paths []string
+	for _, path := range candidates {
+		_, err := os.Lstat(path)
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
 }
 
 func discoverPHPShieldIniDirs() []string {

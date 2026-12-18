@@ -146,6 +146,144 @@ func TestShieldDisableRemovesAllDiscoveredSettings(t *testing.T) {
 	}
 }
 
+func shieldUninstallFixture(t *testing.T) (*Installer, string, string, *[]string) {
+	t.Helper()
+	shieldRestartMarker(t, platform.WSApache)
+	_, dir := setupShieldCoverageDoctor(t, shieldContent, true)
+	setupShieldAltFPM(t, dir)
+	root := filepath.Dir(filepath.Dir(dir))
+	other := filepath.Join(root, "ea-php84", "php.d")
+	var events []string
+	inst := uninstallRecorder(&events, func() error { return nil })
+	inst.BinaryPath = filepath.Join(t.TempDir(), "csm")
+	inst.CommandPath = ""
+	inst.ConfigPath = shieldRestartConfig(t)
+	inst.operations.glob = nil // Use the real discovery code on the temporary tree.
+	inst.operations.remove = func(path string) error {
+		events = append(events, "remove "+path)
+		if path == phpShieldPath || filepath.Base(path) == "zzz_csm_shield.ini" {
+			if !strings.HasPrefix(filepath.Clean(path), root+"/") {
+				t.Fatalf("unexpected Shield removal outside fixture: %s", path)
+			}
+			return os.Remove(path)
+		}
+		return nil
+	}
+	inst.operations.runCommand = func(name string, args ...string) error {
+		if name == "systemctl" && len(args) == 2 && args[0] == "restart" {
+			events = append(events, "restart "+args[1])
+		}
+		return nil
+	}
+	return inst, dir, other, &events
+}
+
+func TestUninstallRemovesShieldSettingsBeforeTheScript(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "success", true: "restart fails"}[fail], func(t *testing.T) {
+			inst, dir, other, events := shieldUninstallFixture(t)
+			var restarted []string
+			inst.operations.runCommand = func(name string, args ...string) error {
+				if name != "systemctl" || len(args) != 2 || args[0] != "restart" {
+					return nil
+				}
+				for _, d := range []string{dir, other} {
+					if _, err := os.Lstat(filepath.Join(d, "zzz_csm_shield.ini")); !os.IsNotExist(err) {
+						t.Errorf("setting left in %s at restart: %v", d, err)
+					}
+				}
+				if _, err := os.Stat(phpShieldPath); err != nil {
+					t.Errorf("script gone before restart: %v", err)
+				}
+				restarted = append(restarted, args[1])
+				if fail {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			var uninstallErr error
+			out := captureStdout(t, func() { uninstallErr = inst.Uninstall(false) })
+			if uninstallErr != nil {
+				t.Fatal(uninstallErr)
+			}
+			if !slices.Equal(restarted, []string{"alt-php83-fpm.service"}) {
+				t.Fatalf("restarted %v", restarted)
+			}
+			if fail && (!strings.Contains(out, "Warning:") || !strings.Contains(out, "restart alt-php83-fpm.service manually")) {
+				t.Errorf("missing manual restart warning: %s", out)
+			}
+			if _, err := os.Stat(phpShieldPath); !os.IsNotExist(err) || !slices.Contains(*events, "remove "+inst.BinaryPath) {
+				t.Fatalf("incomplete uninstall: script stat %v, events %v", err, *events)
+			}
+		})
+	}
+}
+
+func TestUninstallRestartsChangedPHPOnPartialRemoval(t *testing.T) {
+	inst, dir, other, events := shieldUninstallFixture(t)
+	remove := inst.operations.remove
+	inst.operations.remove = func(path string) error {
+		if path == filepath.Join(other, "zzz_csm_shield.ini") {
+			return os.ErrPermission
+		}
+		return remove(path)
+	}
+	if err := inst.Uninstall(false); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("uninstall error = %v", err)
+	}
+	if _, err := os.Stat(phpShieldPath); err != nil {
+		t.Fatal("lost the script while a setting remains")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "zzz_csm_shield.ini")); !os.IsNotExist(err) ||
+		!slices.Contains(*events, "restart alt-php83-fpm.service") {
+		t.Fatalf("partial removal left stale PHP workers: %v", *events)
+	}
+}
+
+func TestUninstallFindsShieldAliasesBeforeRemoval(t *testing.T) {
+	inst, dir, _, events := shieldUninstallFixture(t)
+	root := filepath.Dir(filepath.Dir(dir))
+	if err := os.Symlink(filepath.Dir(dir), filepath.Join(root, "lsphp83")); err != nil {
+		t.Fatal(err)
+	}
+	phpShieldIniDirGlobs = []string{filepath.Join(root, "lsphp*", "php.d"), filepath.Join(root, "*-php*", "php.d")}
+	if err := inst.Uninstall(false); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(*events, "restart alt-php83-fpm.service") {
+		t.Fatalf("missed PHP-FPM through a shared ini directory: %v", *events)
+	}
+}
+
+func TestUninstallOnlyRestartsPHPWithShieldSettings(t *testing.T) {
+	inst, dir, other, events := shieldUninstallFixture(t)
+	if err := os.Remove(filepath.Join(dir, "zzz_csm_shield.ini")); err != nil {
+		t.Fatal(err)
+	}
+	phpShieldIniDirGlobs = []string{dir, other}
+	if err := inst.Uninstall(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "zzz_csm_shield.ini")); !os.IsNotExist(err) ||
+		slices.Contains(*events, "restart alt-php83-fpm.service") {
+		t.Fatalf("unexpected PHP cleanup: %v", *events)
+	}
+}
+
+func TestUninstallKeepsShieldOnDiscoveryError(t *testing.T) {
+	inst, dir, _, _ := shieldUninstallFixture(t)
+	loop := filepath.Join(filepath.Dir(filepath.Dir(dir)), "lsphp83")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.Uninstall(false); err == nil || !strings.Contains(err.Error(), loop) {
+		t.Fatalf("expected discovery failure for %s, got %v", loop, err)
+	}
+	if _, err := os.Stat(phpShieldPath); err != nil {
+		t.Fatalf("lost script after incomplete discovery: %v", err)
+	}
+}
+
 func TestShieldIniWriteDoesNotFollowLinks(t *testing.T) {
 	_, dir := setupShieldCoverageDoctor(t, shieldContent, false)
 	target := filepath.Join(t.TempDir(), "other.ini")
