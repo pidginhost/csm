@@ -693,20 +693,7 @@ To recover:
 
 ### Actions with an uncertain outcome
 
-Sometimes CSM cannot prove whether an action took effect, for example because the kernel did not answer in time. The outcome then stays uncertain, and the engine refuses further firewall changes rather than guess.
-
-The daemon retries recovery at startup and on its maintenance tick. That settles the outcome as soon as the kernel can answer. `csm firewall actions` shows what is waiting and why.
-
-If the kernel can never prove the outcome, inspect the host and record the answer with `csm firewall actions resolve`. It takes `applied` or `rejected` and an optional note. The decision and its note reach the action log.
-
-Kernel evidence wins over the operator. If recovery can prove the outcome at that moment, CSM records the proven outcome and does not use the operator's answer.
-
-Startup recovery runs before CSM applies the firewall. If startup fails, pending actions remain available for automatic recovery and operator resolution. After resolving them, restart the daemon to retry firewall setup.
-
-Two errors can appear while you resolve an action:
-
-- A storage error while saving kernel evidence stops resolution. It never permits an operator assertion to replace that evidence.
-- A failure to refresh committed state is reported, even when the outcome was saved.
+Sometimes CSM cannot prove whether an action took effect, for example because the kernel did not answer in time. Settling such an outcome later needs the durable firewall action service, which production builds do not activate yet. Until then, `csm firewall actions` and `csm firewall actions resolve` report that durable firewall actions are not active. [Storage contract preparation](#storage-contract-preparation) describes the recovery the service provides.
 
 ## Details
 
@@ -820,7 +807,7 @@ Older CSM versions ignore the checkpoint. If system time still trails the firewa
 
 ### Storage contract preparation
 
-The durable firewall action service is implemented and tested through engine injection. Production activation, reader cutover, migration, restore, downgrade and operator recovery interfaces remain open.
+The durable firewall action service is implemented and tested through engine injection. Production activation, reader cutover, migration, restore and downgrade remain open. The operator recovery commands below exist but report that the service is not active.
 
 #### What an action records
 
@@ -832,6 +819,21 @@ The durable firewall action service is implemented and tested through engine inj
 - Typed undo checks that the affected targets still match the recorded result.
 
 A conditional lift removes a verified legacy block only while its saved row still matches the decision. An ambiguous address, an admission-owned block or an open confirmation window prevents removal. A lift keeps the address's failure history. Under durable tracking, it records a lift and verifies the blocked address sets for both families.
+
+#### Recovery and operator resolution
+
+While an outcome is uncertain, the engine refuses further firewall changes rather than guess. The daemon retries recovery at startup and on its maintenance tick. That settles the outcome as soon as the kernel can answer. `csm firewall actions` shows what is waiting and why.
+
+If the kernel can never prove the outcome, inspect the host and record the answer with `csm firewall actions resolve`. It takes `applied` or `rejected` and an optional note. The decision and its note reach the action log.
+
+Kernel evidence wins over the operator. If recovery can prove the outcome at that moment, CSM records the proven outcome and does not use the operator's answer.
+
+Startup recovery runs before CSM applies the firewall. If startup fails, pending actions remain available for automatic recovery and operator resolution. After resolving them, restart the daemon to retry firewall setup.
+
+Two errors can appear while you resolve an action:
+
+- A storage error while saving kernel evidence stops resolution. It never permits an operator assertion to replace that evidence.
+- A failure to refresh committed state is reported, even when the outcome was saved.
 
 #### Mail login spray blocks
 
