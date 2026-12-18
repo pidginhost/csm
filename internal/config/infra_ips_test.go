@@ -107,3 +107,40 @@ func TestInfraIPLockoutWarnings(t *testing.T) {
 		})
 	}
 }
+
+// A catch-all entry protects every address of its family: nothing can be
+// blocked and the firewall accepts it all on every port. An old config still
+// starts; Settings save refuses.
+func TestInfraIPCatchAllEntries(t *testing.T) {
+	for entry, family := range map[string]string{
+		"0.0.0.0/0": "IPv4", "192.0.2.1/0": "IPv4", "::ffff:0.0.0.0/96": "IPv4",
+		"::/0": "IPv6", "2001:db8::/0": "IPv6",
+		"0.0.0.0/1": "", "0.0.0.0": "", "::/1": "", "192.0.2.0/24": "", "panel.example.com": "", "/0": "",
+	} {
+		cfg := &Config{InfraIPs: []string{entry}, Firewall: &firewall.FirewallConfig{InfraIPs: []string{entry}}}
+		for _, tc := range []struct {
+			name, field, level string
+			results            []ValidationResult
+		}{
+			{"load", "infra_ips", "warn", Validate(cfg)},
+			{"load", "firewall.infra_ips", "warn", Validate(cfg)},
+			{"save", "infra_ips", "error", ValidateDeepSection(cfg, "infra_ips")},
+		} {
+			var got []ValidationResult
+			for _, r := range tc.results {
+				if r.Field == tc.field && strings.Contains(r.Message, "covers every") {
+					got = append(got, r)
+				}
+			}
+			if family == "" {
+				if len(got) != 0 {
+					t.Errorf("%s %s %q: unexpected %v", tc.name, tc.field, entry, got)
+				}
+				continue
+			}
+			if len(got) != 1 || got[0].Level != tc.level || !strings.Contains(got[0].Message, "every "+family+" address") {
+				t.Errorf("%s %s %q: got %v, want one %s naming %s", tc.name, tc.field, entry, got, tc.level, family)
+			}
+		}
+	}
+}

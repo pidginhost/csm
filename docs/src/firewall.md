@@ -529,6 +529,8 @@ Hostnames listed in top-level `infra_ips` or `firewall.infra_ips` are resolved e
 
 Use an address, a CIDR range or a hostname. A hostname can end in a numeric label. Entries such as `/32` and `192.0.2.1-9` protect nothing and do not count as access to restricted ports in lockout checks.
 
+A range of prefix length 0, such as `0.0.0.0/0` or `::/0`, covers every address of its family. No address in it can be blocked and the firewall accepts all of them on every port, so CSM treats such an entry like an invalid one.
+
 `csm validate`, `csm doctor` and daemon startup warn about invalid entries. Settings refuses invalid entries in the top-level `infra_ips` list. An invalid `firewall.infra_ips` entry only raises a warning when you save firewall settings.
 
 If a hostname stops resolving, the daemon keeps the last known addresses protected. It raises one `infra_ips_unresolvable` Warning when a lookup fails more than 10 minutes after the last success. If no lookup has succeeded, it counts from the first failure. On recovery, the daemon protects the returned addresses and can warn again on a later outage.
