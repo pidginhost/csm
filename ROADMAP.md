@@ -724,19 +724,6 @@ evidence records which layouts were covered.
 
 **Size:** M.
 
-### Validate CageFS mount points
-
-**Problem:** `csm doctor` checks the PHP Shield event directory mount only.
-A mount-point entry whose source is missing is normal: a stock CloudLinux 8
-cPanel host lists entries for software it does not run, and `cagefsctl`
-prints nothing about them. The `cagefsctl` errors this item was opened for
-have not been reproduced.
-
-**Acceptance:** a reproduced `cagefsctl` error caused by a mount-point entry
-is reported by doctor with the entry named; a missing source alone is not.
-
-**Size:** S.
-
 ### Package removal leaves mail integrations applied
 
 **Problem:** `csm uninstall` reverts the forward guard and antispam
