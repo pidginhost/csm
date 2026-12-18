@@ -25,6 +25,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Delayed web crawl checks now recognize direct visits from clients that also used a proxy.
 - Containers talking to each other over their own network no longer raise an outbound connection alert.
 - Starting the CSM firewall no longer raises High alerts for the kernel modules its own rules load. They are now Warnings.
+- The PHP test runner in container images and diagnostics screens that read `open_basedir` no longer raise an `open_basedir` bypass alert. The real bypass is now detected.
 
 ## [4.20.0] - 2026-12-17
 

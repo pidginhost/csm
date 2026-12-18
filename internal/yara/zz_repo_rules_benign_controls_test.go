@@ -33,7 +33,6 @@ var knownRealtimeFalsePositives = map[string]string{
 	"phishing_dhl_fedex":         "a shipping plugin settings screen describing tracking numbers and delivery notifications",
 	"phishing_google_drive":      "a Drive backup plugin settings screen taking a service-account key",
 	"phishing_workers_dev_exfil": "a site whose own API is hosted on Cloudflare Workers",
-	"php_open_basedir_bypass":    "a hosting support plugin server diagnostics screen",
 	"spam_redirect_chain":        "a mobile and desktop redirect keyed on the user agent",
 	"spam_sitemap_hijack":        "a sitemap listing a legitimate .xyz URL",
 	"spam_wp_options_inject":     "an authenticated migration step updating a staged default-prefix options table",
@@ -187,14 +186,27 @@ fetch('https://api.example.workers.dev/v1/products').then(function (r) { return 
 `,
 	},
 	{
-		name:     "php_open_basedir_bypass",
-		ext:      ".php",
-		knownHit: "php_open_basedir_bypass",
+		name: "server diagnostics screen reading open_basedir",
+		ext:  ".php",
 		sample: `<?php
 // Server diagnostics screen in a hosting support plugin.
 echo ini_get('open_basedir');
 chdir(ABSPATH);
 $logs = glob(WP_CONTENT_DIR . '/debug*.log');
+`,
+	},
+	{
+		name: "test runner passing open_basedir to child processes",
+		ext:  ".php",
+		sample: `<?php
+// Test runner shipped with a language runtime image.
+$ini_overwrites = ['open_basedir=', 'disable_functions=', 'output_buffering=Off'];
+chdir(dirname($file));
+foreach (glob("$dir/*.phpt") as $test) {
+    $tests[] = $test;
+}
+ini_set('open_basedir', $cwd . PATH_SEPARATOR . sys_get_temp_dir());
+chdir('../build');
 `,
 	},
 	{
@@ -352,6 +364,18 @@ var expectedRealtimeDetections = []struct {
 	reason string
 	sample string
 }{
+	{
+		name:   "open_basedir chdir chain",
+		ext:    ".php",
+		rule:   "php_open_basedir_bypass",
+		reason: "open_basedir is set to a relative parent and chdir walks out of the sandbox",
+		sample: `<?php
+mkdir('t'); chdir('t');
+INI_SET ( "open_basedir" , "..");
+chdir('..'); chdir ("..") ; chdir('..');
+echo file_get_contents('etc/passwd');
+`,
+	},
 	{
 		name:   "packed PHP activation dropper",
 		ext:    ".php",
