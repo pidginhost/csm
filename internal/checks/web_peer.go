@@ -50,6 +50,10 @@ const (
 	// webPeerSkew lets a finding be judged a little before the lines it
 	// rests on were read.
 	webPeerSkew = 2 * time.Minute
+	// webPeerDirectRuns is how many separate direct visits a client keeps.
+	// A finding is judged up to a scan after its request, and a client that
+	// came back in between must not erase that request's own line.
+	webPeerDirectRuns = 8
 	// webPeerRetention is how long a client outlives its newest line. A
 	// finding is judged minutes after its lines while traffic keeps
 	// arriving, so pruning keeps a second window: routine pruning then never
@@ -208,7 +212,9 @@ func (r peerRun) within(from, to time.Time) bool {
 }
 
 type directSeen struct {
-	direct peerRun
+	// Disjoint runs, newest first. Only a run in a request's own window
+	// certifies it as direct.
+	direct []peerRun
 	// A direct visit anywhere in the longer crawl window rules out a
 	// proxy-only client. It cannot certify a later request as direct.
 	crawlDirect []peerRun // Disjoint runs, newest first.
@@ -232,6 +238,8 @@ func (s *relayedSeen) newest() time.Time {
 	return t
 }
 
+func (s *directSeen) newest() time.Time { return s.direct[0].last }
+
 // Each gap exceeds webPeerWindow. One run per started hour of crawl
 // lookback, plus the peer retention period, covers delayed requests
 // without keeping a growing history for a long-lived client.
@@ -243,11 +251,10 @@ func crawlRunLimit() int {
 	return int(webPeerRetention/webPeerWindow) + 1 + (minutes-1)/int(webPeerWindow/time.Minute)
 }
 
-// Keep both ends of each run. A delayed request can predate every
-// direct visit or lie entirely in the gap between two older runs.
-func (s *directSeen) observeCrawlDirect(at time.Time) {
-	const span = webPeerWindow + webPeerSkew
-	runs := s.crawlDirect
+// observeRun adds at to runs, disjoint and newest first, and keeps the
+// newest limit of them. Both ends of each run are kept: a delayed request
+// can predate every direct visit or lie in the gap between two older runs.
+func observeRun(runs []peerRun, at time.Time, span time.Duration, limit int) []peerRun {
 	i := 0
 	for i < len(runs) && at.Before(runs[i].first.Add(-span)) {
 		i++
@@ -257,14 +264,14 @@ func (s *directSeen) observeCrawlDirect(at time.Time) {
 		// An out-of-order visit can bridge two runs.
 		if i+1 < len(runs) && !runs[i+1].last.Before(runs[i].first.Add(-span)) {
 			runs[i].first = runs[i+1].first
-			s.crawlDirect = slices.Delete(runs, i+1, i+2)
+			runs = slices.Delete(runs, i+1, i+2)
 		}
-		return
+		return runs
 	}
-	limit := crawlRunLimit()
 	if i < limit {
-		s.crawlDirect = slices.Insert(runs[:min(len(runs), limit-1)], i, peerRun{first: at, last: at})
+		runs = slices.Insert(runs[:min(len(runs), limit-1)], i, peerRun{first: at, last: at})
 	}
+	return runs
 }
 
 type webPeerIndex struct {
@@ -324,13 +331,13 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 		if seen == nil {
 			if len(x.direct) >= webPeerMaxClients {
 				// Without its direct lines a client only reads unknown.
-				evictOldest(x.direct, func(s *directSeen) time.Time { return s.direct.last })
+				evictOldest(x.direct, (*directSeen).newest)
 			}
 			seen = &directSeen{}
 			x.direct[client] = seen
 		}
-		seen.direct.add(at, webPeerSkew)
-		seen.observeCrawlDirect(at)
+		seen.direct = observeRun(seen.direct, at, webPeerSkew, webPeerDirectRuns)
+		seen.crawlDirect = observeRun(seen.crawlDirect, at, webPeerWindow+webPeerSkew, crawlRunLimit())
 		return
 	}
 	seen := x.relayed[client]
@@ -392,7 +399,7 @@ func (x *webPeerIndex) pruneLocked() {
 	cutoff := x.newest.Add(-webPeerRetention)
 	for c, s := range x.direct {
 		// Without its direct lines a client only reads unknown.
-		if s.direct.last.Before(cutoff) {
+		if s.newest().Before(cutoff) {
 			delete(x.direct, c)
 		}
 	}
@@ -418,7 +425,10 @@ func (x *webPeerIndex) verdict(client netip.Addr, at time.Time) PeerVerdict {
 }
 
 func (x *webPeerIndex) verdictLocked(client netip.Addr, at time.Time, onRelayLoss PeerVerdict) PeerVerdict {
-	from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
+	// Peer lines have whole seconds. A finer error log timestamp must
+	// not exclude a relay or its loss marker in the first covered second.
+	request := at.Truncate(time.Second)
+	from, to := request.Add(-webPeerWindow), at.Add(webPeerSkew)
 	r := x.relayed[client]
 	runLost := r != nil && !r.lostThrough.IsZero() && !from.After(r.lostThrough)
 	if runLost || x.dropped.since(client, from) {
@@ -435,7 +445,8 @@ func (x *webPeerIndex) verdictLocked(client netip.Addr, at time.Time, onRelayLos
 			return PeerProxied
 		}
 	}
-	if d := x.direct[client]; d != nil && d.direct.within(at.Truncate(time.Second), to) {
+	own := func(r peerRun) bool { return r.within(request, to) }
+	if d := x.direct[client]; d != nil && slices.ContainsFunc(d.direct, own) {
 		// Direct lines before the request cannot vouch for it: its own peer
 		// line, or a later direct one, must have been read. Peer lines carry
 		// whole seconds; error logs can stamp the same request finer.
@@ -455,9 +466,10 @@ func (x *webPeerIndex) crawlPeer(client netip.Addr, at time.Time) crawlPeerResul
 	result := crawlPeerResult{verdict: x.verdictLocked(client, at, PeerProxied)}
 	if seen := x.direct[client]; seen != nil {
 		from, to := at.Add(-webPeerWindow), at.Add(webPeerSkew)
-		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, func(r peerRun) bool {
-			return r.within(from, to)
-		})
+		// Widely spaced visits can exhaust the crawl history while the
+		// shorter runs still prove a direct visit in this window.
+		inWindow := func(r peerRun) bool { return r.within(from, to) }
+		result.mayBeDirect = slices.ContainsFunc(seen.crawlDirect, inWindow) || slices.ContainsFunc(seen.direct, inWindow)
 		if result.mayBeDirect && result.verdict == PeerProxied {
 			result.verdict = PeerUnknown
 		}

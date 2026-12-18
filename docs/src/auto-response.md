@@ -281,7 +281,7 @@ For each ASN crawl subnet, CSM keeps the 64 newest addresses. From the remaining
 
 An address counts as direct if it supplies evidence, if CSM saw it both directly and through a proxy, or if the web peer log shows a direct visit. A mixed address supplies no evidence. An incomplete line can still identify a forwarded client or help match a direct visit.
 
-Where CSM needs the peer log, it checks for direct visits from an hour before the request through two minutes after it. A longer `thresholds.http_asn_crawl_window_min` lets CSM consider older requests. Each request keeps its own time window. Direct visits outside that window do not cancel proxy protection.
+Where CSM needs the peer log, it checks for direct visits from an hour before the request through two minutes after it. A longer `thresholds.http_asn_crawl_window_min` lets CSM consider older requests. Each request keeps its own time window. A delayed check counts any direct visit CSM still has in that window, even if the client returned several times. Direct visits outside that window do not cancel proxy protection.
 
 All crawl subnets in one automatic blocking cycle share one wait for the log. If the read times out, clients that need verification stay unverified for the rest of that cycle, even across a configuration reload. An unverified address supplies no evidence and does not by itself protect the subnet. Direct visits already seen still count if the reader times out or restarts. If the reader has yet to record any direct visits, a forwarded-only client can keep the subnet unblocked for that cycle.
 
@@ -886,6 +886,7 @@ Where the web server rewrites client addresses, CSM checks each one against the 
 Timing rules:
 
 - Verification uses the request time in the access or ModSecurity log, including delayed reads and scheduled scans. A request without a valid log time stays unverified.
+- CSM checks for forged or proxied visits back through the entire second one hour before the request. The peer log records whole seconds even when the finding has a more precise time.
 - The peer log must show a direct connection from the address in the request's second or within the forward-skew window after it. Direct visits at other times do not count.
 - Before an address counts as connected for itself, CSM reads the peer log again about two seconds after it read the finding. A peer line the web server flushed after its access line still decides.
 - Reputation sightings use the same check. Findings read together share one wait. A finding without a valid read time stays unverified. A refusal that is already final does not wait.
