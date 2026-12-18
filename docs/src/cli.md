@@ -576,13 +576,13 @@ The records live in `/var/lib/csm-hardening-undo`, which only root can read or w
 
 ### PHP Shield files
 
-Installing, enabling or disabling PHP Shield restarts recognized system PHP-FPM services whose Shield setting changed. Disabling removes the setting from every supported PHP installation.
+Installing, enabling, disabling or uninstalling PHP Shield restarts recognized system PHP-FPM services whose Shield setting changed. Disabling, `csm uninstall` and package removal remove the setting from every supported PHP installation.
 
 When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers. The command confirms the request only. If Apache runs PHP directly, reload Apache with `apachectl graceful`.
 
 If CSM cannot load the configuration, `csm install --php-shield` and `csm install --php-shield-only` warn and continue without changing monitoring, allowed IPs or exemptions. If the old Shield still honors account opt-outs that need migration, both commands leave it in place. Correct the configuration and repeat the same command.
 
-If CSM cannot identify or restart an affected PHP-FPM service or request a LiteSpeed PHP restart, the command reports an error. Restart the affected PHP workers manually and run `csm doctor`. Repeating the command with unchanged settings does not request another restart.
+If CSM cannot identify or restart an affected PHP-FPM service or request a LiteSpeed PHP restart, the command reports an error. Restart the affected PHP workers manually and run `csm doctor`. `csm uninstall` only warns, and PHP sites fail until you restart the workers it names. Repeating the command with unchanged settings does not request another restart.
 
 Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when it is missing, so your edits survive. Update its allowed IPs by hand after changing `infra_ips`. Disabling keeps the file. Uninstalling removes it.
 

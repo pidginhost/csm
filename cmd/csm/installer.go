@@ -486,18 +486,26 @@ func (inst *Installer) Uninstall(purge bool) error {
 		fmt.Printf("  challenge maps kept at %s until the remaining snippet is removed\n", challengeMapDir)
 	}
 
-	// Remove PHP Shield
-	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath, phpShieldPreludeListPath} {
-		if err := removeInstallerPath(ops.remove, target); err != nil {
-			return err
+	// Remove PHP Shield. PHP fails every request while its setting names a
+	// missing script, so the script goes only after PHP restarts without it.
+	var shieldDirs []string
+	for _, dirGlob := range phpShieldIniDirGlobs {
+		inis, err := ops.glob(filepath.Join(dirGlob, phpshield.IniName))
+		if err != nil {
+			return fmt.Errorf("finding PHP Shield configuration: %w", err)
+		}
+		for _, p := range inis {
+			if err := removeInstallerPath(ops.remove, p); err != nil {
+				return err
+			}
+			shieldDirs = append(shieldDirs, filepath.Dir(p))
 		}
 	}
-	iniGlob, err := ops.glob("/opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini")
-	if err != nil {
-		return fmt.Errorf("finding PHP Shield configuration: %w", err)
+	if err := inst.restartShieldPHP(shieldDirs); err != nil {
+		fmt.Printf("  Warning: PHP still loading the Shield fails every request until restarted: %v\n", err)
 	}
-	for _, p := range iniGlob {
-		if err := removeInstallerPath(ops.remove, p); err != nil {
+	for _, target := range []string{phpShieldPath, phpShieldConfPath, phpShieldExemptListPath, phpShieldPreludeListPath} {
+		if err := removeInstallerPath(ops.remove, target); err != nil {
 			return err
 		}
 	}

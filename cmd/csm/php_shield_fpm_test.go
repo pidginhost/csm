@@ -146,6 +146,62 @@ func TestShieldDisableRemovesAllDiscoveredSettings(t *testing.T) {
 	}
 }
 
+// Uninstall takes the Shield setting out of every PHP version it was installed
+// into and restarts PHP before deleting the script those settings load.
+func TestUninstallRemovesShieldSettingsBeforeTheScript(t *testing.T) {
+	shieldRestartMarker(t, platform.WSApache)
+	configPath := shieldRestartConfig(t)
+	_, dir := setupShieldCoverageDoctor(t, shieldContent, true)
+	setupShieldAltFPM(t, dir)
+	var restarted, removed []string
+	inst := &Installer{
+		BinaryPath: "/opt/csm/csm",
+		ConfigPath: configPath,
+		StatePath:  "/var/lib/csm/state",
+		LogPath:    "/var/log/csm/monitor.log",
+		operations: &installerOperations{
+			getuid:           func() int { return 0 },
+			daemonLive:       func() bool { return false },
+			setImmutable:     func(string, bool) error { return nil },
+			removeAuditd:     func() error { return nil },
+			acquireStateLock: func(string) (func(), error) { return func() {}, nil },
+			runCommand: func(name string, args ...string) error {
+				if name == "systemctl" && len(args) == 2 && args[0] == "restart" {
+					if slices.Contains(removed, phpShieldPath) {
+						t.Error("deleted the Shield script before PHP restarted")
+					}
+					restarted = append(restarted, args[1])
+				}
+				return nil
+			},
+			remove: func(path string) error {
+				removed = append(removed, path)
+				if filepath.Base(path) == "zzz_csm_shield.ini" {
+					return os.Remove(path)
+				}
+				return nil
+			},
+			removeAll: func(string) error { return nil },
+		},
+	}
+	var uninstallErr error
+	captureStdout(t, func() { uninstallErr = inst.Uninstall(false) })
+	if uninstallErr != nil {
+		t.Fatal(uninstallErr)
+	}
+	for _, d := range []string{dir, filepath.Join(filepath.Dir(filepath.Dir(dir)), "ea-php84", "php.d")} {
+		if _, err := os.Lstat(filepath.Join(d, "zzz_csm_shield.ini")); !os.IsNotExist(err) {
+			t.Errorf("setting left in %s: %v", d, err)
+		}
+	}
+	if !slices.Equal(restarted, []string{"alt-php83-fpm.service"}) {
+		t.Fatalf("restarted %v", restarted)
+	}
+	if !slices.Contains(removed, phpShieldPath) {
+		t.Fatal("Shield script not removed")
+	}
+}
+
 func TestShieldIniWriteDoesNotFollowLinks(t *testing.T) {
 	_, dir := setupShieldCoverageDoctor(t, shieldContent, false)
 	target := filepath.Join(t.TempDir(), "other.ini")

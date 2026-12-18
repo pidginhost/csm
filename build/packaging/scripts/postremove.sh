@@ -192,7 +192,7 @@ remove_challenge_snippets || true
 remove_peer_log_snippets || true
 
 # Remove PHP Shield ini files
-rm -f /opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini 2>/dev/null || true
+rm -f /opt/cpanel/ea-php*/root/etc/php.d/zzz_csm_shield.ini /opt/alt/php*/etc/php.d/zzz_csm_shield.ini /usr/local/lsws/lsphp*/etc/php.d/zzz_csm_shield.ini 2>/dev/null || true
 
 # Clean up runtime files
 rm -f /opt/csm/state/.pkg-installed 2>/dev/null || true
