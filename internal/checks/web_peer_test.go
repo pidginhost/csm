@@ -734,3 +734,50 @@ func TestWebPeerDirectDoesNotBridgeRequestGap(t *testing.T) {
 		t.Fatalf("the newest direct request: got %v, want direct", got)
 	}
 }
+
+// A request's own direct line still vouches for it after the client comes
+// back: a web server can write its access log minutes after the peer log,
+// so a scan asks about an older request than the newest line already read.
+func TestWebPeerDirectOwnLineSurvivesLaterVisits(t *testing.T) {
+	x := newWebPeerIndex()
+	client := netip.MustParseAddr("203.0.113.94")
+	t0 := time.Unix(1795200000, 0)
+	const every, visits = 170 * time.Second, webPeerDirectRuns
+	for i := range visits {
+		x.observe(t0.Add(time.Duration(i)*every), client, PeerDirect)
+	}
+	for i := range visits {
+		at := t0.Add(time.Duration(i) * every)
+		if got := x.verdict(client, at); got != PeerDirect {
+			t.Errorf("visit %d of %d read %v after later visits, want direct", i+1, visits, got)
+		}
+	}
+	// A time between two visits still has no line of its own.
+	if got := x.verdict(client, t0.Add(time.Second)); got != PeerUnknown {
+		t.Errorf("a request between visits read %v, want unknown", got)
+	}
+	// The history is bounded: one more visit forgets the oldest.
+	x.observe(t0.Add(visits*every), client, PeerDirect)
+	if got := x.verdict(client, t0); got != PeerUnknown {
+		t.Errorf("a visit past the kept history read %v, want unknown", got)
+	}
+	if got := len(x.direct[client].direct); got != webPeerDirectRuns {
+		t.Errorf("kept %d direct runs, want %d", got, webPeerDirectRuns)
+	}
+}
+
+// A slow request is logged when it ends, stamped with its start: its line
+// can arrive after a later visit's and must still vouch for its own request.
+func TestWebPeerDirectLateLineKeepsItsOwnRun(t *testing.T) {
+	x := newWebPeerIndex()
+	client := netip.MustParseAddr("203.0.113.95")
+	at := time.Unix(1795200000, 0)
+	x.observe(at.Add(10*time.Minute), client, PeerDirect)
+	x.observe(at, client, PeerDirect)
+	if got := x.verdict(client, at); got != PeerDirect {
+		t.Errorf("a late line for an earlier request read %v, want direct", got)
+	}
+	if got := x.verdict(client, at.Add(5*time.Minute)); got != PeerUnknown {
+		t.Errorf("the gap between two visits read %v, want unknown", got)
+	}
+}
