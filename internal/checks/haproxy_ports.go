@@ -19,7 +19,7 @@ const haproxyMaxBindRange = 64
 // backends it dials, for the firewall checks. A haproxy that is not running,
 // or runs in a container, gives nothing.
 func HAProxyPorts() config.ProxyPorts {
-	host := DetectHAProxy()
+	host := findHAProxy()
 	if !host.Running {
 		return config.ProxyPorts{}
 	}
@@ -33,12 +33,47 @@ func HAProxyPorts() config.ProxyPorts {
 	return haproxyConfigPorts(text.String())
 }
 
+// An edit on disk is not evidence that the running service uses it.
+// All fragments matter: a missing one can change inherited defaults.
+func runningHAProxyPorts() config.ProxyPorts {
+	host := findHAProxy()
+	if !host.Running || host.Rewrite != "" {
+		return config.ProxyPorts{}
+	}
+	var text strings.Builder
+	for _, path := range host.Configs {
+		before, err := osFS.Stat(path)
+		if err != nil {
+			return config.ProxyPorts{}
+		}
+		data, err := readSensitiveRegularFile(path)
+		if err != nil {
+			return config.ProxyPorts{}
+		}
+		info, err := osFS.Stat(path)
+		if err != nil || !sameFileSnapshot(before, info) {
+			return config.ProxyPorts{}
+		}
+		if info.ModTime().After(host.changed) {
+			host.changed = info.ModTime()
+		}
+		text.Write(data)
+		text.WriteByte('\n')
+	}
+	host.retainCurrentWorkers()
+	if len(host.workers) == 0 {
+		return config.ProxyPorts{}
+	}
+	return haproxyConfigPorts(text.String())
+}
+
 var (
-	haproxyPortsRead = HAProxyPorts
+	haproxyPortsRead = runningHAProxyPorts
 	haproxyBackends  struct {
 		sync.Mutex
-		read time.Time
-		set  map[config.ProxyBackend]bool
+		read    time.Time
+		set     map[netip.AddrPort]bool
+		loading chan struct{}
 	}
 )
 
@@ -51,20 +86,41 @@ func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
 	if uid >= 1000 || user != "haproxy" || !ok {
 		return false
 	}
-	key := config.ProxyBackend{Host: addr.Unmap().String(), Port: int(port)}
+	key := netip.AddrPortFrom(addr.Unmap(), port)
 	b := &haproxyBackends
 	b.Lock()
-	defer b.Unlock()
-	// A reload can add a backend, so a miss reads the configuration again,
-	// but not for every connection.
-	if age := haproxyClock().Sub(b.read); age > time.Minute || !b.set[key] && age > 5*time.Second {
-		b.set = make(map[config.ProxyBackend]bool)
-		for _, backend := range haproxyPortsRead().Backends {
-			b.set[config.ProxyBackend{Host: backend.Host, Port: backend.Port}] = true
-		}
-		b.read = haproxyClock()
+	// Hits stay usable during a miss refresh. Callers needing new data
+	// share one process scan without holding the cache lock over I/O.
+	age := haproxyClock().Sub(b.read)
+	hit := b.set[key]
+	if b.set != nil && age < time.Minute && (hit || age < 5*time.Second) {
+		b.Unlock()
+		return hit
 	}
-	return b.set[key]
+	if done := b.loading; done != nil {
+		b.Unlock()
+		<-done
+		b.Lock()
+		hit = b.set[key]
+		b.Unlock()
+		return hit
+	}
+	b.loading = make(chan struct{})
+	b.Unlock()
+
+	set := make(map[netip.AddrPort]bool)
+	for _, backend := range haproxyPortsRead().Backends {
+		ip, err := netip.ParseAddr(backend.Host)
+		if err == nil && ip.Zone() == "" && backend.Port > 0 && backend.Port <= 65535 {
+			set[netip.AddrPortFrom(ip.Unmap(), uint16(backend.Port))] = true
+		}
+	}
+	b.Lock()
+	b.read, b.set = haproxyClock(), set
+	close(b.loading)
+	b.loading = nil
+	b.Unlock()
+	return set[key]
 }
 
 // haproxyConfigPorts lists the bind and server addresses in a haproxy

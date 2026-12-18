@@ -40,14 +40,65 @@ func readLocalBridges() map[string]bool {
 	if conn.SetDeadline(time.Now().Add(100*time.Millisecond)) != nil {
 		return nil
 	}
-	links, err := conn.Execute(netlink.Message{
+	request, err := conn.Send(netlink.Message{
 		Header: netlink.Header{Type: unix.RTM_GETLINK, Flags: netlink.Request | netlink.Dump},
 		Data:   make([]byte, unix.SizeofIfInfomsg),
 	})
 	if err != nil {
 		return nil
 	}
+	// Conn.Receive strips NLMSG_DONE, which can carry the only indication
+	// that the dump was interrupted. Keep the socket deadline and check
+	// the terminal message before trusting any of the links.
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	links := linkDump(request, func() []byte {
+		buf := make([]byte, 64<<10)
+		var n, flags int
+		var from unix.Sockaddr
+		var recvErr error
+		err := raw.Read(func(fd uintptr) bool {
+			n, _, flags, from, recvErr = unix.Recvmsg(int(fd), buf, nil, 0)
+			return recvErr != unix.EAGAIN
+		})
+		sender, ok := from.(*unix.SockaddrNetlink)
+		if err != nil || recvErr != nil || !ok || sender.Pid != 0 || flags&unix.MSG_TRUNC != 0 {
+			return nil
+		}
+		return buf[:n]
+	})
+	if links == nil {
+		return nil
+	}
 	return localBridges(links)
+}
+
+func linkDump(request netlink.Message, receive func() []byte) []netlink.Message {
+	var links []netlink.Message
+	for packet := receive(); len(packet) > 0; packet = receive() {
+		for len(packet) > 0 {
+			var msg netlink.Message
+			if msg.UnmarshalBinary(packet) != nil || netlink.Validate(request, []netlink.Message{msg}) != nil ||
+				msg.Header.Flags&(netlink.Multi|netlink.DumpInterrupted) != netlink.Multi {
+				return nil
+			}
+			packet = packet[msg.Header.Length:]
+			switch msg.Header.Type {
+			case unix.RTM_NEWLINK:
+				links = append(links, msg)
+			case netlink.Done:
+				if len(packet) != 0 || len(msg.Data) != 4 || binary.NativeEndian.Uint32(msg.Data) != 0 {
+					return nil
+				}
+				return links
+			default:
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 // localBridges names the bridges whose every port is a virtual Ethernet
@@ -57,10 +108,17 @@ func localBridges(links []netlink.Message) map[string]bool {
 	type ports struct{ any, elsewhere bool }
 	members := make(map[uint32]ports)
 	bridges := make(map[uint32]string)
+	indices := make(map[uint32]bool)
+	names := make(map[string]bool)
 	for _, msg := range links {
 		if msg.Header.Type != unix.RTM_NEWLINK || msg.Header.Flags&netlink.DumpInterrupted != 0 || len(msg.Data) < unix.SizeofIfInfomsg {
 			return nil
 		}
+		index := binary.NativeEndian.Uint32(msg.Data[4:8])
+		if index == 0 || indices[index] {
+			return nil
+		}
+		indices[index] = true
 		ad, err := netlink.NewAttributeDecoder(msg.Data[unix.SizeofIfInfomsg:])
 		if err != nil {
 			return nil
@@ -68,8 +126,19 @@ func localBridges(links []netlink.Message) map[string]bool {
 		var name, kind string
 		var master uint32
 		peer := int32(-1)
+		seen := make(map[uint16]bool)
 		for ad.Next() {
-			switch ad.Type() {
+			attr := ad.Type()
+			switch attr {
+			case unix.IFLA_IFNAME, unix.IFLA_MASTER, unix.IFLA_LINK_NETNSID, unix.IFLA_LINKINFO:
+				if seen[attr] {
+					return nil
+				}
+				seen[attr] = true
+			default:
+				continue
+			}
+			switch attr {
 			case unix.IFLA_IFNAME:
 				name = ad.String()
 			case unix.IFLA_MASTER:
@@ -77,9 +146,14 @@ func localBridges(links []netlink.Message) map[string]bool {
 			case unix.IFLA_LINK_NETNSID:
 				peer = ad.Int32()
 			case unix.IFLA_LINKINFO:
+				seenKind := false
 				ad.Nested(func(info *netlink.AttributeDecoder) error {
 					for info.Next() {
 						if info.Type() == unix.IFLA_INFO_KIND {
+							if seenKind {
+								return unix.EINVAL
+							}
+							seenKind = true
 							kind = info.String()
 						}
 					}
@@ -87,12 +161,13 @@ func localBridges(links []netlink.Message) map[string]bool {
 				})
 			}
 		}
-		if ad.Err() != nil {
+		if ad.Err() != nil || name == "" || names[name] {
 			return nil
 		}
+		names[name] = true
 		if master == 0 {
 			if kind == "bridge" {
-				bridges[binary.NativeEndian.Uint32(msg.Data[4:8])] = name
+				bridges[index] = name
 			}
 			continue
 		}
