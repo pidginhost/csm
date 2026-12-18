@@ -683,6 +683,10 @@ func (e *Engine) Apply() (resultErr error) {
 	return e.applyRulesetLocked("")
 }
 func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
+	// The kernel loads packet filter modules for these rules, also when the
+	// load fails part way. Remember which, for the kernel module check.
+	modulesBefore := loadedModules()
+	defer func() { recordOwnModules(e.statePath, modulesBefore) }()
 
 	// Compute the elements to seed each set from persisted state
 	// BEFORE touching nft. Pure computation; if state.json is

@@ -22,7 +22,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | `php_processes` | PHP process execution, working dirs, environment variables |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
 | `uid0_accounts` | Unauthorized root (UID 0) accounts |
-| `kernel_modules` | Kernel module loading (post-baseline). High, with one Warning case. See [Kernel module severity](#kernel-module-severity). |
+| `kernel_modules` | Kernel module loading (post-baseline). High, with two Warning cases. See [Kernel module severity](#kernel-module-severity). |
 | `af_alg_socket_use` | AF_ALG socket use that may indicate Copy Fail exploit activity |
 | `kernel_mitigation` | A kernel CVE mitigation from the [catalog](cve-mitigations.md#kernel-mitigation-catalog) refused or reported an exploit precondition |
 | `unexplained_root` | A process holds root that no legitimate route granted, or the kernel tried to start a helper from a user-controlled file. See [Unexplained root](cve-mitigations.md#unexplained-root). |
@@ -101,7 +101,12 @@ The `bpf.execution.java_child` queue health row counts starts lost before inspec
 
 ### Kernel module severity
 
-`kernel_modules` findings are High, with one exception. `af_alg` and `algif_hash`, which upgrades load on demand, are a Warning when a package was installed or updated since the previous scan. Every other module stays High, `algif_aead` (Copy Fail) included.
+`kernel_modules` findings are High, with two exceptions:
+
+- `af_alg` and `algif_hash`, which upgrades load on demand, are a Warning when a package was installed or updated since the previous scan.
+- A packet filter module (`nf_*`, `nft_*`, `nfnetlink` or `libcrc32c`) is a Warning when it appeared while CSM was installing its own firewall rules. The kernel loads these for the rules, mostly at the first firewall start.
+
+Every other module stays High, `algif_aead` (Copy Fail) included. So does a packet filter module that appears at any other time, and any other module that appears while the rules are installed.
 
 ## SSH & Access
 
