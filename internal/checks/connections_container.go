@@ -41,16 +41,13 @@ func ContainerNetworkPeer(pid uint32, dst net.IP) bool {
 	if err != nil {
 		return false
 	}
-	dev := directInterface(string(data), dst)
-	if dev == "" {
+	if directInterface(string(data), dst) == "" {
 		return false
 	}
-	// The host sees the peer namespace of a veth, not its remote
-	// interface name. With multiple interfaces the pairing is ambiguous.
-	devices, err := osFS.ReadFile(proc + "/net/dev")
-	if err != nil || !singleInterface(string(devices), dev) {
-		return false
-	}
+	// The host route names the bridge, and the bridge check proves this
+	// namespace hangs off it. A container on several networks is common,
+	// and its other interfaces cannot carry the same subnet elsewhere
+	// unless root built overlapping networks by hand.
 	data, err = osFS.ReadFile("/proc/self" + path)
 	if err != nil {
 		return false
@@ -61,21 +58,6 @@ func ContainerNetworkPeer(pid uint32, dst net.IP) bool {
 	}
 	current, err := osFS.Readlink(proc + "/ns/net")
 	return err == nil && current == ns
-}
-
-func singleInterface(table, dev string) bool {
-	found := false
-	for line := range strings.SplitSeq(table, "\n") {
-		name, _, ok := strings.Cut(line, ":")
-		if !ok || strings.TrimSpace(name) == "lo" {
-			continue
-		}
-		if strings.TrimSpace(name) != dev || found {
-			return false
-		}
-		found = true
-	}
-	return found
 }
 
 // Linux fib_route_seq_show prints IPv4 network bytes as native integers.

@@ -46,7 +46,7 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 		use := moduleUse{
 			rules: true, limit: strings.Contains(baseline, "limit rate "),
 			log: strings.Contains(baseline, "log prefix "), count: strings.Contains(baseline, "ct count "),
-			reject: strings.Contains(baseline, "reject with "),
+			reject: strings.Contains(baseline, "reject with "), counter: strings.Contains(baseline, "counter packets "),
 		}
 		added = use.added(before)
 	}

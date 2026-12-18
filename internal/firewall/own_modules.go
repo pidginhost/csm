@@ -43,18 +43,22 @@ var moduleInode = func(name string) uint64 {
 // Only the expressions in this transaction can explain a module. Listing
 // tables and reading the generation do not install expressions.
 type moduleUse struct {
-	rules, limit, log, count, reject bool
+	rules, limit, log, count, reject, counter bool
 }
 
 func (u moduleUse) needs(name string) bool {
 	switch name {
 	case "nf_tables", "nfnetlink", "libcrc32c":
 		return true
+	case "nf_tables_set": // sets are a module of their own on 4.18 kernels
+		return u.rules
+	case "nft_counter": // built in on newer kernels
+		return u.counter
 	case "nft_ct", "nf_conntrack", "nf_defrag_ipv4", "nf_defrag_ipv6":
 		return u.rules
 	case "nft_limit":
 		return u.limit
-	case "nft_log", "nf_log_syslog", "nf_log_ipv4", "nf_log_ipv6":
+	case "nft_log", "nf_log_syslog", "nf_log_common", "nf_log_ipv4", "nf_log_ipv6":
 		return u.log
 	case "nft_connlimit", "nf_conncount":
 		return u.count
@@ -71,7 +75,7 @@ func currentEvidence(dir string) moduleEvidence {
 	if boot == "" || err != nil || json.Unmarshal(data, &saved) != nil || saved.Boot != boot || saved.Inodes == nil {
 		return moduleEvidence{Boot: boot, Inodes: make(map[string]uint64)}
 	}
-	all := moduleUse{rules: true, limit: true, log: true, count: true, reject: true}
+	all := moduleUse{rules: true, limit: true, log: true, count: true, reject: true, counter: true}
 	for name, ino := range saved.Inodes {
 		if !all.needs(name) || ino == 0 || moduleInode(name) != ino {
 			delete(saved.Inodes, name)

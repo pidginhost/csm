@@ -147,3 +147,19 @@ func TestOwnModulesRejectsUnboundHistory(t *testing.T) {
 		t.Fatalf("name from an unknown boot still demoted: %v", got)
 	}
 }
+
+// Older kernels ship sets, counters and the log core as modules of their own.
+func TestModuleUseCoversOlderKernelModules(t *testing.T) {
+	for name, use := range map[string]moduleUse{
+		"nf_tables_set": {rules: true},
+		"nft_counter":   {counter: true},
+		"nf_log_common": {log: true},
+	} {
+		if !use.needs(name) {
+			t.Errorf("%s not attributed to the rules that load it", name)
+		}
+		if (moduleUse{}).needs(name) {
+			t.Errorf("%s attributed to a load that installs no rules", name)
+		}
+	}
+}

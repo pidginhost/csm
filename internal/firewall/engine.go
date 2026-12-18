@@ -772,7 +772,7 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 
 	// Apply atomically - if this fails, nftables keeps whatever was running before
 	use := moduleUse{
-		rules: true, log: e.cfg.LogDropped, count: e.cfg.ConnLimit > 0,
+		rules: true, log: e.cfg.LogDropped, count: e.cfg.ConnLimit > 0, counter: e.cfg.DropIPv4Options,
 		limit: e.cfg.LogDropped || e.cfg.SYNFloodProtection || e.cfg.ConnRateLimit > 0 ||
 			e.cfg.UDPFlood && e.cfg.UDPFloodRate > 0 || portFloodNeedsMeter(e.cfg.PortFlood),
 		reject: len(e.pendingLocalUIDs) > 0 || *e.chainOut.Policy == nftables.ChainPolicyDrop,

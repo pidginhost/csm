@@ -141,7 +141,7 @@ Hosting accounts with those names are still reported.
 
 ### Container networks
 
-The live monitor can omit a private connection between containers on a local bridge from `user_outbound`. Both the container and the host must have a direct route. CSM checks that the container has one network interface besides loopback and that the host bridge connects it through virtual Ethernet ports only.
+A process in a container is checked like any other. One case is left out of `user_outbound`: a private connection between containers on a local bridge, such as a database container on the same Docker network. Both the container and the host must have a direct route to the address. CSM also checks that the container is attached to that host bridge and that the bridge has virtual Ethernet ports only.
 
 Public addresses, gateway routes and ambiguous routes remain subject to the usual checks. The same applies when the process has a separate user namespace or CSM cannot verify the bridge.
 

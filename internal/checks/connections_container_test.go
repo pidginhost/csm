@@ -27,7 +27,6 @@ func TestContainerNetworkPeer(t *testing.T) {
 	previous := containerBridge
 	t.Cleanup(func() { containerBridge = previous })
 	verified := true
-	devices := "lo: 0\neth0: 0\n"
 	var routeErr, hostErr error
 	containerBridge = func(pid uint32, name string) bool { return verified && pid == 100 && name == "bridge0" }
 	netns := map[string]string{
@@ -48,8 +47,6 @@ func TestContainerNetworkPeer(t *testing.T) {
 		},
 		readFile: func(name string) ([]byte, error) {
 			switch name {
-			case "/proc/100/net/dev":
-				return []byte(devices), nil
 			case "/proc/self/net/route":
 				return []byte(strings.ReplaceAll(route, "eth0", "bridge0")), hostErr
 			case "/proc/self/net/ipv6_route":
@@ -101,11 +98,6 @@ func TestContainerNetworkPeer(t *testing.T) {
 			t.Error("partial route read excused a connection")
 		}
 		routeErr = nil
-		devices += "eth1: 0\n"
-		if ContainerNetworkPeer(tc.pid, dst) {
-			t.Error("ambiguous device pairing excused a connection")
-		}
-		devices = "lo: 0\neth0: 0\n"
 		verified = false
 		if ContainerNetworkPeer(tc.pid, dst) {
 			t.Error("unverified bridge excused a connection")
