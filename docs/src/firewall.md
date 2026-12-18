@@ -693,7 +693,9 @@ To recover:
 
 ### Actions with an uncertain outcome
 
-Sometimes CSM cannot prove whether an action took effect, for example because the kernel did not answer in time. Settling such an outcome later needs the durable firewall action service, which production builds do not activate yet. Until then, `csm firewall actions` and `csm firewall actions resolve` report that durable firewall actions are not active. [Storage contract preparation](#storage-contract-preparation) describes the recovery the service provides.
+If the kernel does not answer in time, inspect the saved state and live rules before retrying a change. The production daemon does not run the [durable firewall action service](#storage-contract-preparation).
+
+Both `csm firewall actions` and `csm firewall actions resolve <id> applied|rejected [note]` return `durable firewall actions are not active` when they reach the daemon. Without an ID and outcome, `resolve` prints usage instead.
 
 ## Details
 
@@ -807,7 +809,7 @@ Older CSM versions ignore the checkpoint. If system time still trails the firewa
 
 ### Storage contract preparation
 
-The durable firewall action service is implemented and tested through engine injection. Production activation, reader cutover, migration, restore and downgrade remain open. The operator recovery commands below exist but report that the service is not active.
+Only tests attach the durable firewall action service to the engine. This section describes the service under test. Production activation, reader cutover, migration, restore and downgrade remain open.
 
 #### What an action records
 
@@ -822,18 +824,13 @@ A conditional lift removes a verified legacy block only while its saved row stil
 
 #### Recovery and operator resolution
 
-While an outcome is uncertain, the engine refuses further firewall changes rather than guess. The daemon retries recovery at startup and on its maintenance tick. That settles the outcome as soon as the kernel can answer. `csm firewall actions` shows what is waiting and why.
+The production daemon skips durable action recovery at startup and on each maintenance tick. Only tests attach the service that enables these checks.
 
-If the kernel can never prove the outcome, inspect the host and record the answer with `csm firewall actions resolve`. It takes `applied` or `rejected` and an optional note. The decision and its note reach the action log.
+With the service attached, the daemon checks pending actions before applying the firewall and retries on each maintenance tick. Pending actions block further changes. If the firewall fails to apply, the daemon can still list and resolve pending actions. Retrying firewall setup after resolution requires a daemon restart.
 
-Kernel evidence wins over the operator. If recovery can prove the outcome at that moment, CSM records the proven outcome and does not use the operator's answer.
+The list shows each pending action and its ID. Only actions still marked `unknown` accept an operator decision. Resolution checks the kernel again. If the evidence proves the outcome, it takes precedence. Otherwise the service records the operator's decision (`applied` or `rejected`) and optional note for the action log.
 
-Startup recovery runs before CSM applies the firewall. If startup fails, pending actions remain available for automatic recovery and operator resolution. After resolving them, restart the daemon to retry firewall setup.
-
-Two errors can appear while you resolve an action:
-
-- A storage error while saving kernel evidence stops resolution. It never permits an operator assertion to replace that evidence.
-- A failure to refresh committed state is reported, even when the outcome was saved.
+A storage error while saving kernel evidence stops resolution. The engine also reports a failure to refresh committed state even if it saved the outcome.
 
 #### Mail login spray blocks
 

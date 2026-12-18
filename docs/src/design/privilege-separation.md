@@ -11,13 +11,14 @@ The daemon runs as root: detection, correlation, most parsing, threat intelligen
 - a `ReadWritePaths` allow-list
 - `systemd-run` for the panel scripts that need the whole filesystem
 
-A bug in any of that code is therefore a root compromise of the host.
+An attacker who can execute code in the daemon gains its root privileges within those limits.
 
 Some work already runs outside the root daemon:
 
-- YARA-X, PHP taint analysis, zip listings and mail attachments are parsed in unprivileged workers.
+- Unprivileged workers run PHP taint analysis and list zip entries. When email AV is enabled, mail workers extract attachments without root privileges.
+- By default, unprivileged workers compile YARA-X rules and run scans. Setting `signatures.yara_worker_enabled: false` runs YARA-X in the root daemon.
 - The mail forward guard executes a fixed helper subcommand of the same binary.
-- Configuration saves, hardening fixes and their undo records go through fixed-purpose root helpers. The daemon itself can no longer write its configuration directory.
+- Root helpers save configuration, apply hardening fixes and manage their undo records. The standard systemd unit gives the daemon read-only access to `/etc/csm`.
 
 ## Decision
 
