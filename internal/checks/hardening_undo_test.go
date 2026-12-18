@@ -910,36 +910,40 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 		{"ssh keyword", func(t *testing.T) (HardeningUndoRecord, func() string) {
 			path := withTempSSHDConfig(t, strings.Join([]string{sshdBlockBegin, "PermitRootLogin no", sshdBlockEnd, sshdDisabledBy + "PermitRootLogin yes", ""}, "\n"))
 			calls := recordCommands(t)
-			return HardeningUndoRecord{Name: "ssh_max_auth_tries", Kind: "ssh", SSH: &sshUndoState{
+			rec := HardeningUndoRecord{Name: "ssh_max_auth_tries", Kind: "ssh", SSH: &sshUndoState{
 				Keyword: "PermitRootLogin", AppliedValue: "no", DisabledLines: []string{"PermitRootLogin yes"},
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, path) + strings.Join(*calls, ";")
 			}
 		}},
 		{"no ssh state", func(t *testing.T) (HardeningUndoRecord, func() string) {
 			path := withTempSSHDConfig(t, strings.Join([]string{sshdBlockBegin, "MaxAuthTries 4", sshdBlockEnd, ""}, "\n"))
 			calls := recordCommands(t)
-			return HardeningUndoRecord{Name: "ssh_max_auth_tries", Kind: "file", File: &fileUndoState{
+			rec := HardeningUndoRecord{Name: "ssh_max_auth_tries", Kind: "file", File: &fileUndoState{
 				Path: path, Previous: "MaxAuthTries 6\n", Applied: fileText(t, path),
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, path) + strings.Join(*calls, ";")
 			}
 		}},
 		{"sysctl key", func(t *testing.T) (HardeningUndoRecord, func() string) {
 			conf := withTempSysctl(t, "kernel.modprobe = /sbin/modprobe\n", map[string]string{"kernel.modprobe": "/sbin/modprobe"})
 			withMockCmd(t, &mockCmd{run: kernelSysctl})
-			return HardeningUndoRecord{Name: "os_sysctl_rp_filter", Kind: "sysctl", Sysctl: &sysctlUndoState{
+			rec := HardeningUndoRecord{Name: "os_sysctl_rp_filter", Kind: "sysctl", Sysctl: &sysctlUndoState{
 				Key: "kernel.modprobe", PrevRuntime: "/var/tmp/x", PrevLines: []string{"kernel.modprobe = /var/tmp/x"}, AppliedValue: "/sbin/modprobe",
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, conf) + runtimeValue(t, "kernel.modprobe")
 			}
 		}},
 		{"tweak key", func(t *testing.T) (HardeningUndoRecord, func() string) {
 			value := "0"
 			whm := withFakeWHMTweak(t, "resetpass", &value)
-			return HardeningUndoRecord{Name: "cp_max_emails_hour", Kind: "tweak", Tweak: &tweakUndoState{
+			rec := HardeningUndoRecord{Name: "cp_max_emails_hour", Kind: "tweak", Tweak: &tweakUndoState{
 				Key: "resetpass", Previous: "1", HadValue: true, Applied: "0",
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return *whm.value + strings.Join(whm.sets, ";")
 			}
 		}},
@@ -951,9 +955,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			if err := os.WriteFile(other, []byte(phpHeader+"expose_php = Off\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			return HardeningUndoRecord{Name: "php_expose_82", Kind: "php", PHP: []phpUndoState{
+			rec := HardeningUndoRecord{Name: "php_expose_82", Kind: "php", PHP: []phpUndoState{
 				{Path: other, Key: "expose_php", PrevLine: "expose_php = On", HadKey: true, Applied: "Off"},
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, other)
 			}
 		}},
@@ -965,9 +970,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			if err := os.WriteFile(ini, []byte(phpHeader+"allow_url_fopen = Off\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			return HardeningUndoRecord{Name: "php_expose_82", Kind: "php", PHP: []phpUndoState{
+			rec := HardeningUndoRecord{Name: "php_expose_82", Kind: "php", PHP: []phpUndoState{
 				{Path: ini, Key: "allow_url_fopen", PrevLine: "allow_url_fopen = On", HadKey: true, Applied: "Off"},
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, ini)
 			}
 		}},
@@ -981,9 +987,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			hardeningShadowPath = filepath.Join(dir, "shadow")
 			t.Cleanup(func() { hardeningShadowPath = old })
 			uid, gid := fileOwner(t, other)
-			return HardeningUndoRecord{Name: "os_shadow_permissions", Kind: "mode", Mode: &modeUndoState{
+			rec := HardeningUndoRecord{Name: "os_shadow_permissions", Kind: "mode", Mode: &modeUndoState{
 				Path: other, Mode: 0o644, UID: uid, GID: gid, AppliedMode: 0o600, AppliedUID: uid, AppliedGID: gid,
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileModeOwner(t, other)
 			}
 		}},
@@ -997,9 +1004,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			}
 			withCompilerPaths(t, gcc, filepath.Join(dir, "missing-compilers-script"))
 			uid, gid := fileOwner(t, other)
-			return HardeningUndoRecord{Name: "cp_compilers", Kind: "compilers", Compilers: &compilersUndoState{
+			rec := HardeningUndoRecord{Name: "cp_compilers", Kind: "compilers", Compilers: &compilersUndoState{
 				Method: "chmod", Path: other, Mode: 0o755, UID: uid, GID: gid, AppliedMode: 0o750, AppliedUID: uid, AppliedGID: gid,
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileModeOwner(t, other) + fileModeOwner(t, gcc)
 			}
 		}},
@@ -1023,9 +1031,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			if err := os.WriteFile(path, []byte("RPMUP=daily\nUPDATES=daily\n"), 0o640); err != nil {
 				t.Fatal(err)
 			}
-			return HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
+			rec := HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
 				Path: path, Previous: "RPMUP=never\nUPDATES=manual\n", Applied: "RPMUP=daily\nUPDATES=daily\n",
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, path)
 			}
 		}},
@@ -1035,9 +1044,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			if err := os.WriteFile(path, []byte("UPDATES=daily\n# UPDATES=never\n"), 0o640); err != nil {
 				t.Fatal(err)
 			}
-			return HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
+			rec := HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
 				Path: path, Previous: "UPDATES=manual\nUPDATES=never\n", Applied: "# UPDATES=manual\n# UPDATES=never\n",
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, path)
 			}
 		}},
@@ -1047,9 +1057,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			if err := os.WriteFile(path, []byte("RPMUP=daily\nUPDATES=daily\n"), 0o640); err != nil {
 				t.Fatal(err)
 			}
-			return HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
+			rec := HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
 				Path: path, Previous: "RPMUP=daily\nRPMUP=never\n", Applied: "RPMUP=daily\nUPDATES=daily\n",
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, path)
 			}
 		}},
@@ -1059,9 +1070,10 @@ func TestHardeningUndoRefusesMismatchedRecord(t *testing.T) {
 			if err := os.WriteFile(other, []byte("UPDATES=daily\n"), 0o640); err != nil {
 				t.Fatal(err)
 			}
-			return HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
+			rec := HardeningUndoRecord{Name: "cp_updates", Kind: "file", File: &fileUndoState{
 				Path: other, Previous: "UPDATES=manual\n", Applied: "UPDATES=daily\n",
-			}}, func() string {
+			}}
+			return rec, func() string {
 				return fileText(t, other)
 			}
 		}},
