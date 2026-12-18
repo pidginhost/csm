@@ -60,6 +60,21 @@ var suspiciousCmdlinePatterns = []string{
 	"reverse", "nc -e", "ncat -e",
 }
 
+// foreignRootNote says where path really is when pid has a mount namespace
+// of its own, as in a container or a jail. The path was read from that
+// process, so the same path on the host is another file.
+func foreignRootNote(pid int, path string) string {
+	host, err := osFS.Readlink("/proc/1/ns/mnt")
+	if err != nil {
+		return ""
+	}
+	ns, err := osFS.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", pid))
+	if err != nil || ns == host {
+		return ""
+	}
+	return fmt.Sprintf(", path is inside the process's own mount namespace (container or jail); from the host: /proc/%d/root%s", pid, strings.TrimSuffix(path, " (deleted)"))
+}
+
 // EvaluateExec returns findings for a single execve event observed by the
 // BPF live backend. Inputs are the (UID, PID, comm, exe, parentComm)
 // tuple the kernel hook collects. It stamps the detection time because these
@@ -108,7 +123,7 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 				Severity:  alert.High,
 				Check:     "suspicious_process",
 				Message:   fmt.Sprintf("Process running from suspicious path: %s", exe),
-				Details:   fmt.Sprintf("PID: %d, UID: %d, comm: %s, parent: %s", pid, uid, comm, parentComm),
+				Details:   fmt.Sprintf("PID: %d, UID: %d, comm: %s, parent: %s", pid, uid, comm, parentComm) + foreignRootNote(pidInt, exe),
 				PID:       pidInt,
 				Timestamp: detectedAt,
 			})
@@ -254,7 +269,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Check:     "suspicious_process",
 					Message:   fmt.Sprintf("Process running from suspicious path: %s", exe),
 					Timestamp: time.Now(),
-					Details:   fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr),
+					Details:   fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr) + foreignRootNote(pidInt, exe),
 					PID:       pidInt,
 				})
 				break

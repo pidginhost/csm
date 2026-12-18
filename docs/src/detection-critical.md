@@ -14,7 +14,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 | Check | Description |
 |-------|-------------|
 | `fake_kernel_threads` | Non-root processes masquerading as kernel threads (rootkit indicator) |
-| `suspicious_processes` | Reverse shells, interactive shells, GSocket, suspicious executables |
+| `suspicious_processes` | Reverse shells, interactive shells, GSocket, suspicious executables. For a process in a container or a jail, the finding also gives the path as seen from the host. |
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
