@@ -139,11 +139,13 @@ Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warn
 
 Hosting accounts with those names are still reported.
 
+The packaged haproxy service is also exempt for the backends in its own configuration: a `server` or `server-template` line with a literal address and a fixed port. Anything else the `haproxy` account connects to is reported.
+
 ### Container networks
 
-A process in a container is checked like any other. One case is left out of `user_outbound`: a private connection between containers on a local bridge, such as a database container on the same Docker network. Both the container and the host must have a direct route to the address. CSM also checks that the container is attached to that host bridge and that the bridge has virtual Ethernet ports only.
+A connection to a container on the same host is left out of `user_outbound`, because the packet never leaves the machine. This covers containers talking over a Docker network and a proxy on the host reaching its containers.
 
-Public addresses, gateway routes and ambiguous routes remain subject to the usual checks. The same applies when the process has a separate user namespace or CSM cannot verify the bridge.
+CSM treats a private address as a local container when the host reaches it directly over a bridge whose ports are all virtual Ethernet pairs into other namespaces. Public addresses, addresses behind a gateway and bridges with a physical or tunnel port remain subject to the usual checks.
 
 ### Bad ASN egress
 

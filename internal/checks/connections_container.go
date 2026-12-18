@@ -3,61 +3,30 @@ package checks
 import (
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"net"
 	"strconv"
 	"strings"
 )
 
-// ContainerNetworkPeer requires host evidence. An on-link private route
-// alone says nothing about whether the network has a physical uplink.
-func ContainerNetworkPeer(pid uint32, dst net.IP) bool {
-	if pid == 0 || !dst.IsPrivate() {
+// localContainerAddress reports whether dst is a container on this host: a
+// private address the host reaches directly over a bridge whose every port
+// leads into another namespace. Such a packet never leaves the machine. The
+// host decides alone: the connecting process has often exited before its
+// connection is examined, and its own routes cannot move a local address.
+var localContainerAddress = func(dst net.IP) bool {
+	if !dst.IsPrivate() {
 		return false
 	}
-	host, err := osFS.Readlink("/proc/self/ns/net")
-	if err != nil {
-		return false
-	}
-	proc := fmt.Sprintf("/proc/%d", pid)
-	ns, err := osFS.Readlink(proc + "/ns/net")
-	if err != nil || ns == host {
-		return false
-	}
-	user, err := osFS.Readlink("/proc/self/ns/user")
-	if err != nil {
-		return false
-	}
-	owner, err := osFS.Readlink(proc + "/ns/user")
-	if err != nil || owner != user {
-		return false
-	}
-
-	path := "/net/ipv6_route"
+	path := "/proc/self/net/ipv6_route"
 	if dst.To4() != nil {
-		path = "/net/route"
+		path = "/proc/self/net/route"
 	}
-	data, err := osFS.ReadFile(proc + path)
-	if err != nil {
-		return false
-	}
-	if directInterface(string(data), dst) == "" {
-		return false
-	}
-	// The host route names the bridge, and the bridge check proves this
-	// namespace hangs off it. A container on several networks is common,
-	// and its other interfaces cannot carry the same subnet elsewhere
-	// unless root built overlapping networks by hand.
-	data, err = osFS.ReadFile("/proc/self" + path)
+	data, err := osFS.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	bridge := directInterface(string(data), dst)
-	if bridge == "" || !containerBridge(pid, bridge) {
-		return false
-	}
-	current, err := osFS.Readlink(proc + "/ns/net")
-	return err == nil && current == ns
+	return bridge != "" && containerBridge(bridge)
 }
 
 // Linux fib_route_seq_show prints IPv4 network bytes as native integers.

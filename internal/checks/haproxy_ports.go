@@ -1,10 +1,13 @@
 package checks
 
 import (
+	"net"
 	"net/netip"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -28,6 +31,40 @@ func HAProxyPorts() config.ProxyPorts {
 		}
 	}
 	return haproxyConfigPorts(text.String())
+}
+
+var (
+	haproxyPortsRead = HAProxyPorts
+	haproxyBackends  struct {
+		sync.Mutex
+		read time.Time
+		set  map[config.ProxyBackend]bool
+	}
+)
+
+// haproxyBackend reports whether the packaged haproxy is configured to send
+// to ip on port. A proxy dials the ports its operator chose, so those
+// connections are not an account phoning home. A hosting account that
+// happens to share the name is not the service.
+func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if uid >= 1000 || user != "haproxy" || !ok {
+		return false
+	}
+	key := config.ProxyBackend{Host: addr.Unmap().String(), Port: int(port)}
+	b := &haproxyBackends
+	b.Lock()
+	defer b.Unlock()
+	// A reload can add a backend, so a miss reads the configuration again,
+	// but not for every connection.
+	if age := haproxyClock().Sub(b.read); age > time.Minute || !b.set[key] && age > 5*time.Second {
+		b.set = make(map[config.ProxyBackend]bool)
+		for _, backend := range haproxyPortsRead().Backends {
+			b.set[config.ProxyBackend{Host: backend.Host, Port: backend.Port}] = true
+		}
+		b.read = haproxyClock()
+	}
+	return b.set[key]
 }
 
 // haproxyConfigPorts lists the bind and server addresses in a haproxy

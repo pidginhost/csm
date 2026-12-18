@@ -102,6 +102,9 @@ func EvaluateConnection(
 	if uid < 1000 && safeUserPorts[user][dstPort] {
 		return alert.Finding{}, false
 	}
+	if localContainerAddress(dstIP) || haproxyBackend(uid, user, dstIP, dstPort) {
+		return alert.Finding{}, false
+	}
 
 	dst := dstIP.String()
 	if dstIP.To4() == nil {

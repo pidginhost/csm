@@ -4,66 +4,66 @@ package checks
 
 import (
 	"encoding/binary"
+	"sync"
 	"time"
 
 	"github.com/mdlayher/netlink"
-	"github.com/mdlayher/netlink/nlenc"
 	"golang.org/x/sys/unix"
 )
 
-// Ask the host kernel which namespace each bridge port leads to. No
-// namespace switch is needed, even under systemd RestrictNamespaces.
-var containerBridge = func(pid uint32, bridge string) bool {
+// The periodic scan asks once per open socket, so one link dump serves a
+// few seconds of questions.
+var bridgeCache struct {
+	sync.Mutex
+	read  time.Time
+	names map[string]bool
+}
+
+// containerBridge reports whether the named interface is a bridge that
+// connects containers and nothing else.
+var containerBridge = func(bridge string) bool {
+	c := &bridgeCache
+	c.Lock()
+	defer c.Unlock()
+	if time.Since(c.read) > 5*time.Second {
+		c.names, c.read = readLocalBridges(), time.Now()
+	}
+	return c.names[bridge]
+}
+
+func readLocalBridges() map[string]bool {
 	conn, err := netlink.Dial(unix.NETLINK_ROUTE, nil)
 	if err != nil {
-		return false
+		return nil
 	}
 	defer func() { _ = conn.Close() }()
 	if conn.SetDeadline(time.Now().Add(100*time.Millisecond)) != nil {
-		return false
+		return nil
 	}
 	links, err := conn.Execute(netlink.Message{
 		Header: netlink.Header{Type: unix.RTM_GETLINK, Flags: netlink.Request | netlink.Dump},
 		Data:   make([]byte, unix.SizeofIfInfomsg),
 	})
 	if err != nil {
-		return false
+		return nil
 	}
-	attr, err := netlink.MarshalAttributes([]netlink.Attribute{{Type: unix.NETNSA_PID, Data: nlenc.Uint32Bytes(pid)}})
-	if err != nil {
-		return false
-	}
-	replies, err := conn.Execute(netlink.Message{
-		Header: netlink.Header{Type: unix.RTM_GETNSID, Flags: netlink.Request},
-		Data:   append([]byte{unix.AF_UNSPEC, 0, 0, 0}, attr...),
-	})
-	if err != nil || len(replies) != 1 || replies[0].Header.Type != unix.RTM_NEWNSID || len(replies[0].Data) < 4 {
-		return false
-	}
-	ad, err := netlink.NewAttributeDecoder(replies[0].Data[4:])
-	if err != nil {
-		return false
-	}
-	id := int32(-1)
-	for ad.Next() {
-		if ad.Type() == unix.NETNSA_NSID {
-			id = ad.Int32()
-		}
-	}
-	return ad.Err() == nil && id >= 0 && localBridge(links, bridge, id)
+	return localBridges(links)
 }
 
-func localBridge(links []netlink.Message, bridge string, id int32) bool {
-	type ports struct{ attached, neighbour, uplink bool }
+// localBridges names the bridges whose every port is a virtual Ethernet
+// pair with its other end in another namespace. A physical or tunnel port,
+// or a pair that stays in this namespace, could carry the traffic elsewhere.
+func localBridges(links []netlink.Message) map[string]bool {
+	type ports struct{ any, elsewhere bool }
 	members := make(map[uint32]ports)
-	var index uint32
+	bridges := make(map[uint32]string)
 	for _, msg := range links {
 		if msg.Header.Type != unix.RTM_NEWLINK || msg.Header.Flags&netlink.DumpInterrupted != 0 || len(msg.Data) < unix.SizeofIfInfomsg {
-			return false
+			return nil
 		}
 		ad, err := netlink.NewAttributeDecoder(msg.Data[unix.SizeofIfInfomsg:])
 		if err != nil {
-			return false
+			return nil
 		}
 		var name, kind string
 		var master uint32
@@ -88,19 +88,24 @@ func localBridge(links []netlink.Message, bridge string, id int32) bool {
 			}
 		}
 		if ad.Err() != nil {
-			return false
+			return nil
 		}
-		if name == bridge && kind == "bridge" && master == 0 {
-			index = binary.NativeEndian.Uint32(msg.Data[4:8])
+		if master == 0 {
+			if kind == "bridge" {
+				bridges[binary.NativeEndian.Uint32(msg.Data[4:8])] = name
+			}
+			continue
 		}
-		if master != 0 {
-			p := members[master]
-			p.uplink = p.uplink || kind != "veth" || peer < 0
-			p.attached = p.attached || peer == id
-			p.neighbour = p.neighbour || peer != id
-			members[master] = p
+		p := members[master]
+		p.any = true
+		p.elsewhere = p.elsewhere || kind != "veth" || peer < 0
+		members[master] = p
+	}
+	local := make(map[string]bool)
+	for index, name := range bridges {
+		if p := members[index]; p.any && !p.elsewhere {
+			local[name] = true
 		}
 	}
-	p := members[index]
-	return index != 0 && p.attached && p.neighbour && !p.uplink
+	return local
 }

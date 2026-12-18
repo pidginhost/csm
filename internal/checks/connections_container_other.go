@@ -2,4 +2,4 @@
 
 package checks
 
-var containerBridge = func(uint32, string) bool { return false }
+var containerBridge = func(string) bool { return false }
