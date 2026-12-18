@@ -76,6 +76,8 @@ func ensureHomeEnv() {
 
 func main() {
 	ensureHomeEnv()
+	// The firewall checks compare the policy with what haproxy serves and dials.
+	config.SetProxyPortsProbe(checks.HAProxyPorts)
 
 	if len(os.Args) < 2 {
 		printUsage()

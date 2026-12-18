@@ -308,13 +308,14 @@ type connGroup struct {
 // cannot name: a proxy's listen ports, a container reaching a host service,
 // this host dialing its backends.
 //
-// An existing connection can outlive the policy that let it open.
+// An existing connection can outlive the policy that let it open. A reverse
+// proxy without traffic is judged by the ports its configuration names.
 func probeOpenConnections(cfg *Config) []ValidationResult {
 	if cfg.Firewall == nil || !cfg.Firewall.Enabled {
 		return nil
 	}
 	sockets := append(readTCPTable("tcp"), readTCPTable("tcp6")...)
-	if len(sockets) == 0 {
+	if len(sockets) == 0 && proxyPortsProbe == nil {
 		return nil
 	}
 
@@ -401,7 +402,7 @@ func probeOpenConnections(cfg *Config) []ValidationResult {
 		}
 		results = append(results, ValidationResult{"warn", "firewall." + g.key, openConnectionMessage(g, counts[g], slices.Collect(maps.Keys(peers[g])))})
 	}
-	return results
+	return append(results, proxyPortResults(policy, counts)...)
 }
 
 func openConnectionMessage(g connGroup, count int, peers []netip.Addr) string {

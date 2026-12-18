@@ -422,7 +422,7 @@ Each warning names one port, the number of open connections and up to three peer
 
 For a container that reaches a service on the host, list the container network as a source in `tcp_in_allow`.
 
-The check runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save. Run it before the first firewall start, while the host carries traffic. It sees only connections open at that moment. An idle host gets no warning, and a short health check is easy to miss. A session opened before a policy change can still work even when it cannot reconnect.
+The check runs in `csm doctor`, `csm validate --deep` and the Web UI firewall save. Run it before the first firewall start, while the host carries traffic. It sees only connections open at that moment. An idle host gets no warning, and a short health check is easy to miss; for haproxy see [haproxy ports](#haproxy-ports). A session opened before a policy change can still work even when it cannot reconnect.
 
 CSM infers direction from the local listeners in each Linux TCP table. IPv4 clients on dual-stack listeners use IPv4 policy. Without a matching listener, CSM treats the connection as outgoing. A passive FTP transfer is an exception when the same addresses have a control session on port 21 or 990 and the local data port is open to that client. A closed listener or a custom FTP control port can make direction ambiguous.
 
@@ -437,6 +437,21 @@ What the check takes into account:
 - Outbound mail ports under `smtp_block` are skipped, because that policy is decided per user.
 - A port published by a container is forwarded past the port lists, so its clients are not listed.
 - UDP is not checked.
+
+### haproxy ports
+
+An idle proxy has no open connection to judge, and a proxy is usually idle when the firewall is first switched on. So the same check also reads the configuration of the packaged haproxy service and warns about:
+
+- a TCP port on a `bind` line that `tcp_in` (or `tcp6_in`) and `tcp_in_allow` leave closed;
+- a `server` or `server-template` address whose port `tcp_out` (or `tcp6_out`) and `tcp_out_allow` refuse.
+
+A port already named by an open-connection warning is not reported twice. These are left out:
+
+- a port in `restricted_tcp`, which is a decision to keep it private;
+- a `bind` on a loopback address, a socket file or UDP;
+- an address taken from an environment variable, a `server` without a port, and a port range wider than 64 ports;
+- a backend named by hostname when any `tcp_out_allow` rule covers its port, because its address is not known;
+- a haproxy that runs in a container or outside `haproxy.service`.
 
 ### Egress
 
