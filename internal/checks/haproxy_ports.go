@@ -75,7 +75,7 @@ var (
 		sync.Mutex
 		read    time.Time
 		set     map[netip.AddrPort]bool
-		loading chan struct{}
+		refresh sync.Mutex // one process scan at a time, cache lock not held
 	}
 )
 
@@ -90,24 +90,25 @@ func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
 	}
 	key := netip.AddrPortFrom(addr.Unmap(), port)
 	b := &haproxyBackends
-	b.Lock()
-	// Hits stay usable during a miss refresh. Callers needing new data
-	// share one process scan without holding the cache lock over I/O.
-	age := haproxyClock().Sub(b.read)
-	hit := b.set[key]
-	if b.set != nil && age < time.Minute && (hit || age < 5*time.Second) {
-		b.Unlock()
-		return hit
-	}
-	if done := b.loading; done != nil {
-		b.Unlock()
-		<-done
+	// A hit stays usable for a minute. A miss reads the configuration
+	// again, since a reload can add a backend, but not for every connection.
+	cached := func() (hit, fresh bool) {
 		b.Lock()
+		defer b.Unlock()
+		age := haproxyClock().Sub(b.read)
 		hit = b.set[key]
-		b.Unlock()
+		return hit, b.set != nil && age < time.Minute && (hit || age < 5*time.Second)
+	}
+	if hit, fresh := cached(); fresh {
 		return hit
 	}
-	b.loading = make(chan struct{})
+	b.refresh.Lock()
+	defer b.refresh.Unlock()
+	// Another caller may have read it while this one waited.
+	if hit, fresh := cached(); fresh {
+		return hit
+	}
+	b.Lock()
 	set := b.set
 	b.Unlock()
 
@@ -124,8 +125,6 @@ func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
 	}
 	b.Lock()
 	b.read, b.set = haproxyClock(), set
-	close(b.loading)
-	b.loading = nil
 	b.Unlock()
 	return set[key]
 }
