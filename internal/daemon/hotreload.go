@@ -58,8 +58,6 @@ func recordReloadResult(result string) {
 //     `config_reload_restart_required` finding, listing the offending
 //     field names.
 //   - Re-signing failure: Critical `config_reload_error` finding.
-//
-// ROADMAP item 7.
 func (d *Daemon) reloadConfig() {
 	// Every reload attempt re-reads the web server, including one that
 	// changes no setting or fails: an operator who changed the web server
@@ -257,8 +255,8 @@ func (d *Daemon) activeOrStartupCfg() *config.Config {
 	return d.cfg
 }
 
-// currentCfg is the per-tick config accessor for hot paths. See
-// ROADMAP item 7 for the threshold-tuning motivation.
+// currentCfg is the per-tick config accessor for hot paths, so a reload
+// that tunes a threshold takes effect on the next tick.
 func (d *Daemon) currentCfg() *config.Config {
 	return d.activeOrStartupCfg()
 }

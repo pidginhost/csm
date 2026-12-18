@@ -503,7 +503,7 @@ func New(cfg *config.Config, store *state.Store) (*Server, error) {
 	mux.Handle("/api/v1/sessions/", s.requireAuth(s.requireCSRF(http.HandlerFunc(s.apiSessions))))
 	mux.Handle("/logout", s.requireAuth(s.requireCSRF(http.HandlerFunc(s.handleLogout))))
 
-	// /metrics (ROADMAP item 4) has its own auth: the handler accepts
+	// /metrics has its own auth: the handler accepts
 	// cfg.WebUI.MetricsToken as a dedicated Bearer token so Prometheus
 	// scrapers get a credential that does not also unlock the UI, and
 	// falls back to the existing AuthToken/session path so the UI can

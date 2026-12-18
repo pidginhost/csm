@@ -121,7 +121,7 @@ func TestAbuseQuotaReady(t *testing.T) {
 // the API entirely.
 //
 // CheckIPReputation now fans out up to maxQueriesPerCycle tier-4
-// AbuseIPDB queries in parallel (roadmap item 7.2), so the first cycle
+// AbuseIPDB queries in parallel, so the first cycle
 // fires one call per pending IP (here: 2) before any worker observes
 // the 429. The second cycle must then skip the API; that is the load
 // bearing invariant for billing safety.

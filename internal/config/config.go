@@ -1092,7 +1092,7 @@ type Config struct {
 		// warns about a name that matches no rule.
 		DisabledRules []string `yaml:"disabled_rules"`
 		// YaraWorkerEnabled is a tri-state: nil means "use system default"
-		// (default-on, per ROADMAP item 2 follow-up), *true means explicit on,
+		// (default on), *true means explicit on,
 		// *false means explicit off. Callers must nil-check before dereferencing;
 		// daemon.yaraWorkerOn() is the canonical accessor.
 		YaraWorkerEnabled *bool `yaml:"yara_worker_enabled"`

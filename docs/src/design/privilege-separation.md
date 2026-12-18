@@ -4,16 +4,21 @@ This note explains why a minimal privileged helper will own the operations that 
 
 ## The problem today
 
-The whole daemon runs as root: detection, correlation, parsers, threat intelligence, Web UI and API. It runs inside the systemd confinement described in [service confinement](../service-confinement.md):
+The daemon runs as root: detection, correlation, most parsing, threat intelligence, Web UI and API. It runs inside the systemd confinement described in [service confinement](../service-confinement.md):
 
 - `ProtectSystem=strict`
 - syscall filtering
 - a `ReadWritePaths` allow-list
 - `systemd-run` for the panel scripts that need the whole filesystem
 
-A parser bug anywhere is therefore a root compromise of the host.
+An attacker who can execute code in the daemon gains its root privileges within those limits.
 
-One helper pattern exists: the mail forward guard executes a fixed helper subcommand of the same binary.
+Some work already runs outside the root daemon:
+
+- Unprivileged workers run PHP taint analysis and list zip entries. When email AV is enabled, mail workers extract attachments without root privileges.
+- By default, unprivileged workers compile YARA-X rules and run scans. Setting `signatures.yara_worker_enabled: false` runs YARA-X in the root daemon.
+- The mail forward guard executes a fixed helper subcommand of the same binary.
+- Root helpers save configuration, apply hardening fixes and manage their undo records. The standard systemd unit gives the daemon read-only access to `/etc/csm`.
 
 ## Decision
 

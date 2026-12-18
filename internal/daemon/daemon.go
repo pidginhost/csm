@@ -255,7 +255,7 @@ type Daemon struct {
 	forwardGuardWake chan struct{}
 
 	// yaraSup is the supervised YARA-X worker, wired up when
-	// yaraWorkerOn(cfg) is true (the default; see ROADMAP item 2).
+	// yaraWorkerOn(cfg) is true (the default).
 	// Nil when the in-process scanner is in use
 	// (cfg.Signatures.YaraWorkerEnabled explicitly set to false).
 	yaraSup            *yaraworker.Backend

@@ -4,7 +4,7 @@ CSM's supply-chain check (`supply_chain_vuln`) parses customer dependency lockfi
 
 The scanner ships in the binary; the advisory data does not. With no advisory file present the check is a silent no-op. You supply the file and keep it current.
 
-This mirrors the YARA-forge mirror posture (see ROADMAP item 1): CSM carries the matching machinery, and an operator or a sync job delivers the data out of band. Shipping a stale CVE snapshot inside the binary would give false confidence and rot between releases.
+CSM carries the matching machinery, and an operator or a sync job delivers the data out of band. Shipping a stale CVE snapshot inside the binary would give false confidence and rot between releases.
 
 ## Location
 

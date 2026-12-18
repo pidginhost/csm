@@ -1,5 +1,5 @@
 // Package metrics is CSM's local OpenMetrics implementation. It exists
-// so the daemon can expose a `/metrics` endpoint (ROADMAP item 4)
+// so the daemon can expose a `/metrics` endpoint
 // without pulling in `github.com/prometheus/client_golang`, which
 // would add ~20 transitive dependencies for the handful of counters,
 // gauges, and histograms this project actually needs.
