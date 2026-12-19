@@ -580,13 +580,17 @@ Installing, enabling, disabling or uninstalling PHP Shield through the CLI resta
 
 RPM and Debian package removal also clear these settings and warn if removal fails. They keep the Shield script and leave PHP running. Restart PHP to stop workers that still load the Shield.
 
-When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers. The command confirms the request only. If Apache runs PHP directly, reload Apache with `apachectl graceful`.
+When a setting changes, CSM uses `web_server.type`. If the setting is empty or CSM cannot load the configuration, it detects the web server. On LiteSpeed it requests a graceful restart of detached PHP workers.
+
+Otherwise, even behind nginx, CSM checks the Apache service through systemd. It checks `httpd` on cPanel and RHEL systems and `apache2` on other Debian and Ubuntu systems. If the service is running, CSM tests the configuration and requests a graceful reload. On cPanel it sends `SIGUSR1` to the Apache parent through systemd. A stopped service stays stopped. Reload any Apache managed outside systemd yourself.
+
+On CloudLinux with `lsapi_terminate_backends_on_exit Off`, an Apache reload leaves `lsphp` processes running with the old setting. Stop them yourself after the change.
 
 If CSM cannot load the configuration, `csm install --php-shield` and `csm install --php-shield-only` warn and continue without changing monitoring, allowed IPs or exemptions. If the old Shield still honors account opt-outs that need migration, both commands leave it in place. Correct the configuration and repeat the same command.
 
-If CSM cannot identify or restart an affected PHP-FPM service or request a LiteSpeed PHP restart, install, enable and disable report an error. Restart the affected PHP workers manually and run `csm doctor`. Repeating a command with unchanged settings does not request another restart.
+Install, enable and disable report an error if CSM cannot identify or restart an affected PHP-FPM service, request a LiteSpeed PHP restart, check the Apache service state or request its reload. Restart the affected PHP workers manually and run `csm doctor`. Repeating a command with unchanged settings does not request another restart.
 
-If `csm uninstall` cannot check or remove a Shield setting, it keeps the script and reports the error. It still requests restarts for the settings it removed. Once all settings are gone, a failed restart only produces a warning and uninstall deletes the script. Restart any workers still loading it immediately. Their requests will fail until then.
+If `csm uninstall` cannot check or remove a Shield setting, it keeps the script and reports the error. It still requests restarts for the settings it removed. Once all settings are gone, a failed restart or reload only produces a warning and uninstall deletes the script. Restart any workers still loading it immediately. Their requests will fail until then.
 
 Installing or enabling PHP Shield creates `/opt/csm/shield.conf.php` only when it is missing, so your edits survive. Update its allowed IPs by hand after changing `infra_ips`. Disabling keeps the file. Uninstalling removes it.
 

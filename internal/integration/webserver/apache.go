@@ -2,8 +2,10 @@ package webserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/platform"
@@ -17,12 +19,13 @@ type apacheHandler struct {
 	siteIncluder
 	snippetPath  string
 	ctlBinary    string // "apachectl" or "apache2ctl"
+	unit         string
 	reloadAction []string
 	cmdRunner    cmdRunner
 }
 
 func newApacheHandler(info platform.Info, r cmdRunner) *apacheHandler {
-	h := &apacheHandler{cmdRunner: r}
+	h := &apacheHandler{cmdRunner: r, unit: "httpd"}
 	switch {
 	case info.IsCPanel():
 		// cPanel always runs EasyApache, conf.d is the canonical drop-in.
@@ -30,20 +33,19 @@ func newApacheHandler(info platform.Info, r cmdRunner) *apacheHandler {
 		h.snippetPath = "/etc/apache2/conf.d/csm-challenge.conf"
 		h.ctlBinary = "apachectl"
 		h.reloadAction = []string{"apachectl", "graceful"}
+		return h
 	case info.IsDebianFamily():
 		// Debian/Ubuntu use apache2 + conf-enabled.
 		h.snippetPath = "/etc/apache2/conf-enabled/csm-challenge.conf"
 		h.ctlBinary = "apache2ctl"
-		h.reloadAction = []string{"systemctl", "reload", "apache2"}
+		h.unit = "apache2"
 	default:
 		// RHEL family without cPanel: httpd + /etc/httpd/conf.d.
 		h.snippetPath = "/etc/httpd/conf.d/csm-challenge.conf"
 		h.ctlBinary = "apachectl"
-		h.reloadAction = []string{"systemctl", "reload", "httpd"}
 	}
-	if h.siteIncluder == nil {
-		h.siteIncluder = &plainApacheSites{ctl: h.ctlBinary, runner: r}
-	}
+	h.reloadAction = []string{"systemctl", "reload", h.unit}
+	h.siteIncluder = &plainApacheSites{ctl: h.ctlBinary, runner: r}
 	return h
 }
 
@@ -81,6 +83,42 @@ func (h *apacheHandler) Reload() error {
 		return fmt.Errorf("apache reload failed: %v\n%s", err, out)
 	}
 	return nil
+}
+
+// ReloadApache gracefully reloads Apache when it is running and its
+// configuration passes the test, and reports whether it did.
+func ReloadApache(info platform.Info) (bool, error) {
+	return reloadApache(info, realCmdRunner{})
+}
+
+func reloadApache(info platform.Info, r cmdRunner) (bool, error) {
+	h := newApacheHandler(info, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := r.Run(ctx, "systemctl", "is-active", h.unit)
+	if err != nil {
+		// Exit 4 means absent. Exit 3 also covers a unit in transition,
+		// whose workers may still have the old PHP settings.
+		state := strings.TrimSpace(string(out))
+		var exit interface{ ExitCode() int }
+		if errors.As(err, &exit) && (exit.ExitCode() == 4 ||
+			exit.ExitCode() == 3 && (state == "inactive" || state == "failed")) {
+			return false, nil
+		}
+		return false, fmt.Errorf("systemctl is-active %s: %w\n%s", h.unit, err, state)
+	}
+	if err := h.Validate(); err != nil {
+		return false, err
+	}
+	if info.IsCPanel() {
+		// apachectl graceful would start Apache if it stopped during
+		// configtest. Ask systemd to signal only the EasyApache parent.
+		h.reloadAction = []string{"systemctl", "kill", "--kill-who=main", "--signal=SIGUSR1", h.unit}
+	}
+	if err := h.Reload(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // cmdRunner is the injection seam tests use to mock exec. The real

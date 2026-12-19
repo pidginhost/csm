@@ -352,6 +352,97 @@ func TestShieldIniChangeRestartsLiteSpeedPHP(t *testing.T) {
 	}
 }
 
+// PHP inside Apache reads its settings only when Apache reloads, also when
+// nginx passes it the requests. A stopped Apache stays stopped.
+func TestShieldIniChangeReloadsApache(t *testing.T) {
+	prevProc := phpShieldProcRoot
+	t.Cleanup(func() { phpShieldProcRoot = prevProc })
+	phpShieldProcRoot = t.TempDir()
+	if err := os.WriteFile(filepath.Join(phpShieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		server    platform.WebServer
+		running   bool
+		reloadErr error
+		calls     int
+		output    string
+	}{
+		{"running", platform.WSApache, true, nil, 1, "  Apache reload requested\n"},
+		{"behind nginx", platform.WSNginx, true, nil, 1, "  Apache reload requested\n"},
+		{"stopped", platform.WSApache, false, nil, 1, "  Apache is not running as a service. If you started it another way, reload it yourself\n"},
+		{"nginx alone", platform.WSNginx, false, nil, 1, ""},
+		{"reload fails", platform.WSApache, false, os.ErrPermission, 1, ""},
+		{"LiteSpeed", platform.WSLiteSpeed, true, nil, 0, "  LiteSpeed PHP restart requested\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shieldRestartMarker(t, tc.server)
+			calls := 0
+			inst := &Installer{ConfigPath: shieldRestartConfig(t), operations: &installerOperations{reloadApache: func() (bool, error) {
+				calls++
+				return tc.running, tc.reloadErr
+			}}}
+			if err := inst.restartShieldPHP(nil); err != nil || calls != 0 {
+				t.Fatalf("unchanged setting: %d reloads, error %v", calls, err)
+			}
+			var err error
+			out := captureStdout(t, func() { err = inst.restartShieldPHP([]string{"/opt/alt/php83/etc/php.d"}) })
+			if calls != tc.calls || out != tc.output {
+				t.Errorf("%d reloads, output %q; want %d, %q", calls, out, tc.calls, tc.output)
+			}
+			if !errors.Is(err, tc.reloadErr) || (err != nil && !strings.Contains(err.Error(), "reload Apache manually")) {
+				t.Errorf("reload error = %v", err)
+			}
+		})
+	}
+}
+
+// Deleting the script first would fail every request Apache's PHP serves.
+func TestUninstallReloadsApacheBeforeRemovingTheScript(t *testing.T) {
+	inst, _, _, events := shieldUninstallFixture(t)
+	inst.operations.reloadApache = func() (bool, error) {
+		*events = append(*events, "reload apache")
+		return true, nil
+	}
+	if err := inst.Uninstall(false); err != nil {
+		t.Fatal(err)
+	}
+	lastIni := -1
+	for i, event := range *events {
+		if strings.HasSuffix(event, "/zzz_csm_shield.ini") {
+			lastIni = i
+		}
+	}
+	reload := slices.Index(*events, "reload apache")
+	script := slices.Index(*events, "remove "+phpShieldPath)
+	if lastIni < 0 || reload < lastIni || script < reload {
+		t.Fatalf("want settings removed, then the reload, then the script: %v", *events)
+	}
+}
+
+func TestUninstallWarnsAndRestartsFPMWhenApacheReloadFails(t *testing.T) {
+	inst, _, _, events := shieldUninstallFixture(t)
+	inst.operations.reloadApache = func() (bool, error) {
+		return false, errors.New("cannot query httpd")
+	}
+	var err error
+	out := captureStdout(t, func() { err = inst.Uninstall(false) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Warning: PHP") || !strings.Contains(out, "reload Apache manually: cannot query httpd") {
+		t.Errorf("missing reload warning: %s", out)
+	}
+	restart := slices.Index(*events, "restart alt-php83-fpm.service")
+	if restart < 0 || slices.Index(*events, "remove "+phpShieldPath) <= restart {
+		t.Errorf("expected PHP-FPM restart before script removal: %v", *events)
+	}
+	if _, err := os.Stat(phpShieldPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("script removal: %v", err)
+	}
+}
+
 func TestShieldLiteSpeedRestartErrors(t *testing.T) {
 	_, dir := setupShieldCoverageDoctor(t, shieldContent, true)
 	setupShieldAltFPM(t, dir)
