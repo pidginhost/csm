@@ -17,10 +17,11 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Changed
 
-- Installing, enabling, disabling or uninstalling PHP Shield now reloads Apache if it is running and takes effect for PHP run by mod_lsapi.
+- PHP Shield changes now reach mod_lsapi workers and request a graceful reload if Apache is running.
 
 ### Security
 
+- PHP Shield leaves unrelated sockets alone and warns if the mod_lsapi directory is a symbolic link.
 - CSM no longer treats a client as direct when a forged or proxied visit falls on the verification window's boundary.
 - CSM can block slow web login attacks even when the client returns before the scan.
 

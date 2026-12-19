@@ -50,7 +50,7 @@ func TestReloadApache(t *testing.T) {
 			if ok != tc.ok || !slices.Equal(calls, tc.calls) {
 				t.Errorf("reloaded %v after %q, want %v after %q", ok, calls, tc.ok, tc.calls)
 			}
-			if (err == nil) != (tc.err == "") || (err != nil && !strings.Contains(err.Error(), tc.err)) {
+			if (err == nil) != (tc.err == "") || (err != nil && (!strings.Contains(err.Error(), tc.err) || !strings.HasPrefix(err.Error(), "reload Apache manually: "))) {
 				t.Errorf("error = %v, want %q", err, tc.err)
 			}
 		})
@@ -128,14 +128,20 @@ func TestReloadApacheRetiresLSAPISockets(t *testing.T) {
 				}
 			}
 			listen("lsapi_old.sock", time.Minute)
+			listen("lsapi_fresh.sock", -time.Minute)
+			listen("lsapi_other.sock.bak", time.Minute)
 			listen("other.sock", time.Minute)
+			if err = os.Symlink("other.sock", filepath.Join(dir, "lsapi_link.sock")); err != nil {
+				t.Fatal(err)
+			}
 			if err = os.WriteFile(filepath.Join(dir, "lsapi_file.sock"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			r := nginxRunnerFunc(func(_ context.Context, name string, args ...string) ([]byte, error) {
 				if args[0] == "is-active" {
 					// A worker started from here on already has the new settings.
-					listen("lsapi_new.sock", -time.Minute)
+					// Filesystem timestamps can round down to before the probe.
+					listen("lsapi_new.sock", time.Second)
 				}
 				if name+" "+strings.Join(args, " ") == tc.fail {
 					return []byte(tc.out), apacheProbeExit(3)
@@ -154,8 +160,52 @@ func TestReloadApacheRetiresLSAPISockets(t *testing.T) {
 			for _, e := range entries {
 				left = append(left, e.Name())
 			}
-			if want := []string{"lsapi_file.sock", "lsapi_new.sock", "other.sock"}; !slices.Equal(left, want) {
+			if want := []string{"lsapi_file.sock", "lsapi_fresh.sock", "lsapi_link.sock", "lsapi_new.sock", "lsapi_other.sock.bak", "other.sock"}; !slices.Equal(left, want) {
 				t.Errorf("left %q, want %q", left, want)
+			}
+		})
+	}
+}
+
+func TestReloadApacheRejectsLinkedSocketDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lsapi_a.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "mod_lsapi")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		state               string
+		reloaded, reloadErr bool
+	}{
+		{"active", true, false},
+		{"inactive", false, false},
+		{"activating", false, true},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			r := nginxRunnerFunc(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[0] == "is-active" && tc.state != "active" {
+					return []byte(tc.state), apacheProbeExit(3)
+				}
+				return nil, nil
+			})
+			reloaded, err := reloadApache(platform.Info{OS: platform.OSAlma}, r, link)
+			if reloaded != tc.reloaded || err == nil || !strings.Contains(err.Error(), "stop lsphp manually") ||
+				strings.Contains(err.Error(), "reload Apache manually") != tc.reloadErr ||
+				errors.Is(err, apacheProbeExit(3)) != tc.reloadErr {
+				t.Errorf("reloaded %v, error %v", reloaded, err)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Errorf("outside socket: %v", err)
 			}
 		})
 	}
