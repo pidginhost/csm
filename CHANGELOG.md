@@ -14,7 +14,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `csm doctor`, `csm validate --deep` and the Web UI firewall save now warn when the firewall policy would refuse connections that are open on the host.
 - `csm validate` now warns about an `infra_ips` range that covers every address. Settings refuses to save one.
 - Firewall checks now warn about blocked HAProxy listener and backend TCP ports even when the proxy is idle.
-- CSM now refuses listed AI and SEO crawlers on shop cart and wishlist actions while allowing clients with similar names.
+- CSM's ModSecurity rules now refuse listed AI and SEO crawlers on shop cart and wishlist action links.
 
 ### Changed
 
@@ -27,7 +27,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Fixed
 
-- Scheduled WAF scans now respect firewall escalation exclusions when the log identifies which rule denied a request.
+- Scheduled WAF scans now respect per-rule firewall escalation exclusions.
 - `csm uninstall` no longer leaves PHP sites failing, and package removal now also takes PHP Shield out of CloudLinux and LiteSpeed PHP.
 - Delayed web crawl checks now recognize direct visits from clients that also used a proxy.
 - Connections to containers on the same host no longer raise outbound connection alerts.
