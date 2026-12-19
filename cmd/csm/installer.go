@@ -64,7 +64,8 @@ type installerOperations struct {
 	// removeWebserverIntegration removes the webserver integration snippet
 	// through its configtest-then-reload flow.
 	removeWebserverIntegration func() error
-	// Socket retirement can fail even if the Apache reload succeeds.
+	// reloadApache reloads Apache if it is running and reports whether it did.
+	// It can also fail after a reload, when old mod_lsapi sockets stay.
 	reloadApache func() (bool, error)
 	// restoreShieldOverrides puts back the per-directory prepend settings
 	// CSM switched off, returning how many lines it restored.
