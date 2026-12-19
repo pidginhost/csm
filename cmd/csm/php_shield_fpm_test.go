@@ -421,6 +421,28 @@ func TestUninstallReloadsApacheBeforeRemovingTheScript(t *testing.T) {
 	}
 }
 
+func TestUninstallWarnsAndRestartsFPMWhenApacheReloadFails(t *testing.T) {
+	inst, _, _, events := shieldUninstallFixture(t)
+	inst.operations.reloadApache = func() (bool, error) {
+		return false, errors.New("cannot query httpd")
+	}
+	var err error
+	out := captureStdout(t, func() { err = inst.Uninstall(false) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Warning: PHP") || !strings.Contains(out, "reload Apache manually: cannot query httpd") {
+		t.Errorf("missing reload warning: %s", out)
+	}
+	restart := slices.Index(*events, "restart alt-php83-fpm.service")
+	if restart < 0 || slices.Index(*events, "remove "+phpShieldPath) <= restart {
+		t.Errorf("expected PHP-FPM restart before script removal: %v", *events)
+	}
+	if _, err := os.Stat(phpShieldPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("script removal: %v", err)
+	}
+}
+
 func TestShieldLiteSpeedRestartErrors(t *testing.T) {
 	_, dir := setupShieldCoverageDoctor(t, shieldContent, true)
 	setupShieldAltFPM(t, dir)

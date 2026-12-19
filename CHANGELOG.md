@@ -17,7 +17,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Changed
 
-- Installing, enabling, disabling or uninstalling PHP Shield now reloads Apache for you.
+- PHP Shield setting changes now reload running Apache services and report when CSM cannot check their status.
 
 ### Security
 
