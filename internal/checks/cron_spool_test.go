@@ -16,6 +16,8 @@ func TestMain(m *testing.M) {
 	SetZipLister(inProcessZipLister{})
 	// The test host's web server is not the one a test describes.
 	SetHTTPRewrite(HTTPRewrite{State: RewriteNone})
+	// A PHP fix reloads Apache; never the test host's.
+	hardeningReloadApache = func() (bool, error) { return false, nil }
 	// Every applied fix writes an undo record; keep them out of the real store.
 	undoRoot, err := os.MkdirTemp("", "csm-hardening-undo-")
 	if err != nil {

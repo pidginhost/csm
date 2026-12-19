@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -378,6 +379,10 @@ func TestApplyPHPFixesWritesEverySAPIAndReloadsIt(t *testing.T) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		return nil, nil
 	}})
+	withApacheReload(t, func() (bool, error) {
+		calls = append(calls, "reload Apache")
+		return true, nil
+	})
 	installs := []phpInstall{{shortID: "82", scanDir: filepath.Join(ver, "cli", "conf.d")}}
 	out := applyPHPFixes([]store.AuditResult{{Name: "php_expose_82"}}, installs)
 	if len(out) != 1 || out[0].Status != "applied" {
@@ -392,27 +397,61 @@ func TestApplyPHPFixesWritesEverySAPIAndReloadsIt(t *testing.T) {
 			t.Errorf("message does not name %s: %q", d, out[0].Message)
 		}
 	}
-	for _, want := range []string{"systemctl try-reload-or-restart php*-fpm.service", "systemctl try-reload-or-restart apache2.service"} {
+	for _, want := range []string{"systemctl try-reload-or-restart php*-fpm.service", "reload Apache"} {
 		if !slices.Contains(calls, want) {
 			t.Errorf("calls = %v, missing %q", calls, want)
 		}
 	}
 }
 
-func TestApplyPHPFixesReloadsNoWebServerWithoutModPHP(t *testing.T) {
-	dir := t.TempDir()
-	hardeningPHPFPMRestart = filepath.Join(dir, "missing-restart-script")
-	t.Cleanup(func() { hardeningPHPFPMRestart = "/scripts/restartsrv_apache_php_fpm" })
-	var calls []string
-	withMockCmd(t, &mockCmd{run: func(name string, args ...string) ([]byte, error) {
-		calls = append(calls, name+" "+strings.Join(args, " "))
-		return nil, nil
-	}})
-	applyPHPFixes([]store.AuditResult{{Name: "php_expose_82"}}, []phpInstall{{shortID: "82", scanDir: dir}})
-	for _, c := range calls {
-		if strings.Contains(c, "apache2") || strings.Contains(c, "httpd") {
-			t.Errorf("reloaded a web server: %v", calls)
-		}
+// withApacheReload stands in for the Apache reload.
+func withApacheReload(t *testing.T, reload func() (bool, error)) {
+	t.Helper()
+	old := hardeningReloadApache
+	hardeningReloadApache = reload
+	t.Cleanup(func() { hardeningReloadApache = old })
+}
+
+// cPanel and RHEL keep one scan directory per build, so its path cannot tell
+// whether Apache runs that PHP itself, through mod_php, fcgid or mod_lsapi.
+func TestApplyPHPFixesReloadsApache(t *testing.T) {
+	const manual = "PHP run by Apache may keep its old settings: "
+	for name, tc := range map[string]struct {
+		server   platform.WebServer
+		reloaded bool
+		err      error
+		calls    int
+		want     string // how the message ends
+	}{
+		"apache":               {platform.WSApache, true, nil, 1, " Apache reloaded."},
+		"apache behind nginx":  {platform.WSNginx, true, nil, 1, " Apache reloaded."},
+		"not running":          {platform.WSNginx, false, nil, 1, " PHP-FPM services restarted."},
+		"reload failed":        {platform.WSApache, false, errors.New("reload Apache manually: configtest failed\nSyntax error\n"), 1, " " + manual + "reload Apache manually: configtest failed Syntax error."},
+		"old workers left":     {platform.WSApache, true, errors.New("stop lsphp manually"), 1, " Apache reloaded. " + manual + "stop lsphp manually."},
+		"litespeed runs sites": {platform.WSLiteSpeed, true, nil, 0, " PHP-FPM services restarted."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			platform.ResetForTest()
+			t.Cleanup(platform.ResetForTest)
+			platform.SetOverrides(platform.Overrides{WebServer: &tc.server})
+			withPHPReloadStubbed(t)
+			calls := 0
+			withApacheReload(t, func() (bool, error) {
+				calls++
+				return tc.reloaded, tc.err
+			})
+			dir := t.TempDir()
+			out := applyPHPFixes([]store.AuditResult{{Name: "php_expose_82"}}, []phpInstall{{shortID: "82", scanDir: dir}})
+			if len(out) != 1 || out[0].Status != "applied" {
+				t.Fatalf("results = %+v", out)
+			}
+			if calls != tc.calls {
+				t.Errorf("Apache reloads = %d, want %d", calls, tc.calls)
+			}
+			if !strings.HasSuffix(out[0].Message, tc.want) {
+				t.Errorf("message = %q, want it to end in %q", out[0].Message, tc.want)
+			}
+		})
 	}
 }
 

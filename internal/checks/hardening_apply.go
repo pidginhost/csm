@@ -19,6 +19,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/store"
@@ -48,6 +49,10 @@ var (
 		"os_var_tmp_permissions": "/var/tmp",
 	}
 )
+
+// hardeningReloadApache reloads a running Apache and retires mod_lsapi's PHP
+// workers. It reports whether Apache was reloaded. Tests replace it.
+var hardeningReloadApache = func() (bool, error) { return webserver.ReloadApache(platform.Detect()) }
 
 // hardeningPHPIniName sorts after the stock scan-dir files, so its values
 // win over anything earlier in the directory.
@@ -1179,7 +1184,7 @@ func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []Hardening
 		p.priors = append(p.priors, readUndoPrior(r.Name))
 	}
 
-	var written []string
+	written := false
 	var completed []HardeningFixResult
 	for _, p := range plans {
 		var err error
@@ -1192,7 +1197,7 @@ func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []Hardening
 				err = fmt.Errorf("updating %s: %w", path, err)
 				break
 			}
-			written = append(written, d)
+			written = true
 			for i := range undo {
 				undo[i] = append(undo[i], prev[i])
 				// The next directory can fail or stall. Save the completed
@@ -1210,8 +1215,8 @@ func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []Hardening
 			completed = append(completed, applied(r, fmt.Sprintf("%s = Off written to %s.", p.keys[i], strings.Join(phpDropInPaths(p.dirs), ", "))+notes[i]))
 		}
 	}
-	if len(written) > 0 {
-		msg := reloadPHP(written)
+	if written {
+		msg := reloadPHP()
 		for i := range completed {
 			completed[i].Message += " " + msg
 		}
@@ -1293,21 +1298,25 @@ func restartPHPFPM() (string, error) {
 	return "Running PHP-FPM services restarted.", nil
 }
 
-// reloadPHP makes running PHP load the new drop-ins: PHP-FPM, Apache when a
-// mod_php directory was written, and LiteSpeed's detached lsphp processes.
-// It reports what it did; a failure names what to restart by hand.
-func reloadPHP(dirs []string) string {
+// reloadPHP makes running PHP load the new drop-ins: PHP-FPM, the PHP Apache
+// runs, and LiteSpeed's detached lsphp processes. It reports what it did; a
+// failure names what to restart by hand.
+func reloadPHP() string {
 	var notes []string
 	if msg, err := restartPHPFPM(); err != nil {
 		notes = append(notes, "Restart PHP-FPM manually ("+err.Error()+").")
 	} else {
 		notes = append(notes, msg)
 	}
-	if slices.ContainsFunc(dirs, func(d string) bool { return filepath.Base(filepath.Dir(d)) == "apache2" }) {
-		if _, err := hardeningRun("systemctl", "try-reload-or-restart", "apache2.service"); err != nil {
-			notes = append(notes, "Reload Apache manually ("+err.Error()+").")
-		} else {
+	// Not only when Apache is the detected server: nginx may pass its PHP
+	// requests to one.
+	if platform.Detect().WebServer != platform.WSLiteSpeed {
+		reloaded, err := hardeningReloadApache()
+		if reloaded {
 			notes = append(notes, "Apache reloaded.")
+		}
+		if err != nil {
+			notes = append(notes, "PHP run by Apache may keep its old settings: "+strings.Join(strings.Fields(err.Error()), " ")+".")
 		}
 	}
 	if info, err := os.Stat(hardeningLSWSCtrl); err == nil && info.Mode().IsRegular() {
