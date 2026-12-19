@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -38,7 +42,7 @@ func TestReloadApache(t *testing.T) {
 			r := &recordingRunner{output: "Syntax error on line 1", failOn: func(argv []string) bool {
 				return slices.Contains(tc.fail, strings.Join(argv, " "))
 			}}
-			ok, err := reloadApache(tc.info, r)
+			ok, err := reloadApache(tc.info, r, t.TempDir())
 			var calls []string
 			for _, argv := range r.calls {
 				calls = append(calls, strings.Join(argv, " "))
@@ -46,7 +50,7 @@ func TestReloadApache(t *testing.T) {
 			if ok != tc.ok || !slices.Equal(calls, tc.calls) {
 				t.Errorf("reloaded %v after %q, want %v after %q", ok, calls, tc.ok, tc.calls)
 			}
-			if (err == nil) != (tc.err == "") || (err != nil && !strings.Contains(err.Error(), tc.err)) {
+			if (err == nil) != (tc.err == "") || (err != nil && (!strings.Contains(err.Error(), tc.err) || !strings.HasPrefix(err.Error(), "reload Apache manually: "))) {
 				t.Errorf("error = %v, want %q", err, tc.err)
 			}
 		})
@@ -83,7 +87,7 @@ func TestReloadApacheServiceState(t *testing.T) {
 				}
 				return nil, nil
 			})
-			ok, err := reloadApache(platform.Info{Panel: platform.PanelCPanel, OS: platform.OSUbuntu}, r)
+			ok, err := reloadApache(platform.Info{Panel: platform.PanelCPanel, OS: platform.OSUbuntu}, r, t.TempDir())
 			if ok || !slices.Equal(calls, []string{"systemctl is-active httpd"}) {
 				t.Errorf("reloaded %v after %q", ok, calls)
 			}
@@ -91,5 +95,133 @@ func TestReloadApacheServiceState(t *testing.T) {
 				t.Errorf("unexpected probe result: %v", err)
 			}
 		})
+	}
+}
+
+// mod_lsapi can keep PHP running through a reload and even a stop of Apache.
+// That PHP has the old settings until its socket is gone.
+func TestReloadApacheRetiresLSAPISockets(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail string
+		out  string
+	}{
+		{"reloaded", "", ""},
+		{"stopped", "systemctl is-active httpd", "inactive"},
+		{"broken configuration", "apachectl configtest", "Syntax error on line 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "ls") // a socket path must stay short
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			listen := func(name string, age time.Duration) {
+				l, listenErr := net.Listen("unix", filepath.Join(dir, name))
+				if listenErr != nil {
+					t.Fatal(listenErr)
+				}
+				t.Cleanup(func() { _ = l.Close() })
+				at := time.Now().Add(-age)
+				if timeErr := os.Chtimes(filepath.Join(dir, name), at, at); timeErr != nil {
+					t.Fatal(timeErr)
+				}
+			}
+			listen("lsapi_old.sock", time.Minute)
+			listen("lsapi_fresh.sock", -time.Minute)
+			listen("lsapi_other.sock.bak", time.Minute)
+			listen("other.sock", time.Minute)
+			if err = os.Symlink("other.sock", filepath.Join(dir, "lsapi_link.sock")); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(dir, "lsapi_file.sock"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r := nginxRunnerFunc(func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if args[0] == "is-active" {
+					// A worker started from here on already has the new settings.
+					// Filesystem timestamps can round down to before the probe.
+					listen("lsapi_new.sock", time.Second)
+				}
+				if name+" "+strings.Join(args, " ") == tc.fail {
+					return []byte(tc.out), apacheProbeExit(3)
+				}
+				return nil, nil
+			})
+			ok, err := reloadApache(platform.Info{Panel: platform.PanelCPanel, OS: platform.OSAlma}, r, dir)
+			if ok != (tc.fail == "") || (err != nil) != (tc.name == "broken configuration") {
+				t.Errorf("reloaded %v, error %v", ok, err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var left []string
+			for _, e := range entries {
+				left = append(left, e.Name())
+			}
+			if want := []string{"lsapi_file.sock", "lsapi_fresh.sock", "lsapi_link.sock", "lsapi_new.sock", "lsapi_other.sock.bak", "other.sock"}; !slices.Equal(left, want) {
+				t.Errorf("left %q, want %q", left, want)
+			}
+		})
+	}
+}
+
+func TestReloadApacheRejectsLinkedSocketDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lsapi_a.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "mod_lsapi")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		state               string
+		reloaded, reloadErr bool
+	}{
+		{"active", true, false},
+		{"inactive", false, false},
+		{"activating", false, true},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			r := nginxRunnerFunc(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[0] == "is-active" && tc.state != "active" {
+					return []byte(tc.state), apacheProbeExit(3)
+				}
+				return nil, nil
+			})
+			reloaded, err := reloadApache(platform.Info{OS: platform.OSAlma}, r, link)
+			if reloaded != tc.reloaded || err == nil || !strings.Contains(err.Error(), "stop lsphp manually") ||
+				strings.Contains(err.Error(), "reload Apache manually") != tc.reloadErr ||
+				errors.Is(err, apacheProbeExit(3)) != tc.reloadErr {
+				t.Errorf("reloaded %v, error %v", reloaded, err)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Errorf("outside socket: %v", err)
+			}
+		})
+	}
+}
+
+// Most Apache hosts have no mod_lsapi. A socket that stays must be reported,
+// since its PHP keeps the old settings.
+func TestRetireLSAPISocketsErrors(t *testing.T) {
+	if err := retireLSAPISockets(filepath.Join(t.TempDir(), "absent"), time.Now()); err != nil {
+		t.Errorf("absent directory: %v", err)
+	}
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := retireLSAPISockets(notDir, time.Now()); err == nil || !strings.Contains(err.Error(), "stop lsphp manually") {
+		t.Errorf("unreadable directory: %v", err)
 	}
 }

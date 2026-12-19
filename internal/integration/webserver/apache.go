@@ -4,12 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/systemdrun"
+	"golang.org/x/sys/unix"
 )
 
 // apacheHandler covers cPanel + plain Apache. cPanel ships `apachectl`
@@ -85,13 +91,82 @@ func (h *apacheHandler) Reload() error {
 	return nil
 }
 
+// lsapiSocketDir is mod_lsapi's default lsapi_socket_path.
+const lsapiSocketDir = "/var/mod_lsapi"
+
 // ReloadApache gracefully reloads Apache when it is running and its
-// configuration passes the test, and reports whether it did.
+// configuration passes the test, and reports whether it did. In every case it
+// also moves mod_lsapi to new PHP workers.
 func ReloadApache(info platform.Info) (bool, error) {
-	return reloadApache(info, realCmdRunner{})
+	return reloadApache(info, realCmdRunner{}, lsapiSocketDir)
 }
 
-func reloadApache(info platform.Info, r cmdRunner) (bool, error) {
+func openLSAPISocketDir(dir string) (*os.File, error) {
+	parent, err := safepath.OpenDirNoFollow(filepath.Dir(dir))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	return parent.OpenFile(filepath.Base(dir), os.O_RDONLY|unix.O_DIRECTORY, 0)
+}
+
+// retireLSAPISockets unlinks the sockets mod_lsapi's PHP workers opened before
+// cutoff. New requests then start new workers, and the old ones finish their
+// requests and exit once idle. mod_lsapi does the same on an Apache reload,
+// unless lsapi_terminate_backends_on_exit is Off.
+func retireLSAPISockets(dir string, cutoff time.Time) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("stop lsphp manually: %s: %w", dir, err)
+		}
+	}()
+	sockets, err := openLSAPISocketDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer sockets.Close()
+
+	// Apache owns the directory. Keep lookups and unlinks relative to its
+	// descriptor, and bound memory even if it contains many unrelated names.
+	for {
+		names, readErr := sockets.Readdirnames(128)
+		for _, name := range names {
+			if !strings.HasPrefix(name, "lsapi_") || !strings.HasSuffix(name, ".sock") {
+				continue
+			}
+			var st unix.Stat_t
+			entryErr := unix.Fstatat(int(sockets.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+			if entryErr == nil && st.Mode&unix.S_IFMT == unix.S_IFSOCK && time.Unix(st.Mtim.Unix()).Before(cutoff) {
+				entryErr = unix.Unlinkat(int(sockets.Fd()), name, 0)
+			}
+			if entryErr != nil && !errors.Is(entryErr, fs.ErrNotExist) && err == nil {
+				err = fmt.Errorf("%q: %w", name, entryErr)
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return err
+		}
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+	}
+}
+
+func reloadApache(info platform.Info, r cmdRunner, socketDir string) (bool, error) {
+	// The ini is already in place. Retire sockets before probing Apache so
+	// workers started during the reload cannot be mistaken for old ones.
+	socketErr := retireLSAPISockets(socketDir, time.Now())
+	reloaded, err := reloadRunningApache(info, r)
+	if err != nil {
+		err = fmt.Errorf("reload Apache manually: %w", err)
+	}
+	return reloaded, errors.Join(err, socketErr)
+}
+
+func reloadRunningApache(info platform.Info, r cmdRunner) (bool, error) {
 	h := newApacheHandler(info, r)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

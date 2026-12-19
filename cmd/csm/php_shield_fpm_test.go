@@ -391,10 +391,23 @@ func TestShieldIniChangeReloadsApache(t *testing.T) {
 			if calls != tc.calls || out != tc.output {
 				t.Errorf("%d reloads, output %q; want %d, %q", calls, out, tc.calls, tc.output)
 			}
-			if !errors.Is(err, tc.reloadErr) || (err != nil && !strings.Contains(err.Error(), "reload Apache manually")) {
+			if !errors.Is(err, tc.reloadErr) || (err != nil && err.Error() != tc.reloadErr.Error()) {
 				t.Errorf("reload error = %v", err)
 			}
 		})
+	}
+}
+
+func TestShieldSocketErrorAfterApacheReload(t *testing.T) {
+	shieldRestartMarker(t, platform.WSApache)
+	socketErr := errors.New("stop lsphp manually")
+	inst := &Installer{ConfigPath: shieldRestartConfig(t), operations: &installerOperations{
+		reloadApache: func() (bool, error) { return true, socketErr },
+	}}
+	var err error
+	out := captureStdout(t, func() { err = inst.restartWebPHP() })
+	if !errors.Is(err, socketErr) || strings.Contains(err.Error(), "reload Apache manually") || out != "  Apache reload requested\n" {
+		t.Errorf("reload succeeded but socket cleanup failed: output %q, error %v", out, err)
 	}
 }
 
@@ -431,7 +444,7 @@ func TestUninstallWarnsAndRestartsFPMWhenApacheReloadFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Warning: PHP") || !strings.Contains(out, "reload Apache manually: cannot query httpd") {
+	if !strings.Contains(out, "Warning: PHP still loading the Shield fails every request until restarted: cannot query httpd") {
 		t.Errorf("missing reload warning: %s", out)
 	}
 	restart := slices.Index(*events, "restart alt-php83-fpm.service")

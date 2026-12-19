@@ -65,6 +65,7 @@ type installerOperations struct {
 	// through its configtest-then-reload flow.
 	removeWebserverIntegration func() error
 	// reloadApache reloads Apache if it is running and reports whether it did.
+	// It can also fail after a reload, when old mod_lsapi sockets stay.
 	reloadApache func() (bool, error)
 	// restoreShieldOverrides puts back the per-directory prepend settings
 	// CSM switched off, returning how many lines it restored.
@@ -1665,15 +1666,12 @@ func (inst *Installer) restartWebPHP() error {
 	}
 	// Not only for Apache: nginx may pass its PHP requests to one.
 	reloaded, err := inst.ops().reloadApache()
-	switch {
-	case err != nil:
-		return fmt.Errorf("reload Apache manually: %w", err)
-	case reloaded:
+	if reloaded {
 		fmt.Println("  Apache reload requested")
-	case server == platform.WSApache:
+	} else if err == nil && server == platform.WSApache {
 		fmt.Println("  Apache is not running as a service. If you started it another way, reload it yourself")
 	}
-	return nil
+	return err
 }
 
 // A reload re-executes the master with its old start time, so only a
