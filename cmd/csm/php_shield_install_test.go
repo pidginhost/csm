@@ -34,11 +34,17 @@ func setupShieldInstall(t *testing.T, main string) (*Installer, string) {
 func TestShieldInstallUsesConfiguredServer(t *testing.T) {
 	marker := shieldRestartMarker(t, platform.WSLiteSpeed)
 	inst, _ := setupShieldInstall(t, "web_server:\n  type: nginx\nintegrity:\n  binary_hash: ''\n  config_hash: ''\n  confd_hash: ''\n")
+	// nginx may pass PHP to an Apache, so the installer asks for its reload.
+	asked := false
+	inst.operations = &installerOperations{reloadApache: func() (bool, error) {
+		asked = true
+		return false, nil
+	}}
 	if err := inst.InstallPHPShield(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("ignored configured nginx: %v", err)
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) || !asked {
+		t.Errorf("ignored configured nginx: asked for an Apache reload %v, LiteSpeed marker %v", asked, err)
 	}
 	cfg, err := config.Load(inst.ConfigPath)
 	if err != nil || !cfg.PHPShield.Enabled {
