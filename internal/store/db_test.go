@@ -188,6 +188,60 @@ func TestOpenSeedsBrowserCommentPayloadNoEscalateOnce(t *testing.T) {
 	}
 }
 
+func TestOpenSeedsCrawlerActionNoEscalateOnce(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, readErr := db.GetModSecNoEscalateRules(); readErr != nil {
+		t.Fatal(readErr)
+	} else if !got[defaultModSecNoEscalateCrawlerActionID] {
+		t.Fatalf("fresh install defaults = %v", got)
+	}
+	// An install seeded before the crawler action-link rule existed.
+	if setErr := db.SetModSecNoEscalateRules(map[int]bool{900500: true, defaultModSecNoEscalateBrowserCommentID: true}); setErr != nil {
+		t.Fatal(setErr)
+	}
+	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("meta")).Delete([]byte(modsecNoEscalateCrawlerActionSeededKey))
+	}); updateErr != nil {
+		t.Fatal(updateErr)
+	}
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetModSecNoEscalateRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !got[900500] || !got[defaultModSecNoEscalateBrowserCommentID] || !got[defaultModSecNoEscalateCrawlerActionID] {
+		t.Fatalf("upgrade must add only the crawler action-link rule: %v", got)
+	}
+	if rmErr := db.RemoveModSecNoEscalateRule(defaultModSecNoEscalateCrawlerActionID); rmErr != nil {
+		t.Fatal(rmErr)
+	}
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if got, readErr := db.GetModSecNoEscalateRules(); readErr != nil {
+		t.Fatal(readErr)
+	} else if got[defaultModSecNoEscalateCrawlerActionID] {
+		t.Fatalf("operator-enabled crawler escalation was re-seeded: %v", got)
+	}
+}
+
 // An unreadable exclusion list must not stop the store from opening, which
 // would stop the daemon, and must not be replaced. The browser exclusion stays
 // unseeded until the list is repaired, then the next Open adds it.

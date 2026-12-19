@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // A tail can consist entirely of client-controlled body text, including valid
@@ -120,6 +122,19 @@ func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[str
 		return nil, nil, false
 	}
 	r.path, r.info, r.follow = path, info, next
+	// Apply the same exclusions as live escalation, including to cached
+	// evidence. Removing an exclusion must not revive discarded denials.
+	if db := store.Global(); db != nil {
+		excluded, err := db.GetModSecNoEscalateRules()
+		if err != nil {
+			return nil, nil, true
+		}
+		for slot := range r.parser.recent {
+			if rule := r.parser.recent[slot].rule; rule > 0 && excluded[rule] {
+				r.parser.forget(slot)
+			}
+		}
+	}
 	if cancelled {
 		return nil, nil, info.Size() > 0
 	}
@@ -143,6 +158,8 @@ type modsecAuditParser struct {
 	section     byte
 	wantFirst   bool
 	denied      bool
+	txRule      int
+	hasDenyMsg  bool
 	// txRec is the open transaction's A-section header: the record its
 	// client was read from, with the time the server wrote there.
 	txRec scanRecord
@@ -154,7 +171,8 @@ type modsecAuditParser struct {
 }
 
 type modsecDenial struct {
-	ip string
+	ip   string
+	rule int
 	modsecNewest
 }
 
@@ -163,13 +181,7 @@ type modsecNewest struct {
 	line int64
 }
 
-func (p *modsecAuditParser) feed(rec syslogRecord, truncated bool) {
-	if p.blocked == nil {
-		p.blocked = make(map[string]int)
-	}
-	line := rec.text
-	p.line++
-	slot := p.line % modsecAuditTailLines
+func (p *modsecAuditParser) forget(slot int) {
 	if ip := p.recent[slot].ip; ip != "" {
 		p.blocked[ip]--
 		if p.blocked[ip] == 0 {
@@ -177,6 +189,15 @@ func (p *modsecAuditParser) feed(rec syslogRecord, truncated bool) {
 		}
 		p.recent[slot] = modsecDenial{}
 	}
+}
+
+func (p *modsecAuditParser) feed(rec syslogRecord, truncated bool) {
+	if p.blocked == nil {
+		p.blocked = make(map[string]int)
+	}
+	line := rec.text
+	p.line++
+	p.forget(int(p.line % modsecAuditTailLines))
 	if truncated {
 		p.wantFirst = false
 		return
@@ -184,7 +205,7 @@ func (p *modsecAuditParser) feed(rec syslogRecord, truncated bool) {
 	if p.errorLog {
 		if ip, denied := modsecErrorLogDenial(line); denied {
 			at, _ := modsec.ErrorLogTime(line)
-			p.record(ip, p.line, scanned(rec, at))
+			p.record(ip, p.line, scanned(rec, at), modsecDenialRule(line))
 		}
 		return
 	}
@@ -194,11 +215,12 @@ func (p *modsecAuditParser) feed(rec syslogRecord, truncated bool) {
 			if section == 'A' {
 				p.txID, p.txIP, p.txRec, p.section = id, "", scanRecord{}, 'A'
 				p.start, p.wantFirst, p.denied = p.line, true, false
+				p.txRule, p.hasDenyMsg = 0, false
 			}
 			return
 		}
-		if ip, at, denied := modsecLineDenial(line); denied {
-			p.record(ip, p.line, scanned(rec, at))
+		if ip, at, rule, denied := modsecLineDenial(line); denied {
+			p.record(ip, p.line, scanned(rec, at), rule)
 		}
 		return
 	}
@@ -210,7 +232,7 @@ func (p *modsecAuditParser) feed(rec syslogRecord, truncated bool) {
 		}
 		if section == 'Z' {
 			if p.denied && p.txIP != "" {
-				p.record(p.txIP, p.start, p.txRec)
+				p.record(p.txIP, p.start, p.txRec, p.txRule)
 			}
 			p.txID = ""
 			return
@@ -234,12 +256,36 @@ func (p *modsecAuditParser) feed(rec syslogRecord, truncated bool) {
 	if p.section == 'H' && (strings.HasPrefix(line, "Message: Access denied with code ") ||
 		strings.HasPrefix(line, "ModSecurity: Access denied with code ")) {
 		p.denied = true
+		// Only the H section names the denying rule. A second denial
+		// makes attribution ambiguous, so keep counting the transaction.
+		if p.hasDenyMsg {
+			p.txRule = 0
+		} else {
+			// The v2 trailer uses the same fields under a different label.
+			if msg, ok := strings.CutPrefix(line, "Message:"); ok {
+				line = "ModSecurity:" + msg
+			}
+			p.txRule = modsecDenialRule(line)
+			p.hasDenyMsg = true
+		}
 	}
 }
 
-func (p *modsecAuditParser) record(ip string, line int64, r scanRecord) {
+func modsecDenialRule(line string) int {
+	rule, ok := modsec.ErrorLogRule(line)
+	if !ok {
+		return 0
+	}
+	id, err := strconv.Atoi(rule.ID)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+func (p *modsecAuditParser) record(ip string, line int64, r scanRecord, rule int) {
 	if p.line-line < modsecAuditTailLines {
-		p.recent[line%modsecAuditTailLines] = modsecDenial{ip, modsecNewest{r, line}}
+		p.recent[line%modsecAuditTailLines] = modsecDenial{ip, rule, modsecNewest{r, line}}
 		p.blocked[ip]++
 	}
 }
@@ -281,9 +327,9 @@ var (
 )
 
 // modsecLineDenial reads a one-line audit record: the client, the time the
-// server recorded and whether the request was denied. The time comes from
+// server recorded, the rule ID if known and the denial status. Time comes from
 // its fixed place in the validated grammar, never from client text.
-func modsecLineDenial(line string) (string, time.Time, bool) {
+func modsecLineDenial(line string) (string, time.Time, int, bool) {
 	line = strings.TrimSpace(line)
 	if strings.HasPrefix(line, "{") {
 		var record struct {
@@ -291,17 +337,18 @@ func modsecLineDenial(line string) (string, time.Time, bool) {
 				ClientIP    string          `json:"client_ip"`
 				TimeStamp   json.RawMessage `json:"time_stamp"`
 				Interrupted bool            `json:"is_interrupted"`
+				Messages    json.RawMessage `json:"messages"`
 				Response    struct {
 					Status int `json:"http_code"`
 				} `json:"response"`
 			} `json:"transaction"`
 		}
 		if json.Unmarshal([]byte(line), &record) != nil {
-			return "", time.Time{}, false
+			return "", time.Time{}, 0, false
 		}
 		ip := net.ParseIP(record.Transaction.ClientIP)
 		if ip == nil {
-			return "", time.Time{}, false
+			return "", time.Time{}, 0, false
 		}
 		// Unknown timestamp metadata must not discard a legacy denial.
 		var stamp string
@@ -310,19 +357,38 @@ func modsecLineDenial(line string) (string, time.Time, bool) {
 			// libmodsecurity writes ctime in the server's local time.
 			at, _ = time.ParseInLocation("Mon Jan 2 15:04:05 2006", stamp, time.Local)
 		}
-		return ip.String(), at, record.Transaction.Response.Status == 403 || record.Transaction.Interrupted
+		denied := record.Transaction.Response.Status == 403 || record.Transaction.Interrupted
+		return ip.String(), at, modsecJSONRule(record.Transaction.Messages), denied
 	}
 	for _, re := range []*regexp.Regexp{modsecIndexV2, modsecIndexV3} {
 		if fields := re.FindStringSubmatch(line); fields != nil {
 			ip := net.ParseIP(fields[1])
 			if ip == nil {
-				return "", time.Time{}, false
+				return "", time.Time{}, 0, false
 			}
 			at := modsecAuditTime(fields[2])
-			return ip.String(), at, fields[3] == "403"
+			return ip.String(), at, 0, fields[3] == "403"
 		}
 	}
-	return "", time.Time{}, false
+	return "", time.Time{}, 0, false
+}
+
+// libmodsecurity reports matches, including warnings. Only a sole match
+// identifies a rule unambiguously. Invalid metadata must not drop a deny.
+func modsecJSONRule(raw json.RawMessage) int {
+	var messages []struct {
+		Details struct {
+			RuleID json.Number `json:"ruleId"`
+		} `json:"details"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &messages) != nil || len(messages) != 1 {
+		return 0
+	}
+	id, err := strconv.Atoi(messages[0].Details.RuleID.String())
+	if err != nil {
+		return 0
+	}
+	return id
 }
 
 func modsecAuditTime(stamp string) time.Time {
