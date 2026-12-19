@@ -1671,7 +1671,7 @@ func (inst *Installer) restartWebPHP() error {
 	case reloaded:
 		fmt.Println("  Apache reload requested")
 	case server == platform.WSApache:
-		fmt.Println("  Apache is not running as a service. If it runs PHP, reload it with apachectl graceful")
+		fmt.Println("  Apache is not running as a service. If you started it another way, reload it yourself")
 	}
 	return nil
 }

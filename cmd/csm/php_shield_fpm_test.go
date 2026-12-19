@@ -371,7 +371,7 @@ func TestShieldIniChangeReloadsApache(t *testing.T) {
 	}{
 		{"running", platform.WSApache, true, nil, 1, "  Apache reload requested\n"},
 		{"behind nginx", platform.WSNginx, true, nil, 1, "  Apache reload requested\n"},
-		{"stopped", platform.WSApache, false, nil, 1, "  Apache is not running as a service. If it runs PHP, reload it with apachectl graceful\n"},
+		{"stopped", platform.WSApache, false, nil, 1, "  Apache is not running as a service. If you started it another way, reload it yourself\n"},
 		{"nginx alone", platform.WSNginx, false, nil, 1, ""},
 		{"reload fails", platform.WSApache, false, os.ErrPermission, 1, ""},
 		{"LiteSpeed", platform.WSLiteSpeed, true, nil, 0, "  LiteSpeed PHP restart requested\n"},
