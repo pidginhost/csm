@@ -584,7 +584,7 @@ When a setting changes, CSM uses `web_server.type`. If the setting is empty or C
 
 Otherwise, even behind nginx, CSM checks the Apache service through systemd. It checks `httpd` on cPanel and RHEL systems and `apache2` on other Debian and Ubuntu systems. If the service is running, CSM tests the configuration and requests a graceful reload. On cPanel it sends `SIGUSR1` to the Apache parent through systemd. A stopped service stays stopped. Reload any Apache managed outside systemd yourself.
 
-On CloudLinux with `lsapi_terminate_backends_on_exit Off`, an Apache reload leaves `lsphp` processes running with the old setting. Stop them yourself after the change.
+With mod_lsapi, PHP can keep running through an Apache reload or stop. cPanel's own mod_lsapi package is set up this way. CSM therefore also removes the sockets of older `lsphp` processes from `/var/mod_lsapi`. Running requests finish, and new ones use the new setting. If you moved `lsapi_socket_path`, stop the `lsphp` processes yourself. If you use `lsapi_criu`, delete its saved images as well.
 
 If CSM cannot load the configuration, `csm install --php-shield` and `csm install --php-shield-only` warn and continue without changing monitoring, allowed IPs or exemptions. If the old Shield still honors account opt-outs that need migration, both commands leave it in place. Correct the configuration and repeat the same command.
 

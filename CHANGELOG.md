@@ -17,7 +17,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ### Changed
 
-- Installing, enabling, disabling or uninstalling PHP Shield now reloads Apache if it is running.
+- Installing, enabling, disabling or uninstalling PHP Shield now reloads Apache if it is running and takes effect for PHP run by mod_lsapi.
 
 ### Security
 

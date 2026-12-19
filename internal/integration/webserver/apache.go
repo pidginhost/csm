@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -85,13 +88,49 @@ func (h *apacheHandler) Reload() error {
 	return nil
 }
 
+// lsapiSocketDir is mod_lsapi's default lsapi_socket_path.
+// shortcut: a moved lsapi_socket_path is not followed, read the directive if
+// hosts turn out to change it.
+const lsapiSocketDir = "/var/mod_lsapi"
+
 // ReloadApache gracefully reloads Apache when it is running and its
-// configuration passes the test, and reports whether it did.
+// configuration passes the test, and reports whether it did. In every case it
+// also moves mod_lsapi to new PHP workers.
 func ReloadApache(info platform.Info) (bool, error) {
-	return reloadApache(info, realCmdRunner{})
+	return reloadApache(info, realCmdRunner{}, lsapiSocketDir)
 }
 
-func reloadApache(info platform.Info, r cmdRunner) (bool, error) {
+// retireLSAPISockets unlinks the sockets mod_lsapi's PHP workers opened before
+// cutoff. New requests then start new workers, and the old ones finish their
+// requests and exit once idle. mod_lsapi does the same on an Apache reload,
+// unless lsapi_terminate_backends_on_exit is Off.
+func retireLSAPISockets(dir string, cutoff time.Time) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	for _, e := range entries {
+		if e.Type() != fs.ModeSocket || !strings.HasPrefix(e.Name(), "lsapi_") {
+			continue
+		}
+		fi, statErr := e.Info()
+		if statErr == nil && fi.ModTime().Before(cutoff) {
+			statErr = os.Remove(filepath.Join(dir, e.Name()))
+		}
+		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+			err = errors.Join(err, statErr)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("stop lsphp manually: %w", err)
+	}
+	return nil
+}
+
+func reloadApache(info platform.Info, r cmdRunner, socketDir string) (reloaded bool, err error) {
+	start := time.Now()
+	// lsphp can outlive a reload, a stop and a refused configuration.
+	defer func() { err = errors.Join(err, retireLSAPISockets(socketDir, start)) }()
 	h := newApacheHandler(info, r)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

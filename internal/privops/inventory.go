@@ -851,7 +851,7 @@ var operations = []Op{
 		Privileges:       []Privilege{Root},
 		Trigger:          Operator,
 		Unsandboxed:      true,
-		Writes:           []string{"/opt/csm", "/var/log/csm-php-shield", "/etc/cagefs", "/etc/csm", "/opt/cpanel", "/opt/alt", "/usr/local/lsws", "php:runtime configuration", "service:PHP-FPM restart and web server reload"},
+		Writes:           []string{"/opt/csm", "/var/log/csm-php-shield", "/etc/cagefs", "/etc/csm", "/opt/cpanel", "/opt/alt", "/usr/local/lsws", "/var/mod_lsapi", "php:runtime configuration", "service:PHP-FPM restart and web server reload"},
 		WithoutPrivilege: "no PHP runtime blocking of uploads and temp-directory execution",
 	},
 	{
