@@ -15,6 +15,10 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `csm validate` now warns about an `infra_ips` range that covers every address. Settings refuses to save one.
 - Firewall checks now warn about blocked HAProxy listener and backend TCP ports even when the proxy is idle.
 
+### Changed
+
+- Installing, enabling, disabling or uninstalling PHP Shield now reloads Apache for you.
+
 ### Security
 
 - CSM no longer treats a client as direct when a forged or proxied visit falls on the verification window's boundary.

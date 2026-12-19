@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/platform"
@@ -81,6 +82,32 @@ func (h *apacheHandler) Reload() error {
 		return fmt.Errorf("apache reload failed: %v\n%s", err, out)
 	}
 	return nil
+}
+
+// ReloadApache gracefully reloads Apache when it is running and its
+// configuration passes the test, and reports whether it did. It checks first
+// because apachectl graceful would start an Apache the operator stopped.
+func ReloadApache(info platform.Info) (bool, error) {
+	return reloadApache(info, realCmdRunner{})
+}
+
+func reloadApache(info platform.Info, r cmdRunner) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if !slices.ContainsFunc([]string{"httpd", "apache2"}, func(unit string) bool {
+		_, err := r.Run(ctx, "systemctl", "is-active", "--quiet", unit)
+		return err == nil
+	}) {
+		return false, nil
+	}
+	h := newApacheHandler(info, r)
+	if err := h.Validate(); err != nil {
+		return false, err
+	}
+	if err := h.Reload(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // cmdRunner is the injection seam tests use to mock exec. The real

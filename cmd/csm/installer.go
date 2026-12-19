@@ -64,6 +64,8 @@ type installerOperations struct {
 	// removeWebserverIntegration removes the webserver integration snippet
 	// through its configtest-then-reload flow.
 	removeWebserverIntegration func() error
+	// reloadApache reloads Apache if it is running and reports whether it did.
+	reloadApache func() (bool, error)
 	// restoreShieldOverrides puts back the per-directory prepend settings
 	// CSM switched off, returning how many lines it restored.
 	restoreShieldOverrides func(statePath string) (int, error)
@@ -111,6 +113,7 @@ func (inst *Installer) ops() installerOperations {
 		deployLogrotate:            deployLogrotate,
 		daemonLive:                 isDaemonLive,
 		removeWebserverIntegration: removeWebserverIntegrationSnippet,
+		reloadApache:               func() (bool, error) { return webserver.ReloadApache(platform.Detect()) },
 		restoreShieldOverrides: func(statePath string) (int, error) {
 			return checks.RestoreAllShieldOverrides(context.Background(), statePath)
 		},
@@ -168,6 +171,11 @@ func (inst *Installer) ops() installerOperations {
 	} else {
 		// As below: a test operations table never rewrites account files.
 		ops.restoreShieldOverrides = func(string) (int, error) { return 0, nil }
+	}
+	// As above: a test operations table never reloads the host's Apache.
+	ops.reloadApache = custom.reloadApache
+	if ops.reloadApache == nil {
+		ops.reloadApache = func() (bool, error) { return false, nil }
 	}
 	// As above: a test operations table never changes host mail configuration.
 	ops.revertMailIntegrations = custom.revertMailIntegrations
@@ -1648,14 +1656,22 @@ func (inst *Installer) restartWebPHP() error {
 	if server == platform.WSNone {
 		server = platform.Detect().WebServer
 	}
-	switch server {
-	case platform.WSLiteSpeed:
+	if server == platform.WSLiteSpeed {
 		if err := safepath.TouchRegular(phpShieldLSPHPRestartFile, 0o644); err != nil {
 			return fmt.Errorf("restart LiteSpeed PHP manually: %w", err)
 		}
 		fmt.Println("  LiteSpeed PHP restart requested")
-	case platform.WSApache:
-		fmt.Println("  If Apache runs PHP directly, reload it with apachectl graceful")
+		return nil
+	}
+	// Not only for Apache: nginx may pass its PHP requests to one.
+	reloaded, err := inst.ops().reloadApache()
+	switch {
+	case err != nil:
+		return fmt.Errorf("reload Apache manually: %w", err)
+	case reloaded:
+		fmt.Println("  Apache reload requested")
+	case server == platform.WSApache:
+		fmt.Println("  Apache is not running as a service. If it runs PHP, reload it with apachectl graceful")
 	}
 	return nil
 }
