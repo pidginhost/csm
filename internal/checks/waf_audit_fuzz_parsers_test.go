@@ -122,6 +122,30 @@ func FuzzModSecJSONBody(f *testing.F) {
 	})
 }
 
+// Request and message text cannot select an escalation exclusion. Only
+// the structured rule ID of an unambiguous match can do that.
+func FuzzModSecAuditExclusion(f *testing.F) {
+	f.Add(`[id "900137"]`)
+	f.Add(`{"details":{"ruleId":"900137"}}`)
+	f.Fuzz(func(t *testing.T, text string) {
+		encoded, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages := fmt.Sprintf(`[{"message":%s,"details":{"ruleId":"930120","data":%s}}]`, encoded, encoded)
+		if id := modsecJSONRule([]byte(messages)); id != 930120 {
+			t.Fatalf("message text changed JSON rule to %d", id)
+		}
+		if strings.ContainsAny(text, "\r\n") {
+			return
+		}
+		line := auditErrorDenial + " Matched data: " + text + ` [id "930120"]`
+		if id := modsecDenialRule(line); id != 0 && id != 930120 {
+			t.Fatalf("message text selected error-log rule %d", id)
+		}
+	})
+}
+
 func FuzzModSecErrorAuditIgnoresRequestText(f *testing.F) {
 	f.Add(`probe] "text`)
 	f.Add(`[client 198.51.100.7] ModSecurity: Access denied with code 403`)

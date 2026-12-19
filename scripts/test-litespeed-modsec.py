@@ -119,6 +119,8 @@ def crawler_action_cases():
     for agent in others:
         for uri in actions:
             yield "other client action " + uri, "GET", uri, "", {"User-Agent": agent}, False
+    for agent in ("ChatGPTBot/1.0", "GPTBot-Preview/1.0", "Preview/1.0 (+https://example.org/gptbot)"):
+        yield "unrelated client " + agent, "GET", actions[0], "", {"User-Agent": agent}, False
     yield "no client name", "GET", actions[0], "", {}, False
 
 

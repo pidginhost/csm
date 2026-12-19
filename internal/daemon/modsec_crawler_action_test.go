@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -37,6 +38,12 @@ func TestCrawlerActionRuleMatchesNamedCrawlersOnActionLinks(t *testing.T) {
 	agentRE, queryRE := crawlerActionRule(t)
 
 	crawlers := []string{
+		"meta-externalagent", "GPTBot", "OAI-SearchBot", "ClaudeBot", "anthropic-ai",
+		"PerplexityBot", "Bytespider", "Amazonbot", "CCBot", "PetalBot", "AhrefsBot",
+		"SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "BLEXBot", "Barkrowler",
+		"ImagesiftBot", "TikTokSpider",
+		"Mozilla/5.0 (compatible;OAI-SearchBot/1.0)",
+		"Mozilla/5.0 (compatible;\tPerplexityBot)",
 		"meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)",
 		"Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)",
 		"Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
@@ -57,6 +64,11 @@ func TestCrawlerActionRuleMatchesNamedCrawlersOnActionLinks(t *testing.T) {
 	// an advertiser's landing page must keep working on these links.
 	others := []string{
 		"",
+		"ChatGPTBot/1.0",
+		"GPTBot-Preview/1.0",
+		"ClaudeBotUser/1.0",
+		"Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://example.org/gptbot)",
+		"Preview/1.0 (+https://ccbot.example.org/)",
 		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/490.0.0.0]",
 		"Mozilla/5.0 (Linux; Android 11; CUBOT NOTE 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
@@ -107,6 +119,45 @@ func TestCrawlerActionRuleMatchesNamedCrawlersOnActionLinks(t *testing.T) {
 		if queryRE.MatchString(query) {
 			t.Errorf("query must not be matched: %q", query)
 		}
+	}
+}
+
+func TestCrawlerActionEscalationToggle(t *testing.T) {
+	for server, line := range map[string]string{
+		"apache":    modsecApacheLine("203.0.113.74", "900137", crawlerActionMsg, ""),
+		"litespeed": strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900137"`, 1),
+	} {
+		t.Run(server, func(t *testing.T) {
+			resetModSecState()
+			t.Cleanup(resetModSecState)
+			installModSecRegistryForTest(t, map[int]string{900137: "deny"})
+			withGlobalStore(t, func(db *store.DB) {
+				cfg := &config.Config{}
+				cfg.Thresholds.ModSecEscalationHits = 3
+				for hit := 1; hit <= 5; hit++ {
+					got := parseModSecLogLineDeduped(line, cfg)
+					if hit == 1 {
+						if len(got) != 1 || got[0].Check != "modsec_block_realtime" {
+							t.Fatalf("first denial = %+v, want one HTTP block", got)
+						}
+					} else if len(got) != 0 {
+						t.Fatalf("excluded hit %d emitted %+v", hit, got)
+					}
+				}
+				if err := db.RemoveModSecNoEscalateRule(900137); err != nil {
+					t.Fatal(err)
+				}
+				for hit := 1; hit <= 3; hit++ {
+					got := parseModSecLogLineDeduped(line, cfg)
+					if hit < 3 && len(got) != 0 {
+						t.Fatalf("excluded history counted on hit %d: %+v", hit, got)
+					}
+					if hit == 3 && (len(got) != 1 || got[0].Check != "modsec_csm_block_escalation") {
+						t.Fatalf("operator-enabled escalation = %+v", got)
+					}
+				}
+			})
+		})
 	}
 }
 

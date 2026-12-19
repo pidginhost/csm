@@ -71,7 +71,7 @@ Repeated ModSecurity deny events from one IP emit an escalation finding that fee
 - Disabling a rule's firewall escalation excludes both new events and retained evidence from later blocking decisions.
 - Existing firewall bans keep their configured expiry.
 
-### The default exclusions for browser-marked requests
+### Default escalation exclusions
 
 CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions and the [crawler action-link filter](#crawler-action-link-filter) once, including on upgrade, and keeps later operator changes. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
 
@@ -150,7 +150,7 @@ PHP handles that field before any script runs, which leaves the web server as th
 | Another method, with both `Origin` and `Sec-Fetch-Site` absent | The first-deny escalation rule handles it. |
 | Another method, marked by a browser | The separate rule handles it. That rule's escalation is off by default. |
 
-Keep the default escalation exclusion for that browser-marked rule, to avoid browser-steered bans. See [The default exclusions for browser-marked requests](#the-default-exclusions-for-browser-marked-requests). A browser whose extension or proxy strips `Origin` on a plain-HTTP request can still reach the first-deny rule.
+Keep the default escalation exclusion for that browser-marked rule, to avoid browser-steered bans. See [Default escalation exclusions](#default-escalation-exclusions). A browser whose extension or proxy strips `Origin` on a plain-HTTP request can still reach the first-deny rule.
 
 ### WordPress comment payload filter
 
@@ -182,12 +182,12 @@ The filter has these limits:
 
 ### Crawler action-link filter
 
-A shop page links to actions: add a product to the cart, remove a cart line, add to or remove from a wishlist. Each such request builds an uncached page and writes a session. A crawler that follows them all can keep a hosting account at its CPU limit, even when `robots.txt` disallows the links.
+Shop links can add or remove a product, undo a removal or update a wishlist. Each such request builds an uncached page and writes a session. A crawler that follows them all can keep a hosting account at its CPU limit, even when `robots.txt` disallows the links.
 
 Rule `900137` answers 403 when both of these hold:
 
 - The client names itself as a crawler that collects pages in bulk for AI training or SEO tools: `meta-externalagent`, `GPTBot`, `OAI-SearchBot`, `ClaudeBot`, `anthropic-ai`, `PerplexityBot`, `Bytespider`, `Amazonbot`, `CCBot`, `PetalBot`, `AhrefsBot`, `SemrushBot`, `MJ12bot`, `DotBot`, `DataForSeoBot`, `BLEXBot`, `Barkrowler`, `ImagesiftBot` or `TikTokSpider`, in any letter case.
-- The query string has a field named `add-to-cart`, `remove_item`, `undo_item`, `add_to_wishlist` or `remove_from_wishlist`.
+- The raw query contains `add-to-cart=`, `remove_item=`, `undo_item=`, `add_to_wishlist=` or `remove_from_wishlist=` at the start or after `&`, in any letter case.
 
 The same crawlers keep reading every other page, including product listings and filter links.
 
@@ -200,9 +200,9 @@ The same crawlers keep reading every other page, including product listings and 
 | Fetchers acting for one person, such as `ChatGPT-User` | Not matched. |
 | A listed crawler | 403 from `900137`. |
 
-The rule's escalation is off by default, so a denial never counts toward a firewall block. A crawler's addresses also carry its link-preview fetches, and the name is whatever the client sends. Keep the default exclusion. See [The default exclusions for browser-marked requests](#the-default-exclusions-for-browser-marked-requests).
+By default, the live monitor excludes these denials from firewall escalation. A crawler's addresses also carry its link-preview fetches, and the name is whatever the client sends. Keep the default exclusion. See [Default escalation exclusions](#default-escalation-exclusions).
 
-The filter matches the crawler by the name it sends. It does not cover a client that sends a browser's name.
+The filter matches a complete crawler name in the User-Agent header. A longer product name or a crawler name in a contact URL does not qualify. A crawler that identifies itself as a browser passes this filter.
 
 ## Web UI Pages
 
@@ -279,6 +279,8 @@ Scheduled audit scans read these formats:
 - libmodsecurity 3 JSON logs.
 
 Counts use the recorded client address and the denial action or response status. Request and response content cannot select another client or cancel another client's counts. The `web_server.modsec_audit_logs` setting selects the candidate logs.
+
+Scheduled scans honor the same [escalation exclusions](#default-escalation-exclusions) as the live monitor when the log identifies the denying rule. A concurrent index or a status code alone cannot identify the rule. Denials with missing or ambiguous rule information still count.
 
 Only complete transactions within the recent line window contribute to these counts.
 
