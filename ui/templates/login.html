@@ -11,12 +11,16 @@
     <script src="{{asset "js/theme-init.js"}}"></script>
 </head>
 <body class="d-flex flex-column">
-    <div class="page page-center">
+    <main class="page page-center">
         <div class="container container-tight py-4">
             <div class="card card-md">
                 <div class="card-body">
-                    <h2 class="h2 text-center mb-4">CSM - Continuous Security Monitor</h2>
-                    {{if .Error}}<div class="alert alert-danger">{{.Error}}</div>{{end}}
+                    <div class="text-center mb-4">
+                        <img src="{{asset "img/favicon.svg"}}" width="44" height="44" alt="" class="mb-2">
+                        <h1 class="h2 mb-1">Sign in to CSM</h1>
+                        <div class="text-muted">Continuous Security Monitor</div>
+                    </div>
+                    {{if .Error}}<div class="alert alert-danger" role="alert">{{.Error}}</div>{{end}}
                     <form id="login-form" method="POST" action="/login" autocomplete="off">
                         <div class="mb-3">
                             <label class="form-label" for="login-token">Authentication Token</label>
@@ -33,7 +37,7 @@
                 </div>
             </div>
         </div>
-    </div>
+    </main>
     <script src="{{asset "js/login.js"}}"></script>
 </body>
 </html>

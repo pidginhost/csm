@@ -24,11 +24,18 @@
                 </button>
                 <div class="navbar-brand navbar-brand-autodark">
                     <a href="/dashboard" class="text-decoration-none">
-                        <span class="text-primary">CSM</span><span class="csm-sidebar-brand-rest">Continuous Security Monitor</span>
+                        <img src="{{asset "img/favicon.svg"}}" width="32" height="32" alt="">
+                        <span>CSM<span class="csm-sidebar-brand-rest">Continuous Security Monitor</span></span>
                     </a>
                 </div>
+                <button type="button" class="csm-palette-open" id="csm-palette-open" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" title="Jump to page or account (Ctrl K or Cmd K)">
+                    <i class="ti ti-search" aria-hidden="true"></i>
+                    <span class="d-none d-lg-inline">Jump to page</span>
+                    <span class="visually-hidden d-lg-none">Jump to page or account</span>
+                    <kbd>Ctrl K</kbd>
+                </button>
                 <div class="collapse navbar-collapse" id="csm-sidebar-menu">
-                    <nav id="csm-nav" class="navbar-nav pt-lg-3" aria-label="Main">
+                    <nav id="csm-nav" class="navbar-nav" aria-label="Main">
                         <div class="csm-nav-group" data-csm-nav-group="overview">
                             <button class="csm-nav-group__toggle" type="button" data-csm-nav-toggle="overview" aria-expanded="true" aria-controls="csm-nav-overview">
                                 <span>Overview</span>
@@ -174,20 +181,22 @@
         <div class="page-wrapper">
             <header class="navbar navbar-light d-print-none csm-topbar" aria-label="Utility">
                 <div class="container-xl">
-                    <div class="navbar-nav flex-row order-md-last gap-2 ms-auto">
-                        <span id="csm-sse-pill" class="d-none csm-sse-pill" role="status" aria-live="polite" title="Live updates">
-                            <span class="csm-sse-pill__dot" aria-hidden="true"></span>
-                            <span class="csm-sse-pill__label">Live</span>
-                        </span>
-                        <span id="csm-refresh-pill" class="d-none align-items-center text-muted small">
-                            <span id="csm-refresh-age" data-csm-empty="Never updated">Never updated</span>
-                        </span>
-                        <button id="csm-refresh-now" class="btn btn-ghost-secondary btn-sm d-none" title="Refresh now" aria-label="Refresh now">
-                            <i class="ti ti-refresh"></i>
-                        </button>
-                        <button id="csm-refresh-toggle" class="btn btn-ghost-secondary btn-sm d-none" title="Auto-refresh: on (click to pause)" aria-label="Pause auto-refresh" aria-pressed="true">
-                            <i class="ti ti-player-pause"></i>
-                        </button>
+                    <div class="navbar-nav flex-row w-100">
+                        <div class="csm-refresh-controls">
+                            <span id="csm-sse-pill" class="d-none csm-sse-pill" role="status" aria-live="polite" title="Live updates">
+                                <span class="csm-sse-pill__dot" aria-hidden="true"></span>
+                                <span class="csm-sse-pill__label">Live</span>
+                            </span>
+                            <span id="csm-refresh-pill" class="d-none align-items-center text-muted small">
+                                <span id="csm-refresh-age" data-csm-empty="Never updated">Never updated</span>
+                            </span>
+                            <button id="csm-refresh-now" class="btn btn-ghost-secondary btn-sm d-none" title="Refresh now" aria-label="Refresh now">
+                                <i class="ti ti-refresh"></i>
+                            </button>
+                            <button id="csm-refresh-toggle" class="btn btn-ghost-secondary btn-sm d-none" title="Auto-refresh: on (click to pause)" aria-label="Pause auto-refresh" aria-pressed="true">
+                                <i class="ti ti-player-pause"></i>
+                            </button>
+                        </div>
                         <a id="csm-whats-new" href="https://github.com/pidginhost/csm/releases" target="_blank" rel="noopener" class="btn btn-ghost-secondary btn-sm position-relative d-none" title="What's new in this release" aria-label="What's new">
                             <i class="ti ti-gift"></i>
                             <span class="csm-whats-new-dot position-absolute" aria-hidden="true"></span>
@@ -209,7 +218,7 @@
                         <form method="post" action="/logout">
                             <input type="hidden" name="csrf_token" value="{{csrfToken}}">
                             <button type="submit" class="btn btn-ghost-secondary btn-sm" aria-label="Log out">
-                                <i class="ti ti-logout" aria-hidden="true"></i><span class="d-none d-sm-inline">&nbsp;Logout</span>
+                                <i class="ti ti-logout" aria-hidden="true"></i><span class="d-none d-sm-inline">&nbsp;Log out</span>
                             </button>
                         </form>
                     </div>

@@ -28,7 +28,11 @@ Account detail (`/account?name=<account>`) is not in the sidebar. These places l
 - the accounts targeted in a Threat Intel lookup
 - the dashboard's accounts-at-risk card
 
-The command palette opens an account typed by name, and also lists Sessions. The header links to session management.
+Choose **Jump to page** in the sidebar or the search icon beside the CSM logo on smaller screens. You can also press `Ctrl-K` or `Cmd-K`. Type a page or account name, then select a result. Page matches appear first. Press `Esc` or use the close button to return to the previous control.
+
+Sessions is available in both the command palette and the header.
+
+In searchable tables, **No matches** means the current search or filters exclude all rows. Choose **Clear search** in the table footer to remove the search text and keep the other filters.
 
 ## Pages
 
@@ -97,7 +101,8 @@ Commands, file paths, sockets and environment variable names are shown read-only
 The Findings page lists active findings. It has:
 
 - search, and filters by check and account
-- a grouping toggle in the header
+- list, account and check type views on the Active tab
+- CSV and JSON exports of the visible active findings
 - a detail panel
 - fix, dismiss and suppress actions on each finding
 - a permanent Block for findings that report an attacker address
@@ -110,7 +115,9 @@ The open finding is kept in the URL as `?key=<finding key>`, so the link reopens
 
 ### History tab
 
-The History tab is a paginated archive of all findings, newest first. Search also matches the recorded hosting account. Date range and severity filters apply to both the list and its CSV export. A page holds 25 to 200 rows (`hperpage`). `window=24h` (1 to 720 hours) shows a rolling window instead of calendar days.
+The History tab has its own CSV export. Grouping and bulk actions are available only on the Active tab.
+
+History lists all findings, newest first. Search also matches the recorded hosting account. Date range and severity filters apply to both the list and its CSV export. A page holds 25 to 200 rows (`hperpage`). `window=24h` (1 to 720 hours) shows a rolling window instead of calendar days.
 
 ### Actions on a finding
 

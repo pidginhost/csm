@@ -138,7 +138,7 @@ func TestTopbarControlsShareOneCenterLine(t *testing.T) {
 			t.Errorf("header label loses its space after the icon: %s", label)
 		}
 	}
-	if !strings.Contains(header, `&nbsp;Logout</span>`) {
+	if !strings.Contains(header, `&nbsp;Log out</span>`) {
 		t.Error("logout label missing from the header")
 	}
 }

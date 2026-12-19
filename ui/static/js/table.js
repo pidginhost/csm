@@ -312,7 +312,7 @@ CSM.Table.prototype._buildControls = function(opts) {
     if (!controls) {
         controls = document.createElement('div');
         controls.id = controlsId;
-        controls.className = 'card-footer d-flex justify-content-between align-items-center';
+        controls.className = 'card-footer d-flex flex-wrap gap-2 justify-content-between align-items-center';
         var tabPane = this.table.closest('.tab-pane');
         var card = this.table.closest('.card');
         // Keep controls in an inner per-tab card when one exists. If the only
@@ -323,6 +323,12 @@ CSM.Table.prototype._buildControls = function(opts) {
         this._createdControls = true;
     }
     this.controlsEl = controls;
+    // Keep the live region mounted when the page buttons are rebuilt.
+    this.summaryEl = document.createElement('span');
+    this.summaryEl.className = 'text-muted small';
+    this.summaryEl.setAttribute('role', 'status');
+    this.actionsEl = document.createElement('div');
+    controls.replaceChildren(this.summaryEl, this.actionsEl);
 };
 
 CSM.Table.prototype.destroy = function() {
@@ -346,6 +352,8 @@ CSM.Table.prototype.destroy = function() {
         if (CSM._tableInstances[j] === this) CSM._tableInstances.splice(j, 1);
     }
     this.controlsEl = null;
+    this.summaryEl = null;
+    this.actionsEl = null;
     this.countTargetEl = null;
     this.allRows = [];
     this.filteredRows = [];
@@ -492,16 +500,21 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
     var totalAll = this.allRows ? this.allRows.length : total;
     var suffix = (total < totalAll) ? ' (' + totalAll + ' total)' : '';
     var countText = 'Showing ' + start + '\u2013' + end + ' of ' + total + suffix;
+    if (!total) countText = totalAll ? 'No matches' + suffix : 'No results';
     if (this.countTargetEl) {
         this.countTargetEl.textContent = countText;
     }
     if (!this.controlsEl) return;
-    var html = '<span class="text-muted small">' + countText + '</span>';
+    if (this.summaryEl.textContent !== countText) this.summaryEl.textContent = countText;
+    var html = '';
+    if (!total && totalAll && this.searchText && this._searchInput) {
+        html += '<button type="button" class="btn btn-sm btn-ghost-secondary" data-clear-search>Clear search</button>';
+    }
 
     if (totalPages > 1) {
-        html += '<div class="d-flex gap-1">';
+        html += '<div class="csm-table-pages" role="group" aria-label="Pagination">';
         if (this.currentPage > 1) {
-            html += '<button class="btn btn-sm btn-ghost-secondary" data-page="' + (this.currentPage - 1) + '">Previous</button>';
+            html += '<button type="button" class="btn btn-sm btn-ghost-secondary" data-page="' + (this.currentPage - 1) + '">Previous</button>';
         }
 
         // Page numbers (show max 7)
@@ -511,14 +524,14 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
 
         for (var p = startPage; p <= endPage; p++) {
             if (p === this.currentPage) {
-                html += '<button class="btn btn-sm btn-primary" disabled>' + p + '</button>';
+                html += '<button type="button" class="btn btn-sm btn-primary" aria-current="page" aria-label="Page ' + p + '" disabled>' + p + '</button>';
             } else {
-                html += '<button class="btn btn-sm btn-ghost-secondary" data-page="' + p + '">' + p + '</button>';
+                html += '<button type="button" class="btn btn-sm btn-ghost-secondary" data-page="' + p + '" aria-label="Page ' + p + '">' + p + '</button>';
             }
         }
 
         if (this.currentPage < totalPages) {
-            html += '<button class="btn btn-sm btn-ghost-secondary" data-page="' + (this.currentPage + 1) + '">Next</button>';
+            html += '<button type="button" class="btn btn-sm btn-ghost-secondary" data-page="' + (this.currentPage + 1) + '">Next</button>';
         }
         html += '</div>';
     }
@@ -528,7 +541,17 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
     var active = document.activeElement;
     var refocus = active && active !== this.controlsEl && this.controlsEl.contains(active) ? active.textContent : null;
 
-    this.controlsEl.innerHTML = html;
+    this.actionsEl.hidden = !html;
+    this.actionsEl.innerHTML = html;
+
+    // Use the normal input path so URL state follows the edit and other
+    // filters stay in effect.
+    var clear = this.controlsEl.querySelector('[data-clear-search]');
+    if (clear) clear.addEventListener('click', function() {
+        self._searchInput.value = '';
+        self._searchInput.focus();
+        self._searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
 
     // Bind page buttons
     var buttons = this.controlsEl.querySelectorAll('[data-page]');

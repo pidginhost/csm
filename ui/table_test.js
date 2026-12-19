@@ -110,3 +110,52 @@ test('a saved search comes back as typed and still filters', async () => {
     assert.equal(search.value, 'AlP');
     assert.deepEqual(visibleRows(page), ['alpha']);
 });
+
+test('a search with no matches can be cleared without losing the other filters', async () => {
+    const page = loadPage('<input id="s"><select id="type"><option value="all">All</option>' +
+        '<option value="a">A</option></select><table id="t"><tbody>' +
+        '<tr data-kind="a"><td>Alpha</td></tr><tr data-kind="b"><td>Beta</td></tr></tbody></table>',
+        RUNTIME.concat(['table.js']));
+    const doc = page.document;
+    const search = doc.getElementById('s');
+    search.value = 'missing';
+    page.run("new CSM.Table({ tableId: 't', searchId: 's', filters: [{ id: 'type', attr: 'data-kind' }] })");
+    const type = doc.getElementById('type');
+    type.value = 'a';
+    type.dispatchEvent(new page.window.Event('change'));
+    const footer = doc.getElementById('t-controls');
+    assert.match(footer.textContent, /No matches/);
+    const clear = footer.querySelector('button');
+    assert.equal(clear.textContent, 'Clear search');
+    let notified = false;
+    search.addEventListener('input', () => { notified = true; });
+    clear.click();
+    assert.equal(doc.activeElement, search);
+    assert.equal(notified, true);
+    await wait(350);
+    assert.equal(search.value, '');
+    assert.equal(type.value, 'a');
+    assert.deepEqual(visibleRows(page), ['Alpha']);
+    assert.doesNotMatch(footer.textContent, /No matches|Clear search/);
+});
+
+test('a table with no data reports an empty list and no filter action', () => {
+    const page = tablePage([]);
+    page.run("new CSM.Table({ tableId: 't', searchId: 's' })");
+    assert.equal(page.document.getElementById('t-controls').textContent, 'No results');
+});
+
+test('the pager identifies the current page and labels numbered buttons', () => {
+    const page = tablePage(['alpha', 'beta', 'gamma']);
+    page.run("new CSM.Table({ tableId: 't', perPage: 1 })");
+    const footer = page.document.getElementById('t-controls');
+    const status = footer.querySelector('[role="status"]');
+    assert.match(status.textContent, /Showing 1.1 of 3/);
+    const second = footer.querySelector('[data-page="2"]');
+    assert.equal(second.getAttribute('aria-label'), 'Page 2');
+    second.click();
+    assert.ok(footer.contains(status), 'the live region must stay mounted across page changes');
+    assert.match(status.textContent, /Showing 2.2 of 3/);
+    assert.equal(footer.querySelector('[aria-current="page"]').textContent, '2');
+    assert.equal(footer.querySelectorAll('[aria-current="page"]').length, 1);
+});
