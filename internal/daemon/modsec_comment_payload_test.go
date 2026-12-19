@@ -26,11 +26,23 @@ func commentPayloadChainByID(t *testing.T, id int) string {
 	}
 	for _, rule := range rules {
 		if rule.ID == id {
-			return rule.Raw
+			return ruleDirectives(rule.Raw)
 		}
 	}
 	t.Fatalf("rule %d missing from the shipped rules", id)
 	return ""
+}
+
+// ruleDirectives drops comment and blank lines. The parser keeps the lines
+// that follow a rule with it, which are the next rule's comment.
+func ruleDirectives(raw string) string {
+	var kept []string
+	for _, line := range strings.Split(raw, "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
 }
 
 func commentPayloadChain(t *testing.T) string { return commentPayloadChainByID(t, 900135) }

@@ -14,6 +14,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - `csm doctor`, `csm validate --deep` and the Web UI firewall save now warn when the firewall policy would refuse connections that are open on the host.
 - `csm validate` now warns about an `infra_ips` range that covers every address. Settings refuses to save one.
 - Firewall checks now warn about blocked HAProxy listener and backend TCP ports even when the proxy is idle.
+- CSM's ModSecurity rules now refuse AI and SEO crawlers on shop add-to-cart, cart-removal and wishlist action links.
 
 ### Changed
 

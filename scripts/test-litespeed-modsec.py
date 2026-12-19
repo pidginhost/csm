@@ -102,12 +102,33 @@ def combined_cases():
     yield "session with strong simulation", "GET", "/wp-json/wp/v2/users", SESSION + "; " + STRONG, {}, False
 
 
+META_CRAWLER = "meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+
+def crawler_action_cases():
+    crawlers = (META_CRAWLER, "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)", "mozilla/5.0 (compatible; claudebot/1.0)", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)")
+    actions = ("/shop/?add-to-cart=123", "/shop/page/2/?filter_color=white&query_type_color=or&add-to-cart=123", "/?ADD-TO-CART=1", "/shop/?add_to_wishlist=9&_wpnonce=0123456789", "/wishlist/?remove_from_wishlist=9", "/cart/?remove_item=0123456789abcdef&_wpnonce=0123456789", "/cart/?paged=2&undo_item=0123456789abcdef")
+    for agent in crawlers:
+        for uri in actions:
+            yield "crawler action " + uri, "GET", uri, "", {"User-Agent": agent}, True
+    yield "crawler action HEAD", "HEAD", actions[0], "", {"User-Agent": META_CRAWLER}, True
+    for uri in ("/", "/shop/", "/shop/?filter_color=white&query_type_color=or", "/?s=add-to-cart=1", "/shop/?quick-add-to-cart=1", "/shop/?next=%26add-to-cart%3D1", "/add-to-cart=1/"):
+        yield "crawler page " + uri, "GET", uri, "", {"User-Agent": META_CRAWLER}, False
+    others = (BROWSER, "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "AdsBot-Google (+http://www.google.com/adsbot.html)", "Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://openai.com/bot)", "Mozilla/5.0 (Linux; Android 11; CUBOT NOTE 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+    for agent in others:
+        for uri in actions:
+            yield "other client action " + uri, "GET", uri, "", {"User-Agent": agent}, False
+    yield "no client name", "GET", actions[0], "", {}, False
+
+
 ENUM_HELPERS = ("900130", "900131", "900132")
 GROUPS = (
     ("role simulation", ("900128", "900129"), role_simulation_cases),
     ("user enumeration", ("900112", *ENUM_HELPERS), user_enumeration_cases),
     ("user enumeration disabled", ENUM_HELPERS, user_enumeration_disabled_cases),
     ("combined protections", ("900112", "900128", "900129", *ENUM_HELPERS), combined_cases),
+    ("crawler action links", ("900137",), crawler_action_cases),
 )
 
 

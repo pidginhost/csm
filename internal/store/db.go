@@ -216,28 +216,33 @@ const (
 	modsecNoEscalateSeededKey               = "modsec:no_escalate_seeded"
 	modsecNoEscalateBrowserSeededKey        = "modsec:no_escalate_seeded_900134"
 	modsecNoEscalateCommentBrowserSeededKey = "modsec:no_escalate_seeded_900136"
+	modsecNoEscalateCrawlerActionSeededKey  = "modsec:no_escalate_seeded_900137"
 	defaultModSecNoEscalateWPEnumerationID  = 900112
 	defaultModSecNoEscalateBrowserUploadID  = 900134
 	defaultModSecNoEscalateBrowserCommentID = 900136
+	defaultModSecNoEscalateCrawlerActionID  = 900137
 )
 
-// browserSteeredRuleSeeds are rules a third-party page can trip from a
-// visitor's browser: upload progress fields and comment payloads. Their
-// denies must not ban the visitor. Each is added once, also on upgrade; an
-// operator can turn its escalation back on.
-var browserSteeredRuleSeeds = []struct {
+// denyOnlyRuleSeeds are rules whose denies must not ban the sender. A
+// third-party page can trip the first two from a visitor's browser: upload
+// progress fields and comment payloads. The third refuses named crawlers on
+// shop action links, and a crawler's addresses also carry its link previews.
+// Each is added once, also on upgrade; an operator can turn its escalation
+// back on.
+var denyOnlyRuleSeeds = []struct {
 	key string
 	id  int
 }{
 	{modsecNoEscalateBrowserSeededKey, defaultModSecNoEscalateBrowserUploadID},
 	{modsecNoEscalateCommentBrowserSeededKey, defaultModSecNoEscalateBrowserCommentID},
+	{modsecNoEscalateCrawlerActionSeededKey, defaultModSecNoEscalateCrawlerActionID},
 }
 
 func (db *DB) seedDefaultModSecNoEscalateRules() error {
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("meta"))
 		pending := meta.Get([]byte(modsecNoEscalateSeededKey)) == nil
-		for _, seed := range browserSteeredRuleSeeds {
+		for _, seed := range denyOnlyRuleSeeds {
 			pending = pending || meta.Get([]byte(seed.key)) == nil
 		}
 		if !pending {
@@ -252,7 +257,7 @@ func (db *DB) seedDefaultModSecNoEscalateRules() error {
 			// WordPress user enumeration is blocked at the HTTP layer only.
 			ids = append(ids, defaultModSecNoEscalateWPEnumerationID)
 		}
-		for _, seed := range browserSteeredRuleSeeds {
+		for _, seed := range denyOnlyRuleSeeds {
 			if meta.Get([]byte(seed.key)) == nil && !slices.Contains(ids, seed.id) {
 				ids = append(ids, seed.id)
 			}
@@ -267,7 +272,7 @@ func (db *DB) seedDefaultModSecNoEscalateRules() error {
 		if err := meta.Put([]byte(modsecNoEscalateSeededKey), []byte("1")); err != nil {
 			return err
 		}
-		for _, seed := range browserSteeredRuleSeeds {
+		for _, seed := range denyOnlyRuleSeeds {
 			if err := meta.Put([]byte(seed.key), []byte("1")); err != nil {
 				return err
 			}

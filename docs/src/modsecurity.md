@@ -73,7 +73,7 @@ Repeated ModSecurity deny events from one IP emit an escalation finding that fee
 
 ### The default exclusions for browser-marked requests
 
-CSM adds the default escalation exclusions for browser-marked upload progress requests and browser-marked comment submissions once, including on upgrade, and keeps later operator changes. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
+CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions and the [crawler action-link filter](#crawler-action-link-filter) once, including on upgrade, and keeps later operator changes. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
 
 If the saved exclusions cannot be read, CSM keeps running and blocking requests but pauses ModSecurity firewall escalation. The rules page reports the error and does not overwrite the exclusions. The next start retries the default update.
 
@@ -179,6 +179,30 @@ The filter has these limits:
 - Review and form plugins that post to their own endpoints are outside its scope.
 - Comments created through the WordPress REST API are not inspected.
 - The filter looks for nearby signs of script markup. It can miss unusually long or widely separated attributes.
+
+### Crawler action-link filter
+
+A shop page links to actions: add a product to the cart, remove a cart line, add to or remove from a wishlist. Each such request builds an uncached page and writes a session. A crawler that follows them all can keep a hosting account at its CPU limit, even when `robots.txt` disallows the links.
+
+Rule `900137` answers 403 when both of these hold:
+
+- The client names itself as a crawler that collects pages in bulk for AI training or SEO tools: `meta-externalagent`, `GPTBot`, `OAI-SearchBot`, `ClaudeBot`, `anthropic-ai`, `PerplexityBot`, `Bytespider`, `Amazonbot`, `CCBot`, `PetalBot`, `AhrefsBot`, `SemrushBot`, `MJ12bot`, `DotBot`, `DataForSeoBot`, `BLEXBot`, `Barkrowler`, `ImagesiftBot` or `TikTokSpider`, in any letter case.
+- The query string has a field named `add-to-cart`, `remove_item`, `undo_item`, `add_to_wishlist` or `remove_from_wishlist`.
+
+The same crawlers keep reading every other page, including product listings and filter links.
+
+| Client | What happens on an action link |
+|--------|--------------------------------|
+| Browsers | Not matched. |
+| Search engines such as Googlebot and bingbot | Not matched. |
+| Link-preview fetchers such as `facebookexternalhit` | Not matched. |
+| Ad landing-page checkers such as `AdsBot-Google` and `Storebot-Google` | Not matched. |
+| Fetchers acting for one person, such as `ChatGPT-User` | Not matched. |
+| A listed crawler | 403 from `900137`. |
+
+The rule's escalation is off by default, so a denial never counts toward a firewall block. A crawler's addresses also carry its link-preview fetches, and the name is whatever the client sends. Keep the default exclusion. See [The default exclusions for browser-marked requests](#the-default-exclusions-for-browser-marked-requests).
+
+The filter matches the crawler by the name it sends. It does not cover a client that sends a browser's name.
 
 ## Web UI Pages
 
