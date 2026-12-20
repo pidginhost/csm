@@ -238,7 +238,11 @@ func autoFixDescription(r store.AuditResult, installs []phpInstall) string {
 		if len(dirs) == 0 {
 			return ""
 		}
-		return fmt.Sprintf("Writes %s = Off to %s and restarts PHP.", key, strings.Join(phpDropInPaths(dirs), ", "))
+		desc := fmt.Sprintf("Writes %s = Off to %s and restarts PHP.", key, strings.Join(phpDropInPaths(dirs), ", "))
+		if platform.Detect().WebServer != platform.WSLiteSpeed {
+			desc += " Also reloads Apache if running."
+		}
+		return desc
 	}
 	return ""
 }
@@ -1184,7 +1188,7 @@ func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []Hardening
 		p.priors = append(p.priors, readUndoPrior(r.Name))
 	}
 
-	written := false
+	var partial []int
 	var completed []HardeningFixResult
 	for _, p := range plans {
 		var err error
@@ -1197,7 +1201,6 @@ func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []Hardening
 				err = fmt.Errorf("updating %s: %w", path, err)
 				break
 			}
-			written = true
 			for i := range undo {
 				undo[i] = append(undo[i], prev[i])
 				// The next directory can fail or stall. Save the completed
@@ -1209,14 +1212,21 @@ func applyPHPFixes(items []store.AuditResult, installs []phpInstall) []Hardening
 			if err != nil {
 				res := failed(r, err)
 				res.Message += notes[i]
+				// Earlier SAPIs still take effect even if a later write failed.
+				if len(undo[i]) > 0 {
+					partial = append(partial, len(out))
+				}
 				out = append(out, res)
 				continue
 			}
 			completed = append(completed, applied(r, fmt.Sprintf("%s = Off written to %s.", p.keys[i], strings.Join(phpDropInPaths(p.dirs), ", "))+notes[i]))
 		}
 	}
-	if written {
+	if len(partial) > 0 || len(completed) > 0 {
 		msg := reloadPHP()
+		for _, i := range partial {
+			out[i].Message += " " + msg
+		}
 		for i := range completed {
 			completed[i].Message += " " + msg
 		}

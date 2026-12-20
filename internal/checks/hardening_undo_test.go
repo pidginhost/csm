@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -90,6 +91,7 @@ func recordCommands(t *testing.T) *[]string {
 // what a PHP reload runs.
 func withPHPRestartLogged(t *testing.T) *[]string {
 	t.Helper()
+	withPHPWebServer(t, platform.WSApache)
 	old := hardeningPHPFPMRestart
 	hardeningPHPFPMRestart = filepath.Join(t.TempDir(), "missing-restart-script")
 	t.Cleanup(func() { hardeningPHPFPMRestart = old })

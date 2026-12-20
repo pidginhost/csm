@@ -372,17 +372,7 @@ func TestPHPInstallScanDirsCoverEveryDebianSAPI(t *testing.T) {
 
 func TestApplyPHPFixesWritesEverySAPIAndReloadsIt(t *testing.T) {
 	ver, dirs := debianPHPTree(t, "cli", "fpm", "apache2")
-	hardeningPHPFPMRestart = filepath.Join(t.TempDir(), "missing-restart-script")
-	t.Cleanup(func() { hardeningPHPFPMRestart = "/scripts/restartsrv_apache_php_fpm" })
-	var calls []string
-	withMockCmd(t, &mockCmd{run: func(name string, args ...string) ([]byte, error) {
-		calls = append(calls, name+" "+strings.Join(args, " "))
-		return nil, nil
-	}})
-	withApacheReload(t, func() (bool, error) {
-		calls = append(calls, "reload Apache")
-		return true, nil
-	})
+	calls := withPHPRestartLogged(t)
 	installs := []phpInstall{{shortID: "82", scanDir: filepath.Join(ver, "cli", "conf.d")}}
 	out := applyPHPFixes([]store.AuditResult{{Name: "php_expose_82"}}, installs)
 	if len(out) != 1 || out[0].Status != "applied" {
@@ -397,11 +387,16 @@ func TestApplyPHPFixesWritesEverySAPIAndReloadsIt(t *testing.T) {
 			t.Errorf("message does not name %s: %q", d, out[0].Message)
 		}
 	}
-	for _, want := range []string{"systemctl try-reload-or-restart php*-fpm.service", "reload Apache"} {
-		if !slices.Contains(calls, want) {
-			t.Errorf("calls = %v, missing %q", calls, want)
-		}
+	if want := []string{"systemctl try-reload-or-restart php*-fpm.service", "reload Apache"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls = %v, want %v", *calls, want)
 	}
+}
+
+func withPHPWebServer(t *testing.T, server platform.WebServer) {
+	t.Helper()
+	platform.ResetForTest()
+	t.Cleanup(platform.ResetForTest)
+	platform.SetOverrides(platform.Overrides{WebServer: &server})
 }
 
 // withApacheReload stands in for the Apache reload.
@@ -431,9 +426,7 @@ func TestApplyPHPFixesReloadsApache(t *testing.T) {
 		"litespeed runs sites": {platform.WSLiteSpeed, true, nil, 0, " PHP-FPM services restarted."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			platform.ResetForTest()
-			t.Cleanup(platform.ResetForTest)
-			platform.SetOverrides(platform.Overrides{WebServer: &tc.server})
+			withPHPWebServer(t, tc.server)
 			withPHPReloadStubbed(t)
 			calls := 0
 			withApacheReload(t, func() (bool, error) {
@@ -441,7 +434,13 @@ func TestApplyPHPFixesReloadsApache(t *testing.T) {
 				return tc.reloaded, tc.err
 			})
 			dir := t.TempDir()
-			out := applyPHPFixes([]store.AuditResult{{Name: "php_expose_82"}}, []phpInstall{{shortID: "82", scanDir: dir}})
+			item := store.AuditResult{Name: "php_expose_82"}
+			installs := []phpInstall{{shortID: "82", scanDir: dir}}
+			desc := autoFixDescription(item, installs)
+			if strings.Contains(desc, "reloads Apache if running") != (tc.calls == 1) {
+				t.Errorf("preview = %q, want %d Apache reload attempts", desc, tc.calls)
+			}
+			out := applyPHPFixes([]store.AuditResult{item}, installs)
 			if len(out) != 1 || out[0].Status != "applied" {
 				t.Fatalf("results = %+v", out)
 			}
@@ -450,6 +449,42 @@ func TestApplyPHPFixesReloadsApache(t *testing.T) {
 			}
 			if !strings.HasSuffix(out[0].Message, tc.want) {
 				t.Errorf("message = %q, want it to end in %q", out[0].Message, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyPHPFixesReportsReloadAfterPartialWrite(t *testing.T) {
+	for _, failing := range []string{"apache2", "fpm"} {
+		t.Run(failing, func(t *testing.T) {
+			withHardeningUndoDir(t)
+			withPHPWebServer(t, platform.WSApache)
+			withPHPReloadStubbed(t)
+			calls := 0
+			withApacheReload(t, func() (bool, error) {
+				calls++
+				return true, errors.New("stop lsphp manually")
+			})
+			ver, _ := debianPHPTree(t, "cli", "apache2", "fpm")
+			blocked := filepath.Join(ver, failing, "conf.d", hardeningPHPIniName)
+			if err := os.Mkdir(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			installs := []phpInstall{{shortID: "82", scanDir: filepath.Join(ver, "cli", "conf.d")}}
+			out := applyPHPFixes([]store.AuditResult{{Name: "php_expose_82"}, {Name: "php_enable_dl_82"}}, installs)
+			if len(out) != 2 {
+				t.Fatalf("results = %+v", out)
+			}
+			wantReload := failing == "fpm" // apache2 was written first
+			if calls > 1 || (calls == 1) != wantReload {
+				t.Errorf("Apache reloads = %d, want reload = %v", calls, wantReload)
+			}
+			for _, r := range out {
+				if r.Status != "failed" || !strings.Contains(r.Message, blocked) ||
+					strings.Contains(r.Message, "Apache reloaded.") != wantReload ||
+					strings.Contains(r.Message, "stop lsphp manually") != wantReload {
+					t.Errorf("result = %+v, want write failure and reload = %v", r, wantReload)
+				}
 			}
 		})
 	}

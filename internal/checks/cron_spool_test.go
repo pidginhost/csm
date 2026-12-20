@@ -25,6 +25,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	hardeningUndoDir, hardeningUndoOwner = filepath.Join(undoRoot, "undo"), os.Getuid()
+	// A real lswsctrl on the host must never trigger a PHP restart.
+	hardeningLSWSCtrl = filepath.Join(undoRoot, "lswsctrl")
+	hardeningLSPHPRestartMarker = filepath.Join(undoRoot, ".lsphp_restart.txt")
 	code := m.Run()
 	_ = os.RemoveAll(undoRoot)
 	os.Exit(code)

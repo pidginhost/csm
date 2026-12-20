@@ -489,7 +489,7 @@ CSM tests the Apache configuration before reloading. If the test or the reload f
 
 The PHP fix has these edge cases:
 
-- If a Debian or Ubuntu web SAPI cannot be updated, the CLI setting stays pending for retry.
+- If a Debian or Ubuntu web SAPI cannot be updated, the CLI setting stays pending for retry. If CSM already wrote a drop-in, it reloads PHP and reports the reload outcome alongside the write error.
 - Linked or unreadable SAPI directories require manual changes.
 
 SSH port, password and root login settings, `disable_functions`, `allow_url_fopen`, and the mail, web server and firewall checks stay manual.
