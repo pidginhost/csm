@@ -41,6 +41,9 @@ type CandidateRequest struct {
 	PreviewTTL time.Duration
 	// Preview asks for a block the legacy writer still applies.
 	Preview bool
+	// LeaseNow can rule out an expired link when the firewall clock
+	// leads admission time. It never advances the episode clock.
+	LeaseNow time.Time
 	// Support lists further roots, such as independent corroboration.
 	Support []EvidenceID
 }
@@ -69,7 +72,8 @@ type ArrivalResult struct {
 	// stored candidate.
 	Candidate CandidateID
 	// Created is true when the arrival queued a new candidate and false
-	// when it coalesced into an existing one.
+	// when it coalesced into an existing one. A late preview can name
+	// an already ended candidate.
 	Created bool
 	// Err is the arrival's refusal. It does not affect the rest of its
 	// group.

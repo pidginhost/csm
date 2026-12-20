@@ -92,6 +92,37 @@ func (o *Owner) settlePreviews() {
 	}
 }
 
+// A linked ending can answer again in a later drain, even after the
+// comparison writer acknowledged its first step. Keep the same per-candidate
+// bound across drains and amortize the ring read over a full ring of endings.
+func (o *Owner) firstLinkedPreview(id admission.CandidateID, action admission.ActionID) bool {
+	seen := o.observedPreviews[id]
+	if slices.Contains(seen, action) {
+		return false
+	}
+	if len(seen) >= admission.MaxRoots {
+		o.losePreviews(1)
+		return false
+	}
+	if o.observedPreviews == nil {
+		o.observedPreviews = make(map[admission.CandidateID][]admission.ActionID)
+	}
+	if len(o.observedPreviews) >= 2*admission.MaxEndedCandidates {
+		retained, err := o.ledger.RetainedEndings()
+		if err != nil {
+			o.losePreviews(1)
+			return false
+		}
+		for old := range o.observedPreviews {
+			if !retained[old] {
+				delete(o.observedPreviews, old)
+			}
+		}
+	}
+	o.observedPreviews[id] = append(seen, action)
+	return true
+}
+
 func (o *Owner) settlePreview(id admission.CandidateID, c admission.Candidate, m mergedPreview) {
 	k := compareKey{entry: m.entry, check: m.check, kind: admission.KindBlockIP, decision: decisionObserve, preview: m.flip}
 	if c.Reason != admission.ReasonExistingEffect && (c.State == admission.StateRefused || c.State == admission.StateWithheld || c.State == admission.StateDropped) {
@@ -105,9 +136,19 @@ func (o *Owner) settlePreview(id admission.CandidateID, c admission.Candidate, m
 		}
 	}
 	if k.decision == decisionObserve || k.reason == admission.ReasonCustomerStanding {
+		action := admission.MergedPreviewActionID(id, m.finding, m.flip)
+		linked := c.Attempts == 0 && c.Link != (admission.EffectLink{})
+		if linked && !o.firstLinkedPreview(id, action) {
+			return
+		}
 		c.Entry, c.PreviewTTL, c.FindingID, c.Attempts = m.entry, m.lifetime, m.finding, 0
 		step := o.previewStep(execPick{pick: admission.Pick{ID: id, Lane: admission.LaneGeneral}, c: c}, c, o.now)
-		step.ActionID = string(admission.MergedPreviewActionID(id, m.finding, m.flip))
+		step.ActionID = string(action)
+		if linked {
+			// A restart starts another comparison, but the ended
+			// candidate's transition number never changes.
+			step.ActionVersion = o.compare.epoch
+		}
 		if k.decision == decisionRefused {
 			step.Result, step.Error = actionlog.Refused, k.reason.String()
 		}
