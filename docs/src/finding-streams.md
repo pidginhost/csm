@@ -179,7 +179,7 @@ The `preview` field identifies which block was previewed. Incident and incident 
 
 Merged requests share one queued response. Each distinct finding and preview label keeps its own lifetime. The live comparison waits through holds and retries for a final decision.
 
-- A completed attempt, a preview or a block that appeared while the request waited writes an `observe` step. A request that arrives after the block is in place counts as refused.
+- A completed attempt, a preview or a block that appeared while the request waited writes an `observe` step. So does a preview that arrives after that block ended the shared response for the same observation. Any other request that arrives after the block is in place counts as refused.
 - Customer standing writes a `refused` step, as described below.
 - Any other refusal adds one refusal to the hourly count under the preview's label.
 

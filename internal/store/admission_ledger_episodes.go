@@ -226,6 +226,22 @@ func repeatsDryRun(req admission.CandidateRequest, answer admission.Candidate) b
 	return answer.State == admission.StateDryRun && (req.Kind == admission.KindChallenge || req.Preview && answer.Preview)
 }
 
+// previewsItsBlock reports that a stale live preview describes the block
+// that ended answer. Legacy places a previewed block itself, so the
+// executable block queued for the same observation can meet it before the
+// preview is drained. The preview then joins that ended candidate and
+// changes nothing: it is no replay while the block stands. Only a linked
+// existing block ends a candidate that was never attempted.
+func previewsItsBlock(req admission.CandidateRequest, answer admission.Candidate, ids []admission.EvidenceID, now time.Time) bool {
+	if !req.Preview || req.Kind != admission.KindBlockIP || answer.Preview || answer.Attempts != 0 {
+		return false
+	}
+	if end := answer.Link.ExpiresAt; answer.Link == (admission.EffectLink{}) || (!end.IsZero() && !now.Before(end)) {
+		return false
+	}
+	return !slices.ContainsFunc(ids, func(id admission.EvidenceID) bool { return !slices.Contains(answer.Roots, id) })
+}
+
 // placeTx assigns an arrival its episode and generation from the target's
 // episode row and queues or coalesces it. The row changes only
 // when the arrival is queued or coalesced, or when it is refused because
@@ -292,8 +308,13 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 	clock.Degraded = l.degraded
 	choice, err := admission.Place(at, states, req.Kind, e.ObservedAt(), clock, q.takeEpisode)
 	if err != nil {
-		if reason, _ := admission.ReasonOf(err); reason == admission.ReasonStale && q.started && repeatsDryRun(req, answer) {
-			err = dryRunRepeat{err}
+		if reason, _ := admission.ReasonOf(err); reason == admission.ReasonStale && q.started {
+			if repeatsDryRun(req, answer) {
+				err = dryRunRepeat{err}
+			} else if previewsItsBlock(req, answer, ids, q.now) {
+				id, idErr := answer.ID()
+				return id, false, nil, idErr
+			}
 		}
 		return "", false, nil, err
 	}

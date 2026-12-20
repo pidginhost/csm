@@ -250,3 +250,33 @@ func TestPreviewMergedInTheIngressKeepsItsLifetime(t *testing.T) {
 		t.Fatalf("steps = %+v, want one seven day preview", steps)
 	}
 }
+
+// The block can meet the one legacy placed a turn before the preview of
+// the same finding is drained. The preview still describes that block.
+func TestPreviewDrainedAfterItsBlockEndedTheCandidate(t *testing.T) {
+	const addr = "192.0.2.45"
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	blocks, sink := newFakeBlocks(), &actionSink{}
+	o := stepOwner(t, f, sink, blocks, validPolicy(1))
+	root := mintNamed(t, o, f, "root", addr)
+	if err := o.Respond(admission.KindBlockIP, targetOf(root), root, admission.EntryScan); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	blocks.set(func(b *fakeBlocks) { b.refuse[addr] = firewall.BlockRefusedExisting })
+	turn(t, o)
+	respondPreview(t, o, root, 7*day)
+	turn(t, o)
+	steps, refused := mergedRows(t, o, sink)
+	want := []string{root.FindingID() + " observe " + admission.FlipIncident7d + " "}
+	if !slices.Equal(steps, want) || len(refused) != 0 {
+		t.Fatalf("steps = %q, refused = %v, want %q", steps, refused, want)
+	}
+	if _, applies := blocks.calls(); len(applies) != 0 {
+		t.Fatalf("applied = %+v over the standing block", applies)
+	}
+}

@@ -33,6 +33,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Scheduled WAF scans now respect per-rule firewall escalation exclusions.
 - `csm uninstall` no longer leaves PHP sites failing, and package removal now also takes PHP Shield out of CloudLinux and LiteSpeed PHP.
 - Delayed web crawl checks now recognize direct visits from clients that also used a proxy.
+- The admission preview now records a longer block when the legacy writer placed that block first.
 - Connections to containers on the same host no longer raise outbound connection alerts.
 - HAProxy connections to its configured backends no longer raise outbound connection alerts.
 - Starting the CSM firewall no longer raises High alerts for the kernel modules its own rules load. They are now Warnings.
