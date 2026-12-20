@@ -483,11 +483,13 @@ For API callers and the root worker, an omitted or empty `names` list applies th
 - WHM tweak settings are changed through `whmapi1 set_tweaksetting`, with 200 for max emails per hour. Compilers are restricted to root, and cPanel updates are set to daily.
 - PHP `expose_php`, `enable_dl`, upload progress and fatal error backtraces are turned off in `zz-csm-hardening.ini` in each build's scan directory, and in every SAPI's `conf.d` on Debian and Ubuntu.
 
-After a PHP fix, PHP-FPM restarts, Apache reloads when mod_php was changed, and LiteSpeed receives a fresh restart request on each apply.
+After a PHP fix, PHP-FPM restarts, Apache reloads if it is running, and LiteSpeed receives a fresh restart request on each apply. CSM leaves Apache alone when LiteSpeed is the web server.
+
+CSM tests the Apache configuration before reloading. If the test or the reload fails, the fix stays in place and the result says what to do by hand. PHP run by mod_lsapi moves to new workers as for the Shield, with the same exceptions: see [PHP Shield files](#php-shield-files).
 
 The PHP fix has these edge cases:
 
-- If a Debian or Ubuntu web SAPI cannot be updated, the CLI setting stays pending for retry.
+- If a Debian or Ubuntu web SAPI cannot be updated, the CLI setting stays pending for retry. If CSM already wrote a drop-in, it reloads PHP and reports the reload outcome alongside the write error.
 - Linked or unreadable SAPI directories require manual changes.
 
 SSH port, password and root login settings, `disable_functions`, `allow_url_fopen`, and the mail, web server and firewall checks stay manual.

@@ -758,7 +758,7 @@ func undoPHP(rec HardeningUndoRecord, key, suffix string) (string, error) {
 	}
 	// As on apply, a failed reload leaves the drop-ins and names what to
 	// restart by hand.
-	return key + " restored in " + strings.Join(phpDropInPaths(dirs), ", ") + ". " + reloadPHP(dirs), nil
+	return key + " restored in " + strings.Join(phpDropInPaths(dirs), ", ") + ". " + reloadPHP(), nil
 }
 
 // restorePHPDropIn returns the drop-in's lines with the key's earlier line

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -87,13 +88,19 @@ func recordCommands(t *testing.T) *[]string {
 }
 
 // withPHPRestartLogged stubs out cPanel's PHP-FPM restart script and logs
-// the commands a PHP reload runs.
+// what a PHP reload runs.
 func withPHPRestartLogged(t *testing.T) *[]string {
 	t.Helper()
+	withPHPWebServer(t, platform.WSApache)
 	old := hardeningPHPFPMRestart
 	hardeningPHPFPMRestart = filepath.Join(t.TempDir(), "missing-restart-script")
 	t.Cleanup(func() { hardeningPHPFPMRestart = old })
-	return recordCommands(t)
+	calls := recordCommands(t)
+	withApacheReload(t, func() (bool, error) {
+		*calls = append(*calls, "reload Apache")
+		return true, nil
+	})
+	return calls
 }
 
 // fakeWHMTweak stands in for whmapi1 holding one tweak setting; a nil value
@@ -306,7 +313,7 @@ func TestHardeningUndoRestoresPHP(t *testing.T) {
 			t.Errorf("%s drop-in = %q, want %q", sapi, got, want)
 		}
 	}
-	for _, want := range []string{"systemctl try-reload-or-restart php*-fpm.service", "systemctl try-reload-or-restart apache2.service"} {
+	for _, want := range []string{"systemctl try-reload-or-restart php*-fpm.service", "reload Apache"} {
 		if !slices.Contains(*calls, want) {
 			t.Errorf("calls = %q, missing %q", *calls, want)
 		}
@@ -1254,7 +1261,7 @@ func TestHardeningUndoPartialPHP(t *testing.T) {
 	if info, err := os.Lstat(ini("fpm")); err != nil || !info.IsDir() {
 		t.Errorf("fpm drop-in path touched: %v, %v", info, err)
 	}
-	if !slices.Contains(*calls, "systemctl try-reload-or-restart apache2.service") {
+	if !slices.Contains(*calls, "reload Apache") {
 		t.Errorf("calls = %q, want Apache reloaded", *calls)
 	}
 	wantNoUndoRecord(t, "php_expose_82")
@@ -1345,11 +1352,11 @@ func TestHardeningUndoNoRecord(t *testing.T) {
 // A failed PHP reload keeps the restored drop-ins, as on apply: undo is done
 // and names what to restart by hand, in the apply's words.
 func TestHardeningUndoPHPReloadFailure(t *testing.T) {
-	for failingUnit, note := range map[string]string{
+	for failing, note := range map[string]string{
 		"php*-fpm.service": "Restart PHP-FPM manually (systemctl: reload failed).",
-		"apache2.service":  "Reload Apache manually (systemctl: reload failed).",
+		"apache":           "PHP run by Apache may keep its old settings: reload Apache manually: reload failed.",
 	} {
-		t.Run(failingUnit, func(t *testing.T) {
+		t.Run(failing, func(t *testing.T) {
 			withHardeningUndoDir(t)
 			withPHPRestartLogged(t)
 			ver, _ := debianPHPTree(t, "cli", "fpm", "apache2")
@@ -1358,11 +1365,14 @@ func TestHardeningUndoPHPReloadFailure(t *testing.T) {
 			applyOK(t, applyPHPFixes([]store.AuditResult{{Name: "php_expose_82", Category: "php"}, {Name: "php_enable_dl_82", Category: "php"}}, installs))
 			rec := storedUndoRecord(t, "php_expose_82")
 			withMockCmd(t, &mockCmd{run: func(_ string, args ...string) ([]byte, error) {
-				if slices.Contains(args, failingUnit) {
+				if slices.Contains(args, failing) {
 					return nil, errors.New("reload failed")
 				}
 				return nil, nil
 			}})
+			if failing == "apache" {
+				withApacheReload(t, func() (bool, error) { return false, errors.New("reload Apache manually: reload failed") })
+			}
 			wantUndoResult(t, UndoHardening(rec.Name), rec.Name, "undone", note)
 			for _, p := range rec.PHP {
 				if got, want := fileText(t, p.Path), phpDropInHeader+"\nenable_dl = Off\n"; got != want {
