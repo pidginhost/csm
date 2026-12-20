@@ -9,11 +9,19 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 ## [Unreleased]
 
+### Highlights
+
+- `csm doctor`, `csm validate --deep` and the Web UI firewall save now warn when the firewall policy would cut connections open on the host.
+- PHP Shield changes and Server Hardening PHP fixes now reload Apache, so they take effect without a manual restart.
+- `csm uninstall` and package removal no longer leave PHP sites failing.
+- Connections to local containers and HAProxy backends, and CSM's own firewall kernel modules, no longer raise false alerts.
+- Slow web login attacks are now blocked even when the client returns before the scan.
+- The Web UI can jump to pages and accounts from the navigation and is easier to read in both themes.
+
 ### Added
 
-- `csm doctor`, `csm validate --deep` and the Web UI firewall save now warn when the firewall policy would refuse connections that are open on the host.
+- `csm doctor`, `csm validate --deep` and the Web UI firewall save now warn when the firewall policy would refuse connections open on the host, including idle HAProxy ports.
 - `csm validate` now warns about an `infra_ips` range that covers every address. Settings refuses to save one.
-- Firewall checks now warn about blocked HAProxy listener and backend TCP ports even when the proxy is idle.
 - CSM's ModSecurity rules now refuse listed AI and SEO crawlers on shop cart and wishlist action links.
 
 ### Changed
@@ -26,19 +34,30 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 
 - CSM no longer treats a client as direct when a forged or proxied visit falls on the verification window's boundary.
 - CSM can block slow web login attacks even when the client returns before the scan.
+- Realtime scanning now detects a PHP `open_basedir` bypass variant it used to miss.
 
 ### Fixed
 
-- PHP fixes in Server Hardening, and undoing them, now take effect on cPanel and RHEL sites that run PHP through Apache, and report reload problems.
+#### Firewall and blocking
+
 - Scheduled WAF scans now respect per-rule firewall escalation exclusions.
-- `csm uninstall` no longer leaves PHP sites failing, and package removal now also takes PHP Shield out of CloudLinux and LiteSpeed PHP.
 - Delayed web crawl checks now recognize direct visits from clients that also used a proxy.
 - The admission preview records a longer block once per run when the legacy writer placed it first.
-- Connections to containers on the same host no longer raise outbound connection alerts.
-- HAProxy connections to its configured backends no longer raise outbound connection alerts.
+
+#### Alerts
+
+- Connections to containers on the same host and HAProxy connections to its configured backends no longer raise outbound connection alerts.
 - Starting the CSM firewall no longer raises High alerts for the kernel modules its own rules load. They are now Warnings.
-- The PHP test runner in container images and diagnostics screens that read `open_basedir` no longer raise an `open_basedir` bypass alert. The real bypass is now detected.
+- The PHP test runner in container images and diagnostics screens that read `open_basedir` no longer raise an `open_basedir` bypass alert.
 - An alert about a program running from `/tmp` inside a container or jail now says how to find the program from the host.
+
+#### PHP and hardening
+
+- PHP fixes in Server Hardening, and undoing them, now take effect on cPanel and RHEL sites that run PHP through Apache, and report reload problems.
+- `csm uninstall` no longer leaves PHP sites failing, and package removal now also takes PHP Shield out of CloudLinux and LiteSpeed PHP.
+
+#### Web UI
+
 - Findings now keeps bulk actions and exports for active rows off the History tab.
 
 ## [4.20.0] - 2026-12-17
