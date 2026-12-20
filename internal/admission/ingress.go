@@ -87,6 +87,8 @@ type IngressItem struct {
 	// Selected is the unacknowledged count, including memory merges.
 	Selected    uint64
 	ReportsOnly bool
+	// LeaseNow is the firewall time the owner sampled for this drain.
+	LeaseNow time.Time
 	// selections retains each original label across execution upgrades.
 	selections      [len(previewShapes)]uint64
 	previews        [len(previewShapes)][]PreviewSelection
@@ -713,6 +715,7 @@ func (in *Ingress) DrainTaken(l Ledger, items []IngressItem, request func(Submis
 				return report, err
 			}
 			req.Preview = req.Preview || it.Submission.Preview
+			req.LeaseNow = it.LeaseNow
 		}
 		arrivals = append(arrivals, Arrival{
 			Request: req, Evidence: it.Submission.Evidence, Reports: it.Reports, Dropped: it.Dropped,

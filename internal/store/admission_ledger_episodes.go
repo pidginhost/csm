@@ -199,6 +199,37 @@ func proveEpisodes(tx *bolt.Tx) error {
 // which no forecast models.
 func (l *AdmissionLedger) PreviewsAnswer(on bool) { l.previewsEnd.Store(!on) }
 
+// RetainedEndings lists the retained unattempted endings. The owner
+// can forget comparison steps outside this ring.
+func (l *AdmissionLedger) RetainedEndings() (map[admission.CandidateID]bool, error) {
+	ids := make(map[admission.CandidateID]bool)
+	err := l.db.bolt.View(func(tx *bolt.Tx) error {
+		s, err := loadStorageState(tx)
+		if err != nil {
+			return err
+		}
+		// Only the oldest ending leaves the ring, so its positions
+		// are contiguous. A missing row cannot prove retirement.
+		rings := tx.Bucket([]byte(admissionRingsBucket))
+		for i := range s.Ended.Count {
+			v, err := admissionRow(rings, ringKey(ringEnded, s.Ended.Last-uint64(i)))
+			if err != nil {
+				return err
+			}
+			id, err := admission.ParseCandidateID(string(v))
+			if err != nil || ids[id] {
+				return admission.ErrCorruptRecord
+			}
+			ids[id] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // takeEpisode names a new episode from the ledger's sequence.
 func (q *queueTx) takeEpisode() (admission.EpisodeID, error) {
 	s, err := loadEpisodeSequence(q.tx)
@@ -229,14 +260,16 @@ func repeatsDryRun(req admission.CandidateRequest, answer admission.Candidate) b
 // previewsItsBlock reports that a stale live preview describes the block
 // that ended answer. Legacy places a previewed block itself, so the
 // executable block queued for the same observation can meet it before the
-// preview is drained. The preview then joins that ended candidate and
-// changes nothing: it is no replay while the block stands. Only a linked
-// existing block ends a candidate that was never attempted.
+// preview is drained. Only TerminateExisting can attach a link before
+// the first attempt. Joining leaves the candidate and episode unchanged.
 func previewsItsBlock(req admission.CandidateRequest, answer admission.Candidate, ids []admission.EvidenceID, now time.Time) bool {
 	if !req.Preview || req.Kind != admission.KindBlockIP || answer.Preview || answer.Attempts != 0 {
 		return false
 	}
-	if end := answer.Link.ExpiresAt; answer.Link == (admission.EffectLink{}) || (!end.IsZero() && !now.Before(end)) {
+	if answer.Link == (admission.EffectLink{}) {
+		return false
+	}
+	if end := answer.Link.ExpiresAt; !end.IsZero() && (!now.Before(end) || !req.LeaseNow.Before(end)) {
 		return false
 	}
 	return !slices.ContainsFunc(ids, func(id admission.EvidenceID) bool { return !slices.Contains(answer.Roots, id) })
@@ -264,6 +297,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 	var at *admission.Episode
 	var states []admission.LineState
 	var answer admission.Candidate
+	forecast := l.previewsEnd.Load()
 	// gone is when the ledger learned the arriving kind's verified block
 	// left early; zero unless this arrival may re-admit it.
 	var gone time.Time
@@ -280,7 +314,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		for _, line := range cur.Lines {
 			// Without previews answering, a remembered answer of a block
 			// line counts only for a verified block, which closes the episode.
-			ignore := l.previewsEnd.Load() && line.Kind != admission.KindChallenge
+			ignore := forecast && line.Kind != admission.KindChallenge
 			response, lineErr := q.lineResponse(cur, line, req.Target, ignore)
 			if lineErr != nil {
 				return "", false, nil, lineErr
@@ -311,7 +345,7 @@ func (l *AdmissionLedger) placeTx(q *queueTx, req admission.CandidateRequest, e 
 		if reason, _ := admission.ReasonOf(err); reason == admission.ReasonStale && q.started {
 			if repeatsDryRun(req, answer) {
 				err = dryRunRepeat{err}
-			} else if previewsItsBlock(req, answer, ids, q.now) {
+			} else if !forecast && previewsItsBlock(req, answer, ids, q.now) {
 				id, idErr := answer.ID()
 				return id, false, nil, idErr
 			}

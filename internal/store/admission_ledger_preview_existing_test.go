@@ -2,10 +2,13 @@ package store
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
+	bolt "go.etcd.io/bbolt"
 )
 
 // Legacy places a previewed block itself, and an executable block queued
@@ -23,10 +26,15 @@ func TestLivePreviewJoinsTheBlockItsOwnBlockEnded(t *testing.T) {
 	if _, err := f.l.TerminateExisting(block.Candidate, testLink("eff_", f.wall.Add(7*24*time.Hour))); err != nil {
 		t.Fatal(err)
 	}
+	want := f.l.Status()
+	want.Ingress.Persisted++
 	a.Request.Preview = true
 	preview := f.arrive(a)[0]
-	if preview.Err != nil || preview.Created || preview.Candidate != block.Candidate {
+	if preview.Err != nil || preview.Created || preview.Candidate != block.Candidate || preview.Claimed != nil {
 		t.Fatalf("preview arrival = %+v, want it joined to %s", preview, block.Candidate)
+	}
+	if got := f.l.Status(); got.Ingress.Persisted != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("only the persisted count should advance: got %+v, want %+v", got, want)
 	}
 	if c := f.candidateOf(block.Candidate); c.State != admission.StateRefused || c.Reason != admission.ReasonExistingEffect || c.Preview {
 		t.Fatalf("ended block = %+v, want it unchanged", c)
@@ -96,5 +104,96 @@ func TestLivePreviewStaysStaleWithoutItsStandingBlock(t *testing.T) {
 				t.Fatalf("late arrival = %+v, want a stale refusal", got)
 			}
 		})
+	}
+}
+
+func TestLivePreviewNeedsEveryRootAndLiveMode(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	a := f.arrival(evidenceSpec{cursor: "first"})
+	block := f.arrive(a)[0]
+	if block.Err != nil || !block.Created {
+		t.Fatalf("block arrival = %+v", block)
+	}
+	if _, err := f.l.TerminateExisting(block.Candidate, testLink("eff_", time.Time{})); err != nil {
+		t.Fatal(err)
+	}
+	a.Request.Preview = true
+	a.Request.Support = []admission.EvidenceID{f.published(evidenceSpec{cursor: "other"})}
+	wantLedgerReason(t, "extra root", f.arrive(a)[0].Err, admission.ReasonStale)
+	a.Request.Support = nil
+	f.l.PreviewsAnswer(false)
+	wantLedgerReason(t, "forecast", f.arrive(a)[0].Err, admission.ReasonStale)
+	f.l.PreviewsAnswer(true)
+	if r := f.arrive(a)[0]; r.Err != nil || r.Created || r.Candidate != block.Candidate {
+		t.Fatalf("live preview of permanent block = %+v", r)
+	}
+}
+
+func TestLivePreviewFollowsOnlyRetainedRoots(t *testing.T) {
+	f := liveLedgerFixture(t)
+	f.begin()
+	f.l.SetLifetime(func(admission.Candidate) time.Duration { return time.Hour })
+	batch := make([]admission.Arrival, admission.MaxRoots)
+	for i := range batch {
+		batch[i] = f.arrival(evidenceSpec{cursor: fmt.Sprintf("root-%d", i)})
+	}
+	results := f.arrive(batch...)
+	block := results[0]
+	if block.Err != nil || !block.Created {
+		t.Fatalf("first block = %+v", block)
+	}
+	for _, r := range results[1:] {
+		if r.Err != nil || r.Created || r.Candidate != block.Candidate {
+			t.Fatalf("coalescing root = %+v", r)
+		}
+	}
+	longer := f.arrival(evidenceSpec{cursor: "longer"})
+	longer.Request.PreviewTTL = 2 * time.Hour
+	if r := f.arrive(longer)[0]; r.Err != nil || r.Created || r.Candidate != block.Candidate {
+		t.Fatalf("longer block = %+v", r)
+	}
+	ended, err := f.l.TerminateExisting(block.Candidate, testLink("eff_", f.wall.Add(2*time.Hour)))
+	if err != nil || len(ended.Roots) != admission.MaxRoots {
+		t.Fatalf("ended = %+v, %v", ended, err)
+	}
+	var joined, stale int
+	for _, a := range append(batch, longer) {
+		a.Request.Preview = true
+		r := f.arrive(a)[0]
+		if slices.Contains(ended.Roots, a.Request.Primary) {
+			if r.Err != nil || r.Created || r.Candidate != block.Candidate || r.Claimed != nil {
+				t.Fatalf("retained root = %+v", r)
+			}
+			joined++
+		} else {
+			wantLedgerReason(t, "displaced root", r.Err, admission.ReasonStale)
+			stale++
+		}
+	}
+	if joined != admission.MaxRoots || stale != 1 || !slices.Contains(ended.Roots, longer.Request.Primary) {
+		t.Fatalf("joined %d, stale %d, roots %v", joined, stale, ended.Roots)
+	}
+	if snap, err := f.l.QueueSnapshot(); err != nil || len(snap.Items) != 0 {
+		t.Fatalf("queue = %+v, %v", snap, err)
+	}
+	if _, err := OpenAdmissionLedger(f.db, f.reg); err != nil {
+		t.Fatalf("reopening ledger: %v", err)
+	}
+}
+
+func TestLivePreviewRetentionRejectsMissingEnding(t *testing.T) {
+	f := liveLedgerFixture(t)
+	id := f.endMany(1)[0]
+	if ids, err := f.l.RetainedEndings(); err != nil || len(ids) != 1 || !ids[id] {
+		t.Fatalf("retained = %v, %v, want %s", ids, err, id)
+	}
+	if err := f.db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(admissionRingsBucket)).Delete(ringKey(ringEnded, 1))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := f.l.RetainedEndings(); !isCorrupt(err) {
+		t.Fatalf("missing ending returned %v, %v, want corruption", ids, err)
 	}
 }

@@ -280,3 +280,117 @@ func TestPreviewDrainedAfterItsBlockEndedTheCandidate(t *testing.T) {
 		t.Fatalf("applied = %+v over the standing block", applies)
 	}
 }
+
+// linkedPreviewOwner queues an address request and leaves the firewall
+// reporting a standing block for the next turn.
+func linkedPreviewOwner(t *testing.T, addr string) (*Owner, *ownerFixture, *fakeBlocks, *actionSink, admission.Evidence) {
+	t.Helper()
+	withTestRegistry(t)
+	f := newOwnerFixture(t)
+	comparisonClock(t, f.host.now)
+	blocks, sink := newFakeBlocks(), &actionSink{}
+	o := stepOwner(t, f, sink, blocks, validPolicy(1))
+	root := mintNamed(t, o, f, "root", addr)
+	if err := o.Respond(admission.KindBlockIP, targetOf(root), root, admission.EntryScan, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.do(o.drain); err != nil {
+		t.Fatal(err)
+	}
+	blocks.set(func(b *fakeBlocks) { b.refuse[addr] = firewall.BlockRefusedExisting })
+	return o, f, blocks, sink, root
+}
+
+// A second drain must not publish the same action and version with a new
+// timestamp and expiry. A different preview of the same root still counts.
+func TestMergedPreviewRepeatedAfterExistingBlock(t *testing.T) {
+	const addr = "192.0.2.46"
+	for _, early := range []bool{false, true} {
+		t.Run(fmt.Sprintf("before_ending=%t", early), func(t *testing.T) {
+			o, f, _, sink, root := linkedPreviewOwner(t, addr)
+			if early {
+				respondPreview(t, o, root, 7*day)
+			}
+			turn(t, o)
+			if !early {
+				respondPreview(t, o, root, 7*day)
+			}
+			if steps := previewSteps(t, o, sink); len(steps) != 1 || steps[0].Preview != admission.FlipIncident7d {
+				t.Fatalf("first preview = %+v", steps)
+			}
+			f.host.advance(time.Minute)
+			respondPreview(t, o, root, 7*day)
+			respondPreview(t, o, root, admission.LongLifetime)
+			steps, refused := mergedRows(t, o, sink)
+			want := []string{root.FindingID() + " observe " + admission.FlipIncident7d + " ", root.FindingID() + " observe " + admission.FlipLong + " "}
+			if !slices.Equal(steps, want) || len(refused) != 0 || o.compare.droppedRows() != 0 {
+				t.Fatalf("steps = %q, refused = %v, want %q without loss", steps, refused, want)
+			}
+		})
+	}
+}
+
+func TestPreviewDrainedAfterLinkedLeaseExpired(t *testing.T) {
+	const addr = "192.0.2.47"
+	o, f, blocks, sink, root := linkedPreviewOwner(t, addr)
+	end := f.host.now().Add(time.Minute)
+	blocks.set(func(b *fakeBlocks) {
+		b.existing[addr] = firewall.ExistingBlock{ID: fakeExisting.ID, ExpiresAt: end}
+	})
+	turn(t, o)
+	// A wall step back can leave admission behind the lease clock.
+	blocks.set(func(b *fakeBlocks) { b.lease = func() time.Time { return end } })
+	respondPreview(t, o, root, 7*day)
+	steps, refused := mergedRows(t, o, sink)
+	if len(steps) != 0 || refused[admission.FlipIncident7d+" "+admission.ReasonStale.String()] != 1 {
+		t.Fatalf("steps = %q, refused = %v, want one stale preview", steps, refused)
+	}
+}
+
+func TestMergedPreviewLinkedAcrossRuns(t *testing.T) {
+	const addr = "192.0.2.48"
+	o, f, blocks, sink, root := linkedPreviewOwner(t, addr)
+	turn(t, o)
+	respondPreview(t, o, root, 7*day)
+	o.Stop()
+
+	f.host.advance(time.Minute)
+	o = stepOwner(t, f, sink, blocks, validPolicy(1))
+	respondPreview(t, o, root, 7*day)
+	steps := previewSteps(t, o, sink)
+	if len(steps) != 2 || steps[0].ActionID == "" || steps[1].ActionID != steps[0].ActionID ||
+		steps[0].ActionVersion == 0 || steps[1].ActionVersion <= steps[0].ActionVersion {
+		t.Fatalf("want one version per run of the same preview, got %+v", steps)
+	}
+}
+
+func TestMergedPreviewRetainsOnlyRecentEndings(t *testing.T) {
+	o, _, _, sink, root := linkedPreviewOwner(t, "192.0.2.49")
+	turn(t, o)
+	respondPreview(t, o, root, 7*day)
+	if err := o.do(func() error {
+		// Fill the cache with older candidates no longer in the ring.
+		if len(o.observedPreviews) != 1 {
+			return fmt.Errorf("tracked %d candidates, want one", len(o.observedPreviews))
+		}
+		for i := range 2*admission.MaxEndedCandidates - 1 {
+			o.observedPreviews[admission.CandidateID(fmt.Sprintf("cand_%032x", i))] = nil
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	respondPreview(t, o, root, admission.LongLifetime)
+	respondPreview(t, o, root, 7*day)
+	if err := o.do(func() error {
+		if n := len(o.observedPreviews); n != 1 {
+			return fmt.Errorf("kept %d candidates, want only the linked ending", n)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if steps := previewSteps(t, o, sink); len(steps) != 2 || steps[0].ActionID == steps[1].ActionID || o.compare.droppedRows() != 0 {
+		t.Fatalf("want two distinct steps after retention, got %+v", steps)
+	}
+}

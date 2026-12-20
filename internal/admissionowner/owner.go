@@ -323,6 +323,8 @@ type Owner struct {
 	// mergedPreviews holds each accepted address preview until its candidate
 	// is decided. Only the owner goroutine uses it.
 	mergedPreviews map[admission.CandidateID][]mergedPreview
+	// An ended response can still receive previews of the same evidence.
+	observedPreviews map[admission.CandidateID][]admission.ActionID
 	// withheld collects the turn's alerts from scheduling and reservation.
 	withheld []Withhold
 	// nextBatch is when the next block batch may start and nextTurn when an
@@ -995,8 +997,18 @@ func (o *Owner) drainHeld() (err error) {
 		}
 		// A claim can derive a range between turns, after engine availability changed.
 		o.syncIngressPolicy()
+		var leaseNow time.Time
 		for i := range items {
 			items[i].SelectLifetime(o.expiry)
+			s := items[i].Submission
+			if s.Preview && s.Kind == admission.KindBlockIP && !items[i].ReportsOnly && o.mayExecute() {
+				if leaseNow.IsZero() {
+					if engine := o.opts.Blocks(); engine != nil {
+						leaseNow = engine.LeaseNow()
+					}
+				}
+				items[i].LeaseNow = leaseNow
+			}
 		}
 		report, err := drainGroupOf(o.ingress, o.ledger, items)
 		o.settlePreviews()
