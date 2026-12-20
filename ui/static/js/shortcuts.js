@@ -205,6 +205,10 @@ CSM.shortcuts = (function() {
     // does not create a runtime style block.
 
     document.addEventListener('keydown', function(e) {
+        if (CSM.palette && CSM.palette.isVisible()) {
+            _cancelChord();
+            return;
+        }
         // Close help on Escape
         if (e.key === 'Escape') {
             if (_helpVisible) { _hideHelp(); e.preventDefault(); return; }

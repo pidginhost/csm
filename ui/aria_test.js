@@ -114,3 +114,12 @@ test('Firewall deep links and programmatic switches keep the selected tab in syn
     page.document.querySelector('.fw-inspect-btn[data-ip="192.0.2.1"]').click();
     selected('overview');
 });
+
+test('Findings keeps exports, grouping and bulk actions with the list they affect', () => {
+    const page = loadPage(templateBody('findings'), SHARED);
+    const doc = page.document;
+    for (const id of ['export-csv', 'export-json', 'group-mode-toggle', 'findings-bulk-bar']) {
+        assert.ok(doc.querySelector('#tab-active #' + id), id + ' is still available on History');
+    }
+    assert.ok(doc.querySelector('#tab-history #history-csv'));
+});

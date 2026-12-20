@@ -54,3 +54,35 @@ test('the palette input announces the selected entry', async () => {
     key(page, 'Escape');
     assert.equal(input.hasAttribute('aria-activedescendant'), false);
 });
+
+test('the navigation button opens the palette and Close returns focus', async () => {
+    const page = loadPage(NAV + '<button id="csm-palette-open">Jump to page</button>',
+        SHARED.concat(['shortcuts.js', 'palette.js']));
+    const doc = page.document;
+    const opener = doc.getElementById('csm-palette-open');
+    opener.focus();
+    opener.click();
+    await settle();
+    assert.equal(page.window.CSM.palette.isVisible(), true);
+    assert.equal(doc.activeElement, doc.querySelector('.csm-palette__input'));
+    const close = doc.querySelector('.csm-palette__close');
+    assert.ok(close && close.getAttribute('aria-label'));
+    close.focus();
+    key(page, '?');
+    assert.equal(doc.getElementById('csm-shortcuts-help'), null);
+    assert.equal(key(page, 'Enter').defaultPrevented, false, 'native Close activation was intercepted');
+    close.click();
+    assert.equal(page.window.CSM.palette.isVisible(), false);
+    assert.equal(doc.activeElement, opener);
+});
+
+test('the palette button respects the same overlay guard as the shortcut', async () => {
+    const page = loadPage(NAV + '<button id="csm-palette-open">Jump to page</button>',
+        SHARED.concat(['palette.js']));
+    page.window.CSM.detailPanel.open({ title: 'Details', bodyHTML: 'Details' });
+    await settle();
+    page.document.getElementById('csm-palette-open').click();
+    assert.equal(page.window.CSM.palette.isVisible(), false);
+    page.window.CSM.palette.show();
+    assert.equal(page.window.CSM.palette.isVisible(), false);
+});

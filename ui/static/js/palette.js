@@ -8,6 +8,9 @@
 var CSM = CSM || {};
 
 CSM.palette = (function() {
+    var opener = document.getElementById('csm-palette-open');
+    if (opener) opener.addEventListener('click', show);
+
     var entries = [];
     var overlay = null;
     var input = null;
@@ -75,6 +78,12 @@ CSM.palette = (function() {
         input.setAttribute('autocomplete', 'off');
         input.setAttribute('spellcheck', 'false');
         inputWrap.appendChild(input);
+        var close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'btn-close csm-palette__close';
+        close.setAttribute('aria-label', 'Close command palette');
+        close.addEventListener('click', hide);
+        inputWrap.appendChild(close);
         box.appendChild(inputWrap);
 
         listEl = document.createElement('div');
@@ -86,7 +95,7 @@ CSM.palette = (function() {
 
         hintEl = document.createElement('div');
         hintEl.className = 'csm-palette__hint';
-        hintEl.textContent = 'Up/Down Navigate | Enter Open | Esc Close';
+        hintEl.textContent = 'Search pages or type an account name. Use the arrow keys and Enter to open.';
         box.appendChild(hintEl);
 
         overlay.appendChild(box);
@@ -204,17 +213,16 @@ CSM.palette = (function() {
     }
 
     function show() {
+        if (visible || document.querySelector(CSM.OVERLAY_OPEN)) return;
         if (entries.length === 0) collectEntries();
         if (entries.length === 0) return;
         build();
-        if (document.activeElement && document.activeElement !== document.body) {
-            returnFocus = document.activeElement;
-        }
+        returnFocus = CSM.captureFocus();
         overlay.style.display = 'flex';
         visible = true;
         input.value = '';
         render('');
-        setTimeout(function() { input.focus(); }, 0);
+        input.focus();
     }
 
     function hide() {
@@ -222,9 +230,7 @@ CSM.palette = (function() {
         overlay.style.display = 'none';
         visible = false;
         input.removeAttribute('aria-activedescendant');
-        if (returnFocus && document.contains(returnFocus) && typeof returnFocus.focus === 'function') {
-            returnFocus.focus();
-        }
+        if (returnFocus) returnFocus();
         returnFocus = null;
     }
 
@@ -242,13 +248,14 @@ CSM.palette = (function() {
         if (!visible) return;
         // Escape closes only the palette, not a panel listening behind it.
         if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); hide(); return; }
-        if (ev.key === 'ArrowDown') { ev.preventDefault(); select(selectedIndex + 1); return; }
-        if (ev.key === 'ArrowUp') { ev.preventDefault(); select(selectedIndex - 1); return; }
-        if (ev.key === 'Enter') { ev.preventDefault(); go(selectedIndex); return; }
         if (ev.key === 'Tab') {
             CSM.focusTrap(overlay, ev);
             return;
         }
+        if (ev.target !== input || ev.isComposing) return;
+        if (ev.key === 'ArrowDown') { ev.preventDefault(); select(selectedIndex + 1); return; }
+        if (ev.key === 'ArrowUp') { ev.preventDefault(); select(selectedIndex - 1); return; }
+        if (ev.key === 'Enter') { ev.preventDefault(); go(selectedIndex); }
     });
 
     return { show: show, hide: hide, isVisible: isVisible };

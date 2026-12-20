@@ -26,3 +26,10 @@ test('the login page body follows the saved theme', () => {
     assert.equal(page.document.documentElement.getAttribute('data-bs-theme'), 'light');
     assert.equal(page.document.body.className, 'theme-light d-flex flex-column');
 });
+
+test('login has a main landmark, a page heading and an announced error', () => {
+    const html = require('node:fs').readFileSync(require('node:path').join(__dirname, 'templates/login.html'), 'utf8');
+    const page = loadPage(html.replace(/\{\{[^{}]*\}\}/g, ''), []);
+    assert.ok(page.document.querySelector('main h1'));
+    assert.ok(page.document.querySelector('main .alert-danger[role="alert"]'));
+});

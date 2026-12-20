@@ -19,6 +19,8 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 ### Changed
 
 - Installing, enabling, disabling or uninstalling PHP Shield now reloads Apache if it is running and takes effect for PHP run by mod_lsapi.
+- You can jump to pages and accounts from the Web UI navigation and clear table searches without losing other filters.
+- Web UI controls and status labels are easier to read in both themes, and filters fit on smaller screens.
 
 ### Security
 
@@ -35,6 +37,7 @@ Releases before 4.10.0 are archived: [4.0 to 4.9](docs/changelog/4.0-4.9.md), [3
 - Starting the CSM firewall no longer raises High alerts for the kernel modules its own rules load. They are now Warnings.
 - The PHP test runner in container images and diagnostics screens that read `open_basedir` no longer raise an `open_basedir` bypass alert. The real bypass is now detected.
 - An alert about a program running from `/tmp` inside a container or jail now says how to find the program from the host.
+- Findings now keeps bulk actions and exports for active rows off the History tab.
 
 ## [4.20.0] - 2026-12-17
 
