@@ -1,0 +1,320 @@
+package checks
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/platform"
+)
+
+type nginxRootsCase struct {
+	name       string
+	prefix     string
+	files      map[string]string
+	wantRoots  []string
+	wantIssues []string
+}
+
+// nginxSiteRootsFor writes files below a temporary directory, "@" standing
+// for it in names, contents and the prefix, extracts site roots from
+// @/nginx.conf and formats the results with "@" restored.
+func nginxSiteRootsFor(t *testing.T, root, prefix string, files map[string]string) (roots, issues []string) {
+	t.Helper()
+	at := func(s string) string { return strings.ReplaceAll(s, "@", root) }
+	back := func(s string) string { return strings.ReplaceAll(s, root, "@") }
+	for name, content := range files {
+		p := at(name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(at(content)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs, readerIssues := nginxDirectivesFrom(auditWebConfigInput{}, at("@/nginx.conf"))
+	cands, siteIssues := nginxSiteRoots(dirs, readerIssues, at(prefix))
+	for _, c := range cands {
+		s := c.Source
+		if s.Family != platform.WSNginx || s.Uses != siteSourceUses(s.Conditional) || len(s.Links) != 0 ||
+			!filepath.IsAbs(c.Path) || filepath.Clean(c.Path) != c.Path {
+			t.Errorf("candidate %+v: want an nginx source, uses matching its conditional status, no links and a clean absolute path", c)
+		}
+		cond := ""
+		if s.Conditional {
+			cond = " cond"
+		}
+		roots = append(roots, back(fmt.Sprintf("%s = %s %s %s:%d%s", c.Path, s.Kind, s.Path, s.File, s.Line, cond)))
+	}
+	for _, i := range siteIssues {
+		if i.Source.Family != platform.WSNginx || i.Remedy == "" {
+			t.Errorf("issue %+v: want an nginx source and a remedy", i)
+		}
+		sev := "gap"
+		if i.Severity == SiteIssueWarn {
+			sev = "warn"
+		}
+		issues = append(issues, back(fmt.Sprintf("%s %s:%d %s %s: %s", sev, i.Source.File, i.Source.Line, i.Source.Kind, i.Path, i.Reason)))
+	}
+	return roots, issues
+}
+
+func runNginxRootsCases(t *testing.T, cases []nginxRootsCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			roots, issues := nginxSiteRootsFor(t, t.TempDir(), tc.prefix, tc.files)
+			if !slices.Equal(roots, tc.wantRoots) {
+				t.Errorf("roots:\n got %q\nwant %q", roots, tc.wantRoots)
+			}
+			if !slices.Equal(issues, tc.wantIssues) {
+				t.Errorf("issues:\n got %q\nwant %q", issues, tc.wantIssues)
+			}
+		})
+	}
+}
+
+func nginxMain(lines ...string) map[string]string {
+	return map[string]string{"@/nginx.conf": strings.Join(lines, "\n") + "\n"}
+}
+
+func TestNginxSiteRootsEffective(t *testing.T) {
+	runNginxRootsCases(t, []nginxRootsCase{
+		{
+			name:      "http root declared after the server",
+			files:     nginxMain("http {", "server {", "listen 80;", "}", "root @/h;", "}"),
+			wantRoots: []string{"@/h = root @/h @/nginx.conf:5"},
+		},
+		{
+			name: "sibling servers keep their own roots",
+			files: nginxMain("http {", "server {", "root @/a;", "}", "server {", "listen 81;", "}",
+				"server {", "root @/b;", "}", "root @/h;", "}"),
+			wantRoots: []string{"@/a = root @/a @/nginx.conf:3", "@/h = root @/h @/nginx.conf:11", "@/b = root @/b @/nginx.conf:9"},
+		},
+		{
+			name: "an unused http default contributes nothing",
+			files: nginxMain("http {", "root @/h;", "server {", "root @/s;", "location /x {", "}", "}",
+				"server {", "location / {", "root @/l;", "}", "}", "}"),
+			wantRoots: []string{"@/s = root @/s @/nginx.conf:4", "@/l = root @/l @/nginx.conf:10"},
+		},
+		{
+			name: "nested and included locations",
+			files: map[string]string{
+				"@/nginx.conf":   "http {\nserver {\nroot @/s;\ninclude @/sites/*.conf;\n}\n}\n",
+				"@/sites/a.conf": "location /x {\nroot @/x;\nlocation /x/y {\nalias @/y/;\n}\nlocation /x/z {\n}\n}\n",
+			},
+			wantRoots: []string{"@/s = root @/s @/nginx.conf:3", "@/x = root @/x @/sites/a.conf:2", "@/y = alias @/y/ @/sites/a.conf:4"},
+		},
+		{
+			name:      "a root inside a location if is conditional",
+			files:     nginxMain("http {", "server {", "root @/s;", "location /a {", "if ($http_x) {", "root @/i;", "}", "}", "}", "}"),
+			wantRoots: []string{"@/s = root @/s @/nginx.conf:3", "@/i = root @/i @/nginx.conf:6 cond"},
+		},
+		{
+			name: "stream, mail and unrelated blocks are ignored",
+			files: nginxMain("events {", "}", "stream {", "server {", "root @/st;", "}", "}", "mail {", "server {", "root @/m;", "}", "}",
+				"http {", "types {", "root @/t;", "}", "map $host $x {", "root @/map;", "}", "server {", "root @/w;", "}", "}"),
+			wantRoots: []string{"@/w = root @/w @/nginx.conf:21"},
+		},
+		{
+			name:      "an http root shared by two servers is one source",
+			files:     nginxMain("http {", "root @/h;", "server {", "listen 80;", "}", "server {", "listen 81;", "}", "}"),
+			wantRoots: []string{"@/h = root @/h @/nginx.conf:2"},
+		},
+	})
+}
+
+func TestNginxSiteRootsMappings(t *testing.T) {
+	runNginxRootsCases(t, []nginxRootsCase{
+		{
+			name: "directory and single-file aliases keep the declared path",
+			files: nginxMain("http {", "server {", "root @/s;", "location /d/ {", "alias @/d/;", "}",
+				"location = /robots.txt {", "alias @/files/robots.txt;", "}", "}", "}"),
+			wantRoots: []string{"@/s = root @/s @/nginx.conf:3", "@/d = alias @/d/ @/nginx.conf:5",
+				"@/files/robots.txt = alias @/files/robots.txt @/nginx.conf:8"},
+		},
+		{
+			name:       "conflicting mappings in one block",
+			files:      nginxMain("http {", "root @/h;", "server {", "root @/a;", "root @/b;", "location /c {", "root @/c;", "alias @/c2/;", "}", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:5 root @/b: conflicting mappings", "gap @/nginx.conf:8 alias @/c2/: conflicting mappings"},
+		},
+		{
+			name: "unsupported mapping contexts",
+			files: nginxMain("http {", "root @/h;", "server {", "alias @/sa/;", "if ($x) {", "root @/si;", "}", "location /l {",
+				"if ($y) {", "alias @/li/;", "}", "limit_except GET {", "root @/le;", "}", "}", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:4 alias @/sa/: unsupported mapping context", "gap @/nginx.conf:6 root @/si: unsupported mapping context",
+				"gap @/nginx.conf:10 alias @/li/: unsupported mapping context", "gap @/nginx.conf:13 root @/le: unsupported mapping context"},
+		},
+		{
+			name:       "an alias in http leaves its servers unresolved",
+			prefix:     "@/p",
+			files:      nginxMain("http {", "alias @/ha/;", "server {", "listen 80;", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:2 alias @/ha/: unsupported mapping context"},
+		},
+		{
+			name:       "a variable root does not fall back to http",
+			files:      nginxMain("http {", "root @/h;", "server {", "root @/sites/$host;", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:4 root @/sites/$host: variable-dependent path"},
+		},
+		{
+			name:       "a regex substitution in an alias",
+			files:      nginxMain("http {", "server {", "root @/s;", "location ~ ^/u/([a-z]+)/(.*)$ {", "alias @/home/$1/www/$2;", "}", "}", "}"),
+			wantRoots:  []string{"@/s = root @/s @/nginx.conf:3"},
+			wantIssues: []string{"gap @/nginx.conf:5 alias @/home/$1/www/$2: target depends on the matched URL"},
+		},
+		{
+			name: "an invalid override does not inherit",
+			files: nginxMain("http {", "root @/h;", "server {", "location / {", "root;", "}", "}",
+				"server {", "root @/a @/b;", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:5 root : malformed directive", "gap @/nginx.conf:9 root : malformed directive"},
+		},
+	})
+}
+
+func TestNginxSiteRootsPrefix(t *testing.T) {
+	relative := nginxMain("http {", "server {", "root www;", "location /a/ {", "alias assets/;", "}", "}", "}")
+	runNginxRootsCases(t, []nginxRootsCase{
+		{
+			name:      "an uncovered server uses html below the prefix",
+			prefix:    "@/p",
+			files:     nginxMain("http {", "server {", "listen 80;", "}", "}"),
+			wantRoots: []string{"@/p/html = root html @/nginx.conf:2"},
+		},
+		{
+			name:       "an uncovered server without a prefix",
+			files:      nginxMain("http {", "server {", "listen 80;", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:2 root html: no root and no verified nginx prefix"},
+		},
+		{
+			name:       "a relative prefix is not verified",
+			prefix:     "p",
+			files:      nginxMain("http {", "server {", "listen 80;", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:2 root html: no root and no verified nginx prefix"},
+		},
+		{
+			name:      "relative paths resolve below the prefix",
+			prefix:    "@/p",
+			files:     relative,
+			wantRoots: []string{"@/p/www = root www @/nginx.conf:3", "@/p/assets = alias assets/ @/nginx.conf:5"},
+		},
+		{
+			name:  "relative paths without a prefix",
+			files: relative,
+			wantIssues: []string{"gap @/nginx.conf:3 root www: relative path with unknown nginx prefix",
+				"gap @/nginx.conf:5 alias assets/: relative path with unknown nginx prefix"},
+		},
+		{
+			name:      "an unused relative http root is quiet",
+			files:     nginxMain("http {", "root html;", "server {", "root @/s;", "}", "}"),
+			wantRoots: []string{"@/s = root @/s @/nginx.conf:4"},
+		},
+		{
+			name:       "a used relative http root without a prefix",
+			files:      nginxMain("http {", "root html;", "server {", "listen 80;", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:2 root html: relative path with unknown nginx prefix"},
+		},
+	})
+}
+
+// The server opens on line 2 of every case; without a prefix an uncovered
+// implicit default is a gap there.
+func TestNginxSiteRootsImplicitDefault(t *testing.T) {
+	const proxy = "proxy_pass http://192.0.2.10;"
+	const gap = "gap @/nginx.conf:2 root html: no root and no verified nginx prefix"
+	type defaultCase struct {
+		name      string
+		body      []string
+		http      []string
+		wantRoots []string
+		covered   bool
+	}
+	cases := []defaultCase{
+		{name: "sole location / with its own root", body: []string{"location / {", "root @/l;", "}"},
+			wantRoots: []string{"@/l = root @/l @/nginx.conf:4"}, covered: true},
+		{name: "sole location / with an alias and its own lookups", body: []string{"location / {", "alias @/l/;", "try_files $uri /index.html;", "error_page 404 /404.html;", "}"},
+			wantRoots: []string{"@/l = alias @/l/ @/nginx.conf:4"}, covered: true},
+		{name: "sole location / proxy", body: []string{"location / {", proxy, "proxy_set_header Host $host;", "}"}, covered: true},
+		{name: "sole location / return", body: []string{"location / {", "return 301 https://example.test$request_uri;", "}"}, covered: true},
+		{name: "server return", body: []string{"listen 80;", "return 301 https://example.test$request_uri;"}, covered: true},
+		{name: "explicit root on a proxy site", body: []string{"root @/s;", "location / {", proxy, "}"},
+			wantRoots: []string{"@/s = root @/s @/nginx.conf:3"}, covered: true},
+		{name: "http root on a proxy site", body: []string{"location / {", proxy, "}"}, http: []string{"root @/h;"}, covered: true},
+
+		{name: "proxy for /api alone", body: []string{"location /api {", proxy, "}"}},
+		{name: "competing location", body: []string{"location / {", proxy, "}", "location /static/ {", "}"}},
+		{name: "competing location with its own root", body: []string{"location / {", proxy, "}", "location /static/ {", "root @/st;", "}"},
+			wantRoots: []string{"@/st = root @/st @/nginx.conf:7"}},
+		{name: "nested location", body: []string{"location / {", proxy, "location /x {", "}", "}"}},
+		{name: "named location", body: []string{"location / {", "return 404;", "}", "location @fallback {", "}"}},
+		{name: "exact location", body: []string{"location = / {", "return 204;", "}"}},
+		{name: "regex location", body: []string{"location ~ / {", "return 204;", "}"}},
+		{name: "conditional proxy", body: []string{"location / {", "if ($x) {", proxy, "}", "}"}},
+		{name: "if beside the proxy", body: []string{"location / {", "if ($x) {", "return 403;", "}", proxy, "}"}},
+		{name: "proxy for some methods", body: []string{"location / {", "limit_except GET {", proxy, "}", "}"}},
+		{name: "rewrite in the location", body: []string{"location / {", "rewrite ^/old /new;", proxy, "}"}},
+		{name: "try_files in the location", body: []string{"location / {", "try_files $uri @x;", proxy, "}"}},
+		{name: "error_page in the location", body: []string{"location / {", "error_page 502 /502.html;", proxy, "}"}},
+		{name: "fastcgi handler in the location", body: []string{"location / {", proxy, "fastcgi_pass 192.0.2.20:9000;", "}"}},
+		{name: "break before a location return", body: []string{"location / {", "break;", "return 404;", "}"}},
+		{name: "server rewrite", body: []string{"rewrite ^ /x;", "return 404;"}},
+		{name: "server if", body: []string{"if ($x) {", "set $y 1;", "}", "return 404;"}},
+		{name: "server break", body: []string{"break;", "return 404;"}},
+		{name: "server error_page", body: []string{"error_page 404 /404.html;", "return 404;"}},
+		{name: "server try_files", body: []string{"try_files $uri =404;", "location / {", "root @/l;", "}"},
+			wantRoots: []string{"@/l = root @/l @/nginx.conf:5"}},
+		{name: "http error_page", body: []string{"return 404;"}, http: []string{"error_page 404 /404.html;"}},
+		{name: "server return beside a location", body: []string{"return 404;", "location /a {", "}"}},
+		{name: "own root location / with a server rewrite", body: []string{"rewrite ^ /x;", "location / {", "root @/l;", "}"},
+			wantRoots: []string{"@/l = root @/l @/nginx.conf:5"}},
+	}
+	var rc []nginxRootsCase
+	for _, c := range cases {
+		lines := append([]string{"http {", "server {"}, c.body...)
+		lines = append(append(lines, "}"), c.http...)
+		var issues []string
+		if !c.covered {
+			issues = []string{gap}
+		}
+		rc = append(rc, nginxRootsCase{name: c.name, files: nginxMain(append(lines, "}")...), wantRoots: c.wantRoots, wantIssues: issues})
+	}
+	runNginxRootsCases(t, rc)
+}
+
+// Reader problems come first, converted once, so the snapshot builder
+// never converts them again.
+func TestNginxSiteRootsReaderIssuesFirst(t *testing.T) {
+	dirs, ok := parseNginxDirectives("http {\nserver {\nroot /var/www/site;\n}\n}\n", "/etc/nginx/nginx.conf")
+	if !ok {
+		t.Fatal("parse failed")
+	}
+	ri := webConfigIssue{File: "/etc/nginx/nginx.conf", Line: 3, Target: "/etc/nginx/missing.conf", Reason: "unreadable"}
+	roots, issues := nginxSiteRoots(dirs, []webConfigIssue{ri}, "")
+	if len(roots) != 1 || roots[0].Path != "/var/www/site" {
+		t.Fatalf("roots = %+v", roots)
+	}
+	if len(issues) != 1 || fmt.Sprintf("%+v", issues[0]) != fmt.Sprintf("%+v", siteIssueFromConfig(platform.WSNginx, ri)) {
+		t.Fatalf("issues = %+v", issues)
+	}
+}
+
+// An issue never carries arguments other than the affected one, and
+// escapes control bytes in what it does carry.
+func TestNginxSiteRootsIssueText(t *testing.T) {
+	text := "http {\nserver {\nroot \"/var/www/a\x1bb/$host\";\nlocation /x {\nroot /var/www/x /secret-url-token;\n}\n}\n}\n"
+	dirs, ok := parseNginxDirectives(text, "/etc/nginx/a\x1b.conf")
+	if !ok {
+		t.Fatal("parse failed")
+	}
+	_, issues := nginxSiteRoots(dirs, nil, "")
+	if len(issues) != 2 {
+		t.Fatalf("issues = %+v, want two", issues)
+	}
+	got := fmt.Sprintf("%+v", issues)
+	if strings.Contains(got, "secret-url-token") || strings.Contains(got, "\x1b") ||
+		issues[0].Path != `/var/www/a\x1bb/$host` || issues[0].Source.File != `/etc/nginx/a\x1b.conf` {
+		t.Fatalf("issues = %s", got)
+	}
+}
