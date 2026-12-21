@@ -16,11 +16,11 @@ const (
 	remedyNginxPrefix      = "Set an absolute root, or list the directory in account_roots."
 )
 
-// nginxDefaultLookups are the directives that keep a sole location / or a
-// server return from covering the implicit default: they rewrite, redirect
+// nginxDefaultLookups are the directives that keep a location that would
+// use the implicit default from being terminal: they rewrite, redirect
 // internally, look up files or swap the content handler for one that reads
 // below the root.
-var nginxDefaultLookups = []string{"rewrite", "break", "if", "try_files", "error_page", "fastcgi_pass", "scgi_pass", "uwsgi_pass", "mp4", "flv"}
+var nginxDefaultLookups = []string{"rewrite", "break", "try_files", "error_page", "fastcgi_pass", "scgi_pass", "uwsgi_pass", "mp4", "flv"}
 
 type nginxSiteRootExtractor struct {
 	prefix   string
@@ -149,35 +149,49 @@ func (x *nginxSiteRootExtractor) unsupported(b nginxDirective) {
 	}
 }
 
-// defaultCovered reports whether no request of server s can reach its
-// implicit default: an unconditional server return, or a sole prefix
-// location / with its own mapping or an unconditional proxy_pass or return.
+// defaultCovered reports whether no request of server s can reach a lookup
+// against its implicit default. An unconditional server return ends every
+// request in the server rewrite phase, before any location is chosen. A
+// catch-all location / covers it when every location has a mapping of its
+// own or of a location ancestor, or ends in proxy_pass or return without a
+// local lookup. An error_page redirect or a server rewrite or break can
+// escape either.
 func (x *nginxSiteRootExtractor) defaultCovered(h, s nginxDirective) bool {
-	if x.has(h, "error_page") || x.has(s, nginxDefaultLookups...) {
+	if x.has(h, "error_page") || x.has(s, "rewrite", "break", "error_page") || x.skippingIf(s) {
 		return false
 	}
-	var locs []nginxDirective
-	var collect func(b nginxDirective)
-	collect = func(b nginxDirective) {
-		for _, c := range x.children[b.BlockID] {
-			if c.Block && c.Name == "location" {
-				locs = append(locs, c)
-				collect(c)
-			}
-		}
-	}
-	collect(s)
-	if len(locs) == 0 {
-		return x.hasSimple(s, "return")
-	}
-	l := locs[0]
-	if len(locs) != 1 || !slices.Equal(l.Args, []string{"/"}) {
-		return false
-	}
-	if x.hasSimple(l, "root", "alias") {
+	if x.hasSimple(s, "return") {
 		return true
 	}
-	return !x.has(l, nginxDefaultLookups...) && x.hasSimple(l, "proxy_pass", "return")
+	catchAll := slices.ContainsFunc(x.children[s.BlockID], func(c nginxDirective) bool {
+		return c.Block && c.Name == "location" && (slices.Equal(c.Args, []string{"/"}) || slices.Equal(c.Args, []string{"^~", "/"}))
+	})
+	var reachesDefault func(b nginxDirective, mapped bool) bool
+	reachesDefault = func(b nginxDirective, mapped bool) bool {
+		for _, c := range x.children[b.BlockID] {
+			if !c.Block || c.Name != "location" {
+				continue
+			}
+			// An own override, even an unresolved one, never uses the default.
+			own := mapped || x.hasSimple(c, "root", "alias")
+			terminal := x.hasSimple(c, "proxy_pass", "return") && !x.has(c, nginxDefaultLookups...) && !x.skippingIf(c)
+			if !own && !terminal || reachesDefault(c, own) {
+				return true
+			}
+		}
+		return false
+	}
+	return catchAll && !reachesDefault(s, false)
+}
+
+// skippingIf reports an if block in b holding anything but return or set,
+// such as rewrite or break, which can skip a later return.
+func (x *nginxSiteRootExtractor) skippingIf(b nginxDirective) bool {
+	return slices.ContainsFunc(x.children[b.BlockID], func(c nginxDirective) bool {
+		return c.Block && c.Name == "if" && slices.ContainsFunc(x.children[c.BlockID], func(d nginxDirective) bool {
+			return d.Name != "return" && d.Name != "set"
+		})
+	})
 }
 
 // has reports whether b directly holds a directive named one of names.
