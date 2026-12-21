@@ -17,8 +17,9 @@ const apacheIncludeMaxDepth = 32
 // apacheConfigLine is one line of an assembled Apache configuration, tagged
 // with its source so findings can name the file that set a directive. Line
 // is the first physical line of the directive in File, one-based.
-// ServerRoot is the effective ServerRoot when the line is reached, or ""
-// when a section or an invalid value left it unknown.
+// ServerRoot is the read-time ServerRoot when the line is reached, or ""
+// when it is unknown. It anchors Include, which httpd runs while reading;
+// other relative paths use apacheAssembly.ServerRoot.
 type apacheConfigLine struct {
 	File       string
 	Text       string
@@ -47,13 +48,23 @@ func assembleApacheConfig(path string) []apacheConfigLine {
 }
 
 func assembleApacheConfigWithStatus(path string) ([]apacheConfigLine, bool) {
-	lines, issues := assembleApacheConfigDetailed(path)
-	return lines, len(issues) == 0
+	got := assembleApacheConfigDetailed(path)
+	return got.Lines, len(got.Issues) == 0
+}
+
+// apacheAssembly is an assembled Apache configuration. ServerRoot is the
+// root in force once reading has finished, "" when unknown. httpd resolves
+// DocumentRoot and other non-Include paths after reading, against this
+// root, so a later ServerRoot line still applies to an earlier DocumentRoot.
+type apacheAssembly struct {
+	Lines      []apacheConfigLine
+	ServerRoot string
+	Issues     []webConfigIssue
 }
 
 // assembleApacheConfigDetailed is assembleApacheConfig plus every include,
 // read and parse problem found.
-func assembleApacheConfigDetailed(path string) ([]apacheConfigLine, []webConfigIssue) {
+func assembleApacheConfigDetailed(path string) apacheAssembly {
 	assembler := apacheConfigAssembler{
 		serverRoot:  defaultApacheServerRoot(path),
 		activePaths: make(map[string]bool),
@@ -62,7 +73,11 @@ func assembleApacheConfigDetailed(path string) ([]apacheConfigLine, []webConfigI
 	for _, open := range assembler.containers {
 		assembler.issues = append(assembler.issues, webConfigIssue{File: open.File, Line: open.Line, Reason: "unclosed container"})
 	}
-	return lines, assembler.issues
+	if assembler.rootDepth != 0 {
+		// The section that set it never closed.
+		assembler.serverRoot = ""
+	}
+	return apacheAssembly{Lines: lines, ServerRoot: assembler.serverRoot, Issues: assembler.issues}
 }
 
 // defaultApacheServerRoot covers the compiled-in layouts used by supported
@@ -80,7 +95,10 @@ type apacheConfigAssembler struct {
 	serverRoot string
 	// rootDepth is the section depth that set serverRoot; closing that
 	// section leaves the base unknown.
-	rootDepth   int
+	rootDepth int
+	// lostScope is set once a section could not be tracked; no later
+	// ServerRoot can be placed in or out of it.
+	lostScope   bool
 	activePaths map[string]bool
 	// containers holds open section tags: Text is the name.
 	containers []apacheConfigLine
@@ -164,8 +182,10 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 			switch {
 			case !tagValid:
 				a.lineIssue(current, "", "malformed container tag")
+				a.serverRoot, a.rootDepth, a.lostScope = "", 0, true
 			case apacheArgumentHasVariable(tag.name):
 				a.lineIssue(current, "", "variable-dependent directive")
+				a.serverRoot, a.rootDepth, a.lostScope = "", 0, true
 			case tag.closing:
 				last := len(a.containers) - 1
 				if last < 0 || !strings.EqualFold(a.containers[last].Text, tag.name) {
@@ -197,6 +217,8 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 		// reads the directive name. An unresolved name could be an Include.
 		if apacheArgumentHasVariable(fields[0]) {
 			a.lineIssue(current, "", "variable-dependent directive")
+			// The name may expand to ServerRoot.
+			a.serverRoot, a.rootDepth = "", 0
 		}
 
 		switch {
@@ -261,6 +283,9 @@ func (a *apacheConfigAssembler) setServerRoot(line apacheConfigLine, args []stri
 	a.rootDepth = len(a.containers)
 	if a.rootDepth != 0 {
 		a.lineIssue(line, target, "ServerRoot in a section")
+	}
+	if a.lostScope {
+		a.serverRoot, a.rootDepth = "", 0
 	}
 }
 

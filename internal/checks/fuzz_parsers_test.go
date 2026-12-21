@@ -1378,7 +1378,11 @@ func FuzzApacheConfigParsers(f *testing.F) {
 			}
 			return nil, os.ErrNotExist
 		}})
-		assembled, issues := assembleApacheConfigDetailed(mainConf)
+		assembly := assembleApacheConfigDetailed(mainConf)
+		assembled, issues := assembly.Lines, assembly.Issues
+		if assembly.ServerRoot != "" && !filepath.IsAbs(assembly.ServerRoot) {
+			t.Fatalf("relative final ServerRoot %q", assembly.ServerRoot)
+		}
 		physicalLines := strings.Count(input, "\n") + 1
 		for _, line := range assembled {
 			if line.File != mainConf && line.File != incConf || line.Line < 1 || line.Line > physicalLines {

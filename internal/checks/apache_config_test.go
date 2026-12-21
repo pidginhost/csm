@@ -615,7 +615,8 @@ func TestAssembleApacheConfigLineNumbers(t *testing.T) {
 	writeApacheConf(t, one, "Header one\nInclude two.conf\nAfter one\n")
 	writeApacheConf(t, two, "\nNested two\n")
 
-	lines, issues := assembleApacheConfigDetailed(main)
+	got := assembleApacheConfigDetailed(main)
+	lines, issues := got.Lines, got.Issues
 	requireApacheLocs(t, lines, []apacheLoc{
 		{main, "# comment", 1, root},
 		{main, "", 2, root},
@@ -668,7 +669,8 @@ func TestAssembleApacheConfigTracksServerRoot(t *testing.T) {
 		writeApacheConf(t, filepath.Join(dir, "late.conf"), "Late\n")
 	}
 
-	lines, issues := assembleApacheConfigDetailed(main)
+	got := assembleApacheConfigDetailed(main)
+	lines, issues := got.Lines, got.Issues
 	sub := filepath.Join(alt, "sub")
 	requireApacheLocs(t, lines, []apacheLoc{
 		{main, "A", 1, root},
@@ -692,6 +694,9 @@ func TestAssembleApacheConfigTracksServerRoot(t *testing.T) {
 	}
 	if !reflect.DeepEqual(issues, want) {
 		t.Fatalf("issues = %+v\nwant %+v", issues, want)
+	}
+	if got.ServerRoot != final {
+		t.Fatalf("final ServerRoot = %q, want %q", got.ServerRoot, final)
 	}
 	if _, complete := assembleApacheConfigWithStatus(main); complete {
 		t.Fatal("tree with invalid ServerRoot reported complete")
@@ -724,7 +729,8 @@ func TestAssembleApacheConfigConditionalServerRoot(t *testing.T) {
 		"</IfModule>",
 	}, "\n"))
 
-	lines, issues := assembleApacheConfigDetailed(main)
+	got := assembleApacheConfigDetailed(main)
+	lines, issues := got.Lines, got.Issues
 	requireApacheLocs(t, lines, []apacheLoc{
 		{main, "<IfModule mod_x.c>", 1, root},
 		{main, "ServerRoot " + cond, 2, root},
@@ -746,6 +752,9 @@ func TestAssembleApacheConfigConditionalServerRoot(t *testing.T) {
 	}
 	if !reflect.DeepEqual(issues, want) {
 		t.Fatalf("issues = %+v\nwant %+v", issues, want)
+	}
+	if got.ServerRoot != "" {
+		t.Fatalf("final ServerRoot = %q after a conditional value", got.ServerRoot)
 	}
 }
 
@@ -776,7 +785,7 @@ func TestAssembleApacheConfigDetailedIssues(t *testing.T) {
 	}, "\n"))
 	withDeniedPaths(t, locked)
 
-	_, issues := assembleApacheConfigDetailed(main)
+	issues := assembleApacheConfigDetailed(main).Issues
 	if len(issues) != 9 ||
 		issues[0].File != main || issues[0].Line != 2 || issues[0].Target != locked || !strings.HasPrefix(issues[0].Reason, "unreadable: ") ||
 		issues[1].File != main || issues[1].Line != 3 || issues[1].Target != filepath.Join(root, "required.conf") || !strings.HasPrefix(issues[1].Reason, "unreadable: ") {
@@ -817,7 +826,8 @@ func TestApacheVHostScopes(t *testing.T) {
 		"Tail",
 	}, "\n"))
 
-	lines, issues := assembleApacheConfigDetailed(main)
+	got := assembleApacheConfigDetailed(main)
+	lines, issues := got.Lines, got.Issues
 	if len(issues) != 0 {
 		t.Fatalf("issues = %+v", issues)
 	}
@@ -825,11 +835,56 @@ func TestApacheVHostScopes(t *testing.T) {
 	if got := apacheVHostScopes(lines); !reflect.DeepEqual(got, want) {
 		t.Fatalf("scopes = %+v, want %+v", got, want)
 	}
-	var got []string
+	var walked []string
 	valid := walkApacheLines(lines, func(line apacheConfigLine, fields []string, ctx apacheLineContext) {
-		got = append(got, fields[len(fields)-1]+"@"+strconv.Itoa(ctx.VHostID))
+		walked = append(walked, fields[len(fields)-1]+"@"+strconv.Itoa(ctx.VHostID))
 	})
-	if w := "/srv/main@0|/srv/v@1|/srv/v@3|/srv/ssl@4|Tail@0"; !valid || joined(got) != w {
-		t.Fatalf("walk = %q (valid %v), want %q", joined(got), valid, w)
+	if w := "/srv/main@0|/srv/v@1|/srv/v@3|/srv/ssl@4|Tail@0"; !valid || joined(walked) != w {
+		t.Fatalf("walk = %q (valid %v), want %q", joined(walked), valid, w)
+	}
+}
+
+// httpd applies ServerRoot while reading but DocumentRoot only afterwards,
+// so a relative DocumentRoot resolves against the root reading ends with.
+// A directive or section that could be ServerRoot leaves that root unknown.
+func TestApacheAssemblyFinalServerRoot(t *testing.T) {
+	root := t.TempDir()
+	alt := filepath.Join(root, "alt")
+	other := filepath.Join(root, "other")
+	for _, tc := range []struct {
+		name, main, inc string
+		// lastRoot is the read-time root of the last line; "default" is
+		// the main file's directory.
+		final, lastRoot string
+	}{
+		{"set after DocumentRoot", "DocumentRoot htdocs\nServerRoot " + alt, "", alt, "default"},
+		{"set in included file", "Include inc.conf\nDocumentRoot htdocs", "ServerRoot " + alt + "\n", alt, alt},
+		{"conditional", "<IfModule x>\nServerRoot " + alt + "\n</IfModule>\nDocumentRoot htdocs", "", "", ""},
+		{"conditional then unconditional", "<IfModule x>\nServerRoot " + alt + "\n</IfModule>\nServerRoot " + other + "\nDocumentRoot htdocs", "", other, other},
+		{"unclosed conditional", "<IfModule x>\nServerRoot " + alt + "\nDocumentRoot htdocs", "", "", alt},
+		{"invalid", "ServerRoot a b\nDocumentRoot htdocs", "", "", ""},
+		{"variable directive", "${X} " + alt + "\nDocumentRoot htdocs", "", "", ""},
+		{"variable directive then ServerRoot", "${X} " + alt + "\nServerRoot " + other + "\nDocumentRoot htdocs", "", other, other},
+		{"malformed section", "<IfModule x\nServerRoot " + alt + "\n</IfModule>\nDocumentRoot htdocs", "", "", ""},
+		{"malformed section then ServerRoot", "<IfModule x\nServerRoot " + alt + "\n</IfModule>\nServerRoot " + other + "\nDocumentRoot htdocs", "", "", ""},
+		{"variable section", "<${X} y>\nServerRoot " + alt + "\n</${X}>\nDocumentRoot htdocs", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			main := filepath.Join(dir, "apache2.conf")
+			writeApacheConf(t, main, tc.main)
+			if tc.inc != "" {
+				writeApacheConf(t, filepath.Join(dir, "inc.conf"), tc.inc)
+			}
+			lastRoot := tc.lastRoot
+			if lastRoot == "default" {
+				lastRoot = dir
+			}
+			got := assembleApacheConfigDetailed(main)
+			last := got.Lines[len(got.Lines)-1]
+			if got.ServerRoot != tc.final || last.ServerRoot != lastRoot {
+				t.Fatalf("final ServerRoot = %q, last line root = %q; want %q, %q", got.ServerRoot, last.ServerRoot, tc.final, lastRoot)
+			}
+		})
 	}
 }
