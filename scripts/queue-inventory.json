@@ -499,6 +499,17 @@
       "queue": "checks.dispatch"
     },
     {
+      "id": "internal/checks/site_roots.go::WithSiteRoots::done::channel::1",
+      "path": "internal/checks/site_roots.go",
+      "owner": "WithSiteRoots",
+      "target": "done",
+      "kind": "channel",
+      "source": "make(chan struct{})",
+      "capacity": "0",
+      "class": "lifecycle",
+      "rationale": "Closes once to publish the shared site snapshot to waiting checks. The channel carries no work or results."
+    },
+    {
       "id": "internal/checks/web.go::CheckWPCore::jobs::channel::1",
       "path": "internal/checks/web.go",
       "owner": "CheckWPCore",

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,9 +21,10 @@ import (
 // Seams for tests: fresh platform facts, the configuration input of one
 // discovery and the owner lookup.
 var (
-	siteRootsPlatform = platform.DetectFreshWithOverrides
-	siteConfigInput   = newTrustedWebConfigInput
-	siteOwner         = platform.SiteOwner
+	siteRootsPlatform  = platform.DetectFreshWithOverrides
+	siteConfigInput    = newTrustedWebConfigInput
+	siteOwner          = platform.SiteOwner
+	openConfiguredSite = platform.OpenAccountRoot
 )
 
 const (
@@ -124,23 +126,6 @@ type SiteRoots struct {
 	Roots    []SiteRoot
 	Issues   []SiteIssue
 	Complete bool
-
-	// index is built with the snapshot and shared, read-only, by its copies.
-	index *siteRootIndex
-}
-
-// siteRootIndex answers Deepest without rebuilding per lookup.
-type siteRootIndex struct {
-	paths    []string
-	docroots *DocrootIndex
-}
-
-func newSiteRootIndex(roots []SiteRoot) *siteRootIndex {
-	paths := make([]string, len(roots))
-	for i, r := range roots {
-		paths[i] = r.Path
-	}
-	return &siteRootIndex{paths: paths, docroots: NewDocrootIndex(paths)}
 }
 
 // newSiteIssue builds an issue with every text field escaped. Configuration
@@ -209,37 +194,32 @@ func (r SiteRoot) Uses() SiteUse {
 // deepest ancestor: /srv/site-old is not inside /srv/site.
 func (s SiteRoots) Deepest(path string) (SiteRoot, bool) {
 	path = filepath.Clean(path)
-	idx := s.index
-	// A literal, or a copy whose caller changed its roots, needs its own.
-	if idx == nil || len(idx.paths) != len(s.Roots) {
-		idx = newSiteRootIndex(s.Roots)
+	// The sorted roots are the index. A separate path cache would go
+	// stale when a caller replaces a path in its copy.
+	for {
+		i, ok := slices.BinarySearchFunc(s.Roots, path, func(r SiteRoot, p string) int {
+			return strings.Compare(r.Path, p)
+		})
+		if ok {
+			return cloneSiteRoot(s.Roots[i]), true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return SiteRoot{}, false
+		}
+		path = parent
 	}
-	i, ok := idx.find(path)
-	if ok && s.Roots[i].Path != idx.paths[i] {
-		idx = newSiteRootIndex(s.Roots)
-		i, ok = idx.find(path)
-	}
-	if !ok {
-		return SiteRoot{}, false
-	}
-	return cloneSiteRoot(s.Roots[i]), true
-}
-
-func (x *siteRootIndex) find(path string) (int, bool) {
-	if i, ok := slices.BinarySearch(x.paths, path); ok {
-		return i, true
-	}
-	return slices.BinarySearch(x.paths, x.docroots.Lookup(path))
 }
 
 // Nested returns every root strictly inside root, whatever its owner. A
 // walk of root prunes them before any owner filter: each starts its own
 // walk, so every file is visited once, under its deepest root.
 func (s SiteRoots) Nested(root string) []string {
-	prefix := filepath.Clean(root) + "/"
+	root = filepath.Clean(root)
+	prefix := strings.TrimSuffix(root, "/") + "/"
 	var out []string
 	for _, r := range s.Roots {
-		if strings.HasPrefix(r.Path, prefix) {
+		if r.Path != root && strings.HasPrefix(r.Path, prefix) {
 			out = append(out, r.Path)
 		}
 	}
@@ -322,32 +302,43 @@ func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
 	}
 	run.once.Do(func() {
 		obs.SafeGo("site-roots", func() {
-			// A panic leaves the zero snapshot, which is incomplete.
 			defer close(run.done)
 			run.snap = ResolveSiteRoots(run.ctx, run.cfg)
 		})
 	})
 	select {
 	case <-run.done:
-		return run.snap.clone()
 	default:
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			return SiteRoots{Issues: []SiteIssue{siteCancellation(ctx.Err())}}
+		}
 	}
-	select {
-	case <-run.done:
-		return run.snap.clone()
-	case <-ctx.Done():
-		var r siteRootsResolver
-		r.ctx = ctx
-		r.stopped()
-		return r.snapshot()
+	snap := run.snap.clone()
+	// A finished result outlives individual waiters, but never gives
+	// a cancelled run permission to purge findings.
+	if err := run.ctx.Err(); snap.Complete && err != nil {
+		snap.Complete = false
+		snap.Issues = append(snap.Issues, siteCancellation(err))
 	}
+	return snap
 }
 
 // ResolveSiteRoots discovers the site roots of a host without a hosting
 // panel: the roots each running Apache and Nginx declares, joined with the
-// configured account_roots. A panel host gets an empty, complete result
+// configured account_roots. A panel host gets an empty, incomplete result
 // without any discovery read; its roots come from the panel paths.
-func ResolveSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
+func ResolveSiteRoots(ctx context.Context, cfg *config.Config) (snap SiteRoots) {
+	// Standalone callers have no worker recovery boundary. Never publish
+	// a partially constructed record or expose the panic payload.
+	defer func() {
+		if recover() != nil {
+			const reason = "site discovery panicked"
+			obs.CaptureMsg("site-roots", reason)
+			snap = SiteRoots{Issues: []SiteIssue{newSiteIssue(SiteSource{}, "", reason, remedySiteCancelled, SiteIssueGap)}}
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -361,6 +352,9 @@ func ResolveSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
 	if info.Panel != platform.PanelNone {
 		return SiteRoots{}
 	}
+	if r.stopped() {
+		return r.snapshot()
+	}
 	for _, src := range info.SiteConfigSources() {
 		r.family(src)
 	}
@@ -368,10 +362,9 @@ func ResolveSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
 		// Its sites are unknown, whatever account_roots lists.
 		r.add(SiteSource{Family: platform.WSLiteSpeed}, "", "native LiteSpeed configuration is not read yet", remedySiteLiteSpeed, SiteIssueGap)
 	}
-	if cfg != nil {
+	if cfg != nil && !r.stopped() {
 		r.configured(cfg.AccountRoots)
 	}
-	r.stopped()
 	return r.snapshot()
 }
 
@@ -387,12 +380,16 @@ func (r *siteRootsResolver) add(src SiteSource, path, reason, remedy string, sev
 	r.issues = append(r.issues, newSiteIssue(src, path, reason, remedy, severity))
 }
 
+func siteCancellation(err error) SiteIssue {
+	return newSiteIssue(SiteSource{}, "", "discovery cancelled: "+err.Error(), remedySiteCancelled, SiteIssueGap)
+}
+
 // stopped records a cancellation once: what was resolved stays, but the
 // snapshot can no longer prove that nothing else exists.
 func (r *siteRootsResolver) stopped() bool {
-	if !r.cancelled && r.ctx.Err() != nil {
+	if err := r.ctx.Err(); err != nil && !r.cancelled {
 		r.cancelled = true
-		r.add(SiteSource{}, "", "discovery cancelled: "+r.ctx.Err().Error(), remedySiteCancelled, SiteIssueGap)
+		r.issues = append(r.issues, siteCancellation(err))
 	}
 	return r.cancelled
 }
@@ -400,7 +397,8 @@ func (r *siteRootsResolver) stopped() bool {
 func (r *siteRootsResolver) snapshot() SiteRoots {
 	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
 	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
-	return SiteRoots{Roots: r.roots, Issues: r.issues, Complete: !gap, index: newSiteRootIndex(r.roots)}
+	cancelled := r.stopped()
+	return SiteRoots{Roots: r.roots, Issues: r.issues, Complete: !gap && !cancelled}
 }
 
 // family reads one web server family when its service is running. A
@@ -457,50 +455,181 @@ func (r *siteRootsResolver) discovered(root SiteRoot) {
 	rec.Sources = append(rec.Sources, root.Sources...)
 }
 
-// configured expands account_roots as scans always have: glob, then stat
-// following links. Only a match that is itself the record's path and
-// passes platform.ResolveAccountRoots, which refuses links in any
-// component, keeps write authority. An alias is scan evidence for its
-// target; only an independent discovery can authorize that target.
+// Check the same patterns and literal directories as ResolveAccountRoots.
+// Expanding twice would descend into jails and could grant authority based
+// on a different directory that occupied the same name earlier.
 func (r *siteRootsResolver) configured(patterns []string) {
 	if len(patterns) == 0 {
 		return
 	}
-	// Its error only narrows write authority; doctor reports it.
-	writable, _ := platform.ResolveAccountRoots(patterns)
+	byID := make(map[siteDirectoryID]int, len(r.roots))
+	for i, root := range r.roots {
+		byID[siteDirectoryID{root.Dev, root.Ino}] = i
+	}
 	for _, pattern := range patterns {
 		if r.stopped() {
 			return
 		}
 		src := SiteSource{Kind: "account_roots", Path: pattern}
-		matches, complete := checkedWebRootGlob(pattern)
+		if err := platform.ValidateAccountRootPattern(pattern); err != nil {
+			r.add(src, pattern, err.Error(), remedySiteConfigured, SiteIssueGap)
+			continue
+		}
+		fs := &siteGlobFS{pathGlobFS: osFS, ctx: r.ctx}
+		matches, complete := checkedPathGlob(pattern, 0, pathGlobSyntax{
+			match: filepath.Match, join: filepath.Join, hasMeta: pathGlobHasMeta,
+		}, fs)
+		if r.stopped() {
+			return
+		}
+		if !fs.checkParents() {
+			complete = false
+			matches = slices.DeleteFunc(matches, fs.belowChangedParent)
+		}
 		if !complete {
 			r.add(src, pattern, "account_roots pattern could not be fully expanded", remedySiteRootAccess, SiteIssueGap)
 		}
 		found := false
 		for _, m := range matches {
-			if r.configuredMatch(m, writable) {
+			if r.stopped() {
+				return
+			}
+			if r.configuredMatch(m, byID) {
 				found = true
 			}
 		}
 		if complete && !found {
-			r.add(src, pattern, "account_roots pattern matches no directory", remedySiteConfigured, SiteIssueWarn)
+			if _, known := r.byPath[pattern]; known && !pathGlobHasMeta(pattern) {
+				r.add(src, pattern, errSiteMatchChanged.Error(), remedySiteRootChanged, SiteIssueGap)
+			} else {
+				r.add(src, pattern, "account_roots pattern matches no directory", remedySiteConfigured, SiteIssueWarn)
+			}
 		}
 	}
 }
 
+// A single configured glob can span every account on the host.
+type siteGlobFS struct {
+	pathGlobFS
+	ctx     context.Context
+	parents map[string]os.FileInfo
+}
+
+func (fs *siteGlobFS) Stat(path string) (os.FileInfo, error) {
+	if err := fs.ctx.Err(); err != nil {
+		return nil, err
+	}
+	info, err := statSiteMatch(fs.pathGlobFS, path)
+	if err == nil && info.IsDir() {
+		if fs.parents == nil {
+			fs.parents = make(map[string]os.FileInfo)
+		}
+		fs.parents[path] = info
+	}
+	return info, err
+}
+
+// checkedPathGlob stats each parent before listing it. Even an empty
+// listing can go stale while a later sibling is being read. Keep only
+// changed parents so none of their old entries can authorize a new site.
+func (fs *siteGlobFS) checkParents() bool {
+	for path, before := range fs.parents {
+		if fs.ctx.Err() != nil {
+			return false
+		}
+		after, err := fs.pathGlobFS.Stat(path)
+		if err == nil && sameConfiguredDirectory(before, after) {
+			delete(fs.parents, path)
+		}
+	}
+	return len(fs.parents) == 0
+}
+
+func (fs *siteGlobFS) belowChangedParent(path string) bool {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if _, changed := fs.parents[dir]; changed {
+			return true
+		}
+		if dir == "/" {
+			return false
+		}
+	}
+}
+
+var errSiteMatchChanged = errors.New("site directory changed during discovery")
+
+// Each glob step has already seen the entry. Only a dangling link can
+// still be present without its target.
+func statSiteMatch(fs pathGlobFS, path string) (os.FileInfo, error) {
+	info, err := fs.Stat(path)
+	if os.IsNotExist(err) {
+		link, linkErr := fs.Lstat(path)
+		if linkErr != nil || link.Mode()&os.ModeSymlink == 0 {
+			return nil, errSiteMatchChanged
+		}
+	}
+	return info, err
+}
+
+func (fs *siteGlobFS) ReadDir(path string) ([]os.DirEntry, error) {
+	entries, err := fs.readDir(path)
+	// checkedPathGlob treats ENOENT as absence, but Stat saw this directory.
+	if webRootAbsent(err) {
+		return nil, errSiteMatchChanged
+	}
+	return entries, err
+}
+
+func (fs *siteGlobFS) readDir(path string) ([]os.DirEntry, error) {
+	// A lexical jail check misses a parent reached through a configured link.
+	if len(jailMountRoots()) == 0 {
+		return fs.pathGlobFS.ReadDir(path)
+	}
+	dir, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	return readScanDirIn(fs.pathGlobFS, dir)
+}
+
+type siteDirectoryID struct{ dev, ino uint64 }
+
+func configuredIdentity(info os.FileInfo) (siteDirectoryID, uint32, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return siteDirectoryID{}, 0, false
+	}
+	return siteDirectoryID{uint64(st.Dev), st.Ino}, st.Uid, true
+}
+
+func sameConfiguredDirectory(a, b os.FileInfo) bool {
+	id, uid, ok := configuredIdentity(a)
+	other, owner, valid := configuredIdentity(b)
+	return ok && valid && id == other && uid == owner
+}
+
 // configuredMatch adds one glob match and reports whether it named a
 // directory, even one that could not be used.
-func (r *siteRootsResolver) configuredMatch(m string, writable []string) bool {
+func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]int) bool {
 	src := SiteSource{Kind: "account_roots", Path: m}
-	info, err := osFS.Stat(m)
+	changed := func() bool {
+		r.add(src, m, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
+		return true
+	}
+	_, known := r.byPath[m]
+	info, err := statSiteMatch(osFS, m)
 	switch {
+	case err == errSiteMatchChanged || known && os.IsNotExist(err):
+		return changed()
 	case os.IsNotExist(err):
 		return false
 	case err != nil:
 		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
 		return true
 	case !info.IsDir():
+		if known {
+			return changed()
+		}
 		return false
 	}
 	canonical, err := filepath.EvalSymlinks(m)
@@ -508,46 +637,68 @@ func (r *siteRootsResolver) configuredMatch(m string, writable []string) bool {
 		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
 		return true
 	}
+	if known && canonical != m {
+		return changed()
+	}
 	if InJailMount(canonical) {
 		return true
 	}
-	again, err := osFS.Stat(canonical)
-	if err != nil || !os.SameFile(info, again) {
-		r.add(src, m, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
-		return true
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
+	observed, observedUID, ok := configuredIdentity(info)
 	if !ok {
 		r.add(src, m, "directory identity unavailable", remedySiteRootAccess, SiteIssueGap)
 		return true
 	}
-	dev, ino := uint64(st.Dev), st.Ino
-
-	// Deduplicate by identity: an alias joins the record of its target.
-	rec := -1
-	for i := range r.roots {
-		if r.roots[i].Dev == dev && r.roots[i].Ino == ino {
-			rec = i
-			break
+	dir, pinned, err := openConfiguredSite(canonical)
+	if err != nil {
+		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
+		return true
+	}
+	// Hold the original directory across owner lookup to prevent inode reuse.
+	defer func() { _ = dir.Close() }()
+	id, uid, ok := configuredIdentity(pinned)
+	if !ok || id != observed || uid != observedUID {
+		return changed()
+	}
+	rec, joined := byID[id]
+	// A replacement may itself already be a known site. Prefer an
+	// exact path and check its identity before merging any aliases.
+	if i, taken := r.byPath[canonical]; taken {
+		rec, joined = i, true
+	}
+	if joined {
+		root := r.roots[rec]
+		if root.Dev != id.dev || root.Ino != id.ino || root.UID != uid {
+			return changed()
 		}
 	}
-	joined := rec >= 0
+
+	name, eligible, err := siteOwner(uid)
+	// Owner lookup reads external account data. Check both ends of the
+	// mapping again before committing the source to the snapshot.
+	target, resolveErr := filepath.EvalSymlinks(m)
+	if resolveErr != nil || target != canonical {
+		return changed()
+	}
+	reopened, again, openErr := openConfiguredSite(canonical)
+	if openErr != nil {
+		return changed()
+	}
+	defer func() { _ = reopened.Close() }()
+	if !sameConfiguredDirectory(pinned, again) {
+		return changed()
+	}
+
 	if !joined {
-		if _, taken := r.byPath[canonical]; taken {
-			r.add(src, m, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
-			return true
-		}
 		rec = len(r.roots)
-		r.byPath[canonical] = rec
-		r.roots = append(r.roots, SiteRoot{Path: canonical, Dev: dev, Ino: ino, UID: st.Uid})
+		r.byPath[canonical], byID[id] = rec, rec
+		r.roots = append(r.roots, SiteRoot{Path: canonical, Dev: id.dev, Ino: id.ino, UID: uid})
 	}
 	root := &r.roots[rec]
-
 	src.Uses = SiteUseScan
-	if root.Path == m && slices.Contains(writable, m) {
+	// Only the original literal match can pass the no-follow check.
+	if m == canonical && root.Path == m {
 		src.Uses = siteSourceUses(false)
 	}
-	name, eligible, err := siteOwner(root.UID)
 	switch {
 	case err != nil:
 		src.Uses &^= SiteUseFileAction | SiteUseAccountResponse

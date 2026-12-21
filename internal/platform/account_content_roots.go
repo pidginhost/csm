@@ -58,7 +58,11 @@ func ResolveAccountRoots(patterns []string) ([]string, error) {
 			if !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 				continue
 			}
-			if err := validateAccountRootDirectory(path); err != nil {
+			dir, _, err := OpenAccountRoot(path)
+			if err == nil {
+				err = dir.Close()
+			}
+			if err != nil {
 				problems = append(problems, err)
 				continue
 			}
@@ -69,10 +73,17 @@ func ResolveAccountRoots(patterns []string) ([]string, error) {
 	return slices.Compact(roots), errors.Join(problems...)
 }
 
-func validateAccountRootDirectory(path string) error {
+// OpenAccountRoot pins one literal directory without following links.
+// The caller closes the directory and must use the original match from
+// a validated pattern to establish write authority.
+func OpenAccountRoot(path string) (*safepath.Dir, os.FileInfo, error) {
 	dir, err := safepath.OpenDirNoFollow(path)
 	if err != nil {
-		return fmt.Errorf("open account root %s without symlinks: %w", path, err)
+		return nil, nil, fmt.Errorf("open account root %s without symlinks: %w", path, err)
 	}
-	return dir.Close()
+	info, err := dir.Info()
+	if err != nil {
+		return nil, nil, errors.Join(err, dir.Close())
+	}
+	return dir, info, nil
 }

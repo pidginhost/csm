@@ -18,6 +18,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // siteDiscovery is a plain host behind the discovery seams: injected
@@ -48,6 +49,28 @@ func newSiteDiscovery(t *testing.T) *siteDiscovery {
 	}
 	siteConfigInput = func() webConfigInput { return countedWebConfigInput{newTrustedWebConfigInput(), d} }
 	return d
+}
+
+// Match the web walk's owner and bind mount model at both stat and open.
+func (d *siteDiscovery) modelConfiguredPaths(t *testing.T, as map[string]string) {
+	t.Helper()
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = sameAsOS{OS: prev, as: as, owners: d.siteRootFixture}
+	d.modelConfiguredOpens(t, as)
+}
+
+func (d *siteDiscovery) modelConfiguredOpens(t *testing.T, as map[string]string) {
+	t.Helper()
+	prev := openConfiguredSite
+	t.Cleanup(func() { openConfiguredSite = prev })
+	openConfiguredSite = func(path string) (*safepath.Dir, os.FileInfo, error) {
+		if other, ok := as[path]; ok {
+			path = other
+		}
+		dir, info, err := prev(path)
+		return dir, d.modelOwner(path, info), err
+	}
 }
 
 func (d *siteDiscovery) set(fn func(*platform.Info)) {
@@ -163,6 +186,7 @@ func bothActive(i *platform.Info) {
 // two roots, three sources for the parent, each read once.
 func TestResolveSiteRootsMergesSources(t *testing.T) {
 	d := newSiteDiscovery(t)
+	d.modelConfiguredPaths(t, nil)
 	d.dir(t, "var/www/shop/blog")
 	d.own(uidAlice, "var/www/shop", "var/www/shop/blog")
 	d.conf(t, "etc/apache2/apache2.conf", "<VirtualHost *:80>\nDocumentRoot @/var/www/shop\nAlias /blog @/var/www/shop/blog\n</VirtualHost>\n")
@@ -267,11 +291,12 @@ func TestResolveSiteRootsServiceStates(t *testing.T) {
 		{name: "litespeed alone", apache: I, nginx: I, primary: platform.WSLiteSpeed,
 			want: []string{"gap litespeed  :0 : native LiteSpeed configuration is not read yet", "complete=false"}},
 		{name: "litespeed with configured roots", apache: I, nginx: I, primary: platform.WSLiteSpeed, cfg: &config.Config{AccountRoots: []string{"@/var/www/a"}},
-			want: []string{"root @/var/www/a uid=" + strconv.Itoa(os.Geteuid()) + " account=", "  - account_roots :0 @/var/www/a links= cond=false SGF-",
+			want: []string{"root @/var/www/a uid=0 account=", "  - account_roots :0 @/var/www/a links= cond=false SGF-",
 				"gap litespeed  :0 : native LiteSpeed configuration is not read yet", "complete=false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newSiteDiscovery(t)
+			d.modelConfiguredPaths(t, nil)
 			d.dir(t, "var/www/a")
 			d.dir(t, "var/www/n")
 			d.conf(t, "etc/apache2/apache2.conf", apacheConf)
@@ -430,17 +455,16 @@ func denySitePaths(t *testing.T, paths ...string) {
 }
 
 func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
-	self := strconv.Itoa(os.Geteuid())
-
 	t.Run("without servers", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "srv/a")
 		d.dir(t, "srv/b")
 		d.file(t, "srv/c.txt")
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("srv/*"), d.p("data/*/public")}}),
-			"root @/srv/a uid="+self+" account=",
+			"root @/srv/a uid=0 account=",
 			"  - account_roots :0 @/srv/a links= cond=false SGF-",
-			"root @/srv/b uid="+self+" account=",
+			"root @/srv/b uid=0 account=",
 			"  - account_roots :0 @/srv/b links= cond=false SGF-",
 			"warn - account_roots :0 @/data/*/public: account_roots pattern matches no directory",
 			"complete=true")
@@ -448,11 +472,12 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 
 	t.Run("partial enumeration keeps matches", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "srv/one/a")
 		d.dir(t, "srv/two/b")
 		denySitePaths(t, d.p("srv/two"))
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("srv/*/*")}}),
-			"root @/srv/one/a uid="+self+" account=",
+			"root @/srv/one/a uid=0 account=",
 			"  - account_roots :0 @/srv/one/a links= cond=false SGF-",
 			"gap - account_roots :0 @/srv/*/*: account_roots pattern could not be fully expanded",
 			"complete=false")
@@ -460,11 +485,12 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 
 	t.Run("unreadable match", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "srv/a")
 		d.dir(t, "srv/b")
 		denySitePaths(t, d.p("srv/b"))
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("srv/*")}}),
-			"root @/srv/a uid="+self+" account=",
+			"root @/srv/a uid=0 account=",
 			"  - account_roots :0 @/srv/a links= cond=false SGF-",
 			"gap - account_roots :0 @/srv/b: stat @/srv/b: permission denied",
 			"complete=false")
@@ -472,20 +498,22 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 
 	t.Run("links in any component stay scan only", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "data/site")
 		d.dir(t, "data/tree/x")
 		d.link(t, d.p("data/site"), "srv/alias")
 		d.link(t, d.p("data/tree"), "srv/via")
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("srv/alias"), d.p("srv/via/x")}}),
-			"root @/data/site uid="+self+" account=",
+			"root @/data/site uid=0 account=",
 			"  - account_roots :0 @/srv/alias links= cond=false S---",
-			"root @/data/tree/x uid="+self+" account=",
+			"root @/data/tree/x uid=0 account=",
 			"  - account_roots :0 @/srv/via/x links= cond=false S---",
 			"complete=true")
 	})
 
 	t.Run("alias of a discovered site", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "var/www/shop")
 		d.own(uidAlice, "var/www/shop")
 		d.link(t, d.p("var/www/shop"), "srv/alias")
@@ -501,6 +529,7 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 
 	t.Run("alias of a refused discovery", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "var/www/shop")
 		d.own(uidAlice, "var/www/shop")
 		d.own(uidBob, "var/www/bob")
@@ -510,7 +539,7 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 		d.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
 		// A rejected discovery link confers nothing on the configured alias.
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("srv/alias")}}),
-			"root @/var/www/shop uid="+self+" account=",
+			"root @/var/www/shop uid=1001 account=alice",
 			"  - account_roots :0 @/srv/alias links= cond=false S---",
 			"gap apache DocumentRoot "+siteApacheMain+":1 @/var/www/bob: link target has a different owner",
 			"complete=false")
@@ -518,13 +547,14 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 
 	t.Run("jail mounts are never descended", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "home/alice/www/site")
 		d.dir(t, "home/virtfs/alice/site")
 		jail := d.p("home/virtfs")
 		withJailMountRoots(t, jail)
 		rec := recordSitePaths(t)
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("home/*/*/site"), d.p("home/virtfs/*")}}),
-			"root @/home/alice/www/site uid="+self+" account=",
+			"root @/home/alice/www/site uid=0 account=",
 			"  - account_roots :0 @/home/alice/www/site links= cond=false SGF-",
 			"warn - account_roots :0 @/home/virtfs/*: account_roots pattern matches no directory",
 			"complete=true")
@@ -537,12 +567,13 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 
 	t.Run("jail mounts are pruned", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "home/alice/site")
 		d.dir(t, "home/virtfs/alice/site")
 		withJailMountRoots(t, d.p("home/virtfs"))
 		d.link(t, d.p("home/virtfs/alice/site"), "srv/jailed")
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("home/*/site"), d.p("srv/jailed")}}),
-			"root @/home/alice/site uid="+self+" account=",
+			"root @/home/alice/site uid=0 account=",
 			"  - account_roots :0 @/home/alice/site links= cond=false SGF-",
 			"complete=true")
 	})
@@ -675,14 +706,23 @@ func TestSiteRootsConsecutiveRunsObserveChanges(t *testing.T) {
 // as if the key had been replaced by that directory.
 type sameAsOS struct {
 	OS
-	as map[string]string
+	as     map[string]string
+	owners *siteRootFixture
 }
 
 func (o sameAsOS) Stat(name string) (os.FileInfo, error) {
 	if other, ok := o.as[name]; ok {
 		name = other
 	}
-	return o.OS.Stat(name)
+	info, err := o.OS.Stat(name)
+	if err != nil || o.owners == nil {
+		return info, err
+	}
+	path, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return nil, err
+	}
+	return o.owners.modelOwner(path, info), nil
 }
 
 func replaceSitePaths(t *testing.T, as map[string]string) {
@@ -730,6 +770,7 @@ func TestResolveSiteRootsConfiguredOwnersAndChanges(t *testing.T) {
 
 	t.Run("owner renamed after discovery", func(t *testing.T) {
 		d := newSiteDiscovery(t)
+		d.modelConfiguredPaths(t, nil)
 		d.dir(t, "var/www/shop")
 		d.own(uidAlice, "var/www/shop")
 		d.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/var/www/shop\n")
@@ -772,7 +813,8 @@ func TestResolveSiteRootsConfiguredOwnersAndChanges(t *testing.T) {
 		d.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
 		// Like a bind mount: a real directory, accepted for writes at its
 		// own path, that is the discovered one.
-		replaceSitePaths(t, map[string]string{d.p("srv/bind"): d.p("var/www/shop")})
+		bind := map[string]string{d.p("srv/bind"): d.p("var/www/shop")}
+		d.modelConfiguredPaths(t, bind)
 		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("srv/bind")}}),
 			"root @/var/www/shop uid=0 account=",
 			"  apache DocumentRoot "+siteApacheMain+":1 @/var/www/shop links= cond=false SGF-",
