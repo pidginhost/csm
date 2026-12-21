@@ -98,8 +98,9 @@ type siteRootWalk struct {
 }
 
 // The first non-root directory can control every name beneath it, even
-// root-owned links moved into place. Keep this boundary across ".." and
-// absolute links. An absolute target may retrace the trusted ancestors.
+// root-owned links moved into place. Its owner stays the only non-root
+// owner across ".." and links. An absolute target may retrace the trusted
+// ancestors.
 func (w *siteRootWalk) observe(path, target string, info os.FileInfo) {
 	st := info.Sys().(*syscall.Stat_t)
 	w.steps = append(w.steps, siteRootStep{uint64(st.Dev), st.Ino, st.Uid, info.Mode(), target})
@@ -115,6 +116,18 @@ func (w *siteRootWalk) observe(path, target string, info os.FileInfo) {
 	case w.tenantPath != "" && st.Uid != 0 && st.Uid != w.tenantUID:
 		w.treeIssue = &siteRootFailure{path, "path crosses directory owners", remedySiteRootPath, siteRootFailGap}
 	}
+}
+
+// linkOwner is the UID whose authority a link carries. The tenant can move
+// a root-owned link into its own tree, so there the link answers to the
+// same owner checks as one the tenant made. Beyond that tree the tenant's
+// own links already bind the final directory to the tenant.
+func (w *siteRootWalk) linkOwner(info os.FileInfo) uint32 {
+	uid := siteRootUID(info)
+	if uid == 0 && w.tenantPath != "" && safepath.Within(w.canonical(), w.tenantPath) {
+		return w.tenantUID
+	}
+	return uid
 }
 
 func (w *siteRootWalk) close() {
@@ -147,9 +160,6 @@ func (w *siteRootWalk) settle(remaining int) {
 	for i := range w.links {
 		if l := &w.links[i]; !l.resolved && l.remaining == remaining {
 			l.resolved, l.targetUID = true, siteRootUID(w.top().info)
-			if w.treeIssue == nil && w.tenantPath != "" && !safepath.Within(w.canonical(), w.tenantPath) {
-				w.treeIssue = &siteRootFailure{l.path, "link leaves the tenant directory", remedySiteRootPath, siteRootFailGap}
-			}
 		}
 	}
 }
@@ -207,8 +217,6 @@ func (w *siteRootWalk) resolve(path string, home *apacheUserHome) *siteRootFailu
 		}
 		current := "/" + strings.Join(append(w.names[:len(w.names):len(w.names)], name), "/")
 		switch {
-		case w.tenantPath != "" && !safepath.Within(current, w.tenantPath) && !safepath.Within(w.tenantPath, current):
-			return &siteRootFailure{current, "path leaves the tenant directory", remedySiteRootPath, siteRootFailGap}
 		case platform.InForbiddenSiteTree(current):
 			return &siteRootFailure{current, "forbidden system tree", remedySiteRootPath, siteRootFailGap}
 		case InJailMount(current):
@@ -239,7 +247,7 @@ func (w *siteRootWalk) resolve(path string, home *apacheUserHome) *siteRootFailu
 		}
 		w.observe(current, target, info)
 		if target != "" {
-			w.links = append(w.links, siteRootLink{path: current, uid: siteRootUID(info), remaining: len(queue)})
+			w.links = append(w.links, siteRootLink{path: current, uid: w.linkOwner(info), remaining: len(queue)})
 			if w.treeIssue != nil {
 				return w.treeIssue
 			}

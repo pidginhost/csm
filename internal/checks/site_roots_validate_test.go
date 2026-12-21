@@ -304,8 +304,9 @@ func TestResolveSiteRootPathLinkOwners(t *testing.T) {
 	}
 }
 
-// A tenant can rename even a root-owned link under its directory. A UID
-// match alone also says nothing about where a directory sits.
+// A tenant can rename even a root-owned link under its directory, so such
+// a link carries the tenant's authority. A same-owner link may still leave
+// the tenant directory.
 func TestResolveSiteRootPathTenantTree(t *testing.T) {
 	f := newSiteRootFixture(t)
 	f.dir(t, "alice/releases/live")
@@ -324,20 +325,49 @@ func TestResolveSiteRootPathTenantTree(t *testing.T) {
 	f.link(t, "../releases/live", "alice/nested/current")
 	f.link(t, f.p("alice/releases/live"), "alice/absolute")
 	f.own(uidAlice, "alice/sibling", "alice/drop", "alice/mixed", "alice/nested/current", "alice/absolute")
-	for _, path := range []string{"alice/moved", "alice/moved/absent", "alice/other", "alice/sibling", "alice/drop", "alice/mixed", "alice/foreign", "bob/drop"} {
+	for _, path := range []string{"alice/moved", "alice/moved/absent", "alice/other", "alice/drop", "alice/mixed", "alice/foreign", "bob/drop"} {
 		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(path)))
 		if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap {
 			t.Errorf("%s: got %+v, issues %q, want a gap and no root", path, root, f.issueRows(issues))
 		}
 	}
-	if slices.Contains(f.visited, f.p("system")) || slices.Contains(f.visited, f.p("alice/foreign/live")) {
-		t.Errorf("walk continued outside the tenant tree: %q", f.rels(f.visited))
+	// The root-owned link moved into alice's tree is judged as alice's.
+	root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p("alice/moved")))
+	if want := []string{"gap|alice/moved|link target has a different owner|alice/moved"}; ok || !slices.Equal(f.issueRows(issues), want) {
+		t.Errorf("moved root link: got %+v, issues %q, want %q", root, f.issueRows(issues), want)
 	}
-	for _, path := range []string{"alice/nested/current", "alice/absolute"} {
+	if slices.Contains(f.visited, f.p("alice/foreign/live")) {
+		t.Errorf("walk continued past a foreign directory: %q", f.rels(f.visited))
+	}
+	for path, want := range map[string]string{
+		"alice/nested/current": "alice/releases/live",
+		"alice/absolute":       "alice/releases/live",
+		"alice/sibling":        "alice-other/live",
+	} {
 		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(path)))
-		if !ok || root.Path != f.p("alice/releases/live") || root.Account != "alice" || len(issues) != 0 {
-			t.Errorf("%s: got %+v, issues %q, want alice's release", path, root, f.issueRows(issues))
+		if !ok || root.Path != f.p(want) || root.Account != "alice" || len(issues) != 0 {
+			t.Errorf("%s: got %+v, issues %q, want alice's %s", path, root, f.issueRows(issues), want)
 		}
+	}
+}
+
+// Same-owner links out of the home tree are the operator-approved layout.
+// Past such a link the final directory must still be the tenant's.
+func TestResolveSiteRootPathSameOwnerLinkOutOfTree(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "home/alice")
+	f.dir(t, "var/www/alice/blog")
+	f.dir(t, "var/www/html")
+	f.link(t, f.p("var/www/alice"), "home/alice/public_html")
+	f.link(t, "../../html", "var/www/alice/blog/system")
+	f.own(uidAlice, "home/alice", "home/alice/public_html", "var/www/alice", "var/www/alice/blog")
+	root, issues, ok := resolveSiteRootPath(siteCandidate("UserDir", f.p("home/alice/public_html")))
+	if !ok || root.Path != f.p("var/www/alice") || root.Account != "alice" || len(issues) != 0 {
+		t.Fatalf("public_html -> /var/www/alice: got %+v, issues %q", root, f.issueRows(issues))
+	}
+	root, issues, ok = resolveSiteRootPath(siteCandidate("DocumentRoot", f.p("home/alice/public_html/blog/system")))
+	if want := []string{"gap|home/alice/public_html|site directory has a different owner|home/alice/public_html,var/www/alice/blog/system"}; ok || !slices.Equal(f.issueRows(issues), want) {
+		t.Fatalf("root link in alice's directory: got %+v, issues %q, want %q", root, f.issueRows(issues), want)
 	}
 }
 
