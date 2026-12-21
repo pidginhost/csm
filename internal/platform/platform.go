@@ -592,13 +592,7 @@ func detectPanel(i *Info) {
 func detectWebServer(i *Info) {
 	// Prefer the process that's actually running. Fall back to installed
 	// binaries if nothing is running yet (first boot, non-systemd env).
-	states := webServerUnitStates()
-	running := map[string]bool{}
-	for unit, state := range states {
-		if state == ServiceActive {
-			running[unit] = true
-		}
-	}
+	states, running := webServerUnitStates()
 	i.ApacheState = familyState(states, "apache2", "httpd")
 	i.NginxState = familyState(states, "nginx")
 
@@ -681,25 +675,32 @@ func anyWebServerRunning(running map[string]bool) bool {
 	return false
 }
 
-// webServerUnitStates asks systemd about each web server unit. Exit 3 (not
-// active) and 4 (no such unit) are definite answers; any other failure,
-// including a missing systemctl, leaves the unit unknown.
-func webServerUnitStates() map[string]ServiceState {
-	states := map[string]ServiceState{}
+// webServerUnitStates asks systemd about each web server unit. running keeps
+// the exit-code answer primary selection has always used. The state reads
+// the printed state name: active or reloading with exit 0 is active,
+// inactive or failed with exit 3 or 4 (no such unit) is inactive. A unit
+// still starting or stopping, any other answer, or a probe that cannot run
+// is unknown, so a server caught mid-start is a gap, never a stopped server.
+func webServerUnitStates() (map[string]ServiceState, map[string]bool) {
+	states, running := map[string]ServiceState{}, map[string]bool{}
 	for _, unit := range []string{"nginx", "apache2", "httpd", "litespeed", "lshttpd", "lsws"} {
 		// #nosec G204 -- systemctl hardcoded; unit iterates a literal slice.
-		err := exec.Command("systemctl", "is-active", "--quiet", unit).Run()
+		out, err := exec.Command("systemctl", "is-active", unit).Output()
+		answer := strings.TrimSpace(string(out))
 		var exit *exec.ExitError
 		switch {
 		case err == nil:
-			states[unit] = ServiceActive
+			running[unit] = true
+			if answer == "active" || answer == "reloading" {
+				states[unit] = ServiceActive
+			}
 		case errors.As(err, &exit) && (exit.ExitCode() == 3 || exit.ExitCode() == 4):
-			states[unit] = ServiceInactive
-		default:
-			states[unit] = ServiceUnknown
+			if answer == "inactive" || answer == "failed" {
+				states[unit] = ServiceInactive
+			}
 		}
 	}
-	return states
+	return states, running
 }
 
 // familyState folds a family's unit aliases: one active alias wins, and only

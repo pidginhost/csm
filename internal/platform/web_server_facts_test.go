@@ -10,19 +10,28 @@ import (
 	"testing"
 )
 
-// fakeSystemctl puts a systemctl on PATH that answers is-active with the
-// given exit code per unit; units not listed report "no such unit" (4).
-// The PATH holds only the fake directory, so binary lookups see only what
-// the test adds there.
-func fakeSystemctl(t *testing.T, codes map[string]int) string {
+// fakeSystemctl puts a systemctl on PATH that answers is-active for each
+// unit with the given state name, exiting as systemd does: 0 for active,
+// reloading and refreshing, 3 otherwise. "error" prints nothing and exits 1.
+// Units not listed print inactive and exit 4 (no such unit). The PATH holds
+// only the fake directory, so binary lookups see only what the test adds.
+func fakeSystemctl(t *testing.T, states map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	var script strings.Builder
-	script.WriteString("#!/bin/sh\ncase \"$3\" in\n")
-	for unit, code := range codes {
-		script.WriteString(unit + ") exit " + strconv.Itoa(code) + ";;\n")
+	script.WriteString("#!/bin/sh\nfor a; do unit=$a; done\ncase \"$unit\" in\n")
+	for unit, state := range states {
+		code := 3
+		switch state {
+		case "active", "reloading", "refreshing":
+			code = 0
+		case "error":
+			script.WriteString(unit + ") exit 1;;\n")
+			continue
+		}
+		script.WriteString(unit + ") echo " + state + "; exit " + strconv.Itoa(code) + ";;\n")
 	}
-	script.WriteString("esac\nexit 4\n")
+	script.WriteString("esac\necho inactive\nexit 4\n")
 	writeExecutable(t, filepath.Join(dir, "systemctl"), script.String())
 	t.Setenv("PATH", dir)
 	return dir
@@ -38,22 +47,31 @@ func writeExecutable(t *testing.T, path, body string) {
 func TestDetectWebServerServiceStates(t *testing.T) {
 	cases := []struct {
 		name   string
-		codes  map[string]int
+		units  map[string]string
 		apache ServiceState
 		nginx  ServiceState
 	}{
 		{"absent units", nil, ServiceInactive, ServiceInactive},
-		{"inactive units", map[string]int{"nginx": 3, "apache2": 3, "httpd": 3}, ServiceInactive, ServiceInactive},
-		{"probe failures", map[string]int{"nginx": 1, "apache2": 1, "httpd": 1}, ServiceUnknown, ServiceUnknown},
-		{"active apache2 wins over failed httpd", map[string]int{"apache2": 0, "httpd": 1}, ServiceActive, ServiceInactive},
-		{"active httpd wins over failed apache2", map[string]int{"apache2": 1, "httpd": 0}, ServiceActive, ServiceInactive},
-		{"failed alias without active one", map[string]int{"apache2": 4, "httpd": 1}, ServiceUnknown, ServiceInactive},
-		{"inactive and absent aliases", map[string]int{"apache2": 3}, ServiceInactive, ServiceInactive},
-		{"active nginx", map[string]int{"nginx": 0}, ServiceInactive, ServiceActive},
+		{"inactive units", map[string]string{"nginx": "inactive", "apache2": "inactive", "httpd": "inactive"}, ServiceInactive, ServiceInactive},
+		{"failed units", map[string]string{"nginx": "failed", "httpd": "failed"}, ServiceInactive, ServiceInactive},
+		{"probe failures", map[string]string{"nginx": "error", "apache2": "error", "httpd": "error"}, ServiceUnknown, ServiceUnknown},
+		{"active apache2 wins over failed probe", map[string]string{"apache2": "active", "httpd": "error"}, ServiceActive, ServiceInactive},
+		{"active httpd wins over failed probe", map[string]string{"apache2": "error", "httpd": "active"}, ServiceActive, ServiceInactive},
+		{"active httpd wins over activating apache2", map[string]string{"apache2": "activating", "httpd": "active"}, ServiceActive, ServiceInactive},
+		{"failed probe without active alias", map[string]string{"httpd": "error"}, ServiceUnknown, ServiceInactive},
+		{"inactive and absent aliases", map[string]string{"apache2": "inactive"}, ServiceInactive, ServiceInactive},
+		{"active nginx", map[string]string{"nginx": "active"}, ServiceInactive, ServiceActive},
+		{"reloading nginx", map[string]string{"nginx": "reloading"}, ServiceInactive, ServiceActive},
+		{"activating nginx", map[string]string{"nginx": "activating"}, ServiceInactive, ServiceUnknown},
+		{"deactivating nginx", map[string]string{"nginx": "deactivating"}, ServiceInactive, ServiceUnknown},
+		{"activating httpd with absent apache2", map[string]string{"httpd": "activating"}, ServiceUnknown, ServiceInactive},
+		{"deactivating apache2 with inactive httpd", map[string]string{"apache2": "deactivating", "httpd": "inactive"}, ServiceUnknown, ServiceInactive},
+		{"unrecognized inactive answer", map[string]string{"nginx": "maintenance"}, ServiceInactive, ServiceUnknown},
+		{"unrecognized active answer", map[string]string{"nginx": "refreshing"}, ServiceInactive, ServiceUnknown},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeSystemctl(t, tc.codes)
+			fakeSystemctl(t, tc.units)
 			var i Info
 			detectWebServer(&i)
 			if i.ApacheState != tc.apache || i.NginxState != tc.nginx {
@@ -74,7 +92,7 @@ func TestDetectWebServerStatesWithoutSystemctl(t *testing.T) {
 
 func TestDetectWebServerFactsKeepPrimarySelection(t *testing.T) {
 	t.Run("both servers", func(t *testing.T) {
-		fakeSystemctl(t, map[string]int{"nginx": 0, "apache2": 0})
+		fakeSystemctl(t, map[string]string{"nginx": "active", "apache2": "active"})
 		i := Info{Panel: PanelNone}
 		detectWebServer(&i)
 		if i.ApacheState != ServiceActive || i.NginxState != ServiceActive {
@@ -85,7 +103,7 @@ func TestDetectWebServerFactsKeepPrimarySelection(t *testing.T) {
 		}
 	})
 	t.Run("both servers on cpanel", func(t *testing.T) {
-		fakeSystemctl(t, map[string]int{"nginx": 0, "httpd": 0})
+		fakeSystemctl(t, map[string]string{"nginx": "active", "httpd": "active"})
 		i := Info{Panel: PanelCPanel}
 		detectWebServer(&i)
 		if i.ApacheState != ServiceActive || i.NginxState != ServiceActive {
@@ -95,8 +113,24 @@ func TestDetectWebServerFactsKeepPrimarySelection(t *testing.T) {
 			t.Fatalf("primary %q front=%v, want apache behind nginx", i.WebServer, i.FrontProxied)
 		}
 	})
+	t.Run("transitional units keep primary selection", func(t *testing.T) {
+		// Only the tri-state facts read the state name; primary selection
+		// still follows the exit code alone.
+		fakeSystemctl(t, map[string]string{"nginx": "activating", "apache2": "active"})
+		var i Info
+		detectWebServer(&i)
+		if i.WebServer != WSApache || i.NginxState != ServiceUnknown {
+			t.Fatalf("primary %q nginx=%v, want apache primary with nginx unknown", i.WebServer, i.NginxState)
+		}
+		fakeSystemctl(t, map[string]string{"nginx": "refreshing", "apache2": "active"})
+		i = Info{}
+		detectWebServer(&i)
+		if i.WebServer != WSNginx || i.NginxState != ServiceUnknown {
+			t.Fatalf("primary %q nginx=%v, want exit 0 to keep nginx primary while its state stays unknown", i.WebServer, i.NginxState)
+		}
+	})
 	t.Run("binaries alone", func(t *testing.T) {
-		dir := fakeSystemctl(t, map[string]int{"nginx": 3, "apache2": 3, "httpd": 3})
+		dir := fakeSystemctl(t, map[string]string{"nginx": "inactive", "apache2": "inactive", "httpd": "inactive"})
 		writeExecutable(t, filepath.Join(dir, "nginx"), "#!/bin/sh\n")
 		writeExecutable(t, filepath.Join(dir, "apache2"), "#!/bin/sh\n")
 		var i Info
@@ -109,7 +143,7 @@ func TestDetectWebServerFactsKeepPrimarySelection(t *testing.T) {
 		}
 	})
 	t.Run("litespeed alone", func(t *testing.T) {
-		fakeSystemctl(t, map[string]int{"lsws": 0})
+		fakeSystemctl(t, map[string]string{"lsws": "active"})
 		var i Info
 		detectWebServer(&i)
 		if i.WebServer != WSLiteSpeed {
