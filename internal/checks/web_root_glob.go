@@ -73,13 +73,16 @@ var quoteGlobPath = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\
 // filepath.Glob hides filesystem errors. Expand roots with an explicit
 // completeness result so inaccessible roots cannot look like removed ones.
 func checkedWebRootGlob(pattern string) ([]string, bool) {
-	return checkedPathGlob(pattern, 0, pathGlobSyntax{filepath.Match, filepath.Join, pathGlobHasMeta}, osFS)
+	return checkedPathGlob(pattern, 0, pathGlobSyntax{match: filepath.Match, join: filepath.Join, hasMeta: pathGlobHasMeta}, osFS)
 }
 
 type pathGlobSyntax struct {
 	match   func(string, string) (bool, error)
 	join    func(...string) string
 	hasMeta func(string) bool
+	// Discovery must account for every component the server can traverse.
+	// Account and audit globs retain their directory-entry matching.
+	discovery bool
 }
 
 // pathGlobFS is the part of the filesystem a checked glob walks.
@@ -90,6 +93,36 @@ type pathGlobFS interface {
 }
 
 func pathGlobHasMeta(pattern string) bool { return strings.ContainsAny(pattern, `*?[\`) }
+
+// ReadDir omits "." and "..", but an nginx pattern such as .[.] can
+// select them. Keep these steps until lookup so even the directory before
+// a parent step has to pass the trust check.
+func (s pathGlobSyntax) directorySteps(pattern, leaf string) (literal bool, steps []string, err error) {
+	if !s.discovery {
+		_, err = s.match(pattern, "")
+		return false, nil, err
+	}
+	// APR literal components can contain backslashes or unmatched brackets.
+	if !s.hasMeta(leaf) {
+		if leaf == "" || leaf == "." || leaf == ".." {
+			return true, []string{leaf}, nil
+		}
+		return true, nil, nil
+	}
+	if _, err := s.match(leaf, ""); err != nil {
+		return false, nil, err
+	}
+	for _, name := range []string{".", ".."} {
+		matched, err := s.match(leaf, name)
+		if err != nil {
+			return false, nil, err
+		}
+		if matched {
+			steps = append(steps, name)
+		}
+	}
+	return false, steps, nil
+}
 
 func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax, fs pathGlobFS) ([]string, bool) {
 	// Keep filepath.Glob's bound against stack exhaustion from configuration.
@@ -106,11 +139,11 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax, fs pathGl
 		}
 		return []string{pattern}, true
 	}
-	if _, err := syntax.match(pattern, ""); err != nil {
+	dir, leaf := filepath.Split(pattern)
+	literal, steps, err := syntax.directorySteps(pattern, leaf)
+	if err != nil {
 		return nil, false
 	}
-
-	dir, leaf := filepath.Split(pattern)
 	if dir == "" {
 		dir = "."
 	} else if dir != string(filepath.Separator) {
@@ -127,14 +160,24 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax, fs pathGl
 		if !info.IsDir() {
 			continue
 		}
+		for _, step := range steps {
+			matches = append(matches, syntax.join(parent, step))
+		}
+		if literal && len(steps) != 0 {
+			continue
+		}
 		entries, err := readScanDirIn(fs, parent)
 		if err != nil {
 			complete = complete && webRootAbsent(err)
 		}
 		for _, entry := range entries {
-			matched, err := syntax.match(leaf, entry.Name())
-			if err != nil {
-				return nil, false
+			// Matching would unescape backslashes in literal Apache names.
+			matched := leaf == entry.Name()
+			if !literal {
+				matched, err = syntax.match(leaf, entry.Name())
+				if err != nil {
+					return nil, false
+				}
 			}
 			if matched {
 				matches = append(matches, syntax.join(parent, entry.Name()))

@@ -106,52 +106,67 @@ func TestTrustedWebConfigInputFollowsTrustedSiteLinks(t *testing.T) {
 // A source a tenant could steer is refused on the including line and never
 // read; the valid sibling after it still is.
 func TestTrustedWebConfigInputRefusesUnsafeSources(t *testing.T) {
+	const writable = "group or other writable"
+	const foreignOwner = "owned by uid 65534"
 	for _, tc := range []struct {
-		name string
+		name, target, refused, reason string
 		// setup builds the unsafe source under conf and returns the include
 		// target relative to conf and the paths given a tenant owner.
 		setup func(t *testing.T, conf string) (include string, foreign []string)
 	}{
-		{"tenant-writable file", func(t *testing.T, conf string) (string, []string) {
+		{"tenant-writable file", "conf.d/bad.conf", "conf.d/bad.conf", writable, func(t *testing.T, conf string) (string, []string) {
 			mustChmod(t, writeRewriteFile(t, conf, "conf.d/bad.conf", "bad;\n"), 0o666)
 			return "conf.d/bad.conf", nil
 		}},
-		{"tenant-owned file", func(t *testing.T, conf string) (string, []string) {
+		{"tenant-owned file", "conf.d/bad.conf", "conf.d/bad.conf", foreignOwner, func(t *testing.T, conf string) (string, []string) {
 			return "conf.d/bad.conf", []string{writeRewriteFile(t, conf, "conf.d/bad.conf", "bad;\n")}
 		}},
-		{"tenant-writable glob parent", func(t *testing.T, conf string) (string, []string) {
+		{"tenant-writable glob parent", "open/*.conf", "open", writable, func(t *testing.T, conf string) (string, []string) {
 			writeRewriteFile(t, conf, "open/bad.conf", "bad;\n")
 			mustChmod(t, filepath.Join(conf, "open"), 0o777)
 			return "open/*.conf", nil
 		}},
-		{"tenant-writable ancestor", func(t *testing.T, conf string) (string, []string) {
+		{"tenant-writable ancestor", "open/sub/bad.conf", "open", writable, func(t *testing.T, conf string) (string, []string) {
 			writeRewriteFile(t, conf, "open/sub/bad.conf", "bad;\n")
 			mustChmod(t, filepath.Join(conf, "open"), 0o775)
 			return "open/sub/bad.conf", nil
 		}},
-		{"foreign link", func(t *testing.T, conf string) (string, []string) {
+		{"foreign link", "sites-enabled/bad.conf", "sites-enabled/bad.conf", foreignOwner, func(t *testing.T, conf string) (string, []string) {
 			writeRewriteFile(t, conf, "sites-available/bad.conf", "bad;\n")
 			link := filepath.Join(conf, "sites-enabled", "bad.conf")
 			mustSymlink(t, "../sites-available/bad.conf", link)
 			return "sites-enabled/*.conf", []string{link}
 		}},
-		{"writable target ancestor", func(t *testing.T, conf string) (string, []string) {
+		{"writable target ancestor", "sites-enabled/bad.conf", "sites-available", writable, func(t *testing.T, conf string) (string, []string) {
 			writeRewriteFile(t, conf, "sites-available/bad.conf", "bad;\n")
 			mustChmod(t, filepath.Join(conf, "sites-available"), 0o775)
 			mustSymlink(t, "../sites-available/bad.conf", filepath.Join(conf, "sites-enabled", "bad.conf"))
 			return "sites-enabled/bad.conf", nil
 		}},
-		{"tenant-owned target", func(t *testing.T, conf string) (string, []string) {
+		{"tenant-owned target", "sites-enabled/bad.conf", "sites-available/bad.conf", foreignOwner, func(t *testing.T, conf string) (string, []string) {
 			target := writeRewriteFile(t, conf, "sites-available/bad.conf", "bad;\n")
 			mustSymlink(t, "../sites-available/bad.conf", filepath.Join(conf, "sites-enabled", "bad.conf"))
 			return "sites-enabled/bad.conf", []string{target}
 		}},
-		{"linked directory", func(t *testing.T, conf string) (string, []string) {
+		{"linked directory", "linked/bad.conf", "linked", "linked directory", func(t *testing.T, conf string) (string, []string) {
 			writeRewriteFile(t, conf, "real/bad.conf", "bad;\n")
 			mustSymlink(t, "real", filepath.Join(conf, "linked"))
 			return "linked/bad.conf", nil
 		}},
-		{"fifo", func(t *testing.T, conf string) (string, []string) {
+		{"dangling glob parent", "linked/*.conf", "linked", "linked directory", func(t *testing.T, conf string) (string, []string) {
+			mustSymlink(t, "missing", filepath.Join(conf, "linked"))
+			return "linked/*.conf", nil
+		}},
+		{"link to current directory", "linked", "linked", "linked directory", func(t *testing.T, conf string) (string, []string) {
+			mustSymlink(t, ".", filepath.Join(conf, "linked"))
+			return "linked", nil
+		}},
+		{"link to directory", "linked", "linked", "linked directory", func(t *testing.T, conf string) (string, []string) {
+			writeRewriteFile(t, conf, "real/bad.conf", "bad;\n")
+			mustSymlink(t, "real", filepath.Join(conf, "linked"))
+			return "linked", nil
+		}},
+		{"fifo", "conf.d/bad.conf", "conf.d/bad.conf", "special file", func(t *testing.T, conf string) (string, []string) {
 			if err := os.MkdirAll(filepath.Join(conf, "conf.d"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -160,7 +175,7 @@ func TestTrustedWebConfigInputRefusesUnsafeSources(t *testing.T) {
 			}
 			return "conf.d/*.conf", nil
 		}},
-		{"link cycle", func(t *testing.T, conf string) (string, []string) {
+		{"link cycle", "loop/a.conf", "loop/a.conf", "link loop", func(t *testing.T, conf string) (string, []string) {
 			mustSymlink(t, "b.conf", filepath.Join(conf, "loop", "a.conf"))
 			mustSymlink(t, "a.conf", filepath.Join(conf, "loop", "b.conf"))
 			return "loop/a.conf", nil
@@ -186,15 +201,159 @@ func TestTrustedWebConfigInputRefusesUnsafeSources(t *testing.T) {
 				main := writeRewriteFile(t, conf, "main.conf", text)
 				trustWebConfigTree(t, root, foreign...)
 				got, issues := reader.run(newTrustedWebConfigInput(), main)
-				if !slices.Contains(got, reader.good) || slices.Contains(got, "bad") || slices.Contains(got, "bad;") {
+				if !slices.Equal(got, []string{reader.good}) {
 					t.Errorf("read %q, want the sibling only", got)
 				}
-				if len(issues) != 1 || issues[0].File != main || issues[0].Line != 1 ||
-					!strings.HasPrefix(issues[0].Reason, "untrusted: ") {
-					t.Fatalf("issues = %+v, want one untrusted refusal on line 1", issues)
+				want := webConfigIssue{File: main, Line: 1, Target: filepath.Join(conf, tc.target),
+					Reason: "untrusted: " + filepath.Join(conf, tc.refused) + ": " + tc.reason}
+				if !slices.Equal(issues, []webConfigIssue{want}) {
+					t.Fatalf("issues = %+v, want %+v", issues, want)
 				}
 			})
 		}
+	}
+}
+
+// An optional absence is trustworthy only when a tenant cannot create or
+// hide a match. The audit readers must still see what the server sees.
+func TestWebConfigWritableIncludeDirectory(t *testing.T) {
+	apacheAudit := func(path string) ([]string, bool) {
+		lines, complete := assembleApacheConfigWithStatus(path)
+		return assembledText(lines), complete
+	}
+	nginxAudit := func(path string) ([]string, bool) {
+		directives, complete := nginxDirectives(path)
+		return nginxNames(directives), complete
+	}
+	for _, tc := range []struct {
+		name, directive, target, good, added string
+		run                                  webConfigReaderRun
+		audit                                func(string) ([]string, bool)
+	}{
+		{"apache literal", "IncludeOptional open/missing.conf", "open/missing.conf", "good;", "added;", apacheReaderRun, apacheAudit},
+		{"apache glob", "IncludeOptional open/*.conf", "open/*.conf", "good;", "added;", apacheReaderRun, apacheAudit},
+		{"nginx glob", "include open/*.conf;", "open/*.conf", "good", "added", nginxReaderRun, nginxAudit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			open := filepath.Join(root, "open")
+			if err := os.Mkdir(open, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustChmod(t, open, 0o777)
+			main := writeRewriteFile(t, root, "main.conf", tc.directive+"\ngood;\n")
+			trustWebConfigTree(t, root)
+			want := webConfigIssue{File: main, Line: 1, Target: filepath.Join(root, tc.target),
+				Reason: "untrusted: " + open + ": group or other writable"}
+			for _, present := range []bool{false, true} {
+				auditWant := []string{tc.good}
+				if present {
+					writeRewriteFile(t, open, "missing.conf", "added;\n")
+					auditWant = []string{tc.added, tc.good}
+				}
+				got, issues := tc.run(newTrustedWebConfigInput(), main)
+				if !slices.Equal(got, []string{tc.good}) || !slices.Equal(issues, []webConfigIssue{want}) {
+					t.Errorf("present=%t: discovery got %q, issues %+v, want only sibling and %+v", present, got, issues, want)
+				}
+				got, complete := tc.audit(main)
+				if !slices.Equal(got, auditWant) || !complete {
+					t.Errorf("present=%t: audit got %q, complete=%t, want %q and complete", present, got, complete, auditWant)
+				}
+			}
+		})
+	}
+}
+
+// Apache opens a literal component verbatim even after a wildcard.
+func TestTrustedApacheGlobLiteralComponent(t *testing.T) {
+	for _, name := range []string{`conf\edge`, "conf[edge"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			pattern := "site-*/" + name + "/*.conf"
+			dir := filepath.Join(root, "site-a", name)
+			writeRewriteFile(t, root, "site-a/confedge/wrong.conf", "wrong;\n")
+			writeRewriteFile(t, dir, "one.conf", "one;\n")
+			main := writeRewriteFile(t, root, "main.conf", "IncludeOptional "+pattern+"\ngood;\n")
+			trustWebConfigTree(t, root)
+			in := newTrustedWebConfigInput()
+			got, issues := apacheReaderRun(in, main)
+			if !slices.Equal(got, []string{"one;", "good;"}) || len(issues) != 0 {
+				t.Errorf("trusted: got %q, issues %+v", got, issues)
+			}
+			mustChmod(t, dir, 0o777)
+			got, issues = apacheReaderRun(in, main)
+			want := webConfigIssue{File: main, Line: 1, Target: filepath.Join(root, pattern),
+				Reason: "untrusted: " + dir + ": group or other writable"}
+			if !slices.Equal(got, []string{"good;"}) || !slices.Equal(issues, []webConfigIssue{want}) {
+				t.Errorf("writable: got %q, issues %+v, want only sibling and %+v", got, issues, want)
+			}
+		})
+	}
+}
+
+// ReadDir omits dot entries. A literal step after a wildcard still leads
+// to a directory whose owner and permissions control the next match.
+func TestTrustedNginxGlobDirectorySteps(t *testing.T) {
+	for _, tc := range []struct{ pattern, dir string }{
+		{"site-*/./open/*.conf", "site-a/open"},
+		{"site-*/../open/*.conf", "open"},
+		{"site-*/.[.]/open/*.conf", "open"},
+		{`site-*/\../open/*.conf`, "open"},
+		{"site-*/.*/open/*.conf", "open"},
+		{"site-*//open/*.conf", "site-a/open"},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "site-a"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(root, tc.dir)
+			writeRewriteFile(t, dir, "one.conf", "one;\n")
+			main := writeRewriteFile(t, root, "main.conf", "include "+tc.pattern+";\ngood;\n")
+			trustWebConfigTree(t, root)
+			in := newTrustedWebConfigInput()
+			got, issues := nginxReaderRun(in, main)
+			if !slices.Equal(got, []string{"one", "good"}) || len(issues) != 0 {
+				t.Errorf("trusted: got %q, issues %+v", got, issues)
+			}
+			mustChmod(t, dir, 0o777)
+			got, issues = nginxReaderRun(in, main)
+			want := webConfigIssue{File: main, Line: 1, Target: root + "/" + tc.pattern,
+				Reason: "untrusted: " + dir + ": group or other writable"}
+			if !slices.Equal(got, []string{"good"}) || !slices.Equal(issues, []webConfigIssue{want}) {
+				t.Errorf("writable: got %q, issues %+v, want only sibling and %+v", got, issues, want)
+			}
+		})
+	}
+}
+
+// An empty writable branch makes the glob incomplete even when another
+// branch supplies a valid match.
+func TestTrustedWebConfigPartialGlob(t *testing.T) {
+	for _, tc := range []struct {
+		name, directive, want string
+		run                   webConfigReaderRun
+	}{
+		{"apache", "IncludeOptional site-*/*.conf", "good;", apacheReaderRun},
+		{"nginx", "include site-*/*.conf;", "good", nginxReaderRun},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			open := filepath.Join(root, "site-a")
+			if err := os.Mkdir(open, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustChmod(t, open, 0o777)
+			writeRewriteFile(t, root, "site-b/good.conf", "good;\n")
+			main := writeRewriteFile(t, root, "main.conf", tc.directive+"\n")
+			trustWebConfigTree(t, root)
+			got, issues := tc.run(newTrustedWebConfigInput(), main)
+			want := webConfigIssue{File: main, Line: 1, Target: filepath.Join(root, "site-*/*.conf"),
+				Reason: "untrusted: " + open + ": group or other writable"}
+			if !slices.Equal(got, []string{tc.want}) || !slices.Equal(issues, []webConfigIssue{want}) {
+				t.Fatalf("got %q, issues %+v, want %q and %+v", got, issues, tc.want, want)
+			}
+		})
 	}
 }
 
@@ -207,11 +366,8 @@ func TestTrustedWebConfigInputRefusesUntrustedMainFile(t *testing.T) {
 			mustChmod(t, main, 0o646)
 			trustWebConfigTree(t, root)
 			got, issues := run(newTrustedWebConfigInput(), main)
-			want := []webConfigIssue{{File: main, Target: main}}
-			if len(issues) == 1 {
-				want[0].Reason = issues[0].Reason
-			}
-			if len(got) != 0 || !reflect.DeepEqual(issues, want) || !strings.HasPrefix(want[0].Reason, "untrusted: ") {
+			want := webConfigIssue{File: main, Target: main, Reason: "untrusted: " + main + ": group or other writable"}
+			if len(got) != 0 || !slices.Equal(issues, []webConfigIssue{want}) {
 				t.Fatalf("got %q, issues %+v", got, issues)
 			}
 		})
@@ -222,35 +378,44 @@ func TestTrustedWebConfigInputRefusesUntrustedMainFile(t *testing.T) {
 // when the replacement is itself trusted.
 func TestTrustedWebConfigInputRefusesReplacementDuringOpen(t *testing.T) {
 	for name, run := range map[string]webConfigReaderRun{"nginx": nginxReaderRun, "apache": apacheReaderRun} {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			target := writeRewriteFile(t, root, "site.conf", "original;\n")
-			swap := writeRewriteFile(t, root, "swap.conf", "swapped;\n")
-			writeRewriteFile(t, root, "good.conf", "good;\n")
-			text := "include site.conf;\ninclude good.conf;\n"
-			if name == "apache" {
-				text = "Include " + target + "\nInclude " + filepath.Join(root, "good.conf") + "\n"
-			}
-			main := writeRewriteFile(t, root, "main.conf", text)
-			trustWebConfigTree(t, root)
-			judge := webConfigTrust
-			swapped := false
-			webConfigTrust = func(path string, st *syscall.Stat_t) error {
-				if path == target && !swapped {
-					swapped = true
-					if err := os.Rename(swap, target); err != nil {
-						t.Fatal(err)
-					}
+		for _, kind := range []string{"file", "link"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				root := t.TempDir()
+				target := writeRewriteFile(t, root, "site.conf", "original;\n")
+				swap := writeRewriteFile(t, root, "swap.conf", "swapped;\n")
+				if kind == "link" {
+					original, replacement := target, swap
+					target, swap = filepath.Join(root, "site.link"), filepath.Join(root, "swap.link")
+					mustSymlink(t, original, target)
+					mustSymlink(t, replacement, swap)
 				}
-				return judge(path, st)
-			}
-			got, issues := run(newTrustedWebConfigInput(), main)
-			if !swapped || len(got) != 1 || !strings.HasPrefix(got[0], "good") || len(issues) != 1 ||
-				issues[0].Line != 1 || !strings.HasPrefix(issues[0].Reason, "untrusted: ") ||
-				!strings.Contains(issues[0].Reason, "replaced") {
-				t.Fatalf("got %q, issues %+v", got, issues)
-			}
-		})
+				writeRewriteFile(t, root, "good.conf", "good;\n")
+				text := "include " + filepath.Base(target) + ";\ninclude good.conf;\n"
+				good := "good"
+				if name == "apache" {
+					good = "good;"
+					text = "Include " + target + "\nInclude " + filepath.Join(root, "good.conf") + "\n"
+				}
+				main := writeRewriteFile(t, root, "main.conf", text)
+				trustWebConfigTree(t, root)
+				judge := webConfigTrust
+				swapped := false
+				webConfigTrust = func(path string, st *syscall.Stat_t) error {
+					if path == target && !swapped {
+						swapped = true
+						if err := os.Rename(swap, target); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return judge(path, st)
+				}
+				got, issues := run(newTrustedWebConfigInput(), main)
+				want := webConfigIssue{File: main, Line: 1, Target: target, Reason: "untrusted: " + target + ": replaced during open"}
+				if !swapped || !slices.Equal(got, []string{good}) || !slices.Equal(issues, []webConfigIssue{want}) {
+					t.Fatalf("swapped=%t, got %q, issues %+v, want %+v", swapped, got, issues, want)
+				}
+			})
+		}
 	}
 }
 

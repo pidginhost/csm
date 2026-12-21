@@ -8,9 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/safepath"
 )
@@ -82,6 +85,7 @@ func (trustedWebConfigInput) ReadDir(path string) ([]os.DirEntry, error) {
 
 func (trustedWebConfigInput) Glob(pattern string, syntax pathGlobSyntax) ([]string, error) {
 	var walk trustedWebConfigGlob
+	syntax.discovery = true
 	matches, listed := checkedPathGlob(pattern, 0, syntax, &walk)
 	switch {
 	case walk.refused != nil:
@@ -104,13 +108,17 @@ func (g *trustedWebConfigGlob) note(err error) error {
 	return err
 }
 
-// A glob only needs to know a literal component exists; listing it checks
-// the directory again without links.
+// Both lookups are for glob parents. Following a link here could turn a
+// refused directory into a successful absence if the target is missing.
 func (g *trustedWebConfigGlob) Lstat(name string) (os.FileInfo, error) { return g.Stat(name) }
 
 func (g *trustedWebConfigGlob) Stat(name string) (os.FileInfo, error) {
-	info, err := trustedWebConfigInput{}.Stat(name)
-	return info, g.note(err)
+	dir, _, err := walkTrustedWebConfigDir(name)
+	if err != nil {
+		return nil, g.note(err)
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Info()
 }
 
 func (g *trustedWebConfigGlob) ReadDir(name string) ([]os.DirEntry, error) {
@@ -122,9 +130,12 @@ func (g *trustedWebConfigGlob) ReadDir(name string) ([]os.DirEntry, error) {
 // regular file. Exactly one is non-nil on success.
 func openTrustedWebConfig(path string) (*safepath.Dir, *os.File, error) {
 	current := path
-	for range webConfigMaxLinks + 1 {
+	for hops := range webConfigMaxLinks + 1 {
 		parentPath, name := filepath.Split(current)
 		if name == "" || name == "." || name == ".." {
+			if hops > 0 {
+				return nil, nil, &webConfigUntrusted{path, "linked directory"}
+			}
 			dir, _, err := walkTrustedWebConfigDir(current)
 			return dir, nil, err
 		}
@@ -134,6 +145,10 @@ func openTrustedWebConfig(path string) (*safepath.Dir, *os.File, error) {
 		}
 		dir, file, target, err := openTrustedWebConfigEntry(parent, filepath.Join(canonical, name), name)
 		_ = parent.Close()
+		if hops > 0 && dir != nil {
+			_ = dir.Close()
+			return nil, nil, &webConfigUntrusted{path, "linked directory"}
+		}
 		if err != nil || target == "" {
 			return dir, file, err
 		}
@@ -222,16 +237,19 @@ func openTrustedWebConfigEntry(parent *safepath.Dir, path, name string) (dir *sa
 		return nil, nil, "", err
 	}
 	var opened os.FileInfo
-	switch mode := before.Mode(); {
-	case mode&os.ModeSymlink != 0:
-		target, err = parent.Readlink(name)
-		return nil, nil, target, err
+	mode := before.Mode()
+	link := mode&os.ModeSymlink != 0
+	switch {
 	case mode.IsDir():
 		if dir, err = parent.Walk(name); err == nil {
 			opened, err = dir.Info()
 		}
-	case mode.IsRegular():
-		if file, err = parent.OpenFile(name, os.O_RDONLY, 0); err == nil {
+	case mode.IsRegular(), link:
+		flags := os.O_RDONLY
+		if link {
+			flags = unix.O_PATH
+		}
+		if file, err = parent.OpenFile(name, flags, 0); err == nil {
 			opened, err = file.Stat()
 		}
 	default:
@@ -255,7 +273,28 @@ func openTrustedWebConfigEntry(parent *safepath.Dir, path, name string) (dir *sa
 		}
 		return nil, nil, "", err
 	}
+	if link {
+		defer file.Close()
+		target, err = readPinnedWebConfigLink(file, path)
+		return nil, nil, target, err
+	}
 	return dir, file, "", nil
+}
+
+// An empty readlinkat path reads the O_PATH link itself. Looking up its
+// name again would let a replacement supply the target after validation.
+func readPinnedWebConfigLink(file *os.File, path string) (string, error) {
+	var buf [unix.PathMax]byte
+	// #nosec G115 -- an open Linux file descriptor fits in int.
+	n, err := unix.Readlinkat(int(file.Fd()), "", buf[:])
+	runtime.KeepAlive(file)
+	if err == nil && n == len(buf) {
+		err = syscall.ENAMETOOLONG
+	}
+	if err != nil {
+		return "", &os.PathError{Op: "readlinkat", Path: path, Err: err}
+	}
+	return string(buf[:n]), nil
 }
 
 func judgeWebConfig(path string, info os.FileInfo) error {

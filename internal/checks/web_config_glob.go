@@ -9,9 +9,17 @@ import (
 // filepath syntax. Keep their matching rules separate while checking the same
 // directory read errors.
 var (
-	nginxIncludeGlob  = pathGlobSyntax{matchWebConfigGlob, joinWebConfigPath, pathGlobHasMeta}
-	apacheIncludeGlob = pathGlobSyntax{matchWebConfigGlob, filepath.Join, apacheIncludeHasGlob}
+	nginxIncludeGlob  = pathGlobSyntax{match: matchWebConfigGlob, join: joinWebConfigPath, hasMeta: pathGlobHasMeta}
+	apacheIncludeGlob = pathGlobSyntax{match: matchApacheConfigGlob, join: filepath.Join, hasMeta: apacheIncludeHasGlob}
 )
+
+// Only nginx uses libc glob, which can return the dot directory entries.
+func matchApacheConfigGlob(pattern, name string) (bool, error) {
+	if name == "." || name == ".." {
+		return false, nil
+	}
+	return matchWebConfigGlob(pattern, name)
+}
 
 // apr_fnmatch_test lets Apache open literal components without unescaping
 // them, even within an include pattern that has wildcards elsewhere.
