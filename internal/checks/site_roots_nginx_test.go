@@ -19,12 +19,10 @@ type nginxRootsCase struct {
 	wantIssues []string
 }
 
-// nginxSiteRootsFor writes files below a temporary directory, "@" standing
-// for it in names, contents and the prefix, extracts site roots from
-// @/nginx.conf and formats the results with "@" restored.
+// Only replace the directory marker, leaving named locations like @fallback intact.
 func nginxSiteRootsFor(t *testing.T, root, prefix string, files map[string]string) (roots, issues []string) {
 	t.Helper()
-	at := func(s string) string { return strings.ReplaceAll(s, "@", root) }
+	at := func(s string) string { return strings.ReplaceAll(s, "@/", root+"/") }
 	back := func(s string) string { return strings.ReplaceAll(s, root, "@") }
 	for name, content := range files {
 		p := at(name)
@@ -124,6 +122,19 @@ func TestNginxSiteRootsEffective(t *testing.T) {
 			files:     nginxMain("http {", "root @/h;", "server {", "listen 80;", "}", "server {", "listen 81;", "}", "}"),
 			wantRoots: []string{"@/h = root @/h @/nginx.conf:2"},
 		},
+		{
+			name: "server file test reads the http root before location selection",
+			files: nginxMain("http {", "root @/h;", "server {", "if (!-e ${document_root}$uri) { return 404; }",
+				"location / { root @/l; }", "}", "}"),
+			wantRoots: []string{"@/l = root @/l @/nginx.conf:5", "@/h = root @/h @/nginx.conf:2"},
+		},
+		{
+			name:   "location file test runs before its conditional root takes effect",
+			prefix: "@/p",
+			files: nginxMain("http {", "server {", "location / {", "if (-d $request_filename) { root @/dir; return 403; }",
+				"return 404;", "}", "}", "}"),
+			wantRoots: []string{"@/dir = root @/dir @/nginx.conf:4 cond", "@/p/html = root html @/nginx.conf:2"},
+		},
 	})
 }
 
@@ -171,7 +182,35 @@ func TestNginxSiteRootsMappings(t *testing.T) {
 				"server {", "root @/a @/b;", "}", "}"),
 			wantIssues: []string{"gap @/nginx.conf:5 root : malformed directive", "gap @/nginx.conf:9 root : malformed directive"},
 		},
+		{
+			name:       "block mappings cannot select a root",
+			files:      nginxMain("http {", "root @/h;", "server {", "root @/a {}", "location / {", "alias @/b {}", "}", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:4 root : malformed directive", "gap @/nginx.conf:6 alias : malformed directive"},
+		},
+		{
+			name:       "a named location cannot have an alias",
+			files:      nginxMain("http {", "server {", "root @/s;", "location @fallback {", "alias @/files/;", "}", "}", "}"),
+			wantRoots:  []string{"@/s = root @/s @/nginx.conf:3"},
+			wantIssues: []string{"gap @/nginx.conf:5 alias @/files/: unsupported mapping context"},
+		},
+		{
+			name:       "cleaning through a possible link cannot authorize a different directory",
+			prefix:     "@/p",
+			files:      nginxMain("http {", "server {", "root @/link/../www;", "location /a {", "alias link/../assets/;", "}", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:3 root @/link/../www: parent traversal", "gap @/nginx.conf:5 alias link/../assets/: parent traversal"},
+		},
 	})
+}
+
+func TestNginxSiteRootsConditionalIssue(t *testing.T) {
+	dirs, ok := parseNginxDirectives("http { server { root /www; location / { if ($host) { root; } } } }", "nginx.conf")
+	if !ok {
+		t.Fatal("parse failed")
+	}
+	_, issues := nginxSiteRoots(dirs, nil, "")
+	if len(issues) != 1 || !issues[0].Source.Conditional || issues[0].Reason != "malformed directive" {
+		t.Fatalf("want one conditional malformed directive, got %+v", issues)
+	}
 }
 
 func TestNginxSiteRootsPrefix(t *testing.T) {
@@ -191,6 +230,12 @@ func TestNginxSiteRootsPrefix(t *testing.T) {
 		{
 			name:       "a relative prefix is not verified",
 			prefix:     "p",
+			files:      nginxMain("http {", "server {", "listen 80;", "}", "}"),
+			wantIssues: []string{"gap @/nginx.conf:2 root html: no root and no verified nginx prefix"},
+		},
+		{
+			name:       "a prefix crossing an unresolved parent is not verified",
+			prefix:     "@/link/../p",
 			files:      nginxMain("http {", "server {", "listen 80;", "}", "}"),
 			wantIssues: []string{"gap @/nginx.conf:2 root html: no root and no verified nginx prefix"},
 		},
@@ -239,6 +284,20 @@ func TestNginxSiteRootsImplicitDefault(t *testing.T) {
 		{name: "sole location / proxy", body: []string{"location / {", proxy, "proxy_set_header Host $host;", "}"}, covered: true},
 		{name: "sole location / return", body: []string{"location / {", "return 301 https://example.test$request_uri;", "}"}, covered: true},
 		{name: "catch-all ^~ / proxy", body: []string{"location ^~ / {", proxy, "}"}, covered: true},
+		{name: "compact catch-all proxy", body: []string{"location ^~/ {", proxy, "}"}, covered: true},
+		{name: "CORS preflight", body: []string{"location / {", "if ($request_method = OPTIONS) {",
+			"add_header Access-Control-Allow-Origin * always;", "add_header Content-Length 0;", "return 204;", "}", proxy, "}"}, covered: true},
+		{name: "maintenance flag outside root", body: []string{"if (-f @/maintenance) { return 503; }", "return 301 https://example.test;"}, covered: true},
+		{name: "server return before break", body: []string{"return 404;", "break;"}, covered: true},
+		{name: "location return before file test", body: []string{"location / {", "return 404;", "if (-e $request_filename) { return 403; }", "}"}, covered: true},
+		{name: "return preempts local try_files", body: []string{"location / {", "try_files $uri =404;", "return 301 https://example.test;", "}"}, covered: true},
+		{name: "conditional mapping beside a proxy", body: []string{"location / {", "if ($host) { root @/dir; return 403; }", proxy, "}"},
+			wantRoots: []string{"@/dir = root @/dir @/nginx.conf:4 cond"}, covered: true},
+		{name: "return preempts proxy storage", body: []string{"location / {", "proxy_store on;", proxy, "return 404;", "}"}, covered: true},
+		{name: "nested proxy overrides inherited storage", body: []string{"location / {", "return 404;", "location /api {", "proxy_store off;", proxy, "}", "}"},
+			http: []string{"proxy_store on;"}, covered: true},
+		{name: "proxy stores outside root", body: []string{"location / {", "proxy_store @/cache$uri;", proxy, "}"}, covered: true},
+		{name: "proxy headers replaced locally", body: []string{"proxy_set_header X-Path $realpath_root;", "location / {", "proxy_set_header Host $host;", proxy, "}"}, covered: true},
 		{name: "server return", body: []string{"listen 80;", "return 301 https://example.test$request_uri;"}, covered: true},
 		{name: "explicit root on a proxy site", body: []string{"root @/s;", "location / {", proxy, "}"},
 			wantRoots: []string{"@/s = root @/s @/nginx.conf:3"}, covered: true},
@@ -271,6 +330,19 @@ func TestNginxSiteRootsImplicitDefault(t *testing.T) {
 		{name: "server try_files beside a catch-all proxy", body: []string{"try_files $uri =404;", "location / {", proxy, "}"}},
 		{name: "http try_files beside a catch-all proxy", body: []string{"location / {", proxy, "}"}, http: []string{"try_files $uri =404;"}},
 		{name: "proxy for /api alone", body: []string{"location /api {", proxy, "}"}},
+		{name: "server file test before return", body: []string{"if ( !-x $request_filename ) { return 403; }", "return 404;"}},
+		{name: "file test before proxy", body: []string{"location / {", "if (-f $request_filename) { return 403; }", proxy, "}"}},
+		{name: "file test through a variable", body: []string{"set $path $request_filename;", "if (!-f $path) { return 403; }", "return 404;"}},
+		{name: "realpath lookup before return", body: []string{"set $path $realpath_root;", "return 404;"}},
+		{name: "proxy header resolves the root", body: []string{"location / {", "proxy_set_header X-Path ${realpath_root};", proxy, "}"}},
+		{name: "inherited proxy header resolves the root", body: []string{"proxy_set_header X-Path $realpath_root;", "location / {", proxy, "}"}},
+		{name: "response header resolves the root", body: []string{"location / {", "return 200;", "add_header X-Path $realpath_root;", "}"}},
+		{name: "proxy store ON is a literal path", body: []string{"location / {", "proxy_store ON;", proxy, "}"}, covered: true},
+		{name: "conditional error_page after return", body: []string{"location / {", "if ($host) { return 403; error_page 403 /403.html; }", proxy, "}"}},
+		{name: "proxy stores under root", body: []string{"location / {", "proxy_store on;", proxy, "}"}},
+		{name: "proxy stores at request path", body: []string{"location / {", "proxy_store ${request_filename};", proxy, "}"}},
+		{name: "nested proxy inherits storage", body: []string{"location / {", "return 404;", "location /api {", proxy, "}", "}"}, http: []string{"proxy_store on;"}},
+		{name: "another method uses fastcgi", body: []string{"location / {", proxy, "limit_except GET { fastcgi_pass 192.0.2.20:9000; }", "}"}},
 		{name: "server try_files without a catch-all", body: []string{"try_files $uri =404;", "location /a/ {", "root @/a;", "}"},
 			wantRoots: []string{"@/a = root @/a @/nginx.conf:5"}},
 		{name: "competing location", body: []string{"location / {", proxy, "}", "location /static/ {", "}"}},

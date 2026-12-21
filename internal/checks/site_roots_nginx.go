@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -12,15 +13,9 @@ import (
 const (
 	remedyNginxLiteralPath = "Use a literal absolute path, or list the directory in account_roots."
 	remedyNginxSyntax      = "Fix the directive syntax; nginx -t reports it."
-	remedyNginxContext     = "Set root in http, server, location or a location if, and alias only in a location; nginx -t reports it."
+	remedyNginxContext     = "Set root in http, server, location or a location if, and alias only in an unnamed location; nginx -t reports it."
 	remedyNginxPrefix      = "Set an absolute root, or list the directory in account_roots."
 )
-
-// nginxDefaultLookups are the directives that keep a location that would
-// use the implicit default from being terminal: they rewrite, redirect
-// internally, look up files or swap the content handler for one that reads
-// below the root.
-var nginxDefaultLookups = []string{"rewrite", "break", "try_files", "error_page", "fastcgi_pass", "scgi_pass", "uwsgi_pass", "mp4", "flv"}
 
 type nginxSiteRootExtractor struct {
 	prefix   string
@@ -37,7 +32,7 @@ type nginxSiteRootExtractor struct {
 // paths and the compiled "html" default. Only literal paths count.
 func nginxSiteRoots(dirs []nginxDirective, readerIssues []webConfigIssue, prefix string) ([]siteRootCandidate, []SiteIssue) {
 	x := nginxSiteRootExtractor{children: make(map[int][]nginxDirective), seen: make(map[string]bool)}
-	if filepath.IsAbs(prefix) {
+	if filepath.IsAbs(prefix) && !slices.Contains(strings.Split(prefix, "/"), "..") {
 		x.prefix = filepath.Clean(prefix)
 	}
 	for _, i := range readerIssues {
@@ -59,12 +54,13 @@ func nginxSiteRoots(dirs []nginxDirective, readerIssues []webConfigIssue, prefix
 }
 
 func (x *nginxSiteRootExtractor) http(h nginxDirective) {
-	hmap, hset := x.mapping(h, false)
+	hmap, hset := x.mapping(h)
+	defaults := x.defaults(h, nginxRootDefaults{})
 	for _, s := range x.children[h.BlockID] {
 		if !s.Block || s.Name != "server" {
 			continue
 		}
-		smap, sset := x.mapping(s, false)
+		smap, sset := x.mapping(s)
 		if smap != nil {
 			// Explicit roots count even when no request reaches them.
 			x.emit(*smap, false)
@@ -74,11 +70,11 @@ func (x *nginxSiteRootExtractor) http(h nginxDirective) {
 			case c.Block && c.Name == "location":
 				x.location(c)
 			case c.Block && c.Name == "if":
-				x.unsupported(c)
+				x.mapping(c)
 			}
 		}
 		// An unresolved override never falls back to an inherited path.
-		if sset || x.defaultCovered(h, s) {
+		if sset || x.defaultCovered(s, defaults) {
 			continue
 		}
 		switch {
@@ -96,7 +92,7 @@ func (x *nginxSiteRootExtractor) http(h nginxDirective) {
 // location adds the mappings a location and its nested scopes set. A
 // location without one uses its parent's, which the parent already added.
 func (x *nginxSiteRootExtractor) location(l nginxDirective) {
-	if m, _ := x.mapping(l, true); m != nil {
+	if m, _ := x.mapping(l); m != nil {
 		x.emit(*m, false)
 	}
 	for _, c := range x.children[l.BlockID] {
@@ -105,11 +101,11 @@ func (x *nginxSiteRootExtractor) location(l nginxDirective) {
 		case c.Name == "location":
 			x.location(c)
 		case c.Name == "if":
-			if m, _ := x.mapping(c, false); m != nil {
+			if m, _ := x.mapping(c); m != nil {
 				x.emit(*m, true)
 			}
 		case c.Name == "limit_except":
-			x.unsupported(c)
+			x.mapping(c)
 		}
 	}
 }
@@ -117,106 +113,210 @@ func (x *nginxSiteRootExtractor) location(l nginxDirective) {
 // mapping returns the one usable root or alias block b sets. set reports
 // whether b overrides its parent at all; an override with problems is
 // reported and leaves m nil.
-func (x *nginxSiteRootExtractor) mapping(b nginxDirective, aliasOK bool) (m *nginxDirective, set bool) {
-	var found []nginxDirective
+func (x *nginxSiteRootExtractor) mapping(b nginxDirective) (m *nginxDirective, set bool) {
+	named := len(b.Args) == 1 && strings.HasPrefix(b.Args[0], "@")
+	aliasOK := b.Name == "location" && !named
+	rootOK := b.Name != "limit_except" && (b.Name != "if" || b.Context == "location")
 	for _, c := range x.children[b.BlockID] {
-		if !c.Block && (c.Name == "root" || c.Name == "alias") {
-			found = append(found, c)
+		if !nginxMapping(c) {
+			continue
 		}
-	}
-	usable := len(found) == 1
-	for i, c := range found {
 		switch {
-		case c.Name == "alias" && !aliasOK:
+		case c.Block || len(c.Args) != 1 || c.Args[0] == "":
+			// Never echo the arguments of a malformed directive.
+			c.Args = nil
+			x.directiveIssue(c, "malformed directive", remedyNginxSyntax)
+		case !rootOK || c.Name == "alias" && !aliasOK:
 			x.directiveIssue(c, "unsupported mapping context", remedyNginxContext)
-			usable = false
-		case i > 0:
+		case set:
 			x.directiveIssue(c, "conflicting mappings", remedyNginxSyntax)
+		default:
+			m = &c
 		}
+		if set {
+			m = nil
+		}
+		set = true
 	}
-	if !usable {
-		return nil, len(found) > 0
-	}
-	return &found[0], true
+	return m, set
 }
 
-// unsupported reports every mapping in a block nginx accepts none in.
-func (x *nginxSiteRootExtractor) unsupported(b nginxDirective) {
-	for _, c := range x.children[b.BlockID] {
-		if !c.Block && (c.Name == "root" || c.Name == "alias") {
-			x.directiveIssue(c, "unsupported mapping context", remedyNginxContext)
-		}
-	}
+func nginxMapping(d nginxDirective) bool {
+	return d.Name == "root" || d.Name == "alias"
 }
 
-// defaultCovered reports whether no request of server s can reach a lookup
-// against its implicit default. An unconditional server return ends every
-// request in the server rewrite phase, before any location is chosen. A
-// catch-all location / covers it when every location has a mapping of its
-// own or of a location ancestor, or ends in proxy_pass or return without a
-// local lookup, inherited try_files included. An error_page redirect or a server rewrite or break can
-// escape either.
-func (x *nginxSiteRootExtractor) defaultCovered(h, s nginxDirective) bool {
-	if x.has(h, "error_page") || x.has(s, "rewrite", "break", "error_page") || x.skippingIf(s) {
-		return false
-	}
-	if x.hasSimple(s, "return") {
-		return true
-	}
-	catchAll := slices.ContainsFunc(x.children[s.BlockID], func(c nginxDirective) bool {
-		return c.Block && c.Name == "location" && (slices.Equal(c.Args, []string{"/"}) || slices.Equal(c.Args, []string{"^~", "/"}))
-	})
-	// Locations inherit try_files, which looks up files before a proxy
-	// runs; only a return ends the request before it.
-	handlers := []string{"proxy_pass", "return"}
-	if x.has(h, "try_files") || x.has(s, "try_files") {
-		handlers = []string{"return"}
-	}
-	var reachesDefault func(b nginxDirective, mapped bool) bool
-	reachesDefault = func(b nginxDirective, mapped bool) bool {
-		for _, c := range x.children[b.BlockID] {
-			if !c.Block || c.Name != "location" {
-				continue
+// nginxRootDefaults follows settings that can make even a proxy use its
+// root. A location can override proxy_store, including turning it off.
+type nginxRootDefaults struct {
+	tryFiles, errorPage, proxyStore bool
+	proxyHeader, header, trailer    bool
+}
+
+func (x *nginxSiteRootExtractor) defaults(b nginxDirective, inherited nginxRootDefaults) nginxRootDefaults {
+	children := x.children[b.BlockID]
+	inherited.proxyHeader = nginxHeaderLookup(children, "proxy_set_header", inherited.proxyHeader)
+	inherited.header = nginxHeaderLookup(children, "add_header", inherited.header)
+	inherited.trailer = nginxHeaderLookup(children, "add_trailer", inherited.trailer)
+	for _, d := range children {
+		switch d.Name {
+		case "try_files":
+			inherited.tryFiles = true
+		case "error_page":
+			inherited.errorPage = true
+		case "proxy_store":
+			if len(d.Args) == 1 {
+				inherited.proxyStore = d.Args[0] == "on" || nginxMayUseRoot(d.Args[0])
 			}
-			// An own override, even an unresolved one, never uses the default.
-			own := mapped || x.hasSimple(c, "root", "alias")
-			terminal := x.hasSimple(c, handlers...) && !x.has(c, nginxDefaultLookups...) && !x.skippingIf(c)
-			if !own && !terminal || reachesDefault(c, own) {
+		}
+	}
+	return inherited
+}
+
+// Each group of headers is inherited only without local declarations.
+func nginxHeaderLookup(children []nginxDirective, name string, inherited bool) bool {
+	for _, d := range children {
+		if d.Name == name {
+			if nginxResolvesRoot(d.Args) {
 				return true
 			}
+			inherited = false
 		}
-		return false
 	}
-	return catchAll && !reachesDefault(s, false)
+	return inherited
 }
 
-// skippingIf reports an if block in b holding anything but return or set,
-// such as rewrite or break, which can skip a later return.
-func (x *nginxSiteRootExtractor) skippingIf(b nginxDirective) bool {
-	return slices.ContainsFunc(x.children[b.BlockID], func(c nginxDirective) bool {
-		return c.Block && c.Name == "if" && slices.ContainsFunc(x.children[c.BlockID], func(d nginxDirective) bool {
-			return d.Name != "return" && d.Name != "set"
-		})
+// A server return runs before location selection. Otherwise a prefix /
+// must cover unmatched requests, and every competing location must also
+// be independent of the server's default root.
+func (x *nginxSiteRootExtractor) defaultCovered(s nginxDirective, inherited nginxRootDefaults) bool {
+	defaults := x.defaults(s, inherited)
+	returned, lookup := x.rewritePhase(s)
+	if defaults.errorPage || lookup {
+		return false
+	}
+	if returned {
+		return !defaults.header && !defaults.trailer
+	}
+	catchAll := slices.ContainsFunc(x.children[s.BlockID], func(c nginxDirective) bool {
+		return c.Block && c.Name == "location" && (slices.Equal(c.Args, []string{"/"}) ||
+			slices.Equal(c.Args, []string{"^~", "/"}) || slices.Equal(c.Args, []string{"^~/"}))
+	})
+	return catchAll && x.locationsCovered(s, defaults)
+}
+
+func (x *nginxSiteRootExtractor) locationsCovered(b nginxDirective, inherited nginxRootDefaults) bool {
+	for _, c := range x.children[b.BlockID] {
+		// Even an unresolved mapping overrides the default throughout its subtree.
+		if !c.Block || c.Name != "location" || slices.ContainsFunc(x.children[c.BlockID], nginxMapping) {
+			continue
+		}
+		defaults := x.defaults(c, inherited)
+		returned, lookup := x.rewritePhase(c)
+		if defaults.errorPage || defaults.header || defaults.trailer || lookup || !returned && !x.proxyOnly(c, defaults) {
+			return false
+		}
+		// A nested location is selected before its parent's return runs.
+		if !x.locationsCovered(c, defaults) {
+			return false
+		}
+	}
+	return true
+}
+
+func (x *nginxSiteRootExtractor) proxyOnly(l nginxDirective, defaults nginxRootDefaults) bool {
+	if defaults.tryFiles || defaults.proxyStore || defaults.proxyHeader || !x.hasSimple(l, "proxy_pass") {
+		return false
+	}
+	// A method-specific handler can replace the location's proxy.
+	handlers := []string{"fastcgi_pass", "scgi_pass", "uwsgi_pass", "mp4", "flv"}
+	if x.hasSimple(l, handlers...) {
+		return false
+	}
+	return !slices.ContainsFunc(x.children[l.BlockID], func(d nginxDirective) bool {
+		if d.Block {
+			return d.Name == "limit_except" && x.hasSimple(d, handlers...)
+		}
+		return strings.HasPrefix(d.Name, "proxy_") && nginxResolvesRoot(d.Args)
 	})
 }
 
-// has reports whether b directly holds a directive named one of names.
-func (x *nginxSiteRootExtractor) has(b nginxDirective, names ...string) bool {
-	return slices.ContainsFunc(x.children[b.BlockID], func(c nginxDirective) bool { return slices.Contains(names, c.Name) })
+// Rewrite instructions run in declaration order. A return preempts even
+// local try_files. A break or rewrite can bypass a later return.
+func (x *nginxSiteRootExtractor) rewritePhase(b nginxDirective) (returned, lookup bool) {
+	for _, d := range x.children[b.BlockID] {
+		switch d.Name {
+		case "break", "rewrite":
+			return false, true
+		case "if":
+			if nginxFileTest(d.Args) || nginxResolvesRoot(d.Args) || x.branchMayLookup(d) {
+				return false, true
+			}
+		case "set", "return":
+			if nginxResolvesRoot(d.Args) {
+				return false, true
+			}
+			if !d.Block && d.Name == "return" {
+				return true, false
+			}
+		}
+	}
+	return false, false
 }
 
-// hasSimple is has for simple directives only.
+// A preflight response can set headers without changing control flow.
+// The condition itself is evaluated before any root in the branch applies.
+func (x *nginxSiteRootExtractor) branchMayLookup(b nginxDirective) bool {
+	children := x.children[b.BlockID]
+	if b.Context == "location" && slices.ContainsFunc(children, nginxMapping) {
+		return false
+	}
+	for _, d := range children {
+		if d.Block || nginxResolvesRoot(d.Args) {
+			return true
+		}
+		switch d.Name {
+		case "set", "return", "add_header", "add_trailer":
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// A variable can carry the request filename indirectly through set or map.
+// A literal maintenance flag outside the site does not use the document root.
+func nginxMayUseRoot(path string) bool {
+	return strings.HasPrefix(path, "$") || nginxRootVariable.MatchString(path)
+}
+
+var nginxRootVariable = regexp.MustCompile(`(?i)\$\{?(?:document_root|realpath_root|request_filename)\b`)
+var nginxRealpathRoot = regexp.MustCompile(`(?i)\$\{?realpath_root\b`)
+
+func nginxResolvesRoot(args []string) bool {
+	return slices.ContainsFunc(args, nginxRealpathRoot.MatchString)
+}
+
+func nginxFileTest(args []string) bool {
+	if len(args) > 0 && args[0] == "(" {
+		args = args[1:]
+	}
+	if len(args) < 2 {
+		return false
+	}
+	switch strings.TrimPrefix(args[0], "(") {
+	case "-f", "!-f", "-d", "!-d", "-e", "!-e", "-x", "!-x":
+		return nginxMayUseRoot(args[1])
+	}
+	return false
+}
+
+// hasSimple checks only direct, non-block directives.
 func (x *nginxSiteRootExtractor) hasSimple(b nginxDirective, names ...string) bool {
 	return slices.ContainsFunc(x.children[b.BlockID], func(c nginxDirective) bool { return !c.Block && slices.Contains(names, c.Name) })
 }
 
 // emit adds the path a root or alias directive names, or why it names none.
 func (x *nginxSiteRootExtractor) emit(d nginxDirective, conditional bool) {
-	if len(d.Args) != 1 || d.Args[0] == "" {
-		// Never echo the arguments of a malformed directive.
-		x.directiveIssue(nginxDirective{Name: d.Name, File: d.File, Line: d.Line}, "malformed directive", remedyNginxSyntax)
-		return
-	}
 	arg := d.Args[0]
 	src := SiteSource{Kind: d.Name, File: d.File, Line: d.Line, Path: arg, Conditional: conditional}
 	switch {
@@ -224,6 +324,9 @@ func (x *nginxSiteRootExtractor) emit(d nginxDirective, conditional bool) {
 		x.issue(src, arg, "target depends on the matched URL", remedyNginxLiteralPath)
 	case strings.Contains(arg, "$"):
 		x.issue(src, arg, "variable-dependent path", remedyNginxLiteralPath)
+	case slices.Contains(strings.Split(arg, "/"), ".."):
+		// Cleaning before link resolution could authorize a different directory.
+		x.issue(src, arg, "parent traversal", "Use a path without '..' components.")
 	case filepath.IsAbs(arg):
 		x.root(filepath.Clean(arg), src)
 	case x.prefix == "":
@@ -248,7 +351,7 @@ func (x *nginxSiteRootExtractor) directiveIssue(d nginxDirective, reason, remedy
 	if len(d.Args) == 1 {
 		path = d.Args[0]
 	}
-	x.issue(SiteSource{Kind: d.Name, File: d.File, Line: d.Line, Path: path}, path, reason, remedy)
+	x.issue(SiteSource{Kind: d.Name, File: d.File, Line: d.Line, Path: path, Conditional: d.Context == "if"}, path, reason, remedy)
 }
 
 func (x *nginxSiteRootExtractor) root(path string, src SiteSource) {
@@ -264,7 +367,7 @@ func (x *nginxSiteRootExtractor) root(path string, src SiteSource) {
 
 func (x *nginxSiteRootExtractor) issue(src SiteSource, path, reason, remedy string) {
 	src.Family = platform.WSNginx
-	key := fmt.Sprintf("issue\x00%s\x00%s\x00%d\x00%s\x00%s", src.Kind, src.File, src.Line, path, reason)
+	key := fmt.Sprintf("issue\x00%s\x00%s\x00%d\x00%s\x00%s\x00%t", src.Kind, src.File, src.Line, path, reason, src.Conditional)
 	if x.seen[key] {
 		return
 	}
