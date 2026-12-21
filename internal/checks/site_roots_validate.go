@@ -105,7 +105,9 @@ func (w *siteRootWalk) observe(path, target string, info os.FileInfo) {
 	w.steps = append(w.steps, siteRootStep{uint64(st.Dev), st.Ino, st.Uid, info.Mode(), target})
 	parent := w.top().info
 	switch {
-	case parent.Mode().Perm()&0o022 != 0 && (parent.Mode()&os.ModeSticky == 0 ||
+	// Group write grants nothing: whatever a member puts in place still
+	// faces the owner checks and the replay.
+	case parent.Mode().Perm()&0o002 != 0 && (parent.Mode()&os.ModeSticky == 0 ||
 		target != "" && st.Uid != 0 && st.Uid != siteRootUID(parent)):
 		w.treeIssue = &siteRootFailure{path, "entry can be replaced in a shared directory", remedySiteRootPath, siteRootFailGap}
 	case w.tenantPath == "" && target == "" && st.Uid != 0:

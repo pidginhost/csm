@@ -341,6 +341,28 @@ func TestResolveSiteRootPathTenantTree(t *testing.T) {
 	}
 }
 
+// Group write is the default for user private groups and shared web
+// groups. Only other-write lets an unrelated account swap an entry.
+func TestResolveSiteRootPathGroupWritableTrees(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "var/www/example.test/public")
+	f.dir(t, "var/www/html")
+	f.own(uidAlice, "var/www/example.test", "var/www/example.test/public")
+	for _, mode := range []os.FileMode{0o775, 0o775 | os.ModeSetgid} {
+		for _, rel := range []string{"var/www", "var/www/example.test", "var/www/example.test/public", "var/www/html"} {
+			if err := os.Chmod(f.p(rel), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for cand, account := range map[string]string{"var/www/example.test/public": "alice", "var/www/html": ""} {
+			root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(cand)))
+			if !ok || root.Path != f.p(cand) || root.Account != account || len(issues) != 0 {
+				t.Errorf("mode %v %s: got %+v, issues %q, want account %q", mode, cand, root, f.issueRows(issues), account)
+			}
+		}
+	}
+}
+
 func TestResolveSiteRootPathUserDirHomeSwap(t *testing.T) {
 	f := newSiteRootFixture(t)
 	userDirHomes("alice")(t, f.root)
