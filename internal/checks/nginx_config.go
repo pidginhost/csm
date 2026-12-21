@@ -9,7 +9,8 @@ import (
 // nginxDirective is one simple or block directive of an nginx
 // configuration, tagged with the file and line that set it. BlockID numbers
 // a block directive (0 for a simple one) and ParentID names the enclosing
-// block (0 at top level); both are unique across one expanded read.
+// block (0 when detached or at top level). Block IDs are unique across
+// one expanded read.
 type nginxDirective struct {
 	Name     string
 	Args     []string
@@ -48,7 +49,7 @@ func nginxDirectivesDetailed(path string) ([]nginxDirective, []webConfigIssue) {
 		prefix = "."
 	}
 	r := nginxReader{prefix: strings.TrimSuffix(prefix, string(filepath.Separator)), active: make(map[string]bool)}
-	out := r.read(nil, path, 0, "", "", 0, nil)
+	out := r.read(nil, path, 0, nil)
 	return out, r.issues
 }
 
@@ -69,7 +70,7 @@ func (r *nginxReader) issue(inc *nginxDirective, target, reason string) {
 	r.issues = append(r.issues, i)
 }
 
-func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module, context string, parent int, inc *nginxDirective) []nginxDirective {
+func (r *nginxReader) read(dst []nginxDirective, path string, depth int, inc *nginxDirective) []nginxDirective {
 	if depth > apacheIncludeMaxDepth {
 		r.issue(inc, path, "include depth exceeded")
 		return dst
@@ -86,23 +87,21 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module,
 		r.issue(inc, path, "unreadable: "+err.Error())
 		return dst
 	}
-	directives, ok := parseNginxBlocks(string(data), path, parent, &r.nextID)
+	directives, ok := parseNginxBlocks(string(data), path, inc, &r.nextID)
 	if !ok {
 		r.issue(nil, path, "malformed configuration")
 	}
 	for _, d := range directives {
-		if d.Module == "" {
-			d.Module = module
-		}
-		if d.Context == "" {
-			d.Context = context
-		}
 		if d.Name != "include" {
 			dst = append(dst, d)
 			continue
 		}
-		if len(d.Args) != 1 || d.Block {
+		if d.Block || len(d.Args) != 1 || d.Args[0] == "" {
 			r.issue(&d, strings.Join(d.Args, " "), "malformed include")
+			if d.Block {
+				// Its children still name this block as their parent.
+				dst = append(dst, d)
+			}
 			continue
 		}
 		target := d.Args[0]
@@ -110,22 +109,31 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module,
 			target = joinWebConfigPath(r.prefix, target)
 		}
 		if !strings.ContainsAny(target, "*?[") {
-			dst = r.read(dst, target, depth+1, d.Module, d.Context, d.ParentID, &d)
+			dst = r.read(dst, target, depth+1, &d)
 			continue
 		}
 		// An unreadable directory is not an empty one.
 		matches, listed := checkedWebConfigGlob(target)
 		if !listed {
-			r.issue(&d, target, "include directory unreadable")
+			reason := "include directory unreadable"
+			if _, err := matchWebConfigGlob(target, ""); err != nil {
+				reason = "invalid include pattern"
+			}
+			r.issue(&d, target, reason)
 		}
 		sort.Strings(matches)
 		for _, m := range matches {
 			// nginx cannot read a directory as a configuration file.
-			if info, statErr := osFS.Stat(m); statErr != nil || info.IsDir() {
+			info, err := osFS.Stat(m)
+			if err != nil {
+				r.issue(&d, m, "unreadable: "+err.Error())
+				continue
+			}
+			if info.IsDir() {
 				r.issue(&d, m, "include is not a file")
 				continue
 			}
-			dst = r.read(dst, m, depth+1, d.Module, d.Context, d.ParentID, &d)
+			dst = r.read(dst, m, depth+1, &d)
 		}
 	}
 	return dst
@@ -139,52 +147,49 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module,
 // semicolon, text glued to a closing quote, or an empty directive name.
 func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
 	next := 0
-	return parseNginxBlocks(text, file, 0, &next)
+	return parseNginxBlocks(text, file, nil, &next)
 }
 
-// parseNginxBlocks is parseNginxDirectives for text included inside block
-// parent; *next is the shared block ID allocator.
-func parseNginxBlocks(text, file string, parent int, next *int) ([]nginxDirective, bool) {
+// Only the outermost scope inherits directly from the include. A malformed
+// inner block can also have an empty context, but must stay detached.
+func parseNginxBlocks(text, file string, inc *nginxDirective, next *int) ([]nginxDirective, bool) {
 	var out []nginxDirective
 	var words []string
-	modules := []string{""}
-	contexts := []string{""}
-	ids := []int{parent}
-	depth, start, line, tokLine, first := 0, 0, 1, 1, 1
+	type scope struct {
+		module, context string
+		id              int
+	}
+	scopes := []scope{{}}
+	if inc != nil {
+		scopes[0] = scope{inc.Module, inc.Context, inc.ParentID}
+	}
+	start, line, tokLine, first := 0, 1, 1, 1
 	lastSpace, needSpace, comment, escaped, variable := true, false, false, false, false
 	var quote byte
 	ok := true
 	statement := func(block bool) {
-		id := 0
+		parent := scopes[len(scopes)-1]
+		child := scope{module: parent.module}
 		if len(words) == 0 || words[0] == "" {
 			ok = false
 		} else {
 			d := nginxDirective{
 				Name: words[0], Args: words[1:], File: file, Line: first,
-				Module: modules[depth], Context: contexts[depth], Block: block,
-				ParentID: ids[depth],
+				Module: parent.module, Context: parent.context, Block: block,
+				ParentID: parent.id,
 			}
 			if block {
 				*next++
-				id, d.BlockID = *next, *next
+				d.BlockID = *next
+				child.id, child.context = d.BlockID, d.Name
+				if d.Name == "http" || d.Name == "stream" {
+					child.module = d.Name
+				}
 			}
 			out = append(out, d)
 		}
 		if block {
-			// An empty-name block pushes ID 0 on purpose: it fails safe,
-			// so its children never inherit an enclosing site.
-			ids = append(ids, id)
-			module := modules[depth]
-			if len(words) > 0 && (words[0] == "http" || words[0] == "stream") {
-				module = words[0]
-			}
-			modules = append(modules, module)
-			context := ""
-			if len(words) > 0 {
-				context = words[0]
-			}
-			contexts = append(contexts, context)
-			depth++
+			scopes = append(scopes, child)
 		}
 		words = nil
 	}
@@ -224,13 +229,15 @@ func parseNginxBlocks(text, file string, parent int, next *int) ([]nginxDirectiv
 				statement(c == '{')
 				continue
 			case '}':
-				if len(words) != 0 || depth == 0 {
+				// An unfinished statement cannot continue in a sibling.
+				if len(words) != 0 {
+					ok = false
+					words = nil
+				}
+				if len(scopes) == 1 {
 					ok = false
 				} else {
-					modules = modules[:depth]
-					contexts = contexts[:depth]
-					ids = ids[:depth]
-					depth--
+					scopes = scopes[:len(scopes)-1]
 				}
 				continue
 			case '#':
@@ -275,7 +282,7 @@ func parseNginxBlocks(text, file string, parent int, next *int) ([]nginxDirectiv
 			}
 		}
 	}
-	return out, ok && depth == 0 && len(words) == 0 && lastSpace && !needSpace && quote == 0 && !escaped
+	return out, ok && len(scopes) == 1 && len(words) == 0 && lastSpace && !needSpace && quote == 0 && !escaped
 }
 
 // nginxUnescape decodes a token as nginx copies it: \", \', \\, \t, \r

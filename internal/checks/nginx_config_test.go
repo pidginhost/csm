@@ -191,7 +191,8 @@ func TestNginxDirectivesBlockIdentity(t *testing.T) {
 		t.Fatalf("rows differ")
 	}
 	// The snippet's two occurrences hang under different servers.
-	if got[7].BlockID == got[11].BlockID || got[7].ParentID == got[11].ParentID {
+	if got[7].BlockID == got[11].BlockID || got[7].ParentID == got[11].ParentID ||
+		got[8].ParentID != got[7].BlockID || got[12].ParentID != got[11].BlockID {
 		t.Fatalf("snippet occurrences share identity: %+v %+v", got[7], got[11])
 	}
 }
@@ -269,6 +270,9 @@ func TestNginxDirectivesDepthOverflowIsReported(t *testing.T) {
 func nginxAncestryViolation(ds []nginxDirective, malformed bool) string {
 	blocks := map[int]nginxDirective{}
 	for _, d := range ds {
+		if _, exists := blocks[d.BlockID]; exists {
+			return fmt.Sprintf("duplicate block ID on %+v", d)
+		}
 		if d.Block != (d.BlockID != 0) || d.ParentID == d.BlockID && d.Block {
 			return fmt.Sprintf("block identity of %+v", d)
 		}
@@ -291,6 +295,71 @@ func nginxAncestryViolation(ds []nginxDirective, malformed bool) string {
 		}
 	}
 	return ""
+}
+
+func TestNginxMalformedBlockAncestry(t *testing.T) {
+	for _, tc := range []struct {
+		name, block, reason string
+	}{
+		{"unnamed", `""`, "malformed configuration"},
+		{"include", "include missing.conf", "malformed include"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeRewriteFile(t, dir, "nested.conf", "alias /nested;")
+			snip := writeRewriteFile(t, dir, "snip.conf", tc.block+" { root /bad; include nested.conf; } listen 80;")
+			main := writeRewriteFile(t, dir, "nginx.conf", "http { server { include snip.conf; } }")
+			got, issues := nginxDirectivesDetailed(main)
+			if len(issues) != 1 || issues[0].File != snip || issues[0].Reason != tc.reason {
+				t.Fatalf("issues = %+v", issues)
+			}
+			if v := nginxAncestryViolation(got, true); v != "" {
+				t.Fatal(v)
+			}
+			names := []string{"http", "server"}
+			if tc.name == "include" {
+				names = append(names, "include")
+			}
+			if !reflect.DeepEqual(nginxNames(got), append(names, "root", "alias", "listen")) {
+				t.Fatalf("directives = %+v", got)
+			}
+			parent := 0
+			if tc.name == "include" {
+				parent = got[2].BlockID
+				if parent == 0 || got[2].ParentID != got[1].BlockID {
+					t.Fatalf("include lost its parent: %+v", got)
+				}
+			}
+			tail := got[len(names):]
+			if tail[0].ParentID != parent || tail[1].ParentID != parent || tail[2].ParentID != got[1].BlockID {
+				t.Fatalf("wrong scope: %+v", got)
+			}
+		})
+	}
+}
+
+func TestNginxMissingSemicolonBeforeBlockEnd(t *testing.T) {
+	got, ok := parseNginxDirectives("http { server { root /unfinished }\n server { listen 80; } }", "nginx.conf")
+	if ok || !reflect.DeepEqual(nginxNames(got), []string{"http", "server", "server", "listen"}) ||
+		got[2].Line != 2 || got[2].ParentID != got[0].BlockID || got[3].ParentID != got[2].BlockID {
+		t.Fatalf("directives = %+v, complete = %v", got, ok)
+	}
+}
+
+func TestNginxIncludeIssueReasons(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "broken.conf")
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	main := writeRewriteFile(t, dir, "nginx.conf", "include broken*;\ninclude [broken;\ninclude \"\";\n")
+	_, issues := nginxDirectivesDetailed(main)
+	if len(issues) != 3 || issues[0].File != main || issues[0].Line != 1 || issues[0].Target != link ||
+		!strings.HasPrefix(issues[0].Reason, "unreadable: ") ||
+		issues[1] != (webConfigIssue{main, 2, filepath.Join(dir, "[broken"), "invalid include pattern"}) ||
+		issues[2] != (webConfigIssue{main, 3, "", "malformed include"}) {
+		t.Fatalf("issues = %+v", issues)
+	}
 }
 
 func TestNginxAncestryInvariant(t *testing.T) {

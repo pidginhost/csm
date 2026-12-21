@@ -918,6 +918,8 @@ CSM reads the configuration when admission starts, at the start of every reload 
 
 If the selected Apache main file is absent, the state is unknown, even if a default tree exists elsewhere.
 
+CSM treats malformed nginx blocks and unreadable includes as incomplete configuration. It still checks readable sibling blocks for client address rewrites.
+
 Limits of this check:
 
 - Files on disk can differ from what the web server loaded until it reloads.

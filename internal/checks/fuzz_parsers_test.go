@@ -1674,13 +1674,15 @@ func FuzzNginxDirectives(f *testing.F) {
 		"http {\n server {\n location /a { root /x; }\n }\n}\nlog_format x\\\n 'a';",
 		"server { location ~ \"{\" { alias /y; } } # }",
 		`http { "" { a; } }`,
+		"http { server { root /unfinished }\n server { listen 80; } }",
 	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
 		got, complete := parseNginxDirectives(text, "nginx.conf")
+		lines := strings.Count(text, "\n") + 1
 		for _, d := range got {
-			if d.Name == "" || d.File != "nginx.conf" || d.Line < 1 || d.Line > strings.Count(text, "\n")+1 {
+			if d.Name == "" || d.File != "nginx.conf" || d.Line < 1 || d.Line > lines {
 				t.Fatalf("directive %+v from %q", d, text)
 			}
 		}
