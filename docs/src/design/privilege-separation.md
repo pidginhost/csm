@@ -88,4 +88,4 @@ A record in a store writable by the main process is caller-controlled too. Readi
 - Socket ownership, protocol compatibility and unavailable-helper behavior are part of the first slice.
 - Findings are retained when a mutation cannot safely proceed.
 
-The open work is tracked in the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md#privilege-separation).
+The open work is listed on the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md).

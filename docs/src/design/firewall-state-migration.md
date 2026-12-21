@@ -48,4 +48,4 @@ The cutover also keeps these rules:
 - Backup and store export leave out a pending configuration rollback, so a restored archive cannot re-arm an old confirmation window. That property is kept, and the treatment of new action intent is defined with it.
 - Migration must not reset existing response budgets or failure pauses when those move to bbolt.
 
-The open work is tracked in the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md#firewall-state-migration-to-bbolt).
+The open work is listed on the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md).

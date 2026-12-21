@@ -60,7 +60,7 @@ JSONL and `csm actions` remain the operator-facing audit interfaces, linked by `
 
 Retention keeps unresolved intent and required recovery evidence. Backup restore must not resurrect pending actions, jobs or sessions as executable or authenticated live state. What is disarmed and what requires review is defined per record type.
 
-The open work is tracked in the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md#durable-action-lifecycle).
+The open work is listed on the [roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md).
 
 ## Details
 
