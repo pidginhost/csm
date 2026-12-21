@@ -393,6 +393,61 @@ func TestResolveSiteRootPathGroupWritableTrees(t *testing.T) {
 	}
 }
 
+// Any member of a non-root group that can write a root-owned directory can
+// rename a root-owned link into it, so such a link carries no authority
+// there. Plain directories in the same folder stay accepted.
+func TestResolveSiteRootPathRootLinkInGroupWritableDir(t *testing.T) {
+	f := newSiteRootFixture(t)
+	www := f.dir(t, "var/www")
+	f.dir(t, "var/www/plain")
+	f.dir(t, "usr/share/nginx/html")
+	f.dir(t, "alice/www")
+	f.own(uidAlice, "alice", "alice/www")
+	f.link(t, f.p("usr/share/nginx/html"), "var/www/html")
+	f.link(t, "../../alice/www", "var/www/tenant")
+	if gid := statGID(t, www); gid == 0 {
+		t.Fatalf("fixture needs a non-root group on %s", www)
+	}
+	for _, tc := range []struct {
+		mode    os.FileMode
+		cand    string
+		want    string
+		account string
+	}{
+		{0o775, "var/www/html", "", ""},
+		{0o775, "var/www/tenant", "", ""},
+		{0o775 | os.ModeSetgid, "var/www/html", "", ""},
+		{0o775, "var/www/plain", "var/www/plain", ""},
+		{0o775 | os.ModeSticky, "var/www/html", "usr/share/nginx/html", ""},
+		{0o755, "var/www/html", "usr/share/nginx/html", ""},
+		{0o755, "var/www/tenant", "alice/www", "alice"},
+	} {
+		if err := os.Chmod(www, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		root, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p(tc.cand)))
+		if tc.want == "" {
+			want := []string{"gap|" + tc.cand + "|entry can be replaced in a shared directory|" + tc.cand}
+			if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), want) {
+				t.Errorf("mode %v %s: got %+v, issues %q, want %q", tc.mode, tc.cand, root, f.issueRows(issues), want)
+			}
+			continue
+		}
+		if !ok || root.Path != f.p(tc.want) || root.Account != tc.account || len(issues) != 0 {
+			t.Errorf("mode %v %s: got %+v, issues %q, want %s", tc.mode, tc.cand, root, f.issueRows(issues), tc.want)
+		}
+	}
+}
+
+func statGID(t *testing.T, path string) uint32 {
+	t.Helper()
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Gid
+}
+
 func TestResolveSiteRootPathUserDirHomeSwap(t *testing.T) {
 	f := newSiteRootFixture(t)
 	userDirHomes("alice")(t, f.root)
