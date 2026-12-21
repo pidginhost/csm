@@ -154,7 +154,7 @@ func (x *nginxSiteRootExtractor) unsupported(b nginxDirective) {
 // request in the server rewrite phase, before any location is chosen. A
 // catch-all location / covers it when every location has a mapping of its
 // own or of a location ancestor, or ends in proxy_pass or return without a
-// local lookup. An error_page redirect or a server rewrite or break can
+// local lookup, inherited try_files included. An error_page redirect or a server rewrite or break can
 // escape either.
 func (x *nginxSiteRootExtractor) defaultCovered(h, s nginxDirective) bool {
 	if x.has(h, "error_page") || x.has(s, "rewrite", "break", "error_page") || x.skippingIf(s) {
@@ -166,6 +166,12 @@ func (x *nginxSiteRootExtractor) defaultCovered(h, s nginxDirective) bool {
 	catchAll := slices.ContainsFunc(x.children[s.BlockID], func(c nginxDirective) bool {
 		return c.Block && c.Name == "location" && (slices.Equal(c.Args, []string{"/"}) || slices.Equal(c.Args, []string{"^~", "/"}))
 	})
+	// Locations inherit try_files, which looks up files before a proxy
+	// runs; only a return ends the request before it.
+	handlers := []string{"proxy_pass", "return"}
+	if x.has(h, "try_files") || x.has(s, "try_files") {
+		handlers = []string{"return"}
+	}
 	var reachesDefault func(b nginxDirective, mapped bool) bool
 	reachesDefault = func(b nginxDirective, mapped bool) bool {
 		for _, c := range x.children[b.BlockID] {
@@ -174,7 +180,7 @@ func (x *nginxSiteRootExtractor) defaultCovered(h, s nginxDirective) bool {
 			}
 			// An own override, even an unresolved one, never uses the default.
 			own := mapped || x.hasSimple(c, "root", "alias")
-			terminal := x.hasSimple(c, "proxy_pass", "return") && !x.has(c, nginxDefaultLookups...) && !x.skippingIf(c)
+			terminal := x.hasSimple(c, handlers...) && !x.has(c, nginxDefaultLookups...) && !x.skippingIf(c)
 			if !own && !terminal || reachesDefault(c, own) {
 				return true
 			}

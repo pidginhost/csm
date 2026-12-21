@@ -263,6 +263,13 @@ func TestNginxSiteRootsImplicitDefault(t *testing.T) {
 		{name: "server try_files beside a catch-all", body: []string{"try_files $uri =404;", "location / {", "root @/l;", "}"},
 			wantRoots: []string{"@/l = root @/l @/nginx.conf:5"}, covered: true},
 
+		{name: "server try_files beside a catch-all return", body: []string{"try_files $uri =404;", "location / {", "return 404;", "}"}, covered: true},
+		{name: "server try_files beside an acme root and a redirect", body: []string{"try_files $uri =404;", "location /.well-known/acme-challenge/ {", "root @/acme;", "}",
+			"location / {", "return 301 https://$host$request_uri;", "}"},
+			wantRoots: []string{"@/acme = root @/acme @/nginx.conf:5"}, covered: true},
+
+		{name: "server try_files beside a catch-all proxy", body: []string{"try_files $uri =404;", "location / {", proxy, "}"}},
+		{name: "http try_files beside a catch-all proxy", body: []string{"location / {", proxy, "}"}, http: []string{"try_files $uri =404;"}},
 		{name: "proxy for /api alone", body: []string{"location /api {", proxy, "}"}},
 		{name: "server try_files without a catch-all", body: []string{"try_files $uri =404;", "location /a/ {", "root @/a;", "}"},
 			wantRoots: []string{"@/a = root @/a @/nginx.conf:5"}},
