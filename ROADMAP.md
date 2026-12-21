@@ -701,6 +701,29 @@ where ModSecurity runs without the CSM rules.
 
 **Size:** M.
 
+### Load balancer and container host blind spots
+
+**Problem:** on a load balancer CSM reads only the log of haproxy running as
+the packaged `haproxy.service`. `csm doctor` warns about haproxy in a
+container or another service, but CSM does not read its log. Scanner,
+request flood and crawl checks do not run on haproxy traffic, because its
+default log format carries no user agent. On container hosts, blocks of
+forwarded traffic do not reach containers attached through macvlan or ipvlan,
+or flows on a flowtable fast path, and nothing reports either as unprotected.
+See [haproxy log source](docs/src/detection-realtime.md#haproxy-log-source)
+and [forwarded traffic](docs/src/firewall.md#forwarded-traffic).
+
+**Acceptance:** haproxy in a container or another service is read with the
+same sender verification as the packaged service, or `csm doctor` names why
+it cannot be; with a log format that carries the user agent, scanner, flood
+and crawl checks cover haproxy traffic and a recorded load balancer stream
+raises no flood finding for a verified search engine; a block drops traffic
+to a container on a macvlan or ipvlan network and to a flow offloaded to a
+flowtable, or `csm doctor` reports each such network or flowtable as
+outside the block; the documented limits shrink to match.
+
+**Size:** L.
+
 ## Priority 6 -- operability and validation
 
 ### Job model for every long-running operation
