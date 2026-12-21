@@ -1671,14 +1671,23 @@ func FuzzNginxDirectives(f *testing.F) {
 		"log_format peer foo#bar; set_real_ip_from 192.0.2.0/24;",
 		"a esc\\ aped ${host} \"q\\\"q\";",
 		`if ($a = "b") { include realip.conf; }`,
+		"http {\n server {\n location /a { root /x; }\n }\n}\nlog_format x\\\n 'a';",
+		"server { location ~ \"{\" { alias /y; } } # }",
 	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
 		got, _ := parseNginxDirectives(text, "nginx.conf")
+		blocks := map[int]bool{}
 		for _, d := range got {
-			if d.Name == "" || d.File != "nginx.conf" {
+			if d.Name == "" || d.File != "nginx.conf" || d.Line < 1 || d.Line > strings.Count(text, "\n")+1 {
 				t.Fatalf("directive %+v from %q", d, text)
+			}
+			if d.Block {
+				blocks[d.BlockID] = true
+			}
+			if d.Block != (d.BlockID != 0) || (d.ParentID != 0 && !blocks[d.ParentID]) || d.ParentID == d.BlockID && d.Block {
+				t.Fatalf("ancestry of %+v from %q", d, text)
 			}
 		}
 		quoted := `log_format x "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text) + `";`

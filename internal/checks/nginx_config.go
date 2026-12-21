@@ -7,14 +7,29 @@ import (
 )
 
 // nginxDirective is one simple or block directive of an nginx
-// configuration, tagged with the file that set it.
+// configuration, tagged with the file and line that set it. BlockID numbers
+// a block directive (0 for a simple one) and ParentID names the enclosing
+// block (0 at top level); both are unique across one expanded read.
 type nginxDirective struct {
-	Name    string
-	Args    []string
-	File    string
-	Module  string
-	Context string
-	Block   bool
+	Name     string
+	Args     []string
+	File     string
+	Line     int
+	Module   string
+	Context  string
+	Block    bool
+	BlockID  int
+	ParentID int
+}
+
+// webConfigIssue is one read, include or parse problem of a web server
+// configuration. For an include problem File and Line name the including
+// file and the include directive; Line is 0 when no real line exists.
+type webConfigIssue struct {
+	File   string
+	Line   int
+	Target string
+	Reason string
 }
 
 // nginxDirectives returns every directive of the nginx configuration at
@@ -22,24 +37,45 @@ type nginxDirective struct {
 // read and parsed. Relative includes resolve against the main file's
 // directory, nginx's configuration prefix.
 func nginxDirectives(path string) ([]nginxDirective, bool) {
+	out, issues := nginxDirectivesDetailed(path)
+	return out, len(issues) == 0
+}
+
+// nginxDirectivesDetailed is nginxDirectives plus every problem found.
+func nginxDirectivesDetailed(path string) ([]nginxDirective, []webConfigIssue) {
 	prefix, _ := filepath.Split(path)
 	if prefix == "" {
 		prefix = "."
 	}
-	r := nginxReader{prefix: strings.TrimSuffix(prefix, string(filepath.Separator)), active: make(map[string]bool), complete: true}
-	out := r.read(nil, path, 0, "", "")
-	return out, r.complete
+	r := nginxReader{prefix: strings.TrimSuffix(prefix, string(filepath.Separator)), active: make(map[string]bool)}
+	out := r.read(nil, path, 0, "", "", 0, nil)
+	return out, r.issues
 }
 
 type nginxReader struct {
-	prefix   string
-	active   map[string]bool
-	complete bool
+	prefix string
+	active map[string]bool
+	issues []webConfigIssue
+	nextID int
 }
 
-func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module, context string) []nginxDirective {
-	if depth > apacheIncludeMaxDepth || r.active[path] {
-		r.complete = false
+// issue records a problem with target, blamed on the including directive
+// inc when there is one and on the file itself otherwise.
+func (r *nginxReader) issue(inc *nginxDirective, target, reason string) {
+	i := webConfigIssue{File: target, Target: target, Reason: reason}
+	if inc != nil {
+		i.File, i.Line = inc.File, inc.Line
+	}
+	r.issues = append(r.issues, i)
+}
+
+func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module, context string, parent int, inc *nginxDirective) []nginxDirective {
+	if depth > apacheIncludeMaxDepth {
+		r.issue(inc, path, "include depth exceeded")
+		return dst
+	}
+	if r.active[path] {
+		r.issue(inc, path, "include cycle")
 		return dst
 	}
 	r.active[path] = true
@@ -47,12 +83,12 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module,
 
 	data, err := osFS.ReadFile(path)
 	if err != nil {
-		r.complete = false
+		r.issue(inc, path, "unreadable: "+err.Error())
 		return dst
 	}
-	directives, ok := parseNginxDirectives(string(data), path)
+	directives, ok := parseNginxBlocks(string(data), path, parent, &r.nextID)
 	if !ok {
-		r.complete = false
+		r.issue(nil, path, "malformed configuration")
 	}
 	for _, d := range directives {
 		if d.Module == "" {
@@ -66,7 +102,7 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module,
 			continue
 		}
 		if len(d.Args) != 1 || d.Block {
-			r.complete = false
+			r.issue(&d, strings.Join(d.Args, " "), "malformed include")
 			continue
 		}
 		target := d.Args[0]
@@ -74,22 +110,22 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module,
 			target = joinWebConfigPath(r.prefix, target)
 		}
 		if !strings.ContainsAny(target, "*?[") {
-			dst = r.read(dst, target, depth+1, d.Module, d.Context)
+			dst = r.read(dst, target, depth+1, d.Module, d.Context, d.ParentID, &d)
 			continue
 		}
 		// An unreadable directory is not an empty one.
 		matches, listed := checkedWebConfigGlob(target)
 		if !listed {
-			r.complete = false
+			r.issue(&d, target, "include directory unreadable")
 		}
 		sort.Strings(matches)
 		for _, m := range matches {
 			// nginx cannot read a directory as a configuration file.
 			if info, statErr := osFS.Stat(m); statErr != nil || info.IsDir() {
-				r.complete = false
+				r.issue(&d, m, "include is not a file")
 				continue
 			}
-			dst = r.read(dst, m, depth+1, d.Module, d.Context)
+			dst = r.read(dst, m, depth+1, d.Module, d.Context, d.ParentID, &d)
 		}
 	}
 	return dst
@@ -102,24 +138,40 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, module,
 // file: an unterminated quote, statement or block, a stray brace or
 // semicolon, text glued to a closing quote, or an empty directive name.
 func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
+	next := 0
+	return parseNginxBlocks(text, file, 0, &next)
+}
+
+// parseNginxBlocks is parseNginxDirectives for text included inside block
+// parent; *next is the shared block ID allocator.
+func parseNginxBlocks(text, file string, parent int, next *int) ([]nginxDirective, bool) {
 	var out []nginxDirective
 	var words []string
 	modules := []string{""}
 	contexts := []string{""}
-	depth, start := 0, 0
+	ids := []int{parent}
+	depth, start, line, tokLine, first := 0, 0, 1, 1, 1
 	lastSpace, needSpace, comment, escaped, variable := true, false, false, false, false
 	var quote byte
 	ok := true
 	statement := func(block bool) {
+		id := 0
 		if len(words) == 0 || words[0] == "" {
 			ok = false
 		} else {
-			out = append(out, nginxDirective{
-				Name: words[0], Args: words[1:], File: file,
+			d := nginxDirective{
+				Name: words[0], Args: words[1:], File: file, Line: first,
 				Module: modules[depth], Context: contexts[depth], Block: block,
-			})
+				ParentID: ids[depth],
+			}
+			if block {
+				*next++
+				id, d.BlockID = *next, *next
+			}
+			out = append(out, d)
 		}
 		if block {
+			ids = append(ids, id)
 			module := modules[depth]
 			if len(words) > 0 && (words[0] == "http" || words[0] == "stream") {
 				module = words[0]
@@ -135,6 +187,9 @@ func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
 		words = nil
 	}
 	for i := 0; i < len(text); i++ {
+		if i > 0 && text[i-1] == '\n' {
+			line++
+		}
 		c := text[i]
 		space := c == ' ' || c == '\t' || c == '\r' || c == '\n'
 		switch {
@@ -153,7 +208,7 @@ func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
 			case c == ')':
 				// ngx_conf_read_token starts a new token with the closing
 				// parenthesis after a quoted condition operand.
-				start, lastSpace = i, false
+				start, tokLine, lastSpace = i, line, false
 			default:
 				return out, false
 			}
@@ -161,7 +216,7 @@ func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
 			if space {
 				continue
 			}
-			start = i
+			start, tokLine = i, line
 			switch c {
 			case ';', '{':
 				statement(c == '{')
@@ -172,6 +227,7 @@ func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
 				} else {
 					modules = modules[:depth]
 					contexts = contexts[:depth]
+					ids = ids[:depth]
 					depth--
 				}
 				continue
@@ -207,6 +263,9 @@ func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
 				lastSpace = true
 			default:
 				continue
+			}
+			if len(words) == 0 {
+				first = tokLine
 			}
 			words = append(words, nginxUnescape(text[start:i]))
 			if c == ';' || c == '{' {
