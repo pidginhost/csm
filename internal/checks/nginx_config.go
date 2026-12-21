@@ -44,16 +44,22 @@ func nginxDirectives(path string) ([]nginxDirective, bool) {
 
 // nginxDirectivesDetailed is nginxDirectives plus every problem found.
 func nginxDirectivesDetailed(path string) ([]nginxDirective, []webConfigIssue) {
+	return nginxDirectivesFrom(auditWebConfigInput{}, path)
+}
+
+// nginxDirectivesFrom is nginxDirectivesDetailed reading through in.
+func nginxDirectivesFrom(in webConfigInput, path string) ([]nginxDirective, []webConfigIssue) {
 	prefix, _ := filepath.Split(path)
 	if prefix == "" {
 		prefix = "."
 	}
-	r := nginxReader{prefix: strings.TrimSuffix(prefix, string(filepath.Separator)), active: make(map[string]bool)}
+	r := nginxReader{in: in, prefix: strings.TrimSuffix(prefix, string(filepath.Separator)), active: make(map[string]bool)}
 	out := r.read(nil, path, 0, nil)
 	return out, r.issues
 }
 
 type nginxReader struct {
+	in     webConfigInput
 	prefix string
 	active map[string]bool
 	issues []webConfigIssue
@@ -82,9 +88,9 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, inc *ng
 	r.active[path] = true
 	defer delete(r.active, path)
 
-	data, err := osFS.ReadFile(path)
+	data, err := r.in.ReadFile(path)
 	if err != nil {
-		r.issue(inc, path, "unreadable: "+err.Error())
+		r.issue(inc, path, webConfigFailure(err, "unreadable: "+err.Error()))
 		return dst
 	}
 	directives, ok := parseNginxBlocks(string(data), path, inc, &r.nextID)
@@ -113,20 +119,20 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, inc *ng
 			continue
 		}
 		// An unreadable directory is not an empty one.
-		matches, listed := checkedWebConfigGlob(target)
-		if !listed {
+		matches, globErr := r.in.Glob(target, nginxIncludeGlob)
+		if globErr != nil {
 			reason := "include directory unreadable"
 			if _, err := matchWebConfigGlob(target, ""); err != nil {
 				reason = "invalid include pattern"
 			}
-			r.issue(&d, target, reason)
+			r.issue(&d, target, webConfigFailure(globErr, reason))
 		}
 		sort.Strings(matches)
 		for _, m := range matches {
 			// nginx cannot read a directory as a configuration file.
-			info, err := osFS.Stat(m)
+			info, err := r.in.Stat(m)
 			if err != nil {
-				r.issue(&d, m, "unreadable: "+err.Error())
+				r.issue(&d, m, webConfigFailure(err, "unreadable: "+err.Error()))
 				continue
 			}
 			if info.IsDir() {

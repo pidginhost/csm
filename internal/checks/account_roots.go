@@ -52,11 +52,13 @@ func InJailMount(path string) bool {
 
 // readScanDir prunes the mount entry before a walker can open it or spend
 // its directory budget on it. Configured scan roots can also start inside it.
-func readScanDir(dir string) ([]os.DirEntry, error) {
+func readScanDir(dir string) ([]os.DirEntry, error) { return readScanDirIn(osFS, dir) }
+
+func readScanDirIn(fs pathGlobFS, dir string) ([]os.DirEntry, error) {
 	if InJailMount(dir) {
 		return nil, nil
 	}
-	entries, err := osFS.ReadDir(dir)
+	entries, err := fs.ReadDir(dir)
 	for _, jail := range jailMountRoots() {
 		if filepath.Dir(jail) == filepath.Clean(dir) {
 			name := filepath.Base(jail)

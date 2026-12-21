@@ -68,7 +68,12 @@ type apacheAssembly struct {
 // assembleApacheConfigDetailed is assembleApacheConfig plus every include,
 // read and parse problem found.
 func assembleApacheConfigDetailed(path string) apacheAssembly {
-	assembler := apacheConfigAssembler{activePaths: make(map[string]bool)}
+	return assembleApacheConfigFrom(auditWebConfigInput{}, path)
+}
+
+// assembleApacheConfigFrom is assembleApacheConfigDetailed reading through in.
+func assembleApacheConfigFrom(in webConfigInput, path string) apacheAssembly {
+	assembler := apacheConfigAssembler{in: in, activePaths: make(map[string]bool)}
 	lines := assembler.appendPath(nil, path, false, 0, nil)
 	return apacheAssembly{Lines: lines, ServerRoot: assembler.serverRoot, Issues: assembler.issues}
 }
@@ -85,6 +90,7 @@ func defaultApacheServerRoot(path string) string {
 }
 
 type apacheConfigAssembler struct {
+	in         webConfigInput
 	serverRoot string
 	// rootDepth is the section depth that set serverRoot; closing that
 	// section leaves the base unknown.
@@ -139,11 +145,17 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 	a.activePaths[abs] = true
 	defer delete(a.activePaths, abs)
 
-	if info, statErr := osFS.Stat(path); statErr == nil && info.IsDir() {
+	info, statErr := a.in.Stat(path)
+	if reason := webConfigFailure(statErr, ""); reason != "" {
+		// A second lookup could see a different file than the refused one.
+		a.includeIssue(inc, path, reason)
+		return dst
+	}
+	if statErr == nil && info.IsDir() {
 		// An unreadable directory is not an empty one.
-		entries, readErr := osFS.ReadDir(path)
+		entries, readErr := a.in.ReadDir(path)
 		if readErr != nil {
-			a.includeIssue(inc, path, "include directory unreadable")
+			a.includeIssue(inc, path, webConfigFailure(readErr, "include directory unreadable"))
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, entry := range entries {
@@ -156,10 +168,10 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 		return dst
 	}
 
-	data, err := osFS.ReadFile(path)
+	data, err := a.in.ReadFile(path)
 	if err != nil {
 		if !optional || !errors.Is(err, os.ErrNotExist) {
-			a.includeIssue(inc, path, "unreadable: "+err.Error())
+			a.includeIssue(inc, path, webConfigFailure(err, "unreadable: "+err.Error()))
 		}
 		return dst
 	}
@@ -257,14 +269,15 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 				continue
 			}
 			target = apacheIncludeTarget(target, a.serverRoot)
-			paths, globbed, expanded := expandApacheInclude(target)
+			paths, globbed, globErr := expandApacheInclude(a.in, target)
+			expanded := globErr == nil
 			switch {
 			case !expanded:
 				reason := "include directory unreadable"
 				if _, err := matchWebConfigGlob(target, ""); err != nil {
 					reason = "invalid include pattern"
 				}
-				a.includeIssue(&current, target, reason)
+				a.includeIssue(&current, target, webConfigFailure(globErr, reason))
 			case !optionalInclude && len(paths) == 0:
 				a.includeIssue(&current, target, "no include match")
 			}
@@ -322,16 +335,16 @@ func apacheArgumentHasVariable(arg string) bool {
 	return strings.Contains(arg, "${")
 }
 
-// expandApacheInclude resolves an Include target. A glob reports whether
-// every directory it walked could be read: filepath.Glob drops those
+// expandApacheInclude resolves an Include target. A glob reports an error
+// when a directory it walked could not be read: filepath.Glob drops those
 // errors, so an unreadable directory would look empty.
-func expandApacheInclude(target string) (paths []string, globbed, complete bool) {
+func expandApacheInclude(in webConfigInput, target string) (paths []string, globbed bool, err error) {
 	if !apacheIncludeHasGlob(target) {
-		return []string{target}, false, true
+		return []string{target}, false, nil
 	}
-	matches, complete := checkedApacheConfigGlob(target)
+	matches, err := in.Glob(target, apacheIncludeGlob)
 	sort.Strings(matches)
-	return matches, true, complete
+	return matches, true, err
 }
 
 // apacheIncludeTarget anchors a relative Include argument at serverRoot.

@@ -8,13 +8,10 @@ import (
 // Web servers use shell glob syntax, whereas account root patterns use Go's
 // filepath syntax. Keep their matching rules separate while checking the same
 // directory read errors.
-func checkedWebConfigGlob(pattern string) ([]string, bool) {
-	return checkedPathGlob(pattern, 0, pathGlobSyntax{matchWebConfigGlob, joinWebConfigPath, pathGlobHasMeta})
-}
-
-func checkedApacheConfigGlob(pattern string) ([]string, bool) {
-	return checkedPathGlob(pattern, 0, pathGlobSyntax{matchWebConfigGlob, filepath.Join, apacheIncludeHasGlob})
-}
+var (
+	nginxIncludeGlob  = pathGlobSyntax{matchWebConfigGlob, joinWebConfigPath, pathGlobHasMeta}
+	apacheIncludeGlob = pathGlobSyntax{matchWebConfigGlob, filepath.Join, apacheIncludeHasGlob}
+)
 
 // apr_fnmatch_test lets Apache open literal components without unescaping
 // them, even within an include pattern that has wildcards elsewhere.

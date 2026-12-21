@@ -73,7 +73,7 @@ var quoteGlobPath = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\
 // filepath.Glob hides filesystem errors. Expand roots with an explicit
 // completeness result so inaccessible roots cannot look like removed ones.
 func checkedWebRootGlob(pattern string) ([]string, bool) {
-	return checkedPathGlob(pattern, 0, pathGlobSyntax{filepath.Match, filepath.Join, pathGlobHasMeta})
+	return checkedPathGlob(pattern, 0, pathGlobSyntax{filepath.Match, filepath.Join, pathGlobHasMeta}, osFS)
 }
 
 type pathGlobSyntax struct {
@@ -82,9 +82,16 @@ type pathGlobSyntax struct {
 	hasMeta func(string) bool
 }
 
+// pathGlobFS is the part of the filesystem a checked glob walks.
+type pathGlobFS interface {
+	Lstat(name string) (os.FileInfo, error)
+	Stat(name string) (os.FileInfo, error)
+	ReadDir(name string) ([]os.DirEntry, error)
+}
+
 func pathGlobHasMeta(pattern string) bool { return strings.ContainsAny(pattern, `*?[\`) }
 
-func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax) ([]string, bool) {
+func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax, fs pathGlobFS) ([]string, bool) {
 	// Keep filepath.Glob's bound against stack exhaustion from configuration.
 	const pathSeparatorsLimit = 10000
 	if depth == pathSeparatorsLimit {
@@ -94,7 +101,7 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax) ([]string
 		return nil, true
 	}
 	if !syntax.hasMeta(pattern) {
-		if _, err := osFS.Lstat(pattern); err != nil {
+		if _, err := fs.Lstat(pattern); err != nil {
 			return nil, webRootAbsent(err)
 		}
 		return []string{pattern}, true
@@ -109,10 +116,10 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax) ([]string
 	} else if dir != string(filepath.Separator) {
 		dir = strings.TrimSuffix(dir, string(filepath.Separator))
 	}
-	parents, complete := checkedPathGlob(dir, depth+1, syntax)
+	parents, complete := checkedPathGlob(dir, depth+1, syntax, fs)
 	var matches []string
 	for _, parent := range parents {
-		info, err := osFS.Stat(parent)
+		info, err := fs.Stat(parent)
 		if err != nil {
 			complete = complete && webRootAbsent(err)
 			continue
@@ -120,7 +127,7 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax) ([]string
 		if !info.IsDir() {
 			continue
 		}
-		entries, err := readScanDir(parent)
+		entries, err := readScanDirIn(fs, parent)
 		if err != nil {
 			complete = complete && webRootAbsent(err)
 		}
