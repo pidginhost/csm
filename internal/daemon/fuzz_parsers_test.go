@@ -610,6 +610,26 @@ func FuzzPostfixSASLSuccessUser(f *testing.F) {
 	})
 }
 
+func FuzzAccountSprayKey(f *testing.F) {
+	for _, local := range []string{"office", "desk+news", "desk%example.net", "a@b", "\u00e9quipe", strings.Repeat("x", 300)} {
+		f.Add(local)
+	}
+	f.Fuzz(func(t *testing.T, input string) {
+		local := normalizeMailAuthAccount(input)
+		if local == "" {
+			return
+		}
+		for _, domain := range []string{"example.com", "example.net"} {
+			want := local + "@" + domain
+			for _, name := range []string{want, want + "."} {
+				if got := accountSprayKey(name); got != want {
+					t.Fatalf("accountSprayKey(%q) = %q, want %q", name, got, want)
+				}
+			}
+		}
+	})
+}
+
 func FuzzNormalizeSprayMailbox(f *testing.F) {
 	for _, s := range []string{"", " User@Example.COM ", strings.Repeat("a", 253) + " B", strings.Repeat("\u20ac", 100), "\xff\xfe"} {
 		f.Add(s)

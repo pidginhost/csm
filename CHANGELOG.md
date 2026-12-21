@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.
+
 ### Fixed
 
 - Mail password spray alerts no longer treat logins typed without a domain as attacks on one shared mailbox.

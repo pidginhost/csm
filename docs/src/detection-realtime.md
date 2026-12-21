@@ -533,6 +533,8 @@ For a name that counts as a real mailbox by typo, spray memory records the failu
 
 Login trust and spray failures treat a valid mailbox domain with or without its final dot as the same name, including saved history. The fast, slow and per-mailbox failure counts use the attempted name with surrounding whitespace removed and ASCII case ignored. They do not use typo matches.
 
+Account spray alerts for SMTP, IMAP, POP and ManageSieve count only logins that include a domain. They ignore a final dot on the domain. On cPanel, `user+example.com` and `user%example.com` count toward `user@example.com`. In a full address such as `user+news@example.com`, the tag stays part of the mailbox name.
+
 Limits of the lookup:
 
 - CSM holds these lists for a short time, so a recent mailbox creation or deletion can take time to appear.

@@ -1024,11 +1024,11 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	}
 
 	// --- Per-account spray tracker ---
-	if namesOneMailbox(account) {
-		a, ok := t.accounts[account]
+	if mailbox := accountSprayKey(account); mailbox != "" {
+		a, ok := t.accounts[mailbox]
 		if !ok {
 			a = &mailAccountEntry{ips: make(map[string]time.Time)}
-			t.accounts[account] = a
+			t.accounts[mailbox] = a
 		}
 		for ipKey, ts := range a.ips {
 			if ts.Before(cutoff) {
@@ -1040,17 +1040,17 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 
 		if t.accountSprayThreshold > 0 && len(a.ips) >= t.accountSprayThreshold && !now.Before(a.suppressed) {
 			a.suppressed = now.Add(t.suppression)
-			_, acctDomain := alert.SplitEmail(account)
+			_, acctDomain := alert.SplitEmail(mailbox)
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "mail_account_spray",
 				Message: fmt.Sprintf("Mail password spray targeting %s: %d unique IPs in %v",
-					account, len(a.ips), t.window),
+					mailbox, len(a.ips), t.window),
 				Details:   "Distributed login attempts across many IPs against one mailbox (visibility only — no auto-block).",
 				Timestamp: now,
 				SourceIP:  ip,
 				Domain:    acctDomain,
-				Mailbox:   account,
+				Mailbox:   mailbox,
 			})
 		}
 	}

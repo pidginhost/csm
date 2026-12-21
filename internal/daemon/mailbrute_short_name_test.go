@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // shortNameTrackers builds both mail trackers with only the given thresholds
@@ -21,6 +23,7 @@ func shortNameTrackers(perIP, subnet, account int) map[string]func(ip, name stri
 // The mail server logs the name as typed. Customers of different domains who
 // leave the domain out all log the same short name, so it names no mailbox.
 func TestAccountSprayNeedsADomain(t *testing.T) {
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
 	for _, tt := range []struct {
 		name string
 		want int
@@ -28,12 +31,20 @@ func TestAccountSprayNeedsADomain(t *testing.T) {
 		{"office", 0},
 		{"Office", 0},
 		{"office@", 0},
+		{"office@.", 0},
+		{"@example.com", 0},
 		{"office+newsletter", 0},
 		{"office%newsletter", 0},
+		{"office+newsletter.", 0},
+		{"office%example..com", 0},
+		{"office+example.com..", 0},
 		{"office@example.com", 1},
+		{"\u00e9quipe@example.com", 1},
 		// cPanel accepts these in place of the @.
 		{"office%example.com", 1},
 		{"office+example.com", 1},
+		{"office%example.com.", 1},
+		{"office+example.com.", 1},
 	} {
 		for proto, record := range shortNameTrackers(0, 0, 12) {
 			t.Run(proto+"/"+tt.name, func(t *testing.T) {
@@ -46,6 +57,79 @@ func TestAccountSprayNeedsADomain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAccountSprayCountsMailboxSpellingsTogether(t *testing.T) {
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
+	for proto, record := range shortNameTrackers(0, 0, 4) {
+		t.Run(proto, func(t *testing.T) {
+			for i, name := range []string{
+				" Desk+News@Example.COM. ", "desk+news@example.com",
+				"desk+news+example.com", "DESK+NEWS%EXAMPLE.COM.",
+			} {
+				out := record(fmt.Sprintf("192.0.2.%d", i+1), name)
+				if i < 3 {
+					if len(out) != 0 {
+						t.Fatalf("early alert for %q: %+v", name, out)
+					}
+					continue
+				}
+				f := onlyCheck(t, out, proto+"_account_spray")
+				if f.Mailbox != "desk+news@example.com" || f.Domain != "example.com" {
+					t.Fatalf("wrong spray target: %+v", f)
+				}
+			}
+		})
+	}
+}
+
+func TestAccountSprayKeepsDistinctTargets(t *testing.T) {
+	useHost(t, platform.PanelCPanel, platform.MTAExim)
+	long := strings.Repeat("x", maxSprayMailboxBytes)
+	for proto, record := range shortNameTrackers(0, 0, 2) {
+		t.Run(proto, func(t *testing.T) {
+			for i, name := range []string{
+				"desk@example.com", "desk%example.net", "desk+example.com@example.org",
+				"desk+news@example.com", "desk%news@example.com",
+				long + "@example.com", long + "@example.net",
+			} {
+				if out := record(fmt.Sprintf("192.0.2.%d", i+1), name); len(out) != 0 {
+					t.Fatalf("merged %q with a different target: %+v", name, out)
+				}
+			}
+			onlyCheck(t, record("192.0.2.20", long+"@example.net"), proto+"_account_spray")
+		})
+	}
+}
+
+func TestAccountSprayWithoutCPanelKeepsSeparatorsLiteral(t *testing.T) {
+	useHost(t, platform.PanelNone, platform.MTAPostfix)
+	for proto, record := range shortNameTrackers(0, 0, 2) {
+		t.Run(proto, func(t *testing.T) {
+			for i, name := range []string{"desk@example.com", "desk+example.com", "desk%example.com", "desk+example.com"} {
+				if out := record(fmt.Sprintf("192.0.2.%d", i+1), name); len(out) != 0 {
+					t.Fatalf("literal login %q counted as a mailbox: %+v", name, out)
+				}
+			}
+			onlyCheck(t, record("192.0.2.5", "desk@example.com."), proto+"_account_spray")
+		})
+	}
+}
+
+func TestShortNameCompromiseCreatesSuppressionClock(t *testing.T) {
+	clock := &staticClock{t: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)}
+	tr := newTestMailTracker(t, clock)
+	const ip = "192.0.2.22"
+	for range 2 {
+		tr.RecordResolvedObserved(ip, "office", sprayMailbox{name: "office", exist: mailboxExists}, alert.Observation{})
+	}
+	if len(tr.accounts) != 0 {
+		t.Fatal("short login allocated a spray entry")
+	}
+	onlyCheck(t, tr.RecordSuccess(ip, "office"), "mail_account_compromised")
+	if got := tr.RecordSuccess(ip, "office"); len(got) != 0 {
+		t.Fatalf("repeated compromise escaped suppression: %+v", got)
 	}
 }
 

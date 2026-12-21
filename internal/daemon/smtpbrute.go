@@ -533,15 +533,11 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	}
 
 	// --- Per-account spray tracker ---
-	// Keyed on the trimmed, ASCII-folded mailbox: "User@X.RO", "user@x.ro"
-	// and a padded spelling are one target, and a spray across those
-	// variants must reach the distinct-source threshold as one account.
-	account = normalizeMailAuthAccount(account)
-	if namesOneMailbox(account) {
-		a, ok := t.accounts[account]
+	if mailbox := accountSprayKey(normalizeMailAuthAccount(account)); mailbox != "" {
+		a, ok := t.accounts[mailbox]
 		if !ok {
 			a = &smtpAccountEntry{ips: make(map[string]time.Time)}
-			t.accounts[account] = a
+			t.accounts[mailbox] = a
 		}
 		pruneAccountIPs(a, cutoff)
 		a.ips[ip] = now
@@ -549,17 +545,17 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 
 		if t.accountSprayThreshold > 0 && len(a.ips) >= t.accountSprayThreshold && !now.Before(a.suppressed) {
 			a.suppressed = now.Add(t.suppression)
-			_, acctDomain := alert.SplitEmail(account)
+			_, acctDomain := alert.SplitEmail(mailbox)
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "smtp_account_spray",
 				Message: fmt.Sprintf("SMTP password spray targeting %s: %d unique IPs in %v",
-					account, len(a.ips), t.window),
+					mailbox, len(a.ips), t.window),
 				Details:   "Distributed login attempts across many IPs against one mailbox (visibility only — no auto-block).",
 				Timestamp: now,
 				SourceIP:  ip,
 				Domain:    acctDomain,
-				Mailbox:   account,
+				Mailbox:   mailbox,
 			})
 		}
 	}

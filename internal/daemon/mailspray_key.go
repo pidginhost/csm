@@ -7,6 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/antispam/dovecot"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // maxSprayMailboxBytes is the longest mailbox name kept as a spray key. It
@@ -35,14 +36,20 @@ func normalizeSprayMailbox(s string) string {
 	return s
 }
 
-// namesOneMailbox reports whether a login name carries its domain. The mail
-// server logs the name as typed, so customers of different domains who leave
-// the domain out share one short name, and it cannot stand for a mailbox.
-// cPanel also takes + or % in place of the @.
-func namesOneMailbox(account string) bool {
-	if _, domain := alert.SplitEmail(account); domain != "" {
-		return true
+// accountSprayKey takes an ASCII-folded login. Short names can be shared
+// across domains. Never truncate this key like spray memory does, since
+// the domain may be the only part that distinguishes two long logins.
+func accountSprayKey(account string) string {
+	mailbox := loginMailbox(account)
+	_, domain := alert.SplitEmail(mailbox)
+	domain = strings.TrimSuffix(domain, ".")
+	if domain == "" || strings.HasSuffix(domain, ".") {
+		return ""
 	}
-	i := strings.LastIndexAny(account, "+%")
-	return i > 0 && dovecot.ValidDomain(account[i+1:])
+	// An explicit @ also covers unusual login realms. The default backend
+	// understands cPanel aliases even on hosts without cPanel.
+	if mailbox != account && (!dovecot.ValidDomain(domain) || !platform.Detect().IsCPanel()) {
+		return ""
+	}
+	return strings.TrimSuffix(mailbox, ".")
 }
