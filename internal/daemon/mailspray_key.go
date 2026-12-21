@@ -5,6 +5,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/antispam/dovecot"
 )
 
@@ -32,4 +33,16 @@ func normalizeSprayMailbox(s string) string {
 		s = strings.TrimSuffix(s, ".")
 	}
 	return s
+}
+
+// namesOneMailbox reports whether a login name carries its domain. The mail
+// server logs the name as typed, so customers of different domains who leave
+// the domain out share one short name, and it cannot stand for a mailbox.
+// cPanel also takes + or % in place of the @.
+func namesOneMailbox(account string) bool {
+	if _, domain := alert.SplitEmail(account); domain != "" {
+		return true
+	}
+	i := strings.LastIndexAny(account, "+%")
+	return i > 0 && dovecot.ValidDomain(account[i+1:])
 }

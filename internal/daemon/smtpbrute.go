@@ -537,7 +537,7 @@ func (t *smtpAuthTracker) recordFailure(ip, account string, exist mailboxExisten
 	// and a padded spelling are one target, and a spray across those
 	// variants must reach the distinct-source threshold as one account.
 	account = normalizeMailAuthAccount(account)
-	if account != "" {
+	if namesOneMailbox(account) {
 		a, ok := t.accounts[account]
 		if !ok {
 			a = &smtpAccountEntry{ips: make(map[string]time.Time)}

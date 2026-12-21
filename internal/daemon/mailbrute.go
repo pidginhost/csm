@@ -1024,7 +1024,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 	}
 
 	// --- Per-account spray tracker ---
-	if account != "" {
+	if namesOneMailbox(account) {
 		a, ok := t.accounts[account]
 		if !ok {
 			a = &mailAccountEntry{ips: make(map[string]time.Time)}
