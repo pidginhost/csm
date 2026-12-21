@@ -28,6 +28,9 @@ type apacheConfigLine struct {
 	// unwind counts sections left open at file boundaries after this line.
 	// Nested includes can end on the same line in the flattened tree.
 	unwind int
+	// lostScope marks a line read after a section that could not be
+	// tracked: its scope and condition are unknown.
+	lostScope bool
 }
 
 var apacheConditionalContainers = map[string]bool{
@@ -60,6 +63,8 @@ func assembleApacheConfigWithStatus(path string) ([]apacheConfigLine, bool) {
 // DocumentRoot and other non-Include paths after reading, against this
 // root, so a later ServerRoot line still applies to an earlier DocumentRoot.
 type apacheAssembly struct {
+	// File is the main configuration file.
+	File       string
 	Lines      []apacheConfigLine
 	ServerRoot string
 	Issues     []webConfigIssue
@@ -75,7 +80,7 @@ func assembleApacheConfigDetailed(path string) apacheAssembly {
 func assembleApacheConfigFrom(in webConfigInput, path string) apacheAssembly {
 	assembler := apacheConfigAssembler{in: in, activePaths: make(map[string]bool)}
 	lines := assembler.appendPath(nil, path, false, 0, nil)
-	return apacheAssembly{Lines: lines, ServerRoot: assembler.serverRoot, Issues: assembler.issues}
+	return apacheAssembly{File: path, Lines: lines, ServerRoot: assembler.serverRoot, Issues: assembler.issues}
 }
 
 // defaultApacheServerRoot covers the compiled-in layouts used by supported
@@ -195,7 +200,7 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 			continue
 		}
 		continued, open = "", false
-		current := apacheConfigLine{File: path, Text: line, Line: start + 1, ServerRoot: a.serverRoot}
+		current := apacheConfigLine{File: path, Text: line, Line: start + 1, ServerRoot: a.serverRoot, lostScope: a.lostScope}
 
 		// Section handlers discard their suffix before reading arguments;
 		// quotes in that ignored text must not invalidate the whole tree.
@@ -487,18 +492,20 @@ type apacheLineContext struct {
 }
 
 // apacheVHostScope is the opening line of one VirtualHost occurrence.
+// Condition is the apacheLineContext.Condition of its opening line.
 type apacheVHostScope struct {
-	ID   int
-	File string
-	Line int
+	ID        int
+	File      string
+	Line      int
+	Condition string
 }
 
 // apacheVHostScopes returns every VirtualHost occurrence, empty ones
 // included, with the IDs walkApacheLines assigns.
 func apacheVHostScopes(lines []apacheConfigLine) []apacheVHostScope {
 	var out []apacheVHostScope
-	walkApacheLinesScoped(lines, func(apacheConfigLine, []string, apacheLineContext) {}, func(id int, line apacheConfigLine) {
-		out = append(out, apacheVHostScope{ID: id, File: line.File, Line: line.Line})
+	walkApacheLinesScoped(lines, func(apacheConfigLine, []string, apacheLineContext) {}, func(id int, line apacheConfigLine, ctx apacheLineContext) {
+		out = append(out, apacheVHostScope{ID: id, File: line.File, Line: line.Line, Condition: ctx.Condition})
 	})
 	return out
 }
@@ -509,7 +516,7 @@ func walkApacheLines(lines []apacheConfigLine, fn func(apacheConfigLine, []strin
 	return walkApacheLinesScoped(lines, fn, nil)
 }
 
-func walkApacheLinesScoped(lines []apacheConfigLine, fn func(apacheConfigLine, []string, apacheLineContext), vhost func(int, apacheConfigLine)) bool {
+func walkApacheLinesScoped(lines []apacheConfigLine, fn func(apacheConfigLine, []string, apacheLineContext), vhost func(int, apacheConfigLine, apacheLineContext)) bool {
 	type container struct {
 		file            string
 		name            string
@@ -584,7 +591,7 @@ func walkApacheLinesScoped(lines []apacheConfigLine, fn func(apacheConfigLine, [
 				vhosts++
 				vhostID = vhosts
 				if vhost != nil {
-					vhost(vhostID, line)
+					vhost(vhostID, line, context())
 				}
 			}
 			stack = append(stack, container{

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -246,5 +247,35 @@ func TestSiteOwnerFailedLookup(t *testing.T) {
 				t.Fatalf("SiteOwner with record %q = %v, %v; want a lookup failure", line, ok, err)
 			}
 		})
+	}
+}
+
+func TestSiteAccounts(t *testing.T) {
+	setLoginDefs(t, nil)
+	setPasswd(t, ptr(sitePasswd))
+	got, err := SiteAccounts()
+	want := []SiteAccount{{Name: "alice", UID: 1000, Home: "/home/alice"}, {Name: "site", UID: 1001, Home: "/srv/site"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("SiteAccounts() = %+v, %v; want %+v", got, err, want)
+	}
+	// Every listed account is the one SiteOwner returns for its UID.
+	for _, a := range got {
+		if name, ok, err := SiteOwner(a.UID); err != nil || !ok || name != a.Name {
+			t.Errorf("SiteOwner(%d) = %q, %v, %v; want %q", a.UID, name, ok, err, a.Name)
+		}
+	}
+
+	setLoginDefs(t, ptr("UID_MIN many\n"))
+	if got, err := SiteAccounts(); err == nil || got != nil {
+		t.Fatalf("SiteAccounts with a malformed UID policy = %+v, %v; want a gap", got, err)
+	}
+	setLoginDefs(t, nil)
+	setPasswd(t, nil)
+	if got, err := SiteAccounts(); err == nil || got != nil {
+		t.Fatalf("SiteAccounts without passwd = %+v, %v; want a lookup failure", got, err)
+	}
+	setPasswd(t, ptr("alice:x:1000:1000::/home/alice:/bin/bash\nbob:x:1001\n"))
+	if got, err := SiteAccounts(); err == nil || got != nil {
+		t.Fatalf("SiteAccounts with a malformed record = %+v, %v; want a lookup failure", got, err)
 	}
 }

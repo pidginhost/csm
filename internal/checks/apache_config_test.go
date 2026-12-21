@@ -832,9 +832,17 @@ func TestApacheVHostScopes(t *testing.T) {
 	if len(issues) != 0 {
 		t.Fatalf("issues = %+v", issues)
 	}
-	want := []apacheVHostScope{{1, vhost, 2}, {2, main, 3}, {3, vhost, 2}, {4, main, 7}}
-	if got := apacheVHostScopes(lines); !reflect.DeepEqual(got, want) {
-		t.Fatalf("scopes = %+v, want %+v", got, want)
+	want := []apacheVHostScope{{ID: 1, File: vhost, Line: 2}, {ID: 2, File: main, Line: 3}, {ID: 3, File: vhost, Line: 2}, {ID: 4, File: main, Line: 7}}
+	scopes := apacheVHostScopes(lines)
+	// Only the last virtual host opens inside a conditional section.
+	if len(scopes) == 4 {
+		if scopes[3].Condition == "" {
+			t.Fatalf("scope %+v opens inside IfModule, want its condition", scopes[3])
+		}
+		scopes[3].Condition = ""
+	}
+	if !reflect.DeepEqual(scopes, want) {
+		t.Fatalf("scopes = %+v, want %+v", scopes, want)
 	}
 	var walked []string
 	valid := walkApacheLines(lines, func(line apacheConfigLine, fields []string, ctx apacheLineContext) {

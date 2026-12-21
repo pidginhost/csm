@@ -116,18 +116,42 @@ func FirstRegularUID() (uint32, error) {
 // records or the UID policy could not be read, an attribution gap. There is
 // no login-shell test: a nologin site user is still an owner.
 func SiteOwner(uid uint32) (name string, ok bool, err error) {
-	uidMin, err := FirstRegularUID()
+	accounts, err := SiteAccounts()
 	if err != nil {
 		return "", false, err
 	}
+	for _, a := range accounts {
+		if a.UID == uid {
+			return a.Name, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// SiteAccount is a local account eligible to own site content, with its
+// registered home directory as recorded, unvalidated.
+type SiteAccount struct {
+	Name string
+	UID  uint32
+	Home string
+}
+
+// SiteAccounts lists, in record order, every account SiteOwner returns for
+// its UID. An error has SiteOwner's meaning.
+func SiteAccounts() ([]SiteAccount, error) {
+	uidMin, err := FirstRegularUID()
+	if err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(passwdPath)
 	if err != nil {
-		return "", false, fmt.Errorf("read local accounts: %w", err)
+		return nil, fmt.Errorf("read local accounts: %w", err)
 	}
 	// Attribution travels by name after the UID lookup. Both directions
-	// must be unique, even when the other name record came first.
+	// must be unique, even when the other record came first.
+	var records []SiteAccount
 	nameCount := make(map[string]int)
-	matches := 0
+	uidCount := make(map[uint32]int)
 	for n, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimLeft(line, " \t")
 		// Comments and NIS inclusion/exclusion lines are not local users.
@@ -136,29 +160,31 @@ func SiteOwner(uid uint32) (name string, ok bool, err error) {
 		}
 		fields := strings.Split(line, ":")
 		if len(fields) != 7 {
-			return "", false, fmt.Errorf("malformed local account record at line %d", n+1)
+			return nil, fmt.Errorf("malformed local account record at line %d", n+1)
 		}
 		id, err := strconv.ParseUint(fields[2], 10, 32)
 		if err != nil {
-			return "", false, fmt.Errorf("malformed local account UID at line %d", n+1)
+			return nil, fmt.Errorf("malformed local account UID at line %d", n+1)
 		}
 		if _, err := strconv.ParseUint(fields[3], 10, 32); err != nil {
-			return "", false, fmt.Errorf("malformed local account GID at line %d", n+1)
+			return nil, fmt.Errorf("malformed local account GID at line %d", n+1)
 		}
+		records = append(records, SiteAccount{Name: fields[0], UID: uint32(id), Home: fields[5]})
 		nameCount[fields[0]]++
-		if uint32(id) == uid {
-			name = fields[0]
-			matches++
+		uidCount[uint32(id)]++
+	}
+	var out []SiteAccount
+	for _, a := range records {
+		if nameCount[a.Name] != 1 || uidCount[a.UID] != 1 || a.UID == 0 || a.UID < uidMin || !ValidAccountName(a.Name) {
+			continue
 		}
+		switch a.Name {
+		case "root", "nobody", "www-data", "apache", "nginx":
+			continue
+		}
+		out = append(out, a)
 	}
-	if matches != 1 || nameCount[name] != 1 || uid == 0 || uid < uidMin || !ValidAccountName(name) {
-		return "", false, nil
-	}
-	switch name {
-	case "root", "nobody", "www-data", "apache", "nginx":
-		return "", false, nil
-	}
-	return name, true, nil
+	return out, nil
 }
 
 // ValidAccountName reports whether name is a single account name, not a
