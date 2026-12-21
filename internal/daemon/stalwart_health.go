@@ -30,7 +30,7 @@ const (
 // stalwartServiceActive reports whether Stalwart is running. var so tests
 // can stand in for systemd.
 var stalwartServiceActive = func() bool {
-	return platform.ServiceActive("stalwart") || platform.ServiceActive("stalwart-mail")
+	return platform.UnitActive("stalwart") || platform.UnitActive("stalwart-mail")
 }
 
 // stalwartHealth is the last hour of line counts, touched only by the

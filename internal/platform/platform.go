@@ -5,8 +5,11 @@ package platform
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -44,6 +47,16 @@ const (
 	WSLiteSpeed WebServer = "litespeed"
 )
 
+// ServiceState is the service manager's answer for a web server family. The
+// zero value is ServiceUnknown, so an unprobed Info never reads as stopped.
+type ServiceState int
+
+const (
+	ServiceUnknown ServiceState = iota
+	ServiceInactive
+	ServiceActive
+)
+
 // Info holds everything a check needs to locate web server resources.
 type Info struct {
 	OS        OSFamily
@@ -57,6 +70,10 @@ type Info struct {
 	// server's own user (PHP suEXEC off): site code can write what the
 	// server writes.
 	ServerRunsSiteCode bool
+	// ApacheState and NginxState come from the service units alone: neither
+	// the primary WebServer nor a binary on disk proves a server is running.
+	ApacheState ServiceState
+	NginxState  ServiceState
 
 	// Config locations for the detected web server.
 	ApacheConfigDir string // e.g. /etc/apache2 or /etc/httpd
@@ -77,6 +94,68 @@ type Info struct {
 	ApacheBinary    string
 	NginxBinary     string
 	LiteSpeedBinary string
+
+	// Detected family roots, kept when a config dir override replaced the
+	// fields above; nil when no override applied.
+	platformApacheDir, platformNginxDir *string
+}
+
+// SiteConfigSource is the main configuration file site discovery reads for
+// one web server family. Err records a coverage gap: an unknown main path or
+// a selected file that is missing or not a regular file. Callers act on it
+// only when State is not ServiceInactive.
+type SiteConfigSource struct {
+	Family   WebServer
+	State    ServiceState
+	MainFile string
+	Err      error
+}
+
+// SiteConfigSources returns the Apache and Nginx main files for discovery.
+// A config dir override applies only to the primary family, which a
+// web_server.type pin selects; the other family keeps its detected root.
+// Unlike the hardening audit there is no fallback search: a selected file
+// that is absent stays a gap instead of being replaced by another tree.
+func (i Info) SiteConfigSources() []SiteConfigSource {
+	apache := SiteConfigSource{Family: WSApache, State: i.ApacheState}
+	if root := familyRoot(i.WebServer, WSApache, i.ApacheConfigDir, i.platformApacheDir); root != "" {
+		switch {
+		case i.IsDebianFamily():
+			apache.MainFile = filepath.Join(root, "apache2.conf")
+		case i.IsRHELFamily():
+			apache.MainFile = filepath.Join(root, "conf", "httpd.conf")
+		}
+	}
+	nginx := SiteConfigSource{Family: WSNginx, State: i.NginxState}
+	if root := familyRoot(i.WebServer, WSNginx, i.NginxConfigDir, i.platformNginxDir); root != "" {
+		nginx.MainFile = filepath.Join(root, "nginx.conf")
+	}
+	srcs := []SiteConfigSource{apache, nginx}
+	for k := range srcs {
+		srcs[k].Err = mainFileGap(srcs[k])
+	}
+	return srcs
+}
+
+func familyRoot(primary, family WebServer, current string, detected *string) string {
+	if primary == family || detected == nil {
+		return current
+	}
+	return *detected
+}
+
+func mainFileGap(src SiteConfigSource) error {
+	if src.MainFile == "" {
+		return fmt.Errorf("%s main configuration path is unknown on this platform", src.Family)
+	}
+	fi, err := os.Stat(src.MainFile)
+	if err != nil {
+		return fmt.Errorf("%s main configuration: %w", src.Family, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s main configuration %s is not a regular file", src.Family, src.MainFile)
+	}
+	return nil
 }
 
 // IsCPanel is a convenience for checks that still need to gate cPanel-only
@@ -430,9 +509,13 @@ func applyOverrides(info Info, o Overrides) Info {
 		info.DomlogGlobs = append([]string(nil), o.DomlogGlobs...)
 	}
 	if o.ApacheConfigDir != "" {
+		detected := info.ApacheConfigDir
+		info.platformApacheDir = &detected
 		info.ApacheConfigDir = o.ApacheConfigDir
 	}
 	if o.NginxConfigDir != "" {
+		detected := info.NginxConfigDir
+		info.platformNginxDir = &detected
 		info.NginxConfigDir = o.NginxConfigDir
 	}
 	return info
@@ -509,7 +592,15 @@ func detectPanel(i *Info) {
 func detectWebServer(i *Info) {
 	// Prefer the process that's actually running. Fall back to installed
 	// binaries if nothing is running yet (first boot, non-systemd env).
-	running := runningServices()
+	states := webServerUnitStates()
+	running := map[string]bool{}
+	for unit, state := range states {
+		if state == ServiceActive {
+			running[unit] = true
+		}
+	}
+	i.ApacheState = familyState(states, "apache2", "httpd")
+	i.NginxState = familyState(states, "nginx")
 
 	// Always record binary paths for reload/control, even if not primary.
 	if bin, err := exec.LookPath("nginx"); err == nil {
@@ -590,18 +681,40 @@ func anyWebServerRunning(running map[string]bool) bool {
 	return false
 }
 
-// runningServices returns which web server process units are currently
-// active. Uses systemctl when available; falls back to checking /proc.
-func runningServices() map[string]bool {
-	active := map[string]bool{}
+// webServerUnitStates asks systemd about each web server unit. Exit 3 (not
+// active) and 4 (no such unit) are definite answers; any other failure,
+// including a missing systemctl, leaves the unit unknown.
+func webServerUnitStates() map[string]ServiceState {
+	states := map[string]ServiceState{}
 	for _, unit := range []string{"nginx", "apache2", "httpd", "litespeed", "lshttpd", "lsws"} {
 		// #nosec G204 -- systemctl hardcoded; unit iterates a literal slice.
-		cmd := exec.Command("systemctl", "is-active", "--quiet", unit)
-		if err := cmd.Run(); err == nil {
-			active[unit] = true
+		err := exec.Command("systemctl", "is-active", "--quiet", unit).Run()
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			states[unit] = ServiceActive
+		case errors.As(err, &exit) && (exit.ExitCode() == 3 || exit.ExitCode() == 4):
+			states[unit] = ServiceInactive
+		default:
+			states[unit] = ServiceUnknown
 		}
 	}
-	return active
+	return states
+}
+
+// familyState folds a family's unit aliases: one active alias wins, and only
+// aliases that are all confirmed inactive or absent make the family inactive.
+func familyState(states map[string]ServiceState, units ...string) ServiceState {
+	state := ServiceInactive
+	for _, unit := range units {
+		switch states[unit] {
+		case ServiceActive:
+			return ServiceActive
+		case ServiceUnknown:
+			state = ServiceUnknown
+		}
+	}
+	return state
 }
 
 func selectWebServer(panel Panel, running map[string]bool, hasApacheBinary, hasNginxBinary bool) WebServer {

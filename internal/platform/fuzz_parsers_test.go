@@ -66,3 +66,21 @@ func FuzzProcNoUserspace(f *testing.F) {
 		}
 	})
 }
+
+func FuzzRefusedSiteRoot(f *testing.F) {
+	for _, seed := range []string{"/", "/etc/x", "/usr/share", "/usr/share/nginx/html", "/var/www/../../etc", "//srv//app/", "/etc2/site"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, path string) {
+		if InForbiddenSiteTree(path) && !RefusedSiteRoot(path) {
+			t.Fatalf("accepted %q inside a forbidden tree", path)
+		}
+		if RefusedSiteRoot(path) {
+			return
+		}
+		// An accepted root stays accepted once normalized or descended into.
+		if RefusedSiteRoot(filepath.Clean(path)) || RefusedSiteRoot(path+"/site") {
+			t.Fatalf("accepted %q but refused its normalized form or a child", path)
+		}
+	})
+}

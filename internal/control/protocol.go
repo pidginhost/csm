@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/incident"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -652,20 +653,7 @@ type ScanEnqueueRequest struct {
 // a path. Full-scan handlers join this value under /home, so slashes, dot-only
 // names, spaces, and control bytes must be rejected at the protocol boundary.
 func ValidScanAccountTarget(target string) bool {
-	if target == "" || target == "." || target == ".." {
-		return false
-	}
-	for i := 0; i < len(target); i++ {
-		b := target[i]
-		if b >= 'a' && b <= 'z' ||
-			b >= 'A' && b <= 'Z' ||
-			b >= '0' && b <= '9' ||
-			b == '_' || b == '-' || b == '.' {
-			continue
-		}
-		return false
-	}
-	return true
+	return platform.ValidAccountName(target)
 }
 
 // ScanEnqueueResponse carries the job ID and initial state ("queued").

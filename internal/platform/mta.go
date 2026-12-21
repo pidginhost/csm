@@ -178,8 +178,8 @@ func DetectMTA() MTAKind {
 	return MTAPostfix
 }
 
-// ServiceActive reports whether the systemd unit is active.
-func ServiceActive(unit string) bool { return mtaServiceActive(unit) }
+// UnitActive reports whether the systemd unit is active.
+func UnitActive(unit string) bool { return mtaServiceActive(unit) }
 
 func pathExists(path string) bool {
 	_, err := mtaStat(path)

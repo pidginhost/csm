@@ -160,10 +160,10 @@ func TestDetectMTAStalwart(t *testing.T) {
 	}
 }
 
-func TestServiceActiveUsesProbe(t *testing.T) {
+func TestUnitActiveUsesProbe(t *testing.T) {
 	withActiveMTAService(t, map[string]bool{"stalwart": true})
-	if !ServiceActive("stalwart") || ServiceActive("dovecot") {
-		t.Fatal("ServiceActive must report the probe's answer")
+	if !UnitActive("stalwart") || UnitActive("dovecot") {
+		t.Fatal("UnitActive must report the probe's answer")
 	}
 }
 
