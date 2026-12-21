@@ -143,7 +143,7 @@ func openTrustedWebConfig(path string) (*safepath.Dir, *os.File, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		dir, file, target, err := openTrustedWebConfigEntry(parent, filepath.Join(canonical, name), name)
+		dir, file, target, _, err := openPinnedEntry(parent, filepath.Join(canonical, name), name, judgeWebConfig)
 		_ = parent.Close()
 		if hops > 0 && dir != nil {
 			_ = dir.Close()
@@ -201,7 +201,7 @@ func walkTrustedWebConfigDir(path string) (*safepath.Dir, string, error) {
 			continue
 		}
 		current := "/" + strings.Join(append(names, name), "/")
-		dir, file, target, err := openTrustedWebConfigEntry(stack[len(stack)-1], current, name)
+		dir, file, target, _, err := openPinnedEntry(stack[len(stack)-1], current, name, judgeWebConfig)
 		switch {
 		case err != nil:
 		case target != "":
@@ -222,19 +222,20 @@ func walkTrustedWebConfigDir(path string) (*safepath.Dir, string, error) {
 	return top, "/" + strings.Join(names, "/"), nil
 }
 
-// openTrustedWebConfigEntry opens name in parent, judging the entry as
-// found and the object opened, and refusing one replaced in between. A
-// link is not followed: its target is returned instead.
-func openTrustedWebConfigEntry(parent *safepath.Dir, path, name string) (dir *safepath.Dir, file *os.File, target string, err error) {
+// openPinnedEntry opens name in parent, judging the entry as found and the
+// object opened, and refusing one replaced in between. A link is not
+// followed: its target is returned instead. info is the opened object's
+// metadata, for a link the link's own.
+func openPinnedEntry(parent *safepath.Dir, path, name string, judge func(string, os.FileInfo) error) (dir *safepath.Dir, file *os.File, target string, info os.FileInfo, err error) {
 	before, err := parent.Lstat(name)
 	if err != nil {
 		if pathErr := (*os.PathError)(nil); errors.As(err, &pathErr) {
 			pathErr.Path = path
 		}
-		return nil, nil, "", err
+		return nil, nil, "", nil, err
 	}
-	if err = judgeWebConfig(path, before); err != nil {
-		return nil, nil, "", err
+	if err = judge(path, before); err != nil {
+		return nil, nil, "", nil, err
 	}
 	var opened os.FileInfo
 	mode := before.Mode()
@@ -253,7 +254,7 @@ func openTrustedWebConfigEntry(parent *safepath.Dir, path, name string) (dir *sa
 			opened, err = file.Stat()
 		}
 	default:
-		return nil, nil, "", &webConfigUntrusted{path, "special file"}
+		return nil, nil, "", nil, &webConfigUntrusted{path, "special file"}
 	}
 	switch {
 	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ENOENT):
@@ -262,7 +263,7 @@ func openTrustedWebConfigEntry(parent *safepath.Dir, path, name string) (dir *sa
 	case !sameWebConfigInode(before, opened):
 		err = &webConfigUntrusted{path, "replaced during open"}
 	default:
-		err = judgeWebConfig(path, opened)
+		err = judge(path, opened)
 	}
 	if err != nil {
 		if dir != nil {
@@ -271,14 +272,17 @@ func openTrustedWebConfigEntry(parent *safepath.Dir, path, name string) (dir *sa
 		if file != nil {
 			_ = file.Close()
 		}
-		return nil, nil, "", err
+		return nil, nil, "", nil, err
 	}
 	if link {
 		defer file.Close()
 		target, err = readPinnedWebConfigLink(file, path)
-		return nil, nil, target, err
+		if err != nil {
+			return nil, nil, "", nil, err
+		}
+		return nil, nil, target, opened, nil
 	}
-	return dir, file, "", nil
+	return dir, file, "", opened, nil
 }
 
 // An empty readlinkat path reads the O_PATH link itself. Looking up its

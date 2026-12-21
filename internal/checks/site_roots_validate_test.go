@@ -1,0 +1,578 @@
+//go:build linux
+
+package checks
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/safepath"
+)
+
+// siteRootFixture is a temporary tree behind the resolver's seams. Every
+// entry below root is modelled as owned by uids[path], root by default, and
+// every entry the walk looks up is recorded.
+type siteRootFixture struct {
+	root    string
+	uids    map[string]uint32
+	fail    map[string]error
+	before  map[string]func()
+	visited []string
+}
+
+// Owner model: 1001 alice and 1003 bob are regular accounts, 4242 fails
+// the lookup, everything else (root, 998) has no eligible account.
+const (
+	uidAlice  = 1001
+	uidBob    = 1003
+	uidSystem = 998
+	uidBroken = 4242
+)
+
+func newSiteRootFixture(t *testing.T) *siteRootFixture {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &siteRootFixture{root: root, uids: map[string]uint32{}, fail: map[string]error{}, before: map[string]func(){}}
+	withJailMountRoots(t)
+	prevEntry, prevReopen, prevOwner := siteRootEntry, siteRootReopen, siteOwner
+	t.Cleanup(func() { siteRootEntry, siteRootReopen, siteOwner = prevEntry, prevReopen, prevOwner })
+	siteRootEntry = f.entry
+	siteOwner = func(uid uint32) (string, bool, error) {
+		switch uid {
+		case uidAlice:
+			return "alice", true, nil
+		case uidBob:
+			return "bob", true, nil
+		case uidBroken:
+			return "", false, errors.New("read local accounts: permission denied")
+		}
+		return "", false, nil
+	}
+	return f
+}
+
+type modelledSiteInfo struct {
+	os.FileInfo
+	st *syscall.Stat_t
+}
+
+func (m modelledSiteInfo) Sys() any { return m.st }
+
+func (f *siteRootFixture) entry(parent *safepath.Dir, path, name string, judge func(string, os.FileInfo) error) (*safepath.Dir, *os.File, string, os.FileInfo, error) {
+	f.visited = append(f.visited, path)
+	if err := f.fail[path]; err != nil {
+		return nil, nil, "", nil, err
+	}
+	hooked := func(p string, info os.FileInfo) error {
+		if fn := f.before[p]; fn != nil {
+			delete(f.before, p)
+			fn()
+		}
+		return judge(p, info)
+	}
+	dir, file, target, info, err := openPinnedEntry(parent, path, name, hooked)
+	if info != nil && strings.HasPrefix(path, f.root+"/") {
+		st := *info.Sys().(*syscall.Stat_t)
+		st.Uid = f.uids[path]
+		info = modelledSiteInfo{info, &st}
+	}
+	return dir, file, target, info, err
+}
+
+func (f *siteRootFixture) p(rel string) string { return filepath.Join(f.root, rel) }
+
+func (f *siteRootFixture) dir(t *testing.T, rel string) string {
+	t.Helper()
+	if err := os.MkdirAll(f.p(rel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f.p(rel)
+}
+
+func (f *siteRootFixture) file(t *testing.T, rel string) string {
+	t.Helper()
+	f.dir(t, filepath.Dir(rel))
+	if err := os.WriteFile(f.p(rel), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return f.p(rel)
+}
+
+func (f *siteRootFixture) link(t *testing.T, target, rel string) string {
+	t.Helper()
+	mustSymlink(t, target, f.p(rel))
+	return f.p(rel)
+}
+
+func (f *siteRootFixture) own(uid uint32, rels ...string) {
+	for _, rel := range rels {
+		f.uids[f.p(rel)] = uid
+	}
+}
+
+func (f *siteRootFixture) rels(paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = strings.TrimPrefix(p, f.root+"/")
+	}
+	return out
+}
+
+func siteCandidate(kind, path string) siteRootCandidate {
+	fam := platform.WSApache
+	if kind == "root" || kind == "alias" {
+		fam = platform.WSNginx
+	}
+	return siteRootCandidate{Path: path, Source: SiteSource{Family: fam, Kind: kind, File: "/etc/httpd/conf.d/site.example.test.conf", Line: 7, Path: path, Uses: siteSourceUses(false)}}
+}
+
+// siteIssueRow is severity|path|reason|links with fixture paths relative.
+func (f *siteRootFixture) issueRows(issues []SiteIssue) []string {
+	var rows []string
+	for _, i := range issues {
+		sev := "gap"
+		if i.Severity == SiteIssueWarn {
+			sev = "warn"
+		}
+		if i.Remedy == "" {
+			sev += "-no-remedy"
+		}
+		rows = append(rows, sev+"|"+strings.TrimPrefix(i.Path, f.root+"/")+"|"+i.Reason+"|"+strings.Join(f.rels(i.Source.Links), ","))
+	}
+	return rows
+}
+
+func TestResolveSiteRootPathRejectsMalformedAndRefused(t *testing.T) {
+	f := newSiteRootFixture(t)
+	for _, tc := range []struct{ path, issuePath, reason string }{
+		{"", "", "empty path"},
+		{"srv/site", "srv/site", "relative path"},
+		{"/srv/site\x1b[2J", `/srv/site\x1b[2J`, "control characters in path"},
+		{"/srv/a\x00b", `/srv/a\x00b`, "control characters in path"},
+		{"/", "/", "refused site root"},
+		{"//srv//", "/srv", "refused site root"},
+		{"/etc/nginx/html", "/etc/nginx/html", "refused site root"},
+		{"/usr/share/", "/usr/share", "refused site root"},
+		{"/srv/a/../b", "/srv/a/../b", "refused site root"},
+		{"/proc/self/root/srv/site", "/proc/self/root/srv/site", "refused site root"},
+	} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", tc.path))
+		want := []string{"gap|" + tc.issuePath + "|" + tc.reason + "|"}
+		if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), want) {
+			t.Errorf("%q: ok=%t root=%q issues %q, want %q", tc.path, ok, root.Path, f.issueRows(issues), want)
+		}
+	}
+	if len(f.visited) != 0 {
+		t.Fatalf("refused paths were looked up: %q", f.visited)
+	}
+
+	// Repeated separators, trailing slashes and "." are normalized.
+	f.dir(t, "site")
+	for _, p := range []string{"/" + f.root + "//site///", f.root + "/./site/."} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", p))
+		if !ok || root.Path != f.p("site") || len(issues) != 0 {
+			t.Fatalf("normalized %q: ok=%t root=%q issues %q", p, ok, root.Path, f.issueRows(issues))
+		}
+	}
+}
+
+// Root-owned links resolve in filesystem order, relative ones at their
+// pinned parent and absolute ones from /.
+func TestResolveSiteRootPathFollowsLinks(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "app/releases/2/public")
+	f.link(t, "releases/2", "app/current")
+	f.link(t, "./releases/./2/", "app/dotted")
+	f.dir(t, "data/site")
+	f.link(t, f.p("data/site"), "web")
+	f.dir(t, "real/c")
+	f.link(t, "real", "b")
+	f.link(t, "b/c", "a")
+	f.dir(t, "far/a/b")
+	f.dir(t, "top")
+	f.link(t, "../far/a/b", "top/lnk")
+	// Lexically lnk/.. is top. Resolved in order it is far/a.
+	f.link(t, "lnk/..", "top/l")
+	f.dir(t, "hops/site")
+	f.link(t, "site", "hops/h40")
+	for i := 39; i >= 1; i-- {
+		f.link(t, "h"+strconv.Itoa(i+1), "hops/h"+strconv.Itoa(i))
+	}
+	var forty []string
+	for i := 1; i <= 40; i++ {
+		forty = append(forty, "hops/h"+strconv.Itoa(i))
+	}
+	for _, tc := range []struct {
+		name, cand, want string
+		links            []string
+	}{
+		{"current with suffix", "app/current/public", "app/releases/2/public", []string{"app/current"}},
+		{"dot components", "app/dotted/public", "app/releases/2/public", []string{"app/dotted"}},
+		{"absolute", "web", "data/site", []string{"web"}},
+		{"nested", "a", "real/c", []string{"a", "b"}},
+		{"link then dotdot", "top/l", "far/a", []string{"top/l", "top/lnk"}},
+		{"exactly 40 hops", "hops/h1", "hops/site", forty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := siteCandidate("DocumentRoot", f.p(tc.cand))
+			root, issues, ok := resolveSiteRootPath(c)
+			if !ok || len(issues) != 0 {
+				t.Fatalf("ok=%t issues %q", ok, f.issueRows(issues))
+			}
+			if root.Path != f.p(tc.want) || len(root.Sources) != 1 || !slices.Equal(f.rels(root.Sources[0].Links), tc.links) {
+				t.Fatalf("root %q sources %+v, want %q links %q", root.Path, root.Sources, tc.want, tc.links)
+			}
+			// A root-owned site has no account to respond against.
+			src, want := root.Sources[0], c.Source
+			src.Links, want.Uses = nil, want.Uses&^SiteUseAccountResponse
+			if !reflect.DeepEqual(src, want) {
+				t.Fatalf("source %+v, want %+v", src, want)
+			}
+		})
+	}
+}
+
+// A link not owned by root needs a regular owner who also owns the
+// directory it resolves to and the final site directory.
+func TestResolveSiteRootPathLinkOwners(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "alice/www/public")
+	f.dir(t, "alice/www/bobpart")
+	f.dir(t, "bob/www")
+	f.own(uidAlice, "alice/www", "alice/www/public")
+	f.own(uidBob, "alice/www/bobpart", "bob/www")
+	f.dir(t, "links")
+	for name, uid := range map[string]uint32{"alice": uidAlice, "system": uidSystem, "broken": uidBroken} {
+		f.link(t, "../alice/www", "links/"+name)
+		f.own(uid, "links/"+name)
+	}
+	f.link(t, "../bob/www", "links/alice-bob")
+	f.own(uidAlice, "links/alice-bob")
+	f.link(t, "../bob/www", "links/root-bob")
+	// A root-owned link back out of bob's tree: the final directory is
+	// alice's, but the alice link still targets bob's directory.
+	f.link(t, "../../alice/www", "bob/www/up")
+	f.link(t, "alice", "links/root-alice")
+	for _, tc := range []struct {
+		name, cand, want, account string
+		links, issues             []string
+	}{
+		{"same owner", "links/alice", "alice/www", "alice", []string{"links/alice"}, nil},
+		{"nested suffix", "links/alice/public", "alice/www/public", "alice", []string{"links/alice"}, nil},
+		{"root link to a user link", "links/root-alice", "alice/www", "alice", []string{"links/root-alice", "links/alice"}, nil},
+		{"root link to another tenant", "links/root-bob", "bob/www", "bob", []string{"links/root-bob"}, nil},
+		{"mixed tenants", "links/alice/bobpart", "", "", nil, []string{"gap|links/alice|site directory has a different owner|links/alice"}},
+		{"foreign target", "links/alice-bob", "", "", nil, []string{"gap|links/alice-bob|link target has a different owner|links/alice-bob"}},
+		{"foreign target, own final", "links/alice-bob/up", "", "", nil, []string{"gap|links/alice-bob|link target has a different owner|links/alice-bob,bob/www/up"}},
+		{"system owner", "links/system", "", "", nil, []string{"gap|links/system|link owner is not a regular account|links/system"}},
+		{"failed lookup", "links/broken", "", "", nil, []string{"gap|links/broken|link owner lookup failed: read local accounts: permission denied|links/broken"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(tc.cand)))
+			if !slices.Equal(f.issueRows(issues), tc.issues) {
+				t.Fatalf("issues %q, want %q", f.issueRows(issues), tc.issues)
+			}
+			if tc.want == "" {
+				if ok || root.Path != "" {
+					t.Fatalf("ok=%t root %+v, want none", ok, root)
+				}
+				return
+			}
+			if !ok || root.Path != f.p(tc.want) || root.Account != tc.account || !slices.Equal(f.rels(root.Sources[0].Links), tc.links) {
+				t.Fatalf("ok=%t root %+v, want %q account %q links %q", ok, root, tc.want, tc.account, tc.links)
+			}
+		})
+	}
+}
+
+func TestResolveSiteRootPathLinkFailures(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "dang")
+	f.link(t, "missing", "dang/l")
+	f.link(t, "l", "dang/l2")
+	f.dir(t, "loop")
+	f.link(t, "b", "loop/a")
+	f.link(t, "a", "loop/b")
+	f.dir(t, "hops/site")
+	f.link(t, "site", "hops/h40")
+	for i := 39; i >= 0; i-- {
+		f.link(t, "h"+strconv.Itoa(i+1), "hops/h"+strconv.Itoa(i))
+	}
+	f.dir(t, "ok")
+	for _, tc := range []struct {
+		kind, cand string
+		issues     []string
+	}{
+		{"DocumentRoot", "dang/l", []string{"gap|dang/l|link target does not exist|dang/l"}},
+		{"DocumentRoot", "dang/l2/www", []string{"gap|dang/l|link target does not exist|dang/l2,dang/l"}},
+		{"root", "loop/a", []string{"gap|loop/a|link loop or more than 40 links|" + strings.TrimSuffix(strings.Repeat("loop/a,loop/b,", 21), ",loop/b,")}},
+		{"DocumentRoot", "hops/h0", []string{"gap|hops/h40|link loop or more than 40 links|" + hopChain(0, 40)}},
+		// A tenant's own folder link cannot make discovery incomplete.
+		{"UserDir", "dang/l", nil},
+		{"UserDir", "loop/a", nil},
+	} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate(tc.kind, f.p(tc.cand)))
+		if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), tc.issues) {
+			t.Errorf("%s %s: ok=%t root %q issues %q, want %q", tc.kind, tc.cand, ok, root.Path, f.issueRows(issues), tc.issues)
+		}
+	}
+	// Failed siblings leave a valid root alone.
+	if root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p("ok"))); !ok || root.Path != f.p("ok") || len(issues) != 0 {
+		t.Fatalf("sibling: ok=%t root %q issues %q", ok, root.Path, f.issueRows(issues))
+	}
+}
+
+func hopChain(from, to int) string {
+	var s []string
+	for i := from; i <= to; i++ {
+		s = append(s, "hops/h"+strconv.Itoa(i))
+	}
+	return strings.Join(s, ",")
+}
+
+func TestResolveSiteRootPathAbsenceAndFiles(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.file(t, "files/robots.txt")
+	f.link(t, "robots.txt", "files/robots.link")
+	if err := syscall.Mkfifo(f.p("files/fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	type tc struct {
+		kind, cand string
+		issues     []string
+	}
+	cases := []tc{
+		{"DocumentRoot", "missing/www", []string{"warn|missing|directory does not exist|"}},
+		{"root", "files/missing", []string{"warn|files/missing|directory does not exist|"}},
+		{"UserDir", "files/public_html", nil},
+		{"DocumentRoot", "files/robots.txt", []string{"gap|files/robots.txt|not a directory|"}},
+		{"root", "files/robots.link", []string{"gap|files/robots.txt|not a directory|files/robots.link"}},
+		{"Alias", "files/robots.txt/sub", []string{"gap|files/robots.txt|not a directory|"}},
+		{"DocumentRoot", "files/fifo", []string{"gap|files/fifo|special file|"}},
+	}
+	// A file alias is an ordinary mapping: no root and never its parent.
+	for _, kind := range []string{"Alias", "ScriptAlias", "AliasMatch", "ScriptAliasMatch", "alias"} {
+		cases = append(cases, tc{kind, "files/robots.txt", nil}, tc{kind, "files/robots.link", nil})
+	}
+	for _, tc := range cases {
+		root, issues, ok := resolveSiteRootPath(siteCandidate(tc.kind, f.p(tc.cand)))
+		if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), tc.issues) {
+			t.Errorf("%s %s: ok=%t root %q issues %q, want %q", tc.kind, tc.cand, ok, root.Path, f.issueRows(issues), tc.issues)
+		}
+	}
+	if root, _, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p("files"))); !ok || root.Path != f.p("files") {
+		t.Fatalf("sibling directory: ok=%t root %q", ok, root.Path)
+	}
+}
+
+// Links into the forbidden trees are refused before the walk enters them,
+// and jail mounts stay pruned.
+func TestResolveSiteRootPathForbiddenTrees(t *testing.T) {
+	f := newSiteRootFixture(t)
+	jail := f.dir(t, "jail")
+	f.dir(t, "jail/site")
+	withJailMountRoots(t, jail)
+	depth := strings.Count(f.root, "/") + 1
+	f.link(t, "/etc", "fb/etc")
+	f.link(t, "/proc/self/root", "fb/proc")
+	f.link(t, strings.Repeat("../", depth)+"run/lock", "fb/run")
+	f.link(t, "/usr/share", "fb/usr")
+	f.link(t, "../jail/site", "fb/jail")
+	for _, tc := range []struct {
+		cand  string
+		issue string
+	}{
+		{"fb/etc/nginx", "gap|/etc|forbidden system tree|fb/etc"},
+		{"fb/proc/srv", "gap|/proc|forbidden system tree|fb/proc"},
+		{"fb/run", "gap|/run|forbidden system tree|fb/run"},
+		{"fb/usr", "gap|/usr/share|refused site root|fb/usr"},
+		{"fb/jail", "gap|jail|inside a jailed-shell mount|fb/jail"},
+		{"jail/site", "gap|jail|inside a jailed-shell mount|"},
+	} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(tc.cand)))
+		if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), []string{tc.issue}) {
+			t.Errorf("%s: ok=%t root %q issues %q, want %q", tc.cand, ok, root.Path, f.issueRows(issues), tc.issue)
+		}
+	}
+	for _, p := range f.visited {
+		if platform.InForbiddenSiteTree(p) || isPathWithinOrEqual(p, jail) {
+			t.Errorf("walk entered %q", p)
+		}
+	}
+	if !slices.Contains(f.visited, "/usr/share") {
+		t.Fatalf("intermediate /usr/share was not walked: %q", f.visited)
+	}
+}
+
+func TestResolveSiteRootPathPermissionDenied(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "deny/www")
+	f.fail[f.p("deny")] = &os.PathError{Op: "fstatat", Path: f.p("deny"), Err: syscall.EACCES}
+	for _, kind := range []string{"DocumentRoot", "UserDir"} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate(kind, f.p("deny/www")))
+		want := []string{"gap|deny|permission denied|"}
+		if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), want) {
+			t.Errorf("%s: ok=%t root %q issues %q, want %q", kind, ok, root.Path, f.issueRows(issues), want)
+		}
+	}
+}
+
+// Identity changes during the walk and between the walk and the final
+// reopen are gaps.
+func TestResolveSiteRootPathSwaps(t *testing.T) {
+	f := newSiteRootFixture(t)
+	// os.Rename refuses to replace a directory; the kernel does not.
+	rename := func(from, to string) func() {
+		return func() {
+			if err := syscall.Rename(f.p(from), f.p(to)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.dir(t, "s1/site")
+	f.dir(t, "s1/other")
+	f.before[f.p("s1/site")] = rename("s1/other", "s1/site")
+	f.dir(t, "s2/site")
+	f.dir(t, "s2/other")
+	f.link(t, "site", "s2/l")
+	f.link(t, "other", "s2/l2")
+	f.before[f.p("s2/l")] = rename("s2/l2", "s2/l")
+	f.dir(t, "s3/site")
+	f.dir(t, "s4/site")
+	f.dir(t, "s5/a/site")
+	f.dir(t, "s5/b/site")
+
+	prevReopen := siteRootReopen
+	siteRootReopen = func(path string) (*safepath.Dir, error) {
+		switch strings.TrimPrefix(path, f.root+"/") {
+		case "s3/site":
+			rename("s3/site", "s3/gone")()
+		case "s4/site":
+			rename("s4/site", "s4/old")()
+			f.dir(t, "s4/site")
+		case "s5/a/site":
+			rename("s5/a", "s5/moved")()
+			f.link(t, "b", "s5/a")
+		}
+		return prevReopen(path)
+	}
+	for _, tc := range []struct{ cand, issue string }{
+		{"s1/site", "gap|s1/site|replaced during resolution|"},
+		{"s2/l", "gap|s2/l|replaced during resolution|"},
+		{"s3/site", "gap|s3/site|disappeared after validation|"},
+		{"s4/site", "gap|s4/site|replaced after validation|"},
+		{"s5/a/site", "gap|s5/a/site|replaced after validation|"},
+	} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(tc.cand)))
+		if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), []string{tc.issue}) {
+			t.Errorf("%s: ok=%t root %q issues %q, want %q", tc.cand, ok, root.Path, f.issueRows(issues), tc.issue)
+		}
+	}
+	if len(f.before) != 0 {
+		t.Fatalf("swaps not exercised: %d left", len(f.before))
+	}
+}
+
+// The final directory's own owner decides the account and the uses.
+func TestResolveSiteRootPathAttribution(t *testing.T) {
+	f := newSiteRootFixture(t)
+	for _, name := range []string{"alice", "root", "system", "broken"} {
+		f.dir(t, "own/"+name)
+	}
+	f.own(uidAlice, "own/alice")
+	f.own(uidSystem, "own/system")
+	f.own(uidBroken, "own/broken")
+	all := siteSourceUses(false)
+	for _, tc := range []struct {
+		name, account string
+		conditional   bool
+		uid           uint32
+		uses          SiteUse
+		issues        []string
+	}{
+		{"alice", "alice", false, uidAlice, all, nil},
+		{"alice", "alice", true, uidAlice, SiteUseScan, nil},
+		{"root", "", false, 0, all &^ SiteUseAccountResponse, nil},
+		{"system", "", false, uidSystem, all &^ SiteUseAccountResponse, nil},
+		{"broken", "", false, uidBroken, SiteUseScan | SiteUseGrant, []string{"gap|own/broken|owner lookup failed: read local accounts: permission denied|"}},
+	} {
+		c := siteCandidate("DocumentRoot", f.p("own/"+tc.name))
+		c.Source.Conditional = tc.conditional
+		c.Source.Uses = siteSourceUses(tc.conditional)
+		root, issues, ok := resolveSiteRootPath(c)
+		var st syscall.Stat_t
+		if err := syscall.Stat(f.p("own/"+tc.name), &st); err != nil {
+			t.Fatal(err)
+		}
+		if !ok || !slices.Equal(f.issueRows(issues), tc.issues) {
+			t.Errorf("%s: ok=%t issues %q, want %q", tc.name, ok, f.issueRows(issues), tc.issues)
+			continue
+		}
+		if root.Path != f.p("own/"+tc.name) || root.Account != tc.account || root.UID != tc.uid ||
+			root.Dev != st.Dev || root.Ino != st.Ino || len(root.Sources) != 1 || root.Sources[0].Uses != tc.uses {
+			t.Errorf("%s conditional=%t: root %+v, want account %q uid %d dev %d ino %d uses %b", tc.name, tc.conditional, root, tc.account, tc.uid, st.Dev, st.Ino, tc.uses)
+		}
+	}
+}
+
+// A link inside site content confers nothing: the walk stops at the root.
+func TestResolveSiteRootPathContentLinks(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "content/www")
+	f.own(uidAlice, "content/www")
+	f.link(t, "/etc", "content/www/etc")
+	f.link(t, "../../missing", "content/www/dangling")
+	root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p("content/www")))
+	if !ok || len(issues) != 0 || root.Account != "alice" || len(root.Sources[0].Links) != 0 {
+		t.Fatalf("ok=%t issues %q root %+v", ok, f.issueRows(issues), root)
+	}
+	if n := len(f.visited); n == 0 || f.visited[n-1] != f.p("content/www") ||
+		slices.ContainsFunc(f.visited, func(p string) bool { return strings.HasPrefix(p, f.p("content/www")+"/") }) {
+		t.Fatalf("walk went below the root: %q", f.visited)
+	}
+}
+
+// Every exit closes the handles it opened.
+func TestResolveSiteRootPathClosesHandles(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "ok/www")
+	f.link(t, "missing", "dang")
+	f.link(t, "loop", "loop")
+	f.link(t, "/etc", "etc")
+	f.file(t, "file")
+	f.dir(t, "deny/www")
+	f.fail[f.p("deny")] = &os.PathError{Op: "fstatat", Path: f.p("deny"), Err: syscall.EACCES}
+	run := func() {
+		for _, c := range []string{"ok/www", "dang", "loop", "etc/x", "file", "file/x", "missing/x", "deny/www"} {
+			resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(c)))
+		}
+	}
+	run()
+	before := openFDs(t)
+	for range 20 {
+		run()
+	}
+	if after := openFDs(t); after > before {
+		t.Fatalf("open descriptors grew from %d to %d", before, after)
+	}
+}
+
+func openFDs(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
