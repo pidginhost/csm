@@ -60,12 +60,13 @@ func TestLatestStateCorrelationProbesBeforeLock(t *testing.T) {
 	t.Setenv("CSM_TEST_CORRELATION_PROBE_DIR", dir)
 	t.Setenv("PATH", dir)
 	probe := `#!/bin/sh
-if [ "$3" = nginx ]; then
+for arg; do
+    [ "$arg" = nginx ] || continue
     : > "$CSM_TEST_CORRELATION_PROBE_DIR/started"
     while [ ! -f "$CSM_TEST_CORRELATION_PROBE_DIR/release" ]; do
         /bin/sleep 0.01
     done
-fi
+done
 exit 1
 `
 	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(probe), 0o700); err != nil {
