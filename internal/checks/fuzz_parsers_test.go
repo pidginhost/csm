@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1344,6 +1345,10 @@ func FuzzApacheConfigParsers(f *testing.F) {
 	f.Add("RemoteIPHeader\fX-Real-IP")
 	f.Add("<Directory /var/www/>\nOptions -Indexes\n</Directory>")
 	f.Add("<IfDefine VERBOSE>\nServerTokens Full\n</IfModule>")
+	f.Add("ServerRoot /srv/alt\nInclude inc.conf\nServerRoot rel\nServerRoot \"a b\" c\nInclude inc.conf")
+	f.Add("<IfModule x>\nServerRoot /srv/c\n</IfModule>\nInclude inc.conf\nServerRoot /fuzz")
+	f.Add("<VirtualHost *:80>\nDocumentRoot \\\r\n /srv/a\n</VirtualHost>\n<VirtualHost *:80>\n</VirtualHost>\nInclude inc.conf")
+	f.Add("\\\n\\\nAlias /x /srv/x\n<Location /x>")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, input string) {
 		firstLine, _, _ := strings.Cut(input, "\n")
@@ -1363,6 +1368,42 @@ func FuzzApacheConfigParsers(f *testing.F) {
 		}
 		_, _ = apacheDirectiveValues(lines, "ServerTokens")
 		_, _ = apacheIndexesScopesWithStatus(lines)
+
+		// The assembled tree: both files hold the input, so includes nest
+		// and cycle without touching the host filesystem.
+		const mainConf, incConf = "/fuzz/httpd.conf", "/fuzz/inc.conf"
+		withMockOS(t, &mockOS{readFile: func(name string) ([]byte, error) {
+			if name == mainConf || name == incConf {
+				return []byte(input), nil
+			}
+			return nil, os.ErrNotExist
+		}})
+		assembled, issues := assembleApacheConfigDetailed(mainConf)
+		physicalLines := strings.Count(input, "\n") + 1
+		for _, line := range assembled {
+			if line.File != mainConf && line.File != incConf || line.Line < 1 || line.Line > physicalLines {
+				t.Fatalf("line out of bounds: %+v", line)
+			}
+			if line.ServerRoot != "" && !filepath.IsAbs(line.ServerRoot) {
+				t.Fatalf("relative effective ServerRoot: %+v", line)
+			}
+		}
+		for _, issue := range issues {
+			if issue.Line < 0 || issue.Line > physicalLines || issue.Reason == "" {
+				t.Fatalf("bad issue: %+v", issue)
+			}
+		}
+		scopes := apacheVHostScopes(assembled)
+		for i, scope := range scopes {
+			if scope.ID != i+1 || scope.Line < 1 {
+				t.Fatalf("scope %d = %+v", i, scope)
+			}
+		}
+		walkApacheLines(assembled, func(_ apacheConfigLine, _ []string, ctx apacheLineContext) {
+			if ctx.VHostID < 0 || ctx.VHostID > len(scopes) {
+				t.Fatalf("VHostID %d outside %d scopes", ctx.VHostID, len(scopes))
+			}
+		})
 	})
 }
 

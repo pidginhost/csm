@@ -3,6 +3,8 @@ package checks
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -575,5 +577,259 @@ func TestApacheAuditReadsLiteralIncludeNames(t *testing.T) {
 				t.Fatalf("web_server_tokens = %+v, want fail from the included setting", got)
 			}
 		})
+	}
+}
+
+// --- source locations ------------------------------------------------
+
+type apacheLoc struct {
+	File, Text string
+	Line       int
+	Root       string
+}
+
+func apacheLocs(lines []apacheConfigLine) []apacheLoc {
+	out := make([]apacheLoc, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, apacheLoc{File: l.File, Text: l.Text, Line: l.Line, Root: l.ServerRoot})
+	}
+	return out
+}
+
+func requireApacheLocs(t *testing.T, got []apacheConfigLine, want []apacheLoc) {
+	t.Helper()
+	if g := apacheLocs(got); !reflect.DeepEqual(g, want) {
+		t.Fatalf("lines =\n%+v\nwant\n%+v", g, want)
+	}
+}
+
+func TestAssembleApacheConfigLineNumbers(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "apache2.conf")
+	one := filepath.Join(root, "sites", "one.conf")
+	two := filepath.Join(root, "two.conf")
+	writeApacheConf(t, main, "# comment\n\nServerName example.test\n<VirtualHost *:80>\n"+
+		"DocumentRoot /srv/a \\\n  extra\nInclude sites/one.conf\n</VirtualHost>\n"+
+		"Alias /x \\\r\n /srv/x\r\nFoo \"unterminated\nTraceEnable Off")
+	// Includes resolve against ServerRoot, not the including file.
+	writeApacheConf(t, one, "Header one\nInclude two.conf\nAfter one\n")
+	writeApacheConf(t, two, "\nNested two\n")
+
+	lines, issues := assembleApacheConfigDetailed(main)
+	requireApacheLocs(t, lines, []apacheLoc{
+		{main, "# comment", 1, root},
+		{main, "", 2, root},
+		{main, "ServerName example.test", 3, root},
+		{main, "<VirtualHost *:80>", 4, root},
+		{main, "DocumentRoot /srv/a   extra", 5, root},
+		{one, "Header one", 1, root},
+		{two, "", 1, root},
+		{two, "Nested two", 2, root},
+		{one, "After one", 3, root},
+		{main, "</VirtualHost>", 8, root},
+		{main, "Alias /x  /srv/x", 9, root},
+		{main, `Foo "unterminated`, 11, root},
+		{main, "TraceEnable Off", 12, root},
+	})
+	if want := []webConfigIssue{{File: main, Line: 11, Reason: "malformed directive"}}; !reflect.DeepEqual(issues, want) {
+		t.Fatalf("issues = %+v, want %+v", issues, want)
+	}
+}
+
+// ServerRoot changes apply in directive order, carry across include
+// boundaries and resolve relative values against the current root. An
+// invalid value leaves the base unknown until a valid one replaces it.
+func TestAssembleApacheConfigTracksServerRoot(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "conf", "httpd.conf")
+	alt := filepath.Join(root, "alt")
+	inc := filepath.Join(alt, "inc.conf")
+	abs := filepath.Join(root, "abs.conf")
+	final := filepath.Join(root, "final")
+	writeApacheConf(t, main, strings.Join([]string{
+		"A",
+		"ServerRoot " + alt,
+		"B",
+		"Include inc.conf",
+		"D",
+		"ServerRoot rel",
+		"E",
+		`ServerRoot "a b" c`,
+		"F",
+		"Include late.conf",
+		"Include " + abs,
+		"ServerRoot " + final,
+		"G",
+	}, "\n"))
+	writeApacheConf(t, inc, "C\nServerRoot "+filepath.Join(alt, "sub")+"\n")
+	writeApacheConf(t, abs, "H\n")
+	// Neither the snippet directory nor a guessed base may anchor late.conf.
+	for _, dir := range []string{filepath.Join(root, "conf"), alt, filepath.Join(alt, "sub"), filepath.Join(alt, "sub", "rel"), root} {
+		writeApacheConf(t, filepath.Join(dir, "late.conf"), "Late\n")
+	}
+
+	lines, issues := assembleApacheConfigDetailed(main)
+	sub := filepath.Join(alt, "sub")
+	requireApacheLocs(t, lines, []apacheLoc{
+		{main, "A", 1, root},
+		{main, "ServerRoot " + alt, 2, root},
+		{main, "B", 3, alt},
+		{inc, "C", 1, alt},
+		{inc, "ServerRoot " + sub, 2, alt},
+		{main, "D", 5, sub},
+		{main, "ServerRoot rel", 6, sub},
+		{main, "E", 7, filepath.Join(sub, "rel")},
+		{main, `ServerRoot "a b" c`, 8, filepath.Join(sub, "rel")},
+		{main, "F", 9, ""},
+		{abs, "H", 1, ""},
+		{main, "ServerRoot " + final, 12, ""},
+		{main, "G", 13, final},
+	})
+	want := []webConfigIssue{
+		{File: main, Line: 6, Target: "rel", Reason: "relative ServerRoot"},
+		{File: main, Line: 8, Target: "a b c", Reason: "invalid ServerRoot"},
+		{File: main, Line: 10, Target: "late.conf", Reason: "include base unknown"},
+	}
+	if !reflect.DeepEqual(issues, want) {
+		t.Fatalf("issues = %+v\nwant %+v", issues, want)
+	}
+	if _, complete := assembleApacheConfigWithStatus(main); complete {
+		t.Fatal("tree with invalid ServerRoot reported complete")
+	}
+}
+
+// A ServerRoot inside a section holds for the rest of that section only;
+// after it the base is unknown until an unconditional value returns.
+func TestAssembleApacheConfigConditionalServerRoot(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "apache2.conf")
+	cond := filepath.Join(root, "cond")
+	inner := filepath.Join(root, "inner")
+	back := filepath.Join(root, "back")
+	writeApacheConf(t, filepath.Join(root, "rel.conf"), "Rel\n")
+	writeApacheConf(t, filepath.Join(cond, "rel.conf"), "Rel\n")
+	writeApacheConf(t, main, strings.Join([]string{
+		"<IfModule mod_x.c>",
+		"ServerRoot " + cond,
+		"Inside",
+		"</IfModule>",
+		"After",
+		"Include rel.conf",
+		"ServerRoot " + back,
+		"<IfModule a>",
+		"<IfModule b>",
+		"ServerRoot " + inner,
+		"</IfModule>",
+		"Outer",
+		"</IfModule>",
+	}, "\n"))
+
+	lines, issues := assembleApacheConfigDetailed(main)
+	requireApacheLocs(t, lines, []apacheLoc{
+		{main, "<IfModule mod_x.c>", 1, root},
+		{main, "ServerRoot " + cond, 2, root},
+		{main, "Inside", 3, cond},
+		{main, "</IfModule>", 4, cond},
+		{main, "After", 5, ""},
+		{main, "ServerRoot " + back, 7, ""},
+		{main, "<IfModule a>", 8, back},
+		{main, "<IfModule b>", 9, back},
+		{main, "ServerRoot " + inner, 10, back},
+		{main, "</IfModule>", 11, inner},
+		{main, "Outer", 12, ""},
+		{main, "</IfModule>", 13, ""},
+	})
+	want := []webConfigIssue{
+		{File: main, Line: 2, Target: cond, Reason: "ServerRoot in a section"},
+		{File: main, Line: 6, Target: "rel.conf", Reason: "include base unknown"},
+		{File: main, Line: 10, Target: inner, Reason: "ServerRoot in a section"},
+	}
+	if !reflect.DeepEqual(issues, want) {
+		t.Fatalf("issues = %+v\nwant %+v", issues, want)
+	}
+}
+
+func TestAssembleApacheConfigDetailedIssues(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "apache2.conf")
+	cycle := filepath.Join(root, "cycle.conf")
+	locked := filepath.Join(root, "opt", "a.conf")
+	writeApacheConf(t, locked, "Locked\n")
+	writeApacheConf(t, cycle, "Include cycle.conf\n")
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeApacheConf(t, main, strings.Join([]string{
+		"IncludeOptional missing.conf",
+		"IncludeOptional opt/*.conf",
+		"Include required.conf",
+		"Include empty/*.conf",
+		"Include cycle.conf",
+		`Bad "quote`,
+		"<Directory /srv>",
+		"</VirtualHost>",
+		"</Directory>",
+		"Include a b",
+		"Include ${X}/a.conf",
+		"IncludeOptional empty/*.conf",
+		"<Location /x>",
+	}, "\n"))
+	withDeniedPaths(t, locked)
+
+	_, issues := assembleApacheConfigDetailed(main)
+	if len(issues) != 9 ||
+		issues[0].File != main || issues[0].Line != 2 || issues[0].Target != locked || !strings.HasPrefix(issues[0].Reason, "unreadable: ") ||
+		issues[1].File != main || issues[1].Line != 3 || issues[1].Target != filepath.Join(root, "required.conf") || !strings.HasPrefix(issues[1].Reason, "unreadable: ") {
+		t.Fatalf("issues = %+v", issues)
+	}
+	want := []webConfigIssue{
+		{File: main, Line: 4, Target: filepath.Join(root, "empty/*.conf"), Reason: "no include match"},
+		{File: cycle, Line: 1, Target: cycle, Reason: "include cycle"},
+		{File: main, Line: 6, Reason: "malformed directive"},
+		{File: main, Line: 8, Reason: "mismatched container"},
+		{File: main, Line: 10, Target: "a b", Reason: "malformed include"},
+		{File: main, Line: 11, Target: "${X}/a.conf", Reason: "variable-dependent include"},
+		{File: main, Line: 13, Reason: "unclosed container"},
+	}
+	if got := issues[2:]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("issues = %+v\nwant %+v", got, want)
+	}
+}
+
+// Every VirtualHost occurrence is its own scope, including an empty one and
+// each expansion of a file included twice.
+func TestApacheVHostScopes(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "apache2.conf")
+	vhost := filepath.Join(root, "vhost.conf")
+	writeApacheConf(t, vhost, "\n<VirtualHost *:80>\nDocumentRoot /srv/v\n</VirtualHost>\n")
+	writeApacheConf(t, main, strings.Join([]string{
+		"DocumentRoot /srv/main",
+		"Include vhost.conf",
+		"<VirtualHost *:80>",
+		"</VirtualHost>",
+		"Include vhost.conf",
+		"<IfModule ssl_module>",
+		"<VirtualHost *:443>",
+		"DocumentRoot /srv/ssl",
+		"</VirtualHost>",
+		"</IfModule>",
+		"Tail",
+	}, "\n"))
+
+	lines, issues := assembleApacheConfigDetailed(main)
+	if len(issues) != 0 {
+		t.Fatalf("issues = %+v", issues)
+	}
+	want := []apacheVHostScope{{1, vhost, 2}, {2, main, 3}, {3, vhost, 2}, {4, main, 7}}
+	if got := apacheVHostScopes(lines); !reflect.DeepEqual(got, want) {
+		t.Fatalf("scopes = %+v, want %+v", got, want)
+	}
+	var got []string
+	valid := walkApacheLines(lines, func(line apacheConfigLine, fields []string, ctx apacheLineContext) {
+		got = append(got, fields[len(fields)-1]+"@"+strconv.Itoa(ctx.VHostID))
+	})
+	if w := "/srv/main@0|/srv/v@1|/srv/v@3|/srv/ssl@4|Tail@0"; !valid || joined(got) != w {
+		t.Fatalf("walk = %q (valid %v), want %q", joined(got), valid, w)
 	}
 }

@@ -15,10 +15,15 @@ import (
 const apacheIncludeMaxDepth = 32
 
 // apacheConfigLine is one line of an assembled Apache configuration, tagged
-// with its source so findings can name the file that set a directive.
+// with its source so findings can name the file that set a directive. Line
+// is the first physical line of the directive in File, one-based.
+// ServerRoot is the effective ServerRoot when the line is reached, or ""
+// when a section or an invalid value left it unknown.
 type apacheConfigLine struct {
-	File string
-	Text string
+	File       string
+	Text       string
+	Line       int
+	ServerRoot string
 }
 
 var apacheConditionalContainers = map[string]bool{
@@ -42,16 +47,22 @@ func assembleApacheConfig(path string) []apacheConfigLine {
 }
 
 func assembleApacheConfigWithStatus(path string) ([]apacheConfigLine, bool) {
+	lines, issues := assembleApacheConfigDetailed(path)
+	return lines, len(issues) == 0
+}
+
+// assembleApacheConfigDetailed is assembleApacheConfig plus every include,
+// read and parse problem found.
+func assembleApacheConfigDetailed(path string) ([]apacheConfigLine, []webConfigIssue) {
 	assembler := apacheConfigAssembler{
 		serverRoot:  defaultApacheServerRoot(path),
 		activePaths: make(map[string]bool),
-		complete:    true,
 	}
-	lines := assembler.appendPath(nil, path, false, 0)
-	if len(assembler.containers) != 0 {
-		assembler.complete = false
+	lines := assembler.appendPath(nil, path, false, 0, nil)
+	for _, open := range assembler.containers {
+		assembler.issues = append(assembler.issues, webConfigIssue{File: open.File, Line: open.Line, Reason: "unclosed container"})
 	}
-	return lines, assembler.complete
+	return lines, assembler.issues
 }
 
 // defaultApacheServerRoot covers the compiled-in layouts used by supported
@@ -66,15 +77,34 @@ func defaultApacheServerRoot(path string) string {
 }
 
 type apacheConfigAssembler struct {
-	serverRoot  string
+	serverRoot string
+	// rootDepth is the section depth that set serverRoot; closing that
+	// section leaves the base unknown.
+	rootDepth   int
 	activePaths map[string]bool
-	containers  []string
-	complete    bool
+	// containers holds open section tags: Text is the name.
+	containers []apacheConfigLine
+	issues     []webConfigIssue
 }
 
-func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, optional bool, depth int) []apacheConfigLine {
+// issue records a problem with target, blamed on the including directive
+// inc when there is one and on the file itself otherwise.
+func (a *apacheConfigAssembler) issue(inc *apacheConfigLine, target, reason string) {
+	i := webConfigIssue{File: target, Target: target, Reason: reason}
+	if inc != nil {
+		i.File, i.Line = inc.File, inc.Line
+	}
+	a.issues = append(a.issues, i)
+}
+
+// lineIssue records a problem in the directive at line itself.
+func (a *apacheConfigAssembler) lineIssue(line apacheConfigLine, target, reason string) {
+	a.issue(&line, target, reason)
+}
+
+func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, optional bool, depth int, inc *apacheConfigLine) []apacheConfigLine {
 	if depth > apacheIncludeMaxDepth {
-		a.complete = false
+		a.issue(inc, path, "include depth exceeded")
 		return dst
 	}
 
@@ -83,7 +113,7 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 		abs = filepath.Clean(path)
 	}
 	if a.activePaths[abs] {
-		a.complete = false
+		a.issue(inc, path, "include cycle")
 		return dst
 	}
 	a.activePaths[abs] = true
@@ -93,11 +123,11 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 		// An unreadable directory is not an empty one.
 		entries, readErr := osFS.ReadDir(path)
 		if readErr != nil {
-			a.complete = false
+			a.issue(inc, path, "include directory unreadable")
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, entry := range entries {
-			dst = a.appendPath(dst, filepath.Join(path, entry.Name()), false, depth+1)
+			dst = a.appendPath(dst, filepath.Join(path, entry.Name()), false, depth+1, inc)
 		}
 		return dst
 	}
@@ -105,7 +135,7 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 	data, err := osFS.ReadFile(path)
 	if err != nil {
 		if !optional || !errors.Is(err, os.ErrNotExist) {
-			a.complete = false
+			a.issue(inc, path, "unreadable: "+err.Error())
 		}
 		return dst
 	}
@@ -115,79 +145,123 @@ func (a *apacheConfigAssembler) appendPath(dst []apacheConfigLine, path string, 
 		lines = lines[:n-1]
 	}
 
-	continued := ""
+	continued, open, start := "", false, 0
 	for i, physical := range lines {
+		if !open {
+			start = i
+		}
 		line, continues := apacheContinuationPrefix(continued + physical)
 		if continues && i < len(lines)-1 {
-			continued = line
+			continued, open = line, true
 			continue
 		}
-		continued = ""
+		continued, open = "", false
+		current := apacheConfigLine{File: path, Text: line, Line: start + 1, ServerRoot: a.serverRoot}
 
 		// Section handlers discard their suffix before reading arguments;
 		// quotes in that ignored text must not invalidate the whole tree.
 		if tag, isContainer, tagValid := parseApacheContainerTag(line); isContainer {
 			switch {
-			case !tagValid || apacheArgumentHasVariable(tag.name):
-				a.complete = false
+			case !tagValid:
+				a.lineIssue(current, "", "malformed container tag")
+			case apacheArgumentHasVariable(tag.name):
+				a.lineIssue(current, "", "variable-dependent directive")
 			case tag.closing:
 				last := len(a.containers) - 1
-				if last < 0 || !strings.EqualFold(a.containers[last], tag.name) {
-					a.complete = false
+				if last < 0 || !strings.EqualFold(a.containers[last].Text, tag.name) {
+					a.lineIssue(current, "", "mismatched container")
 				} else {
 					a.containers = a.containers[:last]
+					if a.rootDepth > len(a.containers) {
+						a.serverRoot, a.rootDepth = "", 0
+					}
 				}
 			default:
-				a.containers = append(a.containers, tag.name)
+				a.containers = append(a.containers, apacheConfigLine{File: path, Text: tag.name, Line: current.Line})
 			}
-			dst = append(dst, apacheConfigLine{File: path, Text: line})
+			dst = append(dst, current)
 			continue
 		}
 
 		fields, valid := parseApacheDirectiveFields(stripApacheComment(line))
 		if !valid {
-			a.complete = false
-			dst = append(dst, apacheConfigLine{File: path, Text: line})
+			a.lineIssue(current, "", "malformed directive")
+			dst = append(dst, current)
 			continue
 		}
 		if len(fields) == 0 {
-			dst = append(dst, apacheConfigLine{File: path, Text: line})
+			dst = append(dst, current)
 			continue
 		}
 		// Apache expands Define and process environment variables before it
 		// reads the directive name. An unresolved name could be an Include.
 		if apacheArgumentHasVariable(fields[0]) {
-			a.complete = false
+			a.lineIssue(current, "", "variable-dependent directive")
 		}
 
 		switch {
 		case strings.EqualFold(fields[0], "ServerRoot"):
-			if len(a.containers) != 0 || len(fields) != 2 || fields[1] == "" || apacheArgumentHasVariable(fields[1]) || !filepath.IsAbs(fields[1]) {
-				a.complete = false
-			} else {
-				a.serverRoot = filepath.Clean(fields[1])
-			}
-			dst = append(dst, apacheConfigLine{File: path, Text: line})
+			a.setServerRoot(current, fields[1:])
+			dst = append(dst, current)
 		case strings.EqualFold(fields[0], "Include"), strings.EqualFold(fields[0], "IncludeOptional"):
 			optionalInclude := strings.EqualFold(fields[0], "IncludeOptional")
-			if len(fields) != 2 || fields[1] == "" || apacheArgumentHasVariable(fields[1]) {
-				a.complete = false
+			target := strings.Join(fields[1:], " ")
+			switch {
+			case len(fields) != 2 || fields[1] == "":
+				a.lineIssue(current, target, "malformed include")
+				continue
+			case apacheArgumentHasVariable(fields[1]):
+				a.lineIssue(current, target, "variable-dependent include")
+				continue
+			case !filepath.IsAbs(target) && a.serverRoot == "":
+				a.lineIssue(current, target, "include base unknown")
 				continue
 			}
-			paths, globbed, expanded := expandApacheInclude(fields[1], a.serverRoot)
-			if !expanded || (!optionalInclude && len(paths) == 0) {
-				a.complete = false
+			target = apacheIncludeTarget(target, a.serverRoot)
+			paths, globbed, expanded := expandApacheInclude(target)
+			switch {
+			case !expanded:
+				reason := "include directory unreadable"
+				if _, err := matchWebConfigGlob(target, ""); err != nil {
+					reason = "invalid include pattern"
+				}
+				a.lineIssue(current, target, reason)
+			case !optionalInclude && len(paths) == 0:
+				a.lineIssue(current, target, "no include match")
 			}
 			// A file a glob found must be read; only an absent literal
 			// IncludeOptional target may be missing.
 			for _, included := range paths {
-				dst = a.appendPath(dst, included, optionalInclude && !globbed, depth+1)
+				dst = a.appendPath(dst, included, optionalInclude && !globbed, depth+1, &current)
 			}
 		default:
-			dst = append(dst, apacheConfigLine{File: path, Text: line})
+			dst = append(dst, current)
 		}
 	}
 	return dst
+}
+
+// setServerRoot applies a ServerRoot directive. httpd resolves a relative
+// value against the current ServerRoot. A value set inside a section holds
+// only until that section closes.
+func (a *apacheConfigAssembler) setServerRoot(line apacheConfigLine, args []string) {
+	target := strings.Join(args, " ")
+	switch {
+	case len(args) != 1 || args[0] == "" || apacheArgumentHasVariable(args[0]):
+		a.lineIssue(line, target, "invalid ServerRoot")
+		a.serverRoot = ""
+	case filepath.IsAbs(args[0]):
+		a.serverRoot = filepath.Clean(args[0])
+	default:
+		a.lineIssue(line, target, "relative ServerRoot")
+		if a.serverRoot != "" {
+			a.serverRoot = filepath.Join(a.serverRoot, args[0])
+		}
+	}
+	a.rootDepth = len(a.containers)
+	if a.rootDepth != 0 {
+		a.lineIssue(line, target, "ServerRoot in a section")
+	}
 }
 
 func apacheArgumentHasVariable(arg string) bool {
@@ -197,18 +271,22 @@ func apacheArgumentHasVariable(arg string) bool {
 // expandApacheInclude resolves an Include target. A glob reports whether
 // every directory it walked could be read: filepath.Glob drops those
 // errors, so an unreadable directory would look empty.
-func expandApacheInclude(target, serverRoot string) (paths []string, globbed, complete bool) {
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(serverRoot, target)
-	}
-	// APR normalizes absolute as well as relative Include arguments.
-	target = filepath.Clean(target)
+func expandApacheInclude(target string) (paths []string, globbed, complete bool) {
 	if !apacheIncludeHasGlob(target) {
 		return []string{target}, false, true
 	}
 	matches, complete := checkedApacheConfigGlob(target)
 	sort.Strings(matches)
 	return matches, true, complete
+}
+
+// apacheIncludeTarget anchors a relative Include argument at serverRoot.
+func apacheIncludeTarget(target, serverRoot string) string {
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(serverRoot, target)
+	}
+	// APR normalizes absolute as well as relative Include arguments.
+	return filepath.Clean(target)
 }
 
 func apacheContinuationPrefix(line string) (string, bool) {
@@ -336,11 +414,35 @@ type apacheLineContext struct {
 	ScopeKey      []string
 	Condition     string
 	LateCondition bool
+	// VHostID is 0 in the main server and numbers each VirtualHost
+	// occurrence from 1 in expansion order.
+	VHostID int
+}
+
+// apacheVHostScope is the opening line of one VirtualHost occurrence.
+type apacheVHostScope struct {
+	ID   int
+	File string
+	Line int
+}
+
+// apacheVHostScopes returns every VirtualHost occurrence, empty ones
+// included, with the IDs walkApacheLines assigns.
+func apacheVHostScopes(lines []apacheConfigLine) []apacheVHostScope {
+	var out []apacheVHostScope
+	walkApacheLinesScoped(lines, func(apacheConfigLine, []string, apacheLineContext) {}, func(id int, line apacheConfigLine) {
+		out = append(out, apacheVHostScope{ID: id, File: line.File, Line: line.Line})
+	})
+	return out
 }
 
 // walkApacheLines calls fn for directive lines and validates the container
 // stack. A mismatched close never pops an unrelated scope.
 func walkApacheLines(lines []apacheConfigLine, fn func(apacheConfigLine, []string, apacheLineContext)) bool {
+	return walkApacheLinesScoped(lines, fn, nil)
+}
+
+func walkApacheLinesScoped(lines []apacheConfigLine, fn func(apacheConfigLine, []string, apacheLineContext), vhost func(int, apacheConfigLine)) bool {
 	type container struct {
 		name            string
 		label           string
@@ -348,11 +450,13 @@ func walkApacheLines(lines []apacheConfigLine, fn func(apacheConfigLine, []strin
 		scoped          bool
 		conditional     bool
 		lateConditional bool
+		vhostID         int
 	}
 
 	var stack []container
 	valid := true
 	serial := 0
+	vhosts := 0
 
 	context := func() apacheLineContext {
 		var ctx apacheLineContext
@@ -367,6 +471,9 @@ func walkApacheLines(lines []apacheConfigLine, fn func(apacheConfigLine, []strin
 			}
 			if item.lateConditional {
 				ctx.LateCondition = true
+			}
+			if item.vhostID != 0 {
+				ctx.VHostID = item.vhostID
 			}
 		}
 		ctx.Condition = strings.Join(conditions, "\x1e")
@@ -400,6 +507,14 @@ func walkApacheLines(lines []apacheConfigLine, fn func(apacheConfigLine, []strin
 			if conditional || lowerName == "virtualhost" {
 				key += "\x00" + strconv.Itoa(serial)
 			}
+			vhostID := 0
+			if lowerName == "virtualhost" {
+				vhosts++
+				vhostID = vhosts
+				if vhost != nil {
+					vhost(vhostID, line)
+				}
+			}
 			stack = append(stack, container{
 				name:            tag.name,
 				label:           normalizeApacheContainerLabel(tag.label),
@@ -407,6 +522,7 @@ func walkApacheLines(lines []apacheConfigLine, fn func(apacheConfigLine, []strin
 				scoped:          !conditional,
 				conditional:     conditional,
 				lateConditional: lowerName == "if" || lowerName == "else" || lowerName == "elseif",
+				vhostID:         vhostID,
 			})
 			continue
 		}
