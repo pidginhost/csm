@@ -41,7 +41,7 @@ func TestCrawlerActionRuleMatchesNamedCrawlersOnActionLinks(t *testing.T) {
 		"meta-externalagent", "GPTBot", "OAI-SearchBot", "ClaudeBot", "anthropic-ai",
 		"PerplexityBot", "Bytespider", "Amazonbot", "CCBot", "PetalBot", "AhrefsBot",
 		"SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "BLEXBot", "Barkrowler",
-		"ImagesiftBot", "TikTokSpider",
+		"ImagesiftBot", "TikTokSpider", "meta-webindexer", "SERankingBacklinksBot",
 		"Mozilla/5.0 (compatible;OAI-SearchBot/1.0)",
 		"Mozilla/5.0 (compatible;\tPerplexityBot)",
 		"meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)",
@@ -52,6 +52,8 @@ func TestCrawlerActionRuleMatchesNamedCrawlersOnActionLinks(t *testing.T) {
 		"Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)",
 		"Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot) Chrome/119.0.6045.214 Safari/537.36",
 		"META-EXTERNALAGENT/1.1",
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 (compatible; meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))",
+		"Mozilla/5.0 (compatible; SERankingBacklinksBot/1.0; +https://seranking.com/backlinks-crawler)",
 		"CCBot/2.0 (https://commoncrawl.org/faq/)",
 	}
 	for _, agent := range crawlers {
@@ -67,6 +69,9 @@ func TestCrawlerActionRuleMatchesNamedCrawlersOnActionLinks(t *testing.T) {
 		"ChatGPTBot/1.0",
 		"GPTBot-Preview/1.0",
 		"ClaudeBotUser/1.0",
+		"meta-webindexer-preview/1.0",
+		"Preview/1.0 (+https://seranking.com/backlinks-crawler)",
+		"meta-externalfetcher/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)",
 		"Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://example.org/gptbot)",
 		"Preview/1.0 (+https://ccbot.example.org/)",
 		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",

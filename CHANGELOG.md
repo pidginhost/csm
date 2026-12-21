@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Changed
 
 - CSM ModSecurity rules have new numbers that no longer clash with OWASP CRS. If your own configuration excludes one, `csm doctor` names the file to update.
+- CSM's ModSecurity rules now also refuse Meta's AI search crawler and the SE Ranking crawler on shop cart and wishlist action links.
 
 ### Fixed
 

@@ -110,7 +110,7 @@ BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, 
 
 
 def crawler_action_cases():
-    crawlers = (META_CRAWLER, "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)", "mozilla/5.0 (compatible; claudebot/1.0)", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)")
+    crawlers = (META_CRAWLER, "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)", "mozilla/5.0 (compatible; claudebot/1.0)", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", BROWSER + " (compatible; meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))", "Mozilla/5.0 (compatible; SERankingBacklinksBot/1.0; +https://seranking.com/backlinks-crawler)")
     actions = ("/shop/?add-to-cart=123", "/shop/page/2/?filter_color=white&query_type_color=or&add-to-cart=123", "/?ADD-TO-CART=1", "/shop/?add_to_wishlist=9&_wpnonce=0123456789", "/wishlist/?remove_from_wishlist=9", "/cart/?remove_item=0123456789abcdef&_wpnonce=0123456789", "/cart/?paged=2&undo_item=0123456789abcdef")
     for agent in crawlers:
         for uri in actions:

@@ -234,7 +234,7 @@ Shop links can add or remove a product, undo a removal or update a wishlist. Eac
 
 Rule `9900137` answers 403 when both of these hold:
 
-- The client names itself as a crawler that collects pages in bulk for AI training or SEO tools: `meta-externalagent`, `GPTBot`, `OAI-SearchBot`, `ClaudeBot`, `anthropic-ai`, `PerplexityBot`, `Bytespider`, `Amazonbot`, `CCBot`, `PetalBot`, `AhrefsBot`, `SemrushBot`, `MJ12bot`, `DotBot`, `DataForSeoBot`, `BLEXBot`, `Barkrowler`, `ImagesiftBot` or `TikTokSpider`, in any letter case.
+- The client names itself as a crawler that collects pages in bulk for AI training, AI search or SEO tools: `meta-externalagent`, `GPTBot`, `OAI-SearchBot`, `ClaudeBot`, `anthropic-ai`, `PerplexityBot`, `Bytespider`, `Amazonbot`, `CCBot`, `PetalBot`, `AhrefsBot`, `SemrushBot`, `MJ12bot`, `DotBot`, `DataForSeoBot`, `BLEXBot`, `Barkrowler`, `ImagesiftBot`, `TikTokSpider`, `meta-webindexer` or `SERankingBacklinksBot`, in any letter case.
 - The raw query contains `add-to-cart=`, `remove_item=`, `undo_item=`, `add_to_wishlist=` or `remove_from_wishlist=` at the start or after `&`, in any letter case.
 
 The same crawlers keep reading every other page, including product listings and filter links.
