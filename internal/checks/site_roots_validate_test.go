@@ -48,6 +48,10 @@ func newSiteRootFixture(t *testing.T) *siteRootFixture {
 	prevEntry, prevReopen, prevOwner := siteRootEntry, siteRootReopen, siteOwner
 	t.Cleanup(func() { siteRootEntry, siteRootReopen, siteOwner = prevEntry, prevReopen, prevOwner })
 	siteRootEntry = f.entry
+	siteRootReopen = func(path string) (os.FileInfo, error) {
+		info, err := prevReopen(path)
+		return f.modelOwner(path, info), err
+	}
 	siteOwner = func(uid uint32) (string, bool, error) {
 		switch uid {
 		case uidAlice:
@@ -82,12 +86,16 @@ func (f *siteRootFixture) entry(parent *safepath.Dir, path, name string, judge f
 		return judge(p, info)
 	}
 	dir, file, target, info, err := openPinnedEntry(parent, path, name, hooked)
-	if info != nil && strings.HasPrefix(path, f.root+"/") {
-		st := *info.Sys().(*syscall.Stat_t)
-		st.Uid = f.uids[path]
-		info = modelledSiteInfo{info, &st}
+	return dir, file, target, f.modelOwner(path, info), err
+}
+
+func (f *siteRootFixture) modelOwner(path string, info os.FileInfo) os.FileInfo {
+	if info == nil {
+		return nil
 	}
-	return dir, file, target, info, err
+	st := *info.Sys().(*syscall.Stat_t)
+	st.Uid = f.uids[path]
+	return modelledSiteInfo{info, &st}
 }
 
 func (f *siteRootFixture) p(rel string) string { return filepath.Join(f.root, rel) }
@@ -296,6 +304,164 @@ func TestResolveSiteRootPathLinkOwners(t *testing.T) {
 	}
 }
 
+// A tenant can rename even a root-owned link under its directory. A UID
+// match alone also says nothing about where a directory sits.
+func TestResolveSiteRootPathTenantTree(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "alice/releases/live")
+	f.dir(t, "alice/nested")
+	f.dir(t, "alice/foreign/live")
+	f.dir(t, "alice-other/live")
+	f.dir(t, "bob/drop")
+	f.dir(t, "system/site")
+	f.own(uidAlice, "alice", "alice/releases", "alice/releases/live", "alice/nested", "alice/foreign/live", "alice-other/live", "bob/drop")
+	f.own(uidBob, "bob", "alice/foreign")
+	f.link(t, "../system/site", "alice/moved")
+	f.link(t, "../bob", "alice/other")
+	f.link(t, "../alice-other/live", "alice/sibling")
+	f.link(t, f.p("bob/drop"), "alice/drop")
+	f.link(t, "foreign/live", "alice/mixed")
+	f.link(t, "../releases/live", "alice/nested/current")
+	f.link(t, f.p("alice/releases/live"), "alice/absolute")
+	f.own(uidAlice, "alice/sibling", "alice/drop", "alice/mixed", "alice/nested/current", "alice/absolute")
+	for _, path := range []string{"alice/moved", "alice/moved/absent", "alice/other", "alice/sibling", "alice/drop", "alice/mixed", "alice/foreign", "bob/drop"} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(path)))
+		if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap {
+			t.Errorf("%s: got %+v, issues %q, want a gap and no root", path, root, f.issueRows(issues))
+		}
+	}
+	if slices.Contains(f.visited, f.p("system")) || slices.Contains(f.visited, f.p("alice/foreign/live")) {
+		t.Errorf("walk continued outside the tenant tree: %q", f.rels(f.visited))
+	}
+	for _, path := range []string{"alice/nested/current", "alice/absolute"} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate("DocumentRoot", f.p(path)))
+		if !ok || root.Path != f.p("alice/releases/live") || root.Account != "alice" || len(issues) != 0 {
+			t.Errorf("%s: got %+v, issues %q, want alice's release", path, root, f.issueRows(issues))
+		}
+	}
+}
+
+func TestResolveSiteRootPathUserDirHomeSwap(t *testing.T) {
+	f := newSiteRootFixture(t)
+	userDirHomes("alice")(t, f.root)
+	home := f.p("home/alice")
+	f.own(uint32(os.Getuid()), "home/alice", "home/alice/public_html")
+	account := "alice"
+	siteOwner = func(uid uint32) (string, bool, error) {
+		if uid == uint32(os.Getuid()) {
+			return account, true, nil
+		}
+		return "", false, nil
+	}
+	candidates, extractionIssues := apacheSiteRoots(apacheAssembly{Lines: []apacheConfigLine{
+		{Line: 1, Text: "DocumentRoot /var/www/html"},
+		{Line: 2, Text: "UserDir public_html"},
+	}})
+	if len(extractionIssues) != 0 || len(candidates) != 2 || candidates[1].Path != filepath.Join(home, "public_html") {
+		t.Fatalf("candidates %+v, extractionIssues %+v", candidates, extractionIssues)
+	}
+	if root, issues, ok := resolveSiteRootPath(candidates[1]); !ok || root.Path != candidates[1].Path || root.Account != account || len(issues) != 0 {
+		t.Fatalf("unchanged home: got %+v, issues %q", root, f.issueRows(issues))
+	}
+	account = "bob"
+	if root, issues, ok := resolveSiteRootPath(candidates[1]); ok || root.Account != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap {
+		t.Errorf("reassigned UID: got %+v, issues %q, want a gap and no attribution", root, f.issueRows(issues))
+	}
+	account = "alice"
+	if err := os.Rename(home, f.p("home/old")); err != nil {
+		t.Fatal(err)
+	}
+	f.dir(t, "home/alice/public_html")
+	f.own(uidBob, "home/alice", "home/alice/public_html")
+	root, issues, ok := resolveSiteRootPath(candidates[1])
+	if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap || issues[0].Path != home {
+		t.Fatalf("changed home: got %+v, issues %q, want a gap and no root", root, f.issueRows(issues))
+	}
+}
+
+func TestResolveSiteRootPathSharedTenantDirectory(t *testing.T) {
+	f := newSiteRootFixture(t)
+	parent := f.dir(t, "alice/shared")
+	f.dir(t, "alice/private")
+	f.link(t, "../private", "alice/shared/current")
+	f.own(uidAlice, "alice", "alice/shared", "alice/private", "alice/shared/current")
+	if err := os.Chmod(parent, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	root, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p("alice/shared/current")))
+	if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap || issues[0].Path != f.p("alice/shared/current") {
+		t.Fatalf("replaceable link: got %+v, issues %q, want a gap", root, f.issueRows(issues))
+	}
+}
+
+func TestResolveSiteRootPathApacheCleanedArgument(t *testing.T) {
+	f := newSiteRootFixture(t)
+	site := f.dir(t, "site")
+	for _, name := range []string{"unused", "bad\x1b"} {
+		arg := f.p(name) + "/../site"
+		candidates, problems := apacheSiteRoots(apacheAssembly{Lines: []apacheConfigLine{
+			{Line: 1, Text: "DocumentRoot " + arg},
+			{Line: 2, Text: "Alias /site " + arg},
+		}})
+		if len(candidates) != 2 || len(problems) != 0 {
+			t.Fatalf("candidates %+v, issues %q", candidates, f.issueRows(problems))
+		}
+		for _, c := range candidates {
+			root, issues, ok := resolveSiteRootPath(c)
+			if name == "unused" {
+				if !ok || root.Path != site || len(issues) != 0 {
+					t.Errorf("%s: got %+v, issues %q, want cleaned site", c.Source.Kind, root, f.issueRows(issues))
+				}
+			} else if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap || issues[0].Path != escapeSiteText(arg) {
+				t.Errorf("%s: got %+v, issues %q, want escaped control character gap", c.Source.Kind, root, f.issueRows(issues))
+			}
+		}
+	}
+}
+
+func TestResolveSiteRootPathIneligibleLinkBeforeMissingSuffix(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "service")
+	f.link(t, "service", "current")
+	f.own(uidSystem, "service", "current")
+	root, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p("current/missing")))
+	want := []string{"gap|current|link owner is not a regular account|current"}
+	if ok || root.Path != "" || !slices.Equal(f.issueRows(issues), want) {
+		t.Fatalf("got %+v, issues %q, want %q", root, f.issueRows(issues), want)
+	}
+}
+
+func TestResolveSiteRootPathMovableRootLink(t *testing.T) {
+	f := newSiteRootFixture(t)
+	parent := f.dir(t, "shared")
+	f.dir(t, "other")
+	f.link(t, "../other", "shared/current")
+	for _, tc := range []struct {
+		mode os.FileMode
+		want bool
+	}{{0o777, false}, {0o777 | os.ModeSticky, true}} {
+		if err := os.Chmod(parent, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		root, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p("shared/current")))
+		if ok != tc.want || ok && (root.Path != f.p("other") || len(issues) != 0) ||
+			!ok && (root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap) {
+			t.Errorf("mode %v: got %+v, issues %q, want ok=%t", tc.mode, root, f.issueRows(issues), tc.want)
+		}
+	}
+}
+
+func TestResolveSiteRootPathControlInLink(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "bad\n")
+	f.dir(t, "site")
+	f.link(t, "bad\n/../site", "current")
+	root, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p("current")))
+	if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap || slices.Contains(f.visited, f.p("bad\n")) {
+		t.Fatalf("got %+v, issues %q, want rejection before entering the control-bearing path", root, f.issueRows(issues))
+	}
+}
+
 func TestResolveSiteRootPathLinkFailures(t *testing.T) {
 	f := newSiteRootFixture(t)
 	f.dir(t, "dang")
@@ -454,7 +620,7 @@ func TestResolveSiteRootPathSwaps(t *testing.T) {
 	f.dir(t, "s5/b/site")
 
 	prevReopen := siteRootReopen
-	siteRootReopen = func(path string) (*safepath.Dir, error) {
+	siteRootReopen = func(path string) (os.FileInfo, error) {
 		switch strings.TrimPrefix(path, f.root+"/") {
 		case "s3/site":
 			rename("s3/site", "s3/gone")()
@@ -481,6 +647,47 @@ func TestResolveSiteRootPathSwaps(t *testing.T) {
 	}
 	if len(f.before) != 0 {
 		t.Fatalf("swaps not exercised: %d left", len(f.before))
+	}
+}
+
+// The canonical directory still has its original device and inode in
+// every case. The mapping or the owner that authorized it has changed.
+func TestResolveSiteRootPathRechecksMapping(t *testing.T) {
+	for _, change := range []string{"link", "ancestor", "owner", "link owner"} {
+		t.Run(change, func(t *testing.T) {
+			f := newSiteRootFixture(t)
+			f.dir(t, "app/releases/site")
+			f.dir(t, "app/other")
+			f.link(t, "releases/site", "app/current")
+			f.own(uidAlice, "app/current", "app/releases/site")
+			reopen := siteRootReopen
+			siteRootReopen = func(path string) (os.FileInfo, error) {
+				switch change {
+				case "link":
+					f.link(t, "other", "app/new")
+					if err := os.Rename(f.p("app/new"), f.p("app/current")); err != nil {
+						t.Fatal(err)
+					}
+				case "ancestor":
+					if err := os.Rename(f.p("app/releases"), f.p("app/old")); err != nil {
+						t.Fatal(err)
+					}
+					f.dir(t, "app/releases")
+					if err := os.Rename(f.p("app/old/site"), f.p("app/releases/site")); err != nil {
+						t.Fatal(err)
+					}
+				case "owner":
+					f.own(uidBob, "app/releases/site")
+				case "link owner":
+					f.own(uidBob, "app/current")
+				}
+				return reopen(path)
+			}
+			root, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p("app/current")))
+			if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap || issues[0].Remedy != remedySiteRootChanged {
+				t.Fatalf("got %+v, issues %q, want a change gap and no root", root, f.issueRows(issues))
+			}
+		})
 	}
 }
 

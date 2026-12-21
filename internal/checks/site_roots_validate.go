@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode"
@@ -19,7 +20,7 @@ import (
 // and the owner lookup.
 var (
 	siteRootEntry  = openPinnedEntry
-	siteRootReopen = safepath.OpenDirNoFollow
+	siteRootReopen = reopenSiteRoot
 	siteOwner      = platform.SiteOwner
 )
 
@@ -74,11 +75,44 @@ type siteRootDir struct {
 	info os.FileInfo
 }
 
+// A canonical reopen alone cannot detect a rotated source link, a change
+// of owner, or a replaced ancestor with the same leaf moved back under it.
+type siteRootStep struct {
+	dev, ino uint64
+	uid      uint32
+	mode     os.FileMode
+	target   string
+}
+
 // siteRootWalk resolves a path from /, one pinned component at a time.
 type siteRootWalk struct {
 	stack []siteRootDir
 	names []string
 	links []siteRootLink
+	steps []siteRootStep
+	final os.FileInfo
+
+	tenantPath string
+	tenantUID  uint32
+	treeIssue  *siteRootFailure
+}
+
+// The first non-root directory can control every name beneath it, even
+// root-owned links moved into place. Keep this boundary across ".." and
+// absolute links. An absolute target may retrace the trusted ancestors.
+func (w *siteRootWalk) observe(path, target string, info os.FileInfo) {
+	st := info.Sys().(*syscall.Stat_t)
+	w.steps = append(w.steps, siteRootStep{uint64(st.Dev), st.Ino, st.Uid, info.Mode(), target})
+	parent := w.top().info
+	switch {
+	case parent.Mode().Perm()&0o022 != 0 && (parent.Mode()&os.ModeSticky == 0 ||
+		target != "" && st.Uid != 0 && st.Uid != siteRootUID(parent)):
+		w.treeIssue = &siteRootFailure{path, "entry can be replaced in a shared directory", remedySiteRootPath, siteRootFailGap}
+	case w.tenantPath == "" && target == "" && st.Uid != 0:
+		w.tenantPath, w.tenantUID = path, st.Uid
+	case w.tenantPath != "" && st.Uid != 0 && st.Uid != w.tenantUID:
+		w.treeIssue = &siteRootFailure{path, "path crosses directory owners", remedySiteRootPath, siteRootFailGap}
+	}
 }
 
 func (w *siteRootWalk) close() {
@@ -111,6 +145,9 @@ func (w *siteRootWalk) settle(remaining int) {
 	for i := range w.links {
 		if l := &w.links[i]; !l.resolved && l.remaining == remaining {
 			l.resolved, l.targetUID = true, siteRootUID(w.top().info)
+			if w.treeIssue == nil && w.tenantPath != "" && !safepath.Within(w.canonical(), w.tenantPath) {
+				w.treeIssue = &siteRootFailure{l.path, "link leaves the tenant directory", remedySiteRootPath, siteRootFailGap}
+			}
 		}
 	}
 }
@@ -129,7 +166,7 @@ func (w *siteRootWalk) pending() string {
 // parent and its target replaces it in the queue, so a following ".."
 // leaves the target, never the link's own directory. No component is
 // opened inside a forbidden tree or a jail mount.
-func (w *siteRootWalk) resolve(path string) *siteRootFailure {
+func (w *siteRootWalk) resolve(path string, home *apacheUserHome) *siteRootFailure {
 	root, err := safepath.OpenDirNoFollow("/")
 	if err != nil {
 		return siteRootErrFailure("/", err)
@@ -141,10 +178,19 @@ func (w *siteRootWalk) resolve(path string) *siteRootFailure {
 	}
 	w.stack = []siteRootDir{{root, info}}
 	queue := splitSitePath(path)
+	// Count from the end so a linked home base cannot shift the home entry.
+	var homeSuffix int
+	if home != nil {
+		homeSuffix = len(queue) - len(splitSitePath(home.path))
+	}
 	for {
 		w.settle(len(queue))
 		if len(queue) == 0 {
-			return nil
+			w.final = w.top().info
+			return w.treeIssue
+		}
+		if w.treeIssue != nil {
+			return w.treeIssue
 		}
 		name := queue[0]
 		queue = queue[1:]
@@ -159,6 +205,8 @@ func (w *siteRootWalk) resolve(path string) *siteRootFailure {
 		}
 		current := "/" + strings.Join(append(w.names[:len(w.names):len(w.names)], name), "/")
 		switch {
+		case w.tenantPath != "" && !safepath.Within(current, w.tenantPath) && !safepath.Within(w.tenantPath, current):
+			return &siteRootFailure{current, "path leaves the tenant directory", remedySiteRootPath, siteRootFailGap}
 		case platform.InForbiddenSiteTree(current):
 			return &siteRootFailure{current, "forbidden system tree", remedySiteRootPath, siteRootFailGap}
 		case InJailMount(current):
@@ -177,10 +225,27 @@ func (w *siteRootWalk) resolve(path string) *siteRootFailure {
 			return &siteRootFailure{current, "directory does not exist", remedySiteRootAbsent, siteRootFailAbsent}
 		case err != nil:
 			return siteRootErrFailure(current, err)
-		case target != "":
+		}
+		if home != nil && len(queue) == homeSuffix && w.pending() == "" {
+			if target != "" || !sameWebConfigInode(home.info, info) || siteRootUID(home.info) != siteRootUID(info) {
+				if dir != nil {
+					_ = dir.Close()
+				}
+				return &siteRootFailure{home.path, "home changed during discovery", remedySiteRootChanged, siteRootFailGap}
+			}
+			home = nil
+		}
+		w.observe(current, target, info)
+		if target != "" {
 			w.links = append(w.links, siteRootLink{path: current, uid: siteRootUID(info), remaining: len(queue)})
+			if w.treeIssue != nil {
+				return w.treeIssue
+			}
 			if len(w.links) > webConfigMaxLinks {
 				return &siteRootFailure{current, "link loop or more than 40 links", remedySiteRootPath, siteRootFailLinkAbsent}
+			}
+			if strings.ContainsFunc(target, unicode.IsControl) {
+				return &siteRootFailure{current, "control characters in link target", remedySiteRootPath, siteRootFailGap}
 			}
 			if filepath.IsAbs(target) {
 				for len(w.stack) > 1 {
@@ -214,6 +279,15 @@ func siteRootErrFailure(path string, err error) *siteRootFailure {
 }
 
 func siteRootUID(info os.FileInfo) uint32 { return info.Sys().(*syscall.Stat_t).Uid }
+
+func reopenSiteRoot(path string) (os.FileInfo, error) {
+	dir, err := safepath.OpenDirNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Info()
+}
 
 // normalizeSiteRootPath collapses repeated and trailing separators. It
 // keeps "." and "..": the path policy refuses a declared "..".
@@ -249,14 +323,49 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	switch {
 	case reason != "":
 		return fail(c.Path, reason, remedySiteRootPath, SiteIssueGap)
+	case strings.ContainsFunc(src.Path, unicode.IsControl):
+		// Apache's lexical cleanup can discard a control-bearing component.
+		return fail(src.Path, "control characters in path", remedySiteRootPath, SiteIssueGap)
 	case platform.RefusedSiteRoot(declared):
 		return fail(declared, "refused site root", remedySiteRootPath, SiteIssueGap)
 	}
 
 	var w siteRootWalk
 	defer w.close()
-	failure := w.resolve(declared)
+	failure := w.resolve(declared, c.home)
 	src.Links = w.linkPaths()
+	var finalUID uint32
+	var name string
+	var eligible bool
+	var ownerErr error
+	if w.final != nil {
+		finalUID = siteRootUID(w.final)
+		name, eligible, ownerErr = siteOwner(finalUID)
+		if c.home != nil && eligible && name != c.home.account {
+			return fail(c.home.path, "account changed during discovery", remedySiteRootChanged, SiteIssueGap)
+		}
+	}
+	// Report a bad link target even if a later component also failed.
+	for _, l := range w.links {
+		if !l.resolved || l.uid == 0 {
+			continue
+		}
+		linkEligible, err := eligible, ownerErr
+		if l.uid != finalUID {
+			_, linkEligible, err = siteOwner(l.uid)
+		}
+		switch {
+		case err != nil:
+			return fail(l.path, "link owner lookup failed: "+err.Error(), remedySiteRootOwner, SiteIssueGap)
+		case !linkEligible:
+			return fail(l.path, "link owner is not a regular account", remedySiteRootPath, SiteIssueGap)
+		case l.targetUID != l.uid:
+			return fail(l.path, "link target has a different owner", remedySiteRootPath, SiteIssueGap)
+		case w.final != nil && finalUID != l.uid:
+			return fail(l.path, "site directory has a different owner", remedySiteRootPath, SiteIssueGap)
+		}
+	}
+
 	if failure != nil {
 		userDir := src.Kind == "UserDir"
 		switch {
@@ -271,32 +380,11 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	}
 
 	canonical := w.canonical()
-	final := w.top().info
-	finalUID := siteRootUID(final)
-	switch {
-	case strings.ContainsFunc(canonical, unicode.IsControl):
-		return fail(canonical, "control characters in path", remedySiteRootPath, SiteIssueGap)
-	case platform.RefusedSiteRoot(canonical):
+	if platform.RefusedSiteRoot(canonical) {
 		return fail(canonical, "refused site root", remedySiteRootPath, SiteIssueGap)
 	}
-	for _, l := range w.links {
-		if l.uid == 0 {
-			continue
-		}
-		_, eligible, err := siteOwner(l.uid)
-		switch {
-		case err != nil:
-			return fail(l.path, "link owner lookup failed: "+err.Error(), remedySiteRootOwner, SiteIssueGap)
-		case !eligible:
-			return fail(l.path, "link owner is not a regular account", remedySiteRootPath, SiteIssueGap)
-		case l.targetUID != l.uid:
-			return fail(l.path, "link target has a different owner", remedySiteRootPath, SiteIssueGap)
-		case finalUID != l.uid:
-			return fail(l.path, "site directory has a different owner", remedySiteRootPath, SiteIssueGap)
-		}
-	}
 
-	reopened, err := siteRootReopen(canonical)
+	info, err := siteRootReopen(canonical)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return fail(canonical, "disappeared after validation", remedySiteRootChanged, SiteIssueGap)
@@ -306,19 +394,31 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 		f := siteRootErrFailure(canonical, err)
 		return fail(f.path, f.reason, f.remedy, SiteIssueGap)
 	}
-	info, err := reopened.Info()
-	_ = reopened.Close()
-	if err != nil || !sameWebConfigInode(final, info) {
+	if !sameWebConfigInode(w.final, info) || siteRootUID(info) != finalUID {
 		return fail(canonical, "replaced after validation", remedySiteRootChanged, SiteIssueGap)
+	}
+
+	// Keep the final directory pinned without doubling the descriptor
+	// cost of deep paths during the second walk.
+	for len(w.stack) > 1 {
+		_ = w.stack[0].dir.Close()
+		w.stack = w.stack[1:]
+	}
+
+	// Replay from the declaration, including entries discarded by an
+	// absolute link or "..". Identical targets imply identical lookup names.
+	var check siteRootWalk
+	defer check.close()
+	if check.resolve(declared, c.home) != nil || !slices.Equal(w.steps, check.steps) {
+		return fail(declared, "mapping changed during validation", remedySiteRootChanged, SiteIssueGap)
 	}
 
 	st := info.Sys().(*syscall.Stat_t)
 	root = SiteRoot{Path: canonical, Dev: uint64(st.Dev), Ino: st.Ino, UID: finalUID}
-	name, eligible, err := siteOwner(finalUID)
 	switch {
-	case err != nil:
+	case ownerErr != nil:
 		src.Uses &^= SiteUseFileAction | SiteUseAccountResponse
-		issues = append(issues, newSiteIssue(src, canonical, "owner lookup failed: "+err.Error(), remedySiteRootOwner, SiteIssueGap))
+		issues = append(issues, newSiteIssue(src, canonical, "owner lookup failed: "+ownerErr.Error(), remedySiteRootOwner, SiteIssueGap))
 	case eligible:
 		root.Account = name
 	default:

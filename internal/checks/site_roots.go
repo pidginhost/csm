@@ -53,6 +53,8 @@ type SiteSource struct {
 type siteRootCandidate struct {
 	Path   string
 	Source SiteSource
+	// UserDir must still start at the account home checked during expansion.
+	home *apacheUserHome
 }
 
 // SiteRoot is one validated site directory and every source naming it.

@@ -214,7 +214,7 @@ func apacheSiteRoots(asm apacheAssembly) ([]siteRootCandidate, []SiteIssue) {
 	return x.roots, x.issues
 }
 
-func (x *apacheSiteRootExtractor) root(path string, src SiteSource) {
+func (x *apacheSiteRootExtractor) root(path string, src SiteSource, home *apacheUserHome) {
 	src.Family = platform.WSApache
 	src.Uses = siteSourceUses(src.Conditional)
 	key := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s\x00%t", path, src.Kind, src.File, src.Line, src.Path, src.Conditional)
@@ -222,7 +222,7 @@ func (x *apacheSiteRootExtractor) root(path string, src SiteSource) {
 		return
 	}
 	x.seen[key] = true
-	x.roots = append(x.roots, siteRootCandidate{Path: path, Source: src})
+	x.roots = append(x.roots, siteRootCandidate{Path: path, Source: src, home: home})
 }
 
 func (x *apacheSiteRootExtractor) issue(src SiteSource, path, reason, remedy string) {
@@ -271,7 +271,7 @@ func (x *apacheSiteRootExtractor) documentRoot(v apacheSetting, file string, lin
 		x.issue(src, src.Path, reason, remedy)
 		return
 	}
-	x.root(path, src)
+	x.root(path, src, nil)
 }
 
 var apacheAliasKinds = map[string]string{
@@ -305,7 +305,7 @@ func (x *apacheSiteRootExtractor) alias(line apacheConfigLine, fields []string, 
 	case !filepath.IsAbs(target):
 		x.issue(src, target, "relative path", remedyApacheLiteralPath)
 	default:
-		x.root(filepath.Clean(target), src)
+		x.root(filepath.Clean(target), src, nil)
 	}
 }
 
@@ -512,7 +512,7 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 			x.issue(at, home.path, home.reason, home.remedy)
 		} else if home.path != "" {
 			for _, d := range dirs {
-				x.userDirFolder(home.path, d, mapCond)
+				x.userDirFolder(&home, d, mapCond)
 			}
 		}
 	}
@@ -522,6 +522,8 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 // directive and condition that determine the authority of each source.
 type apacheUserHome struct {
 	path, reason, remedy string
+	account              string
+	info                 os.FileInfo
 }
 
 func userDirHome(a platform.SiteAccount, bases []string) apacheUserHome {
@@ -531,7 +533,7 @@ func userDirHome(a platform.SiteAccount, bases []string) apacheUserHome {
 		inBase = inBase || filepath.IsAbs(a.Home) && filepath.Dir(home) == filepath.Clean(b)
 	}
 	if !inBase || slices.Contains(strings.Split(a.Home, "/"), "..") {
-		return apacheUserHome{a.Home, "home outside account bases", remedyApacheHomeBase}
+		return apacheUserHome{path: a.Home, reason: "home outside account bases", remedy: remedyApacheHomeBase}
 	}
 	info, err := osFS.Lstat(home)
 	link := err == nil && info.Mode()&os.ModeSymlink != 0
@@ -544,12 +546,12 @@ func userDirHome(a platform.SiteAccount, bases []string) apacheUserHome {
 		return apacheUserHome{}
 	}
 	if err != nil {
-		return apacheUserHome{home, "home unreadable", remedyApacheHomeOwner}
+		return apacheUserHome{path: home, reason: "home unreadable", remedy: remedyApacheHomeOwner}
 	}
 	if uid, _, ok := sensitiveFileOwnership(info); link || !ok || uid != a.UID {
-		return apacheUserHome{home, "home not owned by the account", remedyApacheHomeOwner}
+		return apacheUserHome{path: home, reason: "home not owned by the account", remedy: remedyApacheHomeOwner}
 	}
-	return apacheUserHome{path: home}
+	return apacheUserHome{path: home, account: a.Name, info: info}
 }
 
 type apacheFolderStatus uint8
@@ -583,7 +585,7 @@ func (x *apacheSiteRootExtractor) folderStatus(path string) apacheFolderStatus {
 
 // mod_userdir selects the first successful stat, even for a non-directory.
 // An earlier uncertain result limits later alternatives to scan evidence.
-func (x *apacheSiteRootExtractor) userDirFolder(home string, d apacheSetting, mapCond bool) {
+func (x *apacheSiteRootExtractor) userDirFolder(home *apacheUserHome, d apacheSetting, mapCond bool) {
 	uncertain := d.conditional || mapCond
 	for _, alt := range d.args {
 		if userDirAlternativeReason(alt) != "" {
@@ -591,7 +593,7 @@ func (x *apacheSiteRootExtractor) userDirFolder(home string, d apacheSetting, ma
 			continue
 		}
 		// Preserve trailing slashes and /. for the kernel's directory check.
-		path := home + "/" + alt
+		path := home.path + "/" + alt
 		src := SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: uncertain}
 		switch x.folderStatus(path) {
 		case folderAbsent:
@@ -602,7 +604,7 @@ func (x *apacheSiteRootExtractor) userDirFolder(home string, d apacheSetting, ma
 		case folderNotDirectory:
 			return
 		case folderDirectory:
-			x.root(filepath.Clean(path), src)
+			x.root(filepath.Clean(path), src, home)
 			return
 		}
 	}
