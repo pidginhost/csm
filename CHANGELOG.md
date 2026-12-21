@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Fixed
+
+- The roadmap now distinguishes current HAProxy and container coverage from the checks needed to close the gaps.
+
 ## [4.21.0] - 2026-12-20
 
 ### Highlights

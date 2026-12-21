@@ -703,24 +703,35 @@ where ModSecurity runs without the CSM rules.
 
 ### Load balancer and container host blind spots
 
-**Problem:** on a load balancer CSM reads only the log of haproxy running as
-the packaged `haproxy.service`. `csm doctor` warns about haproxy in a
-container or another service, but CSM does not read its log. Scanner,
-request flood and crawl checks do not run on haproxy traffic, because its
-default log format carries no user agent. On container hosts, blocks of
-forwarded traffic do not reach containers attached through macvlan or ipvlan,
-or flows on a flowtable fast path, and nothing reports either as unprotected.
+**Problem:** CSM reads haproxy requests only from the journal of the packaged
+`haproxy.service`. For haproxy in containers or other services, `csm doctor`
+gives one warning without identifying which instances it misses.
+The journal reader checks only login attempts. The default HTTP log omits
+the user agent, and even when haproxy records it, CSM skips scanner, request
+flood and crawl checks on that log.
+
+On container hosts, macvlan and ipvlan traffic and flows on a flowtable
+fast path can bypass forwarded traffic blocks without a warning.
 See [haproxy log source](docs/src/detection-realtime.md#haproxy-log-source)
 and [forwarded traffic](docs/src/firewall.md#forwarded-traffic).
 
-**Acceptance:** haproxy in a container or another service is read with the
-same sender verification as the packaged service, or `csm doctor` names why
-it cannot be; with a log format that carries the user agent, scanner, flood
-and crawl checks cover haproxy traffic and a recorded load balancer stream
-raises no flood finding for a verified search engine; a block drops traffic
-to a container on a macvlan or ipvlan network and to a flow offloaded to a
-flowtable, or `csm doctor` reports each such network or flowtable as
-outside the block; the documented limits shrink to match.
+**Acceptance:** staged.
+
+1. Run the packaged service alongside a container and a second unit. CSM
+   keeps reading the packaged service. For each additional instance, CSM
+   reads its log with equivalent sender verification or `csm doctor`
+   identifies the instance and explains why it cannot be read.
+   Entries from untrusted senders are ignored. Unverified client addresses
+   can only raise alerts.
+2. Replay a recorded haproxy HTTP log with user agents. Each scanner, request
+   flood and crawl sample raises the expected finding. A verified search
+   engine at the same request rate raises no flood finding.
+3. With `block_forwarded` enabled, test macvlan and ipvlan containers
+   separately and block a source after its flow enters a flowtable fast
+   path. In each case traffic from the blocked source stops or `csm doctor`
+   names the uncovered network or flowtable. Existing exemptions still
+   apply. Disabling `block_forwarded` leaves forwarded traffic alone.
+4. Update both guides to list the remaining limits.
 
 **Size:** L.
 
