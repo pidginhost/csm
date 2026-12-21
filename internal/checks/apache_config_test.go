@@ -638,8 +638,8 @@ func TestAssembleApacheConfigLineNumbers(t *testing.T) {
 }
 
 // ServerRoot changes apply in directive order, carry across include
-// boundaries and resolve relative values against the current root. An
-// invalid value leaves the base unknown until a valid one replaces it.
+// boundaries and leave the base unknown after a relative or invalid value
+// until an absolute value replaces it.
 func TestAssembleApacheConfigTracksServerRoot(t *testing.T) {
 	root := t.TempDir()
 	main := filepath.Join(root, "conf", "httpd.conf")
@@ -680,8 +680,8 @@ func TestAssembleApacheConfigTracksServerRoot(t *testing.T) {
 		{inc, "ServerRoot " + sub, 2, alt},
 		{main, "D", 5, sub},
 		{main, "ServerRoot rel", 6, sub},
-		{main, "E", 7, filepath.Join(sub, "rel")},
-		{main, `ServerRoot "a b" c`, 8, filepath.Join(sub, "rel")},
+		{main, "E", 7, ""},
+		{main, `ServerRoot "a b" c`, 8, ""},
 		{main, "F", 9, ""},
 		{abs, "H", 1, ""},
 		{main, "ServerRoot " + final, 12, ""},
@@ -764,23 +764,24 @@ func TestAssembleApacheConfigDetailedIssues(t *testing.T) {
 	cycle := filepath.Join(root, "cycle.conf")
 	locked := filepath.Join(root, "opt", "a.conf")
 	writeApacheConf(t, locked, "Locked\n")
-	writeApacheConf(t, cycle, "Include cycle.conf\n")
+	writeApacheConf(t, cycle, "Include "+cycle+"\n")
 	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	writeApacheConf(t, main, strings.Join([]string{
 		"IncludeOptional missing.conf",
 		"IncludeOptional opt/*.conf",
-		"Include required.conf",
-		"Include empty/*.conf",
-		"Include cycle.conf",
+		// Once a read fails only absolute targets are independent.
+		"Include " + filepath.Join(root, "required.conf"),
+		"Include " + filepath.Join(root, "empty/*.conf"),
+		"Include " + cycle,
 		`Bad "quote`,
 		"<Directory /srv>",
 		"</VirtualHost>",
 		"</Directory>",
 		"Include a b",
 		"Include ${X}/a.conf",
-		"IncludeOptional empty/*.conf",
+		"IncludeOptional " + filepath.Join(root, "empty/*.conf"),
 		"<Location /x>",
 	}, "\n"))
 	withDeniedPaths(t, locked)
@@ -886,5 +887,139 @@ func TestApacheAssemblyFinalServerRoot(t *testing.T) {
 				t.Fatalf("final ServerRoot = %q, last line root = %q; want %q, %q", got.ServerRoot, last.ServerRoot, tc.final, lastRoot)
 			}
 		})
+	}
+}
+
+func TestApacheAssemblyUnknownBase(t *testing.T) {
+	for _, tc := range []struct{ name, directive string }{
+		{"relative root", "ServerRoot rel"},
+		{"unterminated root", `sErVeRrOoT "/srv/new`},
+		{"unterminated variable directive", `${SETTING} "/srv/new`},
+		{"malformed include", `Include "base.conf`},
+		{"unresolved include", "IncludeOptional ${CONFIG}/base.conf"},
+		{"missing required file", "Include missing.conf"},
+		{"cycle", "Include apache2.conf"},
+		{"unreadable file", "IncludeOptional locked/base.conf"},
+		{"unreadable directory", "Include locked"},
+		{"unreadable glob", "IncludeOptional locked/*.conf"},
+		{"mismatched close", "</IfDefine>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			main := filepath.Join(dir, "apache2.conf")
+			writeApacheConf(t, filepath.Join(dir, "late.conf"), "Wrong\n")
+			writeApacheConf(t, filepath.Join(dir, "rel", "late.conf"), "Wrong\n")
+			locked := filepath.Join(dir, "locked")
+			base := filepath.Join(locked, "base.conf")
+			writeApacheConf(t, base, "ServerRoot /srv/new\n")
+			withDeniedPaths(t, locked, base)
+			writeApacheConf(t, main, tc.directive+"\nInclude late.conf\nAfter\n")
+			got := assembleApacheConfigDetailed(main)
+			last := got.Lines[len(got.Lines)-1]
+			if got.ServerRoot != "" || last.ServerRoot != "" || strings.Contains(joined(assembledText(got.Lines)), "Wrong") {
+				t.Fatalf("used a guessed base: %+v", got)
+			}
+			want := webConfigIssue{File: main, Line: 2, Target: "late.conf", Reason: "include base unknown"}
+			if len(got.Issues) != 2 || got.Issues[1] != want {
+				t.Fatalf("issues = %+v, want second issue %+v", got.Issues, want)
+			}
+		})
+	}
+}
+
+func TestApacheAssemblyIncludeScopeBoundaries(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "apache2.conf")
+	child := filepath.Join(dir, "child.conf")
+	writeApacheConf(t, child, "</VirtualHost>\nChild\n<VirtualHost *:443>\nInner\n")
+	writeApacheConf(t, main, "<VirtualHost *:80>\nInclude child.conf\nParent\n</VirtualHost>\nTail\n")
+	got := assembleApacheConfigDetailed(main)
+	want := []webConfigIssue{
+		{File: child, Line: 1, Reason: "mismatched container"},
+		{File: child, Line: 3, Reason: "unclosed container"},
+	}
+	if !reflect.DeepEqual(got.Issues, want) {
+		t.Errorf("issues = %+v, want %+v", got.Issues, want)
+	}
+	var walked []string
+	valid := walkApacheLines(got.Lines, func(_ apacheConfigLine, fields []string, ctx apacheLineContext) {
+		walked = append(walked, fields[0]+"@"+strconv.Itoa(ctx.VHostID))
+	})
+	if valid || joined(walked) != "Child@1|Inner@2|Parent@1|Tail@0" {
+		t.Errorf("walk = %v, valid %v", walked, valid)
+	}
+}
+
+func TestApacheAssemblyRelativeMainPath(t *testing.T) {
+	for _, rel := range []string{"apache2.conf", "conf/httpd.conf"} {
+		t.Run(rel, func(t *testing.T) {
+			dir := t.TempDir()
+			main := filepath.Join(dir, rel)
+			writeApacheConf(t, main, "Include site.conf\n")
+			writeApacheConf(t, filepath.Join(dir, "site.conf"), "DocumentRoot htdocs\n")
+			t.Chdir(filepath.Dir(main))
+			got := assembleApacheConfigDetailed(filepath.Base(main))
+			if got.ServerRoot != dir || len(got.Issues) != 0 {
+				t.Fatalf("assembly = %+v, want root %q", got, dir)
+			}
+			requireApacheLocs(t, got.Lines, []apacheLoc{{filepath.Join(dir, "site.conf"), "DocumentRoot htdocs", 1, dir}})
+		})
+	}
+}
+
+func TestApacheAssemblyPartialGlob(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "httpd.conf")
+	locked := filepath.Join(dir, "sites-b")
+	a := filepath.Join(dir, "sites-a", "one.conf")
+	c := filepath.Join(dir, "sites-c", "two.conf")
+	writeApacheConf(t, main, "IncludeOptional sites-*/*.conf\nAfter\nServerRoot "+dir+"\nInclude late.conf\n")
+	writeApacheConf(t, a, "ServerRoot "+dir+"\n")
+	writeApacheConf(t, filepath.Join(locked, "hidden.conf"), "ServerRoot /srv/new\n")
+	writeApacheConf(t, c, "Include late.conf\nIndependent\n")
+	late := filepath.Join(dir, "late.conf")
+	writeApacheConf(t, late, "Restored\n")
+	withDeniedPaths(t, locked)
+	got := assembleApacheConfigDetailed(main)
+	if got.ServerRoot != dir || len(got.Issues) != 2 || got.Issues[0].Reason != "include directory unreadable" ||
+		got.Issues[1] != (webConfigIssue{File: c, Line: 1, Target: "late.conf", Reason: "include base unknown"}) {
+		t.Fatalf("assembly = %+v", got)
+	}
+	requireApacheLocs(t, got.Lines, []apacheLoc{
+		{a, "ServerRoot " + dir, 1, ""},
+		{c, "Independent", 2, ""},
+		{main, "After", 2, ""},
+		{main, "ServerRoot " + dir, 3, ""},
+		{late, "Restored", 1, dir},
+	})
+}
+
+func TestApacheAssemblyEmptyMainPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeApacheConf(t, "unrelated.conf", "ServerRoot /srv/other\n")
+	got := assembleApacheConfigDetailed("")
+	if len(got.Lines) != 0 || got.ServerRoot != "" || len(got.Issues) != 1 || got.Issues[0].File != "" || got.Issues[0].Line != 0 {
+		t.Fatalf("empty main path should report a read failure, got %+v", got)
+	}
+}
+
+func TestApacheAssemblyNestedUnclosedScopes(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "httpd.conf")
+	outer := filepath.Join(dir, "outer.conf")
+	inner := filepath.Join(dir, "inner.conf")
+	writeApacheConf(t, main, "Include outer.conf\nServerRoot "+dir+"\nTail\n")
+	writeApacheConf(t, outer, "<VirtualHost *:80>\nInclude inner.conf\n")
+	writeApacheConf(t, inner, "<IfModule x>\nServerRoot "+dir+"\nInside\n")
+	got := assembleApacheConfigDetailed(main)
+	if got.ServerRoot != dir || len(got.Issues) != 3 || got.Issues[1].File != inner || got.Issues[2].File != outer {
+		t.Fatalf("assembly = %+v", got)
+	}
+	var walked []string
+	valid := walkApacheLines(got.Lines, func(_ apacheConfigLine, fields []string, ctx apacheLineContext) {
+		walked = append(walked, fields[0]+"@"+strconv.Itoa(ctx.VHostID)+"/"+strconv.FormatBool(ctx.Condition != ""))
+	})
+	if valid || joined(walked) != "ServerRoot@1/true|Inside@1/true|ServerRoot@0/false|Tail@0/false" {
+		t.Errorf("walk = %v, valid %v", walked, valid)
 	}
 }

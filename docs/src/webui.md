@@ -716,6 +716,10 @@ These produce warnings:
 
 Quotes in ignored section suffixes do not cause warnings.
 
+Apache snippets inherit the section that includes them. Each snippet must close its own sections.
+If a relative or malformed `ServerRoot` or an unreadable include leaves the base unknown, the audit skips relative includes.
+It still reads absolute includes and resumes relative ones once an unconditional absolute `ServerRoot` establishes the base.
+
 Which configuration the audit reads depends on the host:
 
 - On Apache or cPanel hosts, a configured Apache root takes precedence over default locations. A missing selected main configuration never falls back to another tree.
