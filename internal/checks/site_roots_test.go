@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -218,5 +219,65 @@ func TestRunParallelSiteRootsPerRun(t *testing.T) {
 		if detections != run {
 			t.Fatalf("after run %d: %d discoveries, want one per run", run, detections)
 		}
+	}
+}
+
+// A caller waiting on the run's discovery stops at its own deadline with an
+// incomplete snapshot; the discovery goes on for the callers still waiting.
+func TestSiteRootsRunWaitHonorsCallerContext(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	prev := siteRootsPlatform
+	t.Cleanup(func() { siteRootsPlatform = prev })
+	siteRootsPlatform = func() platform.Info {
+		close(started)
+		<-release
+		return platform.Info{ApacheState: platform.ServiceInactive, NginxState: platform.ServiceInactive}
+	}
+	run := WithSiteRoots(context.Background(), nil)
+	full := make(chan SiteRoots)
+	go func() { full <- siteRootsFrom(run, nil) }()
+	<-started
+
+	short, cancel := context.WithCancel(run)
+	cancel()
+	got := siteRootsFrom(short, nil)
+	if got.Complete || len(got.Roots) != 0 || len(got.Issues) != 1 || got.Issues[0].Severity != SiteIssueGap ||
+		got.Issues[0].Reason != "discovery cancelled: context canceled" {
+		t.Fatalf("short caller got %+v, want an incomplete cancellation gap", got)
+	}
+	close(release)
+	if s := <-full; !s.Complete || len(s.Issues) != 0 {
+		t.Fatalf("waiting caller got %+v, want the full discovery", s)
+	}
+	// A later short caller gets the finished result, not a cancellation.
+	late, cancelLate := context.WithCancel(run)
+	cancelLate()
+	if s := siteRootsFrom(late, nil); !s.Complete {
+		t.Fatalf("caller after discovery got %+v", s)
+	}
+}
+
+// Deepest uses the index built once with the snapshot: a lookup allocates
+// nothing per root.
+func TestSiteRootsDeepestIndexBuiltOnce(t *testing.T) {
+	r := siteRootsResolver{ctx: context.Background(), byPath: map[string]int{}}
+	for i := range 500 {
+		r.roots = append(r.roots, SiteRoot{Path: fmt.Sprintf("/srv/site%03d", i)})
+	}
+	s := r.snapshot()
+	for _, snap := range []SiteRoots{s, s.clone()} {
+		if allocs := testing.AllocsPerRun(50, func() { snap.Deepest("/srv/site123/wp-admin/x.php") }); allocs > 1 {
+			t.Fatalf("Deepest allocated %.0f times per lookup", allocs)
+		}
+		if root, ok := snap.Deepest("/srv/site123/wp-admin/x.php"); !ok || root.Path != "/srv/site123" {
+			t.Fatalf("Deepest = %q %t", root.Path, ok)
+		}
+	}
+	// A caller that changed its copy still gets answers from its own roots.
+	c := s.clone()
+	c.Roots = c.Roots[:10]
+	if root, ok := c.Deepest("/srv/site123/x.php"); ok {
+		t.Fatalf("trimmed copy returned %q", root.Path)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/platform"
 )
 
@@ -32,7 +33,7 @@ const (
 	remedySiteRootOwner   = "Fix the local account records or the UID_MIN setting so the site owner can be resolved."
 	remedySiteService     = "Check that systemctl can report the web server service, then rerun discovery."
 	remedySiteMainFile    = "Set web_server.config_dir to the directory holding the main configuration file."
-	remedySiteLiteSpeed   = "List the LiteSpeed document roots in account_roots."
+	remedySiteLiteSpeed   = "Native LiteSpeed configuration is not read yet. List its sites in account_roots to scan them; discovery still stays incomplete."
 	remedySiteConfigured  = "Create the directory or correct the account_roots entry."
 	remedySiteCancelled   = "Rerun the scan; the next run discovers again."
 )
@@ -123,6 +124,23 @@ type SiteRoots struct {
 	Roots    []SiteRoot
 	Issues   []SiteIssue
 	Complete bool
+
+	// index is built with the snapshot and shared, read-only, by its copies.
+	index *siteRootIndex
+}
+
+// siteRootIndex answers Deepest without rebuilding per lookup.
+type siteRootIndex struct {
+	paths    []string
+	docroots *DocrootIndex
+}
+
+func newSiteRootIndex(roots []SiteRoot) *siteRootIndex {
+	paths := make([]string, len(roots))
+	for i, r := range roots {
+		paths[i] = r.Path
+	}
+	return &siteRootIndex{paths: paths, docroots: NewDocrootIndex(paths)}
 }
 
 // newSiteIssue builds an issue with every text field escaped. Configuration
@@ -191,18 +209,27 @@ func (r SiteRoot) Uses() SiteUse {
 // deepest ancestor: /srv/site-old is not inside /srv/site.
 func (s SiteRoots) Deepest(path string) (SiteRoot, bool) {
 	path = filepath.Clean(path)
-	paths := make([]string, len(s.Roots))
-	for i, r := range s.Roots {
-		paths[i] = r.Path
+	idx := s.index
+	// A literal, or a copy whose caller changed its roots, needs its own.
+	if idx == nil || len(idx.paths) != len(s.Roots) {
+		idx = newSiteRootIndex(s.Roots)
 	}
-	i, ok := slices.BinarySearch(paths, path)
-	if !ok {
-		i, ok = slices.BinarySearch(paths, NewDocrootIndex(paths).Lookup(path))
+	i, ok := idx.find(path)
+	if ok && s.Roots[i].Path != idx.paths[i] {
+		idx = newSiteRootIndex(s.Roots)
+		i, ok = idx.find(path)
 	}
 	if !ok {
 		return SiteRoot{}, false
 	}
 	return cloneSiteRoot(s.Roots[i]), true
+}
+
+func (x *siteRootIndex) find(path string) (int, bool) {
+	if i, ok := slices.BinarySearch(x.paths, path); ok {
+		return i, true
+	}
+	return slices.BinarySearch(x.paths, x.docroots.Lookup(path))
 }
 
 // Nested returns every root strictly inside root, whatever its owner. A
@@ -259,11 +286,13 @@ func (s SiteRoots) clone() SiteRoots {
 
 type siteRootsRunKey struct{}
 
-// siteRootsRun is the discovery of one run, made on first use.
+// siteRootsRun is the discovery of one run, made on first use. done closes
+// once snap is set.
 type siteRootsRun struct {
 	ctx  context.Context
 	cfg  *config.Config
 	once sync.Once
+	done chan struct{}
 	snap SiteRoots
 }
 
@@ -275,20 +304,43 @@ func WithSiteRoots(ctx context.Context, cfg *config.Config) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	run := &siteRootsRun{cfg: cfg}
+	run := &siteRootsRun{cfg: cfg, done: make(chan struct{})}
 	run.ctx = context.WithValue(ctx, siteRootsRunKey{}, run)
 	return run.ctx
 }
 
 // siteRootsFrom returns the run's snapshot, or a fresh one outside a run.
+// A caller whose own context ends first gets an incomplete snapshot; the
+// run's discovery continues for the others.
 func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
-	if ctx != nil {
-		if run, ok := ctx.Value(siteRootsRunKey{}).(*siteRootsRun); ok {
-			run.once.Do(func() { run.snap = ResolveSiteRoots(run.ctx, run.cfg) })
-			return run.snap.clone()
-		}
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return ResolveSiteRoots(ctx, cfg)
+	run, ok := ctx.Value(siteRootsRunKey{}).(*siteRootsRun)
+	if !ok {
+		return ResolveSiteRoots(ctx, cfg)
+	}
+	run.once.Do(func() {
+		obs.SafeGo("site-roots", func() {
+			// A panic leaves the zero snapshot, which is incomplete.
+			defer close(run.done)
+			run.snap = ResolveSiteRoots(run.ctx, run.cfg)
+		})
+	})
+	select {
+	case <-run.done:
+		return run.snap.clone()
+	default:
+	}
+	select {
+	case <-run.done:
+		return run.snap.clone()
+	case <-ctx.Done():
+		var r siteRootsResolver
+		r.ctx = ctx
+		r.stopped()
+		return r.snapshot()
+	}
 }
 
 // ResolveSiteRoots discovers the site roots of a host without a hosting
@@ -304,14 +356,17 @@ func ResolveSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
 		return r.snapshot()
 	}
 	info := siteRootsPlatform()
+	// Panel roots come from the panel paths. Incomplete, so a consumer that
+	// reads this by mistake holds purges back instead of retiring findings.
 	if info.Panel != platform.PanelNone {
-		return SiteRoots{Complete: true}
+		return SiteRoots{}
 	}
 	for _, src := range info.SiteConfigSources() {
 		r.family(src)
 	}
 	if info.WebServer == platform.WSLiteSpeed {
-		r.add(SiteSource{Family: platform.WSLiteSpeed}, "", "LiteSpeed configuration is not read by site discovery", remedySiteLiteSpeed, SiteIssueWarn)
+		// Its sites are unknown, whatever account_roots lists.
+		r.add(SiteSource{Family: platform.WSLiteSpeed}, "", "native LiteSpeed configuration is not read yet", remedySiteLiteSpeed, SiteIssueGap)
 	}
 	if cfg != nil {
 		r.configured(cfg.AccountRoots)
@@ -345,7 +400,7 @@ func (r *siteRootsResolver) stopped() bool {
 func (r *siteRootsResolver) snapshot() SiteRoots {
 	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
 	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
-	return SiteRoots{Roots: r.roots, Issues: r.issues, Complete: !gap}
+	return SiteRoots{Roots: r.roots, Issues: r.issues, Complete: !gap, index: newSiteRootIndex(r.roots)}
 }
 
 // family reads one web server family when its service is running. A

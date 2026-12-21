@@ -265,7 +265,10 @@ func TestResolveSiteRootsServiceStates(t *testing.T) {
 		{name: "broken active include", apache: I, nginx: A, broken: true, reads: map[string]int{siteNginxMain: 1, "@/etc/nginx/missing.conf": 1},
 			want: []string{nginxRoot, nginxSrc, "gap nginx  " + siteNginxMain + ":6 @/etc/nginx/missing.conf: unreadable: fstatat @/etc/nginx/missing.conf: no such file or directory", "complete=false"}},
 		{name: "litespeed alone", apache: I, nginx: I, primary: platform.WSLiteSpeed,
-			want: []string{"warn litespeed  :0 : LiteSpeed configuration is not read by site discovery", "complete=true"}},
+			want: []string{"gap litespeed  :0 : native LiteSpeed configuration is not read yet", "complete=false"}},
+		{name: "litespeed with configured roots", apache: I, nginx: I, primary: platform.WSLiteSpeed, cfg: &config.Config{AccountRoots: []string{"@/var/www/a"}},
+			want: []string{"root @/var/www/a uid=" + strconv.Itoa(os.Geteuid()) + " account=", "  - account_roots :0 @/var/www/a links= cond=false SGF-",
+				"gap litespeed  :0 : native LiteSpeed configuration is not read yet", "complete=false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newSiteDiscovery(t)
@@ -288,7 +291,14 @@ func TestResolveSiteRootsServiceStates(t *testing.T) {
 					i.OS = platform.OSUnknown
 				}
 			})
-			d.expect(t, ResolveSiteRoots(context.Background(), tc.cfg), tc.want...)
+			cfg := tc.cfg
+			if cfg != nil {
+				cfg = &config.Config{}
+				for _, root := range tc.cfg.AccountRoots {
+					cfg.AccountRoots = append(cfg.AccountRoots, strings.ReplaceAll(root, "@", d.root))
+				}
+			}
+			d.expect(t, ResolveSiteRoots(context.Background(), cfg), tc.want...)
 			want := tc.reads
 			if want == nil {
 				want = map[string]int{}
@@ -311,8 +321,10 @@ func TestResolveSiteRootsPanelNeutral(t *testing.T) {
 			d.conf(t, "etc/nginx/nginx.conf", "http {\n server {\n  root @/var/www/shop;\n }\n}\n")
 			d.set(func(i *platform.Info) { bothActive(i); i.Panel = panel })
 			got := ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("var/www/*")}})
-			if !reflect.DeepEqual(got, SiteRoots{Complete: true}) {
-				t.Fatalf("panel %s snapshot %+v, want neutral", panel, got)
+			// Incomplete without issues: a consumer that reads it by mistake
+			// holds purges back instead of retiring panel findings.
+			if !reflect.DeepEqual(got, SiteRoots{}) {
+				t.Fatalf("panel %s snapshot %+v, want neutral and incomplete", panel, got)
 			}
 			if reads := d.takeReads(); len(reads) != 0 {
 				t.Fatalf("panel %s read %v", panel, reads)
@@ -502,6 +514,25 @@ func TestResolveSiteRootsConfiguredRoots(t *testing.T) {
 			"  - account_roots :0 @/srv/alias links= cond=false S---",
 			"gap apache DocumentRoot "+siteApacheMain+":1 @/var/www/bob: link target has a different owner",
 			"complete=false")
+	})
+
+	t.Run("jail mounts are never descended", func(t *testing.T) {
+		d := newSiteDiscovery(t)
+		d.dir(t, "home/alice/www/site")
+		d.dir(t, "home/virtfs/alice/site")
+		jail := d.p("home/virtfs")
+		withJailMountRoots(t, jail)
+		rec := recordSitePaths(t)
+		d.expect(t, ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{d.p("home/*/*/site"), d.p("home/virtfs/*")}}),
+			"root @/home/alice/www/site uid="+self+" account=",
+			"  - account_roots :0 @/home/alice/www/site links= cond=false SGF-",
+			"warn - account_roots :0 @/home/virtfs/*: account_roots pattern matches no directory",
+			"complete=true")
+		for _, p := range rec.paths() {
+			if isPathWithinOrEqual(p, jail) {
+				t.Errorf("expansion touched jail path %s", p)
+			}
+		}
 	})
 
 	t.Run("jail mounts are pruned", func(t *testing.T) {
@@ -806,4 +837,41 @@ func TestResolveSiteRootsCancelledMidway(t *testing.T) {
 				"gap -  :0 : discovery cancelled: context canceled", "complete=false")...)
 		})
 	}
+}
+
+// pathRecordOS records every path the scan filesystem is asked about.
+type pathRecordOS struct {
+	OS
+	mu   *sync.Mutex
+	seen *[]string
+}
+
+func (o pathRecordOS) note(name string) {
+	o.mu.Lock()
+	*o.seen = append(*o.seen, name)
+	o.mu.Unlock()
+}
+
+func (o pathRecordOS) ReadDir(name string) ([]os.DirEntry, error) {
+	o.note(name)
+	return o.OS.ReadDir(name)
+}
+
+func (o pathRecordOS) Stat(name string) (os.FileInfo, error) { o.note(name); return o.OS.Stat(name) }
+
+func (o pathRecordOS) Lstat(name string) (os.FileInfo, error) { o.note(name); return o.OS.Lstat(name) }
+
+func (o pathRecordOS) paths() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(*o.seen)
+}
+
+func recordSitePaths(t *testing.T) pathRecordOS {
+	t.Helper()
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	rec := pathRecordOS{OS: prev, mu: &sync.Mutex{}, seen: &[]string{}}
+	osFS = rec
+	return rec
 }
