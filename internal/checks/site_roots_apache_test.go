@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/platform"
@@ -461,12 +462,17 @@ func TestApacheSiteRootsUserDir(t *testing.T) {
 
 	runApacheRootsCases(t, []apacheRootsCase{
 		{
-			// A folder that cannot be checked may be the one served, so
-			// the alternatives after it are scan evidence only.
-			name:       "an unreadable per-user folder is a gap",
-			files:      map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir loop public_html\n"},
-			wantRoots:  []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/public_html = UserDir public_html @/main.conf:2", "@/home/eve/public_html = UserDir public_html @/main.conf:2 cond"},
-			wantIssues: []string{"gap @/main.conf:2 UserDir @/home/eve/loop: per-user folder unreadable"},
+			// apr_stat fails the same way for the web server worker, so
+			// mod_userdir moves to the next alternative. A tenant link
+			// must not make discovery incomplete.
+			name:      "a looping per-user folder is absent",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir loop public_html\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/public_html = UserDir public_html @/main.conf:2", "@/home/eve/public_html = UserDir public_html @/main.conf:2"},
+		},
+		{
+			name:      "a per-user folder whose link names too long a path is absent",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir long public_html\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/public_html = UserDir public_html @/main.conf:2", "@/home/eve/public_html = UserDir public_html @/main.conf:2"},
 		},
 	}, func(t *testing.T, root string) {
 		userDirHomes("alice", "eve")(t, root)
@@ -475,6 +481,33 @@ func TestApacheSiteRootsUserDir(t *testing.T) {
 		}
 		if err := os.Symlink("loop", filepath.Join(root, "home/eve/loop")); err != nil {
 			t.Fatal(err)
+		}
+		// One component longer than NAME_MAX fails resolution.
+		if err := os.Symlink(strings.Repeat("n", 300), filepath.Join(root, "home/eve/long")); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	runApacheRootsCases(t, []apacheRootsCase{
+		{
+			// root and the web server worker can see a denied folder
+			// differently, so it may be the one served: the alternatives
+			// after it are scan evidence only.
+			name:       "a denied per-user folder is a gap",
+			files:      map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir denied public_html\n"},
+			wantRoots:  []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/public_html = UserDir public_html @/main.conf:2 cond"},
+			wantIssues: []string{"gap @/main.conf:2 UserDir @/home/alice/denied: per-user folder unreadable"},
+		},
+	}, func(t *testing.T, root string) {
+		userDirHomes("alice")(t, root)
+		// root reads through DAC denials, so the denial is injected.
+		prev := userDirStat
+		t.Cleanup(func() { userDirStat = prev })
+		userDirStat = func(path string) (os.FileInfo, error) {
+			if filepath.Base(path) == "denied" {
+				return nil, &os.PathError{Op: "stat", Path: path, Err: syscall.EACCES}
+			}
+			return os.Stat(path)
 		}
 	})
 

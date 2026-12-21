@@ -17,6 +17,9 @@ import (
 // siteAccounts lists the local accounts eligible to own sites.
 var siteAccounts = platform.SiteAccounts
 
+// userDirStat checks a per-user folder the way mod_userdir does, following links.
+var userDirStat = os.Stat
+
 const (
 	remedyApacheLiteralPath   = "Use a literal absolute path, or list the directory in account_roots."
 	remedyApacheServerRoot    = "Set ServerRoot once, outside conditional sections, or use an absolute path."
@@ -505,8 +508,10 @@ func (x *apacheSiteRootExtractor) userDirHome(a platform.SiteAccount, bases []st
 }
 
 // userDirFolder adds the first existing folder of d's alternatives, as
-// mod_userdir serves it. Alternatives after one that cannot be checked
-// may be shadowed by it, so they are only scan evidence.
+// mod_userdir serves it. A folder the web server worker fails to stat the
+// same way root does is absent, as translate_userdir treats it. Any other
+// failure may hide the folder that is served, so the alternatives after
+// it are only scan evidence.
 func (x *apacheSiteRootExtractor) userDirFolder(home string, d apacheSetting, mapCond bool) {
 	uncertain := false
 	for _, alt := range d.args {
@@ -515,8 +520,8 @@ func (x *apacheSiteRootExtractor) userDirFolder(home string, d apacheSetting, ma
 			continue
 		}
 		path := filepath.Join(home, alt)
-		if _, err := os.Stat(path); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		if _, err := userDirStat(path); err != nil {
+			if !userDirFolderAbsent(err) {
 				x.issue(SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional}, path, "per-user folder unreadable", remedyApacheUserDirFolder)
 				uncertain = true
 			}
@@ -525,4 +530,13 @@ func (x *apacheSiteRootExtractor) userDirFolder(home string, d apacheSetting, ma
 		x.root(path, SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional || mapCond || uncertain})
 		return
 	}
+}
+
+// userDirFolderAbsent reports a stat failure that does not depend on who
+// stats: a missing entry or a tenant link that loops or names too long a
+// path. Counting those as gaps would let any tenant make discovery
+// incomplete with one link.
+func userDirFolderAbsent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENAMETOOLONG)
 }
