@@ -14,7 +14,7 @@ func TestRefusedSiteRoot(t *testing.T) {
 		"", "relative/site", "/", "//", "/var", "/var/", "/srv", "/home", "/usr", "/opt", "/tmp",
 		"/etc", "/etc/x", "/etc/nginx/html", "//etc//x/", "/./etc/x", "/proc/1/root", "/sys/kernel",
 		"/dev/shm/site", "/boot/efi/site", "/run/user/1000", "/usr/share", "/usr//share/",
-		"/var/www/../../etc/x", "/home/u/../..",
+		"/var/www/../../etc/x", "/home/u/../..", "/var/www\x00/site",
 	}
 	for _, p := range refused {
 		if !RefusedSiteRoot(p) {
@@ -36,7 +36,7 @@ func TestRefusedSiteRoot(t *testing.T) {
 func TestInForbiddenSiteTree(t *testing.T) {
 	// Intermediate directories carry no minimum depth: only the six trees
 	// stop a descent.
-	for _, p := range []string{"/etc", "/etc/x", "//etc/", "/proc/self", "/sys", "/dev/x", "/boot", "/run/x/y", "relative", "/var/../etc"} {
+	for _, p := range []string{"/etc", "/etc/x", "//etc/", "/proc/self", "/sys", "/dev/x", "/boot", "/run/x/y", "relative", "/var/../etc", "/var/www\x00/site"} {
 		if !InForbiddenSiteTree(p) {
 			t.Errorf("InForbiddenSiteTree(%q) = false, want true", p)
 		}
@@ -85,7 +85,7 @@ func TestFirstRegularUID(t *testing.T) {
 			}
 		})
 	}
-	for _, content := range []string{"UID_MIN\n", "UID_MIN abc\n", "UID_MIN -1\n", "UID_MIN 0x3e8\n", "UID_MIN 4294967296\n", "UID_MIN 1000 2000\n"} {
+	for _, content := range []string{"UID_MIN\n", "UID_MIN=2000\n", "UID_MIN abc\n", "UID_MIN -1\n", "UID_MIN 0x3e8\n", "UID_MIN 4294967296\n", "UID_MIN 1000 2000\n"} {
 		t.Run("malformed "+content, func(t *testing.T) {
 			setLoginDefs(t, ptr(content))
 			if got, err := FirstRegularUID(); err == nil {
@@ -93,6 +93,15 @@ func TestFirstRegularUID(t *testing.T) {
 			}
 		})
 	}
+	t.Run("broken policy link", func(t *testing.T) {
+		setLoginDefs(t, nil)
+		if err := os.Symlink("missing", loginDefsPath); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := FirstRegularUID(); err == nil {
+			t.Fatalf("FirstRegularUID() = %d, nil; want a read error for a dangling link", got)
+		}
+	})
 	t.Run("unreadable", func(t *testing.T) {
 		old := loginDefsPath
 		loginDefsPath = t.TempDir() // a directory fails to read even as root
@@ -177,6 +186,43 @@ func TestSiteOwnerUIDPolicy(t *testing.T) {
 	}
 }
 
+func TestSiteOwnerLocalIdentity(t *testing.T) {
+	setLoginDefs(t, nil)
+	const alice = "alice:x:1000:1000::/home/alice:/bin/bash\n"
+	const other = "alice:x:2000:2000::/srv/other:/bin/bash\n"
+	for _, tc := range []struct {
+		name, records, want string
+	}{
+		{"duplicate name before", other + alice, ""},
+		{"duplicate name after", alice + other, ""},
+		{"reserved name", "root:x:1000:1000::/srv/site:/bin/bash\n", ""},
+		{"comments and blank lines", "# local accounts\n \t\n" + alice, "alice"},
+		{"compat entries", alice + "+::::::\n-user::::::\n", "alice"},
+		{"compat exclusion", "-alice:x:1000:1000::/home/alice:/bin/bash\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setPasswd(t, ptr(tc.records))
+			name, ok, err := SiteOwner(1000)
+			if err != nil || name != tc.want || ok != (tc.want != "") {
+				t.Fatalf("SiteOwner(1000) = %q, %v, %v; want %q", name, ok, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidAccountName(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "...", "a/b", "a b", "a\x00b", "a\nb"} {
+		if ValidAccountName(name) {
+			t.Errorf("accepted invalid account %q", name)
+		}
+	}
+	for _, name := range []string{"a", "A_1-2.test", ".hidden", "a..b"} {
+		if !ValidAccountName(name) {
+			t.Errorf("rejected account %q", name)
+		}
+	}
+}
+
 func TestSiteOwnerFailedLookup(t *testing.T) {
 	setLoginDefs(t, nil)
 	t.Run("missing account records", func(t *testing.T) {
@@ -193,7 +239,7 @@ func TestSiteOwnerFailedLookup(t *testing.T) {
 			t.Fatalf("SiteOwner with unreadable passwd = %v, %v; want a lookup failure", ok, err)
 		}
 	})
-	for _, line := range []string{"alice:x:1000\n", "alice:x:ten:1000::/home/alice:/bin/bash\n"} {
+	for _, line := range []string{"alice:x:1000\n", "alice:x:ten:1000::/home/alice:/bin/bash\n", "alice:x:1000:bad::/home/alice:/bin/bash\n"} {
 		t.Run("malformed record", func(t *testing.T) {
 			setPasswd(t, ptr(line))
 			if _, ok, err := SiteOwner(1000); err == nil || ok {

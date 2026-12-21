@@ -20,10 +20,9 @@ var (
 const defaultFirstRegularUID = 1000
 
 // siteRootComponents splits an absolute path into its nonempty components.
-// ok is false for a relative path or one with "..": a lexical answer for
-// those could differ from the directory the kernel reaches.
+// Relative paths, NULs and ".." cannot identify a directory lexically.
 func siteRootComponents(path string) (parts []string, ok bool) {
-	if !strings.HasPrefix(path, "/") {
+	if !strings.HasPrefix(path, "/") || strings.IndexByte(path, 0) >= 0 {
 		return nil, false
 	}
 	for _, c := range strings.Split(path, "/") {
@@ -76,7 +75,10 @@ func RefusedSiteRoot(path string) bool {
 func FirstRegularUID() (uint32, error) {
 	data, err := os.ReadFile(loginDefsPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return defaultFirstRegularUID, nil
+		// A dangling link is a configured policy we failed to read.
+		if _, statErr := os.Lstat(loginDefsPath); errors.Is(statErr, fs.ErrNotExist) {
+			return defaultFirstRegularUID, nil
+		}
 	}
 	if err != nil {
 		return 0, fmt.Errorf("read UID policy: %w", err)
@@ -85,7 +87,13 @@ func FirstRegularUID() (uint32, error) {
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		line, _, _ = bytes.Cut(line, []byte("#"))
 		fields := strings.Fields(string(line))
-		if len(fields) == 0 || fields[0] != "UID_MIN" {
+		if len(fields) == 0 {
+			continue
+		}
+		if strings.HasPrefix(fields[0], "UID_MIN=") {
+			return 0, fmt.Errorf("malformed UID_MIN in %s", loginDefsPath)
+		}
+		if fields[0] != "UID_MIN" {
 			continue
 		}
 		if len(fields) != 2 {
@@ -103,8 +111,8 @@ func FirstRegularUID() (uint32, error) {
 
 // SiteOwner maps a site directory's owning UID to a regular local account.
 // ok is false with a nil error when no unique eligible account exists: the
-// UID is unknown, shared by several names, root, below UID_MIN, held by an
-// invalid name or by a web service user. A non-nil error means the account
+// UID or name is ambiguous, or the account is missing, root, below UID_MIN,
+// invalid or a web service user. A non-nil error means the account
 // records or the UID policy could not be read, an attribution gap. There is
 // no login-shell test: a nologin site user is still an owner.
 func SiteOwner(uid uint32) (name string, ok bool, err error) {
@@ -116,9 +124,14 @@ func SiteOwner(uid uint32) (name string, ok bool, err error) {
 	if err != nil {
 		return "", false, fmt.Errorf("read local accounts: %w", err)
 	}
-	var names []string
+	// Attribution travels by name after the UID lookup. Both directions
+	// must be unique, even when the other name record came first.
+	nameCount := make(map[string]int)
+	matches := 0
 	for n, line := range strings.Split(string(data), "\n") {
-		if line == "" {
+		line = strings.TrimLeft(line, " \t")
+		// Comments and NIS inclusion/exclusion lines are not local users.
+		if line == "" || line[0] == '#' || line[0] == '+' || line[0] == '-' {
 			continue
 		}
 		fields := strings.Split(line, ":")
@@ -129,25 +142,30 @@ func SiteOwner(uid uint32) (name string, ok bool, err error) {
 		if err != nil {
 			return "", false, fmt.Errorf("malformed local account UID at line %d", n+1)
 		}
+		if _, err := strconv.ParseUint(fields[3], 10, 32); err != nil {
+			return "", false, fmt.Errorf("malformed local account GID at line %d", n+1)
+		}
+		nameCount[fields[0]]++
 		if uint32(id) == uid {
-			names = append(names, fields[0])
+			name = fields[0]
+			matches++
 		}
 	}
-	if len(names) != 1 || uid == 0 || uid < uidMin || !ValidAccountName(names[0]) {
+	if matches != 1 || nameCount[name] != 1 || uid == 0 || uid < uidMin || !ValidAccountName(name) {
 		return "", false, nil
 	}
-	switch names[0] {
-	case "nobody", "www-data", "apache", "nginx":
+	switch name {
+	case "root", "nobody", "www-data", "apache", "nginx":
 		return "", false, nil
 	}
-	return names[0], true, nil
+	return name, true, nil
 }
 
 // ValidAccountName reports whether name is a single account name, not a
 // path. Callers join it under account roots, so slashes, dot-only names,
 // spaces and control bytes are rejected.
 func ValidAccountName(name string) bool {
-	if name == "" || name == "." || name == ".." {
+	if strings.Trim(name, ".") == "" {
 		return false
 	}
 	for i := 0; i < len(name); i++ {

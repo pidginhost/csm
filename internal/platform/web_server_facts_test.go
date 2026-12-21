@@ -222,6 +222,24 @@ func TestSiteConfigSourcesDistroLayouts(t *testing.T) {
 	}
 }
 
+func TestSiteConfigSourcesCPanel(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "conf", "httpd.conf")
+	writeConfigFile(t, main)
+	for _, tc := range []struct {
+		os  OSFamily
+		dir string
+	}{
+		{OSUbuntu, root},
+		{OSAlma, filepath.Dir(main)},
+	} {
+		i := Info{OS: tc.os, Panel: PanelCPanel, ApacheConfigDir: tc.dir, ApacheState: ServiceActive}
+		if a := sourceFor(t, i, WSApache); a.MainFile != main || a.Err != nil {
+			t.Fatalf("cPanel %s apache source %+v, want %s", tc.os, a, main)
+		}
+	}
+}
+
 func TestSiteConfigSourcesConfigDirOverride(t *testing.T) {
 	apacheRoot, nginxRoot, custom := t.TempDir(), t.TempDir(), t.TempDir()
 	writeConfigFile(t, filepath.Join(apacheRoot, "apache2.conf"))
@@ -258,12 +276,25 @@ func TestSiteConfigSourcesConfigDirOverride(t *testing.T) {
 			t.Fatalf("apache source %+v, want the configured root", a)
 		}
 		n := sourceFor(t, got, WSNginx)
-		if strings.HasPrefix(n.MainFile, custom) {
-			t.Fatalf("nginx source %+v took the override pinned to apache", n)
+		if n.MainFile != filepath.Join(nginxRoot, "nginx.conf") || n.Err != nil {
+			t.Fatalf("nginx source %+v lost its detected root", n)
 		}
 		// The pin neither starts Apache nor hides the active Nginx.
 		if n.State != ServiceActive || sourceFor(t, got, WSApache).State != ServiceActive {
 			t.Fatalf("pin changed states: %+v", got.SiteConfigSources())
+		}
+	})
+
+	t.Run("pin preserves detected cPanel root", func(t *testing.T) {
+		base := detected(WSApache)
+		base.Panel = PanelCPanel
+		main := filepath.Join(apacheRoot, "conf", "httpd.conf")
+		writeConfigFile(t, main)
+		o := dirOnly
+		o.WebServer = wsPtr(WSNginx)
+		got := applyOverrides(base, o)
+		if a := sourceFor(t, got, WSApache); a.MainFile != main || a.Err != nil {
+			t.Fatalf("apache source %+v lost its detected root", a)
 		}
 	})
 
@@ -279,6 +310,20 @@ func TestSiteConfigSourcesConfigDirOverride(t *testing.T) {
 }
 
 func TestSiteConfigSourcesGaps(t *testing.T) {
+	t.Run("ambiguous root", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		writeConfigFile(t, filepath.Join(dir, "nginx.conf"))
+		writeConfigFile(t, filepath.Join(dir, "apache2.conf"))
+		for _, root := range []string{".", dir + "/missing/.."} {
+			i := Info{OS: OSDebian, ApacheConfigDir: root, NginxConfigDir: root}
+			for _, src := range i.SiteConfigSources() {
+				if src.Err == nil || src.MainFile != "" {
+					t.Errorf("selected %+v from ambiguous root %q", src, root)
+				}
+			}
+		}
+	})
 	t.Run("unknown path", func(t *testing.T) {
 		i := Info{OS: OSUnknown, WebServer: WSApache, ApacheConfigDir: t.TempDir(), ApacheState: ServiceActive, NginxState: ServiceActive}
 		if a := sourceFor(t, i, WSApache); a.Err == nil || a.MainFile != "" {

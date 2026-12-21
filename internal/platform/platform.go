@@ -120,10 +120,12 @@ func (i Info) SiteConfigSources() []SiteConfigSource {
 	apache := SiteConfigSource{Family: WSApache, State: i.ApacheState}
 	if root := familyRoot(i.WebServer, WSApache, i.ApacheConfigDir, i.platformApacheDir); root != "" {
 		switch {
+		case i.IsCPanel() && filepath.Base(filepath.Clean(root)) == "conf":
+			apache.MainFile = filepath.Join(root, "httpd.conf")
+		case i.IsCPanel(), i.IsRHELFamily():
+			apache.MainFile = filepath.Join(root, "conf", "httpd.conf")
 		case i.IsDebianFamily():
 			apache.MainFile = filepath.Join(root, "apache2.conf")
-		case i.IsRHELFamily():
-			apache.MainFile = filepath.Join(root, "conf", "httpd.conf")
 		}
 	}
 	nginx := SiteConfigSource{Family: WSNginx, State: i.NginxState}
@@ -138,10 +140,15 @@ func (i Info) SiteConfigSources() []SiteConfigSource {
 }
 
 func familyRoot(primary, family WebServer, current string, detected *string) string {
-	if primary == family || detected == nil {
-		return current
+	if primary != family && detected != nil {
+		current = *detected
 	}
-	return *detected
+	// Joining a relative path depends on the daemon's working directory.
+	// Cleaning ".." across a symlink can select a different tree.
+	if _, ok := siteRootComponents(current); !ok {
+		return ""
+	}
+	return current
 }
 
 func mainFileGap(src SiteConfigSource) error {
@@ -473,6 +480,7 @@ func applyOverrides(info Info, o Overrides) Info {
 	// "leave auto-detected"; a non-nil pointer always wins, even when it
 	// points at PanelNone, so operators can explicitly force a host to
 	// look panel-less.
+	panelChanged := o.Panel != nil && info.Panel != *o.Panel
 	if o.Panel != nil {
 		info.Panel = *o.Panel
 	}
@@ -486,7 +494,12 @@ func applyOverrides(info Info, o Overrides) Info {
 		info.AccessLogPaths = nil
 		info.ErrorLogPaths = nil
 		info.ModSecAuditLogPaths = nil
-		populatePaths(&info)
+		// The config directories depend on the platform, not the primary
+		// server. Keep both from the same probe when only the type is pinned.
+		if panelChanged {
+			populateConfigDirs(&info)
+		}
+		populateLogPaths(&info)
 	}
 	// When Panel or WebServer changed, recompute DomlogGlobs so the globs
 	// stay consistent with the new panel/web-server combination. Explicit
@@ -764,6 +777,14 @@ func selectWebServer(panel Panel, running map[string]bool, hasApacheBinary, hasN
 }
 
 func populatePaths(i *Info) {
+	populateConfigDirs(i)
+	populateLogPaths(i)
+	populateDomlogGlobs(i)
+}
+
+func populateConfigDirs(i *Info) {
+	i.ApacheConfigDir = ""
+	i.NginxConfigDir = ""
 	// Apache config dir. cPanel compiles Apache from source and installs
 	// under /usr/local/apache, separate from the OS package tree; that
 	// override wins over the distro default when cPanel is present.
@@ -785,7 +806,9 @@ func populatePaths(i *Info) {
 	if dirExists("/etc/nginx") {
 		i.NginxConfigDir = "/etc/nginx"
 	}
+}
 
+func populateLogPaths(i *Info) {
 	// Log paths: pick candidates based on detected web server and OS layout.
 	// We include ALL plausible locations so log watchers can try each;
 	// missing paths are handled upstream by the retry logic.
@@ -829,8 +852,6 @@ func populatePaths(i *Info) {
 			"/var/log/modsec_audit.log",
 		}, i.ModSecAuditLogPaths...)
 	}
-
-	populateDomlogGlobs(i)
 }
 
 // populateDomlogGlobs sets DomlogGlobs based on panel type and, for

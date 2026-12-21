@@ -68,6 +68,8 @@ Reloading unit files alone does not change the running service's mount namespace
 
 ### Test account
 
+For `csm scan <user> --full`, supply a single account name. Use ASCII letters, digits, underscores, hyphens and dots. A name cannot consist entirely of dots.
+
 After setup, verify detection, quarantine, listing, and restore on a test account under the custom root. Confirm that the restored file still belongs to its tenant.
 
 A sibling tree outside the configured roots and existing scratch locations must remain ineligible for restore.

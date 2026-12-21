@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Account scans now reject names made entirely of dots.
 - Mail password spray alerts no longer treat logins typed without a domain as attacks on one shared mailbox.
 - Automatic `.htaccess` cleaning now leaves directives covered by a suppression rule in place.
 - Realtime alerts dropped under heavy load no longer delay the next alert about the same file or problem.
