@@ -16,20 +16,10 @@ import (
 	"github.com/pidginhost/csm/internal/safepath"
 )
 
-// Seams for tests: the pinned lookup of one path entry, the final reopen
-// and the owner lookup.
+// Seams for tests: the pinned lookup of one path entry and the final reopen.
 var (
 	siteRootEntry  = openPinnedEntry
 	siteRootReopen = reopenSiteRoot
-	siteOwner      = platform.SiteOwner
-)
-
-const (
-	remedySiteRootPath    = "Point the directive at a directory outside system trees, reached only through root-owned links or links owned by the site owner."
-	remedySiteRootAbsent  = "Create the directory or remove the directive."
-	remedySiteRootAccess  = "Check the permissions of every directory on the path, then rerun discovery."
-	remedySiteRootChanged = "Rerun discovery once the site directory stops changing."
-	remedySiteRootOwner   = "Fix the local account records or the UID_MIN setting so the site owner can be resolved."
 )
 
 // errSiteRootFile stops the walk at a regular file before it is opened: a

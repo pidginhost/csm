@@ -960,6 +960,8 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	scanCtx, incompleteChecks := withIncompleteCheckCollector(scanCtx)
 	// One WordPress discovery per cycle, shared by every check that needs it.
 	scanCtx = withWPInstallCache(scanCtx)
+	// One site discovery per run, made by the first check that needs it.
+	scanCtx = WithSiteRoots(scanCtx, cfg)
 	var mu sync.Mutex
 	var findings []alert.Finding
 	var wg sync.WaitGroup

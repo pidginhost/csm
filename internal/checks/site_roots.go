@@ -1,13 +1,40 @@
 package checks
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
+)
+
+// Seams for tests: fresh platform facts, the configuration input of one
+// discovery and the owner lookup.
+var (
+	siteRootsPlatform = platform.DetectFreshWithOverrides
+	siteConfigInput   = newTrustedWebConfigInput
+	siteOwner         = platform.SiteOwner
+)
+
+const (
+	remedySiteRootPath    = "Point the directive at a directory outside system trees, reached only through root-owned links or links owned by the site owner."
+	remedySiteRootAbsent  = "Create the directory or remove the directive."
+	remedySiteRootAccess  = "Check the permissions of every directory on the path, then rerun discovery."
+	remedySiteRootChanged = "Rerun discovery once the site directory stops changing."
+	remedySiteRootOwner   = "Fix the local account records or the UID_MIN setting so the site owner can be resolved."
+	remedySiteService     = "Check that systemctl can report the web server service, then rerun discovery."
+	remedySiteMainFile    = "Set web_server.config_dir to the directory holding the main configuration file."
+	remedySiteLiteSpeed   = "List the LiteSpeed document roots in account_roots."
+	remedySiteConfigured  = "Create the directory or correct the account_roots entry."
+	remedySiteCancelled   = "Rerun the scan; the next run discovers again."
 )
 
 // SiteUse is a set of things a site source permits for its root.
@@ -148,4 +175,335 @@ func escapeSiteText(s string) string {
 func siteIssueFromConfig(fam platform.WebServer, i webConfigIssue) SiteIssue {
 	return newSiteIssue(SiteSource{Family: fam, File: i.File, Line: i.Line}, i.Target, i.Reason,
 		"Fix the web server configuration so every included file is a readable root-owned file, then rerun discovery.", SiteIssueGap)
+}
+
+// Uses is what the root's sources permit together. A record holds only
+// validated sources, each already limited by its own conditions and owner.
+func (r SiteRoot) Uses() SiteUse {
+	var u SiteUse
+	for _, src := range r.Sources {
+		u |= src.Uses
+	}
+	return u
+}
+
+// Deepest returns the root that is path or, by whole components, its
+// deepest ancestor: /srv/site-old is not inside /srv/site.
+func (s SiteRoots) Deepest(path string) (SiteRoot, bool) {
+	path = filepath.Clean(path)
+	paths := make([]string, len(s.Roots))
+	for i, r := range s.Roots {
+		paths[i] = r.Path
+	}
+	i, ok := slices.BinarySearch(paths, path)
+	if !ok {
+		i, ok = slices.BinarySearch(paths, NewDocrootIndex(paths).Lookup(path))
+	}
+	if !ok {
+		return SiteRoot{}, false
+	}
+	return cloneSiteRoot(s.Roots[i]), true
+}
+
+// Nested returns every root strictly inside root, whatever its owner. A
+// walk of root prunes them before any owner filter: each starts its own
+// walk, so every file is visited once, under its deepest root.
+func (s SiteRoots) Nested(root string) []string {
+	prefix := filepath.Clean(root) + "/"
+	var out []string
+	for _, r := range s.Roots {
+		if strings.HasPrefix(r.Path, prefix) {
+			out = append(out, r.Path)
+		}
+	}
+	return out
+}
+
+// ForAccount returns copies of the roots attributed to account. "" selects
+// the unattributed roots, each still its own record.
+func (s SiteRoots) ForAccount(account string) []SiteRoot {
+	var out []SiteRoot
+	for _, r := range s.Roots {
+		if r.Account == account {
+			out = append(out, cloneSiteRoot(r))
+		}
+	}
+	return out
+}
+
+func cloneSiteSource(src SiteSource) SiteSource {
+	src.Links = slices.Clone(src.Links)
+	return src
+}
+
+func cloneSiteRoot(r SiteRoot) SiteRoot {
+	r.Sources = slices.Clone(r.Sources)
+	for i := range r.Sources {
+		r.Sources[i] = cloneSiteSource(r.Sources[i])
+	}
+	return r
+}
+
+// clone is a deep copy: callers sharing a run snapshot cannot change it.
+func (s SiteRoots) clone() SiteRoots {
+	s.Roots = slices.Clone(s.Roots)
+	for i := range s.Roots {
+		s.Roots[i] = cloneSiteRoot(s.Roots[i])
+	}
+	s.Issues = slices.Clone(s.Issues)
+	for i := range s.Issues {
+		s.Issues[i].Source = cloneSiteSource(s.Issues[i].Source)
+	}
+	return s
+}
+
+type siteRootsRunKey struct{}
+
+// siteRootsRun is the discovery of one run, made on first use.
+type siteRootsRun struct {
+	ctx  context.Context
+	cfg  *config.Config
+	once sync.Once
+	snap SiteRoots
+}
+
+// WithSiteRoots attaches a site discovery for one run: the first caller
+// resolves it from cfg and fresh platform facts, every later caller in the
+// run gets a copy. The returned context must not outlive the run: the
+// snapshot has no other expiry.
+func WithSiteRoots(ctx context.Context, cfg *config.Config) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	run := &siteRootsRun{cfg: cfg}
+	run.ctx = context.WithValue(ctx, siteRootsRunKey{}, run)
+	return run.ctx
+}
+
+// siteRootsFrom returns the run's snapshot, or a fresh one outside a run.
+func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
+	if ctx != nil {
+		if run, ok := ctx.Value(siteRootsRunKey{}).(*siteRootsRun); ok {
+			run.once.Do(func() { run.snap = ResolveSiteRoots(run.ctx, run.cfg) })
+			return run.snap.clone()
+		}
+	}
+	return ResolveSiteRoots(ctx, cfg)
+}
+
+// ResolveSiteRoots discovers the site roots of a host without a hosting
+// panel: the roots each running Apache and Nginx declares, joined with the
+// configured account_roots. A panel host gets an empty, complete result
+// without any discovery read; its roots come from the panel paths.
+func ResolveSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	r := siteRootsResolver{ctx: ctx, byPath: make(map[string]int)}
+	if r.stopped() {
+		return r.snapshot()
+	}
+	info := siteRootsPlatform()
+	if info.Panel != platform.PanelNone {
+		return SiteRoots{Complete: true}
+	}
+	for _, src := range info.SiteConfigSources() {
+		r.family(src)
+	}
+	if info.WebServer == platform.WSLiteSpeed {
+		r.add(SiteSource{Family: platform.WSLiteSpeed}, "", "LiteSpeed configuration is not read by site discovery", remedySiteLiteSpeed, SiteIssueWarn)
+	}
+	if cfg != nil {
+		r.configured(cfg.AccountRoots)
+	}
+	r.stopped()
+	return r.snapshot()
+}
+
+type siteRootsResolver struct {
+	ctx       context.Context
+	roots     []SiteRoot
+	byPath    map[string]int
+	issues    []SiteIssue
+	cancelled bool
+}
+
+func (r *siteRootsResolver) add(src SiteSource, path, reason, remedy string, severity SiteIssueSeverity) {
+	r.issues = append(r.issues, newSiteIssue(src, path, reason, remedy, severity))
+}
+
+// stopped records a cancellation once: what was resolved stays, but the
+// snapshot can no longer prove that nothing else exists.
+func (r *siteRootsResolver) stopped() bool {
+	if !r.cancelled && r.ctx.Err() != nil {
+		r.cancelled = true
+		r.add(SiteSource{}, "", "discovery cancelled: "+r.ctx.Err().Error(), remedySiteCancelled, SiteIssueGap)
+	}
+	return r.cancelled
+}
+
+func (r *siteRootsResolver) snapshot() SiteRoots {
+	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
+	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
+	return SiteRoots{Roots: r.roots, Issues: r.issues, Complete: !gap}
+}
+
+// family reads one web server family when its service is running. A
+// stopped server's leftover configuration says nothing about what is served.
+func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
+	if src.State == platform.ServiceInactive || r.stopped() {
+		return
+	}
+	switch {
+	case src.State != platform.ServiceActive:
+		r.add(SiteSource{Family: src.Family}, "", fmt.Sprintf("%s service state is unknown", src.Family), remedySiteService, SiteIssueGap)
+		return
+	case src.Err != nil:
+		r.add(SiteSource{Family: src.Family, File: src.MainFile}, src.MainFile, src.Err.Error(), remedySiteMainFile, SiteIssueGap)
+		return
+	}
+	var candidates []siteRootCandidate
+	var issues []SiteIssue
+	switch src.Family {
+	case platform.WSApache:
+		candidates, issues = apacheSiteRoots(assembleApacheConfigFrom(siteConfigInput(), src.MainFile))
+	case platform.WSNginx:
+		dirs, readIssues := nginxDirectivesFrom(siteConfigInput(), src.MainFile)
+		// Platform data has no verified runtime prefix, so relative and
+		// default roots stay gaps.
+		candidates, issues = nginxSiteRoots(dirs, readIssues, "")
+	}
+	r.issues = append(r.issues, issues...)
+	for _, c := range candidates {
+		if r.stopped() {
+			return
+		}
+		root, issues, ok := resolveSiteRootPath(c)
+		r.issues = append(r.issues, issues...)
+		if ok {
+			r.discovered(root)
+		}
+	}
+}
+
+// discovered merges one validated source into the record for its path.
+func (r *siteRootsResolver) discovered(root SiteRoot) {
+	i, ok := r.byPath[root.Path]
+	if !ok {
+		r.byPath[root.Path] = len(r.roots)
+		r.roots = append(r.roots, root)
+		return
+	}
+	rec := &r.roots[i]
+	if rec.Dev != root.Dev || rec.Ino != root.Ino || rec.UID != root.UID || rec.Account != root.Account {
+		r.add(root.Sources[0], root.Path, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
+		return
+	}
+	rec.Sources = append(rec.Sources, root.Sources...)
+}
+
+// configured expands account_roots as scans always have: glob, then stat
+// following links. Only a match that is itself the record's path and
+// passes platform.ResolveAccountRoots, which refuses links in any
+// component, keeps write authority. An alias is scan evidence for its
+// target; only an independent discovery can authorize that target.
+func (r *siteRootsResolver) configured(patterns []string) {
+	if len(patterns) == 0 {
+		return
+	}
+	// Its error only narrows write authority; doctor reports it.
+	writable, _ := platform.ResolveAccountRoots(patterns)
+	for _, pattern := range patterns {
+		if r.stopped() {
+			return
+		}
+		src := SiteSource{Kind: "account_roots", Path: pattern}
+		matches, complete := checkedWebRootGlob(pattern)
+		if !complete {
+			r.add(src, pattern, "account_roots pattern could not be fully expanded", remedySiteRootAccess, SiteIssueGap)
+		}
+		found := false
+		for _, m := range matches {
+			if r.configuredMatch(m, writable) {
+				found = true
+			}
+		}
+		if complete && !found {
+			r.add(src, pattern, "account_roots pattern matches no directory", remedySiteConfigured, SiteIssueWarn)
+		}
+	}
+}
+
+// configuredMatch adds one glob match and reports whether it named a
+// directory, even one that could not be used.
+func (r *siteRootsResolver) configuredMatch(m string, writable []string) bool {
+	src := SiteSource{Kind: "account_roots", Path: m}
+	info, err := osFS.Stat(m)
+	switch {
+	case os.IsNotExist(err):
+		return false
+	case err != nil:
+		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
+		return true
+	case !info.IsDir():
+		return false
+	}
+	canonical, err := filepath.EvalSymlinks(m)
+	if err != nil {
+		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
+		return true
+	}
+	if InJailMount(canonical) {
+		return true
+	}
+	again, err := osFS.Stat(canonical)
+	if err != nil || !os.SameFile(info, again) {
+		r.add(src, m, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
+		return true
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		r.add(src, m, "directory identity unavailable", remedySiteRootAccess, SiteIssueGap)
+		return true
+	}
+	dev, ino := uint64(st.Dev), st.Ino
+
+	// Deduplicate by identity: an alias joins the record of its target.
+	rec := -1
+	for i := range r.roots {
+		if r.roots[i].Dev == dev && r.roots[i].Ino == ino {
+			rec = i
+			break
+		}
+	}
+	joined := rec >= 0
+	if !joined {
+		if _, taken := r.byPath[canonical]; taken {
+			r.add(src, m, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
+			return true
+		}
+		rec = len(r.roots)
+		r.byPath[canonical] = rec
+		r.roots = append(r.roots, SiteRoot{Path: canonical, Dev: dev, Ino: ino, UID: st.Uid})
+	}
+	root := &r.roots[rec]
+
+	src.Uses = SiteUseScan
+	if root.Path == m && slices.Contains(writable, m) {
+		src.Uses = siteSourceUses(false)
+	}
+	name, eligible, err := siteOwner(root.UID)
+	switch {
+	case err != nil:
+		src.Uses &^= SiteUseFileAction | SiteUseAccountResponse
+		r.add(src, root.Path, "owner lookup failed: "+err.Error(), remedySiteRootOwner, SiteIssueGap)
+	case !eligible:
+		src.Uses &^= SiteUseAccountResponse
+	case !joined:
+		root.Account = name
+	case name != root.Account:
+		src.Uses &^= SiteUseAccountResponse
+	}
+	root.Sources = append(root.Sources, src)
+	return true
 }

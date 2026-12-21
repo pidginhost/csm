@@ -1,10 +1,19 @@
 package checks
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 func TestEscapeSiteText(t *testing.T) {
@@ -73,5 +82,141 @@ func TestSiteUseBits(t *testing.T) {
 	var zero SiteIssue
 	if zero.Severity != SiteIssueGap {
 		t.Fatal("zero SiteIssue severity is not a gap")
+	}
+}
+
+func TestSiteRootsDeepestByComponent(t *testing.T) {
+	s := SiteRoots{Roots: []SiteRoot{
+		{Path: "/srv/site", Account: "alice"},
+		{Path: "/srv/site-old", Account: "alice"},
+		{Path: "/srv/site/blog", Account: "bob"},
+	}, Complete: true}
+	for path, want := range map[string]string{
+		"/srv/site/index.php":         "/srv/site",
+		"/srv/site":                   "/srv/site",
+		"/srv/site-old/index.php":     "/srv/site-old",
+		"/srv/site/blog/wp-login.php": "/srv/site/blog",
+		"/srv/site/blog":              "/srv/site/blog",
+		"/srv/site/blogs/x.php":       "/srv/site",
+		"/srv/other/x.php":            "",
+		"/srv":                        "",
+	} {
+		root, ok := s.Deepest(path)
+		if root.Path != want || ok != (want != "") {
+			t.Errorf("Deepest(%s) = %q %t, want %q", path, root.Path, ok, want)
+		}
+	}
+	if got := s.Nested("/srv/site"); !slices.Equal(got, []string{"/srv/site/blog"}) {
+		t.Fatalf("Nested(/srv/site) = %q", got)
+	}
+	if got := s.Nested("/srv/site-old"); len(got) != 0 {
+		t.Fatalf("Nested(/srv/site-old) = %q", got)
+	}
+}
+
+// Walking each owner's roots while pruning every nested root, of any
+// owner, visits each file once, under its deepest root.
+func TestSiteRootsOwnerWalksVisitEachFileOnce(t *testing.T) {
+	base := t.TempDir()
+	files := []string{"site/a.php", "site/blog/b.php", "site/blog/deep/c.php", "site-old/d.php", "u1/e.php", "u2/f.php"}
+	for _, f := range files {
+		p := filepath.Join(base, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(rel string) string { return filepath.Join(base, rel) }
+	s := SiteRoots{Roots: []SiteRoot{
+		{Path: at("site"), Account: "alice"},
+		{Path: at("site-old"), Account: "alice"},
+		{Path: at("site/blog"), Account: "bob"},
+		{Path: at("u1")},
+		{Path: at("u2")},
+	}, Complete: true}
+	slices.SortFunc(s.Roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
+
+	visits := map[string][]string{}
+	for _, account := range []string{"alice", "bob", ""} {
+		for _, root := range s.ForAccount(account) {
+			skip := s.Nested(root.Path)
+			err := filepath.WalkDir(root.Path, func(path string, e os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if e.IsDir() && slices.Contains(skip, path) {
+					return filepath.SkipDir
+				}
+				if !e.IsDir() {
+					rel, _ := filepath.Rel(base, path)
+					visits[rel] = append(visits[rel], strings.TrimPrefix(root.Path, base+"/"))
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := map[string][]string{
+		"site/a.php": {"site"}, "site/blog/b.php": {"site/blog"}, "site/blog/deep/c.php": {"site/blog"},
+		"site-old/d.php": {"site-old"}, "u1/e.php": {"u1"}, "u2/f.php": {"u2"},
+	}
+	if !reflect.DeepEqual(visits, want) {
+		t.Fatalf("visits %v, want %v", visits, want)
+	}
+	// Unattributed sites stay separate records with their own paths.
+	if got := s.ForAccount(""); len(got) != 2 || got[0].Path == got[1].Path {
+		t.Fatalf("unattributed roots %+v", got)
+	}
+}
+
+func TestSiteRootsCopiesAreIndependent(t *testing.T) {
+	s := SiteRoots{Roots: []SiteRoot{{Path: "/srv/a", Account: "alice", Sources: []SiteSource{{Kind: "root", Links: []string{"/srv/l"}, Uses: SiteUseScan}}}},
+		Issues: []SiteIssue{{Source: SiteSource{Links: []string{"/srv/l"}}, Reason: "r"}}}
+	c := s.clone()
+	c.Roots[0].Sources[0].Links[0], c.Roots[0].Sources[0].Uses, c.Issues[0].Source.Links[0] = "x", 0, "x"
+	own := s.ForAccount("alice")
+	own[0].Sources[0].Links[0] = "y"
+	deep, _ := s.Deepest("/srv/a/x")
+	deep.Sources[0].Uses = 0
+	if s.Roots[0].Sources[0].Links[0] != "/srv/l" || s.Roots[0].Sources[0].Uses != SiteUseScan || s.Issues[0].Source.Links[0] != "/srv/l" {
+		t.Fatalf("copies alias the snapshot: %+v", s)
+	}
+}
+
+// The runner attaches one lazy snapshot per run: checks that use it share
+// one discovery, a run without consumers discovers nothing, and the next
+// run discovers again.
+func TestRunParallelSiteRootsPerRun(t *testing.T) {
+	var mu sync.Mutex
+	detections := 0
+	prev := siteRootsPlatform
+	t.Cleanup(func() { siteRootsPlatform = prev })
+	siteRootsPlatform = func() platform.Info {
+		mu.Lock()
+		defer mu.Unlock()
+		detections++
+		return platform.Info{ApacheState: platform.ServiceInactive, NginxState: platform.ServiceInactive}
+	}
+	consumer := func(context.Context, *config.Config, *state.Store) []alert.Finding { return nil }
+	user := func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+		if s := siteRootsFrom(ctx, cfg); !s.Complete {
+			t.Errorf("snapshot %+v", s)
+		}
+		return nil
+	}
+	runParallel(&config.Config{}, nil, []namedCheck{{name: "webshell", fn: consumer}}, "test", true)
+	if detections != 0 {
+		t.Fatalf("a run without consumers discovered %d times", detections)
+	}
+	checks := []namedCheck{{name: "webshell", fn: user}, {name: "db_content", fn: user}, {name: "php_taint_deep", fn: user}}
+	for run := 1; run <= 2; run++ {
+		runParallel(&config.Config{}, nil, checks, "test", true)
+		if detections != run {
+			t.Fatalf("after run %d: %d discoveries, want one per run", run, detections)
+		}
 	}
 }
