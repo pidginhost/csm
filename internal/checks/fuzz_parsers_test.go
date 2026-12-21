@@ -1673,22 +1673,19 @@ func FuzzNginxDirectives(f *testing.F) {
 		`if ($a = "b") { include realip.conf; }`,
 		"http {\n server {\n location /a { root /x; }\n }\n}\nlog_format x\\\n 'a';",
 		"server { location ~ \"{\" { alias /y; } } # }",
+		`http { "" { a; } }`,
 	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
-		got, _ := parseNginxDirectives(text, "nginx.conf")
-		blocks := map[int]bool{}
+		got, complete := parseNginxDirectives(text, "nginx.conf")
 		for _, d := range got {
 			if d.Name == "" || d.File != "nginx.conf" || d.Line < 1 || d.Line > strings.Count(text, "\n")+1 {
 				t.Fatalf("directive %+v from %q", d, text)
 			}
-			if d.Block {
-				blocks[d.BlockID] = true
-			}
-			if d.Block != (d.BlockID != 0) || (d.ParentID != 0 && !blocks[d.ParentID]) || d.ParentID == d.BlockID && d.Block {
-				t.Fatalf("ancestry of %+v from %q", d, text)
-			}
+		}
+		if v := nginxAncestryViolation(got, !complete); v != "" {
+			t.Fatalf("%s from %q", v, text)
 		}
 		quoted := `log_format x "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text) + `";`
 		if got, ok := parseNginxDirectives(quoted, "nginx.conf"); !ok || len(got) != 1 || got[0].Name != "log_format" || len(got[0].Args) != 2 || got[0].Args[1] != text {

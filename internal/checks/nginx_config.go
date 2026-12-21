@@ -171,6 +171,8 @@ func parseNginxBlocks(text, file string, parent int, next *int) ([]nginxDirectiv
 			out = append(out, d)
 		}
 		if block {
+			// An empty-name block pushes ID 0 on purpose: it fails safe,
+			// so its children never inherit an enclosing site.
 			ids = append(ids, id)
 			module := modules[depth]
 			if len(words) > 0 && (words[0] == "http" || words[0] == "stream") {

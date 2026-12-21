@@ -1,6 +1,8 @@
 package checks
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -52,7 +54,10 @@ func TestNginxDirectivesExpandIncludesInPlace(t *testing.T) {
 	dir := t.TempDir()
 	writeRewriteFile(t, dir, "conf.d/b.conf", "b_directive;\n")
 	writeRewriteFile(t, dir, "conf.d/a.conf", "a_directive;\n")
-	main := writeRewriteFile(t, dir, "nginx.conf", "first;\nhttp { include conf.d/*.conf; include empty.d/*; }\nlast;\n")
+	if err := os.MkdirAll(filepath.Join(dir, "empty.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	main := writeRewriteFile(t, dir, "nginx.conf", "first;\nhttp { include conf.d/*.conf; include empty.d/*; include absent.d/*; }\nlast;\n")
 	got, complete := nginxDirectives(main)
 	if !complete {
 		t.Fatal("complete tree reported as incomplete")
@@ -252,5 +257,89 @@ func TestNginxDirectivesDepthOverflowIsReported(t *testing.T) {
 	got, issues := nginxDirectivesDetailed(filepath.Join(dir, "c0.conf"))
 	if len(got) != apacheIncludeMaxDepth+1 || len(issues) != 1 || issues[0].Reason != "include depth exceeded" || issues[0].Line != 2 {
 		t.Fatalf("got %d directives, issues %+v", len(got), issues)
+	}
+}
+
+// nginxAncestryViolation checks every directive against its enclosing
+// block: a zero parent means top level (no context), anything else must be
+// an earlier block whose name is the directive's context and whose module
+// the directive inherits. A nonzero module under a zero parent is only
+// possible beneath a block nginx refuses (an empty name), so malformed
+// must be set then.
+func nginxAncestryViolation(ds []nginxDirective, malformed bool) string {
+	blocks := map[int]nginxDirective{}
+	for _, d := range ds {
+		if d.Block != (d.BlockID != 0) || d.ParentID == d.BlockID && d.Block {
+			return fmt.Sprintf("block identity of %+v", d)
+		}
+		if d.ParentID == 0 {
+			if d.Context != "" || d.Module != "" && !malformed {
+				return fmt.Sprintf("top-level %+v has context or module", d)
+			}
+		} else {
+			p, ok := blocks[d.ParentID]
+			module := p.Module
+			if p.Name == "http" || p.Name == "stream" {
+				module = p.Name
+			}
+			if !ok || d.Context != p.Name || d.Module != module {
+				return fmt.Sprintf("%+v is not inside its parent %+v", d, p)
+			}
+		}
+		if d.Block {
+			blocks[d.BlockID] = d
+		}
+	}
+	return ""
+}
+
+func TestNginxAncestryInvariant(t *testing.T) {
+	for _, text := range []string{
+		"http { server { location /a { root /x; } } }",
+		`http { "" { a; } }`,
+		`server { "" { location /x { b; } } c; }`,
+	} {
+		got, ok := parseNginxDirectives(text, "nginx.conf")
+		if v := nginxAncestryViolation(got, !ok); v != "" {
+			t.Errorf("%q: %s", text, v)
+		}
+	}
+	// The expanded read keeps the invariant inside included files.
+	dir := t.TempDir()
+	writeRewriteFile(t, dir, "snip.conf", "location /s { alias /srv/s; }\n")
+	main := writeRewriteFile(t, dir, "nginx.conf", "http { server { include snip.conf; } include snip.conf; }\n")
+	got, issues := nginxDirectivesDetailed(main)
+	if v := nginxAncestryViolation(got, len(issues) != 0); v != "" || len(got) != 6 {
+		t.Fatalf("expanded read: %q (%d directives)", v, len(got))
+	}
+}
+
+func TestNginxDirectivesDetailedGlobIssues(t *testing.T) {
+	dir := t.TempDir()
+	writeRewriteFile(t, dir, "locked/a.conf", "x;\n")
+	writeRewriteFile(t, dir, "mixed/ok.conf", "ok;\n")
+	if err := os.MkdirAll(filepath.Join(dir, "mixed/sub.conf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	main := writeRewriteFile(t, dir, "nginx.conf", strings.Join([]string{
+		"include locked/*.conf;",
+		"include mixed/*.conf;",
+		"include empty/*;",
+		"include absent/*;",
+	}, "\n"))
+	withDeniedPaths(t, filepath.Join(dir, "locked"))
+	got, issues := nginxDirectivesDetailed(main)
+	if names := nginxNames(got); !reflect.DeepEqual(names, []string{"ok"}) {
+		t.Fatalf("directives = %v", names)
+	}
+	want := []webConfigIssue{
+		{File: main, Line: 1, Target: filepath.Join(dir, "locked/*.conf"), Reason: "include directory unreadable"},
+		{File: main, Line: 2, Target: filepath.Join(dir, "mixed/sub.conf"), Reason: "include is not a file"},
+	}
+	if !reflect.DeepEqual(issues, want) {
+		t.Fatalf("issues = %+v\nwant %+v", issues, want)
 	}
 }
