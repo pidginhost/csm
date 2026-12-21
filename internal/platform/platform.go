@@ -678,7 +678,8 @@ func anyWebServerRunning(running map[string]bool) bool {
 // webServerUnitStates asks systemd about each web server unit. running keeps
 // the exit-code answer primary selection has always used. The state reads
 // the printed state name: active or reloading with exit 0 is active,
-// inactive or failed with exit 3 or 4 (no such unit) is inactive. A unit
+// inactive or failed with exit 3 is inactive, and exit 4 (no such unit) is
+// inactive whatever it prints. A unit
 // still starting or stopping, any other answer, or a probe that cannot run
 // is unknown, so a server caught mid-start is a gap, never a stopped server.
 func webServerUnitStates() (map[string]ServiceState, map[string]bool) {
@@ -694,7 +695,10 @@ func webServerUnitStates() (map[string]ServiceState, map[string]bool) {
 			if answer == "active" || answer == "reloading" {
 				states[unit] = ServiceActive
 			}
-		case errors.As(err, &exit) && (exit.ExitCode() == 3 || exit.ExitCode() == 4):
+		case errors.As(err, &exit) && exit.ExitCode() == 4:
+			// No such unit. Older systemd prints "unknown" or nothing here.
+			states[unit] = ServiceInactive
+		case errors.As(err, &exit) && exit.ExitCode() == 3:
 			if answer == "inactive" || answer == "failed" {
 				states[unit] = ServiceInactive
 			}

@@ -13,6 +13,8 @@ import (
 // fakeSystemctl puts a systemctl on PATH that answers is-active for each
 // unit with the given state name, exiting as systemd does: 0 for active,
 // reloading and refreshing, 3 otherwise. "error" prints nothing and exits 1.
+// "absent:<word>" prints <word> (nothing when empty) and exits 4, as older
+// systemd does for a unit that does not exist.
 // Units not listed print inactive and exit 4 (no such unit). The PATH holds
 // only the fake directory, so binary lookups see only what the test adds.
 func fakeSystemctl(t *testing.T, states map[string]string) string {
@@ -27,6 +29,10 @@ func fakeSystemctl(t *testing.T, states map[string]string) string {
 			code = 0
 		case "error":
 			script.WriteString(unit + ") exit 1;;\n")
+			continue
+		}
+		if word, ok := strings.CutPrefix(state, "absent:"); ok {
+			script.WriteString(unit + ") printf '%s' '" + word + "'; exit 4;;\n")
 			continue
 		}
 		script.WriteString(unit + ") echo " + state + "; exit " + strconv.Itoa(code) + ";;\n")
@@ -66,6 +72,8 @@ func TestDetectWebServerServiceStates(t *testing.T) {
 		{"deactivating nginx", map[string]string{"nginx": "deactivating"}, ServiceInactive, ServiceUnknown},
 		{"activating httpd with absent apache2", map[string]string{"httpd": "activating"}, ServiceUnknown, ServiceInactive},
 		{"deactivating apache2 with inactive httpd", map[string]string{"apache2": "deactivating", "httpd": "inactive"}, ServiceUnknown, ServiceInactive},
+		{"absent unit reported as unknown", map[string]string{"nginx": "absent:unknown", "apache2": "absent:unknown", "httpd": "absent:unknown"}, ServiceInactive, ServiceInactive},
+		{"absent unit with no output", map[string]string{"nginx": "absent:", "apache2": "absent:", "httpd": "absent:"}, ServiceInactive, ServiceInactive},
 		{"unrecognized inactive answer", map[string]string{"nginx": "maintenance"}, ServiceInactive, ServiceUnknown},
 		{"unrecognized active answer", map[string]string{"nginx": "refreshing"}, ServiceInactive, ServiceUnknown},
 	}
