@@ -65,6 +65,12 @@ func (s *apacheSettings) add(line apacheConfigLine, args []string, c apacheCondi
 		s.branches = slices.DeleteFunc(s.branches, func(b apacheSettingBranch) bool { return !b.sticky })
 		return
 	}
+	// A later value in the enclosing section also wins whenever a
+	// nested read-time section was active.
+	prefix := key + "\x1e"
+	s.branches = slices.DeleteFunc(s.branches, func(b apacheSettingBranch) bool {
+		return !b.sticky && strings.HasPrefix(b.key, prefix)
+	})
 	for i := range s.branches {
 		if s.branches[i].key == key {
 			s.branches[i] = apacheSettingBranch{v, key, sticky}
@@ -108,22 +114,22 @@ func apacheLineCondition(line apacheConfigLine, ctx apacheLineContext, outer str
 	return apacheCondition{key: key, sticky: ctx.LateCondition, conditional: ctx.Condition != ""}
 }
 
-// apacheUserDir is the mod_userdir state of one server scope. Conditional
-// disables are dropped: they cannot rule out a mapping.
+// apacheUserDir is the mod_userdir state of one server scope.
 type apacheUserDir struct {
 	// conditional marks a virtual host opened inside a conditional
 	// section: every mapping of the scope is conditional.
 	conditional               bool
-	dirs                      apacheSettings
-	globalSet, globalDisabled bool
-	// condEnable marks a conditional global enable after the last
-	// unconditional global keyword; stickyEnable one no keyword replaces.
-	condEnable, stickyEnable bool
-	// enabled maps a named user to whether only conditional lines enable it.
-	enabled     map[string]bool
-	enabledLine map[string]apacheConfigLine
-	disabled    map[string]bool
-	enableLines []apacheConfigLine
+	configured, unconditional bool
+	dirs, global              apacheSettings
+	// APR tables compare usernames without regard to ASCII case.
+	enabled  map[string]apacheEnabledUser
+	disabled map[string]bool
+}
+
+type apacheEnabledUser struct {
+	name        string
+	line        apacheConfigLine
+	conditional bool
 }
 
 type apacheSiteRootExtractor struct {
@@ -132,6 +138,10 @@ type apacheSiteRootExtractor struct {
 	issues     []SiteIssue
 	seen       map[string]bool
 	accounts   []platform.SiteAccount
+	eligible   map[string]bool
+	bases      []string
+	homes      map[string]apacheUserHome
+	folders    map[string]apacheFolderStatus
 	accountErr error
 	loaded     bool
 }
@@ -288,7 +298,7 @@ func (x *apacheSiteRootExtractor) alias(line apacheConfigLine, fields []string, 
 	switch {
 	case apacheArgumentHasVariable(target):
 		x.issue(src, target, "variable-dependent path", remedyApacheLiteralPath)
-	case strings.Contains(target, "%{"):
+	case len(fields) == 2 && (strings.Contains(target, "%{") || apacheSubstitutionDependent(target)):
 		x.issue(src, target, "expression-dependent path", remedyApacheLiteralPath)
 	case match && apacheSubstitutionDependent(target):
 		x.issue(src, target, "target depends on the matched URL", remedyApacheLiteralPath)
@@ -318,58 +328,68 @@ func (x *apacheSiteRootExtractor) userDirLine(s *apacheUserDir, line apacheConfi
 		x.issue(src, "", "malformed directive", remedyApacheSyntax)
 		return
 	}
-	for _, arg := range args {
-		if apacheArgumentHasVariable(arg) {
-			x.issue(src, arg, "variable-dependent path", remedyApacheLiteralPath)
-			return
-		}
+	if apacheArgumentHasVariable(args[0]) {
+		// The first word can expand to a keyword instead of a folder.
+		x.issue(src, args[0], "variable-dependent path", remedyApacheLiteralPath)
+		return
 	}
-	conditional, sticky := c.key != "", c.sticky
-	names := args[1:]
-	switch strings.ToLower(args[0]) {
-	case "disable", "disabled":
-		switch {
-		case conditional:
-		case len(names) == 0:
-			s.globalSet, s.globalDisabled, s.condEnable = true, true, s.stickyEnable
-		default:
-			if s.disabled == nil {
-				s.disabled = make(map[string]bool)
-			}
-			for _, n := range names {
-				s.disabled[n] = true
-			}
-		}
-	case "enable", "enabled":
-		s.enableLines = append(s.enableLines, line)
-		switch {
-		case len(names) == 0 && conditional:
-			s.condEnable = true
-			s.stickyEnable = s.stickyEnable || sticky
-		case len(names) == 0:
-			s.globalSet, s.globalDisabled, s.condEnable = true, false, s.stickyEnable
-		default:
-			if s.enabled == nil {
-				s.enabled, s.enabledLine = make(map[string]bool), make(map[string]apacheConfigLine)
-			}
-			for _, n := range names {
-				if onlyConditional, ok := s.enabled[n]; !ok || onlyConditional {
-					s.enabled[n] = conditional
-				}
-				if _, ok := s.enabledLine[n]; !ok {
-					s.enabledLine[n] = line
-				}
-			}
-		}
-	default:
+	conditional := c.key != ""
+	s.configured = true
+	s.unconditional = s.unconditional || !conditional
+	keyword := lowerASCII(args[0])
+	disable := keyword == "disable" || keyword == "disabled"
+	if !disable && keyword != "enable" && keyword != "enabled" {
 		s.dirs.add(line, args, c)
+		return
 	}
+	if len(args) == 1 {
+		s.global.add(line, args, c)
+		return
+	}
+	for _, n := range args[1:] {
+		if apacheArgumentHasVariable(n) {
+			x.issue(src, n, "variable-dependent path", remedyApacheLiteralPath)
+			continue
+		}
+		key := lowerASCII(n)
+		if disable {
+			if !conditional {
+				if s.disabled == nil {
+					s.disabled = make(map[string]bool)
+				}
+				s.disabled[key] = true
+			}
+			continue
+		}
+		if s.enabled == nil {
+			s.enabled = make(map[string]apacheEnabledUser)
+		}
+		if prev, ok := s.enabled[key]; !ok || prev.conditional && !conditional {
+			s.enabled[key] = apacheEnabledUser{name: n, line: line, conditional: conditional}
+		}
+	}
+}
+
+// A conditional disable cannot rule out a mapping under the fallback.
+func (s *apacheUserDir) globalState() (disabled, conditionalEnable bool) {
+	enabled := func(v apacheSetting) bool {
+		return strings.EqualFold(v.args[0], "enable") || strings.EqualFold(v.args[0], "enabled")
+	}
+	disabled = s.global.final != nil && !enabled(*s.global.final)
+	for _, b := range s.global.branches {
+		if enabled(b.apacheSetting) {
+			return disabled, true
+		}
+	}
+	return disabled, false
 }
 
 // userDirAlternativeReason says why a UserDir directory name is not a
 // literal folder below the home, or "" when it is one.
 func userDirAlternativeReason(alt string) string {
 	switch {
+	case apacheArgumentHasVariable(alt):
+		return "variable-dependent path"
 	case alt == "":
 		return "empty directory name"
 	case strings.Contains(alt, ":"):
@@ -388,33 +408,59 @@ func (x *apacheSiteRootExtractor) loadAccounts() error {
 	if !x.loaded {
 		x.loaded = true
 		x.accounts, x.accountErr = siteAccounts()
+		if x.accountErr != nil {
+			return x.accountErr
+		}
+		x.bases = accountHomeRoots()
+		x.homes = make(map[string]apacheUserHome)
+		x.folders = make(map[string]apacheFolderStatus)
+		x.eligible = make(map[string]bool, len(x.accounts))
+		for _, a := range x.accounts {
+			x.eligible[lowerASCII(a.Name)] = true
+		}
 	}
 	return x.accountErr
 }
 
-// userDir adds the per-user folders scope id maps. A virtual host takes
-// the main server's directory names and global state unless it sets its
-// own; mod_userdir never merges the named user lists into it.
+// A vhost with no UserDir directive uses the entire main configuration.
+// Only when the module has local settings does httpd call its merge hook,
+// which inherits directory names and global state but drops named lists.
 func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 	s, m := &scopes[id], &scopes[0]
+	conditional := s.conditional
+	if id != 0 && !s.configured {
+		if !conditional {
+			return // Already emitted by the main server.
+		}
+		s = m
+	}
 	dirs := s.dirs.values()
-	globalDisabled, condEnable := s.globalDisabled, s.condEnable
-	if id != 0 {
+	globalDisabled, condEnable := s.globalState()
+	if s != m {
+		// If all local directives are guarded, the merge itself is conditional.
+		conditional = conditional || !s.unconditional
 		if s.dirs.final == nil {
 			dirs = append(dirs, m.dirs.values()...)
 		}
-		if !s.globalSet {
-			globalDisabled, condEnable = m.globalDisabled, s.condEnable || m.condEnable
+		if s.global.final == nil {
+			disabled, enabled := m.globalState()
+			globalDisabled, condEnable = disabled, condEnable || enabled
 		}
 	}
-	if globalDisabled && !condEnable && len(s.enabled) == 0 {
+	named := make([]string, 0, len(s.enabled))
+	for n := range s.enabled {
+		if !s.disabled[n] {
+			named = append(named, n)
+		}
+	}
+	if globalDisabled && !condEnable && len(named) == 0 {
 		return
 	}
+	sort.Strings(named)
 	if len(dirs) == 0 {
-		// enabled alone names no folder; without UserDir nothing maps.
-		if len(s.enableLines) != 0 {
-			line := s.enableLines[0]
-			x.issue(SiteSource{Kind: "UserDir", File: line.File, Line: line.Line}, "", "enabled without a directory name", remedyApacheUserDirName)
+		for _, n := range named {
+			user := s.enabled[n]
+			x.issue(SiteSource{Kind: "UserDir", File: user.line.File, Line: user.line.Line, Conditional: conditional || user.conditional}, "", "enabled without a directory name", remedyApacheUserDirName)
 		}
 		return
 	}
@@ -437,98 +483,128 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 		return
 	}
 
-	eligible := make(map[string]bool, len(x.accounts))
-	for _, a := range x.accounts {
-		eligible[a.Name] = true
-	}
-	named := make([]string, 0, len(s.enabled))
-	for n := range s.enabled {
-		named = append(named, n)
-	}
-	sort.Strings(named)
 	for _, n := range named {
-		if !eligible[n] && !s.disabled[n] {
-			line := s.enabledLine[n]
-			x.issue(SiteSource{Kind: "UserDir", File: line.File, Line: line.Line}, n, "enabled user is not an eligible local account", remedyApacheEnabledUser)
+		if !x.eligible[n] {
+			user := s.enabled[n]
+			x.issue(SiteSource{Kind: "UserDir", File: user.line.File, Line: user.line.Line, Conditional: conditional || user.conditional}, user.name, "enabled user is not an eligible local account", remedyApacheEnabledUser)
 		}
 	}
 
-	bases := accountHomeRoots()
 	for _, a := range x.accounts {
-		if s.disabled[a.Name] {
+		name := lowerASCII(a.Name)
+		if s.disabled[name] {
 			continue
 		}
-		mapCond := false
+		mapCond := conditional
 		if globalDisabled {
-			onlyConditional, listed := s.enabled[a.Name]
-			switch {
-			case listed:
-				mapCond = onlyConditional
-			case condEnable:
-				mapCond = true
-			default:
+			user, listed := s.enabled[name]
+			if !listed && !condEnable {
 				continue
 			}
+			mapCond = mapCond || !listed || user.conditional
 		}
-		home, ok := x.userDirHome(a, bases, at)
+		home, ok := x.homes[a.Name]
 		if !ok {
-			continue
+			home = userDirHome(a, x.bases)
+			x.homes[a.Name] = home
 		}
-		for _, d := range dirs {
-			x.userDirFolder(home, d, mapCond || s.conditional)
+		if home.reason != "" {
+			x.issue(at, home.path, home.reason, home.remedy)
+		} else if home.path != "" {
+			for _, d := range dirs {
+				x.userDirFolder(home.path, d, mapCond)
+			}
 		}
 	}
 }
 
-// userDirHome returns a's home when it is a directory a owns directly
-// below one of bases, reporting any other registered home.
-func (x *apacheSiteRootExtractor) userDirHome(a platform.SiteAccount, bases []string, at SiteSource) (string, bool) {
+// Cache filesystem observations for one assembly, independently of the
+// directive and condition that determine the authority of each source.
+type apacheUserHome struct {
+	path, reason, remedy string
+}
+
+func userDirHome(a platform.SiteAccount, bases []string) apacheUserHome {
 	home := filepath.Clean(a.Home)
 	inBase := false
 	for _, b := range bases {
 		inBase = inBase || filepath.IsAbs(a.Home) && filepath.Dir(home) == filepath.Clean(b)
 	}
-	if !inBase {
-		x.issue(at, home, "home outside account bases", remedyApacheHomeBase)
-		return "", false
+	if !inBase || slices.Contains(strings.Split(a.Home, "/"), "..") {
+		return apacheUserHome{a.Home, "home outside account bases", remedyApacheHomeBase}
 	}
-	info, err := os.Lstat(home)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", false
+	info, err := osFS.Lstat(home)
+	link := err == nil && info.Mode()&os.ModeSymlink != 0
+	if link {
+		// A dangling or looping link cannot contain a site. Never accept
+		// a linked home on the strength of the target's ownership.
+		info, err = osFS.Stat(home)
+	}
+	if userDirFolderAbsent(err) || err == nil && !info.IsDir() {
+		return apacheUserHome{}
 	}
 	if err != nil {
-		x.issue(at, home, "home unreadable", remedyApacheHomeOwner)
-		return "", false
+		return apacheUserHome{home, "home unreadable", remedyApacheHomeOwner}
 	}
-	if uid, _, ok := sensitiveFileOwnership(info); !ok || !info.IsDir() || uid != a.UID {
-		x.issue(at, home, "home not owned by the account", remedyApacheHomeOwner)
-		return "", false
+	if uid, _, ok := sensitiveFileOwnership(info); link || !ok || uid != a.UID {
+		return apacheUserHome{home, "home not owned by the account", remedyApacheHomeOwner}
 	}
-	return home, true
+	return apacheUserHome{path: home}
 }
 
-// userDirFolder adds the first existing folder of d's alternatives, as
-// mod_userdir serves it. A folder the web server worker fails to stat the
-// same way root does is absent, as translate_userdir treats it. Any other
-// failure may hide the folder that is served, so the alternatives after
-// it are only scan evidence.
+type apacheFolderStatus uint8
+
+const (
+	folderAbsent apacheFolderStatus = iota
+	folderUnreadable
+	folderNotDirectory
+	folderDirectory
+)
+
+func (x *apacheSiteRootExtractor) folderStatus(path string) apacheFolderStatus {
+	if status, ok := x.folders[path]; ok {
+		return status
+	}
+	info, err := userDirStat(path)
+	var status apacheFolderStatus
+	switch {
+	case userDirFolderAbsent(err):
+		status = folderAbsent
+	case err != nil:
+		status = folderUnreadable
+	case info.IsDir():
+		status = folderDirectory
+	default:
+		status = folderNotDirectory
+	}
+	x.folders[path] = status
+	return status
+}
+
+// mod_userdir selects the first successful stat, even for a non-directory.
+// An earlier uncertain result limits later alternatives to scan evidence.
 func (x *apacheSiteRootExtractor) userDirFolder(home string, d apacheSetting, mapCond bool) {
-	uncertain := false
+	uncertain := d.conditional || mapCond
 	for _, alt := range d.args {
 		if userDirAlternativeReason(alt) != "" {
 			uncertain = true
 			continue
 		}
-		path := filepath.Join(home, alt)
-		if _, err := userDirStat(path); err != nil {
-			if !userDirFolderAbsent(err) {
-				x.issue(SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional}, path, "per-user folder unreadable", remedyApacheUserDirFolder)
-				uncertain = true
-			}
+		// Preserve trailing slashes and /. for the kernel's directory check.
+		path := home + "/" + alt
+		src := SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: uncertain}
+		switch x.folderStatus(path) {
+		case folderAbsent:
 			continue
+		case folderUnreadable:
+			x.issue(src, path, "per-user folder unreadable", remedyApacheUserDirFolder)
+			uncertain = true
+		case folderNotDirectory:
+			return
+		case folderDirectory:
+			x.root(filepath.Clean(path), src)
+			return
 		}
-		x.root(path, SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional || mapCond || uncertain})
-		return
 	}
 }
 

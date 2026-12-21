@@ -4,6 +4,12 @@
 
 A custom content tree needs a systemd write grant before the daemon can quarantine, clean, or restore files there. This page shows how to add the grant and how to check it.
 
+## Apache user directories
+
+On plain hosts, keep listing the content directories in `account_roots`. A bare `UserDir enabled` does not specify a directory. Check the directory names in the main server and each virtual host before choosing a glob.
+
+A virtual host without a `UserDir` directive inherits the main server's user lists. A virtual host with its own directive uses its own lists. Apache compares those names without regard to case. If an alias depends on the request, list the actual content directories.
+
 ## Service write access
 
 The packaged service uses `ProtectSystem=strict`, so the daemon cannot write to a custom content tree without a grant.

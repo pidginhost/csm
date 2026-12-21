@@ -111,6 +111,19 @@ func TestApacheSiteRootsDocumentRoot(t *testing.T) {
 			wantIssues: []string{"gap @/main.conf:0 DocumentRoot : no DocumentRoot and no virtual hosts"},
 		},
 		{
+			name: "a vhost in an early include uses the final ServerRoot",
+			files: map[string]string{
+				"@/main.conf":      "ServerRoot @/one\nInclude vhost.conf\nServerRoot @/two\n",
+				"@/one/vhost.conf": "<VirtualHost *:80>\nDocumentRoot site\n</VirtualHost>\n",
+			},
+			wantRoots: []string{"@/two/site = DocumentRoot site @/one/vhost.conf:2"},
+		},
+		{
+			name:      "an enclosing setting replaces all nested read-time choices",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\n<IfDefine Outer>\n<IfModule mod_ssl.c>\nDocumentRoot ${Ignored}\n</IfModule>\nDocumentRoot @/v\n</IfDefine>\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/v = DocumentRoot @/v @/main.conf:6 cond"},
+		},
+		{
 			name:      "relative value resolves against the final ServerRoot",
 			files:     map[string]string{"@/main.conf": "DocumentRoot htdocs\nServerRoot @/srv\n"},
 			wantRoots: []string{"@/srv/htdocs = DocumentRoot htdocs @/main.conf:1"},
@@ -248,6 +261,12 @@ func TestApacheSiteRootsAliases(t *testing.T) {
 			},
 		},
 		{
+			name:       "single argument aliases are expressions, ordinary aliases are literal",
+			files:      map[string]string{"@/main.conf": "DocumentRoot @/d\n<LocationMatch ^/(.*)>\nAlias @/site/$1\nScriptAlias @/cgi/$0\n</LocationMatch>\nAlias /fixed @/fixed/$1\nAlias /literal @/fixed/%{name}\n"},
+			wantRoots:  []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/fixed/$1 = Alias @/fixed/$1 @/main.conf:6", "@/fixed/%{name} = Alias @/fixed/%{name} @/main.conf:7"},
+			wantIssues: []string{"gap @/main.conf:3 Alias @/site/$1: expression-dependent path", "gap @/main.conf:4 ScriptAlias @/cgi/$0: expression-dependent path"},
+		},
+		{
 			name: "unsupported targets keep valid siblings",
 			files: map[string]string{"@/main.conf": "DocumentRoot @/d\nDefine Base @/x\nAlias /v ${Base}/y\nAlias /r relative/dir\n" +
 				"AliasMatch ^/b(.*) @/x$1\nScriptAliasMatch ^/e(.*) @/x\\$1\n<Location /e>\nAlias \"@/%{HTTP_HOST}\"\n</Location>\n" +
@@ -355,11 +374,10 @@ func TestApacheSiteRootsUserDir(t *testing.T) {
 				"@/v = DocumentRoot @/v @/main.conf:7",
 				"@/home/alice/www = UserDir www @/main.conf:8 cond",
 			},
-			wantIssues: []string{"gap @/main.conf:4 UserDir : enabled without a directory name"},
 		},
 		{
-			// mod_userdir merges the directory and global state into a
-			// virtual host but not the named user lists.
+			// Only the two hosts with local UserDir directives invoke
+			// mod_userdir's merge hook.
 			name: "main settings then vhost overrides",
 			files: map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir public_html\nUserDir disabled alice\n" +
 				"<VirtualHost *:80>\nDocumentRoot @/v\n</VirtualHost>\n" +
@@ -371,7 +389,6 @@ func TestApacheSiteRootsUserDir(t *testing.T) {
 				"@/w = DocumentRoot @/w @/main.conf:8",
 				"@/z = DocumentRoot @/z @/main.conf:14",
 				"@/home/bob/public_html = UserDir public_html @/main.conf:2",
-				"@/home/alice/public_html = UserDir public_html @/main.conf:2",
 				"@/home/alice/www = UserDir www @/main.conf:9",
 			},
 		},
@@ -388,22 +405,47 @@ func TestApacheSiteRootsUserDir(t *testing.T) {
 			},
 		},
 		{
-			name: "a conditional vhost without settings takes main names but not main user lists",
+			name: "a conditional vhost without settings inherits the whole main configuration",
 			files: map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir public_html\nUserDir disabled alice\n" +
 				"<IfModule ssl_module>\n<VirtualHost *:443>\nDocumentRoot @/s\n</VirtualHost>\n</IfModule>\n"},
 			wantRoots: []string{
 				"@/d = DocumentRoot @/d @/main.conf:1",
 				"@/s = DocumentRoot @/s @/main.conf:6 cond",
 				"@/home/bob/public_html = UserDir public_html @/main.conf:2",
-				"@/home/alice/public_html = UserDir public_html @/main.conf:2 cond",
 				"@/home/bob/public_html = UserDir public_html @/main.conf:2 cond",
 			},
 		},
 		{
-			name:       "enabled users without a directory name",
+			name:      "named lists match like Apache tables and retain registered spelling",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir public_html\nUserDir disabled\nUserDir enabled ALICE Bob\nUserDir disabled BOB\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/public_html = UserDir public_html @/main.conf:2"},
+		},
+		{
+			name:      "a global enable and an explicitly disabled user need no directory",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir enabled\nUserDir enabled alice\nUserDir disabled alice\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1"},
+		},
+		{
+			name:      "only a conditional local setting can drop the inherited named disable",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir www\nUserDir disabled alice\n<VirtualHost *:80>\n<IfDefine Users>\nUserDir enabled\n</IfDefine>\n</VirtualHost>\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/www = UserDir www @/main.conf:2 cond"},
+		},
+		{
+			name:      "an explicit vhost setting drops the inherited named disable",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir www\nUserDir disabled alice\n<VirtualHost *:80>\nUserDir enabled\n</VirtualHost>\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/www = UserDir www @/main.conf:2"},
+		},
+		{
+			name:       "named enable after a global disable still needs a directory",
 			files:      map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir disabled\nUserDir enabled alice\n<VirtualHost *:80>\nUserDir enabled\n</VirtualHost>\n"},
 			wantRoots:  []string{"@/d = DocumentRoot @/d @/main.conf:1"},
-			wantIssues: []string{"gap @/main.conf:3 UserDir : enabled without a directory name", "gap @/main.conf:5 UserDir : enabled without a directory name"},
+			wantIssues: []string{"gap @/main.conf:3 UserDir : enabled without a directory name"},
+		},
+		{
+			name:       "only the named enable needs a directory",
+			files:      map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir enabled\nUserDir enabled alice\n<VirtualHost *:80>\nUserDir enabled\n</VirtualHost>\n"},
+			wantRoots:  []string{"@/d = DocumentRoot @/d @/main.conf:1"},
+			wantIssues: []string{"gap @/main.conf:3 UserDir : enabled without a directory name"},
 		},
 		{
 			name:  "unsupported alternatives keep valid siblings",
@@ -428,6 +470,17 @@ func TestApacheSiteRootsUserDir(t *testing.T) {
 			files:      map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir /var/web www\n"},
 			wantRoots:  []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/www = UserDir www @/main.conf:2 cond"},
 			wantIssues: []string{"gap @/main.conf:2 UserDir /var/web: absolute path template"},
+		},
+		{
+			name:      "a nested global enable is superseded by an enclosing disable",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir www\nUserDir disabled\n<IfDefine Outer>\n<IfDefine Inner>\nUserDir enabled\n</IfDefine>\nUserDir disabled\n</IfDefine>\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1"},
+		},
+		{
+			name:       "a variable alternative preserves literal siblings and replacement order",
+			files:      map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir public_html\nUserDir www ${Other} public_html\n"},
+			wantRoots:  []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/www = UserDir www @/main.conf:3", "@/home/bob/public_html = UserDir public_html @/main.conf:3 cond"},
+			wantIssues: []string{"gap @/main.conf:3 UserDir ${Other}: variable-dependent path"},
 		},
 		{
 			name:       "variables stay unexpanded",
@@ -540,4 +593,92 @@ func TestApacheSiteRootsIssueText(t *testing.T) {
 		issues[0].Path != `rel\x1bdir` || issues[0].Source.File != `/etc/apache2/a\x1b.conf` {
 		t.Fatalf("issue = %s", got)
 	}
+}
+
+func TestApacheUserDirHomeAndFolderTypes(t *testing.T) {
+	runApacheRootsCases(t, []apacheRootsCase{
+		{
+			name:      "a non-directory shadows the next alternative but is not a site root",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir file public_html\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1"},
+		},
+		{
+			name:      "a trailing slash requires a directory before selecting an alternative",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir file/ public_html\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1", "@/home/alice/public_html = UserDir public_html @/main.conf:2"},
+		},
+	}, func(t *testing.T, root string) {
+		userDirHomes("alice", "ghost")(t, root)
+		if err := os.Symlink("ghost", filepath.Join(root, "home/ghost")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "home/alice/file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+type userDirCountingOS struct {
+	OS
+	lookups int
+}
+
+func (fs *userDirCountingOS) Lstat(path string) (os.FileInfo, error) {
+	fs.lookups++
+	return fs.OS.Lstat(path)
+}
+
+func TestApacheUserDirLookupsPerSnapshot(t *testing.T) {
+	root := t.TempDir()
+	userDirHomes("alice", "bob")(t, root)
+	prev := userDirStat
+	fs := &userDirCountingOS{OS: osFS}
+	t.Cleanup(func() { userDirStat = prev; SetOS(fs.OS) })
+	SetOS(fs)
+	stats := 0
+	userDirStat = func(path string) (os.FileInfo, error) {
+		stats++
+		return os.Stat(path)
+	}
+	files := map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir www public_html\n" +
+		strings.Repeat("<VirtualHost *:80>\nUserDir enabled\n</VirtualHost>\n", 100) +
+		"<IfDefine More>\n<VirtualHost *:81>\n</VirtualHost>\n</IfDefine>\n"}
+	for pass := 1; pass <= 2; pass++ {
+		roots, issues := apacheSiteRootsFor(t, root, files)
+		want := []string{"@/d = DocumentRoot @/d @/main.conf:1",
+			"@/home/alice/www = UserDir www @/main.conf:2", "@/home/bob/public_html = UserDir public_html @/main.conf:2",
+			"@/home/alice/www = UserDir www @/main.conf:2 cond", "@/home/bob/public_html = UserDir public_html @/main.conf:2 cond"}
+		if !slices.Equal(roots, want) || len(issues) != 0 {
+			t.Fatalf("roots %q, issues %q, want %q without issues", roots, issues, want)
+		}
+		if stats != pass*3 || fs.lookups != pass*2 {
+			t.Fatalf("pass %d: %d folder and %d home lookups, want 3 and 2 per snapshot", pass, stats, fs.lookups)
+		}
+	}
+}
+
+func TestApacheUserDirUntrustedHomes(t *testing.T) {
+	runApacheRootsCases(t, []apacheRootsCase{
+		{
+			name:      "a linked home and a parent component cannot establish ownership",
+			files:     map[string]string{"@/main.conf": "DocumentRoot @/d\nUserDir public_html\n"},
+			wantRoots: []string{"@/d = DocumentRoot @/d @/main.conf:1"},
+			wantIssues: []string{
+				"gap @/main.conf:2 UserDir @/home/ghost: home not owned by the account",
+				"gap @/main.conf:2 UserDir @/home/link/../alice: home outside account bases",
+			},
+		},
+	}, func(t *testing.T, root string) {
+		userDirHomes("ghost", "alice")(t, root)
+		accounts, err := siteAccounts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		accounts[1].Home = root + "/home/link/../alice"
+		for link, target := range map[string]string{"ghost": "alice", "link": "../srv/carol"} {
+			if err := os.Symlink(target, filepath.Join(root, "home", link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
