@@ -522,7 +522,7 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 // directive and condition that determine the authority of each source.
 type apacheUserHome struct {
 	path, reason, remedy string
-	account              string
+	account              platform.SiteAccount
 	info                 os.FileInfo
 }
 
@@ -551,7 +551,7 @@ func userDirHome(a platform.SiteAccount, bases []string) apacheUserHome {
 	if uid, _, ok := sensitiveFileOwnership(info); link || !ok || uid != a.UID {
 		return apacheUserHome{path: home, reason: "home not owned by the account", remedy: remedyApacheHomeOwner}
 	}
-	return apacheUserHome{path: home, account: a.Name, info: info}
+	return apacheUserHome{path: home, account: a, info: info}
 }
 
 type apacheFolderStatus uint8

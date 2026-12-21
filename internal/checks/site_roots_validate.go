@@ -78,10 +78,10 @@ type siteRootDir struct {
 // A canonical reopen alone cannot detect a rotated source link, a change
 // of owner, or a replaced ancestor with the same leaf moved back under it.
 type siteRootStep struct {
-	dev, ino uint64
-	uid      uint32
-	mode     os.FileMode
-	target   string
+	name   string
+	info   os.FileInfo
+	target string
+	popped bool
 }
 
 // siteRootWalk resolves a path from /, one pinned component at a time.
@@ -92,18 +92,17 @@ type siteRootWalk struct {
 	steps []siteRootStep
 	final os.FileInfo
 
-	tenantPath string
-	tenantUID  uint32
-	treeIssue  *siteRootFailure
+	tenantUID uint32
+	treeIssue *siteRootFailure
 }
 
 // The first non-root directory can control every name beneath it, even
 // root-owned links moved into place. Its owner stays the only non-root
 // owner across ".." and links. An absolute target may retrace the trusted
 // ancestors.
-func (w *siteRootWalk) observe(path, target string, info os.FileInfo) {
+func (w *siteRootWalk) observe(path, name, target string, info os.FileInfo) {
 	st := info.Sys().(*syscall.Stat_t)
-	w.steps = append(w.steps, siteRootStep{uint64(st.Dev), st.Ino, st.Uid, info.Mode(), target})
+	w.steps = append(w.steps, siteRootStep{name: name, info: info, target: target})
 	parent := w.top().info
 	switch {
 	// Group write grants nothing: whatever a member puts in place still
@@ -117,37 +116,94 @@ func (w *siteRootWalk) observe(path, target string, info os.FileInfo) {
 	case target != "" && st.Uid == 0 && siteRootUID(parent) == 0 && parent.Mode()&os.ModeSticky == 0 &&
 		parent.Mode().Perm()&0o020 != 0 && parent.Sys().(*syscall.Stat_t).Gid != 0:
 		w.treeIssue = &siteRootFailure{path, "entry can be replaced in a shared directory", remedySiteRootPath, siteRootFailGap}
-	case w.tenantPath == "" && target == "" && st.Uid != 0:
-		w.tenantPath, w.tenantUID = path, st.Uid
-	case w.tenantPath != "" && st.Uid != 0 && st.Uid != w.tenantUID:
+	case w.tenantUID == 0 && target == "":
+		w.tenantUID = st.Uid
+	case w.tenantUID != 0 && st.Uid != 0 && st.Uid != w.tenantUID:
 		w.treeIssue = &siteRootFailure{path, "path crosses directory owners", remedySiteRootPath, siteRootFailGap}
 	}
 }
 
-// linkOwner is the UID whose authority a link carries. The tenant can move
-// a root-owned link into its own tree, so there the link answers to the
-// same owner checks as one the tenant made. Beyond that tree the tenant's
-// own links already bind the final directory to the tenant.
+// The tenant can move a root-owned link anywhere under a directory it
+// controls. Use the current ancestry, including after leaving one tenant
+// tree and entering another directory under the same UID.
 func (w *siteRootWalk) linkOwner(info os.FileInfo) uint32 {
-	uid := siteRootUID(info)
-	if uid == 0 && w.tenantPath != "" && safepath.Within(w.canonical(), w.tenantPath) {
-		return w.tenantUID
+	if uid := siteRootUID(info); uid != 0 {
+		return uid
 	}
-	return uid
+	for _, ancestor := range w.stack[1:] {
+		if uid := siteRootUID(ancestor.info); uid != 0 {
+			return uid
+		}
+	}
+	return 0
 }
 
 func (w *siteRootWalk) close() {
 	for _, d := range w.stack {
 		_ = d.dir.Close()
 	}
-	w.stack = nil
 }
 
 func (w *siteRootWalk) top() siteRootDir { return w.stack[len(w.stack)-1] }
 
 func (w *siteRootWalk) pop() {
-	_ = w.top().dir.Close()
+	// Record how to retrace a discarded branch without holding descriptors
+	// for every directory ever visited by a long link chain.
+	w.steps = append(w.steps, siteRootStep{name: w.names[len(w.names)-1], info: w.top().info, popped: true})
+	_ = w.detach().Close()
+}
+
+func (w *siteRootWalk) detach() *safepath.Dir {
+	dir := w.top().dir
 	w.stack, w.names = w.stack[:len(w.stack)-1], w.names[:len(w.names)-1]
+	return dir
+}
+
+func sameSiteEntry(a, b os.FileInfo) bool {
+	before, after := a.Sys().(*syscall.Stat_t), b.Sys().(*syscall.Stat_t)
+	return sameWebConfigInode(a, b) && a.Mode() == b.Mode() &&
+		before.Uid == after.Uid && before.Gid == after.Gid
+}
+
+// Check each name back to /, including parents left by absolute links
+// and "..". A second forward walk can miss a rename behind it while it
+// is opening a descendant in the old, still pinned directory.
+func (w *siteRootWalk) retrace() bool {
+	canonical, leaf := w.canonical(), w.top().dir
+	for _, s := range slices.Backward(w.steps) {
+		parent := w.top()
+		path := w.canonical()
+		if !s.popped && s.target == "" {
+			parent = w.stack[len(w.stack)-2]
+		} else {
+			path = filepath.Join(path, s.name)
+		}
+		dir, _, target, info, err := siteRootEntry(parent.dir, path, s.name, siteRootJudge)
+		if err != nil {
+			return false
+		}
+		match := target == s.target && sameSiteEntry(s.info, info)
+		if dir != nil && (!match || !s.popped) {
+			_ = dir.Close()
+		}
+		if !match {
+			return false
+		}
+		if s.popped {
+			w.stack = append(w.stack, siteRootDir{dir, info})
+			w.names = append(w.names, s.name)
+		} else if dir != nil {
+			d := w.detach()
+			if d == leaf {
+				// Prevent inode reuse until the final no-follow reopen.
+				defer func() { _ = leaf.Close() }()
+			} else {
+				_ = d.Close()
+			}
+		}
+	}
+	info, err := siteRootReopen(canonical)
+	return err == nil && sameSiteEntry(w.final, info)
 }
 
 func (w *siteRootWalk) canonical() string { return "/" + strings.Join(w.names, "/") }
@@ -251,7 +307,7 @@ func (w *siteRootWalk) resolve(path string, home *apacheUserHome) *siteRootFailu
 			}
 			home = nil
 		}
-		w.observe(current, target, info)
+		w.observe(current, name, target, info)
 		if target != "" {
 			w.links = append(w.links, siteRootLink{path: current, uid: w.linkOwner(info), remaining: len(queue)})
 			if w.treeIssue != nil {
@@ -356,9 +412,21 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	var ownerErr error
 	if w.final != nil {
 		finalUID = siteRootUID(w.final)
-		name, eligible, ownerErr = siteOwner(finalUID)
-		if c.home != nil && eligible && name != c.home.account {
-			return fail(c.home.path, "account changed during discovery", remedySiteRootChanged, SiteIssueGap)
+		if c.home == nil {
+			name, eligible, ownerErr = siteOwner(finalUID)
+		} else {
+			// A UserDir mapping requires the original registration, even
+			// when the final directory is root-owned and has no account.
+			accounts, err := siteAccounts()
+			if err != nil {
+				return fail(c.home.path, "account enumeration failed: "+err.Error(), remedyApacheAccounts, SiteIssueGap)
+			}
+			if !slices.Contains(accounts, c.home.account) {
+				return fail(c.home.path, "account changed during discovery", remedySiteRootChanged, SiteIssueGap)
+			}
+			if finalUID == c.home.account.UID {
+				name, eligible = c.home.account.Name, true
+			}
 		}
 	}
 	// Report a bad link target even if a later component also failed.
@@ -410,22 +478,11 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 		f := siteRootErrFailure(canonical, err)
 		return fail(f.path, f.reason, f.remedy, SiteIssueGap)
 	}
-	if !sameWebConfigInode(w.final, info) || siteRootUID(info) != finalUID {
+	if !sameSiteEntry(w.final, info) {
 		return fail(canonical, "replaced after validation", remedySiteRootChanged, SiteIssueGap)
 	}
 
-	// Keep the final directory pinned without doubling the descriptor
-	// cost of deep paths during the second walk.
-	for len(w.stack) > 1 {
-		_ = w.stack[0].dir.Close()
-		w.stack = w.stack[1:]
-	}
-
-	// Replay from the declaration, including entries discarded by an
-	// absolute link or "..". Identical targets imply identical lookup names.
-	var check siteRootWalk
-	defer check.close()
-	if check.resolve(declared, c.home) != nil || !slices.Equal(w.steps, check.steps) {
+	if !w.retrace() {
 		return fail(declared, "mapping changed during validation", remedySiteRootChanged, SiteIssueGap)
 	}
 
