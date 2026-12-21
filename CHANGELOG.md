@@ -17,7 +17,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- Apache site discovery respects per-user settings across virtual hosts and skips missing or looping home directories.
 - Apache audits keep virtual hosts separate across broken snippets and skip relative includes when the server root is unknown.
 - Account scans now reject names made entirely of dots.
 - CSM keeps nginx sites separate when a malformed block precedes another site or appears in a shared snippet.
