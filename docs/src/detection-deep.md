@@ -1024,7 +1024,7 @@ Some problems leave the result incomplete:
 - a site directory is refused or unreadable
 - LiteSpeed is the host's web server
 
-The scans then still visit every site CSM could resolve. They keep earlier findings and baselines for anything they could not reach, until a complete run.
+The scans then still visit every site CSM could resolve. They keep earlier findings and baselines for anything they could not reach, until a complete run. WordPress performance findings from 4.21.0 and earlier do not name their site, so they clear once any site was read completely. A site that still has the problem is reported again when its scan succeeds.
 
 Real-time monitoring covers these sites too. The file monitor reads them when CSM starts. Restart CSM after adding or moving a site so the monitor covers it. Scheduled scans pick up the change on their next run.
 
