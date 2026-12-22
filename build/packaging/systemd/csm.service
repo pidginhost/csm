@@ -1,6 +1,6 @@
 [Unit]
 Description=CSM - Continuous Security Monitor Daemon
-After=network.target
+After=network.target apache2.service httpd.service nginx.service lsws.service lshttpd.service
 
 [Service]
 Type=notify

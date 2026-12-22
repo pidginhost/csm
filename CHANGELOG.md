@@ -18,6 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - On hosts without a panel, turning off `docroot_binary_exec` in `disabled_checks` no longer stops suspicious process detection and its process kills. Also list `suspicious_process` to keep them off.
 - On hosts without a panel, WordPress performance findings now name the account that owns the site, or the site directory when no account owns it.
+- At boot, CSM now starts after Apache, Nginx and LiteSpeed, so it recognizes the web server in use.
 
 ### Security
 

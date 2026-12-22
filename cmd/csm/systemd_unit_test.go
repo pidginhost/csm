@@ -19,6 +19,20 @@ func TestPackagedSystemdUnitMatchesInstallerUnit(t *testing.T) {
 	}
 }
 
+// A daemon started before the web server sees it as still starting, and its
+// first site discovery stays incomplete. The order must not pull one in.
+func TestSystemdServiceUnitStartsAfterWebServers(t *testing.T) {
+	unit := systemdServiceUnit("/opt/csm/csm")
+	if want := "\nAfter=network.target apache2.service httpd.service nginx.service lsws.service lshttpd.service\n"; !strings.Contains(unit, want) {
+		t.Errorf("systemd unit missing %q", want)
+	}
+	for _, bad := range []string{"Wants=", "Requires="} {
+		if strings.Contains(unit, bad) {
+			t.Errorf("systemd unit must not contain %q", bad)
+		}
+	}
+}
+
 func TestSystemdServiceUnitKeepsDaemonRuntimeAccess(t *testing.T) {
 	unit := systemdServiceUnit("/opt/csm/csm")
 
