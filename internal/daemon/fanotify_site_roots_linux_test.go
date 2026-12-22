@@ -157,16 +157,57 @@ func TestRealtimeMonitorKeepsConfiguredGlobs(t *testing.T) {
 	}
 }
 
-// An empty discovery on a host without a panel names no document root, so
-// a public_html directory elsewhere is no longer guessed to be one.
-func TestRealtimeMonitorEmptyPlainDiscoveryKeepsNoSubstringGuess(t *testing.T) {
-	newPlainSites(t)
-	fm := newFileMonitorCore(&config.Config{StatePath: t.TempDir()}, make(chan alert.Finding, 1))
-	if path := "/srv/site/public_html/login.html"; fm.underDocRoot(path) {
-		t.Fatalf("%s guessed to be under a document root", path)
+// Real-time monitoring keeps the conventional public_html rule beside what
+// discovery found, complete or not. Configured account_roots replace it, as
+// they always have.
+func TestRealtimePublicHTMLFallback(t *testing.T) {
+	const guessed = "/srv/site/public_html/login.html"
+	for _, tc := range []struct {
+		name  string
+		sites []string
+		roots []string
+		want  bool
+	}{
+		{"nothing discovered", nil, nil, true},
+		{"beside a discovered site", []string{"/srv/other"}, nil, true},
+		{"account_roots configured", []string{"/srv/other"}, []string{"/srv/mine"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newPlainSites(t, tc.sites...)
+			fm := newFileMonitorCore(&config.Config{StatePath: t.TempDir(), AccountRoots: tc.roots}, make(chan alert.Finding, 1))
+			if got := fm.underDocRoot(guessed); got != tc.want {
+				t.Errorf("%s under a document root = %t, want %t", guessed, got, tc.want)
+			}
+			for _, root := range append(tc.sites, tc.roots...) {
+				if !fm.underDocRoot(root + "/login.html") {
+					t.Errorf("site %s not monitored", root)
+				}
+			}
+			if !fm.isInteresting("/home/alice/public_html/x.pl") {
+				t.Error("home monitoring lost")
+			}
+		})
 	}
-	if !fm.isInteresting("/home/alice/public_html/x.pl") {
-		t.Fatal("home monitoring lost")
+}
+
+// A panel host that reports no home root has no pattern to match, and keeps
+// the conventional rule. One that has patterns uses only those.
+func TestRealtimePanelPublicHTMLFallback(t *testing.T) {
+	const guessed = "/srv/site/public_html/login.html"
+	var fm FileMonitor
+	for _, tc := range []struct {
+		name     string
+		patterns []string
+		want     bool
+	}{
+		{"unset", nil, true},
+		{"no home roots", []string{}, true},
+		{"home roots", []string{"/home/*/public_html"}, false},
+	} {
+		fm.docRootPatterns = newWebRootSet(tc.patterns)
+		if got := fm.underDocRoot(guessed); got != tc.want {
+			t.Errorf("%s: under a document root = %t, want %t", tc.name, got, tc.want)
+		}
 	}
 }
 

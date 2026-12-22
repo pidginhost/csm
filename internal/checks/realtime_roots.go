@@ -89,9 +89,9 @@ func CaptureMonitorRoots(cfg *config.Config) MonitorRoots {
 	sites := realtimeSites(cfg)
 	var roots MonitorRoots
 	roots.PHP, roots.Documents = realtimePatterns(cfg, sites)
-	// A partial inventory cannot disprove the conventional layout that
-	// unconfigured hosts used before discovery.
-	roots.LegacyPublicHTML = sites != nil && !sites.Complete && (cfg == nil || len(cfg.AccountRoots) == 0)
+	// Discovery adds sites to the conventional layout that unconfigured
+	// hosts have always been monitored by. It never replaces it.
+	roots.LegacyPublicHTML = sites != nil && (cfg == nil || len(cfg.AccountRoots) == 0)
 	if sites != nil {
 		roots.Sites = make(map[string]SiteRoot, len(sites.Roots))
 		for _, site := range sites.Roots {

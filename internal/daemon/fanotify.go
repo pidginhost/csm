@@ -1318,11 +1318,12 @@ func (fm *FileMonitor) underAccountRoot(path string) bool {
 	return pathMatchesWebRootPatterns(path, fm.accountRootPatterns)
 }
 
-// A partial discovery keeps the conventional fallback for existing
-// detectors. Only explicit patterns widen admission outside account homes.
+// underDocRoot reports whether path sits inside a served document root. The
+// conventional public_html rule applies when no pattern exists, and beside
+// the discovered sites of a host without a panel or account_roots.
 func (fm *FileMonitor) underDocRoot(path string) bool {
 	return fm.docRootPatterns.matches(path) ||
-		(fm.docRootPatterns.patterns == nil || fm.legacyPublicHTML) && strings.Contains(path, "/public_html/")
+		(len(fm.docRootPatterns.patterns) == 0 || fm.legacyPublicHTML) && strings.Contains(path, "/public_html/")
 }
 
 func (fm *FileMonitor) underAccountOrConfiguredDocRoot(path string) bool {

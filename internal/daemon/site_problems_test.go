@@ -23,8 +23,12 @@ func TestSiteProblemsLoggedOnChange(t *testing.T) {
 	t.Cleanup(checks.StubSiteDiscoveryForTest(func() checks.SiteRoots { return snap }))
 	var lines []string
 	var log siteProblemLog
-	log.warn = func(msg string, args ...any) { lines = append(lines, "WARN "+fmt.Sprint(append([]any{msg}, args...)...)) }
-	log.info = func(msg string, args ...any) { lines = append(lines, "INFO "+fmt.Sprint(append([]any{msg}, args...)...)) }
+	log.warn = func(msg string, args ...any) {
+		lines = append(lines, "WARN "+fmt.Sprint(append([]any{msg}, args...)...))
+	}
+	log.info = func(msg string, args ...any) {
+		lines = append(lines, "INFO "+fmt.Sprint(append([]any{msg}, args...)...))
+	}
 	checks.ObserveSiteDiscovery(log.observe)
 	t.Cleanup(func() { checks.ObserveSiteDiscovery(func(checks.SiteRoots) {}) })
 
