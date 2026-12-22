@@ -1285,11 +1285,12 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		observeFileResponseActions("loader_clean", loaderActions)
 		findings = append(findings, loaderActions...)
 
-		var suppressions []state.SuppressionRule
+		var canClean func(alert.Finding) bool
 		if store != nil && cfg.AutoResponse.CleanHtaccess {
-			suppressions = store.LoadSuppressions()
+			rules := store.LoadSuppressions()
+			canClean = func(f alert.Finding) bool { return !store.IsSuppressed(f, rules) }
 		}
-		htaccessActions := autoCleanHtaccess(cfg, findings, store, suppressions, false)
+		htaccessActions := AutoCleanHtaccessWithPolicy(cfg, findings, canClean)
 		for i := range htaccessActions {
 			if htaccessActions[i].Timestamp.IsZero() {
 				htaccessActions[i].Timestamp = now

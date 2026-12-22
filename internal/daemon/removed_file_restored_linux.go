@@ -47,11 +47,6 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	}
 	f := removedFileRestoredFinding(event.path, removed, procInfo, event.pid, event.writerOrigin)
 	f.WriterChain, f.WriterObservedAt = event.writerChain, event.at
-	if removed.Action == "clean" && filepath.Base(event.path) == ".htaccess" {
-		f.Timestamp = time.Now()
-		fm.queueHtaccessFinding(f, removed.Seq, after)
-		return true
-	}
 	fm.sendFileFinding(f)
 	return true
 }

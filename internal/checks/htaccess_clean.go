@@ -1,9 +1,7 @@
 package checks
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/url"
@@ -801,13 +799,6 @@ func auditHtaccessContent(ctx context.Context, path string, content []byte) ([]a
 		}
 	}
 	patternFindings, patternRanges := auditHtaccessPatternsContext(ctx, path, content, nil)
-	if len(patternFindings) != 0 {
-		// A queued finding must not authorize editing a later site revision.
-		digest := fmt.Sprintf("%x", sha256.Sum256(content))
-		for i := range patternFindings {
-			patternFindings[i].ContentSHA256 = digest
-		}
-	}
 	if ctx.Err() != nil {
 		return nil, nil
 	}
@@ -875,10 +866,12 @@ func CleanHtaccessFile(path string) RemediationResult {
 }
 
 func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationResult {
-	return rewriteHtaccess(path, expected, nil, nil)
+	return cleanHtaccessFileAllowed(path, expected, nil)
 }
 
-func rewriteHtaccess(path string, expected os.FileInfo, snapshot []byte, allow func(string) bool) RemediationResult {
+// cleanHtaccessFileAllowed removes only directives of the checks allow
+// admits; nil admits all of them.
+func cleanHtaccessFileAllowed(path string, expected os.FileInfo, allow func(check string) bool) RemediationResult {
 	if filepath.Base(path) != ".htaccess" {
 		audit := newCleanAction(path)
 		const refusal = "automated .htaccess remediation only applies to .htaccess files"
@@ -887,9 +880,6 @@ func rewriteHtaccess(path string, expected os.FileInfo, snapshot []byte, allow f
 	}
 	var ranges int
 	rw, result := rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
-		if snapshot != nil && !bytes.Equal(snapshot, original) {
-			return nil, "", refuseFileResponse(errors.New("file changed before automatic cleaning"))
-		}
 		cleaned, n, err := cleanHtaccessContent(resolved, original, allow)
 		if err != nil {
 			return nil, "", refuseFileResponse(err)

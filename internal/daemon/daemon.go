@@ -1743,9 +1743,6 @@ func (d *Daemon) persistPendingFindingsOnShutdown(batch []alert.Finding) {
 	if len(batch) == 0 {
 		return
 	}
-	if fm := d.getFileMonitor(); fm != nil {
-		batch = fm.coalesceHtaccess(batch)
-	}
 	alert.FillTimestamps(batch, time.Now())
 	d.store.AppendHistory(batch)
 	if err := d.store.AppendPendingFindings(batch); err != nil {
@@ -1789,9 +1786,6 @@ func operatorAlertableFindings(findings []alert.Finding) []alert.Finding {
 
 func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	defer alert.FinishQueued(findings)
-	if fm := d.getFileMonitor(); fm != nil {
-		findings = fm.coalesceHtaccess(findings)
-	}
 	// Realtime producers may hand over findings without a Timestamp; stamp
 	// them once here so history, incidents, the latest set and every alert
 	// sink see the same time.
@@ -1811,9 +1805,12 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	findings = d.store.ReconcileDismissedContent(findings)
 	preserveEscalationResponseProvenance(findings)
 	suppressions := d.store.LoadSuppressions()
-	// An evaluated scan report and a new write can share an alert key.
-	// Give the cleaner both observations before alert dedup keeps the first.
-	htaccessActions := checks.AutoCleanQueuedHtaccess(cfg, findings, d.store, suppressions)
+	// A scan marks what it already cleaned, so this acts on what the realtime
+	// watcher reported. It runs before alert dedup, which would drop a new
+	// injection that shares its key with such a scan finding.
+	htaccessActions := checks.AutoCleanHtaccessWithPolicy(cfg, findings, func(f alert.Finding) bool {
+		return !d.store.IsSuppressed(f, suppressions)
+	})
 	findings = alert.Deduplicate(findings)
 	d.noteFTPCustomers(findings)
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)

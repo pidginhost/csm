@@ -108,21 +108,19 @@ func scanHtaccess(ctx context.Context, dir string, maxDepth int, suspicious, saf
 			continue
 		}
 
-		// Both scanners detect handler abuse. Only the bounded audit has
-		// the original bytes, including line endings, to bind the response.
-		var legacy []alert.Finding
-		checkHtaccessFile(ctx, fullPath, suspicious, safe, &legacy)
-		for _, finding := range legacy {
-			if finding.Check != "htaccess_handler_abuse" {
-				*findings = append(*findings, finding)
-			}
-		}
+		checkHtaccessFile(ctx, fullPath, suspicious, safe, findings)
+		// Run the hardened detector registry alongside the generic
+		// token scanner so per-pattern findings emit with their own
+		// names (htaccess_php_in_uploads, htaccess_filesmatch_shield,
+		// etc.) rather than collapsing into the catch-all categories.
+		// The two scans can both fire on the same line; downstream
+		// dedup at alert.Dispatch handles same-key dups.
 		hardenedFindings, _, complete := auditHtaccessFile(fullPath, cfg != nil && cfg.PHPShield.Enabled)
 		if !complete {
 			markCheckIncomplete(ctx, "htaccess")
 		}
 		for _, finding := range hardenedFindings {
-			if finding.Check != "htaccess_injection" {
+			if finding.Check != "htaccess_injection" && finding.Check != "htaccess_handler_abuse" {
 				*findings = append(*findings, finding)
 			}
 		}

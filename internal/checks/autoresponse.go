@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -887,6 +888,140 @@ func extractCategory(details string) string {
 		}
 	}
 	return ""
+}
+
+// AutoCleanHtaccess is AutoCleanHtaccessWithPolicy without suppressions.
+func AutoCleanHtaccess(cfg *config.Config, findings []alert.Finding) []alert.Finding {
+	return AutoCleanHtaccessWithPolicy(cfg, findings, nil)
+}
+
+// cleaningHtaccess holds the file versions being cleaned. A scan and the
+// dispatcher can reach one version together; the second must not charge the
+// budget or store a backup for it again.
+var cleaningHtaccess sync.Map
+
+// AutoCleanHtaccessWithPolicy runs the hardened .htaccess cleaner against
+// every finding emitted by the new detector registry, gated by
+// AutoResponse.CleanHtaccess. Skipped when the daemon's auto-response
+// pipeline is disabled overall.
+//
+// Unlike AutoQuarantineFiles, this routes around the
+// quarantine/clean fork (.htaccess files are infrastructure -- moving
+// them to /opt/csm/quarantine breaks the site). Each invocation
+// backs up the original to /opt/csm/quarantine/pre_clean/<ts>_*
+// inside CleanHtaccessFile before atomic-replacing.
+// Marks evaluated input findings so alert delivery cannot repeat a response.
+//
+// The file is judged as it is now, not as it was reported: every byte no
+// detector flags is kept, and an injection that changes between report and
+// response is still removed. A nil canClean permits every check; directives
+// flagged only by checks it refuses stay in place.
+func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, canClean func(alert.Finding) bool) []alert.Finding {
+	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess || cfg.ObserveMode() {
+		return nil
+	}
+
+	var actions []alert.Finding
+	seen := make(map[string]bool)
+	for i, f := range findings {
+		if f.AutoFileResponseEvaluated || (!isHtaccessHardenedFinding(f.Check) && !isCleanedHtaccessRestored(f)) {
+			continue
+		}
+		if canClean != nil && !canClean(f) {
+			continue
+		}
+		path := f.FilePath
+		if path == "" {
+			path = extractFilePath(f.Message)
+		}
+		if path == "" {
+			continue
+		}
+		// One Clean per file per autoresponse pass: multiple
+		// detector findings on the same file converge on a single
+		// cleaning call (CleanHtaccessFile re-runs every detector).
+		key := filepath.Clean(path)
+		if removable, ok := seen[key]; ok {
+			findings[i].AutoFileResponseEvaluated = removable
+			continue
+		}
+		seen[key] = false
+
+		// Realtime also reports files that belong to no account, such as a
+		// backup unpacked in /tmp. The cleaner always refuses those, so they
+		// must not use the capacity that unknown paths share.
+		if _, _, known := accountRootOf(path); !known {
+			if _, err := sanitizeFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots)); err != nil {
+				continue
+			}
+		}
+
+		info, err := osFS.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		// Retained preludes and stale findings have no removal spans. They
+		// must not spend response capacity on a permanent cleaner refusal.
+		content, ok, err := readHtaccessBounded(path)
+		if err != nil || !ok {
+			continue
+		}
+		var allow func(check string) bool
+		if canClean != nil {
+			allow = func(check string) bool { return canClean(alert.Finding{Check: check, FilePath: path}) }
+		}
+		_, ranges := auditHtaccessPatternsContext(context.Background(), path, content, allow)
+		if len(ranges) == 0 {
+			continue
+		}
+		seen[key] = true
+		findings[i].AutoFileResponseEvaluated = true
+		version := key + "\x00" + fileResponseIdentity(info)
+		if _, busy := cleaningHtaccess.LoadOrStore(version, struct{}{}); busy {
+			continue
+		}
+		paused := runAutoFileResponse(cfg, path, info, func() error {
+			result := cleanHtaccessFileAllowed(path, info, allow)
+			if result.Success {
+				actions = append(actions, alert.Finding{
+					Severity:          alert.Critical,
+					Check:             "auto_response",
+					RemediationStatus: "cleaned",
+					Message:           fmt.Sprintf("AUTO-CLEAN: %s hardened directives removed", path),
+					Details:           result.Description,
+					Timestamp:         time.Now(),
+				})
+			} else if result.Error != "" && !result.Refused {
+				actions = append(actions, alert.Finding{
+					Severity:  alert.Warning,
+					Check:     "auto_response",
+					Message:   fmt.Sprintf("AUTO-CLEAN failed: %s", path),
+					Details:   result.Error,
+					Timestamp: time.Now(),
+				})
+			}
+			if result.Error != "" && !result.Refused {
+				return errors.New(result.Error)
+			}
+			return nil
+		})
+		cleaningHtaccess.Delete(version)
+		if paused != nil {
+			actions = append(actions, *paused)
+		}
+	}
+	return actions
+}
+
+// isCleanedHtaccessRestored reports whether f says the exact bytes CSM last
+// cleaned out of a .htaccess came back. An operator's restore drops that
+// memory first, so it never matches.
+func isCleanedHtaccessRestored(f alert.Finding) bool {
+	if f.Check != RemovedFileRestoredCheck || filepath.Base(f.FilePath) != ".htaccess" {
+		return false
+	}
+	removed, ok := RemovedFileAt(f.FilePath)
+	return ok && removed.Action == "clean" && removed.RestoreKey() == f.DedupKey
 }
 
 func isHtaccessHardenedFinding(check string) bool {
