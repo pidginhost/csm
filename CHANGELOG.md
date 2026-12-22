@@ -28,11 +28,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- Scheduled scans keep earlier findings when a site changes during a scan or a WP-Cron scan resumes partway through a site.
-- WordPress performance findings now clear when their site is fixed, even while another site cannot be read.
+- On hosts without a panel, a scan that cannot read a site no longer clears its WordPress performance and running program findings.
 - Apache audits keep virtual hosts separate across broken snippets and skip relative includes when the server root is unknown.
 - Account scans now reject names made entirely of dots.
-- CSM keeps nginx sites separate when a malformed block precedes another site or appears in a shared snippet.
 - Mail password spray alerts no longer treat logins typed without a domain as attacks on one shared mailbox.
 - Automatic `.htaccess` cleaning now leaves directives covered by a suppression rule in place.
 - Realtime alerts dropped under heavy load no longer delay the next alert about the same file or problem.
