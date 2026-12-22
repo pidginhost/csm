@@ -1367,6 +1367,9 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 
 		// --- WP_MEMORY_LIMIT ---
 		wpData, readErr := osFS.ReadFile(fullPath)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			complete = false
+		}
 		if readErr == nil {
 			for _, line := range strings.Split(string(wpData), "\n") {
 				if strings.Contains(line, "WP_MEMORY_LIMIT") {
@@ -1392,6 +1395,9 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 			cfgPath := filepath.Join(wpDir, cfgFile)
 			data, readErr2 := osFS.ReadFile(cfgPath)
 			if readErr2 != nil {
+				if !os.IsNotExist(readErr2) {
+					complete = false
+				}
 				continue
 			}
 			// cPanel MultiPHP INI Editor writes .user.ini with a fixed
@@ -1581,7 +1587,11 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			continue
 		}
 
-		info := parseWPConfig(fullPath)
+		info, read := parseWPConfigChecked(fullPath)
+		if !read {
+			complete = false
+			continue
+		}
 		if info.dbName == "" || info.dbUser == "" {
 			continue
 		}
@@ -1608,7 +1618,11 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			Host:     info.dbHost,
 			DBName:   info.dbName,
 		}, query)
-		if runErr != nil || len(rows) == 0 {
+		if runErr != nil {
+			complete = false
+			continue
+		}
+		if len(rows) == 0 {
 			continue
 		}
 

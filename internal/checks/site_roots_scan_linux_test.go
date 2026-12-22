@@ -949,3 +949,115 @@ func TestPlainHostCancelledRunReportsCancellation(t *testing.T) {
 		t.Fatalf("finished cancelled run reported %d cancellations, want 1: %+v", cancellations(snap), snap.Issues)
 	}
 }
+
+// unreadableFileOS refuses reads of the listed files.
+type unreadableFileOS struct {
+	OS
+	deny map[string]bool
+}
+
+func (o unreadableFileOS) ReadFile(name string) ([]byte, error) {
+	if o.deny[name] {
+		return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EACCES}
+	}
+	return o.OS.ReadFile(name)
+}
+
+func (o unreadableFileOS) Open(name string) (*os.File, error) {
+	if o.deny[name] {
+		return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EACCES}
+	}
+	return o.OS.Open(name)
+}
+
+// A root whose files or database could not be read proves nothing fixed,
+// so it keeps its findings while a readable root retires its own.
+func TestPlainHostLiteSpeedKeepsFindingsOnReadErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, check string
+		deny        []string // relative to site B
+		dbError     bool
+	}{
+		{name: "transient query error", check: "perf_wp_transients", dbError: true},
+		{name: "wp-config EACCES transients", check: "perf_wp_transients", deny: []string{"wp-config.php"}},
+		{name: "wp-config EACCES config", check: "perf_wp_config", deny: []string{"wp-config.php"}},
+		{name: "user.ini EACCES", check: "perf_wp_config", deny: []string{".user.ini"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPlainSiteHost(t)
+			h.set(func(i *platform.Info) {
+				i.WebServer = platform.WSLiteSpeed
+				i.NginxState = platform.ServiceInactive
+			})
+			h.dir(t, "srv/b")
+			a, b := h.p("var/www/c"), h.p("srv/b")
+			h.cfg.AccountRoots = []string{a, b}
+			h.modelConfiguredPaths(t, nil)
+			for _, dir := range []string{a, b} {
+				h.wordpress(t, h.rel([]string{dir})[0][2:], filepath.Base(dir)+"_wp", "")
+				if err := os.WriteFile(filepath.Join(dir, ".user.ini"), []byte("display_errors = On\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queryErr := map[string]bool{}
+			transients := []string{"_transient_big 5242880"}
+			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, creds mysqlclient.Creds, _ string, _ ...any) ([]string, error) {
+				if queryErr[creds.DBName] {
+					return nil, fmt.Errorf("connection refused")
+				}
+				return transients, nil
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			st := errorLogTestStore(t)
+			fn := map[string]CheckFunc{"perf_wp_config": CheckWPConfig, "perf_wp_transients": CheckWPTransientBloat}[tc.check]
+			checks := []namedCheck{{name: tc.check, fn: fn}}
+			sites := func() []string {
+				var out []string
+				for _, f := range st.LatestFindings() {
+					if f.Check != tc.check {
+						continue
+					}
+					text := f.Message + " " + f.Details
+					switch {
+					case strings.Contains(text, a+"/") || strings.Contains(text, "c_wp"):
+						out = append(out, "A")
+					case strings.Contains(text, b+"/") || strings.Contains(text, "b_wp"):
+						out = append(out, "B")
+					}
+				}
+				sort.Strings(out)
+				return out
+			}
+			h.cycle(t, st, checks)
+			if got := sites(); !slices.Equal(got, []string{"A", "B"}) {
+				t.Fatalf("first cycle sites %q, want A and B", got)
+			}
+
+			// Both sites are fixed, but B cannot be read to prove it.
+			transients = nil
+			for _, dir := range []string{a, b} {
+				if err := os.Remove(filepath.Join(dir, ".user.ini")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queryErr["b_wp"] = tc.dbError
+			deny := map[string]bool{}
+			for _, rel := range tc.deny {
+				deny[filepath.Join(b, rel)] = true
+			}
+			if deny[filepath.Join(b, ".user.ini")] {
+				// The neighbour still exists but cannot be read.
+				if err := os.WriteFile(filepath.Join(b, ".user.ini"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prev := osFS
+			t.Cleanup(func() { osFS = prev })
+			osFS = unreadableFileOS{OS: prev, deny: deny}
+			h.cycle(t, st, checks)
+			if got := sites(); !slices.Equal(got, []string{"B"}) {
+				t.Fatalf("second cycle sites %q, want only unreadable B", got)
+			}
+		})
+	}
+}
