@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -239,17 +240,21 @@ func TestOperatorFixRefusedOutsideTheSelectedSite(t *testing.T) {
 			replaceDir(t, dir)
 			return dir, b
 		}},
-		{name: "removed mapping", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "removed mapping", want: "no longer finds a site", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			dir, b := siteC(t, h)
 			h.conf(t, "etc/nginx/c.conf", "")
 			return dir, b
 		}},
-		{name: "stopped server", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "stopped server", want: "no longer finds a site", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			dir, b := siteC(t, h)
 			h.set(func(i *platform.Info) { i.NginxState = platform.ServiceInactive })
 			return dir, b
 		}},
-		{name: "rotated link, old release", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "removed mapping, no recorded site", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			h.conf(t, "etc/nginx/c.conf", "")
+			return h.p("var/www/c"), nil
+		}},
+		{name: "rotated link, old release", want: "no longer finds a site", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			old := h.dir(t, "srv/r1")
 			h.dir(t, "srv/r2")
 			h.link(t, "r2", "srv/current")
@@ -421,6 +426,63 @@ func TestVariableRootPrefixIsNoPurgeBoundary(t *testing.T) {
 	clone.variable[0] = "/changed"
 	if snap.variable[0] == "/changed" {
 		t.Error("the clone shares the prefixes")
+	}
+}
+
+// The answer for a site that is gone names the way out.
+func TestOperatorFixOfAVanishedSiteNamesAccountRoots(t *testing.T) {
+	h := newSiteActionHost(t)
+	site := h.p("var/www/c")
+	path, binding := h.plant(t, site, "x.php"), diskBinding(t, site, uidBob)
+	h.conf(t, "etc/nginx/c.conf", "")
+	res := h.operator(binding).ApplyFix(context.Background(), "webshell", "", "", path)
+	want := "site discovery no longer finds a site in " + site + ". Nothing was changed. Check the directory, then add it to account_roots to act there"
+	if res.Success || res.Error != want {
+		t.Errorf("result %+v, want %q", res, want)
+	}
+	assertPlanted(t, path)
+}
+
+// A tenant names files and directories. A refusal must not send a terminal
+// control or a text direction mark from one to the operator.
+func TestSiteRefusalsEscapeNames(t *testing.T) {
+	const raw, escaped = "bad\x1b[2J\u202edir", `bad\x1b[2J\u202edir`
+	for name, arrange := range map[string]func(t *testing.T, h *siteActionHost) string{
+		"link below the site": func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "srv/outside")
+			h.plant(t, h.p("srv/outside"), ".htaccess")
+			h.link(t, h.p("srv/outside"), "var/www/c/"+raw)
+			return h.p("var/www/c/" + raw + "/.htaccess")
+		},
+		"missing directory": func(_ *testing.T, h *siteActionHost) string { return h.p("var/www/c/" + raw + "/.htaccess") },
+		"moved directory": func(t *testing.T, h *siteActionHost) string {
+			dir := h.p("var/www/c/" + raw)
+			withFixAfterPathResolved(t, func(string) {
+				if err := os.Rename(dir, dir+".old"); err != nil {
+					t.Error(err)
+				}
+			})
+			return h.plant(t, dir, ".htaccess")
+		},
+		"unreadable site": func(t *testing.T, h *siteActionHost) string {
+			site := h.dir(t, "srv/"+raw[7:])
+			h.conf(t, "etc/nginx/c.conf", "server {\n root \"@/srv/"+raw[7:]+"\";\n}\n")
+			prev := openConfiguredSite
+			t.Cleanup(func() { openConfiguredSite = prev })
+			openConfiguredSite = func(path string) (*safepath.Dir, os.FileInfo, error) {
+				return nil, nil, fmt.Errorf("open %s: %w", site+raw, syscall.EACCES)
+			}
+			return h.plant(t, site, ".htaccess")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			path := arrange(t, h)
+			res := h.operator(nil).ApplyFix(context.Background(), "htaccess_injection", "", "", path)
+			if res.Success || strings.ContainsAny(res.Error, "\x1b\u202e") || !strings.Contains(res.Error, escaped) {
+				t.Errorf("result %q, want the name as %q", res.Error, escaped)
+			}
+		})
 	}
 }
 

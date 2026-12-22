@@ -89,6 +89,9 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 		return nil, nil, ctxErr
 	}
 	root, found := a.sites.Deepest(path)
+	if !found && s.Binding != nil {
+		return nil, nil, refuseFileResponse(fmt.Errorf("site discovery no longer finds a site in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(s.Binding.Root)))
+	}
 	if !found || root.Path == path || !serverDeclaredSite(root) {
 		return nil, nil, outside
 	}
@@ -118,7 +121,7 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 
 	dir, opened, err := openConfiguredSite(root.Path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot open the site directory: %w", fileResponseSourceError(err))
+		return nil, nil, fmt.Errorf("cannot open the site directory: %w", escapedError{fileResponseSourceError(err)})
 	}
 	pin = &sitePin{root: dir, site: site}
 	defer func() {
@@ -139,12 +142,20 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 	}
 	switch {
 	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
-		return pin, nil, refuseFileResponse(fmt.Errorf("the path to this file changed or contains a link: %s", path))
+		return pin, nil, refuseFileResponse(fmt.Errorf("the path to this file changed or contains a link: %s", EscapeSiteText(path)))
 	case err != nil:
-		return pin, nil, fmt.Errorf("file not found: %w", err)
+		return pin, nil, fmt.Errorf("file not found: %w", escapedError{err})
 	}
 	return pin, info, nil
 }
+
+// escapedError keeps err but escapes its text, which can quote a name a tenant
+// chose.
+type escapedError struct{ error }
+
+func (e escapedError) Error() string { return EscapeSiteText(e.error.Error()) }
+
+func (e escapedError) Unwrap() error { return e.error }
 
 // stillNames follows one declaration again from / and reports whether it
 // leads to the same directory with the same owner and still permits changes.
@@ -195,7 +206,7 @@ func (p *sitePin) inPlace(path string) error {
 		_ = now.Close()
 	}
 	if err != nil && !errors.Is(fileResponseSourceError(err), errFileResponseRefused) {
-		return fmt.Errorf("cannot check the directory of %s again: %w", EscapeSiteText(path), err)
+		return fmt.Errorf("cannot check the directory of %s again: %w", EscapeSiteText(path), escapedError{err})
 	}
 	if !same {
 		return refuseFileResponse(fmt.Errorf("the directory of %s was moved or replaced. Nothing was changed", EscapeSiteText(path)))
