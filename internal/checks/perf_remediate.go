@@ -3,7 +3,6 @@ package checks
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,7 +103,7 @@ func FixDisplayErrorsOnInRoots(path string, allowedRoots []string) RemediationRe
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
 	}
 	defer target.Close()
-	data, err := io.ReadAll(target.File)
+	data, err := readOwnedFile(target.File)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
 	}

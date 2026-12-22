@@ -100,17 +100,6 @@ func TestScheduledScansCoverOversizedHtaccess(t *testing.T) {
 	}
 }
 
-func writeScanFixture(t *testing.T, path, body string) string {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 // Every check opens files through the provider, often a name an account
 // chose. Neither call may wait for a writer or read a device.
 func TestProviderRefusesSpecialFiles(t *testing.T) {

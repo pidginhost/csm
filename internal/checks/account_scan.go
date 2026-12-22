@@ -870,7 +870,10 @@ func makeAccountCrontabCheck(account string) CheckFunc {
 		crontabFile := filepath.Join(cronSpoolDir(), account)
 		data, err := osFS.ReadFile(crontabFile)
 		if err != nil {
-			return nil
+			if f, oversized := OversizedFileFinding("suspicious_crontab", crontabFile, err); oversized {
+				findings = append(findings, f)
+			}
+			return findings
 		}
 
 		content := string(data)

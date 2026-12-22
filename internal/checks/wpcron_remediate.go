@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"hash/fnv"
-	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -100,7 +99,7 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
 	}
 	defer target.Close()
-	data, err := io.ReadAll(target.File)
+	data, err := readOwnedFile(target.File)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
 	}

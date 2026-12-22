@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -122,9 +123,7 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 	db := store.Global()
 	includeExternal := true
 	if db != nil {
-		// #nosec G304 -- path is filepath.Join(valiasesDir, domain) where the
-		// inotify event already restricted domain to a single path component.
-		data, err := os.ReadFile(path)
+		data, err := checks.ReadAccountFile(path)
 		if err == nil {
 			currentHash := fmt.Sprintf("%x", sha256.Sum256(data))
 			oldHash, found := db.GetForwarderHash("valiases:" + domain)

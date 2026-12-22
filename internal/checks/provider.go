@@ -42,7 +42,7 @@ func (realOS) ReadFile(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	return readOwnedFile(f)
 }
 func (realOS) ReadDir(name string) ([]os.DirEntry, error) { return os.ReadDir(name) }
 func (realOS) Stat(name string) (os.FileInfo, error)      { return os.Stat(name) }
@@ -77,7 +77,7 @@ func (r realOS) ReadRegularFile(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	return io.ReadAll(file)
+	return readOwnedFile(file)
 }
 
 // ReadRegularFilePrefix bounds consumers that need only an admission prefix.

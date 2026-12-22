@@ -1,8 +1,8 @@
 package daemon
 
 import (
+	"bytes"
 	"fmt"
-	"os"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
@@ -15,15 +15,16 @@ func parseValiasFileForFindings(path, domain string, localDomains map[string]boo
 }
 
 func parseValiasFileForFindingsFiltered(path, domain string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) []alert.Finding {
-	// #nosec G304 -- path from cPanel valiases directory walk; operator-scoped.
-	f, err := os.Open(path)
+	data, err := checks.ReadAccountFile(path)
+	if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+		return []alert.Finding{finding}
+	}
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
 
 	// A read error mid-file still reports the entries parsed before it.
-	entries, _ := checks.ParseValiasEntries(f, domain)
+	entries, _ := checks.ParseValiasEntries(bytes.NewReader(data), domain)
 
 	var findings []alert.Finding
 	for _, e := range entries {

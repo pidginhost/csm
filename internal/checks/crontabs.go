@@ -95,18 +95,22 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 			return findings
 		}
 		user := filepath.Base(path)
-		data, err := osFS.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		if ctx.Err() != nil {
-			return findings
-		}
 		// The spool basename is a hosting owner only when an account home
 		// of that name exists; service users keep the finding unattributed.
 		owner := ""
 		if accountHomeExists(user) {
 			owner = user
+		}
+		data, err := osFS.ReadFile(path)
+		if err != nil {
+			if f, oversized := OversizedFileFinding("suspicious_crontab", path, err); oversized {
+				f.TenantID = owner
+				findings = append(findings, f)
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			return findings
 		}
 		content := string(data)
 		patterns := MatchCrontabPatternsDeep(content, cfg)

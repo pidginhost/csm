@@ -376,10 +376,11 @@ func auditValiasFileWithStatus(path, domain string, localDomains map[string]bool
 
 	isNew := false
 	hashKey := "valiases:" + domain
-	var currentHash string
+	currentHash, hashErr := fileContentHash(path)
+	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, hashErr); oversized {
+		return []alert.Finding{finding}, true
+	}
 	if db != nil {
-		var hashErr error
-		currentHash, hashErr = fileContentHash(path)
 		if hashErr == nil {
 			isNew = forwarderFileIsNew(db, "email:fwd_last_refresh", hashKey, currentHash)
 		} else {
@@ -457,6 +458,9 @@ func auditValiasFileWithStatus(path, domain string, localDomains map[string]bool
 // external destinations, and whether the audit completed.
 func auditVfilterFileWithStatus(path, domain string, localDomains map[string]bool, cfg *config.Config) ([]alert.Finding, bool) {
 	data, err := osFS.ReadFile(path)
+	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+		return []alert.Finding{finding}, true
+	}
 	if err != nil {
 		return nil, false
 	}
