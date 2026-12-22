@@ -941,8 +941,8 @@ func TestPrefixLinkMovedWhileFollowed(t *testing.T) {
 		dir, file, to, info, err := entry(parent, path, name, judge)
 		if path == target && !moved {
 			moved = true
-			if err := os.Remove(link); err != nil {
-				t.Error(err)
+			if rmErr := os.Remove(link); rmErr != nil {
+				t.Error(rmErr)
 			}
 			h.link(t, h.p("var/www/a"), "srv/apps")
 		}
