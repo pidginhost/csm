@@ -3,8 +3,10 @@ package checks
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -141,6 +143,48 @@ func TestDisplacedSourceGrowthKeepsOriginal(t *testing.T) {
 		t.Error("accepted a recovery copy with stale size")
 	}
 	assertResponseFile(t, path, []byte("original and more"))
+}
+
+// The replacement came from the same site as the file it replaced, so its
+// record names that site too. A record from before sites names none.
+func TestDisplacedSourceRecordKeepsTheSite(t *testing.T) {
+	for name, site := range map[string]*alert.SiteBinding{
+		"in a site": {Root: "/srv/site", Dev: 1, Ino: 2, UID: 3},
+		"no site":   nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			stage, err := safepath.OpenDirNoFollow(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stage.Close() }()
+			captured := filepath.Join(root, "captured")
+			writeTestFile(t, captured, []byte("replacement"))
+			info, err := os.Stat(captured)
+			if err != nil {
+				t.Fatal(err)
+			}
+			qPath := filepath.Join(t.TempDir(), "first")
+			first, err := json.Marshal(QuarantineMeta{OriginalPath: "/srv/site/x.php", Site: site})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, qPath+".meta", first)
+			recovery, err := preserveDisplacedSource(stage, "captured", qPath, "/srv/site/x.php", info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(recovery + ".meta")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var meta QuarantineMeta
+			if err := json.Unmarshal(data, &meta); err != nil || !reflect.DeepEqual(meta.Site, site) {
+				t.Errorf("record names site %+v, %v; want %+v", meta.Site, err, site)
+			}
+		})
+	}
 }
 
 func TestInlineDirectoryRefusesLinkedParent(t *testing.T) {

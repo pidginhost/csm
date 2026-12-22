@@ -391,6 +391,12 @@ func preserveDisplacedSource(stage *safepath.Dir, capturedName, qPath, path stri
 	}
 	defer file.Close()
 	meta := quarantineMetadata(path, info, "Source replacement preserved during quarantine race")
+	// The replaced file's record names the site both came from. If it cannot
+	// be read, the replacement is still kept, and its restore gets no site.
+	var replaced QuarantineMeta
+	if data, readErr := os.ReadFile(qPath + ".meta"); readErr == nil && json.Unmarshal(data, &replaced) == nil { // #nosec G304 -- CSM's own record in its private quarantine directory.
+		meta.Site = replaced.Site
+	}
 	metadata, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return "", err
