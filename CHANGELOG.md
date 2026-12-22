@@ -21,7 +21,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- On hosts without a panel, scans keep findings for unread sites and avoid hanging on linked WordPress settings.
 - On hosts without a panel, old cPanel settings no longer authorize performance fixes outside configured sites.
 - Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.
 - With automatic `.htaccess` cleaning on, malicious directives are now removed when they are written, not at the next scan.
