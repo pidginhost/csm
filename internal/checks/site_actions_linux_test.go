@@ -912,6 +912,72 @@ func TestReplacedTenantLinkStaysTheTenantsChoice(t *testing.T) {
 	}
 }
 
+// A declaration refused before its path is followed names no link and no other
+// path, so only the declared path itself can stop a fix there.
+func TestDeclarationRefusedUnreadStopsFixes(t *testing.T) {
+	h := tenantLinkHost(t)
+	h.serve(t)
+	h.conf(t, "etc/apache2/apache2.conf", "ServerRoot @/srv/rootsite\nDocumentRoot \"x\x01/../bad/in\"\n")
+	h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
+	path := h.plant(t, h.p("srv/rootsite/bad"), "x.php")
+	res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", h.p("srv/rootsite/bad"))
+	if res.Success || !strings.Contains(res.Error, "could not resolve "+h.p("srv/rootsite/bad/in")) {
+		t.Errorf("result %+v, want a refusal that names the declared path", res)
+	}
+	assertPlanted(t, path)
+}
+
+// A prefix link that moves while it is followed says nothing certain about
+// the directory it led to.
+func TestPrefixLinkMovedWhileFollowed(t *testing.T) {
+	h := newSiteActionHost(t)
+	target := h.dir(t, "var/www/c/apps")
+	link := h.link(t, target, "srv/apps")
+	if got, ok := followSiteLinks(link); !ok || got != (siteBoundary{path: target}) {
+		t.Fatalf("boundary %v %t, want %s", got, ok, target)
+	}
+	entry, moved := siteRootEntry, false
+	siteRootEntry = func(parent *safepath.Dir, path, name string, judge func(string, os.FileInfo) error) (*safepath.Dir, *os.File, string, os.FileInfo, error) {
+		dir, file, to, info, err := entry(parent, path, name, judge)
+		if path == target && !moved {
+			moved = true
+			if err := os.Remove(link); err != nil {
+				t.Error(err)
+			}
+			h.link(t, h.p("var/www/a"), "srv/apps")
+		}
+		return dir, file, to, info, err
+	}
+	if got, ok := followSiteLinks(link); ok || !moved {
+		t.Errorf("boundary %v accepted, moved %t", got, moved)
+	}
+}
+
+// A tenant that replaces its directory while account_roots is expanded leaves
+// that directory uncertain, not the sites beside it.
+func TestReplacedGlobParentStopsOnlyFixesInIt(t *testing.T) {
+	h := tenantLinkHost(t)
+	h.serve(t)
+	h.cfg.AccountRoots = []string{h.p("srv/*/public")}
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = rotatingSiteGlobOS{OS: prev, afterRead: func(path string) {
+		if path == h.p("srv/rootsite") {
+			if err := os.Rename(h.p("srv/alice"), h.p("old")); err != nil {
+				t.Error(err)
+			}
+			h.dir(t, "srv/alice")
+		}
+	}}
+	snap := ResolveSiteRoots(context.Background(), h.cfg)
+	if want := []siteBoundary{{path: h.p("srv/alice")}}; !slices.Equal(snap.boundaries, want) {
+		t.Errorf("boundaries %v, want %v", snap.boundaries, want)
+	}
+	if !slices.Contains(snap.refused, h.p("srv")) {
+		t.Errorf("refused %q, want the whole prefix for purges", snap.refused)
+	}
+}
+
 // Purges still hold everything a refused link touched. Only the paths a fix
 // may not touch leave out where a tenant's link leads, also when it moved
 // during discovery.
