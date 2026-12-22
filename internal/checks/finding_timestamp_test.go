@@ -35,6 +35,12 @@ func TestLegacyProcessFindingsStampTimestamp(t *testing.T) {
 				glob: func(pattern string) ([]string, error) {
 					return []string{filepath.Join("/proc/4242", filepath.Base(pattern))}, nil
 				},
+				readDir: func(path string) ([]os.DirEntry, error) {
+					if path == "/proc" {
+						return []os.DirEntry{dirEntry("4242", true)}, nil
+					}
+					return nil, os.ErrNotExist
+				},
 				readFile: func(name string) ([]byte, error) {
 					switch filepath.Base(name) {
 					case "status":
