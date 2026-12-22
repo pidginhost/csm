@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/pidginhost/csm/internal/platform"
 )
 
 // The crontab fixtures in this package are written for the cronie layout
@@ -20,12 +18,7 @@ func TestMain(m *testing.M) {
 	SetHTTPRewrite(HTTPRewrite{State: RewriteNone})
 	// Nor are its running web servers and accounts: site discovery on an
 	// ambient host reads only the configured roots, all unattributed.
-	siteRootsPlatform = func() platform.Info {
-		info := platform.Detect()
-		info.ApacheState, info.NginxState = platform.ServiceInactive, platform.ServiceInactive
-		return info
-	}
-	siteOwner = func(uint32) (string, bool, error) { return "", false, nil }
+	PinSiteDiscoveryForTest()
 	// A PHP fix reloads Apache; never the test host's.
 	hardeningReloadApache = func() (bool, error) { return false, nil }
 	// Every applied fix writes an undo record; keep them out of the real store.

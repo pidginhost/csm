@@ -217,6 +217,8 @@ func TestRealFakeKernelThreads(t *testing.T) {
 }
 
 func TestRealSuspiciousProcesses(t *testing.T) {
+	// The process table is real; the host's sites are not under test.
+	t.Cleanup(checks.PinSiteDiscoveryForTest())
 	findings := checks.CheckSuspiciousProcesses(context.Background(), &config.Config{}, nil)
 	t.Logf("SuspiciousProcesses: %d findings", len(findings))
 }

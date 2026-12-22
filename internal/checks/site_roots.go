@@ -27,6 +27,21 @@ var (
 	openConfiguredSite = platform.OpenAccountRoot
 )
 
+// PinSiteDiscoveryForTest makes site discovery see no running web server
+// and no account owner, and returns a function that restores it. Only the
+// configured roots are found, all unattributed. For tests only: a test
+// host's sites and accounts are never the ones a test describes.
+func PinSiteDiscoveryForTest() func() {
+	prevPlatform, prevOwner := siteRootsPlatform, siteOwner
+	siteRootsPlatform = func() platform.Info {
+		info := platform.Detect()
+		info.ApacheState, info.NginxState = platform.ServiceInactive, platform.ServiceInactive
+		return info
+	}
+	siteOwner = func(uint32) (string, bool, error) { return "", false, nil }
+	return func() { siteRootsPlatform, siteOwner = prevPlatform, prevOwner }
+}
+
 const (
 	remedySiteRootPath    = "Point the directive at a directory outside system trees, reached only through root-owned links or links owned by the site owner."
 	remedySiteRootAbsent  = "Create the directory or remove the directive."

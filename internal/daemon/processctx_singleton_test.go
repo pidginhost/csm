@@ -27,6 +27,9 @@ func TestMain(m *testing.M) {
 	productionDetectHostHTTPRewrite = detectHostHTTPRewrite
 	detectHostHTTPRewrite = func() checks.HTTPRewrite { return checks.HTTPRewrite{State: checks.RewriteNone} }
 	checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteNone})
+	// Nor are its running web servers and accounts the sites a scan test
+	// describes.
+	checks.PinSiteDiscoveryForTest()
 	os.Exit(m.Run())
 }
 
