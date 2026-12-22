@@ -110,6 +110,35 @@ func TestSiteWriteParentMovedDuringCapture(t *testing.T) {
 
 // A replacement is already installed by the time the directory is synced.
 // Keep the backup and report what changed if the file is no longer there.
+// The pinned directory still holds the changed file, so only the path tells
+// that the parent moved.
+func TestSiteWriteParentMovedDuringChmodAndTruncate(t *testing.T) {
+	h := newSiteActionHost(t)
+	withPerfFixRoots(t, t.TempDir())
+	plant := func(name string) (path string, move func()) {
+		parent := h.p("var/www/c/" + name)
+		return h.plant(t, parent, name), func() {
+			if err := os.Rename(parent, parent+".old"); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	php, movePHP := plant("x.php")
+	withChmodFunc(t, func(f *os.File, mode os.FileMode) error { movePHP(); return f.Chmod(mode) })
+	res := h.operator(nil).ApplyFix(t.Context(), "world_writable_php", "", "", php)
+	if res.Success || !strings.Contains(res.Error, "from 666 to 644") {
+		t.Errorf("chmod: result %+v, want an error that names the change", res)
+	}
+	log, moveLog := plant("error_log")
+	prev := truncateFile
+	t.Cleanup(func() { truncateFile = prev })
+	truncateFile = func(f *os.File) error { moveLog(); return prev(f) }
+	res = h.operator(nil).FixErrorLogBloat(log, fixPerfAllowedRoots)
+	if res.Success || !strings.Contains(res.Error, "the checked file was emptied") {
+		t.Errorf("truncate: result %+v, want an error that names the change", res)
+	}
+}
+
 func TestSiteWriteChecksInstalledFile(t *testing.T) {
 	h := newSiteActionHost(t)
 	parent := h.p("var/www/c/deep")
