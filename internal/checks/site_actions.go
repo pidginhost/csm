@@ -16,8 +16,12 @@ import (
 	"github.com/pidginhost/csm/internal/safepath"
 )
 
-// Seam for tests, which cannot mount a site read-only.
-var siteWriteAccess = (*safepath.Dir).WriteAccess
+// Seams for tests, which cannot mount a site read-only or swap a directory
+// between two steps of one action.
+var (
+	siteWriteAccess = (*safepath.Dir).WriteAccess
+	openSiteParent  = safepath.OpenDirNoFollow
+)
 
 // SiteActions selects discovered sites for one action an operator started.
 // It discovers on first use, so a file the fix roots cover costs nothing.
@@ -160,23 +164,53 @@ func (p *sitePin) close() {
 	_ = p.root.Close()
 }
 
-// open is openFixTarget in the pinned directory.
+// open is openFixTarget in the pinned directory, while path still leads there.
 func (p *sitePin) open(path string, expected os.FileInfo) (*cleanTarget, error) {
 	if p == nil {
 		return openFixTarget(path, expected)
+	}
+	if err := p.inPlace(path); err != nil {
+		return nil, err
 	}
 	dir, err := p.parent.Walk(".")
 	if err != nil {
 		return nil, err
 	}
 	target, err := openCleanTargetIn(dir, path, filepath.Base(path), os.O_RDONLY)
-	return requireFixTarget(target, err, expected)
+	if target, err = requireFixTarget(target, err, expected); err != nil {
+		return nil, err
+	}
+	target.inPlace = func() error { return p.inPlace(path) }
+	return target, nil
 }
 
-// move is quarantineTargetFn from the pinned directory.
+// inPlace refuses once path no longer leads to the pinned directory. The
+// pinned one may be out of the site by then, and a change there would report
+// success for a path it did not touch.
+func (p *sitePin) inPlace(path string) error {
+	same := false
+	now, err := openSiteParent(filepath.Dir(path))
+	if err == nil {
+		same, err = now.SameFile(p.parent)
+		_ = now.Close()
+	}
+	if err != nil && !errors.Is(fileResponseSourceError(err), errFileResponseRefused) {
+		return fmt.Errorf("cannot check the directory of %s again: %w", EscapeSiteText(path), err)
+	}
+	if !same {
+		return refuseFileResponse(fmt.Errorf("the directory of %s was moved or replaced. Nothing was changed", EscapeSiteText(path)))
+	}
+	return nil
+}
+
+// move is quarantineTargetFn from the pinned directory, while path still leads
+// there. Both moves compare again right before they take the name.
 func (p *sitePin) move(path, qPath string, info os.FileInfo, data []byte) error {
+	if err := p.inPlace(path); err != nil {
+		return err
+	}
 	if info.IsDir() {
-		return quarantineDirectoryIn(p.parent, path, qPath, info, data)
+		return quarantineDirectoryIn(p.parent, path, qPath, info, data, func() error { return p.inPlace(path) })
 	}
 	return quarantineSiteFile(p.parent, path, qPath, info, data)
 }

@@ -119,10 +119,12 @@ func quarantineDirectory(path, qPath string, expected os.FileInfo, metadata []by
 		return err
 	}
 	defer func() { _ = source.Close() }()
-	return quarantineDirectoryIn(source, path, qPath, expected, metadata)
+	return quarantineDirectoryIn(source, path, qPath, expected, metadata, nil)
 }
 
-func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os.FileInfo, metadata []byte) error {
+// quarantineDirectoryIn moves a directory out of source. inPlace, when set,
+// can still refuse right before the move.
+func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os.FileInfo, metadata []byte, inPlace func() error) error {
 	quarantine, err := safepath.OpenDir(filepath.Dir(qPath))
 	if err != nil {
 		return err
@@ -149,6 +151,11 @@ func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os
 	}
 	if err := quarantinefs.WriteExclusive(qPath+".meta", bytes.NewReader(metadata), 0600); err != nil {
 		return fmt.Errorf("writing quarantine directory metadata: %w", err)
+	}
+	if inPlace != nil {
+		if err := inPlace(); err != nil {
+			return errors.Join(err, os.Remove(qPath+".meta"))
+		}
 	}
 	if err := renameQuarantineDirectory(source, sourceName, quarantine, name); err != nil {
 		return errors.Join(fmt.Errorf("moving quarantine directory: %w", err), os.Remove(qPath+".meta"))

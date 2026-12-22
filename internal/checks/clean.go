@@ -259,6 +259,9 @@ type cleanTarget struct {
 	replacementInfo os.FileInfo
 	installed       bool
 	OwnerKnown      bool
+	// inPlace refuses a write once Path leads to another directory than Dir.
+	// Only a file in a discovered site sets it.
+	inPlace func() error
 }
 
 func (t *cleanTarget) Close() {
@@ -399,6 +402,11 @@ func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
 	staged, stagedErr := target.Dir.Stat(tmpName)
 	if stagedErr != nil || !sameFileIdentity(staged, replacementInfo) {
 		return refuseFileResponse(errors.New("staged replacement changed before install"))
+	}
+	if target.inPlace != nil {
+		if err := target.inPlace(); err != nil {
+			return err
+		}
 	}
 
 	if err := target.Dir.ReplaceTo(tmpName, target.Dir, target.Name); err != nil {

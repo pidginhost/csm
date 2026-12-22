@@ -490,10 +490,23 @@ func TestOperatorFixRefusedAfterCancellation(t *testing.T) {
 	assertPlanted(t, path)
 }
 
-// The owner acts right after the site was checked. What a swapped name
-// leads to must never change, and the verified file stays recoverable.
+// The owner acts right after the site was checked. Neither what a swapped
+// name leads to nor the file that was checked may change, and no fix may
+// report success.
 func TestOperatorFixSwapAfterSiteCheck(t *testing.T) {
 	for name, swap := range map[string]func(t *testing.T, h *siteActionHost, path, outside string){
+		"parent moved away": func(t *testing.T, _ *siteActionHost, path, _ string) {
+			dir := filepath.Dir(path)
+			if err := os.Rename(dir, dir+".old"); err != nil {
+				t.Error(err)
+			}
+		},
+		"site moved away": func(t *testing.T, h *siteActionHost, _, _ string) {
+			site := h.p("var/www/c")
+			if err := os.Rename(site, site+".old"); err != nil {
+				t.Error(err)
+			}
+		},
 		"parent becomes a link": func(t *testing.T, _ *siteActionHost, path, outside string) {
 			dir := filepath.Dir(path)
 			if err := errors.Join(os.Rename(dir, dir+".old"), os.Symlink(outside, dir)); err != nil {
@@ -543,8 +556,19 @@ func TestOperatorFixSwapAfterSiteCheck(t *testing.T) {
 					t.Fatal("the swap never ran")
 				}
 				assertPlanted(t, victim)
-				if res.Success && strings.HasPrefix(name, "file") {
-					t.Errorf("fix reports success for a replaced file: %+v", res)
+				if res.Success {
+					t.Errorf("fix reports success after the swap: %+v", res)
+				}
+				checked := path + ".old"
+				switch {
+				case strings.HasPrefix(name, "parent"):
+					checked = filepath.Join(filepath.Dir(path)+".old", fix.file)
+				case strings.HasPrefix(name, "site"):
+					checked = h.p("var/www/c.old/deep/" + fix.file)
+				}
+				assertPlanted(t, checked)
+				if left := h.quarantined(t); len(left) != 0 {
+					t.Errorf("refused fix left %v", left)
 				}
 			})
 		}
@@ -814,6 +838,164 @@ func TestSiteTargetKeepsOtherRefusals(t *testing.T) {
 		}
 	})
 	assertPlanted(t, path)
+}
+
+// The parent can also leave between the last read and the write.
+func TestOperatorFixRefusesParentMovedBeforeTheWrite(t *testing.T) {
+	moveAway := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.Rename(dir, dir+".old"); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Run("htaccess", func(t *testing.T) {
+		h := newSiteActionHost(t)
+		path := h.plant(t, h.p("var/www/c/deep"), ".htaccess")
+		withCleanAfterTempCreated(t, func(string) { moveAway(t, filepath.Dir(path)) })
+		res := h.operator(nil).ApplyFix(context.Background(), "htaccess_injection", "", "", path)
+		if res.Success || !strings.Contains(res.Error, "moved or replaced") {
+			t.Errorf("result %+v, want a refusal for the moved directory", res)
+		}
+		assertPlanted(t, h.p("var/www/c/deep.old/.htaccess"))
+		if entries, err := os.ReadDir(h.p("var/www/c/deep.old")); err != nil || len(entries) != 1 {
+			t.Errorf("directory holds %v, %v; want only the file", entries, err)
+		}
+	})
+	t.Run("directory", func(t *testing.T) {
+		h := newSiteActionHost(t)
+		dir := h.p("var/www/c/deep/phish")
+		h.plant(t, dir, "x.php")
+		prev := syncQuarantineTree
+		t.Cleanup(func() { syncQuarantineTree = prev })
+		syncQuarantineTree = func(path string, info os.FileInfo) error {
+			err := prev(path, info)
+			moveAway(t, filepath.Dir(dir))
+			return err
+		}
+		res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", dir)
+		if res.Success || !strings.Contains(res.Error, "moved or replaced") {
+			t.Errorf("result %+v, want a refusal for the moved directory", res)
+		}
+		assertPlanted(t, h.p("var/www/c/deep.old/phish/x.php"))
+		if left := h.quarantined(t); len(left) != 0 {
+			t.Errorf("refused fix left %v", left)
+		}
+	})
+}
+
+// swapAfterParentCheck runs swap once, right after an action opened the
+// parent again to compare it and before the comparison's result is used.
+func swapAfterParentCheck(t *testing.T, swap func() error) {
+	t.Helper()
+	prev, done := openSiteParent, false
+	t.Cleanup(func() {
+		openSiteParent = prev
+		if !done {
+			t.Error("the parent was never compared")
+		}
+	})
+	openSiteParent = func(path string) (*safepath.Dir, error) {
+		dir, err := prev(path)
+		if !done {
+			done = true
+			if swapErr := swap(); swapErr != nil {
+				t.Error(swapErr)
+			}
+		}
+		return dir, err
+	}
+}
+
+// After the comparison only the pinned directory is used. In each case the
+// path leads to another directory by then that holds the very same inode, so
+// no identity check can tell a second lookup from the first.
+func TestSitePinActsInThePinnedParent(t *testing.T) {
+	linkedCopy := func(path string) func() error {
+		return func() error {
+			dir := filepath.Dir(path)
+			return errors.Join(os.Rename(dir, dir+".old"), os.Mkdir(dir, 0o755),
+				os.Link(filepath.Join(dir+".old", filepath.Base(path)), path))
+		}
+	}
+	t.Run("open", func(t *testing.T) {
+		h := newSiteActionHost(t)
+		path := h.plant(t, h.p("var/www/c/deep"), "x.php")
+		resolved, info, pin, err := h.operator(nil).resolve(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pin.close()
+		swapAfterParentCheck(t, linkedCopy(path))
+		target, err := pin.open(resolved, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer target.Close()
+		if same, err := target.Dir.SameFile(pin.parent); err != nil || !same {
+			t.Errorf("opened through another directory than the pinned one: %v, %v", same, err)
+		}
+	})
+	t.Run("file move", func(t *testing.T) {
+		h := newSiteActionHost(t)
+		path := h.plant(t, h.p("var/www/c/deep"), "x.php")
+		swapAfterParentCheck(t, linkedCopy(path))
+		res := h.operator(nil).ApplyFix(context.Background(), "webshell", "", "", path)
+		if res.Success {
+			t.Errorf("result %+v, want a refusal", res)
+		}
+		assertPlanted(t, path)
+		assertPlanted(t, h.p("var/www/c/deep.old/x.php"))
+	})
+	t.Run("directory move", func(t *testing.T) {
+		h := newSiteActionHost(t)
+		dir := h.p("var/www/c/deep/phish")
+		path := h.plant(t, dir, "x.php")
+		swapAfterParentCheck(t, func() error {
+			parent := filepath.Dir(dir)
+			return errors.Join(os.Rename(parent, parent+".old"), os.Mkdir(parent, 0o755), os.Rename(filepath.Join(parent+".old", "phish"), dir))
+		})
+		res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", dir)
+		if res.Success {
+			t.Errorf("result %+v, want a refusal", res)
+		}
+		assertPlanted(t, path)
+	})
+}
+
+// The site can be replaced after its declaration was followed again and
+// before it is opened.
+func TestOperatorFixRefusesSiteReplacedBeforeOpen(t *testing.T) {
+	for _, fix := range siteFixes {
+		t.Run(fix.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			site := h.p("var/www/c")
+			path := h.plant(t, filepath.Join(site, "deep"), fix.file)
+			prev, swapped := openConfiguredSite, false
+			t.Cleanup(func() { openConfiguredSite = prev })
+			openConfiguredSite = func(root string) (*safepath.Dir, os.FileInfo, error) {
+				if root == site && !swapped {
+					swapped = true
+					if err := os.Rename(site, site+".old"); err != nil {
+						t.Error(err)
+					}
+					h.plant(t, filepath.Join(site, "deep"), fix.file)
+				}
+				return prev(root)
+			}
+			res := h.operator(nil).ApplyFix(context.Background(), fix.check, "", "", path)
+			if !swapped {
+				t.Fatal("the swap never ran")
+			}
+			if res.Success || !strings.Contains(res.Error, "was replaced, moved or changed owner") {
+				t.Errorf("result %+v, want a refusal for the replaced site", res)
+			}
+			assertPlanted(t, path)
+			assertPlanted(t, h.p("var/www/c.old/deep/"+fix.file))
+			if left := h.quarantined(t); len(left) != 0 {
+				t.Errorf("refused fix left %v", left)
+			}
+		})
+	}
 }
 
 func TestOperatorQuarantineDirectorySwapAfterSiteCheck(t *testing.T) {
