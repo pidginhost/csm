@@ -490,6 +490,366 @@ func TestVariableRootPrefixFollowsOnlyTrustedLinks(t *testing.T) {
 	}
 }
 
+// tenantLinkHost adds the root-owned site srv/rootsite and the tree srv/alice
+// to the fixture. alice controls srv/alice and every link made in it.
+func tenantLinkHost(t *testing.T) *siteActionHost {
+	h := newSiteActionHost(t)
+	h.dir(t, "srv/rootsite/bad")
+	h.dir(t, "srv/alice/site")
+	h.own(uidAlice, "srv/alice", "srv/alice/site")
+	return h
+}
+
+func (h *siteActionHost) aliceLink(t *testing.T, target, rel string) {
+	t.Helper()
+	h.link(t, h.p(target), rel)
+	h.own(uidAlice, rel)
+}
+
+// serve declares the usual sites and one server for every further root.
+func (h *siteActionHost) serve(t *testing.T, roots ...string) {
+	t.Helper()
+	body := plainSiteC
+	for _, root := range append([]string{"srv/rootsite", "srv/alice/site"}, roots...) {
+		body += "server {\n root @/" + root + ";\n}\n"
+	}
+	h.conf(t, "etc/nginx/c.conf", body)
+}
+
+// A tenant decides where its own links lead, so nothing reached through one
+// may stop the cleanup of another owner's site.
+func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, h *siteActionHost)
+		target  string
+	}{
+		{"declared root leads to another tenant's site", func(t *testing.T, h *siteActionHost) {
+			h.aliceLink(t, "var/www/c", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "var/www/c/deep"},
+		{"declared root leads into another tenant's site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/c/deep")
+			h.aliceLink(t, "var/www/c/deep", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "var/www/c/deep"},
+		{"declared root leads to a root-owned site", func(t *testing.T, h *siteActionHost) {
+			h.aliceLink(t, "srv/rootsite", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"missing target in a root-owned site", func(t *testing.T, h *siteActionHost) {
+			h.aliceLink(t, "srv/rootsite/bad/nope", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"missing target in another tenant's site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/c/deep")
+			h.aliceLink(t, "var/www/c/deep/nope", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "var/www/c/deep"},
+		{"unreadable target", func(t *testing.T, h *siteActionHost) {
+			h.fail[h.dir(t, "srv/rootsite/bad/closed")] = syscall.EACCES
+			h.aliceLink(t, "srv/rootsite/bad/closed", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"a system account's link to its own directory", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/in")
+			h.link(t, h.p("srv/rootsite/bad/in/nope"), "srv/rootsite/bad/current")
+			h.own(uidSystem, "srv/rootsite/bad", "srv/rootsite/bad/in", "srv/rootsite/bad/current")
+			h.serve(t, "srv/rootsite/bad/current")
+		}, "srv/rootsite/bad/in"},
+		{"chain of two links", func(t *testing.T, h *siteActionHost) {
+			h.aliceLink(t, "srv/rootsite/bad", "srv/alice/next")
+			h.aliceLink(t, "srv/alice/next", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"chain of two links to a missing target", func(t *testing.T, h *siteActionHost) {
+			h.aliceLink(t, "srv/rootsite/bad/nope", "srv/alice/next")
+			h.aliceLink(t, "srv/alice/next", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"chain that ends with root's link", func(t *testing.T, h *siteActionHost) {
+			h.link(t, h.p("srv/rootsite/bad/nope"), "srv/live")
+			h.aliceLink(t, "srv/live", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"chain through root's link in the site", func(t *testing.T, h *siteActionHost) {
+			h.link(t, h.p("var/www/a/gone"), "srv/rootsite/bad/live")
+			h.aliceLink(t, "srv/rootsite/bad/live", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"chain through the tenant's link in the site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/own")
+			h.own(uidAlice, "srv/rootsite/bad/own")
+			h.aliceLink(t, "var/www/c/nope", "srv/rootsite/bad/own/next")
+			h.aliceLink(t, "srv/rootsite/bad/own/next", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"missing target in root's directory in the tenant's other site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/alice2")
+			h.dir(t, "srv/alice/site/up")
+			h.own(uidAlice, "srv/alice2")
+			h.aliceLink(t, "srv/alice/site/up/nope", "srv/alice2/current")
+			h.serve(t, "srv/alice2/current")
+		}, "srv/alice/site/up"},
+		{"chain that starts with root's link", func(t *testing.T, h *siteActionHost) {
+			h.aliceLink(t, "srv/rootsite/bad/nope", "srv/alice/current")
+			h.link(t, h.p("srv/alice/current"), "srv/live")
+			h.serve(t, "srv/live")
+		}, "srv/rootsite/bad"},
+		{"root's link moved into the tenant's tree", func(t *testing.T, h *siteActionHost) {
+			h.link(t, h.p("srv/rootsite/bad/nope"), "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"a site of the tenant around which the fix acts", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/own")
+			h.own(uidAlice, "srv/rootsite/bad/own")
+			h.aliceLink(t, "srv/rootsite/bad/own", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"a site of the tenant at the target", func(t *testing.T, h *siteActionHost) {
+			h.own(uidAlice, "srv/rootsite/bad")
+			h.aliceLink(t, "srv/rootsite/bad", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/rootsite/bad"},
+		{"variable root leads to the tenant's directory", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/own")
+			h.own(uidAlice, "srv/rootsite/bad/own")
+			h.aliceLink(t, "srv/rootsite/bad/own", "srv/alice/apps")
+			h.serve(t, "srv/alice/apps/$app")
+		}, "srv/rootsite/bad"},
+		{"account_roots match", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/c/deep")
+			h.aliceLink(t, "var/www/c/deep", "srv/alice/public")
+			h.cfg.AccountRoots = []string{h.p("srv/*/public")}
+			h.serve(t)
+		}, "var/www/c/deep"},
+		{"account_roots match inside the target", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/in")
+			h.aliceLink(t, "srv/rootsite/bad/in", "srv/alice/public")
+			h.cfg.AccountRoots = []string{h.p("srv/*/public")}
+			h.serve(t)
+		}, "srv/rootsite/bad"},
+		{"account_roots pattern through a link loop", func(t *testing.T, h *siteActionHost) {
+			h.aliceLink(t, "srv/alice/releases", "srv/alice/releases")
+			h.cfg.AccountRoots = []string{h.p("srv/*/releases/*")}
+			h.serve(t)
+		}, "srv/rootsite/bad"},
+		{"UserDir folder", func(t *testing.T, h *siteActionHost) {
+			h.userDirOfAlice(t, "srv/rootsite/bad")
+			h.serve(t)
+		}, "srv/rootsite/bad"},
+	} {
+		for _, check := range []string{"phishing_directory", "webshell"} {
+			t.Run(tc.name+"/"+check, func(t *testing.T) {
+				h := tenantLinkHost(t)
+				tc.arrange(t, h)
+				target := h.plant(t, h.p(tc.target), "x.php")
+				if check == "phishing_directory" {
+					target = h.p(tc.target)
+				}
+				if res := h.operator(nil).ApplyFix(context.Background(), check, "", "", target); !res.Success {
+					t.Errorf("fix refused: %+v", res)
+				}
+			})
+		}
+	}
+}
+
+// userDirOfAlice serves alice's public_html, a link to target. The owner of a
+// home is read from the disk, so alice is the user running the test here, or
+// gets the home when that is root.
+func (h *siteActionHost) userDirOfAlice(t *testing.T, target string) {
+	t.Helper()
+	uid := uint32(os.Getuid())
+	prevAccounts, prevBases := siteAccounts, accountHomeRoots
+	t.Cleanup(func() { siteAccounts, accountHomeRoots = prevAccounts, prevBases })
+	siteAccounts = func() ([]platform.SiteAccount, error) {
+		return []platform.SiteAccount{{Name: "alice", UID: uid, Home: h.p("homes/alice")}}, nil
+	}
+	accountHomeRoots = func() []string { return []string{h.p("homes")} }
+	home := h.dir(t, "homes/alice")
+	if uid == 0 {
+		uid = uidAlice
+		if err := os.Chown(home, int(uid), -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.link(t, h.p(target), "homes/alice/public_html")
+	h.own(uid, "homes/alice", "homes/alice/public_html")
+	h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/var/www/a\nUserDir public_html\n")
+	h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
+	issues := ResolveSiteRoots(context.Background(), h.cfg).Issues
+	if !slices.ContainsFunc(issues, func(i SiteIssue) bool { return i.Path == h.p("homes/alice/public_html") }) {
+		t.Fatalf("issues %+v, want one for public_html", issues)
+	}
+}
+
+// Where a declaration, root's link or the owner of the acted-on site leads, a
+// fix still stops.
+func TestUncertainSitesStillStopFixes(t *testing.T) {
+	const unresolved, nested = "could not resolve", "another site"
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, h *siteActionHost)
+		target  string
+		want    string
+	}{
+		{"root's link to an unreadable target", func(t *testing.T, h *siteActionHost) {
+			h.fail[h.dir(t, "srv/rootsite/bad/closed")] = syscall.EACCES
+			h.link(t, h.p("srv/rootsite/bad/closed"), "srv/live")
+			h.serve(t, "srv/live")
+		}, "srv/rootsite/bad", unresolved},
+		{"root's link to a missing target", func(t *testing.T, h *siteActionHost) {
+			h.link(t, h.p("srv/rootsite/bad/nope"), "srv/live")
+			h.serve(t, "srv/live")
+		}, "srv/rootsite/bad", unresolved},
+		{"root's link to a nested site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/in")
+			h.link(t, h.p("srv/rootsite/bad/in"), "srv/live")
+			h.serve(t, "srv/live")
+		}, "srv/rootsite/bad", nested},
+		{"root's link matched by account_roots", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/in")
+			h.link(t, h.p("srv/rootsite/bad/in"), "srv/live")
+			h.cfg.AccountRoots = []string{h.p("srv/live")}
+			h.serve(t)
+		}, "srv/rootsite/bad", nested},
+		{"the tenant's link in its own tree", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/alice/site/in")
+			h.own(uidAlice, "srv/alice/site/in")
+			h.aliceLink(t, "srv/alice/site/in/nope", "srv/alice/current")
+			h.serve(t, "srv/alice/current")
+		}, "srv/alice/site/in", unresolved},
+		{"the tenant's tree inside a root-owned site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/r1")
+			h.own(uidAlice, "srv/rootsite/bad", "srv/rootsite/bad/r1")
+			h.aliceLink(t, "srv/rootsite/bad/r1", "srv/rootsite/bad/current")
+			h.serve(t, "srv/rootsite/bad/current")
+		}, "srv/rootsite/bad", nested},
+		{"the tenant's link between its own trees", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/alice2")
+			h.dir(t, "srv/alice/site/in")
+			h.own(uidAlice, "srv/alice2", "srv/alice/site/in")
+			h.aliceLink(t, "srv/alice/site/in/nope", "srv/alice2/current")
+			h.serve(t, "srv/alice2/current")
+		}, "srv/alice/site/in", unresolved},
+		{"the tenant's nested site in its own site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/alice2")
+			h.dir(t, "srv/alice/site/in/sub")
+			h.own(uidAlice, "srv/alice2", "srv/alice/site/in", "srv/alice/site/in/sub")
+			h.aliceLink(t, "srv/alice/site/in/sub", "srv/alice2/current")
+			h.serve(t, "srv/alice2/current")
+		}, "srv/alice/site/in", nested},
+		{"the declared path", func(t *testing.T, h *siteActionHost) {
+			h.own(uidAlice, "srv/rootsite/bad")
+			h.aliceLink(t, "var/www/c", "srv/rootsite/bad/current")
+			h.serve(t, "srv/rootsite/bad/current")
+		}, "srv/rootsite/bad", unresolved},
+		{"the link's own path", func(t *testing.T, h *siteActionHost) {
+			h.own(uidAlice, "srv/rootsite/bad")
+			h.aliceLink(t, "var/www/c", "srv/rootsite/bad/current")
+			h.link(t, h.p("srv/rootsite/bad/current"), "srv/live")
+			h.serve(t, "srv/live")
+		}, "srv/rootsite/bad", unresolved},
+		{"a literal path that crosses owners", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/c/deep/up")
+			h.own(uidBob, "var/www/c/deep")
+			h.own(uidAlice, "var/www/c/deep/up")
+			h.serve(t, "var/www/c/deep/up")
+		}, "var/www/c/deep", unresolved},
+		{"account_roots pattern that cannot be listed", func(t *testing.T, h *siteActionHost) {
+			h.link(t, h.p("srv/rootsite/bad/loop"), "srv/rootsite/bad/loop")
+			h.cfg.AccountRoots = []string{h.p("srv/rootsite/*/loop/*")}
+			h.serve(t)
+		}, "srv/rootsite/bad", unresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tenantLinkHost(t)
+			tc.arrange(t, h)
+			target := h.p(tc.target)
+			path := h.plant(t, target, "x.php")
+			res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", target)
+			if res.Success || !strings.Contains(res.Error, tc.want) {
+				t.Errorf("result %+v, want a refusal with %q", res, tc.want)
+			}
+			assertPlanted(t, path)
+		})
+	}
+}
+
+// The tenant can move its link after the scan. The site recorded with a
+// finding and the site a fix selects must not depend on it.
+func TestTenantLinkKeepsTheRecordedSite(t *testing.T) {
+	for name, linkedAtScan := range map[string]bool{"linked before the scan": true, "linked after the scan": false} {
+		t.Run(name, func(t *testing.T) {
+			h := tenantLinkHost(t)
+			path := h.plant(t, h.p("srv/rootsite/bad"), "x.php")
+			h.own(uidAlice, "srv/rootsite/bad")
+			h.serve(t, "srv/alice/current")
+			link := func() { h.aliceLink(t, "srv/rootsite/bad", "srv/alice/current") }
+			if linkedAtScan {
+				link()
+			}
+			findings, _ := runParallel(h.cfg, nil, []namedCheck{reportFindings(true, path)}, "test", true)
+			if len(findings) != 1 || !reflect.DeepEqual(findings[0].Site, diskBinding(t, h.p("srv/rootsite"), 0)) {
+				t.Fatalf("findings %+v, want one bound to the root-owned site", findings)
+			}
+			if !linkedAtScan {
+				link()
+			}
+			if res := h.operator(findings[0].Site).ApplyFix(context.Background(), "webshell", "", "", path); !res.Success {
+				t.Errorf("fix refused: %+v", res)
+			}
+		})
+	}
+}
+
+// Purges still hold everything a refused link touched. Only the paths a fix
+// may not touch leave out where a tenant's link leads, also when it moved
+// during discovery.
+func TestTenantLinkTargetsStayPurgeBoundaries(t *testing.T) {
+	check := func(t *testing.T, h *siteActionHost, refused []string, boundaries []siteBoundary) {
+		t.Helper()
+		if !slices.Contains(refused, h.p("var/www/c")) || !slices.Contains(refused, h.p("srv/alice/current")) {
+			t.Errorf("refused %q, want the link and its target", refused)
+		}
+		if want := (siteBoundary{path: h.p("srv/alice/current")}); !slices.Contains(boundaries, want) {
+			t.Errorf("boundaries %v, want %v", boundaries, want)
+		}
+		if slices.ContainsFunc(boundaries, func(b siteBoundary) bool {
+			return b.stops(SiteRoot{UID: uidBob}, h.p("var/www/c"))
+		}) {
+			t.Errorf("boundaries %v stop fixes in the target", boundaries)
+		}
+	}
+	t.Run("declared", func(t *testing.T) {
+		h := tenantLinkHost(t)
+		h.aliceLink(t, "var/www/c", "srv/alice/current")
+		h.serve(t, "srv/alice/current")
+		snap := ResolveSiteRoots(context.Background(), h.cfg)
+		check(t, h, snap.refused, snap.boundaries)
+	})
+	t.Run("site replaced by a link before account_roots", func(t *testing.T) {
+		h := tenantLinkHost(t)
+		h.aliceLink(t, "var/www/c", "srv/alice/current")
+		m := h.p("srv/alice/current")
+		r := siteRootsResolver{ctx: context.Background(), records: siteAccounts, roots: []SiteRoot{{Path: m}}, byPath: map[string]int{m: 0}}
+		r.configuredMatch(m, map[siteDirectoryID]int{})
+		check(t, h, r.refused, r.boundaries)
+	})
+	t.Run("directory swapped between two declarations", func(t *testing.T) {
+		r := siteRootsResolver{byPath: map[string]int{}}
+		own := SiteRoot{Path: "/srv/rootsite/own", Ino: 1, UID: uidAlice, Sources: []SiteSource{{chooser: uidAlice}}}
+		r.discovered(own)
+		own.Ino = 2
+		r.discovered(own)
+		if !slices.Equal(r.refused, []string{own.Path}) || len(r.boundaries) != 1 ||
+			r.boundaries[0].stops(SiteRoot{UID: 0}, own.Path) || !r.boundaries[0].stops(SiteRoot{UID: uidAlice}, own.Path) {
+			t.Errorf("refused %q boundaries %v, want a boundary for alice's sites only", r.refused, r.boundaries)
+		}
+	})
+}
+
 // The prefixes only stop fixes: a purge still sees the site as resolved.
 func TestVariableRootPrefixIsNoPurgeBoundary(t *testing.T) {
 	h := newSiteActionHost(t)
@@ -498,8 +858,8 @@ func TestVariableRootPrefixIsNoPurgeBoundary(t *testing.T) {
 	if want := []string{h.p("var/www/c/apps")}; !slices.Equal(snap.variable, want) {
 		t.Errorf("variable prefixes %q, want %q", snap.variable, want)
 	}
-	if len(snap.refused) != 0 || len(snap.absent) != 0 {
-		t.Errorf("refused %q absent %q, want none", snap.refused, snap.absent)
+	if len(snap.refused) != 0 || len(snap.boundaries) != 0 {
+		t.Errorf("refused %q boundaries %v, want none", snap.refused, snap.boundaries)
 	}
 	clone := snap.clone()
 	clone.variable[0] = "/changed"

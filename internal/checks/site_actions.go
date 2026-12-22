@@ -35,7 +35,7 @@ type SiteActions struct {
 	once  sync.Once
 	sites SiteRoots
 	// variable is where the variable roots of sites are, resolved once.
-	variable []string
+	variable []siteBoundary
 }
 
 // NewSiteActions is for operator entry points only. Discovery gives no
@@ -88,7 +88,7 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 		return nil, nil, outside
 	}
 	a.once.Do(func() {
-		a.sites = discoverSiteRoots(a.ctx, a.cfg)
+		a.sites = discoverSiteRoots(a.ctx, a.cfg).forActions()
 		a.variable = a.sites.variableDirs()
 	})
 	if ctxErr := a.ctx.Err(); ctxErr != nil {
@@ -101,17 +101,17 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 	if !found || root.Path == path || !serverDeclaredSite(root) {
 		return nil, nil, outside
 	}
-	for _, gap := range slices.Concat(a.sites.refused, a.sites.absent) {
-		if isPathWithinOrEqual(path, gap) || isPathWithinOrEqual(gap, path) {
-			return nil, nil, refuseFileResponse(fmt.Errorf("site discovery could not resolve %s, so the site of this file is not certain. Nothing was changed. Run csm doctor for the reason", EscapeSiteText(gap)))
+	for _, gap := range a.sites.boundaries {
+		if gap.stops(root, path) {
+			return nil, nil, refuseFileResponse(fmt.Errorf("site discovery could not resolve %s, so the site of this file is not certain. Nothing was changed. Run csm doctor for the reason", EscapeSiteText(gap.path)))
 		}
 	}
 	for _, dir := range a.variable {
 		// One above the site says nothing about it.
-		if !isPathWithinOrEqual(dir, root.Path) || !isPathWithinOrEqual(path, dir) && !isPathWithinOrEqual(dir, path) {
+		if !isPathWithinOrEqual(dir.path, root.Path) || !dir.stops(root, path) {
 			continue
 		}
-		return nil, nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(dir)))
+		return nil, nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(dir.path)))
 	}
 	if nested := a.sites.Nested(path); len(nested) != 0 {
 		return nil, nil, refuseFileResponse(fmt.Errorf("this directory contains another site: %s. Nothing was changed", EscapeSiteText(nested[0])))

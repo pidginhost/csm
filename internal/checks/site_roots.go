@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,6 +115,26 @@ type SiteSource struct {
 	// again. They are unset for account_roots.
 	mapped string
 	home   *apacheUserHome
+	// chooser is whose link led to the root, as siteBoundary.uid.
+	chooser uint32
+}
+
+// siteBoundary is a path no file action may touch, because a site there is
+// not certain. A tenant decides where its own links lead, so a path reached
+// through one must not stop the cleanup of another owner's site.
+type siteBoundary struct {
+	path string
+	// uid is the account whose link chose path, 0 when the configuration, a
+	// link of root or a link inside the account's own tree did.
+	uid uint32
+}
+
+// noSiteUID is no user: the kernel reserves it.
+const noSiteUID = ^uint32(0)
+
+// stops reports whether b holds for a fix of path in site.
+func (b siteBoundary) stops(site SiteRoot, path string) bool {
+	return (b.uid == 0 || b.uid == site.UID) && (isPathWithinOrEqual(path, b.path) || isPathWithinOrEqual(b.path, path))
 }
 
 // siteRootCandidate is a declared root before path validation: Path is
@@ -167,9 +188,9 @@ type SiteRoots struct {
 	Complete bool
 	// Keep raw coverage boundaries separate from escaped diagnostics.
 	refused []string
-	// absent lists declared directories that did not exist. Unlike refused,
-	// they hold back no purge.
-	absent []string
+	// boundaries are what file actions use instead of refused. They include
+	// declared directories that did not exist, and hold back no purge.
+	boundaries []siteBoundary
 	// variable lists the literal directories before a variable in a root
 	// directive, uncleaned. The sites below them are unknown, so they stop a
 	// file action there. They hold back no purge.
@@ -353,7 +374,7 @@ func cloneSiteRoot(r SiteRoot) SiteRoot {
 // clone is a deep copy: callers sharing a run snapshot cannot change it.
 func (s SiteRoots) clone() SiteRoots {
 	s.refused = slices.Clone(s.refused)
-	s.absent = slices.Clone(s.absent)
+	s.boundaries = slices.Clone(s.boundaries)
 	s.variable = slices.Clone(s.variable)
 	s.Roots = slices.Clone(s.Roots)
 	for i := range s.Roots {
@@ -512,15 +533,32 @@ type siteRootsResolver struct {
 	records   siteAccountRecords
 	issues    []SiteIssue
 	refused   []string
-	absent    []string
 	variable  []string
 	cancelled bool
+
+	boundaries []siteBoundary
 }
 
+// refuse marks declared paths for purges and for file actions.
 func (r *siteRootsResolver) refuse(paths ...string) {
+	r.hold(paths...)
+	r.bound(0, paths...)
+}
+
+// hold keeps the findings at paths from being purged.
+func (r *siteRootsResolver) hold(paths ...string) {
 	for _, path := range paths {
 		if filepath.IsAbs(path) {
 			r.refused = append(r.refused, filepath.Clean(path))
+		}
+	}
+}
+
+// bound stops file actions at paths that the links of uid chose.
+func (r *siteRootsResolver) bound(uid uint32, paths ...string) {
+	for _, path := range paths {
+		if filepath.IsAbs(path) && uid != noSiteUID {
+			r.boundaries = append(r.boundaries, siteBoundary{filepath.Clean(path), uid})
 		}
 	}
 }
@@ -541,16 +579,31 @@ func (r *siteRootsResolver) variableRoot(literal string) {
 // variableDirs returns the directories the variable roots name, literally and
 // through links. A tenant can link its own prefix into another tenant's site,
 // so a link that does not qualify leaves only the literal name.
-func (s SiteRoots) variableDirs() []string {
-	var dirs []string
+func (s SiteRoots) variableDirs() []siteBoundary {
+	var dirs []siteBoundary
 	records := siteAccountRecords(sync.OnceValues(siteAccounts))
 	for _, prefix := range s.variable {
-		dirs = append(dirs, filepath.Clean(prefix))
+		dirs = append(dirs, siteBoundary{path: filepath.Clean(prefix)})
 		if dir, ok := followSiteLinks(prefix, records); ok {
 			dirs = append(dirs, dir)
 		}
 	}
 	return dirs
+}
+
+// forActions leaves out each root inside another owner's site that only
+// tenants' links lead to. Such a link would make a directory of that site look
+// like a site of its own, which a fix may not move, and take its files away
+// from the site they are in.
+func (s SiteRoots) forActions() SiteRoots {
+	s.Roots = slices.DeleteFunc(slices.Clone(s.Roots), func(r SiteRoot) bool {
+		return !slices.ContainsFunc(r.Sources, func(src SiteSource) bool {
+			return src.chooser == 0 || !slices.ContainsFunc(s.Roots, func(outer SiteRoot) bool {
+				return outer.Path != r.Path && isPathWithinOrEqual(r.Path, outer.Path) && outer.UID != src.chooser
+			})
+		})
+	})
+	return s
 }
 
 func (r *siteRootsResolver) add(src SiteSource, path, reason, remedy string, severity SiteIssueSeverity) {
@@ -575,7 +628,7 @@ func (r *siteRootsResolver) snapshot() SiteRoots {
 	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
 	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
 	cancelled := r.stopped()
-	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, absent: r.absent, variable: r.variable, Complete: !gap && !cancelled}
+	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, boundaries: r.boundaries, variable: r.variable, Complete: !gap && !cancelled}
 }
 
 // family reads one web server family when its service is running or failed:
@@ -629,7 +682,8 @@ func (r *siteRootsResolver) discovered(root SiteRoot) {
 	}
 	rec := &r.roots[i]
 	if rec.Dev != root.Dev || rec.Ino != root.Ino || rec.UID != root.UID || rec.Account != root.Account {
-		r.refuse(root.Path)
+		r.hold(root.Path)
+		r.bound(root.Sources[0].chooser, root.Path)
 		r.add(root.Sources[0], root.Path, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
 		return
 	}
@@ -665,6 +719,7 @@ func (r *siteRootsResolver) configured(patterns []string) {
 		}
 		if !fs.checkParents() {
 			complete = false
+			fs.failed = slices.AppendSeq(fs.failed, maps.Keys(fs.parents))
 			matches = slices.DeleteFunc(matches, fs.belowChangedParent)
 		}
 		if !complete {
@@ -674,7 +729,13 @@ func (r *siteRootsResolver) configured(patterns []string) {
 			for pathGlobHasMeta(prefix) {
 				prefix = filepath.Dir(prefix)
 			}
-			r.refuse(prefix)
+			r.hold(prefix)
+			// A tenant can break one directory of the pattern. That says
+			// nothing about the sites beside it.
+			if len(fs.failed) != 0 {
+				prefix = ""
+			}
+			r.bound(0, append(fs.failed, prefix)...)
 			r.add(src, pattern, "account_roots pattern could not be fully expanded", remedySiteRootAccess, SiteIssueGap)
 		}
 		found := false
@@ -702,6 +763,8 @@ type siteGlobFS struct {
 	pathGlobFS
 	ctx     context.Context
 	parents map[string]os.FileInfo
+	// failed lists the directories that could not be read.
+	failed []string
 }
 
 func (fs *siteGlobFS) Stat(path string) (os.FileInfo, error) {
@@ -709,6 +772,9 @@ func (fs *siteGlobFS) Stat(path string) (os.FileInfo, error) {
 		return nil, err
 	}
 	info, err := statSiteMatch(fs.pathGlobFS, path)
+	if err != nil && !webRootAbsent(err) {
+		fs.failed = append(fs.failed, path)
+	}
 	if err == nil && info.IsDir() {
 		if fs.parents == nil {
 			fs.parents = make(map[string]os.FileInfo)
@@ -762,6 +828,9 @@ func statSiteMatch(fs pathGlobFS, path string) (os.FileInfo, error) {
 
 func (fs *siteGlobFS) ReadDir(path string) ([]os.DirEntry, error) {
 	entries, err := fs.readDir(path)
+	if err != nil {
+		fs.failed = append(fs.failed, path)
+	}
 	// checkedPathGlob treats ENOENT as absence, but Stat saw this directory.
 	if webRootAbsent(err) {
 		return nil, errSiteMatchChanged
@@ -803,7 +872,9 @@ func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]i
 	src := SiteSource{Kind: "account_roots", Path: m}
 	var canonical string
 	refused := func(reason, remedy string) bool {
-		r.refuse(m, canonical)
+		r.refuse(m)
+		r.hold(canonical)
+		r.bound(src.chooser, canonical)
 		r.add(src, m, reason, remedy, SiteIssueGap)
 		return true
 	}
@@ -828,6 +899,9 @@ func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]i
 	canonical, err = filepath.EvalSymlinks(m)
 	if err != nil {
 		return refused(err.Error(), remedySiteRootAccess)
+	}
+	if canonical != m {
+		src.chooser = siteLinkChooser(m, canonical, r.records)
 	}
 	if known && canonical != m {
 		return changed()

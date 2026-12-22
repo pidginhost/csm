@@ -30,13 +30,14 @@ func bindFindingSites(ctx context.Context, findings []alert.Finding) {
 		return
 	}
 	covered := effectiveFixRoots(fixQuarantineAllowedRoots)
+	sites := run.snap.forActions()
 	for i := range findings {
 		f := &findings[i]
 		// A finding carried over from an earlier scan keeps what that scan saw.
 		if f.Site != nil || !filepath.IsAbs(f.FilePath) {
 			continue
 		}
-		root, found := run.snap.Deepest(f.FilePath)
+		root, found := sites.Deepest(f.FilePath)
 		if !found || root.Path == filepath.Clean(f.FilePath) || !serverDeclaredSite(root) {
 			continue
 		}
