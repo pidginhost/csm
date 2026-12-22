@@ -360,24 +360,25 @@ func TestPinSiteDiscoveryIgnoresHostLiteSpeed(t *testing.T) {
 	}
 }
 
-// A dynamic component cannot excuse an independent gap. No input here
-// should become a literal candidate or change discovery completeness.
+// A dynamic component is reported as the reason, whatever else is wrong
+// with the path. No input here should become a literal candidate or change
+// discovery completeness.
 func TestSiteVariableWithOtherGap(t *testing.T) {
 	for _, tc := range []struct {
 		name, directive, reason string
 	}{
-		{"nginx traversal", "root /srv/$host/../site;", "parent traversal"},
-		{"nginx capture traversal", "root /srv/../$1;", "parent traversal"},
-		{"nginx relative", "root sites/$host;", "relative path"},
-		{"nginx control", "root /srv/\\t$host;", "control characters"},
-		{"nginx forbidden", "root /etc/$host;", "forbidden system tree"},
+		{"nginx traversal", "root /srv/$host/../site;", "variable-dependent path"},
+		{"nginx capture traversal", "root /srv/../$1;", "target depends on the matched URL"},
+		{"nginx relative", "root sites/$host;", "variable-dependent path"},
+		{"nginx control", "root /srv/\\t$host;", "variable-dependent path"},
+		{"nginx forbidden", "root /etc/$host;", "variable-dependent path"},
 		{"nginx invalid variable", "root /srv/${bad;", "malformed"},
 		{"nginx malformed", "root /srv/$;", "malformed"},
-		{"document root", "DocumentRoot /etc/${SITE}", "forbidden system tree"},
+		{"document root", "DocumentRoot /etc/${SITE}", "variable-dependent path"},
 		{"apache malformed", "DocumentRoot /srv/${SITE", "malformed"},
-		{"alias control", "Alias /a /srv/\x1b${SITE}", "control characters"},
-		{"alias relative", "Alias /a sites/${SITE}", "relative path"},
-		{"alias capture", "AliasMatch ^/(.*) /srv/../$1", "parent traversal"},
+		{"alias control", "Alias /a /srv/\x1b${SITE}", "variable-dependent path"},
+		{"alias relative", "Alias /a sites/${SITE}", "variable-dependent path"},
+		{"alias capture", "AliasMatch ^/(.*) /srv/../$1", "target depends on the matched URL"},
 		{"alias malformed expression", "<Location /x>\nAlias /srv/%{HTTP_HOST\n</Location>", "malformed"},
 		{"alias escape", "AliasMatch ^/a /srv/a\\b", "escape"},
 		{"user name", "UserDir disabled ${NAME}", "user name"},
@@ -428,8 +429,8 @@ func TestInheritedDocumentRootOtherGap(t *testing.T) {
 		t.Fatalf("want main and inherited failures, got %+v", issues)
 	}
 	for n, i := range issues {
-		if i.Severity != SiteIssueGap || i.Source.Line != n+1 || i.Reason != "control characters in path" {
-			t.Errorf("issue = %+v, want control character failure on line %d", i, n+1)
+		if i.Severity != SiteIssueGap || i.Source.Line != n+1 || i.Reason != "variable-dependent path" {
+			t.Errorf("issue = %+v, want variable failure on line %d", i, n+1)
 		}
 	}
 }

@@ -269,16 +269,12 @@ var (
 	apacheSiteExpression = regexp.MustCompile(`%\{[^{}]+\}`)
 )
 
-func (x *apacheSiteRootExtractor) dynamicPath(src SiteSource, reason, base string, leadingMatch bool) {
-	path := src.Path
-	switch problem := dynamicSitePathProblem(path, base, leadingMatch || strings.HasPrefix(path, "${")); {
-	case problem != "":
-		x.issue(src, path, problem, remedySiteRootPath)
-	case apacheArgumentHasVariable(apacheSiteVariable.ReplaceAllString(path, "")):
-		x.issue(src, path, "malformed variable reference", remedyApacheSyntax)
-	default:
-		x.issue(src, path, reason, remedySiteLiteralPath)
+func (x *apacheSiteRootExtractor) dynamicPath(src SiteSource, reason string) {
+	if apacheArgumentHasVariable(apacheSiteVariable.ReplaceAllString(src.Path, "")) {
+		x.issue(src, src.Path, "malformed variable reference", remedyApacheSyntax)
+		return
 	}
+	x.issue(src, src.Path, reason, remedySiteLiteralPath)
 }
 
 // A virtual host inherits the main server's gaps, but the main server
@@ -290,7 +286,7 @@ func (x *apacheSiteRootExtractor) documentRoot(v apacheSetting, file string, lin
 	case arg == "":
 		x.issue(src, arg, "malformed directive", remedyApacheSyntax)
 	case apacheArgumentHasVariable(arg):
-		x.dynamicPath(src, "variable-dependent path", x.asm.ServerRoot, false)
+		x.dynamicPath(src, "variable-dependent path")
 	case !filepath.IsAbs(arg) && !filepath.IsAbs(x.asm.ServerRoot):
 		x.issue(src, arg, "relative path with unknown ServerRoot", remedyApacheServerRoot)
 	case !inherited:
@@ -326,18 +322,17 @@ func (x *apacheSiteRootExtractor) alias(line apacheConfigLine, fields []string, 
 	target := src.Path
 	expression := len(fields) == 2
 	substitution := expression || match
-	leading := expression && strings.HasPrefix(target, "%{") || substitution && apacheCaptureAtStart(target)
 	switch {
 	case substitution && strings.Contains(target, `\`):
 		x.issue(src, target, "unsupported backslash escape", remedySiteLiteralPath)
 	case expression && strings.Contains(apacheSiteExpression.ReplaceAllString(target, ""), "%{"):
 		x.issue(src, target, "malformed expression", remedyApacheSyntax)
 	case apacheArgumentHasVariable(target):
-		x.dynamicPath(src, "variable-dependent path", "", leading)
+		x.dynamicPath(src, "variable-dependent path")
 	case expression && (strings.Contains(target, "%{") || apacheSubstitutionDependent(target)):
-		x.dynamicPath(src, "expression-dependent path", "", leading)
+		x.dynamicPath(src, "expression-dependent path")
 	case match && apacheSubstitutionDependent(target):
-		x.dynamicPath(src, "target depends on the matched URL", "", leading)
+		x.dynamicPath(src, "target depends on the matched URL")
 	case !filepath.IsAbs(target):
 		x.issue(src, target, "relative path", remedySiteLiteralPath)
 	default:

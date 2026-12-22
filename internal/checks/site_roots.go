@@ -219,28 +219,6 @@ func EscapeSiteText(s string) string {
 	return b.String()
 }
 
-// A variable may supply an entire absolute path. Only diagnose problems
-// visible without expanding it. Never use a guess as a discovery candidate.
-func dynamicSitePathProblem(path, base string, dynamicStart bool) string {
-	switch {
-	case strings.ContainsFunc(path, unicode.IsControl):
-		return "control characters in path"
-	case slices.Contains(strings.Split(path, "/"), ".."):
-		return "parent traversal"
-	case dynamicStart:
-		return ""
-	case !filepath.IsAbs(path):
-		if !filepath.IsAbs(base) {
-			return "relative path with unknown base"
-		}
-		path = filepath.Join(base, path)
-	}
-	if platform.InForbiddenSiteTree(path) {
-		return "forbidden system tree"
-	}
-	return ""
-}
-
 // siteIssueFromConfig converts a configuration read problem. Any part of
 // the tree that was not read may declare a site, so it is a gap.
 func siteIssueFromConfig(fam platform.WebServer, i webConfigIssue) SiteIssue {

@@ -322,9 +322,7 @@ func (x *nginxSiteRootExtractor) emit(d nginxDirective, conditional bool) {
 	src := SiteSource{Kind: d.Name, File: d.File, Line: d.Line, Path: arg, Conditional: conditional}
 	switch {
 	case strings.Contains(arg, "$"):
-		switch problem := dynamicSitePathProblem(arg, x.prefix, strings.HasPrefix(arg, "$")); {
-		case problem != "":
-			x.issue(src, arg, problem, remedySiteRootPath)
+		switch {
 		case strings.Contains(nginxSiteVariable.ReplaceAllString(arg, ""), "$"):
 			x.issue(src, arg, "malformed variable reference", remedyNginxSyntax)
 		case nginxCaptureReference(arg):
