@@ -1327,20 +1327,25 @@ func parseMemoryLimit(s string) int {
 
 // scanWPConfigs recursively searches dir (max depth) for wp-config.php files
 // and checks WP_MEMORY_LIMIT and co-located config files for issues.
-func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *config.Config, depth int, roots map[string]struct{}, findings *[]alert.Finding) {
+// It reports whether every directory below dir could be read.
+func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *config.Config, depth int, roots map[string]struct{}, findings *[]alert.Finding) bool {
 	if depth < 0 {
-		return
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
 	}
 	if _, nested := roots[filepath.Clean(dir)]; nested && dir != scanRoot {
-		return
+		return true
 	}
 
 	entries, err := readScanDir(dir)
 	if err != nil {
-		markScanReadError(ctx, "perf_wp_config", err)
-		return
+		return os.IsNotExist(err)
 	}
 
+	complete := true
+	scope := webRootCoverageScope(scanRoot)
 	for _, e := range entries {
 		name := e.Name()
 		fullPath := filepath.Join(dir, name)
@@ -1349,7 +1354,9 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 			if skipDirs[name] {
 				continue
 			}
-			scanWPConfigs(ctx, scanRoot, fullPath, account, cfg, depth-1, roots, findings)
+			if !scanWPConfigs(ctx, scanRoot, fullPath, account, cfg, depth-1, roots, findings) {
+				complete = false
+			}
 			continue
 		}
 
@@ -1365,11 +1372,12 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 					val := extractPHPDefine(strings.TrimSpace(line))
 					if mb := parseMemoryLimit(val); mb > cfg.Performance.WPMemoryLimitMaxMB {
 						*findings = append(*findings, alert.Finding{
-							Severity:  alert.Warning,
-							Check:     "perf_wp_config",
-							Message:   fmt.Sprintf("Excessive WP_MEMORY_LIMIT for %s", account),
-							Details:   fmt.Sprintf("File: %s, Value: %s", fullPath, val),
-							Timestamp: time.Now(),
+							Severity:      alert.Warning,
+							Check:         "perf_wp_config",
+							Message:       fmt.Sprintf("Excessive WP_MEMORY_LIMIT for %s", account),
+							Details:       fmt.Sprintf("File: %s, Value: %s", fullPath, val),
+							CoverageScope: scope,
+							Timestamp:     time.Now(),
 						})
 					}
 					break
@@ -1413,28 +1421,31 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 					parts := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '=' || r == ' ' || r == '\t' })
 					if len(parts) >= 2 && parts[len(parts)-1] == "0" {
 						*findings = append(*findings, alert.Finding{
-							Severity:  alert.High,
-							Check:     "perf_wp_config",
-							Message:   fmt.Sprintf("Unlimited max_execution_time for %s", account),
-							Details:   fmt.Sprintf("File: %s, Value: 0", cfgPath),
-							Timestamp: time.Now(),
+							Severity:      alert.High,
+							Check:         "perf_wp_config",
+							Message:       fmt.Sprintf("Unlimited max_execution_time for %s", account),
+							Details:       fmt.Sprintf("File: %s, Value: 0", cfgPath),
+							CoverageScope: scope,
+							Timestamp:     time.Now(),
 						})
 					}
 				case strings.Contains(lc, "display_errors"):
 					parts := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '=' || r == ' ' || r == '\t' })
 					if len(parts) >= 2 && strings.ToLower(parts[len(parts)-1]) == "on" {
 						*findings = append(*findings, alert.Finding{
-							Severity:  alert.Warning,
-							Check:     "perf_wp_config",
-							Message:   fmt.Sprintf("display_errors enabled in production for %s", account),
-							Details:   fmt.Sprintf("File: %s, Value: On", cfgPath),
-							Timestamp: time.Now(),
+							Severity:      alert.Warning,
+							Check:         "perf_wp_config",
+							Message:       fmt.Sprintf("display_errors enabled in production for %s", account),
+							Details:       fmt.Sprintf("File: %s, Value: On", cfgPath),
+							CoverageScope: scope,
+							Timestamp:     time.Now(),
 						})
 					}
 				}
 			}
 		}
 	}
+	return complete
 }
 
 // CheckWPConfig scans /home/*/public_html (max depth 2) for wp-config.php
@@ -1447,15 +1458,47 @@ func CheckWPConfig(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 	}
 
 	roots, complete := scanWebRoots(ctx, cfg)
+	nested := webRootPathSet(roots)
+	done := make(map[string]bool, len(roots))
+	var findings []alert.Finding
+	for _, root := range roots {
+		if scanWPConfigs(ctx, root.path, root.path, root.account, cfg, 2, nested, &findings) && ctx.Err() == nil {
+			done[root.path] = true
+		} else {
+			complete = false
+		}
+	}
 	if !complete {
 		markCheckIncomplete(ctx, "perf_wp_config")
 	}
-	nested := webRootPathSet(roots)
-	var findings []alert.Finding
-	for _, root := range roots {
-		scanWPConfigs(ctx, root.path, root.path, root.account, cfg, 2, nested, &findings)
-	}
+	recordCompletedWebRoots(ctx, "perf_wp_config", roots, done)
 	return findings
+}
+
+// webRootCoverageScope names one scan root as the unit a partial run can
+// prove: its findings retire when that root alone was read completely.
+func webRootCoverageScope(root string) string {
+	return "web_root:" + filepath.Clean(root)
+}
+
+// recordCompletedWebRoots retires the stale findings of each root this run
+// read completely. A root holding an unread nested root stays open: its old
+// findings may name files that the nested root now owns.
+func recordCompletedWebRoots(ctx context.Context, owner string, roots []docrootScanRoot, done map[string]bool) {
+	scopes := make(map[string]bool, len(done))
+	for path := range done {
+		proven := true
+		for _, other := range roots {
+			if !done[other.path] && isPathWithinOrEqual(other.path, path) {
+				proven = false
+				break
+			}
+		}
+		if proven {
+			scopes[webRootCoverageScope(path)] = true
+		}
+	}
+	recordCompletedCoverageScopes(ctx, owner, scopes)
 }
 
 // webRootPathSet lets a walk skip a nested root, which its own walk visits.
@@ -1491,21 +1534,25 @@ func accountFromPath(dir string) string {
 // ---------------------------------------------------------------------------
 
 // findWPTransients recursively searches dir for wp-config.php files and
-// queries the WordPress database for bloated transients.
-func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, critBytes int64, depth int, roots map[string]struct{}, findings *[]alert.Finding) {
+// queries the WordPress database for bloated transients. It reports
+// whether every directory below dir could be read.
+func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, critBytes int64, depth int, roots map[string]struct{}, findings *[]alert.Finding) bool {
 	if depth < 0 {
-		return
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
 	}
 	if _, nested := roots[filepath.Clean(dir)]; nested && dir != scanRoot {
-		return
+		return true
 	}
 
 	entries, err := readScanDir(dir)
 	if err != nil {
-		markScanReadError(ctx, "perf_wp_transients", err)
-		return
+		return os.IsNotExist(err)
 	}
 
+	complete := true
 	for _, e := range entries {
 		name := e.Name()
 		fullPath := filepath.Join(dir, name)
@@ -1514,7 +1561,9 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			if skipDirs[name] {
 				continue
 			}
-			findWPTransients(ctx, scanRoot, fullPath, warnBytes, critBytes, depth-1, roots, findings)
+			if !findWPTransients(ctx, scanRoot, fullPath, warnBytes, critBytes, depth-1, roots, findings) {
+				complete = false
+			}
 			continue
 		}
 
@@ -1575,14 +1624,16 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			}
 
 			*findings = append(*findings, alert.Finding{
-				Severity:  sev,
-				Check:     "perf_wp_transients",
-				Message:   fmt.Sprintf("Bloated transient %s in %s", optionName, info.dbName),
-				Details:   fmt.Sprintf("Size: %s", humanBytes(sizeBytes)),
-				Timestamp: time.Now(),
+				Severity:      sev,
+				Check:         "perf_wp_transients",
+				Message:       fmt.Sprintf("Bloated transient %s in %s", optionName, info.dbName),
+				Details:       fmt.Sprintf("Size: %s", humanBytes(sizeBytes)),
+				CoverageScope: webRootCoverageScope(scanRoot),
+				Timestamp:     time.Now(),
 			})
 		}
 	}
+	return complete
 }
 
 // CheckWPTransientBloat scans configured web roots (default /home/*/public_html
@@ -1599,14 +1650,20 @@ func CheckWPTransientBloat(ctx context.Context, cfg *config.Config, _ *state.Sto
 	critBytes := int64(cfg.Performance.WPTransientCriticalMB) * 1024 * 1024
 
 	roots, complete := scanWebRoots(ctx, cfg)
+	nested := webRootPathSet(roots)
+	done := make(map[string]bool, len(roots))
+	var findings []alert.Finding
+	for _, root := range roots {
+		if findWPTransients(ctx, root.path, root.path, warnBytes, critBytes, 2, nested, &findings) && ctx.Err() == nil {
+			done[root.path] = true
+		} else {
+			complete = false
+		}
+	}
 	if !complete {
 		markCheckIncomplete(ctx, "perf_wp_transients")
 	}
-	nested := webRootPathSet(roots)
-	var findings []alert.Finding
-	for _, root := range roots {
-		findWPTransients(ctx, root.path, root.path, warnBytes, critBytes, 2, nested, &findings)
-	}
+	recordCompletedWebRoots(ctx, "perf_wp_transients", roots, done)
 	return findings
 }
 
@@ -1627,6 +1684,7 @@ var (
 type wpCronCandidate struct {
 	path    string
 	account string
+	root    string
 }
 
 type wpCronScanCursor struct {
@@ -1708,7 +1766,7 @@ func scanWPCronCandidates(
 		if !isWordPress {
 			continue
 		}
-		candidates[fullPath] = wpCronCandidate{path: fullPath, account: account}
+		candidates[fullPath] = wpCronCandidate{path: fullPath, account: account, root: scanRoot}
 	}
 	return complete
 }
@@ -1787,7 +1845,8 @@ func newWPCronFinding(candidate wpCronCandidate) alert.Finding {
 			"File: %s - add define('DISABLE_WP_CRON', true); and use a real cron job instead",
 			candidate.path,
 		),
-		Timestamp: time.Now(),
+		CoverageScope: webRootCoverageScope(candidate.root),
+		Timestamp:     time.Now(),
 	}
 }
 
@@ -1819,13 +1878,15 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 	var findings []alert.Finding
 	var nextCursor wpCronScanCursor
 	capped := false
+	done := make(map[string]bool, len(roots))
 	for visited := 0; visited < len(roots); visited++ {
 		if ctx.Err() != nil {
 			return findings
 		}
 		root := roots[(start+visited)%len(roots)]
 		candidates := make(map[string]wpCronCandidate)
-		if !scanWPCronCandidates(ctx, root.path, root.path, root.account, 2, allRoots, candidates) {
+		walked := scanWPCronCandidates(ctx, root.path, root.path, root.account, 2, allRoots, candidates)
+		if !walked {
 			markCheckIncomplete(ctx, "perf_wp_cron")
 		}
 		sorted := sortedWPCronCandidates(candidates)
@@ -1842,6 +1903,10 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 		}
 		for _, candidate := range eligible[:selected] {
 			findings = append(findings, newWPCronFinding(candidate))
+		}
+		// A root proves its findings only when this run reported all of them.
+		if walked && lastPath == "" && selected == len(eligible) {
+			done[root.path] = true
 		}
 		if len(findings) == wpCronFindingLimit {
 			nextCursor.Root = root.path
@@ -1860,6 +1925,7 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 	} else {
 		clearWPCronCursor(scanState)
 	}
+	recordCompletedWebRoots(ctx, "perf_wp_cron", roots, done)
 	sort.Slice(findings, func(i, j int) bool { return findings[i].Details < findings[j].Details })
 	return findings
 }

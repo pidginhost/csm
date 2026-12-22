@@ -78,3 +78,16 @@ func TestWebRootScansKeepFindingsUnderUnreadablePattern(t *testing.T) {
 		})
 	}
 }
+
+// A root read completely stays open while a root nested below it was not:
+// its old findings may name files the nested root now owns.
+func TestRecordCompletedWebRootsWaitsForNestedRoots(t *testing.T) {
+	ctx, collector := withCoveragePathCollector(context.Background())
+	roots := []docrootScanRoot{{path: "/srv/a"}, {path: "/srv/a/b"}, {path: "/srv/c"}}
+	recordCompletedWebRoots(ctx, "perf_wp_config", roots, map[string]bool{"/srv/a": true, "/srv/c": true})
+	got := collector.completedScopes("perf_wp_config")
+	want := map[string]bool{webRootCoverageScope("/srv/c"): true}
+	if len(got) != len(want) || !got[webRootCoverageScope("/srv/c")] {
+		t.Fatalf("completed scopes %v, want %v", got, want)
+	}
+}

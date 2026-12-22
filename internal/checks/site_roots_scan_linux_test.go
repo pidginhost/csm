@@ -769,3 +769,115 @@ func TestPlainHostScanRootsCountConfiguredPatternGaps(t *testing.T) {
 		t.Fatal("docroot set complete across an account_roots gap")
 	}
 }
+
+// A host whose primary server is LiteSpeed never completes discovery. A
+// root read completely still retires its own stale findings there, while
+// an unreadable root keeps its findings.
+func TestPlainHostLiteSpeedRetiresFindingsPerRoot(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.set(func(i *platform.Info) {
+		i.WebServer = platform.WSLiteSpeed
+		i.NginxState = platform.ServiceInactive
+	})
+	h.dir(t, "srv/b")
+	a, b := h.p("var/www/c"), h.p("srv/b")
+	h.cfg.AccountRoots = []string{a, b}
+	h.modelConfiguredPaths(t, nil)
+	heavy := "define( 'WP_MEMORY_LIMIT', '2048M' );\n"
+	configA := h.wordpress(t, "var/www/c", "a_wp", heavy)
+	configB := h.wordpress(t, "srv/b", "b_wp", heavy)
+	transients := []string{"_transient_big 5242880"}
+	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) {
+		return transients, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	st := errorLogTestStore(t)
+	checks := []namedCheck{
+		{name: "perf_wp_config", fn: CheckWPConfig},
+		{name: "perf_wp_transients", fn: CheckWPTransientBloat},
+		{name: "perf_wp_cron", fn: func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+			return CheckWPCron(ctx, cfg, st)
+		}},
+	}
+	// Each finding names its site by its file or its database.
+	sites := func() map[string][]string {
+		out := map[string][]string{}
+		for _, f := range st.LatestFindings() {
+			for site, marks := range map[string][]string{"A": {configA, "a_wp"}, "B": {configB, "b_wp"}} {
+				for _, mark := range marks {
+					if strings.Contains(f.Message+" "+f.Details, mark) {
+						out[f.Check] = append(out[f.Check], site)
+					}
+				}
+			}
+		}
+		for _, v := range out {
+			sort.Strings(v)
+		}
+		return out
+	}
+	names := []string{"perf_wp_config", "perf_wp_transients", "perf_wp_cron"}
+
+	purged := h.cycle(t, st, checks)
+	got := sites()
+	for _, name := range names {
+		if purged[name] {
+			t.Fatalf("%s eligible for its purge on a LiteSpeed host", name)
+		}
+		if !slices.Equal(got[name], []string{"A", "B"}) {
+			t.Fatalf("%s first cycle sites %q, want A and B", name, got[name])
+		}
+	}
+
+	// Both sites are fixed, but only A can be read to prove it.
+	fixed := "define( 'DISABLE_WP_CRON', true );\n"
+	h.wordpress(t, "var/www/c", "a_wp", fixed)
+	h.wordpress(t, "srv/b", "b_wp", fixed)
+	transients = nil
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = unreadableDirOS{OS: prev, dir: b}
+	h.cycle(t, st, checks)
+	got = sites()
+	for _, name := range names {
+		if !slices.Equal(got[name], []string{"B"}) {
+			t.Errorf("%s second cycle sites %q, want only unreadable B", name, got[name])
+		}
+	}
+}
+
+// A WP-Cron pass that resumes inside a root reports only part of it, so
+// the findings of the earlier window stay.
+func TestPlainHostLiteSpeedKeepsEarlierWPCronWindow(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.set(func(i *platform.Info) {
+		i.WebServer = platform.WSLiteSpeed
+		i.NginxState = platform.ServiceInactive
+	})
+	h.cfg.AccountRoots = []string{h.p("var/www/c")}
+	h.modelConfiguredPaths(t, nil)
+	for i := 0; i <= wpCronFindingLimit; i++ {
+		h.wordpress(t, fmt.Sprintf("var/www/c/s%02d", i), "c_wp", "")
+	}
+	st := errorLogTestStore(t)
+	checks := []namedCheck{{name: "perf_wp_cron", fn: func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+		return CheckWPCron(ctx, cfg, st)
+	}}}
+	count := func() int {
+		n := 0
+		for _, f := range st.LatestFindings() {
+			if f.Check == "perf_wp_cron" {
+				n++
+			}
+		}
+		return n
+	}
+	h.cycle(t, st, checks)
+	if got := count(); got != wpCronFindingLimit {
+		t.Fatalf("first window %d findings, want %d", got, wpCronFindingLimit)
+	}
+	h.cycle(t, st, checks)
+	if got := count(); got != wpCronFindingLimit+1 {
+		t.Fatalf("after the resumed window %d findings, want %d", got, wpCronFindingLimit+1)
+	}
+}
