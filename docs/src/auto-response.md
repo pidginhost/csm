@@ -566,7 +566,7 @@ Whole-file quarantine rechecks the original content under the same protection as
 
 When CSM quarantines or cleans a file, it clears the alert state it kept for that file. If the file is detected there again, the finding is reported as new, not held back as a repeat. Dismissals remain in effect.
 
-CSM also remembers, for seven days, the content each quarantine or clean took away. A process that writes the same bytes back to the same path raises `removed_file_restored_realtime` (Critical). With `quarantine_files` on, CSM repeats what it did before: it quarantines the file again, or cleans it again.
+CSM also remembers, for seven days, the content each quarantine or clean took away. A process that writes the same bytes back to the same path raises `removed_file_restored_realtime` (Critical). With `quarantine_files` on, CSM repeats the quarantine or cleaning. Automatic [directive cleaning](detection-deep.md#automatic-htaccess-cleaning) uses `clean_htaccess` independently of `quarantine_files`.
 
 What counts as the file coming back:
 
@@ -578,11 +578,13 @@ What does not:
 - A restore from the Web UI quarantine page. To keep a file, restore it from there.
 - CSM's own writes and official WordPress release files.
 - A file cleaned with `csm clean` from the command line. It is not remembered.
-- A file whose current content differs from the removed bytes. CSM checks before repeating the response, so a later replacement is never removed.
+- A file whose content at detection differs from the removed bytes. CSM checks the bytes again before repeating whole-file quarantine.
 
 The finding says how the bytes came back: an SSH, cPanel, cron or FTP session, a web request, a terminal, or a process detached under init. Sessions take precedence over PHP workers in the ancestry, so running PHP from cron or a terminal does not make it a web request. Incomplete ancestry is reported as untraceable.
 
-The finding also gives the expiry time of the current removal. Each successful removal starts a new seven-day window, so repeated restores can extend it. A restored `.htaccess` is cleaned only when `clean_htaccess` is on.
+The finding also gives the expiry time of the current removal. Each successful removal starts a new seven-day window, so repeated restores can extend it.
+
+Each new version of `.htaccess` is eligible for cleaning, even during an earlier cleanup. CSM checks the current directives and respects suppressions for the check and path. Only the exact name `.htaccess` qualifies. To keep a flagged directive, suppress it before restoring the backup.
 
 The daemon keeps this memory across restarts, in a private file it owns. A damaged or unsafe file is logged and ignored, and detection carries on without it.
 

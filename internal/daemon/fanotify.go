@@ -2186,7 +2186,15 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	}
 
 	findings, _ := checks.AuditHtaccessContent(path, data)
+	// Each matching line can produce a finding. Share the file digest
+	// across checks and submit only the first match for each check.
+	var version string
+	seen := make(map[string]bool)
 	for _, f := range findings {
+		if seen[f.Check] {
+			continue
+		}
+		seen[f.Check] = true
 		if f.Check == "htaccess_injection" {
 			fm.sendAlertWithPath(f.Severity, "htaccess_injection_realtime", f.Message, f.Details, path, procInfo)
 			continue
@@ -2197,7 +2205,10 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 			Severity: f.Severity, Check: f.Check, Message: f.Message, Details: f.Details,
 			FilePath: path, ProcessInfo: procInfo,
 		}
-		if fm.prepareFileFindingWithDedup(&finding, fileVersionDedupPath(path, data, scanned)) {
+		if version == "" {
+			version = fileVersionDedupPath(path, data, scanned)
+		}
+		if fm.prepareFileFindingWithDedup(&finding, version) {
 			fm.enqueuePreparedFileFinding(finding)
 		}
 	}

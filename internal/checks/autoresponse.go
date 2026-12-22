@@ -898,11 +898,29 @@ func AutoCleanHtaccess(cfg *config.Config, findings []alert.Finding) []alert.Fin
 // cleaningHtaccess holds the file versions being cleaned.
 var cleaningHtaccess sync.Map
 
+type htaccessVersion struct {
+	path, identity string
+}
+
+// HtaccessRestoreVersion identifies a restored file for the watcher cooldown.
+// If another version is being cleaned, its removal can supersede the restore
+// key before delivery. The watcher must inspect this write normally instead.
+func HtaccessRestoreVersion(path string, info os.FileInfo) (string, bool) {
+	identity := fileResponseIdentity(info)
+	stable := true
+	cleaningHtaccess.Range(func(key, _ any) bool {
+		v := key.(htaccessVersion)
+		stable = v.path != path || v.identity == identity
+		return stable
+	})
+	return identity, stable
+}
+
 // runHtaccessVersionOnce is runAutoFileResponse for one version of a file. A
 // scan and the dispatcher can reach a version together; the second must not
 // charge the budget or store a backup for it again.
 func runHtaccessVersionOnce(cfg *config.Config, path string, info os.FileInfo, apply func() error) *alert.Finding {
-	version := path + "\x00" + fileResponseIdentity(info)
+	version := htaccessVersion{path, fileResponseIdentity(info)}
 	if _, busy := cleaningHtaccess.LoadOrStore(version, struct{}{}); busy {
 		return nil
 	}
@@ -952,18 +970,19 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if path == "" {
 			path = extractFilePath(f.Message)
 		}
-		if path == "" {
+		// The cleaner refuses aliases and case variants. They must not
+		// spend a response slot or mask the canonical path in this batch.
+		if filepath.Base(path) != ".htaccess" || path != filepath.Clean(path) {
 			continue
 		}
 		// One Clean per file per autoresponse pass: multiple
 		// detector findings on the same file converge on a single
 		// cleaning call (CleanHtaccessFile re-runs every detector).
-		key := filepath.Clean(path)
-		if removable, ok := seen[key]; ok {
-			findings[i].AutoFileResponseEvaluated = removable
+		if removable, ok := seen[path]; ok {
+			findings[i].AutoFileResponseEvaluated = restored || removable
 			continue
 		}
-		seen[key] = false
+		seen[path] = false
 
 		// Realtime also reports files that belong to no account, such as a
 		// backup unpacked in /tmp. The cleaner always refuses those, so they
@@ -999,9 +1018,13 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		if len(ranges) == 0 {
 			continue
 		}
-		seen[key] = true
+		seen[path] = true
 		findings[i].AutoFileResponseEvaluated = true
 		paused := runHtaccessVersionOnce(cfg, path, info, func() error {
+			// An operator can cancel the restore while admission waits on disk.
+			if restored && !isCleanedHtaccessRestored(f) {
+				return refuseFileResponse(errors.New("restored file evidence changed before response"))
+			}
 			result := cleanHtaccessFileAllowed(path, info, allow)
 			if result.Success {
 				actions = append(actions, alert.Finding{

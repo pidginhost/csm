@@ -142,3 +142,42 @@ func TestHtaccessPreflightRejectsReplacedParent(t *testing.T) {
 	}
 	assertResponseFile(t, path, []byte("SecRuleEngine Off\n"))
 }
+
+func TestHtaccessRestoreCancelledDuringReservation(t *testing.T) {
+	cfg, homes := restoreFileResponseFixture(t, "")
+	t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+	content := []byte("Options -Indexes\nSecRuleEngine Off\n")
+	path := responseFile(t, homes, "alice", ".htaccess", content).FilePath
+	if result := CleanHtaccessFile(path); !result.Success {
+		t.Fatal(result.Error)
+	}
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	write := writeFileResponseState
+	t.Cleanup(func() { writeFileResponseState = write })
+	cancelled := false
+	writeFileResponseState = func(statePath string, mode os.FileMode, data any) error {
+		ForgetRemovedFile(path)
+		cancelled = true
+		return write(statePath, mode, data)
+	}
+	if got := AutoCleanHtaccess(cfg, []alert.Finding{restoredFinding(path)}); !cancelled || len(got) != 0 {
+		t.Fatalf("cancelled = %v, actions = %+v", cancelled, got)
+	}
+	assertResponseFile(t, path, content)
+}
+
+func TestHtaccessAliasCannotMaskCanonicalReport(t *testing.T) {
+	cfg, homes := restoreFileResponseFixture(t, "")
+	t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+	path := responseFile(t, homes, "alice", ".htaccess", []byte("Options -Indexes\nSecRuleEngine Off\n")).FilePath
+	findings := []alert.Finding{
+		{Check: "htaccess_security_disabled", FilePath: filepath.Dir(path) + "/./.htaccess"},
+		{Check: "htaccess_security_disabled", FilePath: path},
+	}
+	if actions := AutoCleanHtaccess(cfg, findings); len(actions) != 1 || actions[0].RemediationStatus != "cleaned" {
+		t.Fatalf("expected one cleanup, got %+v", actions)
+	}
+	assertResponseFile(t, path, []byte("Options -Indexes\n"))
+}

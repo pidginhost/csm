@@ -66,6 +66,16 @@ func (h *htaccessCleanHost) inject(t *testing.T) {
 func (h *htaccessCleanHost) watch(t *testing.T) []alert.Finding {
 	t.Helper()
 	h.fm.checkHtaccess(openRawFd(t, h.path), h.path, "fixture")
+	return h.drain()
+}
+
+func (h *htaccessCleanHost) analyze(t *testing.T) []alert.Finding {
+	t.Helper()
+	h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
+	return h.drain()
+}
+
+func (h *htaccessCleanHost) drain() []alert.Finding {
 	var batch []alert.Finding
 	for len(h.alerts) > 0 {
 		batch = append(batch, <-h.alerts)
@@ -247,11 +257,7 @@ func TestHtaccessRestoreThroughAnalyzer(t *testing.T) {
 		h.d.cfg.AutoResponse.QuarantineFiles = quarantine
 		for round := 1; round <= 3; round++ {
 			h.inject(t)
-			h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
-			var batch []alert.Finding
-			for len(h.alerts) > 0 {
-				batch = append(batch, <-h.alerts)
-			}
+			batch := h.analyze(t)
 			if round > 1 {
 				restored := restoredFindings(batch)
 				if len(restored) != 1 || !strings.Contains(restored[0].Details, "automatic .htaccess cleaning") {
@@ -348,11 +354,7 @@ func TestRestoredHtaccessHonorsPathSuppression(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.inject(t)
-	h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
-	var batch []alert.Finding
-	for len(h.alerts) > 0 {
-		batch = append(batch, <-h.alerts)
-	}
+	batch := h.analyze(t)
 	if len(restoredFindings(batch)) != 1 {
 		t.Fatal("expected a restored-file report")
 	}
@@ -421,14 +423,143 @@ func TestHtaccessRestoredBeforeCleaningIsRecorded(t *testing.T) {
 	t.Cleanup(func() { removedFileAt = orig })
 	for round := 1; round <= 2; round++ {
 		h.inject(t)
-		h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
-		var batch []alert.Finding
-		for len(h.alerts) > 0 {
-			batch = append(batch, <-h.alerts)
-		}
+		batch := h.analyze(t)
 		h.d.dispatchBatch(batch)
 		if got := h.content(t); got != siteHtaccess {
 			t.Fatalf("round %d: content = %q, want the injected line removed", round, got)
 		}
+	}
+}
+
+func TestRestoredHtaccessAfterStaleFindingKeepsSuppression(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.d.cfg.AutoResponse.QuarantineFiles = true
+	h.inject(t)
+	h.d.dispatchBatch(h.watch(t))
+	if h.content(t) != siteHtaccess {
+		t.Fatal("expected first write to be cleaned")
+	}
+	rule := state.SuppressionRule{
+		Check:       "htaccess_errordocument_hijack",
+		PathPattern: filepath.Join(filepath.Dir(h.path), "*"),
+	}
+	if err := h.d.store.SaveSuppressions([]state.SuppressionRule{rule}); err != nil {
+		t.Fatal(err)
+	}
+	// A different directive was reported before the original bytes came back.
+	if err := os.WriteFile(h.path, []byte("SecRuleEngine Off\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	batch := h.watch(t)
+	if len(batch) == 0 {
+		t.Fatal("missing earlier report")
+	}
+	h.inject(t)
+	batch = append(batch, h.analyze(t)...)
+	if len(restoredFindings(batch)) != 1 {
+		t.Fatal("missing restore report")
+	}
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != injectedHtaccess || h.charged(t) != 1 || len(h.backedUp(t)) != 1 {
+		t.Fatalf("suppressed restore was cleaned: content %q, attempts %d", got, h.charged(t))
+	}
+}
+
+func TestHtaccessCaseVariantSpendsNoBudget(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.path = filepath.Join(filepath.Dir(h.path), ".HTACCESS")
+	h.inject(t)
+	batch := h.analyze(t)
+	if len(batch) == 0 {
+		t.Fatal("watcher did not report the case variant")
+	}
+	h.d.dispatchBatch(batch)
+	if got := h.charged(t); got != 0 || h.content(t) != injectedHtaccess {
+		t.Fatalf("ineligible name spent %d attempts", got)
+	}
+}
+
+// A file full of repeated matches must not outlive its own watcher cooldown.
+func TestHtaccessRepeatedMatchesReportOncePerVersion(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	const line = "SecEngine Off\n"
+	content := strings.Repeat(line, htaccessRealtimeMaxBytes/len(line))
+	if err := os.WriteFile(h.path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reported := 0
+	for _, f := range h.watch(t) {
+		if f.Check == "htaccess_security_disabled" {
+			reported++
+		}
+	}
+	if reported != 1 {
+		t.Fatalf("one write produced %d reports of the same check", reported)
+	}
+}
+
+func TestHtaccessRestoreCooldownFollowsFileVersion(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	h.d.dispatchBatch(h.watch(t))
+	h.d.cfg.AutoResponse.CleanHtaccess = false
+	h.inject(t)
+	batch := h.analyze(t)
+	if len(restoredFindings(batch)) != 1 || len(h.analyze(t)) != 0 {
+		t.Fatal("expected one report for the first restored version")
+	}
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != injectedHtaccess {
+		t.Fatal("disabled cleaner edited the file")
+	}
+	h.d.cfg.AutoResponse.CleanHtaccess = true
+	if err := os.Rename(h.path, h.path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	h.inject(t)
+	h.d.dispatchBatch(h.analyze(t))
+	if got := h.content(t); got != siteHtaccess || h.charged(t) != 2 {
+		t.Fatalf("restore cooldown hid a new write: content %q, attempts %d", got, h.charged(t))
+	}
+}
+
+// A second cleanup can still be in progress when a writer puts back the
+// bytes from the first. Its restore key is about to become obsolete.
+func TestHtaccessReinjectionDuringLaterCleaning(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	h.d.dispatchBatch(h.watch(t))
+	if _, ok := checks.RemovedFileAt(h.path); !ok {
+		t.Fatal("first cleanup not recorded")
+	}
+	h.inject(t)
+	scan, _ := checks.AuditHtaccessFile(h.path)
+	var batch []alert.Finding
+	audits := 0
+	checks.AutoCleanHtaccessWithPolicy(h.d.cfg, scan, func(f alert.Finding) bool {
+		if f.Check == "htaccess_handler_abuse" {
+			audits++
+			if audits == 2 {
+				// The watcher sees a new inode while the cleaner still owns the old one.
+				if err := os.Rename(h.path, h.path+".old"); err != nil {
+					t.Fatal(err)
+				}
+				h.inject(t)
+				batch = h.analyze(t)
+			}
+		}
+		return true
+	})
+	if len(restoredFindings(batch)) != 1 {
+		t.Fatal("missing report of the process that wrote the file back")
+	}
+	// Advance the removal record before delivery.
+	if result := checks.CleanHtaccessFile(h.path); !result.Success {
+		t.Fatal(result.Error)
+	}
+	h.inject(t)
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != siteHtaccess {
+		t.Fatalf("older removal masked the new injection: %q", got)
 	}
 }

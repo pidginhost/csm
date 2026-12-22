@@ -39,6 +39,15 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	if err != nil || !checks.SameFileVersion(before, after) || !checks.SameFileVersion(after, current) {
 		return false
 	}
+	// Check for a concurrent cleanup before the last ledger read. A
+	// cleanup that has already finished will have updated the ledger.
+	var dedupKey string
+	var auditDirectives bool
+	if removed.Action == "clean" && filepath.Base(event.path) == ".htaccess" {
+		version, stable := checks.HtaccessRestoreVersion(event.path, after)
+		auditDirectives = !stable
+		dedupKey = removed.RestoreKey() + "\x00" + version
+	}
 	// An operator restore or another response may have invalidated the
 	// ledger entry while this descriptor was being hashed.
 	latest, ok := removedFileAt(event.path)
@@ -47,6 +56,18 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	}
 	f := removedFileRestoredFinding(event.path, removed, procInfo, event.pid, event.writerOrigin)
 	f.WriterChain, f.WriterObservedAt = event.writerChain, event.at
+	if dedupKey != "" {
+		// Keep one alert identity per removal, but each new write needs
+		// its own chance at cleaning even if an earlier one was refused.
+		if fm.prepareFileFindingWithDedup(&f, dedupKey) {
+			fm.enqueuePreparedFileFinding(f)
+		}
+		if auditDirectives {
+			// Keep the writer evidence even if the removal key expires.
+			fm.checkHtaccess(event.fd, event.path, procInfo)
+		}
+		return true
+	}
 	fm.sendFileFinding(f)
 	return true
 }
