@@ -38,8 +38,7 @@ func spoolRestoreBase(entry quarantineEntryRef) string {
 }
 
 func readSpoolRestoreState(base string) (*spoolRestoreState, error) {
-	// #nosec G304 -- base comes from resolveQuarantineEntry under the operator-owned quarantine directory.
-	data, err := os.ReadFile(base + ".restore")
+	data, err := checks.ReadAccountFile(base + ".restore")
 	if err != nil {
 		return nil, err
 	}

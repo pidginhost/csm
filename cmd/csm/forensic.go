@@ -220,7 +220,7 @@ var (
 )
 
 func parseWPConfigForensic(path string) (string, string) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path discovered under the selected account home.
+	data, err := checks.ReadAccountFile(path)
 	if err != nil {
 		return "", ""
 	}

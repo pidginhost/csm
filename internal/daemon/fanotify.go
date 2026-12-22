@@ -2186,13 +2186,25 @@ func (fm *FileMonitor) checkCrontab(fd int, path, procInfo string) {
 	if user == "" || user == "root" || user == filepath.Base(cronSpoolDir()) {
 		return
 	}
-	recordReadTruncation(fd, 65536, "crontab")
-	data := readFromFd(fd, 65536)
+	const limit = 65536
+	recordReadTruncation(fd, limit, "crontab")
+	data := readFromFd(fd, limit+1)
 	if data == nil {
 		return
 	}
-	matched := checks.MatchCrontabPatternsDeep(string(data), fm.currentCfg())
+	matched := checks.MatchCrontabPatternsDeep(string(data[:min(len(data), limit)]), fm.currentCfg())
 	if len(matched) == 0 {
+		if len(data) > limit {
+			// A size warning must not claim the cooldown for a confirmed match.
+			fm.sendFileFindingWithDedup(alert.Finding{
+				Severity:    alert.High,
+				Check:       "suspicious_crontab",
+				Message:     fmt.Sprintf("Crontab too large to inspect in real time: %s", path),
+				Details:     "Only the start of the crontab was checked. Review the full file.",
+				FilePath:    path,
+				ProcessInfo: procInfo,
+			}, path+"\x00oversized")
+		}
 		return
 	}
 	fm.sendAlertWithPath(alert.Critical, "suspicious_crontab",

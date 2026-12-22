@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 // phpRelayIsLocalDomain reports whether domain is one of this host's mail
@@ -44,8 +46,7 @@ func readLocalDomains() (domains map[string]bool, ok bool) {
 	domains = make(map[string]bool)
 	failed := false
 	for _, path := range localDomainPaths {
-		// #nosec G304 -- paths are fixed system files, redirected only by tests.
-		data, err := os.ReadFile(path)
+		data, err := checks.ReadAccountFile(path)
 		if err != nil {
 			if !os.IsNotExist(err) {
 				failed = true

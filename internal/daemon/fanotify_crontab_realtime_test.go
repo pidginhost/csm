@@ -205,3 +205,34 @@ func TestCheckCrontab_RootSkipped(t *testing.T) {
 		// expected: no alert
 	}
 }
+
+func TestCheckCrontabReadBoundary(t *testing.T) {
+	dir := t.TempDir()
+	withCronSpoolDir(t, dir)
+	path := filepath.Join(dir, "alice")
+	ch := make(chan alert.Finding, 4)
+	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
+	check := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fm.checkCrontab(openRawFd(t, path), path, "test")
+	}
+	comment := "#" + strings.Repeat(" ", 65534) + "\n"
+	check(comment)
+	if len(ch) != 0 {
+		t.Fatal("complete benign crontab raised an alert")
+	}
+	check(comment + "\n")
+	// A size warning must not suppress a later match on the same path.
+	check("defunct-kernel\n" + comment)
+	if len(ch) != 2 {
+		t.Fatalf("got %d alerts, want a size warning and a match", len(ch))
+	}
+	for _, want := range []alert.Severity{alert.High, alert.Critical} {
+		if got := <-ch; got.Check != "suspicious_crontab" || got.FilePath != path || got.Severity != want {
+			t.Fatalf("unexpected crontab alert: %+v", got)
+		}
+	}
+}

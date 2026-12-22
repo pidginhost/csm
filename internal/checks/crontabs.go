@@ -69,6 +69,9 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		}
 		hash, err := hashFileContent(path)
 		if err != nil {
+			if f, oversized := OversizedFileFinding("crontab_change", path, err); oversized {
+				findings = append(findings, f)
+			}
 			continue
 		}
 		if ctx.Err() != nil {
@@ -104,6 +107,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		data, err := osFS.ReadFile(path)
 		if err != nil {
 			if f, oversized := OversizedFileFinding("suspicious_crontab", path, err); oversized {
+				recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
 				f.TenantID = owner
 				findings = append(findings, f)
 			}
@@ -152,7 +156,11 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		}
 		data, err := osFS.ReadFile(path)
 		if err != nil {
-			cronDBaselineComplete = false
+			if f, oversized := OversizedFileFinding("crond_change", path, err); oversized {
+				findings = append(findings, f)
+			} else {
+				cronDBaselineComplete = false
+			}
 			continue
 		}
 		if ctx.Err() != nil {

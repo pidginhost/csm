@@ -389,6 +389,9 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 	for _, path := range ExpandWatchset("/") {
 		data, err := osFS.ReadFile(path)
 		if err != nil {
+			if f, oversized := OversizedFileFinding("sensitive_file_modified", path, err); oversized {
+				findings = append(findings, f)
+			}
 			continue
 		}
 		sum := sha256.Sum256(data)

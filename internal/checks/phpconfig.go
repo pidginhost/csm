@@ -370,7 +370,7 @@ func CheckPHPConfigChanges(ctx context.Context, cfg *config.Config, store *state
 						FilePath: iniPath,
 					})
 				case errors.Is(err, errPHPIniTooLarge):
-					markCheckIncomplete(ctx, "php_config_changes")
+					preserveOversizedConfig(ctx, "php_config_changes", iniPath)
 					findings = append(findings, alert.Finding{
 						Severity: alert.High,
 						Check:    phpIniFindingCheck,

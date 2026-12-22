@@ -369,7 +369,7 @@ func isPathWithin(path, base string) bool {
 
 // hashLiveStateFile hashes a file for quarantineLiveState; a var so tests
 // can count reads.
-var hashLiveStateFile = integrity.HashFile
+var hashLiveStateFile = checks.HashAccountFile
 
 // liveStates remembers how a quarantine archive compared with its live file,
 // keyed by both files' change keys, so the list does not hash every pair on
@@ -502,9 +502,7 @@ func resolveQuarantineEntry(id string) (quarantineEntryRef, error) {
 
 // readQuarantineMeta reads and parses a quarantine .meta JSON file.
 func readQuarantineMeta(metaPath string) (*checks.QuarantineMeta, error) {
-	// #nosec G304 -- metaPath is constructed by resolveQuarantineEntry under
-	// the quarantine base dir with filepath.Base applied to the ID.
-	data, err := os.ReadFile(metaPath)
+	data, err := checks.ReadAccountFile(metaPath)
 	if err != nil {
 		return nil, fmt.Errorf("read quarantine meta: %w", err)
 	}

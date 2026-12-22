@@ -232,8 +232,12 @@ func readShadowFile(sf shadowFile) []mailboxEntry {
 	}
 	defer f.Close()
 
+	r, err := ownedFileReader(f)
+	if err != nil {
+		return nil
+	}
 	var entries []mailboxEntry
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -252,6 +256,9 @@ func readShadowFile(sf shadowFile) []mailboxEntry {
 			mailbox: mailbox,
 			hash:    hash,
 		})
+	}
+	if errors.Is(scanner.Err(), errAccountFileTooLarge) {
+		return nil
 	}
 	return entries
 }

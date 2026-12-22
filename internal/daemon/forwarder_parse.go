@@ -23,7 +23,10 @@ func parseValiasFileForFindingsFiltered(path, domain string, localDomains map[st
 		return nil
 	}
 
-	// A read error mid-file still reports the entries parsed before it.
+	return valiasFindings(data, path, domain, localDomains, knownForwarders, includeExternal)
+}
+
+func valiasFindings(data []byte, path, domain string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) []alert.Finding {
 	entries, _ := checks.ParseValiasEntries(bytes.NewReader(data), domain)
 
 	var findings []alert.Finding

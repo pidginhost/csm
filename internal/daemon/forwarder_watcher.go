@@ -111,40 +111,7 @@ func (fw *ForwarderWatcher) processEvents(buf []byte) {
 }
 
 func (fw *ForwarderWatcher) handleFileChange(domain string) {
-	path := filepath.Join(valiasesDir, domain)
-
-	// 2026-04-27: suppress alerts on the first observation of a valiases file.
-	// Account transfers via WHM rsync write the entire file fresh; alerting
-	// on every pre-existing forwarder buries operators in noise. Hash the
-	// file: baseline external destinations on first sight, alert on external
-	// destinations only when the hash changes, and keep pipe/dev-null checks
-	// active because they are dangerous even on a first observation. Mirrors
-	// CheckForwarders' behaviour in internal/checks/forwarder.go.
-	db := store.Global()
-	includeExternal := true
-	if db != nil {
-		data, err := checks.ReadAccountFile(path)
-		if err == nil {
-			currentHash := fmt.Sprintf("%x", sha256.Sum256(data))
-			oldHash, found := db.GetForwarderHash("valiases:" + domain)
-			_ = db.SetForwarderHash("valiases:"+domain, currentHash)
-			switch {
-			case !found:
-				includeExternal = false
-			case oldHash == currentHash:
-				return
-			default:
-				includeExternal = true
-			}
-		}
-	}
-
-	// Load local domains for external detection
-	localDomains := loadLocalDomainsForWatcher()
-
-	findings := parseValiasFileForFindingsFiltered(path, domain, localDomains, fw.knownForwarders, includeExternal)
-
-	for _, f := range findings {
+	for _, f := range fw.fileFindings(domain) {
 		f.Timestamp = time.Now()
 		f.Details += "\n(detected in realtime via inotify)"
 		if !alert.TryEnqueue(fw.alertCh, f) {
@@ -152,6 +119,33 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 				time.Now().Format("2006-01-02 15:04:05"), domain)
 		}
 	}
+}
+
+func (fw *ForwarderWatcher) fileFindings(domain string) []alert.Finding {
+	path := filepath.Join(valiasesDir, domain)
+	data, err := checks.ReadAccountFile(path)
+	if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+		finding.Domain, finding.TenantID = domain, checks.MailOwner(domain)
+		return []alert.Finding{finding}
+	}
+	if err != nil {
+		return nil
+	}
+
+	// Only the first audit can treat unknown files as install backlog.
+	// Always parse the same snapshot that supplies the saved hash.
+	includeExternal := true
+	if db := store.Global(); db != nil {
+		key := "valiases:" + domain
+		current := fmt.Sprintf("%x", sha256.Sum256(data))
+		old, found := db.GetForwarderHash(key)
+		if found && old == current {
+			return nil
+		}
+		includeExternal = found || db.GetMetaString("email:fwd_last_refresh") != ""
+		_ = db.SetForwarderHash(key, current)
+	}
+	return valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), fw.knownForwarders, includeExternal)
 }
 
 // loadLocalDomainsForWatcher reads the host's local domain files.

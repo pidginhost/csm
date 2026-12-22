@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +12,12 @@ import (
 )
 
 func auditValiasFile(path, domain string, localDomains map[string]bool, cfg *config.Config) []alert.Finding {
-	findings, _ := auditValiasFileWithStatus(path, domain, localDomains, cfg)
+	findings, _ := auditValiasFileWithStatus(context.Background(), path, domain, localDomains, cfg)
 	return findings
 }
 
 func auditVfilterFile(path, domain string, localDomains map[string]bool, cfg *config.Config) []alert.Finding {
-	findings, _ := auditVfilterFileWithStatus(path, domain, localDomains, cfg)
+	findings, _ := auditVfilterFileWithStatus(context.Background(), path, domain, localDomains, cfg)
 	return findings
 }
 

@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -20,10 +19,7 @@ import (
 
 const wpChecksumWorkers = 5 // concurrent wp core verify-checksums
 
-// htaccessMaxLineBytes bounds a single .htaccess line for the token scanner.
-// Legitimate directives are far shorter; a line past this is itself an
-// anomaly, so the scanner fails closed (flags the file) rather than silently
-// truncating the rest.
+// Even a file with one long line must fit in the scheduled audit window.
 const htaccessMaxLineBytes = 1 << 20 // 1 MiB
 
 // CheckHtaccess scans for malicious .htaccess directives using pure Go ReadDir.
@@ -108,16 +104,20 @@ func scanHtaccess(ctx context.Context, dir string, maxDepth int, suspicious, saf
 			continue
 		}
 
-		checkHtaccessFile(ctx, fullPath, suspicious, safe, findings)
-		// Run the hardened detector registry alongside the generic
-		// token scanner so per-pattern findings emit with their own
-		// names (htaccess_php_in_uploads, htaccess_filesmatch_shield,
-		// etc.) rather than collapsing into the catch-all categories.
-		// The two scans can both fire on the same line; downstream
-		// dedup at alert.Dispatch handles same-key dups.
+		if !checkHtaccessFile(ctx, fullPath, suspicious, safe, findings) {
+			continue
+		}
 		hardenedFindings, _, complete := auditHtaccessFile(fullPath, cfg != nil && cfg.PHPShield.Enabled)
 		if !complete {
-			markCheckIncomplete(ctx, "htaccess")
+			// Only an oversized file returns a finding on an incomplete
+			// registry read. It may have grown since the generic audit.
+			if len(hardenedFindings) != 0 {
+				preserveOversizedConfig(ctx, "htaccess", fullPath)
+				*findings = append(*findings, hardenedFindings...)
+			} else {
+				markCheckIncomplete(ctx, "htaccess")
+			}
+			continue
 		}
 		for _, finding := range hardenedFindings {
 			if finding.Check != "htaccess_injection" && finding.Check != "htaccess_handler_abuse" {
@@ -196,54 +196,40 @@ func directiveHandlerContextTargetsNonPHP(directive string, contexts []phpHandle
 	return false
 }
 
-func checkHtaccessFile(ctx context.Context, path string, suspicious, safe []string, findings *[]alert.Finding) {
+func checkHtaccessFile(ctx context.Context, path string, suspicious, safe []string, findings *[]alert.Finding) bool {
 	f, err := openAccountConfig(path)
 	if err != nil {
 		markScanReadError(ctx, "htaccess", err)
-		return
+		return false
 	}
 	defer func() { _ = f.Close() }()
-	// The per-line ceiling below bounds one token, not the file: a
-	// .htaccess of a million short lines still had to be held whole.
-	if info, statErr := f.Stat(); statErr == nil && info.Size() > htaccessMaxFileBytes {
+	data, ok, err := readHtaccessFileBounded(f)
+	if err != nil {
+		markScanReadError(ctx, "htaccess", err)
+		*findings = append(*findings, alert.Finding{
+			Severity: alert.High,
+			Check:    "htaccess_injection",
+			Message:  "Unparseable .htaccess: read error blocks full analysis",
+			Details:  fmt.Sprintf("File: %s\nError: %v", path, err),
+			FilePath: path,
+		})
+		return false
+	}
+	if !ok {
+		preserveOversizedConfig(ctx, "htaccess", path)
 		*findings = append(*findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "htaccess_injection",
 			Message:  fmt.Sprintf(".htaccess too large to audit: %s", path),
-			Details:  fmt.Sprintf("File: %s\nSize: %d bytes exceeds the %d byte ceiling; a real .htaccess is a few kilobytes. Inspect it by hand.", path, info.Size(), htaccessMaxFileBytes),
+			Details:  fmt.Sprintf("File: %s\nExceeds the %d byte ceiling. Inspect it by hand.", path, htaccessMaxFileBytes),
 			FilePath: path,
 		})
-		return
+		return false
 	}
 
-	// Read entire file to check cross-line context (e.g., AddHandler + Options -ExecCGI)
-	var lines []string
-	scanner := bufio.NewScanner(f)
-	// A .htaccess line longer than the default 64 KB token would make
-	// Scan stop early and silently drop every line after it, letting an
-	// attacker hide a malicious directive behind one padded line. Raise
-	// the ceiling, and if a line still exceeds it, fail closed below.
-	scanner.Buffer(make([]byte, 0, 64*1024), htaccessMaxLineBytes)
-	for scanner.Scan() {
-		lines = append(lines, scanner.Text())
-	}
-	if err := scanner.Err(); err != nil {
-		markCheckIncomplete(ctx, "htaccess")
-		// Could not read the whole file (oversized line or I/O error), so
-		// the cross-line and per-line analysis below is incomplete. Flag
-		// the file for review rather than reporting a clean partial scan.
-		*findings = append(*findings, alert.Finding{
-			Severity: alert.High,
-			Check:    "htaccess_injection",
-			Message:  "Unparseable .htaccess: oversized or unreadable line blocks full analysis",
-			Details:  fmt.Sprintf("File: %s\nError: %v", path, err),
-			FilePath: path,
-		})
-		return
-	}
-
-	legacy, _ := auditHtaccessLegacyContent(path, []byte(strings.Join(lines, "\n")), suspicious, safe)
+	legacy, _ := auditHtaccessLegacyContent(path, data, suspicious, safe)
 	*findings = append(*findings, legacy...)
+	return true
 }
 
 // CheckWPCore runs wp core verify-checksums for each WordPress installation

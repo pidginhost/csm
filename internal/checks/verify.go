@@ -479,6 +479,9 @@ func readContentSnapshotForReverifyBounded(path string, expected os.FileInfo, ma
 	}
 	defer func() { _ = f.Close() }()
 
+	if maxBytes <= 0 && !fileOwnerTrusted(info) {
+		maxBytes = accountFileMaxBytes
+	}
 	if maxBytes > 0 && info.Size() > maxBytes {
 		return reverifyContentSnapshot{}, errContentSnapshotTooLarge
 	}

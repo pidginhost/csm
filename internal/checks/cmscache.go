@@ -1,11 +1,6 @@
 package checks
 
-import (
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
-	"sync"
-)
+import "sync"
 
 // CMSHashCache stores SHA256 hashes of verified-clean CMS core files.
 // After wp core verify-checksums confirms an installation is clean,
@@ -78,17 +73,8 @@ func (c *CMSHashCache) Clear() {
 
 // HashFile computes the SHA256 hash of a file. Returns empty string on error.
 func HashFile(path string) string {
-	f, err := osFS.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return ""
-	}
-	return hex.EncodeToString(h.Sum(nil))
+	digest, _ := hashAccountFile(osFS, path)
+	return digest
 }
 
 // IsVerifiedCMSFile checks if a file at the given path matches a

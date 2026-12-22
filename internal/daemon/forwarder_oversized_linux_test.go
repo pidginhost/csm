@@ -37,3 +37,39 @@ func TestForwarderWatcherReportsOversizedFile(t *testing.T) {
 	}
 	t.Error("oversized forwarder file was not reported")
 }
+
+func TestForwarderWatcherAuditedDomain(t *testing.T) {
+	db := withMailboxStore(t)
+	if err := db.SetMetaString("email:fwd_last_refresh", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	withValiasesDir(t, dir)
+	const domain = "example.com"
+	if err := os.WriteFile(filepath.Join(dir, domain), []byte("info: user@example.net\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alerts := make(chan alert.Finding, 4)
+	fw := &ForwarderWatcher{alertCh: alerts}
+	fw.handleFileChange(domain)
+	fw.handleFileChange(domain)
+	if len(alerts) != 1 || (<-alerts).Check != "email_suspicious_forwarder" {
+		t.Fatal("expected one alert for the new file after a completed audit")
+	}
+}
+
+func TestDomainReadersRefuseDevices(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink(os.DevNull, filepath.Join(root, "main")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newUserDomainsResolverWithRoot(root, 0).Domains("."); err == nil {
+		t.Error("accepted a device as account data")
+	}
+	old := localDomainPaths
+	localDomainPaths = []string{os.DevNull}
+	t.Cleanup(func() { localDomainPaths = old })
+	if _, ok := readLocalDomains(); ok {
+		t.Error("accepted a device as a domain list")
+	}
+}

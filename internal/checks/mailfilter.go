@@ -877,6 +877,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 			if ts, err := time.Parse(time.RFC3339, last); err == nil {
 				interval := time.Duration(cfg.EmailProtection.PasswordCheckIntervalMin) * time.Minute
 				if time.Since(ts) < interval && !sieveChangedSince(ctx, sieveRefresh) {
+					markCheckSkipped(ctx, "email_mail_filters")
 					return nil
 				}
 			}
@@ -920,7 +921,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 			return findingsFromPending(collected)
 		}
 		data, err := osFS.ReadFile(path)
-		if pending, oversized := oversizedMailFilter(path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
+		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
 			collected = append(collected, pending)
 			continue
 		}
@@ -1036,10 +1037,14 @@ func mailFilterPendings(path string, mb filterMailbox, rules []filterRule, local
 	return out
 }
 
-func oversizedMailFilter(path string, mb filterMailbox, mechanism mailFilterMechanism, err error) (mailFilterPending, bool) {
+func oversizedMailFilter(ctx context.Context, path string, mb filterMailbox, mechanism mailFilterMechanism, err error) (mailFilterPending, bool) {
 	finding, oversized := OversizedFileFinding("email_filter_forwarder", path, err)
+	if !oversized {
+		return mailFilterPending{}, false
+	}
+	recordCoverageGapPaths(ctx, "email_mail_filters", coveragePathAliases(path))
 	finding.Domain, finding.Mailbox = mb.domain, mailboxField(mb)
-	return mailFilterPending{finding: finding, mailbox: mb.String(), mechanism: mechanism}, oversized
+	return mailFilterPending{finding: finding, mailbox: mb.String(), mechanism: mechanism}, true
 }
 
 // scanSieveMailFilters scans per-mailbox Sieve scripts (the rules webmail
@@ -1124,7 +1129,7 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 			return out, false
 		}
 		data, err := osFS.ReadFile(path)
-		if pending, oversized := oversizedMailFilter(path, mailboxFromSievePath(path), mailFilterMechanismSieve, err); oversized {
+		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromSievePath(path), mailFilterMechanismSieve, err); oversized {
 			out = append(out, pending)
 			continue
 		}

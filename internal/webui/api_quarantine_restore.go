@@ -47,7 +47,7 @@ func (s *Server) apiQuarantineRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metaData, err := os.ReadFile(entry.MetaPath)
+	metaData, err := checks.ReadAccountFile(entry.MetaPath)
 	if err != nil {
 		writeJSONError(w, "Quarantine entry not found", http.StatusNotFound)
 		return

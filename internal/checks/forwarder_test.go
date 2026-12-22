@@ -515,36 +515,16 @@ func TestCheckForwardersDoesNotBaselineUnreadableValias(t *testing.T) {
 
 func TestAuditValiasFileDoesNotStoreHashAfterScannerError(t *testing.T) {
 	db := withTestStore(t)
-	path := "/etc/valiases/oversized.test"
-	content := strings.Repeat("x", 70*1024)
-
-	withMockOS(t, &mockOS{
-		open: func(name string) (*os.File, error) {
-			if name != path {
-				return nil, os.ErrNotExist
-			}
-			tmp := filepath.Join(t.TempDir(), "valias")
-			if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
-				t.Fatal(err)
-			}
-			return os.Open(tmp)
-		},
-		readFile: func(name string) ([]byte, error) {
-			if name == path {
-				return []byte(content), nil
-			}
-			return nil, os.ErrNotExist
-		},
-	})
-
-	findings, ok := auditValiasFileWithStatus(path, "oversized.test", map[string]bool{"oversized.test": true}, &config.Config{})
+	// A directory opens successfully but returns an error on the first read.
+	path := t.TempDir()
+	findings, ok := auditValiasFileWithStatus(context.Background(), path, "example.com", nil, &config.Config{})
 	if ok {
-		t.Fatal("oversized valias scan reported complete, want incomplete")
+		t.Fatal("failed valias read reported complete")
 	}
 	if len(findings) != 0 {
-		t.Fatalf("findings = %+v, want none from unparsable valias file", findings)
+		t.Fatalf("findings = %+v, want none from unreadable valias file", findings)
 	}
-	if _, found := db.GetForwarderHash("valiases:oversized.test"); found {
+	if _, found := db.GetForwarderHash("valiases:example.com"); found {
 		t.Fatal("incomplete valias scan stored forwarder hash")
 	}
 }

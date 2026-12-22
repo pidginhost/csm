@@ -43,9 +43,14 @@ type ValiasEntry struct {
 // ("bob@example.com"); a bare key ("bob", "*") belongs to fileDomain.
 func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 	var entries []ValiasEntry
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		key, rawDest := splitValiasLine(scanner.Text())
+	// Callers already bound the file. A smaller line limit would drop
+	// every alias following a long line.
+	reader := bufio.NewReader(r)
+	var err error
+	for err == nil {
+		var line string
+		line, err = reader.ReadString('\n')
+		key, rawDest := splitValiasLine(line)
 		if key == "" || rawDest == "" {
 			continue
 		}
@@ -60,7 +65,10 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 			entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
 		}
 	}
-	return entries, scanner.Err()
+	if err == io.EOF {
+		err = nil
+	}
+	return entries, err
 }
 
 // unquoteValiasDest strips one layer of matching double or single quotes.
@@ -299,7 +307,7 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []
 			return findings
 		}
 		domain := filepath.Base(path)
-		entries, ok := auditValiasFileWithStatus(path, domain, localDomains, cfg)
+		entries, ok := auditValiasFileWithStatus(ctx, path, domain, localDomains, cfg)
 		if !ok {
 			baselineComplete = false
 		}
@@ -324,7 +332,7 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []
 			return findings
 		}
 		domain := filepath.Base(path)
-		entries, ok := auditVfilterFileWithStatus(path, domain, localDomains, cfg)
+		entries, ok := auditVfilterFileWithStatus(ctx, path, domain, localDomains, cfg)
 		if !ok {
 			baselineComplete = false
 		}
@@ -363,35 +371,31 @@ func scanCoversAllFiles(paths []string, maxFiles int) bool {
 
 // auditValiasFileWithStatus parses a valiases file and returns findings for
 // dangerous entries, and whether the audit completed.
-func auditValiasFileWithStatus(path, domain string, localDomains map[string]bool, cfg *config.Config) ([]alert.Finding, bool) {
+func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDomains map[string]bool, cfg *config.Config) ([]alert.Finding, bool) {
 	f, err := osFS.Open(path)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
+	r, err := ownedFileReader(f)
+	var entries []ValiasEntry
+	h := sha256.New()
+	if err == nil {
+		// A second open could baseline a different file than the one audited.
+		entries, err = ParseValiasEntries(io.TeeReader(r, h), domain)
+	}
+	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+		recordCoverageGapPaths(ctx, "email_forwarder_audit", coveragePathAliases(path))
+		finding.Domain, finding.TenantID = domain, MailOwner(domain)
+		return []alert.Finding{finding}, true
+	}
 
 	db := store.Global()
 	var findings []alert.Finding
-	complete := true
-
-	isNew := false
+	complete := err == nil
 	hashKey := "valiases:" + domain
-	currentHash, hashErr := fileContentHash(path)
-	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, hashErr); oversized {
-		return []alert.Finding{finding}, true
-	}
-	if db != nil {
-		if hashErr == nil {
-			isNew = forwarderFileIsNew(db, "email:fwd_last_refresh", hashKey, currentHash)
-		} else {
-			complete = false
-		}
-	}
-
-	entries, err := ParseValiasEntries(f, domain)
-	if err != nil {
-		complete = false
-	}
+	currentHash := fmt.Sprintf("%x", h.Sum(nil))
+	isNew := db != nil && forwarderFileIsNew(db, "email:fwd_last_refresh", hashKey, currentHash)
 	for _, e := range entries {
 		localPart, mailDomain, d := e.LocalPart, e.Domain, e.Dest
 
@@ -408,6 +412,7 @@ func auditValiasFileWithStatus(path, domain string, localDomains map[string]bool
 			findings = append(findings, alert.Finding{
 				Severity: alert.Critical,
 				Check:    "email_pipe_forwarder",
+				FilePath: path,
 				Message:  fmt.Sprintf("Pipe forwarder detected: %s@%s -> %s%s", localPart, mailDomain, d, newContext),
 				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s\nPipe forwarders execute arbitrary commands on incoming mail.", mailDomain, localPart, d, path),
 				Domain:   domain,
@@ -420,6 +425,7 @@ func auditValiasFileWithStatus(path, domain string, localDomains map[string]bool
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "email_suspicious_forwarder",
+				FilePath: path,
 				Message:  fmt.Sprintf("Mail blackhole: %s@%s -> /dev/null%s", localPart, mailDomain, newContext),
 				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: /dev/null\nFile: %s\nAll mail to this address is silently discarded.", mailDomain, localPart, path),
 				Domain:   domain,
@@ -437,6 +443,7 @@ func auditValiasFileWithStatus(path, domain string, localDomains map[string]bool
 			findings = append(findings, alert.Finding{
 				Severity: severity,
 				Check:    "email_suspicious_forwarder",
+				FilePath: path,
 				Message:  msg,
 				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s", mailDomain, localPart, d, path),
 				Domain:   domain,
@@ -456,9 +463,11 @@ func auditValiasFileWithStatus(path, domain string, localDomains map[string]bool
 
 // auditVfilterFileWithStatus parses a vfilters file and returns findings for
 // external destinations, and whether the audit completed.
-func auditVfilterFileWithStatus(path, domain string, localDomains map[string]bool, cfg *config.Config) ([]alert.Finding, bool) {
+func auditVfilterFileWithStatus(ctx context.Context, path, domain string, localDomains map[string]bool, cfg *config.Config) ([]alert.Finding, bool) {
 	data, err := osFS.ReadFile(path)
 	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+		recordCoverageGapPaths(ctx, "email_forwarder_audit", coveragePathAliases(path))
+		finding.Domain, finding.TenantID = domain, MailOwner(domain)
 		return []alert.Finding{finding}, true
 	}
 	if err != nil {
@@ -497,6 +506,7 @@ func auditVfilterFileWithStatus(path, domain string, localDomains map[string]boo
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "email_suspicious_forwarder",
+			FilePath: path,
 			Message:  fmt.Sprintf("External destination in vfilter: %s -> %s (newly added)", domain, dest),
 			Details:  fmt.Sprintf("Domain: %s\nDestination: %s\nFile: %s\nA mail filter rule forwards messages to an external address.", domain, dest, path),
 		})
