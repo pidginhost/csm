@@ -22,7 +22,7 @@ func TestScanJobCancelledJobDoesNotQuarantine(t *testing.T) {
 	defer m.Stop()
 
 	calls := 0
-	m.quarantineFile = func(f alert.Finding) (checks.RemediationResult, bool) {
+	m.quarantineFile = func(_ checks.SiteTarget, f alert.Finding) (checks.RemediationResult, bool) {
 		calls++
 		return checks.RemediationResult{Success: true, Action: "moved"}, true
 	}

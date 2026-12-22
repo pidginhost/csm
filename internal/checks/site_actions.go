@@ -326,13 +326,19 @@ func (p *sitePin) stillAt(path string, opened os.FileInfo) error {
 // move is quarantineTargetFn from the pinned directory, while path still leads
 // there. Both moves compare again right before they take the name.
 func (p *sitePin) move(path, qPath string, info os.FileInfo, data []byte) error {
+	return p.moveScanned(path, qPath, info, data, nil)
+}
+
+// moveScanned moves a regular file only while it is the version that was read
+// and still starts with scannedHead. Without scannedHead it is move.
+func (p *sitePin) moveScanned(path, qPath string, info os.FileInfo, data, scannedHead []byte) error {
 	if err := p.inPlace(path); err != nil {
 		return err
 	}
 	if info.IsDir() {
 		return quarantineDirectoryIn(p.parent, path, qPath, info, data, func() error { return p.inPlace(path) })
 	}
-	return quarantineSiteFile(p.parent, path, qPath, info, data)
+	return quarantineSiteFile(p.parent, path, qPath, info, data, scannedHead)
 }
 
 // binding is what a recovery record keeps, so a restore can check the site.

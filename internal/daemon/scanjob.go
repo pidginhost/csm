@@ -81,7 +81,13 @@ type scanJobRequest struct {
 	// maxScanJobFindingsPerJob entries because
 	// annotateQuarantine runs only for findings admitted under that cap.
 	remediated map[string]scanJobRemediation
+	// sites is the authority over found sites for the batch being stored, nil
+	// unless an operator started the job with quarantine. Shared and used like
+	// remediated.
+	sites *scanJobSites
 }
+
+type scanJobSites struct{ actions *checks.SiteActions }
 
 type scanJobRemediation struct {
 	status string
@@ -108,9 +114,10 @@ type ScanJobManager struct {
 	enumerateAccounts accountEnumerator
 
 	// quarantineFile performs the pure file quarantine for a single finding.
-	// Defaults to checks.QuarantineFindingFile; tests replace it to operate on
-	// a temp dir without touching real /home or /opt/csm.
-	quarantineFile func(f alert.Finding) (checks.RemediationResult, bool)
+	// Tests replace it to operate on a temp dir without touching real /home or
+	// /opt/csm.
+	quarantineFile func(target checks.SiteTarget, f alert.Finding) (checks.RemediationResult, bool)
+	siteActions    func(ctx context.Context, cfg *config.Config) *checks.SiteActions
 
 	workCh chan scanJobRequest // bounded; Enqueue returns an error when full
 	stopCh chan struct{}       // closed by Stop()
@@ -146,7 +153,8 @@ func NewScanJobManager(st *state.Store, cfg *config.Config) (*ScanJobManager, er
 		health:            newScanJobHealth(),
 		runAccountScan:    defaultScanRunner,
 		enumerateAccounts: checks.EnumerateScanAccounts,
-		quarantineFile:    checks.QuarantineFindingFile,
+		quarantineFile:    checks.SiteTarget.QuarantineFindingFile,
+		siteActions:       checks.NewSiteActions,
 		workCh:            make(chan scanJobRequest, scanJobQueueDepth),
 		stopCh:            make(chan struct{}),
 		cancelFns:         make(map[string]context.CancelFunc),
@@ -262,6 +270,10 @@ func (m *ScanJobManager) enqueue(scope, target string, opts checks.AccountScanOp
 		remediated: make(map[string]scanJobRemediation),
 		cancelCtx:  jobCtx,
 		cancelFn:   jobCancel,
+	}
+
+	if quarantine && !automatic {
+		req.sites = &scanJobSites{}
 	}
 
 	select {
@@ -530,6 +542,13 @@ func (m *ScanJobManager) persistFindings(req scanJobRequest, stored int, finding
 			end = room
 		}
 		batch := findings[off:end]
+		if req.sites != nil {
+			cfg := config.Active()
+			if cfg == nil {
+				cfg = m.cfg
+			}
+			req.sites.actions = m.siteActions(req.cancelCtx, cfg)
+		}
 		if prepare != nil {
 			batch = append([]alert.Finding(nil), batch...)
 			for i := range batch {
@@ -703,7 +722,11 @@ func (m *ScanJobManager) annotateQuarantine(req scanJobRequest, f alert.Finding)
 	if req.automatic {
 		return m.annotateAutomaticQuarantine(req, f)
 	}
-	result, eligible := m.quarantineFile(f)
+	target := checks.SiteTarget{Binding: f.Site}
+	if req.sites != nil {
+		target.Actions = req.sites.actions
+	}
+	result, eligible := m.quarantineFile(target, f)
 	if !eligible {
 		f.RemediationStatus = "left_for_review"
 		return f

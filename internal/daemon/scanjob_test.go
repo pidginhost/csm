@@ -849,14 +849,14 @@ func TestScanJobDoesNotCallAlertDispatch(t *testing.T) {
 //
 // Source of truth for the eligible set is eligibleFullScanChecks in
 // internal/checks/fullscan_quarantine.go; keep this list in sync if it changes.
-func fakeQuarantineFile(qdir string) func(f alert.Finding) (checks.RemediationResult, bool) {
+func fakeQuarantineFile(qdir string) func(_ checks.SiteTarget, f alert.Finding) (checks.RemediationResult, bool) {
 	eligible := map[string]bool{
 		"webshell": true, "new_webshell_file": true, "obfuscated_php": true,
 		"suspicious_php_content": true,
 		"new_php_in_languages":   true, "new_php_in_upgrade": true,
 		"phishing_page": true, "phishing_directory": true,
 	}
-	return func(f alert.Finding) (checks.RemediationResult, bool) {
+	return func(_ checks.SiteTarget, f alert.Finding) (checks.RemediationResult, bool) {
 		if !eligible[f.Check] || f.FilePath == "" {
 			return checks.RemediationResult{}, false
 		}

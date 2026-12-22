@@ -87,7 +87,7 @@ func TestRespawnScanUsesAutomaticQuarantine(t *testing.T) {
 				return []alert.Finding{{Check: "webshell", Severity: alert.Critical, FilePath: path}}
 			}
 			var manual atomic.Int32
-			m.quarantineFile = func(alert.Finding) (checks.RemediationResult, bool) {
+			m.quarantineFile = func(checks.SiteTarget, alert.Finding) (checks.RemediationResult, bool) {
 				manual.Add(1)
 				return checks.RemediationResult{Success: true}, true
 			}

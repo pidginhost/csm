@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -41,6 +42,12 @@ var eligibleFullScanChecks = map[string]bool{
 // WordPress core, plugin or theme file is cleaned in place rather than moved,
 // because moving it takes the site down while only the injected code had to go.
 func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
+	return SiteTarget{}.QuarantineFindingFile(f)
+}
+
+// QuarantineFindingFile can also move a file out of a found site. The clean in
+// place never asked for a site and still does not.
+func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	if !eligibleFullScanChecks[f.Check] || f.FilePath == "" || f.Severity != alert.Critical {
 		return RemediationResult{}, false
 	}
@@ -74,25 +81,35 @@ func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	}
 	// Keep the manual boundary checks, but never substitute an alias or
 	// a fresh identity for the file judged above.
-	path, _, err := resolveExistingFixPath(f.FilePath, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+	path, _, pin, err := s.resolve(f.FilePath, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	if err != nil {
 		return RemediationResult{Error: err.Error()}, true
 	}
+	defer pin.close()
 	if path != f.FilePath {
 		return RemediationResult{}, false
 	}
-	if clean.WholeFile {
-		return quarantineWholeFile(path, clean), true
+	if pin.readOnly() {
+		return siteReadOnly, true
 	}
-	return quarantineVerifiedTarget(path, info, nil), true
+	if clean.WholeFile {
+		return quarantineWholeFile(path, clean, pin), true
+	}
+	return quarantineVerifiedTarget(path, info, pin), true
 }
 
 // The cleaner's refusal describes bytes it read earlier, not whatever now
 // occupies the pathname. Retain that evidence through the quarantine lease.
-func quarantineWholeFile(path string, clean CleanResult) RemediationResult {
+func quarantineWholeFile(path string, clean CleanResult, pin *sitePin) RemediationResult {
 	qPath := newQuarantinePath(quarantineDir, path)
 	meta := quarantineMetadata(path, clean.wholeFileInfo, "Whole-file malware")
-	err := quarantineVersionedTargetFD(path, qPath, clean.wholeFileInfo, meta, -1, clean.wholeFileContent)
+	meta.Site = pin.binding()
+	err := quarantineTargetWith(path, qPath, clean.wholeFileInfo, meta, func(path, qPath string, info os.FileInfo, data []byte) error {
+		if pin != nil {
+			return pin.moveScanned(path, qPath, info, data, clean.wholeFileContent)
+		}
+		return quarantineFileVersionedTOCTOUSafeFD(path, qPath, info, data, -1, clean.wholeFileContent)
+	})
 	warning := ""
 	if err != nil {
 		var completed bool

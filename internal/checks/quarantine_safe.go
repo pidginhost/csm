@@ -80,9 +80,11 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 }
 
 // quarantineSiteFile takes the file from the site directory the caller
-// pinned and checked.
-func quarantineSiteFile(source *safepath.Dir, path, qPath string, originalInfo os.FileInfo, metadata []byte) error {
-	return quarantineFileIn(source, path, qPath, originalInfo, metadata, false, -1, nil)
+// pinned and checked. With scannedHead it asks for the version that was read.
+func quarantineSiteFile(source *safepath.Dir, path, qPath string, originalInfo os.FileInfo, metadata, scannedHead []byte) error {
+	return quarantineFileIn(source, path, qPath, originalInfo, metadata, scannedHead != nil, -1, func(fd *os.File) error {
+		return requireScannedHead(fd, scannedHead)
+	})
 }
 
 func quarantineFileIn(source *safepath.Dir, path, qPath string, originalInfo os.FileInfo, metadata []byte, requireVersion bool, sourceFD int, verifyContent func(*os.File) error) error {

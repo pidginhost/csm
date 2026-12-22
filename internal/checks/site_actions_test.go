@@ -17,6 +17,7 @@ import (
 var siteAuthoritySources = map[string]string{
 	"cmd/csm/clean.go":                         "csm clean, typed by an operator",
 	"internal/webui/api.go":                    "a fix, a bulk fix or a re-check clicked in the web UI",
+	"internal/daemon/scanjob.go":               "a scan with quarantine, started by an operator",
 	"internal/webui/performance_api.go":        "a performance fix clicked in the web UI",
 	"internal/webui/api_quarantine_restore.go": "a restore clicked in the web UI",
 }

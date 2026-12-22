@@ -32,9 +32,9 @@ func TestScanJobQuarantineSamePathReportedOnce(t *testing.T) {
 
 	calls := 0
 	inner := fakeQuarantineFile(qdir)
-	m.quarantineFile = func(f alert.Finding) (checks.RemediationResult, bool) {
+	m.quarantineFile = func(_ checks.SiteTarget, f alert.Finding) (checks.RemediationResult, bool) {
 		calls++
-		return inner(f)
+		return inner(checks.SiteTarget{}, f)
 	}
 	m.runAccountScan = func(context.Context, *config.Config, *state.Store, string, checks.AccountScanOptions) []alert.Finding {
 		return []alert.Finding{
@@ -72,7 +72,7 @@ func TestScanJobCleanedPathReportedOnce(t *testing.T) {
 	defer m.Stop()
 
 	calls := 0
-	m.quarantineFile = func(f alert.Finding) (checks.RemediationResult, bool) {
+	m.quarantineFile = func(_ checks.SiteTarget, f alert.Finding) (checks.RemediationResult, bool) {
 		calls++
 		return checks.RemediationResult{
 			Success:           true,
