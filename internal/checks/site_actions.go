@@ -224,6 +224,20 @@ func (p *sitePin) inPlace(path string) error {
 	return nil
 }
 
+// stillAt reports an error once the file at path is not the opened one. A
+// permission fix changes the opened file, wherever its owner moved it.
+func (p *sitePin) stillAt(path string, opened os.FileInfo) error {
+	if p == nil {
+		return nil
+	}
+	if p.inPlace(path) == nil {
+		if now, err := p.parent.Stat(filepath.Base(path)); err == nil && os.SameFile(now, opened) {
+			return nil
+		}
+	}
+	return fmt.Errorf("the file at %s is another one or gone", EscapeSiteText(path))
+}
+
 // move is quarantineTargetFn from the pinned directory, while path still leads
 // there. Both moves compare again right before they take the name.
 func (p *sitePin) move(path, qPath string, info os.FileInfo, data []byte) error {

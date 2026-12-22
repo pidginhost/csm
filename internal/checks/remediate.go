@@ -242,6 +242,9 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 	if pin.readOnly() {
 		return siteReadOnly, 0
 	}
+	if err := pin.stillAt(path, target.Info); err != nil {
+		return RemediationResult{Refused: true, Error: fmt.Sprintf("%v. Nothing was changed", err)}, 0
+	}
 
 	// #nosec G302 -- Intentional: this is the remediation that sets the
 	// canonical "safe web content" mode on a user file after we flagged
@@ -254,6 +257,9 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 				path)}, 0
 		}
 		return RemediationResult{Error: fmt.Sprintf("chmod failed: %v", err)}, 0
+	}
+	if err := pin.stillAt(path, target.Info); err != nil {
+		return RemediationResult{Error: fmt.Sprintf("changed the checked file from %o to 644, but %v. Check the file at that path", oldMode, err)}, oldMode
 	}
 
 	return RemediationResult{

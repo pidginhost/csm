@@ -1772,3 +1772,47 @@ func TestOperatorQuarantineDirectorySwapAfterSiteCheck(t *testing.T) {
 	}
 	assertPlanted(t, h.p("var/www/c/deep.old/phish/x.php"))
 }
+
+// The owner moves the file while its permissions are fixed. The file that is
+// at the path afterwards was not fixed, so the finding must not clear.
+func TestSitePermissionFixOfAMovedFileIsNoSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		replaced   bool
+	}{
+		{"moved before chmod", "Nothing was changed", false},
+		{"moved during chmod", "from 666 to 644", false},
+		{"replaced during chmod", "from 666 to 644", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			path := h.plant(t, h.p("var/www/c/deep"), "x.php")
+			other := h.p("var/www/c/other.php")
+			move := func() {
+				if err := os.Rename(path, other); err != nil {
+					t.Error(err)
+				}
+				if tc.replaced {
+					h.plant(t, filepath.Dir(path), "x.php")
+				}
+			}
+			if tc.name == "moved before chmod" {
+				prev := siteWriteAccess
+				t.Cleanup(func() { siteWriteAccess = prev })
+				siteWriteAccess = func(*safepath.Dir) error { move(); return nil }
+			} else {
+				withChmodFunc(t, func(f *os.File, mode os.FileMode) error { move(); return f.Chmod(mode) })
+			}
+			res := h.operator(nil).ApplyFix(context.Background(), "world_writable_php", "", "", path)
+			if res.Success || !strings.Contains(res.Error, tc.want) || !strings.Contains(res.Error, path) {
+				t.Errorf("result %+v, want an error with %q and the path", res, tc.want)
+			}
+			if tc.replaced {
+				assertPlanted(t, path)
+			}
+			if tc.want == "Nothing was changed" {
+				assertPlanted(t, other)
+			}
+		})
+	}
+}
