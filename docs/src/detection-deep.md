@@ -989,6 +989,8 @@ The shared WordPress discovery looks in these places:
 
 Unresolved document-root aliases retain prior findings and cached plugin inventory. CSM does not treat a partial walk as a clean result.
 
+The plugin checks run WP-CLI as the account that owns the site. Outside the home layout, for example on Plesk, `wp-config.php` must belong to the owner of the account directory. Otherwise CSM does not check that site and reports it as not verified.
+
 ### Checks that run on every platform
 
 | Checks | How they run |

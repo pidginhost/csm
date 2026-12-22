@@ -53,6 +53,7 @@ func makeWPInstall(t *testing.T, root, site string) string {
 
 func TestVerifyOutdatedPluginsResolvedWhenCurrent(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
 	dir := makeWPInstall(t, tmp, "alice")
 	// All active, none with an available update.
@@ -67,6 +68,7 @@ func TestVerifyOutdatedPluginsResolvedWhenCurrent(t *testing.T) {
 
 func TestVerifyOutdatedPluginsUnresolvedWhenStillOutdated(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
 	dir := makeWPInstall(t, tmp, "bob")
 	wpPluginListMock(t, `[{"name":"woocommerce","status":"active","version":"8.0.0","update_version":"8.5.0"}]`)
@@ -132,6 +134,7 @@ func TestVerifyOutdatedPluginsMalformedJSONNotResolved(t *testing.T) {
 
 func TestVerifyOutdatedPluginsNilStoreUsesWPCLIUpdateVersion(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
 	dir := makeWPInstall(t, tmp, "dave")
 	old := store.Global()
@@ -147,6 +150,7 @@ func TestVerifyOutdatedPluginsNilStoreUsesWPCLIUpdateVersion(t *testing.T) {
 
 func TestVerifyOutdatedPluginsCancelsBoundedWPCLIContext(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
 	dir := makeWPInstall(t, tmp, "erin")
 	old := cmdExec
@@ -447,6 +451,7 @@ func TestVerifyWPCoreNoPathNotVerifiable(t *testing.T) {
 
 func TestInventoryWPSitePassesUserAfterRunuserOptionBoundary(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	wpConfig := filepath.Join(tmp, "home", "alice", "public_html", "wp-config.php")
 	if err := os.MkdirAll(filepath.Dir(wpConfig), 0755); err != nil {
 		t.Fatal(err)
@@ -497,6 +502,7 @@ func TestInventoryWPSitePassesUserAfterRunuserOptionBoundary(t *testing.T) {
 
 func TestInventoryWPSiteShellQuotesWPPath(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	wpPath := filepath.Join(tmp, "home", "alice", "public'html")
 	wpConfig := filepath.Join(wpPath, "wp-config.php")
 	if err := os.MkdirAll(wpPath, 0755); err != nil {

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -700,9 +701,9 @@ func inventoryWPSiteForVerify(ctx context.Context, wpConfig string) (store.SiteP
 
 func inventoryWPSiteWithDomain(ctx context.Context, wpConfig string, includeDomain bool) (store.SitePlugins, error) {
 	wpPath := filepath.Dir(wpConfig)
-	user := wpConfigUser(wpPath)
-	if !validWPCLIUser(user) {
-		return store.SitePlugins{}, fmt.Errorf("invalid WordPress site owner: %q", user)
+	user, err := wpCommandUser(wpConfig)
+	if err != nil {
+		return store.SitePlugins{}, err
 	}
 	domain := user
 	if includeDomain {
@@ -744,6 +745,50 @@ func inventoryWPSiteWithDomain(ctx context.Context, wpConfig string, includeDoma
 		})
 	}
 	return site, nil
+}
+
+// wpCommandUser returns the account wp-cli runs as. wp-cli runs the site's PHP,
+// so the account must not choose the name: it names every directory below its
+// home. The account directory itself is not its choice, neither by name in a
+// home layout or in passwd, nor by owner elsewhere.
+func wpCommandUser(wpConfig string) (string, error) {
+	home := wpInstallAccountRoot(wpConfig)
+	if home == "" {
+		return "", fmt.Errorf("WordPress install is outside an account home: %s", wpConfig)
+	}
+	user := filepath.Base(home)
+	_, _, known := accountRootOf(wpConfig)
+	named := isCPanelHomeBase(filepath.Base(filepath.Dir(home))) || defaultUIDCache.HomeDir(user) == home
+	if !known || !named {
+		owner, err := lstatUID(home)
+		if err != nil {
+			return "", fmt.Errorf("account of the WordPress install: %w", err)
+		}
+		configOwner, err := lstatUID(wpConfig)
+		if err != nil {
+			return "", fmt.Errorf("owner of the WordPress install: %w", err)
+		}
+		if owner == 0 || configOwner != owner {
+			return "", fmt.Errorf("WordPress install does not belong to the account it is in: %s", wpConfig)
+		}
+		user = LookupUser(owner)
+	}
+	if !validWPCLIUser(user) {
+		return "", fmt.Errorf("invalid WordPress site owner: %q", user)
+	}
+	return user, nil
+}
+
+func lstatUID(path string) (uint32, error) {
+	info, err := osFS.Lstat(path)
+	if err != nil {
+		return 0, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("no owner for %s", path)
+	}
+	return stat.Uid, nil
 }
 
 func validWPCLIUser(user string) bool {

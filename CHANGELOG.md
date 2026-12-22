@@ -34,6 +34,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- On Plesk, WordPress sites are now checked for outdated and vulnerable plugins.
 - On hosts without a panel, a scan that cannot read a site no longer clears its WordPress performance and running program findings.
 - Apache audits keep virtual hosts separate across broken snippets and skip relative includes when the server root is unknown.
 - Account scans now reject names made entirely of dots.
