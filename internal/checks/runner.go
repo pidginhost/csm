@@ -1256,6 +1256,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	}
 	findings = append(findings, correlated.Derived...)
 	ReportUnattributedCorrelation(correlated.Unattributed)
+	bindFindingSites(scanCtx, findings)
 
 	// Auto-response: skip when the caller requested a dry run
 	// (check/baseline commands).

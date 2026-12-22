@@ -315,6 +315,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			qPath := newQuarantinePath(quarantineDir, path)
 			meta := quarantineMetadata(path, info, f.Message)
 			meta.FindingID = alert.FindingID(f)
+			meta.Site = f.Site
 			var err error
 			switch {
 			case restored:

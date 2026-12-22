@@ -5,6 +5,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
 )
 
 // QuarantineMeta stores original file metadata alongside quarantined files.
@@ -25,6 +27,9 @@ type QuarantineMeta struct {
 	SpoolDir              string `json:"spool_dir,omitempty"`
 	RestoreAction         string `json:"restore_action,omitempty"`
 	ExpectedCurrentSHA256 string `json:"expected_current_sha256,omitempty"`
+	// Site is the discovered site the file was taken from. Earlier versions
+	// ignore it.
+	Site *alert.SiteBinding `json:"site_binding,omitempty"`
 }
 
 // UnmarshalJSON accepts the timestamp spelling used by historical manual

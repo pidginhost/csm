@@ -351,7 +351,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 }`,
 	},
 	"internal/state.fromPendingRecords": {
-		reason: "restores the subnets and attribution a finding carried when it was parked at shutdown",
+		reason: "restores the subnets, attribution and site a finding carried when it was parked at shutdown",
 		declaration: `func fromPendingRecords(records []pendingFinding) []alert.Finding {
 	if records == nil {
 		return nil
@@ -373,6 +373,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward
 		findings[i].FileResponseIdentity = r.ResponseFileIdentity
+		findings[i].Site = r.SiteBinding
 		if r.ResponseObservation != nil {
 			findings[i].Observation = *r.ResponseObservation
 		}
@@ -1137,6 +1138,7 @@ func TestAddressProducerScannerRejectsUnreviewedRestoreChanges(t *testing.T) {
 		findings[i].Attribution = r.ResponseAttribution
 		findings[i].ScanCarryForward = r.ScanCarryForward
 		findings[i].FileResponseIdentity = r.ResponseFileIdentity
+		findings[i].Site = r.SiteBinding
 		if r.ResponseObservation != nil {
 			findings[i].Observation = *r.ResponseObservation
 		}

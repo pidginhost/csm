@@ -120,6 +120,10 @@ type Finding struct {
 	// FileResponseIdentity pins asynchronous content analysis to the inspected
 	// file version. A replacement must not receive the older file's response.
 	FileResponseIdentity string `json:"-"`
+	// Site is the web site the file was in when the scan reported it, for a
+	// site only the web server configuration names. Storage-only: the public
+	// JSON leaves it out, and it takes no part in the finding's identity.
+	Site *SiteBinding `json:"-"`
 	// AutoIPResponseEvaluated records that challenge routing and IP blocking
 	// already considered the finding in this process, so a later pass over
 	// the same finding neither acts again nor reaches admission twice.
@@ -233,6 +237,16 @@ type Finding struct {
 	// consumers see no JSON diff.
 	RemediationStatus string `json:"remediation_status,omitempty"` // "quarantined" | "cleaned" | "left_for_review" | "failed"
 	RemediationDetail string `json:"remediation_detail,omitempty"` // action description or error
+}
+
+// SiteBinding identifies the web site directory a finding or a quarantined
+// file was in. It is evidence, never authority: an action must find the same
+// directory with the same owner again.
+type SiteBinding struct {
+	Root string `json:"root"`
+	Dev  uint64 `json:"dev"`
+	Ino  uint64 `json:"ino"`
+	UID  uint32 `json:"uid"`
 }
 
 // RelayScriptHit is one script's contribution to a PHP-relay finding.

@@ -164,9 +164,9 @@ func Open(path string) (*Store, error) {
 
 	// Load latest findings from disk (survives restart)
 	latestFile := filepath.Join(path, "latest_findings.json")
-	var findings []alert.Finding
-	if loadJSONWithBackup(latestFile, &findings) {
-		s.latestFindings = findings
+	var records []latestRecord
+	if loadJSONWithBackup(latestFile, &records) {
+		s.latestFindings = fromLatestRecords(records)
 	}
 
 	s.observePendingQueue()
@@ -1375,6 +1375,37 @@ func orderAndCapLatestPreserving(existing map[string]alert.Finding, protected ma
 	return capped
 }
 
+// latestRecord is the stored form of a listed finding. The public Finding
+// JSON leaves the site binding out; an operator's later fix needs it.
+type latestRecord struct {
+	alert.Finding
+	SiteBinding *alert.SiteBinding `json:"site_binding,omitempty"`
+}
+
+// toLatestRecords keeps nil nil, so a cleared set is stored as before.
+func toLatestRecords(findings []alert.Finding) []latestRecord {
+	if findings == nil {
+		return nil
+	}
+	records := make([]latestRecord, len(findings))
+	for i, f := range findings {
+		records[i] = latestRecord{Finding: f, SiteBinding: f.Site}
+	}
+	return records
+}
+
+func fromLatestRecords(records []latestRecord) []alert.Finding {
+	if records == nil {
+		return nil
+	}
+	findings := make([]alert.Finding, len(records))
+	for i, r := range records {
+		findings[i] = r.Finding
+		findings[i].Site = r.SiteBinding
+	}
+	return findings
+}
+
 // latestFindingsWriter writes the persisted file; a seam for tests.
 var latestFindingsWriter = atomicio.AtomicWrite
 
@@ -1382,7 +1413,7 @@ var latestFindingsWriter = atomicio.AtomicWrite
 // since the last write. Callers hold latestMu. Compact JSON: the file is
 // read back by this process only.
 func (s *Store) persistLatestLocked() {
-	data, err := json.Marshal(s.latestFindings)
+	data, err := json.Marshal(toLatestRecords(s.latestFindings))
 	if err != nil {
 		return
 	}
