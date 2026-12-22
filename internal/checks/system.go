@@ -3,7 +3,9 @@ package checks
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -224,6 +226,10 @@ var debianCriticalPackages = []string{
 // are not executable -- do not generate noise.
 func looksExecutableOrLibrary(path string) (program, inspected bool) {
 	info, err := osFS.Stat(path)
+	// Older dpkg reports an absent file as changed.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, true
+	}
 	if err != nil || !info.Mode().IsRegular() {
 		return false, false
 	}

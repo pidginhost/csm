@@ -225,7 +225,8 @@ func TestPackageIntegrityCleanHostIsComplete(t *testing.T) {
 			"rpm -V sudo": {"warning: Found bdb_ro Packages database while attempting sqlite backend: using bdb_ro backend.\n.M.......  c /etc/machine-id\n......G..  g /run/utmp\n....L....    /etc/mtab\nmissing   d /usr/share/doc/x\nmissing     /usr/share/licenses/x\n", packageExit(t, 1)}}},
 		{"dpkg", debianTools.checkPackages, false, map[string]toolReply{
 			"dpkg-query -W": {dpkgList, packageExit(t, 1)}, "dpkg-query --control-path sudo": {sums, nil},
-			"dpkg --verify sudo": {"missing     /usr/share/doc/sudo/NEWS.gz\n??5?????? c /etc/sudoers\n", nil}}},
+			// dpkg on Debian 11 and Ubuntu 20.04 reports an absent file as changed.
+			"dpkg --verify sudo": {"??5??????   /nonexistent/doc/sudo/README\nmissing     /usr/share/doc/sudo/NEWS.gz\n??5?????? c /etc/sudoers\n", nil}}},
 		{"debsums", debianTools.checkPackages, true, map[string]toolReply{
 			"dpkg-query -W": {dpkgList, packageExit(t, 1)}, "dpkg-query --control-path sudo": {sums, nil},
 			"debsums -c sudo": {"debsums: missing file /usr/share/doc/sudo/NEWS.gz (from sudo package)\n", packageExit(t, 2)}}},
