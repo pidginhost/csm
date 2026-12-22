@@ -205,11 +205,14 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	suspiciousNames := suspiciousExeNames
 	suspiciousCmdline := suspiciousCmdlinePatterns
 	suspiciousPaths := suspiciousExePaths
-	roots, complete := scanWebRoots(ctx, cfg)
-	if !complete {
-		markCheckIncomplete(ctx, "suspicious_processes")
+	var docroots *DocrootIndex
+	if _, off := disabledLogicalOwners(cfg)[logicalOwnerDocrootProcesses]; !off {
+		roots, complete := scanWebRoots(ctx, cfg)
+		if !complete {
+			markCheckIncomplete(ctx, logicalOwnerDocrootProcesses)
+		}
+		docroots = NewDocrootIndex(webRootPaths(roots))
 	}
-	docroots := NewDocrootIndex(webRootPaths(roots))
 
 	procs, _ := osFS.Glob("/proc/[0-9]*/exe")
 	for _, exePath := range procs {
@@ -284,7 +287,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 			}
 		}
 
-		if uidInt, err := strconv.Atoi(uid); err == nil && docroots.Lookup(strings.TrimSuffix(exe, " (deleted)")) != "" {
+		if uidInt, err := strconv.Atoi(uid); err == nil && docroots != nil && docroots.Lookup(strings.TrimSuffix(exe, " (deleted)")) != "" {
 			if f := InspectDocrootExec(cfg, pidInt, uidInt, exe, procParentComm(statusData), docroots); f != nil {
 				findings = append(findings, *f)
 			}

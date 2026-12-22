@@ -288,7 +288,7 @@ var runnerFindingNames = map[string][]string{
 	"ssh_logins":           {"ssh_login_unknown_ip"},
 	"sshd_config":          {"sshd_config_change"},
 	"ssl_certs":            {"ssl_cert_issued"},
-	"suspicious_processes": {"docroot_binary_exec", "suspicious_process"},
+	"suspicious_processes": {"suspicious_process"},
 	"detached_processes":   {DetachedWebProcessCheck},
 	"symlink_attacks":      {"symlink_attack"},
 	"uid0_accounts":        {"uid0_account"},
@@ -309,6 +309,7 @@ const (
 	logicalOwnerReputationFeedStale = "reputation_feed_health"
 	logicalOwnerSharedSendersStale  = "shared_senders_health"
 	logicalOwnerWPCoreVerification  = "wp_core_verification"
+	logicalOwnerDocrootProcesses    = "docroot_processes"
 )
 
 // logicalOwnerFindingNames maps a logical finding owner hosted inside another
@@ -323,6 +324,7 @@ var logicalOwnerFindingNames = map[string][]string{
 	logicalOwnerReputationFeedStale: {"threat_feed_stale"},
 	logicalOwnerSharedSendersStale:  {"shared_senders_stale"},
 	logicalOwnerWPCoreVerification:  {"wp_core_unverified"},
+	logicalOwnerDocrootProcesses:    {"docroot_binary_exec"},
 }
 
 // logicalOwnerDisableAliases maps a logical owner to the disabled_checks
@@ -335,6 +337,7 @@ var logicalOwnerDisableAliases = map[string][]string{
 	logicalOwnerReputationFeedStale: {logicalOwnerReputationFeedStale, "threat_feed_stale", "ip_reputation"},
 	logicalOwnerSharedSendersStale:  {logicalOwnerSharedSendersStale, "shared_senders_stale", "ip_reputation"},
 	logicalOwnerWPCoreVerification:  {logicalOwnerWPCoreVerification, "wp_core_unverified", "wp_core"},
+	logicalOwnerDocrootProcesses:    {logicalOwnerDocrootProcesses, "docroot_binary_exec", "suspicious_processes"},
 }
 
 // physicalCheckLogicalOwners maps a runnable check to the logical owners it
@@ -345,6 +348,9 @@ var physicalCheckLogicalOwners = map[string][]string{
 	"yara_deep":     {logicalOwnerJSTaintDeep, logicalOwnerPHPTaintDeep},
 	"ip_reputation": {logicalOwnerReputationQuota, logicalOwnerReputationFeedStale, logicalOwnerSharedSendersStale},
 	"wp_core":       {logicalOwnerWPCoreVerification},
+	// Document-root programs depend on web-root discovery; the other process
+	// findings do not, so a discovery gap must not hold them back.
+	"suspicious_processes": {logicalOwnerDocrootProcesses},
 }
 
 // disabledLogicalOwners returns the logical owners disabled by cfg.
@@ -647,6 +653,7 @@ var perRunFindingNames = map[string][]string{
 	logicalOwnerReputationFeedStale: {},
 	logicalOwnerSharedSendersStale:  {},
 	logicalOwnerWPCoreVerification:  {},
+	logicalOwnerDocrootProcesses:    {},
 	"php_config_changes":            {"php_config_scan_incomplete"},
 }
 

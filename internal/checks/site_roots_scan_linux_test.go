@@ -733,3 +733,31 @@ func TestPlainHostDeepScanLostSiteKeepsMatches(t *testing.T) {
 		t.Fatalf("recovered pass purge=%t matches %q", purged["yara_match_scheduled"], h.rel(matches()))
 	}
 }
+
+// A discovery gap holds back only the document-root program findings;
+// process checks that never read web roots still retire stale state.
+func TestPlainHostDiscoveryGapKeepsOnlyDocrootProcessFindings(t *testing.T) {
+	h := newPlainSiteHost(t)
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = procTableOS{OS: prev}
+	st := errorLogTestStore(t)
+	st.SetLatestFindings([]alert.Finding{
+		{Check: "suspicious_process", Severity: alert.Critical, Message: "prior process"},
+		{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior docroot program"},
+	})
+	plainSiteBreaks["include"](t, h)
+
+	checks := []namedCheck{{name: "suspicious_processes", fn: CheckSuspiciousProcesses}}
+	purged := h.cycle(t, st, checks)
+	if !purged["suspicious_process"] || purged["docroot_binary_exec"] {
+		t.Fatalf("purge list %v, want suspicious_process only", purged)
+	}
+	got := st.LatestFindings()
+	if containsFindingCheck(got, "suspicious_process") {
+		t.Errorf("stale suspicious_process survived a complete process pass: %+v", got)
+	}
+	if !containsFindingCheck(got, "docroot_binary_exec") {
+		t.Errorf("docroot_binary_exec purged across a discovery gap: %+v", got)
+	}
+}
