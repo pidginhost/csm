@@ -299,6 +299,7 @@ func TestVariablePathIssuesStayGaps(t *testing.T) {
 		{"apache alias variable", apache, "DocumentRoot /srv/a\nAlias /x ${SITES}/x\n", "variable-dependent path", true},
 		{"apache alias expression", apache, "DocumentRoot /srv/a\n<Location /x>\nAlias /srv/%{HTTP_HOST}\n</Location>\n", "expression-dependent path", true},
 		{"apache alias capture", apache, "DocumentRoot /srv/a\nAliasMatch ^/(x)/ /srv/$1\n", "target depends on the matched URL", true},
+		{"apache default user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME:-public_html}\n", "variable-dependent path", true},
 		{"apache user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME}\n", "variable-dependent path", true},
 		{"apache later user directory variable", apache, "DocumentRoot /srv/a\nUserDir /srv/a/* ${NAME}\n", "variable-dependent path", true},
 		{"apache relative", apache, "ServerRoot ${ROOT}\nDocumentRoot a\n", "relative path with unknown ServerRoot", false},
@@ -346,12 +347,115 @@ func TestPinSiteDiscoveryIgnoresHostLiteSpeed(t *testing.T) {
 	platform.ResetForTest()
 	t.Cleanup(platform.ResetForTest)
 	panel, server := platform.PanelNone, platform.WSLiteSpeed
-	platform.SetOverrides(platform.Overrides{Panel: &panel, WebServer: &server})
+	conf := t.TempDir()
+	platform.SetOverrides(platform.Overrides{Panel: &panel, WebServer: &server, ApacheConfigDir: conf, NginxConfigDir: conf})
 	if got := platform.Detect().WebServer; got != platform.WSLiteSpeed {
 		t.Fatalf("fixture detects %q, want LiteSpeed", got)
 	}
 	t.Cleanup(PinSiteDiscoveryForTest())
+	if info := siteRootsPlatform(); info.ApacheConfigDir != "" || info.NginxConfigDir != "" {
+		t.Fatal("pinned discovery retained host config directories")
+	}
 	if got := ResolveSiteRoots(context.Background(), nil); !got.Complete || len(got.Issues) != 0 {
 		t.Fatalf("pinned discovery = %+v, want complete and empty", got)
+	}
+}
+
+// A dynamic component cannot excuse an independent gap. No input here
+// should become a literal candidate or change discovery completeness.
+func TestSiteVariableWithOtherGap(t *testing.T) {
+	for _, tc := range []struct {
+		name, directive, reason string
+	}{
+		{"nginx traversal", "root /srv/$host/../site;", "parent traversal"},
+		{"nginx capture traversal", "root /srv/../$1;", "parent traversal"},
+		{"nginx relative", "root sites/$host;", "relative path"},
+		{"nginx control", "root /srv/\\t$host;", "control characters"},
+		{"nginx forbidden", "root /etc/$host;", "forbidden system tree"},
+		{"nginx invalid variable", "root /srv/${bad;", "malformed"},
+		{"nginx malformed", "root /srv/$;", "malformed"},
+		{"document root", "DocumentRoot /etc/${SITE}", "forbidden system tree"},
+		{"apache malformed", "DocumentRoot /srv/${SITE", "malformed"},
+		{"alias control", "Alias /a /srv/\x1b${SITE}", "control characters"},
+		{"alias relative", "Alias /a sites/${SITE}", "relative path"},
+		{"alias capture", "AliasMatch ^/(.*) /srv/../$1", "parent traversal"},
+		{"alias malformed expression", "<Location /x>\nAlias /srv/%{HTTP_HOST\n</Location>", "malformed"},
+		{"alias escape", "AliasMatch ^/a /srv/a\\b", "escape"},
+		{"user name", "UserDir disabled ${NAME}", "user name"},
+		{"user redirect", "UserDir https://${HOST}/", "redirect"},
+		{"user template", "UserDir /srv/${SITE}/*", "template"},
+		{"user later control", "UserDir ${SITE} public\x1b_html", "control characters"},
+		{"user later traversal", "UserDir ${SITE} ../other", "parent traversal"},
+		{"user later variable", "UserDir /srv/a/* ../${SITE}", "parent traversal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := filepath.Join(t.TempDir(), "main.conf")
+			conf := "DocumentRoot /srv/a\n" + tc.directive + "\n"
+			nginx := strings.HasPrefix(tc.directive, "root ")
+			if nginx {
+				conf = "http { server { " + tc.directive + " } }\n"
+			}
+			if err := os.WriteFile(main, []byte(conf), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var roots []siteRootCandidate
+			var issues []SiteIssue
+			if nginx {
+				dirs, readIssues := nginxDirectivesFrom(auditWebConfigInput{}, main)
+				roots, issues = nginxSiteRoots(dirs, readIssues, "")
+			} else {
+				roots, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+			}
+			wantRoot := !nginx && !strings.HasPrefix(tc.directive, "DocumentRoot ")
+			if wantRoot && (len(roots) != 1 || roots[0].Path != "/srv/a") || !wantRoot && len(roots) != 0 {
+				t.Fatalf("unexpected candidates: %+v", roots)
+			}
+			if !slices.ContainsFunc(issues, func(i SiteIssue) bool {
+				return !i.VariablePath && i.Severity == SiteIssueGap && strings.Contains(i.Reason, tc.reason) && i.Remedy != ""
+			}) {
+				t.Fatalf("want a failure for %q, got %+v", tc.reason, issues)
+			}
+		})
+	}
+}
+
+func TestInheritedDocumentRootOtherGap(t *testing.T) {
+	main := filepath.Join(t.TempDir(), "main.conf")
+	if err := os.WriteFile(main, []byte("DocumentRoot /srv/\x1b${SITE}\n<VirtualHost *:80>\n</VirtualHost>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, issues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+	if len(issues) != 2 {
+		t.Fatalf("want main and inherited failures, got %+v", issues)
+	}
+	for n, i := range issues {
+		if i.VariablePath || i.Severity != SiteIssueGap || i.Source.Line != n+1 || i.Reason != "control characters in path" {
+			t.Errorf("issue = %+v, want control character failure on line %d", i, n+1)
+		}
+	}
+}
+
+func TestSiteConfigRemedies(t *testing.T) {
+	for _, tc := range []struct{ reason, want string }{
+		{"invalid ServerRoot", "ServerRoot"},
+		{"variable-dependent include", "literal"},
+		{"include cycle", "cycle"},
+		{"untrusted: /srv/conf: group or other writable", "writable"},
+	} {
+		got := siteIssueFromConfig(platform.WSApache, webConfigIssue{Reason: tc.reason})
+		if !strings.Contains(got.Remedy, tc.want) {
+			t.Errorf("%s: remedy %q lacks %q", tc.reason, got.Remedy, tc.want)
+		}
+	}
+	if !strings.Contains(remedySiteMainFile, "conf/httpd.conf") || !strings.Contains(remedySiteMainFile, "primary") {
+		t.Errorf("main file remedy ignores layout or secondary server: %s", remedySiteMainFile)
+	}
+	for _, remedy := range []string{remedySiteLiteralPath, remedyApacheUserDir, remedyNginxPrefix} {
+		if !strings.Contains(remedy, "account_roots") || !strings.Contains(remedy, "incomplete") {
+			t.Errorf("remedy %q should distinguish scan coverage from complete discovery", remedy)
+		}
+	}
+	if !strings.Contains(remedySiteTreeOwner, "link") || !strings.Contains(remedySiteSharedAll, "group") {
+		t.Errorf("remedies omit a link owner or group write access: %s, %s", remedySiteTreeOwner, remedySiteSharedAll)
 	}
 }

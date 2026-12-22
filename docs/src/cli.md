@@ -219,10 +219,12 @@ On hosts without a panel, doctor reads the configuration of the running Apache a
 | Status | Meaning |
 |--------|---------|
 | OK | CSM found at least one site and discovery is complete. |
-| WARN | CSM found no site, or the only problems are paths built from a variable or a URL match. |
+| WARN | Discovery is complete but found no site, or every gap is due solely to a variable or URL match in a site path. |
 | FAIL | Some sites may be missing. For example, a file cannot be read, a directory is refused, or CSM cannot tell whether a server is running. |
 
-The line says whether discovery is complete. While it is incomplete, scans still cover the sites CSM found.
+A variable in a user name or include is a FAIL. A variable in a site path is also a FAIL if the path has another problem, such as a forbidden system directory.
+
+Scans still cover the sites CSM found. Listing the actual site directories in `account_roots` adds coverage. Discovery stays incomplete while the web server mapping is unresolved.
 
 A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist is a WARN and does not make discovery incomplete. Doctor lists up to 20 problems of each status and counts the rest.
 

@@ -297,3 +297,25 @@ func TestDoctorSiteRootsOutputAndExit(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorSiteNamesEscapedOnce(t *testing.T) {
+	cond := checks.SiteSource{File: "/a\u2029.conf", Line: 5, Conditional: true, Links: []string{"/link\x1b"}}
+	rows := siteRootsDoctorChecks(checks.SiteRoots{
+		Roots:  []checks.SiteRoot{siteRoot("/srv/\u2028\xff\\x1b", cond)},
+		Issues: []checks.SiteIssue{siteGap("/a.conf", 6, `/srv/b\x1b`)},
+	})
+	report := DoctorReport{Checks: rows, OverallStatus: collapseDoctor(rows)}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded DoctorReport
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{report.Human(), siteRows(decoded.Checks)} {
+		if !strings.Contains(out, `/srv/\u2028\xff\\x1b (/a\u2029.conf:5)`) || !strings.Contains(out, `/srv/b\x1b: refused`) || strings.ContainsAny(out, "\u2028\u2029\x1b") {
+			t.Errorf("unsafe or double-escaped site name in %q", out)
+		}
+	}
+}

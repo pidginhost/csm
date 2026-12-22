@@ -65,7 +65,7 @@ func TestDoctorSiteRootsReadsWebServerConfig(t *testing.T) {
 			info := platform.Info{OS: platform.OSDebian, ApacheConfigDir: root, NginxConfigDir: root,
 				ApacheState: platform.ServiceInactive, NginxState: platform.ServiceInactive}
 			tc.set(&info)
-			t.Cleanup(checks.FakeSiteHostForTest(info))
+			t.Cleanup(checks.FakeSiteHostForTest(info, root))
 			setDoctorPanel(t, platform.PanelNone)
 
 			_, sites := buildSiteReport(validDoctorConfig())

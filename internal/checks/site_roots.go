@@ -35,24 +35,12 @@ var (
 func PinSiteDiscoveryForTest() func() {
 	prevPlatform, prevOwner := siteRootsPlatform, siteOwner
 	siteRootsPlatform = func() platform.Info {
-		info := platform.Detect()
-		info.WebServer = platform.WSNone
-		info.ApacheState, info.NginxState = platform.ServiceInactive, platform.ServiceInactive
-		return info
+		// SiteConfigSources stats main files even for inactive services.
+		return platform.Info{Panel: platform.Detect().Panel, WebServer: platform.WSNone,
+			ApacheState: platform.ServiceInactive, NginxState: platform.ServiceInactive}
 	}
 	siteOwner = func(uint32) (string, bool, error) { return "", false, nil }
 	return func() { siteRootsPlatform, siteOwner = prevPlatform, prevOwner }
-}
-
-// FakeSiteHostForTest makes site discovery read the real files of the host
-// info describes, whoever owns them, with no account owners, and returns a
-// function that restores it. For tests outside this package.
-func FakeSiteHostForTest(info platform.Info) func() {
-	prevPlatform, prevInput, prevOwner := siteRootsPlatform, siteConfigInput, siteOwner
-	siteRootsPlatform = func() platform.Info { return info }
-	siteConfigInput = func() webConfigInput { return auditWebConfigInput{} }
-	siteOwner = func(uint32) (string, bool, error) { return "", false, nil }
-	return func() { siteRootsPlatform, siteConfigInput, siteOwner = prevPlatform, prevInput, prevOwner }
 }
 
 // StubSiteDiscoveryForTest makes every discovery return discover's result
@@ -65,18 +53,20 @@ func StubSiteDiscoveryForTest(discover func() SiteRoots) func() {
 }
 
 const (
-	remedySiteRootPath    = "Point the directive at a directory outside system trees, reached only through root-owned links or links owned by the site owner."
+	remedySiteCoverage    = " Listing site directories in account_roots and restarting CSM adds coverage. Discovery stays incomplete until the mapping is resolved."
+	remedySiteLiteralPath = "Use a literal absolute path to the intended file or directory." + remedySiteCoverage
+	remedySiteRootPath    = "Choose a dedicated site directory outside system trees and jailed mounts, such as /srv/sites/shop. Avoid links, parent traversal and control characters."
 	remedySiteRootAbsent  = "Create the directory or remove the directive."
 	remedySiteRootAccess  = "Check the permissions of every directory on the path, then run csm doctor again."
 	remedySiteRootChanged = "Run csm doctor again once the site directory stops changing."
 	remedySiteRootOwner   = "Fix the local account records or the UID_MIN setting so the site owner can be resolved."
 	remedySiteService     = "Check that systemctl can report the web server service, then run csm doctor again."
-	remedySiteMainFile    = "Set web_server.config_dir to the directory holding the main configuration file."
+	remedySiteMainFile    = "Check the main file and its permissions. The web_server.config_dir setting applies only to the primary server. For Apache on RHEL, use the directory containing conf/httpd.conf."
 	remedySiteLiteSpeed   = "Add each LiteSpeed site directory to account_roots and restart CSM, so scans and real-time monitoring cover it. Discovery stays incomplete while LiteSpeed is the web server, because CSM cannot tell whether that list is complete."
 	remedySiteConfigured  = "Create the directory or correct the account_roots entry."
 	remedySitePattern     = "Correct this entry. Until then CSM refuses manual fixes and restores under every account_roots entry outside /home."
-	remedySiteTreeOwner   = "Give every directory above the site to root or to the site's owner. For example, when www-data owns /var/www and another user owns a site below it, change the owner of /var/www itself to root, not of its contents."
-	remedySiteSharedAll   = "Remove write access for other users from the directory that holds this entry. If it must stay shared, such as /tmp, point the directive at a path outside it."
+	remedySiteTreeOwner   = "Use a path whose directories and links belong to root or the same site owner. Check both sides of each link. For example, when www-data owns /var/www and another user owns a site below it, change the owner of /var/www itself to root, not of its contents."
+	remedySiteSharedAll   = "Remove write access for other users and any non-root group from the directory that holds this entry. If it must stay shared, such as /tmp, point the directive at a path outside it."
 	remedySiteSharedGroup = "Remove group write access from the directory that holds this entry, or set the sticky bit on that directory."
 	remedySiteCancelled   = "Run the command again; each run repeats discovery."
 )
@@ -191,7 +181,7 @@ func newSiteIssue(src SiteSource, path, reason, remedy string, severity SiteIssu
 	}
 }
 
-// EscapeSiteText writes control and format characters, invalid UTF-8 and
+// EscapeSiteText writes controls, format characters, line breaks, invalid UTF-8 and
 // backslashes as escapes, so a diagnostic cannot drive a terminal or hide
 // text and an escape in the input stays distinguishable.
 func EscapeSiteText(s string) string {
@@ -203,7 +193,7 @@ func EscapeSiteText(s string) string {
 			fmt.Fprintf(&b, `\x%02x`, s[i])
 		case r == '\\':
 			b.WriteString(`\\`)
-		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+		case unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
 			if r < 0x100 {
 				fmt.Fprintf(&b, `\x%02x`, r)
 			} else {
@@ -217,11 +207,45 @@ func EscapeSiteText(s string) string {
 	return b.String()
 }
 
+// A variable may supply an entire absolute path. Only diagnose problems
+// visible without expanding it. Never use a guess as a discovery candidate.
+func dynamicSitePathProblem(path, base string, dynamicStart bool) string {
+	switch {
+	case strings.ContainsFunc(path, unicode.IsControl):
+		return "control characters in path"
+	case slices.Contains(strings.Split(path, "/"), ".."):
+		return "parent traversal"
+	case dynamicStart:
+		return ""
+	case !filepath.IsAbs(path):
+		if !filepath.IsAbs(base) {
+			return "relative path with unknown base"
+		}
+		path = filepath.Join(base, path)
+	}
+	if platform.InForbiddenSiteTree(path) {
+		return "forbidden system tree"
+	}
+	return ""
+}
+
 // siteIssueFromConfig converts a configuration read problem. Any part of
 // the tree that was not read may declare a site, so it is a gap.
 func siteIssueFromConfig(fam platform.WebServer, i webConfigIssue) SiteIssue {
-	return newSiteIssue(SiteSource{Family: fam, File: i.File, Line: i.Line}, i.Target, i.Reason,
-		"Fix the web server configuration so every included file is a readable root-owned file, then run csm doctor again.", SiteIssueGap)
+	remedy := "Correct the reported configuration problem and check the web server syntax."
+	switch {
+	case strings.HasPrefix(i.Reason, "untrusted:"):
+		remedy = "Use regular root-owned configuration files under real root-owned directories. Neither files nor directories should be writable by group or others."
+	case strings.HasPrefix(i.Reason, "unreadable"), i.Reason == "include directory unreadable", i.Reason == "no include match":
+		remedy = "Check that the configuration path exists and that CSM can read it and its parent directories."
+	case strings.HasSuffix(i.Reason, "ServerRoot"), i.Reason == "ServerRoot in a section", i.Reason == "include base unknown":
+		remedy = "Set a literal absolute ServerRoot outside sections before relative includes."
+	case strings.HasPrefix(i.Reason, "variable-dependent"):
+		remedy = "Use literal directive names and include paths so CSM can read the entire configuration."
+	case i.Reason == "include cycle", i.Reason == "include depth exceeded":
+		remedy = "Remove any include cycle and shorten nested include chains."
+	}
+	return newSiteIssue(SiteSource{Family: fam, File: i.File, Line: i.Line}, i.Target, i.Reason, remedy+" Then run csm doctor again.", SiteIssueGap)
 }
 
 // Uses is what the root's sources permit together. A record holds only

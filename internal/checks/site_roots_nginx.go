@@ -11,10 +11,9 @@ import (
 )
 
 const (
-	remedyNginxLiteralPath = "Use a literal absolute path, or list the directory in account_roots."
-	remedyNginxSyntax      = "Fix the directive syntax; nginx -t reports it."
-	remedyNginxContext     = "Set root in http, server, location or a location if, and alias only in an unnamed location; nginx -t reports it."
-	remedyNginxPrefix      = "Set an absolute root, or list the directory in account_roots."
+	remedyNginxSyntax  = "Fix the directive syntax; nginx -t reports it."
+	remedyNginxContext = "Set root in http, server, location or a location if, and alias only in an unnamed location; nginx -t reports it."
+	remedyNginxPrefix  = "Set a literal absolute root." + remedySiteCoverage
 )
 
 type nginxSiteRootExtractor struct {
@@ -315,15 +314,24 @@ func (x *nginxSiteRootExtractor) hasSimple(b nginxDirective, names ...string) bo
 	return slices.ContainsFunc(x.children[b.BlockID], func(c nginxDirective) bool { return !c.Block && slices.Contains(names, c.Name) })
 }
 
+var nginxSiteVariable = regexp.MustCompile(`\$(?:[a-zA-Z0-9_]+|\{[a-zA-Z0-9_]+\})`)
+
 // emit adds the path a root or alias directive names, or why it names none.
 func (x *nginxSiteRootExtractor) emit(d nginxDirective, conditional bool) {
 	arg := d.Args[0]
 	src := SiteSource{Kind: d.Name, File: d.File, Line: d.Line, Path: arg, Conditional: conditional}
 	switch {
-	case nginxCaptureReference(arg):
-		x.report(src, arg, "target depends on the matched URL", remedyNginxLiteralPath, true)
 	case strings.Contains(arg, "$"):
-		x.report(src, arg, "variable-dependent path", remedyNginxLiteralPath, true)
+		switch problem := dynamicSitePathProblem(arg, x.prefix, strings.HasPrefix(arg, "$")); {
+		case problem != "":
+			x.issue(src, arg, problem, remedySiteRootPath)
+		case strings.Contains(nginxSiteVariable.ReplaceAllString(arg, ""), "$"):
+			x.issue(src, arg, "malformed variable reference", remedyNginxSyntax)
+		case nginxCaptureReference(arg):
+			x.report(src, arg, "target depends on the matched URL", remedySiteLiteralPath, true)
+		default:
+			x.report(src, arg, "variable-dependent path", remedySiteLiteralPath, true)
+		}
 	case slices.Contains(strings.Split(arg, "/"), ".."):
 		// Cleaning before link resolution could authorize a different directory.
 		x.issue(src, arg, "parent traversal", "Use a path without '..' components.")

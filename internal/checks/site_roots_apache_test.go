@@ -276,7 +276,7 @@ func TestApacheSiteRootsAliases(t *testing.T) {
 				"gap @/main.conf:3 Alias ${Base}/y: variable-dependent path",
 				"gap @/main.conf:4 Alias relative/dir: relative path",
 				"gap @/main.conf:5 AliasMatch @/x$1: target depends on the matched URL",
-				`gap @/main.conf:6 ScriptAliasMatch @/x\\$1: target depends on the matched URL`,
+				`gap @/main.conf:6 ScriptAliasMatch @/x\\$1: unsupported backslash escape`,
 				"gap @/main.conf:8 Alias @/%{HTTP_HOST}: expression-dependent path",
 				"gap @/main.conf:10 Alias : malformed directive",
 				"gap @/main.conf:12 ScriptAlias : malformed directive",

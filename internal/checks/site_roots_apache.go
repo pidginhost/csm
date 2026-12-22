@@ -6,10 +6,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/platform"
 )
@@ -21,15 +23,14 @@ var siteAccounts = platform.SiteAccounts
 var userDirStat = os.Stat
 
 const (
-	remedyApacheLiteralPath   = "Use a literal absolute path, or list the directory in account_roots."
 	remedyApacheServerRoot    = "Set ServerRoot once, outside conditional sections, or use an absolute path."
 	remedyApacheDocumentRoot  = "Set DocumentRoot in this virtual host or in the main server."
-	remedyApacheSyntax        = "Fix the directive syntax; apachectl configtest reports it."
-	remedyApacheUserDir       = "Use literal relative UserDir directory names, or list the folders in account_roots."
+	remedyApacheSyntax        = "Correct the directive and check the configuration with apachectl configtest."
+	remedyApacheUserDir       = "Use literal relative UserDir directory names." + remedySiteCoverage
 	remedyApacheUserDirName   = "Add a UserDir directory name, or remove the enabled users."
-	remedyApacheEnabledUser   = "Remove the user from UserDir enabled, or list the folder in account_roots."
+	remedyApacheEnabledUser   = "Check the account name and eligibility in UserDir enabled." + remedySiteCoverage
 	remedyApacheAccounts      = "Make /etc/passwd and /etc/login.defs readable and valid."
-	remedyApacheHomeBase      = "Keep the home directly below a supported home base, or list the folder in account_roots."
+	remedyApacheHomeBase      = "Keep the home directly below a supported home base." + remedySiteCoverage
 	remedyApacheHomeOwner     = "Make the home directory a directory owned by its account."
 	remedyApacheUserDirFolder = "Check the folder permissions; its presence could not be confirmed."
 )
@@ -178,7 +179,7 @@ func apacheSiteRoots(asm apacheAssembly) ([]siteRootCandidate, []SiteIssue) {
 
 	main := docRoots[0].values()
 	for _, v := range main {
-		x.documentRoot(v, v.line.File, v.line.Line)
+		x.documentRoot(v, v.line.File, v.line.Line, false)
 	}
 	if docRoots[0].final == nil && len(vhosts) == 0 {
 		x.issue(SiteSource{Kind: "DocumentRoot", File: asm.File}, "", "no DocumentRoot and no virtual hosts", remedyApacheDocumentRoot)
@@ -186,7 +187,7 @@ func apacheSiteRoots(asm apacheAssembly) ([]siteRootCandidate, []SiteIssue) {
 	for _, vh := range vhosts {
 		own := &docRoots[vh.ID]
 		for _, v := range own.values() {
-			x.documentRoot(v, vh.File, vh.Line)
+			x.documentRoot(v, vh.File, vh.Line, false)
 		}
 		if own.final != nil {
 			continue
@@ -198,10 +199,7 @@ func apacheSiteRoots(asm apacheAssembly) ([]siteRootCandidate, []SiteIssue) {
 		for _, v := range main {
 			// The main server already contributed its roots; an
 			// indeterminate one leaves this virtual host unknown too.
-			if _, reason, remedy := x.resolveDocumentRoot(v); reason != "" {
-				x.report(SiteSource{Kind: "DocumentRoot", File: vh.File, Line: vh.Line, Path: apacheSettingPath(v), Conditional: v.conditional},
-					apacheSettingPath(v), reason, remedy, apacheArgumentHasVariable(apacheSettingPath(v)))
-			}
+			x.documentRoot(v, vh.File, vh.Line, true)
 		}
 	}
 
@@ -249,35 +247,43 @@ func apacheSettingPath(v apacheSetting) string {
 	return v.args[0]
 }
 
-// resolveDocumentRoot returns the absolute root v declares, or why it has
-// none. httpd resolves DocumentRoot after reading the whole configuration,
-// so a relative one uses the final ServerRoot.
-func (x *apacheSiteRootExtractor) resolveDocumentRoot(v apacheSetting) (path, reason, remedy string) {
-	arg := apacheSettingPath(v)
-	switch {
-	case arg == "":
-		return "", "malformed directive", remedyApacheSyntax
-	case apacheArgumentHasVariable(arg):
-		return "", "variable-dependent path", remedyApacheLiteralPath
-	case filepath.IsAbs(arg):
-		return filepath.Clean(arg), "", ""
-	case !filepath.IsAbs(x.asm.ServerRoot):
-		return "", "relative path with unknown ServerRoot", remedyApacheServerRoot
+var (
+	apacheSiteVariable   = regexp.MustCompile(`\$\{[^{}]+\}`)
+	apacheSiteExpression = regexp.MustCompile(`%\{[^{}]+\}`)
+)
+
+func (x *apacheSiteRootExtractor) dynamicPath(src SiteSource, reason, base string, leadingMatch bool) {
+	path := src.Path
+	switch problem := dynamicSitePathProblem(path, base, leadingMatch || strings.HasPrefix(path, "${")); {
+	case problem != "":
+		x.issue(src, path, problem, remedySiteRootPath)
+	case apacheArgumentHasVariable(apacheSiteVariable.ReplaceAllString(path, "")):
+		x.issue(src, path, "malformed variable reference", remedyApacheSyntax)
+	default:
+		x.report(src, path, reason, remedySiteLiteralPath, true)
 	}
-	return filepath.Join(x.asm.ServerRoot, arg), "", ""
 }
 
-// documentRoot adds v, reporting an indeterminate value at file:line: the
-// directive for the main server, the opening line for a virtual host.
-func (x *apacheSiteRootExtractor) documentRoot(v apacheSetting, file string, line int) {
-	src := SiteSource{Kind: "DocumentRoot", File: v.line.File, Line: v.line.Line, Path: apacheSettingPath(v), Conditional: v.conditional}
-	path, reason, remedy := x.resolveDocumentRoot(v)
-	if reason != "" {
-		src.File, src.Line = file, line
-		x.report(src, src.Path, reason, remedy, apacheArgumentHasVariable(src.Path))
-		return
+// A virtual host inherits the main server's gaps, but the main server
+// already contributed any usable root. Relative paths use the final ServerRoot.
+func (x *apacheSiteRootExtractor) documentRoot(v apacheSetting, file string, line int, inherited bool) {
+	arg := apacheSettingPath(v)
+	src := SiteSource{Kind: "DocumentRoot", File: file, Line: line, Path: arg, Conditional: v.conditional}
+	switch {
+	case arg == "":
+		x.issue(src, arg, "malformed directive", remedyApacheSyntax)
+	case apacheArgumentHasVariable(arg):
+		x.dynamicPath(src, "variable-dependent path", x.asm.ServerRoot, false)
+	case !filepath.IsAbs(arg) && !filepath.IsAbs(x.asm.ServerRoot):
+		x.issue(src, arg, "relative path with unknown ServerRoot", remedyApacheServerRoot)
+	case !inherited:
+		src.File, src.Line = v.line.File, v.line.Line
+		path := filepath.Clean(arg)
+		if !filepath.IsAbs(arg) {
+			path = filepath.Join(x.asm.ServerRoot, arg)
+		}
+		x.root(path, src, nil)
 	}
-	x.root(path, src, nil)
 }
 
 var apacheAliasKinds = map[string]string{
@@ -301,25 +307,34 @@ func (x *apacheSiteRootExtractor) alias(line apacheConfigLine, fields []string, 
 		return
 	}
 	target := src.Path
+	expression := len(fields) == 2
+	substitution := expression || match
+	leading := expression && strings.HasPrefix(target, "%{") || substitution && apacheCaptureAtStart(target)
 	switch {
+	case substitution && strings.Contains(target, `\`):
+		x.issue(src, target, "unsupported backslash escape", remedySiteLiteralPath)
+	case expression && strings.Contains(apacheSiteExpression.ReplaceAllString(target, ""), "%{"):
+		x.issue(src, target, "malformed expression", remedyApacheSyntax)
 	case apacheArgumentHasVariable(target):
-		x.report(src, target, "variable-dependent path", remedyApacheLiteralPath, true)
-	case len(fields) == 2 && (strings.Contains(target, "%{") || apacheSubstitutionDependent(target)):
-		x.report(src, target, "expression-dependent path", remedyApacheLiteralPath, true)
+		x.dynamicPath(src, "variable-dependent path", "", leading)
+	case expression && (strings.Contains(target, "%{") || apacheSubstitutionDependent(target)):
+		x.dynamicPath(src, "expression-dependent path", "", leading)
 	case match && apacheSubstitutionDependent(target):
-		x.report(src, target, "target depends on the matched URL", remedyApacheLiteralPath, true)
+		x.dynamicPath(src, "target depends on the matched URL", "", leading)
 	case !filepath.IsAbs(target):
-		x.issue(src, target, "relative path", remedyApacheLiteralPath)
+		x.issue(src, target, "relative path", remedySiteLiteralPath)
 	default:
 		x.root(filepath.Clean(target), src, nil)
 	}
 }
 
-// apacheSubstitutionDependent reports whether ap_pregsub would change
-// target: a $0-$9 backreference or a backslash escape.
+func apacheCaptureAtStart(path string) bool {
+	return len(path) >= 2 && path[0] == '$' && path[1] >= '0' && path[1] <= '9'
+}
+
 func apacheSubstitutionDependent(target string) bool {
-	for i := 0; i < len(target); i++ {
-		if target[i] == '\\' || target[i] == '$' && i+1 < len(target) && target[i+1] >= '0' && target[i+1] <= '9' {
+	for i := range target {
+		if apacheCaptureAtStart(target[i:]) {
 			return true
 		}
 	}
@@ -336,7 +351,11 @@ func (x *apacheSiteRootExtractor) userDirLine(s *apacheUserDir, line apacheConfi
 	}
 	if apacheArgumentHasVariable(args[0]) {
 		// The first word can expand to a keyword instead of a folder.
-		x.report(src, args[0], "variable-dependent path", remedyApacheLiteralPath, true)
+		// Diagnose later alternatives without installing an uncertain mapping.
+		d := apacheSetting{line: line, args: args, conditional: c.conditional}
+		for _, alt := range args {
+			x.userDirAlternative(d, alt)
+		}
 		return
 	}
 	conditional := c.key != ""
@@ -354,7 +373,7 @@ func (x *apacheSiteRootExtractor) userDirLine(s *apacheUserDir, line apacheConfi
 	}
 	for _, n := range args[1:] {
 		if apacheArgumentHasVariable(n) {
-			x.report(src, n, "variable-dependent path", remedyApacheLiteralPath, true)
+			x.issue(src, n, "variable-dependent user name", "List literal account names after UserDir enabled or disabled.")
 			continue
 		}
 		key := lowerASCII(n)
@@ -394,8 +413,6 @@ func (s *apacheUserDir) globalState() (disabled, conditionalEnable bool) {
 // literal folder below the home, or "" when it is one.
 func userDirAlternativeReason(alt string) string {
 	switch {
-	case apacheArgumentHasVariable(alt):
-		return "variable-dependent path"
 	case alt == "":
 		return "empty directory name"
 	case strings.Contains(alt, ":"):
@@ -408,6 +425,34 @@ func userDirAlternativeReason(alt string) string {
 		return "parent traversal"
 	}
 	return ""
+}
+
+func (x *apacheSiteRootExtractor) userDirAlternative(d apacheSetting, alt string) bool {
+	src := SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional}
+	literal := alt
+	// A literal folder normally reaches path validation. A variable first
+	// word prevents the entire list from reaching it.
+	if apacheArgumentHasVariable(alt) || apacheArgumentHasVariable(d.args[0]) {
+		// A colon inside a variable default does not make the path a redirect.
+		literal = apacheSiteVariable.ReplaceAllString(alt, "_")
+		switch {
+		case strings.ContainsFunc(alt, unicode.IsControl):
+			x.issue(src, alt, "control characters in path", remedyApacheUserDir)
+			return false
+		case apacheArgumentHasVariable(literal):
+			x.issue(src, alt, "malformed variable reference", remedyApacheUserDir)
+			return false
+		}
+	}
+	if reason := userDirAlternativeReason(literal); reason != "" {
+		x.issue(src, alt, reason, remedyApacheUserDir)
+		return false
+	}
+	if literal != alt {
+		x.report(src, alt, "variable-dependent path", remedyApacheUserDir, true)
+		return false
+	}
+	return true
 }
 
 func (x *apacheSiteRootExtractor) loadAccounts() error {
@@ -473,9 +518,7 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 	usable := false
 	for _, d := range dirs {
 		for _, alt := range d.args {
-			if reason := userDirAlternativeReason(alt); reason != "" {
-				x.report(SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional}, alt, reason, remedyApacheUserDir, apacheArgumentHasVariable(alt))
-			} else {
+			if x.userDirAlternative(d, alt) {
 				usable = true
 			}
 		}
@@ -594,7 +637,7 @@ func (x *apacheSiteRootExtractor) folderStatus(path string) apacheFolderStatus {
 func (x *apacheSiteRootExtractor) userDirFolder(home *apacheUserHome, d apacheSetting, mapCond bool) {
 	uncertain := d.conditional || mapCond
 	for _, alt := range d.args {
-		if userDirAlternativeReason(alt) != "" {
+		if apacheArgumentHasVariable(alt) || userDirAlternativeReason(alt) != "" {
 			uncertain = true
 			continue
 		}

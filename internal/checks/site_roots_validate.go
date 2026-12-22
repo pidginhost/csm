@@ -22,6 +22,39 @@ var (
 	siteRootReopen = reopenSiteRoot
 )
 
+// FakeSiteHostForTest makes site discovery read the real files of the host
+// info describes, whoever owns them, with no account owners, and returns a
+// function that restores it. For tests outside this package.
+func FakeSiteHostForTest(info platform.Info, fixture string) func() {
+	prevPlatform, prevInput, prevOwner := siteRootsPlatform, siteConfigInput, siteOwner
+	siteRootsPlatform = func() platform.Info { return info }
+	siteConfigInput = func() webConfigInput { return auditWebConfigInput{} }
+	siteOwner = func(uint32) (string, bool, error) { return "", false, nil }
+	// A user namespace can map /tmp to an unrelated UID. Model only
+	// ancestors of the fixture as root-owned, including on retrace.
+	prevEntry := siteRootEntry
+	siteRootEntry = func(parent *safepath.Dir, path, name string, judge func(string, os.FileInfo) error) (*safepath.Dir, *os.File, string, os.FileInfo, error) {
+		dir, file, target, entry, err := prevEntry(parent, path, name, judge)
+		if err == nil && strings.HasPrefix(fixture, path+"/") {
+			st := *entry.Sys().(*syscall.Stat_t)
+			st.Uid = 0
+			entry = siteFixtureAncestor{entry, &st}
+		}
+		return dir, file, target, entry, err
+	}
+	return func() {
+		siteRootsPlatform, siteConfigInput, siteOwner = prevPlatform, prevInput, prevOwner
+		siteRootEntry = prevEntry
+	}
+}
+
+type siteFixtureAncestor struct {
+	os.FileInfo
+	stat *syscall.Stat_t
+}
+
+func (a siteFixtureAncestor) Sys() any { return a.stat }
+
 // errSiteRootFile stops the walk at a regular file before it is opened: a
 // file target is never read.
 var errSiteRootFile = errors.New("regular file")
