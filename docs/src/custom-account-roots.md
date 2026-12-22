@@ -30,10 +30,10 @@ On hosts without a panel, you can act on a file in a site that CSM found in the 
 | Emptying an `error_log`, turning off `display_errors` | Works from the Performance page |
 | WP-Cron fix | Not offered; see [The WP-Cron fix](performance.md#the-wp-cron-fix) |
 | Restore from quarantine | Works when the quarantine record names the site and the site has not changed |
-| Full scan with `--quarantine` | Quarantines whole files |
+| Full scan of an account, with or without `--quarantine` | Does not cover these sites. Scheduled scans and real-time monitoring report files there, and you can fix those from the Findings page |
 | `csm virtual-patch` | Does not work there. List the site in `account_roots` |
 
-Records of older items, of files cleaned in place by a full scan and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first list the site in `account_roots`.
+Records of older items and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first list the site in `account_roots`.
 
 CSM adds no automatic action because it found a site. Automatic `.htaccess` cleaning, permission fixes and WP-Cron fixes still leave files there alone.
 
