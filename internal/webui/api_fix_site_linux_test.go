@@ -126,17 +126,111 @@ func TestBulkFixSharesOneSiteDiscovery(t *testing.T) {
 	seen := map[*checks.SiteActions]int{}
 	s.applyFix = func(site checks.SiteTarget, _ context.Context, _, _, _ string, _ ...string) checks.RemediationResult {
 		seen[site.Actions]++
-		return checks.RemediationResult{Success: true}
+		// Leave the finding stored for the second item.
+		return checks.RemediationResult{Error: "not applied"}
 	}
 	const item = `{"check":"world_writable_php","message":"World-writable PHP file: /srv/a/x.php"}`
 	for range 2 {
-		w := httptest.NewRecorder()
-		s.apiBulkFix(w, jsonPost("/api/v1/fix-bulk", "["+item+","+item+"]"))
-		if w.Code != http.StatusOK {
-			t.Fatalf("bulk fix = %d %s", w.Code, w.Body)
-		}
+		s.store.SetLatestFindings([]alert.Finding{{Check: "world_writable_php", Message: "World-writable PHP file: /srv/a/x.php", FilePath: "/srv/a/x.php"}})
+		s.apiBulkFix(httptest.NewRecorder(), jsonPost("/api/v1/fix-bulk", "["+item+","+item+"]"))
 	}
 	if len(seen) != 2 || seen[nil] != 0 {
 		t.Fatalf("%d site selections for 2 requests: %v", len(seen), seen)
+	}
+	for _, items := range seen {
+		if items != 2 {
+			t.Fatalf("a request shared its selection between %d of 2 items", items)
+		}
+	}
+}
+
+// Site authority comes with a stored finding. A request that matches none
+// names its own file, which only the account and temp roots may bound.
+func TestFixGivesSiteAuthorityOnlyToStoredFindings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// home puts the file below an account root instead of a site.
+		home bool
+		// arrange returns the stored finding and the request for file f.
+		arrange     func(f alert.Finding) (stored alert.Finding, request map[string]string)
+		fixed       bool
+		discoveries int
+	}{
+		{name: "unknown key", arrange: func(f alert.Finding) (alert.Finding, map[string]string) {
+			return alert.Finding{}, map[string]string{"message": f.Message, "file_path": f.FilePath, "key": "world_writable_php:unknown"}
+		}},
+		{name: "no key and unmatched message", arrange: func(f alert.Finding) (alert.Finding, map[string]string) {
+			other := f
+			other.Message = "World-writable PHP file"
+			return other, map[string]string{"message": "another message", "file_path": f.FilePath}
+		}},
+		{name: "stored finding without a path", arrange: func(f alert.Finding) (alert.Finding, map[string]string) {
+			f.Message, f.Site = "World-writable PHP file", nil
+			path := f.FilePath
+			f.FilePath = ""
+			return f, map[string]string{"message": f.Message, "file_path": path, "key": f.Key()}
+		}},
+		{name: "stored finding for another path", arrange: func(f alert.Finding) (alert.Finding, map[string]string) {
+			path := f.FilePath
+			f.FilePath, f.Site = filepath.Join(filepath.Dir(path), "other.php"), nil
+			return f, map[string]string{"message": f.Message, "file_path": path, "key": f.Key()}
+		}},
+		{name: "unmatched below an account root", home: true, fixed: true, arrange: func(f alert.Finding) (alert.Finding, map[string]string) {
+			return alert.Finding{}, map[string]string{"message": f.Message, "file_path": f.FilePath}
+		}},
+		{name: "stored finding", fixed: true, discoveries: 1, arrange: func(f alert.Finding) (alert.Finding, map[string]string) {
+			return f, map[string]string{"message": f.Message, "file_path": f.FilePath, "key": f.Key()}
+		}},
+		{name: "stored finding without a binding", fixed: true, discoveries: 1, arrange: func(f alert.Finding) (alert.Finding, map[string]string) {
+			f.Site = nil
+			return f, map[string]string{"message": f.Message}
+		}},
+	} {
+		for _, bulk := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "/fix", true: "/bulk"}[bulk], func(t *testing.T) {
+				root := plainHostSites(t)
+				homes := filepath.Join(root, "homes")
+				t.Cleanup(checks.SetAccountHomeRootsForTest([]string{homes}))
+				discoveries := 0
+				t.Cleanup(checks.StubSiteDiscoveryForTest(func() checks.SiteRoots {
+					discoveries++
+					return checks.ResolveSiteRoots(context.Background(), nil)
+				}))
+				dir := filepath.Join(root, "srv/a")
+				if tc.home {
+					dir = filepath.Join(homes, "alice/public_html")
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				file := writableFinding(t, dir)
+				stored, request := tc.arrange(file)
+				request["check"] = file.Check
+				body, err := json.Marshal(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := newTestServer(t, "tok")
+				if stored.Check != "" {
+					s.store.SetLatestFindings([]alert.Finding{stored})
+				}
+				w := httptest.NewRecorder()
+				if bulk {
+					s.apiBulkFix(w, jsonPost("/api/v1/fix-bulk", "["+string(body)+"]"))
+				} else {
+					s.apiFix(w, jsonPost("/api/v1/fix", string(body)))
+				}
+				want := os.FileMode(0o666)
+				if tc.fixed {
+					want = 0o644
+				}
+				if mode := fileMode(t, file.FilePath); mode != want || (w.Code == http.StatusOK) != tc.fixed {
+					t.Errorf("mode %o, want %o; response %d %s", mode, want, w.Code, w.Body)
+				}
+				if discoveries != tc.discoveries {
+					t.Errorf("%d discoveries, want %d", discoveries, tc.discoveries)
+				}
+			})
+		}
 	}
 }

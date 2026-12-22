@@ -73,7 +73,7 @@ func TestFixTargetUsesStoredMessageWhenStoredPathIsEmpty(t *testing.T) {
 	s.store.ClearLatestFindings()
 	s.store.SetLatestFindings([]alert.Finding{f})
 
-	message, details, path, dismissKey, err := s.fixTargetFromStore(
+	message, details, path, dismissKey, _, err := s.fixTargetFromStore(
 		f.Key(), f.Check, "changed client message", "changed details", "/tmp/substitute.php",
 	)
 	if err != nil {
@@ -97,7 +97,7 @@ func TestFixTargetKeyCannotBeBypassedWithChangedMessage(t *testing.T) {
 	s.store.ClearLatestFindings()
 	s.store.SetLatestFindings([]alert.Finding{f})
 
-	_, _, _, _, err := s.fixTargetFromStore(
+	_, _, _, _, _, err := s.fixTargetFromStore(
 		f.Key(), f.Check, "different message", "", "/home/alice/public_html/other.php",
 	)
 	if err == nil || !strings.Contains(err.Error(), "does not match") {
@@ -117,7 +117,7 @@ func TestFixTargetLegacyKeyStillPinsMatchingStoredFinding(t *testing.T) {
 	s.store.SetLatestFindings([]alert.Finding{f})
 
 	legacyKey := f.Check + ":" + f.Message
-	_, _, _, _, err := s.fixTargetFromStore(
+	_, _, _, _, _, err := s.fixTargetFromStore(
 		legacyKey, f.Check, f.Message, f.Details, "/home/alice/public_html/other.php",
 	)
 	if err == nil || !strings.Contains(err.Error(), "does not match") {
@@ -134,7 +134,7 @@ func TestFixTargetWithoutKeyRefusesAmbiguousStoredFindings(t *testing.T) {
 	s.store.ClearLatestFindings()
 	s.store.SetLatestFindings(findings)
 
-	_, _, _, _, err := s.fixTargetFromStore("", "webshell", "Webshell found", "", findings[0].FilePath)
+	_, _, _, _, _, err := s.fixTargetFromStore("", "webshell", "Webshell found", "", findings[0].FilePath)
 	if err == nil || !strings.Contains(err.Error(), "key is required") {
 		t.Fatalf("ambiguous keyless fix was not refused: %v", err)
 	}

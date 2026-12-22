@@ -970,13 +970,13 @@ func (s *Server) apiFix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	message, details, filePath, stored, err := s.fixTargetFromStore(req.Key, req.Check, req.Message, req.Details, req.FilePath)
+	message, details, filePath, stored, found, err := s.fixTargetFromStore(req.Key, req.Check, req.Message, req.Details, req.FilePath)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	resolve := s.store.PrepareFindingResolution(stored)
-	site := checks.SiteTarget{Actions: checks.NewSiteActions(r.Context(), s.liveCfg()), Binding: stored.Site}
+	site := storedSiteTarget(checks.NewSiteActions(r.Context(), s.liveCfg()), stored, found)
 	result := s.applyFix(site, r.Context(), req.Check, message, details, filePath)
 
 	// A successful fix removes the evidence: drop the listing and re-arm the
@@ -1129,13 +1129,13 @@ func (s *Server) apiBulkFix(w http.ResponseWriter, r *http.Request) {
 			results = append(results, bulkFixItem{Check: req.Check, Error: fmt.Sprintf("no fix for %s", req.Check)})
 			continue
 		}
-		message, details, filePath, stored, err := s.fixTargetFromStore(req.Key, req.Check, req.Message, req.Details, req.FilePath)
+		message, details, filePath, stored, found, err := s.fixTargetFromStore(req.Key, req.Check, req.Message, req.Details, req.FilePath)
 		if err != nil {
 			results = append(results, bulkFixItem{Check: req.Check, Error: err.Error()})
 			continue
 		}
 		resolve := s.store.PrepareFindingResolution(stored)
-		site := checks.SiteTarget{Actions: sites, Binding: stored.Site}
+		site := storedSiteTarget(sites, stored, found)
 		result := s.applyFix(site, r.Context(), req.Check, message, details, filePath)
 		if result.Success {
 			resolve()

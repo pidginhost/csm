@@ -53,7 +53,7 @@ func TestFixTargetWithoutClientKeyReturnsStoredDismissKey(t *testing.T) {
 	s.store.ClearLatestFindings()
 	s.store.SetLatestFindings([]alert.Finding{f})
 
-	_, _, _, dismissKey, err := s.fixTargetFromStore("", f.Check, f.Message, "", "")
+	_, _, _, dismissKey, _, err := s.fixTargetFromStore("", f.Check, f.Message, "", "")
 	if err != nil {
 		t.Fatalf("fixTargetFromStore: %v", err)
 	}
