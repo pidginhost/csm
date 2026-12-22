@@ -288,7 +288,8 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 
 func (fm *FileMonitor) reconcileFile(path string) bool {
 	// The original event fd is gone. Never wait for a FIFO's writer: one FIFO
-	// would end recovery for the whole host.
+	// would end recovery for the whole host. It is still analyzed, since its
+	// mode alone can be a finding.
 	// #nosec G304 -- path is a candidate in a directory recorded after a dropped event.
 	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -296,9 +297,6 @@ func (fm *FileMonitor) reconcileFile(path string) bool {
 	}
 	// Close per file, including panic, rather than retaining the whole batch's fds.
 	defer func() { _ = file.Close() }()
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
-		return err == nil
-	}
 	// #nosec G115 -- Linux file descriptors are nonnegative int32 values and fit Go int.
 	fileAnalyzer(fm, fileEvent{path: path, fd: int(file.Fd())})
 	return true

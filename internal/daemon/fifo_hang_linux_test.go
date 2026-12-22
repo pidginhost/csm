@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,7 +17,8 @@ import (
 )
 
 // returnsWithoutWriter fails the test when fn waits for a writer on fifo.
-func returnsWithoutWriter(t *testing.T, fifo string, fn func()) {
+// unblock releases what else could keep a blocked reader waiting.
+func returnsWithoutWriter(t *testing.T, fifo string, fn func(), unblock ...func()) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() { defer close(done); fn() }()
@@ -28,6 +30,9 @@ func returnsWithoutWriter(t *testing.T, fifo string, fn func()) {
 			}
 			return
 		case <-time.After(3 * time.Second):
+			for _, f := range unblock {
+				f()
+			}
 			if fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
 				_ = unix.Close(fd)
 			}
@@ -36,14 +41,50 @@ func returnsWithoutWriter(t *testing.T, fifo string, fn func()) {
 }
 
 // Overflow recovery opens every interesting name in a directory that lost
-// events. A FIFO there must not end recovery for the whole host.
-func TestReconcileSkipsFIFO(t *testing.T) {
-	fm := newTestFileMonitor(t)
-	path := filepath.Join(t.TempDir(), "a.php")
-	if err := unix.Mkfifo(path, 0o644); err != nil {
-		t.Fatal(err)
+// events. A FIFO there must not end recovery for the whole host, whether or
+// not a writer holds it open without sending anything.
+func TestReconcileNeverWaitsOnFIFO(t *testing.T) {
+	for _, writer := range []bool{false, true} {
+		for _, name := range []string{
+			"a.php", ".htaccess", ".user.ini", "worker", "a.html", "a.zip", "a.png", "wp-includes/post.php",
+			"wp-content/plugins/p/p.php",
+		} {
+			t.Run(fmt.Sprintf("%s/writer=%v", name, writer), func(t *testing.T) {
+				docroot := t.TempDir()
+				fm := newDropperWiringTestMonitor(docroot, time.Minute)
+				fm.wpCache = wpcheck.NewCache(t.TempDir())
+				path := filepath.Join(docroot, name)
+				if err := os.MkdirAll(filepath.Join(docroot, "wp-includes"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(docroot, "wp-includes", "version.php"), []byte("<?php $wp_version = '6.5';"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := unix.Mkfifo(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				held := -1
+				if writer {
+					fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					held = fd
+				}
+				release := func() {
+					if held >= 0 {
+						_ = unix.Close(held)
+						held = -1
+					}
+				}
+				t.Cleanup(release)
+				returnsWithoutWriter(t, path, func() { fm.reconcileFile(path) }, release)
+			})
+		}
 	}
-	returnsWithoutWriter(t, path, func() { fm.reconcileFile(path) })
 }
 
 // The account can swap any reported file before its response runs. The
