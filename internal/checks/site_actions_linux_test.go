@@ -456,6 +456,13 @@ func TestVariableRootPrefixFollowsOnlyTrustedLinks(t *testing.T) {
 			h.own(uidBob, "srv/b", "srv/b/apps")
 			return "srv/b/apps"
 		}, inside, false},
+		{"the site owner's link through root's link", func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "srv/b")
+			h.link(t, h.p("var/www/c/apps"), "srv/live")
+			h.link(t, h.p("srv/live"), "srv/b/apps")
+			h.own(uidBob, "srv/b", "srv/b/apps")
+			return "srv/b/apps"
+		}, inside, false},
 		{"literal name of an untrusted link", func(t *testing.T, h *siteActionHost) string {
 			h.dir(t, "srv/a")
 			h.own(uidAlice, "srv/a")
@@ -591,6 +598,15 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 			h.aliceLink(t, "srv/alice/site/up/nope", "srv/alice2/current")
 			h.serve(t, "srv/alice2/current")
 		}, "srv/alice/site/up"},
+		{"chain through a link of the site's owner in the tenant's tree", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/alice2")
+			h.dir(t, "var/www/c/deep")
+			h.link(t, h.p("var/www/c/deep/nope"), "srv/alice/next")
+			h.own(uidBob, "var/www/c/deep", "srv/alice/next")
+			h.own(uidAlice, "srv/alice2")
+			h.aliceLink(t, "srv/alice/next", "srv/alice2/current")
+			h.serve(t, "srv/alice2/current")
+		}, "var/www/c/deep"},
 		{"chain that starts with root's link", func(t *testing.T, h *siteActionHost) {
 			h.aliceLink(t, "srv/rootsite/bad/nope", "srv/alice/current")
 			h.link(t, h.p("srv/alice/current"), "srv/live")
@@ -740,6 +756,14 @@ func TestUncertainSitesStillStopFixes(t *testing.T) {
 			h.aliceLink(t, "srv/alice/site/in/sub", "srv/alice2/current")
 			h.serve(t, "srv/alice2/current")
 		}, "srv/alice/site/in", nested},
+		{"the tenant's nested site behind root's link", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/alice2")
+			h.dir(t, "srv/alice/site/in/sub")
+			h.own(uidAlice, "srv/alice2", "srv/alice/site/in", "srv/alice/site/in/sub")
+			h.link(t, h.p("srv/alice/site/in/sub"), "srv/live")
+			h.aliceLink(t, "srv/live", "srv/alice2/current")
+			h.serve(t, "srv/alice2/current")
+		}, "srv/alice/site/in", nested},
 		{"the declared path", func(t *testing.T, h *siteActionHost) {
 			h.own(uidAlice, "srv/rootsite/bad")
 			h.aliceLink(t, "var/www/c", "srv/rootsite/bad/current")
@@ -801,6 +825,67 @@ func TestTenantLinkKeepsTheRecordedSite(t *testing.T) {
 				t.Errorf("fix refused: %+v", res)
 			}
 		})
+	}
+}
+
+// alice links a directory that account_roots matches to srv, the parent of
+// every site here. bob's site is reached through bob's own link. Only a site
+// that the server declares in srv may take bob's files over.
+func TestTenantLinkToAParentKeepsTheSitesInIt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  string
+		declare []string
+		site    string
+		uid     uint32
+	}{
+		{"linked to the parent", "srv", nil, "srv/bob", uidBob},
+		{"linked to the parent, which is a site too", "srv", []string{"srv"}, "srv", 0},
+		{"linked to the site itself", "srv/bob", nil, "srv/bob", uidBob},
+	} {
+		for _, check := range []string{"phishing_directory", "webshell"} {
+			t.Run(tc.name+"/"+check, func(t *testing.T) {
+				h := tenantLinkHost(t)
+				h.dir(t, "homes/alice")
+				h.dir(t, "homes/bob")
+				h.dir(t, "srv/bob/deep")
+				h.link(t, h.p("srv/bob"), "homes/bob/current")
+				h.own(uidBob, "homes/bob", "homes/bob/current", "srv/bob", "srv/bob/deep")
+				h.own(uidAlice, "homes/alice")
+				h.aliceLink(t, tc.target, "homes/alice/www")
+				h.cfg.AccountRoots = []string{h.p("homes/*/www")}
+				h.serve(t, append([]string{"homes/bob/current"}, tc.declare...)...)
+				target := h.plant(t, h.p("srv/bob/deep"), "x.php")
+				findings, _ := runParallel(h.cfg, nil, []namedCheck{reportFindings(true, target)}, "test", true)
+				if len(findings) != 1 || !reflect.DeepEqual(findings[0].Site, diskBinding(t, h.p(tc.site), tc.uid)) {
+					t.Fatalf("findings %+v, want one bound to %s", findings, tc.site)
+				}
+				if check == "phishing_directory" {
+					target = filepath.Dir(target)
+				}
+				if res := h.operator(findings[0].Site).ApplyFix(context.Background(), check, "", "", target); !res.Success {
+					t.Errorf("fix refused: %+v", res)
+				}
+				if snap := ResolveSiteRoots(context.Background(), h.cfg); !slices.ContainsFunc(snap.Roots, func(r SiteRoot) bool { return r.Path == h.p(tc.target) }) {
+					t.Errorf("roots %+v, want %s for scans", snap.Roots, tc.target)
+				}
+			})
+		}
+	}
+}
+
+// The tenant's link leads to its own directory through a link of root, so it
+// passes the discovery rules and names a site like any other.
+func TestTenantLinkThroughRootsLinkNamesASite(t *testing.T) {
+	h := tenantLinkHost(t)
+	h.dir(t, "srv/data")
+	h.own(uidAlice, "srv/data")
+	h.link(t, h.p("srv/data"), "srv/live")
+	h.aliceLink(t, "srv/live", "srv/alice/current")
+	h.serve(t, "srv/alice/current")
+	path := h.plant(t, h.p("srv/data/deep"), "x.php")
+	if res := h.operator(diskBinding(t, h.p("srv/data"), uidAlice)).ApplyFix(context.Background(), "webshell", "", "", path); !res.Success {
+		t.Errorf("fix refused: %+v", res)
 	}
 }
 

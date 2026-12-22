@@ -591,11 +591,16 @@ func (s SiteRoots) variableDirs() []siteBoundary {
 	return dirs
 }
 
-// forActions leaves out each root inside another owner's site that only
-// tenants' links lead to. Such a link would make a directory of that site look
-// like a site of its own, which a fix may not move, and take its files away
-// from the site they are in.
+// forActions leaves out each root that only links breaking the discovery rules
+// lead to. Only account_roots finds such a root, for scans. It then leaves out
+// each root inside another owner's site that only tenants' links lead to. Such
+// a link would make a directory of that site look like a site of its own,
+// which a fix may not move, and take its files away from the site they are in.
 func (s SiteRoots) forActions() SiteRoots {
+	s.Roots = slices.DeleteFunc(slices.Clone(s.Roots), func(r SiteRoot) bool {
+		return !slices.ContainsFunc(r.Sources, func(src SiteSource) bool { return src.chooser != noSiteUID })
+	})
+	// The second pass reads s.Roots, so it needs its own copy to delete from.
 	s.Roots = slices.DeleteFunc(slices.Clone(s.Roots), func(r SiteRoot) bool {
 		return !slices.ContainsFunc(r.Sources, func(src SiteSource) bool {
 			return src.chooser == 0 || !slices.ContainsFunc(s.Roots, func(outer SiteRoot) bool {

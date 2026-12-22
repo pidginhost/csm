@@ -468,9 +468,9 @@ func (w *siteRootWalk) end(failure *siteRootFailure) string {
 // to the one that settles it, each with who led the walk to it. The result is
 // 0 for the declaration, for root's links and for an account's link that stays
 // in the tree it is in, and the account for a link to something else the
-// account owns. A link that breaks the rules of linkFailure, or leads to a
-// place its owner does not own, makes it noSiteUID whatever the later links
-// are.
+// account owns. A link that breaks the rules of linkFailure makes it noSiteUID
+// whatever the later links are. So does one without a target directory whose
+// next hop is in a directory its owner does not own.
 func (w *siteRootWalk) chooser(end string, records siteAccountRecords) (uid uint32, links []siteBoundary) {
 	for i, l := range w.links {
 		links = append(links, siteBoundary{l.path, uid})
@@ -481,8 +481,11 @@ func (w *siteRootWalk) chooser(end string, records siteAccountRecords) (uid uint
 		if i+1 < len(w.links) {
 			next, holder = w.links[i+1].path, w.links[i+1].holder
 		}
+		if l.resolved {
+			holder = l.targetUID
+		}
 		_, eligible, err := records.owner(l.uid)
-		if err != nil || !eligible || holder != l.uid || l.resolved && l.targetUID != l.uid || uid != 0 && uid != l.uid {
+		if err != nil || !eligible || holder != l.uid || uid != 0 && uid != l.uid {
 			return noSiteUID, links
 		}
 		if l.tree == "" || !isPathWithinOrEqual(next, l.tree) {
