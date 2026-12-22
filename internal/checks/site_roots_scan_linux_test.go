@@ -1124,3 +1124,45 @@ func TestPartialPassRetiresPreUpgradeFindings(t *testing.T) {
 		}
 	}
 }
+
+// A web server that failed to start still owns its sites: a scan during the
+// outage must neither lose them nor clear what was found there.
+func TestPlainHostFailedServerKeepsSites(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.dir(t, "srv/apache")
+	h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/srv/apache\n")
+	h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
+	log := h.p("srv/apache/error_log")
+	writeSizedFile(t, log, 2*testMiB)
+	st := errorLogTestStore(t)
+	checks := []namedCheck{{"perf_error_logs", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+		return CheckErrorLogBloat(ctx, cfg, st)
+	}}}
+	want := []string{"warning:" + log}
+	h.cycle(t, st, checks)
+	if got := latestErrorLogs(st); !slices.Equal(got, want) {
+		t.Fatalf("running server: %q, want %q", got, want)
+	}
+	h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceFailed })
+	if !h.cycle(t, st, checks)["perf_error_logs"] {
+		t.Fatal("failed server left discovery incomplete")
+	}
+	if got := latestErrorLogs(st); !slices.Equal(got, want) {
+		t.Fatalf("failed server: %q, want %q", got, want)
+	}
+}
+
+// A failed nginx left beside the server in use is read like any other, so
+// it does not by itself leave discovery incomplete.
+func TestFailedLeftoverServerKeepsDiscoveryComplete(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.set(func(i *platform.Info) { i.NginxState = platform.ServiceFailed })
+	got := ResolveSiteRoots(context.Background(), h.cfg)
+	var paths []string
+	for _, root := range got.Roots {
+		paths = append(paths, root.Path)
+	}
+	if !got.Complete || !slices.Equal(paths, h.sites()) {
+		t.Fatalf("complete=%t roots=%v issues=%+v", got.Complete, got.Roots, got.Issues)
+	}
+}

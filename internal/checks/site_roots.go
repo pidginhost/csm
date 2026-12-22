@@ -493,14 +493,15 @@ func (r *siteRootsResolver) snapshot() SiteRoots {
 	return SiteRoots{Roots: r.roots, Issues: r.issues, Complete: !gap && !cancelled}
 }
 
-// family reads one web server family when its service is running. A
-// stopped server's leftover configuration says nothing about what is served.
+// family reads one web server family when its service is running or failed:
+// an outage does not take a server's sites away. A stopped server's leftover
+// configuration says nothing about what is served.
 func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 	if src.State == platform.ServiceInactive || r.stopped() {
 		return
 	}
 	switch {
-	case src.State != platform.ServiceActive:
+	case src.State != platform.ServiceActive && src.State != platform.ServiceFailed:
 		r.add(SiteSource{Family: src.Family}, "", fmt.Sprintf("%s service state is unknown", src.Family), remedySiteService, SiteIssueGap)
 		return
 	case src.Err != nil:

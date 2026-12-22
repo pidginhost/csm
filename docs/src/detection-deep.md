@@ -1008,7 +1008,7 @@ CSM reads these directives:
 - Apache: `DocumentRoot`, `Alias`, `ScriptAlias`, literal `AliasMatch` and `ScriptAliasMatch` targets, and `UserDir` directory names.
 - Nginx: `root` and `alias` in `http` servers and their locations.
 
-A stopped server is not read. Native LiteSpeed configuration is not read; list its sites in `account_roots`.
+A stopped server is not read; one that failed to start is, so an outage does not remove its sites. Native LiteSpeed configuration is not read; list its sites in `account_roots`.
 
 `account_roots` adds to the served sites. It never removes one. A site inside another site is scanned once, as its own site.
 

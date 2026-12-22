@@ -55,6 +55,9 @@ const (
 	ServiceUnknown ServiceState = iota
 	ServiceInactive
 	ServiceActive
+	// ServiceFailed is a server that did not start or crashed. It serves
+	// nothing now, but its configuration still names the sites it owns.
+	ServiceFailed
 )
 
 // Info holds everything a check needs to locate web server resources.
@@ -691,10 +694,10 @@ func anyWebServerRunning(running map[string]bool) bool {
 // webServerUnitStates asks systemd about each web server unit. running keeps
 // the exit-code answer primary selection has always used. The state reads
 // the printed state name: active or reloading with exit 0 is active,
-// inactive or failed with exit 3 is inactive, and exit 4 (no such unit) is
-// inactive whatever it prints. A unit
-// still starting or stopping, any other answer, or a probe that cannot run
-// is unknown, so a server caught mid-start is a gap, never a stopped server.
+// inactive or failed with exit 3 is just that, and exit 4 (no such unit) is
+// inactive whatever it prints. A unit still starting or stopping, any other
+// answer, or a probe that cannot run is unknown, so a server caught
+// mid-start is a gap, never a stopped server.
 func webServerUnitStates() (map[string]ServiceState, map[string]bool) {
 	states, running := map[string]ServiceState{}, map[string]bool{}
 	for _, unit := range []string{"nginx", "apache2", "httpd", "litespeed", "lshttpd", "lsws"} {
@@ -712,16 +715,20 @@ func webServerUnitStates() (map[string]ServiceState, map[string]bool) {
 			// No such unit. Older systemd prints "unknown" or nothing here.
 			states[unit] = ServiceInactive
 		case errors.As(err, &exit) && exit.ExitCode() == 3:
-			if answer == "inactive" || answer == "failed" {
+			switch answer {
+			case "inactive":
 				states[unit] = ServiceInactive
+			case "failed":
+				states[unit] = ServiceFailed
 			}
 		}
 	}
 	return states, running
 }
 
-// familyState folds a family's unit aliases: one active alias wins, and only
-// aliases that are all confirmed inactive or absent make the family inactive.
+// familyState folds a family's unit aliases: one active alias wins, then an
+// unknown one, then a failed one. Only aliases that are all confirmed
+// inactive or absent make the family inactive.
 func familyState(states map[string]ServiceState, units ...string) ServiceState {
 	state := ServiceInactive
 	for _, unit := range units {
@@ -730,6 +737,10 @@ func familyState(states map[string]ServiceState, units ...string) ServiceState {
 			return ServiceActive
 		case ServiceUnknown:
 			state = ServiceUnknown
+		case ServiceFailed:
+			if state != ServiceUnknown {
+				state = ServiceFailed
+			}
 		}
 	}
 	return state

@@ -59,7 +59,11 @@ func TestDetectWebServerServiceStates(t *testing.T) {
 	}{
 		{"absent units", nil, ServiceInactive, ServiceInactive},
 		{"inactive units", map[string]string{"nginx": "inactive", "apache2": "inactive", "httpd": "inactive"}, ServiceInactive, ServiceInactive},
-		{"failed units", map[string]string{"nginx": "failed", "httpd": "failed"}, ServiceInactive, ServiceInactive},
+		{"failed units", map[string]string{"nginx": "failed", "httpd": "failed"}, ServiceFailed, ServiceFailed},
+		{"active alias wins over failed", map[string]string{"apache2": "failed", "httpd": "active"}, ServiceActive, ServiceInactive},
+		{"unknown alias wins over failed", map[string]string{"apache2": "error", "httpd": "failed"}, ServiceUnknown, ServiceInactive},
+		{"activating alias wins over failed", map[string]string{"apache2": "failed", "httpd": "activating"}, ServiceUnknown, ServiceInactive},
+		{"failed alias wins over inactive", map[string]string{"apache2": "failed", "httpd": "inactive"}, ServiceFailed, ServiceInactive},
 		{"probe failures", map[string]string{"nginx": "error", "apache2": "error", "httpd": "error"}, ServiceUnknown, ServiceUnknown},
 		{"active apache2 wins over failed probe", map[string]string{"apache2": "active", "httpd": "error"}, ServiceActive, ServiceInactive},
 		{"active httpd wins over failed probe", map[string]string{"apache2": "error", "httpd": "active"}, ServiceActive, ServiceInactive},
