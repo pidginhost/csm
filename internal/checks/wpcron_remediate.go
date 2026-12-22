@@ -105,6 +105,13 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 		return RemediationResult{Error: fmt.Sprintf("automated WP-Cron fix only applies to wp-config.php (got %s)", filepath.Base(resolved))}
 	}
 
+	if err = pin.crontabOf(resolved, info); err == nil {
+		err = pin.cronCode(filepath.Dir(resolved))
+	}
+	if err != nil {
+		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
+	}
+
 	target, err := pin.open(resolved, info)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
@@ -137,9 +144,6 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 	owner, err := wpCronOwnerName(info)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("could not resolve account owner of wp-config.php: %v", err)}
-	}
-	if err = pin.crontabOf(owner, resolved, info); err != nil {
-		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
 	}
 	if needsDefine && pin.readOnly() {
 		return siteReadOnly

@@ -298,7 +298,7 @@ func TestPerformanceFixesReachFoundSites(t *testing.T) {
 			return alert.Finding{Check: "perf_wp_config", Message: "display_errors enabled in production for a", Details: "File: " + p + ", Value: On"}
 		}},
 		// The fixture's sites have no account, so their crontab stays.
-		{name: "wp-cron", file: "wp-config.php", body: "<?php\nrequire 'wp-settings.php';\n", call: (*Server).apiPerfFixWPCron, refused: "WordPress install", finding: func(p string) alert.Finding {
+		{name: "wp-cron", file: "wp-config.php", body: "<?php\nrequire 'wp-settings.php';\n", call: (*Server).apiPerfFixWPCron, refused: "no regular account", finding: func(p string) alert.Finding {
 			return alert.Finding{Check: "perf_wp_cron", Message: "WP-Cron not disabled for a", Details: "File: " + p + " - add define('DISABLE_WP_CRON', true); and use a real cron job instead"}
 		}},
 	} {

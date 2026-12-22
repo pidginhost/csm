@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -353,15 +354,84 @@ func (p *sitePin) readOnly() bool {
 // crontabOf refuses the crontab of a site owner unless the site gives
 // authority over that account and the file belongs to it. A path below the
 // fix roots needs neither.
-func (p *sitePin) crontabOf(owner, path string, info os.FileInfo) error {
+func (p *sitePin) crontabOf(path string, info os.FileInfo) error {
 	if p == nil {
 		return nil
 	}
 	if p.account == "" {
 		return refuseFileResponse(fmt.Errorf("the site %s has no regular account whose crontab CSM may change. Nothing was changed", EscapeSiteText(p.site.Root)))
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != p.site.UID || owner != p.account {
+	if owner, err := wpCronOwnerName(info); err != nil || owner != p.account || info.Sys().(*syscall.Stat_t).Uid != p.site.UID {
 		return refuseFileResponse(fmt.Errorf("%s does not belong to the owner of its site. Nothing was changed", EscapeSiteText(path)))
 	}
 	return nil
 }
+
+// cronCode refuses a cron job for the install in dir while an account other
+// than the site owner could replace what the job runs. It reads through the
+// held directories, so the answer is about the install the fix edits.
+func (p *sitePin) cronCode(dir string) error {
+	if p == nil {
+		return nil
+	}
+	refuse := func(path, problem string) error {
+		return refuseFileResponse(fmt.Errorf("%s %s, so CSM adds no cron job that runs this site as its owner. Nothing was changed. Correct it, or add the cron job by hand", EscapeSiteText(path), problem))
+	}
+	check := func(path string, info os.FileInfo) error {
+		if uid := siteEntryUID(path, info); uid != 0 && uid != p.site.UID {
+			return refuse(path, "belongs to another account")
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return refuse(path, "can be written by its group or by others")
+		}
+		return nil
+	}
+	relative, err := filepath.Rel(p.site.Root, dir)
+	if err != nil {
+		return err
+	}
+	path := p.site.Root
+	current, err := p.root.Walk(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = current.Close() }()
+	for _, name := range append([]string{"."}, strings.Split(relative, string(filepath.Separator))...) {
+		next, walkErr := current.Walk(name)
+		path = filepath.Join(path, name)
+		if walkErr != nil {
+			return refuse(path, "changed or cannot be read")
+		}
+		_ = current.Close()
+		current = next
+		info, statErr := current.Info()
+		if statErr != nil {
+			return refuse(path, "cannot be read")
+		}
+		if err := check(path, info); err != nil {
+			return err
+		}
+	}
+	if same, err := current.SameFile(p.parent); err != nil || !same {
+		return refuse(path, "was moved or replaced")
+	}
+	for _, name := range []string{"wp-cron.php", "wp-load.php", "wp-settings.php", "wp-config.php"} {
+		file := filepath.Join(dir, name)
+		info, err := p.parent.Stat(name)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return refuse(file, "is missing")
+		case err != nil && !errors.Is(err, syscall.ELOOP):
+			return refuse(file, "cannot be read")
+		case err != nil || !info.Mode().IsRegular():
+			return refuse(file, "is not a regular file")
+		}
+		if err := check(file, info); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// siteEntryUID is the owner of the entry at path. Tests model owners with it.
+var siteEntryUID = func(_ string, info os.FileInfo) uint32 { return info.Sys().(*syscall.Stat_t).Uid }

@@ -3,6 +3,7 @@
 package checks
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,5 +278,112 @@ func TestWPCronFixIgnoresAccountNamesInThePath(t *testing.T) {
 	res := h.operator(nil).FixDisableWPCron(wpConfig, fixPerfAllowedRoots, WPCronFixOptions{PHPBin: "/usr/bin/php"})
 	if !res.Success || strings.Join(users, ",") != "crontab -u bob,crontab -u bob" {
 		t.Errorf("result %+v, commands %q", res, users)
+	}
+}
+
+// The cron job runs code as the site owner, so nobody else may be able to
+// replace that code. The file with the problem is named in each refusal.
+func TestWPCronFixNeedsCodeOnlyTheOwnerCanReplace(t *testing.T) {
+	const rel = "var/www/c/apps/blog"
+	chmod := func(rel string, mode os.FileMode) func(*testing.T, *siteActionHost) {
+		return func(t *testing.T, h *siteActionHost) {
+			if err := os.Chmod(h.p(rel), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	replace := func(rel string, with func(path string) error) func(*testing.T, *siteActionHost) {
+		return func(t *testing.T, h *siteActionHost) {
+			if err := errors.Join(os.Remove(h.p(rel)), with(h.p(rel))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	owned := func(rel string, uid uint32) func(*testing.T, *siteActionHost) {
+		return func(t *testing.T, h *siteActionHost) {
+			prev := siteEntryUID
+			t.Cleanup(func() { siteEntryUID = prev })
+			siteEntryUID = func(path string, info os.FileInfo) uint32 {
+				if path == h.p(rel) {
+					return uid
+				}
+				return prev(path, info)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		arrange func(*testing.T, *siteActionHost)
+		// problem is the path the refusal names, "" for a fix.
+		problem string
+	}{
+		{"normal site", func(*testing.T, *siteActionHost) {}, ""},
+		{"directory of root", owned("var/www/c/apps", 0), ""},
+		{"group-writable site", chmod("var/www/c", 0o775), "var/www/c"},
+		{"group-writable directory between", chmod("var/www/c/apps", 0o775), "var/www/c/apps"},
+		{"world-writable install", chmod(rel, 0o757), rel},
+		{"directory of another account", owned("var/www/c/apps", uidAlice), "var/www/c/apps"},
+		{"code of another account", owned(rel+"/wp-load.php", uidAlice), rel + "/wp-load.php"},
+		{"group-writable wp-settings.php", chmod(rel+"/wp-settings.php", 0o664), rel + "/wp-settings.php"},
+		{"group-writable wp-config.php", chmod(rel+"/wp-config.php", 0o664), rel + "/wp-config.php"},
+		{"linked wp-cron.php", replace(rel+"/wp-cron.php", func(p string) error {
+			return os.Symlink("wp-load.php", p)
+		}), rel + "/wp-cron.php"},
+		{"wp-cron.php is a directory", replace(rel+"/wp-cron.php", func(p string) error { return os.Mkdir(p, 0o755) }), rel + "/wp-cron.php"},
+		{"missing wp-load.php", replace(rel+"/wp-load.php", func(string) error { return nil }), rel + "/wp-load.php"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			withPerfFixRoots(t, t.TempDir())
+			wpConfig, _ := h.siteWordPress(t, rel)
+			before, err := os.ReadFile(wpConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.arrange(t, h)
+			rec := &crontabRecorder{}
+			mock := rec.mock()
+			commands := 0
+			read, install := mock.runAllowNonZero, mock.run
+			mock.runAllowNonZero = func(name string, args ...string) ([]byte, error) { commands++; return read(name, args...) }
+			mock.run = func(name string, args ...string) ([]byte, error) { commands++; return install(name, args...) }
+			withMockCmd(t, mock)
+			res := h.operator(nil).FixDisableWPCron(wpConfig, fixPerfAllowedRoots, WPCronFixOptions{PHPBin: "/usr/bin/php"})
+			after, err := os.ReadFile(wpConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.problem == "" {
+				if !res.Success || rec.installCalls != 1 || string(after) == string(before) {
+					t.Errorf("result %+v, %d crontab edits", res, rec.installCalls)
+				}
+				return
+			}
+			if res.Success || !res.Refused {
+				t.Errorf("result %+v, want a refusal", res)
+			}
+			for _, want := range []string{h.p(tc.problem) + " ", "Nothing was changed", "by hand"} {
+				if !strings.Contains(res.Error, want) {
+					t.Errorf("error %q, want %q", res.Error, want)
+				}
+			}
+			if commands != 0 || string(after) != string(before) {
+				t.Errorf("a refusal ran %d commands, wp-config.php %q", commands, after)
+			}
+		})
+	}
+}
+
+// Below today's fix roots the fix asks for none of that.
+func TestWPCronFixBelowFixRootsIsUnchanged(t *testing.T) {
+	h := newSiteActionHost(t)
+	wpConfig, _ := h.siteWordPress(t, "var/www/c")
+	withPerfFixRoots(t, h.p("var/www/c"))
+	if err := os.Chmod(h.p("var/www/c"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	withMockCmd(t, (&crontabRecorder{}).mock())
+	if res := h.operator(nil).FixDisableWPCron(wpConfig, fixPerfAllowedRoots, WPCronFixOptions{PHPBin: "/usr/bin/php"}); !res.Success {
+		t.Errorf("result %+v", res)
 	}
 }
