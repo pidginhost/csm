@@ -761,8 +761,9 @@ type wpAccount struct {
 	home string
 }
 
-// LookupUser can retain old names after account changes. A command needs
-// current, unambiguous mappings in both directions from the same read.
+// LookupUser can retain old names after account changes, so a command reads the
+// current ones. Logins may share a UID, as Plesk's extra FTP accounts do. The
+// first one names it, as in the system's own lookup.
 func wpCommandAccounts() (map[string]wpAccount, map[uint32]string, error) {
 	data, err := os.ReadFile(defaultUIDCache.path)
 	if err != nil {
@@ -780,9 +781,7 @@ func wpCommandAccounts() (map[string]wpAccount, map[uint32]string, error) {
 		} else {
 			accounts[name] = wpAccount{uid, filepath.Clean(fields[5])}
 		}
-		if _, duplicate := names[uid]; duplicate {
-			names[uid] = ""
-		} else {
+		if _, shared := names[uid]; !shared {
 			names[uid] = name
 		}
 	}
@@ -830,14 +829,24 @@ func wpCommandUser(wpConfig string) (string, error) {
 	}
 	root, user, known := accountRootOf(wpConfig)
 	home := filepath.Join(root, user)
-	if !known {
+	var info os.FileInfo
+	var valid bool
+	if known {
+		// Root may link this directory or its parents to another disk. The
+		// account controls only what is below.
+		info, err = osFS.Lstat(home)
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			info, err = osFS.Stat(home)
+		}
+		valid = err == nil && info.IsDir()
+	} else {
 		home, err = wpMappedHome(wpConfig, accounts)
 		if err != nil {
 			return "", err
 		}
 		user = filepath.Base(home)
+		info, valid, err = inspectHome(home)
 	}
-	info, valid, err := inspectHome(home)
 	if err != nil {
 		return "", fmt.Errorf("account of the WordPress install: %w", err)
 	}
@@ -863,7 +872,7 @@ func wpCommandUser(wpConfig string) (string, error) {
 		return "", fmt.Errorf("invalid WordPress site owner: %q", user)
 	}
 	account := accounts[user]
-	if account.uid == 0 || names[account.uid] != user || (stat != nil && stat.Uid != 0 && stat.Uid != account.uid) {
+	if account.uid == 0 || (stat != nil && stat.Uid != 0 && stat.Uid != account.uid) {
 		return "", fmt.Errorf("inconsistent WordPress site owner: %q", user)
 	}
 	return user, nil

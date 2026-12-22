@@ -32,6 +32,14 @@ func (o wpOwnerOS) Lstat(name string) (os.FileInfo, error) {
 	return info, err
 }
 
+func (o wpOwnerOS) Stat(name string) (os.FileInfo, error) {
+	info, err := o.OS.Stat(name)
+	if uid, ok := o.uids[name]; ok && err == nil {
+		return wpOwnerInfo{info, uid}, nil
+	}
+	return info, err
+}
+
 func TestWPCommandUserIsTheAccountOwner(t *testing.T) {
 	const alice, bob = 10001, 10002
 	for _, tc := range []struct {
@@ -53,7 +61,8 @@ func TestWPCommandUserIsTheAccountOwner(t *testing.T) {
 		{"config of another account", "vhosts", "vhosts/alice.example.test/httpdocs", platform.PanelPlesk, alice, bob, ""},
 		{"account directory of root", "vhosts", "vhosts/default/httpdocs", platform.PanelPlesk, 0, 0, ""},
 		{"owner without a name", "vhosts", "vhosts/alice.example.test/httpdocs", platform.PanelPlesk, 10009, 10009, ""},
-		{"ambiguous vhost owner", "vhosts", "vhosts/example.test/httpdocs", platform.PanelPlesk, 10003, 10003, ""},
+		{"vhost owner with a second login", "vhosts", "vhosts/example.test/httpdocs", platform.PanelPlesk, 10003, 10003, "eve"},
+		{"home whose UID has a second login", "home", "home/tom/public_html", platform.PanelNone, 10003, 10003, "tom"},
 		{"ambiguous login", "home", "home/sam/public_html", platform.PanelNone, 10004, 10004, ""},
 		{"registered home on another volume", "data", "data/alice/public_html/home/bob", platform.PanelCPanel, alice, bob, "alice"},
 		{"registered home outside every base", "home", "data/alice/public_html", platform.PanelCPanel, alice, bob, "alice"},
@@ -116,18 +125,44 @@ func TestWPCommandUserRegisteredPartition(t *testing.T) {
 	}
 }
 
-func TestWPCommandUserRequiresAccountDirectory(t *testing.T) {
-	base := t.TempDir()
-	withAccountHomeRoots(t, base)
-	target := filepath.Join(t.TempDir(), "site")
-	wpDiscoveryConfig(t, target)
-	home := filepath.Join(base, "example.test")
-	wpDiscoverySymlink(t, target, home)
-	config := filepath.Join(home, "wp-config.php")
-	withMockPasswd(t, "alice:x:10001:10001::/data/alice:/bin/sh\n")
-	withMockOS(t, wpOwnerOS{osFS, map[string]uint32{home: 10001, config: 10001}})
-	if got, err := wpCommandUser(config); err == nil {
-		t.Fatalf("accepted symlink as account directory for %q", got)
+func TestWPCommandUserFollowsLinksAboveTheAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, account string
+		panel               platform.Panel
+		linkBase            bool
+	}{
+		{"account in a home layout", "home", "alice", platform.PanelCPanel, false},
+		{"home layout", "home", "alice", platform.PanelCPanel, true},
+		{"subscription", "vhosts", "example.test", platform.PanelPlesk, false},
+		{"subscriptions", "vhosts", "example.test", platform.PanelPlesk, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withInventoryPanel(t, tc.panel)
+			root := t.TempDir()
+			base, disk := filepath.Join(root, tc.base), filepath.Join(root, "disk")
+			withAccountHomeRoots(t, base)
+			home := filepath.Join(base, tc.account)
+			wpDiscoveryConfig(t, filepath.Join(disk, tc.account, "site"))
+			if tc.linkBase {
+				wpDiscoverySymlink(t, disk, base)
+			} else {
+				if err := os.Mkdir(base, 0755); err != nil {
+					t.Fatal(err)
+				}
+				wpDiscoverySymlink(t, filepath.Join(disk, tc.account), home)
+			}
+			withMockPasswd(t, "alice:x:10001:10001::"+home+":/bin/sh\nbob:x:10002:10002::/b:/bin/sh\n")
+			config := filepath.Join(home, "site", "wp-config.php")
+			uids := map[string]uint32{home: 10001, config: 10001}
+			withMockOS(t, wpOwnerOS{osFS, uids})
+			if got, err := wpCommandUser(config); err != nil || got != "alice" {
+				t.Fatalf("got %q, %v, want alice", got, err)
+			}
+			uids[home] = 10002
+			if got, err := wpCommandUser(config); err == nil {
+				t.Fatalf("accepted another owner of the directory for %q", got)
+			}
+		})
 	}
 }
 
