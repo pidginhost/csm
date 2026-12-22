@@ -28,14 +28,15 @@ var (
 	discoverSiteRoots  = ResolveSiteRoots
 )
 
-// PinSiteDiscoveryForTest makes site discovery see no running web server
-// and no account owner, and returns a function that restores it. Only the
+// PinSiteDiscoveryForTest makes site discovery see no web server and no
+// account owner, and returns a function that restores it. Only the
 // configured roots are found, all unattributed. For tests only: a test
 // host's sites and accounts are never the ones a test describes.
 func PinSiteDiscoveryForTest() func() {
 	prevPlatform, prevOwner := siteRootsPlatform, siteOwner
 	siteRootsPlatform = func() platform.Info {
 		info := platform.Detect()
+		info.WebServer = platform.WSNone
 		info.ApacheState, info.NginxState = platform.ServiceInactive, platform.ServiceInactive
 		return info
 	}
@@ -73,8 +74,10 @@ const (
 	remedySiteMainFile    = "Set web_server.config_dir to the directory holding the main configuration file."
 	remedySiteLiteSpeed   = "Add each LiteSpeed site directory to account_roots and restart CSM, so scans and real-time monitoring cover it. Discovery stays incomplete while LiteSpeed is the web server, because CSM cannot tell whether that list is complete."
 	remedySiteConfigured  = "Create the directory or correct the account_roots entry."
-	remedySitePattern     = "Correct this entry. Until then every account_roots entry outside /home is scan-only: CSM refuses manual fixes and restores under all of them."
+	remedySitePattern     = "Correct this entry. Until then CSM refuses manual fixes and restores under every account_roots entry outside /home."
 	remedySiteTreeOwner   = "Give every directory above the site to root or to the site's owner. For example, when www-data owns /var/www and another user owns a site below it, change the owner of /var/www itself to root, not of its contents."
+	remedySiteSharedAll   = "Remove write access for other users from the directory that holds this entry. If it must stay shared, such as /tmp, point the directive at a path outside it."
+	remedySiteSharedGroup = "Remove group write access from the directory that holds this entry, or set the sticky bit on that directory."
 	remedySiteCancelled   = "Run the command again; each run repeats discovery."
 )
 

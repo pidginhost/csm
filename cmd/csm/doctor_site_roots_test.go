@@ -49,7 +49,7 @@ func TestSiteRootsDoctorSummary(t *testing.T) {
 		message  []string
 	}{
 		{"complete", checks.SiteRoots{Roots: []checks.SiteRoot{site, siteRoot("/srv/b", declared)}, Complete: true},
-			"ok", []string{"site directories found: 2", "discovery complete", "real-time monitoring", "outside /home", "account_roots"}},
+			"ok", []string{"site directories found: 2", "discovery complete", "real-time monitoring", "manually clean or restore", "outside /home", "account_roots", "write grant", "custom account roots guide"}},
 		{"complete empty", checks.SiteRoots{Complete: true}, "warn", []string{"site directories found: 0", "discovery complete", "no running Apache or Nginx"}},
 		{"absent directory", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{absent}, Complete: true},
 			"ok warn", []string{"discovery complete"}},
@@ -162,7 +162,7 @@ func TestSiteRootsDoctorConditionalSites(t *testing.T) {
 	if len(got) != 2 || got[0].Status != "ok" || got[1].Status != "warn" || got[1].Fix == "" {
 		t.Fatalf("checks:\n%s", siteRows(got))
 	}
-	if m := got[1].Message; !strings.Contains(m, `/srv/ssl\x1b[31m\u202e\xff (/etc/apache2/ssl\x1b.conf:7)`) || !strings.Contains(m, "scan-only") ||
+	if m := got[1].Message; !strings.Contains(m, `/srv/ssl\x1b[31m\u202e\xff (/etc/apache2/ssl\x1b.conf:7)`) || strings.Contains(m, "scan-only") ||
 		strings.Contains(m, "/srv/both") || strings.Contains(m, "/srv/configured") {
 		t.Fatalf("message = %q", m)
 	}
@@ -174,6 +174,45 @@ func TestSiteRootsDoctorConditionalSites(t *testing.T) {
 	got = siteRootsDoctorChecks(checks.SiteRoots{Complete: true, Roots: many})
 	if len(got) != 2 || !strings.Contains(got[1].Message, "conditional configuration: 9") || !strings.Contains(got[1].Message, "and 4 more") {
 		t.Fatalf("checks:\n%s", siteRows(got))
+	}
+}
+
+// The row claims only what the declaration does not authorize: file actions
+// in /home work without account_roots, and automatic responses ignore
+// discovery everywhere.
+func TestSiteRootsDoctorConditionalAdvice(t *testing.T) {
+	cond := checks.SiteSource{File: "/etc/apache2/a.conf", Line: 7, Conditional: true}
+	for _, tc := range []struct {
+		name    string
+		paths   []string
+		outside bool
+	}{
+		{"under home", []string{"/home/alice/public_html"}, false},
+		{"outside home", []string{"/srv/a"}, true},
+		{"both", []string{"/home/alice/public_html", "/srv/a"}, true},
+		{"further partition", []string{"/home2/alice/public_html"}, true},
+		{"home prefix", []string{"/homestead/a"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var roots []checks.SiteRoot
+			for _, path := range tc.paths {
+				roots = append(roots, siteRoot(path, cond))
+			}
+			got := siteRootsDoctorChecks(checks.SiteRoots{Complete: true, Roots: roots})
+			if len(got) != 2 || got[1].Status != "warn" {
+				t.Fatalf("checks:\n%s", siteRows(got))
+			}
+			row := got[1]
+			if strings.Contains(row.Message, "scan-only") || !strings.Contains(row.Message, "real-time monitoring and automatic responses are unchanged") {
+				t.Errorf("message = %q, want coverage and responses unchanged", row.Message)
+			}
+			if strings.Contains(row.Message, "does not authorize manual cleanup or restore outside /home") != tc.outside {
+				t.Errorf("message = %q, want the manual limit %t", row.Message, tc.outside)
+			}
+			if strings.Contains(row.Fix, "account_roots") != tc.outside || strings.Contains(row.Fix, "no action is needed") == tc.outside {
+				t.Errorf("fix = %q, want account_roots %t", row.Fix, tc.outside)
+			}
+		})
 	}
 }
 

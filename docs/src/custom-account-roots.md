@@ -80,7 +80,7 @@ If the command cannot find a narrow, root-controlled ancestor, move the accounts
 
 On hosts without a panel, the `web server sites` line says how many site directories CSM found in the Apache and Nginx configuration and in `account_roots`. The lines after it name each site CSM could not resolve, with the fix. See [Doctor](cli.md#web-server-sites).
 
-These sites get scans and real-time monitoring without an entry here. To clean or restore files in a site outside `/home`, add it to `account_roots` and install the write grant. Doctor does not check write access for sites that only the web server configuration names.
+These sites get scans and real-time monitoring without an entry here. To manually clean or restore files in a site outside `/home`, add it to `account_roots` and install the write grant. Doctor does not check write access for sites that only the web server configuration names.
 
 If one `account_roots` pattern is invalid, doctor names it and stops at the configuration check. Until you correct it, CSM refuses manual fixes and restores under every configured root outside `/home`.
 

@@ -16,6 +16,9 @@ import (
 // warnings cannot push out a failure; the rest are counted.
 const siteIssueCap = 20
 
+// Fixes and restores always include /home on a host without a panel.
+const manualSiteActionAdvice = "to manually clean or restore files in a site outside /home, add it to account_roots and install the service write grant; see the custom account roots guide"
+
 // doctorSiteRoots reports the sites CSM finds in the web server
 // configuration. Panel hosts take their sites from the panel.
 func doctorSiteRoots(cfg *config.Config) []DoctorCheck {
@@ -72,7 +75,7 @@ func siteRootsDoctorChecks(snap checks.SiteRoots) []DoctorCheck {
 		summary.Fix = "if this host serves sites, start its web server or add the site directories to account_roots; otherwise no action is needed"
 	}
 	if len(snap.Roots) > 0 {
-		summary.Message += "; scans cover the sites found, and real-time monitoring covers those present when CSM started; to clean or restore files in a site outside /home, add it to account_roots"
+		summary.Message += "; scans cover the sites found, and real-time monitoring covers those present when CSM started; " + manualSiteActionAdvice
 	}
 	return append(append([]DoctorCheck{summary}, rows...), conditionalSitesDoctorChecks(snap.Roots)...)
 }
@@ -108,19 +111,25 @@ func siteSourceLocation(src checks.SiteSource) string {
 // covers. Unlike issues, roots carry raw names.
 func conditionalSitesDoctorChecks(roots []checks.SiteRoot) []DoctorCheck {
 	var sites []string
+	outside := false
 	for _, r := range roots {
 		if len(r.Sources) > 0 && !slices.ContainsFunc(r.Sources, func(s checks.SiteSource) bool { return !s.Conditional }) {
 			sites = append(sites, checks.EscapeSiteText(r.Path+" ("+siteSourceLocation(r.Sources[0])+")"))
+			outside = outside || !servicePathWithin(r.Path, "/home")
 		}
 	}
 	if len(sites) == 0 {
 		return nil
 	}
+	limit, fix := "", "no action is needed; if the web server should use these sites, check that the condition applies"
+	if outside {
+		limit, fix = ", but such a declaration does not authorize manual cleanup or restore outside /home", manualSiteActionAdvice
+	}
 	return []DoctorCheck{{
 		Name:   "web server sites: conditional",
 		Status: "warn",
-		Message: fmt.Sprintf("site directories found only in conditional configuration: %d; CSM cannot confirm that the web server uses them, so these declarations are scan-only: %s",
-			len(sites), cageNameList(sites)),
-		Fix: "to clean or restore files in one of these sites, add it to account_roots",
+		Message: fmt.Sprintf("site directories found only in conditional configuration: %d; CSM cannot confirm that the web server uses them; scans, real-time monitoring and automatic responses are unchanged%s: %s",
+			len(sites), limit, cageNameList(sites)),
+		Fix: fix,
 	}}
 }

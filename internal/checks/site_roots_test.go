@@ -340,3 +340,18 @@ func TestInheritedVariablePathIsMarked(t *testing.T) {
 		t.Fatalf("issues = %+v, want the main server and virtual host lines, both marked", issues)
 	}
 }
+
+// The build host's own web server is never the one a test describes.
+func TestPinSiteDiscoveryIgnoresHostLiteSpeed(t *testing.T) {
+	platform.ResetForTest()
+	t.Cleanup(platform.ResetForTest)
+	panel, server := platform.PanelNone, platform.WSLiteSpeed
+	platform.SetOverrides(platform.Overrides{Panel: &panel, WebServer: &server})
+	if got := platform.Detect().WebServer; got != platform.WSLiteSpeed {
+		t.Fatalf("fixture detects %q, want LiteSpeed", got)
+	}
+	t.Cleanup(PinSiteDiscoveryForTest())
+	if got := ResolveSiteRoots(context.Background(), nil); !got.Complete || len(got.Issues) != 0 {
+		t.Fatalf("pinned discovery = %+v, want complete and empty", got)
+	}
+}

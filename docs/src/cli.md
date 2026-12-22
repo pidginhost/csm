@@ -226,7 +226,7 @@ The line says whether discovery is complete. While it is incomplete, scans still
 
 A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist is a WARN and does not make discovery incomplete. Doctor lists up to 20 problems of each status and counts the rest.
 
-The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them, so the declaration is scan-only.
+The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them. Scans, real-time monitoring and automatic responses are unchanged. Outside `/home`, such a declaration does not authorize manual cleanup or restore: add the site to `account_roots` and install the [service write grant](custom-account-roots.md#service-write-access). Sites under `/home` need no entry.
 
 Native LiteSpeed configuration is not read, so this check fails while LiteSpeed is the web server. Its sites still get scans and real-time monitoring when `account_roots` lists them.
 

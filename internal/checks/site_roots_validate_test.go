@@ -474,6 +474,52 @@ func TestResolveSiteRootPathRootLinkInGroupWritableDir(t *testing.T) {
 	}
 }
 
+// Each remedy names a change that works in every case it is shown for. The
+// sticky bit does not help a link another user owns, so only the group
+// case offers it.
+func TestResolveSiteRootPathSharedDirectoryRemedies(t *testing.T) {
+	const others, group = "write access for other users", "group write access"
+	for _, tc := range []struct {
+		name         string
+		mode, fixed  os.FileMode
+		cand, remedy string
+	}{
+		{"directory", 0o777, 0o775, "var/www/plain", others},
+		{"root link", 0o777, 0o755, "var/www/html", others},
+		{"foreign link in a sticky directory", 0o777 | os.ModeSticky, 0o755, "var/www/tenant", others},
+		{"root link and group", 0o775, 0o755, "var/www/html", group},
+		{"root link and group, sticky", 0o775, 0o775 | os.ModeSticky, "var/www/html", "sticky bit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSiteRootFixture(t)
+			www := f.dir(t, "var/www")
+			f.dir(t, "var/www/plain")
+			f.dir(t, "usr/share/nginx/html")
+			f.dir(t, "alice/www")
+			f.own(uidAlice, "alice", "alice/www", "var/www/tenant")
+			f.link(t, f.p("usr/share/nginx/html"), "var/www/html")
+			f.link(t, "../../alice/www", "var/www/tenant")
+			f.gids[www] = 1001
+			if err := os.Chmod(www, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			_, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p(tc.cand)))
+			if ok || len(issues) != 1 || issues[0].Reason != "entry can be replaced in a shared directory" {
+				t.Fatalf("issues %q, want the shared directory gap", f.issueRows(issues))
+			}
+			if r := issues[0].Remedy; !strings.Contains(r, tc.remedy) || strings.Contains(r, others) && strings.Contains(r, "sticky") {
+				t.Errorf("remedy = %q, want %q", r, tc.remedy)
+			}
+			if err := os.Chmod(www, tc.fixed); err != nil {
+				t.Fatal(err)
+			}
+			if _, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p(tc.cand))); !ok {
+				t.Errorf("still refused after the change: %q", f.issueRows(issues))
+			}
+		})
+	}
+}
+
 func TestResolveSiteRootPathUserDirHomeSwap(t *testing.T) {
 	f := newSiteRootFixture(t)
 	userDirHomes("alice")(t, f.root)

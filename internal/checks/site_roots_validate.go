@@ -99,13 +99,13 @@ func (w *siteRootWalk) observe(path, name, target string, info os.FileInfo) {
 	// faces the owner checks and the replay.
 	case parent.Mode().Perm()&0o002 != 0 && (parent.Mode()&os.ModeSticky == 0 ||
 		target != "" && st.Uid != 0 && st.Uid != siteRootUID(parent)):
-		w.treeIssue = &siteRootFailure{path, "entry can be replaced in a shared directory", remedySiteRootPath, siteRootFailGap}
+		w.treeIssue = &siteRootFailure{path, "entry can be replaced in a shared directory", remedySiteSharedAll, siteRootFailGap}
 	// A member of a non-root group could rename a root-owned link here and
 	// give it root's authority, unless the sticky bit keeps root's entries.
 	// Directories still face the owner checks.
 	case target != "" && st.Uid == 0 && siteRootUID(parent) == 0 && parent.Mode()&os.ModeSticky == 0 &&
 		parent.Mode().Perm()&0o020 != 0 && parent.Sys().(*syscall.Stat_t).Gid != 0:
-		w.treeIssue = &siteRootFailure{path, "entry can be replaced in a shared directory", remedySiteRootPath, siteRootFailGap}
+		w.treeIssue = &siteRootFailure{path, "entry can be replaced in a shared directory", remedySiteSharedGroup, siteRootFailGap}
 	case w.tenantUID == 0 && target == "":
 		w.tenantUID = st.Uid
 	case w.tenantUID != 0 && st.Uid != 0 && st.Uid != w.tenantUID:
