@@ -515,37 +515,154 @@ func webRootPatternsChecked(cfg *config.Config) ([]string, bool) {
 //     Explicit config always wins.
 //  2. On cPanel hosts (detected via platform.Detect), fall back to
 //     /home/*/public_html for backward compatibility.
-//  3. On non-cPanel hosts with no config, return an empty list. Callers
-//     should treat this as "no scanning" and skip cleanly.
+//  3. On non-cPanel hosts with no config, return an empty list.
 //
-// Each returned path is an absolute directory that exists on disk.
+// Realtime monitors do not read site discovery yet, so this never adds
+// discovered sites. Each returned path is an absolute directory that exists
+// on disk.
 func ResolveWebRoots(cfg *config.Config) []string {
-	return webRootsWithFileGlob(cfg, osFS.Glob)
-}
-
-// ResolveScanWebRoots prunes jail mounts during discovery for filesystem
-// scans and remediation. Realtime monitors use the full mapping above.
-func ResolveScanWebRoots(cfg *config.Config) []string {
-	return webRootsWithFileGlob(cfg, scanGlob)
-}
-
-func webRootsWithFileGlob(cfg *config.Config, glob func(string) ([]string, error)) []string {
-	roots, _ := resolveWebRootsWithGlob(cfg, func(pattern string) ([]string, bool) {
-		matches, err := glob(pattern)
-		return matches, err == nil
-	})
+	roots, _, _ := configuredWebRoots(cfg, fileGlob(osFS.Glob))
 	return roots
 }
 
-// Stateful scans must distinguish an unreadable root from a removed one.
-func resolveWebRootsChecked(cfg *config.Config) ([]string, bool) {
-	return resolveWebRootsWithGlob(cfg, checkedWebRootGlob)
+// ResolveScanWebRoots returns the roots ordinary filesystem scans walk,
+// pruning jail mounts. On a host without a panel it adds the sites a fresh
+// discovery finds.
+func ResolveScanWebRoots(cfg *config.Config) []string {
+	roots, _ := scanWebRoots(context.Background(), cfg)
+	return webRootPaths(roots)
 }
 
-func resolveWebRootsWithGlob(cfg *config.Config, glob func(string) ([]string, bool)) ([]string, bool) {
+// ResolveFixWebRoots returns the configured roots, or the cPanel default,
+// with jail mounts pruned. File fixes stay inside them: a discovered site
+// carries no fix authority yet.
+func ResolveFixWebRoots(cfg *config.Config) []string {
+	roots, _, _ := configuredWebRoots(cfg, fileGlob(scanGlob))
+	return roots
+}
+
+func scanWebRoots(ctx context.Context, cfg *config.Config) ([]docrootScanRoot, bool) {
+	return webRootSet(ctx, cfg, fileGlob(scanGlob))
+}
+
+// Stateful scans must distinguish an unreadable root from a removed one.
+func resolveWebRootsChecked(ctx context.Context, cfg *config.Config) ([]string, bool) {
+	roots, complete := webRootSet(ctx, cfg, checkedWebRootGlob)
+	return webRootPaths(roots), complete
+}
+
+func fileGlob(glob func(string) ([]string, error)) func(string) ([]string, bool) {
+	return func(pattern string) ([]string, bool) {
+		matches, err := glob(pattern)
+		return matches, err == nil
+	}
+}
+
+func webRootPaths(roots []docrootScanRoot) []string {
+	paths := make([]string, len(roots))
+	for i, root := range roots {
+		paths[i] = root.path
+	}
+	return paths
+}
+
+// webRootSet returns the roots a scan visits. complete is false when any
+// part could not be read, so a stateful caller keeps what it cannot prove
+// gone. On a host without a panel the run's discovery adds every site the
+// web servers declare. Each root is then attributed to its owner, never to
+// a name in its path.
+func webRootSet(ctx context.Context, cfg *config.Config, glob func(string) ([]string, bool)) ([]docrootScanRoot, bool) {
+	paths, infos, complete := configuredWebRoots(cfg, glob)
+	if platform.Detect().Panel != platform.PanelNone {
+		roots := make([]docrootScanRoot, len(paths))
+		for i, path := range paths {
+			roots[i] = docrootScanRoot{path: path, account: accountFromPath(filepath.Clean(path))}
+		}
+		return roots, complete
+	}
+
+	snap := siteRootsFrom(ctx, cfg)
+	complete = complete && discoveryComplete(snap)
+	byID := make(map[siteDirectoryID]int, len(snap.Roots))
+	for i, rec := range snap.Roots {
+		byID[siteDirectoryID{rec.Dev, rec.Ino}] = i
+	}
+	roots := make([]docrootScanRoot, 0, len(paths)+len(snap.Roots))
+	seenID := make(map[siteDirectoryID]bool, len(paths))
+	seenPath := make(map[string]bool, len(paths))
+	for i, path := range paths {
+		root := docrootScanRoot{path: path}
+		// A configured link and the discovered target are one site.
+		if id, _, ok := configuredIdentity(infos[i]); ok {
+			seenID[id] = true
+			if rec, found := byID[id]; found {
+				root.account = siteRootAccount(snap.Roots[rec])
+			}
+		}
+		seenPath[filepath.Clean(path)] = true
+		roots = append(roots, root)
+	}
+	for _, rec := range snap.Roots {
+		id := siteDirectoryID{rec.Dev, rec.Ino}
+		if seenID[id] || seenPath[rec.Path] {
+			continue
+		}
+		// The snapshot may be older than this scan. Never walk a directory
+		// that took the place of the one discovery checked.
+		if !siteRootUnchanged(rec) {
+			complete = false
+			continue
+		}
+		roots = append(roots, docrootScanRoot{path: rec.Path, account: siteRootAccount(rec)})
+	}
+	return roots, complete
+}
+
+// discoveryComplete reports whether the snapshot proves that every served
+// site was found. Its account_roots issues concern write authority: the
+// scan judges its own expansion of those patterns.
+func discoveryComplete(snap SiteRoots) bool {
+	if snap.Complete {
+		return true
+	}
+	gaps := 0
+	for _, issue := range snap.Issues {
+		if issue.Severity != SiteIssueGap {
+			continue
+		}
+		if issue.Source.Kind != "account_roots" {
+			return false
+		}
+		gaps++
+	}
+	return gaps > 0
+}
+
+// siteRootAccount is the tenant a root's findings belong to. An owner
+// named only by a source without account authority stays unattributed.
+func siteRootAccount(rec SiteRoot) string {
+	if rec.Uses()&SiteUseAccountResponse == 0 {
+		return ""
+	}
+	return rec.Account
+}
+
+func siteRootUnchanged(rec SiteRoot) bool {
+	info, err := siteRootReopen(rec.Path)
+	if err != nil {
+		return false
+	}
+	id, uid, ok := configuredIdentity(info)
+	return ok && id == siteDirectoryID{rec.Dev, rec.Ino} && uid == rec.UID
+}
+
+// configuredWebRoots expands the configured patterns, or the cPanel
+// default, into existing directories and the stat of each.
+func configuredWebRoots(cfg *config.Config, glob func(string) ([]string, bool)) ([]string, []os.FileInfo, bool) {
 	patterns, complete := webRootPatternsChecked(cfg)
 
 	var roots []string
+	var infos []os.FileInfo
 	seen := make(map[string]struct{})
 	for _, pattern := range patterns {
 		matches, patternComplete := glob(pattern)
@@ -568,9 +685,10 @@ func resolveWebRootsWithGlob(cfg *config.Config, glob func(string) ([]string, bo
 			}
 			seen[m] = struct{}{}
 			roots = append(roots, m)
+			infos = append(infos, info)
 		}
 	}
-	return roots, complete
+	return roots, infos, complete
 }
 
 // fakeDirEntry wraps os.FileInfo to implement os.DirEntry.

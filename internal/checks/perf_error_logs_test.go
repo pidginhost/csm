@@ -13,6 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -30,6 +31,8 @@ type errorLogFixture struct {
 
 func newErrorLogFixture(t *testing.T) *errorLogFixture {
 	t.Helper()
+	// The domain map is cPanel's; a host without a panel never reads it.
+	withInventoryPanel(t, platform.PanelCPanel)
 	home := filepath.Join(t.TempDir(), "home")
 	fx := &errorLogFixture{home: home, main: filepath.Join(home, "alice", "public_html")}
 	if err := os.MkdirAll(fx.main, 0o755); err != nil {

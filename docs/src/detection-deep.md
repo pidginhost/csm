@@ -969,7 +969,7 @@ These checks are skipped on plain Linux. On cPanel, `/home` below also stands fo
 | `email_mail_filters` | It reads per-mailbox Exim filters under `/home/*/etc/<domain>/<localpart>/filter` and domain filters under `/etc/vfilters`. |
 | `open_basedir` | It reads EA-PHP `php.ini` under `/opt/cpanel/ea-php*/`. |
 | `php_config_changes` | It recursively scans `.user.ini` and `php.ini` below account web roots. Incomplete walks emit a coverage finding and preserve prior findings. |
-| `perf_wp_config`, `perf_wp_transients`, `perf_wp_cron`, `perf_php_handler` | WordPress and PHP handler introspection via cPanel's EA-PHP layout. The WP-Cron check also uses cPanel's domain map for addon and subdomain roots. |
+| `perf_php_handler` | PHP handler introspection via cPanel's EA-PHP layout. |
 
 The shared WordPress discovery looks in these places:
 
@@ -987,13 +987,46 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 | `filesystem`, `webshells` | fanotify and file-tree scans over `/home`, `/tmp`, `/dev/shm`. |
 | `rpm_integrity` | It dispatches to `rpm -V` on RHEL family or `debsums` / `dpkg --verify` on Debian family. |
 | `waf_status` | It detects ModSecurity on Apache, Nginx, and LiteSpeed across all supported distros. |
-| `perf_mysql_config`, `perf_redis_config`, `perf_error_logs` | They rely on standard service locations. |
+| `perf_mysql_config`, `perf_redis_config` | They rely on standard service locations. |
+| `perf_error_logs`, `perf_wp_config`, `perf_wp_transients`, `perf_wp_cron` | They walk the web roots. On cPanel the error-log and WP-Cron checks also use the domain map for addon and subdomain roots. On a host without a panel they walk the [served sites](#sites-served-by-apache-and-nginx). |
+| `yara_deep` | The scheduled YARA sweep and its JavaScript and PHP passes walk the same web roots. |
 | `perf_wp_myisam` | It uses shared WordPress discovery in the deep tier, including account home layouts when no panel map is available. |
 | `java_runtime_exposure` | It reads running processes and Java runtime files. Containers and CageFS are included. |
 
-### Generic web roots on plain Linux
+<a id="generic-web-roots-on-plain-linux"></a>
 
-Operators on plain Linux can point `perf_error_logs`, `perf_wp_config`, `perf_wp_transients`, and `perf_wp_cron` at generic web roots with the `account_roots` glob list (see [configuration.md](configuration.md)). The remaining account and CMS scans still assume the cPanel `/home/*/public_html` layout.
+### Sites served by Apache and Nginx
+
+On a host without a panel, CSM reads the configuration of the running Apache and Nginx servers to find the sites they serve. These scans use the result:
+
+- the scheduled YARA sweep and its JavaScript and PHP passes
+- `perf_error_logs`, `perf_wp_config`, `perf_wp_transients` and `perf_wp_cron`
+- the check for programs started from a document root
+
+CSM reads these directives:
+
+- Apache: `DocumentRoot`, `Alias`, `ScriptAlias`, literal `AliasMatch` and `ScriptAliasMatch` targets, and `UserDir` directory names.
+- Nginx: `root` and `alias` in `http` servers and their locations.
+
+A stopped server is not read. Native LiteSpeed configuration is not read; list its sites in `account_roots`.
+
+`account_roots` adds to the served sites. It never removes one. A site inside another site is scanned once, as its own site.
+
+A finding is attributed to the account that owns the site directory, when that owner is a regular local account. Sites owned by root or a service account have no account.
+
+Each scheduled run reads the configuration again. A new or moved site is scanned from the next run. No restart is needed for these scans.
+
+Some problems leave the result incomplete:
+
+- CSM cannot tell whether a web server is running
+- a configuration file cannot be read or parsed
+- a directive uses a variable
+- a site directory is refused or unreadable
+- LiteSpeed is the host's web server
+
+The scans then still visit every site CSM could resolve. They keep earlier findings and baselines for anything they could not reach, until a complete run.
+
+Sites found this way get scans and findings only. Performance fixes stay inside `account_roots`. Real-time monitoring still uses only `account_roots`. The other account and CMS scans still use the account home layout. Hosts with cPanel, Plesk or DirectAdmin are not affected.
 
 ## Alert delivery
 

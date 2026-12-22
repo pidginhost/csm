@@ -205,7 +205,11 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	suspiciousNames := suspiciousExeNames
 	suspiciousCmdline := suspiciousCmdlinePatterns
 	suspiciousPaths := suspiciousExePaths
-	docroots := NewDocrootIndex(ResolveScanWebRoots(cfg))
+	roots, complete := scanWebRoots(ctx, cfg)
+	if !complete {
+		markCheckIncomplete(ctx, "suspicious_processes")
+	}
+	docroots := NewDocrootIndex(webRootPaths(roots))
 
 	procs, _ := osFS.Glob("/proc/[0-9]*/exe")
 	for _, exePath := range procs {

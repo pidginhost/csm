@@ -2,11 +2,13 @@
 
 `account_roots` tells CSM where account content lives. It accepts absolute, normalized directory paths or glob patterns.
 
+On hosts without a panel, scheduled scans also find the sites that Apache and Nginx serve; see [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). Those sites need no entry here to be scanned.
+
 A custom content tree needs a systemd write grant before the daemon can quarantine, clean, or restore files there. This page shows how to add the grant and how to check it.
 
 ## Apache user directories
 
-On plain hosts, keep listing the content directories in `account_roots`. A bare `UserDir enabled` does not specify a directory. Check the directory names in the main server and each virtual host before choosing a glob.
+On hosts without a panel, scheduled scans find user directories from the literal names in `UserDir` directives. A bare `UserDir enabled` does not specify a directory. Performance fixes and real-time rules still need the content directories in `account_roots`. Check the directory names in the main server and each virtual host before choosing a glob.
 
 A virtual host without a `UserDir` directive inherits the main server's user lists. A virtual host with its own directive uses its own lists. Apache compares those names without regard to case. If an alias depends on the request, list the actual content directories.
 

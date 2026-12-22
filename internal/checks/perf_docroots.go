@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 type docrootScanRoot struct {
@@ -26,8 +28,9 @@ func SetUserdataDomainsPathForTest(path string) func() {
 	return func() { userdataDomainsPath = prev }
 }
 
-// validatedDocroots lists the document roots the per-site performance checks
-// scan.
+// validatedDocroots lists the document roots a performance fix may write
+// under: the configured web roots and, on cPanel, every document root in
+// its domain map.
 //
 // ResolveWebRoots alone resolves to /home/*/public_html on cPanel, which misses
 // every addon domain: those are served from /home/<user>/<domain>/ and never
@@ -36,27 +39,45 @@ func SetUserdataDomainsPathForTest(path string) func() {
 // authoritative list, and is already how the exposed-files and php-config
 // checks enumerate document roots.
 //
-// Roots are de-duplicated and path-sorted. Nested roots stay in the list so
-// each gets its own full depth allowance; the scanner assigns the nested
-// subtree to the more-specific root to avoid duplicate work and findings.
+// Sites found by web server discovery are scanned but carry no fix
+// authority yet, so they are not listed here.
 func validatedDocroots(cfg *config.Config) []string {
-	rootSet, _ := validatedDocrootSet(cfg)
-	roots := make([]string, 0, len(rootSet))
-	for _, root := range rootSet {
-		roots = append(roots, root.path)
-	}
-	return roots
+	rootSet, _ := configuredDocrootSet(cfg)
+	return webRootPaths(rootSet)
 }
 
-// ResolveValidatedDocroots returns the same validated roots the scans use.
+// ResolveValidatedDocroots returns the roots validatedDocroots lists.
 // Remediation callers use it so a finding from an addon domain remains inside
 // the exact root authorized by cPanel's map.
 func ResolveValidatedDocroots(cfg *config.Config) []string {
 	return validatedDocroots(cfg)
 }
 
-func validatedDocrootSet(cfg *config.Config) ([]docrootScanRoot, bool) {
-	configured, complete := resolveWebRootsChecked(cfg)
+// validatedDocrootSet lists the document roots the per-site performance
+// checks scan. On a host without a panel these are the configured and
+// discovered sites, each attributed to its owner; a cPanel domain map left
+// on such a host says nothing about what it serves.
+//
+// Roots are de-duplicated and path-sorted. Nested roots stay in the list so
+// each gets its own full depth allowance; the scanner assigns the nested
+// subtree to the more-specific root to avoid duplicate work and findings.
+func validatedDocrootSet(ctx context.Context, cfg *config.Config) ([]docrootScanRoot, bool) {
+	if platform.Detect().Panel != platform.PanelNone {
+		return configuredDocrootSet(cfg)
+	}
+	roots, complete := webRootSet(ctx, cfg, checkedWebRootGlob)
+	byPath := make(map[string]docrootScanRoot, len(roots))
+	for _, root := range roots {
+		root.path = filepath.Clean(root.path)
+		if _, seen := byPath[root.path]; !seen {
+			byPath[root.path] = root
+		}
+	}
+	return sortedDocrootScanRoots(byPath), complete
+}
+
+func configuredDocrootSet(cfg *config.Config) ([]docrootScanRoot, bool) {
+	configured, _, complete := configuredWebRoots(cfg, checkedWebRootGlob)
 	byPath := make(map[string]docrootScanRoot, len(configured))
 	for _, root := range configured {
 		clean := filepath.Clean(root)

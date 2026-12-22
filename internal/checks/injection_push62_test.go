@@ -67,7 +67,7 @@ func TestScanWPConfigsDebugTrue(t *testing.T) {
 
 	cfg := &config.Config{}
 	var findings []alert.Finding
-	scanWPConfigs("/home/alice/public_html", "alice", cfg, 3, &findings)
+	scanWPConfigs(context.Background(), "/home/alice/public_html", "/home/alice/public_html", "alice", cfg, 3, nil, &findings)
 	if len(findings) == 0 {
 		t.Error("WP_DEBUG=true should produce a finding")
 	}

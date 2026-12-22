@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -87,6 +88,7 @@ func scanWPCronForTest(dir, account string, depth int, findings *[]alert.Finding
 // live host that was 177 of 277 installs -- every one of them still running
 // WP-Cron on page loads with no way for the fix to reach them.
 func TestWPCronScanCoversAddonDomainDocroots(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 
@@ -186,6 +188,7 @@ func TestWPCronNestedRootsAreScannedOnceWithoutLosingDepth(t *testing.T) {
 // symlinked root must not turn the shallow WordPress check into a walk outside
 // that account's home.
 func TestWPCronScanRejectsUnsafeCPanelDocroots(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	main := filepath.Join(home, "alice", "public_html")

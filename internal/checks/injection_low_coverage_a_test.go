@@ -650,7 +650,7 @@ func TestScanWPConfigsExcessiveMemoryAndInsecure(t *testing.T) {
 	cfg.Performance.WPMemoryLimitMaxMB = 512
 
 	var findings []alert.Finding
-	scanWPConfigs("/home/alice/public_html", "alice", cfg, 2, &findings)
+	scanWPConfigs(context.Background(), "/home/alice/public_html", "/home/alice/public_html", "alice", cfg, 2, nil, &findings)
 
 	hasMemory := false
 	hasExecTime := false
@@ -830,7 +830,7 @@ func TestFindWPTransientsWithResults(t *testing.T) {
 	critBytes := int64(10) * 1024 * 1024
 
 	var findings []alert.Finding
-	findWPTransients("/home/alice/public_html", warnBytes, critBytes, 2, &findings)
+	findWPTransients(context.Background(), "/home/alice/public_html", "/home/alice/public_html", warnBytes, critBytes, 2, nil, &findings)
 
 	hasHigh := false
 	hasWarn := false

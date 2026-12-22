@@ -279,7 +279,7 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 	w.phpGaps.recordCoverage = func(paths []string) {
 		recordCoverageGapPaths(ctx, logicalOwnerPHPTaintDeep, paths)
 	}
-	roots, rootsComplete := deepScanRoots(cfg)
+	roots, rootsComplete := deepScanRoots(ctx, cfg)
 
 	// Restarting the walk on updates would starve paths that sort last.
 	// Track a lap from the current position instead. Changed or unresolved
@@ -299,7 +299,7 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 		w.yaraConsumer.cur.RulesRootsHash = rootsHash
 	}
 
-	w.roots = roots
+	w.roots, w.rootsComplete = roots, rootsComplete
 	w.walk(roots)
 	if ctx.Err() != nil {
 		// The runner drops every finding a check returns after its budget
@@ -334,10 +334,13 @@ type yaraDeepWalk struct {
 	findings                              []alert.Finding
 
 	// Shared walk state. walkResume is the earliest dispatching resume point.
-	roots        []string
-	walkResume   string
-	softDeadline time.Time
-	stoppedEarly bool
+	roots []string
+	// rootsComplete is false when a root could not be resolved. Files under
+	// it were never reached, so no consumer may treat the pass as complete.
+	rootsComplete bool
+	walkResume    string
+	softDeadline  time.Time
+	stoppedEarly  bool
 	// observedPath and observedInfo are the identity last observed for a
 	// path, so a later failure on it can be pinned to that exact file.
 	observedPath string
@@ -452,8 +455,8 @@ func deepSubtreeCoveredAfter(resume, dir string) bool {
 
 // deepScanRoots returns the web roots deduplicated and in walk order, and
 // whether every root resolved.
-func deepScanRoots(cfg *config.Config) ([]string, bool) {
-	roots, rootsComplete := resolveWebRootsChecked(cfg)
+func deepScanRoots(ctx context.Context, cfg *config.Config) ([]string, bool) {
+	roots, rootsComplete := resolveWebRootsChecked(ctx, cfg)
 	normalizedRoots := roots[:0]
 	seenRoots := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
@@ -859,7 +862,7 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 		// scan can still retire everything it did examine. Reporting a bare
 		// count here is what made one permanently unreadable file look
 		// identical to a lost subtree, and froze every YARA finding on a host.
-		yaraPartial := w.stoppedEarly || w.yaraConsumer.resume != "" || w.yaraGaps.pathsIncomplete()
+		yaraPartial := w.stoppedEarly || !w.rootsComplete || w.yaraConsumer.resume != "" || w.yaraGaps.pathsIncomplete()
 		if yaraPartial {
 			markCheckIncomplete(w.ctx, "yara_deep")
 		}
@@ -879,7 +882,7 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 	}
 
 	if w.phpConsumer.dispatch {
-		phpPartial := w.stoppedEarly || w.phpConsumer.resume != "" || w.phpGaps.pathsIncomplete()
+		phpPartial := w.stoppedEarly || !w.rootsComplete || w.phpConsumer.resume != "" || w.phpGaps.pathsIncomplete()
 		if phpPartial {
 			// Only a partial or unknown-range window suppresses the normal
 			// purge; a known-path gap is handled by the carry-forward below.
@@ -902,7 +905,7 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 	}
 
 	if w.jsConsumer.dispatch {
-		jsPartial := w.stoppedEarly || w.jsConsumer.resume != "" || w.jsGaps.pathsIncomplete()
+		jsPartial := w.stoppedEarly || !w.rootsComplete || w.jsConsumer.resume != "" || w.jsGaps.pathsIncomplete()
 		if jsPartial {
 			// Only a partial or unknown-range window suppresses the normal JS
 			// purge; a known-path gap is handled by the carry-forward below.

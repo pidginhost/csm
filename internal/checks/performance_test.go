@@ -11,6 +11,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/redisinfo"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -469,6 +470,13 @@ func TestCheckWPCron_UsesConfiguredAccountRoots(t *testing.T) {
 	}
 	writeWPCronScanInstall(t, webroot, wpCronScanConfig)
 	cfg.AccountRoots = []string{filepath.Join(tmp, "srv", "sites", "*", "public")}
+	// On a host without a panel the site's owner names the account, never
+	// a directory in its path.
+	withInventoryPanel(t, platform.PanelNone)
+	owner := uint32(os.Getuid())
+	prevOwner := siteOwner
+	siteOwner = func(uid uint32) (string, bool, error) { return "web1", uid == owner, nil }
+	t.Cleanup(func() { siteOwner = prevOwner })
 
 	store, err := state.Open(filepath.Join(tmp, "state"))
 	if err != nil {
@@ -483,7 +491,7 @@ func TestCheckWPCron_UsesConfiguredAccountRoots(t *testing.T) {
 	if findings[0].Check != "perf_wp_cron" {
 		t.Fatalf("expected perf_wp_cron finding, got %q", findings[0].Check)
 	}
-	if findings[0].Message != "WP-Cron not disabled for example.com" {
+	if findings[0].Message != "WP-Cron not disabled for web1" {
 		t.Fatalf("unexpected finding message: %q", findings[0].Message)
 	}
 }

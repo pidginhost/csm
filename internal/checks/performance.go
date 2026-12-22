@@ -1142,7 +1142,7 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 	warnBytes := int64(cfg.Performance.ErrorLogWarnSizeMB) * 1024 * 1024
 	critBytes := int64(cfg.Performance.ErrorLogCriticalSizeMB) * 1024 * 1024
 
-	roots, complete := validatedDocrootSet(cfg)
+	roots, complete := validatedDocrootSet(ctx, cfg)
 	rootSet := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
 		rootSet[root.path] = struct{}{}
@@ -1327,13 +1327,17 @@ func parseMemoryLimit(s string) int {
 
 // scanWPConfigs recursively searches dir (max depth) for wp-config.php files
 // and checks WP_MEMORY_LIMIT and co-located config files for issues.
-func scanWPConfigs(dir, account string, cfg *config.Config, depth int, findings *[]alert.Finding) {
+func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *config.Config, depth int, roots map[string]struct{}, findings *[]alert.Finding) {
 	if depth < 0 {
+		return
+	}
+	if _, nested := roots[filepath.Clean(dir)]; nested && dir != scanRoot {
 		return
 	}
 
 	entries, err := readScanDir(dir)
 	if err != nil {
+		markScanReadError(ctx, "perf_wp_config", err)
 		return
 	}
 
@@ -1345,7 +1349,7 @@ func scanWPConfigs(dir, account string, cfg *config.Config, depth int, findings 
 			if skipDirs[name] {
 				continue
 			}
-			scanWPConfigs(fullPath, account, cfg, depth-1, findings)
+			scanWPConfigs(ctx, scanRoot, fullPath, account, cfg, depth-1, roots, findings)
 			continue
 		}
 
@@ -1442,13 +1446,25 @@ func CheckWPConfig(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		return nil
 	}
 
-	homeDirs := ResolveScanWebRoots(cfg)
-
+	roots, complete := scanWebRoots(ctx, cfg)
+	if !complete {
+		markCheckIncomplete(ctx, "perf_wp_config")
+	}
+	nested := webRootPathSet(roots)
 	var findings []alert.Finding
-	for _, dir := range homeDirs {
-		scanWPConfigs(dir, accountFromPath(dir), cfg, 2, &findings)
+	for _, root := range roots {
+		scanWPConfigs(ctx, root.path, root.path, root.account, cfg, 2, nested, &findings)
 	}
 	return findings
+}
+
+// webRootPathSet lets a walk skip a nested root, which its own walk visits.
+func webRootPathSet(roots []docrootScanRoot) map[string]struct{} {
+	set := make(map[string]struct{}, len(roots))
+	for _, root := range roots {
+		set[filepath.Clean(root.path)] = struct{}{}
+	}
+	return set
 }
 
 // accountFromPath extracts a best-effort account name from a web root path.
@@ -1476,13 +1492,17 @@ func accountFromPath(dir string) string {
 
 // findWPTransients recursively searches dir for wp-config.php files and
 // queries the WordPress database for bloated transients.
-func findWPTransients(dir string, warnBytes, critBytes int64, depth int, findings *[]alert.Finding) {
+func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, critBytes int64, depth int, roots map[string]struct{}, findings *[]alert.Finding) {
 	if depth < 0 {
+		return
+	}
+	if _, nested := roots[filepath.Clean(dir)]; nested && dir != scanRoot {
 		return
 	}
 
 	entries, err := readScanDir(dir)
 	if err != nil {
+		markScanReadError(ctx, "perf_wp_transients", err)
 		return
 	}
 
@@ -1494,7 +1514,7 @@ func findWPTransients(dir string, warnBytes, critBytes int64, depth int, finding
 			if skipDirs[name] {
 				continue
 			}
-			findWPTransients(fullPath, warnBytes, critBytes, depth-1, findings)
+			findWPTransients(ctx, scanRoot, fullPath, warnBytes, critBytes, depth-1, roots, findings)
 			continue
 		}
 
@@ -1578,11 +1598,14 @@ func CheckWPTransientBloat(ctx context.Context, cfg *config.Config, _ *state.Sto
 	warnBytes := int64(cfg.Performance.WPTransientWarnMB) * 1024 * 1024
 	critBytes := int64(cfg.Performance.WPTransientCriticalMB) * 1024 * 1024
 
-	homeDirs := ResolveScanWebRoots(cfg)
-
+	roots, complete := scanWebRoots(ctx, cfg)
+	if !complete {
+		markCheckIncomplete(ctx, "perf_wp_transients")
+	}
+	nested := webRootPathSet(roots)
 	var findings []alert.Finding
-	for _, dir := range homeDirs {
-		findWPTransients(dir, warnBytes, critBytes, 2, &findings)
+	for _, root := range roots {
+		findWPTransients(ctx, root.path, root.path, warnBytes, critBytes, 2, nested, &findings)
 	}
 	return findings
 }
@@ -1778,7 +1801,7 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 		return nil
 	}
 
-	roots, rootsComplete := validatedDocrootSet(cfg)
+	roots, rootsComplete := validatedDocrootSet(ctx, cfg)
 	if !rootsComplete {
 		markCheckIncomplete(ctx, "perf_wp_cron")
 	}

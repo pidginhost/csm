@@ -113,7 +113,7 @@ func TestAccountHomeGlobSkipsJailMountMatches(t *testing.T) {
 	if got := ResolveScanWebRoots(cfg); !slices.Equal(got, want) {
 		t.Errorf("web roots = %v, want %v", got, want)
 	}
-	if got, complete := resolveWebRootsChecked(cfg); !complete || !slices.Equal(got, want) {
+	if got, complete := resolveWebRootsChecked(context.Background(), cfg); !complete || !slices.Equal(got, want) {
 		t.Errorf("checked roots = %v, %v; want %v, true", got, complete, want)
 	}
 }
@@ -333,8 +333,8 @@ func TestScheduledWalksPruneNestedJail(t *testing.T) {
 		t.Errorf("error logs = %v", scan.logs)
 	}
 	var findings []alert.Finding
-	scanWPConfigs(home, "", &config.Config{}, 3, &findings)
-	findWPTransients(home, 1, 2, 3, &findings)
+	scanWPConfigs(context.Background(), home, home, "", &config.Config{}, 3, nil, &findings)
+	findWPTransients(context.Background(), home, home, 1, 2, 3, nil, &findings)
 	scanWPCronCandidates(ctx, home, home, "", 3, nil, map[string]wpCronCandidate{})
 	if _, complete := collectPHPIniFilesContext(ctx, home, 3); !complete {
 		t.Error("PHP configuration walk incomplete")

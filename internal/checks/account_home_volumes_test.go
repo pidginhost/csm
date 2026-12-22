@@ -100,7 +100,7 @@ func TestEnumerateScanAccountsIncludesHomeVolumes(t *testing.T) {
 func TestDeepScanRootsIncludeHomeVolumes(t *testing.T) {
 	base := partitionedHost(t)
 	withInventoryPanel(t, platform.PanelCPanel)
-	roots, complete := deepScanRoots(nil)
+	roots, complete := deepScanRoots(context.Background(), nil)
 	if !complete {
 		t.Fatal("deep scan roots reported incomplete")
 	}
@@ -263,7 +263,7 @@ func TestDiscoveredVolumeValidatesEachAccountHome(t *testing.T) {
 		t.Errorf("scan accounts = %q, %v", accounts, err)
 	}
 	want := []string{filepath.Join(base, "home/alice/public_html"), filepath.Join(volume, "carol/public_html")}
-	if got, complete := deepScanRoots(nil); !complete || !slices.Equal(got, want) {
+	if got, complete := deepScanRoots(context.Background(), nil); !complete || !slices.Equal(got, want) {
 		t.Errorf("deep roots = %q, %v, want %q", got, complete, want)
 	}
 	for _, pattern := range []string{"linked/public_html", "unregistered/public_html"} {
@@ -280,7 +280,7 @@ func TestColdRegistryFailureMarksCoverageIncomplete(t *testing.T) {
 	base := partitionedHost(t)
 	withInventoryPanel(t, platform.PanelCPanel)
 	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrPermission})
-	if roots, complete := deepScanRoots(nil); complete || !slices.Equal(roots, []string{filepath.Join(base, "home/alice/public_html")}) {
+	if roots, complete := deepScanRoots(context.Background(), nil); complete || !slices.Equal(roots, []string{filepath.Join(base, "home/alice/public_html")}) {
 		t.Errorf("deep roots with unreadable registry = %q, complete %v", roots, complete)
 	}
 	if homes, err := readAccountHomes(); err == nil || len(homes) != 1 || homes[0].Name() != "alice" {

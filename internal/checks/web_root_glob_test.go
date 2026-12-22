@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -71,7 +72,7 @@ func TestResolveWebRootsKeepsPartialDirectoryResults(t *testing.T) {
 		return entries, err
 	}}
 	t.Cleanup(func() { osFS = prev })
-	roots, complete := resolveWebRootsChecked(&config.Config{AccountRoots: []string{
+	roots, complete := resolveWebRootsChecked(context.Background(), &config.Config{AccountRoots: []string{
 		filepath.Join(root, "*", "public"), second,
 	}})
 	if complete || !reflect.DeepEqual(roots, []string{first, second}) {

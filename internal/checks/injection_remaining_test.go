@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"strings"
@@ -158,7 +159,7 @@ func TestScanWPConfigsWithConfig(t *testing.T) {
 
 	cfg := &config.Config{}
 	var findings []alert.Finding
-	scanWPConfigs("/home/alice/public_html", "alice", cfg, 3, &findings)
+	scanWPConfigs(context.Background(), "/home/alice/public_html", "/home/alice/public_html", "alice", cfg, 3, nil, &findings)
 	_ = findings
 }
 
@@ -172,7 +173,7 @@ func TestFindWPTransientsNoWPConfig(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	findWPTransients("/home/alice/public_html", 10*1024*1024, 50*1024*1024, 3, &findings)
+	findWPTransients(context.Background(), "/home/alice/public_html", "/home/alice/public_html", 10*1024*1024, 50*1024*1024, 3, nil, &findings)
 	if len(findings) != 0 {
 		t.Errorf("no wp-config should produce 0, got %d", len(findings))
 	}

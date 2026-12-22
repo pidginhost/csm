@@ -78,7 +78,9 @@ modsec_error_log: "/opt/myapp/logs/modsec_audit.log"
 
 ### Account roots (plain Linux web-scan coverage)
 
-By default, the web-root performance checks walk `/home/*/public_html`, which is the cPanel layout. The WP-Cron check and its remediation also use cPanel's domain map to find validated addon and subdomain document roots. On a plain Linux host, point CSM at the actual web roots:
+On cPanel, the web-root performance checks walk `/home/*/public_html` by default. The WP-Cron check and its remediation also use cPanel's domain map to find validated addon and subdomain document roots.
+
+On a host without a panel, these checks and the scheduled YARA sweep also scan the sites that the running Apache and Nginx serve. See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). `account_roots` adds to those sites and never removes one. List other content directories here:
 
 ```yaml
 account_roots:
@@ -89,13 +91,16 @@ account_roots:
 
 Each entry is an absolute, normalized glob pattern that CSM expands at scan time. Non-existent matches are silently dropped. The configured directories also define the scope of remediation and restore. A custom location needs service write access; see [Custom account roots](custom-account-roots.md).
 
-If `account_roots` is empty and the host is not a cPanel host, the account-scan checks run and return no findings. That is the correct behavior for a plain Linux host with no configured web roots.
+If `account_roots` is empty on a host without a panel, these checks scan only the served sites. With no web server running, they find nothing to scan.
 
 The setting covers:
 
 - the checks `perf_error_logs`, `perf_wp_config`, `perf_wp_transients` and `perf_wp_cron`
+- the scheduled YARA sweep
 - real-time `php.ini` monitoring
-- the WP-Cron remediation roots
+- the performance fix roots, including WP-Cron
+
+A site found only in the web server configuration is scanned, but performance fixes and real-time rules do not reach it. List it here for those.
 
 CMS integrity, phishing, `.htaccess` and file-index scans do not use this setting. They use the platform's account layout: every directory under `/home` on cPanel, DirectAdmin and plain hosts, and under `/var/www/vhosts` on Plesk.
 

@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Added
+
+- On hosts without a panel, web-root scans now find sites served by Apache and Nginx.
+
 ### Security
 
 - Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.
