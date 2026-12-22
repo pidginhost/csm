@@ -18,8 +18,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - On hosts without a panel, WordPress performance findings now name the account that owns the site, or the site directory when no account owns it.
 - At boot, CSM now starts after Apache, Nginx and LiteSpeed, so it recognizes the web server in use.
-- With auditd running, alerts about changed login, SSH, cron, WHM token and CSM files now show the login user and program responsible.
-- CSM no longer installs audit rules that no alert used. If you search the audit log for account commands or programs run from temporary directories, add your own rules.
+- File change alerts now list programs and login users with recent write access to the specific file that changed.
+- To keep audit records of account management commands and programs run from temporary directories, configure auditing for them separately.
 
 ### Security
 

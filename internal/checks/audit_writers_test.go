@@ -77,8 +77,8 @@ var auditRuleReaders = map[string]struct {
 	"csm_whm_api_tokens": {alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed"}, "/usr/bin/bash"},
 	"csm_crontab_change": {alert.Finding{Check: "crontab_change", FilePath: "/var/spool/cron/root"}, "/usr/bin/crontab"},
 	"csm_crond_change":   {alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/new"}, "/usr/bin/sed"},
-	"csm_binary_tamper":  {alert.Finding{Check: "integrity"}, "/usr/bin/mv"},
-	"csm_config_tamper":  {alert.Finding{Check: "integrity"}, "/usr/bin/bash"},
+	"csm_binary_tamper":  {alert.Finding{Check: "integrity", FilePath: "/opt/csm/csm"}, "/usr/bin/mv"},
+	"csm_config_tamper":  {alert.Finding{Check: "integrity", FilePath: "/opt/csm/csm.yaml"}, "/usr/bin/bash"},
 }
 
 func TestEveryDeployedAuditRuleHasAReader(t *testing.T) {
@@ -135,7 +135,7 @@ func TestPackagedAuditRulesHaveReaders(t *testing.T) {
 func TestAuditWriterNamesLoginUserAndProgram(t *testing.T) {
 	withUIDCache(t, "root:x:0:0::/root:/bin/bash\nalice:x:1001:1001::/home/alice:/bin/bash\n")
 	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.100:9): arch=c000003e syscall=82 success=yes exit=0 pid=10 auid=1001 uid=0 comm="vim" exe="/usr/bin/vim" key="csm_sshd_change"`+"\n",
-		time.Unix(1797972470, 0))
+		time.UnixMilli(1797972470100))
 	got := auditContext(t, alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/ssh/sshd_config"})
 	want := auditWritersPrefix + "/etc/ssh/sshd_config\n" +
 		time.Unix(1797972470, 0).Format("2006-01-02 15:04:05") + `: root (login user: alice), program "/usr/bin/vim"`
@@ -176,7 +176,7 @@ func TestAuditWriterIgnoresRefusedWritesAndRuleLoads(t *testing.T) {
 	if got == "" || strings.Contains(got, "alice") {
 		t.Errorf("refused write named as a writer: %q", got)
 	}
-	mockAuditLog(t, `type=CONFIG_CHANGE msg=audit(1797972470.100:9): auid=0 ses=1 op=add_rule key="csm_shadow_change" list=4 res=1`+"\n", time.Unix(1797972470, 0))
+	mockAuditLog(t, `type=CONFIG_CHANGE msg=audit(1797972470.100:9): auid=0 ses=1 op=add_rule key="csm_shadow_change" list=4 res=1`+"\n", time.UnixMilli(1797972470100))
 	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); got != "" {
 		t.Errorf("rule load named as a writer: %q", got)
 	}
@@ -215,7 +215,7 @@ func TestAuditWriterListsDistinctWritersNewestFirst(t *testing.T) {
 }
 
 func TestAuditWriterReadsRotatedLogAndNodePrefix(t *testing.T) {
-	m := mockAuditLog(t, "", time.Unix(1797972470, 0))
+	m := mockAuditLog(t, "", time.UnixMilli(1797972470100))
 	rotated := filepath.Join(t.TempDir(), "audit.log.1")
 	if err := os.WriteFile(rotated, []byte(`node=web type=SYSCALL msg=audit(1797972470.1:9): success=yes auid=0 uid=0 comm="vi" exe="/usr/bin/vi" key="csm_shadow_change"`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -229,6 +229,15 @@ func TestAuditWriterReadsRotatedLogAndNodePrefix(t *testing.T) {
 	}
 	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); !strings.Contains(got, "/usr/bin/vi") {
 		t.Fatalf("context = %q", got)
+	}
+	m.open = func(name string) (*os.File, error) {
+		if name == afAlgLogPath+".1" {
+			return os.Open(rotated)
+		}
+		return nil, os.ErrPermission
+	}
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); got != "" {
+		t.Fatalf("unreadable current log, displayed rotated event: %q", got)
 	}
 }
 
@@ -249,7 +258,7 @@ func TestAuditWriterKeepsFindingIdentityAndExistingContext(t *testing.T) {
 
 func TestAuditWriterEscapesHostileNames(t *testing.T) {
 	// "/tmp/a\nCRITICAL" as auditd encodes it.
-	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.1:9): success=yes auid=0 uid=0 comm="x" exe=2F746D702F610A435249544943414C key="csm_shadow_change"`+"\n", time.Unix(1797972470, 0))
+	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.1:9): success=yes auid=0 uid=0 comm="x" exe=2F746D702F610A435249544943414C key="csm_shadow_change"`+"\n", time.UnixMilli(1797972470100))
 	got := auditContext(t, alert.Finding{Check: "shadow_change"})
 	if strings.Count(got, "\n") != 1 || !strings.Contains(got, `"/tmp/a\nCRITICAL"`) {
 		t.Fatalf("context = %q", got)
@@ -318,4 +327,127 @@ func withUIDCache(t *testing.T, passwd string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(swapDefaultUIDCacheForTest(path))
+}
+
+func TestAuditWriterRequiresTheChangedFile(t *testing.T) {
+	log := auditFixture(t)
+	for _, tc := range []struct {
+		name          string
+		before, after string
+		finding       alert.Finding
+	}{
+		{"nested cron", "/var/spool/cron/alice", "/var/spool/cron/archive/alice", alert.Finding{Check: "suspicious_crontab", FilePath: "/var/spool/cron/alice"}},
+		{"relative cron", "", "", alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/sub/new"}},
+		{"other account", "whostmgr/root.json", "whostmgr/alice.json", alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed"}},
+		{"inactive config", "", "", alert.Finding{Check: "integrity", FilePath: "/etc/csm/csm.yaml"}},
+		{"unknown target", "", "", alert.Finding{Check: "integrity"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockAuditLog(t, strings.ReplaceAll(log, tc.before, tc.after), auditFixtureEnd)
+			if got := auditContext(t, tc.finding); got != "" {
+				t.Fatalf("unrelated write: %q", got)
+			}
+		})
+	}
+	mockAuditLog(t, log, auditFixtureEnd)
+	for _, tc := range []struct{ path, program string }{
+		{"/opt/csm/csm", "/usr/bin/mv"},
+		{"/opt/csm/csm.yaml", "/usr/bin/bash"},
+	} {
+		got := auditContext(t, alert.Finding{Check: "integrity", FilePath: tc.path})
+		if strings.Count(got, auditWritersPrefix) != 1 || !strings.HasPrefix(got, auditWritersPrefix+tc.path+"\n") || !strings.Contains(got, tc.program) {
+			t.Errorf("%s: wrong integrity context %q", tc.path, got)
+		}
+	}
+}
+
+func TestAuditWriterRequiresChangeTime(t *testing.T) {
+	f := alert.Finding{Check: "shadow_change", Severity: alert.Critical, Context: "prior"}
+	for _, kind := range []string{"missing", "later change", "stale log"} {
+		t.Run(kind, func(t *testing.T) {
+			m := mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+			before := f
+			switch kind {
+			case "missing":
+				m.stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+			case "later change":
+				before.Timestamp = auditFixtureEnd.Add(-time.Minute)
+			case "stale log":
+				before.Timestamp = auditFixtureEnd.Add(time.Hour)
+				mockAuditLog(t, auditFixture(t), before.Timestamp)
+			}
+			findings := []alert.Finding{before}
+			AttributeFileChanges(findings)
+			if got := findings[0]; got.Context != before.Context || got.Severity != before.Severity || got.Key() != before.Key() || got.Fingerprint() != before.Fingerprint() {
+				t.Fatalf("changed finding without evidence: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAuditWriterIgnoresLaterOpens(t *testing.T) {
+	log := auditFixture(t) + `type=SYSCALL msg=audit(1797972490.001:180): success=yes auid=1001 uid=0 comm="bash" exe="/bin/bash" key="csm_shadow_change"
+type=PATH msg=audit(1797972490.001:180): name="/etc/shadow" nametype=NORMAL
+`
+	mockAuditLog(t, log, time.UnixMilli(1797972473939))
+	got := auditContext(t, alert.Finding{Check: "shadow_change"})
+	if !strings.Contains(got, "/usr/sbin/chpasswd") || strings.Contains(got, "bash") || strings.Contains(got, "usermod") {
+		t.Errorf("opens after the last change: %q", got)
+	}
+}
+
+func TestAuditWriterOrdersByEventTime(t *testing.T) {
+	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.000:3): success=yes auid=0 uid=0 exe="/new" key="csm_shadow_change"
+type=SYSCALL msg=audit(1797960000.000:2): success=yes auid=0 uid=0 exe="/old" key="csm_shadow_change"
+`, time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); !strings.Contains(got, "/new") || strings.Contains(got, "/old") {
+		t.Fatalf("out-of-order records: %q", got)
+	}
+}
+
+func TestAuditWriterDoesNotMixNodesOrUnresolvedNames(t *testing.T) {
+	mockAuditLog(t, `node=first type=SYSCALL msg=audit(1797972470.000:3): success=yes auid=0 uid=0 exe="/other" key="csm_crond_change"
+node=second type=PATH msg=audit(1797972470.000:3): name="/etc/cron.d/job" nametype=NORMAL
+type=SYSCALL msg=audit(1797972470.000:4): success=yes auid=0 uid=0 exe="/unknown" key="csm_crond_change"
+type=PATH msg=audit(1797972470.000:4): name="job" nametype=NORMAL
+`, time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/job"}); got != "" {
+		t.Fatalf("ambiguous path: %q", got)
+	}
+}
+
+func TestAuditWriterEscapesPathInHeading(t *testing.T) {
+	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.000:3): success=yes auid=0 uid=0 exe="/bin/sh" key="csm_crond_change"
+type=PATH msg=audit(1797972470.000:3): name=2F6574632F63726F6E2E642F610A62 nametype=NORMAL
+`, time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/a\nb"}); strings.Count(got, "\n") != 1 || !strings.Contains(got, `a\nb`) {
+		t.Fatalf("unsafe heading: %q", got)
+	}
+}
+
+func TestAuditWriterSkipsAmbiguousRelativeOpen(t *testing.T) {
+	// openat used descriptor 5, so the CWD cannot identify the directory.
+	log := `type=SYSCALL msg=audit(1797972470.000:3): arch=c000003e syscall=257 success=yes a0=5 auid=0 uid=0 exe="/bin/sh" key="csm_crond_change"
+type=CWD msg=audit(1797972470.000:3): cwd="/etc/cron.d"
+type=PATH msg=audit(1797972470.000:3): name="job" nametype=NORMAL
+`
+	f := alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/job"}
+	mockAuditLog(t, log, time.Unix(1797972470, 0))
+	if got := auditContext(t, f); got != "" {
+		t.Fatalf("directory descriptor treated as cwd: %q", got)
+	}
+	mockAuditLog(t, strings.Replace(log, "a0=5", "a0=ffffff9c", 1), time.Unix(1797972470, 0))
+	if got := auditContext(t, f); !strings.Contains(got, "/bin/sh") {
+		t.Fatalf("missed AT_FDCWD: %q", got)
+	}
+}
+
+func TestAuditWriterScansPastLongRecords(t *testing.T) {
+	mockAuditLog(t, `type=SYSCALL msg=audit(1797972460.000:1): success=yes auid=0 uid=0 exe="/earlier" key="csm_shadow_change"
+`+strings.Repeat("x", 70000)+`
+type=SYSCALL msg=audit(1797972470.000:2): success=yes auid=0 uid=0 exe="/latest" key="csm_shadow_change"
+`, time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); !strings.Contains(got, "/latest") {
+		t.Fatalf("lost last event: %q", got)
+	}
 }

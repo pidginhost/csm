@@ -909,7 +909,7 @@ func (d *Daemon) Run() error {
 
 	// Verify integrity on startup
 	if err := verifyStartupIntegrity(d.binaryPath, d.cfg); err != nil {
-		_ = alert.Dispatch(d.cfg, startupTamperFindings(err))
+		_ = alert.Dispatch(d.cfg, []alert.Finding{d.tamperFinding(err)})
 		return fmt.Errorf("integrity check failed: %w", err)
 	}
 
@@ -2362,12 +2362,7 @@ func (d *Daemon) runPeriodicChecks(tier checks.Tier) {
 	var err error
 	cfg, err = d.verifyPeriodicIntegritySnapshot(cfg)
 	if err != nil {
-		if !alert.TryEnqueue(d.alertCh, alert.Finding{
-			Severity:  alert.Critical,
-			Check:     "integrity",
-			Message:   fmt.Sprintf("BINARY/CONFIG TAMPER DETECTED: %v", err),
-			Timestamp: time.Now(),
-		}) {
+		if !alert.TryEnqueue(d.alertCh, d.tamperFinding(err)) {
 			atomic.AddInt64(&d.droppedAlerts, 1)
 			fmt.Fprintf(os.Stderr, "[%s] alert channel full, dropping integrity finding\n", ts())
 		}
@@ -2386,17 +2381,29 @@ func (d *Daemon) runPeriodicChecks(tier checks.Tier) {
 	d.processScanFindingsWithCoverage(cfg, findings, purgeChecks, gaps.Snapshot(), "periodic")
 }
 
-// startupTamperFindings reports a failed startup verification. The daemon
-// stops before its dispatcher runs, so the writer is looked up here.
-func startupTamperFindings(err error) []alert.Finding {
-	findings := []alert.Finding{{
+// Attribute only a verified hash mismatch. Startup bypasses the dispatcher,
+// and after enqueueing we no longer have the typed verification error.
+func (d *Daemon) tamperFinding(err error) alert.Finding {
+	f := alert.Finding{
 		Severity:  alert.Critical,
 		Check:     "integrity",
 		Message:   fmt.Sprintf("BINARY/CONFIG TAMPER DETECTED: %v", err),
 		Timestamp: time.Now(),
-	}}
-	attributeFileChanges(findings)
-	return findings
+	}
+	var path string
+	switch {
+	case errors.Is(err, integrity.ErrBinaryHashMismatch):
+		path = d.binaryPath
+	case errors.Is(err, integrity.ErrConfigHashMismatch):
+		path = d.cfg.ConfigFile
+	default:
+		return f
+	}
+	// FilePath affects suppression and remediation. Keep it local to lookup.
+	lookup := []alert.Finding{{Check: f.Check, FilePath: path, Timestamp: f.Timestamp}}
+	attributeFileChanges(lookup)
+	f.Context = lookup[0].Context
+	return f
 }
 
 // verifyStartupIntegrity verifies the binary, main config and conf.d, then

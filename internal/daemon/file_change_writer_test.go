@@ -1,12 +1,13 @@
 package daemon
 
 import (
-	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -18,7 +19,7 @@ func fakeFileWriters(t *testing.T) {
 	t.Cleanup(func() { attributeFileChanges = previous })
 	attributeFileChanges = func(findings []alert.Finding) {
 		for i := range findings {
-			findings[i].Context = "writer of " + findings[i].Check
+			findings[i].Context = "writer of " + findings[i].FilePath
 		}
 	}
 }
@@ -49,19 +50,45 @@ func TestDispatchBatchNamesTheWriterOfALiveChange(t *testing.T) {
 	}})
 
 	history, _ := st.ReadHistory(10, 0)
-	if len(history) != 1 || history[0].Context != "writer of sensitive_file_modified" {
+	if len(history) != 1 || history[0].Context != "writer of /etc/passwd" {
 		t.Fatalf("history = %+v, want the finding with its writer", history)
 	}
 }
 
 func TestStartupTamperFindingNamesItsWriter(t *testing.T) {
 	fakeFileWriters(t)
-	findings := startupTamperFindings(errors.New("binary hash mismatch"))
-	if len(findings) != 1 || findings[0].Check != "integrity" || findings[0].Severity != alert.Critical ||
-		findings[0].Message != "BINARY/CONFIG TAMPER DETECTED: binary hash mismatch" {
-		t.Fatalf("findings = %+v", findings)
+	d := &Daemon{binaryPath: "/opt/csm/csm", cfg: &config.Config{ConfigFile: "/opt/csm/csm.yaml"}}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{integrity.ErrBinaryHashMismatch, "writer of " + d.binaryPath},
+		{fmt.Errorf("%w: changed", integrity.ErrConfigHashMismatch), "writer of " + d.cfg.ConfigFile},
+		{integrity.ErrConfdHashMismatch, ""},
+		{fmt.Errorf("hashing binary failed"), ""},
+	} {
+		got := d.tamperFinding(tc.err)
+		if got.Check != "integrity" || got.Severity != alert.Critical || got.FilePath != "" ||
+			got.Message != "BINARY/CONFIG TAMPER DETECTED: "+tc.err.Error() || got.Context != tc.want {
+			t.Errorf("%v: finding = %+v, want context %q", tc.err, got, tc.want)
+		}
 	}
-	if findings[0].Context != "writer of integrity" {
-		t.Errorf("context = %q", findings[0].Context)
+}
+
+func TestTierRunAttributesOnlyTheVerifiedBinary(t *testing.T) {
+	c := newListenerForTest(t)
+	c.d.binaryPath = writeFakeBinary(t)
+	c.d.cfg.Integrity.BinaryHash = "mismatch"
+	fakeFileWriters(t)
+	if _, err := c.handleTierRun([]byte(`{"tier":"critical","alerts":true}`)); err == nil {
+		t.Fatal("expected verification failure")
+	}
+	select {
+	case f := <-c.d.alertCh:
+		if f.Context != "writer of "+c.d.binaryPath || f.FilePath != "" || f.Severity != alert.Critical {
+			t.Fatalf("wrong integrity attribution: %+v", f)
+		}
+	default:
+		t.Fatal("missing integrity finding")
 	}
 }

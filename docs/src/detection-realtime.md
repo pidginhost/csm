@@ -201,17 +201,19 @@ The legacy poller compares content digests by path. CSM's own managed writes are
 
 ### Who changed a file
 
-With `auditd` running, findings about these changes also list who had write access around the time of the change:
+With `auditd` running, CSM can list programs that had write access around the time these files changed:
 
 - the account databases (`/etc/passwd`, `/etc/shadow`, `/etc/group`)
 - the SSH daemon config and root's authorized keys
 - system cron drop-ins and user crontabs
 - WHM root API tokens
-- the CSM binary and configuration
+- the CSM binary and main configuration
 
-Each entry has the time, the user the program ran as, the user who originally logged in, and the program. "No login user" means a service or a scheduled job made the change. At most three writers from the last hour before the newest one are listed.
+Each entry shows the time, the process user, the original login user and the program. "No login user" means the kernel recorded no login identity. This is common for services and scheduled jobs.
 
-Opening a file for writing counts, so a listed program may have left the file as it was. When the audit log ends before the change, no writer is listed. Without `auditd` the same findings are raised without this list.
+CSM matches access to the specific file and its last change time. The newest match must be within a minute of the change. The list includes up to three distinct entries from the hour ending at that match. Opening a file for writing counts even if the program left it unchanged.
+
+When CSM cannot verify the file or match an audit event, it reports the same finding without the list. A configuration drop-in mismatch has no writer list.
 
 ### Writes demoted to Warning
 

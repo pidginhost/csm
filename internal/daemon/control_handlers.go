@@ -207,12 +207,7 @@ func (c *ControlListener) handleTierRun(argsRaw json.RawMessage) (any, error) {
 		// kicked the tier run. The client also gets an error so the
 		// systemd timer unit fails loudly.
 		if args.Alerts {
-			if !alert.TryEnqueue(c.d.alertCh, alert.Finding{
-				Severity:  alert.Critical,
-				Check:     "integrity",
-				Message:   fmt.Sprintf("BINARY/CONFIG TAMPER DETECTED: %v", vErr),
-				Timestamp: time.Now(),
-			}) {
+			if !alert.TryEnqueue(c.d.alertCh, c.d.tamperFinding(vErr)) {
 				atomic.AddInt64(&c.d.droppedAlerts, 1)
 			}
 		}

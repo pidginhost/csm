@@ -21,9 +21,10 @@ const auditWritersPrefix = "Audited write access to "
 
 const (
 	rootAuthorizedKeys = "/root/.ssh/authorized_keys"
-	whmAPITokensDir    = "/var/cpanel/authn/api_tokens_v2/" // #nosec G101 -- directory name, not a credential
+	whmRootTokens      = "/var/cpanel/authn/api_tokens_v2/whostmgr/root.json" // #nosec G101 -- file name, not a credential
 	csmBinaryPath      = "/opt/csm/csm"
 	csmConfigPath      = "/etc/csm/csm.yaml"
+	legacyConfigPath   = "/opt/csm/csm.yaml"
 
 	// auditLogTail bounds how much of each audit log file is read.
 	auditLogTail = 16 << 20
@@ -44,11 +45,12 @@ var auditRuleKeys = map[string]string{
 	"/etc/group":           "csm_group_change",
 	"/etc/ssh/sshd_config": "csm_sshd_change",
 	rootAuthorizedKeys:     "csm_root_ssh_keys",
-	whmAPITokensDir:        "csm_whm_api_tokens",
+	whmRootTokens:          "csm_whm_api_tokens",
 	"/var/spool/cron/":     "csm_crontab_change",
 	"/etc/cron.d/":         "csm_crond_change",
 	csmBinaryPath:          "csm_binary_tamper",
 	csmConfigPath:          "csm_config_tamper",
+	legacyConfigPath:       "csm_config_tamper",
 }
 
 func auditRuleKey(path string) string {
@@ -63,23 +65,25 @@ func auditRuleKey(path string) string {
 	return ""
 }
 
-// auditedPaths returns the watched paths whose change f reports.
-func auditedPaths(f alert.Finding) []string {
+func auditedPath(f alert.Finding) string {
 	switch f.Check {
 	case "shadow_change", "root_password_change", "bulk_password_change":
-		return []string{"/etc/shadow"}
+		return "/etc/shadow"
 	case "api_tokens":
-		if strings.HasPrefix(f.Message, "WHM root ") && strings.HasSuffix(f.Message, " changed") {
-			return []string{whmAPITokensDir}
+		if f.Message == "WHM root API tokens changed" || f.Message == "WHM root cluster trust tokens changed" {
+			return whmRootTokens
 		}
 	case "integrity":
-		return []string{csmBinaryPath, csmConfigPath}
+		switch f.FilePath {
+		case csmBinaryPath, csmConfigPath, legacyConfigPath:
+			return f.FilePath
+		}
 	case "sensitive_file_modified", "ssh_keys", "crontab_change", "crond_change", "suspicious_crontab":
-		if auditRuleKey(f.FilePath) != "" {
-			return []string{f.FilePath}
+		if filepath.Clean(f.FilePath) == f.FilePath && auditRuleKey(f.FilePath) != "" {
+			return f.FilePath
 		}
 	}
-	return nil
+	return ""
 }
 
 // AttributeFileChanges adds the original login user and the program behind a
@@ -87,78 +91,124 @@ func auditedPaths(f alert.Finding) []string {
 // changes: it is outside the finding's identity, so a log that rotates away
 // neither re-alerts nor undoes a dismissal. Without auditd nothing is added.
 func AttributeFileChanges(findings []alert.Finding) {
-	wanted := make(map[int][]string)
+	wanted := make(map[int]string)
 	keys := make(map[string]bool)
 	for i, f := range findings {
 		// The latest-state merge keeps a carried snapshot as it is.
 		if f.ScanCarryForward || strings.Contains("\n"+f.Context, "\n"+auditWritersPrefix) {
 			continue
 		}
-		if paths := auditedPaths(f); len(paths) > 0 {
-			wanted[i] = paths
-			for _, path := range paths {
-				keys[auditRuleKey(path)] = true
-			}
+		if path := auditedPath(f); path != "" {
+			wanted[i] = path
+			keys[auditRuleKey(path)] = true
 		}
 	}
 	if len(wanted) == 0 {
 		return
 	}
 	writes := readAuditWrites(keys)
-	for i, paths := range wanted {
+	for i, path := range wanted {
 		f := &findings[i]
-		for _, path := range paths {
-			note := auditWritersNote(path, writes[auditRuleKey(path)])
-			if note == "" {
-				continue
-			}
-			if f.Context != "" {
-				f.Context += "\n"
-			}
-			f.Context += note
+		note := auditWritersNote(path, f.Timestamp, writes[auditRuleKey(path)])
+		if note == "" {
+			continue
 		}
+		if f.Context != "" {
+			f.Context += "\n"
+		}
+		f.Context += note
 	}
 }
 
-// auditWrite is one audited system call that wrote to, replaced or changed
-// the attributes of a watched path.
+// A successful open is evidence of write access, not proof of a change.
 type auditWrite struct {
 	at                   time.Time
 	auid, uid, comm, exe string
+	cwd                  string
+	useCWD               bool
 	names                []string
 }
 
-// touches reports whether w is about path. The kernel logs the name the
-// program used, which can be relative to its directory; the rule key already
-// fixes the directory, so the last element decides.
+// A directory watch includes subdirectories. Both CSM configs also share
+// one key, so only a resolved PATH record identifies the affected file.
 func (w *auditWrite) touches(path string) bool {
-	if _, exact := auditRuleKeys[path]; exact {
-		return true
+	if len(w.names) == 0 {
+		_, exact := auditRuleKeys[path]
+		return exact && path != whmRootTokens && path != csmConfigPath && path != legacyConfigPath
 	}
-	return slices.ContainsFunc(w.names, func(name string) bool {
-		return filepath.Base(name) == filepath.Base(path)
-	})
+	for _, name := range w.names {
+		if !filepath.IsAbs(name) {
+			if !w.useCWD || !filepath.IsAbs(w.cwd) {
+				continue
+			}
+			name = filepath.Join(w.cwd, name)
+		}
+		if filepath.Clean(name) == path {
+			return true
+		}
+	}
+	return false
 }
 
-func auditWritersNote(path string, writes []*auditWrite) string {
+// A relative *at path is based on a directory descriptor. Only AT_FDCWD
+// refers to the logged working directory. For two-path calls both bases
+// must be known. Raw logs may lack auditd's decoded syscall name.
+func auditUsesCWD(line string) bool {
+	atCWD := func(arg string) bool {
+		v := extractAuditField(line, arg)
+		return v == "ffffff9c" || v == "ffffffffffffff9c"
+	}
+	switch extractAuditField(line, "SYSCALL") {
+	case "open", "creat", "rename", "link", "unlink", "chmod", "chown", "truncate":
+		return true
+	case "renameat", "renameat2", "linkat":
+		return atCWD("a0") && atCWD("a2")
+	case "openat", "openat2", "unlinkat", "fchmodat", "fchownat":
+		return atCWD("a0")
+	}
+	switch extractAuditField(line, "arch") + ":" + extractAuditField(line, "syscall") {
+	case "c000003e:2", "c000003e:82", "40000003:5", "40000003:38": // open, rename on x86-64 and i386
+		return true
+	case "c000003e:257", "40000003:295", "c00000b7:56": // openat on x86-64, i386 and arm64
+		return atCWD("a0")
+	}
+	return false
+}
+
+func auditWritersNote(path string, observed time.Time, writes []*auditWrite) string {
+	if len(writes) == 0 {
+		return ""
+	}
+	info, err := osFS.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	changed := platform.FileChanged(info)
+	if !observed.IsZero() && changed.After(observed) {
+		return ""
+	}
+	// Filesystem timestamps can trail the audit clock by a kernel tick.
+	latest := changed.Add(10 * time.Millisecond)
+	if !observed.IsZero() && observed.Before(latest) {
+		latest = observed
+	}
 	var newest *auditWrite
 	var lines []string
 	seen := make(map[string]bool)
 	for _, w := range slices.Backward(writes) {
-		if !w.touches(path) {
+		if len(lines) == auditWriterMax || (newest != nil && newest.at.Sub(w.at) > auditWriterWindow) {
+			break
+		}
+		if w.at.After(latest) || !w.touches(path) {
 			continue
 		}
 		if newest == nil {
 			// A later change the log does not have means its last writer is
 			// not the one to name.
-			if info, err := osFS.Stat(path); err == nil && !info.IsDir() &&
-				platform.FileChanged(info).After(w.at.Add(auditWriteLag)) {
+			if changed.After(w.at.Add(auditWriteLag)) {
 				return ""
 			}
 			newest = w
-		}
-		if len(lines) == auditWriterMax || newest.at.Sub(w.at) > auditWriterWindow {
-			break
 		}
 		who := w.describe()
 		if seen[who] {
@@ -166,15 +216,17 @@ func auditWritersNote(path string, writes []*auditWrite) string {
 		}
 		seen[who] = true
 		line := w.at.Format("2006-01-02 15:04:05") + ": " + who
-		if strings.HasSuffix(path, "/") && len(w.names) > 0 {
-			line += fmt.Sprintf(", file %q", w.names[len(w.names)-1])
-		}
 		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	return auditWritersPrefix + path + "\n" + strings.Join(lines, "\n")
+	quoted := strconv.Quote(path)
+	label := quoted[1 : len(quoted)-1]
+	if path == whmRootTokens {
+		label = "file " + quoted
+	}
+	return auditWritersPrefix + label + "\n" + strings.Join(lines, "\n")
 }
 
 // describe names the writer. Program names are chosen by whoever ran the
@@ -209,29 +261,44 @@ func readAuditWrites(keys map[string]bool) map[string][]*auditWrite {
 	for _, path := range []string{afAlgLogPath + ".1", afAlgLogPath} {
 		f, err := osFS.Open(path)
 		if err != nil {
+			if path == afAlgLogPath {
+				// A rotated file alone cannot tell us about more recent access.
+				return nil
+			}
 			continue
 		}
-		scanAuditWrites(f, keys, writes, events)
+		complete := scanAuditWrites(f, keys, writes, events)
 		_ = f.Close()
+		if !complete {
+			return nil
+		}
+	}
+	for _, group := range writes {
+		// Concurrent syscalls can finish in a different order than they began.
+		slices.SortStableFunc(group, func(a, b *auditWrite) int { return a.at.Compare(b.at) })
 	}
 	return writes
 }
 
-func scanAuditWrites(f *os.File, keys map[string]bool, writes map[string][]*auditWrite, events map[string]*auditWrite) {
+// scanAuditWrites reports whether it read the entire tail. A partial read
+// can leave an earlier writer looking like the last one.
+func scanAuditWrites(f *os.File, keys map[string]bool, writes map[string][]*auditWrite, events map[string]*auditWrite) bool {
 	info, err := f.Stat()
 	if err != nil {
-		return
+		return false
 	}
 	if skip := info.Size() - auditLogTail; skip > 0 {
 		if _, err := f.Seek(skip, io.SeekStart); err != nil {
-			return
+			return false
 		}
 	}
-	lines := bufio.NewScanner(f)
+	lines := bufio.NewScanner(io.LimitReader(f, auditLogTail))
+	lines.Buffer(nil, auditLogTail+1)
 	for lines.Scan() {
 		line := lines.Text()
+		var node string
 		if strings.HasPrefix(line, "node=") {
-			_, line, _ = strings.Cut(line, " ")
+			node, line, _ = strings.Cut(line, " ")
 		}
 		switch {
 		case strings.HasPrefix(line, "type=SYSCALL "):
@@ -245,28 +312,32 @@ func scanAuditWrites(f *os.File, keys map[string]bool, writes map[string][]*audi
 			}
 			seconds, _ := strconv.ParseFloat(ts, 64)
 			w := &auditWrite{
-				at:   time.UnixMilli(int64(seconds * 1000)),
-				auid: extractAuditField(line, "auid"),
-				uid:  extractAuditField(line, "uid"),
-				comm: extractAuditText(line, "comm"),
-				exe:  extractAuditText(line, "exe"),
+				at:     time.UnixMilli(int64(seconds * 1000)),
+				useCWD: auditUsesCWD(line),
+				auid:   extractAuditField(line, "auid"),
+				uid:    extractAuditField(line, "uid"),
+				comm:   extractAuditText(line, "comm"),
+				exe:    extractAuditText(line, "exe"),
 			}
 			writes[key] = append(writes[key], w)
-			events[ts+":"+serial] = w
-		case len(events) > 0 && strings.HasPrefix(line, "type=PATH "):
+			events[node+" "+ts+":"+serial] = w
+		case len(events) > 0 && (strings.HasPrefix(line, "type=PATH ") || strings.HasPrefix(line, "type=CWD ")):
 			ts, serial, ok := parseAuditMsgID(line)
 			if !ok {
 				continue
 			}
-			w := events[ts+":"+serial]
+			w := events[node+" "+ts+":"+serial]
 			if w == nil || strings.HasPrefix(extractAuditField(line, "nametype"), "PARENT") {
 				continue
 			}
-			if name := extractAuditText(line, "name"); name != "" {
+			if strings.HasPrefix(line, "type=CWD ") {
+				w.cwd = extractAuditText(line, "cwd")
+			} else if name := extractAuditText(line, "name"); name != "" {
 				w.names = append(w.names, name)
 			}
 		}
 	}
+	return lines.Err() == nil
 }
 
 // extractAuditText reads a field auditd hex-encodes, without quotes, when it
