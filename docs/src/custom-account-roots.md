@@ -2,7 +2,7 @@
 
 `account_roots` tells CSM where account content lives. It accepts absolute, normalized directory paths or glob patterns.
 
-On hosts without a panel, findings for a configured root name the account that owns the directory, or the directory itself when no account owns it.
+On hosts without a panel, WordPress performance findings for a configured root name the account that owns the site, or the site directory when no account owns it.
 
 On hosts without a panel, scheduled scans also find the sites that Apache and Nginx serve; see [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). Those sites need no entry here to be scanned.
 

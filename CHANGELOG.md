@@ -15,8 +15,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
-- Turning off `docroot_binary_exec` in `disabled_checks` now leaves the other suspicious process checks running.
-- On hosts without a panel, findings for configured account roots now name the directory owner as the account.
+- Turning off `docroot_binary_exec` in `disabled_checks` no longer stops suspicious process detection and its process kills; also list `suspicious_process` to keep them off.
+- On hosts without a panel, WordPress performance findings now name the account that owns the site, or the site directory when no account owns it.
 
 ### Security
 
