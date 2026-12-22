@@ -4,6 +4,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -118,7 +119,7 @@ func TestPlainSiteConfigReadsRejectSpecialAndOversize(t *testing.T) {
 	if err := unix.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{fifo, "/dev/zero", t.TempDir()} {
+	for _, target := range []string{fifo, "/dev/zero", t.TempDir(), "/proc/self/status"} {
 		_ = os.Remove(settings)
 		if err := os.Symlink(target, settings); err != nil {
 			t.Fatal(err)
@@ -143,6 +144,63 @@ func TestPlainSiteConfigReadsRejectSpecialAndOversize(t *testing.T) {
 	ctx, inc := withIncompleteCheckCollector(context.Background())
 	if got := CheckWPCron(ctx, h.cfg, nil); len(got) != 0 || !inc.contains("perf_wp_cron") {
 		t.Errorf("cron scan accepted oversized input or claimed coverage")
+	}
+}
+
+// Files in /proc and similar trees are regular files, but reading one can
+// wait forever or consume what another reader needs. The refusal comes
+// before the readable open: /proc/1/environ would fail that with EACCES.
+func TestReadLinkedFileHeadRefusesKernelFiles(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "wp-config.php")
+	for _, target := range []string{"/proc/self/status", "/proc/1/environ", "/sys/kernel/mm/transparent_hugepage/enabled", dir} {
+		if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() && target != dir {
+			continue // hidden or masked in this environment
+		}
+		_ = os.Remove(link)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if data, _, err := readLinkedFileHead(link, 1000); !errors.Is(err, errNonRegularFile) || len(data) != 0 {
+			t.Errorf("%s: read %d bytes, err %v, want a refusal", target, len(data), err)
+		}
+	}
+	shared := filepath.Join(dir, "shared.php")
+	if err := os.WriteFile(shared, []byte("settings"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(link)
+	if err := os.Symlink(shared, link); err != nil {
+		t.Fatal(err)
+	}
+	if data, truncated, err := readLinkedFileHead(link, 1000); err != nil || truncated || string(data) != "settings" {
+		t.Errorf("shared file: %q truncated=%t err=%v", data, truncated, err)
+	}
+}
+
+// One site's refused link leaves only that site unfinished.
+func TestPlainSiteRefusedLinkHoldsBackItsSiteOnly(t *testing.T) {
+	h := newPlainSiteHost(t)
+	heavy := "define( 'WP_MEMORY_LIMIT', '2048M' );\n"
+	fixed := h.wordpress(t, "var/www/a", "a_wp", heavy)
+	linked := h.wordpress(t, "var/www/c", "c_wp", heavy)
+	st := errorLogTestStore(t)
+	checks := []namedCheck{{"perf_wp_config", CheckWPConfig}}
+	h.cycle(t, st, checks)
+	h.wordpress(t, "var/www/a", "a_wp", "")
+	if err := os.Remove(linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc/self/status", linked); err != nil {
+		t.Fatal(err)
+	}
+	h.cycle(t, st, checks)
+	var got []string
+	for _, f := range st.LatestFindings() {
+		got = append(got, f.Details)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], linked) {
+		t.Fatalf("kept %q, want only the finding of %s, not %s", got, linked, fixed)
 	}
 }
 

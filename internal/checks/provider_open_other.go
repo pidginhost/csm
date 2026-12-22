@@ -5,3 +5,5 @@ package checks
 import "os"
 
 func openReadable(name string) (*os.File, error) { return os.Open(name) } // #nosec G304 -- see provider.go
+
+func openLinkedFile(name string) (*os.File, error) { return realOS{}.openRegularFile(name, 0) }

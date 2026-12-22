@@ -199,9 +199,9 @@ func readRegularFileHead(path string, limit int64) (data []byte, truncated bool,
 }
 
 // readLinkedFileHead is readRegularFileHead for a file sites may link to. It
-// follows the link and still never waits on a FIFO or reads a device.
+// follows the link, but only to a regular file outside kernel filesystems.
 func readLinkedFileHead(path string, limit int64) (data []byte, truncated bool, err error) {
-	return openedFileHead(path, limit, func(fs realOS) (*os.File, error) { return fs.Open(path) })
+	return openedFileHead(path, limit, func(realOS) (*os.File, error) { return openLinkedFile(path) })
 }
 
 func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error)) (data []byte, truncated bool, err error) {
@@ -211,7 +211,6 @@ func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error
 			return nil, false, err
 		}
 		defer file.Close()
-		// A directory opens too, but reading it fails.
 		data, err = io.ReadAll(io.LimitReader(file, limit+1))
 		if err != nil {
 			return nil, false, err
