@@ -159,162 +159,56 @@ func loadModuleList() []string {
 	return modules
 }
 
-// CheckRPMIntegrity verifies critical system binaries haven't been modified.
-// Only checks a small set of security-critical packages. Dispatches to
-// rpm -V on RHEL-family systems and debsums/dpkg --verify on Debian family.
+// CheckRPMIntegrity verifies the packages an intruder gains most from
+// changing. It runs rpm -V on the RHEL family and debsums or dpkg --verify on
+// the Debian family, and reports setuid and setgid bits added to their files.
 func CheckRPMIntegrity(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 	info := platform.Detect()
 	switch {
 	case info.IsRHELFamily():
-		return checkRPMPackageIntegrity(rpmCriticalPackages)
+		return rpmTools.checkPackages(ctx, rpmCriticalPackages)
 	case info.IsDebianFamily():
-		return checkDebianPackageIntegrity(debianCriticalPackages)
+		return debianTools.checkPackages(ctx, debianCriticalPackages)
 	}
 	return nil
 }
 
+// Package names differ between releases. A name the host does not have
+// installed is skipped.
 var rpmCriticalPackages = []string{
-	"openssh-server",
-	"shadow-utils",
-	"sudo",
-	"coreutils",
-	"util-linux",
-	"passwd",
+	// Login. keyutils-libs is loaded by sshd and is a known backdoor target.
+	"openssh", "openssh-server", "openssh-clients", "keyutils-libs",
+	"shadow-utils", "passwd", "util-linux", "util-linux-core",
+	"pam", "pam-libs",
+	// Privilege.
+	"sudo", "polkit", "polkit-libs",
+	// Base system and init.
+	"coreutils", "coreutils-single", "coreutils-common",
+	"glibc", "glibc-common",
+	"systemd", "systemd-libs", "systemd-pam", "systemd-udev",
+	// Cron and shell.
+	"cronie", "cronie-anacron", "crontabs", "bash",
+	// Crypto.
+	"openssl", "openssl-libs", "openssl-fips-provider", "openssl-fips-provider-so",
+	"libxcrypt",
 }
 
 var debianCriticalPackages = []string{
-	"openssh-server",
-	"passwd",
-	"sudo",
-	"coreutils",
-	"util-linux",
-	"login",
-}
-
-func checkRPMPackageIntegrity(packages []string) []alert.Finding {
-	var findings []alert.Finding
-
-	for _, pkg := range packages {
-		// rpm -V exits non-zero when it finds problems; treat that as
-		// "findings present" rather than command failure.
-		out, err := runCmdAllowNonZero("rpm", "-V", pkg)
-		if err != nil || out == nil {
-			continue
-		}
-
-		output := strings.TrimSpace(string(out))
-		if output == "" {
-			continue
-		}
-
-		// Parse rpm -V output: each line starts with flags
-		// S=size, 5=md5, T=mtime, etc. We care about S, 5, and M (mode)
-		for _, line := range strings.Split(output, "\n") {
-			if len(line) < 9 {
-				continue
-			}
-			flags := line[:9]
-			file := strings.TrimSpace(line[9:])
-
-			// Skip config files (c) and documentation (d)
-			if strings.Contains(line, " c ") || strings.Contains(line, " d ") {
-				continue
-			}
-
-			// Check for size (S) or checksum (5) changes. Config and doc files
-			// were already skipped above; report any tampered executable or
-			// shared library regardless of directory.
-			if strings.Contains(flags, "S") || strings.Contains(flags, "5") {
-				if looksExecutableOrLibrary(file) {
-					findings = append(findings, alert.Finding{
-						Severity: alert.Critical,
-						Check:    "rpm_integrity",
-						Message:  fmt.Sprintf("Modified system binary or library: %s (package: %s)", file, pkg),
-						Details:  fmt.Sprintf("RPM verification flags: %s", flags),
-					})
-				}
-			}
-		}
-	}
-
-	return findings
-}
-
-// checkDebianPackageIntegrity verifies Debian/Ubuntu packages using debsums
-// (from the debsums package) when available, falling back to dpkg --verify
-// (built into dpkg and always present).
-func checkDebianPackageIntegrity(packages []string) []alert.Finding {
-	// Prefer debsums: it's the Debian equivalent of `rpm -V` and reports
-	// changed files vs. the md5sum shipped by the package.
-	if _, err := cmdExec.LookPath("debsums"); err == nil {
-		return checkDebsums(packages)
-	}
-	return checkDpkgVerify(packages)
-}
-
-func checkDebsums(packages []string) []alert.Finding {
-	var findings []alert.Finding
-	for _, pkg := range packages {
-		// debsums -c exits 2 when it finds mismatches; treat as findings.
-		out, err := runCmdAllowNonZero("debsums", "-c", pkg)
-		if err != nil || out == nil {
-			continue
-		}
-		for _, file := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			file = strings.TrimSpace(file)
-			if file == "" {
-				continue
-			}
-			if !looksExecutableOrLibrary(file) {
-				continue
-			}
-			findings = append(findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "dpkg_integrity",
-				Message:  fmt.Sprintf("Modified system binary or library: %s (package: %s)", file, pkg),
-				Details:  "debsums reported md5 mismatch against the package manifest.",
-			})
-		}
-	}
-	return findings
-}
-
-func checkDpkgVerify(packages []string) []alert.Finding {
-	var findings []alert.Finding
-	for _, pkg := range packages {
-		// dpkg --verify exits 1 when it finds mismatches; treat as findings.
-		out, err := runCmdAllowNonZero("dpkg", "--verify", pkg)
-		if err != nil || out == nil {
-			continue
-		}
-		// dpkg --verify prints lines like:
-		//   ??5??????   /usr/bin/passwd
-		// where position 2 == '5' means md5 mismatch.
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if len(line) < 10 {
-				continue
-			}
-			flags := line[:9]
-			file := strings.TrimSpace(line[9:])
-			// Skip config files (marked with 'c' after flags).
-			if strings.Contains(line, " c ") {
-				continue
-			}
-			if !strings.Contains(flags, "5") && !strings.Contains(flags, "S") {
-				continue
-			}
-			if !looksExecutableOrLibrary(file) {
-				continue
-			}
-			findings = append(findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "dpkg_integrity",
-				Message:  fmt.Sprintf("Modified system binary or library: %s (package: %s)", file, pkg),
-				Details:  fmt.Sprintf("dpkg --verify flags: %s", flags),
-			})
-		}
-	}
-	return findings
+	// Login. libkeyutils1 is loaded by sshd and is a known backdoor target.
+	"openssh-server", "openssh-client", "openssh-sftp-server", "libkeyutils1",
+	"passwd", "login", "util-linux", "util-linux-extra", "mount", "bsdutils",
+	"libpam0g", "libpam-modules", "libpam-modules-bin", "libpam-runtime", "libpam-systemd",
+	// Privilege.
+	"sudo", "sudo-ldap", "sudo-rs", "policykit-1", "polkitd", "pkexec",
+	// Base system and init.
+	"coreutils", "gnu-coreutils", "rust-coreutils", "coreutils-from-uutils",
+	"libc6", "libc-bin",
+	"systemd", "systemd-sysv", "libsystemd0", "libsystemd-shared", "udev", "libudev1",
+	"init-system-helpers",
+	// Cron and shell.
+	"cron", "cron-daemon-common", "bash", "dash",
+	// Crypto.
+	"openssl", "openssl-provider-legacy", "libssl1.1", "libssl3", "libssl3t64", "libcrypt1",
 }
 
 // looksExecutableOrLibrary reports whether the installed file at path is an

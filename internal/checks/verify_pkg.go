@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,11 +18,15 @@ var pkgVerifyTimeout = 30 * time.Second
 // re-check still validates before exec so a malformed name can never inject.
 var pkgNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+:~-]*$`)
 
+const (
+	modifiedPackageFile   = "Modified system binary or library: "
+	privilegedPackageFile = "Unexpected setuid or setgid bit on packaged file: "
+)
+
 // parsePkgIntegrityFinding extracts the file and package from an
-// rpm_integrity / dpkg_integrity message:
-// "Modified system binary or library: <file> (package: <pkg>)".
-func parsePkgIntegrityFinding(message string) (file, pkg string, ok bool) {
-	rest, ok := strings.CutPrefix(message, "Modified system binary or library: ")
+// rpm_integrity / dpkg_integrity message: "<prefix><file> (package: <pkg>)".
+func parsePkgIntegrityFinding(prefix, message string) (file, pkg string, ok bool) {
+	rest, ok := strings.CutPrefix(message, prefix)
 	if !ok {
 		return "", "", false
 	}
@@ -38,124 +43,17 @@ func parsePkgIntegrityFinding(message string) (file, pkg string, ok bool) {
 	return file, pkg, true
 }
 
-type packageVerifyOutputState struct {
-	targetFlagged bool
-	sawReport     bool
-	sawUnknown    bool
-}
-
-// verifyManifestLineFlagsFile reports whether an rpm -V / dpkg --verify output
-// line marks the target file as size/checksum-modified (mirrors the detector:
-// skip config/doc and require S or 5). The existing finding already classified
-// the file; changing its mode or removing it must not clear a reported mismatch.
-func verifyManifestLineFlagsFile(line, file string) (targetFlagged, recognized bool) {
-	flags, got, ok := parseManifestVerifyLine(line)
-	if !ok {
-		return false, false
-	}
-	if !manifestVerifyLineHasPackagePath(line, got) {
-		return false, false
-	}
-	if strings.Contains(line, " c ") || strings.Contains(line, " d ") {
-		return false, true
-	}
-	if !strings.Contains(flags, "S") && !strings.Contains(flags, "5") {
-		return false, true
-	}
-	return got == file, true
-}
-
-func manifestVerifyLineHasPackagePath(line, got string) bool {
-	if strings.HasPrefix(got, "/") {
-		return true
-	}
-	fields := strings.Fields(strings.TrimSpace(line[9:]))
-	if len(fields) != 2 || (fields[0] != "c" && fields[0] != "d") {
-		return false
-	}
-	return strings.HasPrefix(fields[1], "/")
-}
-
-func parseManifestVerifyLine(line string) (flags, file string, ok bool) {
-	if len(line) < 10 {
-		return "", "", false
-	}
-	flags = line[:9]
-	for _, ch := range flags {
-		if !strings.ContainsRune(".?SM5DLUGTP", ch) {
-			return "", "", false
+// recheck repeats the package check behind one finding and resolves it only on
+// a complete answer that no longer names the file. The finding already
+// classified the file, so losing its executable mode or being removed does not
+// clear a reported change.
+func (t packageTools) recheck(message string) VerifyResult {
+	file, pkg, modified := parsePkgIntegrityFinding(modifiedPackageFile, message)
+	if !modified {
+		var ok bool
+		if file, pkg, ok = parsePkgIntegrityFinding(privilegedPackageFile, message); !ok {
+			return VerifyResult{Checked: false, Detail: "could not parse the package finding"}
 		}
-	}
-	file = strings.TrimSpace(line[9:])
-	if file == "" {
-		return "", "", false
-	}
-	return flags, file, true
-}
-
-func manifestOutputState(out []byte, file string) packageVerifyOutputState {
-	var state packageVerifyOutputState
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		targetFlagged, recognized := verifyManifestLineFlagsFile(line, file)
-		if !recognized {
-			state.sawUnknown = true
-			continue
-		}
-		state.sawReport = true
-		if targetFlagged {
-			state.targetFlagged = true
-		}
-	}
-	return state
-}
-
-func debsumsOutputState(out []byte, file string) packageVerifyOutputState {
-	var state packageVerifyOutputState
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		got := strings.TrimSpace(line)
-		if got == "" {
-			continue
-		}
-		if !strings.HasPrefix(got, "/") {
-			state.sawUnknown = true
-			continue
-		}
-		state.sawReport = true
-		if got == file {
-			state.targetFlagged = true
-		}
-	}
-	return state
-}
-
-func resolvePkgVerifyOutput(state packageVerifyOutputState, file, verifier string) VerifyResult {
-	if state.targetFlagged {
-		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s is still reported as modified", file)}
-	}
-	if state.sawReport && !state.sawUnknown {
-		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("%s is no longer reported as modified", file)}
-	}
-	return VerifyResult{Checked: false, Detail: fmt.Sprintf("could not parse %s output (try again, or run an account scan)", verifier)}
-}
-
-func pkgVerifyTimedOut(ctx context.Context, verifier string) (VerifyResult, bool) {
-	if ctx.Err() == nil {
-		return VerifyResult{}, false
-	}
-	return VerifyResult{Checked: false, Detail: fmt.Sprintf("%s timed out (try again, or run an account scan)", verifier)}, true
-}
-
-// verifyRPMIntegrity re-runs `rpm -V <pkg>` and resolves the finding when the
-// flagged file is no longer reported as modified (or the whole package verifies
-// clean). Read-only, bounded; any command failure returns Checked:false so a
-// real tampered binary is never auto-cleared.
-func verifyRPMIntegrity(message string) VerifyResult {
-	file, pkg, ok := parsePkgIntegrityFinding(message)
-	if !ok {
-		return VerifyResult{Checked: false, Detail: "could not parse the package finding"}
 	}
 	if !pkgNameRe.MatchString(pkg) {
 		return VerifyResult{Checked: false, Detail: "package name in finding is not auto-verifiable"}
@@ -163,60 +61,29 @@ func verifyRPMIntegrity(message string) VerifyResult {
 
 	ctx, cancel := context.WithTimeout(context.Background(), pkgVerifyTimeout)
 	defer cancel()
-	// rpm -V exits non-zero when files are modified; treat output, not exit
-	// code, as the signal.
-	out, err := cmdExec.RunContext(ctx, "rpm", "-V", pkg)
-	if res, timedOut := pkgVerifyTimedOut(ctx, "rpm -V"); timedOut {
-		return res
-	}
-	if strings.TrimSpace(string(out)) == "" {
-		if err == nil {
-			return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("package %s verifies clean", pkg)}
+	var flagged, complete bool
+	if modified {
+		var changes []packageFileChange
+		changes, complete = t.verify(ctx, pkg)
+		flagged = slices.ContainsFunc(changes, func(c packageFileChange) bool { return c.path == file })
+	} else {
+		var packages []packagedFiles
+		packages, complete = t.installed(ctx, []string{pkg})
+		// Removing the package does not show what happened to the file.
+		complete = complete && len(packages) > 0
+		for _, p := range packages {
+			added, examined := p.addedPrivilegeBits()
+			flagged = flagged || slices.Contains(added, file)
+			complete = complete && examined
 		}
-		return VerifyResult{Checked: false, Detail: "could not run rpm -V (try again, or run an account scan)"}
 	}
-	return resolvePkgVerifyOutput(manifestOutputState(out, file), file, "rpm -V")
-}
-
-// verifyDpkgIntegrity re-runs debsums (preferred) or `dpkg --verify` for the
-// package and resolves the finding when the flagged file is no longer reported
-// as modified. Same safety contract as verifyRPMIntegrity.
-func verifyDpkgIntegrity(message string) VerifyResult {
-	file, pkg, ok := parsePkgIntegrityFinding(message)
-	if !ok {
-		return VerifyResult{Checked: false, Detail: "could not parse the package finding"}
+	switch {
+	case flagged:
+		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s still differs from package %s", file, pkg)}
+	case ctx.Err() != nil:
+		return VerifyResult{Checked: false, Detail: "package verification timed out (try again, or wait for the next scan)"}
+	case !complete:
+		return VerifyResult{Checked: false, Detail: fmt.Sprintf("could not verify package %s (try again, or wait for the next scan)", pkg)}
 	}
-	if !pkgNameRe.MatchString(pkg) {
-		return VerifyResult{Checked: false, Detail: "package name in finding is not auto-verifiable"}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), pkgVerifyTimeout)
-	defer cancel()
-
-	if _, err := cmdExec.LookPath("debsums"); err == nil {
-		// debsums -c prints one modified file path per line (exit 2 on mismatch).
-		out, err := cmdExec.RunContext(ctx, "debsums", "-c", pkg)
-		if res, timedOut := pkgVerifyTimedOut(ctx, "debsums"); timedOut {
-			return res
-		}
-		if strings.TrimSpace(string(out)) == "" {
-			if err == nil {
-				return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("package %s verifies clean", pkg)}
-			}
-			return VerifyResult{Checked: false, Detail: "could not run debsums (try again, or run an account scan)"}
-		}
-		return resolvePkgVerifyOutput(debsumsOutputState(out, file), file, "debsums")
-	}
-
-	out, err := cmdExec.RunContext(ctx, "dpkg", "--verify", pkg)
-	if res, timedOut := pkgVerifyTimedOut(ctx, "dpkg --verify"); timedOut {
-		return res
-	}
-	if strings.TrimSpace(string(out)) == "" {
-		if err == nil {
-			return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("package %s verifies clean", pkg)}
-		}
-		return VerifyResult{Checked: false, Detail: "could not run dpkg --verify (try again, or run an account scan)"}
-	}
-	return resolvePkgVerifyOutput(manifestOutputState(out, file), file, "dpkg --verify")
+	return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("%s matches package %s", file, pkg)}
 }

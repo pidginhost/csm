@@ -11,11 +11,11 @@ import (
 )
 
 func TestParsePkgIntegrityFinding(t *testing.T) {
-	file, pkg, ok := parsePkgIntegrityFinding("Modified system binary or library: /usr/bin/passwd (package: passwd)")
+	file, pkg, ok := parsePkgIntegrityFinding(modifiedPackageFile, "Modified system binary or library: /usr/bin/passwd (package: passwd)")
 	if !ok || file != "/usr/bin/passwd" || pkg != "passwd" {
 		t.Fatalf("parse = (%q, %q, %v)", file, pkg, ok)
 	}
-	if _, _, ok := parsePkgIntegrityFinding("something else"); ok {
+	if _, _, ok := parsePkgIntegrityFinding(modifiedPackageFile, "something else"); ok {
 		t.Error("unrelated message should not parse")
 	}
 }
@@ -182,12 +182,16 @@ func TestVerifyPkgIntegrityRejectsUnsafePackageNames(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsStillModifiedUnresolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
 		runContext: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "debsums" {
 				return []byte("/usr/bin/passwd\n"), errors.New("exit 2")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -201,12 +205,16 @@ func TestVerifyDpkgIntegrityDebsumsStillModifiedUnresolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsOtherFileResolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
 		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
 			if name == "debsums" {
 				return []byte("/usr/bin/somethingelse\n"), errors.New("exit 2")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -220,12 +228,16 @@ func TestVerifyDpkgIntegrityDebsumsOtherFileResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsErrorOutputNotResolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
 		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
 			if name == "debsums" {
 				return []byte("debsums: package passwd is not installed\n"), errors.New("exit 2")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -239,12 +251,16 @@ func TestVerifyDpkgIntegrityDebsumsErrorOutputNotResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsCommandFailureNotResolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
 		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
 			if name == "debsums" {
 				return nil, errors.New("debsums failed")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -258,12 +274,16 @@ func TestVerifyDpkgIntegrityDebsumsCommandFailureNotResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyCleanResolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
 		runContext: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "dpkg" {
 				return nil, nil // clean
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -277,12 +297,16 @@ func TestVerifyDpkgIntegrityDpkgVerifyCleanResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyStillModifiedUnresolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
 		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
 			if name == "dpkg" {
 				return []byte("??5??????  /usr/bin/passwd\n"), errors.New("exit 1")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -296,12 +320,16 @@ func TestVerifyDpkgIntegrityDpkgVerifyStillModifiedUnresolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyOtherFileResolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
 		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
 			if name == "dpkg" {
 				return []byte("??5??????  /usr/bin/somethingelse\n"), errors.New("exit 1")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -315,12 +343,16 @@ func TestVerifyDpkgIntegrityDpkgVerifyOtherFileResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyErrorOutputNotResolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
 		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
 			if name == "dpkg" {
 				return []byte("dpkg-query: package 'passwd' is not installed\n"), errors.New("exit 1")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -334,12 +366,16 @@ func TestVerifyDpkgIntegrityDpkgVerifyErrorOutputNotResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyCommandFailureNotResolved(t *testing.T) {
+	sums := checksumList(t)
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
 		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
 		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
 			if name == "dpkg" {
 				return nil, errors.New("dpkg failed")
+			}
+			if name == "dpkg-query" {
+				return []byte(sums + "\n"), nil
 			}
 			return nil, errors.New("unexpected " + name)
 		},
@@ -362,15 +398,15 @@ func TestPackageReverifyKeepsReportedChangesWithoutExecutableMode(t *testing.T) 
 				}
 			}
 			for _, tc := range []struct {
-				name, output string
-				parse        func([]byte, string) packageVerifyOutputState
+				name, check, command, output string
 			}{
-				{"rpm", "S.5....T.  " + path + "\n", manifestOutputState},
-				{"dpkg", "??5??????  " + path + "\n", manifestOutputState},
-				{"debsums", path + "\n", debsumsOutputState},
+				{"rpm", "rpm_integrity", "rpm -V", "S.5....T.  " + path + "\n"},
+				{"dpkg", "dpkg_integrity", "dpkg --verify", "??5??????  " + path + "\n"},
+				{"debsums", "dpkg_integrity", "debsums -c", path + "\n"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					result := resolvePkgVerifyOutput(tc.parse([]byte(tc.output), path), path, tc.name)
+					withPackageTools(t, tc.name == "debsums", map[string]toolReply{tc.command: {tc.output, errExit1}, "dpkg-query --": {out: checksumList(t)}})
+					result := VerifyFinding(tc.check, modifiedPackageFile+path+" (package: passwd)", "")
 					if !result.Checked || result.Resolved {
 						t.Fatalf("reported change was cleared after file mode or existence changed: %+v", result)
 					}

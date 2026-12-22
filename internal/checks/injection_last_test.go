@@ -1,28 +1,24 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
 )
 
-// --- checkDpkgVerify with mock command --------------------------------
+// --- dpkg --verify with mock command ----------------------------------
 
 func TestCheckDpkgVerifyModified(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		lookPath: func(name string) (string, error) {
-			if name == "dpkg" {
-				return "/usr/bin/dpkg", nil
-			}
-			return "", os.ErrNotExist
-		},
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
-			return []byte("??5?????? /usr/sbin/sshd\n"), nil
-		},
+	withExecutableFiles(t)
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("??5?????? /usr/sbin/sshd\n"), nil
 	})
 
-	findings := checkDpkgVerify([]string{"openssh-server"})
-	_ = findings
+	findings := debianTools.checkPackages(context.Background(), []string{"openssh-server"})
+	if len(findings) != 1 || !strings.Contains(findings[0].Message, "/usr/sbin/sshd") {
+		t.Fatalf("findings = %+v, want the changed program", findings)
+	}
 }
 
 // --- scanEximMessage with mock header --------------------------------
