@@ -739,7 +739,7 @@ func TestPlainHostDiscoveryGapKeepsOnlyDocrootProcessFindings(t *testing.T) {
 	st := errorLogTestStore(t)
 	st.SetLatestFindings([]alert.Finding{
 		{Check: "suspicious_process", Severity: alert.Critical, Message: "prior process"},
-		{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior docroot program", CoverageScope: webRootCoverageScope(h.p("var/www/c"))},
+		{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior docroot program"},
 	})
 	plainSiteBreaks["include"](t, h)
 

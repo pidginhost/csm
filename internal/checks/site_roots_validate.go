@@ -446,8 +446,9 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 		if c.home == nil {
 			name, eligible, ownerErr = c.resolver.records.owner(finalUID)
 		} else {
-			// A UserDir mapping requires the original registration, even
-			// when the final directory is root-owned and has no account.
+			// A UserDir mapping requires a registered home, even when the
+			// final directory is root-owned and has no account. One discovery
+			// reads the accounts once, so a change during it shows next run.
 			accounts, err := c.resolver.records.list()
 			if err != nil {
 				return fail(c.home.path, "account enumeration failed: "+err.Error(), remedyApacheAccounts, SiteIssueGap)
