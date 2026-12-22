@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -122,11 +123,23 @@ func captureStderr(t *testing.T, fn func()) string {
 	return <-done
 }
 
+// The temporary home belongs to the test process. A root-owned home still
+// needs a separate, unprivileged login for the mocked command.
+func withWPTestLogin(t *testing.T, name string) {
+	t.Helper()
+	uid := os.Getuid()
+	if uid == 0 {
+		uid = 10001
+	}
+	withMockPasswd(t, fmt.Sprintf("%s:x:%d:%d::/home/%s:/bin/sh\n", name, uid, uid, name))
+}
+
 // setupPluginStore opens a bbolt store, installs it as the global, and
 // returns both the store and a cleanup hook. Mirrors setupBboltGlobal in
 // internal/state but kept local to avoid a cross-package test helper.
 func setupPluginStore(t *testing.T) *store.DB {
 	t.Helper()
+	withWPTestLogin(t, "alice")
 	sdb, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

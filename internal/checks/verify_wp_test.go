@@ -55,6 +55,7 @@ func TestVerifyOutdatedPluginsResolvedWhenCurrent(t *testing.T) {
 	tmp := t.TempDir()
 	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
+	withWPTestLogin(t, "alice")
 	dir := makeWPInstall(t, tmp, "alice")
 	// All active, none with an available update.
 	wpPluginListMock(t, `[{"name":"akismet","status":"active","version":"5.3","update_version":""}]`)
@@ -70,6 +71,7 @@ func TestVerifyOutdatedPluginsUnresolvedWhenStillOutdated(t *testing.T) {
 	tmp := t.TempDir()
 	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
+	withWPTestLogin(t, "bob")
 	dir := makeWPInstall(t, tmp, "bob")
 	wpPluginListMock(t, `[{"name":"woocommerce","status":"active","version":"8.0.0","update_version":"8.5.0"}]`)
 
@@ -85,7 +87,9 @@ func TestVerifyOutdatedPluginsUnresolvedWhenStillOutdated(t *testing.T) {
 
 func TestVerifyOutdatedPluginsScanErrorNotResolved(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
+	withWPTestLogin(t, "carol")
 	dir := makeWPInstall(t, tmp, "carol")
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
@@ -97,14 +101,16 @@ func TestVerifyOutdatedPluginsScanErrorNotResolved(t *testing.T) {
 
 	details := "Path: " + dir
 	res := VerifyFinding("outdated_plugins", "1 outdated plugin on carol.tld (carol)", details)
-	if res.Checked || res.Resolved {
+	if res.Checked || res.Resolved || !strings.Contains(res.Detail, os.ErrPermission.Error()) {
 		t.Fatalf("wp-cli failure must not verify resolved, got %+v", res)
 	}
 }
 
 func TestVerifyOutdatedPluginsTimeoutNotResolved(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
+	withWPTestLogin(t, "carol")
 	dir := makeWPInstall(t, tmp, "carol")
 	old := cmdExec
 	SetCmdRunner(&mockCmd{
@@ -115,19 +121,21 @@ func TestVerifyOutdatedPluginsTimeoutNotResolved(t *testing.T) {
 	t.Cleanup(func() { SetCmdRunner(old) })
 
 	res := VerifyFinding("outdated_plugins", "1 outdated plugin on carol.tld (carol)", "Path: "+dir)
-	if res.Checked || res.Resolved {
+	if res.Checked || res.Resolved || !strings.Contains(res.Detail, context.DeadlineExceeded.Error()) {
 		t.Fatalf("wp-cli timeout must not verify resolved, got %+v", res)
 	}
 }
 
 func TestVerifyOutdatedPluginsMalformedJSONNotResolved(t *testing.T) {
 	tmp := t.TempDir()
+	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
+	withWPTestLogin(t, "carol")
 	dir := makeWPInstall(t, tmp, "carol")
 	wpPluginListMock(t, `not json`)
 
 	res := VerifyFinding("outdated_plugins", "1 outdated plugin on carol.tld (carol)", "Path: "+dir)
-	if res.Checked || res.Resolved {
+	if res.Checked || res.Resolved || !strings.Contains(res.Detail, errWPInventoryParse.Error()) {
 		t.Fatalf("malformed wp-cli output must not verify resolved, got %+v", res)
 	}
 }
@@ -136,6 +144,7 @@ func TestVerifyOutdatedPluginsNilStoreUsesWPCLIUpdateVersion(t *testing.T) {
 	tmp := t.TempDir()
 	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
+	withWPTestLogin(t, "dave")
 	dir := makeWPInstall(t, tmp, "dave")
 	old := store.Global()
 	store.SetGlobal(nil)
@@ -152,6 +161,7 @@ func TestVerifyOutdatedPluginsCancelsBoundedWPCLIContext(t *testing.T) {
 	tmp := t.TempDir()
 	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
 	withWPVerifyAllowedRoots(t, tmp)
+	withWPTestLogin(t, "erin")
 	dir := makeWPInstall(t, tmp, "erin")
 	old := cmdExec
 	var pluginCtx context.Context
@@ -219,6 +229,8 @@ func TestVerifyOutdatedPluginsRejectsInjectedAccountBeforeCommand(t *testing.T) 
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	withWPVerifyAllowedRoots(t, home)
+	withAccountHomeRoots(t, home)
+	withWPTestLogin(t, "-c")
 	dir := makeWPInstall(t, home, "-c")
 	old := cmdExec
 	calls := 0
@@ -452,6 +464,7 @@ func TestVerifyWPCoreNoPathNotVerifiable(t *testing.T) {
 func TestInventoryWPSitePassesUserAfterRunuserOptionBoundary(t *testing.T) {
 	tmp := t.TempDir()
 	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
+	withWPTestLogin(t, "alice")
 	wpConfig := filepath.Join(tmp, "home", "alice", "public_html", "wp-config.php")
 	if err := os.MkdirAll(filepath.Dir(wpConfig), 0755); err != nil {
 		t.Fatal(err)
@@ -503,6 +516,7 @@ func TestInventoryWPSitePassesUserAfterRunuserOptionBoundary(t *testing.T) {
 func TestInventoryWPSiteShellQuotesWPPath(t *testing.T) {
 	tmp := t.TempDir()
 	withAccountHomeRoots(t, filepath.Join(tmp, "home"))
+	withWPTestLogin(t, "alice")
 	wpPath := filepath.Join(tmp, "home", "alice", "public'html")
 	wpConfig := filepath.Join(wpPath, "wp-config.php")
 	if err := os.MkdirAll(wpPath, 0755); err != nil {

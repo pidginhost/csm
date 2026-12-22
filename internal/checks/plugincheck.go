@@ -19,6 +19,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -708,6 +709,14 @@ func inventoryWPSiteWithDomain(ctx context.Context, wpConfig string, includeDoma
 	domain := user
 	if includeDomain {
 		domain = extractWPDomain(ctx, wpPath, user)
+		// The site may have changed hands while the URL lookup ran.
+		current, lookupErr := wpCommandUser(wpConfig)
+		if lookupErr != nil {
+			return store.SitePlugins{}, lookupErr
+		}
+		if current != user {
+			return store.SitePlugins{}, errors.New("WordPress account changed during inventory")
+		}
 	}
 
 	// Run wp plugin list as the site owner on stdout-only so PHP
@@ -747,48 +756,117 @@ func inventoryWPSiteWithDomain(ctx context.Context, wpConfig string, includeDoma
 	return site, nil
 }
 
-// wpCommandUser returns the account wp-cli runs as. wp-cli runs the site's PHP,
-// so the account must not choose the name: it names every directory below its
-// home. The account directory itself is not its choice, neither by name in a
-// home layout or in passwd, nor by owner elsewhere.
-func wpCommandUser(wpConfig string) (string, error) {
-	home := wpInstallAccountRoot(wpConfig)
+type wpAccount struct {
+	uid  uint32
+	home string
+}
+
+// LookupUser can retain old names after account changes. A command needs
+// current, unambiguous mappings in both directions from the same read.
+func wpCommandAccounts() (map[string]wpAccount, map[uint32]string, error) {
+	data, err := os.ReadFile(defaultUIDCache.path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read WordPress accounts: %w", err)
+	}
+	accounts := make(map[string]wpAccount)
+	names := make(map[uint32]string)
+	for uid, fields := range passwdEntries(data) {
+		if len(fields) < 6 {
+			continue
+		}
+		name := fields[0]
+		if _, duplicate := accounts[name]; duplicate {
+			accounts[name] = wpAccount{}
+		} else {
+			accounts[name] = wpAccount{uid, filepath.Clean(fields[5])}
+		}
+		if _, duplicate := names[uid]; duplicate {
+			names[uid] = ""
+		} else {
+			names[uid] = name
+		}
+	}
+	return accounts, names, nil
+}
+
+// A mapped site can be on another volume. Use the outermost registered
+// home so directories within it cannot change the account.
+func wpMappedHome(wpConfig string, accounts map[string]wpAccount) (string, error) {
+	var home string
+	for dir := filepath.Dir(wpConfig); dir != "/"; dir = filepath.Dir(dir) {
+		if accounts[filepath.Base(dir)].home == dir {
+			home = dir
+		}
+	}
 	if home == "" {
 		return "", fmt.Errorf("WordPress install is outside an account home: %s", wpConfig)
 	}
-	user := filepath.Base(home)
-	_, _, known := accountRootOf(wpConfig)
-	named := isCPanelHomeBase(filepath.Base(filepath.Dir(home))) || defaultUIDCache.HomeDir(user) == home
-	if !known || !named {
-		owner, err := lstatUID(home)
-		if err != nil {
-			return "", fmt.Errorf("account of the WordPress install: %w", err)
+	// inspectHome checks the volume and home. A mapped volume can
+	// itself be several levels below the filesystem root.
+	ancestor := "/"
+	for _, part := range strings.Split(filepath.Dir(filepath.Dir(home)), "/") {
+		if part == "" {
+			continue
 		}
-		configOwner, err := lstatUID(wpConfig)
+		ancestor = filepath.Join(ancestor, part)
+		info, err := osFS.Lstat(ancestor)
+		if err != nil {
+			return "", fmt.Errorf("inspect WordPress home ancestor: %w", err)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("invalid WordPress home ancestor: %s", ancestor)
+		}
+	}
+	return home, nil
+}
+
+func wpCommandUser(wpConfig string) (string, error) {
+	if !filepath.IsAbs(wpConfig) || InJailMount(wpConfig) {
+		return "", fmt.Errorf("WordPress install is outside an account home: %s", wpConfig)
+	}
+	accounts, names, err := wpCommandAccounts()
+	if err != nil {
+		return "", err
+	}
+	root, user, known := accountRootOf(wpConfig)
+	home := filepath.Join(root, user)
+	if !known {
+		home, err = wpMappedHome(wpConfig, accounts)
+		if err != nil {
+			return "", err
+		}
+		user = filepath.Base(home)
+	}
+	info, valid, err := inspectHome(home)
+	if err != nil {
+		return "", fmt.Errorf("account of the WordPress install: %w", err)
+	}
+	if !valid {
+		return "", fmt.Errorf("invalid WordPress account directory: %s", home)
+	}
+	stat, _ := info.Sys().(*syscall.Stat_t)
+	// A Plesk subscription is named for its domain, even if a login
+	// happens to have the same name and home.
+	named := isHomeVolumeName(filepath.Base(root)) || accounts[user].home == home
+	if !named || platform.Detect().Panel == platform.PanelPlesk {
+		config, err := osFS.Lstat(wpConfig)
 		if err != nil {
 			return "", fmt.Errorf("owner of the WordPress install: %w", err)
 		}
-		if owner == 0 || configOwner != owner {
+		owner, _ := config.Sys().(*syscall.Stat_t)
+		if stat == nil || stat.Uid == 0 || !config.Mode().IsRegular() || owner == nil || owner.Uid != stat.Uid {
 			return "", fmt.Errorf("WordPress install does not belong to the account it is in: %s", wpConfig)
 		}
-		user = LookupUser(owner)
+		user = names[stat.Uid]
 	}
-	if !validWPCLIUser(user) {
+	if user == "root" || !validWPCLIUser(user) {
 		return "", fmt.Errorf("invalid WordPress site owner: %q", user)
 	}
+	account := accounts[user]
+	if account.uid == 0 || names[account.uid] != user || (stat != nil && stat.Uid != 0 && stat.Uid != account.uid) {
+		return "", fmt.Errorf("inconsistent WordPress site owner: %q", user)
+	}
 	return user, nil
-}
-
-func lstatUID(path string) (uint32, error) {
-	info, err := osFS.Lstat(path)
-	if err != nil {
-		return 0, err
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, fmt.Errorf("no owner for %s", path)
-	}
-	return stat.Uid, nil
 }
 
 func validWPCLIUser(user string) bool {

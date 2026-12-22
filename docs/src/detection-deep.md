@@ -367,6 +367,8 @@ This family covers WordPress and the database scans for the other supported CMSe
 - Standalone PHP deprecation notices do not block this comparison. PHP warnings and ambiguous output still do.
 - For any flagged file not proven to differ only in line endings, the daemon log says why at Info level, without copying command output.
 
+Plugin inventory and re-checks run WP-CLI as the hosting account. CSM uses the account name under the standard home directories, including numbered cPanel volumes. For a mapped site on another volume, CSM checks the home recorded for the account. On Plesk, the subscription directory and `wp-config.php` must belong to the same system user. CSM leaves the inventory unverified if it cannot establish a non-root account.
+
 #### When verification keeps failing
 
 Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`.
@@ -988,8 +990,6 @@ The shared WordPress discovery looks in these places:
 - addon-domain directories in an account home
 
 Unresolved document-root aliases retain prior findings and cached plugin inventory. CSM does not treat a partial walk as a clean result.
-
-The plugin checks run WP-CLI as the account that owns the site. Outside the home layout, for example on Plesk, `wp-config.php` must belong to the owner of the account directory. Otherwise CSM does not check that site and reports it as not verified.
 
 ### Checks that run on every platform
 

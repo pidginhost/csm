@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"iter"
 	"os"
 	"strconv"
 	"strings"
@@ -117,19 +118,29 @@ func (c *uidCache) parseLocked() error {
 		return err
 	}
 	c.homes = make(map[string]string)
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.SplitN(line, ":", 7)
-		if len(fields) < 3 {
-			continue
-		}
-		uid64, err := strconv.ParseUint(fields[2], 10, 32)
-		if err != nil {
-			continue
-		}
-		c.m[uint32(uid64)] = fields[0]
+	for uid, fields := range passwdEntries(data) {
+		c.m[uid] = fields[0]
 		if len(fields) >= 6 {
 			c.homes[fields[0]] = fields[5]
 		}
 	}
 	return nil
+}
+
+func passwdEntries(data []byte) iter.Seq2[uint32, []string] {
+	return func(yield func(uint32, []string) bool) {
+		for line := range strings.SplitSeq(string(data), "\n") {
+			fields := strings.SplitN(line, ":", 7)
+			if len(fields) < 3 {
+				continue
+			}
+			uid64, err := strconv.ParseUint(fields[2], 10, 32)
+			if err != nil {
+				continue
+			}
+			if !yield(uint32(uid64), fields) {
+				return
+			}
+		}
+	}
 }
