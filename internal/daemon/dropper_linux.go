@@ -94,22 +94,10 @@ func (fm *FileMonitor) refreshDropperDocroots() {
 	atomic.AddUint64(&fm.dropperHandlerGeneration, 1)
 }
 
-func (fm *FileMonitor) setDropperDocroots(docroots []string) {
-	fm.dropperDocroots.Store(checks.NewDocrootIndex(docroots))
-}
-
-func (fm *FileMonitor) dropperDocrootFor(path string) string {
-	return fm.dropperDocroots.Load().Lookup(path)
-}
-
-// isDropperInteresting admits paths that the normal content filter deliberately
-// excludes but the dropper detector still needs: inherited .htaccess PHP
-// handlers and regular files carrying an executable mode under a document
-// root. It does not take ownership of fd.
-func (fm *FileMonitor) isDropperInteresting(path string, fd int) (interesting, phpExecutable bool) {
-	return fm.dropperInterestingAt(fm.dropperDocrootFor(path), path, fd)
-}
-
+// dropperInterestingAt admits paths that the normal content filter
+// deliberately excludes but the dropper detector still needs: inherited
+// .htaccess PHP handlers and regular files carrying an executable mode under
+// docroot, the document root holding path. It does not take ownership of fd.
 func (fm *FileMonitor) dropperInterestingAt(docroot, path string, fd int) (interesting, phpExecutable bool) {
 	if fm.dropper == nil || docroot == "" {
 		return false, false

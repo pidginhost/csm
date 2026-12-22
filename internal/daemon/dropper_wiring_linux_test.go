@@ -46,7 +46,7 @@ func newDropperWiringTestMonitor(docroot string, ttl time.Duration) *FileMonitor
 	}
 	fm.dropper = newDropperEngine(dropperEngineConfig{ttl: ttl, selfPID: 99999})
 	fm.dropperQuarantines = newDropperQuarantineLedger(ttl + time.Minute)
-	fm.setDropperDocroots([]string{docroot})
+	fm.dropperDocroots.Store(checks.NewDocrootIndex([]string{docroot}))
 	return fm
 }
 
@@ -296,7 +296,7 @@ func TestDropperPHPHandlerCacheInvalidatesOnHtaccessEvent(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 	fm := newDropperWiringTestMonitor(docroot, time.Minute)
-	if interesting, _ := fm.isDropperInteresting(path, int(f.Fd())); interesting {
+	if interesting, _ := fm.dropperInterestingAt(fm.dropperDocroots.Load().Lookup(path), path, int(f.Fd())); interesting {
 		t.Fatal("plain .jpg unexpectedly executable before handler mapping")
 	}
 	if err := os.WriteFile(filepath.Join(docroot, ".htaccess"),
@@ -304,7 +304,7 @@ func TestDropperPHPHandlerCacheInvalidatesOnHtaccessEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	fm.invalidateDropperPHPHandlerCache(filepath.Join(docroot, ".htaccess"))
-	if interesting, phpExecutable := fm.isDropperInteresting(path, int(f.Fd())); !interesting || !phpExecutable {
+	if interesting, phpExecutable := fm.dropperInterestingAt(fm.dropperDocroots.Load().Lookup(path), path, int(f.Fd())); !interesting || !phpExecutable {
 		t.Fatalf("handler-mapped .jpg interesting=%v phpExecutable=%v", interesting, phpExecutable)
 	}
 	if err := os.Remove(filepath.Join(docroot, ".htaccess")); err != nil {
@@ -316,7 +316,7 @@ func TestDropperPHPHandlerCacheInvalidatesOnHtaccessEvent(t *testing.T) {
 		fm.dropperHandlerCache[key] = entry
 	}
 	fm.dropperHandlerMu.Unlock()
-	if interesting, _ := fm.isDropperInteresting(path, int(f.Fd())); interesting {
+	if interesting, _ := fm.dropperInterestingAt(fm.dropperDocroots.Load().Lookup(path), path, int(f.Fd())); interesting {
 		t.Fatal("expired handler cache survived .htaccess removal")
 	}
 }

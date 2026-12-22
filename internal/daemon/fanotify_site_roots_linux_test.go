@@ -249,7 +249,7 @@ func TestRealtimeIndexesRefreshFromFreshDiscovery(t *testing.T) {
 	exec := newDocrootExecMonitor(cfg, make(chan alert.Finding, 1))
 	fm := newFileMonitorCore(cfg, make(chan alert.Finding, 1))
 	old, added := filepath.Join(sites[0], "x"), filepath.Join(sites[1], "x")
-	if exec.roots.Load().Lookup(old) != sites[0] || fm.dropperDocrootFor(old) != sites[0] {
+	if exec.roots.Load().Lookup(old) != sites[0] || fm.dropperDocroots.Load().Lookup(old) != sites[0] {
 		t.Fatal("indexes miss the literal site at startup")
 	}
 	stub.set(sites[1])
@@ -260,7 +260,7 @@ func TestRealtimeIndexesRefreshFromFreshDiscovery(t *testing.T) {
 		t.Fatalf("two refreshes ran %d discoveries, want 2", n)
 	}
 	if exec.roots.Load().Lookup(added) != sites[1] || exec.roots.Load().Lookup(old) != "" ||
-		fm.dropperDocrootFor(added) != sites[1] || fm.dropperDocrootFor(old) != "" {
+		fm.dropperDocroots.Load().Lookup(added) != sites[1] || fm.dropperDocroots.Load().Lookup(old) != "" {
 		t.Fatal("refresh kept the retargeted site")
 	}
 	if fm.underDocRoot(added) {

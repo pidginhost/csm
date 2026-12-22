@@ -266,7 +266,7 @@ func placementDropperMonitor(t *testing.T, dir string, ttl time.Duration, alerts
 	fm := placementTestMonitor(alerts)
 	fm.dropper = newDropperEngine(dropperEngineConfig{ttl: ttl, selfPID: 99999})
 	fm.dropperQuarantines = newDropperQuarantineLedger(ttl + time.Minute)
-	fm.setDropperDocroots([]string{dir})
+	fm.dropperDocroots.Store(checks.NewDocrootIndex([]string{dir}))
 	var got []capturedAlert
 	fm.dropper.emit = func(sev alert.Severity, check, msg, details, path, _ string) {
 		got = append(got, capturedAlert{sev: sev, check: check, msg: msg, details: details, path: path})

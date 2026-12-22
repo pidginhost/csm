@@ -27,7 +27,7 @@ func realtimeDropperConfig(t *testing.T) *config.Config {
 func TestRealtimeSingleStartupDiscovery(t *testing.T) {
 	s := newPlainSites(t, "/srv/a")
 	fm := newFileMonitorCore(realtimeDropperConfig(t), nil)
-	if n := s.take(); n != 1 || !fm.underDocRoot("/srv/a/x") || fm.dropperDocrootFor("/srv/a/x") != "/srv/a" {
+	if n := s.take(); n != 1 || !fm.underDocRoot("/srv/a/x") || fm.dropperDocroots.Load().Lookup("/srv/a/x") != "/srv/a" {
 		t.Fatalf("startup ran %d discoveries, want one shared by admission and dropper", n)
 	}
 }
@@ -42,7 +42,7 @@ func TestRealtimePartialRefresh(t *testing.T) {
 	old := m.roots.Load()
 	verify := func(path, want string) {
 		t.Helper()
-		if a, b := m.roots.Load().Lookup(path), fm.dropperDocrootFor(path); a != want || b != want {
+		if a, b := m.roots.Load().Lookup(path), fm.dropperDocroots.Load().Lookup(path); a != want || b != want {
 			t.Errorf("%s exec %q dropper %q, want %q", path, a, b, want)
 		}
 	}
@@ -96,7 +96,7 @@ func TestRealtimePanelSkipsDiscovery(t *testing.T) {
 		m.refreshRoots()
 		restore()
 		p := filepath.Join(cfg.AccountRoots[0], "f")
-		if calls != 0 || !fm.underDocRoot(p) || m.roots.Load().Lookup(p) != cfg.AccountRoots[0] || fm.dropperDocrootFor(p) != cfg.AccountRoots[0] {
+		if calls != 0 || !fm.underDocRoot(p) || m.roots.Load().Lookup(p) != cfg.AccountRoots[0] || fm.dropperDocroots.Load().Lookup(p) != cfg.AccountRoots[0] {
 			t.Errorf("panel %v made %d discovery reads or lost configured coverage", panel, calls)
 		}
 	}
@@ -147,7 +147,7 @@ func TestRealtimeQueuedDropperKeepsRoot(t *testing.T) {
 	}
 	s.set()
 	fm.refreshDropperDocroots()
-	if fm.dropperDocrootFor(path) != "" {
+	if fm.dropperDocroots.Load().Lookup(path) != "" {
 		t.Fatal("retained removed site")
 	}
 	if c := fm.observeDropperCandidate(ev, ""); c == nil || c.Docroot != root {

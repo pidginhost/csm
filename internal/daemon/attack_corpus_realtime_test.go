@@ -214,7 +214,7 @@ func runRealtimeSample(t *testing.T, s attackcorpus.Sample) attackcorpus.Outcome
 	fm := newFileMonitorCore(cfg, alerts)
 	// A detector the config enables must cover the account, or the run would
 	// pass without it.
-	if cfg.Thresholds.DropperDetection && (fm.dropper == nil || fm.dropperDocrootFor(filepath.Join(docroot, "index.php")) != docroot) {
+	if cfg.Thresholds.DropperDetection && (fm.dropper == nil || fm.dropperDocroots.Load().Lookup(filepath.Join(docroot, "index.php")) != docroot) {
 		return fail(fmt.Errorf("dropper detector does not cover %s", docroot))
 	}
 	// A root outside the sample's tree would let host state decide admission.

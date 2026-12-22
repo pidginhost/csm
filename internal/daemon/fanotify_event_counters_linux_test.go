@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 // A filesystem-scoped mark delivers every close-write on the superblock, and
@@ -199,7 +201,7 @@ func TestEventCountersIncludeDropperOnlyAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	fm.dropper = &dropperEngine{}
-	fm.setDropperDocroots([]string{dir})
+	fm.dropperDocroots.Store(checks.NewDocrootIndex([]string{dir}))
 	fm.handleEvent(fd, 0, FAN_CLOSE_WRITE)
 	stats := fm.EventStats()
 	if stats.Received != 1 || stats.Admitted != 1 || stats.Dropped != 0 || stats.Filtered() != 0 {
