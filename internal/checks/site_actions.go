@@ -59,6 +59,7 @@ type SiteTarget struct {
 type sitePin struct {
 	root, parent *safepath.Dir
 	site         *alert.SiteBinding
+	declared     func() bool
 }
 
 // resolve admits path like resolveExistingFixPath does. A path outside every
@@ -82,7 +83,7 @@ func (s SiteTarget) resolve(path string, roots []string) (string, os.FileInfo, *
 // maySelect reports whether a path that the fix roots refused with err can
 // still qualify through a discovered site.
 func (s SiteTarget) maySelect(path string, roots []string, err error) bool {
-	return s.Actions != nil && outsideEveryRoot(path, roots, err)
+	return s.Actions != nil && filepath.Clean(path) == path && outsideEveryRoot(path, roots, err)
 }
 
 func outsideEveryRoot(path string, roots []string, err error) bool {
@@ -166,7 +167,26 @@ func (s SiteTarget) OpenRestoreTarget(path string, outside error) (*safepath.Tar
 	case err != nil:
 		return nil, escapedError{err}
 	}
-	target.RootPath = pin.site.Root
+	// The target owns its own handle after this function closes the pin.
+	declared, rootPath := pin.declared, pin.site.Root
+	target.CheckRoot = func(held *safepath.Dir) error {
+		if !declared() {
+			return errors.New("restore root changed")
+		}
+		now, err := safepath.OpenDirNoFollow(rootPath)
+		if err != nil {
+			return fmt.Errorf("restore root changed: %w", err)
+		}
+		same, err := now.SameFile(held)
+		_ = now.Close()
+		if err != nil {
+			return err
+		}
+		if !same {
+			return errors.New("restore root changed")
+		}
+		return nil
+	}
 	return target, nil
 }
 
@@ -217,7 +237,10 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 	}
 	changed := refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
 	site := siteBinding(root)
-	if s.Binding != nil && *s.Binding != *site || !slices.ContainsFunc(sources, func(src SiteSource) bool { return a.stillNames(src, root) }) {
+	declared := func() bool {
+		return slices.ContainsFunc(sources, func(src SiteSource) bool { return a.stillNames(src, root) })
+	}
+	if s.Binding != nil && *s.Binding != *site || !declared() {
 		return nil, changed
 	}
 
@@ -229,7 +252,7 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 		_ = dir.Close()
 		return nil, changed
 	}
-	return &sitePin{root: dir, site: site}, nil
+	return &sitePin{root: dir, site: site, declared: declared}, nil
 }
 
 // escapedError keeps err but escapes its text, which can quote a name a tenant
@@ -268,7 +291,7 @@ func (p *sitePin) openFlags(path string, expected os.FileInfo, flags int) (*clea
 		return openFixTargetFlags(path, expected, flags)
 	}
 	if err := p.inPlace(path); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w. Nothing was changed", err)
 	}
 	dir, err := p.parent.Walk(".")
 	if err != nil {
@@ -278,7 +301,7 @@ func (p *sitePin) openFlags(path string, expected os.FileInfo, flags int) (*clea
 	if target, err = requireFixTarget(target, err, expected); err != nil {
 		return nil, err
 	}
-	target.inPlace = func() error { return p.inPlace(path) }
+	target.pin = p
 	return target, nil
 }
 
@@ -286,6 +309,13 @@ func (p *sitePin) openFlags(path string, expected os.FileInfo, flags int) (*clea
 // pinned one may be out of the site by then, and a change there would report
 // success for a path it did not touch.
 func (p *sitePin) inPlace(path string) error {
+	if p == nil {
+		return nil
+	}
+	// The parent can be unchanged across a release or ownership change.
+	if !p.declared() {
+		return refuseFileResponse(fmt.Errorf("the site of %s changed during the operation", EscapeSiteText(path)))
+	}
 	same := false
 	now, err := openSiteParent(filepath.Dir(path))
 	if err == nil {
@@ -296,7 +326,7 @@ func (p *sitePin) inPlace(path string) error {
 		return fmt.Errorf("cannot check the directory of %s again: %w", EscapeSiteText(path), escapedError{err})
 	}
 	if !same {
-		return refuseFileResponse(fmt.Errorf("the directory of %s was moved or replaced. Nothing was changed", EscapeSiteText(path)))
+		return refuseFileResponse(fmt.Errorf("the directory of %s was moved or replaced", EscapeSiteText(path)))
 	}
 	return nil
 }
@@ -307,10 +337,11 @@ func (p *sitePin) stillAt(path string, opened os.FileInfo) error {
 	if p == nil {
 		return nil
 	}
-	if p.inPlace(path) == nil {
-		if now, err := p.parent.Stat(filepath.Base(path)); err == nil && os.SameFile(now, opened) {
-			return nil
-		}
+	if err := p.inPlace(path); err != nil {
+		return err
+	}
+	if now, err := p.parent.Stat(filepath.Base(path)); err == nil && os.SameFile(now, opened) {
+		return nil
 	}
 	return fmt.Errorf("the file at %s is another one or gone", EscapeSiteText(path))
 }
@@ -327,10 +358,19 @@ func (p *sitePin) moveScanned(path, qPath string, info os.FileInfo, data, scanne
 	if err := p.inPlace(path); err != nil {
 		return err
 	}
+	var err error
 	if info.IsDir() {
-		return quarantineDirectoryIn(p.parent, path, qPath, info, data, func() error { return p.inPlace(path) })
+		err = quarantineDirectoryIn(p.parent, path, qPath, info, data, func() error { return p.inPlace(path) })
+	} else {
+		err = quarantineSiteFile(p, path, qPath, info, data, scannedHead)
 	}
-	return quarantineSiteFile(p.parent, path, qPath, info, data, scannedHead)
+	if _, completed := completedQuarantineWarning(err); err != nil && !completed {
+		return err
+	}
+	if changed := p.inPlace(path); changed != nil {
+		return fmt.Errorf("item quarantined at %s, but %v. Check the original path", EscapeSiteText(qPath), changed)
+	}
+	return err
 }
 
 // binding is what a recovery record keeps, so a restore can check the site.

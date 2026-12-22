@@ -142,7 +142,9 @@ Disabling WP-Cron alone would stop scheduled WordPress tasks. The fix therefore 
 
 [The installed cron line](#the-installed-cron-line) describes the schedule and the lock.
 
-On hosts without a panel, CSM does not offer this fix for a site that only the web server configuration names. The job would run the site's code as the site owner, and CSM cannot verify all of that code. The finding stays. To make the change by hand:
+On hosts without a panel, CSM does not offer this fix for a site that only the web server configuration names. The job would run the site's code as the site owner, and CSM cannot verify all of that code. The finding stays on the page. CSV and JSON exports include the full location of its configuration file.
+
+To make the change by hand:
 
 1. Choose the account that should run the site's scheduled tasks.
 2. Add a cron job for that account which runs `wp-cron.php` with PHP.

@@ -161,7 +161,11 @@ func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os
 		return errors.Join(fmt.Errorf("moving quarantine directory: %w", err), os.Remove(qPath+".meta"))
 	}
 	got, statErr := quarantine.Stat(name)
-	if statErr != nil || !os.SameFile(got, info) {
+	var locationErr error
+	if inPlace != nil {
+		locationErr = inPlace()
+	}
+	if statErr != nil || !os.SameFile(got, info) || locationErr != nil {
 		if rollbackErr := quarantine.RenameTo(name, source, sourceName); rollbackErr != nil {
 			return fmt.Errorf("quarantine directory changed during capture; displaced directory retained at %s: %w", qPath, rollbackErr)
 		}
@@ -170,6 +174,9 @@ func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os
 		}
 		if removeErr := os.Remove(qPath + ".meta"); removeErr != nil {
 			return fmt.Errorf("quarantine directory changed; original name restored but metadata retained at %s: %w", qPath+".meta", removeErr)
+		}
+		if locationErr != nil {
+			return fmt.Errorf("%w. Restored the original name in the checked directory", locationErr)
 		}
 		return errors.New("quarantine directory changed during capture; original name restored")
 	}

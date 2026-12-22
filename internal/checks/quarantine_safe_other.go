@@ -9,7 +9,6 @@ import (
 	"syscall"
 
 	"github.com/pidginhost/csm/internal/quarantinefs"
-	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // Non-Linux builds share the private-copy transaction, without Linux's
@@ -19,7 +18,7 @@ func quarantineFileTOCTOUSafe(path, qPath string, originalInfo os.FileInfo, meta
 }
 
 // Site discovery runs only on Linux, so no site directory is ever pinned here.
-func quarantineSiteFile(_ *safepath.Dir, path, _ string, _ os.FileInfo, _, _ []byte) error {
+func quarantineSiteFile(_ *sitePin, path, _ string, _ os.FileInfo, _, _ []byte) error {
 	return refuseFileResponse(fmt.Errorf("quarantine: site files need Linux: %s", path))
 }
 

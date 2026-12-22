@@ -131,7 +131,11 @@ func TestWPCronResolutionRequiresCompleteTarget(t *testing.T) {
 			}
 			s.store.Update([]alert.Finding{f})
 			s.store.SetLatestFindings([]alert.Finding{f})
-			resolved := s.preparePerfResolution(f.Key(), f.Check, path)()
+			site, resolve := s.preparePerfFix(t.Context(), f.Key(), f.Check, path)
+			if (site.Actions != nil) != (target == path) {
+				t.Fatalf("unexpected site selection for target %q", target)
+			}
+			resolved := resolve()
 			if resolved != (target == path) {
 				t.Fatalf("resolved=%v for target %q", resolved, target)
 			}
@@ -139,5 +143,29 @@ func TestWPCronResolutionRequiresCompleteTarget(t *testing.T) {
 				t.Fatalf("new count=%d, resolved=%v", got, resolved)
 			}
 		})
+	}
+}
+
+func TestPerfFixUsesOneFindingSnapshot(t *testing.T) {
+	s := newTestServer(t, "tok")
+	path := "/srv/shop/error_log"
+	f := alert.Finding{
+		Check: "perf_error_logs", Message: "Bloated error_log: " + path,
+		Timestamp: time.Unix(100, 0), Site: &alert.SiteBinding{Root: "/srv/shop", Dev: 1, Ino: 2, UID: 1001},
+	}
+	s.store.SetLatestFindings([]alert.Finding{f})
+	target, resolve := s.preparePerfFix(t.Context(), f.Key(), f.Check, path)
+	newer := f
+	newer.Timestamp = f.Timestamp.Add(time.Minute)
+	newer.Site = &alert.SiteBinding{Root: "/srv/shop", Dev: 1, Ino: 3, UID: 1001}
+	s.store.SetLatestFindings([]alert.Finding{newer})
+	if target.Actions == nil || target.Binding == nil || *target.Binding != *f.Site {
+		t.Fatalf("fix binding %+v, want %+v", target.Binding, f.Site)
+	}
+	if resolve() {
+		t.Fatal("older fix resolved a newer observation")
+	}
+	if got := s.store.LatestFindings(); len(got) != 1 || got[0].Site == nil || *got[0].Site != *newer.Site {
+		t.Fatalf("expected the new observation to remain listed")
 	}
 }

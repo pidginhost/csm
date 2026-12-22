@@ -93,7 +93,10 @@ func TestReadOnlySourceIsRefusedWithoutPausing(t *testing.T) {
 					t.Fatalf("file holds %q, %v", before, err)
 				}
 				if len(actions) != 1 || actions[0].Check != "auto_response_paused" || !strings.Contains(actions[0].Details, "no write access") {
-					t.Errorf("actions %+v, want one notice with the reason", actions)
+					t.Fatalf("actions %+v, want one notice with the reason", actions)
+				}
+				if actions[0].DedupKey != "read_only" || actions[0].Message != "Automatic file response skipped a file in a read-only directory" {
+					t.Errorf("want a read-only warning without reporting a pause, got %+v", actions[0])
 				}
 				if _, err := os.Lstat(quarantineDir); !os.IsNotExist(err) {
 					t.Errorf("the refusal left something in quarantine: %v", err)

@@ -51,7 +51,11 @@ The `-` lets the service start when the directory is missing. Then run `systemct
 
 ### When CSM refuses
 
-CSM looks up the site again for each action. When it is not sure, it refuses and says so. A refusal changes nothing. If a message says that something was changed, it also says what, and you should check the file at that path.
+CSM looks up the site again for each action. This includes fixes on the Performance page. If the site directory or its owner has changed since the scan, check the site and scan it again before retrying.
+
+CSM refuses a fix or restore if it would have to change the recorded path, for example by removing a `..` component. In this case the item stays in quarantine.
+
+If the site changes during a fix, quarantine or restore, CSM reports the problem. If the final site check fails during a directory restore, CSM tries to return the directory to quarantine. Check the original location and any recovery copy named in the message before retrying.
 
 | The message says | What to do |
 |------------------|------------|

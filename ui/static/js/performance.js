@@ -22,7 +22,14 @@
     }
 
     function wpCronPath(f) {
-        var match = /File:\s*([^\s]+wp-config\.php)/i.exec(f.details || '');
+        var details = f.details || '';
+        // Manual findings still need the complete path in CSV and JSON.
+        // The directory name can contain commas and whitespace.
+        if (f.manual_fix) {
+            var end = details.lastIndexOf(' - add define(');
+            return details.startsWith('File: ') && end > 6 ? details.slice(6, end) : '';
+        }
+        var match = /File:\s*([^\s]+wp-config\.php)/i.exec(details);
         return match ? match[1].trim() : '';
     }
 
@@ -49,8 +56,9 @@
         }
         if (f.check === 'perf_wp_cron') {
             // The server refuses this fix for some sites and says which.
+            if (f.manual_fix) return null;
             var wpPath = wpCronPath(f);
-            if (!wpPath || f.manual_fix) return null;
+            if (!wpPath) return null;
             return {
                 endpoint: '/api/v1/perf/fix-wp-cron',
                 path: wpPath,
@@ -86,7 +94,7 @@
         if (f.path || f.file_path) return f.path || f.file_path;
         var action = describePerfAction(f);
         if (action && action.path) return action.path;
-        if (f.check === 'perf_wp_cron' && wpCronPath(f)) return wpCronPath(f);
+        if (f.check === 'perf_wp_cron' && f.manual_fix) return wpCronPath(f);
         var details = f.details || '';
         var fileMatch = /File:\s*([^,\n]+)/i.exec(details);
         if (fileMatch && fileMatch[1]) return fileMatch[1].trim();

@@ -263,9 +263,8 @@ type cleanTarget struct {
 	replacementInfo os.FileInfo
 	installed       bool
 	OwnerKnown      bool
-	// inPlace refuses a write once Path leads to another directory than Dir.
-	// Only a file in a discovered site sets it.
-	inPlace func() error
+	// Only a file in a discovered site has a pin. The caller owns it.
+	pin *sitePin
 }
 
 func (t *cleanTarget) Close() {
@@ -398,6 +397,9 @@ func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
 		return err
 	}
 
+	if err := target.pin.inPlace(target.Path); err != nil {
+		return fmt.Errorf("%w. Nothing was changed", err)
+	}
 	if err := verifyCleanTargetUnchanged(target); err != nil {
 		return err
 	}
@@ -406,11 +408,6 @@ func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
 	staged, stagedErr := target.Dir.Stat(tmpName)
 	if stagedErr != nil || !sameFileIdentity(staged, replacementInfo) {
 		return refuseFileResponse(errors.New("staged replacement changed before install"))
-	}
-	if target.inPlace != nil {
-		if err := target.inPlace(); err != nil {
-			return err
-		}
 	}
 
 	if err := target.Dir.ReplaceTo(tmpName, target.Dir, target.Name); err != nil {
@@ -421,6 +418,9 @@ func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
 	target.replacementInfo = replacementInfo
 	if err := syncCleanParent(target.Dir); err != nil {
 		return fmt.Errorf("replacement installed but directory sync failed: %w", err)
+	}
+	if err := target.pin.stillAt(target.Path, replacementInfo); err != nil {
+		return fmt.Errorf("replacement installed, but %v. Check the file at that path", err)
 	}
 	return nil
 }

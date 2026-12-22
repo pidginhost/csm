@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- On hosts without a panel, CSM now reports when a site changes during a file fix, quarantine or restore.
 - WordPress plugin checks now verify the hosting account of a site before they run.
 - On hosts without a panel, old cPanel settings no longer authorize performance fixes outside configured sites.
 - Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.
@@ -36,8 +37,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Performance exports now show the full location of manual WP-Cron findings in directories with spaces or commas.
+- CSM keeps items in quarantine if the recorded destination needs correction or the site moves during restore.
 - On Plesk, WordPress sites are now checked for outdated and vulnerable plugins.
-- Malware in a directory CSM cannot write to, such as a read-only mount, no longer pauses automatic file response for other accounts.
+- CSM warns when it skips a file in a read-only directory and keeps automatic file response running for other accounts.
 - On hosts without a panel, a scan that cannot read a site no longer clears its WordPress performance and running program findings.
 - Apache audits keep virtual hosts separate across broken snippets and skip relative includes when the server root is unknown.
 - Account scans now reject names made entirely of dots.

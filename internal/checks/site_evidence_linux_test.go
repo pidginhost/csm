@@ -156,3 +156,23 @@ func TestAutomaticRecordsNameTheSite(t *testing.T) {
 		})
 	}
 }
+
+func TestMonitorSkipsFixRootsWithoutSiteCandidate(t *testing.T) {
+	h := newPlainSiteHost(t)
+	plain := CaptureMonitorRoots(h.cfg)
+	withInventoryPanel(t, platform.PanelCPanel)
+	panel := CaptureMonitorRoots(h.cfg)
+	previous := accountHomeRoots
+	t.Cleanup(func() { accountHomeRoots = previous })
+	calls := 0
+	accountHomeRoots = func() []string {
+		calls++
+		return previous()
+	}
+	panel.BindFinding(&alert.Finding{FilePath: h.p("var/www/c/x.php")})
+	plain.BindFinding(&alert.Finding{FilePath: h.p("srv/x.php")})
+	plain.BindFinding(&alert.Finding{FilePath: h.p("var/www/c/x.php"), Site: diskBinding(t, h.p("var/www/c"), uidBob)})
+	if calls != 0 {
+		t.Errorf("looked up fix roots %d times without a site to bind", calls)
+	}
+}

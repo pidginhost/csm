@@ -66,11 +66,12 @@ func (s *Server) apiQuarantineRestore(w http.ResponseWriter, r *http.Request) {
 
 	roots, rootErr := quarantineRootsForConfig(s.cfg)
 	restorePath, err := validateQuarantineRestorePath(meta.OriginalPath, roots)
-	// A found site has its own check, on the opened directory.
+	// A found site checks the recorded destination exactly as saved.
 	outside := err
-	inSite := errors.Is(err, errOutsideRestoreRoots) && meta.RestoreAction == ""
+	inSite := errors.Is(err, errOutsideRestoreRoots) && meta.RestoreAction == "" &&
+		filepath.Clean(meta.OriginalPath) == meta.OriginalPath
 	if inSite {
-		restorePath, err = filepath.Clean(meta.OriginalPath), nil
+		restorePath, err = meta.OriginalPath, nil
 	}
 	if err != nil {
 		writeJSONError(w, errors.Join(err, rootErr).Error(), http.StatusBadRequest)
@@ -439,11 +440,19 @@ func restoreQuarantineDirectory(path string, target *safepath.Target, mode os.Fi
 	if quarantineRestoreAfterDirectoryMoveForTest != nil {
 		quarantineRestoreAfterDirectoryMoveForTest()
 	}
-	if err := ensureTargetStillNamesInfo(target, info); err != nil {
+	rollback := func(cause error) error {
 		if rollbackErr := rollbackQuarantineDirectory(source, name, target, info); rollbackErr != nil {
-			return fmt.Errorf("%w; restoring quarantine entry failed: %v", err, rollbackErr)
+			return fmt.Errorf("%w; restoring quarantine entry failed: %v", cause, rollbackErr)
 		}
-		return err
+		if target.CheckRoot != nil {
+			if syncErr := errors.Join(source.Sync(), target.Parent.Sync()); syncErr != nil {
+				return fmt.Errorf("%w; quarantine entry restored but rollback sync failed: %v", cause, syncErr)
+			}
+		}
+		return cause
+	}
+	if err := ensureTargetStillNamesInfo(target, info); err != nil {
+		return rollback(err)
 	}
 	if err := syncQuarantineRestoredParent(target.Parent); err != nil {
 		return fmt.Errorf("directory moved to restore destination but sync failed; quarantine metadata retained: %w", err)
@@ -451,7 +460,13 @@ func restoreQuarantineDirectory(path string, target *safepath.Target, mode os.Fi
 	if err := source.Sync(); err != nil {
 		return fmt.Errorf("directory restored but quarantine removal is not durable; metadata retained: %w", err)
 	}
-	return ensureTargetStillNamesInfo(target, info)
+	// A site can change during either sync. A refusal at this point must
+	// leave the directory with its quarantine record just like an early one.
+	finalErr := ensureTargetStillNamesInfo(target, info)
+	if finalErr != nil && target.CheckRoot != nil {
+		return rollback(finalErr)
+	}
+	return finalErr
 }
 
 var quarantineRestoreAfterDirectoryMoveForTest func()

@@ -505,8 +505,8 @@ func (s *Server) apiPerfFixErrorLog(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "path is required", http.StatusBadRequest)
 		return
 	}
-	resolve := s.preparePerfResolution(req.Key, "perf_error_logs", req.Path)
-	res := s.perfSiteTarget(r, req.Key, "perf_error_logs", req.Path).FixErrorLogBloat(req.Path, checks.ResolveValidatedDocroots(s.liveCfg()))
+	target, resolve := s.preparePerfFix(r.Context(), req.Key, "perf_error_logs", req.Path)
+	res := target.FixErrorLogBloat(req.Path, checks.ResolveValidatedDocroots(s.liveCfg()))
 	if !res.Success {
 		writeRemediation(w, res)
 		return
@@ -538,8 +538,8 @@ func (s *Server) apiPerfFixDisplayErrors(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, "path is required", http.StatusBadRequest)
 		return
 	}
-	resolve := s.preparePerfResolution(req.Key, "perf_wp_config", req.Path)
-	res := s.perfSiteTarget(r, req.Key, "perf_wp_config", req.Path).FixDisplayErrorsOn(req.Path, s.perfFixAllowedRoots())
+	target, resolve := s.preparePerfFix(r.Context(), req.Key, "perf_wp_config", req.Path)
+	res := target.FixDisplayErrorsOn(req.Path, s.perfFixAllowedRoots())
 	if !res.Success {
 		writeRemediation(w, res)
 		return
@@ -575,8 +575,8 @@ func (s *Server) apiPerfFixWPCron(w http.ResponseWriter, r *http.Request) {
 		options.IntervalMinutes = cfg.Performance.WPCronFix.IntervalMinutes
 		options.PHPBin = cfg.Performance.WPCronFix.PHPBin
 	}
-	resolve := s.preparePerfResolution(req.Key, "perf_wp_cron", req.Path)
-	res := s.perfSiteTarget(r, req.Key, "perf_wp_cron", req.Path).FixDisableWPCron(req.Path, checks.ResolveValidatedDocroots(cfg), options)
+	target, resolve := s.preparePerfFix(r.Context(), req.Key, "perf_wp_cron", req.Path)
+	res := target.FixDisableWPCron(req.Path, checks.ResolveValidatedDocroots(cfg), options)
 	if !res.Success {
 		writeRemediation(w, res)
 		return
@@ -594,18 +594,14 @@ func (s *Server) perfFixAllowedRoots() []string {
 	return checks.ResolveFixWebRoots(cfg)
 }
 
-func (s *Server) preparePerfResolution(key, check, path string) func() bool {
-	if f, found := s.perfFinding(key, check, path); found {
-		return s.store.PrepareFindingResolution(f)
-	}
-	return func() bool { return false }
-}
-
-// perfSiteTarget is the site authority of a performance fix, which only its
-// stored finding gives.
-func (s *Server) perfSiteTarget(r *http.Request, key, check, path string) checks.SiteTarget {
+// Use one snapshot for the site and the resolution. A scan can refresh
+// the stored finding while the operator's request is in progress.
+func (s *Server) preparePerfFix(ctx context.Context, key, check, path string) (checks.SiteTarget, func() bool) {
 	f, found := s.perfFinding(key, check, path)
-	return storedSiteTarget(checks.NewSiteActions(r.Context(), s.liveCfg()), f, found)
+	if !found {
+		return checks.SiteTarget{}, func() bool { return false }
+	}
+	return storedSiteTarget(checks.NewSiteActions(ctx, s.liveCfg()), f, found), s.store.PrepareFindingResolution(f)
 }
 
 // wpCronFindingPath is the file a perf_wp_cron finding names in its details, ""
@@ -625,18 +621,11 @@ func (s *Server) perfFinding(key, check, path string) (alert.Finding, bool) {
 		if f.Key() != key || f.Check != check {
 			continue
 		}
-		// These producers carry the target in text, not FilePath. Match the
-		// complete target field so fixing one file cannot resolve another.
-		matches := false
-		switch check {
-		case "perf_error_logs":
-			matches = f.Message == "Bloated error_log: "+path
-		case "perf_wp_config":
-			matches = strings.HasPrefix(f.Message, "display_errors enabled in production for ") && f.Details == "File: "+path+", Value: On"
-		case "perf_wp_cron":
-			matches = wpCronFindingPath(f) == path
+		target := checks.PerformanceFixPath(&f)
+		if check == "perf_wp_cron" {
+			target = wpCronFindingPath(f)
 		}
-		if matches {
+		if target != "" && target == path {
 			return f, true
 		}
 	}

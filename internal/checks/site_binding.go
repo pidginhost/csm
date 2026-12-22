@@ -3,6 +3,8 @@ package checks
 import (
 	"context"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -29,7 +31,7 @@ func bindFindingSites(ctx context.Context, findings []alert.Finding) {
 	if len(run.snap.Roots) == 0 {
 		return
 	}
-	covered := effectiveFixRoots(fixQuarantineAllowedRoots)
+	covered := sync.OnceValue(bindingFixRoots)
 	sites := run.snap.forActions()
 	for i := range findings {
 		if root, ok := sites.siteToBind(&findings[i], covered); ok {
@@ -38,16 +40,57 @@ func bindFindingSites(ctx context.Context, findings []alert.Finding) {
 	}
 }
 
-func (s SiteRoots) siteToBind(f *alert.Finding, covered []string) (SiteRoot, bool) {
+// PerformanceFixPath returns the complete target from a stored performance
+// finding. These checks report the path in text and leave FilePath empty.
+// Use the same fields when recording the site and matching a fix request.
+func PerformanceFixPath(f *alert.Finding) string {
+	switch f.Check {
+	case "perf_error_logs":
+		if path, ok := strings.CutPrefix(f.Message, "Bloated error_log: "); ok {
+			return path
+		}
+	case "perf_wp_config":
+		if !strings.HasPrefix(f.Message, "display_errors enabled in production for ") {
+			return ""
+		}
+		path, prefix := strings.CutPrefix(f.Details, "File: ")
+		path, suffix := strings.CutSuffix(path, ", Value: On")
+		if prefix && suffix {
+			return path
+		}
+	}
+	return ""
+}
+
+// Expanding configured roots can open every account directory. Defer that
+// work until the finding actually belongs to a discovered site.
+func bindingFixRoots() []string {
+	return effectiveFixRoots(fixQuarantineAllowedRoots)
+}
+
+func (s SiteRoots) siteToBind(f *alert.Finding, covered func() []string) (SiteRoot, bool) {
 	// A finding carried over from an earlier scan keeps what that scan saw.
-	if f.Site != nil || !filepath.IsAbs(f.FilePath) {
+	if f.Site != nil {
 		return SiteRoot{}, false
 	}
-	root, found := s.Deepest(f.FilePath)
-	if !found || root.Path == filepath.Clean(f.FilePath) || !serverDeclaredSite(root) {
+	path := f.FilePath
+	if path == "" {
+		path = PerformanceFixPath(f)
+	}
+	if !filepath.IsAbs(path) {
 		return SiteRoot{}, false
 	}
-	_, err := sanitizeFixPath(f.FilePath, covered)
+	root, found := s.Deepest(path)
+	if !found || root.Path == filepath.Clean(path) || !serverDeclaredSite(root) {
+		return SiteRoot{}, false
+	}
+	// Performance fixes use narrower web roots. Even a site below an
+	// account home can need the binding. Configured web roots still take
+	// precedence at action time.
+	if f.FilePath == "" {
+		return root, true
+	}
+	_, err := sanitizeFixPath(path, covered())
 	return root, err != nil
 }
 
@@ -56,7 +99,7 @@ func (s SiteRoots) siteToBind(f *alert.Finding, covered []string) (SiteRoot, boo
 // replaced since then gets no binding, and an operator's action selects the
 // site itself.
 func (r MonitorRoots) BindFinding(f *alert.Finding) {
-	root, ok := r.bindable.siteToBind(f, effectiveFixRoots(fixQuarantineAllowedRoots))
+	root, ok := r.bindable.siteToBind(f, bindingFixRoots)
 	if !ok {
 		return
 	}

@@ -76,18 +76,18 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 		return fmt.Errorf("quarantine: open source directory for %s: %w", path, fileResponseSourceError(err))
 	}
 	defer func() { _ = source.Close() }()
-	return quarantineFileIn(source, path, qPath, originalInfo, metadata, requireVersion, sourceFD, verifyContent)
+	return quarantineFileIn(source, nil, path, qPath, originalInfo, metadata, requireVersion, sourceFD, verifyContent)
 }
 
 // quarantineSiteFile takes the file from the site directory the caller
 // pinned and checked. With scannedHead it asks for the version that was read.
-func quarantineSiteFile(source *safepath.Dir, path, qPath string, originalInfo os.FileInfo, metadata, scannedHead []byte) error {
-	return quarantineFileIn(source, path, qPath, originalInfo, metadata, scannedHead != nil, -1, func(fd *os.File) error {
+func quarantineSiteFile(pin *sitePin, path, qPath string, originalInfo os.FileInfo, metadata, scannedHead []byte) error {
+	return quarantineFileIn(pin.parent, pin, path, qPath, originalInfo, metadata, scannedHead != nil, -1, func(fd *os.File) error {
 		return requireScannedHead(fd, scannedHead)
 	})
 }
 
-func quarantineFileIn(source *safepath.Dir, path, qPath string, originalInfo os.FileInfo, metadata []byte, requireVersion bool, sourceFD int, verifyContent func(*os.File) error) error {
+func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, originalInfo os.FileInfo, metadata []byte, requireVersion bool, sourceFD int, verifyContent func(*os.File) error) error {
 	fd, err := openQuarantineSource(source, filepath.Base(path), sourceFD)
 	if err != nil {
 		return fmt.Errorf("quarantine: open %s: %w", path, fileResponseSourceError(err))
@@ -149,7 +149,7 @@ func quarantineFileIn(source *safepath.Dir, path, qPath string, originalInfo os.
 		return fmt.Errorf("quarantine: copy %s -> %s: %w", path, qPath, err)
 	}
 
-	err = removeQuarantinedSourcePinned(source, filepath.Base(path), path, qPath, cur, requireVersion, leased)
+	err = removeQuarantinedSourcePinned(source, pin, path, qPath, cur, requireVersion, leased)
 	if err != nil {
 		return err
 	}
@@ -193,7 +193,7 @@ func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, r
 		defer releaseQuarantineLease(fd)
 		leased = fd
 	}
-	return removeQuarantinedSourcePinned(source, filepath.Base(path), path, qPath, original, requireVersion, leased)
+	return removeQuarantinedSourcePinned(source, nil, path, qPath, original, requireVersion, leased)
 }
 
 // removeQuarantinedSourcePinned atomically captures the live directory entry
@@ -201,7 +201,11 @@ func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, r
 // Validation and unlink therefore operate on one name that tenant writers
 // cannot swap between syscalls. A nil leased file means the caller holds no
 // lease to recheck.
-func removeQuarantinedSourcePinned(source *safepath.Dir, sourceName, path, qPath string, original os.FileInfo, requireVersion bool, leased *os.File) error {
+func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPath string, original os.FileInfo, requireVersion bool, leased *os.File) error {
+	sourceName := filepath.Base(path)
+	if err := pin.inPlace(path); err != nil {
+		return fmt.Errorf("quarantine: %w; recovery copy retained at %s", err, qPath)
+	}
 	currentParent, err := safepath.OpenDirNoFollow(filepath.Dir(path))
 	if err != nil {
 		return refuseFileResponse(fmt.Errorf("quarantine: source parent changed before atomic capture %s; recovery copy retained at %s: %w", path, qPath, err))
@@ -289,15 +293,19 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, sourceName, path, qPath
 		return refuseFileResponse(fmt.Errorf("%w; the detected content is kept at %s and the replacement was restored", cause, qPath))
 	}
 
-	if err := quarantineBeforeCapturedUnlink(path); err != nil {
+	unlinkErr := quarantineBeforeCapturedUnlink(path)
+	if unlinkErr == nil {
+		unlinkErr = pin.inPlace(path)
+	}
+	if unlinkErr != nil {
 		if rollbackErr := restoreCapturedSource(stage, capturedName, source, sourceName); rollbackErr != nil {
 			keepStage = true
-			return fmt.Errorf("quarantine: unlink source %s failed; captured source retained in private directory %s and recovery copy retained at %s: %w", path, stageName, qPath, errors.Join(err, rollbackErr))
+			return fmt.Errorf("quarantine: unlink source %s failed; captured source retained in private directory %s and recovery copy retained at %s: %w", path, stageName, qPath, errors.Join(unlinkErr, rollbackErr))
 		}
 		if syncErr := errors.Join(stage.Sync(), source.Sync()); syncErr != nil {
-			return fmt.Errorf("quarantine: unlink source %s failed and restored source sync failed; recovery copy retained at %s: %w", path, qPath, errors.Join(err, syncErr))
+			return fmt.Errorf("quarantine: unlink source %s failed and restored source sync failed; recovery copy retained at %s: %w", path, qPath, errors.Join(unlinkErr, syncErr))
 		}
-		return fmt.Errorf("quarantine: unlink source %s; recovery copy retained at %s: %w", path, qPath, err)
+		return fmt.Errorf("quarantine: unlink source %s; recovery copy retained at %s: %w", path, qPath, unlinkErr)
 	}
 	if err := validateCapturedQuarantineSource(stage, capturedName, captured, leased); err != nil {
 		cause := fmt.Errorf("quarantine: verify captured source before unlink %s: %w", path, err)

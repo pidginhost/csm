@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 func siteBindingOf(t *testing.T, dir string) *alert.SiteBinding {
@@ -138,6 +139,9 @@ func TestRestoreIntoFoundSiteRefusals(t *testing.T) {
 		want    string
 	}{
 		{"no binding", func(_ *testing.T, _ *siteQuarantine, m *checks.QuarantineMeta) { m.Site = nil }, advice},
+		{"unclean recorded path", func(_ *testing.T, q *siteQuarantine, m *checks.QuarantineMeta) {
+			m.OriginalPath = q.site + "/missing/../sub/item"
+		}, "outside the allowed restore roots"},
 		{"another owner", func(_ *testing.T, _ *siteQuarantine, m *checks.QuarantineMeta) { m.Site.UID++ }, advice},
 		{"replaced site", func(t *testing.T, q *siteQuarantine, _ *checks.QuarantineMeta) {
 			if err := os.Rename(q.site, q.site+".old"); err != nil {
@@ -198,9 +202,9 @@ func TestRestoreIntoFoundSiteRefusals(t *testing.T) {
 // The site directory moves away while the restore is under way. The file must
 // not stay in the moved one, and the new one gets nothing.
 func TestRestoreRefusesASiteMovedDuringIt(t *testing.T) {
-	for _, isDir := range []bool{false, true} {
-		t.Run(map[bool]string{false: "file", true: "directory"}[isDir], func(t *testing.T) {
-			q := newSiteQuarantine(t, isDir)
+	for _, phase := range []string{"file", "directory", "directory sync"} {
+		t.Run(phase, func(t *testing.T) {
+			q := newSiteQuarantine(t, phase != "file")
 			q.store(t, checks.QuarantineMeta{OriginalPath: filepath.Join(q.site, "item"), Site: siteBindingOf(t, q.site)})
 			swap := func() {
 				if err := os.Rename(q.site, q.site+".old"); err != nil {
@@ -211,9 +215,17 @@ func TestRestoreRefusesASiteMovedDuringIt(t *testing.T) {
 				}
 			}
 			t.Cleanup(func() { quarantineRestoreBeforeFinalizeForTest, quarantineRestoreAfterDirectoryMoveForTest = nil, nil })
-			if isDir {
+			switch phase {
+			case "directory sync":
+				syncParent := syncQuarantineRestoredParent
+				t.Cleanup(func() { syncQuarantineRestoredParent = syncParent })
+				syncQuarantineRestoredParent = func(parent *safepath.Dir) error {
+					swap()
+					return syncParent(parent)
+				}
+			case "directory":
 				quarantineRestoreAfterDirectoryMoveForTest = swap
-			} else {
+			case "file":
 				quarantineRestoreBeforeFinalizeForTest = func(string) { swap() }
 			}
 			if w := q.restore(t); w.Code != http.StatusConflict {

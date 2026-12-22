@@ -208,3 +208,32 @@ func TestQuarantineRecordReadableByEarlierVersions(t *testing.T) {
 		t.Fatalf("round trip %+v, %v", again, err)
 	}
 }
+
+func TestRunBindsPerformanceFixesToScannedSite(t *testing.T) {
+	h := newPlainSiteHost(t)
+	outsideFixRoots(t)
+	root := h.p("var/www/a/b")
+	h.wordpress(t, "var/www/a/b/shop, west", "shop_wp", "")
+	if err := os.WriteFile(filepath.Join(root, "shop, west", ".user.ini"), []byte("display_errors = On\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSizedFile(t, filepath.Join(root, "error_log"), 2*testMiB)
+	findings, _ := runParallel(h.cfg, errorLogTestStore(t), []namedCheck{
+		{"perf_error_logs", CheckErrorLogBloat},
+		{"perf_wp_config", CheckWPConfig},
+	}, "test", true)
+	want := diskBinding(t, root, uidAlice)
+	counts := map[string]int{}
+	for _, f := range findings {
+		counts[f.Check]++
+		if !reflect.DeepEqual(f.Site, want) {
+			t.Errorf("%s bound to %+v, want %+v", f.Check, f.Site, want)
+		}
+	}
+	if len(findings) != 2 || counts["perf_error_logs"] != 1 || counts["perf_wp_config"] != 1 {
+		t.Fatalf("got %v, want one finding per check", counts)
+	}
+	if h.detections != 1 {
+		t.Fatalf("got %d discoveries, want one", h.detections)
+	}
+}

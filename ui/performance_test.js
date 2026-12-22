@@ -196,6 +196,15 @@ test('a WP-Cron finding that needs a manual fix has no button', async () => {
     assert.match(text(), /srv\/shop/, 'the finding itself must stay');
     const buttons = () => page.document.querySelectorAll('button').filter(b => /Disable WP-Cron/.test(b.textContent));
     assert.equal(buttons().length, 0);
+    assert.equal(page.document.querySelector('#perf-bulk-actions .dropdown-item'), null);
+
+    refresh(page);
+    const path = '/srv/shop, public/wp-config.php';
+    await answerPerformance(page, [cron(path, true)]);
+    let rows;
+    page.window.CSM.exportTable = data => { rows = data; };
+    page.document.querySelector('[data-export="json"]').click();
+    assert.equal(rows[0].path, path);
 
     refresh(page);
     await answerPerformance(page, [cron('/home/a/public_html/wp-config.php', undefined)]);

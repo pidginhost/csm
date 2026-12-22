@@ -65,6 +65,9 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 		return err
 	}
 
+	if err = t.pin.inPlace(t.Path); err != nil {
+		return err
+	}
 	parent, err := safepath.OpenDirNoFollow(filepath.Dir(t.Path))
 	if err != nil {
 		return fileResponseSourceError(err)
@@ -93,7 +96,9 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 	displaced = true
 	// Rename updates ctime. Compare the captured inode, attributes and
 	// bytes to the backed-up version, including same-size rewrites.
-	if loaderSnapshotMatches(stage, staged, t.Info, c.original) {
+	matched := loaderSnapshotMatches(stage, staged, t.Info, c.original)
+	locationErr := t.pin.stillAt(t.Path, prepared)
+	if matched && locationErr == nil {
 		t.installed, t.replacementInfo = true, prepared
 		if err = syncCleanParent(t.Dir); err != nil {
 			return err
@@ -101,10 +106,22 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 		if err = stage.Remove(staged); err != nil {
 			return err
 		}
-		return stage.Sync()
+		if err = stage.Sync(); err != nil {
+			return err
+		}
+		if err = t.pin.stillAt(t.Path, prepared); err != nil {
+			return fmt.Errorf("replacement installed, but %v. Check the file at that path", err)
+		}
+		return nil
 	}
 	recovery := filepath.Join(c.root, name)
+	if locationErr != nil {
+		recovery = name + " in the checked directory"
+	}
 	rollbackErr := c.restoreConcurrentEdit(stage, staged, recovery, prepared)
+	if locationErr != nil {
+		rollbackErr = fmt.Errorf("%v. Rollback: %w", locationErr, rollbackErr)
+	}
 	if syncErr := errors.Join(stage.Sync(), root.Sync()); syncErr != nil {
 		return fmt.Errorf("%v; sync recovery in %s: %w", rollbackErr, recovery, syncErr)
 	}
