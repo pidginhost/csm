@@ -69,12 +69,6 @@ func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.St
 					}
 				}
 
-				// Check auditd for who made the change
-				auditInfo := getAuditShadowInfo()
-				if auditInfo != "" {
-					details += "\n" + auditInfo
-				}
-
 				// Suppress alerts for password changes made by infra IPs
 				// (admin-initiated password resets via WHM/xml-api), but only
 				// when the explaining log event is newer than the shadow file's
@@ -173,51 +167,6 @@ func diffShadowChanges(store *state.Store, current map[string]string) []string {
 	return changed
 }
 
-// getAuditShadowInfo checks auditd for recent shadow change events.
-func getAuditShadowInfo() string {
-	out, err := runCmd("grep", "csm_shadow_change", "/var/log/audit/audit.log")
-	if err != nil || len(out) == 0 {
-		return ""
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 {
-		return ""
-	}
-
-	// Get the last event
-	last := lines[len(lines)-1]
-
-	// Extract exe= field
-	exe := ""
-	for _, part := range strings.Fields(last) {
-		if strings.HasPrefix(part, "exe=") {
-			exe = strings.Trim(strings.TrimPrefix(part, "exe="), "\"")
-			break
-		}
-	}
-
-	// Decode hex comm if present
-	comm := ""
-	for _, part := range strings.Fields(last) {
-		if strings.HasPrefix(part, "comm=") {
-			raw := strings.Trim(strings.TrimPrefix(part, "comm="), "\"")
-			decoded := decodeHexString(raw)
-			if decoded != "" {
-				comm = decoded
-			} else {
-				comm = raw
-			}
-			break
-		}
-	}
-
-	if exe != "" || comm != "" {
-		return fmt.Sprintf("Changed by: %s (command: %s)", exe, comm)
-	}
-	return ""
-}
-
 // decodeHexString tries to decode a hex-encoded string (auditd encodes some comm fields).
 func decodeHexString(s string) string {
 	if len(s)%2 != 0 || len(s) < 4 {
@@ -275,8 +224,7 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 	var findings []alert.Finding
 
 	// Check root authorized_keys
-	rootKeys := "/root/.ssh/authorized_keys"
-	if hash, err := hashFileContent(rootKeys); err == nil {
+	if hash, err := hashFileContent(rootAuthorizedKeys); err == nil {
 		key := "_ssh_root_keys_hash"
 		prev, exists := store.GetRaw(key)
 		if exists && prev != hash {
@@ -284,7 +232,8 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 				Severity: alert.Critical,
 				Check:    "ssh_keys",
 				Message:  "Root authorized_keys modified",
-				Details:  fmt.Sprintf("File: %s", rootKeys),
+				Details:  fmt.Sprintf("File: %s", rootAuthorizedKeys),
+				FilePath: rootAuthorizedKeys,
 			})
 		}
 		store.SetRaw(key, hash)

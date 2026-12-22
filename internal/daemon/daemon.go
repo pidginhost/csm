@@ -909,13 +909,7 @@ func (d *Daemon) Run() error {
 
 	// Verify integrity on startup
 	if err := verifyStartupIntegrity(d.binaryPath, d.cfg); err != nil {
-		tamper := alert.Finding{
-			Severity:  alert.Critical,
-			Check:     "integrity",
-			Message:   fmt.Sprintf("BINARY/CONFIG TAMPER DETECTED: %v", err),
-			Timestamp: time.Now(),
-		}
-		_ = alert.Dispatch(d.cfg, []alert.Finding{tamper})
+		_ = alert.Dispatch(d.cfg, startupTamperFindings(err))
 		return fmt.Errorf("integrity check failed: %w", err)
 	}
 
@@ -1792,6 +1786,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// them once here so history, incidents, the latest set and every alert
 	// sink see the same time.
 	alert.FillTimestamps(findings, time.Now())
+	attributeFileChanges(findings)
 	auditSources := append([]alert.Finding(nil), findings...)
 	// Snapshot the live config once at the top of the batch. Every
 	// cfg.X read below picks up the last-reloaded value (ROADMAP
@@ -2109,6 +2104,9 @@ var autoFixWPCron = checks.AutoFixWPCron
 // autoNeutralizeShieldOverrides is a seam for the dispatcher wiring tests.
 var autoNeutralizeShieldOverrides = checks.AutoNeutralizeShieldOverrides
 
+// attributeFileChanges is a seam for the dispatcher wiring tests.
+var attributeFileChanges = checks.AttributeFileChanges
+
 // Database wiring tests exercise suppression policy without a live MySQL host.
 var autoRespondDBMalware = checks.AutoRespondDBMalwareWithPolicy
 
@@ -2386,6 +2384,19 @@ func (d *Daemon) runPeriodicChecks(tier checks.Tier) {
 	scanCtx, gaps := checks.WithCoverageGaps(d.scanContext())
 	findings, purgeChecks := checks.RunTierWithContext(scanCtx, cfg, d.store, tier)
 	d.processScanFindingsWithCoverage(cfg, findings, purgeChecks, gaps.Snapshot(), "periodic")
+}
+
+// startupTamperFindings reports a failed startup verification. The daemon
+// stops before its dispatcher runs, so the writer is looked up here.
+func startupTamperFindings(err error) []alert.Finding {
+	findings := []alert.Finding{{
+		Severity:  alert.Critical,
+		Check:     "integrity",
+		Message:   fmt.Sprintf("BINARY/CONFIG TAMPER DETECTED: %v", err),
+		Timestamp: time.Now(),
+	}}
+	attributeFileChanges(findings)
+	return findings
 }
 
 // verifyStartupIntegrity verifies the binary, main config and conf.d, then

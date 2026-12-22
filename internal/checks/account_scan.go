@@ -187,6 +187,7 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 
 	filtered = stampTenantIDIfEmpty(filtered, account)
 	annotateModsecDisabledMalware(platform.Detect(), filtered)
+	AttributeFileChanges(filtered)
 	return filtered
 }
 

@@ -273,7 +273,7 @@ The daemon runs as one executable plus packaged UI, rule, profile, and PAM asset
 
 | Package | Platforms | Enables |
 |---------|-----------|---------|
-| `auditd` | All | Shadow file / SSH key tamper detection via auditd |
+| `auditd` | All | The login user and program behind changes to [watched files](detection-realtime.md#who-changed-a-file), and AF_ALG socket detection without BPF |
 | `debsums` | Debian/Ubuntu | Cleaner system binary integrity output vs. `dpkg --verify` fallback |
 | `logrotate` | All | Rotation of `/var/log/csm/monitor.log`, `/var/log/csm/audit.jsonl`, and the PHP Shield event log |
 | `wp-cli` | Optional | WordPress core integrity check; its absence is reported when WordPress sites are found or discovery is incomplete |

@@ -10,64 +10,6 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
-// --- getAuditShadowInfo (auth.go:171, 12.5%) ----------------------------
-
-func TestGetAuditShadowInfo_WithExeAndComm(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		run: func(name string, args ...string) ([]byte, error) {
-			if name == "grep" && len(args) > 0 && args[0] == "csm_shadow_change" {
-				return []byte(`type=SYSCALL msg=audit(1712345678.123:456): arch=c000003e syscall=2 success=yes exit=0 exe="/usr/sbin/chpasswd" comm="chpasswd"` + "\n"), nil
-			}
-			return nil, nil
-		},
-	})
-
-	info := getAuditShadowInfo()
-	if !strings.Contains(info, "chpasswd") {
-		t.Errorf("expected chpasswd in info, got %q", info)
-	}
-}
-
-func TestGetAuditShadowInfo_NoAuditLog(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		run: func(string, ...string) ([]byte, error) {
-			return nil, os.ErrNotExist
-		},
-	})
-
-	info := getAuditShadowInfo()
-	if info != "" {
-		t.Errorf("expected empty, got %q", info)
-	}
-}
-
-func TestGetAuditShadowInfo_EmptyOutput(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		run: func(string, ...string) ([]byte, error) {
-			return []byte(""), nil
-		},
-	})
-
-	info := getAuditShadowInfo()
-	if info != "" {
-		t.Errorf("expected empty, got %q", info)
-	}
-}
-
-func TestGetAuditShadowInfo_HexComm(t *testing.T) {
-	// "passwd" in hex
-	withMockCmd(t, &mockCmd{
-		run: func(name string, args ...string) ([]byte, error) {
-			return []byte(`type=SYSCALL exe="/usr/bin/passwd" comm=706173737764` + "\n"), nil
-		},
-	})
-
-	info := getAuditShadowInfo()
-	if !strings.Contains(info, "passwd") {
-		t.Errorf("expected passwd in info, got %q", info)
-	}
-}
-
 // --- isInfraShadowChange (auth.go:387, 22.7%) ----------------------------
 
 func TestIsInfraShadowChange_InfraIP(t *testing.T) {

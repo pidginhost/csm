@@ -166,8 +166,7 @@ const (
 // duplicates on subsequent sweeps and survives daemon restarts.
 //
 // Filtering is delegated to grep so we don't load the whole multi-hundred-MB
-// audit log into memory each tick (same precedent as getAuditShadowInfo in
-// auth.go). RunAllowNonZero is required because grep returns exit 1 on
+// audit log into memory each tick. RunAllowNonZero is required because grep returns exit 1 on
 // "no match" — the healthy default — and that must not surface as an error.
 func CheckAFAlgSocketUsage(_ context.Context, _ *config.Config, st *state.Store) []alert.Finding {
 	// RunAllowNonZero swallows every non-zero exit (see runCmdAllowNonZeroReal

@@ -199,6 +199,20 @@ Both backends key on the path, not the inode. Most tools replace a config file b
 
 The legacy poller compares content digests by path. CSM's own managed writes are suppressed by content, not by path.
 
+### Who changed a file
+
+With `auditd` running, findings about these changes also list who had write access around the time of the change:
+
+- the account databases (`/etc/passwd`, `/etc/shadow`, `/etc/group`)
+- the SSH daemon config and root's authorized keys
+- system cron drop-ins and user crontabs
+- WHM root API tokens
+- the CSM binary and configuration
+
+Each entry has the time, the user the program ran as, the user who originally logged in, and the program. "No login user" means a service or a scheduled job made the change. At most three writers from the last hour before the newest one are listed.
+
+Opening a file for writing counts, so a listed program may have left the file as it was. When the audit log ends before the change, no writer is listed. Without `auditd` the same findings are raised without this list.
+
 ### Writes demoted to Warning
 
 A write is demoted to Warning when it happens inside a package-manager window, or when the writing process has a package manager or the control panel's own maintenance tooling as an ancestor.

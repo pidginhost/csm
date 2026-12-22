@@ -33,7 +33,7 @@ func TestRenderRulesKeepsSyscallRules(t *testing.T) {
 	if strings.Contains(got, "\n-w ") {
 		t.Fatal("watch kept although no directory exists")
 	}
-	if !strings.Contains(got, "-k csm_exec_tmp") || !strings.Contains(got, "-k csm_af_alg_socket") {
+	if strings.Count(got, "-k csm_af_alg_socket") != 2 {
 		t.Fatal("syscall rules must not depend on directories")
 	}
 }

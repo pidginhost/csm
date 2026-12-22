@@ -79,7 +79,7 @@ func PureFTPDConfigChanged(configs []string) (changed time.Time, ok bool) {
 			if err != nil {
 				return time.Time{}, false
 			}
-			if at := fileChanged(fi); at.After(changed) {
+			if at := FileChanged(fi); at.After(changed) {
 				changed = at
 			}
 		}

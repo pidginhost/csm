@@ -1246,6 +1246,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// runs first; malware findings name a disabled ModSecurity scope.
 	if len(findings) > 0 {
 		annotateModsecDisabledMalware(platform.Detect(), findings)
+		AttributeFileChanges(findings)
 	}
 	correlated := correlateBatchFindings(findings, store.ScanAcknowledgements(findings, findings))
 	for i := range correlated.Derived {

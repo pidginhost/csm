@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -41,23 +42,10 @@ const rules = `## Continuous Security Monitor - auditd rules
 -w /var/spool/cron/ -p wa -k csm_crontab_change
 -w /etc/cron.d/ -p wa -k csm_crond_change
 
-# Password change commands
--w /usr/bin/passwd -p x -k csm_passwd_exec
--w /usr/sbin/chpasswd -p x -k csm_chpasswd_exec
-
 # CSM binary self-protection
 -w /opt/csm/csm -p wa -k csm_binary_tamper
 -w /etc/csm/csm.yaml -p wa -k csm_config_tamper
 -w /opt/csm/csm.yaml -p wa -k csm_config_tamper
-
-# Execution from suspicious locations
--a always,exit -F arch=b64 -S execve -F dir=/tmp -k csm_exec_tmp
--a always,exit -F arch=b64 -S execve -F dir=/dev/shm -k csm_exec_shm
-
-# User account modifications
--w /usr/sbin/useradd -p x -k csm_useradd
--w /usr/sbin/usermod -p x -k csm_usermod
--w /usr/sbin/userdel -p x -k csm_userdel
 
 # AF_ALG socket creation — CVE-2026-31431 "Copy Fail" exploit signature.
 # AF_ALG (numeric family 38) is essentially never used by cPanel/PHP
@@ -69,6 +57,17 @@ const rules = `## Continuous Security Monitor - auditd rules
 -a always,exit -F arch=b64 -S socket -F a0=38 -F uid>=1000 -k csm_af_alg_socket
 -a always,exit -F arch=b32 -S socket -F a0=38 -F uid>=1000 -k csm_af_alg_socket
 `
+
+// RuleKeys returns the key of every rule CSM deploys, once each.
+func RuleKeys() []string {
+	var keys []string
+	for _, line := range strings.Split(rules, "\n") {
+		if _, key, ok := strings.Cut(line, " -k "); ok && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
 
 // renderRules drops each watch whose parent directory is missing, such as
 // cPanel paths on a host without cPanel: auditctl rejects that watch and

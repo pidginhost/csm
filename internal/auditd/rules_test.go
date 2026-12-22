@@ -28,9 +28,41 @@ func TestRulesContainsCronWatch(t *testing.T) {
 	}
 }
 
-func TestRulesContainsTmpExecWatch(t *testing.T) {
-	if !strings.Contains(rules, "csm_exec_tmp") {
-		t.Error("rules should monitor /tmp execution")
+func TestUpgradeDropsRetiredRules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm.rules")
+	older := rules + "\n-w /usr/sbin/useradd -p x -k csm_useradd\n-a always,exit -F arch=b64 -S execve -F dir=/tmp -k csm_exec_tmp\n"
+	if err := os.WriteFile(path, []byte(older), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	loads := 0
+	redeployed, err := ensureDeployed(path, rules, func() error {
+		return deployRules(path, rules, func(string, ...string) error { loads++; return nil })
+	})
+	if err != nil || !redeployed || loads != 1 {
+		t.Fatalf("redeployed=%v err=%v loads=%d", redeployed, err, loads)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != rules {
+		t.Fatalf("installed rules after the upgrade:\n%s", content)
+	}
+}
+
+func TestRuleKeysNamesEveryRuleOnce(t *testing.T) {
+	keys := RuleKeys()
+	for _, line := range strings.Split(rules, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if !slices.Contains(keys, fields[len(fields)-1]) {
+			t.Errorf("no key for rule %q", line)
+		}
+	}
+	if len(slices.Compact(slices.Sorted(slices.Values(keys)))) != len(keys) {
+		t.Errorf("repeated keys: %v", keys)
 	}
 }
 

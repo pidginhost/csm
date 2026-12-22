@@ -1,0 +1,321 @@
+package checks
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/auditd"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+// auditFixtureEnd is just after the last event of testdata/audit/file_changes.log,
+// records a real kernel and auditd wrote for CSM's rules.
+var auditFixtureEnd = time.Unix(1797972476, 0)
+
+type timedFileInfo struct {
+	fakeFileInfo
+	modified time.Time
+}
+
+func (i timedFileInfo) ModTime() time.Time { return i.modified }
+
+// mockAuditLog serves content as the audit log. Every watched file reports
+// changed as its last change.
+func mockAuditLog(t *testing.T, content string, changed time.Time) *mockOS {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &mockOS{
+		open: func(name string) (*os.File, error) {
+			if name == afAlgLogPath {
+				return os.Open(path)
+			}
+			return nil, os.ErrNotExist
+		},
+		stat: func(name string) (os.FileInfo, error) {
+			return timedFileInfo{fakeFileInfo{name: filepath.Base(name)}, changed}, nil
+		},
+	}
+	withMockOS(t, m)
+	return m
+}
+
+func auditFixture(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("testdata/audit/file_changes.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func auditContext(t *testing.T, f alert.Finding) string {
+	t.Helper()
+	findings := []alert.Finding{f}
+	AttributeFileChanges(findings)
+	return findings[0].Context
+}
+
+// auditRuleReaders names, for each deployed rule key, a finding that has to
+// gain the writer from it.
+var auditRuleReaders = map[string]struct {
+	finding alert.Finding
+	program string
+}{
+	"csm_shadow_change":  {alert.Finding{Check: "shadow_change"}, "/usr/sbin/chpasswd"},
+	"csm_passwd_change":  {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/passwd"}, "/usr/sbin/usermod"},
+	"csm_group_change":   {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/group"}, "/usr/sbin/useradd"},
+	"csm_sshd_change":    {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/ssh/sshd_config"}, "/opt/my bash"},
+	"csm_root_ssh_keys":  {alert.Finding{Check: "ssh_keys", FilePath: "/root/.ssh/authorized_keys"}, "/usr/bin/bash"},
+	"csm_whm_api_tokens": {alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed"}, "/usr/bin/bash"},
+	"csm_crontab_change": {alert.Finding{Check: "crontab_change", FilePath: "/var/spool/cron/root"}, "/usr/bin/crontab"},
+	"csm_crond_change":   {alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/new"}, "/usr/bin/sed"},
+	"csm_binary_tamper":  {alert.Finding{Check: "integrity"}, "/usr/bin/mv"},
+	"csm_config_tamper":  {alert.Finding{Check: "integrity"}, "/usr/bin/bash"},
+}
+
+func TestEveryDeployedAuditRuleHasAReader(t *testing.T) {
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	keys := auditd.RuleKeys()
+	if len(keys) == 0 {
+		t.Fatal("no deployed rules")
+	}
+	for _, key := range keys {
+		if key == "csm_af_alg_socket" {
+			line := `type=SYSCALL msg=audit(1.0:1): a0=38 uid=1001 exe="/x" key="` + key + `"`
+			if _, ok := ParseAFAlgEventLine(line); !ok {
+				t.Errorf("%s: the AF_ALG reader ignores it", key)
+			}
+			continue
+		}
+		reader, ok := auditRuleReaders[key]
+		if !ok {
+			t.Errorf("%s: deployed without a reader", key)
+			continue
+		}
+		if got := auditContext(t, reader.finding); !strings.Contains(got, `"`+reader.program+`"`) {
+			t.Errorf("%s: context = %q, want program %s", key, got, reader.program)
+		}
+	}
+}
+
+// The package ships its own copy, which stays in place in observe mode.
+func TestPackagedAuditRulesHaveReaders(t *testing.T) {
+	deployed := make(map[string]bool)
+	for _, key := range auditd.RuleKeys() {
+		deployed[key] = true
+	}
+	body, err := os.ReadFile("../../build/packaging/csm.audit.rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := 0
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		keys++
+		if key := fields[len(fields)-1]; !deployed[key] {
+			t.Errorf("packaged rule %q has no reader", line)
+		}
+	}
+	if keys == 0 {
+		t.Fatal("no packaged rules")
+	}
+}
+
+func TestAuditWriterNamesLoginUserAndProgram(t *testing.T) {
+	withUIDCache(t, "root:x:0:0::/root:/bin/bash\nalice:x:1001:1001::/home/alice:/bin/bash\n")
+	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.100:9): arch=c000003e syscall=82 success=yes exit=0 pid=10 auid=1001 uid=0 comm="vim" exe="/usr/bin/vim" key="csm_sshd_change"`+"\n",
+		time.Unix(1797972470, 0))
+	got := auditContext(t, alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/ssh/sshd_config"})
+	want := auditWritersPrefix + "/etc/ssh/sshd_config\n" +
+		time.Unix(1797972470, 0).Format("2006-01-02 15:04:05") + `: root (login user: alice), program "/usr/bin/vim"`
+	if got != want {
+		t.Fatalf("context:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestAuditWriterReportsMissingLoginUser(t *testing.T) {
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	got := auditContext(t, alert.Finding{Check: "root_password_change"})
+	if !strings.Contains(got, "(no login user)") {
+		t.Fatalf("context = %q", got)
+	}
+}
+
+func TestAuditWriterMatchesOnlyTheNamedDirectoryEntry(t *testing.T) {
+	withUIDCache(t, "root:x:0:0::/root:/bin/bash\nalice:x:1001:1001::/home/alice:/bin/bash\n")
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	alice := auditContext(t, alert.Finding{Check: "suspicious_crontab", FilePath: "/var/spool/cron/alice"})
+	if !strings.Contains(alice, ": alice (") || strings.Contains(alice, ": root (") {
+		t.Errorf("alice's crontab: %q", alice)
+	}
+	root := auditContext(t, alert.Finding{Check: "crontab_change", FilePath: "/var/spool/cron/root"})
+	if !strings.Contains(root, ": root (") || strings.Contains(root, ": alice (") {
+		t.Errorf("root's crontab: %q", root)
+	}
+	if got := auditContext(t, alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/other"}); got != "" {
+		t.Errorf("untouched cron.d file: %q", got)
+	}
+}
+
+func TestAuditWriterIgnoresRefusedWritesAndRuleLoads(t *testing.T) {
+	// alice's writes to /etc/passwd in the fixture were refused.
+	withUIDCache(t, "root:x:0:0::/root:/bin/bash\nalice:x:1001:1001::/home/alice:/bin/bash\n")
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	got := auditContext(t, alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/passwd"})
+	if got == "" || strings.Contains(got, "alice") {
+		t.Errorf("refused write named as a writer: %q", got)
+	}
+	mockAuditLog(t, `type=CONFIG_CHANGE msg=audit(1797972470.100:9): auid=0 ses=1 op=add_rule key="csm_shadow_change" list=4 res=1`+"\n", time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); got != "" {
+		t.Errorf("rule load named as a writer: %q", got)
+	}
+}
+
+func TestAuditWriterOmitsEventsOlderThanTheChange(t *testing.T) {
+	// auditd was stopped when the file changed: the last event it has is
+	// about an earlier write by someone else.
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd.Add(time.Hour))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); got != "" {
+		t.Fatalf("stale event named as the writer: %q", got)
+	}
+}
+
+func TestAuditWriterListsDistinctWritersNewestFirst(t *testing.T) {
+	line := func(at, serial, exe string) string {
+		return `type=SYSCALL msg=audit(` + at + `:` + serial + `): success=yes auid=0 uid=0 comm="x" exe="` + exe + `" key="csm_shadow_change"` + "\n"
+	}
+	mockAuditLog(t, line("1797960000.0", "1", "/bin/hours-ago")+
+		line("1797972460.0", "2", "/bin/a")+line("1797972461.0", "3", "/bin/a")+
+		line("1797972462.0", "4", "/bin/b")+line("1797972463.0", "5", "/bin/c")+line("1797972464.0", "6", "/bin/d"),
+		time.Unix(1797972464, 0))
+	lines := strings.Split(auditContext(t, alert.Finding{Check: "shadow_change"}), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("lines = %q, want a heading and three writers", lines)
+	}
+	for i, want := range []string{"/bin/d", "/bin/c", "/bin/b"} {
+		if !strings.Contains(lines[i+1], want) {
+			t.Errorf("writer %d = %q, want %s", i, lines[i+1], want)
+		}
+	}
+	mockAuditLog(t, line("1797960000.0", "1", "/bin/hours-ago")+line("1797972464.0", "6", "/bin/d"), time.Unix(1797972464, 0))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); strings.Contains(got, "hours-ago") {
+		t.Errorf("unrelated earlier writer listed: %q", got)
+	}
+}
+
+func TestAuditWriterReadsRotatedLogAndNodePrefix(t *testing.T) {
+	m := mockAuditLog(t, "", time.Unix(1797972470, 0))
+	rotated := filepath.Join(t.TempDir(), "audit.log.1")
+	if err := os.WriteFile(rotated, []byte(`node=web type=SYSCALL msg=audit(1797972470.1:9): success=yes auid=0 uid=0 comm="vi" exe="/usr/bin/vi" key="csm_shadow_change"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current := m.open
+	m.open = func(name string) (*os.File, error) {
+		if name == afAlgLogPath+".1" {
+			return os.Open(rotated)
+		}
+		return current(name)
+	}
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); !strings.Contains(got, "/usr/bin/vi") {
+		t.Fatalf("context = %q", got)
+	}
+}
+
+func TestAuditWriterKeepsFindingIdentityAndExistingContext(t *testing.T) {
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	before := alert.Finding{Check: "shadow_change", Message: "/etc/shadow modified", Details: "d", Context: "earlier note"}
+	findings := []alert.Finding{before}
+	AttributeFileChanges(findings)
+	AttributeFileChanges(findings)
+	got := findings[0]
+	if got.Key() != before.Key() || got.Fingerprint() != before.Fingerprint() {
+		t.Error("the writer changed the finding's identity")
+	}
+	if !strings.HasPrefix(got.Context, "earlier note\n"+auditWritersPrefix) || strings.Count(got.Context, auditWritersPrefix) != 1 {
+		t.Errorf("context = %q", got.Context)
+	}
+}
+
+func TestAuditWriterEscapesHostileNames(t *testing.T) {
+	// "/tmp/a\nCRITICAL" as auditd encodes it.
+	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.1:9): success=yes auid=0 uid=0 comm="x" exe=2F746D702F610A435249544943414C key="csm_shadow_change"`+"\n", time.Unix(1797972470, 0))
+	got := auditContext(t, alert.Finding{Check: "shadow_change"})
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, `"/tmp/a\nCRITICAL"`) {
+		t.Fatalf("context = %q", got)
+	}
+}
+
+// The watched directory holds every account's token file, so the note names it.
+func TestAuditWriterNamesTheTokenFile(t *testing.T) {
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	got := auditContext(t, alert.Finding{Check: "api_tokens", Message: "WHM root cluster trust tokens changed"})
+	if !strings.Contains(got, `file "/var/cpanel/authn/api_tokens_v2/whostmgr/root.json"`) {
+		t.Fatalf("context = %q", got)
+	}
+}
+
+func TestAuditWriterReadsNoLogForUnrelatedFindings(t *testing.T) {
+	m := mockAuditLog(t, "", time.Now())
+	m.open = func(string) (*os.File, error) { t.Error("audit log opened"); return nil, os.ErrNotExist }
+	for _, f := range []alert.Finding{
+		{Check: "webshell", FilePath: "/home/alice/public_html/x.php"},
+		{Check: "ssh_keys", Message: "User authorized_keys modified: /home/alice/.ssh/authorized_keys"},
+		{Check: "api_tokens", Message: "User alice has full-access API token 'x' with no IP whitelist"},
+		{Check: "sensitive_file_modified", FilePath: "/etc/sudoers"},
+		{Check: "shadow_change", ScanCarryForward: true},
+	} {
+		if got := auditContext(t, f); got != "" {
+			t.Errorf("%s: context = %q", f.Check, got)
+		}
+	}
+}
+
+func TestHostsWithoutAuditdKeepTheirFindings(t *testing.T) {
+	withMockOS(t, &mockOS{})
+	for key, reader := range auditRuleReaders {
+		if got := auditContext(t, reader.finding); got != "" {
+			t.Errorf("%s: context = %q", key, got)
+		}
+	}
+}
+
+// The root key finding has to name its file, or no rule matches it.
+func TestRootSSHKeyChangeNamesItsWriter(t *testing.T) {
+	m := mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	m.readFile = func(name string) ([]byte, error) {
+		if name == rootAuthorizedKeys {
+			return []byte("ssh-ed25519 AAAA new\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	st.SetRaw("_ssh_root_keys_hash", "earlier")
+	findings, _ := runParallel(&config.Config{}, st, []namedCheck{{"ssh_keys", CheckSSHKeys}}, "test", true)
+	if len(findings) != 1 || !strings.Contains(findings[0].Context, "/usr/bin/bash") {
+		t.Fatalf("findings = %+v", findings)
+	}
+}
+
+func withUIDCache(t *testing.T, passwd string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(path, []byte(passwd), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(swapDefaultUIDCacheForTest(path))
+}
