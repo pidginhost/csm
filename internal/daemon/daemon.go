@@ -1743,6 +1743,9 @@ func (d *Daemon) persistPendingFindingsOnShutdown(batch []alert.Finding) {
 	if len(batch) == 0 {
 		return
 	}
+	if fm := d.getFileMonitor(); fm != nil {
+		batch = fm.coalesceHtaccess(batch)
+	}
 	alert.FillTimestamps(batch, time.Now())
 	d.store.AppendHistory(batch)
 	if err := d.store.AppendPendingFindings(batch); err != nil {
@@ -1786,6 +1789,9 @@ func operatorAlertableFindings(findings []alert.Finding) []alert.Finding {
 
 func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	defer alert.FinishQueued(findings)
+	if fm := d.getFileMonitor(); fm != nil {
+		findings = fm.coalesceHtaccess(findings)
+	}
 	// Realtime producers may hand over findings without a Timestamp; stamp
 	// them once here so history, incidents, the latest set and every alert
 	// sink see the same time.
@@ -1804,9 +1810,12 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// behind an unchanged, hashless or carried finding with the same key.
 	findings = d.store.ReconcileDismissedContent(findings)
 	preserveEscalationResponseProvenance(findings)
+	suppressions := d.store.LoadSuppressions()
+	// An evaluated scan report and a new write can share an alert key.
+	// Give the cleaner both observations before alert dedup keeps the first.
+	htaccessActions := checks.AutoCleanQueuedHtaccess(cfg, findings, d.store, suppressions)
 	findings = alert.Deduplicate(findings)
 	d.noteFTPCustomers(findings)
-	suppressions := d.store.LoadSuppressions()
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
 	d.revokeCompromisedStanding(remediableFindings)
 	// Suppressed checks do not promise a response, but an already evaluated
@@ -1841,10 +1850,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// unblocked. An IP false positive belongs on the allowlist.
 	challengeActions, blockActions := checks.ChallengeThenBlock(cfg, findings)
 	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediableFindings)
-	// A scan cleans before its findings arrive here and marks them, so this
-	// acts on what the realtime watcher reported. Repeats are included: the
-	// cleaner reads the file again and leaves a clean one alone.
-	permActions = append(permActions, checks.AutoCleanHtaccess(cfg, remediableFindings)...)
+	permActions = append(permActions, htaccessActions...)
 	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediableFindings)
 	permActions = append(permActions, shieldActions...)
 	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)

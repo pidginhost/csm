@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -46,6 +47,11 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	}
 	f := removedFileRestoredFinding(event.path, removed, procInfo, event.pid, event.writerOrigin)
 	f.WriterChain, f.WriterObservedAt = event.writerChain, event.at
+	if removed.Action == "clean" && filepath.Base(event.path) == ".htaccess" {
+		f.Timestamp = time.Now()
+		fm.queueHtaccessFinding(f, removed.Seq, after)
+		return true
+	}
 	fm.sendFileFinding(f)
 	return true
 }
@@ -70,19 +76,21 @@ var (
 )
 
 // removedFileRestoredFinding says how the bytes came back (origin) and how
-// to keep the file: automatic quarantine repeats the response while the
-// removal is remembered, unless an operator restores from the Quarantine page.
+// to keep the file while the removal is remembered.
 func removedFileRestoredFinding(path string, removed checks.RemovedFile, procInfo string, pid int32, origin string) alert.Finding {
+	policy := "With automatic file quarantine enabled, CSM removes these bytes again when they reappear at this path."
+	if removed.Action == "clean" && filepath.Base(path) == ".htaccess" {
+		policy = "With automatic .htaccess cleaning enabled, CSM removes eligible directives again when they reappear at this path."
+	}
 	return alert.Finding{
 		Severity: alert.Critical,
 		Check:    checks.RemovedFileRestoredCheck,
 		Message:  fmt.Sprintf("File CSM removed was written back: %s", path),
-		Details: fmt.Sprintf("CSM %s this content at %s; the same bytes were written back through %s.\nSHA-256: %s\n"+
-			"With automatic file quarantine enabled, CSM removes these bytes again when they reappear at this path. "+
+		Details: fmt.Sprintf("CSM %s this content at %s; the same bytes were written back through %s.\nSHA-256: %s\n%s "+
 			"The current removal is remembered until %s; each successful removal starts a new seven-day window. "+
 			"To keep the file, restore it from CSM's Quarantine page instead.",
 			removedActionPast(removed.Action), removed.At.UTC().Format(time.RFC3339), cmp.Or(origin, "a process"), removed.SHA256,
-			removed.ForgetAt().UTC().Format(time.RFC3339)),
+			policy, removed.ForgetAt().UTC().Format(time.RFC3339)),
 		FilePath:    path,
 		ProcessInfo: procInfo,
 		PID:         int(pid),

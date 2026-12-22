@@ -26,3 +26,5 @@ func (fm *FileMonitor) WatchScopeSummary() string { return "" }
 func (fm *FileMonitor) runPlacement(bpf.Backend)  {}
 
 func (fm *FileMonitor) queueStatuses(_ time.Time) map[string]queuehealth.Status { return nil }
+
+func (fm *FileMonitor) coalesceHtaccess(findings []alert.Finding) []alert.Finding { return findings }

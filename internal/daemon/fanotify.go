@@ -352,8 +352,10 @@ type FileMonitor struct {
 	stopCh    chan struct{} // internal stop channel
 	wg        sync.WaitGroup
 
-	// Per-path alert deduplication: "check:filepath" → last alert time
-	alertDedup sync.Map
+	// Per-path alert deduplication. Editable configuration also needs
+	// the latest observed version until the dispatcher takes the batch.
+	alertDedup     sync.Map
+	htaccessAlerts htaccessAlerts
 
 	// tmpVouches holds the temp work directories a proven writer wrote into.
 	tmpVouches tmpVouches
@@ -2173,6 +2175,10 @@ func (fm *FileMonitor) checkCrontab(fd int, path, procInfo string) {
 // C3 - reads from fd, not path.
 func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	recordReadTruncation(fd, htaccessRealtimeMaxBytes, "htaccess")
+	// Reopen the path cooldown only after a response. Rewriting the file
+	// without a successful cleanup must not create unlimited queue entries.
+	observed := time.Now()
+	removed, _ := removedFileAt(path)
 	data, scanned := readVersionedFileFromFd(fd, htaccessRealtimeMaxBytes+1)
 	if data == nil {
 		return
@@ -2186,20 +2192,28 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	}
 
 	findings, _ := checks.AuditHtaccessContent(path, data)
+	// Workers can finish out of order after an atomic save. Report the
+	// displaced descriptor, but never let it supersede a live observation.
+	var current os.FileInfo
+	if len(findings) != 0 {
+		current, _ = os.Lstat(path)
+	}
+	seen := make(map[string]bool)
 	for _, f := range findings {
+		if seen[f.Check] {
+			continue
+		}
+		seen[f.Check] = true
 		if f.Check == "htaccess_injection" {
 			fm.sendAlertWithPath(f.Severity, "htaccess_injection_realtime", f.Message, f.Details, path, procInfo)
 			continue
 		}
-		// Automatic cleaning acts on these checks. A cooldown on the path
-		// alone would hide directives put back right after a cleaning.
-		finding := alert.Finding{
-			Severity: f.Severity, Check: f.Check, Message: f.Message, Details: f.Details,
-			FilePath: path, ProcessInfo: procInfo,
+		f.ProcessInfo = procInfo
+		f.Timestamp = observed
+		if !checks.SameFileVersion(scanned, current) {
+			f.ContentSHA256 = ""
 		}
-		if fm.prepareFileFindingWithDedup(&finding, fileVersionDedupPath(path, data, scanned)) {
-			fm.enqueuePreparedFileFinding(finding)
-		}
+		fm.queueHtaccessFinding(f, removed.Seq, scanned)
 	}
 
 	fm.sendShieldOverrideAlerts(path, data, procInfo)
@@ -3268,7 +3282,7 @@ func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.F
 		FilePath:    filePath,
 		ProcessInfo: processInfo,
 	}
-	if !fm.prepareFileFindingWithDedup(&finding, fileVersionDedupPath(filePath, data, scanned)) {
+	if !fm.prepareFileFindingWithDedup(&finding, confirmedPHPDedupPath(filePath, data, scanned)) {
 		return
 	}
 	if scanned == nil {
@@ -3317,7 +3331,7 @@ func (fm *FileMonitor) prepareFileFindingWithDedup(finding *alert.Finding, dedup
 	return true
 }
 
-func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string {
+func confirmedPHPDedupPath(path string, data []byte, scanned os.FileInfo) string {
 	digest := sha256.Sum256(data)
 	if scanned == nil {
 		return fmt.Sprintf("%s\x00unstable:%x", path, digest)
@@ -3415,6 +3429,7 @@ func (fm *FileMonitor) overflowReporter() {
 				}
 				return true
 			})
+			fm.htaccessAlerts.evict(now)
 			evictStaleWPPathStatCache(now)
 		}
 	}

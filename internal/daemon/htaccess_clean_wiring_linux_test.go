@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
@@ -48,6 +50,7 @@ func newHtaccessCleanHost(t *testing.T) *htaccessCleanHost {
 	h.d.cfg.AutoResponse.Enabled = true
 	h.d.cfg.AutoResponse.CleanHtaccess = true
 	h.fm = &FileMonitor{cfg: h.d.cfg, alertCh: h.alerts}
+	h.d.setFileMonitor(h.fm)
 	return h
 }
 
@@ -232,5 +235,290 @@ func TestHtaccessOutsideAccountsSpendsNoResponseBudget(t *testing.T) {
 	}
 	if got := h.charged(t); got != 0 {
 		t.Errorf("charged actions = %d, want 0", got)
+	}
+}
+
+func TestHtaccessRestoreThroughAnalyzer(t *testing.T) {
+	for _, quarantine := range []bool{false, true} {
+		h := newHtaccessCleanHost(t)
+		h.d.cfg.AutoResponse.QuarantineFiles = quarantine
+		for round := 1; round <= 3; round++ {
+			h.inject(t)
+			h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
+			var batch []alert.Finding
+			for len(h.alerts) > 0 {
+				batch = append(batch, <-h.alerts)
+			}
+			if round > 1 && len(restoredFindings(batch)) != 1 {
+				t.Fatalf("round %d: missing restore report", round)
+			}
+			h.d.dispatchBatch(batch)
+			if h.content(t) != siteHtaccess || h.charged(t) != round || len(h.backedUp(t)) != round {
+				t.Fatalf("quarantine=%v round %d: expected one clean per write", quarantine, round)
+			}
+		}
+	}
+}
+
+func TestHtaccessCooldownReopensOnlyAfterCleaning(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.d.cfg.AutoResponse.MaxFileActionsPerAccountPerHour = 1
+	h.inject(t)
+	h.d.dispatchBatch(h.watch(t))
+	if h.content(t) != siteHtaccess {
+		t.Fatal("first write was not cleaned")
+	}
+	for i := 1; i <= 8; i++ {
+		body := injectedHtaccess + strings.Repeat("# edit\n", i)
+		if err := os.WriteFile(h.path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		batch := h.watch(t)
+		if (len(batch) > 0) != (i == 1) {
+			t.Fatalf("rewrite %d: got %d alerts, want alerts only on first reinjection", i, len(batch))
+		}
+		h.d.dispatchBatch(batch)
+		if h.charged(t) != 1 || h.content(t) != body {
+			t.Fatal("account limit did not hold")
+		}
+	}
+}
+
+func TestHtaccessDispatchPreservesSiteEdit(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	batch := h.watch(t)
+	if len(batch) == 0 {
+		t.Fatal("missing initial finding")
+	}
+	const edit = "Options +Indexes\nSecRuleEngine Off\n"
+	if err := os.WriteFile(h.path, []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.d.dispatchBatch(batch)
+	if h.content(t) != edit || h.charged(t) != 0 || len(h.backedUp(t)) != 0 {
+		t.Fatal("stale finding acted on a different configuration")
+	}
+}
+
+func TestMixedHtaccessSuppression(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	if err := h.d.store.SaveSuppressions([]state.SuppressionRule{{Check: "htaccess_errordocument_hijack"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.path, []byte(injectedHtaccess+"SecRuleEngine Off\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.d.dispatchBatch(h.watch(t))
+	if h.content(t) != injectedHtaccess || h.charged(t) != 1 {
+		t.Fatal("expected only the unsuppressed directive to be removed")
+	}
+}
+
+func TestHtaccessReinjectionBesideScheduledReport(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	scan, _ := checks.AuditHtaccessFile(h.path)
+	scan = append(scan, checks.AutoCleanHtaccess(h.d.cfg, scan)...)
+	h.inject(t)
+	h.d.dispatchBatch(append(scan, h.watch(t)...))
+	if h.content(t) != siteHtaccess || h.charged(t) != 2 {
+		t.Fatal("scheduled report masked a later reinjection in the same batch")
+	}
+}
+
+func TestHtaccessRapidWritesCleanLatestObservedVersion(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	batch := h.watch(t)
+	const latest = "# final site edit\n" + injectedHtaccess
+	if err := os.WriteFile(h.path, []byte(latest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if more := h.watch(t); len(more) != 0 {
+		t.Fatal("duplicate reports queued before cleanup")
+	}
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != "# final site edit\n"+siteHtaccess {
+		t.Fatalf("latest observed content = %q", got)
+	}
+	if backups := h.backedUp(t); len(backups) != 1 || backups[0] != latest || h.charged(t) != 1 {
+		t.Fatal("want one backup of the latest observed version and one charge")
+	}
+}
+
+func TestHtaccessRapidWritesSurviveShutdown(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	batch := h.watch(t)
+	const latest = "# save before stop\n" + injectedHtaccess
+	if err := os.WriteFile(h.path, []byte(latest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if more := h.watch(t); len(more) != 0 {
+		t.Fatal("duplicate reports queued before shutdown")
+	}
+	h.d.persistPendingFindingsOnShutdown(batch)
+	h.d.setFileMonitor(nil)
+	replay, err := h.d.store.TakePendingFindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.d.dispatchBatch(replay)
+	if got := h.content(t); got != "# save before stop\n"+siteHtaccess || h.charged(t) != 1 {
+		t.Fatalf("replayed content = %q, want latest observation cleaned once", got)
+	}
+}
+
+func TestHtaccessAlertQueueAdmission(t *testing.T) {
+	ch := make(chan alert.Finding, 1)
+	fm := &FileMonitor{alertCh: ch}
+	f := alert.Finding{Check: "htaccess_security_disabled", FilePath: ".htaccess", ContentSHA256: "first", Timestamp: time.Now()}
+	ch <- alert.Finding{}
+	fm.queueHtaccessFinding(f, 0, nil)
+	<-ch
+	if fm.droppedAlerts != 1 {
+		t.Fatal("full channel did not count the drop")
+	}
+	fm.queueHtaccessFinding(f, 0, nil)
+	if len(ch) != 1 {
+		t.Fatal("a dropped alert started the cooldown")
+	}
+	first := <-ch
+	var wg sync.WaitGroup
+	for i := 1; i <= 16; i++ {
+		wg.Go(func() {
+			next := f
+			next.Timestamp = f.Timestamp.Add(time.Duration(i) * time.Millisecond)
+			next.ContentSHA256 = strings.Repeat("a", i)
+			fm.queueHtaccessFinding(next, 0, nil)
+		})
+	}
+	wg.Wait()
+	latest := fm.coalesceHtaccess([]alert.Finding{first})
+	if len(ch) != 0 || fm.droppedAlerts != 1 || latest[0].ContentSHA256 != strings.Repeat("a", 16) {
+		t.Fatal("out-of-order completions must keep the latest write in one queue slot")
+	}
+	fm.htaccessAlerts.evict(f.Timestamp.Add(alertDedupTTL + time.Second))
+	if len(fm.htaccessAlerts.byKey) != 0 {
+		t.Fatal("expired alert remained in memory")
+	}
+}
+
+func TestHtaccessRestoreAfterFullQueue(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	h.d.dispatchBatch(h.watch(t))
+	h.inject(t)
+	for len(h.alerts) < cap(h.alerts) {
+		h.alerts <- alert.Finding{}
+	}
+	analyze := func() {
+		h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
+	}
+	analyze()
+	if h.fm.droppedAlerts != 1 {
+		t.Fatalf("dropped %d reports, want one", h.fm.droppedAlerts)
+	}
+	for len(h.alerts) > 0 {
+		<-h.alerts
+	}
+	analyze()
+	analyze()
+	if len(h.alerts) != 1 {
+		t.Fatalf("got %d alerts after capacity returned, want one", len(h.alerts))
+	}
+	f := <-h.alerts
+	if f.Check != checks.RemovedFileRestoredCheck || !strings.Contains(f.Details, "automatic .htaccess cleaning") {
+		t.Errorf("restore alert must describe the cleaning policy: %s", f.Details)
+	}
+	h.d.dispatchBatch([]alert.Finding{f})
+	if h.content(t) != siteHtaccess || h.charged(t) != 2 {
+		t.Fatal("the dropped report prevented cleaning the next write")
+	}
+}
+
+func TestHtaccessReplayNeedsContentEvidence(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	// A pending report from an older daemon has no content fingerprint.
+	h.d.persistPendingFindingsOnShutdown([]alert.Finding{{
+		Check: "htaccess_security_disabled", FilePath: h.path, Severity: alert.High,
+	}})
+	replay, err := h.d.store.TakePendingFindings()
+	if err != nil || len(replay) != 1 {
+		t.Fatalf("replayed %d reports, want one: %v", len(replay), err)
+	}
+	h.d.dispatchBatch(replay)
+	if h.content(t) != injectedHtaccess || h.charged(t) != 0 {
+		t.Fatal("a report without content evidence authorized an edit")
+	}
+}
+
+func TestHtaccessLateAnalyzerCannotDisplaceNewerWrite(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	old := fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID, at: time.Now()}
+	const latest = "# new revision\n" + injectedHtaccess
+	if err := os.WriteFile(h.path+".new", []byte(latest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(h.path+".new", h.path); err != nil {
+		t.Fatal(err)
+	}
+	h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID, at: time.Now()})
+	h.fm.analyzeFile(old)
+	var batch []alert.Finding
+	for len(h.alerts) > 0 {
+		batch = append(batch, <-h.alerts)
+	}
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != "# new revision\n"+siteHtaccess || h.charged(t) != 1 {
+		t.Fatalf("the older descriptor displaced the new write: %q", got)
+	}
+}
+
+func TestHtaccessDisplacedReportDoesNotMuteLiveWrite(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	fd := openRawFd(t, h.path)
+	if err := os.Rename(h.path, h.path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	h.inject(t)
+	h.fm.checkHtaccess(fd, h.path, "old writer")
+	var displaced []alert.Finding
+	for len(h.alerts) > 0 {
+		displaced = append(displaced, <-h.alerts)
+	}
+	if len(displaced) == 0 {
+		t.Fatal("lost the displaced descriptor's report")
+	}
+	h.d.dispatchBatch(displaced)
+	if h.content(t) != injectedHtaccess || h.charged(t) != 0 {
+		t.Fatal("displaced descriptor authorized a cleanup")
+	}
+	h.d.dispatchBatch(h.watch(t))
+	if h.content(t) != siteHtaccess || h.charged(t) != 1 {
+		t.Fatal("displaced descriptor blocked the live file's cleanup")
+	}
+}
+
+func TestHtaccessEditWhileQueuedDoesNotMuteItsOwnReport(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.inject(t)
+	first := h.watch(t)
+	const edit = "# edited\n" + injectedHtaccess
+	if err := os.WriteFile(h.path, []byte(edit), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Dispatch starts before the analyzer has processed the second event.
+	h.d.dispatchBatch(first)
+	if h.content(t) != edit || h.charged(t) != 0 {
+		t.Fatal("the first report authorized a later edit")
+	}
+	h.d.dispatchBatch(h.watch(t))
+	if h.content(t) != "# edited\n"+siteHtaccess || h.charged(t) != 1 {
+		t.Fatal("the edit's own report did not trigger cleanup")
 	}
 }

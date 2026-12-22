@@ -261,7 +261,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 				continue
 			}
 			clean = removed.Action == "clean"
-			if clean && filepath.Base(path) == ".htaccess" && !cfg.AutoResponse.CleanHtaccess {
+			if clean && filepath.Base(path) == ".htaccess" {
+				seen[key] = true
+				actions = append(actions, AutoCleanHtaccess(cfg, []alert.Finding{f})...)
 				continue
 			}
 		}
@@ -280,16 +282,6 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			// and any backup for review; it must not escalate to removing the file.
 			var wholeFile CleanResult
 			if clean {
-				if restored && filepath.Base(path) == ".htaccess" {
-					result := cleanHtaccessFileIdentified(path, info)
-					if result.Success {
-						actions = append(actions, alert.Finding{Severity: alert.Critical, Check: "auto_response", RemediationStatus: "cleaned", Message: fmt.Sprintf("AUTO-CLEAN: %s hardened directives removed", path), Details: result.Description, Timestamp: time.Now()})
-					}
-					if result.Error != "" && !result.Refused {
-						return errors.New(result.Error)
-					}
-					return nil
-				}
 				result := cleanInfectedFileIdentified(path, info)
 				// Malware that is the whole file is quarantined below: a
 				// clean would leave an empty stub in its place.
@@ -895,101 +887,6 @@ func extractCategory(details string) string {
 		}
 	}
 	return ""
-}
-
-// AutoCleanHtaccess runs the hardened .htaccess cleaner against
-// every finding emitted by the new detector registry, gated by
-// AutoResponse.CleanHtaccess. Skipped when the daemon's auto-response
-// pipeline is disabled overall.
-//
-// Unlike AutoQuarantineFiles, this routes around the
-// quarantine/clean fork (.htaccess files are infrastructure -- moving
-// them to /opt/csm/quarantine breaks the site). Each invocation
-// backs up the original to /opt/csm/quarantine/pre_clean/<ts>_*
-// inside CleanHtaccessFile before atomic-replacing.
-// Marks evaluated input findings so alert delivery cannot repeat a response.
-func AutoCleanHtaccess(cfg *config.Config, findings []alert.Finding) []alert.Finding {
-	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess || cfg.ObserveMode() {
-		return nil
-	}
-
-	var actions []alert.Finding
-	seen := make(map[string]bool)
-	for i, f := range findings {
-		if f.AutoFileResponseEvaluated || !isHtaccessHardenedFinding(f.Check) {
-			continue
-		}
-		path := f.FilePath
-		if path == "" {
-			path = extractFilePath(f.Message)
-		}
-		if path == "" {
-			continue
-		}
-		// One Clean per file per autoresponse pass: multiple
-		// detector findings on the same file converge on a single
-		// cleaning call (CleanHtaccessFile re-runs every detector).
-		key := filepath.Clean(path)
-		if removable, ok := seen[key]; ok {
-			findings[i].AutoFileResponseEvaluated = removable
-			continue
-		}
-		seen[key] = false
-
-		// Realtime also reports files that belong to no account, such as a
-		// backup unpacked in /tmp. The cleaner always refuses those, so they
-		// must not use the capacity that unknown paths share.
-		if _, _, known := accountRootOf(path); !known {
-			if _, err := sanitizeFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots)); err != nil {
-				continue
-			}
-		}
-
-		info, err := osFS.Lstat(path)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		// Retained preludes and stale findings have no removal spans. They
-		// must not spend response capacity on a permanent cleaner refusal.
-		content, ok, err := readHtaccessBounded(path)
-		if err != nil || !ok {
-			continue
-		}
-		_, ranges := auditHtaccessPatterns(path, content)
-		if len(ranges) == 0 {
-			continue
-		}
-		seen[key] = true
-		findings[i].AutoFileResponseEvaluated = true
-		paused := runAutoFileResponse(cfg, path, info, func() error {
-			result := cleanHtaccessFileIdentified(path, info)
-			if result.Success {
-				actions = append(actions, alert.Finding{
-					Severity:  alert.Critical,
-					Check:     "auto_response",
-					Message:   fmt.Sprintf("AUTO-CLEAN: %s hardened directives removed", path),
-					Details:   result.Description,
-					Timestamp: time.Now(),
-				})
-			} else if result.Error != "" && !result.Refused {
-				actions = append(actions, alert.Finding{
-					Severity:  alert.Warning,
-					Check:     "auto_response",
-					Message:   fmt.Sprintf("AUTO-CLEAN failed: %s", path),
-					Details:   result.Error,
-					Timestamp: time.Now(),
-				})
-			}
-			if result.Error != "" && !result.Refused {
-				return errors.New(result.Error)
-			}
-			return nil
-		})
-		if paused != nil {
-			actions = append(actions, *paused)
-		}
-	}
-	return actions
 }
 
 func isHtaccessHardenedFinding(check string) bool {

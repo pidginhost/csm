@@ -13,6 +13,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.
 - With automatic `.htaccess` cleaning on, malicious directives are now removed when they are written, not at the next scan.
+- Automatic cleaning respects suppressed directives and removes reinfections even when file quarantine is off.
 
 ### Fixed
 

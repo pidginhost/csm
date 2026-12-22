@@ -1,7 +1,9 @@
 package checks
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/url"
@@ -798,7 +800,14 @@ func auditHtaccessContent(ctx context.Context, path string, content []byte) ([]a
 			ranges = append(ranges, matches[i].Range)
 		}
 	}
-	patternFindings, patternRanges := auditHtaccessPatternsContext(ctx, path, content)
+	patternFindings, patternRanges := auditHtaccessPatternsContext(ctx, path, content, nil)
+	if len(patternFindings) != 0 {
+		// A queued finding must not authorize editing a later site revision.
+		digest := fmt.Sprintf("%x", sha256.Sum256(content))
+		for i := range patternFindings {
+			patternFindings[i].ContentSHA256 = digest
+		}
+	}
 	if ctx.Err() != nil {
 		return nil, nil
 	}
@@ -810,18 +819,25 @@ func auditHtaccessContent(ctx context.Context, path string, content []byte) ([]a
 // generic scanner also flags directives a site may rely on, such as a PHP
 // handler for .html pages.
 func auditHtaccessPatterns(path string, content []byte) ([]alert.Finding, []htaccessByteRange) {
-	return auditHtaccessPatternsContext(context.Background(), path, content)
+	return auditHtaccessPatternsContext(context.Background(), path, content, nil)
 }
 
-func auditHtaccessPatternsContext(ctx context.Context, path string, content []byte) ([]alert.Finding, []htaccessByteRange) {
-	findings, abuse := htaccessHandlerAbuse(path, content)
+func auditHtaccessPatternsContext(ctx context.Context, path string, content []byte, allow func(string) bool) ([]alert.Finding, []htaccessByteRange) {
+	var findings []alert.Finding
 	var ranges []htaccessByteRange
-	for _, m := range abuse {
-		ranges = append(ranges, m.Range)
+	if allow == nil || allow("htaccess_handler_abuse") {
+		var abuse []htaccessMatch
+		findings, abuse = htaccessHandlerAbuse(path, content)
+		for _, m := range abuse {
+			ranges = append(ranges, m.Range)
+		}
 	}
 	for _, d := range htaccessDetectors {
 		if ctx.Err() != nil {
 			return nil, nil
+		}
+		if allow != nil && !allow(d.Name) {
+			continue
 		}
 		var matches []htaccessMatch
 		if d.DetectContext != nil {
@@ -859,6 +875,10 @@ func CleanHtaccessFile(path string) RemediationResult {
 }
 
 func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationResult {
+	return rewriteHtaccess(path, expected, nil, nil)
+}
+
+func rewriteHtaccess(path string, expected os.FileInfo, snapshot []byte, allow func(string) bool) RemediationResult {
 	if filepath.Base(path) != ".htaccess" {
 		audit := newCleanAction(path)
 		const refusal = "automated .htaccess remediation only applies to .htaccess files"
@@ -867,7 +887,10 @@ func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationR
 	}
 	var ranges int
 	rw, result := rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
-		cleaned, n, err := cleanHtaccessContent(resolved, original)
+		if snapshot != nil && !bytes.Equal(snapshot, original) {
+			return nil, "", refuseFileResponse(errors.New("file changed before automatic cleaning"))
+		}
+		cleaned, n, err := cleanHtaccessContent(resolved, original, allow)
 		if err != nil {
 			return nil, "", refuseFileResponse(err)
 		}
@@ -888,8 +911,8 @@ func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationR
 
 // cleanHtaccessContent returns original without the directives the
 // per-pattern detectors remove, and how many byte ranges went.
-func cleanHtaccessContent(path string, original []byte) ([]byte, int, error) {
-	_, ranges := auditHtaccessPatterns(path, original)
+func cleanHtaccessContent(path string, original []byte, allow func(string) bool) ([]byte, int, error) {
+	_, ranges := auditHtaccessPatternsContext(context.Background(), path, original, allow)
 	if len(ranges) == 0 {
 		return nil, 0, errors.New("no malicious directives found to remove")
 	}
@@ -925,7 +948,7 @@ func PreviewCleanHtaccessFile(path string) (string, error) {
 	if previewTooLarge(original) {
 		return "", errPreviewTooLarge
 	}
-	cleaned, _, err := cleanHtaccessContent(resolved, original)
+	cleaned, _, err := cleanHtaccessContent(resolved, original, nil)
 	if err != nil {
 		return "", err
 	}
