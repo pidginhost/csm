@@ -1130,6 +1130,10 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 		}
 		data, err := osFS.ReadFile(path)
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromSievePath(path), mailFilterMechanismSieve, err); oversized {
+			// A deduplicated active link may change before the store merge.
+			for _, pointer := range activePointers[path] {
+				recordCoverageGapPaths(ctx, "email_mail_filters", []string{pointer.path})
+			}
 			out = append(out, pending)
 			continue
 		}

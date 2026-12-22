@@ -158,6 +158,8 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	var newFindings []alert.Finding
 	if reportNew {
 		newFindings = checks.DiffSensitiveWatchset(prevDigests, digests, contents, liveReported)
+	} else {
+		newFindings = initialSensitiveFindings(digests)
 	}
 	for _, f := range newFindings {
 		if !s.pendingChange(f.FilePath, digests[f.FilePath]) && s.emitFinding(f) {
@@ -172,6 +174,18 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		}
 	}
 	return digests
+}
+
+// Startup baselines existing files silently, but an unread file cannot
+// establish a clean baseline. Use the same delivery and retry path.
+func initialSensitiveFindings(digests map[string]checks.SensitiveFileState) []alert.Finding {
+	oversized := make(map[string]checks.SensitiveFileState)
+	for path, snapshot := range digests {
+		if snapshot.OversizedVersion != "" {
+			oversized[path] = snapshot
+		}
+	}
+	return checks.DiffSensitiveWatchset(nil, oversized, nil, nil)
 }
 
 func (s *sensitiveFileBPF) Mode() string       { return "bpf" }

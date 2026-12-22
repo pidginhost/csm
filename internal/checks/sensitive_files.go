@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -221,9 +223,10 @@ func evaluateSensitiveWatchsetChange(path, summary string, content []byte, conte
 // file, taken from the same bytes as ContentDigest, and empty for every other
 // path.
 type SensitiveFileState struct {
-	ContentDigest string
-	PathIdentity  string
-	CronSchedule  string
+	ContentDigest    string
+	PathIdentity     string
+	CronSchedule     string
+	OversizedVersion string
 }
 
 // NextSensitiveDigests builds the state snapshot for a refresh cycle and
@@ -237,7 +240,7 @@ func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (m
 	contents := make(map[string][]byte, len(paths))
 	for _, path := range paths {
 		state := prev[path]
-		identity, regularContent, identityKnown := sensitivePathIdentity(path)
+		identity, regularContent, identityKnown, info := sensitivePathInfo(path)
 		if identityKnown {
 			state.PathIdentity = identity
 		}
@@ -246,7 +249,12 @@ func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (m
 			continue
 		}
 		data, err := readSensitiveRegularFile(path)
-		if err == nil {
+		if errors.Is(err, errAccountFileTooLarge) {
+			// A size refusal is evidence even on a same-mode replacement.
+			// Keep the last digest for comparison when reads resume.
+			state.OversizedVersion = integrity.FileChangeKey(info)
+		} else if err == nil {
+			state.OversizedVersion = ""
 			sum := sha256.Sum256(data)
 			state.ContentDigest = hex.EncodeToString(sum[:])
 			state.CronSchedule = cronScheduleFingerprint(path, data)
@@ -271,24 +279,29 @@ func readSensitiveRegularFile(path string) ([]byte, error) {
 }
 
 func sensitivePathIdentity(path string) (identity string, regularContent, ok bool) {
+	identity, regularContent, ok, _ = sensitivePathInfo(path)
+	return
+}
+
+func sensitivePathInfo(path string) (string, bool, bool, os.FileInfo) {
 	info, err := osFS.Lstat(path)
 	if err != nil {
-		return "", false, false
+		return "", false, false, nil
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := osFS.Readlink(path)
 		if err != nil {
-			return "", false, false
+			return "", false, false, nil
 		}
 		targetInfo, err := osFS.Stat(path)
 		if err != nil {
-			return "symlink\x00" + target + "\x00unresolved", false, true
+			return "symlink\x00" + target + "\x00unresolved", false, true, nil
 		}
 		resolvedIdentity, regular := sensitiveResolvedIdentity(targetInfo)
-		return "symlink\x00" + target + "\x00" + resolvedIdentity, regular, true
+		return "symlink\x00" + target + "\x00" + resolvedIdentity, regular, true, targetInfo
 	}
 	identity, regular := sensitiveResolvedIdentity(info)
-	return identity, regular, true
+	return identity, regular, true, info
 }
 
 func sensitiveResolvedIdentity(info os.FileInfo) (string, bool) {
@@ -335,6 +348,10 @@ func DiffSensitiveWatchset(prev, cur map[string]SensitiveFileState, contents map
 		prevState, known := prev[path]
 		content, contentKnown := contents[path]
 		switch {
+		case curState.OversizedVersion != "" && curState.OversizedVersion != prevState.OversizedVersion:
+			f, _ := OversizedFileFinding("sensitive_file_modified", path, errAccountFileTooLarge)
+			f.Timestamp = time.Now()
+			findings = append(findings, f)
 		case !known:
 			if f, emit := evaluateSensitiveWatchsetChange(path, "New sensitive system file appeared", content, contentKnown, false); emit {
 				findings = append(findings, f)
@@ -351,7 +368,7 @@ func DiffSensitiveWatchset(prev, cur map[string]SensitiveFileState, contents map
 			}
 			// A metadata change is its own evidence; only a pure content
 			// change can be shown to have moved daily jobs and nothing else.
-			scheduleOnly := contentKnown && prevState.PathIdentity == curState.PathIdentity &&
+			scheduleOnly := contentKnown && prevState.OversizedVersion == "" && prevState.PathIdentity == curState.PathIdentity &&
 				cronScheduleUnchanged(prevState.CronSchedule, curState.CronSchedule)
 			if f, emit := evaluateSensitiveWatchsetChange(path, summary, content, contentKnown, scheduleOnly); emit {
 				findings = append(findings, f)
@@ -364,7 +381,7 @@ func DiffSensitiveWatchset(prev, cur map[string]SensitiveFileState, contents map
 func sensitiveFileStateChanged(prev, cur SensitiveFileState) bool {
 	contentChanged := prev.ContentDigest != "" && cur.ContentDigest != "" && prev.ContentDigest != cur.ContentDigest
 	pathChanged := prev.PathIdentity != "" && cur.PathIdentity != "" && prev.PathIdentity != cur.PathIdentity
-	return contentChanged || pathChanged
+	return contentChanged || pathChanged || prev.OversizedVersion != cur.OversizedVersion
 }
 
 func sensitiveLiveReportMatches(reported, cur SensitiveFileState) bool {
@@ -390,6 +407,7 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 		data, err := osFS.ReadFile(path)
 		if err != nil {
 			if f, oversized := OversizedFileFinding("sensitive_file_modified", path, err); oversized {
+				f.Timestamp = time.Now()
 				findings = append(findings, f)
 			}
 			continue

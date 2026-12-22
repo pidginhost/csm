@@ -1,0 +1,68 @@
+package daemon
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/alert"
+)
+
+func TestForwarderWatcherRetriesUndeliveredChange(t *testing.T) {
+	db := withMailboxStore(t)
+	if err := db.SetMetaString("email:fwd_last_refresh", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	withValiasesDir(t, dir)
+	const domain = "example.com"
+	path := filepath.Join(dir, domain)
+	if err := os.WriteFile(path, []byte("info: user@example.net\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alerts := make(chan alert.Finding, 1)
+	alerts <- alert.Finding{}
+	fw := &ForwarderWatcher{alertCh: alerts}
+	fw.handleFileChange(domain)
+	<-alerts
+	if _, ok := db.GetForwarderHash("valiases:" + domain); ok {
+		t.Error("dropped finding consumed the scheduled audit's first observation")
+	}
+	fw.handleFileChange(domain)
+	if len(alerts) != 1 {
+		t.Fatal("retry lost the external destination")
+	}
+	if f := <-alerts; f.Check != "email_suspicious_forwarder" || f.FilePath != path {
+		t.Errorf("missing forwarder identity: %+v", f)
+	}
+}
+
+func TestForwarderWatcherHandlesPublishedFile(t *testing.T) {
+	withMailboxStore(t)
+	dir := t.TempDir()
+	withValiasesDir(t, dir)
+	alerts := make(chan alert.Finding, 4)
+	fw, err := NewForwarderWatcher(alerts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fw.inotifyFd) }()
+	tmp, path := filepath.Join(dir, ".new"), filepath.Join(dir, "example.com")
+	if err := os.WriteFile(tmp, []byte("info: /dev/null, |example, user@example.net\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	fw.readEvents(make([]byte, 4096))
+	if len(alerts) != 2 {
+		t.Fatalf("want only pipe and discard on first sight, got %d findings", len(alerts))
+	}
+	for _, check := range []string{"email_suspicious_forwarder", "email_pipe_forwarder"} {
+		if f := <-alerts; f.Check != check || f.FilePath != path {
+			t.Errorf("missing %s identity: %+v", check, f)
+		}
+	}
+}

@@ -1888,9 +1888,12 @@ func scanWPCronCandidates(
 
 		data, readErr := readWPPerformanceFile(fullPath, info)
 		if readErr != nil {
-			// An oversized one is no working config, and must not hold back
-			// the results for every other account.
-			complete = complete && (removedOnPanel(readErr) || errors.Is(readErr, errAccountFileTooLarge))
+			// Only panels replace findings host-wide. A plain host must
+			// keep the unread site open whichever read limit fired first.
+			skippable := errors.Is(readErr, fs.ErrNotExist) || errors.Is(readErr, errAccountFileTooLarge)
+			if !skippable || platform.Detect().Panel == platform.PanelNone {
+				complete = false
+			}
 			continue
 		}
 		if wpCronHasActiveDisableDefine(data) {

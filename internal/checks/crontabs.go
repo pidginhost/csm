@@ -70,6 +70,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		hash, err := hashFileContent(path)
 		if err != nil {
 			if f, oversized := OversizedFileFinding("crontab_change", path, err); oversized {
+				recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
 				findings = append(findings, f)
 			}
 			continue
@@ -83,6 +84,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "crontab_change",
+				FilePath: path,
 				Message:  "Root crontab modified",
 				Details:  "Review with: crontab -l",
 			})
@@ -157,6 +159,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		data, err := osFS.ReadFile(path)
 		if err != nil {
 			if f, oversized := OversizedFileFinding("crond_change", path, err); oversized {
+				recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
 				findings = append(findings, f)
 			} else {
 				cronDBaselineComplete = false
@@ -184,12 +187,14 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 			findings = append(findings, rescoreSensitive(alert.Finding{
 				Severity: alert.High,
 				Check:    "crond_change",
+				FilePath: path,
 				Message:  fmt.Sprintf("Cron.d file modified: %s", path),
 			}, "cron", data, 0, scheduleOnly, time.Now()))
 		case !exists && cronDBaselined:
 			findings = append(findings, rescoreSensitive(alert.Finding{
 				Severity: alert.High,
 				Check:    "crond_change",
+				FilePath: path,
 				Message:  fmt.Sprintf("Cron.d file added: %s", path),
 				Details:  fmt.Sprintf("File: %s\nContent: %s", path, alert.RedactCommandLine(truncate(strings.TrimSpace(string(data)), cronDExcerptLen))),
 			}, "cron", data, 0, false, time.Now()))

@@ -40,7 +40,7 @@ func NewForwarderWatcher(alertCh chan<- alert.Finding, knownForwarders []string)
 		return nil, fmt.Errorf("inotify_init1: %w", err)
 	}
 
-	_, err = unix.InotifyAddWatch(fd, valiasesDir, unix.IN_CLOSE_WRITE)
+	_, err = unix.InotifyAddWatch(fd, valiasesDir, unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO)
 	if err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("inotify_add_watch(%s): %w", valiasesDir, err)
@@ -111,41 +111,55 @@ func (fw *ForwarderWatcher) processEvents(buf []byte) {
 }
 
 func (fw *ForwarderWatcher) handleFileChange(domain string) {
-	for _, f := range fw.fileFindings(domain) {
-		f.Timestamp = time.Now()
-		f.Details += "\n(detected in realtime via inotify)"
-		if !alert.TryEnqueue(fw.alertCh, f) {
-			fmt.Fprintf(os.Stderr, "[%s] Warning: alert channel full, dropping forwarder finding for %s\n",
-				time.Now().Format("2006-01-02 15:04:05"), domain)
-		}
-	}
-}
-
-func (fw *ForwarderWatcher) fileFindings(domain string) []alert.Finding {
 	path := filepath.Join(valiasesDir, domain)
 	data, err := checks.ReadAccountFile(path)
 	if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
-		finding.Domain, finding.TenantID = domain, checks.MailOwner(domain)
-		return []alert.Finding{finding}
+		fw.enqueue(domain, path, finding)
+		return
 	}
 	if err != nil {
-		return nil
+		return
 	}
 
 	// Only the first audit can treat unknown files as install backlog.
 	// Always parse the same snapshot that supplies the saved hash.
 	includeExternal := true
-	if db := store.Global(); db != nil {
-		key := "valiases:" + domain
-		current := fmt.Sprintf("%x", sha256.Sum256(data))
+	db := store.Global()
+	key := "valiases:" + domain
+	var current string
+	if db != nil {
+		current = fmt.Sprintf("%x", sha256.Sum256(data))
 		old, found := db.GetForwarderHash(key)
 		if found && old == current {
-			return nil
+			return
 		}
 		includeExternal = found || db.GetMetaString("email:fwd_last_refresh") != ""
+	}
+
+	// The scheduled audit shares this hash. Leave it unchanged if any
+	// alert was dropped so the audit can still report the change.
+	delivered := true
+	for _, f := range valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), fw.knownForwarders, includeExternal) {
+		if !fw.enqueue(domain, path, f) {
+			delivered = false
+		}
+	}
+	if delivered && db != nil {
 		_ = db.SetForwarderHash(key, current)
 	}
-	return valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), fw.knownForwarders, includeExternal)
+}
+
+func (fw *ForwarderWatcher) enqueue(domain, path string, f alert.Finding) bool {
+	f.Timestamp = time.Now()
+	f.FilePath = path
+	f.Domain, f.TenantID = domain, checks.MailOwner(domain)
+	f.Details += "\n(detected in realtime via inotify)"
+	if alert.TryEnqueue(fw.alertCh, f) {
+		return true
+	}
+	fmt.Fprintf(os.Stderr, "[%s] Warning: alert channel full, dropping forwarder finding for %s\n",
+		time.Now().Format("2006-01-02 15:04:05"), domain)
+	return false
 }
 
 // loadLocalDomainsForWatcher reads the host's local domain files.
