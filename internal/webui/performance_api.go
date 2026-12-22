@@ -502,7 +502,7 @@ func (s *Server) apiPerfFixErrorLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resolve := s.preparePerfResolution(req.Key, "perf_error_logs", req.Path)
-	res := checks.FixErrorLogBloatInRoots(req.Path, checks.ResolveValidatedDocroots(s.liveCfg()))
+	res := s.perfSiteTarget(r, req.Key, "perf_error_logs", req.Path).FixErrorLogBloat(req.Path, checks.ResolveValidatedDocroots(s.liveCfg()))
 	if !res.Success {
 		writeRemediation(w, res)
 		return
@@ -535,7 +535,7 @@ func (s *Server) apiPerfFixDisplayErrors(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	resolve := s.preparePerfResolution(req.Key, "perf_wp_config", req.Path)
-	res := checks.FixDisplayErrorsOnInRoots(req.Path, s.perfFixAllowedRoots())
+	res := s.perfSiteTarget(r, req.Key, "perf_wp_config", req.Path).FixDisplayErrorsOn(req.Path, s.perfFixAllowedRoots())
 	if !res.Success {
 		writeRemediation(w, res)
 		return
@@ -572,7 +572,7 @@ func (s *Server) apiPerfFixWPCron(w http.ResponseWriter, r *http.Request) {
 		options.PHPBin = cfg.Performance.WPCronFix.PHPBin
 	}
 	resolve := s.preparePerfResolution(req.Key, "perf_wp_cron", req.Path)
-	res := checks.FixDisableWPCronInRoots(req.Path, checks.ResolveValidatedDocroots(cfg), options)
+	res := s.perfSiteTarget(r, req.Key, "perf_wp_cron", req.Path).FixDisableWPCron(req.Path, checks.ResolveValidatedDocroots(cfg), options)
 	if !res.Success {
 		writeRemediation(w, res)
 		return
@@ -591,6 +591,20 @@ func (s *Server) perfFixAllowedRoots() []string {
 }
 
 func (s *Server) preparePerfResolution(key, check, path string) func() bool {
+	if f, found := s.perfFinding(key, check, path); found {
+		return s.store.PrepareFindingResolution(f)
+	}
+	return func() bool { return false }
+}
+
+// perfSiteTarget is the site authority of a performance fix, which only its
+// stored finding gives.
+func (s *Server) perfSiteTarget(r *http.Request, key, check, path string) checks.SiteTarget {
+	f, found := s.perfFinding(key, check, path)
+	return storedSiteTarget(checks.NewSiteActions(r.Context(), s.liveCfg()), f, found)
+}
+
+func (s *Server) perfFinding(key, check, path string) (alert.Finding, bool) {
 	key = strings.TrimSpace(key)
 	for _, f := range s.store.LatestFindings() {
 		if f.Key() != key || f.Check != check {
@@ -608,10 +622,10 @@ func (s *Server) preparePerfResolution(key, check, path string) func() bool {
 			matches = f.Details == "File: "+path+" - add define('DISABLE_WP_CRON', true); and use a real cron job instead"
 		}
 		if matches {
-			return s.store.PrepareFindingResolution(f)
+			return f, true
 		}
 	}
-	return func() bool { return false }
+	return alert.Finding{}, false
 }
 
 // handlePerformance renders the performance dashboard page.

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -277,5 +278,67 @@ func TestRecheckReachesFilesInFoundSites(t *testing.T) {
 	}
 	if left := s.store.LatestFindings(); len(left) != 1 || left[0].Key() != gone.Key() {
 		t.Errorf("findings left %+v", left)
+	}
+}
+
+// A performance fix reaches a file in a found site through its stored finding
+// only: the path in the request is the client's own choice.
+func TestPerformanceFixesReachFoundSites(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, body string
+		finding          func(path string) alert.Finding
+		call             func(*Server, http.ResponseWriter, *http.Request)
+		// refused is why the fix stops even with a stored finding.
+		refused string
+	}{
+		{name: "error log", file: "error_log", body: "PHP Warning: noise\n", call: (*Server).apiPerfFixErrorLog, finding: func(p string) alert.Finding {
+			return alert.Finding{Check: "perf_error_logs", Message: "Bloated error_log: " + p}
+		}},
+		{name: "display errors", file: ".user.ini", body: "display_errors = On\n", call: (*Server).apiPerfFixDisplayErrors, finding: func(p string) alert.Finding {
+			return alert.Finding{Check: "perf_wp_config", Message: "display_errors enabled in production for a", Details: "File: " + p + ", Value: On"}
+		}},
+		// The fixture's sites have no account, so their crontab stays.
+		{name: "wp-cron", file: "wp-config.php", body: "<?php\nrequire 'wp-settings.php';\n", call: (*Server).apiPerfFixWPCron, refused: "WordPress install", finding: func(p string) alert.Finding {
+			return alert.Finding{Check: "perf_wp_cron", Message: "WP-Cron not disabled for a", Details: "File: " + p + " - add define('DISABLE_WP_CRON', true); and use a real cron job instead"}
+		}},
+	} {
+		for _, stored := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: " unmatched", true: " stored"}[stored], func(t *testing.T) {
+				path := filepath.Join(plainHostSites(t), "srv/a", tc.file)
+				if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				s := newTestServer(t, "tok")
+				f := tc.finding(path)
+				f.Severity = alert.Warning
+				if stored {
+					s.store.SetLatestFindings([]alert.Finding{f})
+				}
+				body, err := json.Marshal(map[string]string{"path": path, "key": f.Key()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				tc.call(s, w, jsonPost("/", string(body)))
+				after, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fixed := stored && tc.refused == ""
+				if (w.Code == http.StatusOK) != fixed || (string(after) != tc.body) != fixed {
+					t.Errorf("%d %s, file %q", w.Code, w.Body, after)
+				}
+				want := "outside the allowed remediation roots"
+				if stored {
+					want = tc.refused
+				}
+				if !strings.Contains(w.Body.String(), want) {
+					t.Errorf("answer %s, want %q", w.Body, want)
+				}
+				if left := len(s.store.LatestFindings()); left != 0 && fixed {
+					t.Errorf("%d findings left", left)
+				}
+			})
+		}
 	}
 }

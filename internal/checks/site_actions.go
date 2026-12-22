@@ -59,6 +59,8 @@ type SiteTarget struct {
 type sitePin struct {
 	root, parent *safepath.Dir
 	site         *alert.SiteBinding
+	// account owns the site, "" when no source gives authority over it.
+	account string
 }
 
 // resolve admits path like resolveExistingFixPath does. A path outside every
@@ -151,7 +153,19 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 	}
 	changed := refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
 	site := siteBinding(root)
-	if s.Binding != nil && *s.Binding != *site || !slices.ContainsFunc(sources, func(src SiteSource) bool { return a.stillNames(src, root) }) {
+	if s.Binding != nil && *s.Binding != *site {
+		return nil, nil, changed
+	}
+	named, account := false, ""
+	for _, src := range sources {
+		now, ok := a.stillNames(src, root)
+		named = named || ok
+		if ok && now.Uses()&SiteUseAccountResponse != 0 {
+			account = now.Account
+			break
+		}
+	}
+	if !named {
 		return nil, nil, changed
 	}
 
@@ -159,7 +173,7 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot open the site directory: %w", escapedError{fileResponseSourceError(err)})
 	}
-	pin = &sitePin{root: dir, site: site}
+	pin = &sitePin{root: dir, site: site, account: account}
 	defer func() {
 		if err != nil {
 			pin.close()
@@ -197,10 +211,10 @@ func (e escapedError) Unwrap() error { return e.error }
 
 // stillNames follows one declaration again from / and reports whether it
 // leads to the same directory with the same owner and still permits changes.
-func (a *SiteActions) stillNames(src SiteSource, root SiteRoot) bool {
+func (a *SiteActions) stillNames(src SiteSource, root SiteRoot) (now SiteRoot, ok bool) {
 	r := &siteRootsResolver{ctx: a.ctx, records: sync.OnceValues(siteAccounts)}
-	now, _, ok := resolveSiteRootPath(siteRootCandidate{Path: src.mapped, Source: src, home: src.home, resolver: r})
-	return ok && *siteBinding(now) == *siteBinding(root) && now.Uses()&SiteUseFileAction != 0
+	now, _, ok = resolveSiteRootPath(siteRootCandidate{Path: src.mapped, Source: src, home: src.home, resolver: r})
+	return now, ok && *siteBinding(now) == *siteBinding(root) && now.Uses()&SiteUseFileAction != 0
 }
 
 func (p *sitePin) close() {
@@ -215,8 +229,12 @@ func (p *sitePin) close() {
 
 // open is openFixTarget in the pinned directory, while path still leads there.
 func (p *sitePin) open(path string, expected os.FileInfo) (*cleanTarget, error) {
+	return p.openFlags(path, expected, os.O_RDONLY)
+}
+
+func (p *sitePin) openFlags(path string, expected os.FileInfo, flags int) (*cleanTarget, error) {
 	if p == nil {
-		return openFixTarget(path, expected)
+		return openFixTargetFlags(path, expected, flags)
 	}
 	if err := p.inPlace(path); err != nil {
 		return nil, err
@@ -225,7 +243,7 @@ func (p *sitePin) open(path string, expected os.FileInfo) (*cleanTarget, error) 
 	if err != nil {
 		return nil, err
 	}
-	target, err := openCleanTargetIn(dir, path, filepath.Base(path), os.O_RDONLY)
+	target, err := openCleanTargetIn(dir, path, filepath.Base(path), flags)
 	if target, err = requireFixTarget(target, err, expected); err != nil {
 		return nil, err
 	}
@@ -292,4 +310,20 @@ var siteReadOnly = RemediationResult{Refused: true, Error: "The CSM service has 
 
 func (p *sitePin) readOnly() bool {
 	return p != nil && errors.Is(siteWriteAccess(p.parent), syscall.EROFS)
+}
+
+// crontabOf refuses the crontab of a site owner unless the site gives
+// authority over that account and the file belongs to it. A path below the
+// fix roots needs neither.
+func (p *sitePin) crontabOf(owner, path string, info os.FileInfo) error {
+	if p == nil {
+		return nil
+	}
+	if p.account == "" {
+		return refuseFileResponse(fmt.Errorf("the site %s has no regular account whose crontab CSM may change. Nothing was changed", EscapeSiteText(p.site.Root)))
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != p.site.UID || owner != p.account {
+		return refuseFileResponse(fmt.Errorf("%s does not belong to the owner of its site. Nothing was changed", EscapeSiteText(path)))
+	}
+	return nil
 }

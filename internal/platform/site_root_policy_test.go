@@ -193,6 +193,19 @@ func TestSiteOwnerUIDPolicy(t *testing.T) {
 	}
 }
 
+// The kernel shows files of unmapped owners with this UID, whatever account
+// carries it.
+func TestSiteOwnerNeverTheOverflowUID(t *testing.T) {
+	setLoginDefs(t, nil)
+	setPasswd(t, ptr("nfsuser:x:65534:65534::/srv/nfs:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n"))
+	if name, ok, err := lookupSiteOwner(65534); err != nil || ok {
+		t.Fatalf("SiteOwner(65534) = %q, %v, %v; want no owner", name, ok, err)
+	}
+	if name, ok, err := lookupSiteOwner(1000); err != nil || !ok {
+		t.Fatalf("SiteOwner(1000) = %q, %v, %v; want alice", name, ok, err)
+	}
+}
+
 func TestSiteOwnerLocalIdentity(t *testing.T) {
 	setLoginDefs(t, nil)
 	const alice = "alice:x:1000:1000::/home/alice:/bin/bash\n"

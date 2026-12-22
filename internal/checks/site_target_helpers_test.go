@@ -36,3 +36,7 @@ func verifyWriteBit(path string, bit os.FileMode, label string) VerifyResult {
 func verifyHtaccessClean(path string, audit func(string, []byte) ([]alert.Finding, []htaccessByteRange)) VerifyResult {
 	return SiteTarget{}.verifyHtaccessClean(path, audit)
 }
+
+func truncateFilePreservingIdentity(path string, expected os.FileInfo) error {
+	return (*sitePin)(nil).truncate(path, expected)
+}
