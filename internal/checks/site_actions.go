@@ -26,13 +26,16 @@ var (
 // SiteActions selects discovered sites for one action an operator started.
 // It discovers on first use, so a file the fix roots cover costs nothing.
 // Keep it no longer than one action, one bulk request or one scan batch: a
-// configuration edit after that first use is not seen. A changed directory,
-// owner or link is, because every file checks its own site again.
+// configuration edit after that first use is not seen, nor is a link moved on
+// the way to a variable root. A changed site directory, owner or site link is,
+// because every file checks its own site again.
 type SiteActions struct {
 	ctx   context.Context
 	cfg   *config.Config
 	once  sync.Once
 	sites SiteRoots
+	// variable is where the variable roots of sites are, resolved once.
+	variable []string
 }
 
 // NewSiteActions is for operator entry points only. Discovery gives no
@@ -84,7 +87,10 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 	if platform.Detect().Panel != platform.PanelNone {
 		return nil, nil, outside
 	}
-	a.once.Do(func() { a.sites = discoverSiteRoots(a.ctx, a.cfg) })
+	a.once.Do(func() {
+		a.sites = discoverSiteRoots(a.ctx, a.cfg)
+		a.variable = a.sites.variableDirs()
+	})
 	if ctxErr := a.ctx.Err(); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
@@ -100,7 +106,11 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 			return nil, nil, refuseFileResponse(fmt.Errorf("site discovery could not resolve %s, so the site of this file is not certain. Nothing was changed. Run csm doctor for the reason", EscapeSiteText(gap)))
 		}
 	}
-	if dir := a.sites.variableRootAt(root.Path, path); dir != "" {
+	for _, dir := range a.variable {
+		// One above the site says nothing about it.
+		if !isPathWithinOrEqual(dir, root.Path) || !isPathWithinOrEqual(path, dir) && !isPathWithinOrEqual(dir, path) {
+			continue
+		}
 		return nil, nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(dir)))
 	}
 	if nested := a.sites.Nested(path); len(nested) != 0 {

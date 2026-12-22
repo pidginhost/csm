@@ -407,6 +407,53 @@ var siteFileAliasKinds = map[string]bool{
 	"Alias": true, "ScriptAlias": true, "AliasMatch": true, "ScriptAliasMatch": true, "alias": true,
 }
 
+// linkFailure reports the first followed link whose owner may not decide where
+// the walk ends: only root, or the account that also owns the target and the
+// final directory. eligible and ownerErr are the final owner's lookup.
+func (w *siteRootWalk) linkFailure(records siteAccountRecords, eligible bool, ownerErr error) *siteRootFailure {
+	var finalUID uint32
+	if w.final != nil {
+		finalUID = siteRootUID(w.final)
+	}
+	for _, l := range w.links {
+		if !l.resolved || l.uid == 0 {
+			continue
+		}
+		linkEligible, err := eligible, ownerErr
+		if l.uid != finalUID {
+			_, linkEligible, err = records.owner(l.uid)
+		}
+		switch {
+		case err != nil:
+			return &siteRootFailure{l.path, "link owner lookup failed: " + err.Error(), remedySiteRootOwner, siteRootFailGap}
+		case !linkEligible:
+			return &siteRootFailure{l.path, "link owner is not a regular account", remedySiteRootPath, siteRootFailGap}
+		case l.targetUID != l.uid:
+			return &siteRootFailure{l.path, "link target has a different owner", remedySiteRootPath, siteRootFailGap}
+		case w.final != nil && finalUID != l.uid:
+			return &siteRootFailure{l.path, "site directory has a different owner", remedySiteRootPath, siteRootFailGap}
+		}
+	}
+	return nil
+}
+
+// followSiteLinks returns the directory path leads to when every link on it
+// could also lead a site root there. The path policy does not apply: path is
+// a parent of sites, not a site.
+func followSiteLinks(path string, records siteAccountRecords) (string, bool) {
+	var w siteRootWalk
+	defer w.close()
+	if w.resolve(path, nil) != nil {
+		return "", false
+	}
+	_, eligible, err := records.owner(siteRootUID(w.final))
+	if w.linkFailure(records, eligible, err) != nil {
+		return "", false
+	}
+	dir := w.canonical()
+	return dir, w.retrace()
+}
+
 // resolveSiteRootPath validates one declared root: the declared and final
 // paths pass the site path policy, every link qualifies, and the final
 // directory reopened from / is the one the walk reached. Its owner decides
@@ -468,24 +515,8 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 		}
 	}
 	// Report a bad link target even if a later component also failed.
-	for _, l := range w.links {
-		if !l.resolved || l.uid == 0 {
-			continue
-		}
-		linkEligible, err := eligible, ownerErr
-		if l.uid != finalUID {
-			_, linkEligible, err = c.resolver.records.owner(l.uid)
-		}
-		switch {
-		case err != nil:
-			return fail(l.path, "link owner lookup failed: "+err.Error(), remedySiteRootOwner, SiteIssueGap)
-		case !linkEligible:
-			return fail(l.path, "link owner is not a regular account", remedySiteRootPath, SiteIssueGap)
-		case l.targetUID != l.uid:
-			return fail(l.path, "link target has a different owner", remedySiteRootPath, SiteIssueGap)
-		case w.final != nil && finalUID != l.uid:
-			return fail(l.path, "site directory has a different owner", remedySiteRootPath, SiteIssueGap)
-		}
+	if bad := w.linkFailure(c.resolver.records, eligible, ownerErr); bad != nil {
+		return fail(bad.path, bad.reason, bad.remedy, SiteIssueGap)
 	}
 
 	if failure != nil {

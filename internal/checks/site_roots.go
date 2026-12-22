@@ -538,22 +538,19 @@ func (r *siteRootsResolver) variableRoot(literal string) {
 	}
 }
 
-// variableRootAt returns the directory of a variable root inside site that
-// path is at, below or around, or "". One above site says nothing about it.
-func (s SiteRoots) variableRootAt(site, path string) string {
+// variableDirs returns the directories the variable roots name, literally and
+// through links. A tenant can link its own prefix into another tenant's site,
+// so a link that does not qualify leaves only the literal name.
+func (s SiteRoots) variableDirs() []string {
+	var dirs []string
+	records := siteAccountRecords(sync.OnceValues(siteAccounts))
 	for _, prefix := range s.variable {
-		dirs := []string{filepath.Clean(prefix)}
-		// Without a real directory only the literal name can match.
-		if dir, err := filepath.EvalSymlinks(prefix); err == nil {
+		dirs = append(dirs, filepath.Clean(prefix))
+		if dir, ok := followSiteLinks(prefix, records); ok {
 			dirs = append(dirs, dir)
 		}
-		for _, dir := range dirs {
-			if isPathWithinOrEqual(dir, site) && (isPathWithinOrEqual(path, dir) || isPathWithinOrEqual(dir, path)) {
-				return dir
-			}
-		}
 	}
-	return ""
+	return dirs
 }
 
 func (r *siteRootsResolver) add(src SiteSource, path, reason, remedy string, severity SiteIssueSeverity) {

@@ -411,6 +411,85 @@ func TestOperatorFixRefusedBesideVariableRoots(t *testing.T) {
 	}
 }
 
+// A customer controls the prefix directory of its own sites. Linking it into
+// another customer's site must not block the cleanup there. A link that could
+// lead a site root there still counts, and the literal name always does.
+func TestVariableRootPrefixFollowsOnlyTrustedLinks(t *testing.T) {
+	const inside = "var/www/c/apps/foo"
+	for _, tc := range []struct {
+		name string
+		// arrange makes the link the prefix leads through and returns the prefix.
+		arrange func(t *testing.T, h *siteActionHost) string
+		target  string
+		allowed bool
+	}{
+		{"another tenant's link", func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "srv/a")
+			h.link(t, h.p("var/www/c/apps"), "srv/a/apps")
+			h.own(uidAlice, "srv/a", "srv/a/apps")
+			return "srv/a/apps"
+		}, inside, true},
+		{"another tenant's link to the whole site", func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "srv/a")
+			h.link(t, h.p("var/www/c"), "srv/a/apps")
+			h.own(uidAlice, "srv/a", "srv/a/apps")
+			return "srv/a/apps"
+		}, inside, true},
+		{"root's link in another tenant's directory", func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "srv/a")
+			h.link(t, h.p("var/www/c/apps"), "srv/a/apps")
+			h.own(uidAlice, "srv/a")
+			return "srv/a/apps"
+		}, inside, true},
+		{"a system account's link", func(t *testing.T, h *siteActionHost) string {
+			h.link(t, h.p("var/www/c/apps"), "srv/apps")
+			h.own(uidSystem, "srv/apps")
+			return "srv/apps"
+		}, inside, true},
+		{"root's link", func(t *testing.T, h *siteActionHost) string {
+			h.link(t, h.p("var/www/c/apps"), "srv/apps")
+			return "srv/apps"
+		}, inside, false},
+		{"the site owner's link", func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "srv/b")
+			h.link(t, h.p("var/www/c/apps"), "srv/b/apps")
+			h.own(uidBob, "srv/b", "srv/b/apps")
+			return "srv/b/apps"
+		}, inside, false},
+		{"literal name of an untrusted link", func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "srv/a")
+			h.own(uidAlice, "srv/a")
+			h.dir(t, "var/www/c/in")
+			h.link(t, h.p("srv/a"), "var/www/c/in/live")
+			h.own(uidBob, "var/www/c/in", "var/www/c/in/live")
+			return "var/www/c/in/live"
+		}, "var/www/c/in", false},
+		{"literal name of a dangling link", func(t *testing.T, h *siteActionHost) string {
+			h.dir(t, "var/www/c/in")
+			h.link(t, h.p("srv/gone"), "var/www/c/in/live")
+			return "var/www/c/in/live"
+		}, "var/www/c/in", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			path := h.plant(t, h.p(tc.target), "x.php")
+			h.own(uidBob, "var/www/c/apps", inside)
+			h.conf(t, "etc/nginx/c.conf", plainSiteC+"server {\n root @/"+tc.arrange(t, h)+"/$app;\n}\n")
+			res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", h.p(tc.target))
+			if tc.allowed {
+				if !res.Success {
+					t.Errorf("fix refused: %+v", res)
+				}
+				return
+			}
+			if res.Success || !strings.Contains(res.Error, "through a variable") {
+				t.Errorf("result %+v, want a refusal that names the variable", res)
+			}
+			assertPlanted(t, path)
+		})
+	}
+}
+
 // The prefixes only stop fixes: a purge still sees the site as resolved.
 func TestVariableRootPrefixIsNoPurgeBoundary(t *testing.T) {
 	h := newSiteActionHost(t)
