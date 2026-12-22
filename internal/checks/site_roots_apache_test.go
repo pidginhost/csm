@@ -291,6 +291,34 @@ func TestApacheSiteRootsVirtualTemplates(t *testing.T) {
 	}, nil)
 }
 
+// Only a literal directory before the variable is kept: without a known
+// ServerRoot a relative path names none.
+func TestApacheVariableRootPrefixes(t *testing.T) {
+	for conf, want := range map[string][]string{
+		"DocumentRoot /srv/a/${X}/web\n":                                 {"/srv/a"},
+		"DocumentRoot ${X}/srv/a\n":                                      nil,
+		"DocumentRoot /${X}\n":                                           nil,
+		"ServerRoot /etc/h\nDocumentRoot a/b${X}\n":                      {"/etc/h/a"},
+		"ServerRoot ${R}\nDocumentRoot a/b/${X}\n":                       nil,
+		"DocumentRoot /srv/a/${X}\n<VirtualHost *:80>\n</VirtualHost>\n": {"/srv/a"},
+		"DocumentRoot /srv/a/${X}\nDocumentRoot /srv/b\n":                nil,
+		"VirtualDocumentRoot /srv/a/%%%0/x\n":                            {"/srv/a"},
+		"VirtualDocumentRoot /srv/%%/${X}/%0\n":                          {"/srv/%"},
+		"VirtualDocumentRoot /srv/all\n":                                 {"/srv/all"},
+		"VirtualScriptAlias /srv/a/%0\nAliasMatch ^/(x) /srv/b/$1\n":     nil,
+	} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "main.conf"), []byte(conf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := &siteRootsResolver{}
+		apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, filepath.Join(root, "main.conf")), r)
+		if !slices.Equal(r.variable, want) || len(r.refused) != 0 {
+			t.Errorf("%q: prefixes %q refused %q, want %q", conf, r.variable, r.refused, want)
+		}
+	}
+}
+
 func TestApacheSiteRootsAliases(t *testing.T) {
 	runApacheRootsCases(t, []apacheRootsCase{
 		{

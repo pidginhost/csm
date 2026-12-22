@@ -18,6 +18,7 @@ const (
 
 type nginxSiteRootExtractor struct {
 	prefix   string
+	resolver *siteRootsResolver
 	children map[int][]nginxDirective
 	roots    []siteRootCandidate
 	issues   []SiteIssue
@@ -29,8 +30,11 @@ type nginxSiteRootExtractor struct {
 // The issues start with the reader's own problems. prefix is a verified
 // absolute runtime prefix, or "" when none is known; it resolves relative
 // paths and the compiled "html" default. Only literal paths count.
-func nginxSiteRoots(dirs []nginxDirective, readerIssues []webConfigIssue, prefix string) ([]siteRootCandidate, []SiteIssue) {
-	x := nginxSiteRootExtractor{children: make(map[int][]nginxDirective), seen: make(map[string]bool)}
+func nginxSiteRoots(dirs []nginxDirective, readerIssues []webConfigIssue, prefix string, resolver *siteRootsResolver) ([]siteRootCandidate, []SiteIssue) {
+	if resolver == nil {
+		resolver = &siteRootsResolver{}
+	}
+	x := nginxSiteRootExtractor{resolver: resolver, children: make(map[int][]nginxDirective), seen: make(map[string]bool)}
 	if filepath.IsAbs(prefix) && !slices.Contains(strings.Split(prefix, "/"), "..") {
 		x.prefix = filepath.Clean(prefix)
 	}
@@ -322,6 +326,10 @@ func (x *nginxSiteRootExtractor) emit(d nginxDirective, conditional bool) {
 	src := SiteSource{Kind: d.Name, File: d.File, Line: d.Line, Path: arg, Conditional: conditional}
 	switch {
 	case strings.Contains(arg, "$"):
+		if d.Name == "root" {
+			literal, _, _ := strings.Cut(arg, "$")
+			x.resolver.variableRoot(literal)
+		}
 		switch {
 		case strings.Contains(nginxSiteVariable.ReplaceAllString(arg, ""), "$"):
 			x.issue(src, arg, "malformed variable reference", remedyNginxSyntax)

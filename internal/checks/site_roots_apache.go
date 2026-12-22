@@ -304,6 +304,11 @@ func (x *apacheSiteRootExtractor) documentRoot(v apacheSetting, file string, lin
 	case arg == "":
 		x.issue(src, arg, "malformed directive", remedyApacheSyntax)
 	case apacheArgumentHasVariable(arg):
+		literal, _, _ := strings.Cut(arg, "${")
+		if !filepath.IsAbs(literal) && literal != "" && filepath.IsAbs(x.asm.ServerRoot) {
+			literal = x.asm.ServerRoot + "/" + literal
+		}
+		x.resolver.variableRoot(literal)
 		x.dynamicPath(src, "variable-dependent path")
 	case !filepath.IsAbs(arg) && !filepath.IsAbs(x.asm.ServerRoot):
 		x.issue(src, arg, "relative path with unknown ServerRoot", remedyApacheServerRoot)
@@ -334,8 +339,28 @@ func (x *apacheSiteRootExtractor) virtual(v apacheSetting) {
 	case !strings.HasPrefix(src.Path, "/") && !apacheArgumentHasVariable(src.Path):
 		x.issue(src, src.Path, "malformed directive", remedyApacheSyntax)
 	default:
+		if strings.HasPrefix(src.Kind, "VirtualDocumentRoot") {
+			x.resolver.variableRoot(apacheTemplateLiteral(src.Path))
+		}
 		x.dynamicPath(src, "per-host path template")
 	}
+}
+
+// apacheTemplateLiteral is a template up to its first variable, "%%" being a
+// literal percent sign. A template without one is a directory by itself.
+func apacheTemplateLiteral(path string) string {
+	path = strings.ReplaceAll(path, "%%", "\x00")
+	end := len(path)
+	for _, mark := range []string{"%", "${"} {
+		if i := strings.Index(path, mark); i >= 0 {
+			end = min(end, i)
+		}
+	}
+	if end == len(path) {
+		path += "/"
+		end++
+	}
+	return strings.ReplaceAll(path[:end], "\x00", "%")
 }
 
 var apacheAliasKinds = map[string]string{

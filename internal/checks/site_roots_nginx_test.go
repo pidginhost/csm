@@ -34,7 +34,7 @@ func nginxSiteRootsFor(t *testing.T, root, prefix string, files map[string]strin
 		}
 	}
 	dirs, readerIssues := nginxDirectivesFrom(auditWebConfigInput{}, at("@/nginx.conf"))
-	cands, siteIssues := nginxSiteRoots(dirs, readerIssues, at(prefix))
+	cands, siteIssues := nginxSiteRoots(dirs, readerIssues, at(prefix), nil)
 	for _, c := range cands {
 		s := c.Source
 		if s.Family != platform.WSNginx || s.Uses != siteSourceUses(s.Conditional) || len(s.Links) != 0 ||
@@ -207,7 +207,7 @@ func TestNginxSiteRootsConditionalIssue(t *testing.T) {
 	if !ok {
 		t.Fatal("parse failed")
 	}
-	_, issues := nginxSiteRoots(dirs, nil, "")
+	_, issues := nginxSiteRoots(dirs, nil, "", nil)
 	if len(issues) != 1 || !issues[0].Source.Conditional || issues[0].Reason != "malformed directive" {
 		t.Fatalf("want one conditional malformed directive, got %+v", issues)
 	}
@@ -392,7 +392,7 @@ func TestNginxSiteRootsReaderIssuesFirst(t *testing.T) {
 		t.Fatal("parse failed")
 	}
 	ri := webConfigIssue{File: "/etc/nginx/nginx.conf", Line: 3, Target: "/etc/nginx/missing.conf", Reason: "unreadable"}
-	roots, issues := nginxSiteRoots(dirs, []webConfigIssue{ri}, "")
+	roots, issues := nginxSiteRoots(dirs, []webConfigIssue{ri}, "", nil)
 	if len(roots) != 1 || roots[0].Path != "/var/www/site" {
 		t.Fatalf("roots = %+v", roots)
 	}
@@ -409,7 +409,7 @@ func TestNginxSiteRootsIssueText(t *testing.T) {
 	if !ok {
 		t.Fatal("parse failed")
 	}
-	_, issues := nginxSiteRoots(dirs, nil, "")
+	_, issues := nginxSiteRoots(dirs, nil, "", nil)
 	if len(issues) != 2 {
 		t.Fatalf("issues = %+v, want two", issues)
 	}

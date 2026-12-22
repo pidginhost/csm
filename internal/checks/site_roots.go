@@ -170,6 +170,10 @@ type SiteRoots struct {
 	// absent lists declared directories that did not exist. Unlike refused,
 	// they hold back no purge.
 	absent []string
+	// variable lists the literal directories before a variable in a root
+	// directive, uncleaned. The sites below them are unknown, so they stop a
+	// file action there. They hold back no purge.
+	variable []string
 }
 
 // Problems returns the issues in reading order: gaps first, so a consumer
@@ -350,6 +354,7 @@ func cloneSiteRoot(r SiteRoot) SiteRoot {
 func (s SiteRoots) clone() SiteRoots {
 	s.refused = slices.Clone(s.refused)
 	s.absent = slices.Clone(s.absent)
+	s.variable = slices.Clone(s.variable)
 	s.Roots = slices.Clone(s.Roots)
 	for i := range s.Roots {
 		s.Roots[i] = cloneSiteRoot(s.Roots[i])
@@ -508,6 +513,7 @@ type siteRootsResolver struct {
 	issues    []SiteIssue
 	refused   []string
 	absent    []string
+	variable  []string
 	cancelled bool
 }
 
@@ -517,6 +523,37 @@ func (r *siteRootsResolver) refuse(paths ...string) {
 			r.refused = append(r.refused, filepath.Clean(path))
 		}
 	}
+}
+
+// variableRoot keeps the directory that literal, the text of a root directive
+// before its first variable, ends in. Only directives that name a whole site
+// count: a capture in alias, AliasMatch, ScriptAlias, ScriptAliasMatch or
+// VirtualScriptAlias picks files inside one site, so a fix below such a target
+// keeps the authority of the site around it. A ".." after the variable is not
+// followed.
+func (r *siteRootsResolver) variableRoot(literal string) {
+	dir := literal[:max(strings.LastIndexByte(literal, '/'), 0)]
+	if filepath.IsAbs(dir) && !slices.Contains(r.variable, dir) {
+		r.variable = append(r.variable, dir)
+	}
+}
+
+// variableRootAt returns the directory of a variable root inside site that
+// path is at, below or around, or "". One above site says nothing about it.
+func (s SiteRoots) variableRootAt(site, path string) string {
+	for _, prefix := range s.variable {
+		dirs := []string{filepath.Clean(prefix)}
+		// Without a real directory only the literal name can match.
+		if dir, err := filepath.EvalSymlinks(prefix); err == nil {
+			dirs = append(dirs, dir)
+		}
+		for _, dir := range dirs {
+			if isPathWithinOrEqual(dir, site) && (isPathWithinOrEqual(path, dir) || isPathWithinOrEqual(dir, path)) {
+				return dir
+			}
+		}
+	}
+	return ""
 }
 
 func (r *siteRootsResolver) add(src SiteSource, path, reason, remedy string, severity SiteIssueSeverity) {
@@ -541,7 +578,7 @@ func (r *siteRootsResolver) snapshot() SiteRoots {
 	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
 	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
 	cancelled := r.stopped()
-	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, absent: r.absent, Complete: !gap && !cancelled}
+	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, absent: r.absent, variable: r.variable, Complete: !gap && !cancelled}
 }
 
 // family reads one web server family when its service is running or failed:
@@ -568,7 +605,7 @@ func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 		dirs, readIssues := nginxDirectivesFrom(siteConfigInput(), src.MainFile)
 		// Platform data has no verified runtime prefix, so relative and
 		// default roots stay gaps.
-		candidates, issues = nginxSiteRoots(dirs, readIssues, "")
+		candidates, issues = nginxSiteRoots(dirs, readIssues, "", r)
 	}
 	r.issues = append(r.issues, issues...)
 	for _, c := range candidates {

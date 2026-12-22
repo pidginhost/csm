@@ -93,6 +93,9 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 			return nil, nil, refuseFileResponse(fmt.Errorf("site discovery could not resolve %s, so the site of this file is not certain. Nothing was changed. Run csm doctor for the reason", EscapeSiteText(gap)))
 		}
 	}
+	if dir := a.sites.variableRootAt(root.Path, path); dir != "" {
+		return nil, nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(dir)))
+	}
 	if nested := a.sites.Nested(path); len(nested) != 0 {
 		return nil, nil, refuseFileResponse(fmt.Errorf("this directory contains another site: %s. Nothing was changed", EscapeSiteText(nested[0])))
 	}

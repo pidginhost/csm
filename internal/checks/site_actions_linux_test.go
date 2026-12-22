@@ -314,6 +314,116 @@ func TestOperatorFixRefusedOutsideTheSelectedSite(t *testing.T) {
 	}
 }
 
+// A root declared through a variable serves sites discovery cannot name. The
+// site around them must not lend them its authority, and every other file of
+// that site keeps its own.
+func TestOperatorFixRefusedBesideVariableRoots(t *testing.T) {
+	nginx := func(root string) func(*testing.T, *siteActionHost) {
+		return func(t *testing.T, h *siteActionHost) {
+			h.conf(t, "etc/nginx/c.conf", plainSiteC+"server {\n root "+root+";\n}\n")
+		}
+	}
+	apache := func(lines string) func(*testing.T, *siteActionHost) {
+		return func(t *testing.T, h *siteActionHost) {
+			h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/var/www/a\n"+lines)
+			h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, h *siteActionHost)
+		target  string
+		allowed bool
+	}{
+		{"below the prefix", nginx("@/var/www/c/apps/$app"), "var/www/c/apps/foo", false},
+		{"the prefix itself", nginx("@/var/www/c/apps/$app"), "var/www/c/apps", false},
+		{"around the prefix", nginx("@/var/www/c/in/apps/$app"), "var/www/c/in", false},
+		{"beside the prefix", nginx("@/var/www/c/apps/$app"), "var/www/c/other", true},
+		{"a name that only starts like the prefix", nginx("@/var/www/c/apps/$app"), "var/www/c/apps-old", true},
+		{"part of a name before the variable", nginx("@/var/www/c/apps/v$app/web"), "var/www/c/apps/foo", false},
+		{"braces", nginx("@/var/www/c/apps/${app}"), "var/www/c/apps/foo", false},
+		{"capture in a root", nginx("@/var/www/c/apps/$1"), "var/www/c/apps/foo", false},
+		{"root in a location", func(t *testing.T, h *siteActionHost) {
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/var/www/c;\n location /x/ {\n  root @/var/www/c/apps/$app;\n }\n}\n")
+		}, "var/www/c/apps/foo", false},
+		{"the prefix is the site", nginx("@/var/www/c/$app"), "var/www/c/foo", false},
+		{"the prefix is above the site", nginx("@/var/www/$host"), "var/www/c/foo", true},
+		{"the prefix is above the site, partial name", nginx("@/var/www/c$x"), "var/www/c/foo", true},
+		{"no literal prefix", nginx("$base/apps"), "var/www/c/foo", true},
+		{"linked prefix", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/c/apps/foo")
+			h.link(t, h.p("var/www/c"), "srv/live")
+			nginx("@/srv/live/apps/$app")(t, h)
+		}, "var/www/c/apps/foo", false},
+		{"parent step after a link", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/c/apps/foo")
+			h.dir(t, "var/www/c/live")
+			h.link(t, h.p("var/www/c/live"), "srv/live")
+			nginx("@/srv/live/../apps/$app")(t, h)
+		}, "var/www/c/apps/foo", false},
+		{"missing prefix", nginx("@/var/www/c/gone/$app"), "var/www/c/foo", true},
+		{"alias keeps the site", func(t *testing.T, h *siteActionHost) {
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/var/www/c;\n location ~ ^/f/(.*)$ {\n  alias @/var/www/c/apps/$1;\n }\n}\n")
+		}, "var/www/c/apps/foo", true},
+		{"DocumentRoot", apache("<VirtualHost *:80>\nDocumentRoot @/var/www/a/apps/${App}\n</VirtualHost>\n"), "var/www/a/apps/foo", false},
+		{"relative DocumentRoot", apache("ServerRoot @/var/www\n<VirtualHost *:80>\nDocumentRoot a/apps/${App}\n</VirtualHost>\n"), "var/www/a/apps/foo", false},
+		{"VirtualDocumentRoot", apache("VirtualDocumentRoot @/var/www/a/apps/%0/web\n"), "var/www/a/apps/foo", false},
+		{"VirtualDocumentRootIP", apache("VirtualDocumentRootIP @/var/www/a/apps/%4\n"), "var/www/a/apps/foo", false},
+		{"VirtualDocumentRoot with an escaped percent", apache("VirtualDocumentRoot @/var/www/a/50%%/%0\n"), "var/www/a/50%/foo", false},
+		{"VirtualDocumentRoot without a variable", apache("VirtualDocumentRoot @/var/www/a/apps\n"), "var/www/a/apps/foo", false},
+		{"VirtualDocumentRoot off", apache("VirtualDocumentRoot @/var/www/a/apps/%0\nVirtualDocumentRoot none\n"), "var/www/a/apps/foo", true},
+		{"ScriptAliasMatch keeps the site", apache("ScriptAliasMatch ^/f/(.*)$ @/var/www/a/apps/$1\n"), "var/www/a/apps/foo", true},
+		{"VirtualScriptAlias keeps the site", apache("VirtualScriptAlias @/var/www/a/apps/%0\n"), "var/www/a/apps/foo", true},
+	} {
+		for _, check := range []string{"phishing_directory", "webshell"} {
+			if check == "webshell" && tc.name == "around the prefix" {
+				continue // a file is around nothing
+			}
+			t.Run(tc.name+"/"+check, func(t *testing.T) {
+				h := newSiteActionHost(t)
+				path := h.plant(t, h.p(tc.target), "x.php")
+				tc.arrange(t, h)
+				target := path
+				if check == "phishing_directory" {
+					target = h.p(tc.target)
+				}
+				res := h.operator(nil).ApplyFix(context.Background(), check, "", "", target)
+				if tc.allowed {
+					if !res.Success {
+						t.Errorf("fix refused: %+v", res)
+					}
+					return
+				}
+				if res.Success || !strings.Contains(res.Error, "through a variable") || !strings.Contains(res.Error, "add it to account_roots") {
+					t.Errorf("result %+v, want a refusal that names the variable and account_roots", res)
+				}
+				assertPlanted(t, path)
+				if left := h.quarantined(t); len(left) != 0 {
+					t.Errorf("refused fix left %v", left)
+				}
+			})
+		}
+	}
+}
+
+// The prefixes only stop fixes: a purge still sees the site as resolved.
+func TestVariableRootPrefixIsNoPurgeBoundary(t *testing.T) {
+	h := newSiteActionHost(t)
+	h.conf(t, "etc/nginx/c.conf", plainSiteC+"server {\n root @/var/www/c/apps/$app;\n}\n")
+	snap := ResolveSiteRoots(context.Background(), h.cfg)
+	if want := []string{h.p("var/www/c/apps")}; !slices.Equal(snap.variable, want) {
+		t.Errorf("variable prefixes %q, want %q", snap.variable, want)
+	}
+	if len(snap.refused) != 0 || len(snap.absent) != 0 {
+		t.Errorf("refused %q absent %q, want none", snap.refused, snap.absent)
+	}
+	clone := snap.clone()
+	clone.variable[0] = "/changed"
+	if snap.variable[0] == "/changed" {
+		t.Error("the clone shares the prefixes")
+	}
+}
+
 func TestOperatorQuarantineRefusesSiteDirectories(t *testing.T) {
 	for _, tc := range []struct {
 		name, target, want string

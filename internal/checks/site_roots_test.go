@@ -315,7 +315,7 @@ func TestVariablePathIssuesStayGaps(t *testing.T) {
 			var issues []SiteIssue
 			if tc.server == nginx {
 				dirs, readIssues := nginxDirectivesFrom(auditWebConfigInput{}, main)
-				_, issues = nginxSiteRoots(dirs, readIssues, "")
+				_, issues = nginxSiteRoots(dirs, readIssues, "", nil)
 			} else {
 				_, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main), nil)
 			}
@@ -403,7 +403,7 @@ func TestSiteVariableWithOtherGap(t *testing.T) {
 			var issues []SiteIssue
 			if nginx {
 				dirs, readIssues := nginxDirectivesFrom(auditWebConfigInput{}, main)
-				roots, issues = nginxSiteRoots(dirs, readIssues, "")
+				roots, issues = nginxSiteRoots(dirs, readIssues, "", nil)
 			} else {
 				roots, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main), nil)
 			}
