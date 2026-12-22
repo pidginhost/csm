@@ -2,7 +2,6 @@ package checks
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -30,8 +29,7 @@ var eligibleFullScanChecks = map[string]bool{
 }
 
 // QuarantineFindingFile quarantines the file a malware/webshell finding points
-// at, for the full-scan --quarantine path. It reuses fixQuarantine (move to the
-// quarantine dir + .meta sidecar) and deliberately covers ONLY the pure
+// at, for the full-scan --quarantine path. It deliberately covers ONLY the pure
 // file-quarantine check set — it never kills processes, cleans databases, or
 // touches the firewall. Returns eligible=false for any finding that is not a
 // quarantinable malware/webshell FILE finding (caller marks those
@@ -47,15 +45,15 @@ func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 		return RemediationResult{}, false
 	}
 	info, err := osFS.Lstat(f.FilePath)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || cleanedSinceScan(f, f.FilePath) {
+	if err != nil || !info.Mode().IsRegular() || cleanedSinceScan(f, f.FilePath, info) {
 		return RemediationResult{}, false
 	}
+	var clean CleanResult
 	if ShouldCleanInsteadOfQuarantine(f.FilePath) {
-		clean := cleanInfectedFileIdentified(f.FilePath, info)
+		clean = cleanInfectedFileIdentified(f.FilePath, info)
 		switch {
 		case clean.WholeFile:
-			// Nothing of the file is the site's; a clean would leave a stub.
-			return quarantineWholeFile(f.FilePath, clean), true
+			// A clean would leave a stub. Quarantine the whole file below.
 		case clean.Cleaned:
 			return RemediationResult{
 				Success:           true,
@@ -74,19 +72,27 @@ func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 			return RemediationResult{Error: fmt.Sprintf("cleaning %s in place: %s", f.FilePath, clean.Error)}, true
 		}
 	}
-	return fixQuarantine(f.FilePath), true
+	// Keep the manual boundary checks, but never substitute an alias or
+	// a fresh identity for the file judged above.
+	path, _, err := resolveExistingFixPath(f.FilePath, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+	if err != nil {
+		return RemediationResult{Error: err.Error()}, true
+	}
+	if path != f.FilePath {
+		return RemediationResult{}, false
+	}
+	if clean.WholeFile {
+		return quarantineWholeFile(path, clean), true
+	}
+	return quarantineResolvedTarget(path, info), true
 }
 
 // The cleaner's refusal describes bytes it read earlier, not whatever now
 // occupies the pathname. Retain that evidence through the quarantine lease.
 func quarantineWholeFile(path string, clean CleanResult) RemediationResult {
-	path, _, err := resolveExistingFixPath(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
-	if err != nil {
-		return RemediationResult{Error: err.Error()}
-	}
 	qPath := newQuarantinePath(quarantineDir, path)
 	meta := quarantineMetadata(path, clean.wholeFileInfo, "Whole-file malware")
-	err = quarantineVersionedTargetFD(path, qPath, clean.wholeFileInfo, meta, -1, clean.wholeFileContent)
+	err := quarantineVersionedTargetFD(path, qPath, clean.wholeFileInfo, meta, -1, clean.wholeFileContent)
 	warning := ""
 	if err != nil {
 		var completed bool

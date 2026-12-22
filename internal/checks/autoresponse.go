@@ -242,11 +242,11 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			continue
 		}
 		realtime := f.Check == "signature_match_realtime"
-		if realtime && !isHighConfidenceRealtimeMatch(f, path, nil) {
-			continue
-		}
 		info, err := osFS.Lstat(path)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if realtime && !realtimeMatchAt(f, path, nil, info) {
 			continue
 		}
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
@@ -254,7 +254,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 				continue
 			}
 		}
-		if cleanedSinceScan(f, path) {
+		if cleanedSinceScan(f, path, info) {
 			continue
 		}
 		clean := !realtime && ShouldCleanInsteadOfQuarantine(path)
@@ -517,15 +517,20 @@ func isSafeProcess(exe string) bool {
 	return false
 }
 
-// cleanedSinceScan reports whether a file changed after the scan that flagged
-// it and that scan's own rules no longer call it malware. A change alone never
-// stops a response, or malware could escape by touching its file.
-func cleanedSinceScan(f alert.Finding, path string) bool {
-	if f.ContentSHA256 == "" || f.Check != "obfuscated_php" && f.Check != "suspicious_php_content" {
+// A stamped PHP finding may lack a digest if either version is large.
+// Recheck the same head and tail windows as the scan regardless of size.
+func cleanedSinceScan(f alert.Finding, path string, info os.FileInfo) bool {
+	if (f.ContentSHA256 == "" && f.DetectLogic == "") || (f.Check != "obfuscated_php" && f.Check != "suspicious_php_content") {
 		return false
 	}
-	result, digest := analyzePHPContentWithFingerprint(path)
-	return digest != "" && digest != f.ContentSHA256 && result.readOK && result.severity != alert.Critical
+	target, err := openFixTarget(path, info)
+	if err != nil {
+		return false
+	}
+	defer target.Close()
+	result := analyzePHPContentReaderAt(path, target.File, target.Info.Size())
+	after, err := target.File.Stat()
+	return err == nil && SameFileVersion(target.Info, after) && result.readOK && result.severity != alert.Critical
 }
 
 // isHighConfidenceRealtimeMatch validates whether a realtime signature match
@@ -544,6 +549,10 @@ func cleanedSinceScan(f alert.Finding, path string) bool {
 //     false-positive quarantine of legitimate plugins that happen to
 //     match a dropper rule (e.g. curl_exec + eval on distant lines).
 func isHighConfidenceRealtimeMatch(f alert.Finding, path string, data []byte) bool {
+	return realtimeMatchAt(f, path, data, nil)
+}
+
+func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.FileInfo) bool {
 	cat := extractCategory(f.Details)
 	switch cat {
 	case "dropper", "webshell":
@@ -554,12 +563,15 @@ func isHighConfidenceRealtimeMatch(f alert.Finding, path string, data []byte) bo
 	if data == nil {
 		// The account can swap the reported file before this runs on the
 		// alert dispatcher: never wait on a FIFO or load a file without end.
-		file, err := openTenantRegularFile(path)
+		target, err := openCleanTarget(path)
 		if err != nil {
 			return false
 		}
-		defer file.Close()
-		data, err = io.ReadAll(io.LimitReader(file, contentFingerprintMaxBytes))
+		defer target.Close()
+		if expected != nil && !sameFileIdentity(expected, target.Info) {
+			return false
+		}
+		data, err = io.ReadAll(io.LimitReader(target.File, contentFingerprintMaxBytes))
 		if err != nil {
 			return false
 		}
@@ -842,14 +854,14 @@ func InlineQuarantineIdentified(f alert.Finding, path string, data []byte, scann
 }
 
 func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.FileInfo) (os.FileInfo, bool) {
-	if !isHighConfidenceRealtimeMatch(f, path, data) {
-		return nil, false
-	}
 	info, err := osFS.Lstat(path)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
 		return nil, false
 	}
 	if scanned != nil && (!sameFileIdentity(info, scanned) || !sameContentShape(info, scanned)) {
+		return nil, false
+	}
+	if !realtimeMatchAt(f, path, data, info) {
 		return nil, false
 	}
 	return info, true

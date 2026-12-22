@@ -242,3 +242,127 @@ func TestQuarantineRechecksEscalatedFinding(t *testing.T) {
 		})
 	}
 }
+
+func TestFullScanPreservesLinkedHome(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	body := []byte(scheduledPayload)
+	f := responseFile(t, root, "alice", "shell.php", body)
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(filepath.Dir(f.FilePath), link); err != nil {
+		t.Fatal(err)
+	}
+	f.FilePath = filepath.Join(link, "shell.php")
+	f.Check = "webshell"
+	if result, _ := QuarantineFindingFile(f); result.Success {
+		t.Error("unattended scan moved a file through a linked parent")
+	}
+	assertResponseFile(t, f.FilePath, body)
+}
+
+func TestFullScanKeepsReplacementAfterRecheck(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	path := responseFile(t, root, "alice", "wp-includes/index.php", []byte(escalationCriticalPHP)).FilePath
+	f, ok := scheduledPHPFinding(path)
+	if !ok {
+		t.Fatal("expected critical finding")
+	}
+	clean := []byte("<?php echo 'site';")
+	swapped := false
+	stubPackageListing(t, func(string) (bool, bool) {
+		writeTestFile(t, path+".new", clean)
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+		swapped = true
+		return false, true
+	})
+	if result, _ := QuarantineFindingFile(f); !swapped || result.Success {
+		t.Fatalf("swapped = %v, result = %+v", swapped, result)
+	}
+	assertResponseFile(t, path, clean)
+}
+
+func TestRealtimeQuarantineJudgesCurrentFile(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	f := responseFile(t, homes, "alice", "shell.php", makeHighEntropyContent(t, 2048))
+	f.Check = "signature_match_realtime"
+	f.Details = "Category: webshell"
+	clean := []byte("<?php echo 'site';")
+	swapped := false
+	withMockOS(t, &mockOS{open: os.Open, stat: os.Stat, lstat: func(path string) (os.FileInfo, error) {
+		if path == f.FilePath && !swapped {
+			writeTestFile(t, path+".new", clean)
+			if err := os.Rename(path+".new", path); err != nil {
+				t.Fatal(err)
+			}
+			swapped = true
+		}
+		return os.Lstat(path)
+	}})
+	if got := AutoQuarantineFiles(cfg, []alert.Finding{f}); !swapped || len(got) != 0 {
+		t.Fatalf("swapped = %v, actions = %+v", swapped, got)
+	}
+	assertResponseFile(t, f.FilePath, clean)
+}
+
+func TestQuarantineRechecksUnfingerprintedPHP(t *testing.T) {
+	for _, large := range []string{"original", "cleaned"} {
+		t.Run(large, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			path := responseFile(t, homes, "alice", "shell.php", []byte(escalationCriticalPHP)).FilePath
+			grow := func() {
+				if err := os.Truncate(path, contentFingerprintMaxBytes+1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if large == "original" {
+				grow()
+			}
+			var findings []alert.Finding
+			newPHPContentScan(cfg, nil, true).scanFile(context.Background(), path, phpHandlerOverlay{}, &findings)
+			if len(findings) != 1 || findings[0].Severity != alert.Critical || (findings[0].ContentSHA256 == "") != (large == "original") {
+				t.Fatalf("unexpected findings: %v", findings)
+			}
+			writeTestFile(t, path, []byte("<?php echo 'site';"))
+			if large == "cleaned" {
+				grow()
+			}
+			if actions := AutoQuarantineFiles(cfg, findings); len(actions) != 0 {
+				t.Fatalf("acted on cleaned file: %v", actions)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestFullScanKeepsWholeFileUnderChangedParent(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	body := []byte(wholeFileShell)
+	f := responseFile(t, root, "alice", "wp-includes/index.php", body)
+	f.Check = "obfuscated_php"
+	stubPackageListing(t, func(string) (bool, bool) { return true, true })
+	parent := filepath.Dir(f.FilePath)
+	store := storeQuarantineBackup
+	t.Cleanup(func() { storeQuarantineBackup = store })
+	storeQuarantineBackup = func(path string, data []byte, meta QuarantineMeta, mode os.FileMode) error {
+		if err := store(path, data, meta, mode); err != nil {
+			return err
+		}
+		if err := os.Rename(parent, parent+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(parent+".old", parent); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	if result, _ := QuarantineFindingFile(f); result.Success {
+		t.Fatal("moved a file through a linked parent after cleaning")
+	}
+	if _, err := os.Readlink(parent); err != nil {
+		t.Fatal(err)
+	}
+	assertResponseFile(t, f.FilePath, body)
+}
