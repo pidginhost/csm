@@ -27,20 +27,21 @@ type accountConfigRewrite struct {
 // (.htaccess, .user.ini) inside an account tree. rewrite gets the resolved
 // path and the current bytes and returns the new bytes and the backup
 // reason; any other error refuses the change.
-func rewriteAccountConfigFile(path string, expected os.FileInfo, rewrite func(resolved string, original []byte) ([]byte, string, error)) (rw accountConfigRewrite, result RemediationResult) {
+func (s SiteTarget) rewriteAccountConfigFile(path string, expected os.FileInfo, rewrite func(resolved string, original []byte) ([]byte, string, error)) (rw accountConfigRewrite, result RemediationResult) {
 	audit := newCleanAction(path)
 	defer func() { audit.finish(result.Error) }()
-	resolved, info, err := resolveExistingFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots))
+	resolved, info, pin, err := s.resolve(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
 		rw.openErr = err
 		return rw, RemediationResult{Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused), Error: err.Error()}
 	}
+	defer pin.close()
 	if resolved != path {
 		return rw, RemediationResult{Refused: true, Error: "refusing an aliased configuration file"}
 	}
 	rw.resolved = resolved
 
-	target, err := openFixTarget(resolved, info)
+	target, err := pin.open(resolved, info)
 	if err != nil {
 		rw.openErr = err
 		return rw, RemediationResult{Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused), Error: fmt.Sprintf("cannot open: %v", err)}
@@ -80,9 +81,13 @@ func rewriteAccountConfigFile(path string, expected os.FileInfo, rewrite func(re
 		return rw, RemediationResult{Refused: refused, Error: err.Error()}
 	}
 	rw.content = content
+	if pin.readOnly() {
+		return rw, siteReadOnly
+	}
 
 	rw.backupPath = newQuarantinePath(htaccessBackupDirRoot, resolved)
 	meta := quarantineMetadata(resolved, target.Info, reason)
+	meta.Site = pin.binding()
 	audit.rec.Result = actionlog.Failed
 	audit.rec.Reason = meta.Reason
 	if err := storeQuarantineBackup(rw.backupPath, original, meta, 0640); err != nil {

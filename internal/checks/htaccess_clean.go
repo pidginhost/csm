@@ -862,16 +862,18 @@ func auditHtaccessPatternsContext(ctx context.Context, path string, content []by
 // before invoking; this function will clean unconditionally if
 // detectors find anything.
 func CleanHtaccessFile(path string) RemediationResult {
-	return cleanHtaccessFileIdentified(path, nil)
+	return SiteTarget{}.CleanHtaccessFile(path)
 }
 
-func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationResult {
-	return cleanHtaccessFileAllowed(path, expected, nil)
+// CleanHtaccessFile is the clean an operator started: s can also select the
+// discovered site path is in.
+func (s SiteTarget) CleanHtaccessFile(path string) RemediationResult {
+	return s.cleanHtaccessFile(path, nil, nil)
 }
 
-// cleanHtaccessFileAllowed removes only directives of the checks allow
-// admits; nil admits all of them.
-func cleanHtaccessFileAllowed(path string, expected os.FileInfo, allow func(check string) bool) RemediationResult {
+// cleanHtaccessFile removes only directives of the checks allow admits; nil
+// admits all of them.
+func (s SiteTarget) cleanHtaccessFile(path string, expected os.FileInfo, allow func(check string) bool) RemediationResult {
 	if filepath.Base(path) != ".htaccess" {
 		audit := newCleanAction(path)
 		const refusal = "automated .htaccess remediation only applies to .htaccess files"
@@ -879,7 +881,7 @@ func cleanHtaccessFileAllowed(path string, expected os.FileInfo, allow func(chec
 		return RemediationResult{Refused: true, Error: refusal}
 	}
 	var ranges int
-	rw, result := rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
+	rw, result := s.rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
 		cleaned, n, err := cleanHtaccessContent(resolved, original, allow)
 		if err != nil {
 			return nil, "", refuseFileResponse(err)
@@ -916,14 +918,20 @@ func cleanHtaccessContent(path string, original []byte, allow func(string) bool)
 // PreviewCleanHtaccessFile shows the change CleanHtaccessFile would make to
 // path as a unified diff. It writes no backup, file or action record.
 func PreviewCleanHtaccessFile(path string) (string, error) {
+	return SiteTarget{}.PreviewCleanHtaccessFile(path)
+}
+
+// PreviewCleanHtaccessFile previews s.CleanHtaccessFile.
+func (s SiteTarget) PreviewCleanHtaccessFile(path string) (string, error) {
 	if filepath.Base(path) != ".htaccess" {
 		return "", errors.New("automated .htaccess remediation only applies to .htaccess files")
 	}
-	resolved, info, err := resolveExistingFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots))
+	resolved, info, pin, err := s.resolve(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
 		return "", err
 	}
-	target, err := openFixTarget(resolved, info)
+	defer pin.close()
+	target, err := pin.open(resolved, info)
 	if err != nil {
 		return "", fmt.Errorf("cannot open: %w", err)
 	}

@@ -294,6 +294,12 @@ func openCleanTargetFlags(path string, flags int) (*cleanTarget, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open parent directory: %w", fileResponseSourceError(err))
 	}
+	return openCleanTargetIn(dir, path, name, flags)
+}
+
+// openCleanTargetIn opens name in the pinned directory of path and takes
+// over dir.
+func openCleanTargetIn(dir *safepath.Dir, path, name string, flags int) (*cleanTarget, error) {
 	closeDir := true
 	defer func() {
 		if closeDir {

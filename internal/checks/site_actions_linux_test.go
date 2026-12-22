@@ -1,0 +1,726 @@
+//go:build linux
+
+package checks
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/safepath"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+const siteHtaccessBody = "AddHandler cgi-script .alfa\nOptions -Indexes\n"
+
+// siteActionHost is a plain host whose sites no fix root of 4.21.0 covers,
+// with every quarantine and backup below one private directory.
+type siteActionHost struct {
+	*plainSiteHost
+	quarantine string
+}
+
+func newSiteActionHost(t *testing.T) *siteActionHost {
+	t.Helper()
+	h := &siteActionHost{plainSiteHost: newPlainSiteHost(t), quarantine: filepath.Join(t.TempDir(), "quarantine")}
+	outsideFixRoots(t)
+	h.modelConfiguredPaths(t, nil)
+	withQuarantineDir(t, h.quarantine)
+	prev := htaccessBackupDirRoot
+	t.Cleanup(func() { htaccessBackupDirRoot = prev })
+	htaccessBackupDirRoot = filepath.Join(h.quarantine, "pre_clean")
+	return h
+}
+
+func (h *siteActionHost) operator(b *alert.SiteBinding) SiteTarget {
+	return SiteTarget{Actions: NewSiteActions(context.Background(), h.cfg), Binding: b}
+}
+
+// siteFixes is every operator fix that reaches a site file.
+var siteFixes = []struct {
+	name, file, check string
+}{
+	{"permissions", "x.php", "world_writable_php"},
+	{"quarantine", "x.php", "webshell"},
+	{"kill and quarantine", "x.php", "backdoor_binary"},
+	{"htaccess injection", ".htaccess", "htaccess_injection"},
+	{"htaccess clean", ".htaccess", "htaccess_handler_abuse"},
+}
+
+func (h *siteActionHost) plant(t *testing.T, dir, name string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(siteHtaccessBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func assertPlanted(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != siteHtaccessBody {
+		t.Errorf("%s changed: %q, %v", path, data, err)
+	}
+	if info, statErr := os.Stat(path); statErr == nil && info.Mode().Perm() != 0o666 {
+		t.Errorf("%s mode changed to %o", path, info.Mode().Perm())
+	}
+}
+
+func (h *siteActionHost) quarantined(t *testing.T) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(h.quarantine, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func (h *siteActionHost) recordedSite(t *testing.T) *alert.SiteBinding {
+	t.Helper()
+	var metas []QuarantineMeta
+	for _, path := range h.quarantined(t) {
+		if filepath.Ext(path) != ".meta" {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta QuarantineMeta
+		if err := json.Unmarshal(data, &meta); err != nil {
+			t.Fatal(err)
+		}
+		metas = append(metas, meta)
+	}
+	if len(metas) != 1 {
+		t.Fatalf("%d quarantine records, want 1", len(metas))
+	}
+	return metas[0].Site
+}
+
+func TestOperatorFixesFilesInDiscoveredSites(t *testing.T) {
+	for _, fix := range siteFixes {
+		for _, bound := range []bool{true, false} {
+			t.Run(fix.name+map[bool]string{true: " bound", false: " unbound"}[bound], func(t *testing.T) {
+				h := newSiteActionHost(t)
+				site := h.p("var/www/c")
+				path := h.plant(t, filepath.Join(site, "deep"), fix.file)
+				before, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				// Without an operator's authority the same file is refused as
+				// in 4.21.0, and nothing is discovered.
+				h.noDiscovery(t, func() {
+					if res := ApplyFix(context.Background(), fix.check, "", "", path); res.Success || !strings.Contains(res.Error, "outside the allowed remediation roots") {
+						t.Fatalf("fix without authority: %+v", res)
+					}
+				})
+				assertPlanted(t, path)
+
+				binding := diskBinding(t, site, uidBob)
+				want := binding
+				if !bound {
+					binding = nil
+				}
+				start := h.detections
+				res := h.operator(binding).ApplyFix(context.Background(), fix.check, "", "", path)
+				if !res.Success {
+					t.Fatalf("fix refused: %+v", res)
+				}
+				if n := h.detections - start; n != 1 {
+					t.Fatalf("%d discoveries for one action", n)
+				}
+				after, statErr := os.Stat(path)
+				switch fix.file {
+				case ".htaccess":
+					data, readErr := os.ReadFile(path)
+					if readErr != nil || string(data) != "Options -Indexes\n" {
+						t.Fatalf("cleaned file %q, %v", data, readErr)
+					}
+					if statErr != nil || after.Mode() != before.Mode() || after.Sys().(*syscall.Stat_t).Uid != before.Sys().(*syscall.Stat_t).Uid {
+						t.Fatalf("owner or mode changed: %v, %v", after, statErr)
+					}
+				default:
+					if fix.check == "world_writable_php" {
+						if statErr != nil || after.Mode().Perm() != 0o644 {
+							t.Fatalf("mode after the fix: %v, %v", after, statErr)
+						}
+						return
+					}
+					if !os.IsNotExist(statErr) {
+						t.Fatalf("quarantined file still there: %v", statErr)
+					}
+				}
+				if got := h.recordedSite(t); !reflect.DeepEqual(got, want) {
+					t.Fatalf("record names site %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestOperatorQuarantinesDirectoryInDiscoveredSite(t *testing.T) {
+	h := newSiteActionHost(t)
+	dir := h.p("var/www/c/phish")
+	h.plant(t, dir, "x.php")
+	res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", dir)
+	if !res.Success {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("directory still there: %v", err)
+	}
+	if got := h.recordedSite(t); !reflect.DeepEqual(got, diskBinding(t, h.p("var/www/c"), uidBob)) {
+		t.Fatalf("record names site %+v", got)
+	}
+}
+
+// Every case plants the same file at path, breaks the claim to it and
+// expects each fix to leave the file, and the quarantine, as they were.
+func TestOperatorFixRefusedOutsideTheSelectedSite(t *testing.T) {
+	replaceDir := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Rename(path, path+".gone"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	siteC := func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		return h.p("var/www/c"), diskBinding(t, h.p("var/www/c"), uidBob)
+	}
+	for _, tc := range []struct {
+		name string
+		// arrange returns the directory for the file and the finding's site.
+		arrange func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding)
+		want    string
+		none    bool
+	}{
+		{name: "sibling prefix", want: "outside the allowed remediation roots", arrange: func(_ *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			return h.p("var/www/c-old"), nil
+		}},
+		{name: "no site at all", want: "outside the allowed remediation roots", arrange: func(_ *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			return h.p("srv/other"), nil
+		}},
+		{name: "new owner", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			dir, b := siteC(t, h)
+			h.own(uidAlice, "var/www/c")
+			return dir, b
+		}},
+		{name: "replaced directory", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			dir, b := siteC(t, h)
+			replaceDir(t, dir)
+			return dir, b
+		}},
+		{name: "removed mapping", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			dir, b := siteC(t, h)
+			h.conf(t, "etc/nginx/c.conf", "")
+			return dir, b
+		}},
+		{name: "stopped server", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			dir, b := siteC(t, h)
+			h.set(func(i *platform.Info) { i.NginxState = platform.ServiceInactive })
+			return dir, b
+		}},
+		{name: "rotated link, old release", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			old := h.dir(t, "srv/r1")
+			h.dir(t, "srv/r2")
+			h.link(t, "r2", "srv/current")
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/srv/current;\n}\n")
+			return old, diskBinding(t, old, 0)
+		}},
+		{name: "rotated link, new release", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			old := h.dir(t, "srv/r1")
+			h.dir(t, "srv/r2")
+			h.link(t, "r2", "srv/current")
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/srv/current;\n}\n")
+			return h.p("srv/r2"), diskBinding(t, old, 0)
+		}},
+		{name: "link below the site", want: "changed", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			h.dir(t, "srv/outside")
+			h.link(t, h.p("srv/outside"), "var/www/c/link")
+			return h.p("var/www/c/link"), nil
+		}},
+		{name: "unreadable nested site", want: "could not resolve", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			h.fail[h.p("var/www/a/b")] = syscall.EACCES
+			return h.p("var/www/a/b/sub"), nil
+		}},
+		{name: "conditional site", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/var/www/a\n<IfModule ssl_module>\n<VirtualHost *:443>\nDocumentRoot @/srv/cond\n</VirtualHost>\n</IfModule>\n")
+			h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
+			return h.dir(t, "srv/cond"), nil
+		}},
+		{name: "owner lookup failed", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			h.own(uidBroken, "var/www/c")
+			return h.p("var/www/c"), nil
+		}},
+		// 4.21.0 drops every configured root while one entry is invalid.
+		{name: "only an account_roots entry", want: "outside the allowed remediation roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			dir := h.dir(t, "srv/own")
+			h.cfg.AccountRoots = []string{dir, "relative/*"}
+			return dir, nil
+		}},
+		{name: "panel host", want: "outside the allowed remediation roots", none: true, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+			withInventoryPanel(t, platform.PanelCPanel)
+			return h.p("var/www/c"), nil
+		}},
+	} {
+		for _, fix := range siteFixes {
+			t.Run(tc.name+"/"+fix.name, func(t *testing.T) {
+				h := newSiteActionHost(t)
+				dir, binding := tc.arrange(t, h)
+				path := h.plant(t, dir, fix.file)
+				before := h.detections
+				res := h.operator(binding).ApplyFix(context.Background(), fix.check, "", "", path)
+				if res.Success || !strings.Contains(res.Error, tc.want) {
+					t.Errorf("result %+v, want a refusal with %q", res, tc.want)
+				}
+				if tc.none && h.detections != before {
+					t.Error("panel host ran a discovery")
+				}
+				assertPlanted(t, path)
+				if left := h.quarantined(t); len(left) != 0 {
+					t.Errorf("refused fix left %v", left)
+				}
+			})
+		}
+	}
+}
+
+func TestOperatorQuarantineRefusesSiteDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, want string
+		arrange            func(t *testing.T, h *siteActionHost)
+	}{
+		{"the site itself", "var/www/c", "outside the allowed remediation roots", func(*testing.T, *siteActionHost) {}},
+		{"the nested site itself", "var/www/a/b", "outside the allowed remediation roots", func(*testing.T, *siteActionHost) {}},
+		{"a directory holding another site", "var/www/a/apps", "another site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/a/apps/shop")
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/var/www/a/apps/shop;\n}\n")
+		}},
+		{"a directory holding an unread site", "var/www/a/apps", "could not resolve", func(t *testing.T, h *siteActionHost) {
+			h.fail[h.dir(t, "var/www/a/apps/shop")] = syscall.EACCES
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/var/www/a/apps/shop;\n}\n")
+		}},
+		{"a directory holding a missing site", "var/www/a/apps", "could not resolve", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/a/apps")
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/var/www/a/apps/shop;\n}\n")
+		}},
+		{"a directory holding the missing target of a site link", "var/www/a/apps", "could not resolve", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "var/www/a/apps")
+			h.link(t, h.p("var/www/a/apps/shop"), "srv/live")
+			h.conf(t, "etc/nginx/c.conf", "server {\n root @/srv/live;\n}\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			tc.arrange(t, h)
+			path := h.plant(t, h.p(tc.target), "index.php")
+			res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", h.p(tc.target))
+			if res.Success || !strings.Contains(res.Error, tc.want) {
+				t.Errorf("result %+v, want a refusal with %q", res, tc.want)
+			}
+			assertPlanted(t, path)
+			if left := h.quarantined(t); len(left) != 0 {
+				t.Errorf("refused fix left %v", left)
+			}
+		})
+	}
+}
+
+// A gap elsewhere does not take a resolved site's authority away.
+func TestOperatorFixWorksDuringPartialDiscovery(t *testing.T) {
+	h := newSiteActionHost(t)
+	h.fail[h.p("var/www/a/b")] = syscall.EACCES
+	path := h.plant(t, h.p("var/www/c"), "x.php")
+	if ResolveSiteRoots(context.Background(), h.cfg).Complete {
+		t.Fatal("fixture discovery is complete")
+	}
+	if res := h.operator(nil).ApplyFix(context.Background(), "webshell", "", "", path); !res.Success {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestOperatorFixRefusedAfterCancellation(t *testing.T) {
+	h := newSiteActionHost(t)
+	path := h.plant(t, h.p("var/www/c"), "x.php")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	site := SiteTarget{Actions: NewSiteActions(ctx, h.cfg)}
+	if res := site.ApplyFix(context.Background(), "webshell", "", "", path); res.Success {
+		t.Fatalf("%+v", res)
+	}
+	assertPlanted(t, path)
+}
+
+// The owner acts right after the site was checked. What a swapped name
+// leads to must never change, and the verified file stays recoverable.
+func TestOperatorFixSwapAfterSiteCheck(t *testing.T) {
+	for name, swap := range map[string]func(t *testing.T, h *siteActionHost, path, outside string){
+		"parent becomes a link": func(t *testing.T, _ *siteActionHost, path, outside string) {
+			dir := filepath.Dir(path)
+			if err := errors.Join(os.Rename(dir, dir+".old"), os.Symlink(outside, dir)); err != nil {
+				t.Error(err)
+			}
+		},
+		"parent becomes another directory": func(t *testing.T, _ *siteActionHost, path, outside string) {
+			dir := filepath.Dir(path)
+			if err := errors.Join(os.Rename(dir, dir+".old"), os.Rename(outside, dir), os.Symlink(dir, outside)); err != nil {
+				t.Error(err)
+			}
+		},
+		"site becomes a link": func(t *testing.T, h *siteActionHost, _, outside string) {
+			site := h.p("var/www/c")
+			deep := filepath.Join(filepath.Dir(outside), "site")
+			if err := errors.Join(os.Mkdir(deep, 0o755), os.Symlink(outside, filepath.Join(deep, "deep")),
+				os.Rename(site, site+".old"), os.Symlink(deep, site)); err != nil {
+				t.Error(err)
+			}
+		},
+		"file becomes a link": func(t *testing.T, _ *siteActionHost, path, outside string) {
+			if err := errors.Join(os.Rename(path, path+".old"), os.Symlink(filepath.Join(outside, filepath.Base(path)), path)); err != nil {
+				t.Error(err)
+			}
+		},
+		"file becomes a hard link": func(t *testing.T, _ *siteActionHost, path, outside string) {
+			if err := errors.Join(os.Rename(path, path+".old"), os.Link(filepath.Join(outside, filepath.Base(path)), path)); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+		for _, fix := range siteFixes {
+			t.Run(name+"/"+fix.name, func(t *testing.T) {
+				h := newSiteActionHost(t)
+				outside := h.dir(t, "srv/victim/dir")
+				victim := h.plant(t, outside, fix.file)
+				path := h.plant(t, h.p("var/www/c/deep"), fix.file)
+				swapped := false
+				withFixAfterPathResolved(t, func(string) {
+					if !swapped {
+						swapped = true
+						swap(t, h, path, outside)
+					}
+				})
+				res := h.operator(nil).ApplyFix(context.Background(), fix.check, "", "", path)
+				if !swapped {
+					t.Fatal("the swap never ran")
+				}
+				assertPlanted(t, victim)
+				if res.Success && strings.HasPrefix(name, "file") {
+					t.Errorf("fix reports success for a replaced file: %+v", res)
+				}
+			})
+		}
+	}
+}
+
+// One bulk request discovers once. Every file still checks its own site.
+func TestSiteActionsRecheckEachFile(t *testing.T) {
+	h := newSiteActionHost(t)
+	h.dir(t, "srv/r1")
+	h.dir(t, "srv/r2")
+	h.link(t, "r1", "srv/current")
+	h.conf(t, "etc/nginx/c.conf", plainSiteC+"server {\n root @/srv/current;\n}\n")
+	site := h.operator(nil)
+	fix := func(rel string) RemediationResult {
+		return site.ApplyFix(context.Background(), "world_writable_php", "", "", h.plant(t, h.p(rel), "x.php"))
+	}
+	start := h.detections
+	for _, rel := range []string{"var/www/c", "srv/r1", "var/www/a", "var/www/a/b"} {
+		if res := fix(rel); !res.Success {
+			t.Fatalf("%s: %+v", rel, res)
+		}
+	}
+	if err := os.Remove(h.p("srv/current")); err != nil {
+		t.Fatal(err)
+	}
+	h.link(t, "r2", "srv/current")
+	h.own(uidAlice, "var/www/c")
+	if err := errors.Join(os.Rename(h.p("var/www/a/b"), h.p("var/www/b.gone")), os.Mkdir(h.p("var/www/a/b"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"srv/r1", "srv/r2", "var/www/c", "var/www/a/b"} {
+		if res := fix(rel); res.Success {
+			t.Errorf("%s changed after its site did: %+v", rel, res)
+		}
+		assertPlanted(t, filepath.Join(h.p(rel), "x.php"))
+	}
+	if n := h.detections - start; n != 1 {
+		t.Fatalf("%d discoveries for one request", n)
+	}
+}
+
+func TestSiteReadOnlyMountStopsBeforeAnyCopy(t *testing.T) {
+	for _, fix := range siteFixes {
+		t.Run(fix.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			prev := siteWriteAccess
+			t.Cleanup(func() { siteWriteAccess = prev })
+			siteWriteAccess = func(*safepath.Dir) error { return syscall.EROFS }
+			path := h.plant(t, h.p("var/www/c"), fix.file)
+			res := h.operator(nil).ApplyFix(context.Background(), fix.check, "", "", path)
+			if res.Success || !res.Refused || !strings.Contains(res.Error, "no write access to this site") {
+				t.Errorf("result %+v", res)
+			}
+			assertPlanted(t, path)
+			if left := h.quarantined(t); len(left) != 0 {
+				t.Errorf("read-only site left copies %v", left)
+			}
+		})
+	}
+}
+
+func TestPreviewCleanHtaccessInDiscoveredSite(t *testing.T) {
+	h := newSiteActionHost(t)
+	path := h.plant(t, h.p("var/www/c"), ".htaccess")
+	h.noDiscovery(t, func() {
+		if _, err := PreviewCleanHtaccessFile(path); err == nil {
+			t.Fatal("preview without authority")
+		}
+	})
+	diff, err := h.operator(nil).PreviewCleanHtaccessFile(path)
+	if err != nil || !strings.Contains(diff, "-AddHandler cgi-script .alfa") {
+		t.Fatalf("preview %q, %v", diff, err)
+	}
+	assertPlanted(t, path)
+}
+
+// Files the fix roots of 4.21.0 cover take today's path: no discovery, no
+// binding check and a record without a site, even where a site was found.
+func TestOperatorFixInsideFixRootsNeedsNoSite(t *testing.T) {
+	h := newSiteActionHost(t)
+	roots := []string{h.p("var/www")}
+	fixPermissionsAllowedRoots, fixQuarantineAllowedRoots, fixHtaccessAllowedRoots = roots, roots, roots
+	stale := &alert.SiteBinding{Root: h.p("var/www/c"), Dev: 1, Ino: 1, UID: 1}
+	for _, fix := range siteFixes {
+		path := h.plant(t, h.p("var/www/c"), fix.file)
+		h.noDiscovery(t, func() {
+			if res := h.operator(stale).ApplyFix(context.Background(), fix.check, "", "", path); !res.Success {
+				t.Errorf("%s: %+v", fix.name, res)
+			}
+		})
+	}
+	for _, path := range h.quarantined(t) {
+		if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "site_binding") {
+			t.Errorf("%s names a site: %s, %v", path, data, err)
+		}
+	}
+}
+
+// Discovery adds no automatic action. Every automatic entry point meets
+// files in a discovered site, each reported with a matching binding: the
+// ones refused outside the fix roots stay refused, the ones that never had
+// a root check act as before, and none of them runs a discovery.
+func TestAutomaticResponsesGetNoSiteAuthority(t *testing.T) {
+	cfg, _ := fileResponseFixture(t, "  fix_wp_cron: true\n")
+	h := newSiteActionHost(t)
+	cfg.PHPShield.Enabled = true
+	cfg.AutoResponse.EnforcePermissions = true
+	cfg.AutoResponse.VirtualPatchExposedFiles = string(config.VirtualPatchAuto)
+	live := false
+	cfg.AutoResponse.DryRun = &live
+	site := h.p("var/www/c")
+	binding := diskBinding(t, site, uidBob)
+	finding := func(check, path string) alert.Finding {
+		return alert.Finding{Check: check, Severity: alert.Critical, Message: check + ": " + path, FilePath: path, Site: binding}
+	}
+	wpConfig := h.wordpress(t, "var/www/c", "bob_wp", "")
+	wpBefore, err := os.ReadFile(wpConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cron := finding("perf_wp_cron", wpConfig)
+	cron.Details = "File: " + wpConfig + " - add define('DISABLE_WP_CRON', true)"
+	userINI := h.plant(t, site, ".user.ini")
+	if err := os.WriteFile(userINI, []byte("auto_prepend_file = none\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := map[string]func(path string) int{
+		"permissions": func(path string) int {
+			actions, keys := AutoFixPermissions(cfg, []alert.Finding{finding("world_writable_php", path)})
+			return len(actions) + len(keys)
+		},
+		"htaccess": func(path string) int {
+			return len(AutoCleanHtaccess(cfg, []alert.Finding{finding("htaccess_handler_abuse", path)}))
+		},
+		"htaccess with policy": func(path string) int {
+			return len(AutoCleanHtaccessWithPolicy(cfg, []alert.Finding{finding("htaccess_handler_abuse", path)}, func(alert.Finding) bool { return true }))
+		},
+		"wp-cron": func(string) int {
+			actions, keys := AutoFixWPCron(cfg, []alert.Finding{cron})
+			return len(actions) + len(keys)
+		},
+		"shell loaders": func(path string) int {
+			return len(AutoCleanShellLoaders(cfg, []alert.Finding{finding("shell_startup_backdoor", path)}))
+		},
+		"virtual patch": func(path string) int {
+			AutoVirtualPatchExposedFiles(cfg, []alert.Finding{finding("web_exposed_db_dump", path)})
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(path), ".htaccess")); err == nil {
+				return 1
+			}
+			return 0
+		},
+		"shield restore": func(string) int {
+			n, _ := RestoreShieldOverrides(userINI)
+			return n
+		},
+		"content sweep": func(path string) int {
+			st, err := state.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.SetLatestFindings([]alert.Finding{finding("suspicious_php_content", path)})
+			changed, stats, _ := ReverifyStaleFindingsStats(context.Background(), st)
+			if stats.Considered != 1 || stats.Unchecked != 1 {
+				t.Errorf("sweep %+v, want one finding it cannot check", stats)
+			}
+			return len(changed)
+		},
+	}
+	for name, run := range refused {
+		t.Run(name, func(t *testing.T) {
+			file := "x.php"
+			if strings.HasPrefix(name, "htaccess") {
+				file = ".htaccess"
+			}
+			path := h.plant(t, filepath.Join(site, "refused", name), file)
+			h.noDiscovery(t, func() {
+				if n := run(path); n != 0 {
+					t.Errorf("%d automatic actions in a discovered site", n)
+				}
+			})
+			assertPlanted(t, path)
+			if data, readErr := os.ReadFile(wpConfig); readErr != nil || string(data) != string(wpBefore) {
+				t.Errorf("wp-config.php changed: %v", readErr)
+			}
+			if left := h.quarantined(t); len(left) != 0 {
+				t.Errorf("refused response left %v", left)
+			}
+			// The same call acts on the same file once a fix root covers it.
+			if slices.Contains([]string{"permissions", "htaccess", "htaccess with policy", "virtual patch"}, name) {
+				perms, htaccess := fixPermissionsAllowedRoots, fixHtaccessAllowedRoots
+				defer func() { fixPermissionsAllowedRoots, fixHtaccessAllowedRoots = perms, htaccess }()
+				fixPermissionsAllowedRoots, fixHtaccessAllowedRoots = []string{site}, []string{site}
+				if run(path) == 0 {
+					t.Error("control: no action below a fix root")
+				}
+				if err := os.RemoveAll(h.quarantine); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	t.Run("shield overrides", func(t *testing.T) {
+		h.noDiscovery(t, func() {
+			actions, keys := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{finding("php_shield_override", userINI)})
+			if len(keys) != 0 {
+				t.Errorf("shield override fixed: %+v", actions)
+			}
+		})
+		if data, readErr := os.ReadFile(userINI); readErr != nil || string(data) != "auto_prepend_file = none\n" {
+			t.Errorf(".user.ini changed: %q, %v", data, readErr)
+		}
+	})
+	t.Run("quarantine needs no root", func(t *testing.T) {
+		path := h.plant(t, site, "drop.php")
+		h.noDiscovery(t, func() {
+			if actions := AutoQuarantineFiles(cfg, []alert.Finding{finding("backdoor_binary", path)}); quarantinedActions(actions) != 1 {
+				t.Errorf("actions %+v", actions)
+			}
+		})
+	})
+	t.Run("inline quarantine needs no root", func(t *testing.T) {
+		f := realtimeDropper(t, filepath.Join(site, "inline.php"))
+		scanned, statErr := os.Lstat(f.FilePath)
+		data, readErr := os.ReadFile(f.FilePath)
+		if err := errors.Join(statErr, readErr); err != nil {
+			t.Fatal(err)
+		}
+		h.noDiscovery(t, func() {
+			if _, moved, _ := InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, data, scanned); !moved {
+				t.Error("inline quarantine refused")
+			}
+		})
+	})
+	t.Run("whole scan", func(t *testing.T) {
+		path := h.plant(t, filepath.Join(site, "scan"), ".htaccess")
+		before := h.detections
+		check := namedCheck{"site_auto_test", func(ctx context.Context, c *config.Config, _ *state.Store) []alert.Finding {
+			siteRootsFrom(ctx, c)
+			return []alert.Finding{{Check: "htaccess_handler_abuse", Severity: alert.Critical, Message: "abuse", FilePath: path}}
+		}}
+		findings, _ := runParallel(cfg, nil, []namedCheck{check}, "test", false)
+		if !slices.ContainsFunc(findings, func(f alert.Finding) bool { return f.Site != nil }) {
+			t.Error("the scan did not bind its finding")
+		}
+		if h.detections != before+1 {
+			t.Errorf("%d discoveries, want the check's own", h.detections-before)
+		}
+		assertPlanted(t, path)
+	})
+}
+
+// Site authority leaves every other refusal as it was.
+func TestSiteTargetKeepsOtherRefusals(t *testing.T) {
+	h := newSiteActionHost(t)
+	jail := h.dir(t, "var/www/c/jail")
+	path := h.plant(t, jail, "x.php")
+	withJailMountRoots(t, jail)
+	h.noDiscovery(t, func() {
+		for _, target := range []string{"", " ", "relative/x.php", path} {
+			_, _, plain := resolveExistingFixPath(target, fixQuarantineAllowedRoots)
+			_, _, _, got := h.operator(nil).resolve(target, fixQuarantineAllowedRoots)
+			if plain == nil || got == nil || got.Error() != plain.Error() {
+				t.Errorf("%q: %v, want %v", target, got, plain)
+			}
+		}
+	})
+	assertPlanted(t, path)
+}
+
+func TestOperatorQuarantineDirectorySwapAfterSiteCheck(t *testing.T) {
+	h := newSiteActionHost(t)
+	victim := h.plant(t, h.dir(t, "srv/victim/phish"), "x.php")
+	dir := h.p("var/www/c/deep/phish")
+	h.plant(t, dir, "x.php")
+	withFixAfterPathResolved(t, func(string) {
+		parent := filepath.Dir(dir)
+		if err := errors.Join(os.Rename(parent, parent+".old"), os.Symlink(h.p("srv/victim"), parent)); err != nil {
+			t.Error(err)
+		}
+	})
+	res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", dir)
+	assertPlanted(t, victim)
+	if res.Success {
+		t.Errorf("swapped directory reported as quarantined: %+v", res)
+	}
+	assertPlanted(t, h.p("var/www/c/deep.old/phish/x.php"))
+}

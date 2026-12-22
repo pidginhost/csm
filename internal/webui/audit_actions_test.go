@@ -116,7 +116,7 @@ func TestBulkFixAuditsEachAppliedFix(t *testing.T) {
 	s := newTestServer(t, "tok")
 	f := alert.Finding{Check: "world_writable_php", Message: "World-writable PHP: /home/a/x.php", FilePath: "/home/a/x.php"}
 	s.store.SetLatestFindings([]alert.Finding{f})
-	s.applyFix = func(_ context.Context, check, _, _ string, _ ...string) checks.RemediationResult {
+	s.applyFix = func(_ checks.SiteTarget, _ context.Context, check, _, _ string, _ ...string) checks.RemediationResult {
 		return checks.RemediationResult{Success: true, Action: "chmod 644 /home/a/x.php"}
 	}
 	body := `[{"check":"world_writable_php","message":"World-writable PHP: /home/a/x.php","file_path":"/home/a/x.php","key":"` + f.Key() + `"}]`

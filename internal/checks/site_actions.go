@@ -1,0 +1,195 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"syscall"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/safepath"
+)
+
+// Seam for tests, which cannot mount a site read-only.
+var siteWriteAccess = (*safepath.Dir).WriteAccess
+
+// SiteActions selects discovered sites for one action an operator started.
+// It discovers on first use, so a file the fix roots cover costs nothing.
+// Keep it no longer than one action, one bulk request or one scan batch: a
+// configuration edit after that first use is not seen. A changed directory,
+// owner or link is, because every file checks its own site again.
+type SiteActions struct {
+	ctx   context.Context
+	cfg   *config.Config
+	once  sync.Once
+	sites SiteRoots
+}
+
+// NewSiteActions is for operator entry points only. Discovery gives no
+// automatic response the right to change a file.
+func NewSiteActions(ctx context.Context, cfg *config.Config) *SiteActions {
+	return &SiteActions{ctx: ctx, cfg: cfg}
+}
+
+// SiteTarget is what one file action may use besides the fix roots. The
+// zero value adds nothing: that is what every automatic caller passes.
+type SiteTarget struct {
+	Actions *SiteActions
+	// Binding is the site recorded with the finding, nil when none was. The
+	// selected site must equal it.
+	Binding *alert.SiteBinding
+}
+
+// sitePin holds the checked site and the directory of the target open, so
+// neither can be swapped or its inode reused during the action. A nil pin
+// is a target below the fix roots.
+type sitePin struct {
+	root, parent *safepath.Dir
+	site         *alert.SiteBinding
+}
+
+// resolve admits path like resolveExistingFixPath does. A path outside every
+// fix root can also qualify through the discovered site it is in; the caller
+// must close the pin and open the target through it.
+func (s SiteTarget) resolve(path string, roots []string) (string, os.FileInfo, *sitePin, error) {
+	_, err := sanitizeFixPath(path, roots)
+	clean := filepath.Clean(path)
+	covered := slices.ContainsFunc(roots, func(root string) bool { return isPathWithinOrEqual(clean, filepath.Clean(root)) })
+	if s.Actions == nil || covered || !errors.Is(err, errOutsideFixRoots) {
+		resolved, info, resolveErr := resolveExistingFixPath(path, roots)
+		return resolved, info, nil, resolveErr
+	}
+	pin, info, err := s.pin(clean, err)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	fixAfterPathResolved(clean)
+	return clean, info, pin, nil
+}
+
+// pin selects the site of path and opens the directory holding it. outside
+// is the answer for a path in no discovered site.
+func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileInfo, err error) {
+	a := s.Actions
+	if platform.Detect().Panel != platform.PanelNone {
+		return nil, nil, outside
+	}
+	a.once.Do(func() { a.sites = discoverSiteRoots(a.ctx, a.cfg) })
+	if ctxErr := a.ctx.Err(); ctxErr != nil {
+		return nil, nil, ctxErr
+	}
+	root, found := a.sites.Deepest(path)
+	if !found || root.Path == path || !serverDeclaredSite(root) {
+		return nil, nil, outside
+	}
+	for _, gap := range slices.Concat(a.sites.refused, a.sites.absent) {
+		if isPathWithinOrEqual(path, gap) || isPathWithinOrEqual(gap, path) {
+			return nil, nil, refuseFileResponse(fmt.Errorf("site discovery could not resolve %s, so the site of this file is not certain. Nothing was changed. Run csm doctor for the reason", EscapeSiteText(gap)))
+		}
+	}
+	if nested := a.sites.Nested(path); len(nested) != 0 {
+		return nil, nil, refuseFileResponse(fmt.Errorf("this directory contains another site: %s. Nothing was changed", EscapeSiteText(nested[0])))
+	}
+
+	sources := slices.DeleteFunc(root.Sources, func(src SiteSource) bool {
+		return src.Kind == "account_roots" || src.Uses&SiteUseFileAction == 0
+	})
+	if len(sources) == 0 {
+		return nil, nil, refuseFileResponse(fmt.Errorf("the web server configuration alone does not allow changes in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
+	}
+	changed := refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
+	site := siteBinding(root)
+	if s.Binding != nil && *s.Binding != *site || !slices.ContainsFunc(sources, func(src SiteSource) bool { return a.stillNames(src, root) }) {
+		return nil, nil, changed
+	}
+
+	dir, opened, err := openConfiguredSite(root.Path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot open the site directory: %w", fileResponseSourceError(err))
+	}
+	pin = &sitePin{root: dir, site: site}
+	defer func() {
+		if err != nil {
+			pin.close()
+			pin = nil
+		}
+	}()
+	if !siteDirectoryMatches(root, opened) {
+		return pin, nil, changed
+	}
+	relative, err := filepath.Rel(root.Path, filepath.Dir(path))
+	if err != nil {
+		return pin, nil, err
+	}
+	if pin.parent, err = dir.Walk(relative); err == nil {
+		info, err = pin.parent.Stat(filepath.Base(path))
+	}
+	switch {
+	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
+		return pin, nil, refuseFileResponse(fmt.Errorf("the path to this file changed or contains a link: %s", path))
+	case err != nil:
+		return pin, nil, fmt.Errorf("file not found: %w", err)
+	}
+	return pin, info, nil
+}
+
+// stillNames follows one declaration again from / and reports whether it
+// leads to the same directory with the same owner and still permits changes.
+func (a *SiteActions) stillNames(src SiteSource, root SiteRoot) bool {
+	r := &siteRootsResolver{ctx: a.ctx, records: sync.OnceValues(siteAccounts)}
+	now, _, ok := resolveSiteRootPath(siteRootCandidate{Path: src.mapped, Source: src, home: src.home, resolver: r})
+	return ok && *siteBinding(now) == *siteBinding(root) && now.Uses()&SiteUseFileAction != 0
+}
+
+func (p *sitePin) close() {
+	if p == nil {
+		return
+	}
+	if p.parent != nil {
+		_ = p.parent.Close()
+	}
+	_ = p.root.Close()
+}
+
+// open is openFixTarget in the pinned directory.
+func (p *sitePin) open(path string, expected os.FileInfo) (*cleanTarget, error) {
+	if p == nil {
+		return openFixTarget(path, expected)
+	}
+	dir, err := p.parent.Walk(".")
+	if err != nil {
+		return nil, err
+	}
+	target, err := openCleanTargetIn(dir, path, filepath.Base(path), os.O_RDONLY)
+	return requireFixTarget(target, err, expected)
+}
+
+// move is quarantineTargetFn from the pinned directory.
+func (p *sitePin) move(path, qPath string, info os.FileInfo, data []byte) error {
+	if info.IsDir() {
+		return quarantineDirectoryIn(p.parent, path, qPath, info, data)
+	}
+	return quarantineSiteFile(p.parent, path, qPath, info, data)
+}
+
+// binding is what a recovery record keeps, so a restore can check the site.
+func (p *sitePin) binding() *alert.SiteBinding {
+	if p == nil {
+		return nil
+	}
+	return p.site
+}
+
+// siteReadOnly answers before anything is copied, so a retry leaves no pile
+// of backups. Other write errors come from the write itself.
+var siteReadOnly = RemediationResult{Refused: true, Error: "The CSM service has no write access to this site. Nothing was changed."}
+
+func (p *sitePin) readOnly() bool {
+	return p != nil && errors.Is(siteWriteAccess(p.parent), syscall.EROFS)
+}

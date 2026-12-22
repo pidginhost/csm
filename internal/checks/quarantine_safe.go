@@ -76,6 +76,16 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 		return fmt.Errorf("quarantine: open source directory for %s: %w", path, fileResponseSourceError(err))
 	}
 	defer func() { _ = source.Close() }()
+	return quarantineFileIn(source, path, qPath, originalInfo, metadata, requireVersion, sourceFD, verifyContent)
+}
+
+// quarantineSiteFile takes the file from the site directory the caller
+// pinned and checked.
+func quarantineSiteFile(source *safepath.Dir, path, qPath string, originalInfo os.FileInfo, metadata []byte) error {
+	return quarantineFileIn(source, path, qPath, originalInfo, metadata, false, -1, nil)
+}
+
+func quarantineFileIn(source *safepath.Dir, path, qPath string, originalInfo os.FileInfo, metadata []byte, requireVersion bool, sourceFD int, verifyContent func(*os.File) error) error {
 	fd, err := openQuarantineSource(source, filepath.Base(path), sourceFD)
 	if err != nil {
 		return fmt.Errorf("quarantine: open %s: %w", path, fileResponseSourceError(err))

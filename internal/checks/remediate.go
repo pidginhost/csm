@@ -155,8 +155,15 @@ func HasFix(checkType string) bool {
 	return fixableChecks[checkType]
 }
 
-// ApplyFix executes the remediation action for a finding.
+// ApplyFix executes the remediation action for a finding, below the account
+// and temp roots only.
 func ApplyFix(ctx context.Context, checkType, message, details string, filePath ...string) RemediationResult {
+	return SiteTarget{}.ApplyFix(ctx, checkType, message, details, filePath...)
+}
+
+// ApplyFix is the fix an operator started. A file outside the fix roots
+// needs s to select its discovered site.
+func (s SiteTarget) ApplyFix(ctx context.Context, checkType, message, details string, filePath ...string) RemediationResult {
 	if err := ctx.Err(); err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
@@ -164,20 +171,21 @@ func ApplyFix(ctx context.Context, checkType, message, details string, filePath 
 	if isHtaccessHardenedFinding(checkType) {
 		// CleanHtaccessFile re-runs the full detector registry, so a single
 		// action removes every malicious directive the audit found.
-		return CleanHtaccessFile(path)
+		return s.CleanHtaccessFile(path)
 	}
 
 	if quarantineMoveChecks[checkType] {
-		return fixQuarantine(path)
+		return s.fixQuarantine(path)
 	}
 
 	switch checkType {
 	case "world_writable_php", "group_writable_php":
-		return fixPermissions(path, checkType)
+		result, _ := s.fixPermissions(path, checkType)
+		return result
 	case "backdoor_binary", "new_executable_in_config":
-		return fixKillAndQuarantine(ctx, path, details)
+		return s.fixKillAndQuarantine(ctx, path, details)
 	case "htaccess_injection", "htaccess_injection_realtime":
-		return fixHtaccess(path)
+		return s.fixHtaccess(path)
 	case "email_phishing_content":
 		return fixQuarantineSpoolMessage(message)
 	case "suspicious_crontab":
@@ -198,23 +206,19 @@ func ApplyFix(ctx context.Context, checkType, message, details string, filePath 
 // already resolved and no chmod is attempted. This is the path an operator
 // hits when they manually correct perms and then click "Apply automated fix":
 // rather than erroring, the finding clears.
-func fixPermissions(path, checkType string) RemediationResult {
-	result, _ := applyPermissionFix(path, checkType)
-	return result
-}
-
-// applyPermissionFix is fixPermissions that also returns the mode it
-// replaced, or 0 when it changed nothing.
-func applyPermissionFix(path, checkType string) (RemediationResult, os.FileMode) {
+//
+// It also returns the mode it replaced, or 0 when it changed nothing.
+func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, os.FileMode) {
 	if path == "" {
 		return RemediationResult{Error: "could not extract file path from finding"}, 0
 	}
 
-	path, info, err := resolveExistingFixPath(path, effectiveFixRoots(fixPermissionsAllowedRoots))
+	path, info, pin, err := s.resolve(path, effectiveFixRoots(fixPermissionsAllowedRoots))
 	if err != nil {
 		return RemediationResult{Error: err.Error()}, 0
 	}
-	target, err := openFixTarget(path, info)
+	defer pin.close()
+	target, err := pin.open(path, info)
 	if err != nil {
 		return RemediationResult{
 			Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused),
@@ -234,6 +238,9 @@ func applyPermissionFix(path, checkType string) (RemediationResult, os.FileMode)
 			Action:      fmt.Sprintf("verified %s: no longer %s (mode %o)", path, label, oldMode),
 			Description: fmt.Sprintf("File is already not %s; no change needed", label),
 		}, 0
+	}
+	if pin.readOnly() {
+		return siteReadOnly, 0
 	}
 
 	// #nosec G302 -- Intentional: this is the remediation that sets the
@@ -257,28 +264,38 @@ func applyPermissionFix(path, checkType string) (RemediationResult, os.FileMode)
 }
 
 // fixQuarantine moves a file or directory to quarantine.
-func fixQuarantine(path string) RemediationResult {
+func (s SiteTarget) fixQuarantine(path string) RemediationResult {
 	if path == "" {
 		return RemediationResult{Error: "could not extract file path from finding"}
 	}
 
-	path, info, err := resolveExistingFixPath(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+	path, info, pin, err := s.resolve(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	if err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
-	return quarantineResolvedTarget(path, info)
+	defer pin.close()
+	if pin.readOnly() {
+		return siteReadOnly
+	}
+	return quarantineVerifiedTarget(path, info, pin)
 }
 
-// quarantineResolvedTarget quarantines the exact object admitted by the
+// quarantineVerifiedTarget quarantines the exact object admitted by the
 // caller's boundary check. Regular-file quarantine reopens the path and
-// verifies this identity before copying or unlinking it.
-func quarantineResolvedTarget(path string, info os.FileInfo) RemediationResult {
+// verifies this identity before copying or unlinking it. A file in a
+// discovered site is taken from the directory pin holds.
+func quarantineVerifiedTarget(path string, info os.FileInfo, pin *sitePin) RemediationResult {
 
 	qPath := newQuarantinePath(quarantineDir, path)
 	var quarantineWarning string
 
 	meta := quarantineMetadata(path, info, "Fixed via CSM Web UI")
-	if err := quarantineTarget(path, qPath, info, meta); err != nil {
+	meta.Site = pin.binding()
+	move := quarantineTargetFn
+	if pin != nil {
+		move = pin.move
+	}
+	if err := quarantineTargetWith(path, qPath, info, meta, move); err != nil {
 		var completed bool
 		quarantineWarning, completed = completedQuarantineWarning(err)
 		if !completed {
@@ -298,13 +315,17 @@ func quarantineResolvedTarget(path string, info os.FileInfo) RemediationResult {
 }
 
 // fixKillAndQuarantine kills any process using the file, then quarantines it.
-func fixKillAndQuarantine(ctx context.Context, path, details string) RemediationResult {
+func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details string) RemediationResult {
 	if path == "" {
 		return RemediationResult{Error: "could not extract file path from finding"}
 	}
-	resolvedPath, target, err := resolveExistingFixPath(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+	resolvedPath, target, pin, err := s.resolve(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	if err != nil {
 		return RemediationResult{Error: err.Error()}
+	}
+	defer pin.close()
+	if pin.readOnly() {
+		return siteReadOnly
 	}
 	path = resolvedPath
 
@@ -333,7 +354,7 @@ func fixKillAndQuarantine(ctx context.Context, path, details string) Remediation
 
 	// Quarantine the same object used for the process decision. If the path was
 	// replaced after validation, the pinned-identity quarantine refuses it.
-	result := quarantineResolvedTarget(path, target)
+	result := quarantineVerifiedTarget(path, target, pin)
 	if signalErr != nil {
 		result.Success = false
 		if result.Error != "" {
@@ -355,7 +376,7 @@ func fixKillAndQuarantine(ctx context.Context, path, details string) Remediation
 
 // fixHtaccess removes malicious directives from an .htaccess file while
 // preserving comments and known-safe directives (e.g., Wordfence, LiteSpeed).
-func fixHtaccess(path string) (result RemediationResult) {
+func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 	audit := newCleanAction(path)
 	defer func() { audit.finish(result.Error) }()
 	if path == "" {
@@ -364,14 +385,15 @@ func fixHtaccess(path string) (result RemediationResult) {
 	if filepath.Base(path) != ".htaccess" {
 		return RemediationResult{Error: "automated .htaccess remediation only applies to .htaccess files"}
 	}
-	path, info, err := resolveExistingFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots))
+	path, info, pin, err := s.resolve(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
+	defer pin.close()
 	// Same pinned-inode read and atomic replace as CleanHtaccessFile: the
 	// directory belongs to the account, so nothing here may follow a path
 	// the owner can redirect between the check and the write.
-	target, err := openFixTarget(path, info)
+	target, err := pin.open(path, info)
 	if err != nil {
 		return RemediationResult{Refused: errors.Is(fileResponseSourceError(err), errFileResponseRefused), Error: fmt.Sprintf("cannot open: %v", err)}
 	}
@@ -395,9 +417,13 @@ func fixHtaccess(path string) (result RemediationResult) {
 	if removed == 0 {
 		return RemediationResult{Error: "no malicious directives found to remove"}
 	}
+	if pin.readOnly() {
+		return siteReadOnly
+	}
 
 	backupPath := newQuarantinePath(htaccessBackupDirRoot, path)
 	meta := quarantineMetadata(path, target.Info, "Pre-clean .htaccess backup")
+	meta.Site = pin.binding()
 	audit.rec.Result = actionlog.Failed
 	audit.rec.Reason = meta.Reason
 	if err := storeQuarantineBackup(backupPath, data, meta, 0600); err != nil {
@@ -508,6 +534,10 @@ func openFixTarget(path string, expected os.FileInfo) (*cleanTarget, error) {
 
 func openFixTargetFlags(path string, expected os.FileInfo, flags int) (*cleanTarget, error) {
 	target, err := openCleanTargetFlags(path, flags)
+	return requireFixTarget(target, err, expected)
+}
+
+func requireFixTarget(target *cleanTarget, err error, expected os.FileInfo) (*cleanTarget, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -525,6 +555,8 @@ func refuseJailTarget(path string) error {
 	return nil
 }
 
+var errOutsideFixRoots = errors.New("file path is outside the allowed remediation roots")
+
 func sanitizeFixPath(path string, allowedRoots []string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", refuseFileResponse(errors.New("file path is required"))
@@ -541,7 +573,7 @@ func sanitizeFixPath(path string, allowedRoots []string) (string, error) {
 			return path, nil
 		}
 	}
-	return "", refuseFileResponse(fmt.Errorf("file path is outside the allowed remediation roots: %s", path))
+	return "", refuseFileResponse(fmt.Errorf("%w: %s", errOutsideFixRoots, path))
 }
 
 // fixTargetDepthBelow returns how many path components path lies below

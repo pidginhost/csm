@@ -84,7 +84,7 @@ func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	if clean.WholeFile {
 		return quarantineWholeFile(path, clean), true
 	}
-	return quarantineResolvedTarget(path, info), true
+	return quarantineVerifiedTarget(path, info, nil), true
 }
 
 // The cleaner's refusal describes bytes it read earlier, not whatever now

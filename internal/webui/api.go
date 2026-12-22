@@ -976,7 +976,8 @@ func (s *Server) apiFix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resolve := s.store.PrepareFindingResolution(stored)
-	result := s.applyFix(r.Context(), req.Check, message, details, filePath)
+	site := checks.SiteTarget{Actions: checks.NewSiteActions(r.Context(), s.liveCfg()), Binding: stored.Site}
+	result := s.applyFix(site, r.Context(), req.Check, message, details, filePath)
 
 	// A successful fix removes the evidence: drop the listing and re-arm the
 	// alert, so a reinfection at the same path is reported.
@@ -1120,6 +1121,8 @@ func (s *Server) apiBulkFix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// One discovery serves the request; every file still checks its site.
+	sites := checks.NewSiteActions(r.Context(), s.liveCfg())
 	results := make([]bulkFixItem, 0, len(reqs))
 	for _, req := range reqs {
 		if !checks.HasFix(req.Check) {
@@ -1132,7 +1135,8 @@ func (s *Server) apiBulkFix(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		resolve := s.store.PrepareFindingResolution(stored)
-		result := s.applyFix(r.Context(), req.Check, message, details, filePath)
+		site := checks.SiteTarget{Actions: sites, Binding: stored.Site}
+		result := s.applyFix(site, r.Context(), req.Check, message, details, filePath)
 		if result.Success {
 			resolve()
 			s.auditLog(r, "fix", req.Check, result.Action)

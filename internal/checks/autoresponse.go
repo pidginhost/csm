@@ -367,7 +367,7 @@ func AutoFixPermissions(cfg *config.Config, findings []alert.Finding) (actions [
 			continue
 		}
 
-		result, oldMode := applyPermissionFix(path, f.Check)
+		result, oldMode := SiteTarget{}.fixPermissions(path, f.Check)
 		if !result.Success {
 			continue
 		}
@@ -1061,7 +1061,7 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 			if restored && !isCleanedHtaccessRestored(f) {
 				return refuseFileResponse(errors.New("restored file evidence changed before response"))
 			}
-			result := cleanHtaccessFileAllowed(path, info, allow)
+			result := SiteTarget{}.cleanHtaccessFile(path, info, allow)
 			if result.Success {
 				actions = append(actions, alert.Finding{
 					Severity:          alert.Critical,

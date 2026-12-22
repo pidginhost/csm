@@ -114,6 +114,8 @@ type siteRootWalk struct {
 	links []siteRootLink
 	steps []siteRootStep
 	final os.FileInfo
+	// absent is the first missing component, also behind a link.
+	absent string
 
 	tenantUID uint32
 	treeIssue *siteRootFailure
@@ -314,6 +316,7 @@ func (w *siteRootWalk) resolve(path string, home *apacheUserHome) *siteRootFailu
 		case errors.Is(err, errSiteRootFile):
 			return &siteRootFailure{current, "not a directory", remedySiteRootPath, siteRootFailGap}
 		case errors.Is(err, fs.ErrNotExist):
+			w.absent = current
 			if link := w.pending(); link != "" {
 				return &siteRootFailure{link, "link target does not exist", remedySiteRootPath, siteRootFailLinkAbsent}
 			}
@@ -435,6 +438,9 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	var w siteRootWalk
 	defer w.close()
 	failure := w.resolve(declared, c.home)
+	if w.absent != "" {
+		c.resolver.absent = append(c.resolver.absent, w.absent)
+	}
 	src.Links = w.linkPaths()
 	var finalUID uint32
 	var name string

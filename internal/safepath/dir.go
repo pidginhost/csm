@@ -52,6 +52,14 @@ func (d *Dir) Sync() error { return d.file.Sync() }
 
 func (d *Dir) Info() (os.FileInfo, error) { return d.file.Stat() }
 
+// WriteAccess asks the kernel whether this process may create entries in d.
+// A read-only mount answers EROFS even to root.
+func (d *Dir) WriteAccess() error {
+	err := unix.Faccessat(fileFD(d.file), ".", unix.W_OK, 0)
+	runtime.KeepAlive(d)
+	return err
+}
+
 func (d *Dir) ReadDir() ([]os.DirEntry, error) { return d.file.ReadDir(-1) }
 
 // ReadDirN reads at most n entries; io.EOF follows the last batch.

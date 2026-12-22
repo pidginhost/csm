@@ -110,6 +110,10 @@ type SiteSource struct {
 	Links       []string
 	Conditional bool
 	Uses        SiteUse
+	// mapped and home let a file action follow a web server declaration
+	// again. They are unset for account_roots.
+	mapped string
+	home   *apacheUserHome
 }
 
 // siteRootCandidate is a declared root before path validation: Path is
@@ -163,6 +167,9 @@ type SiteRoots struct {
 	Complete bool
 	// Keep raw coverage boundaries separate from escaped diagnostics.
 	refused []string
+	// absent lists declared directories that did not exist. Unlike refused,
+	// they hold back no purge.
+	absent []string
 }
 
 // Problems returns the issues in reading order: gaps first, so a consumer
@@ -342,6 +349,7 @@ func cloneSiteRoot(r SiteRoot) SiteRoot {
 // clone is a deep copy: callers sharing a run snapshot cannot change it.
 func (s SiteRoots) clone() SiteRoots {
 	s.refused = slices.Clone(s.refused)
+	s.absent = slices.Clone(s.absent)
 	s.Roots = slices.Clone(s.Roots)
 	for i := range s.Roots {
 		s.Roots[i] = cloneSiteRoot(s.Roots[i])
@@ -499,6 +507,7 @@ type siteRootsResolver struct {
 	records   siteAccountRecords
 	issues    []SiteIssue
 	refused   []string
+	absent    []string
 	cancelled bool
 }
 
@@ -532,7 +541,7 @@ func (r *siteRootsResolver) snapshot() SiteRoots {
 	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
 	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
 	cancelled := r.stopped()
-	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, Complete: !gap && !cancelled}
+	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, absent: r.absent, Complete: !gap && !cancelled}
 }
 
 // family reads one web server family when its service is running or failed:
@@ -570,6 +579,7 @@ func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 		root, issues, ok := resolveSiteRootPath(c)
 		r.issues = append(r.issues, issues...)
 		if ok {
+			root.Sources[0].mapped, root.Sources[0].home = c.Path, c.home
 			r.discovered(root)
 		}
 	}

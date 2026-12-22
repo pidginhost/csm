@@ -42,7 +42,7 @@ func TestResolvedFindingAlertsOnReturn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newTestServer(t, "tok")
-			s.applyFix = func(context.Context, string, string, string, ...string) checks.RemediationResult {
+			s.applyFix = func(checks.SiteTarget, context.Context, string, string, string, ...string) checks.RemediationResult {
 				return checks.RemediationResult{Success: true, Action: "chmod 644 " + path}
 			}
 			s.store.Update([]alert.Finding{f})
@@ -90,7 +90,7 @@ func TestResolutionPreservesConcurrentEvidence(t *testing.T) {
 					entry, _ := s.store.EntryForKey(f.Key())
 					wantEntry = entry
 				}
-				s.applyFix = func(context.Context, string, string, string, ...string) checks.RemediationResult {
+				s.applyFix = func(checks.SiteTarget, context.Context, string, string, string, ...string) checks.RemediationResult {
 					change()
 					return checks.RemediationResult{Success: true}
 				}
@@ -156,7 +156,7 @@ func TestFailedFixKeepsAlertState(t *testing.T) {
 			s.store.Update([]alert.Finding{f})
 			s.store.SetLatestFindings([]alert.Finding{f})
 			before, _ := s.store.EntryForKey(f.Key())
-			s.applyFix = func(context.Context, string, string, string, ...string) checks.RemediationResult {
+			s.applyFix = func(checks.SiteTarget, context.Context, string, string, string, ...string) checks.RemediationResult {
 				return checks.RemediationResult{Error: "refused"}
 			}
 			body := `{"check":"world_writable_php","message":"Writable PHP"}`

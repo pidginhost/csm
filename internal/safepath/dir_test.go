@@ -1,9 +1,12 @@
 package safepath
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestTargetPinsParentAcrossAncestorSwap(t *testing.T) {
@@ -277,5 +280,27 @@ func TestOpenTargetInCreatesParentsOnlyInPinnedRoot(t *testing.T) {
 	target.Close()
 	if _, infoErr := root.Info(); infoErr != nil {
 		t.Fatalf("target closed the caller's root: %v", infoErr)
+	}
+}
+
+func TestWriteAccessReportsRefusal(t *testing.T) {
+	path := t.TempDir()
+	dir, err := OpenDirNoFollow(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := dir.WriteAccess(); err != nil {
+		t.Fatalf("writable directory: %v", err)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	if err := os.Chmod(path, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+	if err := dir.WriteAccess(); !errors.Is(err, unix.EACCES) {
+		t.Fatalf("read-only directory: %v", err)
 	}
 }

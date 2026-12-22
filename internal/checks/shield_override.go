@@ -372,7 +372,7 @@ func NeutralizeShieldOverrides(path string, keepChainable bool, beforeWrite func
 func neutralizeShieldOverrides(path string, expected os.FileInfo, keepChainable bool, beforeWrite func(string, []phpshield.PreludeEntry) error) (RemediationResult, bool) {
 	var count int
 	var complete bool
-	rw, result := rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
+	rw, result := SiteTarget{}.rewriteAccountConfigFile(path, expected, func(resolved string, original []byte) ([]byte, string, error) {
 		parser := newShieldParser(resolved)
 		all := parser.overrides(original)
 		overrides := shieldOverridesToSwitchOff(resolved, all, keepChainable)
@@ -405,7 +405,7 @@ func neutralizeShieldOverrides(path string, expected os.FileInfo, keepChainable 
 func RestoreShieldOverrides(path string) (int, error) {
 	marker := []byte(shieldOffMarker(path))
 	var count int
-	rw, result := rewriteAccountConfigFile(path, nil, func(_ string, original []byte) ([]byte, string, error) {
+	rw, result := SiteTarget{}.rewriteAccountConfigFile(path, nil, func(_ string, original []byte) ([]byte, string, error) {
 		lines := bytes.SplitAfter(original, []byte("\n"))
 		count = 0
 		for i, line := range lines {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ func runCleanCommand(args []string, stderr io.Writer) int {
 	path := words[0]
 	_, name := filepath.Split(path)
 	htaccess := name == ".htaccess"
+	var site checks.SiteTarget
 	if htaccess {
 		cfg, err := cleanConfig(cfgArgs)
 		if err != nil {
@@ -42,6 +44,11 @@ func runCleanCommand(args []string, stderr io.Writer) int {
 		if cfg != nil {
 			defer config.SetActive(config.Active())
 			config.SetActive(cfg)
+		}
+		// Without its web_server: settings the host may look like one without
+		// a panel. Then only the account roots count.
+		if cfg == nil || doctorPlatformOverrides(cfg) {
+			site.Actions = checks.NewSiteActions(context.Background(), cfg)
 		}
 		absolute, err := filepath.Abs(path)
 		if err != nil {
@@ -55,7 +62,7 @@ func runCleanCommand(args []string, stderr io.Writer) int {
 	case preview:
 		render := checks.PreviewCleanInfectedFile
 		if htaccess {
-			render = checks.PreviewCleanHtaccessFile
+			render = site.PreviewCleanHtaccessFile
 		}
 		diff, err := render(path)
 		if err != nil {
@@ -66,7 +73,7 @@ func runCleanCommand(args []string, stderr io.Writer) int {
 			return 1
 		}
 	case htaccess:
-		res := checks.CleanHtaccessFile(path)
+		res := site.CleanHtaccessFile(path)
 		switch {
 		case res.Success:
 			fmt.Fprintf(stderr, "CLEANED %s\n  %s\n", label, checks.DisplayField(res.Description))

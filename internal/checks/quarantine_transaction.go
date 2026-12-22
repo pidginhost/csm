@@ -119,6 +119,10 @@ func quarantineDirectory(path, qPath string, expected os.FileInfo, metadata []by
 		return err
 	}
 	defer func() { _ = source.Close() }()
+	return quarantineDirectoryIn(source, path, qPath, expected, metadata)
+}
+
+func quarantineDirectoryIn(source *safepath.Dir, path, qPath string, expected os.FileInfo, metadata []byte) error {
 	quarantine, err := safepath.OpenDir(filepath.Dir(qPath))
 	if err != nil {
 		return err

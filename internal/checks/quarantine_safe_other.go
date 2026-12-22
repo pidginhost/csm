@@ -9,12 +9,18 @@ import (
 	"syscall"
 
 	"github.com/pidginhost/csm/internal/quarantinefs"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // Non-Linux builds share the private-copy transaction, without Linux's
 // surviving-hardlink warning used by production hosts.
 func quarantineFileTOCTOUSafe(path, qPath string, originalInfo os.FileInfo, metadata []byte) error {
 	return quarantineFileTOCTOUSafeMode(path, qPath, originalInfo, metadata, false, -1, nil)
+}
+
+// Site discovery runs only on Linux, so no site directory is ever pinned here.
+func quarantineSiteFile(_ *safepath.Dir, path, _ string, _ os.FileInfo, _ []byte) error {
+	return refuseFileResponse(fmt.Errorf("quarantine: site files need Linux: %s", path))
 }
 
 func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, requireVersion bool) error {

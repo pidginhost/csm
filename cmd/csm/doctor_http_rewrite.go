@@ -14,7 +14,8 @@ import (
 )
 
 // doctorPlatformOverrides installs the loaded config's web_server: settings
-// before any doctor check reads the platform, as the daemon does at start.
+// before anything reads the platform, as the daemon does at start. csm clean
+// uses it too.
 var doctorPlatformOverrides = daemon.InstallPlatformOverrides
 
 // doctorHTTPRewrite reads this host's web server configuration, as the
