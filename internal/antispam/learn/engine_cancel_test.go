@@ -254,6 +254,61 @@ func TestEngineCancelWithOutcomeRollback(t *testing.T) {
 	}
 }
 
+// Cancel at the final write twice. Only the second transaction commits.
+func TestEngineReservedRetryReturnsLastCommit(t *testing.T) {
+	for _, action := range []string{ActionSpam, ActionForget} {
+		t.Run(action, func(t *testing.T) {
+			f := newAuditFixture(t)
+			f.add(t, 1, digest('a'), 2, t0, 2002)
+			fault := &transactionFault{kv: f.ledger.db}
+			f.ledger.db = fault
+			e := newTestEngine(t, f)
+			req := opRequest(action, f.report("sample", digest('a'), digest('a'), 1))
+			for _, rollback := range []bool{true, false} {
+				ctx, cancel := context.WithCancel(context.Background())
+				engineTurn(t, e, func() {
+					fault.reject = func(tx store.LearnTx) error {
+						o, _, err := (LedgerView{tx: tx}).Op(req.RequestID)
+						if o.Done {
+							cancel()
+							if rollback {
+								return errors.New("final write failed")
+							}
+						}
+						return err
+					}
+				})
+				got, err := e.Operator(ctx, req)
+				canceled := ctx.Err() != nil
+				cancel()
+				want := ResultCommitted
+				if action == ActionForget {
+					want = ResultForgotten
+				}
+				if rollback {
+					want = ResultPending
+				}
+				record := operatorRecord(t, f.ledger, req.RequestID)
+				if !canceled || record.Done == rollback || record.Outcome == nil || record.Outcome.Outcome != want ||
+					got.Outcome != want || got.ExitOK == rollback || !slices.Equal(got.Clusters, []ClusterOutcome{{ClusterID: 1, Result: want}}) ||
+					!slices.Equal(got.Digests, []Digest{digest('a')}) {
+					t.Fatalf("rollback %v: reply %+v, record %+v, canceled %v", rollback, got, record, canceled)
+				}
+				if rollback && action == ActionSpam {
+					if !errors.Is(err, ErrStateIO) {
+						t.Fatalf("missing write failure: %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, adds, deletes := f.storage.native(); adds+deletes != 1 || f.intents(t) != 0 {
+				t.Fatalf("after retry: %d adds, %d deletes, %d intents", adds, deletes, f.intents(t))
+			}
+		})
+	}
+}
+
 func TestCancelUnsentKeepsCommittedResult(t *testing.T) {
 	f := newAuditFixture(t)
 	f.add(t, 1, digest('a'), 2, t0, 2002)

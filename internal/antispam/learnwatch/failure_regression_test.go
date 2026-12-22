@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -41,6 +42,47 @@ func TestSchedulerInterruptedSubmissionKeepsReport(t *testing.T) {
 			f.engine.respond = nil
 			if r := f.pass(); r.Submitted != 1 || r.Pending != 0 {
 				t.Fatalf("interrupted report did not resume: %+v", r)
+			}
+		})
+	}
+}
+
+func TestSchedulerReservedReportIsNotRetried(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failure   error
+		committed []uint64
+		cancel    bool
+	}{
+		{"canceled after reservation", learn.ErrStateIO, nil, true},
+		{"partial publication", learn.ErrInspectionFailed, []uint64{1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWatch(t, 2)
+			f.pass()
+			f.deliver(0, "new", 1, spamBody)
+			f.deliver(1, "new", 1, spamBody)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.engine.respond = func(learn.Candidate) (learn.Outcome, error) {
+				if tc.cancel {
+					cancel()
+				}
+				return learn.Outcome{
+					Committed: tc.committed, Pending: []uint64{2}, Err: tc.failure,
+					Skips: []learn.Skip{{Reason: learn.SkipBelowJoin}},
+				}, nil
+			}
+			r := f.w.Pass(ctx)
+			if r.Submitted != 1 || r.Committed != len(tc.committed) || r.Skipped[learn.SkipBelowJoin] != 1 ||
+				f.pending(0) != 0 || f.engine.probed() != 0 || !slices.Equal(f.engine.submitted(), []int{f.accounts[0].UID}) {
+				t.Fatalf("reserved report: %+v, pending %d, probes %d, calls %v", r, f.pending(0), f.engine.probed(), f.engine.submitted())
+			}
+			f.restart()
+			f.engine.respond = nil
+			if r = f.pass(); r.Submitted != 1 || r.Pending != 0 ||
+				!slices.Equal(f.engine.submitted(), []int{f.accounts[0].UID, f.accounts[1].UID}) {
+				t.Fatalf("after restart: %+v, calls %v", r, f.engine.submitted())
 			}
 		})
 	}

@@ -42,6 +42,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A refused file response in one account no longer pauses automatic responses for the others.
 - Antispam learning requests that finish just as their time runs out are now reported as finished, not failed.
 - If an antispam learning request times out partway through a message, the reply shows which clusters finished and which are pending.
+- The Spam folder watcher no longer resubmits reports already accepted for learning when publication fails.
 
 ## [4.21.0] - 2026-12-20
 

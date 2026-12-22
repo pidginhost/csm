@@ -1139,8 +1139,11 @@ func (r *accountRun) attempt(ctx context.Context, rep *PassReport) {
 	}
 	turnHook(r.a.UID, "submit")
 	out, err := r.w.cfg.Engine.SubmitReport(ctx, learn.Candidate{UID: r.a.UID, Snapshot: snap})
+	// Once reserved, publication retries belong to the learner. A failure
+	// still stops this pass, but cannot charge or requeue the message.
+	reserved := len(out.Pending) > 0 || len(out.Committed) > 0
 	switch {
-	case err != nil || out.Err != nil:
+	case err != nil || out.Err != nil && !reserved:
 		rejected := err == nil && errors.Is(out.Err, learn.ErrMessageRejected)
 		if !rejected {
 			r.w.submitStopped, r.w.stoppedBy = true, r.a.UID
@@ -1192,6 +1195,9 @@ func (r *accountRun) attempt(ctx context.Context, rep *PassReport) {
 		r.paused = true
 		r.reportCapacity(rep)
 	default:
+		if out.Err != nil {
+			r.w.submitStopped, r.w.stoppedBy = true, r.a.UID
+		}
 		// An empty inspection needs no storage query. Preserve any earlier
 		// answer, but do not infer storage health from this report.
 		if !slices.ContainsFunc(out.Skips, func(s learn.Skip) bool { return s.Reason == learn.SkipNoDigest }) {
