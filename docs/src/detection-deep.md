@@ -854,7 +854,7 @@ CSM never quarantines these files on its own. Review each one first.
 
 `rpm_integrity` verifies the installed packages that handle login, privilege changes, init, cron, the shell and crypto, plus the C library and core utilities. Packages that are not installed are skipped. It reports:
 
-- A program or shared library that no longer matches its package.
+- A program or shared library that no longer matches its package, or that a link has replaced.
 - A setuid or setgid bit on a packaged file that the package does not ship. A bit added with `dpkg-statoverride` is reported too.
 
 CSM keeps earlier findings if it cannot identify the package system, read the package inventory or checksums, or inspect a changed file. A partial report can add findings but cannot clear earlier ones. Missing documentation alone does not make the scan incomplete.

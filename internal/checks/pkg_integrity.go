@@ -450,8 +450,9 @@ func parsePackageVerifyLine(tool, line string) (packageFileChange, bool) {
 			}
 		}
 	}
-	// Configuration, documentation and files made at run time.
-	if kind == "c" || kind == "d" || kind == "g" || !strings.ContainsAny(flags, "S5") {
+	// Configuration, documentation and files made at run time. A program
+	// replaced by a link has only the link flag set.
+	if kind == "c" || kind == "d" || kind == "g" || !strings.ContainsAny(flags, "S5L") {
 		return packageFileChange{}, complete
 	}
 	return packageFileChange{path: path, flags: flags}, complete

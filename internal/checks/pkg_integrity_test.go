@@ -481,3 +481,26 @@ func TestPackageScanKeepsConfirmedChangesOnReadFailure(t *testing.T) {
 		t.Fatalf("size mismatch with failed digest: incomplete=%v findings=%+v", incomplete, got)
 	}
 }
+
+// rpm prints only the link flag when a link replaces a packaged program.
+func TestProgramReplacedByLinkIsReported(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sudo")
+	if err := os.Symlink(packagedProgram(t, 0o755), path); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(t.TempDir(), "mtab")
+	if err := os.WriteFile(config, []byte("proc /proc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withPackageTools(t, false, map[string]toolReply{
+		"rpm -q": {"csm rpm 100755 /nonexistent/rpm\ncsm sudo 104755 " + path + "\n", nil},
+		"rpm -V": {"....L....    " + path + "\n....L....    " + config + "\n", packageExit(t, 1)},
+	})
+	got, incomplete := integrityIncomplete(rpmTools.checkPackages, "sudo")
+	if len(got) != 1 || incomplete || !strings.Contains(got[0].Message, path) {
+		t.Fatalf("incomplete=%v findings=%+v, want the replaced program only", incomplete, got)
+	}
+	if res := VerifyFinding("rpm_integrity", got[0].Message, ""); !res.Checked || res.Resolved {
+		t.Errorf("re-check of a replaced program: %+v", res)
+	}
+}

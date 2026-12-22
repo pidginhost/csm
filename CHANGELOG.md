@@ -28,6 +28,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Cron, mail filter and forwarder files too large to check are now reported.
 - Incomplete package scans and re-checks now keep earlier findings about changed programs, libraries and unexpected privileges.
 - System package checks now cover more login, privilege, init, cron, shell and crypto packages, and report added setuid and setgid bits.
+- System package checks now report a packaged program that was replaced by a link.
 
 ### Fixed
 
