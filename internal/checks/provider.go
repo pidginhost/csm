@@ -201,7 +201,7 @@ func readRegularFileHead(path string, limit int64) (data []byte, truncated bool,
 // readLinkedFileHead is readRegularFileHead for a file sites may link to. It
 // follows the link, but only to a regular file outside kernel filesystems.
 func readLinkedFileHead(path string, limit int64) (data []byte, truncated bool, err error) {
-	return openedFileHead(path, limit, func(realOS) (*os.File, error) { return openSiteSettings(path, true) })
+	return openedFileHead(path, limit, func(realOS) (*os.File, error) { return openSiteSettings(path) })
 }
 
 func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error)) (data []byte, truncated bool, err error) {

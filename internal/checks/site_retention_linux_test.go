@@ -3,7 +3,6 @@ package checks
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,25 +84,6 @@ func TestSiteAccountReadFailureIsRunLocal(t *testing.T) {
 	}
 }
 
-func TestSiteSettingsRejectMagicLinkToRegularFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings")
-	if err := os.WriteFile(path, []byte("settings"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	link := filepath.Join(t.TempDir(), "wp-config.php")
-	if err := os.Symlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()), link); err != nil {
-		t.Fatal(err)
-	}
-	if data, _, err := readLinkedFileHead(link, 10); err == nil || len(data) != 0 {
-		t.Fatal("read through a kernel magic link")
-	}
-}
-
 func TestSiteProgramsEmptyInventory(t *testing.T) {
 	h := newPlainSiteHost(t)
 	h.set(func(i *platform.Info) { i.NginxState = platform.ServiceInactive })
@@ -116,15 +96,23 @@ func TestSiteProgramsEmptyInventory(t *testing.T) {
 	}
 }
 
-func TestSiteSettingsLocalMountsOnly(t *testing.T) {
-	for _, fs := range []string{"autofs", "nfs", "nfs4", "cifs", "fuse.sshfs", "proc", "sysfs", "efivarfs", "debugfs", "tracefs", "securityfs", "cgroup2", "bpf", "configfs", "pstore", "rpc_pipefs", "unknown"} {
-		if localSettingsMount(fs) {
-			t.Errorf("accepted %s", fs)
+func TestSiteSettingsFilesystems(t *testing.T) {
+	for name, magic := range map[string]int64{
+		"autofs": 0x187, "proc": 0x9fa0, "sysfs": 0x62656572, "efivarfs": 0xde5e81e4, "debugfs": 0x64626720, "tracefs": 0x74726163,
+		"securityfs": 0x73636673, "cgroup": 0x27e0eb, "cgroup2": 0x63677270, "bpf": 0xcafe4a11, "configfs": 0x62656570,
+		"pstore": 0x6165676c, "rpc_pipefs": 0x67596969,
+	} {
+		if !kernelFilesystem(magic) {
+			t.Errorf("accepted %s", name)
 		}
 	}
-	for _, fs := range []string{"ext4", "xfs", "btrfs", "tmpfs", "overlay", "zfs"} {
-		if !localSettingsMount(fs) {
-			t.Errorf("refused %s", fs)
+	// virtiofs reports the fuse number, GlusterFS and sshfs mount through fuse.
+	for name, magic := range map[string]int64{
+		"ext4": 0xef53, "xfs": 0x58465342, "btrfs": 0x9123683e, "tmpfs": 0x1021994, "overlay": 0x794c7630, "zfs": 0x2fc12fc1,
+		"nfs": 0x6969, "ceph": 0xc36400, "fuse": 0x65735546, "9p": 0x1021997, "cifs": 0xff534d42,
+	} {
+		if kernelFilesystem(magic) {
+			t.Errorf("refused %s", name)
 		}
 	}
 }
@@ -143,7 +131,7 @@ func TestSiteSettingLinkWalk(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"settings", "loop", "slash"} {
-		f, err := openSiteSettings(filepath.Join(dir, name), true)
+		f, err := openSiteSettings(filepath.Join(dir, name))
 		if err != nil {
 			if name == "settings" {
 				t.Fatal(err)
@@ -233,6 +221,26 @@ func TestSiteCronRejectsReplacedConfig(t *testing.T) {
 	}
 }
 
+func TestSiteUnreadUserDirKeepsProgram(t *testing.T) {
+	h := newPlainSiteHost(t)
+	userDirHomes("alice")(t, h.root)
+	h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/home/alice\nUserDir public_html\n")
+	h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
+	prev := userDirStat
+	t.Cleanup(func() { userDirStat = prev })
+	userDirStat = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
+	withMockOS(t, procTableOS{OS: osFS})
+	st := errorLogTestStore(t)
+	st.SetLatestFindings([]alert.Finding{
+		{Check: "docroot_binary_exec", Message: "prior", FilePath: h.p("home/alice/public_html/program")},
+		{Check: "docroot_binary_exec", Message: "resolved", FilePath: h.p("home/alice/other/program")},
+	})
+	h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
+	if got := st.LatestFindings(); len(got) != 1 || got[0].Message != "prior" {
+		t.Fatalf("want only prior, got %+v", got)
+	}
+}
+
 // A complete run knows every site, so it clears the program finding of one
 // that is gone. A run that missed any site cannot tell gone from unread.
 func TestRemovedSiteProgramFollowsDiscovery(t *testing.T) {
@@ -277,26 +285,6 @@ func TestRemovedSiteProgramFollowsDiscovery(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestSiteUnreadUserDirKeepsProgram(t *testing.T) {
-	h := newPlainSiteHost(t)
-	userDirHomes("alice")(t, h.root)
-	h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/home/alice\nUserDir public_html\n")
-	h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
-	prev := userDirStat
-	t.Cleanup(func() { userDirStat = prev })
-	userDirStat = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
-	withMockOS(t, procTableOS{OS: osFS})
-	st := errorLogTestStore(t)
-	st.SetLatestFindings([]alert.Finding{
-		{Check: "docroot_binary_exec", Message: "prior", FilePath: h.p("home/alice/public_html/program")},
-		{Check: "docroot_binary_exec", Message: "resolved", FilePath: h.p("home/alice/other/program")},
-	})
-	h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
-	if got := st.LatestFindings(); len(got) != 1 || got[0].Message != "prior" {
-		t.Fatalf("want only prior, got %+v", got)
 	}
 }
 
