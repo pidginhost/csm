@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -352,7 +353,7 @@ type FileMonitor struct {
 	stopCh    chan struct{} // internal stop channel
 	wg        sync.WaitGroup
 
-	// Per-path alert deduplication: "check:filepath" → last alert time
+	// "check:filepath" maps to a pending alert or the last enqueue time.
 	alertDedup sync.Map
 
 	// tmpVouches holds the temp work directories a proven writer wrote into.
@@ -998,15 +999,15 @@ func (fm *FileMonitor) handleQueueOverflow() {
 // reportQueueOverflow emits the kernel-overflow finding at most once per minute.
 func (fm *FileMonitor) reportQueueOverflow() {
 	fm.overflowReportMu.Lock()
+	defer fm.overflowReportMu.Unlock()
 	if !fm.lastOverflowReport.IsZero() && time.Since(fm.lastOverflowReport) < time.Minute {
-		fm.overflowReportMu.Unlock()
 		return
 	}
-	fm.lastOverflowReport = time.Now()
-	fm.overflowReportMu.Unlock()
-	fm.sendAlert(alert.Warning, "fanotify_kernel_overflow",
+	if fm.sendAlert(alert.Warning, "fanotify_kernel_overflow",
 		"fanotify kernel event queue overflowed; file events were dropped by the kernel and cannot be recovered by path",
-		"The kernel notification queue filled during a storm (bulk unzip, backup restore, or high-volume attack) and dropped events before the reader could drain them. Files touched during the overflow that are not written again are only covered by the next scheduled deep scan. A reconcile of directories that also saw analyzer-queue drops has been triggered.")
+		"The kernel notification queue filled during a storm (bulk unzip, backup restore, or high-volume attack) and dropped events before the reader could drain them. Files touched during the overflow that are not written again are only covered by the next scheduled deep scan. A reconcile of directories that also saw analyzer-queue drops has been triggered.") {
+		fm.lastOverflowReport = time.Now()
+	}
 }
 
 // drainAndClose drains the analyzerCh and waits for workers to finish.
@@ -1536,9 +1537,10 @@ func (fm *FileMonitor) reportScannerPanic(path string, r interface{}) {
 	if !fm.lastPanicAt.IsZero() && time.Since(fm.lastPanicAt) < 10*time.Minute {
 		return
 	}
-	fm.lastPanicAt = time.Now()
-	fm.sendAlertWithPath(alert.Critical, "realtime_scanner_panic",
-		fmt.Sprintf("Realtime scanner panicked on %s and skipped it: %v", path, r), "", path, "")
+	if fm.sendAlertWithPath(alert.Critical, "realtime_scanner_panic",
+		fmt.Sprintf("Realtime scanner panicked on %s and skipped it: %v", path, r), "", path, "") {
+		fm.lastPanicAt = time.Now()
+	}
 }
 
 // readFromFd reads up to maxBytes from a file descriptor at position 0.
@@ -2137,9 +2139,7 @@ func (fm *FileMonitor) checkTmpExecutable(event fileEvent, procInfo string) {
 				// even when a top-level file has no directory group.
 				dedupPath = work + "\x00maintenance"
 			}
-			if fm.prepareFileFindingWithDedup(&finding, dedupPath) {
-				fm.enqueuePreparedFileFinding(finding, dedupPath)
-			}
+			fm.sendFileFindingWithDedup(finding, dedupPath)
 		}
 	}
 }
@@ -2208,9 +2208,7 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 		if version == "" {
 			version = fileVersionDedupPath(path, data, scanned)
 		}
-		if fm.prepareFileFindingWithDedup(&finding, version) {
-			fm.enqueuePreparedFileFinding(finding, version)
-		}
+		fm.sendFileFindingWithDedup(finding, version)
 	}
 
 	fm.sendShieldOverrideAlerts(path, data, procInfo)
@@ -3116,13 +3114,14 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			// Non-critical: dedup by rule+directory so 30 files in the same
 			// plugin matching the same rule produce one alert, not 30.
 			// Critical matches always alert per-file (real path for quarantine).
-			suppressed := false
-			dirKey, claimed := "", time.Now()
+			dirKey := ""
 			if sev != alert.Critical {
 				dirKey = m.RuleName + ":" + filepath.Dir(path)
-				suppressed = !fm.shouldAlertAt("signature_match_realtime", dirKey, claimed)
 			}
-			if !suppressed {
+			var qPath string
+			var quarantined bool
+			var paused *alert.Finding
+			fm.withAlertCooldown("signature_match_realtime", dirKey, time.Now(), func() bool {
 				details := fmt.Sprintf("Category: %s\nDescription: %s\nMatched: %s",
 					m.Category, m.Description, strings.Join(m.Matched, ", "))
 				details += signatures.ReferencedPayloadDetail(data)
@@ -3134,9 +3133,6 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 					FilePath:    path,
 					ProcessInfo: procInfo,
 				}
-				var qPath string
-				var quarantined bool
-				var paused *alert.Finding
 				if sev == alert.Critical {
 					// Capture provenance before remediation can remove the source.
 					checks.StampContentFingerprint(&finding)
@@ -3144,19 +3140,17 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				}
 				// Publish after the inline decision so delivery sees its budget
 				// provenance. A rejected window can still get full-file validation.
-				if !fm.sendFileFinding(finding) && dirKey != "" {
-					fm.releaseCooldown(finding.Check, dirKey, claimed)
-				}
-				if paused != nil && !alert.TryEnqueue(fm.alertCh, *paused) {
-					atomic.AddInt64(&fm.droppedAlerts, 1)
-				}
-				if quarantined {
-					fm.recordDropperQuarantine(path, fd)
-					fm.sendAlert(alert.Critical, "auto_response",
-						fmt.Sprintf("AUTO-QUARANTINE (inline): %s moved to quarantine", path),
-						fmt.Sprintf("Quarantined to: %s\nRule: %s", qPath, m.RuleName))
-					return contentScanResult{matched: true, complete: true}
-				}
+				return fm.sendFileFinding(finding)
+			})
+			if paused != nil {
+				fm.enqueueFinding(*paused)
+			}
+			if quarantined {
+				fm.recordDropperQuarantine(path, fd)
+				fm.sendAlert(alert.Critical, "auto_response",
+					fmt.Sprintf("AUTO-QUARANTINE (inline): %s moved to quarantine", path),
+					fmt.Sprintf("Quarantined to: %s\nRule: %s", qPath, m.RuleName))
+				return contentScanResult{matched: true, complete: true}
 			}
 		}
 	}
@@ -3237,10 +3231,8 @@ func (fm *FileMonitor) reportYARAScanError(path string, err error) {
 	}
 }
 
-// M7 - sendAlert uses droppedAlerts counter, separate from droppedEvents.
-// No dedup - only used for system-level alerts (overflow reporting) that are
-// already ticker-gated. File-related alerts should use sendAlertWithPath.
-// It reports whether the alert was queued.
+// sendAlert reports whether a system alert was queued. Callers own any
+// rate limit. File findings use sendAlertWithPath for per-path deduplication.
 func (fm *FileMonitor) sendAlert(severity alert.Severity, check, message, details string) bool {
 	finding := alert.Finding{
 		Severity:  severity,
@@ -3249,6 +3241,10 @@ func (fm *FileMonitor) sendAlert(severity alert.Severity, check, message, detail
 		Details:   details,
 		Timestamp: time.Now(),
 	}
+	return fm.enqueueFinding(finding)
+}
+
+func (fm *FileMonitor) enqueueFinding(finding alert.Finding) bool {
 	if !alert.TryEnqueue(fm.alertCh, finding) {
 		atomic.AddInt64(&fm.droppedAlerts, 1)
 		return false
@@ -3259,8 +3255,8 @@ func (fm *FileMonitor) sendAlert(severity alert.Severity, check, message, detail
 // sendAlertWithPath is like sendAlert but also sets the FilePath and
 // ProcessInfo fields for structured propagation to auto-response.
 // Applies per-path deduplication to prevent alert storms from rapid writes.
-func (fm *FileMonitor) sendAlertWithPath(severity alert.Severity, check, message, details, filePath, processInfo string) {
-	fm.sendFileFinding(alert.Finding{
+func (fm *FileMonitor) sendAlertWithPath(severity alert.Severity, check, message, details, filePath, processInfo string) bool {
+	return fm.sendFileFinding(alert.Finding{
 		Severity:    severity,
 		Check:       check,
 		Message:     message,
@@ -3286,19 +3282,21 @@ func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.F
 		ProcessInfo: processInfo,
 	}
 	dedupPath := fileVersionDedupPath(filePath, data, scanned)
-	if !fm.prepareFileFindingWithDedup(&finding, dedupPath) {
-		return
-	}
-	if scanned == nil {
-		fm.enqueuePreparedFileFinding(finding, dedupPath)
-		return
-	}
-	qPath, quarantined, paused := inlineQuarantineConfirmedPHP(
-		fm.currentCfg(), &finding, filePath, data, scanned, fd,
-	)
-	fm.enqueuePreparedFileFinding(finding, dedupPath)
-	if paused != nil && !alert.TryEnqueue(fm.alertCh, *paused) {
-		atomic.AddInt64(&fm.droppedAlerts, 1)
+	var qPath string
+	var quarantined bool
+	var paused *alert.Finding
+	fm.withAlertCooldown(check, dedupPath, time.Now(), func() bool {
+		finding.Timestamp = time.Now()
+		checks.StampContentFingerprint(&finding)
+		if scanned != nil {
+			qPath, quarantined, paused = inlineQuarantineConfirmedPHP(
+				fm.currentCfg(), &finding, filePath, data, scanned, fd,
+			)
+		}
+		return fm.enqueueFinding(finding)
+	})
+	if paused != nil {
+		fm.enqueueFinding(*paused)
 	}
 	if !quarantined {
 		return
@@ -3316,19 +3314,15 @@ func (fm *FileMonitor) sendFileFinding(finding alert.Finding) bool {
 		// within the path cooldown. Let persistent dedup see that evidence.
 		dedupPath = finding.Key()
 	}
-	return fm.prepareFileFindingWithDedup(&finding, dedupPath) && fm.enqueuePreparedFileFinding(finding, dedupPath)
+	return fm.sendFileFindingWithDedup(finding, dedupPath)
 }
 
-// prepareFileFindingWithDedup starts the cooldown of dedupPath. The finding's
-// timestamp identifies that claim for enqueuePreparedFileFinding.
-func (fm *FileMonitor) prepareFileFindingWithDedup(finding *alert.Finding, dedupPath string) bool {
-	now := time.Now()
-	if !fm.shouldAlertAt(finding.Check, dedupPath, now) {
-		return false
-	}
-	finding.Timestamp = now
-	checks.StampContentFingerprint(finding)
-	return true
+func (fm *FileMonitor) sendFileFindingWithDedup(finding alert.Finding, dedupPath string) bool {
+	return fm.withAlertCooldown(finding.Check, dedupPath, time.Now(), func() bool {
+		finding.Timestamp = time.Now()
+		checks.StampContentFingerprint(&finding)
+		return fm.enqueueFinding(finding)
+	})
 }
 
 func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string {
@@ -3342,46 +3336,60 @@ func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string 
 	return fmt.Sprintf("%s\x00%d:%d:%x", path, scanned.Size(), scanned.ModTime().UnixNano(), digest)
 }
 
-// enqueuePreparedFileFinding queues a finding prepared with the same
-// dedupPath. A dropped finding gives its cooldown back, so the next event
-// for the file is reported once the queue has room.
-func (fm *FileMonitor) enqueuePreparedFileFinding(finding alert.Finding, dedupPath string) bool {
-	if !alert.TryEnqueue(fm.alertCh, finding) {
-		atomic.AddInt64(&fm.droppedAlerts, 1)
-		fm.releaseCooldown(finding.Check, dedupPath, finding.Timestamp)
-		return false
-	}
-	return true
+// The pointer identifies a single sender even if its deadline already
+// expired and the context returned a shared closed channel.
+type pendingAlert struct {
+	done <-chan struct{}
 }
 
-// shouldAlertAt returns true if this check+path combination hasn't been alerted
-// recently, and starts its cooldown at now. Prevents duplicate alerts from
-// rapid writes to the same file.
-// Uses LoadOrStore for atomic initial insertion to avoid TOCTOU races
-// between concurrent analyzer workers.
-func (fm *FileMonitor) shouldAlertAt(check, filePath string, now time.Time) bool {
-	if filePath == "" {
-		return true // no path = no dedup possible
+// Workers sharing a key wait for the enqueue decision, never for queue space.
+// Only a successful send starts a cooldown. Keep the claim independent of the
+// finding, which inline quarantine can update before the send.
+func (fm *FileMonitor) withAlertCooldown(check, path string, now time.Time, send func() bool) (queued bool) {
+	if path == "" {
+		return send()
 	}
-	key := check + ":" + filePath
+	key := check + ":" + path
 	for {
-		v, loaded := fm.alertDedup.LoadOrStore(key, now)
-		if !loaded {
-			return true
+		prev, loaded := fm.alertDedup.Load(key)
+		if loaded {
+			switch v := prev.(type) {
+			case time.Time:
+				if now.Sub(v) < alertDedupTTL {
+					return false
+				}
+			case *pendingAlert:
+				<-v.done
+				now = time.Now()
+			}
 		}
-		if now.Sub(v.(time.Time)) < alertDedupTTL {
-			return false
-		}
-		if fm.alertDedup.CompareAndSwap(key, v, now) {
-			return true
-		}
-	}
-}
 
-// releaseCooldown undoes the shouldAlertAt claim made at claimed. A claim that
-// has since expired and been taken again stays.
-func (fm *FileMonitor) releaseCooldown(check, filePath string, claimed time.Time) {
-	fm.alertDedup.CompareAndDelete(check+":"+filePath, claimed)
+		// A stalled sender holds the key for at most the original TTL.
+		// All contenders share its deadline and wake early on completion.
+		ctx, cancel := context.WithDeadline(context.Background(), now.Add(alertDedupTTL))
+		claim := &pendingAlert{done: ctx.Done()}
+		var acquired bool
+		if loaded {
+			acquired = fm.alertDedup.CompareAndSwap(key, prev, claim)
+		} else {
+			_, exists := fm.alertDedup.LoadOrStore(key, claim)
+			acquired = !exists
+		}
+		if !acquired {
+			cancel()
+			continue
+		}
+		defer cancel()
+		defer func() {
+			// A late sender must leave a replacement claim intact.
+			if queued {
+				fm.alertDedup.CompareAndSwap(key, claim, time.Now())
+			} else {
+				fm.alertDedup.CompareAndDelete(key, claim)
+			}
+		}()
+		return send()
+	}
 }
 
 // M7 - overflowReporter reports dropped events and alerts separately.
@@ -3433,7 +3441,7 @@ func (fm *FileMonitor) overflowReporter() {
 			// Evict stale dedup entries every minute
 			now := time.Now()
 			fm.alertDedup.Range(func(key, value any) bool {
-				if now.Sub(value.(time.Time)) > alertDedupTTL {
+				if at, ok := value.(time.Time); ok && now.Sub(at) > alertDedupTTL {
 					fm.alertDedup.CompareAndDelete(key, value)
 				}
 				return true

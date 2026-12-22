@@ -583,13 +583,9 @@ func (p *placementFID) send(ev placementEvent) {
 // rescan them.
 func (fm *FileMonitor) reportPlacementOverflow() {
 	const check = "fanotify_kernel_overflow"
-	now := time.Now()
-	if !fm.shouldAlertAt(check, "placement", now) {
-		return
-	}
-	if !fm.sendAlert(alert.Warning, check,
-		"fanotify placement event queue overflowed; files moved or linked into watched trees during the overflow were not checked",
-		"The kernel queue for rename and hard-link events filled and dropped events before the reader could drain them. Files placed during the overflow are only covered by the next scheduled deep scan.") {
-		fm.releaseCooldown(check, "placement", now)
-	}
+	fm.withAlertCooldown(check, "placement", time.Now(), func() bool {
+		return fm.sendAlert(alert.Warning, check,
+			"fanotify placement event queue overflowed; files moved or linked into watched trees during the overflow were not checked",
+			"The kernel queue for rename and hard-link events filled and dropped events before the reader could drain them. Files placed during the overflow are only covered by the next scheduled deep scan.")
+	})
 }

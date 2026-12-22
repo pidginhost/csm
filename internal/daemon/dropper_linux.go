@@ -371,11 +371,12 @@ func (fm *FileMonitor) reportDropperOverflow() {
 		return
 	}
 	dropped := total - fm.dropperOverflowReported
-	fm.dropperOverflowReported = total
-	fm.lastDropperOverflowReport = now
-	fm.sendAlert(alert.Warning, "self_deleting_dropper_overflow",
+	if fm.sendAlert(alert.Warning, "self_deleting_dropper_overflow",
 		"self-deleting-dropper tracker is full; some short-lived files were not tracked",
-		fmt.Sprintf("A create/delete storm exceeded the tracker capacity. %d candidate(s) were dropped since the prior report; those files are only covered by the next scheduled deep scan.", dropped))
+		fmt.Sprintf("A create/delete storm exceeded the tracker capacity. %d candidate(s) were dropped since the prior report; those files are only covered by the next scheduled deep scan.", dropped)) {
+		fm.dropperOverflowReported = total
+		fm.lastDropperOverflowReport = now
+	}
 }
 
 // statxBirthFromFD returns the file birth time for an open fd when the

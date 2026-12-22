@@ -59,9 +59,7 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	if dedupKey != "" {
 		// Keep one alert identity per removal, but each new write needs
 		// its own chance at cleaning even if an earlier one was refused.
-		if fm.prepareFileFindingWithDedup(&f, dedupKey) {
-			fm.enqueuePreparedFileFinding(f, dedupKey)
-		}
+		fm.sendFileFindingWithDedup(f, dedupKey)
 		if auditDirectives {
 			// Keep the writer evidence even if the removal key expires.
 			fm.checkHtaccess(event.fd, event.path, procInfo)

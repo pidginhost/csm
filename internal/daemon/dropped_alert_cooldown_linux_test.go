@@ -6,10 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -39,6 +43,10 @@ func TestDroppedAlertStartsNoCooldown(t *testing.T) {
 			path := filepath.Join(dir, ".htaccess")
 			fm.checkHtaccess(openRawFd(t, path), path, "")
 		}},
+		"restored htaccess": {checks.RemovedFileRestoredCheck, func(t *testing.T, fm *FileMonitor, dir string) {
+			path := filepath.Join(dir, ".htaccess")
+			fm.checkRemovedFileRestored(fileEvent{path: path, fd: openRawFd(t, path), pid: writerPID}, "")
+		}},
 		"signature shared by a directory": {"signature_match_realtime", func(_ *testing.T, fm *FileMonitor, dir string) {
 			fm.runSignatureScan([]byte(php), filepath.Join(dir, "a.php"), ".php", "")
 		}},
@@ -48,6 +56,12 @@ func TestDroppedAlertStartsNoCooldown(t *testing.T) {
 		"placement overflow": {"fanotify_kernel_overflow", func(_ *testing.T, fm *FileMonitor, _ string) {
 			fm.reportPlacementOverflow()
 		}},
+		"kernel overflow": {"fanotify_kernel_overflow", func(_ *testing.T, fm *FileMonitor, _ string) {
+			fm.reportQueueOverflow()
+		}},
+		"scanner panic": {"realtime_scanner_panic", func(_ *testing.T, fm *FileMonitor, dir string) {
+			fm.reportScannerPanic(filepath.Join(dir, "a.php"), "test panic")
+		}},
 		"YARA scan error": {"yara_realtime_scan_error", func(_ *testing.T, fm *FileMonitor, dir string) {
 			fm.reportYARAScanError(filepath.Join(dir, "a.php"), errors.New("scan failed"))
 		}},
@@ -55,6 +69,12 @@ func TestDroppedAlertStartsNoCooldown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			useRealtimeRules(t, realtimeHighRule)
 			dir := t.TempDir()
+			if tc.check == checks.RemovedFileRestoredCheck {
+				path := filepath.Join(dir, ".htaccess")
+				removed := removalOf(path, injectedHtaccess, 1)
+				removed.Action = "clean"
+				stubRemovedFileAt(t, map[string]checks.RemovedFile{path: removed})
+			}
 			for file, body := range map[string]string{"a.php": php, ".htaccess": injectedHtaccess} {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
 					t.Fatal(err)
@@ -64,9 +84,11 @@ func TestDroppedAlertStartsNoCooldown(t *testing.T) {
 			fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch, stopCh: make(chan struct{})}
 
 			ch <- alert.Finding{Check: "filler"}
-			tc.raise(t, fm, dir)
-			if fm.droppedAlerts == 0 {
-				t.Fatal("the full queue dropped nothing")
+			for i := int64(1); i <= 2; i++ {
+				tc.raise(t, fm, dir)
+				if fm.droppedAlerts != i {
+					t.Fatalf("dropped %d alerts after %d attempts", fm.droppedAlerts, i)
+				}
 			}
 			<-ch
 			tc.raise(t, fm, dir)
@@ -83,6 +105,108 @@ func TestDroppedAlertStartsNoCooldown(t *testing.T) {
 				t.Fatal("a delivered alert started no cooldown")
 			}
 		})
+	}
+}
+
+func TestAlertCooldownStartsAtEnqueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fm := newTestFileMonitor(t)
+		fm.reportUnresolvedOnDevice(1, func() string {
+			time.Sleep(alertDedupTTL / 2)
+			return "first"
+		})
+		time.Sleep(alertDedupTTL / 2)
+		fm.reportUnresolvedOnDevice(1, func() string { return "early" })
+		if len(fm.alertCh) != 1 {
+			t.Fatal("time spent preparing the alert shortened its cooldown")
+		}
+		time.Sleep(alertDedupTTL / 2)
+		fm.reportUnresolvedOnDevice(1, func() string { return "due" })
+		if len(fm.alertCh) != 2 {
+			t.Fatal("cooldown did not expire after enqueue")
+		}
+	})
+}
+
+func TestDroppedDropperOverflowKeepsUnreportedLosses(t *testing.T) {
+	fm := newDropperWiringTestMonitor(t.TempDir(), time.Minute)
+	fm.dropper.tr.maxTracked = 0
+	ch := make(chan alert.Finding, 1)
+	fm.alertCh = ch
+	ch <- alert.Finding{}
+	for i := uint64(1); i <= 2; i++ {
+		fm.dropper.tr.Observe(dropperCandidate{Path: "/x.php", Device: 1, Inode: i})
+		fm.reportDropperOverflow()
+	}
+	if fm.droppedAlerts != 2 || fm.dropperOverflowReported != 0 {
+		t.Fatalf("dropped %d warnings and marked %d losses reported", fm.droppedAlerts, fm.dropperOverflowReported)
+	}
+	<-ch
+	fm.reportDropperOverflow()
+	select {
+	case f := <-ch:
+		if f.Check != "self_deleting_dropper_overflow" || !strings.Contains(f.Details, "2 candidate(s)") {
+			t.Fatalf("expected both losses in one warning, got %+v", f)
+		}
+	default:
+		t.Fatal("lost the pending overflow warning")
+	}
+}
+
+func TestDroppedConfirmedPHPUsesOriginalClaim(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.php")
+	body := []byte("<?php echo 1;")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd := openRawFd(t, path)
+	info := scannedIdentity(fd)
+	old := inlineQuarantineConfirmedPHP
+	t.Cleanup(func() { inlineQuarantineConfirmedPHP = old })
+	stamp := time.Now().UTC()
+	inlineQuarantineConfirmedPHP = func(_ *config.Config, f *alert.Finding, _ string, _ []byte, _ os.FileInfo, _ int) (string, bool, *alert.Finding) {
+		f.Timestamp = stamp
+		return "", false, nil
+	}
+	ch := make(chan alert.Finding, 1)
+	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
+	raise := func() {
+		fm.sendConfirmedPHPFinding(fd, body, info, "webshell_content_realtime", "m", "", path, "")
+	}
+	ch <- alert.Finding{}
+	raise()
+	<-ch
+	raise()
+	if fm.droppedAlerts != 1 || len(ch) != 1 || (<-ch).Timestamp != stamp {
+		t.Fatal("timestamp change during quarantine lost the retry or its updated timestamp")
+	}
+}
+
+func TestConcurrentFileAlertsCountEachDrop(t *testing.T) {
+	ch := make(chan alert.Finding, 1)
+	fm := &FileMonitor{alertCh: ch}
+	const workers = 32
+	burst := func() {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range workers {
+			wg.Go(func() {
+				<-start
+				fm.sendAlertWithPath(alert.High, "c", "m", "", "/a.php", "")
+			})
+		}
+		close(start)
+		wg.Wait()
+	}
+	ch <- alert.Finding{}
+	burst()
+	if fm.droppedAlerts != workers {
+		t.Fatalf("dropped %d alerts, want %d", fm.droppedAlerts, workers)
+	}
+	<-ch
+	burst()
+	if len(ch) != 1 || fm.droppedAlerts != workers {
+		t.Fatalf("after recovery queued %d, total drops %d", len(ch), fm.droppedAlerts)
 	}
 }
 
@@ -110,11 +234,17 @@ func TestHeldBackSignatureStartsNoDirectoryCooldown(t *testing.T) {
 func TestLateDropKeepsNewerCooldown(t *testing.T) {
 	fm := newTestFileMonitor(t)
 	old := time.Now().Add(-2 * alertDedupTTL)
-	if !fm.shouldAlertAt("c", "/a.php", old) || !fm.shouldAlert("c", "/a.php") {
-		t.Fatal("expired cooldown was not claimed again")
-	}
-	fm.releaseCooldown("c", "/a.php", old)
+	fm.withAlertCooldown("c", "/a.php", old, func() bool {
+		if !fm.shouldAlert("c", "/a.php") {
+			t.Fatal("expired cooldown was not claimed again")
+		}
+		return false
+	})
 	if fm.shouldAlert("c", "/a.php") {
 		t.Fatal("a late drop released a newer cooldown")
 	}
+}
+
+func (fm *FileMonitor) shouldAlertAt(check, path string, now time.Time) bool {
+	return fm.withAlertCooldown(check, path, now, func() bool { return true })
 }
