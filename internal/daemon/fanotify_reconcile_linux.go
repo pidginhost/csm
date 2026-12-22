@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
@@ -285,13 +287,18 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 }
 
 func (fm *FileMonitor) reconcileFile(path string) bool {
-	// #nosec G304 -- path is a candidate in a directory recorded after a dropped event; its original event fd is no longer available.
-	file, err := os.Open(path)
+	// The original event fd is gone. Never wait for a FIFO's writer: one FIFO
+	// would end recovery for the whole host.
+	// #nosec G304 -- path is a candidate in a directory recorded after a dropped event.
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
 	// Close per file, including panic, rather than retaining the whole batch's fds.
 	defer func() { _ = file.Close() }()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return err == nil
+	}
 	// #nosec G115 -- Linux file descriptors are nonnegative int32 values and fit Go int.
 	fileAnalyzer(fm, fileEvent{path: path, fd: int(file.Fd())})
 	return true

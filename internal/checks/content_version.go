@@ -123,17 +123,19 @@ const contentFingerprintMaxBytes = 16 << 20 // 16 MiB
 // FileContentSHA256 returns the hex SHA-256 of the whole file, or "" if the
 // file cannot be read, is not a regular file, or exceeds the size cap.
 func FileContentSHA256(path string) string {
-	info, err := osFS.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > contentFingerprintMaxBytes {
-		return ""
-	}
-	f, err := osFS.Open(path)
+	f, err := openTenantRegularFile(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() > contentFingerprintMaxBytes {
+		return ""
+	}
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	// One byte past the cap shows a file that grew while it was read.
+	n, err := io.Copy(h, io.LimitReader(f, contentFingerprintMaxBytes+1))
+	if err != nil || n > contentFingerprintMaxBytes {
 		return ""
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -535,8 +536,14 @@ func isHighConfidenceRealtimeMatch(f alert.Finding, path string, data []byte) bo
 	}
 
 	if data == nil {
-		var err error
-		data, err = osFS.ReadFile(path)
+		// The account can swap the reported file before this runs on the
+		// alert dispatcher: never wait on a FIFO or load a file without end.
+		file, err := openTenantRegularFile(path)
+		if err != nil {
+			return false
+		}
+		defer file.Close()
+		data, err = io.ReadAll(io.LimitReader(file, contentFingerprintMaxBytes))
 		if err != nil {
 			return false
 		}
