@@ -220,20 +220,43 @@ type Target struct {
 }
 
 func OpenTarget(rootPath, relative string, createParents bool) (*Target, error) {
-	if !filepath.IsLocal(relative) || filepath.Clean(relative) != relative || relative == "." {
-		return nil, fmt.Errorf("invalid relative restore path %q", relative)
+	// Report a bad name before the root is touched.
+	if err := validTarget(relative); err != nil {
+		return nil, err
 	}
 	root, err := openTargetRoot(rootPath)
 	if err != nil {
 		return nil, err
 	}
-	relDir := filepath.Dir(relative)
-	parent, err := root.walk(relDir, createParents)
-	if err != nil {
-		_ = root.Close()
+	defer func() { _ = root.Close() }()
+	return OpenTargetIn(root, relative, createParents)
+}
+
+func validTarget(relative string) error {
+	if !filepath.IsLocal(relative) || filepath.Clean(relative) != relative || relative == "." {
+		return fmt.Errorf("invalid relative restore path %q", relative)
+	}
+	return nil
+}
+
+// OpenTargetIn is OpenTarget beneath a root the caller already pinned and
+// checked. Missing parents are created in that directory, whatever is at its
+// path by now. The caller still owns root.
+func OpenTargetIn(root *Dir, relative string, createParents bool) (*Target, error) {
+	if err := validTarget(relative); err != nil {
 		return nil, err
 	}
-	return &Target{Parent: parent, Name: filepath.Base(relative), root: root, relDir: relDir}, nil
+	held, err := root.walk(".", false)
+	if err != nil {
+		return nil, err
+	}
+	relDir := filepath.Dir(relative)
+	parent, err := held.walk(relDir, createParents)
+	if err != nil {
+		_ = held.Close()
+		return nil, err
+	}
+	return &Target{Parent: parent, Name: filepath.Base(relative), root: held, relDir: relDir}, nil
 }
 
 func (t *Target) Close() {

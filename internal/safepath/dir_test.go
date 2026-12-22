@@ -229,3 +229,53 @@ func TestDirReadlinkReturnsTargetWithoutFollowing(t *testing.T) {
 		}
 	}
 }
+
+// The caller checks who the root belongs to before anything is created, so
+// a directory swapped in at the root's path must stay untouched.
+func TestOpenTargetInCreatesParentsOnlyInPinnedRoot(t *testing.T) {
+	base := t.TempDir()
+	rootPath := filepath.Join(base, "root")
+	if err := os.Mkdir(rootPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenDir(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if renameErr := os.Rename(rootPath, rootPath+".old"); renameErr != nil {
+		t.Fatal(renameErr)
+	}
+	if mkdirErr := os.Mkdir(rootPath, 0700); mkdirErr != nil {
+		t.Fatal(mkdirErr)
+	}
+
+	if target, openErr := OpenTargetIn(root, "missing/file", false); openErr == nil {
+		target.Close()
+		t.Fatal("missing parent opened without permission to create it")
+	}
+	for _, relative := range []string{".", "../file", "/file", "missing//file"} {
+		if target, openErr := OpenTargetIn(root, relative, true); openErr == nil {
+			target.Close()
+			t.Fatalf("relative path %q accepted", relative)
+		}
+	}
+	target, err := OpenTargetIn(root, "missing/deep/file", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, statErr := os.Stat(filepath.Join(rootPath+".old", "missing/deep")); statErr != nil || !info.IsDir() {
+		t.Fatalf("parents not created in the pinned root: %v", statErr)
+	}
+	if entries, readErr := os.ReadDir(rootPath); readErr != nil || len(entries) != 0 {
+		t.Fatalf("replacement root changed: %v, %v", entries, readErr)
+	}
+	if checkErr := target.Check(); checkErr != nil {
+		t.Fatal(checkErr)
+	}
+	// The caller keeps its own handle on the root.
+	target.Close()
+	if _, infoErr := root.Info(); infoErr != nil {
+		t.Fatalf("target closed the caller's root: %v", infoErr)
+	}
+}
