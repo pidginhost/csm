@@ -21,14 +21,7 @@ const htaccessMaxFileBytes = htaccessMaxLineBytes
 // caller knows the file exists but cannot be judged, which differs from a
 // missing file. Any other failure is returned as err.
 func readHtaccessBounded(path string) (data []byte, ok bool, err error) {
-	open := osFS.Open
-	if _, production := osFS.(realOS); production {
-		// Never wait for the writer of a FIFO an account put here.
-		open = func(name string) (*os.File, error) {
-			return os.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK, 0) // #nosec G304 -- .htaccess in a scanned directory
-		}
-	}
-	f, err := open(path)
+	f, err := osFS.Open(path)
 	if err != nil {
 		return nil, false, err
 	}

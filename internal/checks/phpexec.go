@@ -1,6 +1,8 @@
 package checks
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -78,6 +80,24 @@ func (o phpHandlerOverlay) executes(nameLower string) bool {
 		}
 	}
 	return false
+}
+
+// mergeDirHtaccess merges dir's .htaccess. One that exists but cannot be read
+// whole may carry any handler, so every file below dir is then treated as PHP.
+func (o phpHandlerOverlay) mergeDirHtaccess(dir string) (phpHandlerOverlay, error) {
+	data, ok, err := readHtaccessBounded(filepath.Join(dir, ".htaccess"))
+	switch {
+	case ok:
+		return o.mergeHtaccess(data), nil
+	case os.IsNotExist(err):
+		return o, nil
+	case errors.Is(err, errNonRegularFile):
+		// Not a failed read: one account's FIFO must not leave the scan of
+		// the whole host incomplete.
+		err = nil
+	}
+	o.scanAll = true
+	return o, err
 }
 
 // mergeHtaccess returns a new overlay combining the receiver (inherited from

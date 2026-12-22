@@ -1,0 +1,7 @@
+//go:build !linux
+
+package checks
+
+import "os"
+
+func openReadable(name string) (*os.File, error) { return os.Open(name) } // #nosec G304 -- see provider.go

@@ -114,7 +114,13 @@ func TestRetiredFileIndexNamesSurviveReadErrors(t *testing.T) {
 						}
 						return os.ReadFile(path)
 					},
-					open: os.Open, lstat: os.Lstat,
+					open: func(path string) (*os.File, error) {
+						if failure == "htaccess" && path == failedPath {
+							return nil, os.ErrPermission
+						}
+						return os.Open(path)
+					},
+					lstat: os.Lstat,
 				})
 				cfg := &config.Config{StatePath: filepath.Join(base, "state")}
 				// Retry with unchanged directory mtimes: a failed walk must not

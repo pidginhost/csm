@@ -36,8 +36,14 @@ type realOS struct{}
 var errNonRegularFile = errors.New("not a regular file")
 var errFileChanged = errors.New("file changed while reading")
 
-// #nosec G304 -- filesystem abstraction; check functions pass trusted paths.
-func (realOS) ReadFile(name string) ([]byte, error)       { return os.ReadFile(name) }
+func (realOS) ReadFile(name string) ([]byte, error) {
+	f, err := openReadable(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
 func (realOS) ReadDir(name string) ([]os.DirEntry, error) { return os.ReadDir(name) }
 func (realOS) Stat(name string) (os.FileInfo, error)      { return os.Stat(name) }
 func (realOS) Lstat(name string) (os.FileInfo, error)     { return os.Lstat(name) }
@@ -208,8 +214,7 @@ func readRegularFileHead(path string, limit int64) (data []byte, truncated bool,
 	return data, false, nil
 }
 
-// #nosec G304 -- filesystem abstraction; check functions pass trusted paths.
-func (realOS) Open(name string) (*os.File, error) { return os.Open(name) }
+func (realOS) Open(name string) (*os.File, error) { return openReadable(name) }
 
 // #nosec G306 -- callers pass explicit perm; intent is operator-readable mode.
 func (realOS) WriteFile(name string, data []byte, perm os.FileMode) error {

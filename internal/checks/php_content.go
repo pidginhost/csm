@@ -2238,9 +2238,7 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 	// extension to the PHP interpreter (the LEVIATHAN .htaccess trick) or who
 	// SetHandlers the whole directory must not be able to hide executable PHP
 	// behind a name the stock handler would not run. Read once per directory.
-	if htaccess, herr := osFS.ReadFile(filepath.Join(dir, ".htaccess")); herr == nil {
-		overlay = overlay.mergeHtaccess(htaccess)
-	}
+	overlay, _ = overlay.mergeDirHtaccess(dir)
 
 	for _, entry := range entries {
 		if ctx.Err() != nil {

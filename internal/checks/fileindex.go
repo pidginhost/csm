@@ -723,9 +723,8 @@ func scanDirForPHPContextWithTracker(ctx context.Context, dir string, maxDepth i
 		return
 	}
 
-	if htaccess, err := osFS.ReadFile(filepath.Join(dir, ".htaccess")); err == nil {
-		overlay = overlay.mergeHtaccess(htaccess)
-	} else if !os.IsNotExist(err) {
+	overlay, htaccessErr := overlay.mergeDirHtaccess(dir)
+	if htaccessErr != nil {
 		markCheckIncomplete(ctx, "file_index")
 	}
 	if ctx.Err() != nil {
