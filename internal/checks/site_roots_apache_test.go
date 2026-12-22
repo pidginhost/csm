@@ -240,6 +240,57 @@ func TestApacheSiteRootsDocumentRoot(t *testing.T) {
 	}, nil)
 }
 
+// mod_vhost_alias builds one directory per host name or address, so none of
+// these names a site, and an ordinary DocumentRoot beside them still does.
+func TestApacheSiteRootsVirtualTemplates(t *testing.T) {
+	const reason = ": per-host path template"
+	runApacheRootsCases(t, []apacheRootsCase{
+		{
+			name: "every directive, in the main server and in a virtual host",
+			files: map[string]string{"@/main.conf": "DocumentRoot @/m\nVirtualDocumentRoot @/hosts/%0/docs\nVirtualScriptAlias @/hosts/%0/cgi\n" +
+				"<VirtualHost *:80>\nDocumentRoot @/v\nvirtualdocumentrootip @/ip/%4\nVirtualScriptAliasIP \"@/ip/%4/my cgi\"\n</VirtualHost>\n"},
+			wantRoots: []string{"@/m = DocumentRoot @/m @/main.conf:1", "@/v = DocumentRoot @/v @/main.conf:5"},
+			wantIssues: []string{
+				"gap @/main.conf:2 VirtualDocumentRoot @/hosts/%0/docs" + reason,
+				"gap @/main.conf:3 VirtualScriptAlias @/hosts/%0/cgi" + reason,
+				"gap @/main.conf:6 VirtualDocumentRootIP @/ip/%4" + reason,
+				"gap @/main.conf:7 VirtualScriptAliasIP @/ip/%4/my cgi" + reason,
+			},
+		},
+		{
+			name: "none adds nothing and replaces an earlier template",
+			files: map[string]string{"@/main.conf": "DocumentRoot @/m\nVirtualDocumentRoot @/hosts/%0\nVirtualDocumentRootIP None\nVirtualScriptAlias none\n" +
+				"<VirtualHost *:80>\nVirtualDocumentRoot none\n</VirtualHost>\n"},
+			wantRoots: []string{"@/m = DocumentRoot @/m @/main.conf:1"},
+		},
+		{
+			name:       "the last value of a scope wins and documents and scripts are separate",
+			files:      map[string]string{"@/main.conf": "DocumentRoot @/m\nVirtualDocumentRoot @/old/%0\nVirtualScriptAlias @/cgi/%0\nVirtualDocumentRootIP @/new/%1\n"},
+			wantRoots:  []string{"@/m = DocumentRoot @/m @/main.conf:1"},
+			wantIssues: []string{"gap @/main.conf:4 VirtualDocumentRootIP @/new/%1" + reason, "gap @/main.conf:3 VirtualScriptAlias @/cgi/%0" + reason},
+		},
+		{
+			name: "conditional values stay possible beside the unconditional one",
+			files: map[string]string{"@/main.conf": "DocumentRoot @/m\n<IfModule early>\nVirtualDocumentRoot @/early/%0\n</IfModule>\nVirtualDocumentRoot none\n" +
+				"<IfModule vhost_alias_module>\nVirtualDocumentRoot @/late/%0\n</IfModule>\n"},
+			wantRoots:  []string{"@/m = DocumentRoot @/m @/main.conf:1"},
+			wantIssues: []string{"gap @/main.conf:7 VirtualDocumentRoot @/late/%0" + reason},
+		},
+		{
+			name: "variables and malformed values",
+			files: map[string]string{"@/main.conf": "DocumentRoot @/m\nVirtualDocumentRoot ${Base}/%0\nVirtualScriptAlias @/a @/b\n" +
+				"<VirtualHost *:80>\nVirtualDocumentRoot hosts/%0\nVirtualScriptAlias ${\n</VirtualHost>\n"},
+			wantRoots: []string{"@/m = DocumentRoot @/m @/main.conf:1"},
+			wantIssues: []string{
+				"gap @/main.conf:2 VirtualDocumentRoot ${Base}/%0" + reason,
+				"gap @/main.conf:3 VirtualScriptAlias : malformed directive",
+				"gap @/main.conf:5 VirtualDocumentRoot hosts/%0: malformed directive",
+				"gap @/main.conf:6 VirtualScriptAlias ${: malformed variable reference",
+			},
+		},
+	}, nil)
+}
+
 func TestApacheSiteRootsAliases(t *testing.T) {
 	runApacheRootsCases(t, []apacheRootsCase{
 		{

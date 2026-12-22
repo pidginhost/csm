@@ -301,6 +301,7 @@ func TestVariablePathIssuesStayGaps(t *testing.T) {
 		{"apache default user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME:-public_html}\n", "variable-dependent path"},
 		{"apache user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME}\n", "variable-dependent path"},
 		{"apache later user directory variable", apache, "DocumentRoot /srv/a\nUserDir /srv/a/* ${NAME}\n", "variable-dependent path"},
+		{"apache per-host template", apache, "DocumentRoot /srv/a\nVirtualDocumentRoot /srv/%0\n", "per-host path template"},
 		{"apache relative", apache, "ServerRoot ${ROOT}\nDocumentRoot a\n", "relative path with unknown ServerRoot"},
 		{"apache no root", apache, "ServerName example.test\n", "no DocumentRoot and no virtual hosts"},
 		// The include hides whole sites, not one path.

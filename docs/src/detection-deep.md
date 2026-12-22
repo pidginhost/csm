@@ -1018,7 +1018,7 @@ On a host without a panel, CSM reads the Apache and Nginx configurations to find
 
 CSM reads these directives:
 
-- Apache: `DocumentRoot`, `Alias`, `ScriptAlias`, literal `AliasMatch` and `ScriptAliasMatch` targets, and `UserDir` directory names.
+- Apache: `DocumentRoot`, `Alias`, `ScriptAlias`, literal `AliasMatch` and `ScriptAliasMatch` targets, and `UserDir` directory names. `VirtualDocumentRoot`, `VirtualDocumentRootIP`, `VirtualScriptAlias` and `VirtualScriptAliasIP` are reported but not followed. List the site directories they serve in `account_roots`.
 - Nginx: `root` and `alias` in `http` servers and their locations.
 
 CSM reads the configuration of running and failed servers. It skips stopped servers. List native LiteSpeed sites in `account_roots`.

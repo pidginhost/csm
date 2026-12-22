@@ -173,7 +173,8 @@ type apacheSiteRootExtractor struct {
 // apacheSiteRoots extracts the site root candidates of an assembled Apache
 // configuration: DocumentRoot per server scope, Alias and ScriptAlias
 // targets and UserDir folders. The issues start with the assembly's own
-// read problems. Only literal paths count; variables are never expanded.
+// read problems. Only literal paths count; variables are never expanded, and
+// mod_vhost_alias templates are only reported.
 func apacheSiteRoots(asm apacheAssembly, resolver *siteRootsResolver) ([]siteRootCandidate, []SiteIssue) {
 	if resolver == nil {
 		resolver = &siteRootsResolver{}
@@ -184,6 +185,8 @@ func apacheSiteRoots(asm apacheAssembly, resolver *siteRootsResolver) ([]siteRoo
 	}
 	vhosts := apacheVHostScopes(asm.Lines)
 	docRoots := make([]apacheSettings, len(vhosts)+1)
+	virtualDocs := make([]apacheSettings, len(vhosts)+1)
+	virtualScripts := make([]apacheSettings, len(vhosts)+1)
 	userDirs := make([]apacheUserDir, len(vhosts)+1)
 	outer := make([]string, len(vhosts)+1)
 	for _, vh := range vhosts {
@@ -196,6 +199,11 @@ func apacheSiteRoots(asm apacheAssembly, resolver *siteRootsResolver) ([]siteRoo
 		switch strings.ToLower(fields[0]) {
 		case "documentroot":
 			docRoots[ctx.VHostID].add(line, fields[1:], c)
+		// The IP form sets the same value as the name form.
+		case "virtualdocumentroot", "virtualdocumentrootip":
+			virtualDocs[ctx.VHostID].add(line, fields, c)
+		case "virtualscriptalias", "virtualscriptaliasip":
+			virtualScripts[ctx.VHostID].add(line, fields, c)
 		case "alias", "scriptalias", "aliasmatch", "scriptaliasmatch":
 			aliases = append(aliases, func() { x.alias(line, fields, ctx, c) })
 		case "userdir":
@@ -229,6 +237,13 @@ func apacheSiteRoots(asm apacheAssembly, resolver *siteRootsResolver) ([]siteRoo
 		}
 	}
 
+	// A virtual host without a template inherits the main one, which is
+	// reported once where it is declared.
+	for id := range virtualDocs {
+		for _, v := range slices.Concat(virtualDocs[id].values(), virtualScripts[id].values()) {
+			x.virtual(v)
+		}
+	}
 	for _, alias := range aliases {
 		alias()
 	}
@@ -299,6 +314,27 @@ func (x *apacheSiteRootExtractor) documentRoot(v apacheSetting, file string, lin
 			path = filepath.Join(x.asm.ServerRoot, arg)
 		}
 		x.root(path, src, nil)
+	}
+}
+
+var apacheVirtualKinds = map[string]string{
+	"virtualdocumentroot": "VirtualDocumentRoot", "virtualdocumentrootip": "VirtualDocumentRootIP",
+	"virtualscriptalias": "VirtualScriptAlias", "virtualscriptaliasip": "VirtualScriptAliasIP",
+}
+
+// virtual reports a mod_vhost_alias setting, which picks a directory for each
+// request from the host name or address. v.args starts with the directive.
+func (x *apacheSiteRootExtractor) virtual(v apacheSetting) {
+	src := SiteSource{Kind: apacheVirtualKinds[strings.ToLower(v.args[0])], File: v.line.File, Line: v.line.Line, Conditional: v.conditional}
+	if len(v.args) == 2 {
+		src.Path = v.args[1]
+	}
+	switch {
+	case strings.EqualFold(src.Path, "none"):
+	case !strings.HasPrefix(src.Path, "/") && !apacheArgumentHasVariable(src.Path):
+		x.issue(src, src.Path, "malformed directive", remedyApacheSyntax)
+	default:
+		x.dynamicPath(src, "per-host path template")
 	}
 }
 
