@@ -165,29 +165,17 @@ func wpCoreFilePathWithin(wpPath, rel string) string {
 	return filepath.Join(wpPath, clean)
 }
 
-// wpInstall admits the directory of an install. One in a discovered site can
-// be the site directory, which lookup refuses, so the lookup of wp-config.php
-// in it decides instead.
-func (s SiteTarget) wpInstall(path string) (string, bool, error) {
-	roots := effectiveFixRoots(wpVerifyAllowedRoots)
-	clean, _, exists, err := readOnlyFixPath(path, roots)
-	if s.maySelect(path, roots, err) {
-		return filepath.Clean(path), true, nil
-	}
-	return clean, exists, err
-}
-
 // verifyOutdatedPlugins re-inventories a single WordPress site with wp-cli (run
 // as the site owner) and resolves the finding when no active plugin still has
 // an available update. It is heavier than the file re-checks but read-only and
 // bounded by wpVerifyTimeout. Any failure to re-scan returns Checked:false so a
 // finding is never falsely cleared on a transient wp-cli error.
-func (s SiteTarget) verifyOutdatedPlugins(details string) VerifyResult {
+func verifyOutdatedPlugins(details string) VerifyResult {
 	wpPath := findingDetailPath(details)
 	if wpPath == "" {
 		return VerifyResult{Checked: false, Detail: "could not determine the WordPress path from the finding"}
 	}
-	clean, exists, err := s.wpInstall(wpPath)
+	clean, _, exists, err := readOnlyFixPath(wpPath, effectiveFixRoots(wpVerifyAllowedRoots))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
@@ -195,11 +183,10 @@ func (s SiteTarget) verifyOutdatedPlugins(details string) VerifyResult {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("WordPress install no longer exists: %s", clean)}
 	}
 
-	wpConfig, info, exists, pin, err := s.lookup(filepath.Join(clean, "wp-config.php"), effectiveFixRoots(wpVerifyAllowedRoots))
+	wpConfig, info, exists, err := readOnlyFixPath(filepath.Join(clean, "wp-config.php"), effectiveFixRoots(wpVerifyAllowedRoots))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
-	defer pin.close()
 	if !exists {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("WordPress install no longer present: %s", clean)}
 	}
@@ -228,23 +215,22 @@ func (s SiteTarget) verifyOutdatedPlugins(details string) VerifyResult {
 // difference is line endings, or the install is gone; any wp-cli error
 // (including modified files with no remaining extra-file line) returns
 // Checked:false.
-func (s SiteTarget) verifyWPCoreIntegrity(details string) VerifyResult {
+func verifyWPCoreIntegrity(details string) VerifyResult {
 	wpPath := findingDetailPath(details)
 	if wpPath == "" {
 		return VerifyResult{Checked: false, Detail: "could not determine the WordPress path from the finding"}
 	}
-	clean, exists, err := s.wpInstall(wpPath)
+	clean, _, exists, err := readOnlyFixPath(wpPath, effectiveFixRoots(wpVerifyAllowedRoots))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
 	if !exists {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("WordPress install no longer exists: %s", clean)}
 	}
-	_, info, exists, pin, err := s.lookup(filepath.Join(clean, "wp-config.php"), effectiveFixRoots(wpVerifyAllowedRoots))
+	_, info, exists, err := readOnlyFixPath(filepath.Join(clean, "wp-config.php"), effectiveFixRoots(wpVerifyAllowedRoots))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
-	defer pin.close()
 	if !exists {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("WordPress install no longer present: %s", clean)}
 	}

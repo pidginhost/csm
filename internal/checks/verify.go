@@ -124,9 +124,9 @@ func buildFindingVerifiers() map[string]func(VerifyInput) VerifyResult {
 	register(func(in VerifyInput) VerifyResult { return verifyCrontabClear(in.Path) },
 		"suspicious_crontab")
 	register(verifyExposedFile, exposedVerifiableChecks...)
-	register(func(in VerifyInput) VerifyResult { return in.Site.verifyOutdatedPlugins(in.Details) },
+	register(func(in VerifyInput) VerifyResult { return verifyOutdatedPlugins(in.Details) },
 		"outdated_plugins")
-	register(func(in VerifyInput) VerifyResult { return in.Site.verifyWPCoreIntegrity(in.Details) },
+	register(func(in VerifyInput) VerifyResult { return verifyWPCoreIntegrity(in.Details) },
 		"wp_core_integrity")
 	register(func(in VerifyInput) VerifyResult { return verifyUID0Account(in.Message) },
 		"uid0_account")

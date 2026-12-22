@@ -3,7 +3,6 @@
 package checks
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,47 +123,27 @@ func TestRecheckOfAChangedSiteIsNotChecked(t *testing.T) {
 	}
 }
 
-// An install is often the site directory itself, which no fix may touch. Its
-// re-check looks at the files in it.
-func TestOperatorRechecksWordPressInDiscoveredSites(t *testing.T) {
-	for _, check := range []string{"wp_core_integrity", "outdated_plugins"} {
-		for _, rel := range []string{"var/www/c", "var/www/c/blog"} {
-			t.Run(check+"/"+rel, func(t *testing.T) {
-				h := newSiteActionHost(t)
-				withWPVerifyAllowedRoots(t, t.TempDir())
-				wpConfig := h.wordpress(t, rel, "bob_wp", "")
-				binding := diskBinding(t, h.p("var/www/c"), uidBob)
-				ran := ""
-				old := cmdExec
-				t.Cleanup(func() { SetCmdRunner(old) })
-				SetCmdRunner(&mockCmd{
-					runContext: func(_ context.Context, name string, args ...string) ([]byte, error) {
-						ran = name + " " + strings.Join(args, " ")
-						return []byte("Success: WordPress installation verifies against checksums.\n"), nil
-					},
-				})
-				verify := func(site SiteTarget) VerifyResult {
-					return VerifyFindingInput(VerifyInput{Check: check, Details: "Path: " + h.p(rel), Site: site})
-				}
-				if res := verify(SiteTarget{}); res.Checked || ran != "" {
-					t.Errorf("checked without an operator's authority: %+v, ran %q", res, ran)
-				}
-				if res := verify(h.operator(binding)); check == "wp_core_integrity" && (!res.Resolved || !strings.Contains(ran, "--path="+h.p(rel))) {
-					t.Errorf("%+v, ran %q", res, ran)
-				}
-				if err := os.Remove(wpConfig); err != nil {
-					t.Fatal(err)
-				}
-				if res := verify(h.operator(binding)); !res.Checked || !res.Resolved {
-					t.Errorf("removed install: %+v, want resolved", res)
-				}
-				if err := os.Rename(h.p("var/www/c"), h.p("var/www/c.old")); err != nil {
-					t.Fatal(err)
-				}
-				if res := verify(h.operator(binding)); res.Checked {
-					t.Errorf("vanished site: %+v, want not checked", res)
-				}
-			})
-		}
+// The tenant names the directories in its site. One called home/bob must not
+// make a re-check run wp-cli, neither as bob nor as root.
+func TestRecheckRunsNoCommandInDiscoveredSites(t *testing.T) {
+	for _, check := range []string{"outdated_plugins", "wp_core_integrity"} {
+		t.Run(check, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			withWPVerifyAllowedRoots(t, t.TempDir())
+			const rel = "var/www/c/home/bob"
+			h.wordpress(t, rel, "bob_wp", "")
+			var ran []string
+			withMockCmd(t, &mockCmd{run: func(name string, args ...string) ([]byte, error) {
+				ran = append(ran, name+" "+strings.Join(args, " "))
+				return []byte("[]"), nil
+			}})
+			res := VerifyFindingInput(VerifyInput{Check: check, Details: "Path: " + h.p(rel), Site: h.operator(diskBinding(t, h.p("var/www/c"), uidBob))})
+			if len(ran) != 0 {
+				t.Errorf("the re-check ran %q", ran)
+			}
+			if res.Checked || !strings.Contains(res.Detail, "outside the allowed remediation roots") {
+				t.Errorf("result %+v, want not checked", res)
+			}
+		})
 	}
 }
