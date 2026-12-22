@@ -3,6 +3,7 @@
 package checks
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
 )
@@ -140,5 +142,38 @@ func TestReadOnlyQuarantineStoreStillPauses(t *testing.T) {
 			AutoQuarantineFiles(cfg, []alert.Finding{other})
 			assertResponseFile(t, other.FilePath, []byte(tc.body))
 		})
+	}
+}
+
+// The notice is limited to one per hour and names no file, so the log names
+// every one.
+func TestReadOnlyRefusalLogsEveryFile(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	withSiteWriteAccess(t, func() error { return syscall.EROFS })
+	out, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stderr := os.Stderr
+	t.Cleanup(func() { os.Stderr = stderr; csmlog.Init() })
+	os.Stderr = out
+	csmlog.Init()
+	for i := range 3 {
+		f := responseFile(t, homes, "alice", fmt.Sprintf("bad\n%d.bin", i), []byte("test evidence"))
+		AutoQuarantineFiles(cfg, []alert.Finding{f})
+	}
+	log, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want one line per file, got %q", lines)
+	}
+	for i, line := range lines {
+		if want := EscapeSiteText(filepath.Join(homes, "alice/public_html", fmt.Sprintf("bad\n%d.bin", i))); !strings.Contains(line, "WARN") || !strings.Contains(line, want) || !strings.Contains(line, "read-only") {
+			t.Errorf("line %q, want a warning with %s", line, want)
+		}
 	}
 }

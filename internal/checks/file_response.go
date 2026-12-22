@@ -133,6 +133,8 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 		return notice("jail_mount", "", "Automatic file response refused a file inside a jailed-shell mount. Such a path is a system file seen through the jail; review the finding at the file's real location.")
 	}
 	if fileResponseReadOnly(path) {
+		// The notice is throttled and names no file.
+		csmlog.Warn("automatic file response refused", "path", EscapeSiteText(path), "err", "read-only directory")
 		return notice("read_only", "", "Automatic file response refused a file because the CSM service has no write access to its directory. Nothing was changed or copied. Detection continues; give the service write access there or review the finding by hand.")
 	}
 	hostLimit, accountLimit, failureLimit := fileResponseLimits(cfg)
