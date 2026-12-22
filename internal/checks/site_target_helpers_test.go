@@ -3,6 +3,8 @@ package checks
 import (
 	"context"
 	"os"
+
+	"github.com/pidginhost/csm/internal/alert"
 )
 
 // The fixes as a caller without site authority runs them.
@@ -25,4 +27,12 @@ func quarantineResolvedTarget(path string, info os.FileInfo) RemediationResult {
 
 func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationResult {
 	return SiteTarget{}.cleanHtaccessFile(path, expected, nil)
+}
+
+func verifyWriteBit(path string, bit os.FileMode, label string) VerifyResult {
+	return SiteTarget{}.verifyWriteBit(path, bit, label)
+}
+
+func verifyHtaccessClean(path string, audit func(string, []byte) ([]alert.Finding, []htaccessByteRange)) VerifyResult {
+	return SiteTarget{}.verifyHtaccessClean(path, audit)
 }

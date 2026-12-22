@@ -66,12 +66,11 @@ type sitePin struct {
 // must close the pin and open the target through it.
 func (s SiteTarget) resolve(path string, roots []string) (string, os.FileInfo, *sitePin, error) {
 	_, err := sanitizeFixPath(path, roots)
-	clean := filepath.Clean(path)
-	covered := slices.ContainsFunc(roots, func(root string) bool { return isPathWithinOrEqual(clean, filepath.Clean(root)) })
-	if s.Actions == nil || covered || !errors.Is(err, errOutsideFixRoots) {
+	if !s.maySelect(path, roots, err) {
 		resolved, info, resolveErr := resolveExistingFixPath(path, roots)
 		return resolved, info, nil, resolveErr
 	}
+	clean := filepath.Clean(path)
 	pin, info, err := s.pin(clean, err)
 	if err != nil {
 		return "", nil, nil, err
@@ -79,6 +78,33 @@ func (s SiteTarget) resolve(path string, roots []string) (string, os.FileInfo, *
 	fixAfterPathResolved(clean)
 	return clean, info, pin, nil
 }
+
+// maySelect reports whether a path that the fix roots refused with err can
+// still qualify through a discovered site.
+func (s SiteTarget) maySelect(path string, roots []string, err error) bool {
+	clean := filepath.Clean(path)
+	return s.Actions != nil && errors.Is(err, errOutsideFixRoots) &&
+		!slices.ContainsFunc(roots, func(root string) bool { return isPathWithinOrEqual(clean, filepath.Clean(root)) })
+}
+
+// lookup is readOnlyFixPath for a re-check, with the site check of a fix. A
+// file missing from its pinned site does not exist. A site that vanished,
+// changed or is not certain is an error, because it says nothing about the
+// file. The caller must close the pin.
+func (s SiteTarget) lookup(path string, roots []string) (clean string, info os.FileInfo, exists bool, pin *sitePin, err error) {
+	clean, info, exists, err = readOnlyFixPath(path, roots)
+	if !s.maySelect(path, roots, err) {
+		return clean, info, exists, nil, err
+	}
+	clean = filepath.Clean(path)
+	pin, info, err = s.pin(clean, err)
+	if errors.Is(err, errSiteFileMissing) {
+		return clean, nil, false, nil, nil
+	}
+	return clean, info, err == nil, pin, err
+}
+
+var errSiteFileMissing = errors.New("file not found")
 
 // pin selects the site of path and opens the directory holding it. outside
 // is the answer for a path in no discovered site.
@@ -153,6 +179,8 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 	switch {
 	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
 		return pin, nil, refuseFileResponse(fmt.Errorf("the path to this file changed or contains a link: %s", EscapeSiteText(path)))
+	case errors.Is(err, os.ErrNotExist):
+		return pin, nil, fmt.Errorf("%w: %w", errSiteFileMissing, escapedError{err})
 	case err != nil:
 		return pin, nil, fmt.Errorf("file not found: %w", escapedError{err})
 	}

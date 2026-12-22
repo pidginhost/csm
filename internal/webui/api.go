@@ -1010,6 +1010,7 @@ func (s *Server) apiVerifyFinding(w http.ResponseWriter, r *http.Request) {
 	in, _, stored, found := s.verifyFindingInput(req)
 	resolve := s.store.PrepareFindingResolution(stored)
 	in.Context = r.Context()
+	in.Site = storedSiteTarget(checks.NewSiteActions(r.Context(), s.liveCfg()), stored, found)
 	response := verifyFindingResponse{OK: true, VerifyResult: s.verifyFinding(in)}
 	switch {
 	case response.Checked && response.Resolved:

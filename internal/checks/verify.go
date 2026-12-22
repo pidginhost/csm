@@ -41,10 +41,13 @@ type VerifyResult struct {
 // VerifyInput carries everything a finding verifier may need. ContentSHA256 and
 // DetectLogic are populated only for content findings emitted with a fingerprint.
 // Context is optional; long-running verifiers use Background when it is nil.
+// Site is set only for a re-check an operator started; without it a file in a
+// discovered site is not checked.
 type VerifyInput struct {
 	Check, Message, Details, Path string
 	ContentSHA256, DetectLogic    string
 	Context                       context.Context
+	Site                          SiteTarget
 	exposureVhosts                *exposureVhostIndex
 }
 
@@ -103,31 +106,31 @@ func buildFindingVerifiers() map[string]func(VerifyInput) VerifyResult {
 		}
 	}
 
-	register(func(in VerifyInput) VerifyResult { return verifyWriteBit(in.Path, 0002, "world-writable") },
+	register(func(in VerifyInput) VerifyResult { return in.Site.verifyWriteBit(in.Path, 0002, "world-writable") },
 		"world_writable_php")
-	register(func(in VerifyInput) VerifyResult { return verifyWriteBit(in.Path, 0020, "group-writable") },
+	register(func(in VerifyInput) VerifyResult { return in.Site.verifyWriteBit(in.Path, 0020, "group-writable") },
 		"group_writable_php")
 	register(func(in VerifyInput) VerifyResult {
-		return verifyPathAbsent(in.Path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+		return in.Site.verifyPathAbsent(in.Path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	},
 		presenceVerifiableChecks...)
 	register(reverifyContentFinding, contentReverifiableChecks...)
-	register(func(in VerifyInput) VerifyResult { return verifyHtaccessClean(in.Path, AuditHtaccessContent) },
+	register(func(in VerifyInput) VerifyResult { return in.Site.verifyHtaccessClean(in.Path, AuditHtaccessContent) },
 		htaccessGenericChecks...)
-	register(func(in VerifyInput) VerifyResult { return verifyHtaccessClean(in.Path, auditHtaccessPatterns) },
+	register(func(in VerifyInput) VerifyResult { return in.Site.verifyHtaccessClean(in.Path, auditHtaccessPatterns) },
 		htaccessPatternChecks...)
 	register(func(in VerifyInput) VerifyResult { return verifyEximSpoolAbsent(in.Message) },
 		"email_phishing_content")
 	register(func(in VerifyInput) VerifyResult { return verifyCrontabClear(in.Path) },
 		"suspicious_crontab")
 	register(verifyExposedFile, exposedVerifiableChecks...)
-	register(func(in VerifyInput) VerifyResult { return verifyOutdatedPlugins(in.Details) },
+	register(func(in VerifyInput) VerifyResult { return in.Site.verifyOutdatedPlugins(in.Details) },
 		"outdated_plugins")
-	register(func(in VerifyInput) VerifyResult { return verifyWPCoreIntegrity(in.Details) },
+	register(func(in VerifyInput) VerifyResult { return in.Site.verifyWPCoreIntegrity(in.Details) },
 		"wp_core_integrity")
 	register(func(in VerifyInput) VerifyResult { return verifyUID0Account(in.Message) },
 		"uid0_account")
-	register(func(in VerifyInput) VerifyResult { return verifySuidCleared(in.Path) },
+	register(func(in VerifyInput) VerifyResult { return in.Site.verifySuidCleared(in.Path) },
 		"suid_binary")
 	register(func(in VerifyInput) VerifyResult { return rpmTools.recheck(in.Message) },
 		"rpm_integrity")
@@ -217,10 +220,11 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 	if in.Path == "" {
 		return VerifyResult{Checked: false, Detail: "could not extract file path from finding"}
 	}
-	clean, info, exists, err := readOnlyFixPath(in.Path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+	clean, info, exists, pin, err := in.Site.lookup(in.Path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
+	defer pin.close()
 	if !exists {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("file no longer present (removed or quarantined): %s", clean)}
 	}
@@ -542,14 +546,15 @@ func CanVerify(checkType string) bool {
 	return ok
 }
 
-func verifyWriteBit(path string, bit os.FileMode, label string) VerifyResult {
+func (s SiteTarget) verifyWriteBit(path string, bit os.FileMode, label string) VerifyResult {
 	if path == "" {
 		return VerifyResult{Checked: false, Detail: "could not extract file path from finding"}
 	}
-	clean, info, exists, err := readOnlyFixPath(path, effectiveFixRoots(fixPermissionsAllowedRoots))
+	clean, info, exists, pin, err := s.lookup(path, effectiveFixRoots(fixPermissionsAllowedRoots))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
+	defer pin.close()
 	if !exists {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("file no longer exists: %s", clean)}
 	}
@@ -562,11 +567,16 @@ func verifyWriteBit(path string, bit os.FileMode, label string) VerifyResult {
 	return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("file is still %s (mode %o)", label, info.Mode().Perm())}
 }
 
-func verifyPathAbsent(path string, roots []string) VerifyResult {
+func (s SiteTarget) verifyPathAbsent(path string, roots []string) VerifyResult {
 	if path == "" {
 		return VerifyResult{Checked: false, Detail: "could not extract file path from finding"}
 	}
 	clean, exists, err := readOnlyPathPresence(path, roots)
+	if s.maySelect(path, roots, err) {
+		var pin *sitePin
+		clean, _, exists, pin, err = s.lookup(path, roots)
+		defer pin.close()
+	}
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
@@ -576,14 +586,15 @@ func verifyPathAbsent(path string, roots []string) VerifyResult {
 	return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("file is still present: %s", clean)}
 }
 
-func verifyHtaccessClean(path string, audit func(string, []byte) ([]alert.Finding, []htaccessByteRange)) VerifyResult {
+func (s SiteTarget) verifyHtaccessClean(path string, audit func(string, []byte) ([]alert.Finding, []htaccessByteRange)) VerifyResult {
 	if path == "" {
 		return VerifyResult{Checked: false, Detail: "could not extract file path from finding"}
 	}
-	clean, info, exists, err := readOnlyFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots))
+	clean, info, exists, pin, err := s.lookup(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
+	defer pin.close()
 	if filepath.Base(clean) != ".htaccess" {
 		return VerifyResult{Checked: false, Detail: "not a .htaccess file; not auto-verifiable"}
 	}

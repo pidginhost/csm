@@ -53,8 +53,9 @@ func storedFixTarget(f alert.Finding, requestedPath string) (message, details, p
 	return f.Message, f.Details, f.FilePath, f, true, nil
 }
 
-// storedSiteTarget lets the fix of a stored finding reach the discovered
-// site its file is in. Without a stored finding there is no site authority.
+// storedSiteTarget lets a fix or a re-check of a stored finding reach the
+// discovered site its file is in. Without a stored finding there is no site
+// authority.
 func storedSiteTarget(sites *checks.SiteActions, stored alert.Finding, found bool) checks.SiteTarget {
 	if !found {
 		return checks.SiteTarget{}

@@ -66,14 +66,15 @@ func verifyUID0Account(message string) VerifyResult {
 // verifySuidCleared re-stats a flagged SUID binary and resolves the finding
 // when the file is gone or no longer carries the setuid bit. Bounded to the
 // same roots scanForSUID covers (/home, /tmp, /dev/shm, /var/tmp).
-func verifySuidCleared(path string) VerifyResult {
+func (s SiteTarget) verifySuidCleared(path string) VerifyResult {
 	if path == "" {
 		return VerifyResult{Checked: false, Detail: "could not extract file path from finding"}
 	}
-	clean, info, exists, err := readOnlyFixPath(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+	clean, info, exists, pin, err := s.lookup(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
+	defer pin.close()
 	if !exists {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("SUID binary no longer present: %s", clean)}
 	}

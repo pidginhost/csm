@@ -234,3 +234,48 @@ func TestFixGivesSiteAuthorityOnlyToStoredFindings(t *testing.T) {
 		}
 	}
 }
+
+// A re-check clears a stored finding once its file in a found site is right.
+// A site that is gone proves nothing, and neither does a request that matches
+// no stored finding.
+func TestRecheckReachesFilesInFoundSites(t *testing.T) {
+	root := plainHostSites(t)
+	good, gone := writableFinding(t, filepath.Join(root, "srv/a")), writableFinding(t, filepath.Join(root, "srv/b"))
+	s := newTestServer(t, "tok")
+	s.store.SetLatestFindings([]alert.Finding{good, gone})
+	recheck := func(f alert.Finding, message string) checks.VerifyResult {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"check": f.Check, "message": message, "file_path": f.FilePath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		s.apiVerifyFinding(w, jsonPost("/api/v1/verify-finding", string(body)))
+		var res checks.VerifyResult
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("%d %s: %v", w.Code, w.Body, err)
+		}
+		return res
+	}
+	if res := recheck(good, good.Message); !res.Checked || res.Resolved {
+		t.Errorf("writable file: %+v", res)
+	}
+	if err := os.Chmod(good.FilePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Dir(gone.FilePath), filepath.Join(root, "srv/old")); err != nil {
+		t.Fatal(err)
+	}
+	if res := recheck(good, "another message"); res.Checked {
+		t.Errorf("unmatched request: %+v", res)
+	}
+	if res := recheck(gone, gone.Message); res.Checked {
+		t.Errorf("vanished site: %+v", res)
+	}
+	if res := recheck(good, good.Message); !res.Resolved {
+		t.Errorf("repaired file: %+v", res)
+	}
+	if left := s.store.LatestFindings(); len(left) != 1 || left[0].Key() != gone.Key() {
+		t.Errorf("findings left %+v", left)
+	}
+}
