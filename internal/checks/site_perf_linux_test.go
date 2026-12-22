@@ -94,6 +94,29 @@ func withSiteWriteAccess(t *testing.T, access func() error) {
 	siteWriteAccess = func(*safepath.Dir) error { return access() }
 }
 
+func TestErrorLogMovedBeforeTheTruncateIsLeftAlone(t *testing.T) {
+	h := newSiteActionHost(t)
+	withPerfFixRoots(t, t.TempDir())
+	path := h.plant(t, h.p("var/www/c"), "error_log")
+	// The first look at the directory comes before the open, so the file
+	// moves between the open and the truncate.
+	prev, opens := openSiteParent, 0
+	t.Cleanup(func() { openSiteParent = prev })
+	openSiteParent = func(dir string) (*safepath.Dir, error) {
+		if opens++; opens == 2 {
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Error(err)
+			}
+		}
+		return prev(dir)
+	}
+	res := h.operator(nil).FixErrorLogBloat(path, fixPerfAllowedRoots)
+	if res.Success || !strings.Contains(res.Error, "Nothing was changed") {
+		t.Errorf("result %+v, want a refusal", res)
+	}
+	assertPlanted(t, path+".old")
+}
+
 func TestErrorLogReplacedDuringTheFixIsNoSuccess(t *testing.T) {
 	h := newSiteActionHost(t)
 	withPerfFixRoots(t, t.TempDir())

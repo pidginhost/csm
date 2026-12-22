@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -373,5 +374,37 @@ func TestJailMountQuarantineAndAccountHistory(t *testing.T) {
 	// independently of which parent directories still exist.
 	if _, err := validateQuarantineRestorePath(path, roots); err == nil || !strings.Contains(err.Error(), "jailed-shell") {
 		t.Errorf("restore error = %v, want jail refusal", err)
+	}
+}
+
+// A link can lead out of the jail tree or into it, so the recorded path and
+// the place it leads to are each checked.
+func TestRestorePathRefusesJailBothWays(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jail := filepath.Join(home, "virtfs")
+	t.Cleanup(checks.SetJailMountRootsForTest([]string{jail}))
+	for _, dir := range []string{"virtfs/bob", "alice"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"virtfs/alice": "alice", "bob": "virtfs/bob"} {
+		if err := os.Symlink(filepath.Join(home, target), filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{
+		"virtfs/alice/x.php": "is inside a jailed-shell mount",
+		"bob/x.php":          "resolves inside a jailed-shell mount",
+	} {
+		if _, err := validateQuarantineRestorePath(filepath.Join(home, path), []string{home}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", path, err, want)
+		}
+	}
+	if _, err := validateQuarantineRestorePath(filepath.Join(home, "alice/x.php"), []string{home}); err != nil {
+		t.Errorf("control: %v", err)
 	}
 }

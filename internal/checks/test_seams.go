@@ -31,3 +31,10 @@ func SetHtaccessBackupDirForTest(dir string) (restore func()) {
 	htaccessBackupDirRoot = dir
 	return func() { htaccessBackupDirRoot = prev }
 }
+
+// SetJailMountRootsForTest is a test seam for webui restore tests.
+func SetJailMountRootsForTest(roots []string) (restore func()) {
+	prev := jailMountRoots
+	jailMountRoots = func() []string { return roots }
+	return func() { jailMountRoots = prev }
+}

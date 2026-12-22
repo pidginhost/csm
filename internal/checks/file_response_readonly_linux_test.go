@@ -145,6 +145,69 @@ func TestReadOnlyQuarantineStoreStillPauses(t *testing.T) {
 	}
 }
 
+// PHP Shield and startup file responses have their own ways into the budget.
+func TestReadOnlyGateCoversShieldAndStartupFiles(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T) (path string, respond func() []alert.Finding){
+		"php shield": func(t *testing.T) (string, func() []alert.Finding) {
+			cfg, ini, _, f := shieldResponseFixture(t, "")
+			return ini, func() []alert.Finding {
+				actions, _ := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f})
+				return actions
+			}
+		},
+		"startup file": func(t *testing.T) (string, func() []alert.Finding) {
+			home := shellTestDir(t)
+			withShellCleanRoots(t, home, t.TempDir())
+			path := filepath.Join(home, "alice", ".bashrc")
+			writeShellTestFile(t, path, testLoaderLine()+"\nalias ll='ls -l'\n", 0o640)
+			cfg := shellCleanConfig(t)
+			return path, func() []alert.Finding {
+				return AutoCleanShellLoaders(cfg, []alert.Finding{{Check: "shell_startup_backdoor", Severity: alert.Critical, FilePath: path}})
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, respond := setup(t)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			withSiteWriteAccess(t, func() error { return syscall.EROFS })
+			if actions := respond(); len(actions) != 1 || actions[0].DedupKey != "read_only" {
+				t.Errorf("actions %+v, want one read-only notice", actions)
+			}
+			assertResponseFile(t, path, before)
+			withSiteWriteAccess(t, func() error { return nil })
+			respond()
+			if after, err := os.ReadFile(path); err != nil || string(after) == string(before) {
+				t.Errorf("control: no response on a writable directory, %v", err)
+			}
+		})
+	}
+}
+
+// Only a read-only mount makes the probe refuse. Any other answer leaves the
+// decision to the write itself.
+func TestOtherProbeErrorsAreNotReadOnly(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	h := newSiteActionHost(t)
+	withSiteWriteAccess(t, func() error { return syscall.EACCES })
+	f := responseFile(t, homes, "alice", "source.bin", []byte("test evidence"))
+	if actions := AutoQuarantineFiles(cfg, []alert.Finding{f}); quarantinedActions(actions) != 1 {
+		t.Errorf("automatic response: %+v", actions)
+	}
+	site := h.p("var/www/c")
+	path := h.plant(t, site, "x.php")
+	if res := h.operator(nil).ApplyFix(t.Context(), "world_writable_php", "", "", path); !res.Success {
+		t.Errorf("operator fix: %+v", res)
+	}
+	target, err := h.operator(diskBinding(t, site, uidBob)).OpenRestoreTarget(filepath.Join(site, "back.php"), errOutsideFixRoots)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	target.Close()
+}
+
 // The notice is limited to one per hour and names no file, so the log names
 // every one.
 func TestReadOnlyRefusalLogsEveryFile(t *testing.T) {

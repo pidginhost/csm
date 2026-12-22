@@ -59,6 +59,42 @@ func TestScanQuarantineReachesFoundSites(t *testing.T) {
 	}
 }
 
+// The owner writes the file between the scan and the move. A rewrite can keep
+// the inode, the size and the times, so only the bytes tell.
+func TestScanQuarantineKeepsRewrittenWholeFile(t *testing.T) {
+	h := newSiteActionHost(t)
+	path := h.plant(t, h.p("var/www/c/wp-content/plugins/shop"), "load.php")
+	if err := os.WriteFile(path, []byte(wholeFileShell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scanned := CleanInfectedFile(path)
+	if !scanned.WholeFile {
+		t.Fatalf("control: %+v", scanned)
+	}
+	pin, _, err := h.operator(nil).pin(path, errOutsideFixRoots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.close()
+	rewritten := "<?php echo 'site';" + strings.Repeat(" ", len(wholeFileShell)-len("<?php echo 'site';"))
+	if err = os.WriteFile(path, []byte(rewritten), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model a rewrite within one clock tick of the scan.
+	scanned.wholeFileInfo = info
+	res := quarantineWholeFile(path, scanned, pin)
+	if res.Success || !strings.Contains(res.Error, "changed") {
+		t.Errorf("result %+v, want a refusal", res)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != rewritten {
+		t.Errorf("file holds %q, %v", data, err)
+	}
+}
+
 func TestScanQuarantineRefusesAChangedSite(t *testing.T) {
 	for _, whole := range []bool{false, true} {
 		name := "plain"
