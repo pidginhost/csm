@@ -237,8 +237,16 @@ func (fm *FileMonitor) recordEvent(admitted, dropped bool) {
 	}
 }
 
+// watchScopeShown bounds the watch roots the startup line spells out.
+const watchScopeShown = 5
+
 // WatchScopeSummary describes what the monitor actually watches.
-func (fm *FileMonitor) WatchScopeSummary() string { return watchScopeSummary(fm.watchRoots) }
+func (fm *FileMonitor) WatchScopeSummary() string {
+	if hidden := len(fm.watchRoots) - watchScopeShown; hidden > 0 {
+		return fmt.Sprintf("%s and %d more (%d roots in total)", watchScopeSummary(fm.watchRoots[:watchScopeShown]), hidden, len(fm.watchRoots))
+	}
+	return watchScopeSummary(fm.watchRoots)
+}
 
 // A mount point does not establish filesystem containment: symlinks and bind
 // mounts can name a subtree of the same superblock. Describe the scope itself

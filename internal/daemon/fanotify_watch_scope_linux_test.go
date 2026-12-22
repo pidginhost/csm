@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -298,5 +299,24 @@ func TestWatchRootsRecordWhichRootsShareTheRootFilesystem(t *testing.T) {
 	}
 	if byPath["/dev/shm"].rootFS {
 		t.Error("/dev/shm has its own device but was recorded as the root filesystem")
+	}
+}
+
+// A host can serve hundreds of sites. The startup line names the first few
+// watched roots and counts the rest.
+func TestWatchScopeSummaryBoundsTheStartupLine(t *testing.T) {
+	var fm FileMonitor
+	for i := range watchScopeShown {
+		fm.watchRoots = append(fm.watchRoots, watchRootMark{path: fmt.Sprintf("/srv/site%d", i), scope: markScopeMount, device: 1})
+	}
+	if got := fm.WatchScopeSummary(); got != watchScopeSummary(fm.watchRoots) {
+		t.Fatalf("short list changed: %q", got)
+	}
+	for i := range 200 {
+		fm.watchRoots = append(fm.watchRoots, watchRootMark{path: fmt.Sprintf("/srv/more%d", i), scope: markScopeMount, device: 1})
+	}
+	got := fm.WatchScopeSummary()
+	if want := watchScopeSummary(fm.watchRoots[:watchScopeShown]) + fmt.Sprintf(" and 200 more (%d roots in total)", watchScopeShown+200); got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
 	}
 }
