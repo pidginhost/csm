@@ -526,6 +526,13 @@ func (h *siteActionHost) serve(t *testing.T, roots ...string) {
 // A tenant decides where its own links lead, so nothing reached through one
 // may stop the cleanup of another owner's site.
 func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
+	// The trade: a tenant that owns a directory inside a root-owned site, and
+	// links its declared site there, stops an operator from moving that
+	// directory or one around it. The files in it stay fixable.
+	unmoved := map[string]string{
+		"a site of the tenant around which the fix acts": "another site",
+		"a site of the tenant at the target":             "outside the allowed remediation roots",
+	}
 	for _, tc := range []struct {
 		name    string
 		arrange func(t *testing.T, h *siteActionHost)
@@ -620,14 +627,6 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 			h.aliceLink(t, "srv/rootsite/bad", "srv/alice/current")
 			h.serve(t, "srv/alice/current")
 		}, "srv/rootsite/bad"},
-		// The trade for one simple rule: a tenant's link never protects a site in
-		// another owner's site, not even one in the tenant's own tree there.
-		{"the tenant's tree inside a root-owned site", func(t *testing.T, h *siteActionHost) {
-			h.dir(t, "srv/rootsite/bad/r1")
-			h.own(uidAlice, "srv/rootsite/bad", "srv/rootsite/bad/r1")
-			h.aliceLink(t, "srv/rootsite/bad/r1", "srv/rootsite/bad/current")
-			h.serve(t, "srv/rootsite/bad/current")
-		}, "srv/rootsite/bad"},
 		{"variable root leads to the tenant's directory", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/rootsite/bad/own")
 			h.own(uidAlice, "srv/rootsite/bad/own")
@@ -640,6 +639,13 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 			h.cfg.AccountRoots = []string{h.p("srv/*/public")}
 			h.serve(t)
 		}, "var/www/c/deep"},
+		{"account_roots match in the tenant's own directory", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/in")
+			h.own(uidAlice, "srv/rootsite/bad/in")
+			h.aliceLink(t, "srv/rootsite/bad/in", "srv/alice/public")
+			h.cfg.AccountRoots = []string{h.p("srv/*/public")}
+			h.serve(t)
+		}, "srv/rootsite/bad/in"},
 		{"a system account's account_roots match in its own directory", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/system")
 			h.dir(t, "srv/rootsite/bad/in")
@@ -668,11 +674,18 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 			t.Run(tc.name+"/"+check, func(t *testing.T) {
 				h := tenantLinkHost(t)
 				tc.arrange(t, h)
-				target := h.plant(t, h.p(tc.target), "x.php")
+				path := h.plant(t, h.p(tc.target), "x.php")
+				target := path
 				if check == "phishing_directory" {
 					target = h.p(tc.target)
 				}
-				if res := h.operator(nil).ApplyFix(context.Background(), check, "", "", target); !res.Success {
+				res := h.operator(nil).ApplyFix(context.Background(), check, "", "", target)
+				if want := unmoved[tc.name]; want != "" && check == "phishing_directory" {
+					if res.Success || !strings.Contains(res.Error, want) {
+						t.Errorf("result %+v, want a refusal with %q", res, want)
+					}
+					assertPlanted(t, path)
+				} else if !res.Success {
 					t.Errorf("fix refused: %+v", res)
 				}
 			})
@@ -745,6 +758,14 @@ func TestUncertainSitesStillStopFixes(t *testing.T) {
 			h.aliceLink(t, "srv/alice/site/in/nope", "srv/alice/current")
 			h.serve(t, "srv/alice/current")
 		}, "srv/alice/site/in", unresolved},
+		// The trade: root must take the site out of the configuration before an
+		// operator can move the directory around it.
+		{"the tenant's tree inside a root-owned site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/r1")
+			h.own(uidAlice, "srv/rootsite/bad", "srv/rootsite/bad/r1")
+			h.aliceLink(t, "srv/rootsite/bad/r1", "srv/rootsite/bad/current")
+			h.serve(t, "srv/rootsite/bad/current")
+		}, "srv/rootsite/bad", nested},
 		{"the tenant's link between its own trees", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/alice2")
 			h.dir(t, "srv/alice/site/in")
@@ -813,9 +834,10 @@ func TestUncertainSitesStillStopFixes(t *testing.T) {
 	}
 }
 
-// The tenant can move its link after the scan. The site recorded with a
-// finding and the site a fix selects must not depend on it.
-func TestTenantLinkKeepsTheRecordedSite(t *testing.T) {
+// The trade: a declared link to the tenant's own directory makes it the
+// tenant's site, also inside a root-owned one. When the tenant moves the link
+// after a scan, the fix of a recorded finding there waits for the next scan.
+func TestTenantLinkDecidesTheRecordedSite(t *testing.T) {
 	for name, linkedAtScan := range map[string]bool{"linked before the scan": true, "linked after the scan": false} {
 		t.Run(name, func(t *testing.T) {
 			h := tenantLinkHost(t)
@@ -823,26 +845,37 @@ func TestTenantLinkKeepsTheRecordedSite(t *testing.T) {
 			h.own(uidAlice, "srv/rootsite/bad")
 			h.serve(t, "srv/alice/current")
 			link := func() { h.aliceLink(t, "srv/rootsite/bad", "srv/alice/current") }
+			want := diskBinding(t, h.p("srv/rootsite"), 0)
 			if linkedAtScan {
 				link()
+				want = diskBinding(t, h.p("srv/rootsite/bad"), uidAlice)
 			}
 			findings, _ := runParallel(h.cfg, nil, []namedCheck{reportFindings(true, path)}, "test", true)
-			if len(findings) != 1 || !reflect.DeepEqual(findings[0].Site, diskBinding(t, h.p("srv/rootsite"), 0)) {
-				t.Fatalf("findings %+v, want one bound to the root-owned site", findings)
+			if len(findings) != 1 || !reflect.DeepEqual(findings[0].Site, want) {
+				t.Fatalf("findings %+v, want one bound to %+v", findings, want)
 			}
 			if !linkedAtScan {
 				link()
 			}
-			if res := h.operator(findings[0].Site).ApplyFix(context.Background(), "webshell", "", "", path); !res.Success {
-				t.Errorf("fix refused: %+v", res)
+			res := h.operator(findings[0].Site).ApplyFix(context.Background(), "webshell", "", "", path)
+			if linkedAtScan {
+				if !res.Success {
+					t.Errorf("fix refused: %+v", res)
+				}
+				return
 			}
+			if res.Success || !strings.Contains(res.Error, "changed owner") {
+				t.Errorf("result %+v, want a refusal", res)
+			}
+			assertPlanted(t, path)
 		})
 	}
 }
 
 // alice links a directory that account_roots matches to srv, the parent of
-// every site here. bob's site is reached through bob's own link. Only a site
-// that the server declares in srv may take bob's files over.
+// every site here. bob's site is reached through bob's own link and keeps its
+// files. The trade: it keeps them also when the server declares srv, so an
+// operator cannot move bob's site out of root's.
 func TestTenantLinkToAParentKeepsTheSitesInIt(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -852,7 +885,7 @@ func TestTenantLinkToAParentKeepsTheSitesInIt(t *testing.T) {
 		uid     uint32
 	}{
 		{"linked to the parent", "srv", nil, "srv/bob", uidBob},
-		{"linked to the parent, which is a site too", "srv", []string{"srv"}, "srv", 0},
+		{"linked to the parent, which is a site too", "srv", []string{"srv"}, "srv/bob", uidBob},
 		{"linked to the site itself", "srv/bob", nil, "srv/bob", uidBob},
 	} {
 		for _, check := range []string{"phishing_directory", "webshell"} {
@@ -975,6 +1008,54 @@ func TestReplacedGlobParentStopsOnlyFixesInIt(t *testing.T) {
 	}
 	if !slices.Contains(snap.refused, h.p("srv")) {
 		t.Errorf("refused %q, want the whole prefix for purges", snap.refused)
+	}
+}
+
+// releaseHost serves bob's site inside a root-owned one, through bob's link
+// to the current release.
+func releaseHost(t *testing.T) (h *siteActionHost, own func(uid uint32), release string) {
+	h = tenantLinkHost(t)
+	release = h.dir(t, "srv/rootsite/bob/releases/1")
+	h.link(t, release, "srv/rootsite/bob/current")
+	own = func(uid uint32) {
+		h.own(uid, "srv/rootsite/bob", "srv/rootsite/bob/releases", "srv/rootsite/bob/releases/1", "srv/rootsite/bob/current")
+	}
+	own(uidBob)
+	h.serve(t, "srv/rootsite/bob/current")
+	return h, own, release
+}
+
+func TestFindingInALinkedReleaseKeepsItsOwner(t *testing.T) {
+	h, own, release := releaseHost(t)
+	path := h.plant(t, release, "x.php")
+	findings, _ := runParallel(h.cfg, nil, []namedCheck{reportFindings(true, path)}, "test", true)
+	if len(findings) != 1 || !reflect.DeepEqual(findings[0].Site, diskBinding(t, release, uidBob)) {
+		t.Errorf("findings %+v, want one bound to bob's release", findings)
+	}
+	own(uidAlice)
+	res := h.operator(findings[0].Site).ApplyFix(context.Background(), "webshell", "", "", path)
+	if res.Success || !strings.Contains(res.Error, "changed owner") {
+		t.Errorf("result %+v, want a refusal", res)
+	}
+	assertPlanted(t, path)
+}
+
+func TestLiveReleaseIsNotQuarantined(t *testing.T) {
+	h, _, release := releaseHost(t)
+	path := h.plant(t, release, "x.php")
+	if res := h.operator(nil).ApplyFix(context.Background(), "phishing_directory", "", "", release); res.Success {
+		t.Errorf("result %+v, want a refusal", res)
+	}
+	assertPlanted(t, path)
+}
+
+// Discovery refuses a declared path that crosses two tenants, so this cannot
+// come from a configuration today. forActions must not depend on that.
+func TestLinkedSiteInAnotherTenantsSiteIsHidden(t *testing.T) {
+	outer := SiteRoot{Path: "/srv/alice", UID: uidAlice, Sources: []SiteSource{{Uses: siteSourceUses(false)}}}
+	inner := SiteRoot{Path: "/srv/alice/bob", UID: uidBob, Sources: []SiteSource{{Uses: siteSourceUses(false), chooser: uidBob}}}
+	if got := (SiteRoots{Roots: []SiteRoot{outer, inner}}).forActions().Roots; len(got) != 1 || got[0].Path != outer.Path {
+		t.Errorf("roots %+v, want only %s", got, outer.Path)
 	}
 }
 

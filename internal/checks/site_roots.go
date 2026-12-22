@@ -588,14 +588,17 @@ func (s SiteRoots) variableDirs() []siteBoundary {
 
 // forActions leaves out each root that no source may name for a fix. A root
 // that a non-root link chose counts only when the link's owner owns it and it
-// is not inside another owner's site. Discovery and scans keep them all.
+// is not inside another tenant's site. Inside a root-owned site it still
+// counts, so its files keep their owner's site, but only for a source that may
+// authorize fixes: one for scans alone would leave the files without a fix.
+// The cost is that the tenant's site cannot be moved out of root's by a fix.
 func (s SiteRoots) forActions() SiteRoots {
 	var kept []SiteRoot
 	// The roots are sorted, so an outer site comes before those inside it.
 	for _, r := range s.Roots {
 		if slices.ContainsFunc(r.Sources, func(src SiteSource) bool {
 			return src.chooser == 0 || src.chooser == r.UID && !slices.ContainsFunc(kept, func(outer SiteRoot) bool {
-				return outer.UID != r.UID && isPathWithinOrEqual(r.Path, outer.Path)
+				return (outer.UID != 0 || src.Uses&SiteUseFileAction == 0) && outer.UID != r.UID && isPathWithinOrEqual(r.Path, outer.Path)
 			})
 		}) {
 			kept = append(kept, r)
