@@ -192,3 +192,54 @@ func TestPlainHostDiscoveredSiteKeepsAutomaticResponse(t *testing.T) {
 		t.Fatal("inline response changed in a discovered site")
 	}
 }
+
+// A missing server or unresolved directive cannot retire a site. A later
+// complete discovery can, even when the directory itself still exists.
+func TestPlainHostRealtimeRefreshKeepsSitesAcrossDiscoveryGaps(t *testing.T) {
+	for name, breakSite := range plainSiteBreaks {
+		t.Run(name, func(t *testing.T) {
+			h := newPlainSiteHost(t)
+			root, path := h.p("var/www/c"), h.p("var/www/c/x")
+			idx := RefreshDocrootIndex(h.cfg, nil)
+			if idx.Lookup(path) != root {
+				t.Fatal("missing initial site")
+			}
+			breakSite(t, h)
+			if NewDocrootIndex(ResolveWebRoots(h.cfg)).Lookup(path) != "" {
+				t.Fatal("fixture still resolves the site")
+			}
+			idx = RefreshDocrootIndex(h.cfg, idx)
+			if idx.Lookup(path) != root {
+				t.Fatal("lost site during partial discovery")
+			}
+			h.restore(t)
+			h.set(func(i *platform.Info) { i.NginxState = platform.ServiceInactive })
+			if RefreshDocrootIndex(h.cfg, idx).Lookup(path) != "" {
+				t.Fatal("stale site after complete refresh")
+			}
+		})
+	}
+	for _, server := range []platform.WebServer{platform.WSLiteSpeed, platform.WSNginx} {
+		t.Run(string(server), func(t *testing.T) {
+			h := newPlainSiteHost(t)
+			root, path := h.p("var/www/c"), h.p("var/www/c/x")
+			idx := RefreshDocrootIndex(h.cfg, nil)
+			if idx.Lookup(path) != root {
+				t.Fatal("missing initial site")
+			}
+			h.set(func(i *platform.Info) {
+				i.WebServer = server
+				i.NginxState = platform.ServiceInactive
+				if server == platform.WSNginx {
+					i.NginxState = platform.ServiceUnknown
+				}
+			})
+			if NewDocrootIndex(ResolveWebRoots(h.cfg)).Lookup(path) != "" {
+				t.Fatal("fixture still resolves the site")
+			}
+			if RefreshDocrootIndex(h.cfg, idx).Lookup(path) != root {
+				t.Fatal("lost site with unknown coverage")
+			}
+		})
+	}
+}

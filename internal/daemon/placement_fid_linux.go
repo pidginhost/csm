@@ -243,6 +243,7 @@ type placementFID struct {
 	mounts map[unix.Fsid][]fidMount
 	// roots uses resolved names, as /proc/self/fd does for delivered events.
 	roots   []watchRootMark
+	index   placementRootIndex
 	fm      *FileMonitor
 	handle  func(placementEvent)
 	out     *queuehealth.Channel[placementEvent]
@@ -258,6 +259,7 @@ type placementFID struct {
 func newPlacementFID(fm *FileMonitor, fd int, mounts map[unix.Fsid][]fidMount) *placementFID {
 	return &placementFID{
 		fd: fd, mounts: mounts, roots: slices.Clone(fm.watchRoots), fm: fm, handle: fm.handleResolvedPlacement,
+		index:      indexPlacementRoots(fm.watchRoots, false),
 		out:        queuehealth.NewChannel[placementEvent](256, time.Minute),
 		creates:    newCreateSettler(fidPendingCap),
 		openDir:    unix.OpenByHandleAt,
@@ -330,6 +332,7 @@ func (p *placementFID) markFilesystemsWith(all []mountEntry, mark markFunc) ([]m
 		return nil, err
 	}
 	p.roots = roots
+	p.index = indexPlacementRoots(roots, false)
 	var skipped []mountEntry
 	var skipErr error
 	seen := make(map[mountEntry]bool)
@@ -516,7 +519,8 @@ func (p *placementFID) resolve(rec fidRecord, mount fidMount, at time.Time) (ev 
 		return ev, false, err
 	}
 	path := filepath.Join(dir, rec.Name)
-	if !pathWithin(dir, mount.path) || !p.withinWatchRoots(path) {
+	inside := p.index.contains(path, false)
+	if !pathWithin(dir, mount.path) || !inside && (rec.Mask&unix.FAN_ONDIR == 0 || !p.index.parents[path]) {
 		return ev, false, nil
 	}
 	var st unix.Stat_t
@@ -536,6 +540,10 @@ func (p *placementFID) resolve(rec fidRecord, mount fidMount, at time.Time) (ev 
 		ev.IsDir = true
 		return ev, rec.Mask&unix.FAN_MOVED_TO != 0, nil
 	case unix.S_IFREG:
+		// A directory holding a site may have been replaced before stat.
+		if !inside {
+			return ev, false, nil
+		}
 	default:
 		return ev, false, nil
 	}
@@ -547,10 +555,6 @@ func (p *placementFID) resolve(rec fidRecord, mount fidMount, at time.Time) (ev 
 		}
 	}
 	return ev, true, nil
-}
-
-func (p *placementFID) withinWatchRoots(path string) bool {
-	return placementWithinRoots(p.roots, path, false)
 }
 
 // route holds creates for their own close-write and queues the rest.

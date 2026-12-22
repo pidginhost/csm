@@ -72,7 +72,7 @@ func startFakePlacementBackend(t *testing.T, capacity int, handle func(placement
 		fm:         placementTestMonitor(alerts),
 		handle:     handle,
 		mounts:     []mountEntry{{Dev: unix.Mkdev(259, 3), Root: "/", MountPoint: "/home"}},
-		roots:      []watchRootMark{{path: "/home"}},
+		roots:      indexPlacementRoots([]watchRootMark{{path: "/home"}}, true),
 		unresolved: queuehealth.New(0, time.Minute),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -99,7 +99,7 @@ func TestPlacementBPFChecksEveryWholeMount(t *testing.T) {
 	handled := make(chan placementEvent, 2)
 	p, src, _ := startFakePlacementBackend(t, 4, func(ev placementEvent) { handled <- ev })
 	p.mounts = append(p.mounts, mountEntry{Dev: p.mounts[0].Dev, Root: "/", MountPoint: "/srv/sites"})
-	p.roots = append(p.roots, watchRootMark{path: "/srv/sites"})
+	p.roots = indexPlacementRoots([]watchRootMark{{path: "/home"}, {path: "/srv/sites"}}, true)
 	raw := placedRaw("x.php")
 	raw.At = time.Now()
 	src.q.TrySend(raw)
@@ -298,7 +298,7 @@ func TestPlacementBPFFullOutputQueueRecoversPlacements(t *testing.T) {
 func TestPlacementBPFRecoversOnlyWithinWatchRoots(t *testing.T) {
 	p, _, _ := startFakePlacementBackend(t, 4, func(placementEvent) {})
 	p.mounts = []mountEntry{{Dev: unix.Mkdev(259, 3), Root: "/", MountPoint: "/"}}
-	p.roots = []watchRootMark{{path: "/home"}, {path: "/srv/sites/shop"}}
+	p.roots = indexPlacementRoots([]watchRootMark{{path: "/home"}, {path: "/srv/sites/shop"}}, true)
 	dropped := func(isDir bool, leafFirst ...string) {
 		raw := placedRaw("")
 		raw.IsDir, raw.Components = isDir, leafFirst

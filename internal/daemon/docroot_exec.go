@@ -16,12 +16,17 @@ import (
 // docrootExecQueueSize bounds the process starts waiting for inspection.
 const docrootExecQueueSize = 1024
 
-// docrootExecRefreshInterval is how often the document-root set is resolved
+// docrootRefreshInterval is how often the document-root set is resolved
 // again, so added and removed accounts are picked up without a restart.
-const docrootExecRefreshInterval = 5 * time.Minute
+const docrootRefreshInterval = 5 * time.Minute
 
 // inspectDocrootExec is indirected so tests can observe what the worker asks.
 var inspectDocrootExec = checks.InspectDocrootExec
+
+type docrootStart struct {
+	event ExecEvent
+	roots *checks.DocrootIndex
+}
 
 // docrootExecMonitor judges process starts whose program may live in a
 // document root. The exec event loop only filters and queues; reading and
@@ -34,14 +39,14 @@ type docrootExecMonitor struct {
 	cfg     *config.Config
 	alertCh chan<- alert.Finding
 	roots   atomic.Pointer[checks.DocrootIndex]
-	queue   *queuehealth.Channel[ExecEvent]
+	queue   *queuehealth.Channel[docrootStart]
 }
 
 func newDocrootExecMonitor(cfg *config.Config, alertCh chan<- alert.Finding) *docrootExecMonitor {
 	m := &docrootExecMonitor{
 		cfg:     cfg,
 		alertCh: alertCh,
-		queue:   queuehealth.NewChannel[ExecEvent](docrootExecQueueSize, time.Minute),
+		queue:   queuehealth.NewChannel[docrootStart](docrootExecQueueSize, time.Minute),
 	}
 	m.refreshRoots()
 	return m
@@ -55,7 +60,7 @@ func (m *docrootExecMonitor) currentCfg() *config.Config {
 }
 
 func (m *docrootExecMonitor) refreshRoots() {
-	m.roots.Store(checks.NewDocrootIndex(checks.ResolveWebRoots(m.currentCfg())))
+	m.roots.Store(checks.RefreshDocrootIndex(m.currentCfg(), m.roots.Load()))
 }
 
 // observe runs on the exec event loop and does no I/O. Even an absolute
@@ -64,7 +69,7 @@ func (m *docrootExecMonitor) observe(ev ExecEvent) {
 	if ev.UID == 0 {
 		return
 	}
-	m.queue.TrySend(ev)
+	m.queue.TrySend(docrootStart{event: ev, roots: m.roots.Load()})
 }
 
 // queueStatuses publishes the inspection queue beside the exec reader's rows.
@@ -75,8 +80,6 @@ func (m *docrootExecMonitor) queueStatuses(now time.Time) map[string]queuehealth
 // run inspects queued starts until ctx ends. attach adds process context to a
 // finding before it is published.
 func (m *docrootExecMonitor) run(ctx context.Context, attach func(*alert.Finding, ExecEvent)) {
-	refresh := time.NewTicker(docrootExecRefreshInterval)
-	defer refresh.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -84,15 +87,14 @@ func (m *docrootExecMonitor) run(ctx context.Context, attach func(*alert.Finding
 		select {
 		case <-ctx.Done():
 			return
-		case <-refresh.C:
-			m.refreshRoots()
 		case work := <-m.queue.Items():
 			if ctx.Err() != nil {
 				work.Ticket.Reject(time.Now())
 				return
 			}
-			work.Process(func(ev ExecEvent) {
-				f := inspectDocrootExec(m.currentCfg(), int(ev.PID), int(ev.UID), ev.Filename, ev.ParentComm, m.roots.Load())
+			work.Process(func(start docrootStart) {
+				ev := start.event
+				f := inspectDocrootExec(m.currentCfg(), int(ev.PID), int(ev.UID), ev.Filename, ev.ParentComm, start.roots)
 				if f == nil {
 					return
 				}
@@ -109,17 +111,29 @@ func (m *docrootExecMonitor) run(ctx context.Context, attach func(*alert.Finding
 	}
 }
 
+// Service probes and configuration reads must not stall exec inspection
+// or delay expiry probes. Each index has one writer, joined at shutdown.
+func refreshDocrootsUntil(stop <-chan struct{}, refresh func()) {
+	ticker := time.NewTicker(docrootRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			refresh()
+		}
+	}
+}
+
 // start runs the inspection worker until the returned stop is called. The
 // caller stops calling observe before it calls stop; stop then waits for the
 // worker, closes the queue and discards the starts still waiting in it.
 func (m *docrootExecMonitor) start(ctx context.Context, attach func(*alert.Finding, ExecEvent)) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		m.run(ctx, attach)
-	}()
+	wg.Go(func() { m.run(ctx, attach) })
+	wg.Go(func() { refreshDocrootsUntil(ctx.Done(), m.refreshRoots) })
 	return func() {
 		cancel()
 		wg.Wait()

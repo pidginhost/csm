@@ -711,10 +711,10 @@
       "owner": "newDocrootExecMonitor",
       "target": "queue",
       "kind": "accounted_channel",
-      "source": "queuehealth.NewChannel[ExecEvent](docrootExecQueueSize, time.Minute)",
+      "source": "queuehealth.NewChannel[docrootStart](docrootExecQueueSize, time.Minute)",
       "capacity": "1024",
       "class": "work",
-      "rationale": "Owns process starts from the exec event loop until their program is judged, so a slow scan never holds up exec events.",
+      "rationale": "Each start retains its admission snapshot until inspection. A separate refresh goroutine publishes new snapshots and joins the worker at shutdown.",
       "queue": "bpf.execution.docroot"
     },
     {
@@ -738,7 +738,7 @@
       "source": "make(chan fileEvent, analyzerChBufferSize)",
       "capacity": "16384",
       "class": "work",
-      "rationale": "Transfers file events to realtime analyzers.",
+      "rationale": "Transfers file events and their dropper root snapshots to realtime analyzers. The dropper refresh goroutine runs separately from expiry probes and joins at shutdown.",
       "queue": "fanotify.analyzer"
     },
     {
@@ -2384,7 +2384,7 @@
         {
           "path": "internal/daemon/docroot_exec.go",
           "symbol": "docrootExecMonitor.queue",
-          "shape": "*queuehealth.Channel[ExecEvent]"
+          "shape": "*queuehealth.Channel[docrootStart]"
         }
       ]
     },

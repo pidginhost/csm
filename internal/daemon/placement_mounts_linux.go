@@ -102,6 +102,11 @@ func bpfPlacementMounts(all []mountEntry, roots []watchRootMark) ([]mountEntry, 
 func resolveWatchRootLinks(roots []watchRootMark) ([]watchRootMark, error) {
 	resolved := slices.Clone(roots)
 	for i := range resolved {
+		// Discovery already pinned a canonical name. Following a new alias
+		// here could transfer the watch to a different tenant.
+		if resolved[i].discovered {
+			continue
+		}
 		path, err := filepath.EvalSymlinks(resolved[i].path)
 		if err != nil {
 			return nil, fmt.Errorf("resolve watch root %s: %w", resolved[i].path, err)
@@ -163,15 +168,45 @@ func pathWithin(path, dir string) bool {
 	return dir == "/" || path == dir || strings.HasPrefix(path, dir+"/")
 }
 
-// placementWithinRoots reports whether an entry placed at path can put a
-// file under a watch root: it is inside one, or is a directory holding one.
-func placementWithinRoots(roots []watchRootMark, path string, isDir bool) bool {
+// A directory move may put a whole site in place. Index parents as
+// well as roots so even a miss costs only the event path's depth.
+type placementRootIndex struct {
+	roots   map[string]bool
+	parents map[string]bool
+}
+
+func indexPlacementRoots(roots []watchRootMark, allParents bool) placementRootIndex {
+	idx := placementRootIndex{roots: make(map[string]bool, len(roots)), parents: make(map[string]bool)}
 	for _, r := range roots {
-		if pathWithin(path, r.path) || isDir && pathWithin(r.path, path) {
-			return true
+		path := filepath.Clean(r.path)
+		idx.roots[path] = true
+		if allParents || r.discovered {
+			for path != "/" && path != "." {
+				path = filepath.Dir(path)
+				if idx.parents[path] {
+					break
+				}
+				idx.parents[path] = true
+			}
 		}
 	}
-	return false
+	return idx
+}
+
+func (idx placementRootIndex) contains(path string, isDir bool) bool {
+	if isDir && idx.parents[path] {
+		return true
+	}
+	for {
+		if idx.roots[path] {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
 }
 
 // resolvePlacementPath joins leaf-first names under the whole-superblock

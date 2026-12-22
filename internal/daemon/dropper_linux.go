@@ -84,11 +84,14 @@ func (fm *FileMonitor) initDropperDetector(cfg *config.Config) {
 		ttl + time.Duration(maxDropperProbeAttempts)*dropperProbeInterval(ttl) + dropperGraceWindow,
 	)
 	fm.dropperHandlerCache = make(map[string]dropperPHPHandlerCacheEntry)
-	fm.setDropperDocroots(checks.ResolveWebRoots(cfg))
 }
 
 func (fm *FileMonitor) refreshDropperDocroots() {
-	fm.setDropperDocroots(checks.ResolveWebRoots(fm.currentCfg()))
+	next := checks.RefreshDocrootIndex(fm.currentCfg(), fm.dropperDocroots.Load())
+	// A directory replaced at the same path can bring a new .htaccess
+	// without any close-write on the watched filesystem.
+	fm.dropperDocroots.Store(next)
+	atomic.AddUint64(&fm.dropperHandlerGeneration, 1)
 }
 
 func (fm *FileMonitor) setDropperDocroots(docroots []string) {
@@ -104,11 +107,11 @@ func (fm *FileMonitor) dropperDocrootFor(path string) string {
 // handlers and regular files carrying an executable mode under a document
 // root. It does not take ownership of fd.
 func (fm *FileMonitor) isDropperInteresting(path string, fd int) (interesting, phpExecutable bool) {
-	if fm.dropper == nil {
-		return false, false
-	}
-	docroot := fm.dropperDocrootFor(path)
-	if docroot == "" {
+	return fm.dropperInterestingAt(fm.dropperDocrootFor(path), path, fd)
+}
+
+func (fm *FileMonitor) dropperInterestingAt(docroot, path string, fd int) (interesting, phpExecutable bool) {
+	if fm.dropper == nil || docroot == "" {
 		return false, false
 	}
 	name := strings.ToLower(filepath.Base(path))
@@ -170,7 +173,13 @@ func (fm *FileMonitor) observeDropperCandidate(event fileEvent, procInfo string)
 	if fm.dropper == nil {
 		return nil
 	}
-	docroot := fm.dropperDocrootFor(event.path)
+	// A queued write belongs to the site that admitted it. Reconciliation
+	// can also submit a file directly, without classifying it first.
+	roots := event.dropperRoots
+	if roots == nil {
+		roots = fm.dropperDocroots.Load()
+	}
+	docroot := roots.Lookup(event.path)
 	if docroot == "" {
 		return nil
 	}
@@ -339,21 +348,16 @@ func (fm *FileMonitor) pluginReleaseOf(c dropperCandidate) *wpcheck.Verification
 }
 
 // dropperProbeLoop probes overdue candidates for deletion and flushes findings.
-// It also refreshes the cached docroot set so account changes are picked up.
 func (fm *FileMonitor) dropperProbeLoop() {
 	defer fm.wg.Done()
 	prober := fm.newDropperFSProbe()
 	ticker := time.NewTicker(dropperProbeInterval(fm.dropper.ttl))
 	defer ticker.Stop()
-	refresh := time.NewTicker(5 * time.Minute)
-	defer refresh.Stop()
 
 	for {
 		select {
 		case <-fm.stopCh:
 			return
-		case <-refresh.C:
-			fm.refreshDropperDocroots()
 		case <-ticker.C:
 			now := time.Now()
 			fm.dropper.probeStep(now, prober, now)

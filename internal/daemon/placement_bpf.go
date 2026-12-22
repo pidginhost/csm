@@ -38,7 +38,7 @@ type placementBPF struct {
 	// verification failures, never analysis of a different file.
 	mounts []mountEntry
 	// roots are the watch roots spelled as the joined paths spell them.
-	roots []watchRootMark
+	roots placementRootIndex
 	count atomic.Uint64
 	// unresolved counts events dropped because their path was truncated or
 	// had no whole-filesystem mount to join under; placementFromRaw also
@@ -66,7 +66,7 @@ func startPlacementBPF(_ context.Context, fm *FileMonitor) (*placementBPF, error
 	if err = bpfprog.LoadPlacementObjects(objs, nil); err != nil {
 		return nil, fmt.Errorf("load BPF objects: %w", err)
 	}
-	p := &placementBPF{objs: objs, fm: fm, handle: fm.handlePlacement, mounts: mounts, roots: roots, unresolved: queuehealth.New(0, time.Minute)}
+	p := &placementBPF{objs: objs, fm: fm, handle: fm.handlePlacement, mounts: mounts, roots: indexPlacementRoots(roots, true), unresolved: queuehealth.New(0, time.Minute)}
 	if err = p.attach(); err != nil {
 		p.closeKernel()
 		return nil, err
@@ -168,7 +168,7 @@ func (p *placementBPF) resolve(raw PlacementRawEvent) []placementEvent {
 // is per device and also reports renames far from them.
 func (p *placementBPF) recoverDropped(raw PlacementRawEvent) {
 	for _, ev := range p.resolve(raw) {
-		if placementWithinRoots(p.roots, ev.Path, ev.IsDir) {
+		if p.roots.contains(ev.Path, ev.IsDir) {
 			p.fm.recoverDroppedPlacement(ev)
 		}
 	}

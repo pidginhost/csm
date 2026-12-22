@@ -113,7 +113,8 @@ type watchRootMark struct {
 	// rootFS records that this root sits on the same filesystem as /, so a
 	// filesystem-scoped mark on it raises an event for every write on the
 	// machine. That is device identity, not an inference about containment.
-	rootFS bool
+	rootFS     bool
+	discovered bool
 }
 
 // devStatFunc reports the device a path lives on. Injected so the mark ladder
@@ -132,37 +133,46 @@ func statDevice(path string) (uint64, error) {
 // by a mount mark. The returned error includes partial failures so startup can
 // report unwatched roots while continuing with the marks that succeeded.
 func markWatchRoots(fd int, roots []string, mark markFunc, statDev devStatFunc) ([]watchRootMark, error) {
+	return markMonitorRoots(fd, roots, mark, statDev, nil)
+}
+
+func markMonitorRoots(fd int, roots []string, mark markFunc, statDev devStatFunc, sites map[string]checks.SiteRoot) ([]watchRootMark, error) {
 	var marks []watchRootMark
 	covering := make(map[uint64]string)
 	var failures []error
 	rootDevice, rootErr := statDev("/")
 	for _, path := range roots {
-		device, statErr := statDev(path)
-		if statErr != nil {
-			if !errors.Is(statErr, os.ErrNotExist) {
-				failures = append(failures, fmt.Errorf("cannot inspect watch root %s: %w", path, statErr))
+		site, discovered := sites[path]
+		m := watchRootMark{path: path, discovered: discovered}
+		var err error
+		if discovered {
+			m.device = site.Dev
+			m.coveredBy = covering[m.device]
+			m.scope, err = markDiscoveredSite(fd, site, mark, m.coveredBy != "")
+		} else {
+			m.device, err = statDev(path)
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					failures = append(failures, fmt.Errorf("cannot inspect watch root %s: %w", path, err))
+				}
+				continue
 			}
-			continue
+			m.coveredBy = covering[m.device]
+			if m.coveredBy != "" {
+				m.scope = markScopeFilesystem
+			} else {
+				m.scope, err = markWatchRoot(fd, path, mark)
+			}
 		}
-		if owner, covered := covering[device]; covered {
-			marks = append(marks, watchRootMark{
-				path: path, scope: markScopeFilesystem, device: device, coveredBy: owner,
-				rootFS: rootErr == nil && device == rootDevice,
-			})
-			continue
-		}
-		scope, err := markWatchRoot(fd, path, mark)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("cannot watch %s: %w", path, err))
 			continue
 		}
-		if scope == markScopeFilesystem {
-			covering[device] = path
+		if m.scope == markScopeFilesystem && m.coveredBy == "" {
+			covering[m.device] = path
 		}
-		marks = append(marks, watchRootMark{
-			path: path, scope: scope, device: device,
-			rootFS: rootErr == nil && device == rootDevice,
-		})
+		m.rootFS = rootErr == nil && m.device == rootDevice
+		marks = append(marks, m)
 	}
 	// A later filesystem mark makes an earlier mount-only warning obsolete.
 	for i := range marks {
@@ -364,6 +374,7 @@ type FileMonitor struct {
 	// Plesk and DirectAdmin and on cPanel accounts outside /home.
 	accountRootPatterns []string
 	docRootPatterns     webRootSet
+	legacyPublicHTML    bool
 	// webRootPatterns is the immutable PHP configuration root set captured at
 	// startup from account_roots and platform discovery.
 	webRootPatterns webRootSet
@@ -605,6 +616,7 @@ type fileEvent struct {
 	pid           int32
 	mask          uint64
 	dropperOnly   bool
+	dropperRoots  *checks.DocrootIndex
 	phpExecutable bool
 	// at is when the event was read, the latest moment the writer is known
 	// to have existed under its PID.
@@ -645,9 +657,9 @@ func NewFileMonitor(cfg *config.Config, alertCh chan<- alert.Finding) (*FileMoni
 
 	// Mark mount points; M2 - track successful mounts. One discovery
 	// supplies both pattern sets and the marks.
-	webRootPatterns, docRootPatterns := checks.RealtimeRootPatterns(cfg)
-	mountPaths := fanotifyMountPaths(webRootPatterns)
-	marks, markErr := markWatchRoots(fd, mountPaths, unix.FanotifyMark, statDevice)
+	roots := checks.CaptureMonitorRoots(cfg)
+	mountPaths := fanotifyMountPaths(roots.PHP)
+	marks, markErr := markMonitorRoots(fd, mountPaths, unix.FanotifyMark, statDevice, roots.Sites)
 	if len(marks) == 0 {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("no mount points could be watched (tried %v): %w", mountPaths, markErr)
@@ -693,7 +705,7 @@ func NewFileMonitor(cfg *config.Config, alertCh chan<- alert.Finding) (*FileMoni
 	}
 
 	// Admission must match the roots the marks were placed from.
-	fm := newFileMonitorCoreWithRoots(cfg, alertCh, webRootPatterns, docRootPatterns)
+	fm := newFileMonitorCoreWithRoots(cfg, alertCh, roots)
 	fm.fd = fd
 	fm.watchRoots = marks
 	fm.pipeFds = pipeFds
@@ -703,12 +715,12 @@ func NewFileMonitor(cfg *config.Config, alertCh chan<- alert.Finding) (*FileMoni
 // newFileMonitorCore builds the monitor state the analyzer needs, without the
 // fanotify descriptor, its watch roots or the stop pipe.
 func newFileMonitorCore(cfg *config.Config, alertCh chan<- alert.Finding) *FileMonitor {
-	webRootPatterns, docRootPatterns := checks.RealtimeRootPatterns(cfg)
-	return newFileMonitorCoreWithRoots(cfg, alertCh, webRootPatterns, docRootPatterns)
+	roots := checks.CaptureMonitorRoots(cfg)
+	return newFileMonitorCoreWithRoots(cfg, alertCh, roots)
 }
 
 // newFileMonitorCoreWithRoots takes the root patterns captured for the marks.
-func newFileMonitorCoreWithRoots(cfg *config.Config, alertCh chan<- alert.Finding, webRootPatterns, docRootPatterns []string) *FileMonitor {
+func newFileMonitorCoreWithRoots(cfg *config.Config, alertCh chan<- alert.Finding, roots checks.MonitorRoots) *FileMonitor {
 	fm := &FileMonitor{
 		// -1, not 0: a monitor built without fanotify must never close fd 0.
 		fd:                  -1,
@@ -720,9 +732,10 @@ func newFileMonitorCoreWithRoots(cfg *config.Config, alertCh chan<- alert.Findin
 		reconcileDirs:       make(map[string]reconcileDirectory),
 		reconcileSig:        make(chan struct{}, 1),
 		placedDirSig:        make(chan struct{}, 1),
-		webRootPatterns:     newWebRootSet(webRootPatterns),
+		webRootPatterns:     newWebRootSet(roots.PHP),
 		accountRootPatterns: checks.AccountHomePatterns(),
-		docRootPatterns:     newWebRootSet(docRootPatterns),
+		docRootPatterns:     newWebRootSet(roots.Documents),
+		legacyPublicHTML:    roots.LegacyPublicHTML,
 	}
 
 	wpCache := wpcheck.NewCache(cfg.StatePath)
@@ -732,6 +745,7 @@ func newFileMonitorCoreWithRoots(cfg *config.Config, alertCh chan<- alert.Findin
 	checks.SetPackageListing(wpCache.PackageListing)
 	fm.wpPending = newStagedPackageQueue(stagedPackageQueueMax)
 
+	fm.dropperDocroots.Store(roots.Dropper)
 	fm.initDropperDetector(cfg)
 
 	return fm
@@ -821,8 +835,12 @@ func (fm *FileMonitor) Run(stopCh <-chan struct{}) {
 
 	// Start the self-deleting-dropper probe loop when the detector is enabled.
 	if fm.dropper != nil {
-		fm.wg.Add(1)
+		fm.wg.Add(2)
 		obs.Go("fanotify-dropper", fm.dropperProbeLoop)
+		obs.Go("fanotify-dropper-roots", func() {
+			defer fm.wg.Done()
+			refreshDocrootsUntil(fm.stopCh, fm.refreshDropperDocroots)
+		})
 	}
 
 	// C4 - create epoll instance, watch fanotify fd + pipe read end
@@ -1168,13 +1186,14 @@ func (fm *FileMonitor) classifyEvent(path string, fd int) (ev fileEvent, admit b
 	if contentInteresting && !removed && underTempRoot(path) {
 		contentNeedsAnalysis = fm.tempRootEventNeedsAnalysis(path, fd)
 	}
-	dropperInteresting, phpExecutable := fm.isDropperInteresting(path, fd)
+	roots := fm.dropperDocroots.Load()
+	dropperInteresting, phpExecutable := fm.dropperInterestingAt(roots.Lookup(path), path, fd)
 	if !contentNeedsAnalysis && !dropperInteresting {
 		return fileEvent{}, false
 	}
 	return fileEvent{
 		path: path, fd: fd,
-		dropperOnly: !contentInteresting, phpExecutable: phpExecutable,
+		dropperRoots: roots, dropperOnly: !contentInteresting, phpExecutable: phpExecutable,
 	}, true
 }
 
@@ -1299,19 +1318,16 @@ func (fm *FileMonitor) underAccountRoot(path string) bool {
 	return pathMatchesWebRootPatterns(path, fm.accountRootPatterns)
 }
 
-// underDocRoot reports whether path sits inside a served document root. Only
-// a platform that names no roots at all falls back to the conventional name:
-// on a host without a panel discovery names every served root, even none.
+// A partial discovery keeps the conventional fallback for existing
+// detectors. Only explicit patterns widen admission outside account homes.
 func (fm *FileMonitor) underDocRoot(path string) bool {
-	if fm.docRootPatterns.patterns == nil {
-		return strings.Contains(path, "/public_html/")
-	}
-	return fm.docRootPatterns.matches(path)
+	return fm.docRootPatterns.matches(path) ||
+		(fm.docRootPatterns.patterns == nil || fm.legacyPublicHTML) && strings.Contains(path, "/public_html/")
 }
 
 func (fm *FileMonitor) underAccountOrConfiguredDocRoot(path string) bool {
 	return fm.underAccountRoot(path) ||
-		(len(fm.docRootPatterns.patterns) > 0 && fm.underDocRoot(path))
+		fm.docRootPatterns.matches(path)
 }
 
 // tempRootPrefixes are the shared temporary trees. Anything may be written

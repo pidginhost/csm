@@ -520,15 +520,7 @@ func webRootPatternsChecked(cfg *config.Config) ([]string, bool) {
 //
 // Each returned path is an absolute directory.
 func ResolveWebRoots(cfg *config.Config) []string {
-	roots, _, _ := configuredWebRoots(cfg, fileGlob(osFS.Glob))
-	if platform.Detect().Panel != platform.PanelNone {
-		return roots
-	}
-	for _, rec := range siteRootsFrom(context.Background(), cfg).Roots {
-		if !slices.Contains(roots, rec.Path) {
-			roots = append(roots, rec.Path)
-		}
-	}
+	roots, _ := realtimeWebRoots(cfg, realtimeSites(cfg))
 	return roots
 }
 

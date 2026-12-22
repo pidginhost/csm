@@ -8,7 +8,9 @@ Each section below describes one watcher or tracker: what it reads, which findin
 
 The file monitor watches the filesystems that contain `/home`, `/tmp`, `/dev/shm`, `/var/tmp`, the configured `account_roots` and the detected cPanel document roots. Missing roots are skipped. With default account roots on cPanel, this includes each further home partition that holds a registered account at startup, such as `/home2`. A partition added later is watched after the next restart.
 
-On a host without a panel the monitor also watches the [sites Apache and Nginx serve](detection-deep.md#sites-served-by-apache-and-nginx). It reads them at startup. Restart CSM after adding or moving a site so the monitor covers it. Automatic file actions there need CSM write access, as [Custom account roots](custom-account-roots.md) describes.
+On a host without a panel the monitor also watches the [sites Apache and Nginx serve](detection-deep.md#sites-served-by-apache-and-nginx). It sets file watches at startup. Restart CSM after adding, moving or removing a site to update those watches. Automatic file actions there need CSM write access, as [Custom account roots](custom-account-roots.md) describes.
+
+The process execution and self-deleting dropper checks refresh their site lists every five minutes. If discovery is incomplete, they keep previously known sites and add any they found. A complete refresh retires sites that are no longer served. These checks cannot add a file watch on a new filesystem.
 
 The watcher receives close-write events, not create events. It reads the file through the descriptor the event delivered, so it scans the file that was written even if that file was renamed, replaced or deleted before analysis. No rename event is needed to inspect those bytes.
 
