@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -181,4 +182,63 @@ func TestCleanerKeepsEditMadeWhileCleaning(t *testing.T) {
 		t.Errorf("expected a refusal for changed content, got %+v", actions)
 	}
 	assertResponseFile(t, f.FilePath, replacement)
+}
+
+// The scan reads the end of a large file too, so padding must not hide a
+// shell from the response.
+func TestQuarantinePaddedShell(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	body := bytes.Repeat([]byte("// padding line\n"), contentFingerprintMaxBytes/16+1)
+	body = append(append([]byte("<?php\n"), body...), scheduledPayload[len("<?php "):]+" system($_GET['c']);\n"...)
+	path := responseFile(t, homes, "alice", "big.php", body).FilePath
+	var findings []alert.Finding
+	newPHPContentScan(cfg, nil, true).scanFile(context.Background(), path, phpHandlerOverlay{}, &findings)
+	if len(findings) != 1 || findings[0].Severity != alert.Critical {
+		t.Fatalf("scan found %+v", findings)
+	}
+	AutoQuarantineFiles(cfg, findings)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Errorf("padded shell left in place: %v", err)
+	}
+}
+
+func TestManualQuarantineUnderLinkedHome(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	path := responseFile(t, root, "alice", "shell.php", []byte(scheduledPayload)).FilePath
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(filepath.Dir(path), link); err != nil {
+		t.Fatal(err)
+	}
+	if result := fixQuarantine(filepath.Join(link, "shell.php")); !result.Success {
+		t.Errorf("manual quarantine failed: %+v", result)
+	}
+}
+
+// A finding escalated in real time names one version of the file. Another
+// version is judged afresh.
+func TestQuarantineRechecksEscalatedFinding(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		keep       bool
+	}{
+		{"rewritten shell", escalationCriticalPHP + "\n", false},
+		{"cleaned", "<?php echo 'hello';", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			path := responseFile(t, homes, "alice", "shell.php", []byte(escalationCriticalPHP)).FilePath
+			f, ok := scheduledPHPFinding(path)
+			if !ok {
+				t.Fatal("expected escalation")
+			}
+			writeTestFile(t, path+".new", []byte(tc.body))
+			if err := os.Rename(path+".new", path); err != nil {
+				t.Fatal(err)
+			}
+			AutoQuarantineFiles(cfg, []alert.Finding{f})
+			if _, err := os.Lstat(path); (err == nil) != tc.keep {
+				t.Errorf("file still in place = %v, want %v", err == nil, tc.keep)
+			}
+		})
+	}
 }

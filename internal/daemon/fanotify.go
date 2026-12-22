@@ -3096,6 +3096,23 @@ func (fm *FileMonitor) runSignatureScanWithSize(data []byte, contentSize int64, 
 }
 
 func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) contentScanResult {
+	// Both engines inspect the same event. Keep the stamp even when the
+	// file is too large to hash, so delivery never fingerprints a new name.
+	fingerprint := sync.OnceValues(func() (string, string) {
+		version := checks.ContentDetectionVersion()
+		// Complete snapshots already contain every byte, even above
+		// the limit for reading more data to finish a partial window.
+		if int64(len(data)) == contentSize && (scanned == nil || scanned.Size() == contentSize) {
+			return fmt.Sprintf("%x", sha256.Sum256(data)), version
+		}
+		if fd >= 0 {
+			if scanned == nil || !scanned.Mode().IsRegular() || !checks.CanFingerprintContent(scanned.Size()) {
+				return "", version
+			}
+			return hashEventFD(fd, data, scanned.Size()), version
+		}
+		return checks.FileContentSHA256(path), version
+	})
 	// Both engines see every file. A .yml hit used to end the scan here, so
 	// a file matching a High .yml rule never met the Critical YARA rule and
 	// the inline quarantine that only a Critical match triggers. Only a file
@@ -3121,7 +3138,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				finding.Details = fmt.Sprintf("Category: %s\nDescription: %s\nMatched: %s",
 					m.Category, m.Description, strings.Join(m.Matched, ", "))
 				finding.Details += signatures.ReferencedPayloadDetail(data)
-				checks.StampContentFingerprint(&finding)
+				finding.ContentSHA256, finding.DetectLogic = fingerprint()
 			}
 			var qPath string
 			var quarantined bool
@@ -3162,6 +3179,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			return contentScanResult{matched: matched}
 		}
 		if len(matches) > 0 {
+			digest, version := fingerprint()
 			fm.sendFileFinding(alert.Finding{
 				Severity:      alert.Critical,
 				Check:         "yara_match_realtime",
@@ -3169,24 +3187,14 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				Details:       fmt.Sprintf("Matched %d YARA rule(s)", len(matches)) + signatures.ReferencedPayloadDetail(data),
 				FilePath:      path,
 				ProcessInfo:   procInfo,
-				ContentSHA256: windowDigest(data, contentSize, scanned),
+				ContentSHA256: digest,
+				DetectLogic:   version,
 			})
 			return contentScanResult{matched: true, complete: true}
 		}
 	}
 
 	return contentScanResult{matched: matched, complete: true}
-}
-
-// windowDigest fingerprints the scanned bytes only when they are the whole
-// file. A window short of it would never match the whole-file digest Re-check
-// compares against, so it is left empty for the later whole-file stamp.
-func windowDigest(data []byte, contentSize int64, scanned os.FileInfo) string {
-	n := int64(len(data))
-	if n != contentSize || (scanned != nil && scanned.Size() != n) {
-		return ""
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 // stopping reports whether this monitor has been signalled to stop. A nil

@@ -250,7 +250,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			continue
 		}
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
-			continue
+			if _, critical := scheduledPHPFinding(path); !critical {
+				continue
+			}
 		}
 		if cleanedSinceScan(f, path) {
 			continue

@@ -121,6 +121,11 @@ func contentDetectionVersionToken(phpVer, scanVer, sigVer, yaraRules, jsTaintVer
 // them as un-fingerprinted (never auto-cleared while present).
 const contentFingerprintMaxBytes = 16 << 20 // 16 MiB
 
+// CanFingerprintContent applies the same size limit to event and path reads.
+func CanFingerprintContent(size int64) bool {
+	return size >= 0 && size <= contentFingerprintMaxBytes
+}
+
 // FileContentSHA256 returns the hex SHA-256 of the whole file, or "" if the
 // file cannot be read, is not a regular file, or exceeds the size cap.
 func FileContentSHA256(path string) string {
@@ -136,7 +141,7 @@ func FileContentSHA256(path string) string {
 // fingerprint cannot come from another file that took its name.
 func openFileContentSHA256(f *os.File) string {
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > contentFingerprintMaxBytes {
+	if err != nil || !info.Mode().IsRegular() || !CanFingerprintContent(info.Size()) {
 		return ""
 	}
 	h := sha256.New()
@@ -158,12 +163,13 @@ func StampContentFingerprint(f *alert.Finding) {
 	if f == nil || f.FilePath == "" || !IsContentReverifiable(f.Check) {
 		return
 	}
-	if f.ContentSHA256 != "" {
-		if f.DetectLogic == "" {
-			f.DetectLogic = ContentDetectionVersion()
-		}
+	// A completed stamp can deliberately lack a digest for an oversized
+	// or unreadable event. Its path may already name another file.
+	if f.DetectLogic != "" {
 		return
 	}
-	f.ContentSHA256 = FileContentSHA256(f.FilePath)
+	if f.ContentSHA256 == "" {
+		f.ContentSHA256 = FileContentSHA256(f.FilePath)
+	}
 	f.DetectLogic = ContentDetectionVersion()
 }
